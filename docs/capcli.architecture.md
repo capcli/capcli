@@ -1,0 +1,469 @@
+# `capcli` — Canonical Architecture Specification (v1.0)
+
+> **Status:** Day-1 Canonical Baseline  
+> **Scope:** Single-Node Durable State-Transition Engine (`CLI` + `Dispatcher` + `SQLite` + `Pure Subprocess SDK`)  
+> **Identity:** Userspace durable actor runtime. Single node. Zero OS-kernel or real-time ambitions.
+
+---
+
+## 0. Core Thesis, Identity & Boundary
+
+Chaos in AI-authored software comes from **untyped shared mutable state, schema drift, ambient side-effect authority, and unbudgeted recursion**. `capcli` eliminates these structurally via pure state reducers, explicit capability grants, and transactional execution logs inside a single SQLite file.
+
+Engineered for two operators:
+
+1. **Autonomous Builders (AX):** A strict CLI/JSON control surface where handlers hold zero ambient authority, edits pass offline verification before cutover, `--scope` isolates context, and responses expose `affordances[]`, `can_invoke_now`, and `blocking_reasons[]`.
+2. **System Stewards (UX):** A governance layer reading the same journal and views—exposing approval gates, instant permit revocation, causal traces, quarantine recovery, and bulk replays without custom admin backends.
+
+### Two Positive Invariants (Self-Enforcing Boundaries)
+
+1. **Execution Invariant (Not an OS):** `capcli` executes pure user functions strictly as short-lived, stateless `stdin → stdout` JSON subprocesses (`stderr` for logs). It holds zero mutable actor memory between turns, creates zero custom IPC descriptors, embeds zero custom VMs, and delegates all OS/filesystem/network confinement to the outer host environment (`container`, `systemd-run`, or OS user).
+2. **Reality Invariant (Not Physical/Real-Time):** Determinism and ACID guarantees apply strictly inside `capcli.db`. External reality is touched exclusively via asynchronous, coarse non-real-time HTTP(S) request/response `Io` effects and explicit CLI commands. Zero raw TCP/UDP sockets, zero streams, zero local device I/O, zero hard latency deadlines, and zero financial/domain primitives live inside the Engine.
+
+### Operating Loop (`Explore → Crystallize → Sleep`)
+
+1. **Explore:** With zero `Cell`s required upfront, the operator runs `query` and `emit io.<resource>.<op>` in `sim` mode (configured from OpenAPI lock imports) tagged with `--corr`. Every probe records atomically to `journal`.
+2. **Crystallize:** Stabilized `corr_id` patterns surfaced by `views/subsequences.sql` are extracted (`data trace <corr> --to-cell`), compiled into deterministic `Cell`s + `fixtures/`, verified offline, and pinned with `golden: true`.
+3. **Sleep:** Turn budgets, pure isolation, idempotency, epoch/view fences, pre-apply DB snapshots, and atomic SQLite commits make silent unrecoverable failures structurally impossible.
+
+### Layer Dependency (Strict, Never Fused)
+
+```text
+Surface    (CLI, v2 MCP wrapper, SKILL.md, affordances, 4 renderers, local client cursors)
+    ↓ calls
+Governance (verify, apply matrix, pending_applies, snapshots, thrash breaker, export/purge)
+    ↓ gates
+Engine     (cells, signals, io_outbox, blobs, permits, views, journal, subprocess runner, capcli.db)
+```
+
+No layer may import internals of a layer above it. `Engine` holds zero UX cursors, zero prompt copy, and zero build-tooling state.
+
+### Threat Model (Two Isolation Zones)
+
+**Adversary:** Buggy or malicious handler code; autonomous agent with workspace write access; prompt-injected untrusted data.
+
+1. **Worker Execution Boundary (per turn):**
+   - Engine spawns a cold subprocess (`stdin` JSON → `stdout` JSON, `stderr` logs) with a hard wall timeout (`SIGKILL`), zero network/FS SDK APIs, and static AST purity + determinism double-run checks.
+   - Host OS confinement (FS, network, cgroups) is strictly delegated to the outer OS/container boundary (`status` reports `isolation: host-confined | cooperative`).
+2. **Coding Agent Workspace Boundary:**
+   - Agents edit in ephemeral **Git worktrees** under an unprivileged `agent` UID.
+   - `.capcli/private/` (`capcli.db`, `keys/`, `snapshots/`, host secret store) is `0700` owned by `capcli` UID and **never readable by `agent` UID**.
+   - `.capcli/public/` (`bundles/`, `sdk/`) is `0755` owned by `capcli` UID, read-only to `agent` UID.
+   - Agents interact with live state strictly via `capcli` RPC over a local Unix socket verified via `SO_PEERCRED`.
+
+**Authority Rule:** Harness markers (`CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `CURSOR_AGENT`, etc.) and AST lints are metadata/hygiene only. Authority derives exclusively from the `Permit` verified server-side in the Dispatcher.
+
+---
+
+## 1. The Five Primitives (+ Turn Journal)
+
+*(Strictly 5 orthogonal primitives: `Cell`, `Signal`, `Effect`, `Permit`, `View`—recorded atomically in `journal`.)*
+
+### 1.1 `Cell` (Pure Bounded-State Reducer / Virtual Actor)
+
+```text
+handle(state, signal, prefetched_views, ctx{ts, uuid(), scope_key, taint})
+  → Effect[]
+```
+
+- **Subprocess ABI:** Handler receives one JCS-canonicalized JSON envelope on `stdin`, emits `Effect[]` JSON on `stdout`, and logs to `stderr`. Rejects `undefined`, `NaN`, `Infinity`, `BigInt`, `-0`.
+- **Purity:** SDK bans global clock + RNG (`Date.now`, `Math.random`, Python `random`, `uuid4`, no-arg `new Date()`). `ctx.ts` is an immutable scalar (`max(host_now, cell.last_ts)`). `ctx.uuid()` = `HMAC(permit_id, signal_id, op_seq)` — deterministic, seedless.
+- **AST Bans at Verify:** Dynamic imports, sleep/busy-wait loops, sockets, FS calls, reactive listeners, and relative imports escaping `cells/<id>/` (except verified `lib/`).
+- **Authoring Formats & Shared Code:**
+  - Single-file: `cells/<id>.ts|.py` exporting `manifest`, `handle()`, and optional `fixtures` (`golden: true` markers).
+  - Flat directory: `cells/<id>/` (`cell.manifest`, `src/`, `fixtures/`). Nested sub-cells forbidden.
+  - `lib/`: Pure stateless helpers governed by the exact same AST bans **and** structural ceilings (`≤ 300` LOC/file, `≤ 1,500` total `lib/` LOC) so logic cannot escape `Cell` bounds.
+- **One Storage Model (`JSON` + Expression Indexes):**
+  - Stateful `CellInstance`s (`partitioned(partition_by)` or `singleton` with `partition_key = '_singleton'`) store one closed-schema JSON document (`additionalProperties: false`) in `cells` keyed by `(cell_type, scope_key, partition_key)` with a monotonic `state_epoch` (`schema_ver` starts at `1`). `concurrency: stateless` `Cell`s own no `cells` row, receive `state = null`, and cannot emit `Mutate` (enforced at `verify`).
+  - Multi-row invariants lift `partition_key` to the invariant boundary (e.g., `ledger_id`) inside one JSON document.
+  - Fast relational lookups use manifest-declared **SQLite expression indexes** (`json_extract(json_state, '$.status')`) queried via `View`s.
+  - `@pii` and `@secret` schema annotations drive redaction and synthesis uniformly.
+- **Manifest & Lifecycle:**
+  - `cell.manifest` declares `concurrency` (`stateless | partitioned(partition_by) | singleton`), `lifecycle` (`permanent | ephemeral(ttl_ms)`), `retired?: boolean`, `indexes[]`, `prefetch[]` (`View` + param bindings from `signal.payload`/`scope_key`), `messages` (`schema`, `require_clean?`, `on_expired_dedup?: reject | allow`), `subscribes[]`, `required_rights[]`, `turn_budget_ceiling?`, `wire_bytes_ceiling?`, `on_max_attempts` (`pause | dlq`).
+  - Optional pure exports `upcastState(old_ver, state) → new_state` and `upcastSignal(old_ver, payload) → new_payload` (subject to AST purity bans) upgrade persisted `cells` and queued `signals` atomically during `apply`.
+  - `partition_key` forbids `:`. Cells auto-hydrate lazily; initialization invariants belong in state schema.
+  - **Anti-Bloat Ceilings:** `≤ 10` handled message types, `≤ 400` handler LOC, `≤ 12` declared outbound `required_rights`.
+  - **Workflow Suspension & Approvals:** Sagas and human gates live in explicit `Cell` state + scheduled `Send(..., deliver_at)` timeouts + `Cancel` + `expected_epoch`/`view_fence` CAS. The SDK ships pure `awaitReply()` helpers over these primitives.
+
+### 1.2 `Signal` (Unified Causal Message)
+
+**14 fields, frozen:**
+
+| Field | Purpose |
+|---|---|
+| `id` | Signal identity |
+| `target` | Route (`<cell>[:<partition_key>].<msg>`, `topic.<name>`, or `io.<resource>.<op>`); if `:<partition_key>` omitted on a partitioned `Cell`, resolved from `payload[manifest.partition_by]` |
+| `payload_ref` | Payload or `blob://sha256` |
+| `permit_id` | Authority |
+| `scope_key` | First-class tenant/isolation partition key |
+| `corr_id` | Causal correlation ID |
+| `causation_id` | Causal parent |
+| `reply_to` | Optional reply target |
+| `cancel_key` | Optional deterministic `Cell` key (`ctx.uuid()`) matched by `Cancel` |
+| `deliver_at` | Coarse earliest-eligible dispatch time (non-real-time; handles timers, retries, `429` backoff, *v2* declarative crons) |
+| `idempotency_key` | Per-invocation unique key (`HMAC(permit_id, invocation_uuid)`); explicit `--dedup-key` overrides for cross-call dedup |
+| `priority` | `CONTROL \| OPS \| WORK` |
+| `schema_ver` | Message schema version (`≥ 1`) |
+| `precondition` | Optional JSON `{ expected_epoch?, view_fence? }` checked atomically at Pre-Turn Gate |
+
+`dedup_keys` records `idempotency_key`s for **`committed` turns only** per `(cell_type, scope_key, partition_key)` within bounded TTL (`dedup_ttl_ms`, default 7d; post-expiry controlled by `on_expired_dedup`)—failed/DLQ turns never poison replay dedup. Child `Send`s inherit `ctx.scope_key`; cross-scope `Send` requires `Permit.scope_key = '*'`. `Cell`s pass `blob://sha256` opaquely while CLI/`Io` stream bytes directly to/from SQLite `blobs` so worker `stdin → stdout` stays compact JSON.
+
+Optional UX metadata (`intent`, `triggered_by_skill`, harness session markers) is carried from Surface/Governance into `journal.actor_meta_json`, never required on Engine `Signal`s.
+
+### 1.3 `Effect` (Closed Commit Result — 5 Effects, Frozen)
+
+Every `Cell` turn returns an ordered array drawn strictly from 5 closed variants executed atomically inside one `BEGIN IMMEDIATE`:
+
+| Effect | Commit Semantics |
+|---|---|
+| `Mutate(next_state \| delete)` | Writes `cells.json_state` + bumps `state_epoch` (or sets `deleted_at` tombstone) |
+| `Send(target, payload, deliver_at?, reply_to?, cancel_key?, dedup_key?)` | Enqueues child `Signal`(s) (1:1 command or 1:N `subscribes[]` fan-out) |
+| `Cancel(cancel_key \| corr_id)` | Cancels queued `Signal`s matching `cancel_key` or `corr_id` (`status = 'cancelled'`) |
+| `Io(resource_id, op, request, reply_to)` | Stages async HTTP(S) request into `io_outbox`; Host executes outside DB txn and posts response/error `Signal` to `reply_to` |
+| `Fail(terminal_reason)` | Skips retries, settles turn immediately to `dlq` |
+
+**Contract Enforcement:** Commit fails (`exit 2: E_CONTRACT_VIOLATION`) unless `executed_rights ⊆ manifest.required_rights ∩ permit.rights`.
+
+### 1.4 `Permit` (Unified Authority Token)
+
+Credentials (`root.key`, `agent.key`, webhook HMAC secrets) authenticate at the Host Edge and bind to a `Permit` row:
+
+```sql
+permits(id, root_id, token_hash, principal, taint, scope_key,
+        rights_json, turn_budget, paused_until, expires_at, revoked_at)
+```
+
+- **Flat Pool (Depth ≤ 1 from Root):** `root_id = id` for roots, `root_id = <root>` for attenuated leaves. Leaves share their root's `turn_budget` pool (`1 unit = 1 turn or 1 Io request`). Pre-debited before dispatch; zero refund on crash.
+- **`principal: human | agent | system`:**
+  - `human`: authenticated via `root.key`/TTY; clean taint; clears `approve:*` rights and `pending_applies`.
+  - `agent`: authenticated via `agent.key`; bounded `turn_budget`, `max_pending_applies` per `root_id` (default 3), mandatory `--intent` on mutating CLI `emit`.
+  - `system`: internal service grants (`taint: clean` or `untrusted` for webhooks).
+- **`rights[]` (Single Grant Grammar):** Covers all actions uniformly: `send:<target>`, `view:<id>`, `io:<resource_id>`, `secret:<vault_ref>`, `approve:<gate>`.
+- **`taint: clean | untrusted`:** Inbound webhooks resolve to a narrow `Permit` stamped `untrusted`. Any message target or schema field marked `require_clean: true` rejects `untrusted` Signals at Pre-Turn Gate (`exit 2: E_TAINT_REJECTED`) unless transformed or approved by a `clean` principal.
+- **Scope Narrowing:** Initial root `Permit` from `init` holds `scope_key = '*'`. CLI `--scope-key` may only narrow `Permit.scope_key` (`exit 2: E_SCOPE_DENIED` otherwise).
+- **O(1) Revocation:** Setting `permits.revoked_at` immediately invalidates the root and all leaves; queued `Signal`s settle as `cancelled_revoked`.
+
+### 1.5 `View` (Unified Scoped Read-Only Projection) & Static Registry
+
+- **One Read Engine:** Parameterized `views/*.sql` files validated at `verify` via `sqlite3_set_authorizer` (blocks writes, `ATTACH`, DDL, `load_extension`, multi-statement SQL).
+- **Mandatory `:scope_key` Binding:** Bound at `PREPARE` time using `(:scope_key = '*' OR scope_key = :scope_key)` against indexed `scope_key` columns across `cells`, `signals`, `io_outbox`, `blob_refs`, and `journal` (`'*'` restricted to root admin `Permit`).
+- **Three Call Sites, One Engine:** Serves CLI `query`, operational `inspect` (`overview`, `subsequences`, `dlq`, `traces`), and `Cell` `prefetch[]`.
+- **Uniform Provenance Envelope:** Returns `{ items, pagination: { has_more, next_cursor }, view_sha256, read_epoch, stale_snapshot? }`.
+- **Static Registry & Hash Lattice:** `verify` materializes immutable `.capcli/public/bundles/<bundle_sha256>/registry.json` (schemas, DAG edges, `<60`-token summaries; live health queried at read time via `View`s). `bundle_sha256` covers code + manifests + `resources/` + `views/` (`view_sha256` per view) + OpenAPI locks. `world_sha256` applies solely to exported data snapshots.
+
+---
+
+## 2. Storage, Execution & Lifecycle
+
+### 2.1 One File: `capcli.db`
+
+All ACID runtime state lives in **one SQLite file** at `.capcli/private/capcli.db` (`WAL`, `synchronous=NORMAL`, periodic `PASSIVE`/`TRUNCATE` checkpoints, hard 50 ms `BEGIN IMMEDIATE` txn ceiling).
+
+| Table | Purpose & Closed Statuses |
+|---|---|
+| `cells` | `PRIMARY KEY (cell_type, scope_key, partition_key)` — `(schema_ver, state_epoch, json_state, status [active\|paused\|quarantined\|retired\|deleted], paused_until, retired_at, deleted_at, last_ts)` + expression indexes |
+| `signals` (+`dedup_keys`) | `(id, target, payload_ref, permit_id, scope_key, corr_id, causation_id, reply_to, cancel_key, deliver_at, idempotency_key, priority, schema_ver, precondition_json, attempts, leased_until, status [queued\|leased\|committed\|cancelled\|cancelled_revoked\|expired\|dlq\|ambiguous])`. Atomic claim via `UPDATE ... RETURNING *`. |
+| `io_outbox` | `(id, signal_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status [pending\|in_flight\|done\|ambiguous\|failed])` |
+| `blobs` | `(sha256, bytes, mime, created_at)` — strictly in SQLite (`max_upload_bytes: 10 MB`, `allowed_mime`). Zero filesystem blob files. |
+| `blob_refs` | `(sha256, scope_key, ref_kind, ref_id)` |
+| `permits` | `(id, root_id, token_hash, principal, taint, scope_key, rights_json, turn_budget, paused_until, expires_at, revoked_at)` |
+| `journal` | `(seq, turn_id, signal_id, corr_id, target, cell_type, partition_key, scope_key, permit_id, actor_meta_json {actor, intent?, triggered_by_skill?, harness_session?}, input_json, pre_state_json?, prefetched_json?, ctx_ts, outcome [committed\|denied\|cell_fault\|engine_fault\|cancelled], duration_ms, attempts, budget_spent, error_code, state_diff_json, effects_json, logs_json, ingest_ts)` |
+| `pending_applies` | `(id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status [pending\|approved\|rejected\|expired])` — Governance deployment gate |
+| `edit_locks` | *(v2 only; v1 = bundle CAS)* |
+
+- **Atomic Journal:** `journal` inserts inside the same `BEGIN IMMEDIATE` as `cells`/`signals`/`io_outbox`. Denied gates (`exit 2`/`3`) append a `denied` row (`error_code`, measured vs ceiling). Pre-state + prefetches + `(ctx_ts, signal_id)` populate on failures for exact fixture extraction.
+- **Substrate, Environment Pin & Sweep:** `PRAGMA user_version` + boot/verify `PRAGMA` drift check (`exit 3: E_SCHEMA_DRIFT`). Each DB pins one environment (`dev | sim | prod`); `--env` mismatches fail `exit 3: E_ENV_MISMATCH`. Per-target/global queue limits (`exit 2: E_QUEUE_FULL`). **DLQ: 1,000 items / 30 days / FIFO.** Terminal `signals` (`committed`, `cancelled`, `cancelled_revoked`, `expired`) and `io_outbox` (`done`, `failed`) sweep after 24h; `journal` retains permanent history.
+
+### 2.2 Blobs: Bytes + Refs
+
+- Content-addressed bytes stored strictly in `blobs` inside `capcli.db` (`max_upload_bytes: 10 MB`, `allowed_mime` whitelist).
+- `blob_refs` tracks per-`scope_key` ownership; cross-scope queries return uniform not-found (`strict_blob_isolation` disables cross-scope byte dedup).
+- GC deletes rows from `blobs` when `blob_refs` count = 0 and `gc_grace_ms = 300_000` elapsed. Reachability roots: active `cells`, queued/leased `signals`, `pending` `io_outbox`, and pinned `journal` fixtures.
+
+### 2.3 One Lifecycle Owner
+
+One module owns: tombstone GC (`tombstone_grace_ms`: 24h), ephemeral TTL GC (skips instances with queued `signals` or `pending` `io_outbox`), SQLite `blobs` refcount GC, queue retention sweep, rolling DB snapshot retention (last 10 or 30d), and `Cell` retirement (`status = 'retired'`, preserves `journal` provenance, reversible via prior `bundle_sha256`).
+
+### 2.4 Privacy
+
+**Two named functions, one owner:**
+- **`redact_secrets()`** — Vault literals + SHA-256 secret hashes + key wildcards (`*token*`, `*secret*`, `*password*`, `*key*`) + auth headers. Applied at `journal` insert, `Io` response scrubbing, and worker `stdout` boundary. On raw secret leak detection: revoke active `Permit`, zeroize buffers, panic `exit 5`.
+- **`synthesize_pii()`** — Deterministic anonymization on JSON fields tagged `@pii`. Applied at `data trace --to-cell|--to-scenario`, `--to-fixture`, `sim` seed, and *(v2)* `data export --scrubbed` / `data purge`.
+
+### 2.5 Dispatch & Execution Physics
+
+**Admission vs Pre-Turn Gate:** Sync `emit` validates `Permit`, message schema, `--scope-key` narrowing, queue depth, and disk margin before inserting into `signals` (`exit 2` + `denied` journal row on failure). Dispatcher re-verifies `Permit` and `precondition` asynchronously before executing the turn.
+
+1. Atomically claim highest-priority ready `Signal` (`CONTROL > OPS > WORK`, `deliver_at <= dispatch_now`, with anti-starvation aging). Verify `Permit` (`revoked_at IS NULL`, `paused_until IS NULL OR <= dispatch_now`, `turn_budget > 0`, `expires_at > dispatch_now`, `scope_key` match, `taint` check) and optional `expected_epoch`/`view_fence` CAS. Pre-debit 1 budget unit.
+2. Hydrate `cells` JSON + execute `prefetch[]` `View`s (enforce `max_prefetch_bytes`). Set `ctx.ts = max(host_now, cell.last_ts)`.
+3. Spawn pure subprocess (`stdin → stdout`, `stderr` logs), `SIGKILL` on `timeout_ms`, enforce `max_call_egress_bytes` (5 MB).
+4. Validate output schemas & rights → single `BEGIN IMMEDIATE` commits `Mutate`/`Send`/`Cancel`/`Io`/`Fail` + `journal` row.
+
+**Concurrency, Workers & Crash Recovery:** Partition lock set (≤ 1 leased turn per `(cell_type, scope_key, partition_key)`). `max(1, max_workers - 1)` for `WORK`, 1 reserved for `CONTROL`/`OPS` (default 8, min 2). **Cold process per turn. Zero warm pools.** `5%` free-disk margin rejects `WORK` (`exit 2: E_DISK_MARGIN`) before starving `CONTROL`/`OPS`. Graceful `SIGTERM` drains active turns and releases `leased` rows immediately. On crash (`SIGKILL` recovery), sweeper reclaims `signals` with `leased_until < now` (`queued` if `attempts < max_attempts`, else `dlq`/`quarantined`) and `io_outbox` `in_flight` rows past `lease_ttl_ms` (`pending` if `idempotent`, `ambiguous` if `at_most_once`).
+
+### 2.6 Failure, Settlement & Fault Attribution
+
+| Terminal Signal Settlement | Trigger |
+|---|---|
+| `committed` | Effects committed atomically |
+| `cancelled` | `Cancel` effect, `cancel_signal`, or shutdown cancel |
+| `cancelled_revoked` | `Permit.revoked_at` set before dispatch |
+| `expired` | `migrate` invalidated stale precondition or TTL expired |
+| `dlq` | `Fail(terminal_reason)` (always overrides `on_max_attempts`), or retries exhausted with `on_max_attempts: dlq` |
+| `ambiguous` | `at_most_once` `Io` HTTP call expired or failed post-egress with unknown remote state |
+
+**Fault Attribution & Quarantine:**
+- `engine_fault` (hydration/prefetch/txn lock breach) → `diagnostic.culprit = engine`, pauses worker dispatch.
+- `cell_fault` (handler crash/invalid output/retries exhausted with `on_max_attempts: pause`) → sets `cells.status = 'quarantined'` (`diagnostic.culprit = cell`), preserves queued mailbox without dropping to DLQ.
+- **Thrash Circuit-Breaker (Governance):** `5` identical denials on `(permit_id, target, domain)` deducts penalty budget from `root_id` and sets `permits.paused_until` (`exit 2: E_THRASH_COOLDOWN`).
+
+### 2.7 Migrate & OCC
+
+- `migrate(vN → vN+1)` bumps `schema_ver`. Pure `upcastState` and `upcastSignal` upgrade stored `cells` and queued `Signal`s atomically during `apply`. Pending approval `Signal`s with stale `expected_epoch` or `view_fence` settle as `expired` (`E_CAS_DRIFT`).
+- **Forward-only recovery:** Rollback = re-apply prior `bundle_sha256` or `data restore <snap_id>`.
+- **OCC Fence (`expected_epoch` + `view_fence`):** Checked at Pre-Turn Gate. Drift fails with `exit 2: E_STALE_FENCE`; never mutates stale facts.
+- `apply` checks `base_bundle_sha` CAS (`v1` = CAS only; `v2` adds `edit_locks`).
+
+### 2.8 Host `Io` Driver (Declarative HTTP(S) Egress & Webhook Ingress)
+
+*(Shipped in `v1`—no separate JS/TS bridge runtime. `Cell`s shape payloads purely; Host `Io` executes HTTP(S).)*
+
+- **`resources/<id>/resource.json`:** Declares explicit `egress_hosts[]`, `vault_refs[]`, `base_url`, `auth` (`bearer | basic | hmac`), `operations.<op>.delivery` (`idempotent | at_most_once`), `rate_limit` (`calls_per_min`, `calls_per_month`—zero currency units), `sim` mode (`sandbox | mock | dry-run | prod-only` + `cassettes/*.jsonl`), and optional `webhook` (`signature_header`, `hmac_sha256 | rfc_standard | ed25519`, `tolerance_seconds`, `target`, `scope_key`, `permit_id` stamped `taint: untrusted`).
+- **Request & Wire-Edge Security:** `Io.request` supplies a relative `path` joined strictly to `base_url` (host overrides rejected unless in `egress_hosts[]`), optional `query`/`headers`/`body`/`blob_ref`. Execution follows: `1. Call quota & turn_budget check → 2. Rate bucket + SSRF/payload check → 3. Host Vault secret attach → 4. Hardened fetch (redirect: manual; block raw IPs/RFC1918/link-local) + budget debit → 5. Reconcile headers & scrub raw secrets (exit 5 on leak)`.
+- **Idempotency, Replies & `429`:** `at_most_once` operations persist `io_outbox.idempotency_key` in `capcli.db` *before* dispatch; failed/timed-out `at_most_once` calls settle `ambiguous` (never auto-retried). `idempotent` failures retry up to `max_attempts`, then emit a structured error `Signal` to `reply_to` (or mark `io_outbox.status = 'failed'`). `429 Retry-After` updates `deliver_at = now + retry_after` without burning `attempts`.
+- **Webhook HTTP Edge (`up`):** Returns standard HTTP responses (`202` accepted, `401` invalid signature/timestamp replay, `413` over `max_webhook_payload_bytes`, `429` queue full)—never CLI JSON envelopes.
+- **Explore Mode:** `capcli emit io.<resource_id>.<op> <json> --corr <id>` executes direct `Io` calls in `sim`/`dev` and logs to `journal` (`prod` mutations gated by `Permit` / `pending_applies`).
+
+### 2.9 Snapshots, Backup & Restore
+
+- **`backup <dir>` / Pre-Apply Snapshot:** Every `apply` takes an automatic hot `VACUUM INTO .capcli/private/snapshots/snap_apply_<ts>_<sha>.db` (atomic DB + SQLite `blobs`). `data restore <snap_id>` restores atomically.
+- **`data export --scrubbed` & `import` *(v2)*:** `VACUUM INTO` + `synthesize_pii()` + stripped `permits` + `world.manifest.json` (`world_sha256`, `bundle_sha256`, `clock_watermark`). `import` checks `world_sha256`, `clock_watermark <= host_now + skew_max`, and `identity_path_mismatch` (`exit 3`).
+
+---
+
+## 3. Canonical Repository Layout & Workspaces
+
+```text
+workspace/
+├── system.manifest                  # capcli_version pin, env pin, Vault backend (env | vault_cmd | host store), scale caps
+├── SKILL.md                         # GENERATED by Surface CLI (`verify --surface` checks drift)
+├── lib/                             # Pure stateless helpers (AST purity + LOC ceiling enforced)
+├── cells/
+│   ├── <cell_id>.ts|.py             # Single-file Cell (manifest + handle)
+│   └── <cell_id>/                   # Or flat Directory Cell (NEVER nested sub-cells)
+│       ├── cell.manifest            # concurrency, lifecycle, retired?, indexes[], prefetch[],
+│       │                            #   messages, subscribes[], required_rights[], turn_budget_ceiling
+│       ├── src/                     # Pure handlers + schemas (@pii/@secret tags)
+│       └── fixtures/                # Unit + regression traces (golden: true markers)
+├── resources/<resource_id>/         # Declarative HTTP(S) Io specs + sim mocks
+│   ├── resource.json                # egress_hosts, vault_refs, auth, operations, rate_limit, webhook, sim
+│   ├── openapi.lock.json            # Optional trimmed OpenAPI 3.0/3.1 lock (--ops subset)
+│   └── cassettes/*.jsonl            # Sim mock recordings
+├── views/
+│   ├── overview.sql                 # Default: active cells/io/dlq, stale targets (:scope_key bound)
+│   ├── subsequences.sql             # Default: recurring corr_id patterns (≥2 steps, ≥3 runs, LIMIT 10)
+│   ├── diagnostic_trace.sql         # Default forensic causal walk
+│   ├── primitive_failures.sql       # Default DLQ/error grouping
+│   ├── primitive_cost.sql           # Default p95 + budget per target
+│   └── <view_id>.sql                # Custom typed params, :scope_key bind, LIMIT, keyset
+├── scenarios/*.e2e.json             # E2E tests (advance_clock_ms, mock_io, faults)
+└── .capcli/                         # HOST-OWNED
+    ├── private/                     # 0700 capcli:capcli (NEVER readable by agent): capcli.db, keys/, snapshots/
+    └── public/                      # 0755 capcli:capcli (RO to agent): bundles/<bundle_sha256>/, sdk/
+```
+
+**`--scope <cell_id>` Working Slice (Surface/Tooling):** Exposes target `Cell` + `lib/` RW and materializes peer `Cell`s as RO contract stubs from `registry.json`; `verify --scope <cell_id>` rejects cross-cell edits outside the slice.
+
+---
+
+## 4. Unified Control Surface (`CLI` in `v1`; `MCP` Wrapper in `v2`)
+
+### 4.1 Envelope & Human Rendering
+
+```json
+{
+  "exit_code": 0,
+  "state_modified": true,
+  "data": {},
+  "diagnostic": { "code": "...", "domain": "...", "culprit": "engine|cell|caller", "remedy": "...", "measured": 0, "ceiling": 0 },
+  "affordances": [{ "rel": "...", "command": "...", "intent": "...", "risk": "..." }]
+}
+```
+
+- `exit_code` and `state_modified` are **derived** from execution outcome, never stored independently.
+- **Affordances:** Present on `exit 0` only; includes `risk`; absence alters no exit or payload byte.
+- **Client Attention (Surface-Local):** CLI tracks per-session `attention_cursors` in local client state (`.capcli/client_cursors.json`), never in `capcli.db`; omitted from output when zero unacked alerts exist.
+- **KV-Cache-Stable Ordering:** Deterministic field order across `--json` envelopes (stable prefix; volatile timestamps/cursors at tail).
+- **Budget-Exempt:** `status` / `whoami` costs zero `turn_budget`.
+- **4 Human CLI Archetypes:** `Diagnostic span+caret`, `Unicode tree`, `Aligned receipt`, `Sliced doc`. CLI terminal rendering bans Markdown/ASCII table pipes (`|`).
+
+### 4.2 Exit Codes, Domains & Flags (Closed)
+
+| Exit | Meaning | `state_modified` |
+|---|---|---|
+| `0` | Committed / read succeeded | `true` or `false` |
+| `2` | Policy / permit / contract / param / verify / queue denial (`policy.*`, `verify.*`, `E_QUEUE_FULL`, `E_DISK_MARGIN`) | `false` |
+| `3` | Static refusal (`E_CAS_DRIFT`, `E_SCHEMA_DRIFT`, `E_ENV_MISMATCH`, `E_BANNED_FLAG`; *v2:* `E_LOCK_CONFLICT`, `E_IDENTITY_MISMATCH`) | `false` |
+| `4` | Handler / store / `Io` runtime failure, rolled back (`worker.*`, `io.*`, `E_TXN_TIMEOUT`, `E_PREFETCH_OVERFLOW`) | `false` |
+| `5` | Secret leak in handler output or wire scrubber panic | `false` |
+| `6` | Parked at CLI/Governance gate (`E_APPROVAL_REQUIRED`, `E_MISSING_SECRET`, `E_NEEDS_INPUT`) | `false` |
+
+**Diagnostic Domains & Codes (Closed):**
+- `policy.*` (`E_PERMIT_INVALID`, `E_PERMIT_REVOKED`, `E_BUDGET_EXHAUSTED`, `E_SCOPE_DENIED`, `E_TAINT_REJECTED`, `E_CONTRACT_VIOLATION`, `E_THRASH_COOLDOWN`, `E_STALE_FENCE`)
+- `verify.*` (`E_VERIFY_COMPILE`, `E_VERIFY_AST`, `E_VERIFY_DETERMINISM`, `E_VERIFY_VIEW`, `E_VERIFY_SCENARIO`, `E_VERIFY_RESOURCE`, `E_VERIFY_SCOPE`)
+- `store.*` (`E_TXN_TIMEOUT`, `E_DISK_MARGIN`, `E_PREFETCH_OVERFLOW`, `E_QUEUE_FULL`, `E_SCHEMA_DRIFT`)
+- `worker.*` (`E_WORKER_CRASH`, `E_WORKER_TIMEOUT`, `E_EGRESS_OVERFLOW`, `E_SECRET_LEAK`)
+- `io.*` (`E_IO_UPSTREAM`, `E_IO_SSRF`, `E_IO_RATE_LIMIT`, `E_IO_AMBIGUOUS`, `E_MISSING_SECRET`)
+- `surface.*` (`E_BANNED_FLAG`, `E_NEEDS_INPUT`), `apply.*` (`E_CAS_DRIFT`, `E_ENV_MISMATCH`, `E_APPROVAL_REQUIRED`; *v2:* `E_LOCK_CONFLICT`), *(v2)* `import.*` (`E_IDENTITY_MISMATCH`)
+
+**Banned at parser:** `--force`, `--override-budget`, `--force-prod`, `--verbose` → exit 3 (`E_BANNED_FLAG`).
+
+**13 Universal Flags (Frozen):**
+`--json`, `--permit`, `--scope-key`, `--intent`, `--corr`, `--pick`, `--out`, `--dry-run`, `--confirm`, `--env`, `--quiet`, `--no-color`, `--help`. Per-verb flags (`--scope`, `--recovery`, `--openapi`, etc.) live strictly on their verbs.
+
+### 4.3 Token Cage (Composed)
+
+- L1 (`status` / `whoami` snapshot): ≤ 200 tokens
+- L2 (`status --caps`): ≤ 150 tokens total (`entry ≤ 30`, default `limit 5`)
+- L3 (`inspect`/`query` leaves): ≤ 500 tokens (`{ items, pagination }`)
+- Machine JSON envelope (`--json` / *v2* MCP): ≤ 16 KB (`--pick`/`--out` escape)
+
+### 4.4 Ten Verbs
+
+| Verb | Behavior |
+|---|---|
+| **`init`** | `--lang <ts\|py> [--seed]` initializes `.capcli/{private,public}`, `capcli.db`, `root.key`/`agent.key` + initial root `Permit` (`scope_key: '*'`), `SKILL.md`, `lib/`, default `views/`, `sdk/` (`--seed` creates starter example `Cell` + `View` + scenario). Also `init worktree --scope <cell>`, `init scaffold <cell\|view\|scenario>`, and `init resource <id> --openapi <url\|file> --ops <list> [--sync]`. |
+| **`status`** | ≤ 200-token `whoami` + health (`principal`, `taint`, `scope_key`, `turn_budget`, `tightest_constraint`, `can_invoke_now`, `blocking_reasons[]`), `--caps`, `--scope <cell>`, `--drift` (workspace/DB drift summary), `--receipt` (aligned receipt of last turn), `--watch` (TTY live refresh). Budget-exempt. |
+| **`inspect <target>`** | Executes built-in `View`s bound to `:scope_key` over `<cell>`, `<cell>:<key>`, `<corr>`, `dlq`, `quarantined`, `pending_applies`, `resource:<id>`, `view:<id>`. |
+| **`query <view> [json]`** | Validates params (`exit 2`), runs `views/*.sql` with `:scope_key` + keyset `LIMIT`, returns provenance (`view_sha256`, `read_epoch`). |
+| **`emit <target> <json>`** | Enqueues `Signal` (`--intent` required for `agent` mutations; `--dedup-key` for cross-call dedup; `--expected-epoch` / `--view-fence` for CAS; `--wait` settles `corr_id` subtree; `--replay-dlq <signal_id\|--target <t>> --dry-run → --confirm`). Supports `io.<resource_id>.<op>` probes in `sim`/`dev`. |
+| **`verify [<cell>]`** | Offline truth gate (`--contracts-only`, `--scope <cell>`, `--sim`, `--surface`) — see §5. |
+| **`apply [<sha>]`** | Atomic `Bundle` cutover (`--approve <pending_id>`, `--reject <pending_id>`, auto pre-apply DB snapshot) — see §5. |
+| **`permit`** | `list`, `inspect <id>`, `grant`, `revoke --dry-run → --confirm`, `secret set <vault_ref>` (TTY/stdin out-of-band secret provisioning; never touches `journal`). |
+| **`data`** | `backup <dir>`, `restore <snap_id>`, `trace <corr> --to-cell\|--to-scenario`, `repair <cell>` (un-quarantines `cells.status` to `active`), *(v2)* `export --scrubbed`, `import <dir>`, `purge`. |
+| **`up` / `down`** | `up [--env <dev\|sim\|prod>] [--webhook-addr <addr>]` runs dispatcher + `Io` driver + webhook listener + local Unix socket (`SO_PEERCRED`); `down` drains cleanly on `SIGTERM`; `--recovery` enters RO diagnostics; *(v2)* `mcp` stdio wrapper. All agent CLI commands route over the Unix socket when `.capcli/private/` is `0700`. |
+
+### 4.5 Autonomous Agent Protocol (`SKILL.md` — Generated)
+
+1. **Orient:** Check `status` (`can_invoke_now`, `turn_budget`) and `views/overview.sql` before edits.
+2. **Explore Safely:** Run CLI `query` + `emit io.<resource>.<op> --corr <id>` in `sim` via `init resource --openapi`; halt cleanly (`exit 6`) on `E_MISSING_SECRET` without asking for secrets in chat.
+3. **Contract-First Pure Reducers:** Author `cell.manifest` + schemas + `views/*.sql` + `scenarios` first (`verify --contracts-only`). Keep stateless logic in `lib/` (within LOC ceilings); use SDK `awaitReply()` + scheduled `deliver_at` timeouts for multi-step `Io` sagas.
+4. **Crystallize:** Inspect `views/subsequences.sql`; convert stabilized `corr_id` traces via `data trace <corr> --to-cell` into verified `Cell`s + `golden: true` fixtures.
+5. **Verify & Apply:** Resolve `E_*` diagnostics without deleting `golden: true` fixtures; deploy via `apply`. On `exit 6`, halt and report `pending_id` or `E_MISSING_SECRET`.
+
+---
+
+## 5. Verify, OpenAPI Sync & Apply
+
+### 5.1 Verify (Truth Gate)
+
+**Inputs:** Workspace `Bundle` + temporary `VACUUM INTO` DB snapshot. **100% offline, deterministic, never mutates live DB.**
+
+Stages:
+1. **Compile, Purity & Anti-Spaghetti:** AST bans (dynamic imports, sleep, clock/RNG, sockets, FS, cross-cell imports escaping `cells/<id>/` except `lib/`), `--scope` edit boundary, closed schemas (`additionalProperties: false`), hard ceilings (`≤ 10` message types/Cell, `≤ 400` handler LOC, `≤ 300` LOC/`lib/` file, `≤ 1,500` total `lib/` LOC, `≤ 12` outbound `required_rights`, `max_indexes`, `max_webhook_payload_bytes`), advisory shape lints (`params ≤ 8`, `complexity ≤ 10`), `executed ⊆ declared`.
+2. **Determinism:** Double-run `stdin → stdout` JCS determinism across fresh cold subprocesses.
+3. **Resources & OpenAPI:** Validate `resources/*.json` against `openapi.lock.json`, SSRF host rules, and sim `cassettes/*.jsonl` (in-memory only; secrets never persisted).
+4. **View SQL Proof (`sqlite3_set_authorizer` + `EXPLAIN`):** Denies `OpenWrite`, `ATTACH`, `DROP`, `ALTER`, `load_extension`, `writefile`, `readfile`, multi-statement SQL; enforces `(:scope_key = '*' OR scope_key = :scope_key)` + `LIMIT` + keyset pagination; proves A/B tenant isolation on test fixtures.
+5. **Live Snapshot & Drift:** `upcastState` / `upcastSignal` dry-run against `VACUUM INTO` snapshot + `PRAGMA` drift check + safe `retire` check (on `cell.manifest.retired: true` or cell removal: `0` queued `signals`, `0` `pending` `io_outbox`, `0` surviving inbound edges).
+6. **Scenarios & Reachability:** Executes `scenarios/*.e2e.json` with fault/mock injection; flags unreferenced dead targets/views and near-duplicate `Cell`s (`≥ 0.85` similarity without `supersedes`).
+7. **Anti-Cheating & Surface Conformance:** When an applied bundle exists, diff against `.capcli/public/bundles/<applied_sha>` (forbids silent `golden: true` deletion/edit); `verify --surface` checks `SKILL.md` drift + JSON envelope token cage + zero banned flags.
+
+**Output:** `registry.json` (`bundle_sha256`-addressed) + `bundle_sha256`.
+
+### 5.2 OpenAPI JSON Sync (`init resource`)
+
+- **Build-time only:** Explicitly fetches OpenAPI 3.0/3.1 JSON on `init resource ... [--sync]` (never at runtime or `verify`). Rejects Swagger 2.0, XML, `x-*` extensions, and complex `allOf`/`discriminator` polymorphism.
+- **Mandatory `--ops` (`≤ 20` ops):** Dereferences selected ops only, pins `resources/<id>/openapi.lock.json` + `spec_sha256`.
+- **SSRF-validates source URL and `servers[].url`**, generates `resource.json` + typed `lib/` request/response helpers + sim mock cassettes.
+
+### 5.3 Apply (Atomic Cutover)
+
+**Gate = `change_class × env` matrix (2-outcome closed: `auto` vs `confirm` via `pending_applies`):**
+
+| change_class | dev | sim | prod |
+|---|---|---|---|
+| `tightening` | auto | auto | auto |
+| `additive_test` | auto | auto | auto |
+| `additive_surface` | auto | confirm | confirm |
+| `retire` *(unpinned)* | auto | confirm | confirm |
+| `loosening` | auto | confirm | confirm |
+| `golden_edit` *(incl. golden retire)* | confirm | confirm | confirm |
+
+Artifacts requiring confirmation stage at most **1 row in `pending_applies` per `Bundle` cutover** (`exit 6: E_APPROVAL_REQUIRED`). Every cutover takes an automatic `VACUUM INTO .capcli/private/snapshots/snap_apply_<ts>_<sha>.db` first. `apply --approve <pending_id>` validates `base_bundle_sha` CAS, runs `upcastState`/`upcastSignal`, verifies `VaultRef` presence, rehydrates quarantined `Cell`s (alongside `data repair <cell>`), and swaps the active bundle. `apply --reject <pending_id>` marks the staged bundle `rejected`.
+
+**Replay:** Under **current policy**, not historical. Result-hash comparison. Live `prod` `Io` ops require `--confirm` under a `human` `Permit`.
+
+---
+
+## 6. Frozen Constants & SLO
+
+| Constant | Value |
+|---|---|
+| Primitives | **5** (`Cell`, `Signal`, `Effect`, `Permit`, `View`) + `Journal`, frozen. |
+| Effects | **5** (`Mutate`, `Send`, `Cancel`, `Io`, `Fail`), frozen. |
+| Signal fields | **14**, frozen. |
+| Exit codes | **6**, closed (`0, 2, 3, 4, 5, 6`). |
+| Universal flags | **13**, frozen. |
+| Permit depth | **≤ 1** from root (`root → leaf`). |
+| Budget unit | **1** = 1 `Cell` turn or 1 `Io` HTTP call. |
+| Pending applies cap | `max_pending_applies`: default **3** per `root_id`. |
+| Workers default | **8** (`min 2`, `1` reserved for CONTROL/OPS). |
+| Sustained throughput | **100 turns/s**. |
+| p99 turn latency | **≤ 2 s**. |
+| Execution & Retry bounds | `timeout_ms` default **10,000 ms**; `lease_ttl_ms` default **30,000 ms**; `max_attempts` default **3**; `max_prefetch_bytes` default **1 MB**; `max_call_egress_bytes` **5 MB**. |
+| Write-txn lock ceiling | **≤ 50 ms**; WAL checkpoint target **< 100 MB**. |
+| DLQ & GC | DLQ: **1,000 items / 30 days / FIFO**; `tombstone_grace_ms`: **24h**; `dedup_ttl_ms`: **7d**; `blobs`: **10 MB** max upload / **300,000 ms** GC grace. |
+| Code / Schema ceilings | ≤ 10 msg types/Cell; ≤ 400 handler LOC; ≤ 300 LOC/`lib/` file; ≤ 1,500 total `lib/` LOC; ≤ 12 outbound rights; `max_indexes` default **8**/Cell; `max_webhook_payload_bytes` default **1 MB**. |
+| Thrash cutoff | **5** identical denials. |
+| Token cage | 200 / 150 / 500 / 16 KB. |
+
+---
+
+## 7. Delivery Boundary
+
+### Day-1 (`v1` Cohesive Core)
+- Single-writer SQLite Engine (`.capcli/private/capcli.db` `0700`, WAL + checkpoint guard, atomic `RETURNING *` claim, 50 ms txn ceiling, partition locks, priority + aging, `dedup_keys`, SQLite `blobs` + refcount GC, `journal` in-txn, `VACUUM INTO` pre-apply snapshots + `--recovery`).
+- Cold `stdin → stdout` JSON subprocess worker (`stderr` logs, outer host confinement, AST purity + double-run determinism, SDK JCS + clock/RNG bans, `HMAC` `ctx.uuid`).
+- Single JSON `Cell` storage + manifest expression indexes; SDK `awaitReply()` + `deliver_at` + `Cancel` + `expected_epoch`/`view_fence` CAS.
+- Unified `Permit` (`human | agent | system`, `rights[]`, `scope_key`, `taint`, `turn_budget`, `paused_until`, `revoked_at`).
+- Unified `Io` HTTP(S) driver + declarative `resources/*.json` + OpenAPI lock import + sim cassettes + webhook ingress (`taint: untrusted`).
+- Unified `View` engine (`sqlite3_set_authorizer` read-only proof + mandatory `:scope_key` bind + `{ items, pagination }`).
+- 10-verb `capcli` CLI (`--json` envelope, 4 human renderers, local `attention_cursors`, `whoami` snapshot, `--scope` slices, `verify`, `pending_applies` `apply`, `SKILL.md` generator, default `views/`, `data trace --to-cell|--to-scenario`).
+
+### Deferred to `v2`
+- MCP stdio server wrapper over CLI JSON envelope (CLI `--json` suffices in `v1`).
+- SSH `--env` remote governance.
+- `data export --scrubbed` / `import` / GDPR `purge`.
+- `edit_locks` (`v1` = `base_bundle_sha` CAS).
+- Scheduled `Cron` triggers (`max_catchup_fires: 1`, `dead_schedule_disable: true`).
+
+---
+
+## 8. Definitions (Closed, Lint-Enforced)
+
+| Term | Definition |
+|---|---|
+| `ambiguous` | Terminal settlement for `at_most_once` `Io` requests that expired or failed post-egress with unknown upstream state. |
+| `Bundle` | Immutable artifact set (`lib`, `cells`, `resources`, `views`, `system.manifest`, OpenAPI locks) in `.capcli/public/bundles/<bundle_sha256>/`. |
+| `change_class` | Enum: `additive_test \| additive_surface \| tightening \| loosening \| golden_edit \| retire`. |
+| `clock_watermark` | `max(ctx.ts)` across `cells` at export *(v2)*. |
+| `golden fixture` | Fixture marked `golden: true`; `verify` blocks deletion or silent edits without `apply` confirmation. |
+| `identity_path_mismatch` | Import rejection when source world identity ≠ target *(v2, exit 3)*. |
+| `intent` | Non-empty audit string (`≤ 120` chars) required on mutating `agent` CLI `emit`s; recorded in `journal.actor_meta_json`. |
+| `OpenAPI Lock` | Trimmed OpenAPI 3.0/3.1 JSON subset (`≤ 20` ops) in `resources/<id>/openapi.lock.json`. |
+| `principal` | `Permit` identity class: `human \| agent \| system`. |
+| `read_epoch` | `max(state_epoch)` across `cells` rows scanned by a `View`; `stale_snapshot` warns if `< current state_epoch`. |
+| `scope_key` | Indexed tenant/isolation partition key bound uniformly across `cells`, `signals`, `io_outbox`, `blob_refs`, `journal`, and `View`s. |
+| `Snapshot` | Atomic `VACUUM INTO` copy of `capcli.db` stored in `.capcli/private/snapshots/`. |
+| `taint` | Trust provenance on `Permit` (`clean \| untrusted`). `untrusted` blocks `require_clean` targets until sanitized by a `clean` principal. |
+| `triggered_by_skill` | Optional Surface attribution tag (`[a-z0-9-]`, `≤ 64` chars, `on_invalid: strip_and_warn`); never grants authority. |
+| `turn_budget` | Shared credit pool on `root_id` (`1 unit = 1 Cell turn or 1 Io request`). |
+| `upcastSignal` | Optional pure function exported by a `Cell` to upgrade queued `Signal` payloads across `schema_ver` migrations during `apply`. |
+| `upcastState` | Optional pure function exported by a `Cell` to upgrade persisted `cells.json_state` rows across `schema_ver` migrations during `apply`. |
+| `VaultRef` | Symbolic secret identifier (`vault://<name>`) resolved strictly in host memory by the `Io` driver; secret bytes never enter `capcli.db` or worker `stdin`. |
+| `view_fence` | Optimistic precondition `(view_id, params, expected_hash)` verified atomically at Pre-Turn Gate. |
+| `Working Slice` | Dev-tooling slice (`--scope <cell>`) exposing target `Cell` + `lib/` RW and peer `Cell`s as RO `registry.json` stubs. |
+
+---
+
+*End of specification.*
