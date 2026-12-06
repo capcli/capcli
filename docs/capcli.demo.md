@@ -188,6 +188,13 @@ export default resource('stripe')
     toleranceSeconds: 300,
     target: 'escrow_order.stripe_webhook_captured',
     scopeKeyFrom: '$.data.object.metadata.scope_key',
+    partitionKeyFrom: '$.data.object.metadata.order_id',
+    payloadMap: {
+      order_id: '$.data.object.metadata.order_id',
+      psp_intent_id: '$.data.object.id',
+      captured_cents: '$.data.object.amount_received',
+      webhook_ts: '$.created',
+    },
     permitId: 'perm_stripe_webhook',
   })
   .sim({
@@ -401,7 +408,12 @@ export const { manifest, handle, fixtures } = cell('notify')
       requireClean: true,
     },
     slack_ack: {
-      schema: s.object({ ok: s.boolean(), ts: s.string().optional() }),
+      schema: s.object({
+        ok: s.boolean(),
+        data: s.object({ ok: s.boolean(), ts: s.string().optional() }).optional(),
+        error_code: s.string().optional(),
+        http_status: s.int().optional(),
+      }),
       requireClean: true,
     },
   })
@@ -416,7 +428,7 @@ export const { manifest, handle, fixtures } = cell('notify')
     ];
   })
   .on('slack_ack', ({ payload, ctx }) => {
-    if (!payload.ok) return [ctx.fail('slack_post_failed')];
+    if (!payload.ok || !payload.data?.ok) return [ctx.fail(payload.error_code ?? 'slack_post_failed')];
     return [];
   })
   .fixtures((f) => [
@@ -443,6 +455,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
   .doc('Durable multi-step escrow order saga with human high-value gate')
   .partitioned('order_id', 'ephemeral', 90 * 86_400_000)
   .limits({ turnBudget: 14, wireBytes: 262_144, onMaxAttempts: 'pause' })
+  .schemaVer(2)
   .state(
     s.object({
       status: s
@@ -520,8 +533,9 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
     stripe_intent_ready: {
       schema: s.object({
         ok: s.boolean(),
-        id: s.string().optional(),
+        data: s.object({ id: s.string(), client_secret: s.string().secret() }).optional(),
         error_code: s.string().optional(),
+        http_status: s.int().optional(),
       }),
       requireClean: true,
       transitions: [
@@ -544,7 +558,12 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       ],
     },
     stripe_captured: {
-      schema: s.object({ ok: s.boolean(), id: s.string().optional(), status: s.string().optional() }),
+      schema: s.object({
+        ok: s.boolean(),
+        data: s.object({ id: s.string(), status: s.string() }).optional(),
+        error_code: s.string().optional(),
+        http_status: s.int().optional(),
+      }),
       requireClean: true,
       transitions: [
         ['reserved', 'captured'],
@@ -553,12 +572,23 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
     },
     stripe_webhook_captured: {
       schema: s.object({
+        order_id: s.string(),
         psp_intent_id: s.string(),
         captured_cents: s.int(),
         webhook_ts: s.int(),
       }),
       requireClean: false,
       transitions: [['reserved', 'captured']],
+    },
+    stripe_refunded: {
+      schema: s.object({
+        ok: s.boolean(),
+        data: s.object({ id: s.string(), status: s.string() }).optional(),
+        error_code: s.string().optional(),
+        http_status: s.int().optional(),
+      }),
+      requireClean: true,
+      transitions: [],
     },
     saga_timeout: {
       schema: s.object({ phase: s.enum(['reserve', 'intent', 'approval', 'capture']) }),
@@ -612,8 +642,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
             replyTo: ctx.self('ledger_reserved'),
             cancelKey: timeoutKey,
             precondition: {
-              expectedEpoch: ctx.epoch,
-              viewFence: ['buyer_risk_profile', { account_id: payload.buyer_account_id }, views.risk.view_sha256],
+              viewFence: ['buyer_risk_profile', { account_id: payload.buyer_account_id }, views.risk.result_sha256],
             },
           }
         ),
@@ -650,14 +679,14 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
     'stripe_intent_ready',
     {
       prefetch: {
-        risk: ['buyer_risk_profile', (_p, scope) => ({ scope_key: scope, account_id: '*' })],
+        risk: ['buyer_risk_profile', (_p, scope, state) => ({ scope_key: scope, account_id: state?.buyer.account_id ?? '*' })],
       },
     },
     ({ state, payload, views, ctx }) => {
       if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
       const cancelPrev = state.pending_timeout_key ? [ctx.cancel(state.pending_timeout_key)] : [];
 
-      if (!payload.ok || !payload.id) {
+      if (!payload.ok || !payload.data?.id) {
         return [
           ...cancelPrev,
           ctx.mutate({ ...state, status: 'failed', pending_timeout_key: null }),
@@ -665,11 +694,9 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         ];
       }
 
-      const escrow = { ...state.escrow, psp_intent_id: payload.id };
+      const escrow = { ...state.escrow, psp_intent_id: payload.data.id };
       const highValue = escrow.gross_cents >= 100_000;
-      const flagged = views.risk.items.some(
-        (r) => r.account_id === state.buyer.account_id && r.manual_review === 1
-      );
+      const flagged = views.risk.items[0]?.manual_review === 1;
 
       if (highValue || flagged) {
         const gateId = ctx.uuid();
@@ -701,7 +728,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         ...cancelPrev,
         ctx.mutate({ ...state, escrow, pending_timeout_key: captureKey }),
         ...awaitReply(ctx, {
-          io: ['stripe', 'capture', { id: payload.id, amount_to_capture: escrow.gross_cents }],
+          io: ['stripe', 'capture', { id: payload.data.id, amount_to_capture: escrow.gross_cents }],
           replyTo: ctx.self('stripe_captured'),
           cancelKey: captureKey,
           timeoutMs: 20_000,
@@ -754,7 +781,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
     if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
     const cancelPrev = state.pending_timeout_key ? [ctx.cancel(state.pending_timeout_key)] : [];
 
-    if (!payload.ok || payload.status !== 'succeeded') {
+    if (!payload.ok || payload.data?.status !== 'succeeded') {
       return [
         ...cancelPrev,
         ctx.mutate({ ...state, status: 'failed', pending_timeout_key: null }),
@@ -802,6 +829,10 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       ctx.send('ledger.commit', { order_id: ctx.partitionKey, settled_cents: payload.captured_cents }),
     ];
   })
+  .on('stripe_refunded', ({ payload, ctx }) => {
+    if (!payload.ok) return [ctx.fail(payload.error_code ?? 'stripe_refund_failed')];
+    return [];
+  })
   .on('saga_timeout', ({ state, payload, ctx }) => {
     if (!state || state.status === 'captured' || state.status === 'failed') return [];
     return [
@@ -816,7 +847,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       ctx.cancelCorr(ctx.corrId),
       ctx.mutate({ ...state, status: 'disputed', approval_gate: null, pending_timeout_key: null }),
       ...(state.escrow.psp_intent_id
-        ? [ctx.io('stripe', 'refund', { payment_intent: state.escrow.psp_intent_id }, ctx.self('saga_timeout'))]
+        ? [ctx.io('stripe', 'refund', { payment_intent: state.escrow.psp_intent_id }, ctx.self('stripe_refunded'))]
         : []),
       ctx.send('ledger.release', { order_id: ctx.partitionKey }),
     ];
@@ -870,8 +901,8 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         meta: { last_corr_id: 'corr_1' },
       },
       message: 'stripe_intent_ready',
-      payload: { ok: true, id: 'pi_999' },
-      prefetched: { risk: { items: [], view_sha256: 'sha_v1' } },
+      payload: { ok: true, data: { id: 'pi_999', client_secret: 'sk_test_999' } },
+      prefetched: { risk: { items: [], view_sha256: 'sha_v1', result_sha256: 'res_v1' } },
       expectEffects: [
         { kind: 'Cancel' },
         { kind: 'Mutate' },
@@ -905,8 +936,8 @@ export default scenario('escrow_lifecycle_full')
     });
 
     // 2. Low-value checkout auto-captures end-to-end
-    t.mockIo('stripe', 'create_intent', { ok: true, id: 'pi_low_1' });
-    t.mockIo('stripe', 'capture', { ok: true, id: 'pi_low_1', status: 'succeeded' });
+    t.mockIo('stripe', 'create_intent', { id: 'pi_low_1', client_secret: 'sk_test_low' });
+    t.mockIo('stripe', 'capture', { id: 'pi_low_1', status: 'succeeded' });
     t.mockIo('slack', 'post_message', { ok: true, ts: '1700000000.1' });
 
     t.emit('escrow_order:ord_low.checkout_submitted', {
@@ -924,7 +955,7 @@ export default scenario('escrow_lifecycle_full')
     t.assertCell('ledger', 'ord_low', (s) => s?.status === 'committed' && s.amount_cents === 25_000);
 
     // 3. High-value checkout parks at approval gate and fails cleanly on 24h timeout
-    t.mockIo('stripe', 'create_intent', { ok: true, id: 'pi_high_1' });
+    t.mockIo('stripe', 'create_intent', { id: 'pi_high_1', client_secret: 'sk_test_high' });
     t.emit('escrow_order:ord_high.checkout_submitted', {
       order_id: 'ord_high',
       buyer_account_id: 'acct_1',
@@ -984,6 +1015,7 @@ export default scenario('escrow_lifecycle_full')
         "steward_approved": [["awaiting_approval", "reserved"], ["awaiting_approval", "failed"]],
         "stripe_captured": [["reserved", "captured"], ["reserved", "failed"]],
         "stripe_webhook_captured": [["reserved", "captured"]],
+        "stripe_refunded": [],
         "saga_timeout": [["awaiting_payment", "failed"], ["reserved", "failed"], ["awaiting_approval", "failed"]]
       }
     }
@@ -1003,6 +1035,8 @@ declare module '@capcli/contracts' {
     'ledger.release': { order_id: string };
     'notify.dispatch': { account_id: string; kind: string; gate_id?: string; expected_epoch?: number };
     'escrow_order.ledger_reserved': { hold_id: string; ok: boolean };
+    'escrow_order.stripe_webhook_captured': { order_id: string; psp_intent_id: string; captured_cents: number; webhook_ts: number };
+    'escrow_order.stripe_refunded': { ok: boolean; data?: { id: string; status: string }; error_code?: string; http_status?: number };
     // ... all remaining Cell contracts
   }
   export interface IoOperations {
@@ -1041,11 +1075,12 @@ printf 'whsec_xxx'   | capcli permit secret set vault://stripe_whsec
 printf 'xoxb_xxx'    | capcli permit secret set vault://slack_bot_token
 
 # 3. Grant attenuated Permit to autonomous agent scoped strictly to tenant_acme
+#    Includes downstream saga rights; deliberately omits `approve:escrow.high_value` and `io:stripe.refund`
 capcli permit grant \
   --principal agent \
   --scope-key tenant_acme \
   --budget 500 \
-  --rights "send:escrow_order.*,send:buyer_profile.*,io:stripe.*,view:overview,view:subsequences,view:buyer_risk_profile" \
+  --rights "send:escrow_order.*,send:buyer_profile.*,send:ledger.reserve,send:ledger.commit,send:ledger.release,send:notify.dispatch,io:stripe.create_intent,io:stripe.capture,io:slack.post_message,secret:vault://stripe_sk,secret:vault://slack_bot_token,view:overview,view:subsequences,view:buyer_risk_profile" \
   --json
 ```
 
@@ -1055,6 +1090,7 @@ capcli permit grant \
   "state_modified": true,
   "data": {
     "permit_id": "perm_agt_81f2",
+    "token": "cap_agt_9e4c_one_time_secret",
     "root_id": "perm_root_01",
     "principal": "agent",
     "taint": "clean",
@@ -1064,7 +1100,7 @@ capcli permit grant \
   "affordances": [
     {
       "rel": "status",
-      "command": "capcli status --permit perm_agt_81f2",
+      "command": "capcli status",
       "intent": "Verify active capability constraints",
       "risk": "none"
     }
@@ -1078,8 +1114,9 @@ capcli permit grant \
 # 4. Start dispatcher, Io driver, webhook server, and .capcli/public/capcli.sock
 capcli up --env sim --webhook-addr 127.0.0.1:8080
 
-# 5. Agent orients (budget-exempt, ≤ 200 tokens, routed via Unix socket)
-capcli status --permit perm_agt_81f2 --json
+# 5. Agent exports one-time token and orients (budget-exempt, ≤ 200 tokens, routed via Unix socket)
+export AGENT_TOKEN="cap_agt_9e4c_one_time_secret"
+capcli status --permit "$AGENT_TOKEN" --json
 ```
 
 ```json
@@ -1106,7 +1143,7 @@ capcli status --permit perm_agt_81f2 --json
 # 6. Explore Io probe in sim mode before writing Cells
 capcli init resource stripe --openapi https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json --ops create_intent,capture,refund --sync
 capcli emit io.stripe.create_intent '{"amount":150000,"currency":"USD"}' \
-  --permit perm_agt_81f2 --scope-key tenant_acme --corr corr_probe_1 --intent "probe stripe intent"
+  --permit "$AGENT_TOKEN" --scope-key tenant_acme --corr corr_probe_1 --intent "probe stripe intent"
 
 # 7. Inspect recurring corr_id patterns and crystallize into Cell / Scenario
 capcli query subsequences --scope-key tenant_acme
@@ -1136,7 +1173,7 @@ verify  bundle=9f4c1a8d2e77
 
 ```bash
 # 9. Agent attempts apply after editing golden fixture / loosening schema in sim -> parks at exit 6
-capcli apply --permit perm_agt_81f2 --env sim --json
+capcli apply --permit "$AGENT_TOKEN" --env sim --json
 ```
 
 ```json
@@ -1179,7 +1216,7 @@ capcli emit escrow_order:ord_900.checkout_submitted '{
   "gross_cents":150000,
   "merchants":[{"merchant_id":"m_1","bps":10000}],
   "invoice_pdf_blob":null
-}' --permit perm_agt_81f2 --scope-key tenant_acme --corr corr_ord_900 --intent "submit high value checkout" --wait
+}' --permit "$AGENT_TOKEN" --scope-key tenant_acme --corr corr_ord_900 --intent "submit high value checkout" --wait
 
 # 12. Inspect causal Unicode tree (zero `|` table pipes)
 capcli inspect corr_ord_900 --scope-key tenant_acme
@@ -1204,7 +1241,7 @@ capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"a4f9","decision":
 
 # 14. Agent tries spoofing steward approval without `approve:escrow.high_value` -> exit 2
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"a4f9","decision":"approve"}' \
-  --permit perm_agt_81f2 --scope-key tenant_acme --intent "bypass approval" --json
+  --permit "$AGENT_TOKEN" --scope-key tenant_acme --intent "bypass approval" --json
 # -> exit_code: 2, diagnostic.code: "E_CONTRACT_VIOLATION"
 # (5 consecutive identical denials deduct penalty budget & trip E_THRASH_COOLDOWN)
 
