@@ -824,6 +824,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
   })
   .on('stripe_webhook_captured', ({ state, payload, ctx }) => {
     if (!state?.escrow) return [ctx.fail('orphan_webhook')];
+    if (state.status !== 'reserved') return [ctx.fail('invalid_webhook_state')];
     const webhookMs = payload.webhook_ts * 1000;
     if (
       ctx.taint === 'untrusted' &&
@@ -1122,6 +1123,15 @@ capcli permit grant \
   --budget 500 \
   --rights "send:escrow_order.*,send:buyer_profile.*,send:ledger.reserve,send:ledger.commit,send:ledger.release,send:notify.dispatch,io:stripe.create_intent,io:stripe.capture,io:slack.post_message,secret:vault://stripe_sk,secret:vault://slack_bot_token,view:overview,view:subsequences,view:buyer_risk_profile" \
   --json
+
+# 3b. Grant narrow untrusted system Permit for Stripe webhook ingress across tenants
+capcli permit grant \
+  --id perm_stripe_webhook \
+  --principal system \
+  --taint untrusted \
+  --scope-key '*' \
+  --rights "send:escrow_order.stripe_webhook_captured" \
+  --json
 ```
 
 ```json
@@ -1301,14 +1311,14 @@ capcli query buyer_risk_profile '{"account_id":"*","limit":10}' --scope-key tena
 # 17b. Headless pipe emits compact π_sync frame with budget & field projection (2 rows exist: acct_1, acct_2; CAS = view-local view_cas)
 capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme --fields blocked,tier --budget 60 | cat
 # -> @k7m2p9x1/m3b8x2v9:v14~f4a8,cacct_1
-# -> + acct_1 blocked=false tier="vip"
+# -> + acct_1 blocked=0 tier="vip"
 # -> ... 1/2 >acct_1
 
-# 17c. Cross-cell hidden-target --view-fence (resolves buyer_account_id via s.ref('buyer_profile') -> acct_9 > cacct_1) rejected at Admission Gate (0 budget spent, exit 2)
+# 17c. Cross-cell hidden-target --view-fence (requires full token; resolves buyer_account_id via s.ref('buyer_profile') -> acct_9 > cacct_1) rejected at Admission Gate (0 budget spent, exit 2)
 capcli emit escrow_order:ord_999.checkout_submitted '{"order_id":"ord_999","buyer_account_id":"acct_9",...}' \
   --permit "$AGENT_TOKEN" --scope-key tenant_acme --intent "submit unseen account" \
   --view-fence k7m2p9x1/m3b8x2v9:v14~f4a8,cacct_1 --json
-# -> exit_code: 2, diagnostic.code: "E_STALE_FENCE" (acct_9 outside ViewSig cacct_1, or masked manual_review missing from @fence-cols)
+# -> exit_code: 2, diagnostic.code: "E_FIELD_MASKED" (manual_review missing from @fence-cols f4a8; if present, acct_9 > cacct_1 triggers E_HIDDEN_TARGET)
 
 # 17d. Poll unchanged view after @volatile write on buyer_profile bumps view_cas v14 -> v15 (2 tokens; unrelated escrow_order writes emit `=`)
 capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme \
