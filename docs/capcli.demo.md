@@ -1285,22 +1285,26 @@ capcli emit escrow_order:ord_900.checkout_submitted '{
   "invoice_pdf_blob":"'"$BLOB_REF"'"
 }' --permit "$AGENT_TOKEN" --scope-key tenant_acme --corr corr_ord_900 --intent "submit high value checkout" --wait
 
-# 12. Inspect causal Unicode tree (zero `|` table pipes)
+# 12. Inspect causal trace: TTY uses @dyffr/cli native --format human (π_render); piped uses compact π_sync
 capcli inspect corr_ord_900 --scope-key tenant_acme
 ```
 
 ```text
-corr_ord_900  (scope=tenant_acme, turns=6, budget=8)
-  ├─ [1] escrow_order:ord_900.checkout_submitted       committed   epoch=1   18ms
-  │   ├─ [2] ledger:ord_900.reserve                    committed   epoch=1   14ms
-  │   │   └─ [3] escrow_order:ord_900.ledger_reserved  committed   epoch=2   16ms
-  │   │       └─ [io] stripe.create_intent             done        pi_sim_100  22ms
-  │   │           └─ [4] escrow_order:ord_900.stripe_intent_ready  committed  epoch=3  15ms
-  │   │               ├─ [5] topic.escrow_event → notify           committed   8ms
-  │   │               │   └─ [io] slack.post_message             done        ts=1700000000.1  14ms
-  │   │               │       └─ [6] notify.slack_ack          committed   5ms
-  │   │               └─ [queued] escrow_order:ord_900.saga_timeout  deliver_at=+24h
-  └─ status=awaiting_approval  gate_id=a4f9...  expected_epoch=3
+ SEQ  TARGET                               STATUS     EPOCH  DURATION_MS
+ 1    escrow_order:ord_900.checkout_submitted  committed  1      18
+ 2    ledger:ord_900.reserve                   committed  1      14
+ 3    escrow_order:ord_900.ledger_reserved     committed  2      16
+ 4    escrow_order:ord_900.stripe_intent_ready committed  3      15
+ 5    notify.dispatch                          committed  -      8
+ 6    notify.slack_ack                         committed  -      5
+```
+
+```bash
+# Piped headless inspect emits @dyffr compact frame (strips volatile duration_ms)
+capcli inspect corr_ord_900 --scope-key tenant_acme | cat
+# -> @a8f1c3d2/p9q2r4s6:e3
+# -> + 1 target="escrow_order:ord_900.checkout_submitted" status="committed" epoch=1
+# -> ...
 ```
 
 ```bash
@@ -1320,10 +1324,12 @@ capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"a4f9","decision":
 
 # 16. Stale retry on epoch=3 after approval bumped epoch to 5 -> rejected safely
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"a4f9","decision":"approve"}' \
-  --expected-epoch 3 --scope-key tenant_acme --json
-# -> exit_code: 2, diagnostic.code: "E_STALE_FENCE"
+  --expected-epoch 3 --scope-key tenant_acme | cat
+# -> @b4c8e1f0:e5
+# -> ~ ord_900 /status: "awaiting_approval"→"captured"
+# -> exit 2 (stderr: {"diagnostic":{"code":"E_STALE_FENCE"}})
 
-# 17. Query scoped SQL view: JSON envelope vs headless compact delta & ViewSig fence
+# 17. Query scoped SQL view: JSON envelope vs headless compact delta & ViewSig token
 capcli query buyer_risk_profile '{"account_id":"*","limit":10}' --scope-key tenant_acme --json
 
 # 17b. Headless pipe emits compact π_sync frame with budget & field projection (2 rows exist: acct_1, acct_2; CAS = Surface view_cas)
@@ -1332,16 +1338,20 @@ capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme --f
 # -> + acct_1 blocked=0 tier="vip"
 # -> ... 1/2 >acct_1
 
-# 17c. Cross-cell hidden-target --view-fence (requires full token; resolves buyer_account_id via s.ref('buyer_profile') -> acct_9 > cacct_1) rejected at Admission Gate (0 budget spent, exit 2)
+# 17c. Cross-cell hidden-target --if-state (requires full token; resolves buyer_account_id via s.ref('buyer_profile') -> acct_9 > cacct_1) rejected at Admission Gate (0 budget spent, exit 2)
 capcli emit escrow_order:ord_999.checkout_submitted '{"order_id":"ord_999","buyer_account_id":"acct_9",...}' \
   --permit "$AGENT_TOKEN" --scope-key tenant_acme --intent "submit unseen account" \
-  --view-fence @k7m2p9x1/m3b8x2v9:c8d4e1~f4a8,cacct_1 --json
+  --if-state k7m2p9x1/m3b8x2v9:c8d4e1~f4a8,cacct_1 --json
 # -> exit_code: 2, diagnostic.code: "E_FIELD_MASKED" (manual_review missing from @fence-cols f4a8; if present, acct_9 > cacct_1 triggers E_HIDDEN_TARGET)
 
 # 17d. Poll unchanged view after @volatile write on buyer_profile changes Surface view_cas c8d4e1 -> 9a3f02 (2 tokens; unrelated escrow_order writes emit `=`)
 capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme \
-  --since @k7m2p9x1/m3b8x2v9:c8d4e1~f4a8,cacct_1 --fields blocked,tier --budget 60 | cat
+  --since k7m2p9x1/m3b8x2v9:c8d4e1~f4a8,cacct_1 --fields blocked,tier --budget 60 | cat
 # -> =:9a3f02
+
+# 17e. MCP transport (`capcli mcp` via @dyffr/mcp over stdio/HTTP) exposes identical TransportApp with _sync injection & compact frames
+# Request: {"method":"tools/call","params":{"name":"query","arguments":{"view":"buyer_risk_profile","params":{"account_id":"*"},"_sync":{"since":"k7m2p9x1/m3b8x2v9:c8d4e1~f4a8,cacct_1","fields":["blocked","tier"],"budget":60}}}}
+# Result:  {"isError":false,"content":[{"type":"text","text":"=:9a3f02"}],"_meta":{"exit_code":0,"state_modified":false}}
 
 # 18. Quarantine recovery, DLQ replay, backup/restore, O(1) permit revocation, clean drain
 capcli inspect dlq --scope-key tenant_acme
