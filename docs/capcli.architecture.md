@@ -36,7 +36,7 @@ Governance (verify, apply matrix, pending_applies, snapshots, thrash breaker, ex
 Engine     (cells, signals, io_outbox, blobs, permits, views, journal, subprocess runner, capcli.db)
 ```
 
-No layer may import internals of a layer above it. `Engine` holds zero UX cursors, zero prompt copy, and zero build-tooling state. The `capcli` implementation ships as four decoupled Bun workspace packages (`packages/sdk`, `packages/engine`, `packages/governance`, `packages/cli`), compiled into a single `capcli` binary via `bun build --compile`; `packages/sdk` holds zero Engine, FS, network, or `bun:sqlite` imports.
+No layer may import internals of a layer above it. `Engine` holds zero UX cursors, zero prompt copy, and zero build-tooling state. The `capcli` implementation ships as four decoupled Bun workspace packages (`packages/sdk`, `packages/engine`, `packages/governance`, `packages/cli`), compiled into a single `capcli` binary via `bun build --compile`; `packages/sdk` holds zero Engine, FS, network, or `bun:sqlite` imports. Optional headless read-projection framing (`@dyffr/codec`, `@dyffr/viewsig`, `@dyffr/merkle`) executes strictly host-side inside `packages/cli` (`up` RPC server / privileged host CLI under `capcli` UID, never under `agent` UID); `packages/sdk`, `packages/engine`, and `packages/governance` hold zero `dyffr`, `CBOR`, or `BLAKE3` dependencies.
 
 ### Threat Model (Two Isolation Zones)
 
@@ -67,7 +67,7 @@ handle(state, signal, prefetched_views, ctx{ts, uuid(), scope_key, taint, corr_i
 ```
 
 - **Subprocess ABI & Pre-Bundled Execution:** Synchronous handler receives one strict JCS-canonicalized JSON envelope on `stdin`, emits `Effect[]` JSON on `stdout`, and logs to `stderr`. A zero-dependency strict JCS serializer explicitly rejects `undefined`, `NaN`, `Infinity`, `BigInt`, and `-0` (never silently strips or coerces). Workers execute pre-bundled single-file `.js` artifacts emitted by `Bun.build` at `verify`/`apply`—zero runtime TypeScript transpilation, zero `node_modules` resolution, and zero runtime validation or JIT schema compilers (`new Function`/`eval`, `zod`, `typebox`, `ajv`) inside cold workers.
-- **Type-Safe Fluent Chain SDK & Static `s.*` DSL:** TypeScript-only immutable builder (`cell(id).partitioned(...)|stateless()|singleton().limits(...).schemaVer(n).state(s.object(...)).indexes([...]).rights([...]).messages({...}).on(...).subscribes(...).upcastState(...).upcastSignal(...).fixtures(...).build()`) progressively narrows `state`, `ctx.taint`, `ctx.self()`, `ctx.mutate` availability (`never` when `stateless`), and `ctx.send`/`ctx.io` target literals from one definition, exporting `{ manifest, handle, fixtures, upcastState?, upcastSignal? }`. `s.*` (`string`, `int`, `number`, `boolean`, `enum`, `literal`, `array`, `object`, `ref`, `optional`, `nullable`, `.index()`, `.pii()`, `.secret()`, `.doc()`) is a zero-dependency static JSON Schema dictionary + phantom TS type carrier hardcoding `additionalProperties: false` and ontological/privacy metadata (`@pii`, `@secret`, `@ref`, `doc`)—zero runtime parsing in workers; schema validation executes strictly in Host Engine/Governance via zero-codegen JSON Schema evaluation. Compile-time types are non-authoritative ergonomics; `verify` and Engine remain the sole enforcement boundary.
+- **Type-Safe Fluent Chain SDK & Static `s.*` DSL:** TypeScript-only immutable builder (`cell(id).partitioned(...)|stateless()|singleton().limits(...).schemaVer(n).state(s.object(...)).indexes([...]).rights([...]).messages({...}).on(...).subscribes(...).upcastState(...).upcastSignal(...).fixtures(...).build()`) progressively narrows `state`, `ctx.taint`, `ctx.self()`, `ctx.mutate` availability (`never` when `stateless`), and `ctx.send`/`ctx.io` target literals from one definition, exporting `{ manifest, handle, fixtures, upcastState?, upcastSignal? }`. `s.*` (`string`, `int`, `number`, `boolean`, `enum`, `literal`, `array`, `object`, `ref`, `optional`, `nullable`, `.index()`, `.pii()`, `.secret()`, `.volatile()`, `.noise()`, `.doc()`) is a zero-dependency static JSON Schema dictionary + phantom TS type carrier hardcoding `additionalProperties: false` and ontological/privacy/sync metadata (`@pii`, `@secret`, `@volatile`, `@noise`, `@ref`, `doc`)—zero runtime parsing in workers; schema validation executes strictly in Host Engine/Governance via zero-codegen JSON Schema evaluation. Compile-time types are non-authoritative ergonomics; `verify` and Engine remain the sole enforcement boundary.
 - **Cross-Cell "Eden" Contracts:** `verify` emits bundle-scoped `contracts.d.ts` from `registry.json`, `views/*.sql`, and `resources/*.ts`; `apply` and `init resource` promote it to `.capcli/public/sdk/contracts.d.ts` so `ctx.send()`, `prefetch[]`, and `ctx.io()` type-check across Cells with zero cross-cell imports and zero multi-worktree overwrite races.
 - **Purity:** Handlers are synchronous (`async`/`Promise` forbidden). SDK bans global clock + RNG (`Date.now`, `Math.random`, `performance.now`, `crypto.randomUUID`, `crypto.getRandomValues`, no-arg `new Date()`). `ctx.ts` is an immutable scalar (`max(host_now, cell.last_ts)`). `ctx.uuid()` = `HMAC(permit_id, signal_id, op_seq)` — deterministic, seedless.
 - **AST Bans at Verify:** Dynamic imports, bare package imports outside `@capcli/sdk` (zero `node_modules` leakage), dynamic `cell()` builder control flow (loops/branches/computed keys), Elysia-style middleware/plugin hooks (`.use()`, `.derive()`, `.resolve()`), `eval`/`new Function`, `async`/`Promise`/timers (`setTimeout`, `setInterval`, `setImmediate`, `queueMicrotask`), `process.*`, `globalThis`, `Bun.*` I/O globals (`Bun.file`, `Bun.write`, `Bun.spawn`, `Bun.serve`, `Bun.connect`), `node:*`, `fetch`, `WebSocket`, sleep/busy-wait loops, sockets, FS calls, reactive listeners, and relative imports escaping `cells/<id>/` (except verified `lib/`).
@@ -79,7 +79,7 @@ handle(state, signal, prefetched_views, ctx{ts, uuid(), scope_key, taint, corr_i
   - Stateful `CellInstance`s (`partitioned(partition_by)` or `singleton` with `partition_key = '_singleton'`) store one closed-schema JSON document (`additionalProperties: false`) in `cells` keyed by `(cell_type, scope_key, partition_key)` with a monotonic `state_epoch` (`schema_ver` starts at `1`). `concurrency: stateless` `Cell`s own no `cells` row, receive `state = null`, and cannot emit `Mutate` (enforced at `verify`).
   - Multi-row invariants lift `partition_key` to the invariant boundary (e.g., `ledger_id`) inside one JSON document.
   - Fast relational lookups declare inline `.index()` tags on `s.*` fields or bulk `.indexes([...])` JSON path tuples (zero manual index names; extracted into `manifest.indexes[]`, capped at `max_indexes`). During `apply`, Engine reconciles partial SQLite expression indexes (`CREATE INDEX IF NOT EXISTS idx_cell_<cell>_<hash> ON cells(scope_key, json_extract(json_state, ...)) WHERE cell_type = '<cell>' AND deleted_at IS NULL;` and drops stale `idx_cell_<cell>_*`) queried via `View`s.
-  - `@pii`, `@secret`, `@ref`, and `.doc()` schema annotations drive redaction, synthesis, and code-derived ontology generation uniformly.
+  - `@pii`, `@secret`, `@volatile`, `@noise`, `@ref`, and `.doc()` schema annotations drive redaction, synthesis, semantic fence projection (`π_sync` vs `π_render`), and code-derived ontology generation uniformly.
 - **Manifest & Lifecycle:**
   - The extracted `manifest` declares `schema_ver` (default `1`; `> 1` requires complete `1..schema_ver-1` upcasters), `concurrency` (`stateless | partitioned(partition_by) | singleton`), `lifecycle` (`permanent | ephemeral(ttl_ms)`), `retired?: boolean`, `indexes[]`, `prefetch[]` (`View` + param bindings from `(signal.payload, scope_key, state)` where `state` is `null` if unhydrated), `messages` (`schema`, `prefetch?`, `require_clean?`, `require_right?`, `transitions?`, `on_expired_dedup?: reject | allow`), `subscribes[]`, `required_rights[]`, `turn_budget_ceiling?`, `wire_bytes_ceiling?`, `on_max_attempts` (`pause | dlq`).
   - Optional pure exports `upcastState(old_ver, state) → new_state` and `upcastSignal(msg, old_ver, payload) → new_payload` (subject to AST purity bans) upgrade persisted `cells` and queued `signals` atomically during `apply`.
@@ -150,9 +150,10 @@ permits(id, root_id, token_hash, principal, taint, scope_key,
 
 - **One Read Engine:** Parameterized `views/*.sql` files executed on a dedicated `bun:sqlite` `{ readonly: true }` connection pool and validated at `verify` via a single-statement `SELECT`/`WITH` SQL parser/tokenizer whitelist (blocks writes, `ATTACH`, `PRAGMA`, DDL, `load_extension`, `readfile`, `writefile`, `random`, `randomblob`, `zeroblob`, `sqlite_compileoption_*`, multi-statement SQL).
 - **Mandatory `:scope_key` Binding:** Bound at `PREPARE` time using `(:scope_key = '*' OR scope_key = :scope_key)` against indexed `scope_key` columns across `cells`, `signals`, `io_outbox`, `blob_refs`, and `journal` (`'*'` restricted to root admin `Permit`).
-- **Three Call Sites, One Engine:** Serves CLI `query`, operational `inspect` (`overview`, `subsequences`, `dlq`, `traces`), and `Cell` `prefetch[]`.
-- **Uniform Provenance Envelope:** Returns `{ items, pagination: { has_more, next_cursor }, view_sha256, result_sha256, read_epoch, stale_snapshot? }`, where `result_sha256` is the JCS SHA-256 over `{ items, pagination }`.
-- **Static Registry & Hash Lattice (Code-Derived Ontology):** `verify` materializes immutable `.capcli/public/bundles/<bundle_sha256>/` (`registry.json` containing closed schemas, behavioral `send`/`Io` DAG edges, `@ref` entity-relationship edges, declared `transitions` + observed fixture state edges, and `<60`-token `.doc()` summaries; pre-bundled `.js` Cell artifacts; bundle-scoped `contracts.d.ts`; live health queried at read time via `View`s). `bundle_sha256` covers source code + `resources/*.ts` + `views/` (`view_sha256` per view) + `system.manifest`. `world_sha256` applies solely to exported data snapshots.
+- **Keyed Row Identity:** `views/*.sql` (including embedded defaults) declare a unique `-- @key <col>` matching `ORDER BY`, optional `-- @cell <cell>` (key domain), optional `-- @priority <col>` (must lead `ORDER BY`), and optional `-- @fence-cols <csv>` (default: all semantic columns); `verify` Stage 4 validates alignment and emits column-to-`s.*` lineage into `registry.json`.
+- **Three Call Sites, One Engine:** Serves CLI `query`, operational `inspect` (`overview`, `subsequences`, `dlq`, `traces`), and `Cell` `prefetch[]` (`prefetch[]` always receives raw unprojected `View` rows).
+- **Uniform Provenance Envelope:** Returns `{ items, pagination: { has_more, next_cursor }, view_sha256, result_sha256, read_epoch, stale_snapshot? }`, where `result_sha256` is the JCS SHA-256 over semantic columns ($\pi_{\text{sync}}$, stripping `@volatile` and `@noise`) + `pagination`, and `read_epoch` is the monotonic `runtime_meta.write_seq` at read time. `Engine` exposes opaque `getViewSnapshotCache` / `putViewSnapshotCache` read-cache accessors (`payload_bytes` BLOB, zero codec knowledge).
+- **Static Registry & Hash Lattice (Code-Derived Ontology):** `verify` materializes immutable `.capcli/public/bundles/<bundle_sha256>/` (`registry.json` containing closed schemas, `View` key/priority/field-class metadata, behavioral `send`/`Io` DAG edges, `@ref` entity-relationship edges, declared `transitions` + observed fixture state edges, and `<60`-token `.doc()` summaries; pre-bundled `.js` Cell artifacts; bundle-scoped `contracts.d.ts`; live health queried at read time via `View`s). `bundle_sha256` covers source code + `resources/*.ts` + `views/` (`view_sha256` per view) + `system.manifest`. `world_sha256` applies solely to exported data snapshots.
 
 ---
 
@@ -172,6 +173,8 @@ All ACID runtime state lives in **one SQLite file** at `.capcli/private/capcli.d
 | `permits` | `(id, root_id, token_hash, principal, taint, scope_key, rights_json, turn_budget, paused_until, expires_at, revoked_at)` |
 | `journal` | `(seq, turn_id, signal_id, corr_id, target, cell_type, partition_key, scope_key, permit_id, actor_meta_json {actor, intent?, triggered_by_skill?, harness_session?}, input_json, pre_state_json?, prefetched_json?, ctx_ts, outcome [committed\|denied\|cell_fault\|engine_fault\|cancelled], duration_ms, attempts, budget_spent, error_code, state_diff_json, effects_json, logs_json, ingest_ts)` |
 | `pending_applies` | `(id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status [pending\|approved\|rejected\|expired])` — Governance deployment gate |
+| `runtime_meta` | `(id = 1, write_seq INTEGER)` — Single-row monotonic counter incremented inside every `BEGIN IMMEDIATE` write txn across `cells`, `signals`, `io_outbox`, `permits`, and `pending_applies`. |
+| `view_snapshot_cache` | `(scope_key, view_sha256, params_hash, sync_state_key, result_sha256, payload_bytes, last_used_at)` — Non-authoritative bounded opaque-`BLOB` read-baseline ring; excluded from `world_sha256` and `data export --scrubbed`, GC'd by Lifecycle Owner, wiped atomically on `apply` and `data restore`. |
 | `edit_locks` | *(v2 only; v1 = bundle CAS)* |
 
 - **Atomic Journal:** `journal` inserts inside the same `BEGIN IMMEDIATE` as `cells`/`signals`/`io_outbox`. Denied gates (`exit 2`/`3`) append a `denied` row (`error_code`, measured vs ceiling). Pre-state + prefetches + `(ctx_ts, signal_id)` populate on failures for exact fixture extraction.
@@ -185,7 +188,7 @@ All ACID runtime state lives in **one SQLite file** at `.capcli/private/capcli.d
 
 ### 2.3 One Lifecycle Owner
 
-One module owns: tombstone GC (`tombstone_grace_ms`: 24h), ephemeral TTL GC (skips instances with queued `signals` or `pending` `io_outbox`), SQLite `blobs` refcount GC, queue retention sweep, rolling DB snapshot retention (last 10 or 30d), and `Cell` retirement (`status = 'retired'`, preserves `journal` provenance, reversible via prior `bundle_sha256`).
+One module owns: tombstone GC (`tombstone_grace_ms`: 24h), ephemeral TTL GC (skips instances with queued `signals` or `pending` `io_outbox`), SQLite `blobs` refcount GC, queue retention sweep, `view_snapshot_cache` bounded-ring eviction + `apply`/`restore` wipe, rolling DB snapshot retention (last 10 or 30d), and `Cell` retirement (`status = 'retired'`, preserves `journal` provenance, reversible via prior `bundle_sha256`).
 
 ### 2.4 Privacy
 
@@ -224,7 +227,7 @@ One module owns: tombstone GC (`tombstone_grace_ms`: 24h), ephemeral TTL GC (ski
 
 - `migrate(vN → vN+1)` bumps `schema_ver`. Pure `upcastState` and `upcastSignal` upgrade stored `cells` and queued `Signal`s atomically during `apply`. Pending approval `Signal`s with stale `expected_epoch` or `view_fence` settle as `expired` (`E_CAS_DRIFT`).
 - **Forward-only recovery:** Rollback = re-apply prior `bundle_sha256` or `data restore <snap_id>`.
-- **OCC Fence (`expected_epoch` + `view_fence`):** Checked at Pre-Turn Gate. Drift fails with `exit 2: E_STALE_FENCE`; never mutates stale facts.
+- **OCC Fence (`expected_epoch` + `view_fence`):** `view_fence` carries `{ view_id, params, expected_result_sha256, window?: { key_domain?, after_key?, cut_key?, fields? } }`. Admission Gate resolves `target_key` from `partition_key` (when `key_domain` matches target `Cell`) or the unique matching `s.ref(<key_domain>)` field in the message payload (failing closed if unresolved), verifies `after_key < target_key <= cut_key` and all `View` `@fence-cols` are present in `window.fields`; Pre-Turn Gate verifies `expected_result_sha256` against $\pi_{\text{sync}}$ and `expected_epoch`. Drift or hidden/masked targets fail with `exit 2: E_STALE_FENCE`; never mutates stale facts.
 - `apply` checks `base_bundle_sha` CAS (`v1` = CAS only; `v2` adds `edit_locks`).
 
 ### 2.8 Host `Io` Driver (Declarative HTTP(S) Egress & Webhook Ingress)
@@ -240,7 +243,7 @@ One module owns: tombstone GC (`tombstone_grace_ms`: 24h), ephemeral TTL GC (ski
 ### 2.9 Snapshots, Backup & Restore
 
 - **`backup <dir>` / Pre-Apply Snapshot:** Every `apply` takes an automatic hot `VACUUM INTO .capcli/private/snapshots/snap_apply_<ts>_<sha>.db` (atomic DB + SQLite `blobs`). `data restore <snap_id>` restores atomically.
-- **`data export --scrubbed` & `import` *(v2)*:** `VACUUM INTO` + `synthesize_pii()` + stripped `permits` + `world.manifest.json` (`world_sha256`, `bundle_sha256`, `clock_watermark`). `import` checks `world_sha256`, `clock_watermark <= host_now + skew_max`, and `identity_path_mismatch` (`exit 3`).
+- **`data export --scrubbed` & `import` *(v2)*:** `VACUUM INTO` + `synthesize_pii()` + stripped `permits` and `view_snapshot_cache` + `world.manifest.json` (`world_sha256`, `bundle_sha256`, `clock_watermark`). `import` checks `world_sha256`, `clock_watermark <= host_now + skew_max`, and `identity_path_mismatch` (`exit 3`).
 
 ---
 
@@ -309,7 +312,8 @@ workspace/
 - **Affordances:** Present on `exit 0` only; includes `risk`; absence alters no exit or payload byte. Never embeds bearer tokens or `permit_id` values in `--permit` arguments.
 - **KV-Cache-Stable Ordering:** Deterministic field order across `--json` envelopes (stable prefix; volatile timestamps/cursors at tail).
 - **Budget-Exempt:** `status` / `whoami` costs zero `turn_budget`.
-- **4 Human CLI Archetypes:** `Diagnostic span+caret`, `Unicode tree`, `Aligned receipt`, `Sliced doc`. CLI terminal rendering bans Markdown/ASCII table pipes (`|`).
+- **Output Mode Routing (Zero `--format` Flag):** TTY (`isatty && !--json`) renders $\pi_{\text{render}}$ via the 4 `Bun.stringWidth()` archetypes (`Diagnostic span+caret`, `Unicode tree`, `Aligned receipt`, `Sliced doc`; bans `|` table pipes). Headless pipes (`!isatty && !--json`) and *v2* MCP `CallToolResult` emit `compact` $\pi_{\text{sync}}$ wire frames on `query`/`inspect` (`@Scope/State:CAS~ViewSig`, `=`, `=:<CAS>`, `+`, `~`, `-`, `>`, `<`, `...`, `!big`) computed host-side (`up` RPC / privileged CLI) using `.capcli/private/keys/dyffr_hmac.key` (`0600`) and `view_snapshot_cache`. `--json` always emits the canonical envelope (nesting `{ sync: { token, kind, entities?, ops?, boundary? }, ... }` inside `data`).
+- **Sync Fence Mapping:** Host-side `Surface` translates `dyffr` tokens on `--view-fence` into `Engine`'s native `view_fence` via `view_snapshot_cache` (`sync_state_key -> result_sha256`), failing closed on miss/visibility/scope errors with `exit 2: E_STALE_FENCE`.
 
 ### 4.2 Exit Codes, Domains & Flags (Closed)
 
@@ -339,7 +343,7 @@ workspace/
 
 - L1 (`status` / `whoami` snapshot): ≤ 200 tokens (`≤ 700` chars)
 - L2 (`status --caps`): ≤ 150 tokens total (`≤ 525` chars; `entry ≤ 30` tokens, default `limit 5`)
-- L3 (`inspect`/`query` leaves): ≤ 500 tokens (`≤ 1,750` chars; `{ items, pagination }`)
+- L3 (`inspect`/`query` leaves): ≤ 500 tokens (`≤ 1,750` chars; `{ items, pagination }`; headless `--budget` defaults to `500` and caps at `500` unless `--out` is passed)
 - Machine JSON envelope (`--json` / *v2* MCP): ≤ 16 KB (`Buffer.byteLength <= 16_384`; `--pick`/`--out` escape)
 
 ### 4.4 Ten Verbs
@@ -348,9 +352,9 @@ workspace/
 |---|---|
 | **`init`** | `[--seed]` initializes `system.manifest`, `tsconfig.json`, `.capcli/{private,public}`, `capcli.db`, `root.key`/`agent.key` + initial root `Permit` (`scope_key: '*'`), `SKILL.md`, and `sdk/` (`--seed` materializes starter `Cell` + `View` + scenario; otherwise workspace folders remain lazy). Also `init worktree --scope <cell>`, `init scaffold <cell\|view\|scenario>`, and `init resource <id> --openapi <url\|file> --ops <list> [--sync]`. |
 | **`status`** | ≤ 200-token `whoami` + health (`principal`, `taint`, `scope_key`, `turn_budget`, `tightest_constraint`, `can_invoke_now`, `blocking_reasons[]`), `--caps`, `--scope <cell>`, `--drift` (workspace/DB drift summary), `--receipt` (aligned receipt of last turn), `--watch` (TTY live refresh). Budget-exempt. |
-| **`inspect <target>`** | Executes built-in `View`s bound to `:scope_key` over `<cell>`, `<cell>:<key>`, `<corr>`, `dlq`, `quarantined`, `pending_applies`, `resource:<id>`, `view:<id>`. |
-| **`query <view> [json]`** | Validates params (`exit 2`), runs `views/*.sql` with `:scope_key` + keyset `LIMIT`, returns provenance (`view_sha256`, `read_epoch`). |
-| **`emit <target> <json>`** | Enqueues `Signal` (`--intent` required for `agent` mutations; `--dedup-key` for cross-call dedup; `--expected-epoch` / `--view-fence` for CAS; `--wait` settles `corr_id` subtree; `--replay-dlq <signal_id\|--target <t>> --dry-run → --confirm`). Supports `io.<resource_id>.<op>` probes in `sim`/`dev`. |
+| **`inspect <target>`** | Executes built-in `View`s bound to `:scope_key` over `<cell>`, `<cell>:<key>`, `<corr>`, `dlq`, `quarantined`, `pending_applies`, `resource:<id>`, `view:<id>`. Accepts per-verb read-sync flags (`--since`, `--fields`, `--budget`, `--after`, `--have`, `--repair`). |
+| **`query <view> [json]`** | Validates params (`exit 2`), runs `views/*.sql` with `:scope_key` + keyset `LIMIT`, returns provenance (`view_sha256`, `read_epoch`). Accepts per-verb read-sync flags (`--since`, `--fields`, `--budget`, `--after`, `--have`, `--repair`). |
+| **`emit <target> <json>`** | Enqueues `Signal` (`--intent` required for `agent` mutations; `--dedup-key` for cross-call dedup; `--expected-epoch` / `--view-fence` [JSON fence or sync token] for CAS + window visibility; `--wait` settles `corr_id` subtree; `--replay-dlq <signal_id\|--target <t>> --dry-run → --confirm`). Supports `io.<resource_id>.<op>` probes in `sim`/`dev`. |
 | **`verify [<cell>]`** | Offline truth gate (`--contracts-only`, `--scope <cell>`, `--sim`, `--surface`) — see §5. |
 | **`apply [<sha>]`** | Atomic `Bundle` cutover (`--approve <pending_id>`, `--reject <pending_id>`, auto pre-apply DB snapshot) — see §5. |
 | **`permit`** | `list`, `inspect <permit_id>`, `grant` (emits one-time bearer `token`), `revoke <permit_id> --dry-run → --confirm`, `secret set <vault_ref>` (TTY/stdin out-of-band secret provisioning; never touches `journal`). |
@@ -359,7 +363,7 @@ workspace/
 
 ### 4.5 Autonomous Agent Protocol (`SKILL.md` — Generated)
 
-1. **Orient:** Check `status` (`can_invoke_now`, `turn_budget`) and run `query overview` before edits.
+1. **Orient:** Check `status` (`can_invoke_now`, `turn_budget`) and run `query overview` (passing `--since <token>`, `--fields`, and `--budget` on subsequent reads) before edits.
 2. **Explore Safely:** Run CLI `query` + `emit io.<resource>.<op> --corr <id>` in `sim` via `init resource --openapi`; halt cleanly (`exit 6`) on `E_MISSING_SECRET` without asking for secrets in chat.
 3. **Contract-First Pure Reducers:** Author `cell()` chain contracts (concurrency, state, rights, message schemas) + `views/*.sql` + `scenarios` first (`verify --contracts-only`). Keep stateless logic in `lib/` (within LOC ceilings); use SDK `awaitReply()` + scheduled `deliver_at` timeouts for multi-step `Io` sagas.
 4. **Crystallize:** Run `query subsequences`; convert stabilized `corr_id` traces via `data trace <corr> --to-cell` into verified TypeScript `cell()` `Cell`s + `golden: true` fixtures.
@@ -377,7 +381,7 @@ Stages:
 1. **Typecheck, Bundle, Purity & Anti-Spaghetti:** `typescript` compiler API typecheck against candidate bundle contracts + static AST traversal (bans dynamic imports, bare imports outside `@capcli/sdk`, dynamic `cell()` control flow, `.use()`/middleware hooks, `eval`/`new Function`, `async`/`Promise`/timers, `process.*`, `globalThis`, `Bun.*` I/O globals, `node:*`, `fetch`, `WebSocket`, sleep, clock/RNG, sockets, FS, cross-cell imports escaping `cells/<id>/` except `lib/`), `--scope` edit boundary, closed `s.*` schemas (`additionalProperties: false`), hard ceilings (`≤ 10` message types/Cell, `≤ 400` handler/upcast LOC excluding `fixtures`, `≤ 300` LOC/`lib/` file, `≤ 1,500` total `lib/` LOC, `≤ 12` outbound `required_rights`, `max_indexes`, `max_webhook_payload_bytes`), advisory shape lints (`params ≤ 8`, `complexity ≤ 10`), `executed ⊆ declared`, and pre-bundles Cells into standalone `.js` via `Bun.build`.
 2. **Determinism:** Double-run `stdin → stdout` JCS determinism across fresh cold `bun run` subprocesses over pre-bundled `.js`.
 3. **Resources & OpenAPI:** Validate `resources/*.ts` (AST purity, pinned `spec_sha256` & `≤ 20`-op schemas, SSRF host rules, and inline sim mocks—in-memory only; secrets never persisted).
-4. **View SQL Proof (Zero-Dep SQL Lexer + `{ readonly: true }` `.prepare()`):** Resolves `prefetch[]` against embedded default views + workspace `views/*.sql` overrides; strips comments/literals to whitelist single-statement `SELECT`/`WITH` only, denies `ATTACH`, `PRAGMA`, writes, DDL, `load_extension`, `writefile`, `readfile`, `random`, `randomblob`, `zeroblob`, `sqlite_compileoption_*`, multi-statement SQL; enforces `(:scope_key = '*' OR scope_key = :scope_key)` + `LIMIT` + keyset pagination; compiles & proves A/B tenant isolation via `{ readonly: true }` `bun:sqlite` `.prepare()`.
+4. **View SQL Proof (Zero-Dep SQL Lexer + `{ readonly: true }` `.prepare()`):** Resolves `prefetch[]` against embedded default views + workspace `views/*.sql` overrides; strips comments/literals to whitelist single-statement `SELECT`/`WITH` only, denies `ATTACH`, `PRAGMA`, writes, DDL, `load_extension`, `writefile`, `readfile`, `random`, `randomblob`, `zeroblob`, `sqlite_compileoption_*`, multi-statement SQL; enforces `(:scope_key = '*' OR scope_key = :scope_key)` + `LIMIT` + keyset pagination + `-- @key` unique cursor column matching `ORDER BY` (plus optional `-- @cell`, `-- @priority` leading `ORDER BY`, and `-- @fence-cols`) + column-to-`s.*` lineage in `registry.json`; compiles & proves A/B tenant isolation via `{ readonly: true }` `bun:sqlite` `.prepare()`.
 5. **Live Snapshot & Drift:** `upcastState` / `upcastSignal` dry-run against `VACUUM INTO` snapshot + `PRAGMA` drift check + safe `retire` check (on `cell.manifest.retired: true` or cell removal: `0` queued `signals`, `0` `pending` `io_outbox`, `0` surviving inbound edges).
 6. **Scenarios & Reachability:** Executes `scenarios/*.ts` (under AST purity bans) with deterministic `advanceClock`/`mockIo`/fault injection; flags unreferenced dead targets/views, unresolved `s.ref()` targets, and near-duplicate `Cell`s (`≥ 0.85` similarity without `supersedes`).
 7. **Anti-Cheating & Surface Conformance:** When an applied bundle exists, diff against `.capcli/public/bundles/<applied_sha>` (forbids silent `golden: true` deletion/edit); `verify --surface` checks `SKILL.md` drift + JSON envelope token cage + zero banned flags.
@@ -403,7 +407,7 @@ Stages:
 | `loosening` | auto | confirm | confirm |
 | `golden_edit` *(incl. golden retire)* | confirm | confirm | confirm |
 
-Artifacts requiring confirmation stage at most **1 row in `pending_applies` per `Bundle` cutover** (`exit 6: E_APPROVAL_REQUIRED`). Every cutover takes an automatic `VACUUM INTO .capcli/private/snapshots/snap_apply_<ts>_<sha>.db` first. `apply --approve <pending_id>` validates `base_bundle_sha` CAS, runs `upcastState`/`upcastSignal`, reconciles partial SQLite expression indexes (`CREATE INDEX` / drop stale `idx_cell_*`), verifies `VaultRef` presence, rehydrates quarantined `Cell`s (alongside `data repair <cell>`), swaps the active bundle, and promotes the bundle's `contracts.d.ts` to `.capcli/public/sdk/contracts.d.ts`. `apply --reject <pending_id>` marks the staged bundle `rejected`.
+Artifacts requiring confirmation stage at most **1 row in `pending_applies` per `Bundle` cutover** (`exit 6: E_APPROVAL_REQUIRED`). Every cutover takes an automatic `VACUUM INTO .capcli/private/snapshots/snap_apply_<ts>_<sha>.db` first. `apply --approve <pending_id>` validates `base_bundle_sha` CAS, runs `upcastState`/`upcastSignal`, reconciles partial SQLite expression indexes (`CREATE INDEX` / drop stale `idx_cell_*`), verifies `VaultRef` presence, rehydrates quarantined `Cell`s (alongside `data repair <cell>`), wipes `view_snapshot_cache`, swaps the active bundle, and promotes the bundle's `contracts.d.ts` to `.capcli/public/sdk/contracts.d.ts`. `apply --reject <pending_id>` marks the staged bundle `rejected`.
 
 **Replay:** Under **current policy**, not historical. Result-hash comparison. Live `prod` `Io` ops require `--confirm` under a `human` `Permit`.
 
@@ -467,7 +471,7 @@ Artifacts requiring confirmation stage at most **1 row in `pending_applies` per 
 | `intent` | Non-empty audit string (`≤ 120` chars) required on mutating `agent` CLI `emit`s; recorded in `journal.actor_meta_json`. |
 | `OpenAPI Lock` | Trimmed OpenAPI 3.0/3.1 op subset (`≤ 20` ops) + `spec_sha256` pinned inside `resources/<id>.ts`. |
 | `principal` | `Permit` identity class: `human \| agent \| system`. |
-| `read_epoch` | `max(state_epoch)` across `cells` rows scanned by a `View`; `stale_snapshot` warns if `< current state_epoch`. |
+| `read_epoch` | Monotonic `runtime_meta.write_seq` captured when a `View` executes; `stale_snapshot` warns if `< current write_seq`. |
 | `scope_key` | Indexed tenant/isolation partition key bound uniformly across `cells`, `signals`, `io_outbox`, `blob_refs`, `journal`, and `View`s. |
 | `Snapshot` | Atomic `VACUUM INTO` copy of `capcli.db` stored in `.capcli/private/snapshots/`. |
 | `taint` | Trust provenance on `Permit` (`clean \| untrusted`). `untrusted` blocks `require_clean` targets until sanitized by a `clean` principal. |
@@ -476,7 +480,7 @@ Artifacts requiring confirmation stage at most **1 row in `pending_applies` per 
 | `upcastSignal` | Optional pure function exported by a `Cell` to upgrade queued `Signal` payloads across `schema_ver` migrations during `apply`. |
 | `upcastState` | Optional pure function exported by a `Cell` to upgrade persisted `cells.json_state` rows across `schema_ver` migrations during `apply`. |
 | `VaultRef` | Symbolic secret identifier (`vault://<name>`) resolved strictly in host memory by the `Io` driver; secret bytes never enter `capcli.db` or worker `stdin`. |
-| `view_fence` | Optimistic precondition `(view_id, params, expected_result_sha256)` verified atomically against current `View.result_sha256` at Pre-Turn Gate. |
+| `view_fence` | Optimistic precondition `{ view_id, params, expected_result_sha256, window?: { key_domain?, after_key?, cut_key?, fields? } }` enforcing `key_domain` window/field visibility at Admission Gate and semantic $\pi_{\text{sync}}$ `result_sha256` at Pre-Turn Gate. |
 | `Working Slice` | Dev-tooling slice (`--scope <cell>`) exposing target `Cell` + `lib/` RW and peer `Cell`s as RO `contracts.d.ts` stubs derived from `registry.json`. |
 
 ---

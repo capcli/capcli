@@ -246,6 +246,9 @@ Single `SELECT`, binds `:scope_key` and keyset `:cursor` + `:limit`, hits partia
 
 ```sql
 -- views/buyer_risk_profile.sql
+-- @cell buyer_profile
+-- @key account_id
+-- @fence-cols blocked,manual_review
 SELECT
   partition_key AS account_id,
   CAST(json_extract(json_state, '$.blocked') AS INTEGER) AS blocked,
@@ -491,7 +494,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       ),
       pending_timeout_key: s.string().nullable(),
       meta: s.object({
-        last_corr_id: s.string(),
+        last_corr_id: s.string().noise(),
         approved_by_epoch: s.int().optional(),
       }),
     })
@@ -1254,8 +1257,25 @@ capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"a4f9","decision":
   --expected-epoch 3 --scope-key tenant_acme --json
 # -> exit_code: 2, diagnostic.code: "E_STALE_FENCE"
 
-# 17. Query scoped SQL view directly with keyset pagination
+# 17. Query scoped SQL view: JSON envelope vs headless compact delta & ViewSig fence
 capcli query buyer_risk_profile '{"account_id":"*","limit":10}' --scope-key tenant_acme --json
+
+# 17b. Headless pipe emits compact π_sync frame with budget & field projection (CAS = runtime_meta.write_seq)
+capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme --fields blocked,tier --budget 60 | cat
+# -> @k7m2p9x1/m3b8x2v9:14~f4a8,cacct_1
+# -> + acct_1 blocked=false tier="vip"
+# -> ... 1/1+ >acct_1
+
+# 17c. Cross-cell hidden-target --view-fence (resolves buyer_account_id via s.ref('buyer_profile') -> acct_9 > cacct_1) rejected at Admission Gate (0 budget spent, exit 2)
+capcli emit escrow_order:ord_999.checkout_submitted '{"order_id":"ord_999","buyer_account_id":"acct_9",...}' \
+  --permit "$AGENT_TOKEN" --scope-key tenant_acme --intent "submit unseen account" \
+  --view-fence k7m2p9x1/m3b8x2v9:14~f4a8,cacct_1 --json
+# -> exit_code: 2, diagnostic.code: "E_STALE_FENCE" (acct_9 outside ViewSig cacct_1, or masked manual_review missing from @fence-cols)
+
+# 17d. Poll unchanged view after unrelated .noise()/.volatile() write bumps write_seq 14 -> 15 (2 tokens)
+capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme \
+  --since k7m2p9x1/m3b8x2v9:14~f4a8,cacct_1 --fields blocked,tier --budget 60 | cat
+# -> =:15
 
 # 18. Quarantine recovery, DLQ replay, backup/restore, O(1) permit revocation, clean drain
 capcli inspect dlq --scope-key tenant_acme
