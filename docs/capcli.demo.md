@@ -27,7 +27,7 @@ escrow-system/
 ├── scenarios/
 │   └── escrow_e2e.ts                 # Deterministic E2E scenario (clock advance, fault & webhook injection)
 └── .capcli/                          # Host-owned (created by `capcli init`)
-    ├── private/                      # 0700 capcli:capcli (capcli.db, keys/, snapshots/)
+    ├── private/                      # 0700 capcli:capcli (capcli.db, surface_sync.db, keys/, snapshots/)
     └── public/                       # 0755 capcli:capcli (bundles/<sha>/, sdk/contracts.d.ts, capcli.sock)
 ```
 
@@ -41,6 +41,9 @@ escrow-system/
 {
   "capcli_version": "1.0.0",
   "env": "sim",
+  "sim": {
+    "mode": "mock"
+  },
   "vault": {
     "backend": "host_store"
   },
@@ -51,10 +54,10 @@ escrow-system/
     "max_attempts": 3,
     "max_prefetch_bytes": 1048576,
     "max_call_egress_bytes": 5242880,
-    "max_indexes_per_cell": 8,
+    "max_indexes": 8,
     "max_webhook_payload_bytes": 1048576,
     "dedup_ttl_ms": 604800000,
-    "max_pending_applies_per_root": 3
+    "max_pending_applies": 3
   },
   "blobs": {
     "max_upload_bytes": 10485760,
@@ -73,6 +76,7 @@ escrow-system/
     "module": "ESNext",
     "moduleResolution": "bundler",
     "strict": true,
+    "exactOptionalPropertyTypes": true,
     "noEmit": true,
     "skipLibCheck": true,
     "paths": {
@@ -155,7 +159,7 @@ export default resource('stripe')
   .auth({ type: 'bearer', vaultRef: 'vault://stripe_sk' })
   .rateLimit({ callsPerMin: 300, callsPerMonth: 500_000 })
   .openapiLock({
-    specSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    specSha256: '7b91c4e28a10f543d98120ce47ab3f618902dc41e89204ab11f37a89c2e410d3',
     ops: ['create_intent', 'capture', 'refund'],
   })
   .operations({
@@ -183,7 +187,7 @@ export default resource('stripe')
   })
   .webhook({
     signatureHeader: 'stripe-signature',
-    scheme: 'hmac_sha256',
+    scheme: 'stripe_v1',
     vaultRef: 'vault://stripe_whsec',
     toleranceSeconds: 300,
     target: 'escrow_order.stripe_webhook_captured',
@@ -195,15 +199,11 @@ export default resource('stripe')
       captured_cents: '$.data.object.amount_received',
       webhook_ts: '$.created',
     },
-    permitId: 'perm_stripe_webhook',
   })
-  .sim({
-    mode: 'mock',
-    mocks: {
-      create_intent: { id: 'pi_sim_100', client_secret: 'sk_test_sim_secret' },
-      capture: { id: 'pi_sim_100', status: 'succeeded' },
-      refund: { id: 're_sim_100', status: 'succeeded' },
-    },
+  .simMocks({
+    create_intent: { id: 'pi_sim_100', client_secret: 'sk_test_sim_secret' },
+    capture: { id: 'pi_sim_100', status: 'succeeded' },
+    refund: { id: 're_sim_100', status: 'succeeded' },
   })
   .build();
 ```
@@ -229,11 +229,8 @@ export default resource('slack')
       res: s.object({ ok: s.boolean(), ts: s.string().optional() }),
     },
   })
-  .sim({
-    mode: 'mock',
-    mocks: {
-      post_message: { ok: true, ts: '1700000000.000100' },
-    },
+  .simMocks({
+    post_message: { ok: true, ts: '1700000000.000100' },
   })
   .build();
 ```
@@ -248,6 +245,7 @@ Single `SELECT`, binds `:scope_key` and keyset `:cursor` + `:limit`, hits partia
 -- views/buyer_risk_profile.sql
 -- @cell buyer_profile
 -- @key account_id
+-- @optional account_id
 -- @fence-cols blocked,manual_review
 SELECT
   partition_key AS account_id,
@@ -259,7 +257,7 @@ FROM cells
 WHERE cell_type = 'buyer_profile'
   AND deleted_at IS NULL
   AND (:scope_key = '*' OR scope_key = :scope_key)
-  AND (:account_id = '*' OR partition_key = :account_id)
+  AND (:account_id IS NULL OR :account_id = '*' OR partition_key = :account_id)
   AND (:cursor IS NULL OR partition_key > :cursor)
 ORDER BY partition_key ASC
 LIMIT :limit;
@@ -384,7 +382,7 @@ export const { manifest, handle, fixtures } = cell('ledger')
       state: null,
       message: 'reserve',
       payload: { order_id: 'ord_1', amount_cents: 5000 },
-      expectEffects: [{ kind: 'Mutate' }, { kind: 'Send', target: 'escrow_order.ledger_reserved' }],
+      expectEffects: [{ kind: 'Mutate' }, { kind: 'Send', target: 'escrow_order:ord_1.ledger_reserved' }],
     }),
   ])
   .build();
@@ -399,14 +397,13 @@ import { cell, s } from '@capcli/sdk';
 export const { manifest, handle, fixtures } = cell('notify')
   .doc('Stateless alert dispatcher routing operational notices to Slack')
   .stateless() // Zero SQLite `cells` row; `ctx.mutate` does not exist on type `ctx`
-  .rights(['io:slack.post_message', 'secret:vault://slack_bot_token'])
+  .rights(['io:slack.post_message'])
   .messages({
     dispatch: {
       schema: s.object({
         account_id: s.ref('buyer_profile'),
         kind: s.string(),
         gate_id: s.string().optional(),
-        expected_epoch: s.int().optional(),
       }),
       requireClean: true,
     },
@@ -423,12 +420,18 @@ export const { manifest, handle, fixtures } = cell('notify')
   .on('dispatch', ({ payload, ctx }) => {
     const channel = payload.kind === 'steward_approval_needed' ? '#ops-approvals' : '#escrow-events';
     const text = payload.gate_id
-      ? `[${payload.kind}] acct=${payload.account_id} gate=${payload.gate_id} epoch=${payload.expected_epoch}`
+      ? `[${payload.kind}] acct=${payload.account_id} gate=${payload.gate_id}`
       : `[${payload.kind}] acct=${payload.account_id}`;
 
     return [
       ctx.io('slack', 'post_message', { channel, text }, ctx.self('slack_ack')),
     ];
+  })
+  .subscribes('topic.escrow_event', ({ payload, ctx }) => {
+    const p = payload as { account_id: string; kind: string; gate_id?: string };
+    const channel = p.kind === 'steward_approval_needed' ? '#ops-approvals' : '#escrow-events';
+    const text = p.gate_id ? `[${p.kind}] acct=${p.account_id} gate=${p.gate_id}` : `[${p.kind}] acct=${p.account_id}`;
+    return [ctx.io('slack', 'post_message', { channel, text }, ctx.self('slack_ack'))];
   })
   .on('slack_ack', ({ payload, ctx }) => {
     if (!payload.ok || !payload.data?.ok) return [ctx.fail(payload.error_code ?? 'slack_post_failed')];
@@ -440,7 +443,7 @@ export const { manifest, handle, fixtures } = cell('notify')
       golden: true,
       state: null,
       message: 'dispatch',
-      payload: { account_id: 'acct_1', kind: 'steward_approval_needed', gate_id: 'g_1', expected_epoch: 3 },
+      payload: { account_id: 'acct_1', kind: 'steward_approval_needed', gate_id: 'g_1' },
       expectEffects: [{ kind: 'Io' }],
     }),
   ])
@@ -489,13 +492,11 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         s.object({
           gate_id: s.string().index(),
           reason: s.enum(['high_value', 'risk_flag']),
-          requested_epoch: s.int(),
         })
       ),
       pending_timeout_key: s.string().nullable(),
       meta: s.object({
         last_corr_id: s.string().noise(),
-        approved_by_epoch: s.int().optional(),
       }),
     })
   )
@@ -504,11 +505,10 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
     'io:stripe.create_intent',
     'io:stripe.capture',
     'io:stripe.refund',
-    'secret:vault://stripe_sk',
     'send:ledger.reserve',
     'send:ledger.commit',
     'send:ledger.release',
-    'send:notify.dispatch',
+    'send:topic.escrow_event',
   ])
   .messages({
     checkout_submitted: {
@@ -521,12 +521,17 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         merchants: s.array(s.object({ merchant_id: s.string(), bps: s.int() })),
         invoice_pdf_blob: s.string().nullable(),
       }),
+      prefetch: {
+        risk: ['buyer_risk_profile', (p) => ({ account_id: p.buyer_account_id })],
+      },
       requireClean: true,
-      onExpiredDedup: 'reject',
       transitions: [['null', 'awaiting_payment']],
     },
     ledger_reserved: {
       schema: s.object({ hold_id: s.string(), ok: s.boolean() }),
+      prefetch: {
+        risk: ['buyer_risk_profile', (_p, state) => ({ account_id: state?.buyer.account_id ?? '*' })],
+      },
       requireClean: true,
       transitions: [
         ['awaiting_payment', 'reserved'],
@@ -571,6 +576,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       transitions: [
         ['reserved', 'captured'],
         ['reserved', 'failed'],
+        ['webhook_received', 'webhook_received'],
       ],
     },
     stripe_webhook_captured: {
@@ -614,66 +620,58 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       ],
     },
   })
-  .on(
-    'checkout_submitted',
-    {
-      prefetch: {
-        risk: ['buyer_risk_profile', (p, scope) => ({ scope_key: scope, account_id: p.buyer_account_id })],
-      },
-    },
-    ({ state, payload, views, ctx }) => {
-      if (state !== null) return [ctx.fail('duplicate_checkout_init')];
+  .on('checkout_submitted', ({ state, payload, views, ctx }) => {
+    if (state !== null) return [ctx.fail('duplicate_checkout_init')];
 
-      const risk = views.risk.items[0];
-      if (risk && risk.blocked === 1) return [ctx.fail('buyer_risk_blocked')];
+    const risk = views.risk.items[0];
+    if (risk && risk.blocked === 1) return [ctx.fail('buyer_risk_blocked')];
 
-      const timeoutKey = ctx.uuid();
-      const splits = computePlatformSplits(payload.gross_cents, payload.merchants);
+    const timeoutKey = ctx.uuid();
+    const splits = computePlatformSplits(payload.gross_cents, payload.merchants);
 
-      return [
-        ctx.mutate({
-          status: 'awaiting_payment',
-          buyer: {
-            account_id: payload.buyer_account_id,
-            email: payload.buyer_email,
-            tax_ref: payload.buyer_tax_ref,
-          },
-          escrow: {
-            psp_intent_id: '',
-            currency: 'USD',
-            gross_cents: payload.gross_cents,
-            splits,
-            receipt_blob: payload.invoice_pdf_blob,
-          },
-          approval_gate: null,
-          pending_timeout_key: timeoutKey,
-          meta: { last_corr_id: ctx.corrId },
-        }),
-        ctx.send(
-          'ledger.reserve',
-          { order_id: payload.order_id, amount_cents: payload.gross_cents },
-          {
-            replyTo: ctx.self('ledger_reserved'),
-            cancelKey: timeoutKey,
-            precondition: {
-              viewFence: {
-                view_id: 'buyer_risk_profile',
-                params: { scope_key: ctx.scopeKey, account_id: payload.buyer_account_id },
-                expected_result_sha256: views.risk.result_sha256,
-              },
+    return [
+      ctx.mutate({
+        status: 'awaiting_payment',
+        buyer: {
+          account_id: payload.buyer_account_id,
+          email: payload.buyer_email,
+          tax_ref: payload.buyer_tax_ref,
+        },
+        escrow: {
+          psp_intent_id: '',
+          currency: 'USD',
+          gross_cents: payload.gross_cents,
+          splits,
+          receipt_blob: payload.invoice_pdf_blob,
+        },
+        approval_gate: null,
+        pending_timeout_key: timeoutKey,
+        meta: { last_corr_id: ctx.corrId },
+      }),
+      ctx.send(
+        'ledger.reserve',
+        { order_id: payload.order_id, amount_cents: payload.gross_cents },
+        {
+          replyTo: ctx.self('ledger_reserved'),
+          cancelKey: timeoutKey,
+          precondition: {
+            view_fence: {
+              view_id: 'buyer_risk_profile',
+              params: { account_id: payload.buyer_account_id },
+              expected_result_sha256: views.risk.result_sha256,
             },
-          }
-        ),
-        ctx.send(ctx.self('saga_timeout'), { phase: 'reserve' }, { deliverAt: ctx.ts + 30_000, cancelKey: timeoutKey }),
-      ];
-    }
-  )
+          },
+        }
+      ),
+      ctx.send(ctx.self('saga_timeout'), { phase: 'reserve' }, { deliverAt: ctx.ts + 30_000, cancelKey: timeoutKey }),
+    ];
+  })
   .on('ledger_reserved', ({ state, payload, ctx }) => {
     if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
     if (!payload.ok) {
       return [
         ctx.mutate({ ...state, status: 'failed', pending_timeout_key: null }),
-        ctx.send('notify.dispatch', { account_id: state.buyer.account_id, kind: 'reserve_rejected' }),
+        ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: 'reserve_rejected' }),
       ];
     }
 
@@ -693,69 +691,59 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       }),
     ];
   })
-  .on(
-    'stripe_intent_ready',
-    {
-      prefetch: {
-        risk: ['buyer_risk_profile', (_p, scope, state) => ({ scope_key: scope, account_id: state?.buyer.account_id ?? '*' })],
-      },
-    },
-    ({ state, payload, views, ctx }) => {
-      if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
-      const cancelPrev = state.pending_timeout_key ? [ctx.cancel(state.pending_timeout_key)] : [];
+  .on('stripe_intent_ready', ({ state, payload, views, ctx }) => {
+    if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
+    const cancelPrev = state.pending_timeout_key ? [ctx.cancel(state.pending_timeout_key)] : [];
 
-      if (!payload.ok || !payload.data?.id) {
-        return [
-          ...cancelPrev,
-          ctx.mutate({ ...state, status: 'failed', pending_timeout_key: null }),
-          ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-        ];
-      }
-
-      const escrow = { ...state.escrow, psp_intent_id: payload.data.id };
-      const highValue = escrow.gross_cents >= 100_000;
-      const flagged = views.risk.items[0]?.manual_review === 1;
-
-      if (highValue || flagged) {
-        const gateId = ctx.uuid();
-        return [
-          ...cancelPrev,
-          ctx.mutate({
-            ...state,
-            status: 'awaiting_approval',
-            escrow,
-            approval_gate: {
-              gate_id: gateId,
-              reason: highValue ? 'high_value' : 'risk_flag',
-              requested_epoch: ctx.epoch + 1,
-            },
-            pending_timeout_key: gateId,
-          }),
-          ctx.send('notify.dispatch', {
-            account_id: state.buyer.account_id,
-            kind: 'steward_approval_needed',
-            gate_id: gateId,
-            expected_epoch: ctx.epoch + 1,
-          }),
-          ctx.send(ctx.self('saga_timeout'), { phase: 'approval' }, { deliverAt: ctx.ts + 86_400_000, cancelKey: gateId }),
-        ];
-      }
-
-      const captureKey = ctx.uuid();
+    if (!payload.ok || !payload.data?.id) {
       return [
         ...cancelPrev,
-        ctx.mutate({ ...state, escrow, pending_timeout_key: captureKey }),
-        ...awaitReply(ctx, {
-          io: ['stripe', 'capture', { id: payload.data.id, amount_to_capture: escrow.gross_cents }],
-          replyTo: ctx.self('stripe_captured'),
-          cancelKey: captureKey,
-          timeoutMs: 20_000,
-          onTimeout: ctx.self('saga_timeout'),
-          timeoutPayload: { phase: 'capture' },
-        }),
+        ctx.mutate({ ...state, status: 'failed', pending_timeout_key: null }),
+        ctx.send('ledger.release', { order_id: ctx.partitionKey }),
       ];
     }
-  )
+
+    const escrow = { ...state.escrow, psp_intent_id: payload.data.id };
+    const highValue = escrow.gross_cents >= 100_000;
+    const flagged = views.risk.items[0]?.manual_review === 1;
+
+    if (highValue || flagged) {
+      const gateId = ctx.uuid();
+      return [
+        ...cancelPrev,
+        ctx.mutate({
+          ...state,
+          status: 'awaiting_approval',
+          escrow,
+          approval_gate: {
+            gate_id: gateId,
+            reason: highValue ? 'high_value' : 'risk_flag',
+          },
+          pending_timeout_key: gateId,
+        }),
+        ctx.send('topic.escrow_event', {
+          account_id: state.buyer.account_id,
+          kind: 'steward_approval_needed',
+          gate_id: gateId,
+        }),
+        ctx.send(ctx.self('saga_timeout'), { phase: 'approval' }, { deliverAt: ctx.ts + 86_400_000, cancelKey: gateId }),
+      ];
+    }
+
+    const captureKey = ctx.uuid();
+    return [
+      ...cancelPrev,
+      ctx.mutate({ ...state, escrow, pending_timeout_key: captureKey }),
+      ...awaitReply(ctx, {
+        io: ['stripe', 'capture', { id: payload.data.id, amount_to_capture: escrow.gross_cents }],
+        replyTo: ctx.self('stripe_captured'),
+        cancelKey: captureKey,
+        timeoutMs: 20_000,
+        onTimeout: ctx.self('saga_timeout'),
+        timeoutPayload: { phase: 'capture' },
+      }),
+    ];
+  })
   .on('steward_approved', ({ state, payload, ctx }) => {
     if (!state?.escrow || state.status !== 'awaiting_approval' || !state.approval_gate) {
       return [ctx.fail('invalid_approval_state')];
@@ -771,7 +759,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         ...cancelGate,
         ctx.mutate({ ...state, status: 'failed', approval_gate: null, pending_timeout_key: null }),
         ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-        ctx.send('notify.dispatch', { account_id: state.buyer.account_id, kind: 'approval_rejected' }),
+        ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: 'approval_rejected' }),
       ];
     }
 
@@ -783,7 +771,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         status: 'reserved',
         approval_gate: null,
         pending_timeout_key: captureKey,
-        meta: { ...state.meta, approved_by_epoch: ctx.epoch },
+        meta: state.meta,
       }),
       ...awaitReply(ctx, {
         io: ['stripe', 'capture', { id: state.escrow.psp_intent_id, amount_to_capture: state.escrow.gross_cents }],
@@ -797,6 +785,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
   })
   .on('stripe_captured', ({ state, payload, ctx }) => {
     if (!state?.escrow) return [ctx.fail('missing_escrow_state')];
+    if (state.status === 'webhook_received') return [];
     const cancelPrev = state.pending_timeout_key ? [ctx.cancel(state.pending_timeout_key)] : [];
 
     if (!payload.ok || payload.data?.status !== 'succeeded') {
@@ -819,7 +808,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         },
       }),
       ctx.send('ledger.commit', { order_id: ctx.partitionKey, settled_cents: state.escrow.gross_cents }),
-      ctx.send('notify.dispatch', { account_id: state.buyer.account_id, kind: 'order_captured' }),
+      ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: 'order_captured' }),
     ];
   })
   .on('stripe_webhook_captured', ({ state, payload, ctx }) => {
@@ -835,7 +824,6 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
     if (payload.captured_cents !== state.escrow.gross_cents) {
       return [ctx.fail('webhook_amount_mismatch')];
     }
-    if (state.status === 'captured' || state.status === 'webhook_received') return [];
 
     return [
       ...(state.pending_timeout_key ? [ctx.cancel(state.pending_timeout_key)] : []),
@@ -866,7 +854,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         },
       }),
       ctx.send('ledger.commit', { order_id: ctx.partitionKey, settled_cents: state.escrow.gross_cents }),
-      ctx.send('notify.dispatch', { account_id: state.buyer.account_id, kind: 'order_captured' }),
+      ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: 'order_captured' }),
     ];
   })
   .on('stripe_refunded', ({ payload, ctx }) => {
@@ -878,13 +866,13 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
     return [
       ctx.mutate({ ...state, status: 'failed', approval_gate: null, pending_timeout_key: null }),
       ctx.send('ledger.release', { order_id: ctx.partitionKey }),
-      ctx.send('notify.dispatch', { account_id: state.buyer.account_id, kind: `timeout_${payload.phase}` }),
+      ctx.send('topic.escrow_event', { account_id: state.buyer.account_id, kind: `timeout_${payload.phase}` }),
     ];
   })
   .subscribes('topic.fraud_flagged', ({ state, ctx }) => {
     if (!state?.escrow || state.status === 'failed') return [];
     return [
-      ctx.cancelCorr(ctx.corrId),
+      ctx.cancelSelfCorr(state.meta.last_corr_id),
       ctx.mutate({ ...state, status: 'disputed', approval_gate: null, pending_timeout_key: null }),
       ...(state.escrow.psp_intent_id
         ? [ctx.io('stripe', 'refund', { payment_intent: state.escrow.psp_intent_id }, ctx.self('stripe_refunded'))]
@@ -946,7 +934,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       expectEffects: [
         { kind: 'Cancel' },
         { kind: 'Mutate' },
-        { kind: 'Send', target: 'notify.dispatch' },
+        { kind: 'Send', target: 'topic.escrow_event' },
         { kind: 'Send' },
       ],
     }),
@@ -1016,9 +1004,35 @@ export default scenario('escrow_lifecycle_full')
     t.assertCell('escrow_order', 'ord_high', (s) => s?.status === 'failed');
     t.assertCell('ledger', 'ord_high', (s) => s?.status === 'released' && s.amount_cents === 0);
 
-    // 4. Tenant isolation check: tenant_other cannot read tenant_acme orders
-    const foreignRows = t.query('buyer_risk_profile', { scope_key: 'tenant_other', account_id: '*' });
-    t.assert(foreignRows.items.length === 0, 'cross-tenant view leak');
+    // 4. Webhook untrusted -> clean reconciliation exercises reconcile_webhook path
+    t.mockIo('stripe', 'create_intent', { id: 'pi_wh_1', client_secret: 'sk_test_wh' });
+    t.emit('escrow_order:ord_wh.checkout_submitted', {
+      order_id: 'ord_wh',
+      buyer_account_id: 'acct_1',
+      buyer_email: 'buyer@acme.test',
+      buyer_tax_ref: 'TAX-99',
+      gross_cents: 12_000,
+      merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
+      invoice_pdf_blob: null,
+    });
+    t.drain({ holdIo: [['stripe', 'capture']] });
+    t.injectWebhook('stripe', {
+      id: 'pi_wh_1',
+      amount_received: 12_000,
+      created: Math.floor(t.nowMs() / 1000),
+      metadata: { scope_key: 'tenant_acme', order_id: 'ord_wh' },
+    });
+    t.drain();
+    t.assertCell('escrow_order', 'ord_wh', (s) => s?.status === 'webhook_received');
+    t.emit('escrow_order:ord_wh.reconcile_webhook', { psp_intent_id: 'pi_wh_1', decision: 'commit' });
+    t.drain();
+    t.assertCell('escrow_order', 'ord_wh', (s) => s?.status === 'captured');
+
+    // 5. Tenant isolation check: tenant_other bound by harness scope cannot see tenant_acme profiles
+    t.asScope('tenant_other', (other) => {
+      const foreignRows = other.query('buyer_risk_profile', { account_id: '*' });
+      t.assert(foreignRows.items.length === 0, 'cross-tenant view leak');
+    });
   });
 ```
 
@@ -1042,18 +1056,17 @@ export default scenario('escrow_lifecycle_full')
         "io:stripe.create_intent",
         "io:stripe.capture",
         "io:stripe.refund",
-        "secret:vault://stripe_sk",
         "send:ledger.reserve",
         "send:ledger.commit",
         "send:ledger.release",
-        "send:notify.dispatch"
+        "send:topic.escrow_event"
       ],
       "transitions": {
         "checkout_submitted": [["null", "awaiting_payment"]],
         "ledger_reserved": [["awaiting_payment", "reserved"], ["awaiting_payment", "failed"]],
         "stripe_intent_ready": [["reserved", "awaiting_approval"], ["reserved", "reserved"], ["reserved", "failed"]],
         "steward_approved": [["awaiting_approval", "reserved"], ["awaiting_approval", "failed"]],
-        "stripe_captured": [["reserved", "captured"], ["reserved", "failed"]],
+        "stripe_captured": [["reserved", "captured"], ["reserved", "failed"], ["webhook_received", "webhook_received"]],
         "stripe_webhook_captured": [["reserved", "webhook_received"]],
         "reconcile_webhook": [["webhook_received", "captured"], ["webhook_received", "failed"]],
         "stripe_refunded": [],
@@ -1074,7 +1087,7 @@ declare module '@capcli/contracts' {
     'ledger.reserve': { order_id: string; amount_cents: number };
     'ledger.commit': { order_id: string; settled_cents: number };
     'ledger.release': { order_id: string };
-    'notify.dispatch': { account_id: string; kind: string; gate_id?: string; expected_epoch?: number };
+    'notify.dispatch': { account_id: string; kind: string; gate_id?: string };
     'escrow_order.ledger_reserved': { hold_id: string; ok: boolean };
     'escrow_order.stripe_webhook_captured': { order_id: string; psp_intent_id: string; captured_cents: number; webhook_ts: number };
     'escrow_order.stripe_refunded': { ok: boolean; data?: { id: string; status: string }; error_code?: string; http_status?: number };
@@ -1092,7 +1105,7 @@ declare module '@capcli/contracts' {
   }
   export interface Views {
     buyer_risk_profile: {
-      params: { scope_key: string; account_id: string; cursor?: string | null; limit?: number };
+      params: { account_id?: string; cursor?: string | null; limit?: number };
       row: { account_id: string; blocked: number; manual_review: number; tier: string; row_epoch: number };
     };
   }
@@ -1107,29 +1120,33 @@ declare module '@capcli/contracts' {
 
 ```bash
 # 1. Initialize lazy workspace, SQLite DB, keys, root Permit, SKILL.md, tsconfig.json
-capcli init
-# -> writes system.manifest, tsconfig.json, SKILL.md, .capcli/{private,public}
+capcli init --env sim
+# -> writes system.manifest (env=sim), tsconfig.json, SKILL.md, .capcli/{private,public}
+
+# 1b. Import OpenAPI lock & bootstrap stripe resource config before authoring dependent Cells
+capcli init resource stripe --openapi https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json --ops create_intent,capture,refund --sync
 
 # 2. Out-of-band Vault secret provisioning (never touches journal)
 printf 'sk_live_xxx' | capcli permit secret set vault://stripe_sk
 printf 'whsec_xxx'   | capcli permit secret set vault://stripe_whsec
 printf 'xoxb_xxx'    | capcli permit secret set vault://slack_bot_token
 
-# 3. Grant attenuated Permit to autonomous agent scoped strictly to tenant_acme
-#    Includes downstream saga rights; deliberately omits `approve:escrow.high_value` and `io:stripe.refund`
+# 3. Grant attenuated entry Permit to autonomous agent scoped strictly to tenant_acme
+#    Grants edge entry rights only; downstream Cell effects use verified manifest.required_rights
+#    Deliberately omits `approve:escrow.high_value`
 capcli permit grant \
   --principal agent \
   --scope-key tenant_acme \
   --budget 500 \
-  --rights "send:escrow_order.*,send:buyer_profile.*,send:ledger.reserve,send:ledger.commit,send:ledger.release,send:notify.dispatch,io:stripe.create_intent,io:stripe.capture,io:slack.post_message,secret:vault://stripe_sk,secret:vault://slack_bot_token,view:overview,view:subsequences,view:buyer_risk_profile" \
+  --rights "send:escrow_order.*,send:buyer_profile.*,io:stripe.create_intent,view:overview,view:subsequences,view:buyer_risk_profile" \
   --json
 
-# 3b. Grant narrow untrusted system Permit for Stripe webhook ingress across tenants
+# 3b. Grant & bind narrow untrusted system Permit to Stripe webhook ingress dynamically in capcli.db
 capcli permit grant \
-  --id perm_stripe_webhook \
   --principal system \
   --taint untrusted \
   --scope-key '*' \
+  --webhook stripe \
   --rights "send:escrow_order.stripe_webhook_captured" \
   --json
 ```
@@ -1191,7 +1208,6 @@ capcli status --permit "$AGENT_TOKEN" --json
 
 ```bash
 # 6. Explore Io probe in sim mode before writing Cells
-capcli init resource stripe --openapi https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json --ops create_intent,capture,refund --sync
 capcli emit io.stripe.create_intent '{"amount":150000,"currency":"USD"}' \
   --permit "$AGENT_TOKEN" --scope-key tenant_acme --corr corr_probe_1 --intent "probe stripe intent"
 
@@ -1274,13 +1290,15 @@ capcli inspect corr_ord_900 --scope-key tenant_acme
 ```
 
 ```text
-corr_ord_900  (scope=tenant_acme, turns=5, budget=6)
+corr_ord_900  (scope=tenant_acme, turns=6, budget=8)
   ├─ [1] escrow_order:ord_900.checkout_submitted       committed   epoch=1   18ms
   │   ├─ [2] ledger:ord_900.reserve                    committed   epoch=1   14ms
   │   │   └─ [3] escrow_order:ord_900.ledger_reserved  committed   epoch=2   16ms
   │   │       └─ [io] stripe.create_intent             done        pi_sim_100  22ms
   │   │           └─ [4] escrow_order:ord_900.stripe_intent_ready  committed  epoch=3  15ms
-  │   │               ├─ [5] notify.dispatch           committed   slack.post_message  19ms
+  │   │               ├─ [5] topic.escrow_event → notify           committed   8ms
+  │   │               │   └─ [io] slack.post_message             done        ts=1700000000.1  14ms
+  │   │               │       └─ [6] notify.slack_ack          committed   5ms
   │   │               └─ [queued] escrow_order:ord_900.saga_timeout  deliver_at=+24h
   └─ status=awaiting_approval  gate_id=a4f9...  expected_epoch=3
 ```
@@ -1308,22 +1326,22 @@ capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"a4f9","decision":
 # 17. Query scoped SQL view: JSON envelope vs headless compact delta & ViewSig fence
 capcli query buyer_risk_profile '{"account_id":"*","limit":10}' --scope-key tenant_acme --json
 
-# 17b. Headless pipe emits compact π_sync frame with budget & field projection (2 rows exist: acct_1, acct_2; CAS = view-local view_cas)
+# 17b. Headless pipe emits compact π_sync frame with budget & field projection (2 rows exist: acct_1, acct_2; CAS = Surface view_cas)
 capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme --fields blocked,tier --budget 60 | cat
-# -> @k7m2p9x1/m3b8x2v9:v14~f4a8,cacct_1
+# -> @k7m2p9x1/m3b8x2v9:c8d4e1~f4a8,cacct_1
 # -> + acct_1 blocked=0 tier="vip"
 # -> ... 1/2 >acct_1
 
 # 17c. Cross-cell hidden-target --view-fence (requires full token; resolves buyer_account_id via s.ref('buyer_profile') -> acct_9 > cacct_1) rejected at Admission Gate (0 budget spent, exit 2)
 capcli emit escrow_order:ord_999.checkout_submitted '{"order_id":"ord_999","buyer_account_id":"acct_9",...}' \
   --permit "$AGENT_TOKEN" --scope-key tenant_acme --intent "submit unseen account" \
-  --view-fence k7m2p9x1/m3b8x2v9:v14~f4a8,cacct_1 --json
+  --view-fence @k7m2p9x1/m3b8x2v9:c8d4e1~f4a8,cacct_1 --json
 # -> exit_code: 2, diagnostic.code: "E_FIELD_MASKED" (manual_review missing from @fence-cols f4a8; if present, acct_9 > cacct_1 triggers E_HIDDEN_TARGET)
 
-# 17d. Poll unchanged view after @volatile write on buyer_profile bumps view_cas v14 -> v15 (2 tokens; unrelated escrow_order writes emit `=`)
+# 17d. Poll unchanged view after @volatile write on buyer_profile changes Surface view_cas c8d4e1 -> 9a3f02 (2 tokens; unrelated escrow_order writes emit `=`)
 capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme \
-  --since k7m2p9x1/m3b8x2v9:v14~f4a8,cacct_1 --fields blocked,tier --budget 60 | cat
-# -> =:v15
+  --since @k7m2p9x1/m3b8x2v9:c8d4e1~f4a8,cacct_1 --fields blocked,tier --budget 60 | cat
+# -> =:9a3f02
 
 # 18. Quarantine recovery, DLQ replay, backup/restore, O(1) permit revocation, clean drain
 capcli inspect dlq --scope-key tenant_acme
