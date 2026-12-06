@@ -262,7 +262,7 @@ WHERE cell_type = 'buyer_profile'
   AND (:account_id = '*' OR partition_key = :account_id)
   AND (:cursor IS NULL OR partition_key > :cursor)
 ORDER BY partition_key ASC
-LIMIT COALESCE(:limit, 25);
+LIMIT :limit;
 ```
 
 ---
@@ -462,7 +462,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
   .state(
     s.object({
       status: s
-        .enum(['awaiting_payment', 'reserved', 'awaiting_approval', 'captured', 'disputed', 'failed'])
+        .enum(['awaiting_payment', 'reserved', 'awaiting_approval', 'webhook_received', 'captured', 'disputed', 'failed'])
         .index(),
       buyer: s.object({
         account_id: s.ref('buyer_profile').doc('Foreign key to buyer_profile.partition_key'),
@@ -581,7 +581,18 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
         webhook_ts: s.int(),
       }),
       requireClean: false,
-      transitions: [['reserved', 'captured']],
+      transitions: [['reserved', 'webhook_received']],
+    },
+    reconcile_webhook: {
+      schema: s.object({
+        psp_intent_id: s.string(),
+        decision: s.enum(['commit', 'release']),
+      }),
+      requireClean: true,
+      transitions: [
+        ['webhook_received', 'captured'],
+        ['webhook_received', 'failed'],
+      ],
     },
     stripe_refunded: {
       schema: s.object({
@@ -645,7 +656,11 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
             replyTo: ctx.self('ledger_reserved'),
             cancelKey: timeoutKey,
             precondition: {
-              viewFence: ['buyer_risk_profile', { account_id: payload.buyer_account_id }, views.risk.result_sha256],
+              viewFence: {
+                view_id: 'buyer_risk_profile',
+                params: { scope_key: ctx.scopeKey, account_id: payload.buyer_account_id },
+                expected_result_sha256: views.risk.result_sha256,
+              },
             },
           }
         ),
@@ -809,27 +824,48 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
   })
   .on('stripe_webhook_captured', ({ state, payload, ctx }) => {
     if (!state?.escrow) return [ctx.fail('orphan_webhook')];
+    const webhookMs = payload.webhook_ts * 1000;
     if (
       ctx.taint === 'untrusted' &&
-      !isValidWebhookReplayWindow(payload.webhook_ts, ctx.ts, state.escrow.psp_intent_id, payload.psp_intent_id)
+      !isValidWebhookReplayWindow(webhookMs, ctx.ts, state.escrow.psp_intent_id, payload.psp_intent_id)
     ) {
       return [ctx.fail('untrusted_webhook_mismatch')];
     }
-    if (state.status === 'captured') return [];
+    if (payload.captured_cents !== state.escrow.gross_cents) {
+      return [ctx.fail('webhook_amount_mismatch')];
+    }
+    if (state.status === 'captured' || state.status === 'webhook_received') return [];
 
     return [
       ...(state.pending_timeout_key ? [ctx.cancel(state.pending_timeout_key)] : []),
       ctx.mutate({
         ...state,
-        status: 'captured',
+        status: 'webhook_received',
         approval_gate: null,
         pending_timeout_key: null,
+      }),
+    ];
+  })
+  .on('reconcile_webhook', ({ state, payload, ctx }) => {
+    if (!state?.escrow || state.status !== 'webhook_received') return [ctx.fail('invalid_reconcile_state')];
+    if (payload.psp_intent_id !== state.escrow.psp_intent_id) return [ctx.fail('intent_mismatch')];
+    if (payload.decision === 'release') {
+      return [
+        ctx.mutate({ ...state, status: 'failed' }),
+        ctx.send('ledger.release', { order_id: ctx.partitionKey }),
+      ];
+    }
+    return [
+      ctx.mutate({
+        ...state,
+        status: 'captured',
         escrow: {
           ...state.escrow,
           splits: state.escrow.splits.map((sp) => ({ ...sp, settled_at: ctx.ts })),
         },
       }),
-      ctx.send('ledger.commit', { order_id: ctx.partitionKey, settled_cents: payload.captured_cents }),
+      ctx.send('ledger.commit', { order_id: ctx.partitionKey, settled_cents: state.escrow.gross_cents }),
+      ctx.send('notify.dispatch', { account_id: state.buyer.account_id, kind: 'order_captured' }),
     ];
   })
   .on('stripe_refunded', ({ payload, ctx }) => {
@@ -1017,7 +1053,8 @@ export default scenario('escrow_lifecycle_full')
         "stripe_intent_ready": [["reserved", "awaiting_approval"], ["reserved", "reserved"], ["reserved", "failed"]],
         "steward_approved": [["awaiting_approval", "reserved"], ["awaiting_approval", "failed"]],
         "stripe_captured": [["reserved", "captured"], ["reserved", "failed"]],
-        "stripe_webhook_captured": [["reserved", "captured"]],
+        "stripe_webhook_captured": [["reserved", "webhook_received"]],
+        "reconcile_webhook": [["webhook_received", "captured"], ["webhook_received", "failed"]],
         "stripe_refunded": [],
         "saga_timeout": [["awaiting_payment", "failed"], ["reserved", "failed"], ["awaiting_approval", "failed"]]
       }
@@ -1210,7 +1247,8 @@ capcli apply --approve pend_77b1
 ### Step D — Live Saga, Causal Trace, OCC, Authority Enforcement, & Recovery
 
 ```bash
-# 11. Emit high-value checkout (parks at human approval gate)
+# 11. Upload invoice PDF blob inside SQLite `blobs` and emit high-value checkout (parks at human approval gate)
+BLOB_REF=$(capcli data blob put ./invoice_900.pdf --mime application/pdf --permit "$AGENT_TOKEN" --scope-key tenant_acme --json | jq -r '.data.blob_ref')
 capcli emit escrow_order:ord_900.checkout_submitted '{
   "order_id":"ord_900",
   "buyer_account_id":"acct_1",
@@ -1218,7 +1256,7 @@ capcli emit escrow_order:ord_900.checkout_submitted '{
   "buyer_tax_ref":"TX-900",
   "gross_cents":150000,
   "merchants":[{"merchant_id":"m_1","bps":10000}],
-  "invoice_pdf_blob":null
+  "invoice_pdf_blob":"'"$BLOB_REF"'"
 }' --permit "$AGENT_TOKEN" --scope-key tenant_acme --corr corr_ord_900 --intent "submit high value checkout" --wait
 
 # 12. Inspect causal Unicode tree (zero `|` table pipes)
@@ -1260,22 +1298,22 @@ capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"a4f9","decision":
 # 17. Query scoped SQL view: JSON envelope vs headless compact delta & ViewSig fence
 capcli query buyer_risk_profile '{"account_id":"*","limit":10}' --scope-key tenant_acme --json
 
-# 17b. Headless pipe emits compact π_sync frame with budget & field projection (CAS = runtime_meta.write_seq)
+# 17b. Headless pipe emits compact π_sync frame with budget & field projection (2 rows exist: acct_1, acct_2; CAS = view-local view_cas)
 capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme --fields blocked,tier --budget 60 | cat
-# -> @k7m2p9x1/m3b8x2v9:14~f4a8,cacct_1
+# -> @k7m2p9x1/m3b8x2v9:v14~f4a8,cacct_1
 # -> + acct_1 blocked=false tier="vip"
-# -> ... 1/1+ >acct_1
+# -> ... 1/2 >acct_1
 
 # 17c. Cross-cell hidden-target --view-fence (resolves buyer_account_id via s.ref('buyer_profile') -> acct_9 > cacct_1) rejected at Admission Gate (0 budget spent, exit 2)
 capcli emit escrow_order:ord_999.checkout_submitted '{"order_id":"ord_999","buyer_account_id":"acct_9",...}' \
   --permit "$AGENT_TOKEN" --scope-key tenant_acme --intent "submit unseen account" \
-  --view-fence k7m2p9x1/m3b8x2v9:14~f4a8,cacct_1 --json
+  --view-fence k7m2p9x1/m3b8x2v9:v14~f4a8,cacct_1 --json
 # -> exit_code: 2, diagnostic.code: "E_STALE_FENCE" (acct_9 outside ViewSig cacct_1, or masked manual_review missing from @fence-cols)
 
-# 17d. Poll unchanged view after unrelated .noise()/.volatile() write bumps write_seq 14 -> 15 (2 tokens)
+# 17d. Poll unchanged view after @volatile write on buyer_profile bumps view_cas v14 -> v15 (2 tokens; unrelated escrow_order writes emit `=`)
 capcli query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_acme \
-  --since k7m2p9x1/m3b8x2v9:14~f4a8,cacct_1 --fields blocked,tier --budget 60 | cat
-# -> =:15
+  --since k7m2p9x1/m3b8x2v9:v14~f4a8,cacct_1 --fields blocked,tier --budget 60 | cat
+# -> =:v15
 
 # 18. Quarantine recovery, DLQ replay, backup/restore, O(1) permit revocation, clean drain
 capcli inspect dlq --scope-key tenant_acme
