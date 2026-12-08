@@ -27,14 +27,23 @@ escrow-system/
 │   └── buyer_risk_profile.sql        # Scoped read-only projection (keyset + LIMIT + :scope_key)
 ├── scenarios/
 │   └── escrow_e2e.ts                 # Deterministic E2E scenario (clock advance, fault & webhook injection)
-└── .capcli/                          # Daemon-owned (created by `capcli init`)
+└── .capcli/                          # Daemon-owned, .gitignore'd (relocatable via CAPCLI_STATE_DIR)
     ├── private/                      # 0700 capcli:capcli (instance.json, capcli.db, keys/, snapshots/)
-    └── public/                       # 0755 capcli:capcli (bundles/<sha>/, sdk/contracts.d.ts, capcli.sock)
+    └── public/                       # 0755 capcli:capcli (bundles/<sha>/ hydrated cache, sdk/contracts.d.ts, capcli.sock)
 ```
 
 ---
 
 ## 2. Root Config Files
+
+### `.capcli-root`
+
+```json
+{
+  "instance_id": "2c8d1b5a-4f9e-4c11-9c71-8e4b0a9d3120",
+  "mirror": "s3://escrow-bucket/sim"
+}
+```
 
 ### `system.manifest`
 
@@ -66,6 +75,9 @@ escrow-system/
 ```json
 {
   "env": "sim",
+  "mirror_sync": false,
+  "topology_mode": "standalone",
+  "journal_archive_mode": "disabled",
   "sim": {
     "mode": "mock"
   },
@@ -80,7 +92,7 @@ escrow-system/
     }
   },
   "vault": {
-    "backend": "host_store"
+    "backend": "env_or_host_store"
   },
   "max_workers": 8
 }
@@ -1061,16 +1073,16 @@ declare module '@capcli/contracts' {
 
 ```bash
 # 1. Initialize lazy workspace, SQLite DB, keys, root Permit, SKILL.md, tsconfig.json
-capcli init --env sim
+capcli init --env sim --mirror s3://escrow-bucket/sim
 # -> writes .capcli-root, system.manifest, .capcli/private/instance.json (env=sim), tsconfig.json, SKILL.md, .capcli/{private,public}
 
 # 1b. Import OpenAPI lock & bootstrap stripe resource config before authoring dependent Cells
 capcli init resource stripe --openapi https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json --ops create_intent,capture,refund --fetch
 
-# 2. Out-of-band Vault secret provisioning (never touches journal)
-printf 'sk_live_xxx' | capcli permit secret set vault://stripe_sk
-printf 'whsec_xxx'   | capcli permit secret set vault://stripe_whsec
-printf 'xoxb_xxx'    | capcli permit secret set vault://slack_bot_token
+# 2. Declarative Vault secret provisioning via env/mounted secrets (or `capcli permit secret set`; never touches journal)
+export CAPCLI_VAULT_STRIPE_SK="sk_live_xxx"
+export CAPCLI_VAULT_STRIPE_WHSEC="whsec_xxx"
+export CAPCLI_VAULT_SLACK_BOT_TOKEN="xoxb_xxx"
 
 # 3. Grant attenuated entry Permit to autonomous agent scoped strictly to tenant_acme
 #    Grants edge entry rights only; downstream Cell effects use verified manifest.required_rights
@@ -1121,6 +1133,12 @@ capcli permit grant \
 ```bash
 # 4. Start dispatcher, Io driver, webhook server, and RPC listeners (local unix domain socket + optional https)
 capcli up --env sim --webhook-addr 127.0.0.1:8080 --rpc-addr 127.0.0.1:8443
+
+# 4b. Zero-ceremony container / new-machine move (no manual restore or stop-old-machine ritual):
+#     git clone <repo> && export CAPCLI_STATE_DIR=/var/lib/capcli CAPCLI_MASTER_KEY=... CAPCLI_VAULT_*=...
+#     capcli up --env sim
+# -> claims head.json (If-Match, fencing old host with 412), restores base_<gen>.db.zst + wal_<gen>/*,
+#    hydrates bundles/ from capcli.db, runs crash sweep, and resumes at exact write_seq
 
 # 5. Remote or local agent exports target and permit (auto-infers scope_key=tenant_acme) and orients (budget-exempt, ≤ 200 tokens)
 export CAPCLI_ENDPOINT="https://127.0.0.1:8443"
