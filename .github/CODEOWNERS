@@ -1,0 +1,12 @@
+/package.json @maintainers
+/tsconfig.base.json @maintainers
+/biome.json @maintainers
+/bunfig.toml @maintainers
+/knip.json @maintainers
+/.jscpd.json @maintainers
+/packages/sdk/ @maintainers
+/packages/engine/ @maintainers
+/packages/governance/ @maintainers
+/scripts/ @maintainers
+/.github/ @maintainers
+/docs/ @maintainers

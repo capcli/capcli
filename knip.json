@@ -1,0 +1,13 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "packages/*/src/index.ts",
+    "scripts/build-packages.ts",
+    "scripts/gate.ts",
+    "scripts/test-preload.ts",
+    "scripts/test-invariants.ts"
+  ],
+  "project": ["packages/**/*.ts", "scripts/**/*.ts"],
+  "ignore": [],
+  "ignoreDependencies": []
+}
