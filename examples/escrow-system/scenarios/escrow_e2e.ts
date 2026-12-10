@@ -1,0 +1,96 @@
+import { scenario } from "@capcli/sdk";
+
+const checkoutOrder = (orderId: string, grossCents: number) => ({
+  order_id: orderId,
+  buyer_account_id: "acct_1",
+  buyer_email: "buyer@acme.test",
+  buyer_tax_ref: "TAX-99",
+  gross_cents: grossCents,
+  merchants: [{ merchant_id: "m_1", bps: 10_000 }],
+  invoice_pdf_blob: null,
+});
+
+export default scenario("escrow_lifecycle_full")
+  .scope("tenant_acme")
+  .run((t) => {
+    t.emit("buyer_profile:acct_1.upsert", {
+      account_id: "acct_1",
+      blocked: false,
+      manual_review: false,
+      tier: "standard",
+    });
+
+    t.mockIo("slack", "post_message", { ok: true, ts: "1700000000.1" });
+
+    t.emit("escrow_order:ord_low.checkout_submitted", checkoutOrder("ord_low", 25_000));
+    t.drain();
+    t.assertCell("escrow_order", "ord_low", (st) => st?.status === "captured");
+    t.assertCell("ledger", "ord_low", (st) => st?.status === "committed" && st.amount_cents === 25_000);
+
+    t.emit("escrow_order:ord_high.checkout_submitted", checkoutOrder("ord_high", 150_000));
+    t.drain();
+    t.assertCell("escrow_order", "ord_high", (st) => st?.status === "awaiting_approval");
+    t.advanceClockMs(86_400_001);
+    t.drain();
+    t.assertCell("escrow_order", "ord_high", (st) => st?.status === "failed");
+    t.assertCell("ledger", "ord_high", (st) => st?.status === "released" && st.amount_cents === 0);
+
+    t.mockIoSequence("stripe", "capture", [
+      { status: 429, headers: { "retry-after": "5" } },
+      { status: 200, body: { id: "pi_sim_100", status: "succeeded" } },
+    ]);
+    t.emit("escrow_order:ord_429.checkout_submitted", checkoutOrder("ord_429", 18_000));
+    t.drain();
+    t.assertCell("escrow_order", "ord_429", (st) => st?.status === "reserved");
+    t.advanceClockMs(5_001);
+    t.drain();
+    t.assertCell("escrow_order", "ord_429", (st) => st?.status === "captured");
+
+    t.mockIoFault("stripe", "create_intent", { kind: "timeout_post_egress" });
+    t.emit("escrow_order:ord_amb.checkout_submitted", checkoutOrder("ord_amb", 19_000));
+    t.drain();
+    t.advanceClockMs(30_000);
+    t.drain();
+    t.assertCell("escrow_order", "ord_amb", (st) => st?.status === "reserved");
+    t.reconcileIo("stripe", "create_intent", "ok", { id: "pi_amb_1", client_secret: "sk_test_amb" });
+    t.drain();
+    t.assertCell("escrow_order", "ord_amb", (st) => st?.status === "captured");
+
+    t.mockIo("stripe", "create_intent", { id: "pi_wh_1", client_secret: "sk_test_wh" });
+    t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
+    t.drain({ holdIo: [["stripe", "capture"]] });
+    t.injectWebhook("stripe", {
+      created: Math.floor(t.nowMs() / 1000),
+      data: {
+        object: {
+          id: "pi_wh_1",
+          amount_received: 12_000,
+          metadata: { scope_key: "tenant_acme", order_id: "ord_wh" },
+        },
+      },
+    });
+    t.drain();
+    t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "webhook_received");
+    t.assertDenied(
+      () => t.emitUntrusted("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" }),
+      "E_TAINT_REJECTED",
+    );
+    t.emit("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" });
+    t.drain();
+    t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "captured");
+
+    t.emit("risk_policy.configure", { high_value_cents: 50_000, freeze_captures: false });
+    t.drain();
+    t.assertCell("risk_policy", "_singleton", (st) => st?.high_value_cents === 50_000);
+    t.emit("risk_policy.reset", {});
+    t.drain();
+    t.assertCell("risk_policy", "_singleton", (st) => st === null);
+
+    const acmeQueue = t.query("escrow_queue", { limit: 10 });
+    t.assert(acmeQueue.items.length >= 4, "expected tenant_acme orders");
+    t.asScope("tenant_other", (other) => {
+      const foreignRows = other.query("buyer_risk_profile", { account_id: "*", limit: 10 });
+      const foreignQueue = other.query("escrow_queue", { limit: 10 });
+      t.assert(foreignRows.items.length === 0 && foreignQueue.items.length === 0, "cross-tenant view leak");
+    });
+  });
