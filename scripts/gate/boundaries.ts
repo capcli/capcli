@@ -122,14 +122,21 @@ function validateWorkspaceImport(ctx: BoundaryCtx, specNode: ts.Node, specifier:
   if (reason !== null) addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", reason, ctx.issues);
 }
 
-function validatePackageImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: string): void {
-  if (ctx.pkg !== null) {
-    const reason = isForbiddenPkgDep(ctx.pkg.key, specifier);
-    if (reason !== null) {
-      addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", reason, ctx.issues);
-      return;
-    }
+function checkPkgExternalRule(ctx: BoundaryCtx, pkgKey: string, specNode: ts.Node, specifier: string): boolean {
+  const reason = isForbiddenPkgDep(pkgKey, specifier);
+  if (reason !== null) {
+    addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", reason, ctx.issues);
+    return true;
   }
+  if (ctx.inSrc && pkgKey === "@capcli/protocol") {
+    addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `@capcli/protocol must not import '${specifier}'`, ctx.issues);
+    return true;
+  }
+  return false;
+}
+
+function validatePackageImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: string): void {
+  if (ctx.pkg !== null && checkPkgExternalRule(ctx, ctx.pkg.key, specNode, specifier)) return;
   if (isPureCoreTarget(ctx.pkg, ctx.relPath)) {
     const isNodeOrBun = specifier.startsWith("node:") || specifier === "bun" || specifier.startsWith("bun:");
     if (isNodeOrBun || FORBIDDEN_NODE_BARE.has(specifier)) {

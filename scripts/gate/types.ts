@@ -15,7 +15,8 @@ export interface PackageContext {
   isPure: boolean;
 }
 
-export const PURE_PACKAGE_DIRS: ReadonlySet<string> = new Set(["sdk"]);
+export const PURE_PACKAGE_DIRS: ReadonlySet<string> = new Set(["protocol", "sdk"]);
+export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol", "@capcli/sdk"]);
 
 export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
@@ -142,10 +143,12 @@ export const MOCK_TEST_IMPORTS: ReadonlySet<string> = new Set(["mock", "spyOn"])
 export const SKIP_TEST_PROPS: ReadonlySet<string> = new Set(["skip", "todo", "only"]);
 
 export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
-  "@capcli/sdk": [],
-  "@capcli/engine": ["@capcli/sdk"],
-  "@capcli/governance": ["@capcli/sdk", "@capcli/engine"],
+  "@capcli/protocol": [],
+  "@capcli/sdk": ["@capcli/protocol"],
+  "@capcli/engine": ["@capcli/protocol", "@capcli/sdk"],
+  "@capcli/governance": ["@capcli/protocol", "@capcli/sdk", "@capcli/engine"],
   "@capcli/cli": [
+    "@capcli/protocol",
     "@capcli/sdk",
     "@capcli/engine",
     "@capcli/governance",
@@ -157,7 +160,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   ],
 };
 
-const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set(["@capcli/sdk", "@capcli/engine", "@capcli/governance"]);
+const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set(["@capcli/protocol", "@capcli/sdk", "@capcli/engine", "@capcli/governance"]);
 
 const FORBIDDEN_CORE_DEP_RE: RegExp = /^(?:@dyffr\/|cbor|blake3)/;
 const FORBIDDEN_CLI_DEP_RE: RegExp = /^@dyffr\/(?:store[^/]*|wal|gate)$/;
@@ -175,6 +178,7 @@ export function isForbiddenPkgDep(pkgKey: string, specifier: string): string | n
 export function isPureCoreTarget(pkg: PackageContext | null, relPath: string): boolean {
   if (!isProductSrc(relPath)) return false;
   if (relPath.endsWith(".core.ts")) return true;
+  if (pkg !== null && pkg.key === "@capcli/protocol") return true;
   return pkg !== null && pkg.isPure === true && !relPath.endsWith(".wire.ts");
 }
 

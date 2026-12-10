@@ -2,7 +2,7 @@ import ts from "typescript";
 import { FORBIDDEN_PROTO_KEYS, type GateIssue, TRANSPORT_CONSOLE_ALLOW, addNodeIssue, isProductSrc, isTestPath } from "./types";
 
 const STUB_PATTERN = /\b(?:TODO|FIXME|XXX|HACK)\b|not implemented/i;
-const SSOT_DIRS: readonly string[] = ["packages/engine/src/", "packages/sdk/src/"];
+const SSOT_DIRS: readonly string[] = ["packages/protocol/src/"];
 const SSOT_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set(["E_PERMIT_INVALID", "E_SECRET_LEAK", "E_VERIFY_AST"]);
 
 function isFuncLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
@@ -198,7 +198,7 @@ function checkSsotEnums(sf: ts.SourceFile, relPath: string, node: ts.Node, issue
   if (isLiteral) code = node.text;
   else if ((ts.isPropertyAssignment(node) || ts.isEnumMember(node)) && ts.isIdentifier(node.name)) code = node.name.text;
   if (SSOT_DIRS.some((dir) => relPath.startsWith(dir)) || code === null || !SSOT_DIAGNOSTIC_CODES.has(code)) return;
-  addNodeIssue(sf, relPath, node, "ssot-magic", `diagnostic code '${code}' belongs solely in @capcli/sdk or @capcli/engine src`, issues);
+  addNodeIssue(sf, relPath, node, "ssot-magic", `diagnostic code '${code}' belongs solely in @capcli/protocol src`, issues);
 }
 
 function checkStubMarkers(sf: ts.SourceFile, relPath: string, node: ts.Node, inScaffold: boolean, issues: GateIssue[]): void {

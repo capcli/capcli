@@ -3,7 +3,7 @@ import { extname, join, resolve } from "node:path";
 import ts from "typescript";
 import { loadBaseTsConfig } from "./shared";
 
-const BUILD_ORDER: readonly string[] = ["sdk", "engine", "governance", "cli"];
+const BUILD_ORDER: readonly string[] = ["protocol", "sdk", "engine", "governance", "cli"];
 
 const TS_LIB_FILE_RE: RegExp = /^lib\.(?:es|decorators).*\.d\.ts$/;
 
@@ -22,11 +22,13 @@ function copyDir(srcDir: string, destDir: string): void {
 
 function emitEmbeddedAssets(rootDir: string): void {
   const packagesRoot = resolve(rootDir, "packages");
-  const sdkSrc = join(packagesRoot, "sdk", "src");
-  const sdkAssets = join(packagesRoot, "cli", "assets", "sdk");
-  if (existsSync(sdkSrc)) {
-    rmSync(sdkAssets, { recursive: true, force: true });
-    copyDir(sdkSrc, sdkAssets);
+  for (const pkg of ["protocol", "sdk"]) {
+    const srcDir = join(packagesRoot, pkg, "src");
+    const assetsDir = join(packagesRoot, "cli", "assets", pkg);
+    if (existsSync(srcDir)) {
+      rmSync(assetsDir, { recursive: true, force: true });
+      copyDir(srcDir, assetsDir);
+    }
   }
   const tsLibDir = join(rootDir, "node_modules", "typescript", "lib");
   const tsLibAssets = join(packagesRoot, "governance", "assets", "ts-lib");

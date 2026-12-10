@@ -36,7 +36,7 @@ Governance (verify Stages 1-6, apply matrix, pending_applies, snapshots, thrash 
 Engine     (cells, signals, io_outbox, blobs, bundles, permits, views, journal, WalMirror, subprocess runner, capcli.db)
 ```
 
-No layer may import internals of a layer above it. `Engine` holds zero UX cursors, zero prompt copy, zero build-tooling state, zero read-sync framing/cache state, and zero operational query heuristics. `Governance` maintains deployment gate metadata (`pending_applies`) in `capcli.db` through its own repository without mutating `Engine`'s `runtime_meta.write_seq`. Default operational SQL views (`overview`, `subsequences`, `diagnostic_trace`, `primitive_failures`, `primitive_cost`) and client `@dyffr` read-sync state (`.capcli/worktree/surface_sync.db` or client cache) ship exclusively in `packages/cli` (`Surface`). The `capcli` implementation ships as four decoupled Bun workspace packages (`packages/sdk`, `packages/engine`, `packages/governance`, `packages/cli`), compiled into a single `capcli` binary via `bun build --compile` (with `@capcli/sdk` sources and `lib.*.d.ts` embedded in `$bunfs` and materialized into `.capcli/public/sdk/` on `init`); `packages/sdk` holds zero Engine, FS, network, or `bun:sqlite` imports. `packages/cli` (`Surface`) consumes the external **`@dyffr/*` state-sync SDK** in zero-polyfill stateful mode (`@dyffr/codec`, `@dyffr/viewsig`, `@dyffr/merkle`, `@dyffr/cli`, `@dyffr/mcp`; zero `@dyffr/{store,wal,gate}` polyfills since `Engine` owns durability, `dedup_keys`, and `deliver_at`) by implementing `TransportApp` to drive both CLI (`serveCli`) and MCP (`serveMcp`); `packages/sdk`, `packages/engine`, and `packages/governance` hold zero `dyffr`, `CBOR`, or `BLAKE3` dependencies.
+No layer may import internals of a layer above it. `Engine` holds zero UX cursors, zero prompt copy, zero build-tooling state, zero read-sync framing/cache state, and zero operational query heuristics. `Governance` maintains deployment gate metadata (`pending_applies`) in `capcli.db` through its own repository without mutating `Engine`'s `runtime_meta.write_seq`. Default operational SQL views (`overview`, `subsequences`, `diagnostic_trace`, `primitive_failures`, `primitive_cost`) and client `@dyffr` read-sync state (`.capcli/worktree/surface_sync.db` or client cache) ship exclusively in `packages/cli` (`Surface`). The `capcli` implementation ships as five decoupled Bun workspace packages (`packages/protocol`, `packages/sdk`, `packages/engine`, `packages/governance`, `packages/cli`), compiled into a single `capcli` binary via `bun build --compile` (with `@capcli/protocol`, `@capcli/sdk` sources, and `lib.*.d.ts` embedded in `$bunfs` and materialized into `.capcli/public/{protocol,sdk}/` on `init`); `packages/protocol` holds zero dependencies (pure contracts, interfaces, types, and SSOT constants shared across all packages), and `packages/sdk` holds zero Engine, FS, network, or `bun:sqlite` imports. `packages/cli` (`Surface`) consumes the external **`@dyffr/*` state-sync SDK** in zero-polyfill stateful mode (`@dyffr/codec`, `@dyffr/viewsig`, `@dyffr/merkle`, `@dyffr/cli`, `@dyffr/mcp`; zero `@dyffr/{store,wal,gate}` polyfills since `Engine` owns durability, `dedup_keys`, and `deliver_at`) by implementing `TransportApp` to drive both CLI (`serveCli`) and MCP (`serveMcp`); `packages/protocol`, `packages/sdk`, `packages/engine`, and `packages/governance` hold zero `dyffr`, `CBOR`, or `BLAKE3` dependencies.
 
 ### Threat Model (Two Isolation Zones)
 
@@ -259,6 +259,7 @@ One module owns: tombstone GC (`tombstone_grace_ms`: 24h), ephemeral TTL GC (ski
 ```text
 capcli/
 └── packages/
+    ├── protocol/                    # 0 deps: shared contracts, interfaces, primitive/surface types, SSOT constants (exit/diagnostic codes, frozen limits, flags)
     ├── sdk/                         # 0 deps: fluent cell() chain, static s.* (incl. s.ioReply), strict JCS, pure-TS sync SHA-256 HMAC, ctx.awaitIo()/awaitSend(), views.<k>.fence(), stdin→stdout harness
     ├── engine/                      # bun:sqlite store, zero-codegen JSON Schema validator, dispatcher, Io driver, cold Bun runner, scrubbers
     ├── governance/                  # typescript compiler API (typecheck+AST), OpenAPI parser, SQL whitelist, determinism, Bun.build, apply matrix, snapshots
@@ -267,8 +268,8 @@ capcli/
 
 ### User Project Workspace (`workspace/` — Lazy Materialization, Zero `node_modules`)
 
-`init` writes `.capcli-root` (`instance_id`, optional `mirror` URI, and optional endpoint), `system.manifest` (portable `System` constraints), `<state>/private/instance.json` (synced into `runtime_meta.instance_config_json`), `tsconfig.json` (resolving `@capcli/sdk` and `@capcli/contracts` from `.capcli/worktree/` first, falling back to `<state>/public/sdk/`), `SKILL.md`, and `<state>/` (`CAPCLI_STATE_DIR`, `.gitignore`d); domain directories (`lib/`, `cells/`, `resources/`, `views/`, `scenarios/`) materialize lazily via `init scaffold`, `init resource`, or `init --seed`.
-When `CAPCLI_STATE_DIR` relocates `<state>` outside the repo, `up` and `init` keep lightweight `sdk/` + `contracts.d.ts` files synced in `./.capcli/worktree/` so IDE typechecking works with zero manual setup.
+`init` writes `.capcli-root` (`instance_id`, optional `mirror` URI, and endpoint), `system.manifest` (portable `System` constraints), `<state>/private/instance.json` (synced into `runtime_meta.instance_config_json`), `tsconfig.json` (resolving `@capcli/protocol`, `@capcli/sdk`, and `@capcli/contracts` from `.capcli/worktree/` first, falling back to `<state>/public/`), `SKILL.md`, and `<state>/` (`CAPCLI_STATE_DIR`, `.gitignore`d); domain directories (`lib/`, `cells/`, `resources/`, `views/`, `scenarios/`) materialize lazily via `init scaffold`, `init resource`, or `init --seed`.
+When `CAPCLI_STATE_DIR` relocates `<state>` outside the repo, `up` and `init` keep lightweight `protocol/` + `sdk/` + `contracts.d.ts` files synced in `./.capcli/worktree/` so IDE typechecking works with zero manual setup.
 
 ```text
 workspace/
@@ -294,7 +295,7 @@ workspace/
 ├── scenarios/*.ts                   # [lazy] Typed deterministic E2E tests (advanceClock, mockIo, faults)
 └── .capcli/                         # DAEMON-OWNED (relocatable via CAPCLI_STATE_DIR)
     ├── private/                     # 0700 capcli:capcli (NEVER readable by agent): instance.json, capcli.db, keys/, snapshots/
-    └── public/                      # 0755 capcli:capcli (RO to agent): bundles/<bundle_sha256>/ (hydrated cache), sdk/ (+ contracts.d.ts), capcli.sock
+    └── public/                      # 0755 capcli:capcli (RO to agent): bundles/<bundle_sha256>/ (hydrated cache), protocol/, sdk/ (+ contracts.d.ts), capcli.sock
 ```
 
 **`--slice <cell_id>` Working Slice (Surface/Tooling):** Exposes target `Cell` + scoped `lib/<cell>_*.ts` RW (shared `lib/` files remain RO unless unsliced) while peer `Cell`s remain RO via generated `contracts.d.ts` stubs from `registry.json`; `verify --slice <cell_id>` rejects cross-cell edits outside the slice.
@@ -457,7 +458,7 @@ Artifacts requiring confirmation stage at most **1 row in `pending_applies` per 
 ## 7. Delivery Boundary
 
 ### Day-1 (`v1` Cohesive Core)
-- Single-writer `bun:sqlite` Engine (`<state>/private/capcli.db` `0700` via `CAPCLI_STATE_DIR`, WAL + checkpoint guard, native `WalMirror` `none | s3://...` with `If-Match` fencing + generation WAL, DB-backed `bundles`, atomic `RETURNING *` claim, 50 ms txn ceiling, partition locks, priority + aging, `dedup_keys`, SQLite `blobs` + refcount GC, `journal` in-txn, `VACUUM INTO` pre-apply snapshots + `--recovery`) built across 4 decoupled Bun packages compiled to one binary.
+- Single-writer `bun:sqlite` Engine (`<state>/private/capcli.db` `0700` via `CAPCLI_STATE_DIR`, WAL + checkpoint guard, native `WalMirror` `none | s3://...` with `If-Match` fencing + generation WAL, DB-backed `bundles`, atomic `RETURNING *` claim, 50 ms txn ceiling, partition locks, priority + aging, `dedup_keys`, SQLite `blobs` + refcount GC, `journal` in-txn, `VACUUM INTO` pre-apply snapshots + `--recovery`) built across 5 decoupled Bun packages compiled to one binary.
 - TypeScript-only cold pre-bundled `.js` Bun worker (`stdin → stdout` JSON, `stderr` logs, outer host confinement, AST purity + double-run determinism, `HMAC` `ctx.uuid`).
 - Zero-dep fluent `cell()` (shallow generics) + static `s.*` TS SDK (`s.ref`, `s.ioReply`, `.index`, `.doc`) + strict JCS + `.capcli/public/sdk/contracts.d.ts` cross-cell/view/Io typing + code-derived `registry.json` ontology; single JSON `Cell` storage + partial SQLite expression indexes reconciled at `apply`; `ctx.awaitIo()` / `ctx.awaitSend()` + `deliver_at` + `Cancel` + `expected_epoch`/`view_fence` (`views.<k>.fence()`) CAS + inbound `require_right` gating.
 - Unified `Permit` (`human | agent | service`, `rights[]`, `scope_key`, `taint`, `turn_budget`, `paused_until`, `revoked_at`).

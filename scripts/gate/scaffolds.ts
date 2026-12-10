@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import ts from "typescript";
 import { resolvePackageContext } from "./boundaries";
-import { ALLOWED_WORKSPACE_DEPS, BANNED_NPM_DEPS, type GateIssue, isForbiddenPkgDep } from "./types";
+import { ALLOWED_WORKSPACE_DEPS, BANNED_NPM_DEPS, type GateIssue, ZERO_EXT_DEP_PKGS, isForbiddenPkgDep } from "./types";
 
 export function parseJsonObject(filePath: string): ts.ObjectLiteralExpression | null {
   const sf = ts.parseJsonText(filePath, readFileSync(filePath, "utf8"));
@@ -36,6 +36,10 @@ function checkPkgDeps(rel: string, pkgKey: string, obj: ts.ObjectLiteralExpressi
   for (const dep of readAllDepsFromPkgJson(obj)) {
     if (BANNED_NPM_DEPS.has(dep)) {
       issues.push({ file: rel, line: 1, col: 1, rule: "native-first", message: `banned non-native dep ${dep}` });
+      continue;
+    }
+    if (ZERO_EXT_DEP_PKGS.has(pkgKey) && !isWorkspaceSpecifier(dep)) {
+      issues.push({ file: rel, line: 1, col: 1, rule: "dag-boundary", message: `${pkgKey} must declare zero external dependencies` });
       continue;
     }
     if (isForbiddenPkgDep(pkgKey, dep) !== null) {

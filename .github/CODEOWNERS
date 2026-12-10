@@ -4,9 +4,11 @@
 /bunfig.toml @maintainers
 /knip.json @maintainers
 /.jscpd.json @maintainers
+/packages/protocol/ @maintainers
 /packages/sdk/ @maintainers
 /packages/engine/ @maintainers
 /packages/governance/ @maintainers
+/packages/cli/ @maintainers
 /scripts/ @maintainers
 /.github/ @maintainers
 /docs/ @maintainers
