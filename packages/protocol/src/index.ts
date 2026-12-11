@@ -82,8 +82,6 @@ export type {
   WaitStatus,
 } from "./system.types";
 export type {
-  Affordance,
-  CliEnvelope,
   Culprit,
   Diagnostic,
   DiagnosticCode,
