@@ -1,7 +1,7 @@
 import { type Diagnostic, type ExitCode, TOKEN_CAGE } from "@capcli/protocol";
 import type { VerbResult } from "./surface.types";
 
-export function formatDiagnosticSpanCore(diagnostic: Diagnostic, measureWidth: (text: string) => number): string {
+function formatDiagnosticSpanCore(diagnostic: Diagnostic, measureWidth: (text: string) => number): string {
   const parts = [`! ${diagnostic.domain}/${diagnostic.code} culprit=${diagnostic.culprit}`, `remedy=${diagnostic.remedy}`];
   if (diagnostic.span !== undefined) parts.push(`span=${diagnostic.span.file}:${diagnostic.span.line}:${diagnostic.span.col}`);
   if (diagnostic.fix_hint !== undefined) parts.push(`hint=${diagnostic.fix_hint}`);
@@ -10,7 +10,7 @@ export function formatDiagnosticSpanCore(diagnostic: Diagnostic, measureWidth: (
   return padToWidth(line, measureWidth);
 }
 
-export function formatControlFooterCore(
+function formatControlFooterCore(
   exitCode: ExitCode,
   nextCmd: string,
   measureWidth: (text: string) => number,
@@ -53,7 +53,7 @@ function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil:
   if (bytes > byteCeil) throw new CageViolation(`${kind} payload ${bytes} bytes exceeds ${byteCeil}`);
 }
 
-export class CageViolation extends Error {
+class CageViolation extends Error {
   public readonly code: string;
 
   public constructor(message: string) {

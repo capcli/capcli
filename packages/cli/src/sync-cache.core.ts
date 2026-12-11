@@ -1,5 +1,5 @@
 import type { RegistryViewEntry } from "@capcli/protocol";
-import type { EntityPolicyConfig, EntityRecord, JsonObject, JsonValue, ScopeMetadata } from "@dyffr/contracts";
+import type { EntityPolicyConfig, EntityRecord, JsonObject } from "@dyffr/contracts";
 
 export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityPolicyConfig<EntityRecord> {
   const parts = partitionColumns(entry);
@@ -32,55 +32,10 @@ function partitionColumns(entry: RegistryViewEntry): {
   return { identity, volatile, secret, noise };
 }
 
-export function buildScopeMetadataCore(input: {
-  readonly scope: string;
-  readonly command: string;
-  readonly filters: JsonValue;
-  readonly principal: string;
-  readonly schemaHash: string;
-}): ScopeMetadata {
-  return {
-    scope: input.scope,
-    command: input.command,
-    canonical_filters: input.filters,
-    authz_identity: input.principal,
-    schema_hash: input.schemaHash,
-  };
-}
-
 export function buildAuthzIdentityCore(principal: string, scopeKey: string): { readonly principal: string; readonly scope: string } {
   return { principal, scope: scopeKey };
 }
 
-export function isBaselineStaleCore(
-  record: { readonly readEpoch: number; readonly bundleSha: string },
-  current: { readonly readEpoch: number; readonly activeBundleSha: string },
-): boolean {
-  return record.readEpoch !== current.readEpoch || record.bundleSha !== current.activeBundleSha;
-}
-
-export function buildCachedRecordCore(input: {
-  readonly scope: string;
-  readonly stateDigest: string;
-  readonly cas: string;
-  readonly entities: readonly EntityRecord[];
-  readonly readEpoch: number;
-  readonly bundleSha: string;
-}): {
-  readonly scope: string;
-  readonly stateDigest: string;
-  readonly cas: string;
-  readonly entities: readonly EntityRecord[];
-  readonly readEpoch: number;
-  readonly bundleSha: string;
-} {
-  return { ...input };
-}
-
 export function buildQueryFiltersCore(viewId: string, scopeKey: string): JsonObject {
   return { view: viewId, scope_key: scopeKey };
-}
-
-export function pickCommandArgsCore(viewId: string, sync: { readonly since?: string | undefined }): JsonObject {
-  return { view: viewId, since: sync.since ?? null };
 }

@@ -1,7 +1,7 @@
 import { BANNED_FLAGS, type Principal } from "@capcli/protocol";
 import type { CapcliVerb, ParsedCommand, VerbCommandOptions } from "./surface.types";
 
-export class FlagRejection extends Error {
+class FlagRejection extends Error {
   public readonly code: string;
 
   public constructor(message: string) {
@@ -95,7 +95,7 @@ const OPTION_FLAG_MAP: Readonly<Record<string, string>> = {
   "--rights": "rights",
 };
 
-export interface ExtractedShellArgs {
+interface ExtractedShellArgs {
   readonly passthroughArgv: readonly string[];
   readonly permitToken?: string | undefined;
   readonly headers: Readonly<Record<string, string>>;
@@ -146,19 +146,19 @@ export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedSh
   };
 }
 
-function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc): ShellAcc {
+function foldTokens(argv: readonly string[], _verb: CapcliVerb, initial: ShellAcc): ShellAcc {
   let acc = initial;
   for (let idx = 1; idx < argv.length; ) {
     const token = argv[idx];
     if (token === undefined) break;
     const { val, step } = readFlagValue(argv, idx);
-    acc = applyToken(token, flagNameOf(token), val, acc, verb);
+    acc = applyToken(token, flagNameOf(token), val, acc);
     idx += step;
   }
   return acc;
 }
 
-function applyToken(token: string, name: string, val: string, acc: ShellAcc, verb: CapcliVerb): ShellAcc {
+function applyToken(token: string, name: string, val: string, acc: ShellAcc): ShellAcc {
   if (!token.startsWith("--")) {
     return { ...acc, positional: [...acc.positional, token] };
   }

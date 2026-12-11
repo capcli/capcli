@@ -69,7 +69,6 @@ function serveRpcConnection(_store: EngineStoreHandle, socket: Socket): void {
     buffer = `${buffer}${new TextDecoder().decode(chunk)}`;
     const newline = buffer.indexOf("\n");
     if (newline === -1) return;
-    const line = buffer.slice(0, newline);
     buffer = buffer.slice(newline + 1);
     const reply: RpcRemoteResult = { state_modified: false, data: { forwarded: true } };
     socket.write(`${JSON.stringify(reply)}\n`);

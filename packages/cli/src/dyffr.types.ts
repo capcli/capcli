@@ -1,13 +1,7 @@
 import type { EngineStoreHandle } from "@capcli/engine";
 import type { RegistryViewEntry } from "@capcli/protocol";
 import type { CodecInstance } from "@dyffr/codec";
-import type {
-  CompiledEntityPolicy,
-  CryptoProvider,
-  EntityPolicyConfig,
-  EntityRecord,
-  ProtocolVersion,
-} from "@dyffr/contracts";
+import type { CompiledEntityPolicy, EntityRecord, ProtocolVersion } from "@dyffr/contracts";
 
 export interface SurfaceSyncDbConfig {
   readonly dbPath: string;
@@ -45,10 +39,4 @@ export interface CapcliTransportDeps {
 export interface DyffrHmacConfig {
   readonly algorithm: "hmac-sha256";
   readonly key: string;
-}
-
-export interface DyffrCodecBundle {
-  readonly crypto: CryptoProvider;
-  readonly policyConfig: EntityPolicyConfig<EntityRecord>;
-  readonly codec: CodecInstance<EntityRecord>;
 }

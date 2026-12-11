@@ -1,6 +1,7 @@
 import { type EngineStoreHandle, openEngineStore } from "@capcli/engine";
 import type { CapcliDomainError } from "@capcli/protocol";
 import {
+  type AxisFlags,
   type ExitCode,
   type JsonSchemaObject,
   type JsonValue,
@@ -15,13 +16,33 @@ import {
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { parseVerbCommandCore } from "./flags.core";
 import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
-import { type SyncViewOptions, buildSyncCryptoProvider, checkEmitIfState, openSyncCacheDb, resolveDyffrHmac, runSyncReadCycle } from "./sync-cache.wire";
+import {
+  type SyncViewOptions,
+  buildSyncCryptoProvider,
+  checkEmitIfState,
+  openSyncCacheDb,
+  resolveDyffrHmac,
+  runSyncReadCycle,
+} from "./sync-cache.wire";
 import { dispatchVerb } from "./verbs.wire";
+
+function buildViewOptions(sync: AxisFlags): SyncViewOptions {
+  return {
+    format: sync.format,
+    repairPrefix: sync.repair,
+    fields: sync.fields,
+    budget: sync.budget,
+    after: sync.after,
+  };
+}
 
 const strProp = (description: string): { readonly type: string; readonly description: string } => ({ type: "string", description });
 const boolProp = (description: string): { readonly type: string; readonly description: string } => ({ type: "boolean", description });
 
-function objSchema(props: Record<string, { readonly type: string; readonly description: string }>, required: readonly string[]): JsonSchemaObject {
+function objSchema(
+  props: Record<string, { readonly type: string; readonly description: string }>,
+  required: readonly string[],
+): JsonSchemaObject {
   return { type: "object", properties: props, required, additionalProperties: false };
 }
 
@@ -39,7 +60,10 @@ function commandSpecs(): readonly TransportCommandSpec[] {
   return [
     commandSpec("query", "query", "query a registered view", { view: strProp("view id"), since: strProp("since token") }, ["view"]),
     commandSpec("inspect", "query", "inspect a single entity", { target: strProp("entity target") }, ["target"]),
-    commandSpec("emit", "mutate", "emit a signal to a target", { target: strProp("signal target"), payload: strProp("payload JSON") }, ["target", "payload"]),
+    commandSpec("emit", "mutate", "emit a signal to a target", { target: strProp("signal target"), payload: strProp("payload JSON") }, [
+      "target",
+      "payload",
+    ]),
     commandSpec("status", "query", "read principal status", { caps: boolProp("include capabilities") }, []),
     commandSpec("verify", "query", "verify worktree bundle", { fast: boolProp("fast verification") }, []),
     commandSpec("apply", "mutate", "apply a staged bundle", { approve_id: strProp("approval id"), reject_id: strProp("reject id") }, []),
@@ -110,7 +134,8 @@ async function runCommand(deps: CapcliTransportDeps, input: TransportInvocationI
   const store = openEngineStore(deps.store.dbPath);
   const shell = decodeHeaders(deps, input);
   const parsed: ParsedCommand = parseVerbCommandCore(rebuildArgv(input));
-  if (input.command === "query" || input.command === "inspect") return verbResultFor(input.command, await runQueryCycle(deps, store, input, shell));
+  if (input.command === "query" || input.command === "inspect")
+    return verbResultFor(input.command, await runQueryCycle(deps, store, input, shell));
   if (input.command === "emit" && input.sync.ifState !== undefined) await checkEmitPreFlight(input);
   return dispatchVerb(shell.ctx, parsed);
 }
@@ -125,7 +150,7 @@ async function runQueryCycle(
   const hmac = resolveDyffrHmac(deps.syncDb);
   const crypto = buildSyncCryptoProvider(hmac);
   const viewId = typeof input.args["view"] === "string" ? input.args["view"] : "overview";
-  const viewArg: SyncViewOptions = input.sync.format !== undefined ? { format: input.sync.format } : {};
+  const viewArg: SyncViewOptions = { ...buildViewOptions(input.sync) };
   const cycle = await runSyncReadCycle({
     store,
     viewId,
