@@ -22,7 +22,6 @@ export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".
 
 export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set([
   "packages/cli/src/channel.wire.ts",
-  "packages/cli/src/mcp.wire.ts",
   "packages/sdk/src/runner.wire.ts",
 ]);
 
@@ -152,6 +151,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@capcli/sdk",
     "@capcli/engine",
     "@capcli/governance",
+    "@dyffr/contracts",
     "@dyffr/codec",
     "@dyffr/viewsig",
     "@dyffr/merkle",
