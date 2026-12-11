@@ -19,7 +19,7 @@ capcli/
 ├── docs/
 │   ├── capcli.architecture.md     # Canonical v1.0 runtime & primitive spec
 │   ├── capcli.demo.md             # Reference E2E escrow workspace & 10-verb walkthrough
-│   └── project-structure.md       # This document
+│   └── capcli.project-structure.md # This document
 ├── packages/                      # Bun workspaces (build order: protocol -> sdk -> engine -> governance -> cli)
 │   ├── protocol/                  # @capcli/protocol
 │   ├── sdk/                       # @capcli/sdk
@@ -68,7 +68,7 @@ capcli/
 | `packages/sdk` | `@capcli/sdk` | `@capcli/protocol` | Zero external npm dependencies |
 | `packages/engine` | `@capcli/engine` | `@capcli/protocol`, `@capcli/sdk` | `bun:sqlite`, Bun/Web native APIs, `node:fs`, `node:path` |
 | `packages/governance` | `@capcli/governance` | `@capcli/protocol`, `@capcli/sdk`, `@capcli/engine` | `typescript` (compiler API) + `assets/ts-lib/` |
-| `packages/cli` | `@capcli/cli` | `@capcli/protocol`, `@capcli/sdk`, `@capcli/engine`, `@capcli/governance`, `@dyffr/codec`, `@dyffr/viewsig`, `@dyffr/merkle`, `@dyffr/cli`, `@dyffr/mcp` | `assets/{protocol,sdk}/`, `node:fs`, `node:path`, Bun/Web native APIs |
+| `packages/cli` | `@capcli/cli` | `@capcli/protocol`, `@capcli/sdk`, `@capcli/engine`, `@capcli/governance`, `@dyffr/contracts`, `@dyffr/codec`, `@dyffr/viewsig`, `@dyffr/merkle`, `@dyffr/cli`, `@dyffr/mcp` | `assets/{protocol,sdk}/`, `node:fs`, `node:path`, Bun/Web native APIs |
 
 ### Hard Dependency & API Bans (Enforced by `scripts/gate/`)
 
@@ -133,7 +133,7 @@ packages/<pkg>/
 | **Control flow hygiene** | Concise arrows (`x => expr`, no `{ return expr; }`); no nested ternaries; no redundant `else` after `return`/`throw`; no single-use var immediately returned | `quality-checks.ts` |
 | **Type strictness** | Zero `any`; zero `unknown` outside boundary-validator params; zero `as` casts (except `as const`); zero `!` non-null assertions; zero floating Promises; `isolatedDeclarations` + `exactOptionalPropertyTypes` | `type-checks.ts`, `biome.json`, `tsconfig.base.json` |
 | **Security sinks & SSOT** | Zero `eval`, `new Function`, dynamic `RegExp(x)`, `shell: true`, empty `catch`, `__proto__`/`constructor`/`prototype` keys, raw `throw new Error(...)`. Diagnostic codes SSOT lives strictly in `packages/protocol/src/` | `quality-checks.ts` |
-| **Console / stdout** | `console` and `process.stdout`/`Bun.stdout` **allowed only** in `packages/cli/src/channel.wire.ts`, `packages/cli/src/mcp.wire.ts`, `packages/sdk/src/runner.wire.ts` (plus `scripts/`) | `biome.json`, `quality-checks.ts` |
+| **Console / stdout** | `console` and `process.stdout`/`Bun.stdout` **allowed only** in `packages/cli/src/channel.wire.ts`, `packages/sdk/src/runner.wire.ts` (plus `scripts/`) | `biome.json`, `quality-checks.ts` |
 | **Stubs & dead code** | Zero `TODO`/`FIXME`/`HACK`/`not implemented`; zero empty/trivial stub returns; zero circular imports; zero unused exports/files (`knip`); zero copy-paste `≥ 50` tokens / `≥ 5` lines (`jscpd`) | `quality-checks.ts`, `scaffolds.ts`, `knip`, `jscpd` |
 | **Tests** | `≥ 90%` coverage (`bunfig.toml` threshold ratchet prevents reduction in PRs); zero `mock`/`spyOn`/`mock.module`; zero `.skip`/`.todo`/`.only`; zero weak matchers (`toBeDefined`, `toBeTruthy`, `toBeFalsy`, `toBeTypeOf`); zero literal/tautological `expect()`; zero `cwd`/`env`/`tmpdir` leaks | `test-checks.ts`, `test-preload.ts`, `ci.yml` |
 | **API stability** | Zero `export ... (V2\|Legacy\|Old\|Compat)` additions in `packages/*/src/**/*.ts` | `ci.yml` |
@@ -260,27 +260,27 @@ packages/governance/
 
 ### 5.5 `packages/cli` (`@capcli/cli`)
 
-Depends on `@capcli/protocol`, `@capcli/sdk`, `@capcli/engine`, `@capcli/governance`, and external `@dyffr/{codec,viewsig,merkle,cli,mcp}`. Owns `TransportApp`, CLI/MCP adapters, `surface_sync.db`, default operational SQL views, `SKILL.md` generation + Stage 7 Surface conformance, `RpcTransport`, `lstat`/`O_NOFOLLOW` client workspace archival, and the compiled binary entrypoint.
+Depends on `@capcli/protocol`, `@capcli/sdk`, `@capcli/engine`, `@capcli/governance`, and external `@dyffr/{contracts,codec,viewsig,merkle,cli,mcp}`. Owns `TransportApp`, CLI/MCP adapters, `surface_sync.db`, default operational SQL views, `SKILL.md` generation + Stage 7 Surface conformance, `RpcTransport`, `lstat`/`O_NOFOLLOW` client workspace archival, and the compiled binary entrypoint.
 
 ```text
 packages/cli/
-├── package.json                 # Runtime deps: `@capcli/*` + `@dyffr/{codec,viewsig,merkle,cli,mcp}`
+├── package.json                 # Runtime deps: `@capcli/*` + `@dyffr/{contracts,codec,viewsig,merkle,cli,mcp}`
 ├── assets/
 │   ├── protocol/                # [gitignored] Embedded mirror of `packages/protocol/src/` for `init`/`up` materialization
 │   └── sdk/                     # [gitignored] Embedded mirror of `packages/sdk/src/` for `init`/`up` materialization
 ├── src/
 │   ├── index.ts                 # Pure export barrel AND `bun build --compile` target (`dist/capcli`)
 │   ├── surface.types.ts         # ParsedCommand, SyncCacheState, RpcFrame, SurfaceContext
-│   ├── flags.core.ts            # 13 universal flags, 4 banned flags (`E_BANNED_FLAG`), principal/PTY/CI/harness output routing
+│   ├── flags.core.ts            # 12 universal flags, 4 banned flags (`E_BANNED_FLAG`), principal/PTY/CI/harness output routing
 │   ├── default-views.core.ts    # Surface-shipped SQL: `overview`, `subsequences`, `diagnostic_trace`, `primitive_failures`, `primitive_cost`
-│   ├── fence-map.core.ts        # `--if-state` / `_sync.if_state` parser, implicit `@fence-cols` injection, Engine `view_fence` lowering
-│   ├── envelope.core.ts         # KV-cache-stable `--json` envelope, `affordances[]` builder, token cage (`ceil(utf8_bytes / 4)`)
+│   ├── dyffr.types.ts           # SurfaceSyncDbConfig, CachedBaselineRecord, SyncScopeMeta, CapcliTransportDeps, DyffrHmacConfig
+│   ├── sync-cache.core.ts        # EntityPolicyConfig compilation from RegistryViewEntry.columns, ScopeMetadata, stale-baseline invalidation
 │   ├── format.core.ts           # `Bun.stringWidth()` renderers (span+caret, Unicode tree, receipt, sliced doc; zero `|`), `> next:` / `! err=` footers
 │   ├── scaffold.core.ts         # `init scaffold` & `--from-corr` (with `synthesizePii`) -> Cell/Scenario/Fixture/Mock, `init resource` emitter
 │   ├── skill.core.ts            # `<= 30`-line `SKILL.md` generator & drift detector
 │   ├── sync-cache.wire.ts       # `surface_sync.db`, `dyffr_hmac.key`, `@dyffr/{codec,viewsig,merkle}` framing, `read_epoch`/`active_bundle_sha` invalidation
 │   ├── dyffr.wire.ts            # Exports `TransportApp` (`baseline: true, merkle: true, wal: false, gate: false`) wired to `@dyffr/cli` `serveCli`
-│   ├── mcp.wire.ts              # [console-allowed] `@dyffr/mcp` `serveMcp` adapter (stdio + Streamable HTTP)
+│   ├── mcp.wire.ts              # `@dyffr/mcp` `serveMcp` adapter (stdio + Streamable HTTP, zero console)
 │   ├── archive.wire.ts          # Client `lstat`/`O_NOFOLLOW` walk (rejects symlinks/hardlinks/escapes), `@file.json`/`@blob:` resolver, `--bundle-out`/`backup` writers
 │   ├── rpc.wire.ts              # `RpcTransport` client & Daemon RPC listeners (`unix://` + `SO_PEERCRED`, `ssh://`, mTLS/bearer `https://`)
 │   ├── surface-verify.wire.ts   # Stage 7 Surface conformance check (`SKILL.md` drift, token cage, banned flags)
@@ -288,7 +288,7 @@ packages/cli/
 │   └── channel.wire.ts          # [console-allowed] Stdout/stderr writer + standalone compiled binary CLI runner
 └── test/
     ├── flags-cage.test.ts
-    ├── fence-map.test.ts
+    ├── sync-cache.test.ts
     ├── scaffold-skill.test.ts
     ├── dyffr-mcp.test.ts
     ├── archive-rpc.test.ts
@@ -315,7 +315,7 @@ scripts/build-packages.ts
    - Cold Cell turn execution inside `worker.wire.ts` spawns `BUN_BE_BUN=1 <self_exe> run <bundle>/cells/<id>.js`, causing the embedded Bun binary to execute the pre-bundled pure `.js` Cell (which imports bundled `runner.wire.ts`) without requiring an external `bun` installation or loading host CLI/Engine code.
 2. **Reproducibility & CI verification (`ci.yml`):**
    - Two consecutive `bun run build && bun run compile` passes must produce identical SHA-256 across all `packages/*/dist/**/*` + `dist/capcli`.
-   - Compiled binary size must be `< 160 MiB` (`167772160` bytes), leave `git status --porcelain` empty, emit exit `3` + JSON diagnostic on stderr for invalid flags, and pass `init --seed`, `verify`, `status --json` with minimal `PATH="/usr/bin:/bin"`.
+   - Compiled binary size must be `< 160 MiB` (`167772160` bytes), leave `git status --porcelain` empty, emit exit `1` + JSON diagnostic on stderr for invalid flags, and pass `init --seed`, `verify`, `status --format json` with minimal `PATH="/usr/bin:/bin"`.
 
 ---
 
@@ -355,5 +355,5 @@ user-project/
 
 Before scaffolding `packages/*`, these exact gaps exist in the root repository configuration:
 
-1. **Unmaterialized packages & runtime lock:** `packages/{protocol,sdk,engine,governance,cli}` do not yet exist on disk, and `@dyffr/{codec,viewsig,merkle,cli,mcp}` + runtime `typescript` are not yet resolved in `packages/*/package.json` and `bun.lock`.
-2. **`knip.json` runtime check:** Once `packages/cli/src/index.ts` is created, verify `knip --no-progress` treats exported `runCli`/app entries cleanly without adding non-scaffold entries to `knip.json` `ignore`.
+1. **Resolved external `@dyffr/*` layout:** `@dyffr/{contracts,codec,viewsig,merkle,cli,mcp}` are wired as external `packages/cli` dependencies (version ranges matching `dyffr#qa`, materialized into `node_modules/@dyffr/*` via the post-install sync); the forked `packages/{codec,dyffr-cli,mcp,merkle,viewsig}` workspaces are deleted, and `scripts/build-packages.ts` builds only `protocol -> sdk -> engine -> governance -> cli`.
+2. **`knip.json` runtime check:** Once `packages/cli/src/dyffr.wire.ts` imports `@dyffr/contracts` natively, verify `knip --no-progress` reports zero unused dependencies without adding non-scaffold entries to `knip.json` `ignore`.
