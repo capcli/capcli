@@ -15,139 +15,36 @@ import {
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { parseVerbCommandCore } from "./flags.core";
 import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
-import {
-  type SyncViewOptions,
-  buildSyncCryptoProvider,
-  checkEmitIfState,
-  openSyncCacheDb,
-  resolveDyffrHmac,
-  runSyncReadCycle,
-} from "./sync-cache.wire";
+import { type SyncViewOptions, buildSyncCryptoProvider, checkEmitIfState, openSyncCacheDb, resolveDyffrHmac, runSyncReadCycle } from "./sync-cache.wire";
 import { dispatchVerb } from "./verbs.wire";
 
-const strProp = (description: string): { readonly type: string; readonly description: string } => ({
-  type: "string",
-  description,
-});
-const boolProp = (description: string): { readonly type: string; readonly description: string } => ({
-  type: "boolean",
-  description,
-});
+const strProp = (description: string): { readonly type: string; readonly description: string } => ({ type: "string", description });
+const boolProp = (description: string): { readonly type: string; readonly description: string } => ({ type: "boolean", description });
 
-function querySchema(): JsonSchemaObject {
-  return {
-    type: "object",
-    properties: { view: strProp("view id to query"), since: strProp("since token for delta poll") },
-    required: ["view"],
-  };
+function objSchema(props: Record<string, { readonly type: string; readonly description: string }>, required: readonly string[]): JsonSchemaObject {
+  return { type: "object", properties: props, required, additionalProperties: false };
 }
 
-function inspectSchema(): JsonSchemaObject {
-  return { type: "object", properties: { target: strProp("entity target to inspect") }, required: ["target"] };
-}
-
-function emitSchema(): JsonSchemaObject {
-  return {
-    type: "object",
-    properties: { target: strProp("signal target"), payload: strProp("signal payload JSON") },
-    required: ["target", "payload"],
-  };
-}
-
-function statusSchema(): JsonSchemaObject {
-  return { type: "object", properties: { caps: boolProp("include capabilities") }, required: [] };
-}
-
-function verifySchema(): JsonSchemaObject {
-  return { type: "object", properties: { fast: boolProp("fast verification") }, required: [] };
-}
-
-function applySchema(): JsonSchemaObject {
-  return { type: "object", properties: { approve_id: strProp("apply approval id"), reject_id: strProp("apply reject id") }, required: [] };
-}
-
-function permitSchema(): JsonSchemaObject {
-  return {
-    type: "object",
-    properties: { sub: strProp("permit subcommand"), arg: strProp("permit subcommand argument") },
-    required: ["sub"],
-  };
-}
-
-function dataSchema(): JsonSchemaObject {
-  return {
-    type: "object",
-    properties: { sub: strProp("data subcommand"), arg: strProp("data subcommand argument") },
-    required: ["sub"],
-  };
+function commandSpec(
+  name: string,
+  kind: "query" | "mutate",
+  description: string,
+  props: Record<string, { readonly type: string; readonly description: string }>,
+  required: readonly string[],
+): TransportCommandSpec {
+  return { name, kind, description, inputSchema: objSchema(props, required), requireOpId: false, argKeys: Object.keys(props) };
 }
 
 function commandSpecs(): readonly TransportCommandSpec[] {
   return [
-    {
-      name: "query",
-      kind: "query",
-      description: "query a registered view",
-      inputSchema: querySchema(),
-      requireOpId: false,
-      argKeys: ["view", "since"],
-    },
-    {
-      name: "inspect",
-      kind: "query",
-      description: "inspect a single entity",
-      inputSchema: inspectSchema(),
-      requireOpId: false,
-      argKeys: ["target"],
-    },
-    {
-      name: "emit",
-      kind: "mutate",
-      description: "emit a signal to a target",
-      inputSchema: emitSchema(),
-      requireOpId: false,
-      argKeys: ["target", "payload"],
-    },
-    {
-      name: "status",
-      kind: "query",
-      description: "read principal status",
-      inputSchema: statusSchema(),
-      requireOpId: false,
-      argKeys: ["caps"],
-    },
-    {
-      name: "verify",
-      kind: "query",
-      description: "verify worktree bundle",
-      inputSchema: verifySchema(),
-      requireOpId: false,
-      argKeys: ["fast"],
-    },
-    {
-      name: "apply",
-      kind: "mutate",
-      description: "apply a staged bundle",
-      inputSchema: applySchema(),
-      requireOpId: false,
-      argKeys: ["approve_id", "reject_id"],
-    },
-    {
-      name: "permit",
-      kind: "mutate",
-      description: "permit subcommand",
-      inputSchema: permitSchema(),
-      requireOpId: false,
-      argKeys: ["sub", "arg"],
-    },
-    {
-      name: "data",
-      kind: "mutate",
-      description: "data subcommand",
-      inputSchema: dataSchema(),
-      requireOpId: false,
-      argKeys: ["sub", "arg"],
-    },
+    commandSpec("query", "query", "query a registered view", { view: strProp("view id"), since: strProp("since token") }, ["view"]),
+    commandSpec("inspect", "query", "inspect a single entity", { target: strProp("entity target") }, ["target"]),
+    commandSpec("emit", "mutate", "emit a signal to a target", { target: strProp("signal target"), payload: strProp("payload JSON") }, ["target", "payload"]),
+    commandSpec("status", "query", "read principal status", { caps: boolProp("include capabilities") }, []),
+    commandSpec("verify", "query", "verify worktree bundle", { fast: boolProp("fast verification") }, []),
+    commandSpec("apply", "mutate", "apply a staged bundle", { approve_id: strProp("approval id"), reject_id: strProp("reject id") }, []),
+    commandSpec("permit", "mutate", "permit subcommand", { sub: strProp("subcommand"), arg: strProp("subcommand argument") }, ["sub"]),
+    commandSpec("data", "mutate", "data subcommand", { sub: strProp("subcommand"), arg: strProp("subcommand argument") }, ["sub"]),
   ];
 }
 
@@ -170,20 +67,6 @@ async function invokeTransport(deps: CapcliTransportDeps, input: TransportInvoca
   }
 }
 
-async function runCommand(deps: CapcliTransportDeps, input: TransportInvocationInput): Promise<VerbResult> {
-  const store = openEngineStore(deps.store.dbPath);
-  const shell = decodeHeaders(deps, input);
-  const parsed = buildParsedCommand(input);
-  if (input.command === "query" || input.command === "inspect") {
-    const frame = await runQueryCycle(deps, store, input, shell);
-    return verbResultFor(input.command, frame);
-  }
-  if (input.command === "emit" && input.sync.ifState !== undefined) {
-    await checkEmitPreFlight(input);
-  }
-  return dispatchVerb(shell.ctx, parsed);
-}
-
 interface DecodedHeaders {
   readonly ctx: SurfaceContext;
   readonly permitToken: string | undefined;
@@ -202,11 +85,6 @@ function decodeHeaders(deps: CapcliTransportDeps, input: TransportInvocationInpu
     permitToken,
   };
   return { ctx, permitToken, principal };
-}
-
-function buildParsedCommand(input: TransportInvocationInput): ParsedCommand {
-  const argv = rebuildArgv(input);
-  return parseVerbCommandCore(argv);
 }
 
 function rebuildArgv(input: TransportInvocationInput): readonly string[] {
@@ -228,12 +106,21 @@ function stringifyArg(value: JsonValue): string {
   return JSON.stringify(value);
 }
 
+async function runCommand(deps: CapcliTransportDeps, input: TransportInvocationInput): Promise<VerbResult> {
+  const store = openEngineStore(deps.store.dbPath);
+  const shell = decodeHeaders(deps, input);
+  const parsed: ParsedCommand = parseVerbCommandCore(rebuildArgv(input));
+  if (input.command === "query" || input.command === "inspect") return verbResultFor(input.command, await runQueryCycle(deps, store, input, shell));
+  if (input.command === "emit" && input.sync.ifState !== undefined) await checkEmitPreFlight(input);
+  return dispatchVerb(shell.ctx, parsed);
+}
+
 async function runQueryCycle(
   deps: CapcliTransportDeps,
   store: EngineStoreHandle,
   input: TransportInvocationInput,
   shell: DecodedHeaders,
-): Promise<QueryOutcome> {
+): Promise<{ readonly frameJson: string; readonly token: string | null }> {
   const syncDb = openSyncCacheDb(deps.syncDb);
   const hmac = resolveDyffrHmac(deps.syncDb);
   const crypto = buildSyncCryptoProvider(hmac);
@@ -242,7 +129,7 @@ async function runQueryCycle(
   const cycle = await runSyncReadCycle({
     store,
     viewId,
-    scopeKey: shell.ctx.permitToken !== undefined ? "*" : "*",
+    scopeKey: "*",
     principal: shell.principal,
     crypto,
     syncDb,
@@ -252,16 +139,10 @@ async function runQueryCycle(
     sinceToken: input.sync.since,
     haveToken: input.sync.have,
   });
-  return { frameText: cycle.frame.text, frameJson: cycle.frame.json, token: cycle.frame.token };
+  return { frameJson: cycle.frame.json, token: cycle.frame.token };
 }
 
-interface QueryOutcome {
-  readonly frameText: string;
-  readonly frameJson: string;
-  readonly token: string | null;
-}
-
-function verbResultFor(command: string, outcome: QueryOutcome): VerbResult {
+function verbResultFor(command: string, outcome: { readonly frameJson: string; readonly token: string | null }): VerbResult {
   return {
     verb: command === "inspect" ? "inspect" : "query",
     stateModified: false,
@@ -272,20 +153,14 @@ function verbResultFor(command: string, outcome: QueryOutcome): VerbResult {
 
 async function checkEmitPreFlight(input: TransportInvocationInput): Promise<void> {
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
-  const readEpoch = 1;
-  checkEmitIfState(input.sync.ifState ?? "", "", target, [], String(readEpoch));
+  checkEmitIfState(input.sync.ifState ?? "", "", target, [], "1");
 }
 
 function okResult(result: VerbResult): TransportInvocationResult {
   return {
     outcome: "OK",
     exitCode: 0,
-    frame: {
-      kind: "snapshot",
-      token: null,
-      text: JSON.stringify(result.data),
-      json: JSON.stringify(result.data),
-    },
+    frame: { kind: "snapshot", token: null, text: JSON.stringify(result.data), json: JSON.stringify(result.data) },
     renderEntities: result.entities,
   };
 }
@@ -306,20 +181,17 @@ function isCapcliDomainError(error: unknown): error is CapcliDomainError {
 }
 
 function conflictResult(error: Error, traceId: string): TransportInvocationResult {
-  const payload = buildErrorPayload("CAS_CONFLICT", error.message, traceId, true);
-  return { outcome: "CONFLICT", exitCode: 4, error: payload };
+  return { outcome: "CONFLICT", exitCode: 4, error: buildErrorPayload("CAS_CONFLICT", error.message, traceId, true) };
 }
 
 function domainErrorResult(error: CapcliDomainError, traceId: string): TransportInvocationResult {
   const payload = buildErrorPayload(error.diagnostic.code, error.diagnostic.remedy, traceId, false);
-  const exitCode = error.exitCode;
-  return { outcome: outcomeForExit(exitCode), exitCode, error: payload };
+  return { outcome: outcomeForExit(error.exitCode), exitCode: error.exitCode, error: payload };
 }
 
 function genericErrorResult(error: unknown, traceId: string): TransportInvocationResult {
   const message = error instanceof Error ? error.message : String(error);
-  const payload = buildErrorPayload("E_IO_UPSTREAM", message, traceId, false);
-  return { outcome: "ERROR", exitCode: 1, error: payload };
+  return { outcome: "ERROR", exitCode: 1, error: buildErrorPayload("E_IO_UPSTREAM", message, traceId, false) };
 }
 
 function outcomeForExit(exitCode: ExitCode): TransportOutcome {
