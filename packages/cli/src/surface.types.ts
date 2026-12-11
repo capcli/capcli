@@ -1,6 +1,4 @@
-import type { CliEnvelope, JcsObject, OutputFormat, Principal, RuntimeEnv, Taint } from "@capcli/protocol";
-import type { DyffrSyncFormat } from "@dyffr/cli";
-import type { MerkleTrie } from "@dyffr/merkle";
+import type { JcsObject, OutputFormat, Principal, RegistryViewColumn, RuntimeEnv, Taint } from "@capcli/protocol";
 
 export type CapcliVerb = "init" | "status" | "inspect" | "query" | "emit" | "verify" | "apply" | "permit" | "data" | "up" | "down" | "mcp";
 
@@ -8,9 +6,20 @@ export type DefaultViewId = "overview" | "subsequences" | "diagnostic_trace" | "
 
 export type ScaffoldTargetKind = "cell" | "scenario" | "fixture" | "mock";
 
+export interface VerbResult {
+  readonly verb: CapcliVerb;
+  readonly stateModified: boolean;
+  readonly data: JcsObject;
+  readonly entities?: readonly JcsObject[] | undefined;
+  readonly keyField?: string | undefined;
+  readonly viewColumns?: readonly RegistryViewColumn[] | undefined;
+  readonly readEpoch?: number | undefined;
+  readonly bundleSha?: string | undefined;
+  readonly nextCommand: string;
+}
+
 export interface VerbCommandOptions {
   readonly env?: RuntimeEnv | undefined;
-  readonly json?: boolean | undefined;
   readonly permit?: string | undefined;
   readonly scopeKey?: string | undefined;
   readonly intent?: string | undefined;
@@ -45,18 +54,10 @@ export interface VerbCommandOptions {
   readonly approveId?: string | undefined;
   readonly rejectId?: string | undefined;
   readonly expectedEpoch?: number | undefined;
-  readonly ifState?: string | undefined;
   readonly dedupKey?: string | undefined;
   readonly wait?: boolean | undefined;
   readonly replayDlq?: string | undefined;
   readonly target?: string | undefined;
-  readonly format?: DyffrSyncFormat | undefined;
-  readonly since?: string | undefined;
-  readonly fields?: readonly string[] | undefined;
-  readonly budget?: number | undefined;
-  readonly after?: string | undefined;
-  readonly have?: string | undefined;
-  readonly repair?: boolean | undefined;
   readonly principal?: Principal | undefined;
   readonly taint?: Taint | undefined;
   readonly rights?: readonly string[] | undefined;
@@ -75,20 +76,13 @@ export interface ParsedCommand {
   readonly options: VerbCommandOptions;
 }
 
-export interface SyncCacheState {
-  readonly dbPath: string;
-  readonly readEpoch: number;
-  readonly activeBundleSha: string | null;
-  readonly lastTrie?: MerkleTrie | undefined;
-}
-
 export interface RpcFrame {
   readonly verb: CapcliVerb;
   readonly payload: JcsObject;
   readonly format?: OutputFormat | undefined;
   readonly scopeKey?: string | undefined;
   readonly intent?: string | undefined;
-  readonly responseEnvelope?: CliEnvelope | undefined;
+  readonly response?: VerbResult | undefined;
 }
 
 export interface RpcServerHandle {
