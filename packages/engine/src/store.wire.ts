@@ -1,4 +1,12 @@
-import { CapcliDomainError, type Culprit, type Diagnostic, type DiagnosticCode, type ExitCode, type RuntimeEnv } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  type Culprit,
+  DIAGNOSTIC_META,
+  type Diagnostic,
+  type DiagnosticCode,
+  type ExitCode,
+  type RuntimeEnv,
+} from "@capcli/protocol";
 import type { AppliedBundleInput, CellRepairResult } from "./driver.types";
 import { buildCellIndexDdlCore, createDiagnosticCore } from "./errors.core";
 import {
@@ -19,7 +27,7 @@ export class EngineError extends CapcliDomainError {
 
 export function createEngineError(code: DiagnosticCode, remedy: string, culprit?: Culprit): EngineError {
   const diag = createDiagnosticCore(code, remedy, culprit);
-  return new EngineError(2, diag);
+  return new EngineError(DIAGNOSTIC_META[code][1], diag);
 }
 
 export function openEngineStore(dbPath: string): EngineStoreHandle {

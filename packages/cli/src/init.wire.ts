@@ -1,7 +1,5 @@
 import { grantPermit, initMirrorSeed, openEngineStore, synthesizePii } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
-import type { CliEnvelope } from "@capcli/protocol";
-import { okEnvelope } from "./envelope.core";
 import { invokeRpcVerb, resolveRpcEndpoint } from "./rpc.wire";
 import {
   renderScaffoldFromCorrCore,
@@ -10,9 +8,9 @@ import {
   renderWorktreeTsconfigCore,
 } from "./scaffold.core";
 import { generateSkillMd } from "./surface-verify.wire";
-import type { RpcFrame, VerbCommandOptions } from "./surface.types";
+import type { RpcFrame, VerbCommandOptions, VerbResult } from "./surface.types";
 
-async function runInitResourceVerb(openapi: string, options: VerbCommandOptions): Promise<CliEnvelope> {
+async function runInitResourceVerb(openapi: string, options: VerbCommandOptions): Promise<VerbResult> {
   const input = {
     resource_id: options.target ?? "api",
     source: openapi,
@@ -20,15 +18,20 @@ async function runInitResourceVerb(openapi: string, options: VerbCommandOptions)
     fetch_remote: Boolean(options.fetchRemote),
   };
   const synced = options.fetchRemote ? await fetchAndSyncOpenApiResource(input) : syncOpenApiResource(input, "{}");
-  return okEnvelope("init", true, { resource_id: synced.resource_id, spec_sha256: synced.spec_sha256 }, options);
+  return {
+    verb: "init",
+    stateModified: true,
+    data: { resource_id: synced.resource_id, spec_sha256: synced.spec_sha256 },
+    nextCommand: "capcli inspect resource:api",
+  };
 }
 
-function runInitFromCorrVerb(fromCorr: string, options: VerbCommandOptions): CliEnvelope {
+function runInitFromCorrVerb(fromCorr: string, options: VerbCommandOptions): VerbResult {
   const code = renderScaffoldFromCorrCore(synthesizePii({}, null, fromCorr), options.toKind ?? "cell", options.target ?? "draft");
-  return okEnvelope("init", true, { scaffolded: code.length }, options);
+  return { verb: "init", stateModified: true, data: { scaffolded: code.length }, nextCommand: "capcli verify --fast" };
 }
 
-async function runInitWorktreeVerb(sliceCell: string, options: VerbCommandOptions): Promise<CliEnvelope> {
+async function runInitWorktreeVerb(sliceCell: string, options: VerbCommandOptions): Promise<VerbResult> {
   const frame: RpcFrame = {
     verb: "init",
     payload: { slice_cell: sliceCell },
@@ -36,27 +39,33 @@ async function runInitWorktreeVerb(sliceCell: string, options: VerbCommandOption
     intent: options.intent,
   };
   await invokeRpcVerb(resolveRpcEndpoint(options.env), frame, options.permit);
-  return okEnvelope("init", true, { tsconfig: renderWorktreeTsconfigCore(true), slice: sliceCell }, options);
+  return {
+    verb: "init",
+    stateModified: true,
+    data: { tsconfig: renderWorktreeTsconfigCore(true), slice: sliceCell },
+    nextCommand: "capcli verify --fast",
+  };
 }
 
-async function runInitWorkspaceVerb(workspaceDir: string, options: VerbCommandOptions): Promise<CliEnvelope> {
+async function runInitWorkspaceVerb(workspaceDir: string, options: VerbCommandOptions): Promise<VerbResult> {
   renderWorkspaceManifestCore(workspaceDir, options.mirror);
   renderWorktreeTsconfigCore(false);
   generateSkillMd(null);
   const store = openEngineStore(`${workspaceDir}/.capcli/private/capcli.db`);
   if (options.mirror !== undefined) await initMirrorSeed({ uri: options.mirror }, store.dbPath, options.env ?? "dev");
   grantPermit(store, { root_id: "root", principal: "human", taint: "clean", scope_key: "*", rights: ["*"], turn_budget: 1_000_000 });
-  return okEnvelope("init", true, { initialized: true }, options);
+  return { verb: "init", stateModified: true, data: { initialized: true }, nextCommand: "capcli status" };
 }
 
-export async function runInitVerb(workspaceDir: string, options: VerbCommandOptions): Promise<CliEnvelope> {
+export async function runInitVerb(workspaceDir: string, options: VerbCommandOptions): Promise<VerbResult> {
   if (options.openapi !== undefined) return runInitResourceVerb(options.openapi, options);
   if (options.fromCorr !== undefined) return runInitFromCorrVerb(options.fromCorr, options);
   if (options.sliceCell !== undefined) return runInitWorktreeVerb(options.sliceCell, options);
-  if (options.refreshSurface) return okEnvelope("init", true, { tsconfig: renderWorktreeTsconfigCore(true), slice: null }, options);
+  if (options.refreshSurface)
+    return { verb: "init", stateModified: true, data: { tsconfig: renderWorktreeTsconfigCore(true), slice: null }, nextCommand: "capcli status" };
   return runInitWorkspaceVerb(workspaceDir, options);
 }
 
-export function runInitScaffoldVerb(kind: "cell" | "view" | "scenario", name: string): CliEnvelope {
-  return okEnvelope("init", true, { file: renderScaffoldTargetCore(kind, name) }, {});
+export function runInitScaffoldVerb(kind: "cell" | "view" | "scenario", name: string): VerbResult {
+  return { verb: "init", stateModified: true, data: { file: renderScaffoldTargetCore(kind, name) }, nextCommand: "capcli verify --fast" };
 }

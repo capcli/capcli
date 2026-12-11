@@ -4,7 +4,7 @@ export type JcsValue = JcsPrimitive | readonly JcsValue[] | { readonly [key: str
 
 export type JcsObject = { readonly [key: string]: JcsValue };
 
-export type ExitCode = 0 | 2 | 3 | 4 | 5 | 6;
+export type ExitCode = 0 | 1 | 4 | 5 | 6;
 
 export type DiagnosticDomain = "policy" | "verify" | "store" | "worker" | "io" | "surface" | "apply";
 
@@ -67,21 +67,6 @@ export interface Diagnostic {
   readonly next_command?: string | undefined;
   readonly measured?: number | undefined;
   readonly ceiling?: number | undefined;
-}
-
-export interface Affordance {
-  readonly rel: string;
-  readonly command: string;
-  readonly intent: string;
-  readonly risk: string;
-}
-
-export interface CliEnvelope<TData = JcsValue> {
-  readonly exit_code: ExitCode;
-  readonly state_modified: boolean;
-  readonly data: TData;
-  readonly diagnostic?: Diagnostic | undefined;
-  readonly affordances: readonly Affordance[];
 }
 
 export type Taint = "clean" | "untrusted";
