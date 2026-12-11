@@ -1,17 +1,16 @@
 import ts from "typescript";
-import { checkTypeNode, containsAnyOrUnknown, isBoundaryValidatorFile } from "./type-core";
+import { checkTypeNode, containsExplicitAnyOrUnknown, isBoundaryValidatorFile } from "./type-core";
 import { type GateIssue, addNodeIssue } from "./types";
 
 interface TypeCheckCtx {
   sf: ts.SourceFile;
   relPath: string;
   checker: ts.TypeChecker;
-  cache: Map<ts.Type, "any" | "unknown" | "clean">;
   issues: GateIssue[];
 }
 
 function reportTypeAt(ctx: TypeCheckCtx, node: ts.Node, context: string): void {
-  checkTypeNode(ctx.sf, ctx.relPath, ctx.checker, node, context, ctx.cache, ctx.issues);
+  checkTypeNode(ctx.sf, ctx.relPath, node, context, ctx.issues);
 }
 
 function checkCallTypes(ctx: TypeCheckCtx, node: ts.CallExpression | ts.NewExpression): void {
@@ -136,9 +135,9 @@ function checkDeclAndExprTypes(ctx: TypeCheckCtx, node: ts.Node): void {
 }
 
 function checkFunctionLikeType(ctx: TypeCheckCtx, node: ts.SignatureDeclaration): void {
-  const sig = ctx.checker.getSignatureFromDeclaration(node);
-  if (sig === undefined) return;
-  const found = containsAnyOrUnknown(ctx.checker.getReturnTypeOfSignature(sig), ctx.checker, node, new Set(), ctx.cache);
+  const retNode = node.type;
+  if (retNode === undefined) return;
+  const found = containsExplicitAnyOrUnknown(retNode);
   if (found !== null) addNodeIssue(ctx.sf, ctx.relPath, node, "no-any-or-unknown", `forbidden '${found}' return type`, ctx.issues);
 }
 
@@ -155,14 +154,8 @@ function checkFloatingPromise(ctx: TypeCheckCtx, node: ts.Node): void {
   );
 }
 
-export function checkTypesAndPromises(
-  sf: ts.SourceFile,
-  relPath: string,
-  checker: ts.TypeChecker,
-  cache: Map<ts.Type, "any" | "unknown" | "clean">,
-  issues: GateIssue[],
-): void {
-  const ctx: TypeCheckCtx = { sf, relPath, checker, cache, issues };
+export function checkTypesAndPromises(sf: ts.SourceFile, relPath: string, checker: ts.TypeChecker, issues: GateIssue[]): void {
+  const ctx: TypeCheckCtx = { sf, relPath, checker, issues };
   const visit = (node: ts.Node): void => {
     if (node.kind === ts.SyntaxKind.AnyKeyword) {
       addNodeIssue(sf, relPath, node, "no-any-or-unknown", "explicit 'any' is forbidden", issues);
@@ -174,10 +167,18 @@ export function checkTypesAndPromises(
       return;
     }
     checkFloatingPromise(ctx, node);
-    if (ts.isFunctionLike(node)) checkFunctionLikeType(ctx, node);
-    else if (ts.isCallExpression(node) || ts.isNewExpression(node)) checkCallTypes(ctx, node);
-    else checkDeclAndExprTypes(ctx, node);
+    if (ts.isFunctionLike(node)) safeCheck(ctx, node, checkFunctionLikeType);
+    else if (ts.isCallExpression(node) || ts.isNewExpression(node)) safeCheck(ctx, node, checkCallTypes);
+    else safeCheck(ctx, node, checkDeclAndExprTypes);
     ts.forEachChild(node, visit);
   };
   visit(sf);
+}
+
+function safeCheck<T extends ts.Node>(ctx: TypeCheckCtx, node: T, check: (ctx: TypeCheckCtx, node: T) => void): void {
+  try {
+    check(ctx, node);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+  }
 }

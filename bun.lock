@@ -12,6 +12,87 @@
         "typescript": "^5.7.0",
       },
     },
+    "packages/cli": {
+      "name": "@capcli/cli",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/engine": "workspace:*",
+        "@capcli/governance": "workspace:*",
+        "@capcli/protocol": "workspace:*",
+        "@capcli/sdk": "workspace:*",
+        "@dyffr/cli": "^1.0.0",
+        "@dyffr/codec": "^1.0.0",
+        "@dyffr/mcp": "^1.0.0",
+        "@dyffr/merkle": "^1.0.0",
+        "@dyffr/viewsig": "^1.0.0",
+      },
+    },
+    "packages/codec": {
+      "name": "@dyffr/codec",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "workspace:*",
+      },
+    },
+    "packages/dyffr-cli": {
+      "name": "@dyffr/cli",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "workspace:*",
+      },
+    },
+    "packages/engine": {
+      "name": "@capcli/engine",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "workspace:*",
+        "@capcli/sdk": "workspace:*",
+      },
+    },
+    "packages/governance": {
+      "name": "@capcli/governance",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/engine": "workspace:*",
+        "@capcli/protocol": "workspace:*",
+        "@capcli/sdk": "workspace:*",
+        "typescript": "^5.7.0",
+      },
+    },
+    "packages/mcp": {
+      "name": "@dyffr/mcp",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "workspace:*",
+        "@dyffr/cli": "workspace:*",
+      },
+    },
+    "packages/merkle": {
+      "name": "@dyffr/merkle",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "workspace:*",
+      },
+    },
+    "packages/protocol": {
+      "name": "@capcli/protocol",
+      "version": "1.0.0",
+    },
+    "packages/sdk": {
+      "name": "@capcli/sdk",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "workspace:*",
+      },
+    },
+    "packages/viewsig": {
+      "name": "@dyffr/viewsig",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "workspace:*",
+        "@dyffr/codec": "workspace:*",
+      },
+    },
   },
   "packages": {
     "@babel/helper-string-parser": ["@babel/helper-string-parser@7.29.17", "", {}, "sha512-iY5lvqFhfgMXp4o4zWads4NvQZXizBxzCoADPOgFMcMwk1XefAdBJbc9i1y94aflY57lokjOjRTa3AOOW9R7BQ=="],
@@ -40,7 +121,27 @@
 
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@1.9.4", "", { "os": "win32", "cpu": "x64" }, "sha512-8Y5wMhVIPaWe6jw2H+KlEm4wP/f7EW3810ZLmDlrEEy5KvBsb9ECEfu/kMWD484ijfQ8+nIi0giMgu9g1UAuuA=="],
 
+    "@capcli/cli": ["@capcli/cli@workspace:packages/cli"],
+
+    "@capcli/engine": ["@capcli/engine@workspace:packages/engine"],
+
+    "@capcli/governance": ["@capcli/governance@workspace:packages/governance"],
+
+    "@capcli/protocol": ["@capcli/protocol@workspace:packages/protocol"],
+
+    "@capcli/sdk": ["@capcli/sdk@workspace:packages/sdk"],
+
     "@colors/colors": ["@colors/colors@1.5.0", "", {}, "sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ=="],
+
+    "@dyffr/cli": ["@dyffr/cli@workspace:packages/dyffr-cli"],
+
+    "@dyffr/codec": ["@dyffr/codec@workspace:packages/codec"],
+
+    "@dyffr/mcp": ["@dyffr/mcp@workspace:packages/mcp"],
+
+    "@dyffr/merkle": ["@dyffr/merkle@workspace:packages/merkle"],
+
+    "@dyffr/viewsig": ["@dyffr/viewsig@workspace:packages/viewsig"],
 
     "@emnapi/core": ["@emnapi/core@2.0.0-beta.3", "", { "dependencies": { "@emnapi/wasi-threads": "2.2.0", "tslib": "^2.4.0" } }, "sha512-KA+gOBtbifRATmUa/Gpf5C2B2EJ0r4brHUT3XSgACeHREcuiObXH56xd+B3fFsEFbUT04VBEe6MuZiCtMp0tQg=="],
 

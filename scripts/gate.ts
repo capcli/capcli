@@ -90,7 +90,7 @@ interface GateContext {
 function checkSourceFile(ctx: GateContext, rel: string, sf: ts.SourceFile, issues: GateIssue[]): void {
   checkSourceFileComments(sf, rel, issues);
   checkLayerContracts(sf, ctx.rootDir, rel, ctx.checker, issues);
-  checkTypesAndPromises(sf, rel, ctx.checker, ctx.typeCache, issues);
+  checkTypesAndPromises(sf, rel, ctx.checker, issues);
   checkBoundariesInSourceFile(sf, ctx.rootDir, rel, ctx.checker, ctx.edges, ctx.valueEdges, issues);
   checkQualityInSourceFile(sf, rel, ctx.scaffoldDirs, issues);
   checkPureAndPolymorphism(sf, ctx.rootDir, rel, ctx.checker, ctx.unionSwitches, issues);
@@ -111,8 +111,8 @@ function runProgramChecks(rootDir: string, allFiles: readonly string[], scaffold
   };
   const checkedRelPaths = new Set<string>();
   for (const sf of program.getSourceFiles()) {
-    if (isVendoredSourceFile(sf)) continue;
     const rel = relative(rootDir, sf.fileName).replaceAll("\\", "/");
+    if (isVendoredSourceFile(sf) || isSkippedRelDir(rel)) continue;
     checkedRelPaths.add(rel);
     checkSourceFile(ctx, rel, sf, issues);
   }

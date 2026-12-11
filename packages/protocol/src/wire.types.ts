@@ -1,0 +1,216 @@
+export type JcsPrimitive = string | number | boolean | null;
+
+export type JcsValue = JcsPrimitive | readonly JcsValue[] | { readonly [key: string]: JcsValue };
+
+export type JcsObject = { readonly [key: string]: JcsValue };
+
+export type ExitCode = 0 | 2 | 3 | 4 | 5 | 6;
+
+export type DiagnosticDomain = "policy" | "verify" | "store" | "worker" | "io" | "surface" | "apply";
+
+export type DiagnosticCode =
+  | "E_PERMIT_INVALID"
+  | "E_PERMIT_REVOKED"
+  | "E_BUDGET_EXHAUSTED"
+  | "E_SCOPE_DENIED"
+  | "E_TAINT_REJECTED"
+  | "E_CONTRACT_VIOLATION"
+  | "E_THRASH_COOLDOWN"
+  | "E_HIDDEN_TARGET"
+  | "E_FIELD_MASKED"
+  | "E_STALE_FENCE"
+  | "E_VERIFY_COMPILE"
+  | "E_VERIFY_AST"
+  | "E_VERIFY_DETERMINISM"
+  | "E_VERIFY_VIEW"
+  | "E_VERIFY_SCENARIO"
+  | "E_VERIFY_RESOURCE"
+  | "E_VERIFY_SCOPE"
+  | "E_TXN_TIMEOUT"
+  | "E_DISK_MARGIN"
+  | "E_PREFETCH_OVERFLOW"
+  | "E_QUEUE_FULL"
+  | "E_SCHEMA_DRIFT"
+  | "E_MIRROR_FENCED"
+  | "E_MIRROR_IO"
+  | "E_IDENTITY_MISMATCH"
+  | "E_WORKER_CRASH"
+  | "E_WORKER_TIMEOUT"
+  | "E_EGRESS_OVERFLOW"
+  | "E_SECRET_LEAK"
+  | "E_IO_UPSTREAM"
+  | "E_IO_SSRF"
+  | "E_IO_RATE_LIMIT"
+  | "E_IO_AMBIGUOUS"
+  | "E_MISSING_SECRET"
+  | "E_BANNED_FLAG"
+  | "E_NEEDS_INPUT"
+  | "E_CAS_DRIFT"
+  | "E_ENV_MISMATCH"
+  | "E_APPROVAL_REQUIRED";
+
+export type Culprit = "engine" | "cell" | "caller";
+
+export interface SourceSpan {
+  readonly file: string;
+  readonly line: number;
+  readonly col: number;
+}
+
+export interface Diagnostic {
+  readonly code: DiagnosticCode;
+  readonly domain: DiagnosticDomain;
+  readonly culprit: Culprit;
+  readonly span?: SourceSpan | undefined;
+  readonly remedy: string;
+  readonly fix_hint?: string | undefined;
+  readonly next_command?: string | undefined;
+  readonly measured?: number | undefined;
+  readonly ceiling?: number | undefined;
+}
+
+export interface Affordance {
+  readonly rel: string;
+  readonly command: string;
+  readonly intent: string;
+  readonly risk: string;
+}
+
+export interface CliEnvelope<TData = JcsValue> {
+  readonly exit_code: ExitCode;
+  readonly state_modified: boolean;
+  readonly data: TData;
+  readonly diagnostic?: Diagnostic | undefined;
+  readonly affordances: readonly Affordance[];
+}
+
+export type Taint = "clean" | "untrusted";
+
+export type Principal = "human" | "agent" | "service";
+
+export type SignalPriority = "CONTROL" | "OPS" | "WORK";
+
+export type SignalStatus = "queued" | "leased" | "committed" | "cancelled" | "cancelled_revoked" | "expired" | "dlq" | "ambiguous";
+
+export interface ViewFenceWindow {
+  readonly key_cell?: string | undefined;
+  readonly after_key?: string | undefined;
+  readonly cut_key?: string | undefined;
+  readonly fields?: readonly string[] | undefined;
+}
+
+export interface ViewFenceSpec {
+  readonly view_id: string;
+  readonly params: JcsObject;
+  readonly expected_result_sha256: string;
+  readonly window?: ViewFenceWindow | undefined;
+}
+
+export interface SignalPrecondition {
+  readonly expected_epoch?: number | undefined;
+  readonly view_fence?: ViewFenceSpec | undefined;
+}
+
+export interface SignalRecord {
+  readonly id: string;
+  readonly target: string;
+  readonly payload_ref: string;
+  readonly permit_id: string;
+  readonly root_id: string;
+  readonly scope_key: string;
+  readonly corr_id: string;
+  readonly causation_id: string | null;
+  readonly reply_to: string | null;
+  readonly cancel_key: string | null;
+  readonly deliver_at: number;
+  readonly idempotency_key: string;
+  readonly priority: SignalPriority;
+  readonly schema_ver: number;
+  readonly precondition: SignalPrecondition | null;
+  readonly taint: Taint;
+}
+
+export type Effect =
+  | { readonly kind: "Mutate"; readonly mode: "set"; readonly next_state: JcsValue }
+  | { readonly kind: "Mutate"; readonly mode: "delete" }
+  | {
+      readonly kind: "Send";
+      readonly target: string;
+      readonly payload: JcsValue;
+      readonly deliver_at?: number | undefined;
+      readonly reply_to?: string | undefined;
+      readonly cancel_key?: string | undefined;
+      readonly dedup_key?: string | undefined;
+      readonly precondition?: SignalPrecondition | undefined;
+    }
+  | { readonly kind: "Cancel"; readonly match_kind: "cancel_key" | "corr_id"; readonly match_value: string }
+  | { readonly kind: "Io"; readonly resource_id: string; readonly op: string; readonly request: JcsValue; readonly reply_to: string }
+  | { readonly kind: "Fail"; readonly terminal_reason: string };
+
+export interface TurnViewData {
+  readonly items: readonly JcsObject[];
+  readonly result_sha256: string;
+  readonly view_id: string;
+  readonly params: JcsObject;
+  readonly window?: ViewFenceWindow | undefined;
+}
+
+export interface TurnContextWire {
+  readonly ts: number;
+  readonly scope_key: string;
+  readonly taint: Taint;
+  readonly corr_id: string;
+  readonly epoch: number;
+  readonly partition_key: string;
+  readonly permit_id: string;
+  readonly signal_id: string;
+}
+
+export interface TurnInputEnvelope {
+  readonly state: JcsValue | null;
+  readonly message: string;
+  readonly payload: JcsValue;
+  readonly prefetched_views: Readonly<Record<string, TurnViewData>>;
+  readonly ctx: TurnContextWire;
+}
+
+export interface TurnOutputEnvelope {
+  readonly effects: readonly Effect[];
+  readonly logs: readonly string[];
+}
+
+export interface UpcastInputEnvelope {
+  readonly kind: "state" | "signal";
+  readonly from_ver: number;
+  readonly to_ver: number;
+  readonly message?: string | undefined;
+  readonly value: JcsValue;
+}
+
+export interface UpcastOutputEnvelope {
+  readonly value: JcsValue;
+}
+
+export class CapcliDomainError extends Error {
+  public override readonly name: string;
+  public readonly diagnostic: Diagnostic;
+  public readonly exitCode: ExitCode;
+
+  public constructor(name: string, exitCode: ExitCode, diagnostic: Diagnostic, message?: string) {
+    super(message ?? diagnostic.remedy);
+    this.name = name;
+    this.exitCode = exitCode;
+    this.diagnostic = diagnostic;
+  }
+}
+
+export class UnimplementedError extends Error {
+  public override readonly name: string;
+  public readonly feature: string;
+
+  public constructor(feature: string) {
+    super(`unimplemented: ${feature}`);
+    this.name = "UnimplementedError";
+    this.feature = feature;
+  }
+}

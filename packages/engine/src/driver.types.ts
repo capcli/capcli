@@ -1,0 +1,180 @@
+import {
+  CapcliDomainError,
+  type Diagnostic,
+  type DiagnosticCode,
+  type ExitCode,
+  type JcsObject,
+  type JcsValue,
+  type Principal,
+  type SchemaNode,
+  type SignalPrecondition,
+  type SignalPriority,
+  type Taint,
+} from "@capcli/protocol";
+
+export class EngineError extends CapcliDomainError {
+  public constructor(exitCode: ExitCode, diagnostic: Diagnostic, message?: string) {
+    super("EngineError", exitCode, diagnostic, message);
+  }
+}
+
+export interface ViewDefinition {
+  readonly id: string;
+  readonly sql: string;
+  readonly keyCol: string;
+  readonly keyCell?: string | undefined;
+  readonly priorityCol?: string | undefined;
+  readonly optionalParams: readonly string[];
+  readonly fenceCols: readonly string[];
+}
+
+export interface ViewQueryInput {
+  readonly scopeKey: string;
+  readonly params: JcsObject;
+  readonly limit?: number | undefined;
+  readonly afterKey?: string | undefined;
+  readonly cutKey?: string | undefined;
+}
+
+export interface ViewPagination {
+  readonly has_more: boolean;
+  readonly next_cursor: string | null;
+}
+
+export interface ViewEnvelope {
+  readonly items: readonly JcsObject[];
+  readonly pagination: ViewPagination;
+  readonly view_sha256: string;
+  readonly result_sha256: string;
+  readonly read_epoch: number;
+  readonly stale_snapshot?: boolean | undefined;
+}
+
+export interface PermitAuthContext {
+  readonly bearerToken?: string | undefined;
+  readonly peerUid?: number | undefined;
+  readonly hostUid?: number | undefined;
+  readonly verifiedIdentity?: string | undefined;
+}
+
+export interface AuthenticatedPermit {
+  readonly id: string;
+  readonly root_id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly rights: readonly string[];
+  readonly turn_budget: number;
+}
+
+export interface PermitGrantInput {
+  readonly root_id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly rights: readonly string[];
+  readonly turn_budget: number;
+  readonly webhook_resource?: string | undefined;
+  readonly expires_at?: number | undefined;
+}
+
+export interface PermitGrantResult {
+  readonly permit_id: string;
+  readonly token: string;
+  readonly root_id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly turn_budget: number;
+}
+
+export interface AdmissionEmitInput {
+  readonly target: string;
+  readonly payload: JcsValue;
+  readonly schema: SchemaNode;
+  readonly permitId: string;
+  readonly signalId: string;
+  readonly taint: Taint;
+  readonly scopeKey: string;
+  readonly corrId?: string | undefined;
+  readonly dedupKey?: string | undefined;
+  readonly priority?: SignalPriority | undefined;
+  readonly precondition?: SignalPrecondition | undefined;
+  readonly auditMetaJson?: string | undefined;
+}
+
+export interface AdmissionEmitResult {
+  readonly signal_id: string;
+  readonly corr_id: string;
+  readonly state_modified: boolean;
+  readonly deduplicated: boolean;
+}
+
+export interface DispatchCycleResult {
+  readonly claimed: number;
+  readonly committed: number;
+  readonly failed: number;
+}
+
+export interface IoExecutionResult {
+  readonly status: "done" | "retry" | "ambiguous" | "failed";
+  readonly http_status?: number | undefined;
+  readonly error_code?: DiagnosticCode | undefined;
+  readonly next_deliver_at?: number | undefined;
+}
+
+export interface ReconcileIoInput {
+  readonly ioId: string;
+  readonly resolution: "ok" | "fail";
+  readonly payload?: JcsValue | undefined;
+}
+
+export interface WebhookIngressInput {
+  readonly headers: Readonly<Record<string, string>>;
+  readonly rawBody: string;
+  readonly sourceIp: string;
+  readonly nowMs: number;
+}
+
+export interface WebhookIngressResult {
+  readonly httpStatus: 202 | 400 | 401 | 413 | 429;
+  readonly signalId?: string | undefined;
+}
+
+export interface MirrorHead {
+  readonly epoch: number;
+  readonly holder_id: string;
+  readonly gen: number;
+  readonly wal_bytes: number;
+  readonly base_key: string;
+  readonly heartbeat_ts: number;
+}
+
+export interface MirrorConfig {
+  readonly uri: string;
+  readonly region?: string | undefined;
+  readonly sync?: boolean | undefined;
+}
+
+export interface LifecycleSweepResult {
+  readonly tombstonesDeleted: number;
+  readonly blobsDeleted: number;
+  readonly archivedJournalRows: number;
+}
+
+export interface SnapshotBackupResult {
+  readonly snapshotId: string;
+  readonly filePath: string;
+}
+
+export interface WebhookServerHandle {
+  readonly addr: string;
+  readonly stop: () => Promise<void>;
+}
+
+export interface CellRepairResult {
+  readonly cell_type: string;
+  readonly partition_key: string;
+  readonly status: "active";
+  readonly dropped_poison: boolean;
+}
