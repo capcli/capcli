@@ -3,7 +3,6 @@ import type { CapcliDomainError } from "@capcli/protocol";
 import {
   type ExitCode,
   type JsonSchemaObject,
-  type JsonObject,
   type JsonValue,
   type TransportApp,
   type TransportCommandSpec,
@@ -16,8 +15,15 @@ import {
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { parseVerbCommandCore } from "./flags.core";
 import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
+import {
+  type SyncViewOptions,
+  buildSyncCryptoProvider,
+  checkEmitIfState,
+  openSyncCacheDb,
+  resolveDyffrHmac,
+  runSyncReadCycle,
+} from "./sync-cache.wire";
 import { dispatchVerb } from "./verbs.wire";
-import { buildSyncCryptoProvider, checkEmitIfState, openSyncCacheDb, resolveDyffrHmac, runSyncReadCycle, type SyncViewOptions } from "./sync-cache.wire";
 
 const strProp = (description: string): { readonly type: string; readonly description: string } => ({
   type: "string",
@@ -78,14 +84,70 @@ function dataSchema(): JsonSchemaObject {
 
 function commandSpecs(): readonly TransportCommandSpec[] {
   return [
-    { name: "query", kind: "query", description: "query a registered view", inputSchema: querySchema(), requireOpId: false, argKeys: ["view", "since"] },
-    { name: "inspect", kind: "query", description: "inspect a single entity", inputSchema: inspectSchema(), requireOpId: false, argKeys: ["target"] },
-    { name: "emit", kind: "mutate", description: "emit a signal to a target", inputSchema: emitSchema(), requireOpId: false, argKeys: ["target", "payload"] },
-    { name: "status", kind: "query", description: "read principal status", inputSchema: statusSchema(), requireOpId: false, argKeys: ["caps"] },
-    { name: "verify", kind: "query", description: "verify worktree bundle", inputSchema: verifySchema(), requireOpId: false, argKeys: ["fast"] },
-    { name: "apply", kind: "mutate", description: "apply a staged bundle", inputSchema: applySchema(), requireOpId: false, argKeys: ["approve_id", "reject_id"] },
-    { name: "permit", kind: "mutate", description: "permit subcommand", inputSchema: permitSchema(), requireOpId: false, argKeys: ["sub", "arg"] },
-    { name: "data", kind: "mutate", description: "data subcommand", inputSchema: dataSchema(), requireOpId: false, argKeys: ["sub", "arg"] },
+    {
+      name: "query",
+      kind: "query",
+      description: "query a registered view",
+      inputSchema: querySchema(),
+      requireOpId: false,
+      argKeys: ["view", "since"],
+    },
+    {
+      name: "inspect",
+      kind: "query",
+      description: "inspect a single entity",
+      inputSchema: inspectSchema(),
+      requireOpId: false,
+      argKeys: ["target"],
+    },
+    {
+      name: "emit",
+      kind: "mutate",
+      description: "emit a signal to a target",
+      inputSchema: emitSchema(),
+      requireOpId: false,
+      argKeys: ["target", "payload"],
+    },
+    {
+      name: "status",
+      kind: "query",
+      description: "read principal status",
+      inputSchema: statusSchema(),
+      requireOpId: false,
+      argKeys: ["caps"],
+    },
+    {
+      name: "verify",
+      kind: "query",
+      description: "verify worktree bundle",
+      inputSchema: verifySchema(),
+      requireOpId: false,
+      argKeys: ["fast"],
+    },
+    {
+      name: "apply",
+      kind: "mutate",
+      description: "apply a staged bundle",
+      inputSchema: applySchema(),
+      requireOpId: false,
+      argKeys: ["approve_id", "reject_id"],
+    },
+    {
+      name: "permit",
+      kind: "mutate",
+      description: "permit subcommand",
+      inputSchema: permitSchema(),
+      requireOpId: false,
+      argKeys: ["sub", "arg"],
+    },
+    {
+      name: "data",
+      kind: "mutate",
+      description: "data subcommand",
+      inputSchema: dataSchema(),
+      requireOpId: false,
+      argKeys: ["sub", "arg"],
+    },
   ];
 }
 
@@ -111,13 +173,13 @@ async function invokeTransport(deps: CapcliTransportDeps, input: TransportInvoca
 async function runCommand(deps: CapcliTransportDeps, input: TransportInvocationInput): Promise<VerbResult> {
   const store = openEngineStore(deps.store.dbPath);
   const shell = decodeHeaders(deps, input);
-  const parsed = buildParsedCommand(input, shell);
+  const parsed = buildParsedCommand(input);
   if (input.command === "query" || input.command === "inspect") {
     const frame = await runQueryCycle(deps, store, input, shell);
     return verbResultFor(input.command, frame);
   }
   if (input.command === "emit" && input.sync.ifState !== undefined) {
-    await checkEmitPreFlight(deps, store, input, shell);
+    await checkEmitPreFlight(input);
   }
   return dispatchVerb(shell.ctx, parsed);
 }
@@ -142,7 +204,7 @@ function decodeHeaders(deps: CapcliTransportDeps, input: TransportInvocationInpu
   return { ctx, permitToken, principal };
 }
 
-function buildParsedCommand(input: TransportInvocationInput, shell: DecodedHeaders): ParsedCommand {
+function buildParsedCommand(input: TransportInvocationInput): ParsedCommand {
   const argv = rebuildArgv(input);
   return parseVerbCommandCore(argv);
 }
@@ -208,15 +270,10 @@ function verbResultFor(command: string, outcome: QueryOutcome): VerbResult {
   };
 }
 
-async function checkEmitPreFlight(
-  deps: CapcliTransportDeps,
-  store: EngineStoreHandle,
-  input: TransportInvocationInput,
-  shell: DecodedHeaders,
-): Promise<void> {
+async function checkEmitPreFlight(input: TransportInvocationInput): Promise<void> {
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
   const readEpoch = 1;
-  checkEmitIfState(input.sync.ifState ?? "", "", target, [], [], String(readEpoch));
+  checkEmitIfState(input.sync.ifState ?? "", "", target, [], String(readEpoch));
 }
 
 function okResult(result: VerbResult): TransportInvocationResult {

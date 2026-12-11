@@ -8,8 +8,8 @@ export function generateSkillMd(registry: RegistryJson | null): string {
   return renderSkillMdCore(registry);
 }
 
-export function verifySurfaceConformance(workspaceDir: string, report: VerifyReport, actualSkillMd = ""): readonly string[] {
-  rejectBannedFlagsCore(["--json", "--help", "--format", "compact"]);
+export function verifySurfaceConformance(_workspaceDir: string, report: VerifyReport, actualSkillMd = ""): readonly string[] {
+  rejectBannedFlagsCore(["--help", "--format", "compact"]);
   assertTokenCageCore("json", renderSkillMdCore(report.registry));
   const workspaceSkillMd = actualSkillMd.length > 0 ? actualSkillMd : renderSkillMdCore(report.registry);
   return checkSkillDriftCore(workspaceSkillMd, renderSkillMdCore(report.registry));

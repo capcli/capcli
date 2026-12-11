@@ -12,10 +12,15 @@ export class FlagRejection extends Error {
 
 export function rejectBannedFlagsCore(argv: readonly string[]): void {
   for (const token of argv) {
-    if (BANNED_FLAGS.includes(token as (typeof BANNED_FLAGS)[number])) {
-      throw new FlagRejection(`banned flag ${token}`);
-    }
+    if (isBannedFlag(token)) throw new FlagRejection(`banned flag ${token}`);
   }
+}
+
+function isBannedFlag(token: string): boolean {
+  for (const banned of BANNED_FLAGS) {
+    if (banned === token) return true;
+  }
+  return false;
 }
 
 export function resolveEffectiveTtyCore(
@@ -44,20 +49,11 @@ const VERBS: readonly CapcliVerb[] = [
   "mcp",
 ];
 
-const AXIS_FLAGS: ReadonlySet<string> = new Set([
-  "--since",
-  "--have",
-  "--repair",
-  "--fields",
-  "--budget",
-  "--after",
-  "--format",
-  "--if-state",
-]);
+const AXIS_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
 
-const HEADER_FLAGS: ReadonlySet<string> = new Set(["--intent", "--corr", "--env", "--dry-run", "--confirm"]);
+const HEADER_FLAGS: readonly string[] = ["--intent", "--corr", "--env", "--dry-run", "--confirm"];
 
-const BOOL_FLAGS: ReadonlySet<string> = new Set(["--dry-run", "--confirm", "--quiet", "--no-color", "--help"]);
+const BOOL_FLAGS: readonly string[] = ["--dry-run", "--confirm", "--quiet", "--no-color", "--help"];
 
 const OPTION_FLAG_MAP: Readonly<Record<string, string>> = {
   "--slice-cell": "sliceCell",
@@ -99,121 +95,116 @@ const OPTION_FLAG_MAP: Readonly<Record<string, string>> = {
   "--rights": "rights",
 };
 
-interface MutableShell {
-  readonly passthrough: string[];
-  readonly positional: string[];
-  readonly options: Record<string, string | boolean | readonly string[] | number | undefined>;
-  readonly headers: Record<string, string>;
-  permitToken: string | undefined;
-}
-
-interface FlagValue {
-  readonly val: string;
-  readonly step: number;
-}
-
-function readFlagValue(rest: readonly string[], idx: number): FlagValue {
-  const token = rest[idx] ?? "";
-  const eq = token.indexOf("=");
-  if (eq !== -1) return { val: token.slice(eq + 1), step: 1 };
-  const next = rest[idx + 1];
-  if (next === undefined || next.startsWith("--")) return { val: "", step: 1 };
-  return { val: next, step: 2 };
-}
-
-function pushListOption(sink: MutableShell, key: string, val: string): void {
-  sink.options[key] = val.split(",").filter((entry) => entry.length > 0);
-}
-
-function pushScalarOption(sink: MutableShell, key: string, val: string): void {
-  sink.options[key] = key === "expectedEpoch" || key === "turnBudget" ? Number(val) : val;
-}
-
-function consumeAxisFlag(rest: readonly string[], idx: number, sink: MutableShell): number {
-  const name = (rest[idx] ?? "").split("=")[0] ?? "";
-  const { val, step } = readFlagValue(rest, idx);
-  sink.passthrough.push(val.length > 0 ? `${name}=${val}` : name);
-  return step;
-}
-
-function consumeHeaderFlag(rest: readonly string[], idx: number, sink: MutableShell): number {
-  const name = (rest[idx] ?? "").split("=")[0] ?? "";
-  const isBool = BOOL_FLAGS.has(name);
-  const { val, step } = readFlagValue(rest, idx);
-  const headerName = headerNameOf(name);
-  sink.headers[headerName] = isBool ? (val.length > 0 ? val : "true") : val;
-  return step;
-}
-
-function headerNameOf(flag: string): string {
-  const suffix = flag.slice(2);
-  const normalized = suffix.replaceAll("-", "_");
-  return `x-capcli-${normalized}`;
-}
-
-function consumeVerbFlag(rest: readonly string[], idx: number, sink: MutableShell): number {
-  const name = (rest[idx] ?? "").split("=")[0] ?? "";
-  const isBool = BOOL_FLAGS.has(name);
-  const { val, step } = readFlagValue(rest, idx);
-  const optionKey = OPTION_FLAG_MAP[name];
-  if (optionKey === undefined) return 1;
-  if (optionKey === "ops" || optionKey === "rights") pushListOption(sink, optionKey, val);
-  else if (isBool) sink.options[optionKey] = true;
-  else pushScalarOption(sink, optionKey, val);
-  return step;
-}
-
-export function extractCapcliShellArgsCore(argv: readonly string[]): {
+export interface ExtractedShellArgs {
   readonly passthroughArgv: readonly string[];
   readonly permitToken?: string | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly verb: CapcliVerb;
   readonly positional: readonly string[];
   readonly options: VerbCommandOptions;
-} {
-  const sink: MutableShell = { passthrough: [], positional: [], options: {}, headers: {}, permitToken: undefined };
+}
+
+interface ShellAcc {
+  readonly passthrough: readonly string[];
+  readonly positional: readonly string[];
+  readonly options: Readonly<Record<string, string | boolean | readonly string[] | number>>;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly permitToken: string | undefined;
+}
+
+const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], options: {}, headers: {}, permitToken: undefined };
+
+function readFlagValue(argv: readonly string[], idx: number): { readonly val: string; readonly step: number } {
+  const token = argv[idx] ?? "";
+  const eq = token.indexOf("=");
+  if (eq !== -1) return { val: token.slice(eq + 1), step: 1 };
+  const next = argv[idx + 1];
+  if (next === undefined || next.startsWith("--")) return { val: "", step: 1 };
+  return { val: next, step: 2 };
+}
+
+function headerNameOf(flag: string): string {
+  const suffix = flag.slice(2);
+  return `x-capcli-${suffix.replaceAll("-", "_")}`;
+}
+
+function flagNameOf(token: string): string {
+  const eq = token.indexOf("=");
+  return eq === -1 ? token : token.slice(0, eq);
+}
+
+export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedShellArgs {
   const verb = resolveVerb(argv[0]);
+  const acc = foldTokens(argv, verb, EMPTY_ACC);
+  return {
+    passthroughArgv: normalizePassthrough(verb, acc.positional, acc.passthrough),
+    permitToken: acc.permitToken,
+    headers: acc.headers,
+    verb,
+    positional: acc.positional,
+    options: filterUndefinedOptions(acc.options),
+  };
+}
+
+function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc): ShellAcc {
+  let acc = initial;
   for (let idx = 1; idx < argv.length; ) {
     const token = argv[idx];
     if (token === undefined) break;
-    if (!token.startsWith("--")) {
-      sink.positional.push(token);
-      idx += 1;
-      continue;
-    }
-    const name = token.split("=")[0] ?? "";
-    if (name === "--permit") {
-      const { val, step } = readFlagValue(argv, idx);
-      sink.permitToken = val;
-      sink.options["permit"] = val;
-      idx += step;
-      continue;
-    }
-    if (name === "--scope-key") {
-      const { val, step } = readFlagValue(argv, idx);
-      sink.options["scopeKey"] = val;
-      sink.headers["x-capcli-scope"] = val;
-      idx += step;
-      continue;
-    }
-    if (AXIS_FLAGS.has(name)) {
-      idx += consumeAxisFlag(argv, idx, sink);
-      continue;
-    }
-    if (HEADER_FLAGS.has(name)) {
-      idx += consumeHeaderFlag(argv, idx, sink);
-      continue;
-    }
-    idx += consumeVerbFlag(argv, idx, sink);
+    const { val, step } = readFlagValue(argv, idx);
+    acc = applyToken(token, flagNameOf(token), val, acc, verb);
+    idx += step;
   }
-  return {
-    passthroughArgv: normalizePassthrough(verb, sink.positional, sink.passthrough),
-    permitToken: sink.permitToken,
-    headers: sink.headers,
-    verb,
-    positional: sink.positional,
-    options: { ...sink.options } as VerbCommandOptions,
-  };
+  return acc;
+}
+
+function applyToken(token: string, name: string, val: string, acc: ShellAcc, verb: CapcliVerb): ShellAcc {
+  if (!token.startsWith("--")) {
+    return { ...acc, positional: [...acc.positional, token] };
+  }
+  if (name === "--permit") {
+    return { ...acc, permitToken: val, options: { ...acc.options, permit: val } };
+  }
+  if (name === "--scope-key") {
+    return {
+      ...acc,
+      options: { ...acc.options, scopeKey: val },
+      headers: { ...acc.headers, "x-capcli-scope": val },
+    };
+  }
+  if (AXIS_FLAGS.includes(name)) {
+    return { ...acc, passthrough: [...acc.passthrough, val.length > 0 ? `${name}=${val}` : name] };
+  }
+  if (HEADER_FLAGS.includes(name)) {
+    const value = BOOL_FLAGS.includes(name) && val.length === 0 ? "true" : val;
+    return { ...acc, headers: { ...acc.headers, [headerNameOf(name)]: value } };
+  }
+  return applyVerbFlag(name, val, acc);
+}
+
+function applyVerbFlag(name: string, val: string, acc: ShellAcc): ShellAcc {
+  const optionKey = OPTION_FLAG_MAP[name];
+  if (optionKey === undefined) return acc;
+  const value = optionValue(optionKey, val, name);
+  return { ...acc, options: { ...acc.options, [optionKey]: value } };
+}
+
+function optionValue(optionKey: string, val: string, name: string): string | boolean | readonly string[] | number {
+  if (optionKey === "ops" || optionKey === "rights") return val.split(",").filter((entry) => entry.length > 0);
+  if (BOOL_FLAGS.includes(name)) return true;
+  if (optionKey === "expectedEpoch" || optionKey === "turnBudget") {
+    const parsed = Number(val);
+    return Number.isFinite(parsed) ? parsed : val;
+  }
+  return val;
+}
+
+function filterUndefinedOptions(raw: Readonly<Record<string, string | boolean | readonly string[] | number>>): VerbCommandOptions {
+  const out: Record<string, string | boolean | readonly string[] | number> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    out[key] = value;
+  }
+  return out;
 }
 
 function normalizePassthrough(verb: CapcliVerb, positional: readonly string[], axisFlags: readonly string[]): readonly string[] {

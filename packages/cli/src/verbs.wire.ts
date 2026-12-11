@@ -39,17 +39,7 @@ const DATA_SUBS: Readonly<Record<string, DataSubcommand>> = {
   "reconcile-io": "reconcile-io",
 };
 
-const RPC_FORWARDED: ReadonlySet<CapcliVerb> = new Set([
-  "status",
-  "inspect",
-  "query",
-  "emit",
-  "verify",
-  "apply",
-  "permit",
-  "data",
-  "down",
-]);
+const RPC_FORWARDED: ReadonlySet<CapcliVerb> = new Set(["status", "inspect", "query", "emit", "verify", "apply", "permit", "data", "down"]);
 
 export async function runVerifyVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
   const archive = collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);

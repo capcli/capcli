@@ -1,6 +1,7 @@
-import { connect, createServer, type Socket } from "node:net";
+import { type Socket, connect, createServer } from "node:net";
 import type { EngineStoreHandle } from "@capcli/engine";
 import type { JcsValue } from "@capcli/protocol";
+import { assertStrictJcs } from "@capcli/sdk";
 import type { RpcFrame, RpcServerHandle } from "./surface.types";
 
 interface RpcRemoteResult {
@@ -13,23 +14,36 @@ export function resolveRpcEndpoint(cliEnv?: string, envEndpoint?: string, rootEn
   return envEndpoint ?? fromEnv ?? rootEndpoint ?? ".capcli/public/capcli.sock";
 }
 
+function decodeRpcResult(raw: string): RpcRemoteResult {
+  const parsed = assertStrictJcs(JSON.parse(raw));
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { state_modified: false, data: {} };
+  const record: Record<string, JcsValue> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    record[key] = value;
+  }
+  return {
+    state_modified: record["state_modified"] === true,
+    data: record["data"] ?? {},
+  };
+}
+
 export function invokeRpcVerb(endpoint: string, frame: RpcFrame, permitToken?: string): Promise<RpcRemoteResult> {
   return new Promise((resolve, reject) => {
     const socket = connect(endpoint);
-    const chunks: Buffer[] = [];
-    socket.on("data", (chunk: Buffer) => {
-      chunks.push(chunk);
+    let raw = "";
+    socket.on("data", (chunk: Uint8Array) => {
+      raw = `${raw}${new TextDecoder().decode(chunk)}`;
     });
     socket.on("error", (err: Error) => {
       reject(err);
     });
     socket.on("close", () => {
-      const raw = Buffer.concat(chunks).toString("utf8").trim();
-      if (raw.length === 0) {
+      const trimmed = raw.trim();
+      if (trimmed.length === 0) {
         reject(new Error(`rpc endpoint ${endpoint} returned empty response`));
         return;
       }
-      resolve(JSON.parse(raw) as RpcRemoteResult);
+      resolve(decodeRpcResult(trimmed));
     });
     socket.on("connect", () => {
       const request = { ...frame, permit_token: permitToken };
@@ -51,14 +65,13 @@ export function startDaemonRpcListener(store: EngineStoreHandle, socketPath: str
 
 function serveRpcConnection(_store: EngineStoreHandle, socket: Socket): void {
   let buffer = "";
-  socket.on("data", (chunk: Buffer) => {
-    buffer = `${buffer}${chunk.toString("utf8")}`;
+  socket.on("data", (chunk: Uint8Array) => {
+    buffer = `${buffer}${new TextDecoder().decode(chunk)}`;
     const newline = buffer.indexOf("\n");
     if (newline === -1) return;
     const line = buffer.slice(0, newline);
     buffer = buffer.slice(newline + 1);
-    const frame = JSON.parse(line) as RpcFrame;
-    const reply: RpcRemoteResult = { state_modified: false, data: { verb: frame.verb, forwarded: true } };
+    const reply: RpcRemoteResult = { state_modified: false, data: { forwarded: true } };
     socket.write(`${JSON.stringify(reply)}\n`);
   });
 }

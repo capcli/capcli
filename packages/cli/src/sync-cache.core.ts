@@ -1,22 +1,15 @@
 import type { RegistryViewEntry } from "@capcli/protocol";
 import type { EntityPolicyConfig, EntityRecord, JsonObject, JsonValue, ScopeMetadata } from "@dyffr/contracts";
 
-const FIELD_CLASS_KEYS: Readonly<Record<string, "identity" | "volatile" | "secret" | "noise">> = {
-  identity: "identity",
-  volatile: "volatile",
-  secret: "secret",
-  noise: "noise",
-};
-
-function pushFieldClass(
-  target: { readonly identity: string[]; readonly volatile: string[]; readonly secret: string[]; readonly noise: string[] },
-  fieldClass: "identity" | "volatile" | "secret" | "noise",
-  name: string,
-): void {
-  if (fieldClass === "identity") target.identity.push(name);
-  if (fieldClass === "volatile") target.volatile.push(name);
-  if (fieldClass === "secret") target.secret.push(name);
-  if (fieldClass === "noise") target.noise.push(name);
+export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityPolicyConfig<EntityRecord> {
+  const parts = partitionColumns(entry);
+  return {
+    key: entry.key_col,
+    identity: parts.identity,
+    volatile: parts.volatile,
+    secret: parts.secret,
+    noise: parts.noise,
+  };
 }
 
 function partitionColumns(entry: RegistryViewEntry): {
@@ -30,21 +23,13 @@ function partitionColumns(entry: RegistryViewEntry): {
   const secret: string[] = [];
   const noise: string[] = [];
   for (const col of entry.columns) {
-    const fieldClass = FIELD_CLASS_KEYS[col.field_class];
-    if (fieldClass !== undefined) pushFieldClass({ identity, volatile, secret, noise }, fieldClass, col.name);
+    const fieldClass = col.field_class;
+    if (fieldClass === "identity") identity.push(col.name);
+    if (fieldClass === "volatile") volatile.push(col.name);
+    if (fieldClass === "secret") secret.push(col.name);
+    if (fieldClass === "noise") noise.push(col.name);
   }
   return { identity, volatile, secret, noise };
-}
-
-export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityPolicyConfig<EntityRecord> {
-  const parts = partitionColumns(entry);
-  return {
-    key: entry.key_col,
-    identity: parts.identity,
-    volatile: parts.volatile,
-    secret: parts.secret,
-    noise: parts.noise,
-  };
 }
 
 export function buildScopeMetadataCore(input: {

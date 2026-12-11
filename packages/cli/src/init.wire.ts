@@ -62,7 +62,12 @@ export async function runInitVerb(workspaceDir: string, options: VerbCommandOpti
   if (options.fromCorr !== undefined) return runInitFromCorrVerb(options.fromCorr, options);
   if (options.sliceCell !== undefined) return runInitWorktreeVerb(options.sliceCell, options);
   if (options.refreshSurface)
-    return { verb: "init", stateModified: true, data: { tsconfig: renderWorktreeTsconfigCore(true), slice: null }, nextCommand: "capcli status" };
+    return {
+      verb: "init",
+      stateModified: true,
+      data: { tsconfig: renderWorktreeTsconfigCore(true), slice: null },
+      nextCommand: "capcli status",
+    };
   return runInitWorkspaceVerb(workspaceDir, options);
 }
 

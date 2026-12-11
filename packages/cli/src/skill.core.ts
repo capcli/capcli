@@ -40,8 +40,7 @@ export function checkSkillDriftCore(actualSkillMd: string, expectedSkillMd: stri
   const expected = expectedSkillMd.split("\n").map((l) => l.trimEnd());
   const drift: string[] = [];
   const shared = Math.min(actual.length, expected.length);
-  if (actual.length !== expected.length)
-    drift.push(`skill line count drift: expected ${expected.length}, found ${actual.length}`);
+  if (actual.length !== expected.length) drift.push(`skill line count drift: expected ${expected.length}, found ${actual.length}`);
   for (let i = 0; i < shared; i += 1) {
     if (actual[i] !== expected[i]) drift.push(`skill line ${i + 1} drift: expected '${expected[i]}'`);
   }

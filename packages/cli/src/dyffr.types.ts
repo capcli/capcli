@@ -2,16 +2,11 @@ import type { EngineStoreHandle } from "@capcli/engine";
 import type { RegistryViewEntry } from "@capcli/protocol";
 import type { CodecInstance } from "@dyffr/codec";
 import type {
-  AuthzIdentity,
   CompiledEntityPolicy,
   CryptoProvider,
   EntityPolicyConfig,
   EntityRecord,
-  JsonObject,
-  JsonSchemaObject,
   ProtocolVersion,
-  ScopeMetadata,
-  TransportApp,
 } from "@dyffr/contracts";
 
 export interface SurfaceSyncDbConfig {
@@ -57,13 +52,3 @@ export interface DyffrCodecBundle {
   readonly policyConfig: EntityPolicyConfig<EntityRecord>;
   readonly codec: CodecInstance<EntityRecord>;
 }
-
-export type CapcliTransportApp = TransportApp;
-
-export type CapcliScopeIdentity = AuthzIdentity;
-
-export type CapcliCommandSchema = JsonSchemaObject;
-
-export type CapcliScopeMeta = ScopeMetadata;
-
-export type CapcliQuerySnapshot = JsonObject;

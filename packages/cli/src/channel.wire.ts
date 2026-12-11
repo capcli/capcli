@@ -1,12 +1,12 @@
 import { CapcliDomainError, type ExitCode, type Principal } from "@capcli/protocol";
 import { serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
 import type { TransportErrorPayload } from "@dyffr/contracts";
+import type { CapcliTransportDeps } from "./dyffr.types";
 import { createCapcliTransportApp } from "./dyffr.wire";
 import { extractCapcliShellArgsCore, parseVerbCommandCore, rejectBannedFlagsCore, resolveEffectiveTtyCore } from "./flags.core";
 import { formatControlResultCore } from "./format.core";
-import type { CapcliTransportDeps } from "./dyffr.types";
 import { runCapcliMcpServer } from "./mcp.wire";
-import type { CapcliVerb, SurfaceContext, VerbResult } from "./surface.types";
+import type { CapcliVerb, SurfaceContext } from "./surface.types";
 import { dispatchVerb } from "./verbs.wire";
 
 const LIFECYCLE_VERBS: ReadonlySet<CapcliVerb> = new Set(["init", "up", "down"]);
