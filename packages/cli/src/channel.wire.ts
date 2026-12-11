@@ -1,54 +1,102 @@
-import { CapcliDomainError, type CliEnvelope, type ExitCode, type OutputFormat, type Principal } from "@capcli/protocol";
-import { type DyffrOutcomeStatus, serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
+import { CapcliDomainError, type ExitCode, type Principal } from "@capcli/protocol";
+import { serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
+import type { TransportErrorPayload } from "@dyffr/contracts";
 import { createCapcliTransportApp } from "./dyffr.wire";
-import { assertEnvelopeStableCore, buildCliEnvelopeCore, mapDyffrOutcomeExitCore } from "./envelope.core";
-import { parseVerbCommandCore, rejectBannedFlagsCore, resolveOutputModeCore } from "./flags.core";
-import { formatCliFooterCore, formatDiagnosticSpanCore, formatStatusReportCore } from "./format.core";
-import type { SurfaceContext } from "./surface.types";
+import { extractCapcliShellArgsCore, parseVerbCommandCore, rejectBannedFlagsCore, resolveEffectiveTtyCore } from "./flags.core";
+import { formatControlResultCore } from "./format.core";
+import type { CapcliTransportDeps } from "./dyffr.types";
+import { runCapcliMcpServer } from "./mcp.wire";
+import type { CapcliVerb, SurfaceContext, VerbResult } from "./surface.types";
 import { dispatchVerb } from "./verbs.wire";
 
-const DYFFR_EXITS: Readonly<Record<number, DyffrOutcomeStatus>> = { 0: "ok", 2: "conflict" };
-
-export function emitCliEnvelope(envelope: CliEnvelope, format: OutputFormat, isTty: boolean, principal: Principal = "human"): void {
-  const mode = resolveOutputModeCore(format, principal, isTty, process.env);
-  assertEnvelopeStableCore(envelope, mode);
-  if (mode === "json") {
-    writePrimaryFrame(JSON.stringify(envelope));
-    return;
-  }
-  const nextCmd = envelope.affordances[0]?.command ?? "capcli status";
-  if (envelope.diagnostic !== undefined) {
-    const spanText = formatDiagnosticSpanCore(envelope.diagnostic, (s) => Bun.stringWidth(s));
-    const footer = formatCliFooterCore(envelope.exit_code, nextCmd, (s) => Bun.stringWidth(s), envelope.diagnostic);
-    writePrimaryFrame(`${spanText}\n${footer}`);
-    writeStderrError({ code: envelope.diagnostic.code, retryable: false, trace_id: envelope.diagnostic.domain });
-    return;
-  }
-  const body = formatStatusReportCore(envelope.data, (s) => Bun.stringWidth(s));
-  const footer = formatCliFooterCore(envelope.exit_code, nextCmd, (s) => Bun.stringWidth(s));
-  writePrimaryFrame(`${body}\n${footer}`);
-}
+const LIFECYCLE_VERBS: ReadonlySet<CapcliVerb> = new Set(["init", "up", "down"]);
 
 export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
   try {
     rejectBannedFlagsCore(argv);
-    const parsed = parseVerbCommandCore(argv);
-    const fmt: OutputFormat = parsed.options.json ? "json" : ctx.outputFormat;
-    if (parsed.verb === "query" || parsed.verb === "inspect" || parsed.verb === "emit") {
-      const app = createCapcliTransportApp(ctx.storePath, fmt);
-      const dyffrExit = await serveCli(app, { argv });
-      return mapDyffrOutcomeExitCore({ status: DYFFR_EXITS[dyffrExit] ?? "error" });
+    const shell = extractCapcliShellArgsCore(argv);
+    const effectiveTty = resolveEffectiveTtyCore(ctx.isTty, principalOf(shell.permitToken), process.env);
+    if (shell.verb === "mcp") return await runMcpVerb();
+    if (LIFECYCLE_VERBS.has(shell.verb)) {
+      const result = await dispatchVerb(ctx, parseVerbCommandCore(argv));
+      writePrimaryFrame(formatControlResultCore(result, (text) => Bun.stringWidth(text)));
+      return 0;
     }
-    const envelope = await dispatchVerb(ctx, argv);
-    emitCliEnvelope(envelope, fmt, ctx.isTty);
-    return envelope.exit_code;
-  } catch (err) {
-    if (err instanceof CapcliDomainError) {
-      emitCliEnvelope(buildCliEnvelopeCore(err.exitCode, false, null, err.diagnostic, []), ctx.outputFormat, ctx.isTty);
-      return err.exitCode;
-    }
-    throw err;
+    return await serveCli(createCapcliTransportApp(transportDeps(ctx, shell)), {
+      argv: shell.passthroughArgv,
+      isTty: effectiveTty,
+      authHeader: shell.permitToken,
+      headers: shell.headers,
+    });
+  } catch (error) {
+    return handleCliError(error);
   }
+}
+
+function principalOf(permitToken: string | undefined): Principal {
+  return permitToken !== undefined && permitToken.length > 0 ? "human" : "agent";
+}
+
+function transportDeps(ctx: SurfaceContext, shell: ReturnType<typeof extractCapcliShellArgsCore>): CapcliTransportDeps {
+  return {
+    store: { dbPath: ctx.storePath, close: () => undefined },
+    workspaceDir: ctx.workspaceDir,
+    principal: principalOf(shell.permitToken),
+    permitToken: shell.permitToken,
+    headers: shell.headers,
+    syncDb: {
+      dbPath: `${ctx.workspaceDir}/.capcli/private/surface_sync.db`,
+      hmacKeyPath: `${ctx.workspaceDir}/.capcli/private/keys/dyffr_hmac.key`,
+      protocolVer: 1,
+      maxBaselinesPerScope: 8,
+    },
+  };
+}
+
+async function runMcpVerb(): Promise<ExitCode> {
+  const app = createCapcliTransportApp(mcpDeps());
+  await runCapcliMcpServer(app, { transport: "stdio" });
+  return 0;
+}
+
+function mcpDeps(): CapcliTransportDeps {
+  return {
+    store: { dbPath: ".capcli/private/capcli.db", close: () => undefined },
+    workspaceDir: ".",
+    principal: "agent",
+    permitToken: undefined,
+    headers: {},
+    syncDb: {
+      dbPath: ".capcli/private/surface_sync.db",
+      hmacKeyPath: ".capcli/private/keys/dyffr_hmac.key",
+      protocolVer: 1,
+      maxBaselinesPerScope: 8,
+    },
+  };
+}
+
+function handleCliError(error: unknown): ExitCode {
+  if (error instanceof CapcliDomainError) {
+    writeStderrError(buildPayload(error.diagnostic.code, error.diagnostic.remedy));
+    return error.exitCode;
+  }
+  if (error instanceof Error && error.name === "CliFlagError") {
+    writeStderrError(buildPayload("E_BANNED_FLAG", error.message));
+    return 1;
+  }
+  if (error instanceof Error && error.name === "ViewSigError") {
+    writeStderrError(buildPayload(error.message, error.message));
+    return 4;
+  }
+  if (error instanceof Error) {
+    writeStderrError(buildPayload("E_IO_UPSTREAM", error.message));
+    return 1;
+  }
+  return 1;
+}
+
+function buildPayload(code: string, hint: string): TransportErrorPayload {
+  return { code, retryable: false, trace_id: crypto.randomUUID(), hint };
 }
 
 if (import.meta.path.includes("$bunfs") && process.env["BUN_BE_BUN"] !== "1") {
