@@ -34,6 +34,8 @@ export interface VerifyReport {
   readonly registry: RegistryJson;
   readonly contracts_dts: string;
   readonly stages: readonly VerifyStageResult[];
+  readonly staged_bundle?: StagedBundleArtifact | undefined;
+  readonly inferred_rights?: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
 export interface StagedBundleArtifact {

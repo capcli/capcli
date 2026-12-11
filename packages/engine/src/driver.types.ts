@@ -1,22 +1,13 @@
-import {
-  CapcliDomainError,
-  type Diagnostic,
-  type DiagnosticCode,
-  type ExitCode,
-  type JcsObject,
-  type JcsValue,
-  type Principal,
-  type SchemaNode,
-  type SignalPrecondition,
-  type SignalPriority,
-  type Taint,
+import type {
+  DiagnosticCode,
+  JcsObject,
+  JcsValue,
+  Principal,
+  SchemaNode,
+  SignalPrecondition,
+  SignalPriority,
+  Taint,
 } from "@capcli/protocol";
-
-export class EngineError extends CapcliDomainError {
-  public constructor(exitCode: ExitCode, diagnostic: Diagnostic, message?: string) {
-    super("EngineError", exitCode, diagnostic, message);
-  }
-}
 
 export interface ViewDefinition {
   readonly id: string;
@@ -88,6 +79,20 @@ export interface PermitGrantResult {
   readonly turn_budget: number;
 }
 
+export interface PermitSummary {
+  readonly id: string;
+  readonly root_id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly rights: readonly string[];
+  readonly webhook_resource: string | null;
+  readonly turn_budget: number;
+  readonly paused_until: number | null;
+  readonly expires_at: number | null;
+  readonly revoked_at: number | null;
+}
+
 export interface AdmissionEmitInput {
   readonly target: string;
   readonly payload: JcsValue;
@@ -95,6 +100,7 @@ export interface AdmissionEmitInput {
   readonly permitId: string;
   readonly signalId: string;
   readonly taint: Taint;
+  readonly requireClean?: boolean | undefined;
   readonly scopeKey: string;
   readonly corrId?: string | undefined;
   readonly dedupKey?: string | undefined;
@@ -177,4 +183,20 @@ export interface CellRepairResult {
   readonly partition_key: string;
   readonly status: "active";
   readonly dropped_poison: boolean;
+}
+
+export interface PrometheusSnapshot {
+  readonly quarantined_cells: number;
+  readonly dlq_depth: number;
+  readonly ambiguous_io: number;
+  readonly wal_bytes: number;
+  readonly free_disk_pct: number;
+  readonly secret_leaks: number;
+}
+
+export interface AppliedBundleInput {
+  readonly bundle_sha256: string;
+  readonly registry_json: string;
+  readonly contracts_dts: string;
+  readonly artifacts_zst: Uint8Array;
 }

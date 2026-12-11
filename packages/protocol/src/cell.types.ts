@@ -53,11 +53,13 @@ export interface CellSubscribeManifest {
 export interface CellManifest {
   readonly id: string;
   readonly doc?: string | undefined;
+  readonly supersedes?: string | undefined;
   readonly schema_ver: number;
   readonly concurrency: CellConcurrency;
   readonly lifecycle: CellLifecycle;
   readonly retired: boolean;
   readonly indexes: readonly (string | readonly string[])[];
+  readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>> | undefined;
   readonly state_schema: SchemaNode | null;
   readonly required_rights: readonly string[];
   readonly limits: CellLimits;
@@ -105,6 +107,7 @@ export interface CellContext<TMode extends CellMode = "partitioned", TState = Jc
   readonly epoch: number;
   readonly partitionKey: string;
   readonly uuid: () => string;
+  readonly log: (message: string) => void;
   readonly self: (msg: string) => string;
   readonly mutate: TMode extends "stateless" ? never : (nextState: TState) => Effect;
   readonly delete: TMode extends "stateless" ? never : () => Effect;

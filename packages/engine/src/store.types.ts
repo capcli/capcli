@@ -22,6 +22,16 @@ export interface SignalRow extends Omit<SignalRecord, "precondition"> {
   readonly attempts: number;
   readonly leased_until: number | null;
   readonly status: SignalStatus;
+  readonly audit_meta_json: string | null;
+}
+
+export interface DedupKeyRow {
+  readonly cell_type: string;
+  readonly scope_key: string;
+  readonly partition_key: string;
+  readonly idempotency_key: string;
+  readonly signal_id: string;
+  readonly expires_at: number;
 }
 
 export interface IoOutboxRow {
@@ -111,6 +121,7 @@ export interface RuntimeMetaRow {
   readonly instance_config_json: string;
   readonly mirror_epoch: number;
   readonly mirror_gen: number;
+  readonly heartbeat_ts: number;
 }
 
 export interface EngineStoreHandle {

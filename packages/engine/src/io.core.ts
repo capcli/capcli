@@ -1,5 +1,5 @@
-import { type EndpointBinding, type JcsObject, type JcsValue, type ResourceSpec, UnimplementedError } from "@capcli/protocol";
-import type { IoExecutionResult, ReconcileIoInput } from "./driver.types";
+import { type DiagnosticCode, type IoReply, type JcsObject, type JcsValue, UnimplementedError } from "@capcli/protocol";
+import type { ReconcileIoInput } from "./driver.types";
 
 export function resolveIoTargetUrlCore(
   _baseUrl: string,
@@ -18,16 +18,16 @@ export function computeRetryAfterDeliverAtCore(_nowMs: number, _retryAfterHeader
   throw new UnimplementedError("io.computeRetryAfter");
 }
 
-export function executeIoOutboxCore(
-  _dbPath: string,
-  _outboxId: string,
-  _binding: EndpointBinding,
-  _vaultSecret: string,
-  _spec: ResourceSpec,
-): IoExecutionResult {
-  throw new UnimplementedError("io.executeOutbox");
+export function normalizeIoReplyCore(
+  _ok: boolean,
+  _data?: JcsValue,
+  _errorCode?: DiagnosticCode,
+  _httpStatus?: number,
+  _ioId?: string,
+): IoReply {
+  throw new UnimplementedError("io.normalizeReply");
 }
 
-export function reconcileAmbiguousIoCore(_dbPath: string, _input: ReconcileIoInput, _normalizedPayload: JcsValue): boolean {
+export function reconcileAmbiguousIoCore(_input: ReconcileIoInput, _normalizedPayload: JcsValue): boolean {
   throw new UnimplementedError("io.reconcileAmbiguous");
 }

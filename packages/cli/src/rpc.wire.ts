@@ -1,16 +1,16 @@
 import type { EngineStoreHandle } from "@capcli/engine";
-import type { CliEnvelope } from "@capcli/protocol";
-import { buildRpcHandshakeCore, dispatchRpcClientCore, resolveRpcEndpointCore } from "./flags.core";
+import { type CliEnvelope, UnimplementedError } from "@capcli/protocol";
 import type { RpcFrame, RpcServerHandle } from "./surface.types";
 
 export function resolveRpcEndpoint(cliEnv?: string, envEndpoint?: string, rootEndpoint?: string): string {
-  return resolveRpcEndpointCore(cliEnv, envEndpoint, rootEndpoint);
+  const fromEnv = cliEnv !== undefined ? process.env[cliEnv] : undefined;
+  return envEndpoint ?? fromEnv ?? rootEndpoint ?? ".capcli/public/capcli.sock";
 }
 
-export async function invokeRpcVerb(endpoint: string, frame: RpcFrame, permitToken?: string): Promise<CliEnvelope> {
-  return dispatchRpcClientCore(endpoint, frame, permitToken);
+export function invokeRpcVerb(_endpoint: string, _frame: RpcFrame, _permitToken?: string): Promise<CliEnvelope> {
+  return Promise.reject(new UnimplementedError("rpc.invoke"));
 }
 
-export async function startDaemonRpcListener(store: EngineStoreHandle, socketPath: string, httpsAddr?: string): Promise<RpcServerHandle> {
-  return buildRpcHandshakeCore(store.dbPath, socketPath, httpsAddr);
+export function startDaemonRpcListener(_store: EngineStoreHandle, _socketPath: string, _httpsAddr?: string): Promise<RpcServerHandle> {
+  return Promise.reject(new UnimplementedError("rpc.startListener"));
 }

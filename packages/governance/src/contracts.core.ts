@@ -1,8 +1,8 @@
 import { type Diagnostic, type RegistryCellEntry, type RegistryJson, type RegistryViewEntry, UnimplementedError } from "@capcli/protocol";
 import type { SourceArchive, StagedBundleArtifact } from "./verify.types";
 
-export function stageSourceArchiveCore(_archive: SourceArchive, _stagingDir: string): string {
-  throw new UnimplementedError("governance.stageArchive");
+export function normalizeArchivePathsCore(_archive: SourceArchive): SourceArchive {
+  throw new UnimplementedError("governance.normalizeArchivePaths");
 }
 
 export function computeBundleShaCore(_canonicalManifestJson: string): string {
@@ -32,4 +32,8 @@ export function checkRefReachabilityCore(_registry: RegistryJson): readonly Diag
 
 export function detectNearDuplicateCellsCore(_registry: RegistryJson): readonly Diagnostic[] {
   throw new UnimplementedError("governance.detectDuplicates");
+}
+
+export function stageSourceArchiveCore(_archive: SourceArchive, _stagingDir: string): string {
+  throw new UnimplementedError("governance.stageArchive");
 }

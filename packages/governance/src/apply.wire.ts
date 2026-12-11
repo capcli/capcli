@@ -1,5 +1,12 @@
-import { type EngineStoreHandle, createBackupSnapshot, reconcileCellIndexes } from "@capcli/engine";
+import {
+  type EngineStoreHandle,
+  commitAppliedBundle,
+  createBackupSnapshot,
+  reconcileCellIndexes,
+  resolveVaultSecrets,
+} from "@capcli/engine";
 import type { RegistryJson } from "@capcli/protocol";
+import { canonicalizeJcs } from "@capcli/sdk";
 import type { ApplyOptions, ApplyResult, PendingApplyRow, PendingApplyStatus } from "./apply.types";
 import {
   buildSemanticRiskCardCore,
@@ -7,7 +14,7 @@ import {
   evaluateApplyGateMatrixCore,
   executeApplyCutoverCore,
   listPendingAppliesCore,
-  managePendingApplyCore,
+  resolvePendingApplyCore,
 } from "./diff.core";
 import type { StagedBundleArtifact } from "./verify.types";
 
@@ -21,15 +28,24 @@ export function applyBundleCutover(
   const changeClass = classifyBundleDiffCore(prevRegistry, bundle.registry);
   evaluateApplyGateMatrixCore(changeClass, options.env, options.principal);
   buildSemanticRiskCardCore(prevRegistry, bundle.registry, 0);
-  reconcileCellIndexes(store, bundle.bundle_sha256, []);
-  const snap = createBackupSnapshot(store, snapshotDir);
-  return executeApplyCutoverCore(store.dbPath, bundle, options, snap.snapshotId);
+  createBackupSnapshot(store, snapshotDir);
+  for (const [cellId, cellEntry] of Object.entries(bundle.registry.cells)) {
+    reconcileCellIndexes(store, cellId, cellEntry.indexes);
+  }
+  resolveVaultSecrets([]);
+  commitAppliedBundle(store, {
+    bundle_sha256: bundle.bundle_sha256,
+    registry_json: canonicalizeJcs({ bundle_sha256: bundle.bundle_sha256 }),
+    contracts_dts: bundle.contracts_dts,
+    artifacts_zst: new Uint8Array(),
+  });
+  return executeApplyCutoverCore(bundle);
 }
 
-export function resolvePendingApply(store: EngineStoreHandle, pendingId: string, action: "approve" | "reject"): PendingApplyRow {
-  return managePendingApplyCore(store.dbPath, pendingId, action);
+export function resolvePendingApply(_store: EngineStoreHandle, pendingId: string, action: "approve" | "reject"): PendingApplyRow {
+  return resolvePendingApplyCore(pendingId, action);
 }
 
-export function listPendingApplies(store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
-  return listPendingAppliesCore(store.dbPath, status);
+export function listPendingApplies(_store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
+  return listPendingAppliesCore(status);
 }

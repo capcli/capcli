@@ -1,9 +1,11 @@
+import { UnimplementedError } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/sdk";
 import type { OpenApiSyncInput, OpenApiSyncResult } from "./apply.types";
-import { assertOpenApiSsrfSafeCore, parseOpenApiJsonCore, renderResourceModuleTsCore } from "./openapi.core";
+import { assertOpenApiServersSafeCore, assertOpenApiSsrfSafeCore, parseOpenApiJsonCore, renderResourceModuleTsCore } from "./openapi.core";
 
 export function syncOpenApiResource(input: OpenApiSyncInput, rawOpenApiJson: string): OpenApiSyncResult {
   assertOpenApiSsrfSafeCore(input.source);
+  assertOpenApiServersSafeCore(rawOpenApiJson);
   const specSha256 = sha256Hex(rawOpenApiJson);
   const ops = parseOpenApiJsonCore(rawOpenApiJson, input.ops, specSha256);
   return {
@@ -12,4 +14,9 @@ export function syncOpenApiResource(input: OpenApiSyncInput, rawOpenApiJson: str
     ops,
     generated_ts: renderResourceModuleTsCore(input.resource_id, specSha256, ops),
   };
+}
+
+export function fetchAndSyncOpenApiResource(input: OpenApiSyncInput): Promise<OpenApiSyncResult> {
+  assertOpenApiSsrfSafeCore(input.source);
+  return Promise.reject(new UnimplementedError("openapi.fetchRemote"));
 }

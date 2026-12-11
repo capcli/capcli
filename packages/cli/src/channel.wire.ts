@@ -1,36 +1,54 @@
-import type { CliEnvelope, ExitCode, OutputFormat } from "@capcli/protocol";
-import { serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
+import { CapcliDomainError, type CliEnvelope, type ExitCode, type OutputFormat, type Principal } from "@capcli/protocol";
+import { type DyffrOutcomeStatus, serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
 import { createCapcliTransportApp } from "./dyffr.wire";
-import { assertEnvelopeStableCore, mapDyffrOutcomeExitCore } from "./envelope.core";
-import { resolveOutputModeCore } from "./flags.core";
-import { formatCliFooterCore, formatDiagnosticSpanCore } from "./format.core";
+import { assertEnvelopeStableCore, buildCliEnvelopeCore, mapDyffrOutcomeExitCore } from "./envelope.core";
+import { parseVerbCommandCore, rejectBannedFlagsCore, resolveOutputModeCore } from "./flags.core";
+import { formatCliFooterCore, formatDiagnosticSpanCore, formatStatusReportCore } from "./format.core";
 import type { SurfaceContext } from "./surface.types";
 import { dispatchVerb } from "./verbs.wire";
 
-export function emitCliEnvelope(envelope: CliEnvelope, format: OutputFormat, isTty: boolean): void {
-  const mode = resolveOutputModeCore(format, "human", isTty);
+const DYFFR_EXITS: Readonly<Record<number, DyffrOutcomeStatus>> = { 0: "ok", 2: "conflict" };
+
+export function emitCliEnvelope(envelope: CliEnvelope, format: OutputFormat, isTty: boolean, principal: Principal = "human"): void {
+  const mode = resolveOutputModeCore(format, principal, isTty, process.env);
   assertEnvelopeStableCore(envelope, mode);
   if (mode === "json") {
     writePrimaryFrame(JSON.stringify(envelope));
     return;
   }
+  const nextCmd = envelope.affordances[0]?.command ?? "capcli status";
   if (envelope.diagnostic !== undefined) {
-    console.error(formatDiagnosticSpanCore(envelope.diagnostic, (s) => Bun.stringWidth(s)));
+    const spanText = formatDiagnosticSpanCore(envelope.diagnostic, (s) => Bun.stringWidth(s));
+    const footer = formatCliFooterCore(envelope.exit_code, nextCmd, (s) => Bun.stringWidth(s), envelope.diagnostic);
+    writePrimaryFrame(`${spanText}\n${footer}`);
     writeStderrError({ code: envelope.diagnostic.code, retryable: false, trace_id: envelope.diagnostic.domain });
     return;
   }
-  const nextCmd = envelope.affordances[0]?.command ?? "capcli status";
-  writePrimaryFrame(formatCliFooterCore(envelope.exit_code, nextCmd, (s) => Bun.stringWidth(s)));
+  const body = formatStatusReportCore(envelope.data, (s) => Bun.stringWidth(s));
+  const footer = formatCliFooterCore(envelope.exit_code, nextCmd, (s) => Bun.stringWidth(s));
+  writePrimaryFrame(`${body}\n${footer}`);
 }
 
 export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
-  if (argv[0] === "query" || argv[0] === "inspect" || argv[0] === "emit") {
-    const app = createCapcliTransportApp(ctx.storePath, ctx.outputFormat);
-    return mapDyffrOutcomeExitCore(await serveCli(app, { argv }));
+  try {
+    rejectBannedFlagsCore(argv);
+    const parsed = parseVerbCommandCore(argv);
+    const fmt: OutputFormat = parsed.options.json ? "json" : ctx.outputFormat;
+    if (parsed.verb === "query" || parsed.verb === "inspect" || parsed.verb === "emit") {
+      const app = createCapcliTransportApp(ctx.storePath, fmt);
+      const dyffrExit = await serveCli(app, { argv });
+      return mapDyffrOutcomeExitCore({ status: DYFFR_EXITS[dyffrExit] ?? "error" });
+    }
+    const envelope = await dispatchVerb(ctx, argv);
+    emitCliEnvelope(envelope, fmt, ctx.isTty);
+    return envelope.exit_code;
+  } catch (err) {
+    if (err instanceof CapcliDomainError) {
+      emitCliEnvelope(buildCliEnvelopeCore(err.exitCode, false, null, err.diagnostic, []), ctx.outputFormat, ctx.isTty);
+      return err.exitCode;
+    }
+    throw err;
   }
-  const envelope = await dispatchVerb(ctx, argv);
-  emitCliEnvelope(envelope, ctx.outputFormat, ctx.isTty);
-  return envelope.exit_code;
 }
 
 if (import.meta.path.includes("$bunfs") && process.env["BUN_BE_BUN"] !== "1") {

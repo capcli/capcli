@@ -1,23 +1,28 @@
-import type { TurnInputEnvelope, TurnOutputEnvelope, UpcastInputEnvelope, UpcastOutputEnvelope } from "@capcli/protocol";
+import {
+  type TurnInputEnvelope,
+  type TurnOutputEnvelope,
+  UnimplementedError,
+  type UpcastInputEnvelope,
+  type UpcastOutputEnvelope,
+} from "@capcli/protocol";
 import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
-import { spawnCellTurnCore, spawnUpcastTurnCore, validateWorkerEgressCore } from "./errors.core";
+import { validateWorkerEgressCore } from "./errors.core";
+import { assertNoVaultLeakCore } from "./privacy.core";
 
-export async function runColdCellWorker(
-  bundlePath: string,
+export function runColdCellWorker(
+  _bundlePath: string,
   input: TurnInputEnvelope,
-  timeoutMs: number,
+  _timeoutMs: number,
   maxEgressBytes: number,
 ): Promise<TurnOutputEnvelope> {
   const encoded = canonicalizeJcs(input.payload);
   validateWorkerEgressCore(encoded.length, maxEgressBytes);
+  assertNoVaultLeakCore(encoded, []);
   parseJcs(encoded);
-  return spawnCellTurnCore(bundlePath, encoded, timeoutMs, maxEgressBytes);
+  return Promise.reject(new UnimplementedError("worker.spawnCellTurn"));
 }
 
-export async function runColdUpcastWorker(
-  bundlePath: string,
-  input: UpcastInputEnvelope,
-  timeoutMs: number,
-): Promise<UpcastOutputEnvelope> {
-  return spawnUpcastTurnCore(bundlePath, canonicalizeJcs(input.value), timeoutMs);
+export function runColdUpcastWorker(_bundlePath: string, input: UpcastInputEnvelope, _timeoutMs: number): Promise<UpcastOutputEnvelope> {
+  canonicalizeJcs(input.value);
+  return Promise.reject(new UnimplementedError("worker.spawnUpcastTurn"));
 }

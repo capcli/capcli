@@ -13,17 +13,14 @@ export function synthesizePiiCore(_value: JcsValue, _schema: SchemaNode | null, 
   throw new UnimplementedError("privacy.synthesizePii");
 }
 
-export function validateBlobPolicyCore(
-  _dbPath: string,
-  _scopeKey: string,
-  _bytesLength: number,
-  _mime: string,
-  _allowedMime: readonly string[],
-  _maxBytes: number,
-): string {
+export function assertBlobUploadPolicyCore(_bytesLength: number, _mime: string, _allowedMime: readonly string[], _maxBytes: number): void {
+  throw new UnimplementedError("blobs.assertPolicy");
+}
+
+export function putBlobCore(_bytesLength: number, _mime: string, _allowedMime: readonly string[], _maxBytes: number): string {
   throw new UnimplementedError("blobs.put");
 }
 
-export function assertBlobLookupCore(_dbPath: string, _scopeKey: string, _sha256: string, _strictIsolation: boolean): BlobRow | null {
+export function getBlobCore(_scopeKey: string, _sha256: string, _strictIsolation: boolean): BlobRow | null {
   throw new UnimplementedError("blobs.get");
 }

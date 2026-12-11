@@ -1,9 +1,9 @@
 export { getBlob, putBlob } from "./blobs.wire";
-export { admitSignal, reclaimExpiredLeases, runDispatchTick, waitCorrSettled } from "./dispatch.wire";
-export { EngineError } from "./driver.types";
+export { admitSignal, cancelSignal, reclaimExpiredLeases, replayDlqSignal, runDispatchTick, waitCorrSettled } from "./dispatch.wire";
 export type {
   AdmissionEmitInput,
   AdmissionEmitResult,
+  AppliedBundleInput,
   AuthenticatedPermit,
   CellRepairResult,
   DispatchCycleResult,
@@ -14,6 +14,8 @@ export type {
   PermitAuthContext,
   PermitGrantInput,
   PermitGrantResult,
+  PermitSummary,
+  PrometheusSnapshot,
   ReconcileIoInput,
   SnapshotBackupResult,
   ViewDefinition,
@@ -25,14 +27,37 @@ export type {
   WebhookServerHandle,
 } from "./driver.types";
 export { executeIoOutboxItem, reconcileAmbiguousIo } from "./io.wire";
-export { createBackupSnapshot, restoreFromSnapshot, runLifecycleSweep } from "./lifecycle.wire";
-export { claimMirrorOnBoot, flushMirrorCheckpoint } from "./mirror.wire";
-export { authenticatePermit, authorizeRight, grantPermit, resolveVaultSecrets, revokePermit } from "./permit.wire";
+export {
+  assertNoVaultLeak,
+  createBackupSnapshot,
+  redactSecrets,
+  restoreFromSnapshot,
+  runLifecycleSweep,
+  synthesizePii,
+} from "./lifecycle.wire";
+export {
+  claimMirrorOnBoot,
+  flushMirrorCheckpoint,
+  initMirrorSeed,
+  refreshMirrorHeartbeat,
+  shipWalChunks,
+} from "./mirror.wire";
+export {
+  authenticatePermit,
+  authorizeRight,
+  grantPermit,
+  inspectPermit,
+  listPermits,
+  penalizePermit,
+  resolveVaultSecrets,
+  revokePermit,
+} from "./permit.wire";
 export type {
   BlobRefRow,
   BlobRow,
   BundleRow,
   CellRow,
+  DedupKeyRow,
   EngineStoreHandle,
   IoOutboxRow,
   IoOutboxStatus,
@@ -42,7 +67,17 @@ export type {
   RuntimeMetaRow,
   SignalRow,
 } from "./store.types";
-export { createEngineError, openEngineStore, reconcileCellIndexes, repairQuarantinedCell } from "./store.wire";
+export {
+  EngineError,
+  assertEnvMatch,
+  commitAppliedBundle,
+  createEngineError,
+  openEngineStore,
+  readAppliedBundle,
+  readRuntimeMeta,
+  reconcileCellIndexes,
+  repairQuarantinedCell,
+} from "./store.wire";
 export { executeViewQuery } from "./view.wire";
 export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire";
 export { runColdCellWorker, runColdUpcastWorker } from "./worker.wire";

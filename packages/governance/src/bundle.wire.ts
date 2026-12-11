@@ -5,12 +5,15 @@ import {
   computeBundleShaCore,
   emitContractsDtsCore,
   emitRegistryJsonCore,
+  normalizeArchivePathsCore,
   stageSourceArchiveCore,
 } from "./contracts.core";
 import type { SourceArchive, StagedBundleArtifact } from "./verify.types";
 
 export function stageArchiveToDir(archive: SourceArchive, stagingDir: string): string {
-  return stageSourceArchiveCore(archive, stagingDir);
+  const normalized = normalizeArchivePathsCore(archive);
+  sha256Hex(canonicalizeJcs(normalized.entries.map((entry) => entry.path)));
+  return stageSourceArchiveCore(normalized, stagingDir);
 }
 
 export function buildBundleMetadata(

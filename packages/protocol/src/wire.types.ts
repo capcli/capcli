@@ -128,6 +128,7 @@ export interface SignalRecord {
   readonly schema_ver: number;
   readonly precondition: SignalPrecondition | null;
   readonly taint: Taint;
+  readonly audit_meta_json?: string | null | undefined;
 }
 
 export type Effect =
@@ -189,28 +190,4 @@ export interface UpcastInputEnvelope {
 
 export interface UpcastOutputEnvelope {
   readonly value: JcsValue;
-}
-
-export class CapcliDomainError extends Error {
-  public override readonly name: string;
-  public readonly diagnostic: Diagnostic;
-  public readonly exitCode: ExitCode;
-
-  public constructor(name: string, exitCode: ExitCode, diagnostic: Diagnostic, message?: string) {
-    super(message ?? diagnostic.remedy);
-    this.name = name;
-    this.exitCode = exitCode;
-    this.diagnostic = diagnostic;
-  }
-}
-
-export class UnimplementedError extends Error {
-  public override readonly name: string;
-  public readonly feature: string;
-
-  public constructor(feature: string) {
-    super(`unimplemented: ${feature}`);
-    this.name = "UnimplementedError";
-    this.feature = feature;
-  }
 }

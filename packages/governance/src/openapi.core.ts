@@ -9,6 +9,10 @@ export function parseOpenApiJsonCore(_rawJson: string, _selectedOps: readonly st
   throw new UnimplementedError("openapi.parseJson");
 }
 
+export function assertOpenApiServersSafeCore(_rawJson: string): void {
+  throw new UnimplementedError("openapi.assertServersSsrf");
+}
+
 export function renderResourceModuleTsCore(_resourceId: string, _specSha256: string, _ops: readonly OpenApiOpLock[]): string {
   throw new UnimplementedError("openapi.renderResource");
 }

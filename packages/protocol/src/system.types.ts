@@ -81,6 +81,8 @@ export interface RegistryCellEntry {
   readonly schema_ver: number;
   readonly concurrency: string;
   readonly lifecycle: string;
+  readonly retired?: boolean | undefined;
+  readonly golden_fixtures?: readonly string[] | undefined;
   readonly indexes: readonly (string | readonly string[])[];
   readonly refs: readonly RegistryRefEdge[];
   readonly outbound_edges: readonly string[];
@@ -89,6 +91,7 @@ export interface RegistryCellEntry {
 
 export interface RegistryViewColumn {
   readonly name: string;
+  readonly type: "string" | "int" | "number" | "boolean" | "json";
   readonly field_class: "key" | "identity" | "semantic" | "volatile" | "secret" | "noise";
 }
 
@@ -106,4 +109,11 @@ export interface RegistryJson {
   readonly cells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, RegistryViewEntry>>;
   readonly resources: readonly string[];
+}
+
+export interface SnapshotManifest {
+  readonly snapshot_sha256: string;
+  readonly instance_id: string;
+  readonly bundle_sha256: string | null;
+  readonly clock_watermark: number;
 }

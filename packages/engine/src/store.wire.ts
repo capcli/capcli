@@ -1,10 +1,25 @@
-import type { Culprit, DiagnosticCode } from "@capcli/protocol";
-import type { CellRepairResult, EngineError } from "./driver.types";
-import { createEngineErrorCore, reconcileCellIndexesCore, repairQuarantinedCellCore, validateStorePathCore } from "./errors.core";
-import type { EngineStoreHandle } from "./store.types";
+import { CapcliDomainError, type Culprit, type Diagnostic, type DiagnosticCode, type ExitCode, type RuntimeEnv } from "@capcli/protocol";
+import type { AppliedBundleInput, CellRepairResult } from "./driver.types";
+import { buildCellIndexDdlCore, createDiagnosticCore } from "./errors.core";
+import {
+  assertEnvMatchCore,
+  commitAppliedBundleCore,
+  readAppliedBundleCore,
+  readRuntimeMetaCore,
+  repairQuarantinedCellCore,
+  validateStorePathCore,
+} from "./store.core";
+import type { BundleRow, EngineStoreHandle, RuntimeMetaRow } from "./store.types";
+
+export class EngineError extends CapcliDomainError {
+  public constructor(exitCode: ExitCode, diagnostic: Diagnostic, message?: string) {
+    super("EngineError", exitCode, diagnostic, message);
+  }
+}
 
 export function createEngineError(code: DiagnosticCode, remedy: string, culprit?: Culprit): EngineError {
-  return createEngineErrorCore(code, remedy, culprit);
+  const diag = createDiagnosticCore(code, remedy, culprit);
+  return new EngineError(2, diag);
 }
 
 export function openEngineStore(dbPath: string): EngineStoreHandle {
@@ -12,13 +27,29 @@ export function openEngineStore(dbPath: string): EngineStoreHandle {
 }
 
 export function reconcileCellIndexes(
-  store: EngineStoreHandle,
+  _store: EngineStoreHandle,
   cellId: string,
   indexes: readonly (string | readonly string[])[],
 ): readonly string[] {
-  return reconcileCellIndexesCore(store.dbPath, cellId, indexes);
+  return buildCellIndexDdlCore(cellId, indexes);
 }
 
-export function repairQuarantinedCell(store: EngineStoreHandle, cellTarget: string, dropPoison: boolean): CellRepairResult {
-  return repairQuarantinedCellCore(store.dbPath, cellTarget, dropPoison);
+export function repairQuarantinedCell(_store: EngineStoreHandle, cellTarget: string, dropPoison: boolean): CellRepairResult {
+  return repairQuarantinedCellCore(cellTarget, dropPoison);
+}
+
+export function readRuntimeMeta(_store: EngineStoreHandle): RuntimeMetaRow {
+  return readRuntimeMetaCore();
+}
+
+export function assertEnvMatch(_store: EngineStoreHandle, requestedEnv: RuntimeEnv): void {
+  assertEnvMatchCore(requestedEnv);
+}
+
+export function readAppliedBundle(_store: EngineStoreHandle, bundleSha: string): BundleRow | null {
+  return readAppliedBundleCore(bundleSha);
+}
+
+export function commitAppliedBundle(_store: EngineStoreHandle, bundle: AppliedBundleInput, writeSeqDelta?: number): void {
+  commitAppliedBundleCore(bundle, writeSeqDelta);
 }

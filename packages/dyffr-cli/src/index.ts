@@ -1,5 +1,4 @@
-export { parseCliArgs, renderHumanTable, serveCli, writePrimaryFrame, writeStderrError } from "./cli.wire";
-export { DYFFR_REJECTED_FLAGS } from "./cli.types";
+export { DYFFR_REJECTED_FLAGS, parseCliArgs, renderHumanTable, serveCli, writePrimaryFrame, writeStderrError } from "./cli.wire";
 export type {
   DyffrFramePayload,
   DyffrInvocationInput,

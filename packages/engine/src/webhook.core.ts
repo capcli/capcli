@@ -1,23 +1,33 @@
-import { type ResourceSpec, UnimplementedError } from "@capcli/protocol";
-import type { WebhookIngressInput, WebhookIngressResult, WebhookServerHandle } from "./driver.types";
+import { type JcsObject, UnimplementedError, type WebhookScheme } from "@capcli/protocol";
+import type { ResourceSpec } from "@capcli/protocol";
+import type { PrometheusSnapshot, WebhookIngressInput, WebhookIngressResult } from "./driver.types";
 
-export function buildWebhookSignaturePayloadCore(_scheme: string, _headers: Readonly<Record<string, string>>, _rawBody: string): string {
+export function buildWebhookSignaturePayloadCore(
+  _scheme: WebhookScheme,
+  _headers: Readonly<Record<string, string>>,
+  _rawBody: string,
+): string {
   throw new UnimplementedError("webhook.buildSigPayload");
 }
 
+export function extractWebhookFieldsCore(
+  _rawBody: string,
+  _scopeKey?: string,
+  _scopeKeyFrom?: string,
+  _partitionKeyFrom?: string,
+  _payloadMap?: Readonly<Record<string, string>>,
+): { readonly scopeKey: string; readonly partitionKey?: string | undefined; readonly payload: JcsObject } {
+  throw new UnimplementedError("webhook.extractFields");
+}
+
+export function formatMetricsPrometheusCore(_metrics: PrometheusSnapshot): string {
+  throw new UnimplementedError("webhook.metrics");
+}
+
 export function handleWebhookIngressCore(
-  _dbPath: string,
   _resource: ResourceSpec,
   _input: WebhookIngressInput,
   _secrets: readonly string[],
 ): WebhookIngressResult {
   throw new UnimplementedError("webhook.handleIngress");
-}
-
-export function formatMetricsPrometheusCore(_dbPath: string): string {
-  throw new UnimplementedError("webhook.metrics");
-}
-
-export function buildWebhookServerCore(_dbPath: string, _addr: string, _resources: readonly ResourceSpec[]): WebhookServerHandle {
-  throw new UnimplementedError("webhook.startServer");
 }

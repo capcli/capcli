@@ -24,6 +24,8 @@ export type {
 } from "./cell.types";
 export {
   BANNED_FLAGS,
+  CapcliDomainError,
+  UnimplementedError,
   DEFAULT_SYSTEM_LIMITS,
   DIAGNOSTIC_META,
   EXIT_CODES,
@@ -72,13 +74,13 @@ export type {
   RiskCard,
   RuntimeEnv,
   SimMode,
+  SnapshotManifest,
   SystemBlobConfig,
   SystemLimits,
   SystemManifest,
   TopologyMode,
   WaitStatus,
 } from "./system.types";
-export { CapcliDomainError, UnimplementedError } from "./wire.types";
 export type {
   Affordance,
   CliEnvelope,

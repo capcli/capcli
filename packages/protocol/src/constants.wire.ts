@@ -1,5 +1,29 @@
 import type { SystemLimits } from "./system.types";
-import type { DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types";
+import type { Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types";
+
+export class CapcliDomainError extends Error {
+  public override readonly name: string;
+  public readonly diagnostic: Diagnostic;
+  public readonly exitCode: ExitCode;
+
+  public constructor(name: string, exitCode: ExitCode, diagnostic: Diagnostic, message?: string) {
+    super(message ?? diagnostic.remedy);
+    this.name = name;
+    this.exitCode = exitCode;
+    this.diagnostic = diagnostic;
+  }
+}
+
+export class UnimplementedError extends Error {
+  public override readonly name: string;
+  public readonly feature: string;
+
+  public constructor(feature: string) {
+    super(`unimplemented: ${feature}`);
+    this.name = "UnimplementedError";
+    this.feature = feature;
+  }
+}
 
 export const EXIT_CODES = {
   OK: 0,

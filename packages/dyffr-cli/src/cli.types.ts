@@ -12,8 +12,6 @@ export type DyffrOutcomeStatus = "ok" | "conflict" | "error";
 
 export type DyffrRejectedFlag = "--op-id" | "--until" | "--timeout" | "--allow-racy-cas";
 
-export const DYFFR_REJECTED_FLAGS: readonly DyffrRejectedFlag[] = ["--op-id", "--until", "--timeout", "--allow-racy-cas"];
-
 export interface DyffrTransportCapabilities {
   readonly baseline: boolean;
   readonly merkle: boolean;

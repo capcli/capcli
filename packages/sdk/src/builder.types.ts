@@ -64,10 +64,9 @@ export interface SchemaDsl {
   readonly nullable: <TInner>(inner: SchemaDef<TInner>) => SchemaDef<TInner | null>;
 }
 
-export interface CellModeOptions {
-  readonly lifecycle?: "permanent" | "ephemeral" | undefined;
-  readonly ttlMs?: number | undefined;
-}
+export type CellModeOptions =
+  | { readonly lifecycle?: "permanent" | undefined }
+  | { readonly lifecycle: "ephemeral"; readonly ttlMs: number };
 
 export interface CellLimitsInput {
   readonly turnBudget?: number | undefined;
@@ -101,6 +100,11 @@ export interface CellMessageSpecBase {
   readonly upcast?: ((u: MessageUpcastBuilder<never>) => MessageUpcastStep) | undefined;
 }
 
+export interface CellMessageSpec<TPayload> extends Omit<CellMessageSpecBase, "schema" | "upcast"> {
+  readonly schema: SchemaDef<TPayload>;
+  readonly upcast?: ((u: MessageUpcastBuilder<TPayload>) => MessageUpcastStep) | undefined;
+}
+
 export type InferMessagePayload<TSpec> = TSpec extends { readonly schema: SchemaDef<infer TPayload> } ? TPayload : JcsValue;
 
 export type InferMessageViews<TSpec> = TSpec extends {
@@ -109,7 +113,11 @@ export type InferMessageViews<TSpec> = TSpec extends {
   ? { readonly [K in keyof TPrefetch]: CellViewSlot }
   : Readonly<Record<string, CellViewSlot>>;
 
-export type CellHandlersMap<TMode extends CellMode, TState, TMsgs extends Readonly<Record<string, CellMessageSpecBase>>> = {
+export type CellMessageShape = Omit<CellMessageSpecBase, "upcast">;
+
+export type PrefetchMap = Readonly<Record<string, readonly [string, PrefetchFnCarrier]>>;
+
+export type CellHandlersMap<TMode extends CellMode, TState, TMsgs extends Readonly<Record<string, CellMessageShape>>> = {
   readonly [K in keyof TMsgs]: (
     args: CellTurnHandlerArgs<TMode, TState, InferMessagePayload<TMsgs[K]>, InferMessageViews<TMsgs[K]>>,
   ) => readonly EffectLike[];
@@ -126,19 +134,23 @@ export interface FixtureFactory {
   readonly turn: (spec: CellFixtureTurn) => CellFixtureTurn;
 }
 
-export interface CellBuilder<TMode extends CellMode, TState, TMsgs extends Readonly<Record<string, CellMessageSpecBase>>> {
+export interface CellBuilder<TMode extends CellMode, TState, TMsgs extends Readonly<Record<string, CellMessageShape>>> {
   readonly doc: (text: string) => CellBuilder<TMode, TState, TMsgs>;
+  readonly supersedes: (cellId: string) => CellBuilder<TMode, TState, TMsgs>;
   readonly partitioned: (partitionBy: string, opts?: CellModeOptions) => CellBuilder<"partitioned", TState, TMsgs>;
   readonly stateless: (opts?: CellModeOptions) => CellBuilder<"stateless", null, TMsgs>;
   readonly singleton: (opts?: CellModeOptions) => CellBuilder<"singleton", TState, TMsgs>;
   readonly retired: () => CellBuilder<TMode, TState, TMsgs>;
   readonly limits: (limits: CellLimitsInput) => CellBuilder<TMode, TState, TMsgs>;
+  readonly prefetch: (views: PrefetchMap) => CellBuilder<TMode, TState, TMsgs>;
   readonly state: <TNextState>(
     schema: SchemaDef<TNextState>,
     configure?: (st: StateConfigBuilder<TNextState>) => StateConfigBuilder<TNextState>,
   ) => CellBuilder<TMode, TNextState, TMsgs>;
   readonly rights: (rights: readonly string[]) => CellBuilder<TMode, TState, TMsgs>;
-  readonly messages: <const TNextMsgs extends Readonly<Record<string, CellMessageSpecBase>>>(
+  readonly messages: <
+    const TNextMsgs extends { readonly [K in keyof TNextMsgs]: CellMessageSpec<NoInfer<InferMessagePayload<TNextMsgs[K]>>> },
+  >(
     messages: TNextMsgs,
   ) => CellBuilder<TMode, TState, TNextMsgs>;
   readonly handlers: (handlers: CellHandlersMap<TMode, TState, TMsgs>) => CellBuilder<TMode, TState, TMsgs>;

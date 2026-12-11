@@ -1,7 +1,11 @@
-import { UnimplementedError } from "@capcli/protocol";
-import type { DyffrTransportApp } from "@dyffr/cli";
-import type { McpHttpServerHandle, ServeMcpOptions } from "./mcp.types";
+import { type JcsObject, UnimplementedError } from "@capcli/protocol";
+import type { DyffrInvocationResult } from "@dyffr/cli";
+import type { McpCallToolResult, McpSyncArguments } from "./mcp.types";
 
-export function serveMcpCore(_app: DyffrTransportApp, _options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
-  throw new UnimplementedError("dyffrMcp.serveMcp");
+export function parseMcpSyncArgsCore(_rawArgs: JcsObject): McpSyncArguments {
+  throw new UnimplementedError("dyffrMcp.parseSyncArgs");
+}
+
+export function formatMcpToolResultCore(_result: DyffrInvocationResult): McpCallToolResult {
+  throw new UnimplementedError("dyffrMcp.formatToolResult");
 }
