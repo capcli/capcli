@@ -1,10 +1,8 @@
 import { type AuthenticatedPermit, type EngineStoreHandle, authenticatePermit, executeViewQuery } from "@capcli/engine";
-import type { CliEnvelope } from "@capcli/protocol";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
-import { okEnvelope } from "./envelope.core";
-import type { CapcliVerb, VerbCommandOptions } from "./surface.types";
+import type { CapcliVerb, VerbCommandOptions, VerbResult } from "./surface.types";
 
-export function runStatusVerb(store: EngineStoreHandle, permitToken: string | undefined, opts: VerbCommandOptions): CliEnvelope {
+export function runStatusVerb(store: EngineStoreHandle, permitToken: string | undefined, opts: VerbCommandOptions): VerbResult {
   const auth: AuthenticatedPermit = authenticatePermit(store, { bearerToken: permitToken });
   const view = {
     principal: auth.principal,
@@ -17,15 +15,23 @@ export function runStatusVerb(store: EngineStoreHandle, permitToken: string | un
     receipt: opts.receipt ?? false,
     watch: opts.watch ?? false,
   };
-  return okEnvelope("status", false, view, opts);
+  return { verb: "status", stateModified: false, data: view, nextCommand: "capcli query overview" };
 }
 
-export function runViewVerb(store: EngineStoreHandle, verb: CapcliVerb, target: string, opts: VerbCommandOptions): CliEnvelope {
+export function runViewVerb(store: EngineStoreHandle, verb: CapcliVerb, target: string, opts: VerbCommandOptions): VerbResult {
   const sql = isDefaultViewIdCore(target) ? getDefaultViewsSqlCore()[target] : "";
   const res = executeViewQuery(
     store,
     { id: target, sql, keyCol: "id", optionalParams: [], fenceCols: [] },
     { scopeKey: opts.scopeKey ?? "*", params: {} },
   );
-  return okEnvelope(verb, false, { items: res.items, read_epoch: res.read_epoch }, opts);
+  return {
+    verb,
+    stateModified: false,
+    data: { view: target },
+    entities: res.items,
+    keyField: "id",
+    readEpoch: res.read_epoch,
+    nextCommand: "capcli status",
+  };
 }

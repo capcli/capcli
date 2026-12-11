@@ -7,10 +7,9 @@ import {
   runLifecycleSweep,
   startWebhookServer,
 } from "@capcli/engine";
-import type { CliEnvelope, ResourceSpec } from "@capcli/protocol";
-import { okEnvelope } from "./envelope.core";
+import type { ResourceSpec } from "@capcli/protocol";
 import { resolveRpcEndpoint, startDaemonRpcListener } from "./rpc.wire";
-import type { DaemonHandle, DaemonStartOptions } from "./surface.types";
+import type { DaemonHandle, DaemonStartOptions, VerbResult } from "./surface.types";
 
 const EMPTY_RESOURCE: ResourceSpec = {
   id: "",
@@ -41,9 +40,9 @@ export async function runUpDaemon(store: EngineStoreHandle, opts: DaemonStartOpt
   };
 }
 
-export async function runDownDaemon(store: EngineStoreHandle, handle: DaemonHandle, mirrorUri?: string): Promise<CliEnvelope> {
+export async function runDownDaemon(store: EngineStoreHandle, handle: DaemonHandle, mirrorUri?: string): Promise<VerbResult> {
   await handle.stop();
   const emptyHead = { epoch: 1, holder_id: "down", gen: 0, wal_bytes: 0, base_key: "base_0.db.zst", heartbeat_ts: 0 };
   if (mirrorUri !== undefined) await flushMirrorCheckpoint({ uri: mirrorUri }, store.dbPath, emptyHead);
-  return okEnvelope("down", false, { stopped: true }, {});
+  return { verb: "down", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
 }
