@@ -1,61 +1,47 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { type EntityRecord, isJsonObject, parseJsonValue } from "@dyffr/contracts";
-import type { CachedBaselineRecord, DyffrHmacConfig, SurfaceSyncDbConfig, SyncDbHandle } from "./dyffr.types";
+import type { RawBaselineRow, RawSyncDbHandle } from "./dyffr.types";
 
-interface BaselineRow {
-  readonly scope: string;
-  readonly state_digest: string;
-  readonly cas: string;
-  readonly read_epoch: number;
-  readonly bundle_sha: string;
-  readonly entities_json: string;
+const RAW_COLUMNS: readonly string[] = ["scope", "state_digest", "cas", "read_epoch", "bundle_sha", "entities_json"];
+
+function isRawBaselineRow(value: unknown): value is RawBaselineRow {
+  return typeof value === "object" && value !== null && RAW_COLUMNS.every((col) => col in value);
 }
 
-const BASELINE_COLUMNS: readonly string[] = ["scope", "state_digest", "cas", "read_epoch", "bundle_sha", "entities_json"];
-const BASELINE_DDL =
-  "CREATE TABLE IF NOT EXISTS baselines (scope TEXT NOT NULL, state_digest TEXT NOT NULL, cas TEXT NOT NULL, read_epoch INTEGER NOT NULL, bundle_sha TEXT NOT NULL, entities_json TEXT NOT NULL, PRIMARY KEY (scope, state_digest))";
-
-function isBaselineRow(value: unknown): value is BaselineRow {
-  return typeof value === "object" && value !== null && BASELINE_COLUMNS.every((col) => col in value);
-}
-
-function parseEntities(rawJson: string): readonly EntityRecord[] {
-  const parsed = parseJsonValue(rawJson);
-  return parsed !== null && Array.isArray(parsed) ? parsed.filter(isJsonObject) : [];
-}
-
-export function openSyncCacheDbAdapter(config: SurfaceSyncDbConfig): SyncDbHandle {
-  mkdirSync(dirname(config.dbPath), { recursive: true });
-  const db = new Database(config.dbPath);
-  db.exec(BASELINE_DDL);
+export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string): RawSyncDbHandle {
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const db = new Database(dbPath);
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
+  db.exec(ddl);
   return {
-    getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
+    getRow: (scope: string, stateDigest: string): RawBaselineRow | null => {
       const row = db
         .query("SELECT scope, state_digest, cas, read_epoch, bundle_sha, entities_json FROM baselines WHERE scope = ? AND state_digest = ?")
         .get(scope, stateDigest);
-      if (!isBaselineRow(row)) return null;
-      return {
-        scope: row.scope,
-        stateDigest: row.state_digest,
-        cas: row.cas,
-        entities: parseEntities(row.entities_json),
-        readEpoch: row.read_epoch,
-        bundleSha: row.bundle_sha,
-      };
+      return isRawBaselineRow(row) ? row : null;
     },
-    putBaseline: (record: CachedBaselineRecord): void => {
+    putRow: (row: RawBaselineRow, maxBaselinesPerScope: number): void => {
       db.run(
         "INSERT OR REPLACE INTO baselines (scope, state_digest, cas, read_epoch, bundle_sha, entities_json) VALUES (?, ?, ?, ?, ?, ?)",
-        [record.scope, record.stateDigest, record.cas, record.readEpoch, record.bundleSha, JSON.stringify(record.entities)],
+        [row.scope, row.state_digest, row.cas, row.read_epoch, row.bundle_sha, row.entities_json],
+      );
+      db.run(
+        "DELETE FROM baselines WHERE scope = ? AND rowid NOT IN (SELECT rowid FROM baselines WHERE scope = ? ORDER BY read_epoch DESC, rowid DESC LIMIT ?)",
+        [row.scope, row.scope, maxBaselinesPerScope],
       );
     },
     close: () => db.close(),
   };
 }
 
-export function resolveDyffrHmacKeyAdapter(config: SurfaceSyncDbConfig): DyffrHmacConfig {
-  mkdirSync(dirname(config.hmacKeyPath), { recursive: true });
-  return { algorithm: "hmac-sha256", key: readFileSync(config.hmacKeyPath, { encoding: "utf8" }) };
+export function resolveDyffrHmacKeyAdapter(hmacKeyPath: string, masterKey?: string): string {
+  if (masterKey !== undefined && masterKey.length > 0) {
+    return new Bun.CryptoHasher("sha256").update(`capcli:dyffr_hmac:${masterKey}`).digest("hex");
+  }
+  if (existsSync(hmacKeyPath)) return readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
+  mkdirSync(dirname(hmacKeyPath), { recursive: true });
+  const generated = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+  writeFileSync(hmacKeyPath, generated, { encoding: "utf8", mode: 0o600 });
+  return generated;
 }

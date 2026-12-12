@@ -1,12 +1,7 @@
 import { sha256Hex } from "@capcli/sdk";
 import type { OpenApiSyncInput, OpenApiSyncResult } from "./apply.types";
-import {
-  assertOpenApiServersSafeCore,
-  assertOpenApiSsrfSafeCore,
-  fetchOpenApiSpecCore,
-  parseOpenApiJsonCore,
-  renderResourceModuleTsCore,
-} from "./openapi.core";
+import { fetchOpenApiTextAdapter } from "./openapi.adapter";
+import { assertOpenApiServersSafeCore, assertOpenApiSsrfSafeCore, parseOpenApiJsonCore, renderResourceModuleTsCore } from "./openapi.core";
 
 export function syncOpenApiResource(input: OpenApiSyncInput, rawOpenApiJson: string): OpenApiSyncResult {
   assertOpenApiSsrfSafeCore(input.source);
@@ -21,7 +16,8 @@ export function syncOpenApiResource(input: OpenApiSyncInput, rawOpenApiJson: str
   };
 }
 
-export function fetchAndSyncOpenApiResource(input: OpenApiSyncInput): Promise<OpenApiSyncResult> {
+export async function fetchAndSyncOpenApiResource(input: OpenApiSyncInput): Promise<OpenApiSyncResult> {
   assertOpenApiSsrfSafeCore(input.source);
-  return fetchOpenApiSpecCore(input);
+  const rawJson = await fetchOpenApiTextAdapter(input.source);
+  return syncOpenApiResource(input, rawJson);
 }

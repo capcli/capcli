@@ -1,28 +1,36 @@
-import type { RegistryCellEntry, RegistryViewEntry } from "@capcli/protocol";
-import { canonicalizeJcs, sha256Hex } from "@capcli/sdk";
+import type { RegistryCellEntry, RegistryJson, RegistryViewEntry, VaultRef } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/sdk";
 import {
   assembleStagedBundleCore,
+  buildManifestSeedJsonCore,
   computeBundleShaCore,
   emitContractsDtsCore,
   emitRegistryJsonCore,
   normalizeArchivePathsCore,
-  stageSourceArchiveCore,
+  parseRegistryJsonCore,
 } from "./contracts.core";
+import { stageSourceArchiveAdapter } from "./verify.adapter";
 import type { SourceArchive, StagedBundleArtifact } from "./verify.types";
 
-export function stageArchiveToDir(archive: SourceArchive, stagingDir: string): string {
-  const normalized = normalizeArchivePathsCore(archive);
-  sha256Hex(canonicalizeJcs(normalized.entries.map((entry) => entry.path)));
-  return stageSourceArchiveCore(normalized, stagingDir);
+export function stageArchiveToDir(archive: SourceArchive): string {
+  return stageSourceArchiveAdapter(normalizeArchivePathsCore(archive));
+}
+
+export function parseRegistryJson(rawJson: string): RegistryJson {
+  return parseRegistryJsonCore(rawJson);
 }
 
 export function buildBundleMetadata(
+  archive: SourceArchive,
+  stagingDir: string,
   cells: Readonly<Record<string, RegistryCellEntry>>,
   views: Readonly<Record<string, RegistryViewEntry>>,
   resources: readonly string[],
+  cellJsFiles: Readonly<Record<string, Uint8Array>>,
+  vaultRefs: readonly VaultRef[],
 ): StagedBundleArtifact {
-  const manifestKey = sha256Hex(canonicalizeJcs({ cells: Object.keys(cells), views: Object.keys(views), resources }));
+  const manifestKey = sha256Hex(buildManifestSeedJsonCore(archive, cells, views, resources));
   const bundleSha = computeBundleShaCore(manifestKey);
   const registry = emitRegistryJsonCore(bundleSha, cells, views, resources);
-  return assembleStagedBundleCore(bundleSha, registry, emitContractsDtsCore(registry));
+  return assembleStagedBundleCore(bundleSha, stagingDir, registry, emitContractsDtsCore(registry), cellJsFiles, vaultRefs);
 }

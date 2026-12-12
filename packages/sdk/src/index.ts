@@ -35,4 +35,5 @@ export {
   scenario,
   sha256Hex,
 } from "./dsl.wire";
+export { toJcsValue } from "./jcs.wire";
 export { runCellTurn, runUpcastTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire";

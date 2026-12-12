@@ -6,6 +6,13 @@ export type DefaultViewId = "overview" | "subsequences" | "diagnostic_trace" | "
 
 export type ScaffoldTargetKind = "cell" | "scenario" | "fixture" | "mock";
 
+export interface VerbSyncFrame {
+  readonly kind: "unchanged" | "delta" | "snapshot";
+  readonly token: string | null;
+  readonly text: string;
+  readonly json: string;
+}
+
 export interface VerbResult {
   readonly verb: CapcliVerb;
   readonly stateModified: boolean;
@@ -15,11 +22,13 @@ export interface VerbResult {
   readonly viewColumns?: readonly RegistryViewColumn[] | undefined;
   readonly readEpoch?: number | undefined;
   readonly bundleSha?: string | undefined;
+  readonly syncFrame?: VerbSyncFrame | undefined;
   readonly nextCommand: string;
 }
 
 export interface VerbCommandOptions {
   readonly env?: RuntimeEnv | undefined;
+  readonly ifState?: string | undefined;
   readonly permit?: string | undefined;
   readonly scopeKey?: string | undefined;
   readonly intent?: string | undefined;
@@ -68,9 +77,21 @@ export interface VerbCommandOptions {
   readonly dropPoison?: boolean | undefined;
   readonly resolution?: "ok" | "fail" | undefined;
   readonly payloadJson?: string | undefined;
+  readonly recovery?: boolean | undefined;
+  readonly webhookAddr?: string | undefined;
+  readonly rpcAddr?: string | undefined;
 }
 
 export interface ParsedCommand {
+  readonly verb: CapcliVerb;
+  readonly positional: readonly string[];
+  readonly options: VerbCommandOptions;
+}
+
+export interface ExtractedShellArgs {
+  readonly passthroughArgv: readonly string[];
+  readonly permitToken?: string | undefined;
+  readonly headers: Readonly<Record<string, string>>;
   readonly verb: CapcliVerb;
   readonly positional: readonly string[];
   readonly options: VerbCommandOptions;
@@ -92,11 +113,14 @@ export interface RpcServerHandle {
 
 export interface SurfaceContext {
   readonly workspaceDir: string;
+  readonly stateDir: string;
   readonly storePath: string;
   readonly outputFormat: OutputFormat;
   readonly isTty: boolean;
   readonly endpoint?: string | undefined;
   readonly permitToken?: string | undefined;
+  readonly peerUid?: number | undefined;
+  readonly hostUid?: number | undefined;
 }
 
 export type CaughtFailure =
@@ -110,6 +134,7 @@ export type DataSubcommand = "backup" | "restore" | "blob-put" | "blob-get" | "r
 
 export interface DaemonStartOptions {
   readonly env: RuntimeEnv;
+  readonly stateDir: string;
   readonly mirrorUri?: string | undefined;
   readonly webhookAddr: string;
   readonly rpcAddr?: string | undefined;

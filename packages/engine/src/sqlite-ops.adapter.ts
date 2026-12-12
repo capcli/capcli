@@ -1,4 +1,11 @@
-import { type JcsObject, type JcsValue, type TurnOutputEnvelope, UnimplementedError, type WaitStatus } from "@capcli/protocol";
+import {
+  type JcsObject,
+  type JcsValue,
+  type SignalPrecondition,
+  type TurnOutputEnvelope,
+  UnimplementedError,
+  type WaitStatus,
+} from "@capcli/protocol";
 import type {
   AdmissionEmitInput,
   AdmissionEmitResult,
@@ -12,7 +19,7 @@ import type {
   SnapshotBackupResult,
   WebhookIngressResult,
 } from "./driver.types";
-import type { EngineStoreHandle, SignalRow } from "./store.types";
+import type { AdmissionContext, ClaimedTurnContext, EngineStoreHandle, SignalRow } from "./store.types";
 
 export function insertAdmittedSignalAdapter(
   _store: EngineStoreHandle,
@@ -20,6 +27,19 @@ export function insertAdmittedSignalAdapter(
   _idempotencyKey: string,
 ): AdmissionEmitResult {
   throw new UnimplementedError("sqlite.insertAdmittedSignal");
+}
+
+export function readAdmissionContextAdapter(
+  _store: EngineStoreHandle,
+  _target: string,
+  _scopeKey: string,
+  _precondition?: SignalPrecondition,
+): AdmissionContext {
+  throw new UnimplementedError("sqlite.readAdmissionContext");
+}
+
+export function readSignalTurnContextAdapter(_store: EngineStoreHandle, _signal: SignalRow): ClaimedTurnContext {
+  throw new UnimplementedError("sqlite.readSignalTurnContext");
 }
 
 export function claimNextSignalsAdapter(_store: EngineStoreHandle, _bundleDir: string, _leaseUntil: number): readonly SignalRow[] {
@@ -58,7 +78,14 @@ export function reconcileAmbiguousIoAdapter(_store: EngineStoreHandle, _input: R
   throw new UnimplementedError("sqlite.reconcileIo");
 }
 
-export function executeReadonlyViewQueryAdapter(_store: EngineStoreHandle, _sql: string, _params: JcsObject): ReadonlyViewRows {
+export function executeReadonlyViewQueryAdapter(
+  _store: EngineStoreHandle,
+  _sql: string,
+  _params: JcsObject,
+  _limit: number,
+  _afterKey?: string,
+  _cutKey?: string,
+): ReadonlyViewRows {
   throw new UnimplementedError("sqlite.queryViewRo");
 }
 

@@ -7,9 +7,11 @@ import {
   inferCellRightsCore,
   runTypecheckProgramCore,
 } from "./ast-purity.core";
+import { resolveTsLibDirAdapter } from "./verify.adapter";
+import type { CellAstCheckResult } from "./verify.types";
 
 export function typecheckBundleSources(stagingDir: string, tsLibDir: string): readonly Diagnostic[] {
-  return runTypecheckProgramCore(stagingDir, tsLibDir, ts.version);
+  return runTypecheckProgramCore(stagingDir, tsLibDir.length > 0 ? tsLibDir : resolveTsLibDirAdapter(), ts.version);
 }
 
 export function verifyCellAstAndCeilings(
@@ -19,10 +21,10 @@ export function verifyCellAstAndCeilings(
   libFileLocs: readonly number[],
   workerBundleBytes: number,
   sliceCell?: string,
-): readonly Diagnostic[] {
+): CellAstCheckResult {
   const astDiags = checkCellAstPurityCore(filePath, sourceText, sliceCell);
   const complexity = computeHandlerComplexityCore(sourceText);
-  inferCellRightsCore(sourceText);
+  const inferredRights = inferCellRightsCore(sourceText);
   const ceilingDiags = enforceVerifyCeilingsCore(manifest, complexity, libFileLocs, workerBundleBytes);
-  return [...astDiags, ...ceilingDiags];
+  return { diagnostics: [...astDiags, ...ceilingDiags], inferredRights };
 }

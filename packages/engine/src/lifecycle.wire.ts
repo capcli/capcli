@@ -3,6 +3,7 @@ import type { LifecycleSweepResult, MirrorConfig, SnapshotBackupResult } from ".
 import { assertNoVaultLeakCore, redactSecretsCore, synthesizePiiCore } from "./privacy.core";
 import { restoreSnapshotFileAdapter, runLifecycleSweepAdapter, vacuumBackupAdapter } from "./sqlite-ops.adapter";
 import type { EngineStoreHandle } from "./store.types";
+import { createEngineError } from "./store.wire";
 
 export function assertNoVaultLeak(payloadText: string, vaultLiterals: readonly string[]): void {
   assertNoVaultLeakCore(payloadText, vaultLiterals);
@@ -24,6 +25,7 @@ export function createBackupSnapshot(store: EngineStoreHandle, destDir: string):
   return vacuumBackupAdapter(store, destDir);
 }
 
-export function restoreFromSnapshot(dbPath: string, snapshotPath: string, _mirrorConfig?: MirrorConfig): void {
+export function restoreFromSnapshot(dbPath: string, snapshotPath: string, mirrorConfig?: MirrorConfig): void {
   restoreSnapshotFileAdapter(dbPath, snapshotPath);
+  if (mirrorConfig !== undefined) throw createEngineError("E_MIRROR_IO", "mirrored snapshot restore must re-seed mirror head");
 }

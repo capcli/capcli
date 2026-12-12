@@ -103,6 +103,7 @@ export type {
   TurnContextWire,
   TurnInputEnvelope,
   TurnOutputEnvelope,
+  TurnViewData,
   UpcastInputEnvelope,
   UpcastOutputEnvelope,
   ViewFenceSpec,

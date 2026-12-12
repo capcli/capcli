@@ -1,4 +1,5 @@
 import {
+  type Effect,
   type JcsValue,
   type TransitionPair,
   type TurnOutputEnvelope,
@@ -24,6 +25,10 @@ export function validateDeclaredTransitionsCore(
   _allowed: readonly TransitionPair[],
 ): void {
   throw new UnimplementedError("dispatch.validateTransitions");
+}
+
+export function extractMutatedStatusCore(_effects: readonly Effect[]): string | null {
+  throw new UnimplementedError("dispatch.extractMutatedStatus");
 }
 
 export function validateWorkerEgressCore(_bytesLength: number, _ceilingBytes: number): void {

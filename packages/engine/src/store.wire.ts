@@ -20,7 +20,13 @@ import {
   readRuntimeMetaAdapter,
   repairQuarantinedCellAdapter,
 } from "./sqlite-store.adapter";
-import { assertBootPragmaCore, assertEnvMatchCore, assertSafeDbPathCore, buildCoreSchemaDdlCore } from "./store.core";
+import {
+  assertBootPragmaCore,
+  assertEnvMatchCore,
+  assertSafeDbPathCore,
+  buildCoreSchemaDdlCore,
+  parseRuntimeInstanceConfigCore,
+} from "./store.core";
 import type { BundleRow, EngineStoreHandle, RuntimeMetaRow } from "./store.types";
 
 export class EngineError extends CapcliDomainError {
@@ -62,8 +68,9 @@ export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {
 }
 
 export function assertEnvMatch(store: EngineStoreHandle, requestedEnv: RuntimeEnv): void {
-  readRuntimeMetaAdapter(store);
-  assertEnvMatchCore(requestedEnv, requestedEnv);
+  const meta = readRuntimeMetaAdapter(store);
+  const config = parseRuntimeInstanceConfigCore(meta.instance_config_json);
+  assertEnvMatchCore(config.env, requestedEnv);
 }
 
 export function readAppliedBundle(store: EngineStoreHandle, bundleSha: string): BundleRow | null {
@@ -76,5 +83,6 @@ export function commitAppliedBundle(store: EngineStoreHandle, bundle: AppliedBun
 
 export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: string, destDir: string): string {
   const bundle = readAppliedBundleAdapter(store, bundleSha);
-  return extractBundleZstAdapter(bundle?.artifacts_zst ?? new Uint8Array(), destDir);
+  if (bundle === null) throw createEngineError("E_SCHEMA_DRIFT", `bundle ${bundleSha} not found in capcli.db`);
+  return extractBundleZstAdapter(bundle.artifacts_zst, destDir);
 }

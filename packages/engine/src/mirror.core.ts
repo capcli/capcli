@@ -22,6 +22,22 @@ export function signS3RequestCore(
   throw new UnimplementedError("mirror.signS3");
 }
 
+export function encodeMirrorHeadCore(_head: MirrorHead): Uint8Array {
+  throw new UnimplementedError("mirror.encodeHead");
+}
+
+export function buildMirrorIfNoneMatchHeadersCore(): Readonly<Record<string, string>> {
+  throw new UnimplementedError("mirror.ifNoneMatchHeaders");
+}
+
+export function buildMirrorIfMatchHeadersCore(_etag: string): Readonly<Record<string, string>> {
+  throw new UnimplementedError("mirror.ifMatchHeaders");
+}
+
+export function assertMirrorIdentityCore(_dbInstanceId: string, _expectedInstanceId: string): void {
+  throw new UnimplementedError("mirror.assertIdentity");
+}
+
 export function decodeMirrorHeadCore(_bytes: Uint8Array): MirrorHead {
   throw new UnimplementedError("mirror.decodeHead");
 }

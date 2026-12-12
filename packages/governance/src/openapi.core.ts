@@ -1,5 +1,5 @@
-import { UnimplementedError } from "@capcli/protocol";
-import type { OpenApiOpLock, OpenApiSyncInput, OpenApiSyncResult } from "./apply.types";
+import { type ResourceSpec, UnimplementedError } from "@capcli/protocol";
+import type { OpenApiOpLock } from "./apply.types";
 
 export function assertOpenApiSsrfSafeCore(_sourceUrl: string): void {
   throw new UnimplementedError("openapi.assertSsrf");
@@ -17,6 +17,6 @@ export function renderResourceModuleTsCore(_resourceId: string, _specSha256: str
   throw new UnimplementedError("openapi.renderResource");
 }
 
-export function fetchOpenApiSpecCore(_input: OpenApiSyncInput): Promise<OpenApiSyncResult> {
-  throw new UnimplementedError("openapi.fetchSpec");
+export function validateResourceSpecCore(_resource: ResourceSpec): void {
+  throw new UnimplementedError("openapi.validateResourceSpec");
 }

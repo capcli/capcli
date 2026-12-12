@@ -1,5 +1,6 @@
 import { type EngineStoreHandle, openEngineStore } from "@capcli/engine";
 import { verifySystemArchive } from "@capcli/governance";
+import { CapcliDomainError, createCapcliError, createDiagnostic } from "@capcli/protocol";
 import { runApplyVerb, runDataVerb, runEmitVerb, runPermitVerb } from "./actions.wire";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { runDownDaemon, runUpDaemon } from "./daemon.wire";
@@ -9,7 +10,6 @@ import { invokeRpcVerb } from "./rpc.wire";
 import { verifySurfaceConformance } from "./surface-verify.wire";
 import type {
   CapcliVerb,
-  DaemonHandle,
   DataSubcommand,
   ParsedCommand,
   PermitSubcommand,
@@ -51,6 +51,10 @@ export async function runVerifyVerb(store: EngineStoreHandle, ctx: SurfaceContex
     noSurface: opts.noSurface,
   });
   if (!opts.noSurface) verifySurfaceConformance(ctx.workspaceDir, report);
+  if (!report.ok) {
+    const diag = report.stages.flatMap((s) => s.diagnostics)[0];
+    throw new CapcliDomainError("VerifyError", 1, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
+  }
   if (opts.bundleOut !== undefined && report.staged_bundle !== undefined)
     writeBundleExportFiles(opts.bundleOut, report.staged_bundle.cell_js_files);
   return {
@@ -72,44 +76,62 @@ function buildRpcFrame(parsed: ParsedCommand): RpcFrame {
 }
 
 function localVerbRoutes(
+  store: EngineStoreHandle | null,
   ctx: SurfaceContext,
   opts: VerbCommandOptions,
-  target: string,
-  arg2: string,
-  emitPayload: string,
-  permitToken: string | undefined,
+  positional: readonly string[],
 ): Readonly<Record<CapcliVerb, () => Promise<VerbResult> | VerbResult>> {
+  const target = positional[0] ?? "";
+  const arg2 = positional[1] ?? "";
+  const emitPayload = positional[1] ?? "{}";
   return {
-    init: () => runInitVerb(ctx.workspaceDir, opts),
+    init: () => runInitVerb(ctx.workspaceDir, opts, positional),
     mcp: () => ({ verb: "mcp", stateModified: false, data: { serving: true }, nextCommand: "capcli status" }),
     up: async () => {
+      const db = store ?? openEngineStore(ctx.storePath);
       const d = await runUpDaemon(
-        openEngineStore(ctx.storePath),
-        { env: opts.env ?? "dev", mirrorUri: opts.mirror, webhookAddr: "127.0.0.1:8080" },
-        (frame) => dispatchVerb(ctx, { verb: frame.verb, positional: [], options: { scopeKey: frame.scopeKey, intent: frame.intent } }),
+        db,
+        {
+          env: opts.env ?? "dev",
+          stateDir: ctx.stateDir,
+          mirrorUri: opts.mirror,
+          webhookAddr: opts.webhookAddr ?? "127.0.0.1:8080",
+          rpcAddr: opts.rpcAddr,
+          recovery: opts.recovery,
+        },
+        (frame, permitToken) =>
+          dispatchVerb(
+            { ...ctx, permitToken },
+            { verb: frame.verb, positional: [], options: { scopeKey: frame.scopeKey, intent: frame.intent } },
+          ),
       );
       return { verb: "up", stateModified: false, data: { rpc: d.rpcEndpoint, webhook: d.webhookAddr }, nextCommand: "capcli status" };
     },
     down: async () => {
-      const handle: DaemonHandle = { rpcEndpoint: ctx.endpoint ?? "", webhookAddr: "", stop: async () => undefined };
-      return runDownDaemon(openEngineStore(ctx.storePath), handle, opts.mirror);
+      if (ctx.endpoint === undefined) throw createCapcliError("E_IO_UPSTREAM", "daemon is not running");
+      return runDownDaemon(
+        store ?? openEngineStore(ctx.storePath),
+        { rpcEndpoint: ctx.endpoint, webhookAddr: "", stop: async () => undefined },
+        opts.mirror,
+      );
     },
-    status: () => runStatusVerb(openEngineStore(ctx.storePath), permitToken, opts),
-    inspect: () => runViewVerb(openEngineStore(ctx.storePath), "inspect", target, opts, ctx.workspaceDir),
-    query: () => runViewVerb(openEngineStore(ctx.storePath), "query", target, opts, ctx.workspaceDir),
-    emit: () => runEmitVerb(openEngineStore(ctx.storePath), target, emitPayload, ctx, opts),
-    verify: () => runVerifyVerb(openEngineStore(ctx.storePath), ctx, opts),
-    apply: () => runApplyVerb(openEngineStore(ctx.storePath), null, opts),
-    permit: () => runPermitVerb(openEngineStore(ctx.storePath), PERMIT_SUBS[target] ?? "list", arg2, opts),
-    data: () => runDataVerb(openEngineStore(ctx.storePath), DATA_SUBS[target] ?? "backup", arg2, opts),
+    status: () => runStatusVerb(store ?? openEngineStore(ctx.storePath), ctx, opts),
+    inspect: () => runViewVerb(store ?? openEngineStore(ctx.storePath), "inspect", target, opts, ctx.workspaceDir),
+    query: () => runViewVerb(store ?? openEngineStore(ctx.storePath), "query", target, opts, ctx.workspaceDir),
+    emit: () => runEmitVerb(store ?? openEngineStore(ctx.storePath), target, emitPayload, ctx, opts),
+    verify: () =>
+      runVerifyVerb(store ?? openEngineStore(ctx.storePath), ctx, {
+        ...opts,
+        sliceCell: opts.sliceCell ?? (target.length > 0 ? target : undefined),
+      }),
+    apply: () => runApplyVerb(store ?? openEngineStore(ctx.storePath), ctx, null, opts),
+    permit: () => runPermitVerb(store ?? openEngineStore(ctx.storePath), ctx, PERMIT_SUBS[target] ?? "list", arg2, opts),
+    data: () => runDataVerb(store ?? openEngineStore(ctx.storePath), DATA_SUBS[target] ?? "backup", arg2, opts),
   };
 }
 
 export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand): Promise<VerbResult> {
   const opts = parsed.options;
-  const target = parsed.positional[0] ?? "";
-  const arg2 = parsed.positional[1] ?? "";
-  const emitPayload = parsed.positional[1] ?? "{}";
   const permitToken = ctx.permitToken ?? opts.permit;
   if (RPC_FORWARDED.includes(parsed.verb) && ctx.endpoint !== undefined) {
     const remote = await invokeRpcVerb(ctx.endpoint, buildRpcFrame(parsed), permitToken);
@@ -120,5 +142,13 @@ export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand): 
       nextCommand: "capcli status",
     };
   }
-  return localVerbRoutes(ctx, opts, target, arg2, emitPayload, permitToken)[parsed.verb]();
+  if (parsed.verb === "init" || parsed.verb === "mcp" || parsed.verb === "up") {
+    return localVerbRoutes(null, { ...ctx, permitToken }, opts, parsed.positional)[parsed.verb]();
+  }
+  const store = openEngineStore(ctx.storePath);
+  try {
+    return await localVerbRoutes(store, { ...ctx, permitToken }, opts, parsed.positional)[parsed.verb]();
+  } finally {
+    store.close();
+  }
 }

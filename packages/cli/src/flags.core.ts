@@ -1,5 +1,16 @@
 import { BANNED_FLAGS, type Principal, createCapcliError } from "@capcli/protocol";
-import type { CapcliVerb, ParsedCommand, VerbCommandOptions } from "./surface.types";
+import {
+  AXIS_FLAGS,
+  BOOL_FLAGS,
+  EMPTY_ACC,
+  HEADER_FLAGS,
+  OPTION_FLAG_MAP,
+  POSITIONAL_KEYS,
+  SCAFFOLD_TO_FLAGS,
+  type ShellAcc,
+  VERBS,
+} from "./flags-tables.types";
+import type { CapcliVerb, ExtractedShellArgs, ParsedCommand } from "./surface.types";
 
 export function rejectBannedFlagsCore(argv: readonly string[]): void {
   for (const token of argv) {
@@ -26,107 +37,6 @@ export function resolveEffectiveTtyCore(
   return isTty && !noColor && !dumbTerm && !hasAgentHarnessEnv(envVars);
 }
 
-const VERBS: readonly CapcliVerb[] = [
-  "init",
-  "status",
-  "inspect",
-  "query",
-  "emit",
-  "verify",
-  "apply",
-  "permit",
-  "data",
-  "up",
-  "down",
-  "mcp",
-];
-
-const AXIS_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
-
-const HEADER_FLAGS: readonly string[] = ["--intent", "--corr", "--env", "--dry-run", "--confirm"];
-
-const BOOL_FLAGS: readonly string[] = [
-  "--dry-run",
-  "--confirm",
-  "--quiet",
-  "--no-color",
-  "--help",
-  "--seed",
-  "--refresh-surface",
-  "--fetch",
-  "--attention",
-  "--caps",
-  "--drift",
-  "--receipt",
-  "--watch",
-  "--fast",
-  "--contracts-only",
-  "--infer-rights",
-  "--no-surface",
-  "--stage",
-  "--wait",
-  "--drop-poison",
-];
-
-const OPTION_FLAG_MAP: Readonly<Record<string, string>> = {
-  "--slice": "sliceCell",
-  "--seed": "seed",
-  "--mirror": "mirror",
-  "--refresh-surface": "refreshSurface",
-  "--from-corr": "fromCorr",
-  "--to-kind": "toKind",
-  "--openapi": "openapi",
-  "--fetch": "fetchRemote",
-  "--attention": "attention",
-  "--caps": "caps",
-  "--drift": "drift",
-  "--receipt": "receipt",
-  "--watch": "watch",
-  "--fast": "fast",
-  "--contracts-only": "contractsOnly",
-  "--infer-rights": "inferRights",
-  "--no-surface": "noSurface",
-  "--bundle-out": "bundleOut",
-  "--stage": "stageOnly",
-  "--approve": "approveId",
-  "--reject": "rejectId",
-  "--expected-epoch": "expectedEpoch",
-  "--dedup-key": "dedupKey",
-  "--wait": "wait",
-  "--replay-dlq": "replayDlq",
-  "--target": "target",
-  "--principal": "principal",
-  "--taint": "taint",
-  "--budget": "turnBudget",
-  "--webhook-resource": "webhookResource",
-  "--note": "note",
-  "--mime": "mime",
-  "--drop-poison": "dropPoison",
-  "--resolution": "resolution",
-  "--payload-json": "payloadJson",
-  "--ops": "ops",
-  "--rights": "rights",
-};
-
-interface ExtractedShellArgs {
-  readonly passthroughArgv: readonly string[];
-  readonly permitToken?: string | undefined;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly verb: CapcliVerb;
-  readonly positional: readonly string[];
-  readonly options: VerbCommandOptions;
-}
-
-interface ShellAcc {
-  readonly passthrough: readonly string[];
-  readonly positional: readonly string[];
-  readonly options: Readonly<Record<string, string | boolean | readonly string[] | number>>;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly permitToken: string | undefined;
-}
-
-const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], options: {}, headers: {}, permitToken: undefined };
-
 function readFlagValue(argv: readonly string[], idx: number, name: string): { readonly val: string; readonly step: number } {
   const token = argv[idx] ?? "";
   const eq = token.indexOf("=");
@@ -138,8 +48,7 @@ function readFlagValue(argv: readonly string[], idx: number, name: string): { re
 }
 
 function flagNameOf(token: string): string {
-  const eq = token.indexOf("=");
-  return eq === -1 ? token : token.slice(0, eq);
+  return token.startsWith("--") && token.includes("=") ? token.slice(0, token.indexOf("=")) : token;
 }
 
 export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedShellArgs {
@@ -152,7 +61,7 @@ export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedSh
     headers: acc.headers,
     verb,
     positional,
-    options: filterUndefinedOptions(acc.options),
+    options: acc.options,
   };
 }
 
@@ -177,30 +86,29 @@ function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc
 }
 
 function applyToken(verb: CapcliVerb, token: string, name: string, val: string, acc: ShellAcc): ShellAcc {
-  if (!token.startsWith("--")) {
-    return { ...acc, positional: [...acc.positional, token] };
-  }
-  if (name === "--permit") {
-    return { ...acc, permitToken: val, options: { ...acc.options, permit: val } };
-  }
+  if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
+  if (name === "--permit") return { ...acc, permitToken: val, options: { ...acc.options, permit: val } };
   if (name === "--scope-key") {
-    return {
-      ...acc,
-      options: { ...acc.options, scopeKey: val },
-      headers: { ...acc.headers, "x-capcli-scope": val },
-    };
+    return { ...acc, options: { ...acc.options, scopeKey: val }, headers: { ...acc.headers, "x-capcli-scope": val } };
   }
   if (AXIS_FLAGS.includes(name) && !(verb === "permit" && name === "--budget")) {
     return { ...acc, passthrough: [...acc.passthrough, val.length > 0 ? `${name}=${val}` : name] };
   }
+  return applyFlagTail(name, token, val, applyVerbFlag(name, val, acc));
+}
+
+function applyFlagTail(name: string, token: string, val: string, updated: ShellAcc): ShellAcc {
   if (HEADER_FLAGS.includes(name)) {
     const value = BOOL_FLAGS.includes(name) && val.length === 0 ? "true" : val;
-    return { ...acc, headers: { ...acc.headers, [`x-capcli-${name.slice(2).replaceAll("-", "_")}`]: value } };
+    return { ...updated, headers: { ...updated.headers, [`x-capcli-${name.slice(2).replaceAll("-", "_")}`]: value } };
   }
-  return applyVerbFlag(name, val, acc);
+  const passthroughToken = BOOL_FLAGS.includes(name) && !token.includes("=") ? name : `${name}=${val}`;
+  return { ...updated, passthrough: [...updated.passthrough, passthroughToken] };
 }
 
 function applyVerbFlag(name: string, val: string, acc: ShellAcc): ShellAcc {
+  const scaffoldKind = SCAFFOLD_TO_FLAGS[name];
+  if (scaffoldKind !== undefined) return { ...acc, options: { ...acc.options, toKind: scaffoldKind } };
   const optionKey = OPTION_FLAG_MAP[name];
   if (optionKey === undefined) return acc;
   const value = optionValue(optionKey, val, name);
@@ -217,24 +125,10 @@ function optionValue(optionKey: string, val: string, name: string): string | boo
   return val;
 }
 
-function filterUndefinedOptions(raw: Readonly<Record<string, string | boolean | readonly string[] | number>>): VerbCommandOptions {
-  const out: Record<string, string | boolean | readonly string[] | number> = {};
-  for (const [key, value] of Object.entries(raw)) out[key] = value;
-  return out;
-}
-
 function normalizePassthrough(verb: CapcliVerb, positional: readonly string[], axisFlags: readonly string[]): readonly string[] {
-  const commandArgs = positional.map((value, position) => `--${positionalKey(verb, position)}=${value}`);
+  const keys = POSITIONAL_KEYS[verb];
+  const commandArgs = positional.map((value, position) => `--${position === 0 ? keys[0] : keys[1]}=${value}`);
   return [...commandArgs, ...axisFlags];
-}
-
-function positionalKey(verb: CapcliVerb, position: number): string {
-  if (verb === "emit") return position === 0 ? "target" : "payload";
-  if (verb === "query") return "view";
-  if (verb === "inspect") return "target";
-  if (verb === "permit") return position === 0 ? "sub" : "arg";
-  if (verb === "data") return position === 0 ? "sub" : "arg";
-  return "target";
 }
 
 export function parseVerbCommandCore(argv: readonly string[]): ParsedCommand {

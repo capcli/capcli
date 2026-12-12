@@ -1,4 +1,13 @@
-import type { Diagnostic, RegistryJson } from "@capcli/protocol";
+import type {
+  BuiltCellModule,
+  Diagnostic,
+  RegistryCellEntry,
+  RegistryJson,
+  RegistryViewEntry,
+  ResourceSpec,
+  ScenarioSpec,
+  VaultRef,
+} from "@capcli/protocol";
 
 export interface SourceArchiveEntry {
   readonly path: string;
@@ -44,4 +53,34 @@ export interface StagedBundleArtifact {
   readonly registry: RegistryJson;
   readonly contracts_dts: string;
   readonly cell_js_files: Readonly<Record<string, Uint8Array>>;
+  readonly vault_refs: readonly VaultRef[];
+}
+
+export interface CellAstCheckResult {
+  readonly diagnostics: readonly Diagnostic[];
+  readonly inferredRights: readonly string[];
+}
+
+export interface StagedCellModuleEntry {
+  readonly filePath: string;
+  readonly sourceText: string;
+  readonly libFileLocs: readonly number[];
+  readonly workerBundleBytes: number;
+  readonly module: BuiltCellModule;
+}
+
+export interface StagedExtractedView {
+  readonly id: string;
+  readonly sql: string;
+  readonly entry: RegistryViewEntry;
+}
+
+export interface ExtractedBundleArtifacts {
+  readonly cellModules: Readonly<Record<string, StagedCellModuleEntry>>;
+  readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
+  readonly views: Readonly<Record<string, StagedExtractedView>>;
+  readonly resources: readonly ResourceSpec[];
+  readonly scenarios: readonly ScenarioSpec[];
+  readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
+  readonly vaultRefs: readonly VaultRef[];
 }

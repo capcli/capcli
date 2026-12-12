@@ -26,9 +26,9 @@ interface RpcRemoteResult {
   readonly data: JcsValue;
 }
 
-export function resolveRpcEndpoint(cliEnv?: string, envEndpoint?: string, rootEndpoint?: string): string {
-  const fromEnv = cliEnv !== undefined ? readEnvVarAdapter(cliEnv) : undefined;
-  return envEndpoint ?? fromEnv ?? rootEndpoint ?? ".capcli/public/capcli.sock";
+export function resolveRpcEndpoint(stateDir: string, envEndpoint?: string, rootEndpoint?: string): string {
+  const fromEnv = readEnvVarAdapter("CAPCLI_ENDPOINT");
+  return envEndpoint ?? fromEnv ?? rootEndpoint ?? `${stateDir}/public/capcli.sock`;
 }
 
 function decodeRpcResult(raw: string): RpcRemoteResult {
@@ -51,19 +51,18 @@ export function startDaemonRpcListener(
   _store: EngineStoreHandle,
   socketPath: string,
   _httpsAddr?: string,
-  onFrame?: (frame: RpcFrame) => Promise<VerbResult>,
+  onFrame?: (frame: RpcFrame, permitToken: string | undefined) => Promise<VerbResult>,
 ): Promise<RpcServerHandle> {
   return startRpcSocketServerAdapter(socketPath, async (line) => {
     const raw = narrowJcsRecordCore(parseJcs(line));
-    if (onFrame === undefined) {
-      return canonicalizeJcs({ state_modified: false, data: {} });
-    }
+    if (onFrame === undefined) return canonicalizeJcs({ state_modified: false, data: {} });
     const rawVerb = raw["verb"];
     const verb = RPC_VERBS[typeof rawVerb === "string" ? rawVerb : ""] ?? "status";
     const payload = narrowJcsRecordCore(raw["payload"] ?? {});
     const scopeKey = typeof raw["scope_key"] === "string" ? raw["scope_key"] : undefined;
     const intent = typeof raw["intent"] === "string" ? raw["intent"] : undefined;
-    const result = await onFrame({ verb, payload, scopeKey, intent });
+    const permitToken = typeof raw["permit_token"] === "string" ? raw["permit_token"] : undefined;
+    const result = await onFrame({ verb, payload, scopeKey, intent }, permitToken);
     return canonicalizeJcs({ state_modified: result.stateModified, data: result.data });
   });
 }

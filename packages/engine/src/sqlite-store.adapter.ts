@@ -86,6 +86,14 @@ export function inspectPermitAdapter(_store: EngineStoreHandle, _permitId: strin
   throw new UnimplementedError("sqlite.inspectPermit");
 }
 
+export function checkpointSqliteTruncateAdapter(_dbPath: string): void {
+  throw new UnimplementedError("sqlite.checkpointTruncate");
+}
+
+export function readDbInstanceIdAdapter(_dbPath: string): string {
+  throw new UnimplementedError("sqlite.readDbInstanceId");
+}
+
 export function penalizePermitAdapter(
   _store: EngineStoreHandle,
   _permitId: string,

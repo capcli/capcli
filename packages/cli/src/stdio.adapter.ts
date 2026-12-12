@@ -24,6 +24,10 @@ export function readEnvMapAdapter(): Readonly<Record<string, string | undefined>
   return process.env;
 }
 
+export function readHostUidAdapter(): number | undefined {
+  return typeof process.getuid === "function" ? process.getuid() : undefined;
+}
+
 export function writeStdoutFrameAdapter(text: string): void {
   writePrimaryFrame(text);
 }

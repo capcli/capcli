@@ -29,6 +29,10 @@ export function writeTextFileAdapter(_filePath: string, _content: string): void 
   throw new UnimplementedError("fs.writeText");
 }
 
+export function readFileBytesAdapter(_filePath: string): Uint8Array {
+  throw new UnimplementedError("fs.readFileBytes");
+}
+
 export function materializeEmbeddedSdkAdapter(_publicDir: string): void {
   throw new UnimplementedError("fs.materializeSdk");
 }

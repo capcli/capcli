@@ -1305,8 +1305,8 @@ capcli init --refresh-surface
 capcli init worktree --slice escrow_order
 
 # 2. Secret provisioning (stdin or CAPCLI_VAULT_* env; non-interactive without stdin exits 6: E_NEEDS_INPUT)
-capcli permit secret set vault://stripe_sk --json
-# -> exit_code: 6, diagnostic.code: "E_NEEDS_INPUT"
+capcli permit secret set vault://stripe_sk
+# -> exit 6, stderr.code: "E_NEEDS_INPUT"
 printf 'sk_live_xxx' | capcli permit secret set vault://stripe_sk
 export CAPCLI_VAULT_STRIPE_WHSEC="whsec_xxx"
 export CAPCLI_VAULT_SLACK_BOT_TOKEN="xoxb_xxx"
@@ -1317,8 +1317,7 @@ capcli permit grant \
   --principal agent \
   --scope-key tenant_acme \
   --budget 500 \
-  --rights "send:escrow_order.*,send:buyer_profile.*,io:stripe.create_intent,view:overview,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:diagnostic_trace,view:primitive_failures,view:primitive_cost" \
-  --json
+  --rights "send:escrow_order.*,send:buyer_profile.*,io:stripe.create_intent,view:overview,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:diagnostic_trace,view:primitive_failures,view:primitive_cost"
 ```
 
 ```json

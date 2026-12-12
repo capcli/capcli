@@ -1,11 +1,9 @@
 import type { SourceArchive } from "@capcli/governance";
 import type { JcsValue } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/sdk";
 import { normalizeWorktreeArchiveCore, parseClientPayloadInputCore, validateBundleExportFilesCore } from "./archive.core";
 import { readPayloadFileSafeAdapter, walkWorktreeSafeAdapter, writeBinaryFileAdapter, writeBundleFilesAdapter } from "./fs.adapter";
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
-  sha256Hex(worktreeDir);
   return normalizeWorktreeArchiveCore(walkWorktreeSafeAdapter(worktreeDir, sliceCell), sliceCell);
 }
 

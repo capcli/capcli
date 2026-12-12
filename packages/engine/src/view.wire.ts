@@ -1,4 +1,4 @@
-import { canonicalizeJcs } from "@capcli/sdk";
+import { FROZEN_LIMITS } from "@capcli/protocol";
 import type { ViewDefinition, ViewEnvelope, ViewQueryInput } from "./driver.types";
 import { executeReadonlyViewQueryAdapter } from "./sqlite-ops.adapter";
 import type { EngineStoreHandle } from "./store.types";
@@ -6,9 +6,9 @@ import { assembleViewEnvelopeCore, bindViewScopeParamsCore, buildViewPaginationC
 
 export function executeViewQuery(store: EngineStoreHandle, def: ViewDefinition, input: ViewQueryInput): ViewEnvelope {
   const bound = bindViewScopeParamsCore(input.params, input.scopeKey, def.optionalParams);
-  canonicalizeJcs(bound);
-  const queried = executeReadonlyViewQueryAdapter(store, def.sql, bound);
-  const paged = buildViewPaginationCore(queried.items, input.limit ?? 200, def.keyCol);
-  const resultSha = computeViewResultHashCore(paged.items, paged.pagination, []);
+  const limit = input.limit ?? FROZEN_LIMITS.MAX_VIEW_ROWS;
+  const queried = executeReadonlyViewQueryAdapter(store, def.sql, bound, limit, input.afterKey, input.cutKey);
+  const paged = buildViewPaginationCore(queried.items, limit, def.keyCol);
+  const resultSha = computeViewResultHashCore(paged.items, paged.pagination, def.volatileCols);
   return assembleViewEnvelopeCore(def, paged.items, paged.pagination, resultSha, queried.readEpoch, queried.staleSnapshot);
 }

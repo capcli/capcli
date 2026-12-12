@@ -1,4 +1,4 @@
-import type { CellStatus, Principal, SignalRecord, SignalStatus, Taint } from "@capcli/protocol";
+import type { CellStatus, Principal, SignalRecord, SignalStatus, Taint, TransitionPair, ViewFenceSpec } from "@capcli/protocol";
 
 export interface CellRow {
   readonly cell_type: string;
@@ -127,4 +127,26 @@ export interface RuntimeMetaRow {
 export interface EngineStoreHandle {
   readonly dbPath: string;
   readonly close: () => void;
+}
+
+export interface AdmissionContext {
+  readonly liveEpoch: number;
+  readonly fenceCols: readonly string[];
+  readonly targetKey: string;
+}
+
+export interface ClaimedTurnContext {
+  readonly permitBudget: number;
+  readonly fence: ViewFenceSpec | null;
+  readonly actualSyncSha256: string;
+  readonly liveEpoch: number;
+  readonly expectedEpoch?: number | undefined;
+  readonly preStateStatus: string | null;
+  readonly allowedTransitions: readonly TransitionPair[];
+  readonly vaultLiterals: readonly string[];
+}
+
+export interface S3GetObjectResult {
+  readonly bytes: Uint8Array;
+  readonly etag: string | null;
 }

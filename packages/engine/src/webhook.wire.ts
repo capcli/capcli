@@ -1,6 +1,6 @@
 import type { ResourceSpec } from "@capcli/protocol";
 import type { WebhookIngressInput, WebhookIngressResult, WebhookServerHandle } from "./driver.types";
-import { nowMsAdapter } from "./fs-vault.adapter";
+import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { startBunWebhookServerAdapter } from "./http.adapter";
 import { validateWebhookScopeCore } from "./permit.core";
 import { readPrometheusSnapshotAdapter, recordWebhookSignalAdapter } from "./sqlite-ops.adapter";
@@ -53,7 +53,10 @@ export function startWebhookServer(
     addr,
     (resourceId, input) => {
       const resource = byId.get(resourceId);
-      return resource !== undefined ? handleWebhookIngress(store, resource, { ...input, nowMs: nowMsAdapter() }, []) : { httpStatus: 400 };
+      if (resource?.webhook === undefined) return { httpStatus: 400 };
+      const refs = Array.isArray(resource.webhook.vaultRef) ? resource.webhook.vaultRef : [resource.webhook.vaultRef];
+      const secrets = Object.values(resolveVaultSecretsAdapter(refs));
+      return handleWebhookIngress(store, resource, { ...input, nowMs: nowMsAdapter() }, secrets);
     },
     () => renderPrometheusMetrics(store),
   );

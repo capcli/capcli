@@ -1,7 +1,7 @@
 import { FROZEN_LIMITS, type WaitStatus } from "@capcli/protocol";
 import { deriveTurnUuid } from "@capcli/sdk";
 import type { AdmissionEmitInput, AdmissionEmitResult, DispatchCycleResult } from "./driver.types";
-import { assertDiskMarginCore, assertTxnBudgetCore, validateDeclaredTransitionsCore } from "./errors.core";
+import { assertDiskMarginCore, assertTxnBudgetCore, extractMutatedStatusCore, validateDeclaredTransitionsCore } from "./errors.core";
 import {
   assertCellTurnBudgetCore,
   buildTurnInputCore,
@@ -18,6 +18,8 @@ import {
   claimNextSignalsAdapter,
   commitSignalTurnAdapter,
   insertAdmittedSignalAdapter,
+  readAdmissionContextAdapter,
+  readSignalTurnContextAdapter,
   readWaitSignalStatusAdapter,
   reclaimExpiredLeasesAdapter,
   replayDlqSignalAdapter,
@@ -28,7 +30,8 @@ import { runColdCellWorker } from "./worker.wire";
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
   validateSchemaNodeCore(input.schema, input.payload);
   canSatisfyTaintCore(input.taint, input.requireClean ?? false);
-  evaluateAdmissionFenceCore(input.precondition ?? null, 0, input.target, []);
+  const adm = readAdmissionContextAdapter(store, input.target, input.scopeKey, input.precondition);
+  evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
   redactSecretsCore(input.payload, input.schema);
   return insertAdmittedSignalAdapter(store, input, deriveTurnUuid(input.permitId, input.signalId, 0));
 }
@@ -36,24 +39,30 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
 export async function runDispatchTick(store: EngineStoreHandle, bundleDir: string, nowMs?: number): Promise<DispatchCycleResult> {
   const tickNow = nowMs ?? nowMsAdapter();
   assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
-  assertTxnBudgetCore(0, FROZEN_LIMITS.TXN_CEILING_MS);
   const leaseUntil = computeLeaseExpiryCore(tickNow, FROZEN_LIMITS.LEASE_TTL_MS);
   const claimed = claimNextSignalsAdapter(store, bundleDir, leaseUntil);
   let committed = 0;
+  let failed = 0;
   for (const sig of claimed) {
-    debitTurnBudgetCore(1, 1);
+    const turnStart = nowMsAdapter();
+    const turnCtx = readSignalTurnContextAdapter(store, sig);
+    debitTurnBudgetCore(turnCtx.permitBudget, 1);
     assertCellTurnBudgetCore(sig.attempts, FROZEN_LIMITS.MAX_ATTEMPTS);
-    evaluatePreTurnFenceCore(null, "", 0);
-    validateDeclaredTransitionsCore(null, null, []);
+    evaluatePreTurnFenceCore(turnCtx.fence, turnCtx.actualSyncSha256, turnCtx.liveEpoch, turnCtx.expectedEpoch);
     const output = await runColdCellWorker(
       bundleDir,
-      buildTurnInputCore(sig, tickNow),
+      buildTurnInputCore(sig, tickNow, turnCtx),
       FROZEN_LIMITS.TIMEOUT_MS,
       FROZEN_LIMITS.MAX_CALL_EGRESS_BYTES,
+      turnCtx.vaultLiterals,
     );
-    committed += commitSignalTurnAdapter(store, sig.id, output).committed;
+    validateDeclaredTransitionsCore(turnCtx.preStateStatus, extractMutatedStatusCore(output.effects), turnCtx.allowedTransitions);
+    assertTxnBudgetCore(nowMsAdapter() - turnStart, FROZEN_LIMITS.TXN_CEILING_MS);
+    const cycle = commitSignalTurnAdapter(store, sig.id, output);
+    committed += cycle.committed;
+    failed += cycle.failed;
   }
-  return { claimed: claimed.length, committed, failed: 0 };
+  return { claimed: claimed.length, committed, failed };
 }
 
 export function reclaimExpiredLeases(store: EngineStoreHandle, nowMs?: number): number {

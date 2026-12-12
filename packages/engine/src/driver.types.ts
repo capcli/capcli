@@ -18,6 +18,7 @@ export interface ViewDefinition {
   readonly priorityCol?: string | undefined;
   readonly optionalParams: readonly string[];
   readonly fenceCols: readonly string[];
+  readonly volatileCols: readonly string[];
 }
 
 export interface ViewQueryInput {
@@ -155,6 +156,7 @@ export interface MirrorHead {
   readonly wal_bytes: number;
   readonly base_key: string;
   readonly heartbeat_ts: number;
+  readonly etag?: string | undefined;
 }
 
 export interface MirrorConfig {

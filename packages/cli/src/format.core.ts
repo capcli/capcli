@@ -1,37 +1,36 @@
-import { type Diagnostic, type ExitCode, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
+import { type JcsObject, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
 import type { VerbResult } from "./surface.types";
 
-function formatDiagnosticSpanCore(diagnostic: Diagnostic, measureWidth: (text: string) => number): string {
-  const parts = [`! ${diagnostic.domain}/${diagnostic.code} culprit=${diagnostic.culprit}`, `remedy=${diagnostic.remedy}`];
-  if (diagnostic.span !== undefined) parts.push(`span=${diagnostic.span.file}:${diagnostic.span.line}:${diagnostic.span.col}`);
-  if (diagnostic.fix_hint !== undefined) parts.push(`hint=${diagnostic.fix_hint}`);
-  if (diagnostic.next_command !== undefined) parts.push(`> next: ${diagnostic.next_command}`);
-  const line = parts.join(" ");
-  return measureWidth(line) >= 0 ? line : line;
+function truncateToWidth(text: string, maxCols: number, measureWidth: (text: string) => number): string {
+  if (measureWidth(text) <= maxCols) return text;
+  let end = text.length;
+  while (end > 3 && measureWidth(`${text.slice(0, end)}...`) > maxCols) end -= 1;
+  return `${text.slice(0, end)}...`;
 }
 
-function formatControlFooterCore(
-  exitCode: ExitCode,
-  nextCmd: string,
-  measureWidth: (text: string) => number,
-  diagnostic?: Diagnostic,
-): string {
-  const codeLabel = exitCode === 0 ? "ok" : `exit=${exitCode}`;
-  const footer = `> ${codeLabel} next: ${nextCmd}`;
-  if (diagnostic === undefined) return measureWidth(footer) >= 0 ? footer : footer;
-  return `${formatDiagnosticSpanCore(diagnostic, measureWidth)}\n${footer}`;
+function formatEntriesTree(data: JcsObject, isTty: boolean, measureWidth: (text: string) => number): string {
+  const entries = Object.entries(data);
+  if (!isTty) return entries.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ");
+  const maxKey = entries.reduce((acc, [k]) => Math.max(acc, measureWidth(k)), 0);
+  return entries
+    .map(([k, v], idx) => {
+      const branch = idx === entries.length - 1 ? "└─" : "├─";
+      const pad = " ".repeat(Math.max(1, maxKey - measureWidth(k) + 2));
+      return truncateToWidth(`${branch} ${k}${pad}${JSON.stringify(v)}`, 120, measureWidth);
+    })
+    .join("\n");
 }
 
-export function formatControlResultCore(result: VerbResult, measureWidth: (text: string) => number): string {
-  const body = JSON.stringify(result.data);
-  const footer = formatControlFooterCore(0, result.nextCommand, measureWidth);
+export function formatControlResultCore(result: VerbResult, isTty: boolean, measureWidth: (text: string) => number): string {
+  const body = formatEntriesTree(result.data, isTty, measureWidth);
+  const footer = truncateToWidth(`> next: ${result.nextCommand}`, 120, measureWidth);
   return `${body}\n${footer}`;
 }
 
-export function formatFailureFooterCore(code: string, remedy: string): string {
-  return `! err=${code} remedy=${remedy}`;
+export function formatFailureFooterCore(code: string, remedy: string, pathSpan?: string): string {
+  const spanPart = pathSpan !== undefined && pathSpan.length > 0 ? ` path="${pathSpan}"` : "";
+  return `! err=${code}${spanPart} remedy="${remedy}"`;
 }
-
 export function assertTokenCageCore(kind: "status" | "caps" | "leaf" | "json", utf8Bytes: number): void {
   const tokenCount = Math.ceil(utf8Bytes / 4);
   switch (kind) {

@@ -1,8 +1,24 @@
-import { type Diagnostic, type RegistryCellEntry, type RegistryJson, type RegistryViewEntry, UnimplementedError } from "@capcli/protocol";
+import {
+  type Diagnostic,
+  type RegistryCellEntry,
+  type RegistryJson,
+  type RegistryViewEntry,
+  UnimplementedError,
+  type VaultRef,
+} from "@capcli/protocol";
 import type { SourceArchive, StagedBundleArtifact } from "./verify.types";
 
 export function normalizeArchivePathsCore(_archive: SourceArchive): SourceArchive {
   throw new UnimplementedError("governance.normalizeArchivePaths");
+}
+
+export function buildManifestSeedJsonCore(
+  _archive: SourceArchive,
+  _cells: Readonly<Record<string, RegistryCellEntry>>,
+  _views: Readonly<Record<string, RegistryViewEntry>>,
+  _resources: readonly string[],
+): string {
+  throw new UnimplementedError("governance.buildManifestSeed");
 }
 
 export function computeBundleShaCore(_canonicalManifestJson: string): string {
@@ -22,7 +38,14 @@ export function emitContractsDtsCore(_registry: RegistryJson): string {
   throw new UnimplementedError("governance.emitContractsDts");
 }
 
-export function assembleStagedBundleCore(_bundleSha: string, _registry: RegistryJson, _contractsDts: string): StagedBundleArtifact {
+export function assembleStagedBundleCore(
+  _bundleSha: string,
+  _stagingDir: string,
+  _registry: RegistryJson,
+  _contractsDts: string,
+  _cellJsFiles: Readonly<Record<string, Uint8Array>>,
+  _vaultRefs: readonly VaultRef[],
+): StagedBundleArtifact {
   throw new UnimplementedError("governance.assembleBundle");
 }
 
@@ -34,6 +57,6 @@ export function detectNearDuplicateCellsCore(_registry: RegistryJson): readonly 
   throw new UnimplementedError("governance.detectDuplicates");
 }
 
-export function stageSourceArchiveCore(_archive: SourceArchive, _stagingDir: string): string {
-  throw new UnimplementedError("governance.stageArchive");
+export function parseRegistryJsonCore(_rawJson: string): RegistryJson {
+  throw new UnimplementedError("governance.parseRegistryJson");
 }

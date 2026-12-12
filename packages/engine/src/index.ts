@@ -55,9 +55,11 @@ export {
 } from "./permit.wire";
 export type {
   BlobRefRow,
+  AdmissionContext,
   BlobRow,
   BundleRow,
   CellRow,
+  ClaimedTurnContext,
   DedupKeyRow,
   EngineStoreHandle,
   IoOutboxRow,
@@ -66,6 +68,7 @@ export type {
   JournalRow,
   PermitRow,
   RuntimeMetaRow,
+  S3GetObjectResult,
   SignalRow,
 } from "./store.types";
 export {

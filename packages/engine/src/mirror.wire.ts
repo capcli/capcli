@@ -1,47 +1,82 @@
 import type { MirrorConfig, MirrorHead } from "./driver.types";
+import { nowMsAdapter } from "./fs-vault.adapter";
 import {
+  assertMirrorIdentityCore,
   buildMirrorBaseKeyCore,
   buildMirrorHeadKeyCore,
+  buildMirrorIfMatchHeadersCore,
+  buildMirrorIfNoneMatchHeadersCore,
   buildMirrorWalChunkKeyCore,
   decodeMirrorHeadCore,
+  encodeMirrorHeadCore,
   signS3RequestCore,
 } from "./mirror.core";
-import { compressFileZstAdapter, decompressToFileZstAdapter, s3GetObjectAdapter, s3PutObjectAdapter } from "./s3.adapter";
+import {
+  applyWalChunkAdapter,
+  compressFileZstAdapter,
+  decompressToFileZstAdapter,
+  readWalDeltaAdapter,
+  s3GetObjectAdapter,
+  s3PutObjectAdapter,
+  sha256BytesAdapter,
+} from "./s3.adapter";
+import { checkpointSqliteTruncateAdapter, readDbInstanceIdAdapter } from "./sqlite-store.adapter";
+import { createEngineError } from "./store.wire";
 
 export async function initMirrorSeed(config: MirrorConfig, dbPath: string, instanceId: string): Promise<MirrorHead> {
   const baseKey = buildMirrorBaseKeyCore(config.uri, 0);
-  await s3PutObjectAdapter(baseKey, signS3RequestCore("PUT", baseKey, {}, ""), compressFileZstAdapter(dbPath));
+  const baseBytes = compressFileZstAdapter(dbPath);
+  await s3PutObjectAdapter(baseKey, signS3RequestCore("PUT", baseKey, {}, sha256BytesAdapter(baseBytes)), baseBytes);
   const headKey = buildMirrorHeadKeyCore(config.uri);
-  const headBytes = await s3GetObjectAdapter(headKey, signS3RequestCore("GET", headKey, {}, ""));
-  return headBytes !== null
-    ? decodeMirrorHeadCore(headBytes)
-    : { epoch: 1, holder_id: instanceId, gen: 0, wal_bytes: 0, base_key: baseKey, heartbeat_ts: 0 };
+  const head: MirrorHead = { epoch: 1, holder_id: instanceId, gen: 0, wal_bytes: 0, base_key: baseKey, heartbeat_ts: nowMsAdapter() };
+  const headBytes = encodeMirrorHeadCore(head);
+  await s3PutObjectAdapter(
+    headKey,
+    signS3RequestCore("PUT", headKey, buildMirrorIfNoneMatchHeadersCore(), sha256BytesAdapter(headBytes)),
+    headBytes,
+  );
+  return head;
 }
 
-export async function claimMirrorOnBoot(config: MirrorConfig, dbPath: string, _instanceId: string): Promise<MirrorHead> {
+export async function claimMirrorOnBoot(config: MirrorConfig, dbPath: string, instanceId: string): Promise<MirrorHead> {
   const headUrl = buildMirrorHeadKeyCore(config.uri);
-  const headBytes = await s3GetObjectAdapter(headUrl, signS3RequestCore("GET", headUrl, {}, ""));
-  const head = decodeMirrorHeadCore(headBytes ?? new Uint8Array());
+  const headObj = await s3GetObjectAdapter(headUrl, signS3RequestCore("GET", headUrl, {}, ""));
+  if (headObj === null) throw createEngineError("E_MIRROR_IO", "mirror head.json not found");
+  const head = decodeMirrorHeadCore(headObj.bytes);
   const baseUrl = buildMirrorBaseKeyCore(config.uri, head.gen);
   const baseZst = await s3GetObjectAdapter(baseUrl, signS3RequestCore("GET", baseUrl, {}, ""));
-  if (baseZst !== null) decompressToFileZstAdapter(baseZst, dbPath);
-  return head;
+  if (baseZst !== null) decompressToFileZstAdapter(baseZst.bytes, dbPath);
+  assertMirrorIdentityCore(readDbInstanceIdAdapter(dbPath), instanceId);
+  if (head.wal_bytes > 0) {
+    const walUrl = buildMirrorWalChunkKeyCore(config.uri, head.gen, head.wal_bytes);
+    const walObj = await s3GetObjectAdapter(walUrl, signS3RequestCore("GET", walUrl, {}, ""));
+    if (walObj !== null) applyWalChunkAdapter(dbPath, walObj.bytes);
+  }
+  const nextHead = await flushMirrorCheckpoint(config, dbPath, { ...head, etag: headObj.etag ?? "" });
+  return { ...nextHead, holder_id: instanceId };
 }
 
 export async function shipWalChunks(config: MirrorConfig, dbPath: string, head: MirrorHead): Promise<MirrorHead> {
   const chunkUrl = buildMirrorWalChunkKeyCore(config.uri, head.gen, head.wal_bytes);
-  await s3PutObjectAdapter(chunkUrl, signS3RequestCore("PUT", chunkUrl, {}, ""), compressFileZstAdapter(dbPath));
-  return head;
+  const delta = readWalDeltaAdapter(dbPath, head.wal_bytes);
+  if (delta.byteLength === 0) return head;
+  await s3PutObjectAdapter(chunkUrl, signS3RequestCore("PUT", chunkUrl, {}, sha256BytesAdapter(delta)), delta);
+  return { ...head, wal_bytes: head.wal_bytes + delta.byteLength };
 }
 
 export async function flushMirrorCheckpoint(config: MirrorConfig, dbPath: string, head: MirrorHead): Promise<MirrorHead> {
+  checkpointSqliteTruncateAdapter(dbPath);
   const baseUrl = buildMirrorBaseKeyCore(config.uri, head.gen + 1);
-  await s3PutObjectAdapter(baseUrl, signS3RequestCore("PUT", baseUrl, {}, ""), compressFileZstAdapter(dbPath));
-  return { ...head, gen: head.gen + 1 };
+  const baseBytes = compressFileZstAdapter(dbPath);
+  await s3PutObjectAdapter(baseUrl, signS3RequestCore("PUT", baseUrl, {}, sha256BytesAdapter(baseBytes)), baseBytes);
+  return refreshMirrorHeartbeat(config, { ...head, gen: head.gen + 1, wal_bytes: 0, base_key: baseUrl });
 }
 
 export async function refreshMirrorHeartbeat(config: MirrorConfig, head: MirrorHead): Promise<MirrorHead> {
   const headUrl = buildMirrorHeadKeyCore(config.uri);
-  await s3PutObjectAdapter(headUrl, signS3RequestCore("PUT", headUrl, {}, ""), new Uint8Array());
-  return head;
+  const nextHead: MirrorHead = { ...head, heartbeat_ts: nowMsAdapter() };
+  const body = encodeMirrorHeadCore(nextHead);
+  const cond = head.etag !== undefined && head.etag.length > 0 ? buildMirrorIfMatchHeadersCore(head.etag) : {};
+  await s3PutObjectAdapter(headUrl, signS3RequestCore("PUT", headUrl, cond, sha256BytesAdapter(body)), body);
+  return nextHead;
 }

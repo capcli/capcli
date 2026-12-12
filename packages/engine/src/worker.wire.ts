@@ -9,11 +9,13 @@ export async function runColdCellWorker(
   input: TurnInputEnvelope,
   timeoutMs: number,
   maxEgressBytes: number,
+  vaultLiterals: readonly string[],
 ): Promise<TurnOutputEnvelope> {
   const encoded = canonicalizeEnvelope(input);
   validateWorkerEgressCore(encoded.length, maxEgressBytes);
-  assertNoVaultLeakCore(encoded, []);
+  assertNoVaultLeakCore(encoded, vaultLiterals);
   const rawOut = await spawnBunWorkerAdapter(bundlePath, "turn", encoded, timeoutMs, maxEgressBytes);
+  assertNoVaultLeakCore(rawOut, vaultLiterals);
   return decodeTurnOutputCore(parseJcs(rawOut));
 }
 
