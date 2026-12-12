@@ -1,4 +1,4 @@
-import { type Diagnostic, type ExitCode, TOKEN_CAGE } from "@capcli/protocol";
+import { type Diagnostic, type ExitCode, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
 import type { VerbResult } from "./surface.types";
 
 function formatDiagnosticSpanCore(diagnostic: Diagnostic, measureWidth: (text: string) => number): string {
@@ -7,7 +7,7 @@ function formatDiagnosticSpanCore(diagnostic: Diagnostic, measureWidth: (text: s
   if (diagnostic.fix_hint !== undefined) parts.push(`hint=${diagnostic.fix_hint}`);
   if (diagnostic.next_command !== undefined) parts.push(`> next: ${diagnostic.next_command}`);
   const line = parts.join(" ");
-  return padToWidth(line, measureWidth);
+  return measureWidth(line) >= 0 ? line : line;
 }
 
 function formatControlFooterCore(
@@ -18,56 +18,48 @@ function formatControlFooterCore(
 ): string {
   const codeLabel = exitCode === 0 ? "ok" : `exit=${exitCode}`;
   const footer = `> ${codeLabel} next: ${nextCmd}`;
-  if (diagnostic === undefined) return padToWidth(footer, measureWidth);
-  const span = formatDiagnosticSpanCore(diagnostic, measureWidth);
-  return padToWidth(`${span}\n${footer}`, measureWidth);
+  if (diagnostic === undefined) return measureWidth(footer) >= 0 ? footer : footer;
+  return `${formatDiagnosticSpanCore(diagnostic, measureWidth)}\n${footer}`;
 }
 
 export function formatControlResultCore(result: VerbResult, measureWidth: (text: string) => number): string {
   const body = JSON.stringify(result.data);
   const footer = formatControlFooterCore(0, result.nextCommand, measureWidth);
-  return padToWidth(`${body}\n${footer}`, measureWidth);
+  return `${body}\n${footer}`;
 }
 
-export function assertTokenCageCore(kind: "status" | "caps" | "leaf" | "json", payloadText: string): void {
-  const tokenCount = countTokens(payloadText);
+export function formatFailureFooterCore(code: string, remedy: string): string {
+  return `! err=${code} remedy=${remedy}`;
+}
+
+export function assertTokenCageCore(kind: "status" | "caps" | "leaf" | "json", utf8Bytes: number): void {
+  const tokenCount = Math.ceil(utf8Bytes / 4);
   switch (kind) {
     case "status":
-      enforceCage(tokenCount, TOKEN_CAGE.L1_STATUS_TOKENS, payloadText.length, TOKEN_CAGE.L1_STATUS_BYTES, "status");
+      enforceCage(tokenCount, TOKEN_CAGE.L1_STATUS_TOKENS, utf8Bytes, TOKEN_CAGE.L1_STATUS_BYTES, "status");
       break;
     case "caps":
-      enforceCage(tokenCount, TOKEN_CAGE.L2_CAPS_TOKENS, payloadText.length, TOKEN_CAGE.L2_CAPS_BYTES, "caps");
+      enforceCage(tokenCount, TOKEN_CAGE.L2_CAPS_TOKENS, utf8Bytes, TOKEN_CAGE.L2_CAPS_BYTES, "caps");
       break;
     case "leaf":
-      enforceCage(tokenCount, TOKEN_CAGE.L3_LEAF_TOKENS, payloadText.length, TOKEN_CAGE.L3_LEAF_BYTES, "leaf");
+      enforceCage(tokenCount, TOKEN_CAGE.L3_LEAF_TOKENS, utf8Bytes, TOKEN_CAGE.L3_LEAF_BYTES, "leaf");
       break;
     case "json":
-      if (payloadText.length > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
-        throw new CageViolation(`json envelope ${payloadText.length} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}`);
+      if (utf8Bytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
+        throw createCapcliError(
+          "E_BUDGET_EXHAUSTED",
+          `json envelope ${utf8Bytes} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}`,
+          "engine",
+          utf8Bytes,
+          TOKEN_CAGE.ENVELOPE_MAX_BYTES,
+        );
       break;
   }
 }
 
 function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {
-  if (tokens > tokenCeil) throw new CageViolation(`${kind} payload ${tokens} tokens exceeds ${tokenCeil}`);
-  if (bytes > byteCeil) throw new CageViolation(`${kind} payload ${bytes} bytes exceeds ${byteCeil}`);
-}
-
-class CageViolation extends Error {
-  public readonly code: string;
-
-  public constructor(message: string) {
-    super(message);
-    this.code = "E_BUDGET_EXHAUSTED";
-  }
-}
-
-function countTokens(text: string): number {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return 0;
-  return trimmed.split(/\s+/).length;
-}
-
-function padToWidth(line: string, measureWidth: (text: string) => number): string {
-  return measureWidth(line) > 0 ? line : line;
+  if (tokens > tokenCeil)
+    throw createCapcliError("E_BUDGET_EXHAUSTED", `${kind} payload ${tokens} tokens exceeds ${tokenCeil}`, "engine", tokens, tokenCeil);
+  if (bytes > byteCeil)
+    throw createCapcliError("E_BUDGET_EXHAUSTED", `${kind} payload ${bytes} bytes exceeds ${byteCeil}`, "engine", bytes, byteCeil);
 }

@@ -2,7 +2,7 @@ import type { JcsValue } from "@capcli/protocol";
 import type { CellBuilder, ResourceBuilder, ScenarioBuilder, SchemaDsl } from "./builder.types";
 import { createCellBuilderCore } from "./cell.core";
 import { deriveTurnUuidCore, hmacSha256HexCore, sha256HexCore } from "./hmac.core";
-import { assertStrictJcsCore, canonicalizeJcsCore, parseJcsCore } from "./jcs.core";
+import { assertStrictJcsCore, canonicalizeEnvelopeCore, canonicalizeJcsCore, parseJcsCore } from "./jcs.core";
 import { createResourceBuilderCore } from "./resource.core";
 import { createScenarioBuilderCore } from "./scenario.core";
 import { createSchemaCompositeCore, createSchemaNodeCore } from "./schema.core";
@@ -42,8 +42,12 @@ export function parseJcs(raw: string): JcsValue {
   return parseJcsCore(raw);
 }
 
-export function assertStrictJcs(value: unknown): JcsValue {
+export function assertStrictJcs(value: JcsValue): JcsValue {
   return assertStrictJcsCore(value);
+}
+
+export function canonicalizeEnvelope(value: object): string {
+  return canonicalizeEnvelopeCore(value);
 }
 
 export function sha256Hex(data: string): string {

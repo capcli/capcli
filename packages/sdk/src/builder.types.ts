@@ -89,33 +89,34 @@ export interface MessageUpcastBuilder<TPayload> {
   readonly from: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TPayload) => MessageUpcastStep;
 }
 
-export type PrefetchFnCarrier = (payload: never, state: never) => JcsObject;
+export type PrefetchFn<TPayload, TState> = (payload: TPayload, state: TState | null) => JcsObject;
 
 export interface CellMessageSpecBase {
   readonly schema: SchemaNodeCarrier;
-  readonly prefetch?: Readonly<Record<string, readonly [string, PrefetchFnCarrier]>> | undefined;
+  readonly prefetch?: Readonly<Record<string, readonly [string, PrefetchFn<never, never>]>> | undefined;
   readonly requireClean?: boolean | undefined;
   readonly requireRight?: string | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
   readonly upcast?: ((u: MessageUpcastBuilder<never>) => MessageUpcastStep) | undefined;
 }
 
-export interface CellMessageSpec<TPayload> extends Omit<CellMessageSpecBase, "schema" | "upcast"> {
+export interface CellMessageSpec<TPayload, TState = JcsValue> extends Omit<CellMessageSpecBase, "schema" | "prefetch" | "upcast"> {
   readonly schema: SchemaDef<TPayload>;
+  readonly prefetch?: Readonly<Record<string, readonly [string, PrefetchFn<TPayload, TState>]>> | undefined;
   readonly upcast?: ((u: MessageUpcastBuilder<TPayload>) => MessageUpcastStep) | undefined;
 }
 
 export type InferMessagePayload<TSpec> = TSpec extends { readonly schema: SchemaDef<infer TPayload> } ? TPayload : JcsValue;
 
 export type InferMessageViews<TSpec> = TSpec extends {
-  readonly prefetch: infer TPrefetch extends Readonly<Record<string, readonly [string, PrefetchFnCarrier]>>;
+  readonly prefetch: infer TPrefetch extends Readonly<Record<string, readonly [string, PrefetchFn<never, never>]>>;
 }
   ? { readonly [K in keyof TPrefetch]: CellViewSlot }
   : Readonly<Record<string, CellViewSlot>>;
 
 export type CellMessageShape = Omit<CellMessageSpecBase, "upcast">;
 
-export type PrefetchMap = Readonly<Record<string, readonly [string, PrefetchFnCarrier]>>;
+export type PrefetchMap<TState = JcsValue> = Readonly<Record<string, readonly [string, PrefetchFn<JcsObject, TState>]>>;
 
 export type CellHandlersMap<TMode extends CellMode, TState, TMsgs extends Readonly<Record<string, CellMessageShape>>> = {
   readonly [K in keyof TMsgs]: (
@@ -142,14 +143,16 @@ export interface CellBuilder<TMode extends CellMode, TState, TMsgs extends Reado
   readonly singleton: (opts?: CellModeOptions) => CellBuilder<"singleton", TState, TMsgs>;
   readonly retired: () => CellBuilder<TMode, TState, TMsgs>;
   readonly limits: (limits: CellLimitsInput) => CellBuilder<TMode, TState, TMsgs>;
-  readonly prefetch: (views: PrefetchMap) => CellBuilder<TMode, TState, TMsgs>;
+  readonly prefetch: (views: PrefetchMap<TState>) => CellBuilder<TMode, TState, TMsgs>;
   readonly state: <TNextState>(
     schema: SchemaDef<TNextState>,
     configure?: (st: StateConfigBuilder<TNextState>) => StateConfigBuilder<TNextState>,
   ) => CellBuilder<TMode, TNextState, TMsgs>;
   readonly rights: (rights: readonly string[]) => CellBuilder<TMode, TState, TMsgs>;
   readonly messages: <
-    const TNextMsgs extends { readonly [K in keyof TNextMsgs]: CellMessageSpec<NoInfer<InferMessagePayload<TNextMsgs[K]>>> },
+    const TNextMsgs extends {
+      readonly [K in keyof TNextMsgs]: CellMessageSpec<NoInfer<InferMessagePayload<TNextMsgs[K]>>, TState>;
+    },
   >(
     messages: TNextMsgs,
   ) => CellBuilder<TMode, TState, TNextMsgs>;

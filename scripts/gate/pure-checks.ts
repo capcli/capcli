@@ -135,10 +135,11 @@ export function checkPureAndPolymorphism(
   const pkg = resolvePackageContext(rootDir, sf.fileName);
   const inSrc = isProductSrc(relPath);
   const isPureSrc = isPureCoreTarget(pkg, relPath);
-  if (!isPureSrc && !inSrc) return;
+  const isNoStateSrc = isPureSrc || (inSrc && relPath.endsWith(".wire.ts"));
+  if (!isNoStateSrc && !inSrc) return;
   const visit = (node: ts.Node): void => {
-    if (isPureSrc) {
-      checkPureMutation(sf, relPath, node, checker, issues);
+    if (isPureSrc) checkPureMutation(sf, relPath, node, checker, issues);
+    if (isNoStateSrc) {
       if (ts.isVariableStatement(node) && ts.isSourceFile(node.parent)) checkModuleStateDecl(sf, relPath, node, issues);
     }
     if (inSrc && ts.isSwitchStatement(node)) recordSwitchUnion(node, relPath, checker, unionSwitches);

@@ -3,6 +3,12 @@ import type { RegistryViewEntry } from "@capcli/protocol";
 import type { CodecInstance } from "@dyffr/codec";
 import type { CompiledEntityPolicy, EntityRecord, ProtocolVersion } from "@dyffr/contracts";
 
+export interface SyncDbHandle {
+  readonly getBaseline: (scope: string, stateDigest: string) => CachedBaselineRecord | null;
+  readonly putBaseline: (record: CachedBaselineRecord) => void;
+  readonly close: () => void;
+}
+
 export interface SurfaceSyncDbConfig {
   readonly dbPath: string;
   readonly hmacKeyPath: string;
@@ -30,6 +36,7 @@ export interface SyncScopeMeta {
 export interface CapcliTransportDeps {
   readonly store: EngineStoreHandle;
   readonly workspaceDir: string;
+  readonly endpoint?: string | undefined;
   readonly principal: string;
   readonly permitToken: string | undefined;
   readonly headers: Readonly<Record<string, string>>;

@@ -84,7 +84,7 @@ capcli/
 
 ## 3. Intra-Package FCIS Star Topology & File Roles
 
-Every non-test file under `packages/*/src/` **must** match one of four strict suffixes, enforced by `scripts/gate/layers.ts` and `scripts/gate/layer-contracts.ts`:
+Every non-test file under `packages/*/src/` **must** match one of five strict suffixes, enforced by `scripts/gate/layers.ts` and `scripts/gate/layer-contracts.ts`:
 
 ```text
 packages/<pkg>/
@@ -93,7 +93,8 @@ packages/<pkg>/
 │   ├── index.ts              # [index] Pure export barrel ONLY
 │   ├── *.types.ts            # [types] Closed TS types/interfaces/type-aliases ONLY
 │   ├── *.core.ts             # [core]  Pure stateless functional leaves ONLY
-│   └── *.wire.ts             # [wire]  Imperative/composition shell (bridges core + I/O/assets -> index.ts)
+│   ├── *.adapter.ts          # [adapter] Raw DB/FS/net/env/clock/spawn/stdio/asset I/O leaves ONLY
+│   └── *.wire.ts             # [wire]  Pure composition/orchestration shell (bridges core + adapter -> index.ts)
 ├── test/
 │   └── *.test.ts             # Unit/integration tests (isolated from src/ so build/assets never bundle tests)
 ├── assets/                   # [gitignored] Build-emitted embedded assets (governance/assets/ts-lib, cli/assets/sdk)
@@ -112,14 +113,15 @@ packages/<pkg>/
 |---|---|---|---|
 | `src/index.ts` (`index`) | `*.types.ts`, `*.wire.ts` | **ONLY** `ExportDeclaration` (`export { a } from './x.wire'`, `export type { T } from './x.types'`). Zero `export *`, zero aliases (`as`), zero direct `*.core.ts` exports. | Pure barrel only |
 | `*.types.ts` (`types`) | `*.types.ts` | Zero `export ... from`, zero aliases, zero pass-through `type A = B` / `interface A extends B {}`. | Pure in `@capcli/protocol` & `@capcli/sdk`; types-only everywhere |
-| `*.core.ts` (`core`) | `*.types.ts` **ONLY** | **Cannot import other `*.core.ts` or `*.wire.ts`** (Hub-and-Spoke star topology). Must be reachable from `src/index.ts` via `valueEdges` (via `*.wire.ts`). | Full purity (`pure-core-zero-io`, `pure-immutability`, `pure-no-module-state`) |
-| `*.wire.ts` (`wire`) | `*.types.ts`, `*.core.ts`, `*.wire.ts` | **ONLY** files allowed to import `packages/*/assets/**`. Must wrap/compose `*.core.ts` into exported symbols (cannot re-export imported identifiers directly or alias via `const x = imp`). Must be reachable from `src/index.ts`. | Imperative/I/O shell; `console`/`process.stdout` restricted to 3 allowlisted files |
+| `*.core.ts` (`core`) | `*.types.ts` **ONLY** | **Cannot import other `*.core.ts`, `*.adapter.ts`, or `*.wire.ts`**. Must be reachable from `src/index.ts` via `valueEdges`. | Full purity (`pure-core-zero-io`, `pure-immutability`, `pure-no-module-state`) |
+| `*.adapter.ts` (`adapter`) | `*.types.ts` **ONLY** | **ONLY** files allowed to import `node:*`, `bun:*`, `fetch`, `Date`, `process`, `Bun.spawn`, `assets/**`, `console`. Must be reachable from `src/index.ts`. | Imperative I/O driver leaf; zero business logic |
+| `*.wire.ts` (`wire`) | `*.types.ts`, `*.core.ts`, `*.adapter.ts`, `*.wire.ts` | Composes `*.core.ts` + `*.adapter.ts` into exported symbols (cannot re-export imported identifiers directly or alias via `const x = imp`). Must be reachable from `src/index.ts`. | Zero raw I/O (`wire-zero-io`); zero module state |
 
 ### Critical `*.core.ts` Coding Constraints
 
 1. **Same-function mutation only (`pure-immutability`):** A `*.core.ts` helper cannot mutate an array/map passed via parameter or captured from an outer function closure (e.g., nested AST visitor `walk(node)` doing `out.push(...)` fails). Use iterative `while (stack.length > 0)` loops with local `const out = []` or pure array spreads/returns.
 2. **Zero `*.core.ts -> *.core.ts` edges:** Shared pure abstractions belong in upstream `@capcli/sdk` (e.g., `canonicalizeJcs`, `hmacSha256Hex`) or are composed inside `*.wire.ts` using `*.types.ts` as the shared contract.
-3. **Zero `JSON.parse()` `any` leakage:** Boundary inputs enter as `unknown` **only** on parameters inside `*.wire.ts` or filenames containing `jcs` / `json-schema` / `jsonschema` (`isBoundaryValidatorFile`), validated into a closed `JcsValue` / typed union without `JSON.parse()` `any` inference or `as` type casts.
+3. **Zero `JSON.parse()` `any` leakage:** Boundary inputs enter as `unknown` **only** on parameters inside `*.adapter.ts` or filenames containing `jcs` / `json-schema` / `jsonschema` (`isBoundaryValidatorFile`), validated into a closed `JcsValue` / typed union without `JSON.parse()` `any` inference or `as` type casts.
 
 ---
 
@@ -133,7 +135,7 @@ packages/<pkg>/
 | **Control flow hygiene** | Concise arrows (`x => expr`, no `{ return expr; }`); no nested ternaries; no redundant `else` after `return`/`throw`; no single-use var immediately returned | `quality-checks.ts` |
 | **Type strictness** | Zero `any`; zero `unknown` outside boundary-validator params; zero `as` casts (except `as const`); zero `!` non-null assertions; zero floating Promises; `isolatedDeclarations` + `exactOptionalPropertyTypes` | `type-checks.ts`, `biome.json`, `tsconfig.base.json` |
 | **Security sinks & SSOT** | Zero `eval`, `new Function`, dynamic `RegExp(x)`, `shell: true`, empty `catch`, `__proto__`/`constructor`/`prototype` keys, raw `throw new Error(...)`. Diagnostic codes SSOT lives strictly in `packages/protocol/src/` | `quality-checks.ts` |
-| **Console / stdout** | `console` and `process.stdout`/`Bun.stdout` **allowed only** in `packages/cli/src/channel.wire.ts`, `packages/sdk/src/runner.wire.ts` (plus `scripts/`) | `biome.json`, `quality-checks.ts` |
+| **Console / stdout** | `console` and `process.stdout`/`Bun.stdout` **allowed only** in `packages/cli/src/stdio.adapter.ts`, `packages/sdk/src/stdio.adapter.ts` (plus `scripts/`) | `biome.json`, `quality-checks.ts` |
 | **Stubs & dead code** | Zero `TODO`/`FIXME`/`HACK`/`not implemented`; zero empty/trivial stub returns; zero circular imports; zero unused exports/files (`knip`); zero copy-paste `≥ 50` tokens / `≥ 5` lines (`jscpd`) | `quality-checks.ts`, `scaffolds.ts`, `knip`, `jscpd` |
 | **Tests** | `≥ 90%` coverage (`bunfig.toml` threshold ratchet prevents reduction in PRs); zero `mock`/`spyOn`/`mock.module`; zero `.skip`/`.todo`/`.only`; zero weak matchers (`toBeDefined`, `toBeTruthy`, `toBeFalsy`, `toBeTypeOf`); zero literal/tautological `expect()`; zero `cwd`/`env`/`tmpdir` leaks | `test-checks.ts`, `test-preload.ts`, `ci.yml` |
 | **API stability** | Zero `export ... (V2\|Legacy\|Old\|Compat)` additions in `packages/*/src/**/*.ts` | `ci.yml` |

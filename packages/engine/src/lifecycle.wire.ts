@@ -1,7 +1,7 @@
 import type { JcsValue, SchemaNode } from "@capcli/protocol";
 import type { LifecycleSweepResult, MirrorConfig, SnapshotBackupResult } from "./driver.types";
-import { createBackupSnapshotCore, restoreFromSnapshotCore, runLifecycleSweepCore } from "./mirror.core";
 import { assertNoVaultLeakCore, redactSecretsCore, synthesizePiiCore } from "./privacy.core";
+import { restoreSnapshotFileAdapter, runLifecycleSweepAdapter, vacuumBackupAdapter } from "./sqlite-ops.adapter";
 import type { EngineStoreHandle } from "./store.types";
 
 export function assertNoVaultLeak(payloadText: string, vaultLiterals: readonly string[]): void {
@@ -16,14 +16,14 @@ export function synthesizePii(value: JcsValue, schema: SchemaNode | null, seed: 
   return synthesizePiiCore(value, schema, seed);
 }
 
-export function runLifecycleSweep(_store: EngineStoreHandle, nowMs: number, journalArchiveDir: string | null): LifecycleSweepResult {
-  return runLifecycleSweepCore(nowMs, journalArchiveDir);
+export function runLifecycleSweep(store: EngineStoreHandle, nowMs: number, journalArchiveDir: string | null): LifecycleSweepResult {
+  return runLifecycleSweepAdapter(store, nowMs, journalArchiveDir);
 }
 
-export function createBackupSnapshot(_store: EngineStoreHandle, destDir: string): SnapshotBackupResult {
-  return createBackupSnapshotCore(destDir);
+export function createBackupSnapshot(store: EngineStoreHandle, destDir: string): SnapshotBackupResult {
+  return vacuumBackupAdapter(store, destDir);
 }
 
-export function restoreFromSnapshot(_dbPath: string, snapshotPath: string, mirrorConfig?: MirrorConfig): void {
-  restoreFromSnapshotCore(snapshotPath, mirrorConfig);
+export function restoreFromSnapshot(dbPath: string, snapshotPath: string, _mirrorConfig?: MirrorConfig): void {
+  restoreSnapshotFileAdapter(dbPath, snapshotPath);
 }

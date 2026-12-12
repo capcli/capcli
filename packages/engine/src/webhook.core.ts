@@ -1,6 +1,5 @@
 import { type JcsObject, UnimplementedError, type WebhookScheme } from "@capcli/protocol";
-import type { ResourceSpec } from "@capcli/protocol";
-import type { PrometheusSnapshot, WebhookIngressInput, WebhookIngressResult } from "./driver.types";
+import type { PrometheusSnapshot } from "./driver.types";
 
 export function buildWebhookSignaturePayloadCore(
   _scheme: WebhookScheme,
@@ -24,10 +23,13 @@ export function formatMetricsPrometheusCore(_metrics: PrometheusSnapshot): strin
   throw new UnimplementedError("webhook.metrics");
 }
 
-export function handleWebhookIngressCore(
-  _resource: ResourceSpec,
-  _input: WebhookIngressInput,
+export function assertWebhookSignatureCore(
+  _scheme: WebhookScheme,
+  _headers: Readonly<Record<string, string>>,
+  _signedPayload: string,
   _secrets: readonly string[],
-): WebhookIngressResult {
-  throw new UnimplementedError("webhook.handleIngress");
+  _toleranceSeconds: number,
+  _nowMs: number,
+): void {
+  throw new UnimplementedError("webhook.assertSignature");
 }

@@ -8,7 +8,7 @@ import {
   UnimplementedError,
 } from "@capcli/protocol";
 import type { ApplyResult, PendingApplyRow, PendingApplyStatus, ThrashCheckResult } from "./apply.types";
-import type { StagedBundleArtifact } from "./verify.types";
+import type { StagedBundleArtifact, VerifyReport } from "./verify.types";
 
 export function checkGoldenDiffCore(_prevRegistry: RegistryJson | null, _nextRegistry: RegistryJson): readonly Diagnostic[] {
   throw new UnimplementedError("governance.checkGoldenDiff");
@@ -38,6 +38,17 @@ export function executeApplyCutoverCore(_bundle: StagedBundleArtifact): ApplyRes
   throw new UnimplementedError("apply.executeCutover");
 }
 
+export function buildApplyDecisionCore(
+  _bundleSha: string,
+  _changeClass: ChangeClass,
+  _outcome: ApplyResult["outcome"],
+  _riskCard: RiskCard,
+  _pendingId?: string | undefined,
+  _snapshotId?: string | undefined,
+): ApplyResult {
+  throw new UnimplementedError("apply.buildDecision");
+}
+
 export function resolvePendingApplyCore(_pendingId: string, _action: "approve" | "reject"): PendingApplyRow {
   throw new UnimplementedError("apply.managePending");
 }
@@ -48,4 +59,8 @@ export function listPendingAppliesCore(_status?: PendingApplyStatus): readonly P
 
 export function recordThrashDenialCore(_permitId: string, _pausedUntil: number | null): ThrashCheckResult {
   throw new UnimplementedError("thrash.recordDenial");
+}
+
+export function assembleVerifyReportCore(_staged: StagedBundleArtifact): VerifyReport {
+  throw new UnimplementedError("governance.assembleReport");
 }

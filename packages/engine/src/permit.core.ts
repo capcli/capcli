@@ -1,6 +1,6 @@
 import { type Taint, UnimplementedError } from "@capcli/protocol";
-import type { VaultRef } from "@capcli/protocol";
-import type { AuthenticatedPermit, PermitAuthContext, PermitGrantInput, PermitGrantResult, PermitSummary } from "./driver.types";
+import type { AuthenticatedPermit, PermitAuthContext } from "./driver.types";
+import type { PermitRow } from "./store.types";
 
 export function matchPermitRightCore(_grantedRights: readonly string[], _requiredRight: string): boolean {
   throw new UnimplementedError("permit.matchRight");
@@ -22,30 +22,10 @@ export function validateWebhookScopeCore(_resolvedScope: string): string {
   throw new UnimplementedError("permit.validateWebhookScope");
 }
 
-export function authenticatePermitCore(_ctx: PermitAuthContext): AuthenticatedPermit {
-  throw new UnimplementedError("permit.authenticate");
+export function hashPermitTokenCore(_token: string): string {
+  throw new UnimplementedError("permit.hashToken");
 }
 
-export function grantPermitCore(_input: PermitGrantInput): PermitGrantResult {
-  throw new UnimplementedError("permit.grant");
-}
-
-export function revokePermitCore(_permitId: string): boolean {
-  throw new UnimplementedError("permit.revoke");
-}
-
-export function listPermitsCore(_scopeKey?: string): readonly PermitSummary[] {
-  throw new UnimplementedError("permit.list");
-}
-
-export function inspectPermitCore(_permitId: string): PermitSummary | null {
-  throw new UnimplementedError("permit.inspect");
-}
-
-export function penalizePermitCore(_permitId: string, _penaltyUnits: number, _pausedUntil: number | null): void {
-  throw new UnimplementedError("permit.penalize");
-}
-
-export function assertVaultRefsResolvedCore(_vaultRefs: readonly VaultRef[]): Readonly<Record<string, string>> {
-  throw new UnimplementedError("permit.resolveVault");
+export function assertActivePermitCore(_row: PermitRow | null, _ctx: PermitAuthContext, _nowMs: number): AuthenticatedPermit {
+  throw new UnimplementedError("permit.assertActive");
 }

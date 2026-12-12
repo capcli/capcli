@@ -1,8 +1,25 @@
-import { type Socket, connect, createServer } from "node:net";
 import type { EngineStoreHandle } from "@capcli/engine";
 import type { JcsValue } from "@capcli/protocol";
-import { assertStrictJcs } from "@capcli/sdk";
-import type { RpcFrame, RpcServerHandle } from "./surface.types";
+import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
+import { narrowJcsRecordCore } from "./jcs-record.core";
+import { invokeRpcSocketAdapter, startRpcSocketServerAdapter } from "./rpc.adapter";
+import { readEnvVarAdapter } from "./stdio.adapter";
+import type { CapcliVerb, RpcFrame, RpcServerHandle, VerbResult } from "./surface.types";
+
+const RPC_VERBS: Readonly<Record<string, CapcliVerb>> = {
+  init: "init",
+  status: "status",
+  inspect: "inspect",
+  query: "query",
+  emit: "emit",
+  verify: "verify",
+  apply: "apply",
+  permit: "permit",
+  data: "data",
+  up: "up",
+  down: "down",
+  mcp: "mcp",
+};
 
 interface RpcRemoteResult {
   readonly state_modified: boolean;
@@ -10,75 +27,43 @@ interface RpcRemoteResult {
 }
 
 export function resolveRpcEndpoint(cliEnv?: string, envEndpoint?: string, rootEndpoint?: string): string {
-  const fromEnv = cliEnv !== undefined ? process.env[cliEnv] : undefined;
+  const fromEnv = cliEnv !== undefined ? readEnvVarAdapter(cliEnv) : undefined;
   return envEndpoint ?? fromEnv ?? rootEndpoint ?? ".capcli/public/capcli.sock";
 }
 
 function decodeRpcResult(raw: string): RpcRemoteResult {
-  const parsed = assertStrictJcs(JSON.parse(raw));
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { state_modified: false, data: {} };
-  const record: Record<string, JcsValue> = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    record[key] = value;
-  }
-  return {
-    state_modified: record["state_modified"] === true,
-    data: record["data"] ?? {},
-  };
+  const record = narrowJcsRecordCore(parseJcs(raw));
+  return { state_modified: record["state_modified"] === true, data: record["data"] ?? {} };
 }
 
-export function invokeRpcVerb(endpoint: string, frame: RpcFrame, permitToken?: string): Promise<RpcRemoteResult> {
-  return new Promise((resolve, reject) => {
-    const socket = connect(endpoint);
-    let raw = "";
-    socket.on("data", (chunk: Uint8Array) => {
-      raw = `${raw}${new TextDecoder().decode(chunk)}`;
-    });
-    socket.on("error", (err: Error) => {
-      reject(err);
-    });
-    socket.on("close", () => {
-      const trimmed = raw.trim();
-      if (trimmed.length === 0) {
-        reject(new Error(`rpc endpoint ${endpoint} returned empty response`));
-        return;
-      }
-      resolve(decodeRpcResult(trimmed));
-    });
-    socket.on("connect", () => {
-      const request = { ...frame, permit_token: permitToken };
-      socket.write(`${JSON.stringify(request)}\n`);
-    });
+export async function invokeRpcVerb(endpoint: string, frame: RpcFrame, permitToken?: string): Promise<RpcRemoteResult> {
+  const payload = canonicalizeJcs({
+    verb: frame.verb,
+    payload: frame.payload,
+    scope_key: frame.scopeKey ?? null,
+    intent: frame.intent ?? null,
+    permit_token: permitToken ?? null,
   });
+  return decodeRpcResult(await invokeRpcSocketAdapter(endpoint, payload));
 }
 
-export function startDaemonRpcListener(store: EngineStoreHandle, socketPath: string, _httpsAddr?: string): Promise<RpcServerHandle> {
-  return new Promise((resolve) => {
-    const server = createServer((socket: Socket) => {
-      serveRpcConnection(store, socket);
-    });
-    server.listen(socketPath, () => {
-      resolve({ endpoint: socketPath, stop: () => closeServer(server) });
-    });
-  });
-}
-
-function serveRpcConnection(_store: EngineStoreHandle, socket: Socket): void {
-  let buffer = "";
-  socket.on("data", (chunk: Uint8Array) => {
-    buffer = `${buffer}${new TextDecoder().decode(chunk)}`;
-    const newline = buffer.indexOf("\n");
-    if (newline === -1) return;
-    buffer = buffer.slice(newline + 1);
-    const reply: RpcRemoteResult = { state_modified: false, data: { forwarded: true } };
-    socket.write(`${JSON.stringify(reply)}\n`);
-  });
-}
-
-function closeServer(server: { close: (done: () => void) => void }): Promise<void> {
-  return new Promise((resolve) => {
-    server.close(() => {
-      resolve();
-    });
+export function startDaemonRpcListener(
+  _store: EngineStoreHandle,
+  socketPath: string,
+  _httpsAddr?: string,
+  onFrame?: (frame: RpcFrame) => Promise<VerbResult>,
+): Promise<RpcServerHandle> {
+  return startRpcSocketServerAdapter(socketPath, async (line) => {
+    const raw = narrowJcsRecordCore(parseJcs(line));
+    if (onFrame === undefined) {
+      return canonicalizeJcs({ state_modified: false, data: {} });
+    }
+    const rawVerb = raw["verb"];
+    const verb = RPC_VERBS[typeof rawVerb === "string" ? rawVerb : ""] ?? "status";
+    const payload = narrowJcsRecordCore(raw["payload"] ?? {});
+    const scopeKey = typeof raw["scope_key"] === "string" ? raw["scope_key"] : undefined;
+    const intent = typeof raw["intent"] === "string" ? raw["intent"] : undefined;
+    const result = await onFrame({ verb, payload, scopeKey, intent });
+    return canonicalizeJcs({ state_modified: result.stateModified, data: result.data });
   });
 }

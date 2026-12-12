@@ -1,13 +1,14 @@
 import { extname, relative } from "node:path";
 import { CODE_EXTS, type GateIssue, isProductSrc } from "./types";
 
-type SrcRole = "index" | "types" | "wire" | "core";
+type SrcRole = "index" | "types" | "wire" | "core" | "adapter";
 
 export function classifySrcRole(relPath: string): SrcRole | null {
   if (/^packages\/[^/]+\/src\/index\.ts$/.test(relPath)) return "index";
   if (relPath.endsWith(".types.ts")) return "types";
   if (relPath.endsWith(".wire.ts")) return "wire";
   if (relPath.endsWith(".core.ts")) return "core";
+  if (relPath.endsWith(".adapter.ts")) return "adapter";
   return null;
 }
 
@@ -24,11 +25,15 @@ function validatePair(fromFile: string, role: SrcRole, target: string, targetRol
       if (targetRole !== "types")
         pushLayerIssue(fromFile, "core-isolation", `*.core.ts cannot import '${target}' (only *.types.ts allowed)`, issues);
       return;
+    case "adapter":
+      if (targetRole !== "types")
+        pushLayerIssue(fromFile, "adapter-isolation", `*.adapter.ts cannot import '${target}' (only *.types.ts allowed)`, issues);
+      return;
     case "wire":
       if (targetRole === "index") pushLayerIssue(fromFile, "layer-boundary", `*.wire.ts cannot import '${target}'`, issues);
       return;
     case "index":
-      if (targetRole === "core")
+      if (targetRole === "core" || targetRole === "adapter")
         pushLayerIssue(fromFile, "layer-boundary", `src/index.ts cannot import '${target}' directly; expose via *.wire.ts`, issues);
   }
 }
@@ -79,13 +84,12 @@ export function checkLayerArchitecture(
   for (const relPath of productFiles) {
     const role = classifySrcRole(relPath);
     if (role === null) {
-      pushLayerIssue(relPath, "layer-naming", "src file must be src/index.ts, *.types.ts, *.wire.ts, or *.core.ts", issues);
+      pushLayerIssue(relPath, "layer-naming", "src file must be src/index.ts, *.types.ts, *.wire.ts, *.core.ts, or *.adapter.ts", issues);
       continue;
     }
     checkRoleEdges(relPath, role, edges.get(relPath), issues);
-    if ((role === "core" || role === "wire") && !reachable.has(relPath)) {
-      const rule = role === "core" ? "unused-core" : "unused-wire";
-      pushLayerIssue(relPath, rule, `unused *.${role}.ts; unreachable from src/index.ts`, issues);
+    if ((role === "core" || role === "wire" || role === "adapter") && !reachable.has(relPath)) {
+      pushLayerIssue(relPath, `unused-${role}`, `unused *.${role}.ts; unreachable from src/index.ts`, issues);
     }
   }
 }

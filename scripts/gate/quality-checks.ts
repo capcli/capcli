@@ -183,11 +183,12 @@ function checkConsoleChannel(sf: ts.SourceFile, relPath: string, node: ts.Node, 
 }
 
 function checkThrowObservability(sf: ts.SourceFile, relPath: string, node: ts.Node, inScaffold: boolean, issues: GateIssue[]): void {
-  if (!ts.isThrowStatement(node) || !ts.isNewExpression(node.expression) || !ts.isIdentifier(node.expression.expression)) return;
-  const errName = node.expression.expression.text;
-  if (errName === "Error") addNodeIssue(sf, relPath, node, "observability-error", "throw typed domain error instead of raw Error", issues);
-  if (errName === "UnimplementedError" && (!inScaffold || !relPath.endsWith(".core.ts"))) {
-    const msg = inScaffold ? "UnimplementedError only allowed in *.core.ts" : "UnimplementedError forbidden outside scaffold";
+  if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression)) return;
+  const errName = node.expression.text;
+  if (errName === "Error" && ts.isThrowStatement(node.parent))
+    addNodeIssue(sf, relPath, node, "observability-error", "throw typed domain error instead of raw Error", issues);
+  if (errName === "UnimplementedError" && !(inScaffold && (relPath.endsWith(".core.ts") || relPath.endsWith(".adapter.ts")))) {
+    const msg = inScaffold ? "UnimplementedError only allowed in *.core.ts/*.adapter.ts" : "UnimplementedError forbidden outside scaffold";
     addNodeIssue(sf, relPath, node, "no-stubs", msg, issues);
   }
 }

@@ -11,3 +11,7 @@ export function parseJcsCore(_raw: string): JcsValue {
 export function assertStrictJcsCore(_value: unknown): JcsValue {
   throw new UnimplementedError("jcs.assertStrict");
 }
+
+export function canonicalizeEnvelopeCore(value: object): string {
+  return canonicalizeJcsCore(assertStrictJcsCore(value));
+}

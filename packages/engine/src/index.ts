@@ -1,10 +1,11 @@
-export { getBlob, putBlob } from "./blobs.wire";
+export { attachBlobRef, detachBlobRefs, getBlob, putBlob } from "./blobs.wire";
 export { admitSignal, cancelSignal, reclaimExpiredLeases, replayDlqSignal, runDispatchTick, waitCorrSettled } from "./dispatch.wire";
 export type {
   AdmissionEmitInput,
   AdmissionEmitResult,
   AppliedBundleInput,
   AuthenticatedPermit,
+  BlobRefInput,
   CellRepairResult,
   DispatchCycleResult,
   IoExecutionResult,
@@ -72,6 +73,7 @@ export {
   assertEnvMatch,
   commitAppliedBundle,
   createEngineError,
+  hydrateBundleArtifacts,
   openEngineStore,
   readAppliedBundle,
   readRuntimeMeta,

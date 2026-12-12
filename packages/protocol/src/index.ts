@@ -25,6 +25,8 @@ export type {
 export {
   BANNED_FLAGS,
   CapcliDomainError,
+  createCapcliError,
+  createDiagnostic,
   UnimplementedError,
   DEFAULT_SYSTEM_LIMITS,
   DIAGNOSTIC_META,

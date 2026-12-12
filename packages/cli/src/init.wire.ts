@@ -1,12 +1,15 @@
 import { grantPermit, initMirrorSeed, openEngineStore, synthesizePii } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
+import { materializeEmbeddedSdkAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { invokeRpcVerb, resolveRpcEndpoint } from "./rpc.wire";
 import {
+  renderRootConfigCore,
   renderScaffoldFromCorrCore,
   renderScaffoldTargetCore,
   renderWorkspaceManifestCore,
   renderWorktreeTsconfigCore,
 } from "./scaffold.core";
+import { newTraceIdAdapter } from "./stdio.adapter";
 import { generateSkillMd } from "./surface-verify.wire";
 import type { RpcFrame, VerbCommandOptions, VerbResult } from "./surface.types";
 
@@ -48,9 +51,12 @@ async function runInitWorktreeVerb(sliceCell: string, options: VerbCommandOption
 }
 
 async function runInitWorkspaceVerb(workspaceDir: string, options: VerbCommandOptions): Promise<VerbResult> {
-  renderWorkspaceManifestCore(workspaceDir, options.mirror);
-  renderWorktreeTsconfigCore(false);
-  generateSkillMd(null);
+  const instanceId = newTraceIdAdapter();
+  writeTextFileAdapter(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, options.mirror));
+  writeTextFileAdapter(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, options.mirror));
+  writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore(false));
+  writeTextFileAdapter(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
+  materializeEmbeddedSdkAdapter(`${workspaceDir}/.capcli/public`);
   const store = openEngineStore(`${workspaceDir}/.capcli/private/capcli.db`);
   if (options.mirror !== undefined) await initMirrorSeed({ uri: options.mirror }, store.dbPath, options.env ?? "dev");
   grantPermit(store, { root_id: "root", principal: "human", taint: "clean", scope_key: "*", rights: ["*"], turn_budget: 1_000_000 });

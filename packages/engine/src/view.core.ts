@@ -1,5 +1,5 @@
 import { type JcsObject, UnimplementedError } from "@capcli/protocol";
-import type { ViewDefinition, ViewEnvelope, ViewPagination, ViewQueryInput } from "./driver.types";
+import type { ViewDefinition, ViewEnvelope, ViewPagination } from "./driver.types";
 
 export function bindViewScopeParamsCore(_sqlParams: JcsObject, _scopeKey: string, _optionalParams: readonly string[]): JcsObject {
   throw new UnimplementedError("view.bindScopeParams");
@@ -21,6 +21,13 @@ export function computeViewResultHashCore(
   throw new UnimplementedError("view.computeResultHash");
 }
 
-export function buildViewEnvelopeCore(_def: ViewDefinition, _input: ViewQueryInput, _canonicalParams: string): ViewEnvelope {
-  throw new UnimplementedError("view.executeQuery");
+export function assembleViewEnvelopeCore(
+  _def: ViewDefinition,
+  _items: readonly JcsObject[],
+  _pagination: ViewPagination,
+  _resultSha256: string,
+  _readEpoch: number,
+  _staleSnapshot: boolean,
+): ViewEnvelope {
+  throw new UnimplementedError("view.assembleEnvelope");
 }

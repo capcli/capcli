@@ -60,7 +60,7 @@
   },
   "overrides": [
     {
-      "include": ["scripts/**/*.ts", "packages/cli/src/channel.wire.ts", "packages/sdk/src/runner.wire.ts"],
+      "include": ["scripts/**/*.ts", "packages/cli/src/stdio.adapter.ts", "packages/sdk/src/stdio.adapter.ts"],
       "linter": {
         "rules": {
           "suspicious": {

@@ -1,21 +1,22 @@
-import { type EngineStoreHandle, openEngineStore } from "@capcli/engine";
-import type { CapcliDomainError } from "@capcli/protocol";
-import {
-  type AxisFlags,
-  type ExitCode,
-  type JsonSchemaObject,
-  type JsonValue,
-  type TransportApp,
-  type TransportCommandSpec,
-  type TransportErrorPayload,
-  type TransportInvocationInput,
-  type TransportInvocationResult,
-  type TransportOutcome,
-  ViewSigError,
+import { readRuntimeMeta } from "@capcli/engine";
+import type {
+  AxisFlags,
+  ExitCode,
+  JsonSchemaObject,
+  JsonValue,
+  TransportApp,
+  TransportCommandSpec,
+  TransportErrorPayload,
+  TransportInvocationInput,
+  TransportInvocationResult,
+  TransportOutcome,
 } from "@dyffr/contracts";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { parseVerbCommandCore } from "./flags.core";
-import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
+import { narrowJcsRecordCore } from "./jcs-record.core";
+import { invokeRpcVerb } from "./rpc.wire";
+import { newTraceIdAdapter, tryCatchAsyncAdapter } from "./stdio.adapter";
+import type { CaughtFailure, ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
 import {
   type SyncViewOptions,
   buildSyncCryptoProvider,
@@ -27,13 +28,7 @@ import {
 import { dispatchVerb } from "./verbs.wire";
 
 function buildViewOptions(sync: AxisFlags): SyncViewOptions {
-  return {
-    format: sync.format,
-    repairPrefix: sync.repair,
-    fields: sync.fields,
-    budget: sync.budget,
-    after: sync.after,
-  };
+  return { format: sync.format, repairPrefix: sync.repair, fields: sync.fields, budget: sync.budget, after: sync.after };
 }
 
 const strProp = (description: string): { readonly type: string; readonly description: string } => ({ type: "string", description });
@@ -58,16 +53,55 @@ function commandSpec(
 
 function commandSpecs(): readonly TransportCommandSpec[] {
   return [
-    commandSpec("query", "query", "query a registered view", { view: strProp("view id"), since: strProp("since token") }, ["view"]),
+    commandSpec(
+      "query",
+      "query",
+      "query a registered view",
+      { view: strProp("view id"), params: strProp("params JSON"), since: strProp("since token") },
+      ["view"],
+    ),
     commandSpec("inspect", "query", "inspect a single entity", { target: strProp("entity target") }, ["target"]),
-    commandSpec("emit", "mutate", "emit a signal to a target", { target: strProp("signal target"), payload: strProp("payload JSON") }, [
-      "target",
-      "payload",
-    ]),
-    commandSpec("status", "query", "read principal status", { caps: boolProp("include capabilities") }, []),
-    commandSpec("verify", "query", "verify worktree bundle", { fast: boolProp("fast verification") }, []),
-    commandSpec("apply", "mutate", "apply a staged bundle", { approve_id: strProp("approval id"), reject_id: strProp("reject id") }, []),
-    commandSpec("permit", "mutate", "permit subcommand", { sub: strProp("subcommand"), arg: strProp("subcommand argument") }, ["sub"]),
+    commandSpec(
+      "emit",
+      "mutate",
+      "emit a signal to a target",
+      {
+        target: strProp("signal target"),
+        payload: strProp("payload JSON"),
+        dedup_key: strProp("idempotency key"),
+        expected_epoch: strProp("epoch guard"),
+        wait: boolProp("wait for settle"),
+      },
+      ["target", "payload"],
+    ),
+    commandSpec(
+      "status",
+      "query",
+      "read principal status",
+      { caps: boolProp("include capabilities"), attention: boolProp("show attention"), slice: strProp("cell slice") },
+      [],
+    ),
+    commandSpec(
+      "verify",
+      "query",
+      "verify worktree bundle",
+      { fast: boolProp("fast verification"), contracts_only: boolProp("contracts only"), slice: strProp("cell slice") },
+      [],
+    ),
+    commandSpec(
+      "apply",
+      "mutate",
+      "apply a staged bundle",
+      { approve: strProp("approval id"), reject: strProp("reject id"), stage: boolProp("stage only") },
+      [],
+    ),
+    commandSpec(
+      "permit",
+      "mutate",
+      "permit subcommand",
+      { sub: strProp("subcommand"), arg: strProp("subcommand argument"), budget: strProp("turn budget") },
+      ["sub"],
+    ),
     commandSpec("data", "mutate", "data subcommand", { sub: strProp("subcommand"), arg: strProp("subcommand argument") }, ["sub"]),
   ];
 }
@@ -82,25 +116,18 @@ export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportAp
   };
 }
 
-async function invokeTransport(deps: CapcliTransportDeps, input: TransportInvocationInput): Promise<TransportInvocationResult> {
-  try {
-    const result = await runCommand(deps, input);
-    return okResult(result);
-  } catch (error) {
-    return mapError(error, input.traceId);
-  }
+function invokeTransport(deps: CapcliTransportDeps, input: TransportInvocationInput): Promise<TransportInvocationResult> {
+  return tryCatchAsyncAdapter(
+    async () => okResult(await runCommand(deps, input)),
+    (failure) => mapFailure(failure, input.traceId),
+  );
 }
 
-interface DecodedHeaders {
-  readonly ctx: SurfaceContext;
-  readonly permitToken: string | undefined;
-  readonly principal: string;
-}
+type DecodedHeaders = { readonly ctx: SurfaceContext; readonly permitToken: string | undefined; readonly principal: string };
 
 function decodeHeaders(deps: CapcliTransportDeps, input: TransportInvocationInput): DecodedHeaders {
   const headers = input.headers ?? {};
   const permitToken = headers["x-capcli-permit"] ?? input.authHeader?.replace(/^Bearer\s+/, "") ?? deps.permitToken;
-  const principal = permitToken !== undefined && permitToken.length > 0 ? "human" : "agent";
   const ctx: SurfaceContext = {
     workspaceDir: deps.workspaceDir,
     storePath: deps.store.dbPath,
@@ -108,7 +135,7 @@ function decodeHeaders(deps: CapcliTransportDeps, input: TransportInvocationInpu
     isTty: false,
     permitToken,
   };
-  return { ctx, permitToken, principal };
+  return { ctx, permitToken, principal: permitToken !== undefined && permitToken.length > 0 ? "human" : "agent" };
 }
 
 function rebuildArgv(input: TransportInvocationInput): readonly string[] {
@@ -131,39 +158,47 @@ function stringifyArg(value: JsonValue): string {
 }
 
 async function runCommand(deps: CapcliTransportDeps, input: TransportInvocationInput): Promise<VerbResult> {
-  const store = openEngineStore(deps.store.dbPath);
   const shell = decodeHeaders(deps, input);
   const parsed: ParsedCommand = parseVerbCommandCore(rebuildArgv(input));
+  if (deps.endpoint !== undefined) {
+    const remote = await invokeRpcVerb(deps.endpoint, { verb: parsed.verb, payload: input.args }, shell.permitToken);
+    return {
+      verb: parsed.verb,
+      stateModified: remote.state_modified,
+      data: narrowJcsRecordCore(remote.data),
+      nextCommand: "capcli status",
+    };
+  }
   if (input.command === "query" || input.command === "inspect")
-    return verbResultFor(input.command, await runQueryCycle(deps, store, input, shell));
+    return verbResultFor(input.command, await runQueryCycle(deps, input, shell));
   if (input.command === "emit" && input.sync.ifState !== undefined) await checkEmitPreFlight(input);
   return dispatchVerb(shell.ctx, parsed);
 }
 
 async function runQueryCycle(
   deps: CapcliTransportDeps,
-  store: EngineStoreHandle,
   input: TransportInvocationInput,
   shell: DecodedHeaders,
 ): Promise<{ readonly frameJson: string; readonly token: string | null }> {
   const syncDb = openSyncCacheDb(deps.syncDb);
-  const hmac = resolveDyffrHmac(deps.syncDb);
-  const crypto = buildSyncCryptoProvider(hmac);
+  const crypto = buildSyncCryptoProvider(resolveDyffrHmac(deps.syncDb));
   const viewId = typeof input.args["view"] === "string" ? input.args["view"] : "overview";
+  const meta = readRuntimeMeta(deps.store);
   const viewArg: SyncViewOptions = { ...buildViewOptions(input.sync) };
   const cycle = await runSyncReadCycle({
-    store,
+    store: deps.store,
+    workspaceDir: deps.workspaceDir,
     viewId,
-    scopeKey: "*",
+    scopeKey: input.headers?.["x-capcli-scope"] ?? "*",
     principal: shell.principal,
     crypto,
     syncDb,
-    readEpoch: 1,
-    activeBundleSha: "",
+    activeBundleSha: meta.active_bundle_sha ?? "",
     view: viewArg,
     sinceToken: input.sync.since,
     haveToken: input.sync.have,
   });
+  syncDb.close();
   return { frameJson: cycle.frame.json, token: cycle.frame.token };
 }
 
@@ -190,41 +225,21 @@ function okResult(result: VerbResult): TransportInvocationResult {
   };
 }
 
-function mapError(error: unknown, traceId: string): TransportInvocationResult {
-  if (error instanceof ViewSigError) return conflictResult(error, traceId);
-  if (isCasConflict(error)) return conflictResult(error, traceId);
-  if (isCapcliDomainError(error)) return domainErrorResult(error, traceId);
-  return genericErrorResult(error, traceId);
+function mapFailure(failure: CaughtFailure, traceId: string): TransportInvocationResult {
+  const id = traceId || newTraceIdAdapter();
+  if (failure.kind === "viewsig")
+    return { outcome: "CONFLICT", exitCode: 4, error: buildErrorPayload(failure.code, failure.message, id, true) };
+  if (failure.kind === "capcli") {
+    const error = buildErrorPayload(failure.diagnostic.code, failure.diagnostic.remedy, id, false);
+    return { outcome: outcomeForExit(failure.exitCode), exitCode: failure.exitCode, error };
+  }
+  return { outcome: "ERROR", exitCode: 1, error: buildErrorPayload("E_IO_UPSTREAM", failure.message, id, false) };
 }
 
-function isCasConflict(error: unknown): error is Error {
-  return error instanceof Error && error.message.includes("cas conflict");
-}
-
-function isCapcliDomainError(error: unknown): error is CapcliDomainError {
-  return error instanceof Error && "exitCode" in error && "diagnostic" in error;
-}
-
-function conflictResult(error: Error, traceId: string): TransportInvocationResult {
-  return { outcome: "CONFLICT", exitCode: 4, error: buildErrorPayload("CAS_CONFLICT", error.message, traceId, true) };
-}
-
-function domainErrorResult(error: CapcliDomainError, traceId: string): TransportInvocationResult {
-  const payload = buildErrorPayload(error.diagnostic.code, error.diagnostic.remedy, traceId, false);
-  return { outcome: outcomeForExit(error.exitCode), exitCode: error.exitCode, error: payload };
-}
-
-function genericErrorResult(error: unknown, traceId: string): TransportInvocationResult {
-  const message = error instanceof Error ? error.message : String(error);
-  return { outcome: "ERROR", exitCode: 1, error: buildErrorPayload("E_IO_UPSTREAM", message, traceId, false) };
-}
+const EXIT_OUTCOMES: Readonly<Record<number, TransportOutcome>> = { 0: "OK", 4: "CONFLICT", 5: "GATE_TIMEOUT", 6: "AMBIGUOUS_COMMIT" };
 
 function outcomeForExit(exitCode: ExitCode): TransportOutcome {
-  if (exitCode === 0) return "OK";
-  if (exitCode === 4) return "CONFLICT";
-  if (exitCode === 5) return "GATE_TIMEOUT";
-  if (exitCode === 6) return "AMBIGUOUS_COMMIT";
-  return "ERROR";
+  return EXIT_OUTCOMES[exitCode] ?? "ERROR";
 }
 
 function buildErrorPayload(code: string, message: string, traceId: string, retryable: boolean): TransportErrorPayload {

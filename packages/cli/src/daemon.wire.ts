@@ -9,7 +9,7 @@ import {
 } from "@capcli/engine";
 import type { ResourceSpec } from "@capcli/protocol";
 import { resolveRpcEndpoint, startDaemonRpcListener } from "./rpc.wire";
-import type { DaemonHandle, DaemonStartOptions, VerbResult } from "./surface.types";
+import type { DaemonHandle, DaemonStartOptions, RpcFrame, VerbResult } from "./surface.types";
 
 const EMPTY_RESOURCE: ResourceSpec = {
   id: "",
@@ -22,9 +22,13 @@ const EMPTY_RESOURCE: ResourceSpec = {
   vault_refs: [],
 };
 
-export async function runUpDaemon(store: EngineStoreHandle, opts: DaemonStartOptions): Promise<DaemonHandle> {
+export async function runUpDaemon(
+  store: EngineStoreHandle,
+  opts: DaemonStartOptions,
+  onRpcFrame?: (frame: RpcFrame) => Promise<VerbResult>,
+): Promise<DaemonHandle> {
   const rpcEndpoint = resolveRpcEndpoint(opts.env);
-  const rpc = await startDaemonRpcListener(store, opts.rpcAddr ?? ".capcli/public/capcli.sock", opts.rpcAddr);
+  const rpc = await startDaemonRpcListener(store, opts.rpcAddr ?? ".capcli/public/capcli.sock", opts.rpcAddr, onRpcFrame);
   const webhook = await startWebhookServer(store, opts.webhookAddr, [EMPTY_RESOURCE]);
   if (opts.mirrorUri !== undefined) await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, store.dbPath, opts.env);
   await runDispatchTick(store, ".capcli/public/bundles", 0);

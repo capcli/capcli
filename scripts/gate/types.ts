@@ -21,8 +21,8 @@ export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol
 export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
 export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set([
-  "packages/cli/src/channel.wire.ts",
-  "packages/sdk/src/runner.wire.ts",
+  "packages/cli/src/stdio.adapter.ts",
+  "packages/sdk/src/stdio.adapter.ts",
 ]);
 
 export const FORBIDDEN_PURE_GLOBALS: ReadonlySet<string> = new Set([
@@ -175,11 +175,15 @@ export function isForbiddenPkgDep(pkgKey: string, specifier: string): string | n
   return null;
 }
 
+export function isNoIoProductTarget(pkg: PackageContext | null, relPath: string): boolean {
+  return isPureCoreTarget(pkg, relPath) || (isProductSrc(relPath) && relPath.endsWith(".wire.ts"));
+}
+
 export function isPureCoreTarget(pkg: PackageContext | null, relPath: string): boolean {
   if (!isProductSrc(relPath)) return false;
   if (relPath.endsWith(".core.ts")) return true;
   if (pkg !== null && pkg.key === "@capcli/protocol") return true;
-  return pkg !== null && pkg.isPure === true && !relPath.endsWith(".wire.ts");
+  return pkg !== null && pkg.isPure === true && !relPath.endsWith(".wire.ts") && !relPath.endsWith(".adapter.ts");
 }
 
 export function isProductSrc(relPath: string): boolean {

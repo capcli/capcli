@@ -1,43 +1,60 @@
-import { type ResourceSpec, UnimplementedError } from "@capcli/protocol";
+import type { ResourceSpec } from "@capcli/protocol";
 import type { WebhookIngressInput, WebhookIngressResult, WebhookServerHandle } from "./driver.types";
+import { nowMsAdapter } from "./fs-vault.adapter";
+import { startBunWebhookServerAdapter } from "./http.adapter";
 import { validateWebhookScopeCore } from "./permit.core";
+import { readPrometheusSnapshotAdapter, recordWebhookSignalAdapter } from "./sqlite-ops.adapter";
 import type { EngineStoreHandle } from "./store.types";
 import {
+  assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
   extractWebhookFieldsCore,
   formatMetricsPrometheusCore,
-  handleWebhookIngressCore,
 } from "./webhook.core";
 
 export function handleWebhookIngress(
-  _store: EngineStoreHandle,
+  store: EngineStoreHandle,
   resource: ResourceSpec,
   input: WebhookIngressInput,
   secrets: readonly string[],
 ): WebhookIngressResult {
-  if (resource.webhook !== undefined) {
-    buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
-    const extracted = extractWebhookFieldsCore(input.rawBody, resource.webhook.scopeKey, resource.webhook.scopeKeyFrom);
-    validateWebhookScopeCore(extracted.scopeKey);
-  }
-  return handleWebhookIngressCore(resource, input, secrets);
+  if (resource.webhook === undefined) return { httpStatus: 400 };
+  const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
+  assertWebhookSignatureCore(
+    resource.webhook.scheme,
+    input.headers,
+    signedPayload,
+    secrets,
+    resource.webhook.toleranceSeconds,
+    input.nowMs,
+  );
+  const hook = resource.webhook;
+  const extracted = extractWebhookFieldsCore(input.rawBody, hook.scopeKey, hook.scopeKeyFrom, hook.partitionKeyFrom, hook.payloadMap);
+  return recordWebhookSignalAdapter(
+    store,
+    hook.target,
+    validateWebhookScopeCore(extracted.scopeKey),
+    extracted.partitionKey,
+    extracted.payload,
+  );
 }
 
-export function renderPrometheusMetrics(_store: EngineStoreHandle): string {
-  return formatMetricsPrometheusCore({
-    quarantined_cells: 0,
-    dlq_depth: 0,
-    ambiguous_io: 0,
-    wal_bytes: 0,
-    free_disk_pct: 100,
-    secret_leaks: 0,
-  });
+export function renderPrometheusMetrics(store: EngineStoreHandle): string {
+  return formatMetricsPrometheusCore(readPrometheusSnapshotAdapter(store));
 }
 
 export function startWebhookServer(
-  _store: EngineStoreHandle,
-  _addr: string,
-  _resources: readonly ResourceSpec[],
+  store: EngineStoreHandle,
+  addr: string,
+  resources: readonly ResourceSpec[],
 ): Promise<WebhookServerHandle> {
-  return Promise.reject(new UnimplementedError("webhook.startServer"));
+  const byId = new Map<string, ResourceSpec>(resources.map((r) => [r.id, r]));
+  return startBunWebhookServerAdapter(
+    addr,
+    (resourceId, input) => {
+      const resource = byId.get(resourceId);
+      return resource !== undefined ? handleWebhookIngress(store, resource, { ...input, nowMs: nowMsAdapter() }, []) : { httpStatus: 400 };
+    },
+    () => renderPrometheusMetrics(store),
+  );
 }

@@ -1,4 +1,4 @@
-import type { JcsObject, OutputFormat, Principal, RegistryViewColumn, RuntimeEnv, Taint } from "@capcli/protocol";
+import type { Diagnostic, ExitCode, JcsObject, OutputFormat, Principal, RegistryViewColumn, RuntimeEnv, Taint } from "@capcli/protocol";
 
 export type CapcliVerb = "init" | "status" | "inspect" | "query" | "emit" | "verify" | "apply" | "permit" | "data" | "up" | "down" | "mcp";
 
@@ -98,6 +98,11 @@ export interface SurfaceContext {
   readonly endpoint?: string | undefined;
   readonly permitToken?: string | undefined;
 }
+
+export type CaughtFailure =
+  | { readonly kind: "capcli"; readonly diagnostic: Diagnostic; readonly exitCode: ExitCode }
+  | { readonly kind: "viewsig"; readonly code: string; readonly message: string }
+  | { readonly kind: "other"; readonly message: string };
 
 export type PermitSubcommand = "list" | "inspect" | "grant" | "revoke" | "secret-set" | "secret-reload" | "approve";
 

@@ -8,6 +8,7 @@ import type {
   SignalPriority,
   Taint,
 } from "@capcli/protocol";
+import type { BlobRow, IoOutboxRow } from "./store.types";
 
 export interface ViewDefinition {
   readonly id: string;
@@ -199,4 +200,39 @@ export interface AppliedBundleInput {
   readonly registry_json: string;
   readonly contracts_dts: string;
   readonly artifacts_zst: Uint8Array;
+}
+
+export interface BlobRefInput {
+  readonly scopeKey: string;
+  readonly refKind: string;
+  readonly refId: string;
+}
+
+export interface BootPragmaSnapshot {
+  readonly journalMode: string;
+  readonly synchronous: number;
+  readonly userVersion: number;
+}
+
+export interface ScopedBlobRecord {
+  readonly blob: BlobRow;
+  readonly scopes: readonly string[];
+}
+
+export interface IoOutboxQuotaRecord {
+  readonly row: IoOutboxRow;
+  readonly minCount: number;
+  readonly monthCount: number;
+}
+
+export interface ReadonlyViewRows {
+  readonly items: readonly JcsObject[];
+  readonly readEpoch: number;
+  readonly staleSnapshot: boolean;
+}
+
+export interface HttpTransportResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
 }

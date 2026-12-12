@@ -1,5 +1,4 @@
 import { type DiagnosticCode, type IoReply, type JcsObject, type JcsValue, UnimplementedError } from "@capcli/protocol";
-import type { ReconcileIoInput } from "./driver.types";
 
 export function resolveIoTargetUrlCore(
   _baseUrl: string,
@@ -28,6 +27,6 @@ export function normalizeIoReplyCore(
   throw new UnimplementedError("io.normalizeReply");
 }
 
-export function reconcileAmbiguousIoCore(_input: ReconcileIoInput, _normalizedPayload: JcsValue): boolean {
-  throw new UnimplementedError("io.reconcileAmbiguous");
+export function assertIoRateQuotaCore(_minCount: number, _monthCount: number, _callsPerMin: number, _callsPerMonth: number): void {
+  throw new UnimplementedError("io.assertRateQuota");
 }

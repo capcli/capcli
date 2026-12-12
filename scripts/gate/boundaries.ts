@@ -12,14 +12,14 @@ import {
   type PackageContext,
   addNodeIssue,
   isForbiddenPkgDep,
+  isNoIoProductTarget,
   isPackageAsset,
   isProductSrc,
-  isPureCoreTarget,
 } from "./types";
 
-const RUNNER_WIRE_PATH = "packages/sdk/src/runner.wire.ts";
-const WIRE_FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set(["Bun", "Date", "crypto", "fetch"]);
-const WIRE_FORBIDDEN_IMPORTS: ReadonlySet<string> = new Set(["crypto", "fs", "node:crypto", "node:fs"]);
+const SDK_STDIO_ADAPTER_PATH = "packages/sdk/src/stdio.adapter.ts";
+const SDK_ADAPTER_FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set(["Date", "crypto", "fetch"]);
+const SDK_ADAPTER_FORBIDDEN_IMPORTS: ReadonlySet<string> = new Set(["crypto", "node:crypto"]);
 
 interface BoundaryCtx {
   sf: ts.SourceFile;
@@ -32,8 +32,12 @@ interface BoundaryCtx {
   issues: GateIssue[];
 }
 
-function isRunnerWire(relPath: string): boolean {
-  return relPath === RUNNER_WIRE_PATH;
+function ioViolationRule(relPath: string): string {
+  return relPath.endsWith(".wire.ts") ? "wire-zero-io" : "pure-core-zero-io";
+}
+
+function isSdkStdioAdapter(relPath: string): boolean {
+  return relPath === SDK_STDIO_ADAPTER_PATH;
 }
 
 export function resolvePackageContext(rootDir: string, filePath: string): PackageContext | null {
@@ -88,8 +92,8 @@ function validateLocalImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: str
     addEdge(ctx.edges, ctx.relPath, target);
     if (!typeOnly) addEdge(ctx.valueEdges, ctx.relPath, target);
     if (isPackageAsset(target)) {
-      if (!ctx.relPath.endsWith(".wire.ts"))
-        addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `asset import '${target}' allowed only from *.wire.ts`, ctx.issues);
+      if (!ctx.relPath.endsWith(".adapter.ts"))
+        addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `asset import '${target}' allowed only from *.adapter.ts`, ctx.issues);
       return;
     }
     if (ctx.inSrc && (!isProductSrc(target) || target.endsWith(".d.ts"))) {
@@ -137,15 +141,15 @@ function checkPkgExternalRule(ctx: BoundaryCtx, pkgKey: string, specNode: ts.Nod
 
 function validatePackageImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: string): void {
   if (ctx.pkg !== null && checkPkgExternalRule(ctx, ctx.pkg.key, specNode, specifier)) return;
-  if (isPureCoreTarget(ctx.pkg, ctx.relPath)) {
+  if (isNoIoProductTarget(ctx.pkg, ctx.relPath)) {
     const isNodeOrBun = specifier.startsWith("node:") || specifier === "bun" || specifier.startsWith("bun:");
     if (isNodeOrBun || FORBIDDEN_NODE_BARE.has(specifier)) {
-      addNodeIssue(ctx.sf, ctx.relPath, specNode, "pure-core-zero-io", `forbidden import '${specifier}' in pure core`, ctx.issues);
+      addNodeIssue(ctx.sf, ctx.relPath, specNode, ioViolationRule(ctx.relPath), `forbidden I/O import '${specifier}'`, ctx.issues);
       return;
     }
   }
-  if (isRunnerWire(ctx.relPath) && WIRE_FORBIDDEN_IMPORTS.has(specifier)) {
-    addNodeIssue(ctx.sf, ctx.relPath, specNode, "pure-core-zero-io", `forbidden import '${specifier}' in runner wire harness`, ctx.issues);
+  if (isSdkStdioAdapter(ctx.relPath) && SDK_ADAPTER_FORBIDDEN_IMPORTS.has(specifier)) {
+    addNodeIssue(ctx.sf, ctx.relPath, specNode, "pure-core-zero-io", `forbidden import '${specifier}' in sdk stdio adapter`, ctx.issues);
   }
   if (ctx.inSrc && NATIVE_REPLACED_NODE_IMPORTS.has(specifier)) {
     addNodeIssue(ctx.sf, ctx.relPath, specNode, "native-first", `use native Bun/Web API instead of '${specifier}'`, ctx.issues);
@@ -159,8 +163,8 @@ function validateSpecifier(ctx: BoundaryCtx, specNode: ts.Node, specifier: strin
 }
 
 function forbiddenGlobalSet(ctx: BoundaryCtx): ReadonlySet<string> | null {
-  if (isPureCoreTarget(ctx.pkg, ctx.relPath)) return FORBIDDEN_PURE_GLOBALS;
-  if (isRunnerWire(ctx.relPath)) return WIRE_FORBIDDEN_GLOBALS;
+  if (isNoIoProductTarget(ctx.pkg, ctx.relPath)) return FORBIDDEN_PURE_GLOBALS;
+  if (isSdkStdioAdapter(ctx.relPath)) return SDK_ADAPTER_FORBIDDEN_GLOBALS;
   return null;
 }
 
@@ -173,7 +177,7 @@ function checkGlobalIdentifier(ctx: BoundaryCtx, node: ts.Identifier, checker: t
   const pkg = ctx.pkg;
   const isLocal = pkg !== null && (decls?.some((d) => !relative(pkg.root, d.getSourceFile().fileName).startsWith("..")) ?? false);
   if (!isLocal) {
-    const rule = forbidden !== null ? "pure-core-zero-io" : "native-first";
+    const rule = forbidden !== null ? ioViolationRule(ctx.relPath) : "native-first";
     addNodeIssue(ctx.sf, ctx.relPath, node, rule, `forbidden global '${node.text}'`, ctx.issues);
   }
 }
@@ -184,16 +188,16 @@ function checkDynamicLoad(ctx: BoundaryCtx, node: ts.CallExpression): void {
   if (!isDynImport && !isReq) return;
   const arg = node.arguments[0];
   if (arg !== undefined && ts.isStringLiteral(arg)) validateSpecifier(ctx, arg, arg.text, false);
-  else if (isPureCoreTarget(ctx.pkg, ctx.relPath)) {
-    addNodeIssue(ctx.sf, ctx.relPath, node, "pure-core-zero-io", "dynamic import/require forbidden", ctx.issues);
+  else if (isNoIoProductTarget(ctx.pkg, ctx.relPath)) {
+    addNodeIssue(ctx.sf, ctx.relPath, node, ioViolationRule(ctx.relPath), "dynamic import/require forbidden", ctx.issues);
   }
 }
 
 function checkMathRandomInPure(ctx: BoundaryCtx, node: ts.Node): boolean {
   if (!ts.isPropertyAccessExpression(node) || !ts.isIdentifier(node.expression)) return false;
   if (node.expression.text !== "Math" || node.name.text !== "random") return false;
-  if (isPureCoreTarget(ctx.pkg, ctx.relPath) || isRunnerWire(ctx.relPath)) {
-    addNodeIssue(ctx.sf, ctx.relPath, node, "pure-core-zero-io", "Math.random forbidden in pure core", ctx.issues);
+  if (isNoIoProductTarget(ctx.pkg, ctx.relPath) || isSdkStdioAdapter(ctx.relPath)) {
+    addNodeIssue(ctx.sf, ctx.relPath, node, ioViolationRule(ctx.relPath), "Math.random forbidden", ctx.issues);
   }
   return true;
 }

@@ -1,26 +1,18 @@
-import { BANNED_FLAGS, type Principal } from "@capcli/protocol";
+import { BANNED_FLAGS, type Principal, createCapcliError } from "@capcli/protocol";
 import type { CapcliVerb, ParsedCommand, VerbCommandOptions } from "./surface.types";
-
-class FlagRejection extends Error {
-  public readonly code: string;
-
-  public constructor(message: string) {
-    super(message);
-    this.code = "E_BANNED_FLAG";
-  }
-}
 
 export function rejectBannedFlagsCore(argv: readonly string[]): void {
   for (const token of argv) {
-    if (isBannedFlag(token)) throw new FlagRejection(`banned flag ${token}`);
+    if (BANNED_FLAGS.some((banned) => banned === token)) throw createCapcliError("E_BANNED_FLAG", `banned flag ${token}`);
   }
 }
 
-function isBannedFlag(token: string): boolean {
-  for (const banned of BANNED_FLAGS) {
-    if (banned === token) return true;
-  }
-  return false;
+function isAgentHarnessVar(key: string, val: string | undefined): boolean {
+  return val !== undefined && val !== "" && (key.startsWith("CLAUDE_CODE_") || key.startsWith("CODEX_") || key === "CURSOR_AGENT");
+}
+
+function hasAgentHarnessEnv(envVars: Readonly<Record<string, string | undefined>>): boolean {
+  return Object.keys(envVars).some((key) => isAgentHarnessVar(key, envVars[key]));
 }
 
 export function resolveEffectiveTtyCore(
@@ -28,10 +20,10 @@ export function resolveEffectiveTtyCore(
   principal: Principal,
   envVars: Readonly<Record<string, string | undefined>>,
 ): boolean {
-  if (principal === "service") return false;
+  if (principal !== "human" || (envVars["CI"] !== undefined && envVars["CI"] !== "")) return false;
   const noColor = envVars["NO_COLOR"] !== undefined && envVars["NO_COLOR"] !== "";
   const dumbTerm = envVars["TERM"] === "dumb";
-  return isTty && !noColor && !dumbTerm;
+  return isTty && !noColor && !dumbTerm && !hasAgentHarnessEnv(envVars);
 }
 
 const VERBS: readonly CapcliVerb[] = [
@@ -53,17 +45,38 @@ const AXIS_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--field
 
 const HEADER_FLAGS: readonly string[] = ["--intent", "--corr", "--env", "--dry-run", "--confirm"];
 
-const BOOL_FLAGS: readonly string[] = ["--dry-run", "--confirm", "--quiet", "--no-color", "--help"];
+const BOOL_FLAGS: readonly string[] = [
+  "--dry-run",
+  "--confirm",
+  "--quiet",
+  "--no-color",
+  "--help",
+  "--seed",
+  "--refresh-surface",
+  "--fetch",
+  "--attention",
+  "--caps",
+  "--drift",
+  "--receipt",
+  "--watch",
+  "--fast",
+  "--contracts-only",
+  "--infer-rights",
+  "--no-surface",
+  "--stage",
+  "--wait",
+  "--drop-poison",
+];
 
 const OPTION_FLAG_MAP: Readonly<Record<string, string>> = {
-  "--slice-cell": "sliceCell",
+  "--slice": "sliceCell",
   "--seed": "seed",
   "--mirror": "mirror",
   "--refresh-surface": "refreshSurface",
   "--from-corr": "fromCorr",
   "--to-kind": "toKind",
   "--openapi": "openapi",
-  "--fetch-remote": "fetchRemote",
+  "--fetch": "fetchRemote",
   "--attention": "attention",
   "--caps": "caps",
   "--drift": "drift",
@@ -74,9 +87,9 @@ const OPTION_FLAG_MAP: Readonly<Record<string, string>> = {
   "--infer-rights": "inferRights",
   "--no-surface": "noSurface",
   "--bundle-out": "bundleOut",
-  "--stage-only": "stageOnly",
-  "--approve-id": "approveId",
-  "--reject-id": "rejectId",
+  "--stage": "stageOnly",
+  "--approve": "approveId",
+  "--reject": "rejectId",
   "--expected-epoch": "expectedEpoch",
   "--dedup-key": "dedupKey",
   "--wait": "wait",
@@ -84,7 +97,7 @@ const OPTION_FLAG_MAP: Readonly<Record<string, string>> = {
   "--target": "target",
   "--principal": "principal",
   "--taint": "taint",
-  "--turn-budget": "turnBudget",
+  "--budget": "turnBudget",
   "--webhook-resource": "webhookResource",
   "--note": "note",
   "--mime": "mime",
@@ -114,18 +127,14 @@ interface ShellAcc {
 
 const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], options: {}, headers: {}, permitToken: undefined };
 
-function readFlagValue(argv: readonly string[], idx: number): { readonly val: string; readonly step: number } {
+function readFlagValue(argv: readonly string[], idx: number, name: string): { readonly val: string; readonly step: number } {
   const token = argv[idx] ?? "";
   const eq = token.indexOf("=");
   if (eq !== -1) return { val: token.slice(eq + 1), step: 1 };
+  if (BOOL_FLAGS.includes(name)) return { val: "true", step: 1 };
   const next = argv[idx + 1];
   if (next === undefined || next.startsWith("--")) return { val: "", step: 1 };
   return { val: next, step: 2 };
-}
-
-function headerNameOf(flag: string): string {
-  const suffix = flag.slice(2);
-  return `x-capcli-${suffix.replaceAll("-", "_")}`;
 }
 
 function flagNameOf(token: string): string {
@@ -136,29 +145,38 @@ function flagNameOf(token: string): string {
 export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedShellArgs {
   const verb = resolveVerb(argv[0]);
   const acc = foldTokens(argv, verb, EMPTY_ACC);
+  const positional = normalizeSubcommandPositionals(verb, acc.positional);
   return {
-    passthroughArgv: normalizePassthrough(verb, acc.positional, acc.passthrough),
+    passthroughArgv: normalizePassthrough(verb, positional, acc.passthrough),
     permitToken: acc.permitToken,
     headers: acc.headers,
     verb,
-    positional: acc.positional,
+    positional,
     options: filterUndefinedOptions(acc.options),
   };
 }
 
-function foldTokens(argv: readonly string[], _verb: CapcliVerb, initial: ShellAcc): ShellAcc {
+function normalizeSubcommandPositionals(verb: CapcliVerb, raw: readonly string[]): readonly string[] {
+  const [p0, p1, ...rest] = raw;
+  if (verb === "permit" && p0 === "secret" && (p1 === "set" || p1 === "reload")) return [`secret-${p1}`, ...rest];
+  if (verb === "data" && p0 === "blob" && (p1 === "put" || p1 === "get")) return [`blob-${p1}`, ...rest];
+  return raw;
+}
+
+function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc): ShellAcc {
   let acc = initial;
   for (let idx = 1; idx < argv.length; ) {
     const token = argv[idx];
     if (token === undefined) break;
-    const { val, step } = readFlagValue(argv, idx);
-    acc = applyToken(token, flagNameOf(token), val, acc);
+    const name = flagNameOf(token);
+    const { val, step } = token.startsWith("--") ? readFlagValue(argv, idx, name) : { val: "", step: 1 };
+    acc = applyToken(verb, token, name, val, acc);
     idx += step;
   }
   return acc;
 }
 
-function applyToken(token: string, name: string, val: string, acc: ShellAcc): ShellAcc {
+function applyToken(verb: CapcliVerb, token: string, name: string, val: string, acc: ShellAcc): ShellAcc {
   if (!token.startsWith("--")) {
     return { ...acc, positional: [...acc.positional, token] };
   }
@@ -172,12 +190,12 @@ function applyToken(token: string, name: string, val: string, acc: ShellAcc): Sh
       headers: { ...acc.headers, "x-capcli-scope": val },
     };
   }
-  if (AXIS_FLAGS.includes(name)) {
+  if (AXIS_FLAGS.includes(name) && !(verb === "permit" && name === "--budget")) {
     return { ...acc, passthrough: [...acc.passthrough, val.length > 0 ? `${name}=${val}` : name] };
   }
   if (HEADER_FLAGS.includes(name)) {
     const value = BOOL_FLAGS.includes(name) && val.length === 0 ? "true" : val;
-    return { ...acc, headers: { ...acc.headers, [headerNameOf(name)]: value } };
+    return { ...acc, headers: { ...acc.headers, [`x-capcli-${name.slice(2).replaceAll("-", "_")}`]: value } };
   }
   return applyVerbFlag(name, val, acc);
 }
@@ -191,7 +209,7 @@ function applyVerbFlag(name: string, val: string, acc: ShellAcc): ShellAcc {
 
 function optionValue(optionKey: string, val: string, name: string): string | boolean | readonly string[] | number {
   if (optionKey === "ops" || optionKey === "rights") return val.split(",").filter((entry) => entry.length > 0);
-  if (BOOL_FLAGS.includes(name)) return true;
+  if (BOOL_FLAGS.includes(name)) return val !== "false";
   if (optionKey === "expectedEpoch" || optionKey === "turnBudget") {
     const parsed = Number(val);
     return Number.isFinite(parsed) ? parsed : val;
@@ -201,9 +219,7 @@ function optionValue(optionKey: string, val: string, name: string): string | boo
 
 function filterUndefinedOptions(raw: Readonly<Record<string, string | boolean | readonly string[] | number>>): VerbCommandOptions {
   const out: Record<string, string | boolean | readonly string[] | number> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    out[key] = value;
-  }
+  for (const [key, value] of Object.entries(raw)) out[key] = value;
   return out;
 }
 
@@ -228,6 +244,6 @@ export function parseVerbCommandCore(argv: readonly string[]): ParsedCommand {
 
 function resolveVerb(first: string | undefined): CapcliVerb {
   const found = VERBS.find((v) => v === first);
-  if (found === undefined) throw new FlagRejection(`unknown verb ${first ?? ""}`);
+  if (found === undefined) throw createCapcliError("E_BANNED_FLAG", `unknown verb ${first ?? ""}`);
   return found;
 }

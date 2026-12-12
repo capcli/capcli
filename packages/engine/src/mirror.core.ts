@@ -1,5 +1,5 @@
 import { UnimplementedError } from "@capcli/protocol";
-import type { LifecycleSweepResult, MirrorConfig, SnapshotBackupResult } from "./driver.types";
+import type { MirrorHead } from "./driver.types";
 
 export function buildMirrorHeadKeyCore(_prefix: string): string {
   throw new UnimplementedError("mirror.headKey");
@@ -22,14 +22,6 @@ export function signS3RequestCore(
   throw new UnimplementedError("mirror.signS3");
 }
 
-export function runLifecycleSweepCore(_nowMs: number, _journalArchiveDir: string | null): LifecycleSweepResult {
-  throw new UnimplementedError("lifecycle.sweep");
-}
-
-export function createBackupSnapshotCore(_destDir: string): SnapshotBackupResult {
-  throw new UnimplementedError("lifecycle.backup");
-}
-
-export function restoreFromSnapshotCore(_snapshotPath: string, _mirrorConfig?: MirrorConfig): void {
-  throw new UnimplementedError("lifecycle.restore");
+export function decodeMirrorHeadCore(_bytes: Uint8Array): MirrorHead {
+  throw new UnimplementedError("mirror.decodeHead");
 }

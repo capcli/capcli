@@ -1,18 +1,14 @@
-import type { SourceArchive } from "@capcli/governance";
+import type { SourceArchive, SourceArchiveEntry } from "@capcli/governance";
 import { type JcsValue, UnimplementedError } from "@capcli/protocol";
 
-export function resolveWorktreeEntriesCore(_worktreeDir: string, _sliceCell?: string): SourceArchive {
-  throw new UnimplementedError("archive.collectWorktree");
+export function normalizeWorktreeArchiveCore(_entries: readonly SourceArchiveEntry[], _sliceCell?: string): SourceArchive {
+  throw new UnimplementedError("archive.normalizeWorktree");
 }
 
-export function resolveClientPayloadInputCore(_rawArg: string, _worktreeDir: string): JcsValue {
-  throw new UnimplementedError("archive.resolvePayload");
+export function parseClientPayloadInputCore(_rawText: string): JcsValue {
+  throw new UnimplementedError("archive.parsePayload");
 }
 
-export function formatExportBundleManifestCore(_outDir: string, _bundleFiles: Readonly<Record<string, Uint8Array>>): void {
-  throw new UnimplementedError("archive.exportBundle");
-}
-
-export function writeClientOutputFileCore(_outPath: string, _bytes: Uint8Array): void {
-  throw new UnimplementedError("archive.writeOutputFile");
+export function validateBundleExportFilesCore(_bundleFiles: Readonly<Record<string, Uint8Array>>): readonly string[] {
+  throw new UnimplementedError("archive.validateBundleExport");
 }

@@ -1,14 +1,10 @@
-import { type Culprit, type Diagnostic, type DiagnosticCode, type TransitionPair, UnimplementedError } from "@capcli/protocol";
-
-export function createDiagnosticCore(
-  _code: DiagnosticCode,
-  _remedy: string,
-  _culprit?: Culprit,
-  _measured?: number,
-  _ceiling?: number,
-): Diagnostic {
-  throw new UnimplementedError("errors.createDiagnostic");
-}
+import {
+  type JcsValue,
+  type TransitionPair,
+  type TurnOutputEnvelope,
+  UnimplementedError,
+  type UpcastOutputEnvelope,
+} from "@capcli/protocol";
 
 export function assertTxnBudgetCore(_elapsedMs: number, _ceilingMs: number): void {
   throw new UnimplementedError("store.assertTxnBudget");
@@ -32,4 +28,16 @@ export function validateDeclaredTransitionsCore(
 
 export function validateWorkerEgressCore(_bytesLength: number, _ceilingBytes: number): void {
   throw new UnimplementedError("worker.validateEgress");
+}
+
+export function parseCellTargetCore(_cellTarget: string): { readonly cellType: string; readonly partitionKey: string } {
+  throw new UnimplementedError("store.parseCellTarget");
+}
+
+export function decodeTurnOutputCore(_parsed: JcsValue): TurnOutputEnvelope {
+  throw new UnimplementedError("worker.decodeTurnOutput");
+}
+
+export function decodeUpcastOutputCore(_parsed: JcsValue): UpcastOutputEnvelope {
+  throw new UnimplementedError("worker.decodeUpcastOutput");
 }

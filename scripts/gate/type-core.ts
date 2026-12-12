@@ -17,7 +17,7 @@ export function containsExplicitAnyOrUnknown(node: ts.Node): "any" | "unknown" |
 }
 
 export function isBoundaryValidatorFile(relPath: string): boolean {
-  if (relPath.endsWith(".wire.ts")) return true;
+  if (relPath.endsWith(".adapter.ts")) return true;
   const base = relPath.split("/").pop() ?? "";
   const lower = base.toLowerCase();
   return lower.includes("jcs") || lower.includes("json-schema") || lower.includes("jsonschema");

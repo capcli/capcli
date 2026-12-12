@@ -1,0 +1,93 @@
+import { type JcsObject, type JcsValue, type TurnOutputEnvelope, UnimplementedError, type WaitStatus } from "@capcli/protocol";
+import type {
+  AdmissionEmitInput,
+  AdmissionEmitResult,
+  DispatchCycleResult,
+  IoExecutionResult,
+  IoOutboxQuotaRecord,
+  LifecycleSweepResult,
+  PrometheusSnapshot,
+  ReadonlyViewRows,
+  ReconcileIoInput,
+  SnapshotBackupResult,
+  WebhookIngressResult,
+} from "./driver.types";
+import type { EngineStoreHandle, SignalRow } from "./store.types";
+
+export function insertAdmittedSignalAdapter(
+  _store: EngineStoreHandle,
+  _input: AdmissionEmitInput,
+  _idempotencyKey: string,
+): AdmissionEmitResult {
+  throw new UnimplementedError("sqlite.insertAdmittedSignal");
+}
+
+export function claimNextSignalsAdapter(_store: EngineStoreHandle, _bundleDir: string, _leaseUntil: number): readonly SignalRow[] {
+  throw new UnimplementedError("sqlite.claimSignals");
+}
+
+export function commitSignalTurnAdapter(_store: EngineStoreHandle, _signalId: string, _output: TurnOutputEnvelope): DispatchCycleResult {
+  throw new UnimplementedError("sqlite.commitSignalTurn");
+}
+
+export function reclaimExpiredLeasesAdapter(_store: EngineStoreHandle, _nowMs: number): number {
+  throw new UnimplementedError("sqlite.reclaimLeases");
+}
+
+export function replayDlqSignalAdapter(_store: EngineStoreHandle, _signalId: string, _dryRun: boolean): AdmissionEmitResult {
+  throw new UnimplementedError("sqlite.replayDlq");
+}
+
+export function cancelSignalAdapter(_store: EngineStoreHandle, _cancelKey: string, _scopeKey: string): number {
+  throw new UnimplementedError("sqlite.cancelSignal");
+}
+
+export function readWaitSignalStatusAdapter(_store: EngineStoreHandle, _corrId: string, _timeoutMs: number): Promise<WaitStatus> {
+  throw new UnimplementedError("sqlite.waitCorrSettled");
+}
+
+export function readIoOutboxItemAdapter(_store: EngineStoreHandle, _outboxId: string): IoOutboxQuotaRecord {
+  throw new UnimplementedError("sqlite.readIoOutbox");
+}
+
+export function markIoOutboxResultAdapter(_store: EngineStoreHandle, _outboxId: string, _result: IoExecutionResult): void {
+  throw new UnimplementedError("sqlite.markIoResult");
+}
+
+export function reconcileAmbiguousIoAdapter(_store: EngineStoreHandle, _input: ReconcileIoInput, _normalizedPayload: JcsValue): boolean {
+  throw new UnimplementedError("sqlite.reconcileIo");
+}
+
+export function executeReadonlyViewQueryAdapter(_store: EngineStoreHandle, _sql: string, _params: JcsObject): ReadonlyViewRows {
+  throw new UnimplementedError("sqlite.queryViewRo");
+}
+
+export function recordWebhookSignalAdapter(
+  _store: EngineStoreHandle,
+  _target: string,
+  _scopeKey: string,
+  _partitionKey: string | undefined,
+  _payload: JcsObject,
+): WebhookIngressResult {
+  throw new UnimplementedError("sqlite.recordWebhook");
+}
+
+export function readPrometheusSnapshotAdapter(_store: EngineStoreHandle): PrometheusSnapshot {
+  throw new UnimplementedError("sqlite.readMetrics");
+}
+
+export function runLifecycleSweepAdapter(
+  _store: EngineStoreHandle,
+  _nowMs: number,
+  _journalArchiveDir: string | null,
+): LifecycleSweepResult {
+  throw new UnimplementedError("sqlite.lifecycleSweep");
+}
+
+export function vacuumBackupAdapter(_store: EngineStoreHandle, _destDir: string): SnapshotBackupResult {
+  throw new UnimplementedError("sqlite.vacuumBackup");
+}
+
+export function restoreSnapshotFileAdapter(_dbPath: string, _snapshotPath: string): void {
+  throw new UnimplementedError("sqlite.restoreSnapshot");
+}

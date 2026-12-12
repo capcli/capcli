@@ -1,5 +1,5 @@
 import type { SystemLimits } from "./system.types";
-import type { Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types";
+import type { Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types";
 
 export class CapcliDomainError extends Error {
   public override readonly name: string;
@@ -12,6 +12,30 @@ export class CapcliDomainError extends Error {
     this.exitCode = exitCode;
     this.diagnostic = diagnostic;
   }
+}
+
+export function createDiagnostic(
+  code: DiagnosticCode,
+  remedy: string,
+  culprit: Culprit = "caller",
+  measured?: number,
+  ceiling?: number,
+  nextCommand?: string,
+): Diagnostic {
+  const [domain] = DIAGNOSTIC_META[code];
+  return { code, domain, culprit, remedy, measured, ceiling, next_command: nextCommand };
+}
+
+export function createCapcliError(
+  code: DiagnosticCode,
+  remedy: string,
+  culprit: Culprit = "caller",
+  measured?: number,
+  ceiling?: number,
+  nextCommand?: string,
+): CapcliDomainError {
+  const [, exitCode] = DIAGNOSTIC_META[code];
+  return new CapcliDomainError("CapcliDomainError", exitCode, createDiagnostic(code, remedy, culprit, measured, ceiling, nextCommand));
 }
 
 export class UnimplementedError extends Error {

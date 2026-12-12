@@ -13,7 +13,7 @@ export type {
   InferObjectShape,
   MessageUpcastBuilder,
   MessageUpcastStep,
-  PrefetchFnCarrier,
+  PrefetchFn,
   PrefetchMap,
   ResourceBuilder,
   ResourceOpInput,
@@ -24,6 +24,7 @@ export type {
 } from "./builder.types";
 export {
   assertStrictJcs,
+  canonicalizeEnvelope,
   canonicalizeJcs,
   cell,
   deriveTurnUuid,
@@ -34,4 +35,4 @@ export {
   scenario,
   sha256Hex,
 } from "./dsl.wire";
-export { runCellTurn, runUpcastTurn, runWorkerProcess } from "./runner.wire";
+export { runCellTurn, runUpcastTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire";

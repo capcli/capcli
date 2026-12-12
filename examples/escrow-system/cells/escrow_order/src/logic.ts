@@ -1,17 +1,18 @@
+import type { Effect } from "@capcli/protocol";
 import { computePlatformSplits } from "../../../lib/escrow_math";
 
 export interface SplitEntry {
   merchant_id: string;
   share_cents: number;
   fee_bps: number;
-  settled_at?: number;
+  settled_at?: number | undefined;
 }
 
 export interface EscrowDetails {
   psp_intent_id: string;
   currency: "USD";
   gross_cents: number;
-  splits: SplitEntry[];
+  splits: readonly SplitEntry[];
   receipt_blob: string | null;
 }
 
@@ -103,12 +104,17 @@ export function failedEscrowState(state: EscrowOrderState): EscrowOrderState {
 export interface CaptureCommitCtx {
   readonly ts: number;
   readonly partitionKey: string;
-  mutate(next: EscrowOrderState): unknown;
-  send(target: "ledger.commit", payload: { order_id: string; settled_cents: number }): unknown;
-  send(target: "topic.escrow_event", payload: { account_id: string; kind: string }): unknown;
+  mutate(next: EscrowOrderState): Effect;
+  send(target: "ledger.commit", payload: { order_id: string; settled_cents: number }): Effect;
+  send(target: "topic.escrow_event", payload: { account_id: string; kind: string }): Effect;
 }
 
-export function captureCommitEffects(ctx: CaptureCommitCtx, state: EscrowOrderState, escrow: EscrowDetails, kind: string) {
+export function captureCommitEffects(
+  ctx: CaptureCommitCtx,
+  state: EscrowOrderState,
+  escrow: EscrowDetails,
+  kind: string,
+): readonly Effect[] {
   return [
     ctx.mutate(withCapturedSplits(state, escrow, ctx.ts)),
     ctx.send("ledger.commit", { order_id: ctx.partitionKey, settled_cents: escrow.gross_cents }),

@@ -1,5 +1,5 @@
-import { type SignalPrecondition, UnimplementedError, type ViewFenceSpec } from "@capcli/protocol";
-import type { AdmissionEmitInput, AdmissionEmitResult } from "./driver.types";
+import { type SignalPrecondition, type TurnInputEnvelope, UnimplementedError, type ViewFenceSpec } from "@capcli/protocol";
+import type { SignalRow } from "./store.types";
 
 export function evaluateAdmissionFenceCore(
   _precondition: SignalPrecondition | null,
@@ -19,18 +19,14 @@ export function evaluatePreTurnFenceCore(
   throw new UnimplementedError("fence.evaluatePreTurn");
 }
 
-export function admitSignalCore(_input: AdmissionEmitInput, _idempotencyKey: string): AdmissionEmitResult {
-  throw new UnimplementedError("dispatch.admitSignal");
+export function computeLeaseExpiryCore(_nowMs: number, _leaseTtlMs: number): number {
+  throw new UnimplementedError("dispatch.computeLeaseExpiry");
 }
 
-export function reclaimExpiredLeasesCore(_nowMs: number): number {
-  throw new UnimplementedError("dispatch.reclaimLeases");
+export function assertCellTurnBudgetCore(_attempts: number, _maxAttempts: number): void {
+  throw new UnimplementedError("dispatch.assertTurnBudget");
 }
 
-export function replayDlqSignalCore(_signalId: string, _dryRun: boolean): AdmissionEmitResult {
-  throw new UnimplementedError("dispatch.replayDlq");
-}
-
-export function cancelSignalCore(_cancelKey: string, _scopeKey: string): number {
-  throw new UnimplementedError("dispatch.cancelSignal");
+export function buildTurnInputCore(_signal: SignalRow, _nowMs: number): TurnInputEnvelope {
+  throw new UnimplementedError("dispatch.buildTurnInput");
 }

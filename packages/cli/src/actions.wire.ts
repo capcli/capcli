@@ -15,21 +15,22 @@ import {
   resolveVaultSecrets,
   restoreFromSnapshot,
   revokePermit,
+  waitCorrSettled,
 } from "@capcli/engine";
 import { type StagedBundleArtifact, applyBundleCutover, listPendingApplies, resolvePendingApply } from "@capcli/governance";
-import { UnimplementedError, type VaultRef } from "@capcli/protocol";
+import { type VaultRef, createCapcliError } from "@capcli/protocol";
 import { resolveClientPayloadInput } from "./archive.wire";
 import type { DataSubcommand, PermitSubcommand, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 
 const EMPTY_SCHEMA = { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} } as const;
 
-export function runEmitVerb(
+export async function runEmitVerb(
   store: EngineStoreHandle,
   target: string,
   rawPayload: string,
   ctx: SurfaceContext,
   opts: VerbCommandOptions,
-): VerbResult {
+): Promise<VerbResult> {
   if (opts.replayDlq !== undefined) {
     const replayed = replayDlqSignal(store, opts.replayDlq, Boolean(opts.dryRun));
     return {
@@ -47,13 +48,15 @@ export function runEmitVerb(
     payload,
     schema: EMPTY_SCHEMA,
     permitId: opts.permit ?? "perm_cli",
-    signalId: opts.corrId ?? "sig_cli",
+    signalId: "sig_cli",
+    corrId: opts.corrId,
     taint: "clean",
     scopeKey,
     dedupKey: opts.dedupKey,
     precondition,
     auditMetaJson: opts.intent,
   });
+  if (opts.wait) await waitCorrSettled(store, emitted.corr_id, 10_000);
   return {
     verb: "emit",
     stateModified: emitted.state_modified,
@@ -71,21 +74,21 @@ export async function runApplyVerb(
     return {
       verb: "apply",
       stateModified: true,
-      data: { approved: resolvePendingApply(store, opts.approveId, "approve").id },
+      data: { outcome: (await resolvePendingApply(store, opts.approveId, "approve", ".capcli/private/snapshots")).outcome },
       nextCommand: "capcli status",
     };
   if (opts.rejectId !== undefined)
     return {
       verb: "apply",
       stateModified: false,
-      data: { rejected: resolvePendingApply(store, opts.rejectId, "reject").id },
+      data: { outcome: (await resolvePendingApply(store, opts.rejectId, "reject", ".capcli/private/snapshots")).outcome },
       nextCommand: "capcli status",
     };
-  if (stagedBundle === null) return Promise.reject(new UnimplementedError("apply.missingStagedBundle"));
+  if (stagedBundle === null) throw createCapcliError("E_NEEDS_INPUT", "run capcli verify before capcli apply");
   listPendingApplies(store);
   readAppliedBundle(store, stagedBundle.bundle_sha256);
   const applyOpts = { env: opts.env ?? "dev", principal: opts.principal ?? "human", proposedBy: "cli", stageOnly: opts.stageOnly };
-  const res = applyBundleCutover(store, stagedBundle, null, applyOpts, ".capcli/private/snapshots");
+  const res = await applyBundleCutover(store, stagedBundle, null, applyOpts, ".capcli/private/snapshots");
   return {
     verb: "apply",
     stateModified: res.outcome === "applied",

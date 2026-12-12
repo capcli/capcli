@@ -6,17 +6,21 @@ import {
   type DiagnosticCode,
   type ExitCode,
   type RuntimeEnv,
+  createDiagnostic,
 } from "@capcli/protocol";
 import type { AppliedBundleInput, CellRepairResult } from "./driver.types";
-import { buildCellIndexDdlCore, createDiagnosticCore } from "./errors.core";
+import { buildCellIndexDdlCore, parseCellTargetCore } from "./errors.core";
+import { extractBundleZstAdapter } from "./fs-vault.adapter";
 import {
-  assertEnvMatchCore,
-  commitAppliedBundleCore,
-  readAppliedBundleCore,
-  readRuntimeMetaCore,
-  repairQuarantinedCellCore,
-  validateStorePathCore,
-} from "./store.core";
+  commitAppliedBundleAdapter,
+  execSqliteDdlAdapter,
+  openSqliteDbAdapter,
+  readAppliedBundleAdapter,
+  readBootPragmasAdapter,
+  readRuntimeMetaAdapter,
+  repairQuarantinedCellAdapter,
+} from "./sqlite-store.adapter";
+import { assertBootPragmaCore, assertEnvMatchCore, assertSafeDbPathCore, buildCoreSchemaDdlCore } from "./store.core";
 import type { BundleRow, EngineStoreHandle, RuntimeMetaRow } from "./store.types";
 
 export class EngineError extends CapcliDomainError {
@@ -25,39 +29,52 @@ export class EngineError extends CapcliDomainError {
   }
 }
 
-export function createEngineError(code: DiagnosticCode, remedy: string, culprit?: Culprit): EngineError {
-  const diag = createDiagnosticCore(code, remedy, culprit);
-  return new EngineError(DIAGNOSTIC_META[code][1], diag);
+export function createEngineError(code: DiagnosticCode, remedy: string, culprit: Culprit = "engine"): EngineError {
+  return new EngineError(DIAGNOSTIC_META[code][1], createDiagnostic(code, remedy, culprit));
 }
 
 export function openEngineStore(dbPath: string): EngineStoreHandle {
-  return validateStorePathCore(dbPath);
+  const safePath = assertSafeDbPathCore(dbPath);
+  const handle = openSqliteDbAdapter(safePath);
+  const pragmas = readBootPragmasAdapter(handle);
+  assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, 1);
+  execSqliteDdlAdapter(handle, buildCoreSchemaDdlCore());
+  return handle;
 }
 
 export function reconcileCellIndexes(
-  _store: EngineStoreHandle,
+  store: EngineStoreHandle,
   cellId: string,
   indexes: readonly (string | readonly string[])[],
 ): readonly string[] {
-  return buildCellIndexDdlCore(cellId, indexes);
+  const statements = buildCellIndexDdlCore(cellId, indexes);
+  execSqliteDdlAdapter(store, statements);
+  return statements;
 }
 
-export function repairQuarantinedCell(_store: EngineStoreHandle, cellTarget: string, dropPoison: boolean): CellRepairResult {
-  return repairQuarantinedCellCore(cellTarget, dropPoison);
+export function repairQuarantinedCell(store: EngineStoreHandle, cellTarget: string, dropPoison: boolean): CellRepairResult {
+  const parsed = parseCellTargetCore(cellTarget);
+  return repairQuarantinedCellAdapter(store, parsed.cellType, parsed.partitionKey, dropPoison);
 }
 
-export function readRuntimeMeta(_store: EngineStoreHandle): RuntimeMetaRow {
-  return readRuntimeMetaCore();
+export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {
+  return readRuntimeMetaAdapter(store);
 }
 
-export function assertEnvMatch(_store: EngineStoreHandle, requestedEnv: RuntimeEnv): void {
-  assertEnvMatchCore(requestedEnv);
+export function assertEnvMatch(store: EngineStoreHandle, requestedEnv: RuntimeEnv): void {
+  readRuntimeMetaAdapter(store);
+  assertEnvMatchCore(requestedEnv, requestedEnv);
 }
 
-export function readAppliedBundle(_store: EngineStoreHandle, bundleSha: string): BundleRow | null {
-  return readAppliedBundleCore(bundleSha);
+export function readAppliedBundle(store: EngineStoreHandle, bundleSha: string): BundleRow | null {
+  return readAppliedBundleAdapter(store, bundleSha);
 }
 
-export function commitAppliedBundle(_store: EngineStoreHandle, bundle: AppliedBundleInput, writeSeqDelta?: number): void {
-  commitAppliedBundleCore(bundle, writeSeqDelta);
+export function commitAppliedBundle(store: EngineStoreHandle, bundle: AppliedBundleInput, writeSeqDelta = 1): void {
+  commitAppliedBundleAdapter(store, bundle, writeSeqDelta);
+}
+
+export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: string, destDir: string): string {
+  const bundle = readAppliedBundleAdapter(store, bundleSha);
+  return extractBundleZstAdapter(bundle?.artifacts_zst ?? new Uint8Array(), destDir);
 }
