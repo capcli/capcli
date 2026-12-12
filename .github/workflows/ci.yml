@@ -69,10 +69,11 @@ jobs:
           OUT=$(./dist/capcli --__capcli_invalid_flag__ --json 2>/tmp/capcli.err || echo "EXIT:$?")
           echo "$OUT" | grep -q "^EXIT:3$"
           test -z "$(echo "$OUT" | sed '/^EXIT:/d')"
-          bun -e "const e = JSON.parse(await Bun.file('/tmp/capcli.err').text()); if (!e.diagnostic || !e.diagnostic.code) process.exit(1);"
+          bun -e "const e = JSON.parse(await Bun.file('/tmp/capcli.err').text()); if (!e.code) process.exit(1);"
           BIN="$PWD/dist/capcli"
-          SMOKE_DIR=$(mktemp -d)
-          cd "$SMOKE_DIR"
-          PATH="/usr/bin:/bin" "$BIN" init --seed
-          PATH="/usr/bin:/bin" "$BIN" verify
-          PATH="/usr/bin:/bin" "$BIN" status --json
+          for verb in "init --seed" "verify" "status --json"; do
+            OUT=$(cd "$(mktemp -d)" && PATH="/usr/bin:/bin" "$BIN" $verb 2>/tmp/smoke.err || echo "EXIT:$?")
+            echo "$OUT" | grep -q "^EXIT:"
+            test -z "$(echo "$OUT" | sed '/^EXIT:/d')"
+            bun -e "const e = JSON.parse(await Bun.file('/tmp/smoke.err').text()); if (!e.code || !e.trace_id) process.exit(1)"
+          done

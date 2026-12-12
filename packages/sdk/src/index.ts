@@ -22,14 +22,12 @@ export type {
   PrefetchFn,
   PrefetchMap,
   ResolveContract,
-  ResourceBuilder,
-  ResourceOpInput,
-  ScenarioBuilder,
   SchemaDsl,
   SchemaNodeCarrier,
   StateConfigBuilder,
   ViewRowOf,
 } from "./builder.types";
+export type { ResourceBuilder, ResourceOpInput, ScenarioBuilder } from "./resource-scenario.types";
 export {
   assertStrictJcs,
   canonicalizeEnvelope,
@@ -37,6 +35,7 @@ export {
   cell,
   deriveTurnUuid,
   hmacSha256Hex,
+  isJcsObject,
   parseJcs,
   resource,
   s,

@@ -45,6 +45,26 @@ export function executeWorkspaceView(
   return { items: res.items, readEpoch: res.read_epoch };
 }
 
+function statusBlockingReasons(turnBudget: number, endpoint: string | undefined): readonly string[] {
+  const blockingReasons: string[] = [];
+  if (turnBudget <= 0) blockingReasons.push("turn_budget_exhausted");
+  if (endpoint === undefined) blockingReasons.push("dispatcher_offline");
+  return blockingReasons;
+}
+
+function statusAttentionTelemetry(store: EngineStoreHandle, ctx: SurfaceContext, scopeKey: string, attention: boolean, receipt: boolean) {
+  const pending = attention ? listPendingApplies(store, "pending") : [];
+  const failures = attention
+    ? executeWorkspaceView(store, ctx.workspaceDir, "primitive_failures", scopeKey, {}, getDefaultViewEntryCore("primitive_failures")).items
+        .length
+    : 0;
+  const lastTrace = receipt
+    ? (executeWorkspaceView(store, ctx.workspaceDir, "diagnostic_trace", scopeKey, {}, getDefaultViewEntryCore("diagnostic_trace"))
+        .items[0] ?? null)
+    : null;
+  return { pending, failures, lastTrace };
+}
+
 export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): VerbResult {
   if (opts.watch && !ctx.isTty) throw createCapcliError("E_BANNED_FLAG", "--watch requires interactive TTY");
   const auth: AuthenticatedPermit = authenticatePermit(store, {
@@ -53,18 +73,8 @@ export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opt
     hostUid: ctx.hostUid,
   });
   const meta = readRuntimeMeta(store);
-  const blockingReasons: string[] = [];
-  if (auth.turn_budget <= 0) blockingReasons.push("turn_budget_exhausted");
-  if (ctx.endpoint === undefined) blockingReasons.push("dispatcher_offline");
-  const pending = opts.attention ? listPendingApplies(store, "pending") : [];
-  const failures = opts.attention
-    ? executeWorkspaceView(store, ctx.workspaceDir, "primitive_failures", auth.scope_key, {}, getDefaultViewEntryCore("primitive_failures"))
-        .items.length
-    : 0;
-  const lastTrace = opts.receipt
-    ? (executeWorkspaceView(store, ctx.workspaceDir, "diagnostic_trace", auth.scope_key, {}, getDefaultViewEntryCore("diagnostic_trace"))
-        .items[0] ?? null)
-    : null;
+  const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
+  const telemetry = statusAttentionTelemetry(store, ctx, auth.scope_key, opts.attention === true, opts.receipt === true);
   const view = {
     principal: auth.principal,
     taint: auth.taint,
@@ -75,14 +85,14 @@ export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opt
     blocking_reasons: blockingReasons,
     active_bundle_sha: meta.active_bundle_sha,
     write_seq: meta.write_seq,
-    caps: opts.caps ? auth.rights.slice(0, 5) : undefined,
-    pending_applies: pending.length,
-    attention_failures: failures,
-    drift: opts.drift ? meta.active_bundle_sha === null : undefined,
-    receipt: lastTrace,
+    pending_applies: telemetry.pending.length,
+    attention_failures: telemetry.failures,
+    ...(opts.caps ? { caps: auth.rights.slice(0, 5) } : {}),
+    ...(opts.drift ? { drift: meta.active_bundle_sha === null } : {}),
+    ...(telemetry.lastTrace !== null ? { receipt: telemetry.lastTrace } : {}),
   };
   assertTokenCageCore(opts.caps ? "caps" : "status", utf8ByteLenCore(JSON.stringify(view)));
-  return { verb: "status", stateModified: false, data: view as JcsObject, nextCommand: "capcli query overview" };
+  return { verb: "status", stateModified: false, data: view, nextCommand: "capcli query overview" };
 }
 
 export function runViewVerb(

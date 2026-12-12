@@ -6,24 +6,16 @@ import type {
   CellTurnHandlerArgs,
   CellViewSlot,
   EffectLike,
-  HttpMethod,
-  HttpTransportSpec,
   InferSchema,
-  IoDeliveryMode,
   IoReply,
   JcsObject,
   JcsValue,
   OnMaxAttempts,
-  OpenApiLockSpec,
-  ResourceSpec,
-  ScenarioHarness,
-  ScenarioSpec,
   SchemaDef,
   SchemaNode,
   Taint,
   TransitionPair,
   UpcastStepFn,
-  WebhookSpec,
 } from "@capcli/protocol";
 
 export interface CapcliContractAugmentation {
@@ -236,27 +228,4 @@ export interface CellBuilder<
   ) => CellBuilder<TMode, TState, TMsgs, TViews, Taint>;
   readonly fixtures: (fn: (f: FixtureFactory) => readonly CellFixtureTurn[]) => CellBuilder<TMode, TState, TMsgs, TViews, TTaint>;
   readonly build: () => BuiltCellModule;
-}
-
-export interface ResourceOpInput {
-  readonly method: HttpMethod;
-  readonly path: string;
-  readonly delivery: IoDeliveryMode;
-  readonly idempotencyHeader?: string | undefined;
-  readonly req: SchemaNodeCarrier;
-  readonly res: SchemaNodeCarrier;
-  readonly simMock?: JcsValue | undefined;
-}
-
-export interface ResourceBuilder {
-  readonly http: (spec: HttpTransportSpec) => ResourceBuilder;
-  readonly openapiLock: (spec: OpenApiLockSpec) => ResourceBuilder;
-  readonly operations: (ops: Readonly<Record<string, ResourceOpInput>>) => ResourceBuilder;
-  readonly webhook: (spec: WebhookSpec) => ResourceBuilder;
-  readonly build: () => ResourceSpec;
-}
-
-export interface ScenarioBuilder {
-  readonly scope: (scopeKey: string) => ScenarioBuilder;
-  readonly run: (fn: (t: ScenarioHarness) => void) => ScenarioSpec;
 }

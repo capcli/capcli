@@ -1,5 +1,5 @@
 import { type Taint, UnimplementedError } from "@capcli/protocol";
-import type { AuthenticatedPermit, PermitAuthContext } from "./driver.types";
+import type { AuthenticatedPermit, PermitAuthContext } from "./permit.types";
 import type { PermitRow } from "./store.types";
 
 export function matchPermitRightCore(_grantedRights: readonly string[], _requiredRight: string): boolean {

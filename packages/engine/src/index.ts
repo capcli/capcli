@@ -5,7 +5,6 @@ export type {
   AdmissionContext,
   AdmissionEmitResult,
   AppliedBundleInput,
-  AuthenticatedPermit,
   BlobRefInput,
   CellRepairResult,
   ClaimedTurnContext,
@@ -14,10 +13,6 @@ export type {
   LifecycleSweepResult,
   MirrorConfig,
   MirrorHead,
-  PermitAuthContext,
-  PermitGrantInput,
-  PermitGrantResult,
-  PermitSummary,
   PrometheusSnapshot,
   ReconcileIoInput,
   S3GetObjectResult,
@@ -30,6 +25,7 @@ export type {
   WebhookIngressResult,
   WebhookServerHandle,
 } from "./driver.types";
+export type { AuthenticatedPermit, PermitAuthContext, PermitGrantInput, PermitGrantResult, PermitSummary } from "./permit.types";
 export { executeIoOutboxItem, reconcileAmbiguousIo } from "./io.wire";
 export {
   createBackupSnapshot,

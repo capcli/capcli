@@ -1,8 +1,16 @@
-import type { JcsValue } from "@capcli/protocol";
-import type { CellBuilder, EmptyViews, ResourceBuilder, ScenarioBuilder, SchemaDsl } from "./builder.types";
+import type { JcsObject, JcsValue } from "@capcli/protocol";
+import type { CellBuilder, EmptyViews, SchemaDsl } from "./builder.types";
 import { createCellBuilderCore } from "./cell.core";
 import { deriveTurnUuidCore, hmacSha256HexCore, sha256HexCore } from "./hmac.core";
-import { assertStrictJcsCore, canonicalizeEnvelopeCore, canonicalizeJcsCore, parseJcsCore, toJcsValueCore } from "./jcs.core";
+import {
+  assertStrictJcsCore,
+  canonicalizeEnvelopeCore,
+  canonicalizeJcsCore,
+  isJcsObjectValueCore,
+  parseJcsCore,
+  toJcsValueCore,
+} from "./jcs.core";
+import type { ResourceBuilder, ScenarioBuilder } from "./resource-scenario.types";
 import { createResourceBuilderCore } from "./resource.core";
 import { createScenarioBuilderCore } from "./scenario.core";
 import { createSchemaCompositeCore, createSchemaNodeCore } from "./schema.core";
@@ -64,4 +72,8 @@ export function deriveTurnUuid(permitId: string, signalId: string, opSeq: number
 
 export function toJcsValue(value: JcsValue | object): JcsValue {
   return toJcsValueCore(value);
+}
+
+export function isJcsObject(value: JcsValue | undefined | null): value is JcsObject {
+  return isJcsObjectValueCore(value);
 }

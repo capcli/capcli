@@ -4,7 +4,7 @@ export type JcsValue = JcsPrimitive | readonly JcsValue[] | { readonly [key: str
 
 export type JcsObject = { readonly [key: string]: JcsValue };
 
-export type ExitCode = 0 | 1 | 4 | 5 | 6;
+export type ExitCode = 0 | 1 | 3 | 4 | 5 | 6;
 
 export type DiagnosticDomain = "policy" | "verify" | "store" | "worker" | "io" | "surface" | "apply";
 

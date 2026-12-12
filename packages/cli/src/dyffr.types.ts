@@ -68,9 +68,9 @@ export interface DyffrHmacConfig {
 }
 
 export interface SyncViewOptions {
-  readonly fields?: readonly string[] | undefined;
-  readonly budget?: number | undefined;
   readonly after?: string | undefined;
+  readonly budget?: number | undefined;
+  readonly fields?: readonly string[] | undefined;
   readonly format?: "compact" | "json" | "human" | undefined;
   readonly repairPrefix?: string | undefined;
 }

@@ -23,6 +23,7 @@ export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".
 export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set([
   "packages/cli/src/stdio.adapter.ts",
   "packages/sdk/src/stdio.adapter.ts",
+  "packages/dyffr-cli/src/cli.adapter.ts",
 ]);
 
 export const FORBIDDEN_PURE_GLOBALS: ReadonlySet<string> = new Set([

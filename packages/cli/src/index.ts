@@ -22,5 +22,6 @@ export type {
 } from "./surface.types";
 export { runDownDaemon, runUpDaemon } from "./daemon.wire";
 export { dispatchVerb } from "./verbs.wire";
-export { runApplyVerb, runDataVerb, runEmitVerb, runPermitVerb } from "./actions.wire";
+export { runApplyVerb, runEmitVerb } from "./actions.wire";
+export { runDataVerb, runPermitVerb } from "./permit-data.wire";
 export { runStatusVerb, runViewVerb } from "./views.wire";

@@ -1,16 +1,17 @@
 import { type EngineStoreHandle, openEngineStore } from "@capcli/engine";
-import { type Diagnostic, type ScenarioHarness, UnimplementedError } from "@capcli/protocol";
+import type { Diagnostic, ScenarioHarness } from "@capcli/protocol";
+import { createScenarioHarnessCore } from "./scenario-run.core";
 import { nowMsGovAdapter } from "./verify.adapter";
 import type { ExtractedBundleArtifacts } from "./verify.types";
 
 function createScenarioHarness(
-  _store: EngineStoreHandle,
-  _stagingDir: string,
-  _artifacts: ExtractedBundleArtifacts,
-  _scopeKey: string,
-  _startMs: number,
+  store: EngineStoreHandle,
+  stagingDir: string,
+  artifacts: ExtractedBundleArtifacts,
+  scopeKey: string,
+  startMs: number,
 ): ScenarioHarness {
-  throw new UnimplementedError("governance.createScenarioHarness");
+  return createScenarioHarnessCore(store, stagingDir, artifacts, scopeKey, startMs);
 }
 
 export async function runBundleScenarios(

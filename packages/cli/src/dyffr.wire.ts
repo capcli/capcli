@@ -1,20 +1,13 @@
 import { authenticatePermit, readAppliedBundle, readRuntimeMeta } from "@capcli/engine";
-import { CapcliDomainError, UnimplementedError } from "@capcli/protocol";
+
 import { parseJcs } from "@capcli/sdk";
-import {
-  type JsonObject,
-  type TransportApp,
-  type TransportInvocationInput,
-  type TransportInvocationResult,
-  ViewSigError,
-} from "@dyffr/contracts";
+import type { JsonObject, TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
 import {
   assertJcsObjectCore,
   buildParsedCommandFromTransportCore,
   buildQueryParamsCore,
   buildSyncViewOptionsCore,
-  buildTransportCommandsCore,
   buildTransportOkResultCore,
   mapTransportFailureCore,
 } from "./dyffr.core";
@@ -22,11 +15,12 @@ import type { CapcliTransportDeps } from "./dyffr.types";
 import { resolveEffectiveTtyCore } from "./flags.core";
 import { formatControlResultCore, pickJsonFieldCore } from "./format.core";
 import { writeBinaryFileAdapter } from "./fs.adapter";
-import { newTraceIdAdapter, readEnvMapAdapter, stringWidthAdapter } from "./stdio.adapter";
-import type { CapcliVerb, CaughtFailure, SurfaceContext, VerbResult } from "./surface.types";
+import { newTraceIdAdapter, readEnvMapAdapter, stringWidthAdapter, toCaughtFailureAdapter } from "./stdio.adapter";
+import type { CapcliVerb, SurfaceContext, VerbDispatcher, VerbResult } from "./surface.types";
 import { extractRegistryViewEntryCore, resolveIfStateViewMetaCore } from "./sync-cache.core";
 import { buildSyncCryptoProvider, checkEmitIfState, openSyncCacheDb, resolveDyffrHmac, runSyncReadCycle } from "./sync-cache.wire";
-import { dispatchVerb } from "./verbs.wire";
+import { buildTransportCommandsCore } from "./transport-commands.core";
+import { rejectUnimplementedCore } from "./unimplemented.core";
 
 const TRANSPORT_VERBS: Readonly<Record<string, CapcliVerb>> = {
   query: "query",
@@ -39,25 +33,23 @@ const TRANSPORT_VERBS: Readonly<Record<string, CapcliVerb>> = {
   data: "data",
 };
 
-export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp {
+export function createCapcliTransportApp(deps: CapcliTransportDeps, dispatchVerb: VerbDispatcher): TransportApp {
   return {
     name: "capcli",
     version: 1,
     capabilities: { baseline: true, merkle: true, wal: false, gate: false },
     commands: buildTransportCommandsCore(),
-    invoke: (input) => invokeTransport(deps, input),
+    invoke: (input) => invokeTransport(deps, dispatchVerb, input),
   };
 }
 
-function toCaughtFailure(error: unknown): CaughtFailure {
-  if (error instanceof CapcliDomainError) return { kind: "capcli", diagnostic: error.diagnostic, exitCode: error.exitCode };
-  if (error instanceof ViewSigError) return { kind: "viewsig", code: error.code, message: error.message };
-  return { kind: "other", message: error instanceof Error ? error.message : String(error) };
-}
-
-async function invokeTransport(deps: CapcliTransportDeps, input: TransportInvocationInput): Promise<TransportInvocationResult> {
+async function invokeTransport(
+  deps: CapcliTransportDeps,
+  dispatchVerb: VerbDispatcher,
+  input: TransportInvocationInput,
+): Promise<TransportInvocationResult> {
   try {
-    const res = await runCommand(deps, input);
+    const res = await runCommand(deps, dispatchVerb, input);
     const pickPath = input.headers?.["x-capcli-pick"];
     const outFile = input.headers?.["x-capcli-out"];
     const picked = pickPath !== undefined ? { ...res, data: { picked: pickJsonFieldCore(res.data, pickPath) } } : res;
@@ -68,7 +60,7 @@ async function invokeTransport(deps: CapcliTransportDeps, input: TransportInvoca
     }
     return buildTransportOkResultCore(picked, rendered);
   } catch (error) {
-    return mapTransportFailureCore(toCaughtFailure(error), input.traceId || newTraceIdAdapter());
+    return mapTransportFailureCore(toCaughtFailureAdapter(error), input.traceId || newTraceIdAdapter());
   }
 }
 
@@ -87,9 +79,9 @@ function buildTransportContext(deps: CapcliTransportDeps, input: TransportInvoca
   };
 }
 
-async function runCommand(deps: CapcliTransportDeps, input: TransportInvocationInput): Promise<VerbResult> {
+async function runCommand(deps: CapcliTransportDeps, dispatchVerb: VerbDispatcher, input: TransportInvocationInput): Promise<VerbResult> {
   const verb = TRANSPORT_VERBS[input.command];
-  if (verb === undefined) throw new UnimplementedError(`transport.command(${input.command})`);
+  if (verb === undefined) return rejectUnimplementedCore(`transport.command(${input.command})`);
   const authToken = input.headers?.["x-capcli-permit"] ?? input.authHeader?.replace(/^Bearer\s+/, "") ?? deps.permitToken;
   const auth = authenticatePermit(deps.store, { bearerToken: authToken, peerUid: deps.peerUid, hostUid: deps.hostUid });
   const effectiveTty = resolveEffectiveTtyCore(deps.isTty, auth.principal, readEnvMapAdapter());

@@ -1,4 +1,5 @@
 import { type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
+import { isJcsObject } from "@capcli/sdk";
 import type { VerbResult } from "./surface.types";
 
 export function utf8ByteLenCore(text: string): number {
@@ -9,8 +10,8 @@ export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined)
   if (pickPath === undefined || pickPath.length === 0) return data;
   let cur: JcsValue = data;
   for (const seg of pickPath.split(".")) {
-    if (cur === null || typeof cur !== "object" || Array.isArray(cur)) return null;
-    cur = (cur as JcsObject)[seg] ?? null;
+    if (!isJcsObject(cur)) return null;
+    cur = cur[seg] ?? null;
   }
   return cur;
 }
@@ -41,10 +42,6 @@ export function formatControlResultCore(result: VerbResult, isTty: boolean, meas
   return `${body}\n${footer}`;
 }
 
-export function formatFailureFooterCore(code: string, remedy: string, pathSpan?: string): string {
-  const spanPart = pathSpan !== undefined && pathSpan.length > 0 ? ` path="${pathSpan}"` : "";
-  return `! err=${code}${spanPart} remedy="${remedy}"`;
-}
 export function assertTokenCageCore(kind: "status" | "caps" | "leaf" | "json", utf8Bytes: number): void {
   const tokenCount = Math.ceil(utf8Bytes / 4);
   switch (kind) {

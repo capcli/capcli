@@ -1,139 +1,16 @@
 import { BANNED_FLAGS, type Principal, createCapcliError } from "@capcli/protocol";
-import type { CapcliVerb, ExtractedShellArgs, ParsedCommand, ScaffoldTargetKind } from "./surface.types";
-
-const VERBS: readonly CapcliVerb[] = [
-  "init",
-  "status",
-  "inspect",
-  "query",
-  "emit",
-  "verify",
-  "apply",
-  "permit",
-  "data",
-  "up",
-  "down",
-  "mcp",
-];
-const AXIS_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
-const HEADER_FLAGS: readonly string[] = [
-  "--intent",
-  "--corr",
-  "--env",
-  "--dry-run",
-  "--confirm",
-  "--pick",
-  "--out",
-  "--quiet",
-  "--no-color",
-];
-const SCAFFOLD_TO_FLAGS: Readonly<Record<string, ScaffoldTargetKind>> = {
-  "--to-cell": "cell",
-  "--to-scenario": "scenario",
-  "--to-fixture": "fixture",
-  "--to-mock": "mock",
-};
-const BOOL_FLAGS: readonly string[] = [
-  "--recovery",
-  "--dry-run",
-  "--confirm",
-  "--quiet",
-  "--no-color",
-  "--help",
-  "--seed",
-  "--refresh-surface",
-  "--fetch",
-  "--attention",
-  "--caps",
-  "--drift",
-  "--receipt",
-  "--watch",
-  "--fast",
-  "--contracts-only",
-  "--infer-rights",
-  "--no-surface",
-  "--stage",
-  "--wait",
-  "--drop-poison",
-  "--to-cell",
-  "--to-scenario",
-  "--to-fixture",
-  "--to-mock",
-];
-const OPTION_FLAG_MAP: Readonly<Record<string, string>> = {
-  "--env": "env",
-  "--intent": "intent",
-  "--corr": "corrId",
-  "--pick": "pick",
-  "--out": "out",
-  "--dry-run": "dryRun",
-  "--confirm": "confirm",
-  "--quiet": "quiet",
-  "--no-color": "noColor",
-  "--help": "help",
-  "--recovery": "recovery",
-  "--webhook-addr": "webhookAddr",
-  "--rpc-addr": "rpcAddr",
-  "--slice": "sliceCell",
-  "--seed": "seed",
-  "--mirror": "mirror",
-  "--refresh-surface": "refreshSurface",
-  "--from-corr": "fromCorr",
-  "--openapi": "openapi",
-  "--fetch": "fetchRemote",
-  "--attention": "attention",
-  "--caps": "caps",
-  "--drift": "drift",
-  "--receipt": "receipt",
-  "--watch": "watch",
-  "--fast": "fast",
-  "--contracts-only": "contractsOnly",
-  "--infer-rights": "inferRights",
-  "--no-surface": "noSurface",
-  "--bundle-out": "bundleOut",
-  "--stage": "stageOnly",
-  "--approve": "approveId",
-  "--reject": "rejectId",
-  "--expected-epoch": "expectedEpoch",
-  "--dedup-key": "dedupKey",
-  "--wait": "wait",
-  "--replay-dlq": "replayDlq",
-  "--target": "target",
-  "--principal": "principal",
-  "--taint": "taint",
-  "--budget": "turnBudget",
-  "--webhook-resource": "webhookResource",
-  "--note": "note",
-  "--mime": "mime",
-  "--drop-poison": "dropPoison",
-  "--resolution": "resolution",
-  "--payload-json": "payloadJson",
-  "--ops": "ops",
-  "--rights": "rights",
-  "--infer-from-probe": "inferFromProbe",
-};
-const POSITIONAL_KEYS: Readonly<Record<CapcliVerb, readonly [string, string]>> = {
-  init: ["target", "arg"],
-  status: ["target", "arg"],
-  inspect: ["target", "arg"],
-  query: ["view", "params"],
-  emit: ["target", "payload"],
-  verify: ["target", "arg"],
-  apply: ["target", "arg"],
-  permit: ["sub", "arg"],
-  data: ["sub", "arg"],
-  up: ["target", "arg"],
-  down: ["target", "arg"],
-  mcp: ["target", "arg"],
-};
-interface ShellAcc {
-  readonly passthrough: readonly string[];
-  readonly positional: readonly string[];
-  readonly options: Readonly<Record<string, string | boolean | readonly string[] | number>>;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly permitToken: string | undefined;
-}
-const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], options: {}, headers: {}, permitToken: undefined };
+import {
+  AXIS_FLAGS,
+  BOOL_FLAGS,
+  EMPTY_ACC,
+  HEADER_FLAGS,
+  OPTION_FLAG_MAP,
+  POSITIONAL_KEYS,
+  SCAFFOLD_TO_FLAGS,
+  type ShellAcc,
+  VERBS,
+} from "./flags-tables.types";
+import type { CapcliVerb, ExtractedShellArgs, ParsedCommand } from "./surface.types";
 
 export function rejectBannedFlagsCore(argv: readonly string[]): void {
   for (const token of argv) {

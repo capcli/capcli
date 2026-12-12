@@ -1,19 +1,23 @@
-import { type JcsObject, type JcsValue, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { type JcsObject, type JcsValue, createCapcliError } from "@capcli/protocol";
 import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
+import { isJcsObject } from "@capcli/sdk";
 import type {
   FrameKind,
   JsonObject,
   TransportApp,
   TransportErrorPayload,
   TransportExitCode,
+  TransportFramePayload,
   TransportInvocationInput,
   TransportInvocationOutcome,
   TransportInvocationResult,
 } from "@dyffr/contracts";
-import { assertJcsObjectCore, buildTransportCommandsCore, decodeTransportInputCore } from "./dyffr.core";
+import { assertJcsObjectCore, decodeTransportInputCore } from "./dyffr.core";
 import { invokeRpcSocketAdapter, startRpcSocketServerAdapter } from "./rpc.adapter";
 import { readEnvVarAdapter } from "./stdio.adapter";
 import type { RpcServerHandle } from "./surface.types";
+import { buildTransportCommandsCore } from "./transport-commands.core";
+import { rejectUnimplementedCore } from "./unimplemented.core";
 
 interface RpcRemoteResult {
   readonly state_modified: boolean;
@@ -31,56 +35,66 @@ export async function invokeRpcControlVerb(
   payload: JcsObject,
   permitToken?: string,
 ): Promise<RpcRemoteResult> {
-  if (endpoint.startsWith("ssh://")) throw new UnimplementedError("rpc.sshTransport");
+  if (endpoint.startsWith("ssh://")) rejectUnimplementedCore("rpc.sshTransport");
   const encoded = canonicalizeJcs({ kind: "control", verb, payload, permit_token: permitToken ?? null });
   const record = assertJcsObjectCore(parseJcs(await invokeRpcSocketAdapter(endpoint, encoded)));
   return { state_modified: record["state_modified"] === true, data: record["data"] ?? {} };
 }
 
-function toTransportError(val: JcsValue | undefined): TransportErrorPayload | undefined {
-  if (typeof val !== "object" || val === null || Array.isArray(val)) return undefined;
-  const rec = val as JcsObject;
+function isTransportOutcome(value: JcsValue | undefined): value is TransportInvocationOutcome {
+  return (
+    value === "OK" ||
+    value === "CONFLICT" ||
+    value === "GATE_TIMEOUT" ||
+    value === "AMBIGUOUS_COMMIT" ||
+    value === "NEEDS_INPUT" ||
+    value === "ERROR"
+  );
+}
+
+function isTransportExitCode(value: JcsValue | undefined): value is TransportExitCode {
+  return value === 0 || value === 1 || value === 4 || value === 5 || value === 6;
+}
+
+function isFrameKind(value: JcsValue | undefined): value is FrameKind {
+  return value === "plan" || value === "unchanged" || value === "delta" || value === "snapshot";
+}
+
+function isRenderEntity(value: JcsValue): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toTransportError(val: JcsValue | null): TransportErrorPayload | undefined {
+  if (!isJcsObject(val)) return undefined;
   return {
-    code: typeof rec["code"] === "string" ? rec["code"] : "E_IO_UPSTREAM",
-    retryable: rec["retryable"] === true,
-    trace_id: typeof rec["trace_id"] === "string" ? rec["trace_id"] : "",
-    hint: typeof rec["hint"] === "string" ? rec["hint"] : "",
+    code: typeof val["code"] === "string" ? val["code"] : "E_IO_UPSTREAM",
+    retryable: val["retryable"] === true,
+    trace_id: typeof val["trace_id"] === "string" ? val["trace_id"] : "",
+    hint: typeof val["hint"] === "string" ? val["hint"] : "",
+  };
+}
+
+function toTransportFrame(frameRaw: JcsValue | null): TransportFramePayload | undefined {
+  if (!isJcsObject(frameRaw)) return undefined;
+  return {
+    kind: isFrameKind(frameRaw["kind"]) ? frameRaw["kind"] : "snapshot",
+    token: typeof frameRaw["token"] === "string" ? frameRaw["token"] : null,
+    text: typeof frameRaw["text"] === "string" ? frameRaw["text"] : "",
+    json: typeof frameRaw["json"] === "string" ? frameRaw["json"] : "{}",
   };
 }
 
 function toTransportResult(raw: string): TransportInvocationResult {
   const obj = assertJcsObjectCore(parseJcs(raw));
-  if (
-    obj["outcome"] !== "OK" &&
-    obj["outcome"] !== "CONFLICT" &&
-    obj["outcome"] !== "GATE_TIMEOUT" &&
-    obj["outcome"] !== "AMBIGUOUS_COMMIT" &&
-    obj["outcome"] !== "ERROR"
-  ) {
-    throw createCapcliError("E_IO_UPSTREAM", "invalid RPC transport response");
-  }
+  if (!isTransportOutcome(obj["outcome"])) throw createCapcliError("E_IO_UPSTREAM", "invalid RPC transport response");
   const entitiesRaw = obj["renderEntities"];
-  const renderEntities: readonly JsonObject[] | undefined = Array.isArray(entitiesRaw)
-    ? (entitiesRaw as readonly JcsValue[]).filter((e): e is JsonObject => typeof e === "object" && e !== null && !Array.isArray(e))
-    : undefined;
-  const codeRaw = obj["exitCode"];
-  const exitCode = codeRaw === 4 || codeRaw === 5 || codeRaw === 6 || codeRaw === 0 ? (codeRaw as TransportExitCode) : 1;
-  const frameRaw = obj["frame"];
-  const frameRec = typeof frameRaw === "object" && frameRaw !== null && !Array.isArray(frameRaw) ? (frameRaw as JcsObject) : undefined;
+  const renderEntities: readonly JsonObject[] | undefined = Array.isArray(entitiesRaw) ? entitiesRaw.filter(isRenderEntity) : undefined;
   return {
-    outcome: obj["outcome"] as TransportInvocationOutcome,
-    exitCode,
-    error: toTransportError(obj["error"]),
+    outcome: obj["outcome"],
+    exitCode: isTransportExitCode(obj["exitCode"]) ? obj["exitCode"] : 1,
+    error: toTransportError(obj["error"] ?? null),
     renderEntities,
-    frame:
-      frameRec === undefined
-        ? undefined
-        : {
-            kind: frameRec["kind"] === "unchanged" || frameRec["kind"] === "delta" ? (frameRec["kind"] as FrameKind) : "snapshot",
-            token: typeof frameRec["token"] === "string" ? frameRec["token"] : null,
-            text: typeof frameRec["text"] === "string" ? frameRec["text"] : "",
-            json: typeof frameRec["json"] === "string" ? frameRec["json"] : "{}",
-          },
+    frame: toTransportFrame(obj["frame"] ?? null),
   };
 }
 
@@ -91,7 +105,7 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
     capabilities: { baseline: true, merkle: true, wal: false, gate: false },
     commands: buildTransportCommandsCore(),
     invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
-      if (endpoint.startsWith("ssh://")) throw new UnimplementedError("rpc.sshTransport");
+      if (endpoint.startsWith("ssh://")) rejectUnimplementedCore("rpc.sshTransport");
       const line = JSON.stringify({
         kind: "transport",
         input: {

@@ -51,11 +51,14 @@ export class UnimplementedError extends Error {
 
 export const EXIT_CODES = {
   OK: 0,
+  USAGE: 3,
   ERROR: 1,
   CONFLICT: 4,
   GATE_OR_LEAK: 5,
   PARKED: 6,
 } as const;
+
+export const DIAGNOSTIC_CODE_SECRET_LEAK: DiagnosticCode = "E_SECRET_LEAK";
 
 export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>> = {
   E_PERMIT_INVALID: ["policy", 1],

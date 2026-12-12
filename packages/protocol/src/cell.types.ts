@@ -106,15 +106,16 @@ export interface CellIoOperationShape {
   readonly res: JcsValue;
 }
 
+type CellSendMapDefault = Readonly<Record<string, JcsValue>>;
+type CellIoMapDefault = Readonly<Record<string, Readonly<Record<string, CellIoOperationShape>>>>;
+
 export interface CellContext<
   TMode extends CellMode = "partitioned",
   TState = JcsValue,
   TSelfMsg extends string = string,
   TTaint extends Taint = Taint,
-  TSendMap extends Readonly<Record<string, JcsValue>> = Readonly<Record<string, JcsValue>>,
-  TIoMap extends Readonly<Record<string, Readonly<Record<string, CellIoOperationShape>>>> = Readonly<
-    Record<string, Readonly<Record<string, CellIoOperationShape>>>
-  >,
+  TSendMap extends CellSendMapDefault = CellSendMapDefault,
+  TIoMap extends CellIoMapDefault = CellIoMapDefault,
 > {
   readonly ts: number;
   readonly scopeKey: string;
@@ -178,10 +179,8 @@ export interface CellTurnHandlerArgs<
   TViews extends Readonly<Record<string, CellViewSlot>> = Readonly<Record<string, never>>,
   TSelfMsg extends string = string,
   TTaint extends Taint = Taint,
-  TSendMap extends Readonly<Record<string, JcsValue>> = Readonly<Record<string, JcsValue>>,
-  TIoMap extends Readonly<Record<string, Readonly<Record<string, CellIoOperationShape>>>> = Readonly<
-    Record<string, Readonly<Record<string, CellIoOperationShape>>>
-  >,
+  TSendMap extends CellSendMapDefault = CellSendMapDefault,
+  TIoMap extends CellIoMapDefault = CellIoMapDefault,
 > {
   readonly state: TMode extends "stateless" ? null : TState | null;
   readonly payload: TPayload;

@@ -1,6 +1,5 @@
 import {
   type EngineStoreHandle,
-  createBackupSnapshot,
   executeViewQuery,
   openEngineStore,
   readAppliedBundle,
@@ -8,45 +7,22 @@ import {
   runColdCellWorker,
   runColdUpcastWorker,
 } from "@capcli/engine";
-import {
-  CapcliDomainError,
-  FROZEN_LIMITS,
-  type RegistryJson,
-  type RegistryViewEntry,
-  type SchemaNode,
-  createCapcliError,
-} from "@capcli/protocol";
+import { FROZEN_LIMITS, type RegistryJson, type RegistryViewEntry, type SchemaNode, createCapcliError } from "@capcli/protocol";
 import { canonicalizeEnvelope, parseJcs } from "@capcli/sdk";
-import { buildBundleMetadata, stageArchiveToDir } from "./bundle.wire";
 import { checkRefReachabilityCore, detectNearDuplicateCellsCore, parseRegistryJsonCore } from "./contracts.core";
 import { checkGoldenDiffCore } from "./diff.core";
-import { validateResourceSpecCore } from "./openapi.core";
 import { runBundleScenarios } from "./scenario-run.wire";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
 import { typecheckBundleSources, verifyCellAstAndCeilings, verifyLibCeilings } from "./ts-host.wire";
-import {
-  cleanupStagingDirAdapter,
-  extractStagedArtifactsAdapter,
-  materializeBundleDirAdapter,
-  nowMsGovAdapter,
-  readSnapshotPendingRowsAdapter,
-  writeWorktreeContractsDtsAdapter,
-} from "./verify.adapter";
-import { assembleVerifyReportCore, buildFixturePrefetchedViewsCore, checkSafeRetireCore } from "./verify.core";
-import type {
-  ExtractedBundleArtifacts,
-  SourceArchive,
-  StagedBundleArtifact,
-  VerifyOptions,
-  VerifyReport,
-  VerifyStageResult,
-} from "./verify.types";
+import { nowMsGovAdapter, readSnapshotPendingRowsAdapter } from "./verify.adapter";
+import { buildFixturePrefetchedViewsCore, checkSafeRetireCore } from "./verify.core";
+import type { ExtractedBundleArtifacts, StagedBundleArtifact, VerifyOptions, VerifyStageResult } from "./verify.types";
 
 export function verifyViewSql(viewId: string, sqlText: string, stateSchemas: Readonly<Record<string, SchemaNode>>): RegistryViewEntry {
   return parseAndProveViewSqlCore(viewId, sqlText, stateSchemas);
 }
 
-function runCompileStage(
+export function runCompileStage(
   stagingDir: string,
   artifacts: ExtractedBundleArtifacts,
   options: VerifyOptions,
@@ -80,7 +56,7 @@ function buildStateSchemas(artifacts: ExtractedBundleArtifacts): Record<string, 
   return out;
 }
 
-function runViewsStage(snapStore: EngineStoreHandle | null, artifacts: ExtractedBundleArtifacts): VerifyStageResult {
+export function runViewsStage(snapStore: EngineStoreHandle | null, artifacts: ExtractedBundleArtifacts): VerifyStageResult {
   const start = nowMsGovAdapter();
   const stateSchemas = buildStateSchemas(artifacts);
   for (const [viewId, viewSpec] of Object.entries(artifacts.views)) {
@@ -103,7 +79,7 @@ function runViewsStage(snapStore: EngineStoreHandle | null, artifacts: Extracted
   return { stage: "views", ok: true, duration_ms: nowMsGovAdapter() - start, diagnostics: [] };
 }
 
-async function runDeterminismStage(stagingDir: string, artifacts: ExtractedBundleArtifacts): Promise<VerifyStageResult> {
+export async function runDeterminismStage(stagingDir: string, artifacts: ExtractedBundleArtifacts): Promise<VerifyStageResult> {
   const start = nowMsGovAdapter();
   for (const cellEntry of Object.values(artifacts.cellModules)) {
     const mod = cellEntry.module;
@@ -162,7 +138,7 @@ async function runDeterminismStage(stagingDir: string, artifacts: ExtractedBundl
   return { stage: "determinism", ok: true, duration_ms: nowMsGovAdapter() - start, diagnostics: [] };
 }
 
-async function runSnapshotAndTailStages(
+export async function runSnapshotAndTailStages(
   store: EngineStoreHandle,
   stagingDir: string,
   snapPath: string,
@@ -209,61 +185,4 @@ async function runSnapshotAndTailStages(
   const goldDiags = checkGoldenDiffCore(prevRegistry, staged.registry);
   const goldStage: VerifyStageResult = { stage: "surface_golden", ok: goldDiags.length === 0, duration_ms: 0, diagnostics: goldDiags };
   return [snapStage, scenStage, goldStage];
-}
-
-async function executeFullVerify(
-  store: EngineStoreHandle,
-  stagingDir: string,
-  staged: StagedBundleArtifact,
-  artifacts: ExtractedBundleArtifacts,
-  compileStage: VerifyStageResult,
-  inferredRights: Readonly<Record<string, readonly string[]>> | undefined,
-): Promise<VerifyReport> {
-  const detStage = await runDeterminismStage(stagingDir, artifacts);
-  const resStart = nowMsGovAdapter();
-  for (const res of Object.values(artifacts.resources)) validateResourceSpecCore(res);
-  const resStage: VerifyStageResult = { stage: "resources", ok: true, duration_ms: nowMsGovAdapter() - resStart, diagnostics: [] };
-  const snap = createBackupSnapshot(store, stagingDir);
-  const snapStore = openEngineStore(snap.filePath);
-  let viewStage: VerifyStageResult;
-  try {
-    viewStage = runViewsStage(snapStore, artifacts);
-  } catch (err) {
-    const diag = err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_VIEW", String(err), "cell").diagnostic;
-    viewStage = { stage: "views", ok: false, duration_ms: 0, diagnostics: [diag] };
-  } finally {
-    snapStore.close();
-  }
-  const tailStages = await runSnapshotAndTailStages(store, stagingDir, snap.filePath, staged, artifacts);
-  return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
-}
-
-export async function verifySystemArchive(store: EngineStoreHandle, archive: SourceArchive, options: VerifyOptions): Promise<VerifyReport> {
-  const stagingDir = stageArchiveToDir(archive);
-  try {
-    const artifacts = extractStagedArtifactsAdapter(stagingDir, options.sliceCell);
-    const compiled = runCompileStage(stagingDir, artifacts, options);
-    const viewEntries: Record<string, RegistryViewEntry> = {};
-    for (const [viewId, viewSpec] of Object.entries(artifacts.views)) viewEntries[viewId] = viewSpec.entry;
-    const staged = buildBundleMetadata(
-      archive,
-      stagingDir,
-      artifacts.registryCells,
-      viewEntries,
-      artifacts.resources,
-      artifacts.cellJsFiles,
-      artifacts.vaultRefs,
-    );
-    const inferred = options.inferRights ? compiled.inferredRights : undefined;
-    if (options.contractsOnly) {
-      if (options.worktreeDir !== undefined) writeWorktreeContractsDtsAdapter(options.worktreeDir, staged.contracts_dts);
-      return assembleVerifyReportCore(staged, [compiled.stage], inferred);
-    }
-    if (options.fast) return assembleVerifyReportCore(staged, [compiled.stage, runViewsStage(null, artifacts)], inferred);
-    const report = await executeFullVerify(store, stagingDir, staged, artifacts, compiled.stage, inferred);
-    if (report.ok && options.bundlesDir !== undefined) materializeBundleDirAdapter(options.bundlesDir, staged);
-    return report;
-  } finally {
-    cleanupStagingDirAdapter(stagingDir);
-  }
 }

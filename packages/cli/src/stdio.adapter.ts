@@ -1,6 +1,14 @@
 import type { ExitCode } from "@capcli/protocol";
+import { CapcliDomainError } from "@capcli/protocol";
 import { serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
-import type { TransportApp, TransportErrorPayload } from "@dyffr/contracts";
+import { type TransportApp, type TransportErrorPayload, ViewSigError } from "@dyffr/contracts";
+import type { CaughtFailure } from "./surface.types";
+
+export function toCaughtFailureAdapter(error: unknown): CaughtFailure {
+  if (error instanceof CapcliDomainError) return { kind: "capcli", diagnostic: error.diagnostic, exitCode: error.exitCode };
+  if (error instanceof ViewSigError) return { kind: "viewsig", code: error.code, message: error.message };
+  return { kind: "other", message: error instanceof Error ? error.message : String(error) };
+}
 import { type McpHttpServerHandle, type ServeMcpOptions, serveMcp } from "@dyffr/mcp";
 
 export function stringWidthAdapter(text: string): number {

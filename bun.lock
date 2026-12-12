@@ -20,25 +20,30 @@
         "@capcli/governance": "workspace:*",
         "@capcli/protocol": "workspace:*",
         "@capcli/sdk": "workspace:*",
-        "@dyffr/cli": "^1.0.0",
-        "@dyffr/codec": "^1.0.0",
-        "@dyffr/mcp": "^1.0.0",
-        "@dyffr/merkle": "^1.0.0",
-        "@dyffr/viewsig": "^1.0.0",
+        "@dyffr/cli": "1.0.0",
+        "@dyffr/codec": "1.0.0",
+        "@dyffr/contracts": "1.0.0",
+        "@dyffr/mcp": "1.0.0",
+        "@dyffr/merkle": "1.0.0",
+        "@dyffr/viewsig": "1.0.0",
       },
     },
     "packages/codec": {
       "name": "@dyffr/codec",
       "version": "1.0.0",
       "dependencies": {
-        "@capcli/protocol": "workspace:*",
+        "@dyffr/contracts": "1.0.0",
       },
+    },
+    "packages/contracts": {
+      "name": "@dyffr/contracts",
+      "version": "1.0.0",
     },
     "packages/dyffr-cli": {
       "name": "@dyffr/cli",
       "version": "1.0.0",
       "dependencies": {
-        "@capcli/protocol": "workspace:*",
+        "@dyffr/contracts": "1.0.0",
       },
     },
     "packages/engine": {
@@ -63,15 +68,15 @@
       "name": "@dyffr/mcp",
       "version": "1.0.0",
       "dependencies": {
-        "@capcli/protocol": "workspace:*",
-        "@dyffr/cli": "workspace:*",
+        "@capcli/protocol": "1.0.0",
+        "@dyffr/contracts": "1.0.0",
       },
     },
     "packages/merkle": {
       "name": "@dyffr/merkle",
       "version": "1.0.0",
       "dependencies": {
-        "@capcli/protocol": "workspace:*",
+        "@dyffr/contracts": "1.0.0",
       },
     },
     "packages/protocol": {
@@ -89,8 +94,7 @@
       "name": "@dyffr/viewsig",
       "version": "1.0.0",
       "dependencies": {
-        "@capcli/protocol": "workspace:*",
-        "@dyffr/codec": "workspace:*",
+        "@dyffr/contracts": "1.0.0",
       },
     },
   },
@@ -136,6 +140,8 @@
     "@dyffr/cli": ["@dyffr/cli@workspace:packages/dyffr-cli"],
 
     "@dyffr/codec": ["@dyffr/codec@workspace:packages/codec"],
+
+    "@dyffr/contracts": ["@dyffr/contracts@workspace:packages/contracts"],
 
     "@dyffr/mcp": ["@dyffr/mcp@workspace:packages/mcp"],
 

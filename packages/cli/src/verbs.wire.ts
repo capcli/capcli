@@ -1,10 +1,11 @@
 import { type EngineStoreHandle, openEngineStore } from "@capcli/engine";
 import { createCapcliError } from "@capcli/protocol";
-import { runApplyVerb, runDataVerb, runEmitVerb, runPermitVerb } from "./actions.wire";
+import { runApplyVerb, runEmitVerb } from "./actions.wire";
 import { runDownDaemon, runUpDaemon } from "./daemon.wire";
 import { createCapcliTransportApp } from "./dyffr.wire";
 import { formatControlResultCore } from "./format.core";
 import { runInitVerb } from "./init.wire";
+import { runDataVerb, runPermitVerb } from "./permit-data.wire";
 import { invokeRpcControlVerb } from "./rpc.wire";
 import { registerShutdownHookAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
 import { runVerifyVerb } from "./surface-verify.wire";
@@ -51,23 +52,26 @@ function localVerbRoutes(
     init: () => runInitVerb(ctx.workspaceDir, opts, positional),
     mcp: () => ({ verb: "mcp", stateModified: false, data: { serving: true }, nextCommand: "capcli status" }),
     up: async () => {
-      const app = createCapcliTransportApp({
-        store,
-        workspaceDir: ctx.workspaceDir,
-        stateDir: ctx.stateDir,
-        endpoint: ctx.endpoint,
-        permitToken: ctx.permitToken,
-        peerUid: ctx.peerUid,
-        hostUid: ctx.hostUid,
-        headers: {},
-        isTty: false,
-        syncDb: {
-          dbPath: `${ctx.workspaceDir}/.capcli/worktree/surface_sync.db`,
-          hmacKeyPath: `${ctx.stateDir}/private/keys/dyffr_hmac.key`,
-          protocolVer: 1,
-          maxBaselinesPerScope: 8,
+      const app = createCapcliTransportApp(
+        {
+          store,
+          workspaceDir: ctx.workspaceDir,
+          stateDir: ctx.stateDir,
+          endpoint: ctx.endpoint,
+          permitToken: ctx.permitToken,
+          peerUid: ctx.peerUid,
+          hostUid: ctx.hostUid,
+          headers: {},
+          isTty: false,
+          syncDb: {
+            dbPath: `${ctx.workspaceDir}/.capcli/worktree/surface_sync.db`,
+            hmacKeyPath: `${ctx.stateDir}/private/keys/dyffr_hmac.key`,
+            protocolVer: 1,
+            maxBaselinesPerScope: 8,
+          },
         },
-      });
+        dispatchVerb,
+      );
       const daemonHandle: { current?: { stop: () => Promise<void>; waitUntilStopped: () => Promise<void> } } = {};
       const d = await runUpDaemon(
         store,

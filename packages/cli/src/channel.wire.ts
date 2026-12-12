@@ -1,11 +1,11 @@
 import { openEngineStore } from "@capcli/engine";
-import { CapcliDomainError, type ExitCode } from "@capcli/protocol";
+import { CapcliDomainError, EXIT_CODES, type ExitCode } from "@capcli/protocol";
 import { ViewSigError } from "@dyffr/contracts";
 import { resolveStateDirCore } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { createCapcliTransportApp } from "./dyffr.wire";
 import { extractCapcliShellArgsCore, parseVerbCommandCore, rejectBannedFlagsCore, resolveEffectiveTtyCore } from "./flags.core";
-import { formatControlResultCore, formatFailureFooterCore } from "./format.core";
+import { formatControlResultCore } from "./format.core";
 import { fileExistsAdapter } from "./fs.adapter";
 import { runCapcliMcpServer } from "./mcp.wire";
 import { createRemoteTransportApp } from "./rpc.wire";
@@ -53,7 +53,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     const store = openEngineStore(ctx.storePath);
     try {
       const deps = transportDeps(ctx, store, endpoint, permitToken, shell.headers, ctx.isTty);
-      return await serveDyffrCliAdapter(createCapcliTransportApp(deps), {
+      return await serveDyffrCliAdapter(createCapcliTransportApp(deps, dispatchVerb), {
         argv: shell.passthroughArgv,
         isTty: effectiveTty,
         authHeader: permitToken,
@@ -109,7 +109,7 @@ async function runMcpVerb(ctx: SurfaceContext, endpoint: string | undefined, per
   }
   const store = openEngineStore(ctx.storePath);
   try {
-    const app = createCapcliTransportApp(transportDeps(ctx, store, endpoint, permitToken, {}, false));
+    const app = createCapcliTransportApp(transportDeps(ctx, store, endpoint, permitToken, {}, false), dispatchVerb);
     await runCapcliMcpServer(app, { transport: "stdio" });
     return 0;
   } finally {
@@ -120,7 +120,15 @@ async function runMcpVerb(ctx: SurfaceContext, endpoint: string | undefined, per
 function handleCliFailure(failure: CaughtFailure): ExitCode {
   const traceId = newTraceIdAdapter();
   if (failure.kind === "capcli") {
-    writeStdoutFrameAdapter(formatFailureFooterCore(failure.diagnostic.code, failure.diagnostic.remedy));
+    if (failure.diagnostic.code === "E_BANNED_FLAG") {
+      writeStderrPayloadAdapter({
+        code: failure.diagnostic.code,
+        retryable: false,
+        trace_id: traceId,
+        hint: failure.diagnostic.remedy,
+      });
+      return EXIT_CODES.USAGE;
+    }
     writeStderrPayloadAdapter({
       code: failure.diagnostic.code,
       retryable: false,
@@ -130,11 +138,9 @@ function handleCliFailure(failure: CaughtFailure): ExitCode {
     return failure.exitCode;
   }
   if (failure.kind === "viewsig") {
-    writeStdoutFrameAdapter(formatFailureFooterCore(failure.code, failure.message));
     writeStderrPayloadAdapter({ code: failure.code, retryable: true, trace_id: traceId, hint: failure.message });
     return 4;
   }
-  writeStdoutFrameAdapter(formatFailureFooterCore("E_IO_UPSTREAM", failure.message));
   writeStderrPayloadAdapter({ code: "E_IO_UPSTREAM", retryable: false, trace_id: traceId, hint: failure.message });
   return 1;
 }

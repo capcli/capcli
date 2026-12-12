@@ -1,3 +1,4 @@
+import type { EngineStoreHandle } from "@capcli/engine";
 import type { Diagnostic, ExitCode, JcsObject, OutputFormat, Principal, RegistryViewColumn, RuntimeEnv, Taint } from "@capcli/protocol";
 import type { TransportFramePayload } from "@dyffr/contracts";
 
@@ -143,3 +144,5 @@ export interface DaemonHandle {
   readonly stop: () => Promise<void>;
   readonly waitUntilStopped: () => Promise<void>;
 }
+
+export type VerbDispatcher = (ctx: SurfaceContext, parsed: ParsedCommand, existingStore?: EngineStoreHandle) => Promise<VerbResult>;

@@ -1,10 +1,11 @@
-import { type JcsObject, type JcsValue, type Principal, type RuntimeEnv, type Taint, createCapcliError } from "@capcli/protocol";
+import { type JcsObject, type JcsValue, type Principal, type Taint, createCapcliError } from "@capcli/protocol";
+import type { RuntimeEnv } from "@capcli/protocol";
+import { isJcsObject } from "@capcli/sdk";
+import { isJsonObject } from "@dyffr/contracts";
 import type {
   AxisFlags,
   JsonObject,
-  JsonSchemaObject,
   JsonValue,
-  TransportCommandSpec,
   TransportErrorPayload,
   TransportInvocationInput,
   TransportInvocationResult,
@@ -12,113 +13,10 @@ import type {
 import type { SyncViewOptions } from "./dyffr.types";
 import type { CapcliVerb, CaughtFailure, ParsedCommand, VerbCommandOptions, VerbResult } from "./surface.types";
 
-type SchemaProp = { readonly type: string; readonly description: string };
-const sProp = (description: string): SchemaProp => ({ type: "string", description });
-const bProp = (description: string): SchemaProp => ({ type: "boolean", description });
-
 const ENVS: Readonly<Record<string, RuntimeEnv>> = { dev: "dev", sim: "sim", prod: "prod" };
 const PRINCIPALS: Readonly<Record<string, Principal>> = { human: "human", agent: "agent", service: "service" };
 const TAINTS: Readonly<Record<string, Taint>> = { clean: "clean", untrusted: "untrusted" };
 const RESOLUTIONS: Readonly<Record<string, "ok" | "fail">> = { ok: "ok", fail: "fail" };
-
-function cmd(
-  name: string,
-  kind: "query" | "mutate",
-  description: string,
-  props: Record<string, SchemaProp>,
-  required: readonly string[],
-): TransportCommandSpec {
-  const withHelp = { ...props, help: bProp("show help") };
-  const inputSchema: JsonSchemaObject = { type: "object", properties: withHelp, required, additionalProperties: false };
-  return { name, kind, description, inputSchema, requireOpId: false, argKeys: Object.keys(withHelp) };
-}
-
-export function buildTransportCommandsCore(): readonly TransportCommandSpec[] {
-  return [
-    cmd("query", "query", "query a registered view", { view: sProp("view id"), params: sProp("params JSON") }, ["view"]),
-    cmd("inspect", "query", "inspect a target or diagnostic view", { target: sProp("inspect target") }, ["target"]),
-    cmd(
-      "emit",
-      "mutate",
-      "emit a signal to a target",
-      {
-        target: sProp("signal target"),
-        payload: sProp("payload JSON"),
-        dedup_key: sProp("idempotency key"),
-        expected_epoch: sProp("epoch guard"),
-        wait: bProp("wait for settle"),
-        replay_dlq: sProp("dlq signal id"),
-      },
-      [],
-    ),
-    cmd(
-      "status",
-      "query",
-      "read principal status",
-      {
-        caps: bProp("capabilities"),
-        attention: bProp("triage inbox"),
-        drift: bProp("bundle drift"),
-        receipt: bProp("last receipt"),
-        watch: bProp("live refresh"),
-        slice: sProp("cell slice"),
-      },
-      [],
-    ),
-    cmd(
-      "verify",
-      "query",
-      "verify worktree bundle",
-      {
-        target: sProp("cell id"),
-        fast: bProp("fast check"),
-        contracts_only: bProp("contracts only"),
-        infer_rights: bProp("infer rights"),
-        no_surface: bProp("skip surface"),
-        bundle_out: sProp("export dir"),
-        slice: sProp("cell slice"),
-      },
-      [],
-    ),
-    cmd(
-      "apply",
-      "mutate",
-      "apply a staged bundle",
-      { target: sProp("bundle sha or dir"), approve: sProp("approval id"), reject: sProp("reject id"), stage: bProp("stage dry-run") },
-      [],
-    ),
-    cmd(
-      "permit",
-      "mutate",
-      "permit subcommand",
-      {
-        sub: sProp("subcommand"),
-        arg: sProp("subcommand arg"),
-        target: sProp("target"),
-        principal: sProp("principal"),
-        taint: sProp("taint"),
-        rights: sProp("comma-separated rights"),
-        webhook_resource: sProp("webhook resource"),
-        note: sProp("approval note"),
-      },
-      ["sub"],
-    ),
-    cmd(
-      "data",
-      "mutate",
-      "data subcommand",
-      {
-        sub: sProp("subcommand"),
-        arg: sProp("subcommand arg"),
-        mime: sProp("blob mime"),
-        drop_poison: bProp("drop poisoned signal"),
-        resolution: sProp("reconcile resolution"),
-        payload_json: sProp("reconcile payload"),
-      },
-      ["sub"],
-    ),
-  ];
-}
 
 export function buildSyncViewOptionsCore(sync: AxisFlags): SyncViewOptions {
   return { format: sync.format, repairPrefix: sync.repair, fields: sync.fields, budget: sync.budget, after: sync.after };
@@ -220,7 +118,7 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
     return { outcome: failure.diagnostic.code === "E_WORKER_TIMEOUT" ? "GATE_TIMEOUT" : "ERROR", exitCode: 5, error: err };
   if (failure.exitCode === 6) {
     const outcome = failure.diagnostic.code === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "NEEDS_INPUT";
-    return { outcome, exitCode: 6, error: err } as TransportInvocationResult;
+    return { outcome, exitCode: 6, error: err };
   }
   return { outcome: "ERROR", exitCode: 1, error: err };
 }
@@ -243,19 +141,19 @@ export function buildTransportOkResultCore(result: VerbResult, renderedText: str
 }
 
 export function assertJcsObjectCore(value: JcsValue): JcsObject {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isJcsObject(value)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", "expected JCS object payload");
   }
-  return value as JcsObject;
+  return value;
 }
 
 export function buildQueryParamsCore(rawParams: JsonValue | undefined): JsonObject {
-  if (rawParams === undefined || rawParams === null || typeof rawParams !== "object" || Array.isArray(rawParams)) return {};
-  return rawParams as JsonObject;
+  if (!isJsonObject(rawParams)) return {};
+  return rawParams;
 }
 
 function toStringRecord(val: JcsValue | undefined): Readonly<Record<string, string>> {
-  const rec = (typeof val === "object" && val !== null && !Array.isArray(val) ? val : {}) as JcsObject;
+  const rec: JcsObject = isJcsObject(val) ? val : {};
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(rec)) {
     if (typeof v === "string") out[k] = v;
@@ -263,29 +161,34 @@ function toStringRecord(val: JcsValue | undefined): Readonly<Record<string, stri
   return out;
 }
 
+const strField = (rec: JcsObject, key: string): string | undefined => (typeof rec[key] === "string" ? rec[key] : undefined);
+const numField = (rec: JcsObject, key: string): number | undefined => (typeof rec[key] === "number" ? rec[key] : undefined);
+const strListField = (rec: JcsObject, key: string): readonly string[] | undefined => {
+  const raw = rec[key];
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : undefined;
+};
+
 export function decodeTransportInputCore(value: JcsValue | undefined): TransportInvocationInput {
   const obj = assertJcsObjectCore(value ?? null);
   const syncObj = assertJcsObjectCore(obj["sync"] ?? {});
   const argsObj = assertJcsObjectCore(obj["args"] ?? {});
   const formatRaw = syncObj["format"];
   const format = formatRaw === "compact" || formatRaw === "json" || formatRaw === "human" ? formatRaw : undefined;
-  const fieldsRaw = syncObj["fields"];
-  const fields = Array.isArray(fieldsRaw) ? fieldsRaw.filter((x): x is string => typeof x === "string") : undefined;
   return {
-    command: typeof obj["command"] === "string" ? obj["command"] : "",
+    command: strField(obj, "command") ?? "",
     args: argsObj,
     headers: toStringRecord(obj["headers"]),
-    traceId: typeof obj["traceId"] === "string" ? obj["traceId"] : "",
-    authHeader: typeof obj["authHeader"] === "string" ? obj["authHeader"] : undefined,
+    traceId: strField(obj, "traceId") ?? "",
+    authHeader: strField(obj, "authHeader"),
     sync: {
       format,
-      fields,
-      since: typeof syncObj["since"] === "string" ? syncObj["since"] : undefined,
-      have: typeof syncObj["have"] === "string" ? syncObj["have"] : undefined,
-      repair: typeof syncObj["repair"] === "string" ? syncObj["repair"] : undefined,
-      budget: typeof syncObj["budget"] === "number" ? syncObj["budget"] : undefined,
-      after: typeof syncObj["after"] === "string" ? syncObj["after"] : undefined,
-      ifState: typeof syncObj["ifState"] === "string" ? syncObj["ifState"] : undefined,
+      fields: strListField(syncObj, "fields"),
+      since: strField(syncObj, "since"),
+      have: strField(syncObj, "have"),
+      repair: strField(syncObj, "repair"),
+      budget: numField(syncObj, "budget"),
+      after: strField(syncObj, "after"),
+      ifState: strField(syncObj, "ifState"),
     },
   };
 }

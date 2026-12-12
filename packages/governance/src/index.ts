@@ -26,4 +26,5 @@ export type {
   VerifyStageName,
   VerifyStageResult,
 } from "./verify.types";
-export { verifySystemArchive, verifyViewSql } from "./verify.wire";
+export { verifyViewSql } from "./verify.wire";
+export { verifySystemArchive } from "./verify-run.wire";

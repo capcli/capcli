@@ -1,6 +1,6 @@
 import { grantPermit, initMirrorSeed, openEngineStore } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
-import { UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { createCapcliError } from "@capcli/protocol";
 import { resolveStateDirCore } from "./dyffr.core";
 import { materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { invokeRpcControlVerb, resolveRpcEndpoint } from "./rpc.wire";
@@ -14,6 +14,7 @@ import {
 import { newTraceIdAdapter, readEnvVarAdapter } from "./stdio.adapter";
 import { generateSkillMd } from "./surface-verify.wire";
 import type { VerbCommandOptions, VerbResult } from "./surface.types";
+import { rejectUnimplementedCore } from "./unimplemented.core";
 
 async function runInitResourceVerb(
   workspaceDir: string,
@@ -38,7 +39,7 @@ function runInitFromCorrVerb(fromCorr: string, options: VerbCommandOptions): Ver
   if (fromCorr.length === 0) throw createCapcliError("E_NEEDS_INPUT", "missing --from-corr value");
   void options.toKind;
   void renderScaffoldFromCorrCore;
-  throw new UnimplementedError(`init.loadCorrFromJournal(${fromCorr})`);
+  return rejectUnimplementedCore(`init.loadCorrFromJournal(${fromCorr})`);
 }
 
 async function runInitWorktreeVerb(workspaceDir: string, sliceCell: string, options: VerbCommandOptions): Promise<VerbResult> {

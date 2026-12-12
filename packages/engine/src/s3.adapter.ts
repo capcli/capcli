@@ -36,7 +36,3 @@ export function decompressToFileZstAdapter(_zstBytes: Uint8Array, _destPath: str
 export function compressBytesMapZstAdapter(_files: Readonly<Record<string, Uint8Array>>): Uint8Array {
   throw new UnimplementedError("s3.compressMapZst");
 }
-
-export function computeSha256HexAdapter(_bytes: Uint8Array): string {
-  throw new UnimplementedError("s3.computeSha256Hex");
-}

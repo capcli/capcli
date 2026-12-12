@@ -13,6 +13,7 @@ import {
 import { parseRegistryJson } from "@capcli/governance";
 import type { JcsObject, ResourceSpec, SchemaNode } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { startDispatchIntervalAdapter } from "./dispatch-timer.adapter";
 import { resolveRpcEndpoint, startDaemonRpcListener } from "./rpc.wire";
 import type { DaemonHandle, DaemonStartOptions, VerbResult } from "./surface.types";
 
@@ -57,12 +58,7 @@ export async function runUpDaemon(
   }
   reclaimExpiredLeases(store);
   await runDispatchTick(store, `${opts.stateDir}/public/bundles`);
-  const timer = setInterval(() => {
-    void runDispatchTick(store, `${opts.stateDir}/public/bundles`).then(
-      () => undefined,
-      () => undefined,
-    );
-  }, 100);
+  const stopTimer = startDispatchIntervalAdapter(() => runDispatchTick(store, `${opts.stateDir}/public/bundles`), 100);
   let resolveStopped: (() => void) | undefined;
   const stoppedPromise = new Promise<void>((resolve) => {
     resolveStopped = resolve;
@@ -74,7 +70,7 @@ export async function runUpDaemon(
     stop: async () => {
       if (stopped) return;
       stopped = true;
-      clearInterval(timer);
+      stopTimer();
       if (opts.mirrorUri !== undefined && mirrorHead !== undefined) {
         await flushMirrorCheckpoint({ uri: opts.mirrorUri }, store.dbPath, mirrorHead);
       }

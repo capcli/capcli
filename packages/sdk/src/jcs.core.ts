@@ -1,3 +1,4 @@
+import type { JcsObject } from "@capcli/protocol";
 import { type JcsValue, UnimplementedError, createCapcliError } from "@capcli/protocol";
 
 export function canonicalizeJcsCore(_value: JcsValue): string {
@@ -29,4 +30,8 @@ export function toJcsValueCore(value: unknown): JcsValue {
     throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported JCS type ${typeof value}`);
   }
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, toJcsValueCore(v)]));
+}
+
+export function isJcsObjectValueCore(value: JcsValue | undefined | null): value is JcsObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -1,14 +1,6 @@
 import { type DiagnosticCode, UnimplementedError } from "@capcli/protocol";
-import type {
-  AppliedBundleInput,
-  BlobRefInput,
-  BootPragmaSnapshot,
-  CellRepairResult,
-  PermitGrantInput,
-  PermitGrantResult,
-  PermitSummary,
-  ScopedBlobRecord,
-} from "./driver.types";
+import type { AppliedBundleInput, BlobRefInput, BootPragmaSnapshot, CellRepairResult, ScopedBlobRecord } from "./driver.types";
+import type { PermitGrantInput, PermitGrantResult, PermitSummary } from "./permit.types";
 import type { BundleRow, EngineStoreHandle, PendingApplyRow, PendingApplyStatus, PermitRow, RuntimeMetaRow } from "./store.types";
 
 export function openSqliteDbAdapter(_dbPath: string): EngineStoreHandle {
