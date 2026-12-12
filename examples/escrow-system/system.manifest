@@ -1,0 +1,20 @@
+{
+  "capcli_version": "1.0.0",
+  "limits": {
+    "timeout_ms": 10000,
+    "lease_ttl_ms": 30000,
+    "max_attempts": 3,
+    "max_prefetch_bytes": 1048576,
+    "max_call_egress_bytes": 5242880,
+    "max_indexes": 8,
+    "max_webhook_payload_bytes": 1048576,
+    "dedup_ttl_ms": 604800000,
+    "max_pending_applies": 3,
+    "max_journal_hot_days": 30
+  },
+  "blobs": {
+    "max_upload_bytes": 10485760,
+    "allowed_mime": ["application/pdf", "application/json"],
+    "strict_blob_isolation": true
+  }
+}

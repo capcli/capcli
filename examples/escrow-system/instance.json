@@ -1,0 +1,13 @@
+{
+  "env": "sim",
+  "mirror_sync": false,
+  "topology_mode": "standalone",
+  "journal_archive_mode": "disabled",
+  "sim": { "mode": "mock" },
+  "endpoints": {
+    "stripe_api": { "baseUrl": "https://api.stripe.com/v1", "egressHosts": ["api.stripe.com"] },
+    "slack_api": { "baseUrl": "https://slack.com/api", "egressHosts": ["slack.com"] }
+  },
+  "vault": { "backend": "env_or_host_store" },
+  "max_workers": 8
+}

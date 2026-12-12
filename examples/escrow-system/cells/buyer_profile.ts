@@ -1,0 +1,34 @@
+import { cell, s } from "@capcli/sdk";
+
+export const { manifest, handle, fixtures } = cell("buyer_profile")
+  .doc("Buyer risk posture & manual-review flags keyed by account_id")
+  .partitioned("account_id")
+  .state(
+    s.object({
+      account_id: s.string(),
+      blocked: s.boolean().index().doc("Hard block prevents new escrow creation"),
+      manual_review: s.boolean().index().doc("Forces steward approval before capture"),
+      tier: s.enum(["standard", "vip"]),
+    }),
+  )
+  .rights([])
+  .messages({
+    upsert: {
+      schema: s.object({ account_id: s.string(), blocked: s.boolean(), manual_review: s.boolean(), tier: s.enum(["standard", "vip"]) }),
+      requireClean: true,
+    },
+  })
+  .handlers({
+    upsert: ({ payload, ctx }) => [ctx.mutate({ ...payload })],
+  })
+  .fixtures((f) => [
+    f.turn({
+      name: "buyer_flagged_review",
+      golden: true,
+      state: null,
+      message: "upsert",
+      payload: { account_id: "acct_vip_1", blocked: false, manual_review: true, tier: "vip" },
+      expectEffects: [{ kind: "Mutate" }],
+    }),
+  ])
+  .build();
