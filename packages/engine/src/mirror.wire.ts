@@ -7,6 +7,7 @@ import {
   buildMirrorIfMatchHeadersCore,
   buildMirrorIfNoneMatchHeadersCore,
   buildMirrorWalChunkKeyCore,
+  buildMirrorWalPrefixCore,
   decodeMirrorHeadCore,
   encodeMirrorHeadCore,
   signS3RequestCore,
@@ -17,6 +18,7 @@ import {
   decompressToFileZstAdapter,
   readWalDeltaAdapter,
   s3GetObjectAdapter,
+  s3ListKeysAdapter,
   s3PutObjectAdapter,
   sha256BytesAdapter,
 } from "./s3.adapter";
@@ -47,13 +49,14 @@ export async function claimMirrorOnBoot(config: MirrorConfig, dbPath: string, in
   const baseZst = await s3GetObjectAdapter(baseUrl, signS3RequestCore("GET", baseUrl, {}, ""));
   if (baseZst !== null) decompressToFileZstAdapter(baseZst.bytes, dbPath);
   assertMirrorIdentityCore(readDbInstanceIdAdapter(dbPath), instanceId);
-  if (head.wal_bytes > 0) {
-    const walUrl = buildMirrorWalChunkKeyCore(config.uri, head.gen, head.wal_bytes);
-    const walObj = await s3GetObjectAdapter(walUrl, signS3RequestCore("GET", walUrl, {}, ""));
+  const walPrefix = buildMirrorWalPrefixCore(config.uri, head.gen);
+  const chunkKeys = await s3ListKeysAdapter(walPrefix, signS3RequestCore("GET", walPrefix, {}, ""));
+  for (const chunkUrl of chunkKeys) {
+    const walObj = await s3GetObjectAdapter(chunkUrl, signS3RequestCore("GET", chunkUrl, {}, ""));
     if (walObj !== null) applyWalChunkAdapter(dbPath, walObj.bytes);
   }
-  const nextHead = await flushMirrorCheckpoint(config, dbPath, { ...head, etag: headObj.etag ?? "" });
-  return { ...nextHead, holder_id: instanceId };
+  const claimed: MirrorHead = { ...head, epoch: head.epoch + 1, holder_id: instanceId, etag: headObj.etag ?? "" };
+  return flushMirrorCheckpoint(config, dbPath, claimed);
 }
 
 export async function shipWalChunks(config: MirrorConfig, dbPath: string, head: MirrorHead): Promise<MirrorHead> {
@@ -61,7 +64,7 @@ export async function shipWalChunks(config: MirrorConfig, dbPath: string, head: 
   const delta = readWalDeltaAdapter(dbPath, head.wal_bytes);
   if (delta.byteLength === 0) return head;
   await s3PutObjectAdapter(chunkUrl, signS3RequestCore("PUT", chunkUrl, {}, sha256BytesAdapter(delta)), delta);
-  return { ...head, wal_bytes: head.wal_bytes + delta.byteLength };
+  return refreshMirrorHeartbeat(config, { ...head, wal_bytes: head.wal_bytes + delta.byteLength });
 }
 
 export async function flushMirrorCheckpoint(config: MirrorConfig, dbPath: string, head: MirrorHead): Promise<MirrorHead> {

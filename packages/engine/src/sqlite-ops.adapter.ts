@@ -1,4 +1,6 @@
 import {
+  type Culprit,
+  type DiagnosticCode,
   type JcsObject,
   type JcsValue,
   type SignalPrecondition,
@@ -17,13 +19,14 @@ import type {
   ReadonlyViewRows,
   ReconcileIoInput,
   SnapshotBackupResult,
-  WebhookIngressResult,
 } from "./driver.types";
-import type { AdmissionContext, ClaimedTurnContext, EngineStoreHandle, SignalRow } from "./store.types";
+import type { AdmissionContext, ClaimedTurnContext } from "./driver.types";
+import type { EngineStoreHandle, SignalRow } from "./store.types";
 
 export function insertAdmittedSignalAdapter(
   _store: EngineStoreHandle,
   _input: AdmissionEmitInput,
+  _auditPayload: JcsValue,
   _idempotencyKey: string,
 ): AdmissionEmitResult {
   throw new UnimplementedError("sqlite.insertAdmittedSignal");
@@ -46,8 +49,23 @@ export function claimNextSignalsAdapter(_store: EngineStoreHandle, _bundleDir: s
   throw new UnimplementedError("sqlite.claimSignals");
 }
 
-export function commitSignalTurnAdapter(_store: EngineStoreHandle, _signalId: string, _output: TurnOutputEnvelope): DispatchCycleResult {
+export function commitSignalTurnAdapter(
+  _store: EngineStoreHandle,
+  _signalId: string,
+  _output: TurnOutputEnvelope,
+  _remainingBudget: number,
+): DispatchCycleResult {
   throw new UnimplementedError("sqlite.commitSignalTurn");
+}
+
+export function recordSignalFaultAdapter(
+  _store: EngineStoreHandle,
+  _signalId: string,
+  _errorCode: DiagnosticCode,
+  _culprit: Culprit,
+  _reason: string,
+): DispatchCycleResult {
+  throw new UnimplementedError("sqlite.recordSignalFault");
 }
 
 export function reclaimExpiredLeasesAdapter(_store: EngineStoreHandle, _nowMs: number): number {
@@ -87,16 +105,6 @@ export function executeReadonlyViewQueryAdapter(
   _cutKey?: string,
 ): ReadonlyViewRows {
   throw new UnimplementedError("sqlite.queryViewRo");
-}
-
-export function recordWebhookSignalAdapter(
-  _store: EngineStoreHandle,
-  _target: string,
-  _scopeKey: string,
-  _partitionKey: string | undefined,
-  _payload: JcsObject,
-): WebhookIngressResult {
-  throw new UnimplementedError("sqlite.recordWebhook");
 }
 
 export function readPrometheusSnapshotAdapter(_store: EngineStoreHandle): PrometheusSnapshot {

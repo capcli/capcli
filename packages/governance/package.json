@@ -2,7 +2,6 @@
   "name": "@capcli/governance",
   "version": "1.0.0",
   "type": "module",
-  "capcliScaffold": true,
   "files": ["dist", "assets"],
   "dependencies": {
     "@capcli/engine": "workspace:*",

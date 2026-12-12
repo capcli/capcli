@@ -13,18 +13,9 @@ import type {
   ViewSig,
 } from "@dyffr/contracts";
 
-export interface RawBaselineRow {
-  readonly scope: string;
-  readonly state_digest: string;
-  readonly cas: string;
-  readonly read_epoch: number;
-  readonly bundle_sha: string;
-  readonly entities_json: string;
-}
-
 export interface RawSyncDbHandle {
-  readonly getRow: (scope: string, stateDigest: string) => RawBaselineRow | null;
-  readonly putRow: (row: RawBaselineRow, maxBaselinesPerScope: number) => void;
+  readonly getRow: (scope: string, stateDigest: string) => { readonly record: CachedBaselineRecord; readonly entitiesJson: string } | null;
+  readonly putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number) => void;
   readonly close: () => void;
 }
 
@@ -67,6 +58,7 @@ export interface CapcliTransportDeps {
   readonly peerUid?: number | undefined;
   readonly hostUid?: number | undefined;
   readonly headers: Readonly<Record<string, string>>;
+  readonly isTty: boolean;
   readonly syncDb: SurfaceSyncDbConfig;
 }
 

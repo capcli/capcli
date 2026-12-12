@@ -1,4 +1,3 @@
-import { type EngineStoreHandle, executeViewQuery } from "@capcli/engine";
 import type { RegistryViewEntry } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/sdk";
 import { bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
@@ -13,7 +12,6 @@ import {
 } from "@dyffr/contracts";
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
 import { assertScopeCompatible, assertVisible, createFieldsRegistry, parseToken } from "@dyffr/viewsig";
-import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
 import type {
   CachedBaselineRecord,
   DyffrHmacConfig,
@@ -26,36 +24,39 @@ import type {
   SyncScopeMeta,
   SyncViewOptions,
 } from "./dyffr.types";
-import { readOptionalTextFileAdapter } from "./fs.adapter";
-import { openRawSyncCacheDbAdapter, resolveDyffrHmacKeyAdapter } from "./sqlite.adapter";
+import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter, sha256TextAdapter } from "./sqlite.adapter";
 import { readEnvVarAdapter } from "./stdio.adapter";
 import {
-  assertSafeViewIdCore,
   buildAuthzIdentityCore,
+  buildMasterHmacInputCore,
   buildQueryFiltersCore,
   buildSyncCacheDdlCore,
   compileEntityPolicyConfigCore,
-  decodeBaselineRowCore,
-  encodeBaselineRowCore,
-  resolveViewVolatileColsCore,
 } from "./sync-cache.core";
+import { executeWorkspaceView } from "./views.wire";
 
 export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
   const raw = openRawSyncCacheDbAdapter(config.dbPath, buildSyncCacheDdlCore());
   return {
     getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
       const row = raw.getRow(scope, stateDigest);
-      const parsed = row !== null ? parseJsonValue(row.entities_json) : null;
+      if (row === null) return null;
+      const parsed = parseJsonValue(row.entitiesJson);
       const entities = parsed !== null && Array.isArray(parsed) ? parsed.filter(isJsonObject) : [];
-      return decodeBaselineRowCore(row, entities);
+      return { ...row.record, entities };
     },
-    putBaseline: (record: CachedBaselineRecord): void => raw.putRow(encodeBaselineRowCore(record), config.maxBaselinesPerScope),
+    putBaseline: (record: CachedBaselineRecord): void => raw.putRow(record, JSON.stringify(record.entities), config.maxBaselinesPerScope),
     close: () => raw.close(),
   };
 }
 
 export function resolveDyffrHmac(config: SurfaceSyncDbConfig): DyffrHmacConfig {
-  return { algorithm: "hmac-sha256", key: resolveDyffrHmacKeyAdapter(config.hmacKeyPath, readEnvVarAdapter("CAPCLI_MASTER_KEY")) };
+  const masterKey = readEnvVarAdapter("CAPCLI_MASTER_KEY");
+  const key =
+    masterKey !== undefined && masterKey.length > 0
+      ? sha256TextAdapter(buildMasterHmacInputCore(masterKey))
+      : loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
+  return { algorithm: "hmac-sha256", key };
 }
 
 export function buildSyncCryptoProvider(config: DyffrHmacConfig): CryptoProvider {
@@ -80,33 +81,6 @@ function buildSyncScopeMeta(
 
 function isStaleBaseline(record: CachedBaselineRecord, readEpoch: number, activeBundleSha: string): boolean {
   return record.readEpoch !== readEpoch || record.bundleSha !== activeBundleSha;
-}
-
-function readCurrentSnapshot(
-  store: EngineStoreHandle,
-  workspaceDir: string,
-  viewId: string,
-  scopeKey: string,
-  entry: RegistryViewEntry,
-  params: JsonObject,
-  afterKey: string | undefined,
-): { readonly entities: readonly JsonObject[]; readonly readEpoch: number } {
-  const safeId = assertSafeViewIdCore(viewId);
-  const sql = isDefaultViewIdCore(safeId)
-    ? getDefaultViewsSqlCore()[safeId]
-    : (readOptionalTextFileAdapter(`${workspaceDir}/views/${safeId}.sql`) ?? "");
-  const def = {
-    id: safeId,
-    sql,
-    keyCol: entry.key_col,
-    keyCell: entry.key_cell,
-    priorityCol: entry.priority_col,
-    optionalParams: entry.optional_params,
-    fenceCols: entry.fence_cols,
-    volatileCols: resolveViewVolatileColsCore(entry.columns),
-  };
-  const res = executeViewQuery(store, def, { scopeKey, params, afterKey });
-  return { entities: res.items, readEpoch: res.read_epoch };
 }
 
 async function checkSinceScope(since: ParsedToken | null, scope: string, principal: string): Promise<void> {
@@ -149,29 +123,29 @@ function buildPrevInput(
 
 export async function runSyncReadCycle(input: SyncReadCycleInput, entry: RegistryViewEntry): Promise<SyncReadCycleResult> {
   const meta = buildSyncScopeMeta(entry, input.viewId, input.principal, input.scopeKey, input.crypto);
-  const snapshot = readCurrentSnapshot(
+  const snapshot = executeWorkspaceView(
     input.store,
     input.workspaceDir,
     input.viewId,
     input.scopeKey,
-    entry,
     input.params,
+    entry,
     input.view.after,
   );
-  const currState = meta.codec.hashState(1, snapshot.entities);
+  const currState = meta.codec.hashState(1, snapshot.items);
   const cas = String(snapshot.readEpoch);
   const registry = createFieldsRegistry();
   const since = input.sinceToken !== undefined ? parseToken(input.sinceToken) : null;
   await checkSinceScope(since, meta.scope, input.principal);
   const unchanged = tryUnchangedFrame(meta, since, currState, cas, input.view);
   if (unchanged !== null) return { frame: unchanged, baselinesPut: [] };
-  const haveVerified = checkHaveAttestation(input.haveToken, snapshot.entities, entry.key_col);
+  const haveVerified = checkHaveAttestation(input.haveToken, snapshot.items, entry.key_col);
   const prevRecord = since !== null ? input.syncDb.getBaseline(meta.scope, since.state) : null;
   const prevUsable = prevRecord !== null && !isStaleBaseline(prevRecord, snapshot.readEpoch, input.activeBundleSha);
   const frame = meta.codec.frame({
     scope: meta.scope,
     prev: buildPrevInput(since, prevUsable, prevRecord, registry),
-    curr: { state: currState, cas, entities: snapshot.entities },
+    curr: { state: currState, cas, entities: snapshot.items },
     view: input.view,
     forceSnapshot: !haveVerified,
     hasAttestation: haveVerified,
@@ -180,7 +154,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     scope: meta.scope,
     stateDigest: currState,
     cas,
-    entities: snapshot.entities,
+    entities: snapshot.items,
     readEpoch: snapshot.readEpoch,
     bundleSha: input.activeBundleSha,
   };
@@ -196,7 +170,7 @@ export function checkEmitIfState(
   targetKey: string,
   requiredFields: readonly string[],
   currentCas: string,
-): void {
+): number {
   const tok = parseToken(ifStateToken);
   if (tok.scope !== null && tok.scope !== expectedScope)
     throw viewSigFailure("SCOPE_MISMATCH", `scope ${tok.scope} does not match expected scope`);
@@ -204,6 +178,7 @@ export function checkEmitIfState(
     throw viewSigFailure("CAS_CONFLICT", `cas ${currentCas} drifted from expected ${tok.cas}`, tok.cas, currentCas);
   const policy = bindEntityPolicy(viewId, compileEntityPolicyConfigCore(entry));
   assertVisible(policy, tok.viewSig, { targetKey, requiredFields });
+  return Number(tok.cas);
 }
 function viewSigFailure(code: "SCOPE_MISMATCH" | "CAS_CONFLICT", message: string, expected?: string, actual?: string): ViewSigError {
   return new ViewSigError(code, message, { details: { expected, actual } });

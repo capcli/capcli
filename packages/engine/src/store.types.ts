@@ -1,4 +1,4 @@
-import type { CellStatus, Principal, SignalRecord, SignalStatus, Taint, TransitionPair, ViewFenceSpec } from "@capcli/protocol";
+import type { CellStatus, ChangeClass, Principal, RuntimeEnv, SignalRecord, SignalStatus, Taint } from "@capcli/protocol";
 
 export interface CellRow {
   readonly cell_type: string;
@@ -124,29 +124,21 @@ export interface RuntimeMetaRow {
   readonly heartbeat_ts: number;
 }
 
+export type PendingApplyStatus = "pending" | "approved" | "rejected" | "expired";
+
+export interface PendingApplyRow {
+  readonly id: string;
+  readonly root_id: string;
+  readonly bundle_sha256: string;
+  readonly base_bundle_sha: string | null;
+  readonly env: RuntimeEnv;
+  readonly change_class: ChangeClass;
+  readonly proposed_by: string;
+  readonly created_at: number;
+  readonly status: PendingApplyStatus;
+}
+
 export interface EngineStoreHandle {
   readonly dbPath: string;
   readonly close: () => void;
-}
-
-export interface AdmissionContext {
-  readonly liveEpoch: number;
-  readonly fenceCols: readonly string[];
-  readonly targetKey: string;
-}
-
-export interface ClaimedTurnContext {
-  readonly permitBudget: number;
-  readonly fence: ViewFenceSpec | null;
-  readonly actualSyncSha256: string;
-  readonly liveEpoch: number;
-  readonly expectedEpoch?: number | undefined;
-  readonly preStateStatus: string | null;
-  readonly allowedTransitions: readonly TransitionPair[];
-  readonly vaultLiterals: readonly string[];
-}
-
-export interface S3GetObjectResult {
-  readonly bytes: Uint8Array;
-  readonly etag: string | null;
 }

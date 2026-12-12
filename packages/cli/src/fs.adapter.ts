@@ -36,3 +36,11 @@ export function readFileBytesAdapter(_filePath: string): Uint8Array {
 export function materializeEmbeddedSdkAdapter(_publicDir: string): void {
   throw new UnimplementedError("fs.materializeSdk");
 }
+
+export function readWorktreeBlobSafeAdapter(_rawPath: string, _worktreeDir: string): Uint8Array {
+  throw new UnimplementedError("fs.readWorktreeBlob");
+}
+
+export function readLatestBundleDirAdapter(_bundlesDir: string): string | null {
+  throw new UnimplementedError("fs.readLatestBundleDir");
+}

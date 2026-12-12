@@ -69,8 +69,8 @@ export interface CellManifest {
 
 export type EffectLike = Effect | readonly Effect[] | false | null | undefined;
 
-export interface CellViewSlot {
-  readonly items: readonly JcsObject[];
+export interface CellViewSlot<TRow extends JcsObject = JcsObject> {
+  readonly items: readonly TRow[];
   readonly fence: () => ViewFenceSpec;
 }
 
@@ -83,41 +83,71 @@ export interface CellSendOptions {
   readonly partitionKey?: string | undefined;
 }
 
-export interface CellAwaitSendOptions extends CellSendOptions {
-  readonly replyTo: string;
-  readonly timeoutSlot?: string | undefined;
-  readonly timeoutMs?: number | undefined;
-  readonly onTimeout?: string | undefined;
+export interface CellTimeoutSpec {
+  readonly timeoutSlot: string;
+  readonly timeoutMs: number;
+  readonly onTimeout: string;
   readonly timeoutPayload?: JcsValue | undefined;
 }
 
-export interface CellAwaitIoOptions {
-  readonly replyTo: string;
-  readonly timeoutSlot?: string | undefined;
-  readonly timeoutMs?: number | undefined;
-  readonly onTimeout?: string | undefined;
-  readonly timeoutPayload?: JcsValue | undefined;
+export interface CellNoTimeoutSpec {
+  readonly timeoutSlot?: undefined;
+  readonly timeoutMs?: undefined;
+  readonly onTimeout?: undefined;
+  readonly timeoutPayload?: undefined;
 }
 
-export interface CellContext<TMode extends CellMode = "partitioned", TState = JcsValue> {
+export type CellAwaitIoOptions = { readonly replyTo: string } & (CellTimeoutSpec | CellNoTimeoutSpec);
+
+export type CellAwaitSendOptions = CellSendOptions & { readonly replyTo: string } & (CellTimeoutSpec | CellNoTimeoutSpec);
+
+export interface CellIoOperationShape {
+  readonly req: JcsValue;
+  readonly res: JcsValue;
+}
+
+export interface CellContext<
+  TMode extends CellMode = "partitioned",
+  TState = JcsValue,
+  TSelfMsg extends string = string,
+  TTaint extends Taint = Taint,
+  TSendMap extends Readonly<Record<string, JcsValue>> = Readonly<Record<string, JcsValue>>,
+  TIoMap extends Readonly<Record<string, Readonly<Record<string, CellIoOperationShape>>>> = Readonly<
+    Record<string, Readonly<Record<string, CellIoOperationShape>>>
+  >,
+> {
   readonly ts: number;
   readonly scopeKey: string;
-  readonly taint: Taint;
+  readonly taint: TTaint;
   readonly corrId: string;
   readonly epoch: number;
   readonly partitionKey: string;
   readonly uuid: () => string;
   readonly log: (message: string) => void;
-  readonly self: (msg: string) => string;
+  readonly self: <TMsg extends TSelfMsg>(msg: TMsg) => `${string}.${TMsg}`;
   readonly mutate: TMode extends "stateless" ? never : (nextState: TState) => Effect;
   readonly delete: TMode extends "stateless" ? never : () => Effect;
-  readonly send: (target: string, payload: JcsValue, opts?: CellSendOptions) => Effect;
+  readonly send: <TTarget extends keyof TSendMap & string>(target: TTarget, payload: TSendMap[TTarget], opts?: CellSendOptions) => Effect;
   readonly cancel: (cancelKey: string) => Effect;
   readonly cancelSelfCorr: (corrId?: string) => Effect;
-  readonly io: (resourceId: string, op: string, request: JcsValue, replyTo: string) => Effect;
+  readonly io: <TResource extends keyof TIoMap & string, TOp extends keyof TIoMap[TResource] & string>(
+    resourceId: TResource,
+    op: TOp,
+    request: TIoMap[TResource][TOp]["req"],
+    replyTo: string,
+  ) => Effect;
   readonly fail: (reason: string) => Effect;
-  readonly awaitIo: (resourceId: string, op: string, request: JcsValue, opts: CellAwaitIoOptions) => readonly Effect[];
-  readonly awaitSend: (target: string, payload: JcsValue, opts: CellAwaitSendOptions) => readonly Effect[];
+  readonly awaitIo: <TResource extends keyof TIoMap & string, TOp extends keyof TIoMap[TResource] & string>(
+    resourceId: TResource,
+    op: TOp,
+    request: TIoMap[TResource][TOp]["req"],
+    opts: CellAwaitIoOptions,
+  ) => readonly Effect[];
+  readonly awaitSend: <TTarget extends keyof TSendMap & string>(
+    target: TTarget,
+    payload: TSendMap[TTarget],
+    opts: CellAwaitSendOptions,
+  ) => readonly Effect[];
   readonly awaitTimeout: (slot: string, delayMs: number, onTimeout: string, payload: JcsValue) => readonly Effect[];
 }
 
@@ -145,12 +175,18 @@ export interface CellTurnHandlerArgs<
   TMode extends CellMode = CellMode,
   TState = JcsValue,
   TPayload = JcsValue,
-  TViews extends Readonly<Record<string, CellViewSlot>> = Readonly<Record<string, CellViewSlot>>,
+  TViews extends Readonly<Record<string, CellViewSlot>> = Readonly<Record<string, never>>,
+  TSelfMsg extends string = string,
+  TTaint extends Taint = Taint,
+  TSendMap extends Readonly<Record<string, JcsValue>> = Readonly<Record<string, JcsValue>>,
+  TIoMap extends Readonly<Record<string, Readonly<Record<string, CellIoOperationShape>>>> = Readonly<
+    Record<string, Readonly<Record<string, CellIoOperationShape>>>
+  >,
 > {
   readonly state: TMode extends "stateless" ? null : TState | null;
   readonly payload: TPayload;
   readonly views: TViews;
-  readonly ctx: CellContext<TMode, TState>;
+  readonly ctx: CellContext<TMode, TState, TSelfMsg, TTaint, TSendMap, TIoMap>;
 }
 
 export interface BuiltCellModule {

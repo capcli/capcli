@@ -1,28 +1,20 @@
 import type { ChangeClass, HttpMethod, Principal, RiskCard, RuntimeEnv, SchemaNode } from "@capcli/protocol";
 
-export type PendingApplyStatus = "pending" | "approved" | "rejected" | "expired";
-
-export interface PendingApplyRow {
-  readonly id: string;
-  readonly bundle_sha256: string;
-  readonly base_bundle_sha: string | null;
-  readonly env: RuntimeEnv;
-  readonly change_class: ChangeClass;
-  readonly proposed_by: string;
-  readonly created_at: number;
-  readonly status: PendingApplyStatus;
-}
-
 export type ApplyDecisionOutcome = "applied" | "pending_approval" | "staged" | "rejected";
 
 export interface ApplyOptions {
   readonly env: RuntimeEnv;
   readonly principal: Principal;
+  readonly rootId: string;
   readonly proposedBy: string;
+  readonly intent?: string | undefined;
   readonly baseBundleSha?: string | undefined;
   readonly stageOnly?: boolean | undefined;
   readonly approvePendingId?: string | undefined;
   readonly rejectPendingId?: string | undefined;
+  readonly bundlesDir: string;
+  readonly snapshotDir: string;
+  readonly worktreeDir?: string | undefined;
 }
 
 export interface ApplyResult {

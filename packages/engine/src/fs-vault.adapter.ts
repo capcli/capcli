@@ -4,6 +4,10 @@ export function nowMsAdapter(): number {
   return Date.now();
 }
 
+export function newEngineUuidAdapter(): string {
+  return crypto.randomUUID();
+}
+
 export function readFreeDiskPctAdapter(_path: string): number {
   throw new UnimplementedError("fs.readFreeDiskPct");
 }

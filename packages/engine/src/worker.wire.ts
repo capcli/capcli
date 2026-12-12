@@ -1,8 +1,8 @@
 import type { TurnInputEnvelope, TurnOutputEnvelope, UpcastInputEnvelope, UpcastOutputEnvelope } from "@capcli/protocol";
 import { canonicalizeEnvelope, parseJcs } from "@capcli/sdk";
-import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./errors.core";
 import { assertNoVaultLeakCore } from "./privacy.core";
 import { spawnBunWorkerAdapter } from "./worker.adapter";
+import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core";
 
 export async function runColdCellWorker(
   bundlePath: string,

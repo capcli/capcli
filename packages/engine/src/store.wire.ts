@@ -9,25 +9,32 @@ import {
   createDiagnostic,
 } from "@capcli/protocol";
 import type { AppliedBundleInput, CellRepairResult } from "./driver.types";
-import { buildCellIndexDdlCore, parseCellTargetCore } from "./errors.core";
 import { extractBundleZstAdapter } from "./fs-vault.adapter";
+import { compressBytesMapZstAdapter } from "./s3.adapter";
 import {
+  applyUpcastBatchAdapter,
   commitAppliedBundleAdapter,
+  countAffectedCellsAdapter,
   execSqliteDdlAdapter,
+  insertPendingApplyAdapter,
+  listPendingAppliesAdapter,
   openSqliteDbAdapter,
   readAppliedBundleAdapter,
   readBootPragmasAdapter,
   readRuntimeMetaAdapter,
   repairQuarantinedCellAdapter,
+  updatePendingApplyStatusAdapter,
 } from "./sqlite-store.adapter";
 import {
   assertBootPragmaCore,
   assertEnvMatchCore,
   assertSafeDbPathCore,
+  buildCellIndexDdlCore,
   buildCoreSchemaDdlCore,
+  parseCellTargetCore,
   parseRuntimeInstanceConfigCore,
 } from "./store.core";
-import type { BundleRow, EngineStoreHandle, RuntimeMetaRow } from "./store.types";
+import type { BundleRow, EngineStoreHandle, PendingApplyRow, PendingApplyStatus, RuntimeMetaRow } from "./store.types";
 
 export class EngineError extends CapcliDomainError {
   public constructor(exitCode: ExitCode, diagnostic: Diagnostic, message?: string) {
@@ -85,4 +92,28 @@ export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: stri
   const bundle = readAppliedBundleAdapter(store, bundleSha);
   if (bundle === null) throw createEngineError("E_SCHEMA_DRIFT", `bundle ${bundleSha} not found in capcli.db`);
   return extractBundleZstAdapter(bundle.artifacts_zst, destDir);
+}
+
+export function compressBundleCells(cellJsFiles: Readonly<Record<string, Uint8Array>>): Uint8Array {
+  return compressBytesMapZstAdapter(cellJsFiles);
+}
+
+export function insertPendingApply(store: EngineStoreHandle, row: PendingApplyRow, maxPending: number): PendingApplyRow {
+  return insertPendingApplyAdapter(store, row, maxPending);
+}
+
+export function listPendingApplies(store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
+  return listPendingAppliesAdapter(store, status);
+}
+
+export function updatePendingApplyStatus(store: EngineStoreHandle, pendingId: string, status: "approved" | "rejected"): PendingApplyRow {
+  return updatePendingApplyStatusAdapter(store, pendingId, status);
+}
+
+export function countAffectedCells(store: EngineStoreHandle, cellIds: readonly string[]): number {
+  return countAffectedCellsAdapter(store, cellIds);
+}
+
+export function applyUpcastBatch(store: EngineStoreHandle, cellType: string, upgradedStates: Readonly<Record<string, string>>): void {
+  applyUpcastBatchAdapter(store, cellType, upgradedStates);
 }

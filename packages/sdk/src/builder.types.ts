@@ -1,6 +1,7 @@
 import type {
   BuiltCellModule,
   CellFixtureTurn,
+  CellIoOperationShape,
   CellMode,
   CellTurnHandlerArgs,
   CellViewSlot,
@@ -19,10 +20,32 @@ import type {
   ScenarioSpec,
   SchemaDef,
   SchemaNode,
+  Taint,
   TransitionPair,
   UpcastStepFn,
   WebhookSpec,
 } from "@capcli/protocol";
+
+export interface CapcliContractAugmentation {
+  readonly _capcliContractBrand?: "capcli" | undefined;
+}
+
+export type ResolveContract<TKey extends string, TFallback> = CapcliContractAugmentation extends {
+  readonly [P in TKey]: infer TContract;
+}
+  ? TContract
+  : TFallback;
+
+export type ContractSendMap = ResolveContract<"cellMessages", Readonly<Record<string, JcsValue>>> &
+  ResolveContract<"topicMessages", Readonly<Record<string, JcsValue>>>;
+
+export type ContractIoMap = ResolveContract<"ioOperations", Readonly<Record<string, Readonly<Record<string, CellIoOperationShape>>>>>;
+
+export type ContractViewsMap = ResolveContract<"views", Readonly<Record<string, { readonly params: JcsObject; readonly row: JcsObject }>>>;
+
+export type EmptyViews = Readonly<Record<never, CellViewSlot>>;
+
+export type ViewRowOf<TViewName extends string> = TViewName extends keyof ContractViewsMap ? ContractViewsMap[TViewName]["row"] : JcsObject;
 
 export interface SchemaNodeCarrier {
   readonly node: SchemaNode;
@@ -59,7 +82,14 @@ export interface SchemaDsl {
   readonly array: <TItem>(items: SchemaDef<TItem>) => SchemaDef<readonly TItem[]>;
   readonly object: <TShape extends Readonly<Record<string, SchemaNodeCarrier>>>(shape: TShape) => SchemaDef<InferObjectShape<TShape>>;
   readonly ref: (cellId: string) => SchemaDef<string>;
-  readonly ioReply: <TData = JcsObject>(resourceId: string, op: string) => SchemaDef<IoReply<TData>>;
+  readonly ioReply: <
+    TResource extends keyof ContractIoMap & string,
+    TOp extends keyof ContractIoMap[TResource] & string,
+    TData = JcsValue extends ContractIoMap[TResource][TOp]["res"] ? JcsObject : ContractIoMap[TResource][TOp]["res"],
+  >(
+    resourceId: TResource,
+    op: TOp,
+  ) => SchemaDef<IoReply<TData>>;
   readonly optional: <TInner>(inner: SchemaDef<TInner>) => SchemaDef<TInner | undefined>;
   readonly nullable: <TInner>(inner: SchemaDef<TInner>) => SchemaDef<TInner | null>;
 }
@@ -108,61 +138,103 @@ export interface CellMessageSpec<TPayload, TState = JcsValue> extends Omit<CellM
 
 export type InferMessagePayload<TSpec> = TSpec extends { readonly schema: SchemaDef<infer TPayload> } ? TPayload : JcsValue;
 
-export type InferMessageViews<TSpec> = TSpec extends {
+export type InferMessageViews<TSpec, TCellViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews> = TSpec extends {
   readonly prefetch: infer TPrefetch extends Readonly<Record<string, readonly [string, PrefetchFn<never, never>]>>;
 }
-  ? { readonly [K in keyof TPrefetch]: CellViewSlot }
-  : Readonly<Record<string, CellViewSlot>>;
+  ? TCellViews & { readonly [K in keyof TPrefetch]: CellViewSlot<ViewRowOf<TPrefetch[K][0]>> }
+  : TCellViews;
 
 export type CellMessageShape = Omit<CellMessageSpecBase, "upcast">;
 
+export type InferMessagesTaint<TMsgs extends Readonly<Record<string, CellMessageShape>>> = true extends {
+  [K in keyof TMsgs]: TMsgs[K]["requireClean"] extends true ? false : true;
+}[keyof TMsgs]
+  ? Taint
+  : "clean";
+
 export type PrefetchMap<TState = JcsValue> = Readonly<Record<string, readonly [string, PrefetchFn<JcsObject, TState>]>>;
 
-export type CellHandlersMap<TMode extends CellMode, TState, TMsgs extends Readonly<Record<string, CellMessageShape>>> = {
+export type CellHandlersMap<
+  TMode extends CellMode,
+  TState,
+  TMsgs extends Readonly<Record<string, CellMessageShape>>,
+  TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
+  TTaint extends Taint = Taint,
+> = {
   readonly [K in keyof TMsgs]: (
-    args: CellTurnHandlerArgs<TMode, TState, InferMessagePayload<TMsgs[K]>, InferMessageViews<TMsgs[K]>>,
+    args: CellTurnHandlerArgs<
+      TMode,
+      TState,
+      InferMessagePayload<TMsgs[K]>,
+      InferMessageViews<TMsgs[K], TViews>,
+      keyof TMsgs & string,
+      TTaint,
+      ContractSendMap,
+      ContractIoMap
+    >,
   ) => readonly EffectLike[];
 };
 
-export interface CellSubscribeSpec<TMode extends CellMode, TState, TPayload> {
+export interface CellSubscribeSpec<
+  TMode extends CellMode,
+  TState,
+  TPayload,
+  TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
+  TSelfMsg extends string = string,
+  TTaint extends Taint = Taint,
+> {
   readonly schema: SchemaDef<TPayload>;
   readonly requireClean?: boolean | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
-  readonly handle: (args: CellTurnHandlerArgs<TMode, TState, TPayload>) => readonly EffectLike[];
+  readonly handle: (
+    args: CellTurnHandlerArgs<TMode, TState, TPayload, TViews, TSelfMsg, TTaint, ContractSendMap, ContractIoMap>,
+  ) => readonly EffectLike[];
 }
 
 export interface FixtureFactory {
   readonly turn: (spec: CellFixtureTurn) => CellFixtureTurn;
 }
 
-export interface CellBuilder<TMode extends CellMode, TState, TMsgs extends Readonly<Record<string, CellMessageShape>>> {
-  readonly doc: (text: string) => CellBuilder<TMode, TState, TMsgs>;
-  readonly supersedes: (cellId: string) => CellBuilder<TMode, TState, TMsgs>;
-  readonly partitioned: (partitionBy: string, opts?: CellModeOptions) => CellBuilder<"partitioned", TState, TMsgs>;
-  readonly stateless: (opts?: CellModeOptions) => CellBuilder<"stateless", null, TMsgs>;
-  readonly singleton: (opts?: CellModeOptions) => CellBuilder<"singleton", TState, TMsgs>;
-  readonly retired: () => CellBuilder<TMode, TState, TMsgs>;
-  readonly limits: (limits: CellLimitsInput) => CellBuilder<TMode, TState, TMsgs>;
-  readonly prefetch: (views: PrefetchMap<TState>) => CellBuilder<TMode, TState, TMsgs>;
-  readonly state: <TNextState>(
-    schema: SchemaDef<TNextState>,
-    configure?: (st: StateConfigBuilder<TNextState>) => StateConfigBuilder<TNextState>,
-  ) => CellBuilder<TMode, TNextState, TMsgs>;
-  readonly rights: (rights: readonly string[]) => CellBuilder<TMode, TState, TMsgs>;
+export interface CellBuilder<
+  TMode extends CellMode,
+  TState,
+  TMsgs extends Readonly<Record<string, CellMessageShape>>,
+  TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
+  TTaint extends Taint = "clean",
+> {
+  readonly doc: (text: string) => CellBuilder<TMode, TState, TMsgs, TViews, TTaint>;
+  readonly supersedes: (cellId: string) => CellBuilder<TMode, TState, TMsgs, TViews, TTaint>;
+  readonly partitioned: (partitionBy: string, opts?: CellModeOptions) => CellBuilder<"partitioned", TState, TMsgs, TViews, TTaint>;
+  readonly stateless: (opts?: CellModeOptions) => CellBuilder<"stateless", null, TMsgs, TViews, TTaint>;
+  readonly singleton: (opts?: CellModeOptions) => CellBuilder<"singleton", TState, TMsgs, TViews, TTaint>;
+  readonly retired: () => CellBuilder<TMode, TState, TMsgs, TViews, TTaint>;
+  readonly limits: (limits: CellLimitsInput) => CellBuilder<TMode, TState, TMsgs, TViews, TTaint>;
+  readonly prefetch: <const TNextViews extends PrefetchMap<TState>>(
+    views: TNextViews,
+  ) => CellBuilder<TMode, TState, TMsgs, TViews & { readonly [K in keyof TNextViews]: CellViewSlot<ViewRowOf<TNextViews[K][0]>> }, TTaint>;
+  readonly state: TMode extends "stateless"
+    ? never
+    : <TNextState>(
+        schema: SchemaDef<TNextState>,
+        configure?: (st: StateConfigBuilder<TNextState>) => StateConfigBuilder<TNextState>,
+      ) => CellBuilder<TMode, TNextState, TMsgs, TViews, TTaint>;
+  readonly rights: (rights: readonly string[]) => CellBuilder<TMode, TState, TMsgs, TViews, TTaint>;
   readonly messages: <
     const TNextMsgs extends {
       readonly [K in keyof TNextMsgs]: CellMessageSpec<NoInfer<InferMessagePayload<TNextMsgs[K]>>, TState>;
     },
   >(
     messages: TNextMsgs,
-  ) => CellBuilder<TMode, TState, TNextMsgs>;
-  readonly handlers: (handlers: CellHandlersMap<TMode, TState, TMsgs>) => CellBuilder<TMode, TState, TMsgs>;
+  ) => CellBuilder<TMode, TState, TNextMsgs, TViews, InferMessagesTaint<TNextMsgs>>;
+  readonly handlers: keyof TMsgs extends never
+    ? never
+    : (handlers: CellHandlersMap<TMode, TState, TMsgs, TViews, TTaint>) => CellBuilder<TMode, TState, TMsgs, TViews, TTaint>;
   readonly subscribes: <TPayloads>(
     subs: {
-      readonly [K in keyof TPayloads]: CellSubscribeSpec<TMode, TState, TPayloads[K]>;
+      readonly [K in keyof TPayloads]: CellSubscribeSpec<TMode, TState, TPayloads[K], TViews, keyof TMsgs & string, Taint>;
     },
-  ) => CellBuilder<TMode, TState, TMsgs>;
-  readonly fixtures: (fn: (f: FixtureFactory) => readonly CellFixtureTurn[]) => CellBuilder<TMode, TState, TMsgs>;
+  ) => CellBuilder<TMode, TState, TMsgs, TViews, Taint>;
+  readonly fixtures: (fn: (f: FixtureFactory) => readonly CellFixtureTurn[]) => CellBuilder<TMode, TState, TMsgs, TViews, TTaint>;
   readonly build: () => BuiltCellModule;
 }
 

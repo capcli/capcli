@@ -13,6 +13,10 @@ export function buildMirrorWalChunkKeyCore(_prefix: string, _gen: number, _seq: 
   throw new UnimplementedError("mirror.walChunkKey");
 }
 
+export function buildMirrorWalPrefixCore(_prefix: string, _gen: number): string {
+  throw new UnimplementedError("mirror.walPrefix");
+}
+
 export function signS3RequestCore(
   _method: string,
   _urlStr: string,

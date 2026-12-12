@@ -1,10 +1,9 @@
 import { grantPermit, initMirrorSeed, openEngineStore } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
-import { createCapcliError } from "@capcli/protocol";
+import { UnimplementedError, createCapcliError } from "@capcli/protocol";
 import { resolveStateDirCore } from "./dyffr.core";
-import { rejectUnimplementedCore } from "./errors.core";
 import { materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
-import { invokeRpcVerb, resolveRpcEndpoint } from "./rpc.wire";
+import { invokeRpcControlVerb, resolveRpcEndpoint } from "./rpc.wire";
 import {
   renderRootConfigCore,
   renderScaffoldFromCorrCore,
@@ -14,7 +13,7 @@ import {
 } from "./scaffold.core";
 import { newTraceIdAdapter, readEnvVarAdapter } from "./stdio.adapter";
 import { generateSkillMd } from "./surface-verify.wire";
-import type { RpcFrame, VerbCommandOptions, VerbResult } from "./surface.types";
+import type { VerbCommandOptions, VerbResult } from "./surface.types";
 
 async function runInitResourceVerb(
   workspaceDir: string,
@@ -39,13 +38,14 @@ function runInitFromCorrVerb(fromCorr: string, options: VerbCommandOptions): Ver
   if (fromCorr.length === 0) throw createCapcliError("E_NEEDS_INPUT", "missing --from-corr value");
   void options.toKind;
   void renderScaffoldFromCorrCore;
-  return rejectUnimplementedCore(`init.loadCorrFromJournal(${fromCorr})`);
+  throw new UnimplementedError(`init.loadCorrFromJournal(${fromCorr})`);
 }
 
 async function runInitWorktreeVerb(workspaceDir: string, sliceCell: string, options: VerbCommandOptions): Promise<VerbResult> {
   const stateDir = resolveStateDirCore(readEnvVarAdapter("CAPCLI_STATE_DIR"), workspaceDir);
-  const frame: RpcFrame = { verb: "init", payload: { slice_cell: sliceCell }, scopeKey: options.scopeKey, intent: options.intent };
-  await invokeRpcVerb(resolveRpcEndpoint(stateDir), frame, options.permit);
+  await invokeRpcControlVerb(resolveRpcEndpoint(stateDir), "init", { slice_cell: sliceCell }, options.permit);
+  materializeEmbeddedSdkAdapter(`${workspaceDir}/.capcli/worktree`);
+  writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore(true));
   return {
     verb: "init",
     stateModified: true,
@@ -62,6 +62,28 @@ async function runInitWorkspaceVerb(workspaceDir: string, options: VerbCommandOp
   writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore(false));
   writeTextFileAdapter(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
   materializeEmbeddedSdkAdapter(`${stateDir}/public`);
+  writeTextFileAdapter(
+    `${stateDir}/private/instance.json`,
+    JSON.stringify(
+      {
+        env: options.env ?? "dev",
+        mirror_sync: false,
+        topology_mode: "standalone",
+        journal_archive_mode: "disabled",
+        sim: { mode: "mock" },
+        endpoints: {},
+        vault: { backend: "env_or_host_store" },
+        max_workers: 8,
+      },
+      null,
+      2,
+    ),
+  );
+  if (options.seed) {
+    writeTextFileAdapter(`${workspaceDir}/cells/starter.ts`, renderScaffoldTargetCore("cell", "starter"));
+    writeTextFileAdapter(`${workspaceDir}/views/starter.sql`, renderScaffoldTargetCore("view", "starter"));
+    writeTextFileAdapter(`${workspaceDir}/scenarios/starter.ts`, renderScaffoldTargetCore("scenario", "starter"));
+  }
   const store = openEngineStore(`${stateDir}/private/capcli.db`);
   try {
     if (options.mirror !== undefined) await initMirrorSeed({ uri: options.mirror }, store.dbPath, instanceId);
@@ -97,16 +119,26 @@ export async function runInitVerb(
     return runInitResourceVerb(workspaceDir, positional[1] ?? options.target ?? "api", options.openapi, options);
   if (options.fromCorr !== undefined) return runInitFromCorrVerb(options.fromCorr, options);
   if (options.sliceCell !== undefined) return runInitWorktreeVerb(workspaceDir, options.sliceCell, options);
-  if (options.refreshSurface)
+  if (options.refreshSurface) {
+    writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore(true));
+    writeTextFileAdapter(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
     return {
       verb: "init",
       stateModified: true,
       data: { tsconfig: renderWorktreeTsconfigCore(true), slice: null },
       nextCommand: "capcli status",
     };
+  }
   return runInitWorkspaceVerb(workspaceDir, options);
 }
 
 export function runInitScaffoldVerb(kind: "cell" | "view" | "scenario", name: string): VerbResult {
-  return { verb: "init", stateModified: true, data: { file: renderScaffoldTargetCore(kind, name) }, nextCommand: "capcli verify --fast" };
+  const content = renderScaffoldTargetCore(kind, name);
+  writeTextFileAdapter(`${kind}s/${name}.${kind === "view" ? "sql" : "ts"}`, content);
+  return {
+    verb: "init",
+    stateModified: true,
+    data: { file: `${kind}s/${name}.${kind === "view" ? "sql" : "ts"}` },
+    nextCommand: "capcli verify --fast",
+  };
 }

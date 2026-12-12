@@ -1,4 +1,4 @@
-import { UnimplementedError } from "@capcli/protocol";
+import { type DiagnosticCode, UnimplementedError } from "@capcli/protocol";
 import type {
   AppliedBundleInput,
   BlobRefInput,
@@ -9,7 +9,7 @@ import type {
   PermitSummary,
   ScopedBlobRecord,
 } from "./driver.types";
-import type { BundleRow, EngineStoreHandle, PermitRow, RuntimeMetaRow } from "./store.types";
+import type { BundleRow, EngineStoreHandle, PendingApplyRow, PendingApplyStatus, PermitRow, RuntimeMetaRow } from "./store.types";
 
 export function openSqliteDbAdapter(_dbPath: string): EngineStoreHandle {
   throw new UnimplementedError("sqlite.openDb");
@@ -101,4 +101,46 @@ export function penalizePermitAdapter(
   _pausedUntil: number | null,
 ): void {
   throw new UnimplementedError("sqlite.penalizePermit");
+}
+
+export function readWebhookPermitAdapter(_store: EngineStoreHandle, _resourceId: string): PermitRow | null {
+  throw new UnimplementedError("sqlite.readWebhookPermit");
+}
+
+export function insertPendingApplyAdapter(_store: EngineStoreHandle, _row: PendingApplyRow, _maxPending: number): PendingApplyRow {
+  throw new UnimplementedError("sqlite.insertPendingApply");
+}
+
+export function listPendingAppliesAdapter(_store: EngineStoreHandle, _status?: PendingApplyStatus): readonly PendingApplyRow[] {
+  throw new UnimplementedError("sqlite.listPendingApplies");
+}
+
+export function updatePendingApplyStatusAdapter(
+  _store: EngineStoreHandle,
+  _pendingId: string,
+  _status: "approved" | "rejected",
+): PendingApplyRow {
+  throw new UnimplementedError("sqlite.updatePendingApplyStatus");
+}
+
+export function countAffectedCellsAdapter(_store: EngineStoreHandle, _cellIds: readonly string[]): number {
+  throw new UnimplementedError("sqlite.countAffectedCells");
+}
+
+export function recordAndCountDenialsAdapter(
+  _store: EngineStoreHandle,
+  _permitId: string,
+  _target: string,
+  _errorCode: DiagnosticCode,
+  _nowMs: number,
+): number {
+  throw new UnimplementedError("sqlite.recordAndCountDenials");
+}
+
+export function applyUpcastBatchAdapter(
+  _store: EngineStoreHandle,
+  _cellType: string,
+  _upgradedStates: Readonly<Record<string, string>>,
+): void {
+  throw new UnimplementedError("sqlite.applyUpcastBatch");
 }

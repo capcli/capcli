@@ -1,4 +1,5 @@
 export type {
+  CapcliContractAugmentation,
   CellBuilder,
   CellHandlersMap,
   CellLimitsInput,
@@ -7,20 +8,27 @@ export type {
   CellMessageSpecBase,
   CellModeOptions,
   CellSubscribeSpec,
+  ContractIoMap,
+  ContractSendMap,
+  ContractViewsMap,
+  EmptyViews,
   FixtureFactory,
   InferMessagePayload,
+  InferMessagesTaint,
   InferMessageViews,
   InferObjectShape,
   MessageUpcastBuilder,
   MessageUpcastStep,
   PrefetchFn,
   PrefetchMap,
+  ResolveContract,
   ResourceBuilder,
   ResourceOpInput,
   ScenarioBuilder,
   SchemaDsl,
   SchemaNodeCarrier,
   StateConfigBuilder,
+  ViewRowOf,
 } from "./builder.types";
 export {
   assertStrictJcs,
@@ -34,6 +42,6 @@ export {
   s,
   scenario,
   sha256Hex,
+  toJcsValue,
 } from "./dsl.wire";
-export { toJcsValue } from "./jcs.wire";
 export { runCellTurn, runUpcastTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire";

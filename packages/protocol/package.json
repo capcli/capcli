@@ -2,7 +2,6 @@
   "name": "@capcli/protocol",
   "version": "1.0.0",
   "type": "module",
-  "capcliScaffold": true,
   "files": ["dist"],
   "exports": {
     ".": {

@@ -1,25 +1,12 @@
 import { type RegistryViewColumn, type RegistryViewEntry, UnimplementedError, createCapcliError } from "@capcli/protocol";
 import type { EntityPolicyConfig, EntityRecord, JsonObject } from "@dyffr/contracts";
-import type { CachedBaselineRecord, RawBaselineRow } from "./dyffr.types";
 
 export function buildSyncCacheDdlCore(): string {
   return "CREATE TABLE IF NOT EXISTS baselines (scope TEXT NOT NULL, state_digest TEXT NOT NULL, cas TEXT NOT NULL, read_epoch INTEGER NOT NULL, bundle_sha TEXT NOT NULL, entities_json TEXT NOT NULL, PRIMARY KEY (scope, state_digest))";
 }
 
-export function decodeBaselineRowCore(row: RawBaselineRow | null, entities: readonly EntityRecord[]): CachedBaselineRecord | null {
-  if (row === null) return null;
-  return { scope: row.scope, stateDigest: row.state_digest, cas: row.cas, entities, readEpoch: row.read_epoch, bundleSha: row.bundle_sha };
-}
-
-export function encodeBaselineRowCore(record: CachedBaselineRecord): RawBaselineRow {
-  return {
-    scope: record.scope,
-    state_digest: record.stateDigest,
-    cas: record.cas,
-    read_epoch: record.readEpoch,
-    bundle_sha: record.bundleSha,
-    entities_json: JSON.stringify(record.entities),
-  };
+export function buildMasterHmacInputCore(masterKey: string): string {
+  return `capcli:dyffr_hmac:${masterKey}`;
 }
 
 export function assertSafeViewIdCore(viewId: string): string {
@@ -32,8 +19,9 @@ export function resolveViewVolatileColsCore(columns: readonly RegistryViewColumn
 }
 
 export function extractRegistryViewEntryCore(registryJson: string | null, viewId: string): RegistryViewEntry {
-  if (registryJson === null)
+  if (registryJson === null) {
     throw createCapcliError("E_NEEDS_INPUT", `no active bundle for view ${viewId}; run capcli verify && capcli apply`);
+  }
   throw new UnimplementedError(`syncCache.extractRegistryView(${viewId})`);
 }
 export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityPolicyConfig<EntityRecord> {

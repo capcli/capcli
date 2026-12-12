@@ -6,6 +6,7 @@ import type {
   RegistryViewEntry,
   ResourceSpec,
   ScenarioSpec,
+  SystemManifest,
   VaultRef,
 } from "@capcli/protocol";
 
@@ -26,6 +27,8 @@ export interface VerifyOptions {
   readonly sliceCell?: string | undefined;
   readonly noSurface?: boolean | undefined;
   readonly tsLibDir?: string | undefined;
+  readonly worktreeDir?: string | undefined;
+  readonly bundlesDir?: string | undefined;
 }
 
 export type VerifyStageName = "compile_ast" | "determinism" | "resources" | "views" | "snapshot" | "scenarios" | "surface_golden";
@@ -64,7 +67,6 @@ export interface CellAstCheckResult {
 export interface StagedCellModuleEntry {
   readonly filePath: string;
   readonly sourceText: string;
-  readonly libFileLocs: readonly number[];
   readonly workerBundleBytes: number;
   readonly module: BuiltCellModule;
 }
@@ -76,10 +78,12 @@ export interface StagedExtractedView {
 }
 
 export interface ExtractedBundleArtifacts {
+  readonly systemManifest: SystemManifest;
+  readonly libFileLocs: readonly number[];
   readonly cellModules: Readonly<Record<string, StagedCellModuleEntry>>;
   readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, StagedExtractedView>>;
-  readonly resources: readonly ResourceSpec[];
+  readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly scenarios: readonly ScenarioSpec[];
   readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
   readonly vaultRefs: readonly VaultRef[];

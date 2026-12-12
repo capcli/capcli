@@ -3,6 +3,7 @@ import {
   type RegistryCellEntry,
   type RegistryJson,
   type RegistryViewEntry,
+  type ResourceSpec,
   UnimplementedError,
   type VaultRef,
 } from "@capcli/protocol";
@@ -16,20 +17,16 @@ export function buildManifestSeedJsonCore(
   _archive: SourceArchive,
   _cells: Readonly<Record<string, RegistryCellEntry>>,
   _views: Readonly<Record<string, RegistryViewEntry>>,
-  _resources: readonly string[],
+  _resources: Readonly<Record<string, ResourceSpec>>,
 ): string {
   throw new UnimplementedError("governance.buildManifestSeed");
-}
-
-export function computeBundleShaCore(_canonicalManifestJson: string): string {
-  throw new UnimplementedError("governance.computeBundleSha");
 }
 
 export function emitRegistryJsonCore(
   _bundleSha: string,
   _cells: Readonly<Record<string, RegistryCellEntry>>,
   _views: Readonly<Record<string, RegistryViewEntry>>,
-  _resources: readonly string[],
+  _resources: Readonly<Record<string, ResourceSpec>>,
 ): RegistryJson {
   throw new UnimplementedError("governance.emitRegistry");
 }

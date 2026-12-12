@@ -1,7 +1,10 @@
-import { existsSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { type Socket, connect, createServer } from "node:net";
-import { UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { createCapcliError } from "@capcli/protocol";
 import type { RpcServerHandle } from "./surface.types";
+
+const MAX_RPC_BYTES = 16_777_216;
+const RPC_TIMEOUT_MS = 30_000;
 
 function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
   const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
@@ -15,20 +18,36 @@ function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
 }
 
 async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string> {
-  const res = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json" }, body: lineJson });
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: lineJson,
+    signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+  });
   if (!res.ok) throw createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} returned HTTP ${res.status}`);
   return (await res.text()).trim();
 }
 
 export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Promise<string> {
   if (endpoint.startsWith("https://") || endpoint.startsWith("http://")) return invokeHttpRpc(endpoint, lineJson);
-  if (endpoint.startsWith("ssh://")) throw new UnimplementedError("rpc.sshTransport");
   const socketPath = endpoint.startsWith("unix://") ? endpoint.slice(7) : endpoint;
   return new Promise((resolve, reject) => {
     const socket = connect(socketPath);
+    socket.setTimeout(RPC_TIMEOUT_MS, () => {
+      socket.destroy();
+      reject(createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} timed out`));
+    });
     const chunks: Uint8Array[] = [];
+    let total = 0;
     let settled = false;
     socket.on("data", (chunk: Uint8Array) => {
+      total += chunk.byteLength;
+      if (total > MAX_RPC_BYTES) {
+        settled = true;
+        socket.destroy();
+        reject(createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB"));
+        return;
+      }
       chunks.push(chunk);
       if (chunk.indexOf(0x0a) !== -1 && !settled) {
         settled = true;
@@ -62,7 +81,13 @@ function drainSocketLines(socket: Socket, buffer: Uint8Array, onLine: (line: str
   while (nl !== -1) {
     const line = new TextDecoder().decode(rem.subarray(0, nl));
     rem = rem.subarray(nl + 1);
-    void onLine(line).then((reply) => socket.write(`${reply}\n`));
+    void onLine(line)
+      .then((reply) => {
+        if (!socket.destroyed) socket.write(`${reply}\n`);
+      })
+      .catch(() => {
+        if (!socket.destroyed) socket.destroy();
+      });
     nl = rem.indexOf(0x0a);
   }
   return rem;
@@ -75,9 +100,16 @@ export function startRpcSocketServerAdapter(socketPath: string, onLine: (line: s
     const server = createServer((socket: Socket) => {
       let buffer: Uint8Array = new Uint8Array();
       socket.on("data", (chunk: Uint8Array) => {
+        if (buffer.byteLength + chunk.byteLength > MAX_RPC_BYTES) {
+          socket.destroy();
+          return;
+        }
         buffer = drainSocketLines(socket, concatBytes([buffer, chunk]), onLine);
       });
     });
-    server.listen(rawPath, () => resolve({ endpoint: rawPath, stop: () => closeServer(server) }));
+    server.listen(rawPath, () => {
+      chmodSync(rawPath, 0o666);
+      resolve({ endpoint: rawPath, stop: () => closeServer(server) });
+    });
   });
 }

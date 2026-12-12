@@ -1,8 +1,8 @@
 import type { JcsValue } from "@capcli/protocol";
-import type { CellBuilder, ResourceBuilder, ScenarioBuilder, SchemaDsl } from "./builder.types";
+import type { CellBuilder, EmptyViews, ResourceBuilder, ScenarioBuilder, SchemaDsl } from "./builder.types";
 import { createCellBuilderCore } from "./cell.core";
 import { deriveTurnUuidCore, hmacSha256HexCore, sha256HexCore } from "./hmac.core";
-import { assertStrictJcsCore, canonicalizeEnvelopeCore, canonicalizeJcsCore, parseJcsCore } from "./jcs.core";
+import { assertStrictJcsCore, canonicalizeEnvelopeCore, canonicalizeJcsCore, parseJcsCore, toJcsValueCore } from "./jcs.core";
 import { createResourceBuilderCore } from "./resource.core";
 import { createScenarioBuilderCore } from "./scenario.core";
 import { createSchemaCompositeCore, createSchemaNodeCore } from "./schema.core";
@@ -22,7 +22,7 @@ export const s: SchemaDsl = {
   nullable: (inner) => createSchemaCompositeCore("nullable", inner),
 };
 
-export function cell(id: string): CellBuilder<"partitioned", null, Readonly<Record<string, never>>> {
+export function cell(id: string): CellBuilder<"partitioned", null, Readonly<Record<never, never>>, EmptyViews, "clean"> {
   return createCellBuilderCore(id);
 }
 
@@ -60,4 +60,8 @@ export function hmacSha256Hex(key: string, message: string): string {
 
 export function deriveTurnUuid(permitId: string, signalId: string, opSeq: number): string {
   return deriveTurnUuidCore(permitId, signalId, opSeq);
+}
+
+export function toJcsValue(value: JcsValue | object): JcsValue {
+  return toJcsValueCore(value);
 }

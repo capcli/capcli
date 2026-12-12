@@ -1,5 +1,7 @@
 import type {
+  CellMode,
   DiagnosticCode,
+  IoReply,
   JcsObject,
   JcsValue,
   Principal,
@@ -7,6 +9,8 @@ import type {
   SignalPrecondition,
   SignalPriority,
   Taint,
+  TransitionPair,
+  ViewFenceSpec,
 } from "@capcli/protocol";
 import type { BlobRow, IoOutboxRow } from "./store.types";
 
@@ -129,6 +133,7 @@ export interface IoExecutionResult {
   readonly http_status?: number | undefined;
   readonly error_code?: DiagnosticCode | undefined;
   readonly next_deliver_at?: number | undefined;
+  readonly reply_payload?: IoReply | undefined;
 }
 
 export interface ReconcileIoInput {
@@ -237,4 +242,36 @@ export interface HttpTransportResponse {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
+}
+
+export interface AdmissionContext {
+  readonly liveEpoch: number;
+  readonly fenceCols: readonly string[];
+  readonly targetKey: string;
+}
+
+export interface ClaimedTurnContext {
+  readonly cellMode: CellMode;
+  readonly requiredRights: readonly string[];
+  readonly requireClean: boolean;
+  readonly inboundRequireRight?: string | undefined;
+  readonly signalTaint: Taint;
+  readonly signalScopeKey: string;
+  readonly permitScopeKey: string;
+  readonly permitRevoked: boolean;
+  readonly permitPausedUntil: number | null;
+  readonly permitExpiresAt: number | null;
+  readonly permitBudget: number;
+  readonly fence: ViewFenceSpec | null;
+  readonly actualSyncSha256: string;
+  readonly liveEpoch: number;
+  readonly expectedEpoch?: number | undefined;
+  readonly preStateStatus: string | null;
+  readonly allowedTransitions: readonly TransitionPair[];
+  readonly vaultLiterals: readonly string[];
+}
+
+export interface S3GetObjectResult {
+  readonly bytes: Uint8Array;
+  readonly etag: string | null;
 }

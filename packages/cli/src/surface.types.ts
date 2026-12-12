@@ -1,17 +1,11 @@
 import type { Diagnostic, ExitCode, JcsObject, OutputFormat, Principal, RegistryViewColumn, RuntimeEnv, Taint } from "@capcli/protocol";
+import type { TransportFramePayload } from "@dyffr/contracts";
 
 export type CapcliVerb = "init" | "status" | "inspect" | "query" | "emit" | "verify" | "apply" | "permit" | "data" | "up" | "down" | "mcp";
 
 export type DefaultViewId = "overview" | "subsequences" | "diagnostic_trace" | "primitive_failures" | "primitive_cost";
 
 export type ScaffoldTargetKind = "cell" | "scenario" | "fixture" | "mock";
-
-export interface VerbSyncFrame {
-  readonly kind: "unchanged" | "delta" | "snapshot";
-  readonly token: string | null;
-  readonly text: string;
-  readonly json: string;
-}
 
 export interface VerbResult {
   readonly verb: CapcliVerb;
@@ -22,7 +16,8 @@ export interface VerbResult {
   readonly viewColumns?: readonly RegistryViewColumn[] | undefined;
   readonly readEpoch?: number | undefined;
   readonly bundleSha?: string | undefined;
-  readonly syncFrame?: VerbSyncFrame | undefined;
+  readonly syncFrame?: TransportFramePayload | undefined;
+  readonly isTtyRender?: boolean | undefined;
   readonly nextCommand: string;
 }
 
@@ -49,6 +44,7 @@ export interface VerbCommandOptions {
   readonly openapi?: string | undefined;
   readonly ops?: readonly string[] | undefined;
   readonly fetchRemote?: boolean | undefined;
+  readonly inferFromProbe?: string | undefined;
   readonly attention?: boolean | undefined;
   readonly caps?: boolean | undefined;
   readonly drift?: boolean | undefined;
@@ -145,4 +141,5 @@ export interface DaemonHandle {
   readonly rpcEndpoint: string;
   readonly webhookAddr: string;
   readonly stop: () => Promise<void>;
+  readonly waitUntilStopped: () => Promise<void>;
 }

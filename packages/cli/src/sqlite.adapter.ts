@@ -1,11 +1,19 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { RawBaselineRow, RawSyncDbHandle } from "./dyffr.types";
+import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
 
-const RAW_COLUMNS: readonly string[] = ["scope", "state_digest", "cas", "read_epoch", "bundle_sha", "entities_json"];
+interface RawRow {
+  readonly scope: string;
+  readonly state_digest: string;
+  readonly cas: string;
+  readonly read_epoch: number;
+  readonly bundle_sha: string;
+  readonly entities_json: string;
+}
 
-function isRawBaselineRow(value: unknown): value is RawBaselineRow {
+function isRawRow(value: unknown): value is RawRow {
+  const RAW_COLUMNS = ["scope", "state_digest", "cas", "read_epoch", "bundle_sha", "entities_json"];
   return typeof value === "object" && value !== null && RAW_COLUMNS.every((col) => col in value);
 }
 
@@ -15,33 +23,49 @@ export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string): RawSyncD
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
   db.exec(ddl);
   return {
-    getRow: (scope: string, stateDigest: string): RawBaselineRow | null => {
+    getRow: (scope: string, stateDigest: string) => {
       const row = db
         .query("SELECT scope, state_digest, cas, read_epoch, bundle_sha, entities_json FROM baselines WHERE scope = ? AND state_digest = ?")
         .get(scope, stateDigest);
-      return isRawBaselineRow(row) ? row : null;
+      if (!isRawRow(row)) return null;
+      return {
+        record: {
+          scope: row.scope,
+          stateDigest: row.state_digest,
+          cas: row.cas,
+          entities: [],
+          readEpoch: row.read_epoch,
+          bundleSha: row.bundle_sha,
+        },
+        entitiesJson: row.entities_json,
+      };
     },
-    putRow: (row: RawBaselineRow, maxBaselinesPerScope: number): void => {
+    putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number): void => {
       db.run(
         "INSERT OR REPLACE INTO baselines (scope, state_digest, cas, read_epoch, bundle_sha, entities_json) VALUES (?, ?, ?, ?, ?, ?)",
-        [row.scope, row.state_digest, row.cas, row.read_epoch, row.bundle_sha, row.entities_json],
+        [record.scope, record.stateDigest, record.cas, record.readEpoch, record.bundleSha, entitiesJson],
       );
       db.run(
         "DELETE FROM baselines WHERE scope = ? AND rowid NOT IN (SELECT rowid FROM baselines WHERE scope = ? ORDER BY read_epoch DESC, rowid DESC LIMIT ?)",
-        [row.scope, row.scope, maxBaselinesPerScope],
+        [record.scope, record.scope, maxBaselinesPerScope],
       );
     },
     close: () => db.close(),
   };
 }
 
-export function resolveDyffrHmacKeyAdapter(hmacKeyPath: string, masterKey?: string): string {
-  if (masterKey !== undefined && masterKey.length > 0) {
-    return new Bun.CryptoHasher("sha256").update(`capcli:dyffr_hmac:${masterKey}`).digest("hex");
-  }
+export function sha256TextAdapter(input: string): string {
+  return new Bun.CryptoHasher("sha256").update(input).digest("hex");
+}
+
+export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
   if (existsSync(hmacKeyPath)) return readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
   mkdirSync(dirname(hmacKeyPath), { recursive: true });
   const generated = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
-  writeFileSync(hmacKeyPath, generated, { encoding: "utf8", mode: 0o600 });
-  return generated;
+  try {
+    writeFileSync(hmacKeyPath, generated, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    return generated;
+  } catch {
+    return readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
+  }
 }

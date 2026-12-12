@@ -2,7 +2,8 @@ import type { CellManifest, Diagnostic } from "@capcli/protocol";
 import ts from "typescript";
 import {
   checkCellAstPurityCore,
-  computeHandlerComplexityCore,
+  computeHandlerComplexitiesCore,
+  enforceLibCeilingsCore,
   enforceVerifyCeilingsCore,
   inferCellRightsCore,
   runTypecheckProgramCore,
@@ -18,13 +19,17 @@ export function verifyCellAstAndCeilings(
   filePath: string,
   sourceText: string,
   manifest: CellManifest,
-  libFileLocs: readonly number[],
   workerBundleBytes: number,
+  maxIndexes: number,
   sliceCell?: string,
 ): CellAstCheckResult {
   const astDiags = checkCellAstPurityCore(filePath, sourceText, sliceCell);
-  const complexity = computeHandlerComplexityCore(sourceText);
+  const complexities = computeHandlerComplexitiesCore(sourceText);
   const inferredRights = inferCellRightsCore(sourceText);
-  const ceilingDiags = enforceVerifyCeilingsCore(manifest, complexity, libFileLocs, workerBundleBytes);
+  const ceilingDiags = enforceVerifyCeilingsCore(manifest, complexities, workerBundleBytes, maxIndexes);
   return { diagnostics: [...astDiags, ...ceilingDiags], inferredRights };
+}
+
+export function verifyLibCeilings(libFileLocs: readonly number[]): readonly Diagnostic[] {
+  return enforceLibCeilingsCore(libFileLocs);
 }

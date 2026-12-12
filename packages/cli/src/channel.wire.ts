@@ -1,5 +1,6 @@
 import { openEngineStore } from "@capcli/engine";
-import type { ExitCode } from "@capcli/protocol";
+import { CapcliDomainError, type ExitCode } from "@capcli/protocol";
+import { ViewSigError } from "@dyffr/contracts";
 import { resolveStateDirCore } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { createCapcliTransportApp } from "./dyffr.wire";
@@ -7,6 +8,7 @@ import { extractCapcliShellArgsCore, parseVerbCommandCore, rejectBannedFlagsCore
 import { formatControlResultCore, formatFailureFooterCore } from "./format.core";
 import { fileExistsAdapter } from "./fs.adapter";
 import { runCapcliMcpServer } from "./mcp.wire";
+import { createRemoteTransportApp } from "./rpc.wire";
 import {
   newTraceIdAdapter,
   readEnvMapAdapter,
@@ -15,7 +17,6 @@ import {
   registerCliEntrypointAdapter,
   serveDyffrCliAdapter,
   stringWidthAdapter,
-  tryCatchAsyncAdapter,
   writeStderrPayloadAdapter,
   writeStdoutFrameAdapter,
 } from "./stdio.adapter";
@@ -25,22 +26,33 @@ import { dispatchVerb } from "./verbs.wire";
 const LIFECYCLE_VERBS: readonly CapcliVerb[] = ["init", "up", "down"];
 
 export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
-  return tryCatchAsyncAdapter(async () => {
+  try {
     rejectBannedFlagsCore(argv);
     const shell = extractCapcliShellArgsCore(argv);
     const env = readEnvMapAdapter();
     const permitToken = shell.permitToken ?? readEnvVarAdapter("CAPCLI_PERMIT");
     const effectiveTty = resolveEffectiveTtyCore(ctx.isTty, "human", env);
     const endpoint = resolveEndpoint(ctx);
-    if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint);
+    if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint, permitToken);
     if (LIFECYCLE_VERBS.includes(shell.verb)) {
-      const result = await dispatchVerb({ ...ctx, endpoint, permitToken }, parseVerbCommandCore(argv));
-      writeStdoutFrameAdapter(formatControlResultCore(result, effectiveTty, stringWidthAdapter));
+      const parsed = parseVerbCommandCore(argv);
+      const result = await dispatchVerb({ ...ctx, endpoint, permitToken }, parsed);
+      const isJson = shell.passthroughArgv.some((arg) => arg === "--format=json");
+      writeStdoutFrameAdapter(isJson ? JSON.stringify(result.data) : formatControlResultCore(result, effectiveTty, stringWidthAdapter));
       return 0;
+    }
+    if (endpoint !== undefined) {
+      const remoteApp = createRemoteTransportApp(endpoint, permitToken);
+      return await serveDyffrCliAdapter(remoteApp, {
+        argv: shell.passthroughArgv,
+        isTty: effectiveTty,
+        authHeader: permitToken,
+        headers: shell.headers,
+      });
     }
     const store = openEngineStore(ctx.storePath);
     try {
-      const deps = transportDeps(ctx, store, endpoint, permitToken, shell.headers);
+      const deps = transportDeps(ctx, store, endpoint, permitToken, shell.headers, ctx.isTty);
       return await serveDyffrCliAdapter(createCapcliTransportApp(deps), {
         argv: shell.passthroughArgv,
         isTty: effectiveTty,
@@ -50,7 +62,12 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     } finally {
       store.close();
     }
-  }, handleCliFailure);
+  } catch (error) {
+    if (error instanceof CapcliDomainError)
+      return handleCliFailure({ kind: "capcli", diagnostic: error.diagnostic, exitCode: error.exitCode });
+    if (error instanceof ViewSigError) return handleCliFailure({ kind: "viewsig", code: error.code, message: error.message });
+    return handleCliFailure({ kind: "other", message: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 function resolveEndpoint(ctx: SurfaceContext): string | undefined {
@@ -64,6 +81,7 @@ function transportDeps(
   endpoint: string | undefined,
   permitToken: string | undefined,
   headers: Readonly<Record<string, string>>,
+  isTty: boolean,
 ): CapcliTransportDeps {
   return {
     store,
@@ -74,8 +92,9 @@ function transportDeps(
     peerUid: ctx.peerUid,
     hostUid: ctx.hostUid,
     headers,
+    isTty,
     syncDb: {
-      dbPath: `${ctx.stateDir}/private/surface_sync.db`,
+      dbPath: `${ctx.workspaceDir}/.capcli/worktree/surface_sync.db`,
       hmacKeyPath: `${ctx.stateDir}/private/keys/dyffr_hmac.key`,
       protocolVer: 1,
       maxBaselinesPerScope: 8,
@@ -83,10 +102,14 @@ function transportDeps(
   };
 }
 
-async function runMcpVerb(ctx: SurfaceContext, endpoint: string | undefined): Promise<ExitCode> {
+async function runMcpVerb(ctx: SurfaceContext, endpoint: string | undefined, permitToken: string | undefined): Promise<ExitCode> {
+  if (endpoint !== undefined) {
+    await runCapcliMcpServer(createRemoteTransportApp(endpoint, permitToken), { transport: "stdio" });
+    return 0;
+  }
   const store = openEngineStore(ctx.storePath);
   try {
-    const app = createCapcliTransportApp(transportDeps(ctx, store, endpoint, readEnvVarAdapter("CAPCLI_PERMIT"), {}));
+    const app = createCapcliTransportApp(transportDeps(ctx, store, endpoint, permitToken, {}, false));
     await runCapcliMcpServer(app, { transport: "stdio" });
     return 0;
   } finally {

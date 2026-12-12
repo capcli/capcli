@@ -1,15 +1,10 @@
-import { CapcliDomainError, type ExitCode } from "@capcli/protocol";
+import type { ExitCode } from "@capcli/protocol";
 import { serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
-import { type TransportApp, type TransportErrorPayload, ViewSigError } from "@dyffr/contracts";
+import type { TransportApp, TransportErrorPayload } from "@dyffr/contracts";
 import { type McpHttpServerHandle, type ServeMcpOptions, serveMcp } from "@dyffr/mcp";
-import type { CaughtFailure } from "./surface.types";
 
 export function stringWidthAdapter(text: string): number {
   return Bun.stringWidth(text);
-}
-
-export function utf8ByteLenAdapter(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
 }
 
 export function newTraceIdAdapter(): string {
@@ -52,18 +47,19 @@ export function serveMcpAdapter(app: TransportApp, options?: ServeMcpOptions): P
   return serveMcp(app, options);
 }
 
-function classifyFailure(error: unknown): CaughtFailure {
-  if (error instanceof CapcliDomainError) return { kind: "capcli", diagnostic: error.diagnostic, exitCode: error.exitCode };
-  if (error instanceof ViewSigError) return { kind: "viewsig", code: error.code, message: error.message };
-  return { kind: "other", message: error instanceof Error ? error.message : String(error) };
-}
-
-export async function tryCatchAsyncAdapter<T>(fn: () => Promise<T>, onFailure: (failure: CaughtFailure) => T): Promise<T> {
-  try {
-    return await fn();
-  } catch (error) {
-    return onFailure(classifyFailure(error));
-  }
+export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () => void {
+  const handler = (): void => {
+    void onSignal().then(
+      () => undefined,
+      () => undefined,
+    );
+  };
+  process.on("SIGINT", handler);
+  process.on("SIGTERM", handler);
+  return () => {
+    process.off("SIGINT", handler);
+    process.off("SIGTERM", handler);
+  };
 }
 
 export function registerCliEntrypointAdapter(

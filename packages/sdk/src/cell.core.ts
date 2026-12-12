@@ -1,7 +1,7 @@
 import { type BuiltCellModule, type JcsValue, UnimplementedError } from "@capcli/protocol";
-import type { CellBuilder } from "./builder.types";
+import type { CellBuilder, EmptyViews } from "./builder.types";
 
-export function createCellBuilderCore(_id: string): CellBuilder<"partitioned", null, Readonly<Record<string, never>>> {
+export function createCellBuilderCore(_id: string): CellBuilder<"partitioned", null, Readonly<Record<never, never>>, EmptyViews, "clean"> {
   throw new UnimplementedError("cell.builder");
 }
 

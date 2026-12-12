@@ -1,16 +1,13 @@
 import {
   type ChangeClass,
   type Diagnostic,
-  type JcsObject,
   type Principal,
   type RegistryJson,
   type RiskCard,
   type RuntimeEnv,
-  type TurnViewData,
   UnimplementedError,
 } from "@capcli/protocol";
-import type { ApplyResult, ThrashCheckResult } from "./apply.types";
-import type { StagedBundleArtifact, VerifyReport, VerifyStageResult } from "./verify.types";
+import type { ApplyResult } from "./apply.types";
 
 export function checkGoldenDiffCore(_prevRegistry: RegistryJson | null, _nextRegistry: RegistryJson): readonly Diagnostic[] {
   throw new UnimplementedError("governance.checkGoldenDiff");
@@ -40,10 +37,6 @@ export function buildSemanticRiskCardCore(
   throw new UnimplementedError("apply.buildRiskCard");
 }
 
-export function computeThrashCooldownCore(_denialCount: number, _nowMs: number): number | null {
-  throw new UnimplementedError("thrash.computeCooldown");
-}
-
 export function buildApplyDecisionCore(
   _bundleSha: string,
   _changeClass: ChangeClass,
@@ -55,20 +48,6 @@ export function buildApplyDecisionCore(
   throw new UnimplementedError("apply.buildDecision");
 }
 
-export function buildThrashCheckResultCore(_denialCount: number, _pausedUntil: number | null): ThrashCheckResult {
-  throw new UnimplementedError("thrash.buildResult");
-}
-
-export function buildFixturePrefetchedViewsCore(
-  _prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,
-): Readonly<Record<string, TurnViewData>> {
-  throw new UnimplementedError("verify.buildFixturePrefetched");
-}
-
-export function assembleVerifyReportCore(
-  _staged: StagedBundleArtifact,
-  _stages: readonly VerifyStageResult[],
-  _inferredRights?: Readonly<Record<string, readonly string[]>>,
-): VerifyReport {
-  throw new UnimplementedError("governance.assembleReport");
+export function assertApplyIntentCore(_principal: Principal, _intent: string | undefined): void {
+  throw new UnimplementedError("apply.assertIntent");
 }

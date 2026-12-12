@@ -2,11 +2,13 @@ export { attachBlobRef, detachBlobRefs, getBlob, putBlob } from "./blobs.wire";
 export { admitSignal, cancelSignal, reclaimExpiredLeases, replayDlqSignal, runDispatchTick, waitCorrSettled } from "./dispatch.wire";
 export type {
   AdmissionEmitInput,
+  AdmissionContext,
   AdmissionEmitResult,
   AppliedBundleInput,
   AuthenticatedPermit,
   BlobRefInput,
   CellRepairResult,
+  ClaimedTurnContext,
   DispatchCycleResult,
   IoExecutionResult,
   LifecycleSweepResult,
@@ -18,6 +20,7 @@ export type {
   PermitSummary,
   PrometheusSnapshot,
   ReconcileIoInput,
+  S3GetObjectResult,
   SnapshotBackupResult,
   ViewDefinition,
   ViewEnvelope,
@@ -29,13 +32,11 @@ export type {
 } from "./driver.types";
 export { executeIoOutboxItem, reconcileAmbiguousIo } from "./io.wire";
 export {
-  assertNoVaultLeak,
   createBackupSnapshot,
-  redactSecrets,
   restoreFromSnapshot,
   runLifecycleSweep,
-  synthesizePii,
 } from "./lifecycle.wire";
+export { assertNoVaultLeak, redactSecrets, synthesizePii } from "./privacy.wire";
 export {
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
@@ -50,38 +51,44 @@ export {
   inspectPermit,
   listPermits,
   penalizePermit,
+  recordAndCountDenials,
   resolveVaultSecrets,
   revokePermit,
 } from "./permit.wire";
 export type {
   BlobRefRow,
-  AdmissionContext,
   BlobRow,
   BundleRow,
   CellRow,
-  ClaimedTurnContext,
   DedupKeyRow,
   EngineStoreHandle,
   IoOutboxRow,
   IoOutboxStatus,
   JournalOutcome,
   JournalRow,
+  PendingApplyRow,
+  PendingApplyStatus,
   PermitRow,
   RuntimeMetaRow,
-  S3GetObjectResult,
   SignalRow,
 } from "./store.types";
 export {
   EngineError,
+  applyUpcastBatch,
   assertEnvMatch,
   commitAppliedBundle,
+  compressBundleCells,
+  countAffectedCells,
   createEngineError,
   hydrateBundleArtifacts,
+  insertPendingApply,
+  listPendingApplies,
   openEngineStore,
   readAppliedBundle,
   readRuntimeMeta,
   reconcileCellIndexes,
   repairQuarantinedCell,
+  updatePendingApplyStatus,
 } from "./store.wire";
 export { executeViewQuery } from "./view.wire";
 export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire";

@@ -1,4 +1,6 @@
-import type { TransitionPair } from "./cell.types";
+import type { CellMessageManifest, CellSubscribeManifest, TransitionPair } from "./cell.types";
+import type { ResourceSpec } from "./resource.types";
+import type { SchemaNode } from "./schema.types";
 
 export type RuntimeEnv = "dev" | "sim" | "prod";
 
@@ -87,6 +89,9 @@ export interface RegistryCellEntry {
   readonly refs: readonly RegistryRefEdge[];
   readonly outbound_edges: readonly string[];
   readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
+  readonly state_schema: SchemaNode | null;
+  readonly messages: Readonly<Record<string, CellMessageManifest>>;
+  readonly subscribes: Readonly<Record<string, CellSubscribeManifest>>;
 }
 
 export interface RegistryViewColumn {
@@ -108,12 +113,5 @@ export interface RegistryJson {
   readonly bundle_sha256: string;
   readonly cells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, RegistryViewEntry>>;
-  readonly resources: readonly string[];
-}
-
-export interface SnapshotManifest {
-  readonly snapshot_sha256: string;
-  readonly instance_id: string;
-  readonly bundle_sha256: string | null;
-  readonly clock_watermark: number;
+  readonly resources: Readonly<Record<string, ResourceSpec>>;
 }

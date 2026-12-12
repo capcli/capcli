@@ -1,5 +1,19 @@
-import { type JcsObject, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
+import { type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
 import type { VerbResult } from "./surface.types";
+
+export function utf8ByteLenCore(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
+export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined): JcsValue {
+  if (pickPath === undefined || pickPath.length === 0) return data;
+  let cur: JcsValue = data;
+  for (const seg of pickPath.split(".")) {
+    if (cur === null || typeof cur !== "object" || Array.isArray(cur)) return null;
+    cur = (cur as JcsObject)[seg] ?? null;
+  }
+  return cur;
+}
 
 function truncateToWidth(text: string, maxCols: number, measureWidth: (text: string) => number): string {
   if (measureWidth(text) <= maxCols) return text;

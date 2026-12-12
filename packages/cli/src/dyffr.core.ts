@@ -1,6 +1,7 @@
-import type { Principal, RuntimeEnv, Taint } from "@capcli/protocol";
+import { type JcsObject, type JcsValue, type Principal, type RuntimeEnv, type Taint, createCapcliError } from "@capcli/protocol";
 import type {
   AxisFlags,
+  JsonObject,
   JsonSchemaObject,
   JsonValue,
   TransportCommandSpec,
@@ -27,8 +28,9 @@ function cmd(
   props: Record<string, SchemaProp>,
   required: readonly string[],
 ): TransportCommandSpec {
-  const inputSchema: JsonSchemaObject = { type: "object", properties: props, required, additionalProperties: false };
-  return { name, kind, description, inputSchema, requireOpId: false, argKeys: Object.keys(props) };
+  const withHelp = { ...props, help: bProp("show help") };
+  const inputSchema: JsonSchemaObject = { type: "object", properties: withHelp, required, additionalProperties: false };
+  return { name, kind, description, inputSchema, requireOpId: false, argKeys: Object.keys(withHelp) };
 }
 
 export function buildTransportCommandsCore(): readonly TransportCommandSpec[] {
@@ -181,7 +183,7 @@ function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOpti
     principal: PRINCIPALS[strOpt(a["principal"]) ?? ""],
     taint: TAINTS[strOpt(a["taint"]) ?? ""],
     rights: listOpt(a["rights"]),
-    turnBudget: input.command === "permit" ? input.sync.budget : undefined,
+    turnBudget: numOpt(a["turn_budget"]) ?? (input.command === "permit" ? input.sync.budget : undefined),
     webhookResource: strOpt(a["webhook_resource"]),
     note: strOpt(a["note"]),
     mime: strOpt(a["mime"]),
@@ -216,8 +218,10 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
   if (failure.exitCode === 4) return { outcome: "CONFLICT", exitCode: 4, error: err };
   if (failure.exitCode === 5)
     return { outcome: failure.diagnostic.code === "E_WORKER_TIMEOUT" ? "GATE_TIMEOUT" : "ERROR", exitCode: 5, error: err };
-  if (failure.exitCode === 6)
-    return { outcome: failure.diagnostic.code === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "ERROR", exitCode: 6, error: err };
+  if (failure.exitCode === 6) {
+    const outcome = failure.diagnostic.code === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "NEEDS_INPUT";
+    return { outcome, exitCode: 6, error: err } as TransportInvocationResult;
+  }
   return { outcome: "ERROR", exitCode: 1, error: err };
 }
 
@@ -235,5 +239,53 @@ export function buildTransportOkResultCore(result: VerbResult, renderedText: str
     exitCode: 0,
     frame: { kind: "snapshot", token: null, text: renderedText, json: JSON.stringify(result.data) },
     renderEntities: result.entities,
+  };
+}
+
+export function assertJcsObjectCore(value: JcsValue): JcsObject {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "expected JCS object payload");
+  }
+  return value as JcsObject;
+}
+
+export function buildQueryParamsCore(rawParams: JsonValue | undefined): JsonObject {
+  if (rawParams === undefined || rawParams === null || typeof rawParams !== "object" || Array.isArray(rawParams)) return {};
+  return rawParams as JsonObject;
+}
+
+function toStringRecord(val: JcsValue | undefined): Readonly<Record<string, string>> {
+  const rec = (typeof val === "object" && val !== null && !Array.isArray(val) ? val : {}) as JcsObject;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rec)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
+
+export function decodeTransportInputCore(value: JcsValue | undefined): TransportInvocationInput {
+  const obj = assertJcsObjectCore(value ?? null);
+  const syncObj = assertJcsObjectCore(obj["sync"] ?? {});
+  const argsObj = assertJcsObjectCore(obj["args"] ?? {});
+  const formatRaw = syncObj["format"];
+  const format = formatRaw === "compact" || formatRaw === "json" || formatRaw === "human" ? formatRaw : undefined;
+  const fieldsRaw = syncObj["fields"];
+  const fields = Array.isArray(fieldsRaw) ? fieldsRaw.filter((x): x is string => typeof x === "string") : undefined;
+  return {
+    command: typeof obj["command"] === "string" ? obj["command"] : "",
+    args: argsObj,
+    headers: toStringRecord(obj["headers"]),
+    traceId: typeof obj["traceId"] === "string" ? obj["traceId"] : "",
+    authHeader: typeof obj["authHeader"] === "string" ? obj["authHeader"] : undefined,
+    sync: {
+      format,
+      fields,
+      since: typeof syncObj["since"] === "string" ? syncObj["since"] : undefined,
+      have: typeof syncObj["have"] === "string" ? syncObj["have"] : undefined,
+      repair: typeof syncObj["repair"] === "string" ? syncObj["repair"] : undefined,
+      budget: typeof syncObj["budget"] === "number" ? syncObj["budget"] : undefined,
+      after: typeof syncObj["after"] === "string" ? syncObj["after"] : undefined,
+      ifState: typeof syncObj["ifState"] === "string" ? syncObj["ifState"] : undefined,
+    },
   };
 }

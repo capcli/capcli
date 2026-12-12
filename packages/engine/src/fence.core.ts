@@ -1,6 +1,4 @@
-import { type SignalPrecondition, type TurnInputEnvelope, UnimplementedError, type ViewFenceSpec } from "@capcli/protocol";
-import type { ClaimedTurnContext } from "./store.types";
-import type { SignalRow } from "./store.types";
+import { type SignalPrecondition, UnimplementedError, type ViewFenceSpec } from "@capcli/protocol";
 
 export function evaluateAdmissionFenceCore(
   _precondition: SignalPrecondition | null,
@@ -18,16 +16,4 @@ export function evaluatePreTurnFenceCore(
   _expectedEpoch?: number,
 ): void {
   throw new UnimplementedError("fence.evaluatePreTurn");
-}
-
-export function computeLeaseExpiryCore(_nowMs: number, _leaseTtlMs: number): number {
-  throw new UnimplementedError("dispatch.computeLeaseExpiry");
-}
-
-export function assertCellTurnBudgetCore(_attempts: number, _maxAttempts: number): void {
-  throw new UnimplementedError("dispatch.assertTurnBudget");
-}
-
-export function buildTurnInputCore(_signal: SignalRow, _nowMs: number, _ctx: ClaimedTurnContext): TurnInputEnvelope {
-  throw new UnimplementedError("dispatch.buildTurnInput");
 }

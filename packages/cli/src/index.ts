@@ -3,8 +3,8 @@ export { runCliMain } from "./channel.wire";
 export { createCapcliTransportApp } from "./dyffr.wire";
 export { runInitScaffoldVerb, runInitVerb } from "./init.wire";
 export { runCapcliMcpServer } from "./mcp.wire";
-export { invokeRpcVerb, resolveRpcEndpoint, startDaemonRpcListener } from "./rpc.wire";
-export { generateSkillMd, verifySurfaceConformance } from "./surface-verify.wire";
+export { createRemoteTransportApp, invokeRpcControlVerb, resolveRpcEndpoint, startDaemonRpcListener } from "./rpc.wire";
+export { generateSkillMd, runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire";
 export type {
   CapcliVerb,
   DaemonHandle,
@@ -21,6 +21,6 @@ export type {
   VerbResult,
 } from "./surface.types";
 export { runDownDaemon, runUpDaemon } from "./daemon.wire";
-export { dispatchVerb, runVerifyVerb } from "./verbs.wire";
+export { dispatchVerb } from "./verbs.wire";
 export { runApplyVerb, runDataVerb, runEmitVerb, runPermitVerb } from "./actions.wire";
 export { runStatusVerb, runViewVerb } from "./views.wire";
