@@ -1,4 +1,4 @@
-import type { CellStatus, ChangeClass, Principal, RuntimeEnv, SignalRecord, SignalStatus, Taint } from "@capcli/protocol";
+import type { CellStatus, Principal, SignalRecord, SignalStatus, Taint } from "@capcli/contracts";
 
 export interface CellRow {
   readonly cell_type: string;
@@ -48,26 +48,11 @@ export interface IoOutboxRow {
   readonly status: IoOutboxStatus;
 }
 
-export interface BlobRow {
-  readonly sha256: string;
-  readonly bytes: Uint8Array;
-  readonly mime: string;
-  readonly created_at: number;
-}
-
 export interface BlobRefRow {
   readonly sha256: string;
   readonly scope_key: string;
   readonly ref_kind: string;
   readonly ref_id: string;
-}
-
-export interface BundleRow {
-  readonly bundle_sha256: string;
-  readonly registry_json: string;
-  readonly contracts_dts: string;
-  readonly artifacts_zst: Uint8Array;
-  readonly created_at: number;
 }
 
 export interface PermitRow {
@@ -111,34 +96,4 @@ export interface JournalRow {
   readonly effects_json: string;
   readonly logs_json: string;
   readonly ingest_ts: number;
-}
-
-export interface RuntimeMetaRow {
-  readonly id: 1;
-  readonly instance_id: string;
-  readonly write_seq: number;
-  readonly active_bundle_sha: string | null;
-  readonly instance_config_json: string;
-  readonly mirror_epoch: number;
-  readonly mirror_gen: number;
-  readonly heartbeat_ts: number;
-}
-
-export type PendingApplyStatus = "pending" | "approved" | "rejected" | "expired";
-
-export interface PendingApplyRow {
-  readonly id: string;
-  readonly root_id: string;
-  readonly bundle_sha256: string;
-  readonly base_bundle_sha: string | null;
-  readonly env: RuntimeEnv;
-  readonly change_class: ChangeClass;
-  readonly proposed_by: string;
-  readonly created_at: number;
-  readonly status: PendingApplyStatus;
-}
-
-export interface EngineStoreHandle {
-  readonly dbPath: string;
-  readonly close: () => void;
 }

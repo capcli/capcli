@@ -1,38 +1,18 @@
-export { attachBlobRef, detachBlobRefs, getBlob, putBlob } from "./blobs.wire";
-export { admitSignal, cancelSignal, reclaimExpiredLeases, replayDlqSignal, runDispatchTick, waitCorrSettled } from "./dispatch.wire";
-export type {
-  AdmissionEmitInput,
-  AdmissionContext,
-  AdmissionEmitResult,
-  AppliedBundleInput,
-  BlobRefInput,
-  CellRepairResult,
-  ClaimedTurnContext,
-  DispatchCycleResult,
-  IoExecutionResult,
-  LifecycleSweepResult,
-  MirrorConfig,
-  MirrorHead,
-  PrometheusSnapshot,
-  ReconcileIoInput,
-  S3GetObjectResult,
-  SnapshotBackupResult,
-  ViewDefinition,
-  ViewEnvelope,
-  ViewPagination,
-  ViewQueryInput,
-  WebhookIngressInput,
-  WebhookIngressResult,
-  WebhookServerHandle,
-} from "./driver.types";
-export type { AuthenticatedPermit, PermitAuthContext, PermitGrantInput, PermitGrantResult, PermitSummary } from "./permit.types";
-export { executeIoOutboxItem, reconcileAmbiguousIo } from "./io.wire";
 export {
+  assertNoVaultLeak,
+  attachBlobRef,
   createBackupSnapshot,
+  detachBlobRefs,
+  getBlob,
+  putBlob,
+  redactSecrets,
   restoreFromSnapshot,
   runLifecycleSweep,
-} from "./lifecycle.wire";
-export { assertNoVaultLeak, redactSecrets, synthesizePii } from "./privacy.wire";
+  synthesizePii,
+} from "./data-lifecycle.wire";
+export { admitSignal, cancelSignal, reclaimExpiredLeases, replayDlqSignal, runDispatchTick, waitCorrSettled } from "./dispatch.wire";
+export type { CellStateUpgrade, SignalPayloadUpgrade } from "./driver.types";
+export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick } from "./io.wire";
 export {
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
@@ -53,34 +33,29 @@ export {
 } from "./permit.wire";
 export type {
   BlobRefRow,
-  BlobRow,
-  BundleRow,
   CellRow,
   DedupKeyRow,
-  EngineStoreHandle,
   IoOutboxRow,
   IoOutboxStatus,
   JournalOutcome,
   JournalRow,
-  PendingApplyRow,
-  PendingApplyStatus,
   PermitRow,
-  RuntimeMetaRow,
   SignalRow,
 } from "./store.types";
 export {
-  EngineError,
-  applyUpcastBatch,
   assertEnvMatch,
-  commitAppliedBundle,
+  commitCutoverAtomic,
   compressBundleCells,
   countAffectedCells,
-  createEngineError,
   hydrateBundleArtifacts,
   insertPendingApply,
   listPendingApplies,
+  initRuntimeMeta,
   openEngineStore,
+  readActiveBundle,
   readAppliedBundle,
+  readPendingUpcastCells,
+  readPendingUpcastSignals,
   readRuntimeMeta,
   reconcileCellIndexes,
   repairQuarantinedCell,

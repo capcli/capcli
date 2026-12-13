@@ -1,5 +1,4 @@
-import type { EngineStoreHandle } from "@capcli/engine";
-import type { RegistryViewEntry } from "@capcli/protocol";
+import type { EngineStoreHandle, RegistryViewEntry } from "@capcli/contracts";
 import type { CodecInstance } from "@dyffr/codec";
 import type {
   CompiledEntityPolicy,
@@ -84,6 +83,7 @@ export interface SyncFrameResult extends FramePayload {
 
 export interface SyncReadCycleInput {
   readonly store: EngineStoreHandle;
+  readonly stateDir: string;
   readonly workspaceDir: string;
   readonly viewId: string;
   readonly params: JsonObject;

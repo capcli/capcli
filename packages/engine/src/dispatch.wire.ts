@@ -1,4 +1,13 @@
-import { CapcliDomainError, FROZEN_LIMITS, type WaitStatus } from "@capcli/protocol";
+import {
+  type AdmissionEmitInput,
+  type AdmissionEmitResult,
+  CapcliDomainError,
+  type DispatchCycleResult,
+  type EngineStoreHandle,
+  FROZEN_LIMITS,
+  type WaitStatus,
+  createCapcliError,
+} from "@capcli/contracts";
 import { deriveTurnUuid } from "@capcli/sdk";
 import {
   assertCellTurnBudgetCore,
@@ -9,7 +18,6 @@ import {
   extractMutatedStatusCore,
   validateDeclaredTransitionsCore,
 } from "./dispatch.core";
-import type { AdmissionEmitInput, AdmissionEmitResult, DispatchCycleResult } from "./driver.types";
 import { evaluateAdmissionFenceCore, evaluatePreTurnFenceCore } from "./fence.core";
 import { nowMsAdapter, readFreeDiskPctAdapter } from "./fs-vault.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
@@ -20,23 +28,24 @@ import {
   claimNextSignalsAdapter,
   commitSignalTurnAdapter,
   insertAdmittedSignalAdapter,
+  preDebitPermitBudgetAdapter,
   readAdmissionContextAdapter,
   readSignalTurnContextAdapter,
   readWaitSignalStatusAdapter,
   reclaimExpiredLeasesAdapter,
   recordSignalFaultAdapter,
   replayDlqSignalAdapter,
+  stageIoProbeOutboxAdapter,
 } from "./sqlite-ops.adapter";
 import { assertDiskMarginCore, assertTxnBudgetCore } from "./store.core";
-import type { EngineStoreHandle, SignalRow } from "./store.types";
-import { createEngineError } from "./store.wire";
+import type { SignalRow } from "./store.types";
 import { runColdCellWorker } from "./worker.wire";
 
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
   const schemaErrors = validateSchemaNodeCore(input.schema, input.payload);
-  if (schemaErrors.length > 0) throw createEngineError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
+  if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
   if (!canSatisfyTaintCore(input.taint, input.requireClean ?? false)) {
-    throw createEngineError("E_TAINT_REJECTED", `untrusted signal rejected by ${input.target}`, "caller");
+    throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${input.target}`, "caller");
   }
   const adm = readAdmissionContextAdapter(store, input.target, input.scopeKey, input.precondition);
   evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
@@ -48,9 +57,11 @@ async function executeSingleTurn(store: EngineStoreHandle, bundleDir: string, si
   const turnStart = nowMsAdapter();
   const turnCtx = readSignalTurnContextAdapter(store, sig);
   assertPreTurnPermitCore(turnCtx, sig, turnStart);
-  const remainingBudget = debitTurnBudgetCore(turnCtx.permitBudget, 1);
+  debitTurnBudgetCore(turnCtx.permitBudget, 1);
   assertCellTurnBudgetCore(sig.attempts, FROZEN_LIMITS.MAX_ATTEMPTS);
-  evaluatePreTurnFenceCore(turnCtx.fence, turnCtx.actualSyncSha256, turnCtx.liveEpoch, turnCtx.expectedEpoch);
+  if (!sig.target.startsWith("io.")) evaluatePreTurnFenceCore(turnCtx.fence, turnCtx.actualSyncSha256, turnCtx.liveEpoch, turnCtx.expectedEpoch);
+  preDebitPermitBudgetAdapter(store, sig.permit_id, 1);
+  if (sig.target.startsWith("io.")) return stageIoProbeOutboxAdapter(store, sig);
   const output = await runColdCellWorker(
     bundleDir,
     buildTurnInputCore(sig, turnStart, turnCtx),
@@ -61,7 +72,7 @@ async function executeSingleTurn(store: EngineStoreHandle, bundleDir: string, si
   assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights);
   validateDeclaredTransitionsCore(turnCtx.preStateStatus, extractMutatedStatusCore(output.effects), turnCtx.allowedTransitions);
   assertTxnBudgetCore(nowMsAdapter() - turnStart, FROZEN_LIMITS.TXN_CEILING_MS);
-  return commitSignalTurnAdapter(store, sig.id, output, remainingBudget);
+  return commitSignalTurnAdapter(store, sig.id, output);
 }
 
 export async function runDispatchTick(store: EngineStoreHandle, bundleDir: string, nowMs?: number): Promise<DispatchCycleResult> {

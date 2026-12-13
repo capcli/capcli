@@ -1,4 +1,4 @@
-import { type SignalPrecondition, UnimplementedError, type ViewFenceSpec } from "@capcli/protocol";
+import { type SignalPrecondition, UnimplementedError, type ViewFenceSpec } from "@capcli/contracts";
 
 export function evaluateAdmissionFenceCore(
   _precondition: SignalPrecondition | null,

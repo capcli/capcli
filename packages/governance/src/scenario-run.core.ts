@@ -1,5 +1,4 @@
-import type { EngineStoreHandle } from "@capcli/engine";
-import { type ScenarioHarness, UnimplementedError } from "@capcli/protocol";
+import { type EngineStoreHandle, type ScenarioHarness, UnimplementedError } from "@capcli/contracts";
 import type { ExtractedBundleArtifacts } from "./verify.types";
 
 export function createScenarioHarnessCore(

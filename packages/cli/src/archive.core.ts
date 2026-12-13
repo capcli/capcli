@@ -1,5 +1,4 @@
-import type { SourceArchive, SourceArchiveEntry } from "@capcli/governance";
-import { type JcsValue, UnimplementedError } from "@capcli/protocol";
+import { type JcsValue, type SourceArchive, type SourceArchiveEntry, UnimplementedError } from "@capcli/contracts";
 
 export function normalizeWorktreeArchiveCore(_entries: readonly SourceArchiveEntry[], _sliceCell?: string): SourceArchive {
   throw new UnimplementedError("archive.normalizeWorktree");

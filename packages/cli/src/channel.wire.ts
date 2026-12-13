@@ -1,13 +1,15 @@
+import { type ExitCode, type JcsObject, LIFECYCLE_VERBS } from "@capcli/contracts";
 import { openEngineStore } from "@capcli/engine";
-import { CapcliDomainError, EXIT_CODES, type ExitCode } from "@capcli/protocol";
-import { ViewSigError } from "@dyffr/contracts";
-import { resolveStateDirCore } from "./dyffr.core";
+import { isJcsObject, parseJcs } from "@capcli/sdk";
+import type { TransportApp } from "@dyffr/contracts";
+import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
+import { buildSyncDbConfigCore, resolveStateDirCore } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { createCapcliTransportApp } from "./dyffr.wire";
 import { extractCapcliShellArgsCore, parseVerbCommandCore, rejectBannedFlagsCore, resolveEffectiveTtyCore } from "./flags.core";
-import { formatControlResultCore } from "./format.core";
-import { fileExistsAdapter } from "./fs.adapter";
-import { runCapcliMcpServer } from "./mcp.wire";
+import { formatControlResultCore, pickJsonFieldCore } from "./format.core";
+import { readOptionalTextFileAdapter, writeBinaryFileAdapter } from "./fs.adapter";
+import { probeUnixSocketAdapter } from "./rpc.adapter";
 import { createRemoteTransportApp } from "./rpc.wire";
 import {
   newTraceIdAdapter,
@@ -16,14 +18,39 @@ import {
   readHostUidAdapter,
   registerCliEntrypointAdapter,
   serveDyffrCliAdapter,
+  serveMcpAdapter,
   stringWidthAdapter,
+  toCaughtFailureAdapter,
   writeStderrPayloadAdapter,
   writeStdoutFrameAdapter,
 } from "./stdio.adapter";
-import type { CapcliVerb, CaughtFailure, SurfaceContext } from "./surface.types";
+import type { CaughtFailure, SurfaceContext } from "./surface.types";
 import { dispatchVerb } from "./verbs.wire";
 
-const LIFECYCLE_VERBS: readonly CapcliVerb[] = ["init", "up", "down"];
+export function runCapcliMcpServer(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
+  return serveMcpAdapter(app, options);
+}
+
+async function runLifecycleCli(
+  argv: readonly string[],
+  ctx: SurfaceContext,
+  passthroughArgv: readonly string[],
+  effectiveTty: boolean,
+): Promise<ExitCode> {
+  const parsed = parseVerbCommandCore(argv);
+  if (parsed.options.help) {
+    writeStdoutFrameAdapter(JSON.stringify({ verb: parsed.verb, help: true }));
+    return 0;
+  }
+  const result = await dispatchVerb(ctx, parsed);
+  const picked = parsed.options.pick !== undefined ? { picked: pickJsonFieldCore(result.data, parsed.options.pick) } : result.data;
+  if (parsed.options.out !== undefined) writeBinaryFileAdapter(parsed.options.out, new TextEncoder().encode(JSON.stringify(picked)));
+  if (!parsed.options.quiet) {
+    const isJson = passthroughArgv.some((arg) => arg === "--format=json");
+    writeStdoutFrameAdapter(isJson ? JSON.stringify(picked) : formatControlResultCore({ ...result, data: picked }, effectiveTty, stringWidthAdapter));
+  }
+  return 0;
+}
 
 export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
   try {
@@ -32,14 +59,10 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     const env = readEnvMapAdapter();
     const permitToken = shell.permitToken ?? readEnvVarAdapter("CAPCLI_PERMIT");
     const effectiveTty = resolveEffectiveTtyCore(ctx.isTty, "human", env);
-    const endpoint = resolveEndpoint(ctx);
+    const endpoint = await resolveEndpoint(ctx, shell.options.env);
     if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint, permitToken);
     if (LIFECYCLE_VERBS.includes(shell.verb)) {
-      const parsed = parseVerbCommandCore(argv);
-      const result = await dispatchVerb({ ...ctx, endpoint, permitToken }, parsed);
-      const isJson = shell.passthroughArgv.some((arg) => arg === "--format=json");
-      writeStdoutFrameAdapter(isJson ? JSON.stringify(result.data) : formatControlResultCore(result, effectiveTty, stringWidthAdapter));
-      return 0;
+      return await runLifecycleCli(argv, { ...ctx, endpoint, permitToken }, shell.passthroughArgv, effectiveTty);
     }
     if (endpoint !== undefined) {
       const remoteApp = createRemoteTransportApp(endpoint, permitToken);
@@ -52,7 +75,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     }
     const store = openEngineStore(ctx.storePath);
     try {
-      const deps = transportDeps(ctx, store, endpoint, permitToken, shell.headers, ctx.isTty);
+      const deps = transportDeps(ctx, store, endpoint, permitToken, shell.headers, effectiveTty);
       return await serveDyffrCliAdapter(createCapcliTransportApp(deps, dispatchVerb), {
         argv: shell.passthroughArgv,
         isTty: effectiveTty,
@@ -63,16 +86,27 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
       store.close();
     }
   } catch (error) {
-    if (error instanceof CapcliDomainError)
-      return handleCliFailure({ kind: "capcli", diagnostic: error.diagnostic, exitCode: error.exitCode });
-    if (error instanceof ViewSigError) return handleCliFailure({ kind: "viewsig", code: error.code, message: error.message });
-    return handleCliFailure({ kind: "other", message: error instanceof Error ? error.message : String(error) });
+    return handleCliFailure(toCaughtFailureAdapter(error));
   }
 }
 
-function resolveEndpoint(ctx: SurfaceContext): string | undefined {
+function resolveProfileEndpoint(rootObj: JcsObject, envName: string | undefined): string | undefined {
+  const profiles = isJcsObject(rootObj["profiles"]) ? rootObj["profiles"] : null;
+  return envName !== undefined && profiles !== null && typeof profiles[envName] === "string" ? profiles[envName] : undefined;
+}
+
+async function resolveEndpoint(ctx: SurfaceContext, envName?: string): Promise<string | undefined> {
+  const fromEnv = readEnvVarAdapter("CAPCLI_ENDPOINT");
+  if (ctx.endpoint !== undefined || fromEnv !== undefined) return ctx.endpoint ?? fromEnv;
+  const rootRaw = readOptionalTextFileAdapter(`${ctx.workspaceDir}/.capcli-root`);
+  const rootObj = rootRaw !== null ? parseJcs(rootRaw) : null;
+  if (isJcsObject(rootObj)) {
+    const fromProfile = resolveProfileEndpoint(rootObj, envName);
+    if (fromProfile !== undefined) return fromProfile;
+    if (typeof rootObj["endpoint"] === "string") return rootObj["endpoint"];
+  }
   const sockPath = `${ctx.stateDir}/public/capcli.sock`;
-  return ctx.endpoint ?? readEnvVarAdapter("CAPCLI_ENDPOINT") ?? (fileExistsAdapter(sockPath) ? sockPath : undefined);
+  return (await probeUnixSocketAdapter(sockPath)) ? sockPath : undefined;
 }
 
 function transportDeps(
@@ -93,12 +127,7 @@ function transportDeps(
     hostUid: ctx.hostUid,
     headers,
     isTty,
-    syncDb: {
-      dbPath: `${ctx.workspaceDir}/.capcli/worktree/surface_sync.db`,
-      hmacKeyPath: `${ctx.stateDir}/private/keys/dyffr_hmac.key`,
-      protocolVer: 1,
-      maxBaselinesPerScope: 8,
-    },
+    syncDb: buildSyncDbConfigCore(ctx.workspaceDir, ctx.stateDir),
   };
 }
 
@@ -120,15 +149,6 @@ async function runMcpVerb(ctx: SurfaceContext, endpoint: string | undefined, per
 function handleCliFailure(failure: CaughtFailure): ExitCode {
   const traceId = newTraceIdAdapter();
   if (failure.kind === "capcli") {
-    if (failure.diagnostic.code === "E_BANNED_FLAG") {
-      writeStderrPayloadAdapter({
-        code: failure.diagnostic.code,
-        retryable: false,
-        trace_id: traceId,
-        hint: failure.diagnostic.remedy,
-      });
-      return EXIT_CODES.USAGE;
-    }
     writeStderrPayloadAdapter({
       code: failure.diagnostic.code,
       retryable: false,

@@ -1,4 +1,5 @@
 import {
+  type ApplyResult,
   type ChangeClass,
   type Diagnostic,
   type Principal,
@@ -6,8 +7,7 @@ import {
   type RiskCard,
   type RuntimeEnv,
   UnimplementedError,
-} from "@capcli/protocol";
-import type { ApplyResult } from "./apply.types";
+} from "@capcli/contracts";
 
 export function checkGoldenDiffCore(_prevRegistry: RegistryJson | null, _nextRegistry: RegistryJson): readonly Diagnostic[] {
   throw new UnimplementedError("governance.checkGoldenDiff");

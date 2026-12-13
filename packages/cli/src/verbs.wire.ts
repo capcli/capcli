@@ -1,43 +1,73 @@
-import { type EngineStoreHandle, openEngineStore } from "@capcli/engine";
-import { createCapcliError } from "@capcli/protocol";
-import { runApplyVerb, runEmitVerb } from "./actions.wire";
+import {
+  type CapcliVerb,
+  DATA_SUBCOMMANDS,
+  type EngineStoreHandle,
+  FROZEN_LIMITS,
+  PERMIT_SUBCOMMANDS,
+  UnimplementedError,
+  createCapcliError,
+} from "@capcli/contracts";
+import { openEngineStore } from "@capcli/engine";
+import { runEmitVerb } from "./actions.wire";
 import { runDownDaemon, runUpDaemon } from "./daemon.wire";
+import { buildSyncDbConfigCore } from "./dyffr.core";
 import { createCapcliTransportApp } from "./dyffr.wire";
 import { formatControlResultCore } from "./format.core";
 import { runInitVerb } from "./init.wire";
 import { runDataVerb, runPermitVerb } from "./permit-data.wire";
 import { invokeRpcControlVerb } from "./rpc.wire";
-import { registerShutdownHookAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
-import { runVerifyVerb } from "./surface-verify.wire";
-import type {
-  CapcliVerb,
-  DataSubcommand,
-  ParsedCommand,
-  PermitSubcommand,
-  SurfaceContext,
-  VerbCommandOptions,
-  VerbResult,
-} from "./surface.types";
+import { registerShutdownHookAdapter, stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+import { runApplyVerb, runVerifyVerb } from "./surface-verify.wire";
+import type { ParsedCommand, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { runStatusVerb, runViewVerb } from "./views.wire";
 
-const PERMIT_SUBS: Readonly<Record<string, PermitSubcommand>> = {
-  list: "list",
-  inspect: "inspect",
-  grant: "grant",
-  revoke: "revoke",
-  "secret-set": "secret-set",
-  "secret-reload": "secret-reload",
-  approve: "approve",
-};
-
-const DATA_SUBS: Readonly<Record<string, DataSubcommand>> = {
-  backup: "backup",
-  restore: "restore",
-  "blob-put": "blob-put",
-  "blob-get": "blob-get",
-  repair: "repair",
-  "reconcile-io": "reconcile-io",
-};
+async function runUpRoute(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
+  const app = createCapcliTransportApp(
+    {
+      store,
+      workspaceDir: ctx.workspaceDir,
+      stateDir: ctx.stateDir,
+      endpoint: ctx.endpoint,
+      permitToken: ctx.permitToken,
+      peerUid: ctx.peerUid,
+      hostUid: ctx.hostUid,
+      headers: {},
+      isTty: false,
+      syncDb: buildSyncDbConfigCore(ctx.workspaceDir, ctx.stateDir),
+    },
+    dispatchVerb,
+  );
+  const daemonHandle: { current?: { stop: () => Promise<void>; waitUntilStopped: () => Promise<void> } } = {};
+  const d = await runUpDaemon(
+    store,
+    {
+      env: opts.env ?? "dev",
+      stateDir: ctx.stateDir,
+      mirrorUri: opts.mirror,
+      webhookAddr: opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
+      rpcAddr: opts.rpcAddr,
+      recovery: opts.recovery,
+    },
+    app.invoke,
+    async (verb) => {
+      if (verb !== "down" || daemonHandle.current === undefined) {
+        throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported control verb ${verb}`);
+      }
+      const downRes = await runDownDaemon({ rpcEndpoint: d.rpcEndpoint, webhookAddr: d.webhookAddr, ...daemonHandle.current });
+      return { state_modified: downRes.stateModified, data: downRes.data };
+    },
+  );
+  daemonHandle.current = d;
+  const detach = registerShutdownHookAdapter(() => d.stop());
+  const ready: VerbResult = { verb: "up", stateModified: false, data: { rpc: d.rpcEndpoint, webhook: d.webhookAddr }, nextCommand: "capcli status" };
+  writeStdoutFrameAdapter(formatControlResultCore(ready, ctx.isTty, stringWidthAdapter));
+  try {
+    await d.waitUntilStopped();
+  } finally {
+    detach();
+  }
+  return { verb: "up", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
+}
 
 function localVerbRoutes(
   store: EngineStoreHandle,
@@ -50,74 +80,10 @@ function localVerbRoutes(
   const emitPayload = positional[1] ?? "{}";
   return {
     init: () => runInitVerb(ctx.workspaceDir, opts, positional),
-    mcp: () => ({ verb: "mcp", stateModified: false, data: { serving: true }, nextCommand: "capcli status" }),
-    up: async () => {
-      const app = createCapcliTransportApp(
-        {
-          store,
-          workspaceDir: ctx.workspaceDir,
-          stateDir: ctx.stateDir,
-          endpoint: ctx.endpoint,
-          permitToken: ctx.permitToken,
-          peerUid: ctx.peerUid,
-          hostUid: ctx.hostUid,
-          headers: {},
-          isTty: false,
-          syncDb: {
-            dbPath: `${ctx.workspaceDir}/.capcli/worktree/surface_sync.db`,
-            hmacKeyPath: `${ctx.stateDir}/private/keys/dyffr_hmac.key`,
-            protocolVer: 1,
-            maxBaselinesPerScope: 8,
-          },
-        },
-        dispatchVerb,
-      );
-      const daemonHandle: { current?: { stop: () => Promise<void>; waitUntilStopped: () => Promise<void> } } = {};
-      const d = await runUpDaemon(
-        store,
-        {
-          env: opts.env ?? "dev",
-          stateDir: ctx.stateDir,
-          mirrorUri: opts.mirror,
-          webhookAddr: opts.webhookAddr ?? "127.0.0.1:8080",
-          rpcAddr: opts.rpcAddr,
-          recovery: opts.recovery,
-        },
-        app.invoke,
-        async (verb) => {
-          if (verb === "down" && daemonHandle.current !== undefined) {
-            const downRes = await runDownDaemon(
-              store,
-              {
-                rpcEndpoint: d.rpcEndpoint,
-                webhookAddr: d.webhookAddr,
-                stop: daemonHandle.current.stop,
-                waitUntilStopped: daemonHandle.current.waitUntilStopped,
-              },
-              opts.mirror,
-            );
-            return { state_modified: downRes.stateModified, data: downRes.data };
-          }
-          throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported control verb ${verb}`);
-        },
-      );
-      daemonHandle.current = d;
-      const detach = registerShutdownHookAdapter(() => d.stop());
-      const readyResult: VerbResult = {
-        verb: "up",
-        stateModified: false,
-        data: { rpc: d.rpcEndpoint, webhook: d.webhookAddr },
-        nextCommand: "capcli status",
-      };
-      writeStdoutFrameAdapter(formatControlResultCore(readyResult, ctx.isTty, (t) => t.length));
-      try {
-        await d.waitUntilStopped();
-      } finally {
-        detach();
-        store.close();
-      }
-      return { verb: "up", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
+    mcp: () => {
+      throw new UnimplementedError("cli.mcpVerbRoute");
     },
+    up: () => runUpRoute(store, ctx, opts),
     down: async () => {
       if (ctx.endpoint === undefined) throw createCapcliError("E_IO_UPSTREAM", "daemon is not running");
       const remote = await invokeRpcControlVerb(ctx.endpoint, "down", { mirror: opts.mirror ?? null }, ctx.permitToken);
@@ -130,12 +96,12 @@ function localVerbRoutes(
     verify: () => runVerifyVerb(store, ctx, { ...opts, sliceCell: opts.sliceCell ?? (target.length > 0 ? target : undefined) }),
     apply: () => runApplyVerb(store, ctx, opts, target),
     permit: () => {
-      const sub = PERMIT_SUBS[target];
+      const sub = PERMIT_SUBCOMMANDS[target];
       if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown permit subcommand ${target}`);
       return runPermitVerb(store, ctx, sub, arg2, opts);
     },
     data: () => {
-      const sub = DATA_SUBS[target];
+      const sub = DATA_SUBCOMMANDS[target];
       if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown data subcommand ${target}`);
       return runDataVerb(store, ctx, sub, arg2, opts);
     },
@@ -151,6 +117,6 @@ export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand, e
   try {
     return await localVerbRoutes(store, { ...ctx, permitToken }, opts, parsed.positional)[parsed.verb]();
   } finally {
-    if (parsed.verb !== "up") store.close();
+    store.close();
   }
 }

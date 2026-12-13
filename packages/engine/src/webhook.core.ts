@@ -1,5 +1,4 @@
-import { type JcsObject, UnimplementedError, type WebhookScheme } from "@capcli/protocol";
-import type { PrometheusSnapshot } from "./driver.types";
+import { type JcsObject, type PrometheusSnapshot, UnimplementedError, type WebhookScheme } from "@capcli/contracts";
 
 export function buildWebhookSignaturePayloadCore(
   _scheme: WebhookScheme,
@@ -32,4 +31,8 @@ export function assertWebhookSignatureCore(
   _nowMs: number,
 ): void {
   throw new UnimplementedError("webhook.assertSignature");
+}
+
+export function formatWebhookTargetCore(_baseTarget: string, _partitionKey?: string): string {
+  throw new UnimplementedError("webhook.formatTarget");
 }

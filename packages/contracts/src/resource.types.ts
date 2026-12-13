@@ -11,7 +11,10 @@ export type IoDeliveryMode = "idempotent" | "at_most_once";
 
 export type WebhookScheme = "hmac_sha256" | "stripe_v1" | "rfc_standard" | "ed25519";
 
-export type HttpAuthSpec = { readonly type: "bearer" | "basic" | "hmac"; readonly vaultRef: VaultRef };
+export interface HttpAuthSpec {
+  readonly type: "bearer" | "basic" | "hmac";
+  readonly vaultRef: VaultRef;
+}
 
 export interface RateLimitSpec {
   readonly callsPerMin: number;
@@ -39,17 +42,21 @@ export interface ResourceOpSpec {
   readonly simMock?: JcsValue | undefined;
 }
 
-export interface WebhookSpec {
+export type WebhookScopeSelector =
+  | { readonly scopeKey: string; readonly scopeKeyFrom?: never | undefined }
+  | { readonly scopeKey?: never | undefined; readonly scopeKeyFrom: string };
+
+export interface WebhookSpecBase {
   readonly signatureHeader: string;
   readonly scheme: WebhookScheme;
   readonly vaultRef: VaultRef | readonly VaultRef[];
   readonly toleranceSeconds: number;
   readonly target: string;
-  readonly scopeKey?: string | undefined;
-  readonly scopeKeyFrom?: string | undefined;
   readonly partitionKeyFrom?: string | undefined;
   readonly payloadMap?: Readonly<Record<string, string>> | undefined;
 }
+
+export type WebhookSpec = WebhookSpecBase & WebhookScopeSelector;
 
 export interface ResourceSpec {
   readonly id: string;

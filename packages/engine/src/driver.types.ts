@@ -1,166 +1,14 @@
 import type {
+  AppliedBundleInput,
+  BlobRow,
   CellMode,
   DiagnosticCode,
-  IoReply,
   JcsObject,
-  JcsValue,
-  SchemaNode,
-  SignalPrecondition,
-  SignalPriority,
   Taint,
   TransitionPair,
   ViewFenceSpec,
-} from "@capcli/protocol";
-import type { BlobRow, IoOutboxRow } from "./store.types";
-
-export interface ViewDefinition {
-  readonly id: string;
-  readonly sql: string;
-  readonly keyCol: string;
-  readonly keyCell?: string | undefined;
-  readonly priorityCol?: string | undefined;
-  readonly optionalParams: readonly string[];
-  readonly fenceCols: readonly string[];
-  readonly volatileCols: readonly string[];
-}
-
-export interface ViewQueryInput {
-  readonly scopeKey: string;
-  readonly params: JcsObject;
-  readonly limit?: number | undefined;
-  readonly afterKey?: string | undefined;
-  readonly cutKey?: string | undefined;
-}
-
-export interface ViewPagination {
-  readonly has_more: boolean;
-  readonly next_cursor: string | null;
-}
-
-export interface ViewEnvelope {
-  readonly items: readonly JcsObject[];
-  readonly pagination: ViewPagination;
-  readonly view_sha256: string;
-  readonly result_sha256: string;
-  readonly read_epoch: number;
-  readonly stale_snapshot?: boolean | undefined;
-}
-
-export interface AdmissionEmitInput {
-  readonly target: string;
-  readonly payload: JcsValue;
-  readonly schema: SchemaNode;
-  readonly permitId: string;
-  readonly signalId: string;
-  readonly taint: Taint;
-  readonly requireClean?: boolean | undefined;
-  readonly scopeKey: string;
-  readonly corrId?: string | undefined;
-  readonly dedupKey?: string | undefined;
-  readonly priority?: SignalPriority | undefined;
-  readonly precondition?: SignalPrecondition | undefined;
-  readonly auditMetaJson?: string | undefined;
-}
-
-export interface AdmissionEmitResult {
-  readonly signal_id: string;
-  readonly corr_id: string;
-  readonly state_modified: boolean;
-  readonly deduplicated: boolean;
-}
-
-export interface DispatchCycleResult {
-  readonly claimed: number;
-  readonly committed: number;
-  readonly failed: number;
-}
-
-export interface IoExecutionResult {
-  readonly status: "done" | "retry" | "ambiguous" | "failed";
-  readonly http_status?: number | undefined;
-  readonly error_code?: DiagnosticCode | undefined;
-  readonly next_deliver_at?: number | undefined;
-  readonly reply_payload?: IoReply | undefined;
-}
-
-export interface ReconcileIoInput {
-  readonly ioId: string;
-  readonly resolution: "ok" | "fail";
-  readonly payload?: JcsValue | undefined;
-}
-
-export interface WebhookIngressInput {
-  readonly headers: Readonly<Record<string, string>>;
-  readonly rawBody: string;
-  readonly sourceIp: string;
-  readonly nowMs: number;
-}
-
-export interface WebhookIngressResult {
-  readonly httpStatus: 202 | 400 | 401 | 413 | 429;
-  readonly signalId?: string | undefined;
-}
-
-export interface MirrorHead {
-  readonly epoch: number;
-  readonly holder_id: string;
-  readonly gen: number;
-  readonly wal_bytes: number;
-  readonly base_key: string;
-  readonly heartbeat_ts: number;
-  readonly etag?: string | undefined;
-}
-
-export interface MirrorConfig {
-  readonly uri: string;
-  readonly region?: string | undefined;
-  readonly sync?: boolean | undefined;
-}
-
-export interface LifecycleSweepResult {
-  readonly tombstonesDeleted: number;
-  readonly blobsDeleted: number;
-  readonly archivedJournalRows: number;
-}
-
-export interface SnapshotBackupResult {
-  readonly snapshotId: string;
-  readonly filePath: string;
-}
-
-export interface WebhookServerHandle {
-  readonly addr: string;
-  readonly stop: () => Promise<void>;
-}
-
-export interface CellRepairResult {
-  readonly cell_type: string;
-  readonly partition_key: string;
-  readonly status: "active";
-  readonly dropped_poison: boolean;
-}
-
-export interface PrometheusSnapshot {
-  readonly quarantined_cells: number;
-  readonly dlq_depth: number;
-  readonly ambiguous_io: number;
-  readonly wal_bytes: number;
-  readonly free_disk_pct: number;
-  readonly secret_leaks: number;
-}
-
-export interface AppliedBundleInput {
-  readonly bundle_sha256: string;
-  readonly registry_json: string;
-  readonly contracts_dts: string;
-  readonly artifacts_zst: Uint8Array;
-}
-
-export interface BlobRefInput {
-  readonly scopeKey: string;
-  readonly refKind: string;
-  readonly refId: string;
-}
+} from "@capcli/contracts";
+import type { IoOutboxRow } from "./store.types";
 
 export interface BootPragmaSnapshot {
   readonly journalMode: string;
@@ -207,8 +55,8 @@ export interface ClaimedTurnContext {
   readonly permitScopeKey: string;
   readonly permitRevoked: boolean;
   readonly permitPausedUntil: number | null;
-  readonly permitExpiresAt: number | null;
   readonly permitBudget: number;
+  readonly permitExpiresAt: number | null;
   readonly fence: ViewFenceSpec | null;
   readonly actualSyncSha256: string;
   readonly liveEpoch: number;
@@ -221,4 +69,49 @@ export interface ClaimedTurnContext {
 export interface S3GetObjectResult {
   readonly bytes: Uint8Array;
   readonly etag: string | null;
+}
+
+export interface PendingCellUpcastRow {
+  readonly cellType: string;
+  readonly scopeKey: string;
+  readonly partitionKey: string;
+  readonly stateEpoch: number;
+  readonly schemaVer: number;
+  readonly jsonState: string;
+}
+
+export interface PendingSignalUpcastRow {
+  readonly signalId: string;
+  readonly target: string;
+  readonly schemaVer: number;
+  readonly payloadRef: string;
+}
+
+export interface CellStateUpgrade {
+  readonly cellType: string;
+  readonly scopeKey: string;
+  readonly partitionKey: string;
+  readonly expectedEpoch: number;
+  readonly toSchemaVer: number;
+  readonly nextJsonState: string;
+}
+
+export interface SignalPayloadUpgrade {
+  readonly signalId: string;
+  readonly toSchemaVer: number;
+  readonly nextPayloadRef: string;
+}
+
+export interface CutoverCommitInput {
+  readonly bundle: AppliedBundleInput;
+  readonly expectedBaseSha: string | null;
+  readonly cellUpgrades: readonly CellStateUpgrade[];
+  readonly signalUpgrades: readonly SignalPayloadUpgrade[];
+  readonly writeSeqDelta: number;
+}
+
+export interface WebhookTargetSpec {
+  readonly resourceId: string;
+  readonly requireClean: boolean;
+  readonly errorCode?: DiagnosticCode | undefined;
 }

@@ -132,8 +132,8 @@ function checkPkgExternalRule(ctx: BoundaryCtx, pkgKey: string, specNode: ts.Nod
     addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", reason, ctx.issues);
     return true;
   }
-  if (ctx.inSrc && pkgKey === "@capcli/protocol") {
-    addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `@capcli/protocol must not import '${specifier}'`, ctx.issues);
+  if (ctx.inSrc && pkgKey === "@capcli/contracts") {
+    addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `@capcli/contracts must not import '${specifier}'`, ctx.issues);
     return true;
   }
   return false;

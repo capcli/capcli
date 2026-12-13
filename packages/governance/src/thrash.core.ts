@@ -1,5 +1,5 @@
-import { UnimplementedError } from "@capcli/protocol";
-import type { ThrashCheckResult } from "./apply.types";
+import { UnimplementedError } from "@capcli/contracts";
+import type { ThrashCheckResult } from "./verify.types";
 
 export function computeThrashCooldownCore(_denialCount: number, _nowMs: number): number | null {
   throw new UnimplementedError("thrash.computeCooldown");

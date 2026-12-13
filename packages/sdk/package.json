@@ -2,10 +2,9 @@
   "name": "@capcli/sdk",
   "version": "1.0.0",
   "type": "module",
-  "capcliScaffold": true,
   "files": ["dist"],
   "dependencies": {
-    "@capcli/protocol": "workspace:*"
+    "@capcli/contracts": "workspace:*"
   },
   "exports": {
     ".": {

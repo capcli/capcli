@@ -1,5 +1,12 @@
-import type { MirrorConfig, MirrorHead } from "./driver.types";
-import { nowMsAdapter } from "./fs-vault.adapter";
+import { type MirrorConfig, type MirrorHead, createCapcliError } from "@capcli/contracts";
+import {
+  applyWalChunkAdapter,
+  compressFileZstAdapter,
+  decompressToFileZstAdapter,
+  nowMsAdapter,
+  readWalDeltaAdapter,
+  sha256BytesAdapter,
+} from "./fs-vault.adapter";
 import {
   assertMirrorIdentityCore,
   buildMirrorBaseKeyCore,
@@ -12,18 +19,8 @@ import {
   encodeMirrorHeadCore,
   signS3RequestCore,
 } from "./mirror.core";
-import {
-  applyWalChunkAdapter,
-  compressFileZstAdapter,
-  decompressToFileZstAdapter,
-  readWalDeltaAdapter,
-  s3GetObjectAdapter,
-  s3ListKeysAdapter,
-  s3PutObjectAdapter,
-  sha256BytesAdapter,
-} from "./s3.adapter";
+import { s3GetObjectAdapter, s3ListKeysAdapter, s3PutObjectAdapter } from "./s3.adapter";
 import { checkpointSqliteTruncateAdapter, readDbInstanceIdAdapter } from "./sqlite-store.adapter";
-import { createEngineError } from "./store.wire";
 
 export async function initMirrorSeed(config: MirrorConfig, dbPath: string, instanceId: string): Promise<MirrorHead> {
   const baseKey = buildMirrorBaseKeyCore(config.uri, 0);
@@ -43,7 +40,7 @@ export async function initMirrorSeed(config: MirrorConfig, dbPath: string, insta
 export async function claimMirrorOnBoot(config: MirrorConfig, dbPath: string, instanceId: string): Promise<MirrorHead> {
   const headUrl = buildMirrorHeadKeyCore(config.uri);
   const headObj = await s3GetObjectAdapter(headUrl, signS3RequestCore("GET", headUrl, {}, ""));
-  if (headObj === null) throw createEngineError("E_MIRROR_IO", "mirror head.json not found");
+  if (headObj === null) throw createCapcliError("E_MIRROR_IO", "mirror head.json not found", "engine");
   const head = decodeMirrorHeadCore(headObj.bytes);
   const baseUrl = buildMirrorBaseKeyCore(config.uri, head.gen);
   const baseZst = await s3GetObjectAdapter(baseUrl, signS3RequestCore("GET", baseUrl, {}, ""));

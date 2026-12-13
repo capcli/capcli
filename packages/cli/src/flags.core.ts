@@ -1,16 +1,66 @@
-import { BANNED_FLAGS, type Principal, createCapcliError } from "@capcli/protocol";
 import {
   AXIS_FLAGS,
-  BOOL_FLAGS,
-  EMPTY_ACC,
-  HEADER_FLAGS,
-  OPTION_FLAG_MAP,
-  POSITIONAL_KEYS,
-  SCAFFOLD_TO_FLAGS,
-  type ShellAcc,
-  VERBS,
-} from "./flags-tables.types";
-import type { CapcliVerb, ExtractedShellArgs, ParsedCommand } from "./surface.types";
+  BANNED_FLAGS,
+  CLI_COMMAND_SPECS,
+  CLI_FLAG_SPECS,
+  type CapcliVerb,
+  type CliCommandSpec,
+  type CliFlagSpec,
+  type Principal,
+  type RuntimeEnv,
+  type ScaffoldTargetKind,
+  type Taint,
+  createCapcliError,
+} from "@capcli/contracts";
+import type { JsonSchemaObject, TransportCommandSpec } from "@dyffr/contracts";
+import type { ExtractedShellArgs, ParsedCommand, VerbCommandOptions } from "./surface.types";
+
+const ENVS: Readonly<Record<string, RuntimeEnv>> = { dev: "dev", sim: "sim", prod: "prod" };
+const PRINCIPALS: Readonly<Record<string, Principal>> = { human: "human", agent: "agent", service: "service" };
+const TAINTS: Readonly<Record<string, Taint>> = { clean: "clean", untrusted: "untrusted" };
+const RESOLUTIONS: Readonly<Record<string, "ok" | "fail">> = { ok: "ok", fail: "fail" };
+const TO_KINDS: Readonly<Record<string, ScaffoldTargetKind>> = { cell: "cell", scenario: "scenario", fixture: "fixture", mock: "mock" };
+
+type RawOptionsMap = Readonly<Record<string, string | boolean | readonly string[] | number>>;
+
+interface ShellAcc {
+  readonly passthrough: readonly string[];
+  readonly positional: readonly string[];
+  readonly options: RawOptionsMap;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly permitToken: string | undefined;
+}
+
+const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], options: {}, headers: {}, permitToken: undefined };
+
+function schemaTypeOf(kind: CliFlagSpec["kind"]): string {
+  if (kind === "boolean") return "boolean";
+  if (kind === "number") return "number";
+  return "string";
+}
+
+export function buildTransportCommandsCore(): readonly TransportCommandSpec[] {
+  const universalProps: Record<string, JsonSchemaObject> = {};
+  for (const spec of CLI_FLAG_SPECS) {
+    if (spec.verbs === "universal") universalProps[spec.wireKey] = { type: schemaTypeOf(spec.kind), description: spec.description };
+  }
+  return CLI_COMMAND_SPECS.filter((c) => c.kind !== "lifecycle" && c.verb !== "mcp").map((cmd) => {
+    const props: Record<string, JsonSchemaObject> = { ...universalProps };
+    for (const k of cmd.positionalKeys) props[k] = { type: "string", description: `${cmd.verb} ${k}` };
+    for (const f of CLI_FLAG_SPECS) {
+      if (f.verbs !== "universal" && f.verbs.includes(cmd.verb)) {
+        props[f.wireKey] = { type: schemaTypeOf(f.kind), description: f.description };
+      }
+    }
+    const inputSchema: JsonSchemaObject = {
+      type: "object",
+      properties: props,
+      required: cmd.requiredWireKeys,
+      additionalProperties: false,
+    };
+    return { name: cmd.verb, kind: cmd.kind === "mutate" ? "mutate" : "query", description: cmd.description, inputSchema, requireOpId: false, argKeys: Object.keys(props) };
+  });
+}
 
 export function rejectBannedFlagsCore(argv: readonly string[]): void {
   for (const token of argv) {
@@ -33,14 +83,76 @@ export function resolveEffectiveTtyCore(
   return isTty && !noColor && !dumbTerm && !Object.keys(envVars).some((key) => isAgentHarnessVar(key, envVars[key]));
 }
 
-function readFlagValue(argv: readonly string[], idx: number, name: string): { readonly val: string; readonly step: number } {
+function findFlagSpec(verb: CapcliVerb, flagName: string): CliFlagSpec | undefined {
+  const scoped = CLI_FLAG_SPECS.find((s) => s.cliFlag === flagName && s.verbs !== "universal" && s.verbs.includes(verb));
+  if (scoped !== undefined) return scoped;
+  return CLI_FLAG_SPECS.find((s) => s.cliFlag === flagName && s.verbs === "universal");
+}
+
+function readFlagValue(argv: readonly string[], idx: number, name: string, isBool: boolean): { readonly val: string; readonly step: number } {
   const token = argv[idx] ?? "";
   const eq = token.indexOf("=");
   if (eq !== -1) return { val: token.slice(eq + 1), step: 1 };
-  if (BOOL_FLAGS.includes(name)) return { val: "true", step: 1 };
+  if (isBool) return { val: "true", step: 1 };
   const next = argv[idx + 1];
   if (next === undefined) throw createCapcliError("E_NEEDS_INPUT", `flag ${name} requires a value`);
   return { val: next, step: 2 };
+}
+
+const rawStr = (m: RawOptionsMap, k: string): string | undefined => (typeof m[k] === "string" ? m[k] : undefined);
+const rawBool = (m: RawOptionsMap, k: string): boolean | undefined => (typeof m[k] === "boolean" ? m[k] : undefined);
+const rawNum = (m: RawOptionsMap, k: string): number | undefined => (typeof m[k] === "number" ? m[k] : undefined);
+const rawList = (m: RawOptionsMap, k: string): readonly string[] | undefined => (Array.isArray(m[k]) ? m[k] : undefined);
+
+function toVerbCommandOptions(m: RawOptionsMap): VerbCommandOptions {
+  return {
+    env: ENVS[rawStr(m, "env") ?? ""],
+    ifState: rawStr(m, "ifState"),
+    permit: rawStr(m, "permit"),
+    scopeKey: rawStr(m, "scopeKey"),
+    intent: rawStr(m, "intent"),
+    corrId: rawStr(m, "corrId"),
+    pick: rawStr(m, "pick"),
+    out: rawStr(m, "out"),
+    dryRun: rawBool(m, "dryRun"), confirm: rawBool(m, "confirm"), quiet: rawBool(m, "quiet"), noColor: rawBool(m, "noColor"), help: rawBool(m, "help"),
+    sliceCell: rawStr(m, "sliceCell"),
+    seed: rawBool(m, "seed"),
+    mirror: rawStr(m, "mirror"),
+    refreshSurface: rawBool(m, "refreshSurface"),
+    fromCorr: rawStr(m, "fromCorr"),
+    toKind: TO_KINDS[rawStr(m, "toKind") ?? ""],
+    openapi: rawStr(m, "openapi"),
+    ops: rawList(m, "ops"),
+    fetchRemote: rawBool(m, "fetchRemote"),
+    inferFromProbe: rawStr(m, "inferFromProbe"),
+    attention: rawBool(m, "attention"), caps: rawBool(m, "caps"), drift: rawBool(m, "drift"), receipt: rawBool(m, "receipt"), watch: rawBool(m, "watch"),
+    fast: rawBool(m, "fast"),
+    contractsOnly: rawBool(m, "contractsOnly"),
+    inferRights: rawBool(m, "inferRights"),
+    noSurface: rawBool(m, "noSurface"),
+    bundleOut: rawStr(m, "bundleOut"),
+    stageOnly: rawBool(m, "stageOnly"),
+    approveId: rawStr(m, "approveId"),
+    rejectId: rawStr(m, "rejectId"),
+    expectedEpoch: rawNum(m, "expectedEpoch"),
+    dedupKey: rawStr(m, "dedupKey"),
+    wait: rawBool(m, "wait"),
+    replayDlq: rawStr(m, "replayDlq"),
+    target: rawStr(m, "target"),
+    principal: PRINCIPALS[rawStr(m, "principal") ?? ""],
+    taint: TAINTS[rawStr(m, "taint") ?? ""],
+    rights: rawList(m, "rights"),
+    turnBudget: rawNum(m, "turnBudget"),
+    webhookResource: rawStr(m, "webhookResource"),
+    note: rawStr(m, "note"),
+    mime: rawStr(m, "mime"),
+    dropPoison: rawBool(m, "dropPoison"),
+    resolution: RESOLUTIONS[rawStr(m, "resolution") ?? ""],
+    payloadJson: rawStr(m, "payloadJson"),
+    recovery: rawBool(m, "recovery"),
+    webhookAddr: rawStr(m, "webhookAddr"),
+    rpcAddr: rawStr(m, "rpcAddr"),
+  };
 }
 
 function flagNameOf(token: string): string {
@@ -51,16 +163,16 @@ export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedSh
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
     return { passthroughArgv: ["--help"], permitToken: undefined, headers: {}, verb: "status", positional: [], options: { help: true } };
   }
-  const verb = resolveVerb(argv[0]);
-  const acc = foldTokens(argv, verb, EMPTY_ACC);
-  const positional = normalizeSubcommandPositionals(verb, acc.positional);
+  const cmdSpec = resolveCommandSpec(argv[0]);
+  const acc = foldTokens(argv, cmdSpec.verb, EMPTY_ACC);
+  const positional = normalizeSubcommandPositionals(cmdSpec.verb, acc.positional);
   return {
-    passthroughArgv: normalizePassthrough(verb, positional, acc.passthrough),
+    passthroughArgv: normalizePassthrough(cmdSpec, positional, acc.passthrough),
     permitToken: acc.permitToken,
     headers: acc.headers,
-    verb,
+    verb: cmdSpec.verb,
     positional,
-    options: acc.options,
+    options: toVerbCommandOptions(acc.options),
   };
 }
 
@@ -77,7 +189,9 @@ function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc
     const token = argv[idx];
     if (token === undefined) break;
     const name = flagNameOf(token);
-    const { val, step } = token.startsWith("--") ? readFlagValue(argv, idx, name) : { val: "", step: 1 };
+    const spec = token.startsWith("--") ? findFlagSpec(verb, name) : undefined;
+    const isBool = spec?.kind === "boolean";
+    const { val, step } = token.startsWith("--") ? readFlagValue(argv, idx, name, isBool) : { val: "", step: 1 };
     acc = applyToken(verb, token, name, val, acc);
     idx += step;
   }
@@ -86,62 +200,39 @@ function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc
 
 function applyToken(verb: CapcliVerb, token: string, name: string, val: string, acc: ShellAcc): ShellAcc {
   if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
-  if (name === "--permit") return { ...acc, permitToken: val, options: { ...acc.options, permit: val } };
-  if (name === "--scope-key") {
-    return { ...acc, options: { ...acc.options, scopeKey: val }, headers: { ...acc.headers, "x-capcli-scope": val } };
-  }
-  if (verb === "permit" && name === "--budget") {
-    const parsed = Number(val);
-    return {
-      ...acc,
-      passthrough: [...acc.passthrough, `--turn_budget=${val}`],
-      options: { ...acc.options, turnBudget: Number.isFinite(parsed) ? parsed : 100 },
-    };
-  }
-  if (AXIS_FLAGS.includes(name)) {
-    return { ...acc, passthrough: [...acc.passthrough, val.length > 0 ? `${name}=${val}` : name] };
-  }
-  if (!HEADER_FLAGS.includes(name) && SCAFFOLD_TO_FLAGS[name] === undefined && OPTION_FLAG_MAP[name] === undefined) {
+  const spec = findFlagSpec(verb, name);
+  if (spec === undefined) {
+    if (AXIS_FLAGS.includes(name)) {
+      return { ...acc, passthrough: [...acc.passthrough, val.length > 0 ? `${name}=${val}` : name] };
+    }
     throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
   }
-  return applyFlagTail(name, token, val, applyVerbFlag(name, val, acc));
+  const optVal = optionValue(spec, val);
+  const nextOptions = spec.scaffoldKind !== undefined ? { ...acc.options, toKind: spec.scaffoldKind } : { ...acc.options, [spec.optionKey]: optVal };
+  const nextPermit = spec.cliFlag === "--permit" ? val : acc.permitToken;
+  const nextHeaders = spec.headerKey !== undefined ? { ...acc.headers, [spec.headerKey]: val } : acc.headers;
+  const passthroughToken = spec.kind === "boolean" && !token.includes("=") ? `--${spec.wireKey}` : `--${spec.wireKey}=${val}`;
+  const nextPass = spec.headerKey !== undefined || spec.cliFlag === "--permit" ? acc.passthrough : [...acc.passthrough, passthroughToken];
+  return { passthrough: nextPass, positional: acc.positional, options: nextOptions, headers: nextHeaders, permitToken: nextPermit };
 }
 
-function applyFlagTail(name: string, token: string, val: string, updated: ShellAcc): ShellAcc {
-  if (HEADER_FLAGS.includes(name)) {
-    const value = BOOL_FLAGS.includes(name) && val.length === 0 ? "true" : val;
-    return { ...updated, headers: { ...updated.headers, [`x-capcli-${name.slice(2).replaceAll("-", "_")}`]: value } };
-  }
-  const passthroughToken = BOOL_FLAGS.includes(name) && !token.includes("=") ? name : `${name}=${val}`;
-  return { ...updated, passthrough: [...updated.passthrough, passthroughToken] };
-}
-
-function applyVerbFlag(name: string, val: string, acc: ShellAcc): ShellAcc {
-  const scaffoldKind = SCAFFOLD_TO_FLAGS[name];
-  if (scaffoldKind !== undefined) return { ...acc, options: { ...acc.options, toKind: scaffoldKind } };
-  const optionKey = OPTION_FLAG_MAP[name];
-  if (optionKey === undefined) return acc;
-  const value = optionValue(optionKey, val, name);
-  return { ...acc, options: { ...acc.options, [optionKey]: value } };
-}
-
-function optionValue(optionKey: string, val: string, name: string): string | boolean | readonly string[] | number {
-  if (optionKey === "ops" || optionKey === "rights") return val.split(",").filter((entry) => entry.length > 0);
-  if (BOOL_FLAGS.includes(name)) return val !== "false";
-  if (optionKey === "expectedEpoch" || optionKey === "turnBudget") {
+function optionValue(spec: CliFlagSpec, val: string): string | boolean | readonly string[] | number {
+  if (spec.kind === "string_list") return val.split(",").filter((entry) => entry.length > 0);
+  if (spec.kind === "boolean") return val !== "false";
+  if (spec.kind === "number") {
     const parsed = Number(val);
-    return Number.isFinite(parsed) ? parsed : val;
+    if (!Number.isFinite(parsed)) throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a finite number`);
+    return parsed;
   }
   return val;
 }
 
-function normalizePassthrough(verb: CapcliVerb, positional: readonly string[], axisFlags: readonly string[]): readonly string[] {
-  if (positional.length > 2) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected positional argument ${positional[2]}`);
+function normalizePassthrough(cmdSpec: CliCommandSpec, positional: readonly string[], flags: readonly string[]): readonly string[] {
+  if (positional.length > cmdSpec.positionalKeys.length) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected positional argument ${positional[cmdSpec.positionalKeys.length]}`);
   }
-  const keys = POSITIONAL_KEYS[verb];
-  const commandArgs = positional.map((value, position) => `--${position === 0 ? keys[0] : keys[1]}=${value}`);
-  return [...commandArgs, ...axisFlags];
+  const commandArgs = positional.map((value, position) => `--${cmdSpec.positionalKeys[position]}=${value}`);
+  return [...commandArgs, ...flags];
 }
 
 export function parseVerbCommandCore(argv: readonly string[]): ParsedCommand {
@@ -149,8 +240,8 @@ export function parseVerbCommandCore(argv: readonly string[]): ParsedCommand {
   return { verb: extracted.verb, positional: extracted.positional, options: extracted.options };
 }
 
-function resolveVerb(first: string | undefined): CapcliVerb {
-  const found = VERBS.find((v) => v === first);
+function resolveCommandSpec(first: string | undefined): CliCommandSpec {
+  const found = CLI_COMMAND_SPECS.find((c) => c.verb === first);
   if (found === undefined) throw createCapcliError("E_BANNED_FLAG", `unknown verb ${first ?? ""}`);
   return found;
 }

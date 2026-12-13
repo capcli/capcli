@@ -1,13 +1,13 @@
 import {
   type DiagnosticCode,
   type HttpAuthSpec,
+  type IoExecutionResult,
   type IoDeliveryMode,
   type IoReply,
   type JcsObject,
   type JcsValue,
   UnimplementedError,
-} from "@capcli/protocol";
-import type { IoExecutionResult } from "./driver.types";
+} from "@capcli/contracts";
 
 export function resolveIoTargetUrlCore(
   _baseUrl: string,

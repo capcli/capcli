@@ -1,22 +1,43 @@
 import {
+  CapcliDomainError,
+  type Diagnostic,
   type EngineStoreHandle,
+  FROZEN_LIMITS,
+  type RegistryJson,
+  type RegistryViewEntry,
+  type SchemaNode,
+  type StagedBundleArtifact,
+  type VerifyOptions,
+  type VerifyStageResult,
+  createCapcliError,
+} from "@capcli/contracts";
+import {
   executeViewQuery,
   openEngineStore,
-  readAppliedBundle,
-  readRuntimeMeta,
+  readActiveBundle,
+  readPendingUpcastCells,
+  readPendingUpcastSignals,
   runColdCellWorker,
   runColdUpcastWorker,
 } from "@capcli/engine";
-import { FROZEN_LIMITS, type RegistryJson, type RegistryViewEntry, type SchemaNode, createCapcliError } from "@capcli/protocol";
 import { canonicalizeEnvelope, parseJcs } from "@capcli/sdk";
 import { checkRefReachabilityCore, detectNearDuplicateCellsCore, parseRegistryJsonCore } from "./contracts.core";
 import { checkGoldenDiffCore } from "./diff.core";
-import { runBundleScenarios } from "./scenario-run.wire";
+import { createScenarioHarnessCore } from "./scenario-run.core";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
 import { typecheckBundleSources, verifyCellAstAndCeilings, verifyLibCeilings } from "./ts-host.wire";
-import { nowMsGovAdapter, readSnapshotPendingRowsAdapter } from "./verify.adapter";
-import { buildFixturePrefetchedViewsCore, checkSafeRetireCore } from "./verify.core";
-import type { ExtractedBundleArtifacts, StagedBundleArtifact, VerifyOptions, VerifyStageResult } from "./verify.types";
+import { nowMsGovAdapter } from "./verify.adapter";
+import {
+  assertFixtureExpectEffectsCore,
+  assertViewTenantIsolationCore,
+  buildFixturePrefetchedViewsCore,
+  buildViewDefinitionCore,
+  buildViewTestParamsCore,
+  checkSafeRetireCore,
+  extractTargetCellAndMessageCore,
+  resolveFixturePartitionKeyCore,
+} from "./verify.core";
+import type { ExtractedBundleArtifacts } from "./verify.types";
 
 export function verifyViewSql(viewId: string, sqlText: string, stateSchemas: Readonly<Record<string, SchemaNode>>): RegistryViewEntry {
   return parseAndProveViewSqlCore(viewId, sqlText, stateSchemas);
@@ -59,24 +80,22 @@ function buildStateSchemas(artifacts: ExtractedBundleArtifacts): Record<string, 
 export function runViewsStage(snapStore: EngineStoreHandle | null, artifacts: ExtractedBundleArtifacts): VerifyStageResult {
   const start = nowMsGovAdapter();
   const stateSchemas = buildStateSchemas(artifacts);
+  const diagnostics: Diagnostic[] = [];
   for (const [viewId, viewSpec] of Object.entries(artifacts.views)) {
-    const proven = parseAndProveViewSqlCore(viewId, viewSpec.sql, stateSchemas);
-    if (snapStore === null) continue;
-    const volatileCols = proven.columns.filter((c) => c.field_class === "volatile" || c.field_class === "noise").map((c) => c.name);
-    const def = {
-      id: viewId,
-      sql: viewSpec.sql,
-      keyCol: proven.key_col,
-      keyCell: proven.key_cell,
-      priorityCol: proven.priority_col,
-      optionalParams: proven.optional_params,
-      fenceCols: proven.fence_cols,
-      volatileCols,
-    };
-    executeViewQuery(snapStore, def, { scopeKey: "tenant_a", params: {} });
-    executeViewQuery(snapStore, def, { scopeKey: "tenant_b", params: {} });
+    try {
+      const proven = parseAndProveViewSqlCore(viewId, viewSpec.sql, stateSchemas);
+      if (snapStore === null) continue;
+      const def = buildViewDefinitionCore(viewId, viewSpec.sql, proven);
+      const params = buildViewTestParamsCore(proven);
+      const resA = executeViewQuery(snapStore, def, { scopeKey: "tenant_a", params });
+      const resB = executeViewQuery(snapStore, def, { scopeKey: "tenant_b", params });
+      diagnostics.push(...assertViewTenantIsolationCore(viewId, resA.items, resB.items));
+    } catch (err) {
+      const diag = err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_VIEW", String(err), "cell").diagnostic;
+      diagnostics.push(diag);
+    }
   }
-  return { stage: "views", ok: true, duration_ms: nowMsGovAdapter() - start, diagnostics: [] };
+  return { stage: "views", ok: diagnostics.length === 0, duration_ms: nowMsGovAdapter() - start, diagnostics };
 }
 
 export async function runDeterminismStage(stagingDir: string, artifacts: ExtractedBundleArtifacts): Promise<VerifyStageResult> {
@@ -116,7 +135,7 @@ export async function runDeterminismStage(stagingDir: string, artifacts: Extract
           taint: fix.taint ?? "clean",
           corr_id: fix.name,
           epoch: 1,
-          partition_key: "_",
+          partition_key: resolveFixturePartitionKeyCore(mod.manifest, fix),
           permit_id: "verify",
           signal_id: fix.name,
         },
@@ -133,9 +152,61 @@ export async function runDeterminismStage(stagingDir: string, artifacts: Extract
           ],
         };
       }
+      const effectDiags = assertFixtureExpectEffectsCore(mod.manifest.id, fix, runA);
+      if (effectDiags.length > 0) {
+        return { stage: "determinism", ok: false, duration_ms: nowMsGovAdapter() - start, diagnostics: effectDiags };
+      }
     }
   }
   return { stage: "determinism", ok: true, duration_ms: nowMsGovAdapter() - start, diagnostics: [] };
+}
+
+function runBundleScenarios(snapPath: string, stagingDir: string, artifacts: ExtractedBundleArtifacts): readonly Diagnostic[] {
+  const startMs = nowMsGovAdapter();
+  const diagnostics: Diagnostic[] = [];
+  for (const spec of artifacts.scenarios) {
+    const store = openEngineStore(snapPath);
+    try {
+      spec.run(createScenarioHarnessCore(store, stagingDir, artifacts, spec.scopeKey, startMs));
+    } catch (err) {
+      const diag =
+        err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_SCENARIO", String(err), "cell").diagnostic;
+      diagnostics.push(diag);
+    } finally {
+      store.close();
+    }
+  }
+  return diagnostics;
+}
+
+async function dryRunSnapshotUpcasters(
+  snapStore: EngineStoreHandle,
+  stagingDir: string,
+  artifacts: ExtractedBundleArtifacts,
+): Promise<void> {
+  for (const row of readPendingUpcastCells(snapStore)) {
+    const mod = artifacts.cellModules[row.cellType]?.module;
+    if (mod === undefined || row.schemaVer >= mod.manifest.schema_ver) continue;
+    const rawJson = parseJcs(row.jsonState);
+    if (rawJson === null) continue;
+    await runColdUpcastWorker(
+      stagingDir,
+      { kind: "state", from_ver: row.schemaVer, to_ver: mod.manifest.schema_ver, value: rawJson },
+      FROZEN_LIMITS.TIMEOUT_MS,
+    );
+  }
+  for (const sig of readPendingUpcastSignals(snapStore)) {
+    const parsedTarget = extractTargetCellAndMessageCore(sig.target);
+    const mod = artifacts.cellModules[parsedTarget.cellId]?.module;
+    if (mod === undefined || sig.schemaVer >= mod.manifest.schema_ver) continue;
+    const rawJson = parseJcs(sig.payloadRef);
+    if (rawJson === null) continue;
+    await runColdUpcastWorker(
+      stagingDir,
+      { kind: "signal", from_ver: sig.schemaVer, to_ver: mod.manifest.schema_ver, message: parsedTarget.msgName, value: rawJson },
+      FROZEN_LIMITS.TIMEOUT_MS,
+    );
+  }
 }
 
 export async function runSnapshotAndTailStages(
@@ -146,24 +217,12 @@ export async function runSnapshotAndTailStages(
   artifacts: ExtractedBundleArtifacts,
 ): Promise<readonly VerifyStageResult[]> {
   const snapStart = nowMsGovAdapter();
-  const meta = readRuntimeMeta(store);
-  const prevBundle = meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null;
+  const { bundle: prevBundle } = readActiveBundle(store);
   const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJsonCore(prevBundle.registry_json) : null;
   const snapStore = openEngineStore(snapPath);
   const snapDiags = [...checkSafeRetireCore(prevRegistry, staged.registry)];
   try {
-    const pendingRows = readSnapshotPendingRowsAdapter(snapStore);
-    for (const row of pendingRows) {
-      const mod = artifacts.cellModules[row.cellType]?.module;
-      if (mod === undefined) continue;
-      const rawJson = parseJcs(row.jsonState);
-      if (rawJson === null) continue;
-      await runColdUpcastWorker(
-        stagingDir,
-        { kind: "state", from_ver: row.schemaVer, to_ver: mod.manifest.schema_ver, value: rawJson },
-        FROZEN_LIMITS.TIMEOUT_MS,
-      );
-    }
+    await dryRunSnapshotUpcasters(snapStore, stagingDir, artifacts);
   } finally {
     snapStore.close();
   }
@@ -174,7 +233,7 @@ export async function runSnapshotAndTailStages(
     diagnostics: snapDiags,
   };
   const scenStart = nowMsGovAdapter();
-  const scenRunDiags = await runBundleScenarios(snapPath, stagingDir, artifacts);
+  const scenRunDiags = runBundleScenarios(snapPath, stagingDir, artifacts);
   const scenDiags = [...scenRunDiags, ...checkRefReachabilityCore(staged.registry), ...detectNearDuplicateCellsCore(staged.registry)];
   const scenStage: VerifyStageResult = {
     stage: "scenarios",

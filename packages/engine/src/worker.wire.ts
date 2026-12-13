@@ -1,4 +1,10 @@
-import type { TurnInputEnvelope, TurnOutputEnvelope, UpcastInputEnvelope, UpcastOutputEnvelope } from "@capcli/protocol";
+import {
+  FROZEN_LIMITS,
+  type TurnInputEnvelope,
+  type TurnOutputEnvelope,
+  type UpcastInputEnvelope,
+  type UpcastOutputEnvelope,
+} from "@capcli/contracts";
 import { canonicalizeEnvelope, parseJcs } from "@capcli/sdk";
 import { assertNoVaultLeakCore } from "./privacy.core";
 import { spawnBunWorkerAdapter } from "./worker.adapter";
@@ -25,6 +31,6 @@ export async function runColdUpcastWorker(
   timeoutMs: number,
 ): Promise<UpcastOutputEnvelope> {
   const encoded = canonicalizeEnvelope(input);
-  const rawOut = await spawnBunWorkerAdapter(bundlePath, "upcast", encoded, timeoutMs, 1_048_576);
+  const rawOut = await spawnBunWorkerAdapter(bundlePath, "upcast", encoded, timeoutMs, FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
   return decodeUpcastOutputCore(parseJcs(rawOut));
 }

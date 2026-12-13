@@ -1,4 +1,4 @@
-import { type RegistryViewColumn, type RegistryViewEntry, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { type RegistryViewColumn, type RegistryViewEntry, UnimplementedError, createCapcliError } from "@capcli/contracts";
 import type { EntityPolicyConfig, EntityRecord, JsonObject } from "@dyffr/contracts";
 
 export function buildSyncCacheDdlCore(): string {

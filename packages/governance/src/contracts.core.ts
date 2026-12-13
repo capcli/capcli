@@ -4,10 +4,11 @@ import {
   type RegistryJson,
   type RegistryViewEntry,
   type ResourceSpec,
+  type SourceArchive,
+  type StagedBundleArtifact,
   UnimplementedError,
   type VaultRef,
-} from "@capcli/protocol";
-import type { SourceArchive, StagedBundleArtifact } from "./verify.types";
+} from "@capcli/contracts";
 
 export function normalizeArchivePathsCore(_archive: SourceArchive): SourceArchive {
   throw new UnimplementedError("governance.normalizeArchivePaths");

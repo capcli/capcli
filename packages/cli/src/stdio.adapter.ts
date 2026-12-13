@@ -1,7 +1,7 @@
-import type { ExitCode } from "@capcli/protocol";
-import { CapcliDomainError } from "@capcli/protocol";
+import { CapcliDomainError, type ExitCode } from "@capcli/contracts";
 import { serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
 import { type TransportApp, type TransportErrorPayload, ViewSigError } from "@dyffr/contracts";
+import { type McpHttpServerHandle, type ServeMcpOptions, serveMcp } from "@dyffr/mcp";
 import type { CaughtFailure } from "./surface.types";
 
 export function toCaughtFailureAdapter(error: unknown): CaughtFailure {
@@ -9,7 +9,24 @@ export function toCaughtFailureAdapter(error: unknown): CaughtFailure {
   if (error instanceof ViewSigError) return { kind: "viewsig", code: error.code, message: error.message };
   return { kind: "other", message: error instanceof Error ? error.message : String(error) };
 }
-import { type McpHttpServerHandle, type ServeMcpOptions, serveMcp } from "@dyffr/mcp";
+
+export function startDispatchIntervalAdapter<T>(
+  tick: (nowMs: number) => Promise<T>,
+  intervalMs: number,
+  onError: (err: CaughtFailure) => void,
+): () => void {
+  let inFlight = false;
+  const timer = setInterval(() => {
+    if (inFlight) return;
+    inFlight = true;
+    void tick(Date.now())
+      .catch((err) => onError(toCaughtFailureAdapter(err)))
+      .finally(() => {
+        inFlight = false;
+      });
+  }, intervalMs);
+  return () => clearInterval(timer);
+}
 
 export function stringWidthAdapter(text: string): number {
   return Bun.stringWidth(text);

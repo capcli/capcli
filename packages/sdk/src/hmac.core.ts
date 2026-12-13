@@ -1,4 +1,4 @@
-import { UnimplementedError } from "@capcli/protocol";
+import { UnimplementedError } from "@capcli/contracts";
 
 export function sha256HexCore(_data: string): string {
   throw new UnimplementedError("hmac.sha256Hex");

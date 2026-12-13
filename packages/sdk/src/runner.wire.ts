@@ -1,4 +1,4 @@
-import type { BuiltCellModule } from "@capcli/protocol";
+import type { BuiltCellModule } from "@capcli/contracts";
 import { executeWorkerTurnCore, executeWorkerUpcastCore } from "./cell.core";
 import { canonicalizeJcsCore, parseJcsCore } from "./jcs.core";
 import { readStdinTextAdapter, readWorkerModeArgAdapter, writeStdoutLineAdapter } from "./stdio.adapter";

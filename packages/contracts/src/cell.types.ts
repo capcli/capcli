@@ -83,10 +83,10 @@ export interface CellSendOptions {
   readonly partitionKey?: string | undefined;
 }
 
-export interface CellTimeoutSpec {
+export interface CellTimeoutSpec<TSelfTarget extends string = string> {
   readonly timeoutSlot: string;
   readonly timeoutMs: number;
-  readonly onTimeout: string;
+  readonly onTimeout: TSelfTarget;
   readonly timeoutPayload?: JcsValue | undefined;
 }
 
@@ -97,9 +97,14 @@ export interface CellNoTimeoutSpec {
   readonly timeoutPayload?: undefined;
 }
 
-export type CellAwaitIoOptions = { readonly replyTo: string } & (CellTimeoutSpec | CellNoTimeoutSpec);
+export type CellAwaitIoOptions<TSelfTarget extends string = string> = { readonly replyTo: TSelfTarget } & (
+  | CellTimeoutSpec<TSelfTarget>
+  | CellNoTimeoutSpec
+);
 
-export type CellAwaitSendOptions = CellSendOptions & { readonly replyTo: string } & (CellTimeoutSpec | CellNoTimeoutSpec);
+export type CellAwaitSendOptions<TSelfTarget extends string = string> = Omit<CellSendOptions, "replyTo"> & {
+  readonly replyTo: TSelfTarget;
+} & (CellTimeoutSpec<TSelfTarget> | CellNoTimeoutSpec);
 
 export interface CellIoOperationShape {
   readonly req: JcsValue;
@@ -116,6 +121,7 @@ export interface CellContext<
   TTaint extends Taint = Taint,
   TSendMap extends CellSendMapDefault = CellSendMapDefault,
   TIoMap extends CellIoMapDefault = CellIoMapDefault,
+  TCellId extends string = string,
 > {
   readonly ts: number;
   readonly scopeKey: string;
@@ -125,7 +131,7 @@ export interface CellContext<
   readonly partitionKey: string;
   readonly uuid: () => string;
   readonly log: (message: string) => void;
-  readonly self: <TMsg extends TSelfMsg>(msg: TMsg) => `${string}.${TMsg}`;
+  readonly self: <TMsg extends TSelfMsg>(msg: TMsg) => `${TCellId}.${TMsg}`;
   readonly mutate: TMode extends "stateless" ? never : (nextState: TState) => Effect;
   readonly delete: TMode extends "stateless" ? never : () => Effect;
   readonly send: <TTarget extends keyof TSendMap & string>(target: TTarget, payload: TSendMap[TTarget], opts?: CellSendOptions) => Effect;
@@ -135,21 +141,21 @@ export interface CellContext<
     resourceId: TResource,
     op: TOp,
     request: TIoMap[TResource][TOp]["req"],
-    replyTo: string,
+    replyTo: `${TCellId}.${TSelfMsg}`,
   ) => Effect;
   readonly fail: (reason: string) => Effect;
   readonly awaitIo: <TResource extends keyof TIoMap & string, TOp extends keyof TIoMap[TResource] & string>(
     resourceId: TResource,
     op: TOp,
     request: TIoMap[TResource][TOp]["req"],
-    opts: CellAwaitIoOptions,
+    opts: CellAwaitIoOptions<`${TCellId}.${TSelfMsg}`>,
   ) => readonly Effect[];
   readonly awaitSend: <TTarget extends keyof TSendMap & string>(
     target: TTarget,
     payload: TSendMap[TTarget],
-    opts: CellAwaitSendOptions,
+    opts: CellAwaitSendOptions<`${TCellId}.${TSelfMsg}`>,
   ) => readonly Effect[];
-  readonly awaitTimeout: (slot: string, delayMs: number, onTimeout: string, payload: JcsValue) => readonly Effect[];
+  readonly awaitTimeout: (slot: string, delayMs: number, onTimeout: `${TCellId}.${TSelfMsg}`, payload: JcsValue) => readonly Effect[];
 }
 
 export interface ExpectedEffectSpec {
@@ -157,14 +163,21 @@ export interface ExpectedEffectSpec {
   readonly target?: string | undefined;
 }
 
-export interface CellFixtureTurn {
+export interface CellFixtureTurn<
+  TState = JcsValue,
+  TMessage extends string = string,
+  TPayload = JcsValue,
+  TPrefetch extends Readonly<Record<string, { readonly items: readonly JcsObject[] }>> = Readonly<
+    Record<string, { readonly items: readonly JcsObject[] }>
+  >,
+> {
   readonly name: string;
   readonly golden: boolean;
   readonly schemaVer?: number | undefined;
-  readonly state: JcsValue | null;
-  readonly message: string;
-  readonly payload: JcsValue;
-  readonly prefetched?: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined;
+  readonly state: TState | null;
+  readonly message: TMessage;
+  readonly payload: TPayload;
+  readonly prefetched?: TPrefetch | undefined;
   readonly taint?: Taint | undefined;
   readonly ts?: number | undefined;
   readonly expectEffects?: readonly ExpectedEffectSpec[] | undefined;
@@ -181,11 +194,12 @@ export interface CellTurnHandlerArgs<
   TTaint extends Taint = Taint,
   TSendMap extends CellSendMapDefault = CellSendMapDefault,
   TIoMap extends CellIoMapDefault = CellIoMapDefault,
+  TCellId extends string = string,
 > {
   readonly state: TMode extends "stateless" ? null : TState | null;
   readonly payload: TPayload;
   readonly views: TViews;
-  readonly ctx: CellContext<TMode, TState, TSelfMsg, TTaint, TSendMap, TIoMap>;
+  readonly ctx: CellContext<TMode, TState, TSelfMsg, TTaint, TSendMap, TIoMap, TCellId>;
 }
 
 export interface BuiltCellModule {

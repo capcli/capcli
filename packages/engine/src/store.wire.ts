@@ -1,19 +1,17 @@
 import {
-  CapcliDomainError,
-  type Culprit,
-  DIAGNOSTIC_META,
-  type Diagnostic,
-  type DiagnosticCode,
-  type ExitCode,
+  type BundleRow,
+  type CellRepairResult,
+  type EngineStoreHandle,
+  type PendingApplyRow,
+  type PendingApplyStatus,
   type RuntimeEnv,
-  createDiagnostic,
-} from "@capcli/protocol";
-import type { AppliedBundleInput, CellRepairResult } from "./driver.types";
-import { extractBundleZstAdapter } from "./fs-vault.adapter";
-import { compressBytesMapZstAdapter } from "./s3.adapter";
+  type RuntimeMetaRow,
+  createCapcliError,
+} from "@capcli/contracts";
+import type { CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
+import { compressBytesMapZstAdapter, extractBundleZstAdapter } from "./fs-vault.adapter";
 import {
-  applyUpcastBatchAdapter,
-  commitAppliedBundleAdapter,
+  commitCutoverAtomicAdapter,
   countAffectedCellsAdapter,
   execSqliteDdlAdapter,
   insertPendingApplyAdapter,
@@ -21,7 +19,10 @@ import {
   openSqliteDbAdapter,
   readAppliedBundleAdapter,
   readBootPragmasAdapter,
+  readPendingUpcastCellsAdapter,
+  readPendingUpcastSignalsAdapter,
   readRuntimeMetaAdapter,
+  seedRuntimeMetaAdapter,
   repairQuarantinedCellAdapter,
   updatePendingApplyStatusAdapter,
 } from "./sqlite-store.adapter";
@@ -34,17 +35,6 @@ import {
   parseCellTargetCore,
   parseRuntimeInstanceConfigCore,
 } from "./store.core";
-import type { BundleRow, EngineStoreHandle, PendingApplyRow, PendingApplyStatus, RuntimeMetaRow } from "./store.types";
-
-export class EngineError extends CapcliDomainError {
-  public constructor(exitCode: ExitCode, diagnostic: Diagnostic, message?: string) {
-    super("EngineError", exitCode, diagnostic, message);
-  }
-}
-
-export function createEngineError(code: DiagnosticCode, remedy: string, culprit: Culprit = "engine"): EngineError {
-  return new EngineError(DIAGNOSTIC_META[code][1], createDiagnostic(code, remedy, culprit));
-}
 
 export function openEngineStore(dbPath: string): EngineStoreHandle {
   const safePath = assertSafeDbPathCore(dbPath);
@@ -74,6 +64,15 @@ export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {
   return readRuntimeMetaAdapter(store);
 }
 
+export function initRuntimeMeta(store: EngineStoreHandle, instanceId: string, instanceConfigJson: string): void {
+  seedRuntimeMetaAdapter(store, instanceId, instanceConfigJson);
+}
+
+export function readActiveBundle(store: EngineStoreHandle): { readonly meta: RuntimeMetaRow; readonly bundle: BundleRow | null } {
+  const meta = readRuntimeMetaAdapter(store);
+  return { meta, bundle: meta.active_bundle_sha !== null ? readAppliedBundleAdapter(store, meta.active_bundle_sha) : null };
+}
+
 export function assertEnvMatch(store: EngineStoreHandle, requestedEnv: RuntimeEnv): void {
   const meta = readRuntimeMetaAdapter(store);
   const config = parseRuntimeInstanceConfigCore(meta.instance_config_json);
@@ -84,13 +83,21 @@ export function readAppliedBundle(store: EngineStoreHandle, bundleSha: string): 
   return readAppliedBundleAdapter(store, bundleSha);
 }
 
-export function commitAppliedBundle(store: EngineStoreHandle, bundle: AppliedBundleInput, writeSeqDelta = 1): void {
-  commitAppliedBundleAdapter(store, bundle, writeSeqDelta);
+export function readPendingUpcastCells(store: EngineStoreHandle): readonly PendingCellUpcastRow[] {
+  return readPendingUpcastCellsAdapter(store);
+}
+
+export function readPendingUpcastSignals(store: EngineStoreHandle): readonly PendingSignalUpcastRow[] {
+  return readPendingUpcastSignalsAdapter(store);
+}
+
+export function commitCutoverAtomic(store: EngineStoreHandle, input: CutoverCommitInput): void {
+  commitCutoverAtomicAdapter(store, input);
 }
 
 export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: string, destDir: string): string {
   const bundle = readAppliedBundleAdapter(store, bundleSha);
-  if (bundle === null) throw createEngineError("E_SCHEMA_DRIFT", `bundle ${bundleSha} not found in capcli.db`);
+  if (bundle === null) throw createCapcliError("E_SCHEMA_DRIFT", `bundle ${bundleSha} not found in capcli.db`, "engine");
   return extractBundleZstAdapter(bundle.artifacts_zst, destDir);
 }
 
@@ -112,8 +119,4 @@ export function updatePendingApplyStatus(store: EngineStoreHandle, pendingId: st
 
 export function countAffectedCells(store: EngineStoreHandle, cellIds: readonly string[]): number {
   return countAffectedCellsAdapter(store, cellIds);
-}
-
-export function applyUpcastBatch(store: EngineStoreHandle, cellType: string, upgradedStates: Readonly<Record<string, string>>): void {
-  applyUpcastBatchAdapter(store, cellType, upgradedStates);
 }

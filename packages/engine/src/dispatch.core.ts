@@ -1,4 +1,4 @@
-import { type CellMode, type Effect, type TransitionPair, type TurnInputEnvelope, UnimplementedError } from "@capcli/protocol";
+import { type CellMode, type Effect, type TransitionPair, type TurnInputEnvelope, UnimplementedError } from "@capcli/contracts";
 import type { ClaimedTurnContext } from "./driver.types";
 import type { SignalRow } from "./store.types";
 

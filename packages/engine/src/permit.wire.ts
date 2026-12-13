@@ -1,7 +1,16 @@
-import type { DiagnosticCode, VaultRef } from "@capcli/protocol";
+import type {
+  AuthenticatedPermit,
+  DiagnosticCode,
+  EngineStoreHandle,
+  PermitAuthContext,
+  PermitGrantInput,
+  PermitGrantResult,
+  PermitSummary,
+  VaultRef,
+} from "@capcli/contracts";
+import { sha256Hex } from "@capcli/sdk";
 import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
-import { assertActivePermitCore, hashPermitTokenCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
-import type { AuthenticatedPermit, PermitAuthContext, PermitGrantInput, PermitGrantResult, PermitSummary } from "./permit.types";
+import { assertActivePermitCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
 import {
   insertPermitAdapter,
   inspectPermitAdapter,
@@ -11,10 +20,9 @@ import {
   recordAndCountDenialsAdapter,
   revokePermitAdapter,
 } from "./sqlite-store.adapter";
-import type { EngineStoreHandle } from "./store.types";
 
 export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthContext): AuthenticatedPermit {
-  const hash = ctx.bearerToken !== undefined ? hashPermitTokenCore(ctx.bearerToken) : "";
+  const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256Hex(ctx.bearerToken) : "";
   const row = hash.length > 0 ? readPermitByHashAdapter(store, hash) : null;
   return assertActivePermitCore(row, ctx, nowMsAdapter());
 }

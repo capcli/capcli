@@ -1,6 +1,5 @@
-import type { EngineStoreHandle } from "@capcli/engine";
-import { UnimplementedError } from "@capcli/protocol";
-import type { ExtractedBundleArtifacts, SourceArchive, StagedBundleArtifact } from "./verify.types";
+import { type SourceArchive, type StagedBundleArtifact, UnimplementedError } from "@capcli/contracts";
+import type { ExtractedBundleArtifacts } from "./verify.types";
 
 export function nowMsGovAdapter(): number {
   return Date.now();
@@ -32,13 +31,4 @@ export function readStagedBundleDirAdapter(_bundlesDir: string, _bundleSha: stri
 
 export function writeWorktreeContractsDtsAdapter(_worktreeDir: string, _contractsDts: string): void {
   throw new UnimplementedError("governance.writeWorktreeContractsDts");
-}
-
-export function readSnapshotPendingRowsAdapter(_snapStore: EngineStoreHandle): readonly {
-  readonly cellType: string;
-  readonly partitionKey: string;
-  readonly schemaVer: number;
-  readonly jsonState: string;
-}[] {
-  throw new UnimplementedError("verify.readSnapshotPendingRows");
 }

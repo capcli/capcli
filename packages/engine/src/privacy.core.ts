@@ -1,4 +1,4 @@
-import { type JcsValue, type SchemaNode, UnimplementedError } from "@capcli/protocol";
+import { type JcsValue, type SchemaNode, UnimplementedError } from "@capcli/contracts";
 
 export function assertNoVaultLeakCore(_payloadText: string, _vaultLiterals: readonly string[]): void {
   throw new UnimplementedError("privacy.assertNoVaultLeak");

@@ -1,12 +1,18 @@
-import type { EngineStoreHandle } from "@capcli/engine";
-import type { Diagnostic, ExitCode, JcsObject, OutputFormat, Principal, RegistryViewColumn, RuntimeEnv, Taint } from "@capcli/protocol";
+import type {
+  AuthenticatedPermit,
+  CapcliVerb,
+  Diagnostic,
+  EngineStoreHandle,
+  ExitCode,
+  JcsObject,
+  OutputFormat,
+  Principal,
+  RegistryViewColumn,
+  RuntimeEnv,
+  ScaffoldTargetKind,
+  Taint,
+} from "@capcli/contracts";
 import type { TransportFramePayload } from "@dyffr/contracts";
-
-export type CapcliVerb = "init" | "status" | "inspect" | "query" | "emit" | "verify" | "apply" | "permit" | "data" | "up" | "down" | "mcp";
-
-export type DefaultViewId = "overview" | "subsequences" | "diagnostic_trace" | "primitive_failures" | "primitive_cost";
-
-export type ScaffoldTargetKind = "cell" | "scenario" | "fixture" | "mock";
 
 export interface VerbResult {
   readonly verb: CapcliVerb;
@@ -118,16 +124,13 @@ export interface SurfaceContext {
   readonly permitToken?: string | undefined;
   readonly peerUid?: number | undefined;
   readonly hostUid?: number | undefined;
+  readonly preAuth?: AuthenticatedPermit | undefined;
 }
 
 export type CaughtFailure =
   | { readonly kind: "capcli"; readonly diagnostic: Diagnostic; readonly exitCode: ExitCode }
   | { readonly kind: "viewsig"; readonly code: string; readonly message: string }
   | { readonly kind: "other"; readonly message: string };
-
-export type PermitSubcommand = "list" | "inspect" | "grant" | "revoke" | "secret-set" | "secret-reload" | "approve";
-
-export type DataSubcommand = "backup" | "restore" | "blob-put" | "blob-get" | "repair" | "reconcile-io";
 
 export interface DaemonStartOptions {
   readonly env: RuntimeEnv;

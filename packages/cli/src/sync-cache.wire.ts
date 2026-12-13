@@ -1,4 +1,4 @@
-import type { RegistryViewEntry } from "@capcli/protocol";
+import type { RegistryViewEntry } from "@capcli/contracts";
 import { hmacSha256Hex } from "@capcli/sdk";
 import { bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
 import {
@@ -125,7 +125,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
   const meta = buildSyncScopeMeta(entry, input.viewId, input.principal, input.scopeKey, input.crypto);
   const snapshot = executeWorkspaceView(
     input.store,
-    input.workspaceDir,
+    input.stateDir,
     input.viewId,
     input.scopeKey,
     input.params,

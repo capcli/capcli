@@ -1,10 +1,19 @@
-import type { EngineStoreHandle } from "@capcli/engine";
-import { type VerifyReport, verifySystemArchive } from "@capcli/governance";
-import { CapcliDomainError, type RegistryJson, createCapcliError, createDiagnostic } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  type EngineStoreHandle,
+  FROZEN_LIMITS,
+  type RegistryJson,
+  type VerifyReport,
+  createCapcliError,
+  createDiagnostic,
+} from "@capcli/contracts";
+import { assertEnvMatch, readActiveBundle } from "@capcli/engine";
+import { applyBundleCutover, loadStagedBundle, parseRegistryJson, resolvePendingApply, verifySystemArchive } from "@capcli/governance";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
-import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { fileExistsAdapter, readLatestBundleDirAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { resolveRequestPermit } from "./views.wire";
 
 export function generateSkillMd(registry: RegistryJson | null): string {
   return renderSkillMdCore(registry);
@@ -13,12 +22,15 @@ export function generateSkillMd(registry: RegistryJson | null): string {
 export function verifySurfaceConformance(workspaceDir: string, report: VerifyReport, actualSkillMd = ""): readonly string[] {
   const expected = renderSkillMdCore(report.registry);
   const lineCount = expected.trimEnd().split("\n").length;
-  if (lineCount > 30) throw createCapcliError("E_CONTRACT_VIOLATION", `SKILL.md exceeds 30 lines (${lineCount})`, "engine", lineCount, 30);
+  if (lineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `SKILL.md exceeds ${FROZEN_LIMITS.MAX_SKILL_LINES} lines`, "engine", lineCount, FROZEN_LIMITS.MAX_SKILL_LINES);
+  }
   const onDisk = actualSkillMd.length > 0 ? actualSkillMd : (readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "");
   return checkSkillDriftCore(onDisk, expected);
 }
 
 export async function runVerifyVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
+  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
   const archive = collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
   const report = await verifySystemArchive(store, archive, {
     fast: opts.fast,
@@ -29,7 +41,12 @@ export async function runVerifyVerb(store: EngineStoreHandle, ctx: SurfaceContex
     worktreeDir: `${ctx.workspaceDir}/.capcli/worktree`,
     bundlesDir: `${ctx.stateDir}/public/bundles`,
   });
-  if (!opts.noSurface) verifySurfaceConformance(ctx.workspaceDir, report);
+  if (!opts.noSurface) {
+    const drift = verifySurfaceConformance(ctx.workspaceDir, report);
+    if (drift.length > 0) {
+      throw createCapcliError("E_VERIFY_SCOPE", drift[0] ?? "SKILL.md drift", "caller", drift.length, 0, "capcli init --refresh-surface");
+    }
+  }
   if (!report.ok) {
     const diag = report.stages.flatMap((s) => s.diagnostics)[0];
     throw new CapcliDomainError("VerifyError", 1, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
@@ -43,5 +60,78 @@ export async function runVerifyVerb(store: EngineStoreHandle, ctx: SurfaceContex
     data: { ok: report.ok, bundle_sha256: report.bundle_sha256 },
     bundleSha: report.bundle_sha256,
     nextCommand: report.ok ? "capcli apply" : "capcli verify --fast",
+  };
+}
+
+async function resolvePendingApplyVerb(store: EngineStoreHandle, opts: VerbCommandOptions, bundlesDir: string, snapshotDir: string): Promise<VerbResult | undefined> {
+  if (opts.approveId !== undefined) {
+    return {
+      verb: "apply",
+      stateModified: true,
+      data: { outcome: (await resolvePendingApply(store, opts.approveId, "approve", bundlesDir, snapshotDir)).outcome },
+      nextCommand: "capcli status",
+    };
+  }
+  if (opts.rejectId !== undefined) {
+    return {
+      verb: "apply",
+      stateModified: false,
+      data: { outcome: (await resolvePendingApply(store, opts.rejectId, "reject", bundlesDir, snapshotDir)).outcome },
+      nextCommand: "capcli status",
+    };
+  }
+  return undefined;
+}
+
+function resolveTargetBundleSha(target: string, bundlesDir: string): string {
+  const bundleSha = target.length > 0 ? target : readLatestBundleDirAdapter(bundlesDir);
+  if (bundleSha === null) throw createCapcliError("E_NEEDS_INPUT", "run capcli verify before capcli apply");
+  if (!/^[a-f0-9]{12,64}$/.test(bundleSha)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid bundle sha ${bundleSha}`);
+  return bundleSha;
+}
+
+export async function runApplyVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions, target = ""): Promise<VerbResult> {
+  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
+  const bundlesDir = `${ctx.stateDir}/public/bundles`;
+  const snapshotDir = `${ctx.stateDir}/private/snapshots`;
+  const pending = await resolvePendingApplyVerb(store, opts, bundlesDir, snapshotDir);
+  if (pending !== undefined) return pending;
+  const bundleSha = resolveTargetBundleSha(target, bundlesDir);
+  const auth = resolveRequestPermit(store, ctx, opts);
+  const stagedBundle = loadStagedBundle(bundlesDir, bundleSha);
+  const { bundle: activeBundle } = readActiveBundle(store);
+  const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
+  const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
+  const res = await applyBundleCutover(store, stagedBundle, prevRegistry, {
+    env: opts.env ?? "dev",
+    principal: auth.principal,
+    rootId: auth.root_id,
+    proposedBy: auth.id,
+    intent: opts.intent,
+    baseBundleSha: activeBundle?.bundle_sha256,
+    stageOnly: opts.stageOnly,
+    bundlesDir,
+    snapshotDir,
+    worktreeDir: fileExistsAdapter(worktreeDir) ? worktreeDir : undefined,
+  });
+  if (res.outcome === "pending_approval") {
+    throw createCapcliError(
+      "E_APPROVAL_REQUIRED",
+      `Human steward must run: capcli apply --approve ${res.pending_id ?? ""}`,
+      "caller",
+      1,
+      0,
+      `capcli apply --approve ${res.pending_id ?? ""}`,
+    );
+  }
+  if (res.outcome === "applied" && fileExistsAdapter(`${ctx.workspaceDir}/SKILL.md`)) {
+    writeTextFileAdapter(`${ctx.workspaceDir}/SKILL.md`, renderSkillMdCore(stagedBundle.registry));
+  }
+  return {
+    verb: "apply",
+    stateModified: res.outcome === "applied",
+    data: { outcome: res.outcome, bundle_sha256: res.bundle_sha256 },
+    bundleSha: res.bundle_sha256,
+    nextCommand: "capcli status",
   };
 }

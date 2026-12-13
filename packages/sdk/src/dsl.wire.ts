@@ -1,5 +1,5 @@
-import type { JcsObject, JcsValue } from "@capcli/protocol";
-import type { CellBuilder, EmptyViews, SchemaDsl } from "./builder.types";
+import type { JcsObject, JcsValue } from "@capcli/contracts";
+import type { CellBuilder, EmptyViews, InitialCellPhase, SchemaDsl } from "./builder.types";
 import { createCellBuilderCore } from "./cell.core";
 import { deriveTurnUuidCore, hmacSha256HexCore, sha256HexCore } from "./hmac.core";
 import {
@@ -30,7 +30,9 @@ export const s: SchemaDsl = {
   nullable: (inner) => createSchemaCompositeCore("nullable", inner),
 };
 
-export function cell(id: string): CellBuilder<"partitioned", null, Readonly<Record<never, never>>, EmptyViews, "clean"> {
+export function cell<const TId extends string>(
+  id: TId,
+): CellBuilder<TId, "partitioned", null, Readonly<Record<never, never>>, Readonly<Record<never, never>>, EmptyViews, InitialCellPhase> {
   return createCellBuilderCore(id);
 }
 

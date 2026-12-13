@@ -1,4 +1,4 @@
-import { type JcsObject, type JcsValue, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, type JcsObject, type JcsValue, UnimplementedError, createCapcliError } from "@capcli/contracts";
 import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
 import { isJcsObject } from "@capcli/sdk";
 import type {
@@ -12,12 +12,11 @@ import type {
   TransportInvocationOutcome,
   TransportInvocationResult,
 } from "@dyffr/contracts";
-import { assertJcsObjectCore, decodeTransportInputCore } from "./dyffr.core";
+import { TRANSPORT_CAPABILITIES, assertJcsObjectCore, decodeTransportInputCore } from "./dyffr.core";
+import { buildTransportCommandsCore } from "./flags.core";
 import { invokeRpcSocketAdapter, startRpcSocketServerAdapter } from "./rpc.adapter";
 import { readEnvVarAdapter } from "./stdio.adapter";
 import type { RpcServerHandle } from "./surface.types";
-import { buildTransportCommandsCore } from "./transport-commands.core";
-import { rejectUnimplementedCore } from "./unimplemented.core";
 
 interface RpcRemoteResult {
   readonly state_modified: boolean;
@@ -35,7 +34,7 @@ export async function invokeRpcControlVerb(
   payload: JcsObject,
   permitToken?: string,
 ): Promise<RpcRemoteResult> {
-  if (endpoint.startsWith("ssh://")) rejectUnimplementedCore("rpc.sshTransport");
+  if (endpoint.startsWith("ssh://")) throw new UnimplementedError("rpc.sshTransport");
   const encoded = canonicalizeJcs({ kind: "control", verb, payload, permit_token: permitToken ?? null });
   const record = assertJcsObjectCore(parseJcs(await invokeRpcSocketAdapter(endpoint, encoded)));
   return { state_modified: record["state_modified"] === true, data: record["data"] ?? {} };
@@ -101,11 +100,11 @@ function toTransportResult(raw: string): TransportInvocationResult {
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined): TransportApp {
   return {
     name: "capcli",
-    version: 1,
-    capabilities: { baseline: true, merkle: true, wal: false, gate: false },
+    version: FROZEN_LIMITS.PROTOCOL_VERSION,
+    capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommandsCore(),
     invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
-      if (endpoint.startsWith("ssh://")) rejectUnimplementedCore("rpc.sshTransport");
+      if (endpoint.startsWith("ssh://")) throw new UnimplementedError("rpc.sshTransport");
       const line = JSON.stringify({
         kind: "transport",
         input: {

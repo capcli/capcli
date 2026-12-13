@@ -1,4 +1,4 @@
-import type { SystemLimits } from "./system.types";
+import type { SystemBlobConfig, SystemLimits } from "./system.types";
 import type { Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types";
 
 export class CapcliDomainError extends Error {
@@ -49,14 +49,13 @@ export class UnimplementedError extends Error {
   }
 }
 
-export const EXIT_CODES = {
+export const EXIT_CODES: { readonly OK: 0; readonly ERROR: 1; readonly CONFLICT: 4; readonly GATE_OR_LEAK: 5; readonly PARKED: 6 } = {
   OK: 0,
-  USAGE: 3,
   ERROR: 1,
   CONFLICT: 4,
   GATE_OR_LEAK: 5,
   PARKED: 6,
-} as const;
+};
 
 export const DIAGNOSTIC_CODE_SECRET_LEAK: DiagnosticCode = "E_SECRET_LEAK";
 
@@ -102,30 +101,16 @@ export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [Diagnost
   E_APPROVAL_REQUIRED: ["apply", 6],
 };
 
-export const UNIVERSAL_FLAGS = [
-  "--permit",
-  "--scope-key",
-  "--intent",
-  "--corr",
-  "--pick",
-  "--out",
-  "--dry-run",
-  "--confirm",
-  "--env",
-  "--quiet",
-  "--no-color",
-  "--help",
-] as const;
-
-export const BANNED_FLAGS = ["--force", "--override-budget", "--force-prod", "--verbose"] as const;
-
 export const FROZEN_LIMITS = {
   TIMEOUT_MS: 10_000,
   LEASE_TTL_MS: 30_000,
   MAX_ATTEMPTS: 3,
   MAX_PREFETCH_BYTES: 1_048_576,
   MAX_CALL_EGRESS_BYTES: 5_242_880,
+  MAX_UPCAST_EGRESS_BYTES: 1_048_576,
   MAX_UPLOAD_BYTES: 10_485_760,
+  MAX_RPC_BYTES: 16_777_216,
+  RPC_TIMEOUT_MS: 30_000,
   BLOB_GC_GRACE_MS: 300_000,
   TOMBSTONE_GRACE_MS: 86_400_000,
   DEDUP_TTL_MS: 604_800_000,
@@ -150,6 +135,13 @@ export const FROZEN_LIMITS = {
   THRASH_CUTOFF: 5,
   MAX_INTENT_CHARS: 120,
   MIN_FREE_DISK_PCT: 5,
+  MAX_SKILL_LINES: 30,
+  DISPATCH_INTERVAL_MS: 100,
+  MIRROR_HEARTBEAT_MS: 5_000,
+  TTY_LINE_WIDTH: 120,
+  PROTOCOL_VERSION: 1,
+  MAX_SYNC_BASELINES: 8,
+  DEFAULT_WEBHOOK_ADDR: "127.0.0.1:8080",
 } as const;
 
 export const TOKEN_CAGE = {
@@ -174,4 +166,10 @@ export const DEFAULT_SYSTEM_LIMITS: SystemLimits = {
   dedup_ttl_ms: FROZEN_LIMITS.DEDUP_TTL_MS,
   max_pending_applies: FROZEN_LIMITS.MAX_PENDING_APPLIES,
   max_journal_hot_days: FROZEN_LIMITS.MAX_JOURNAL_HOT_DAYS,
+};
+
+export const DEFAULT_SYSTEM_BLOBS: SystemBlobConfig = {
+  max_upload_bytes: FROZEN_LIMITS.MAX_UPLOAD_BYTES,
+  allowed_mime: ["application/pdf", "application/json"],
+  strict_blob_isolation: true,
 };

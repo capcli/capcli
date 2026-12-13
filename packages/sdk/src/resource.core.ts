@@ -1,4 +1,4 @@
-import { UnimplementedError } from "@capcli/protocol";
+import { UnimplementedError } from "@capcli/contracts";
 import type { ResourceBuilder } from "./resource-scenario.types";
 
 export function createResourceBuilderCore(_id: string): ResourceBuilder {

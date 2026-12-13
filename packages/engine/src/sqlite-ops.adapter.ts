@@ -1,27 +1,25 @@
 import {
+  type AdmissionEmitInput,
+  type AdmissionEmitResult,
   type Culprit,
   type DiagnosticCode,
+  type DispatchCycleResult,
+  type EngineStoreHandle,
+  type IoExecutionResult,
+  type IoReply,
   type JcsObject,
   type JcsValue,
+  type LifecycleSweepResult,
+  type PrometheusSnapshot,
+  type ReconcileIoInput,
   type SignalPrecondition,
+  type SnapshotBackupResult,
   type TurnOutputEnvelope,
   UnimplementedError,
   type WaitStatus,
-} from "@capcli/protocol";
-import type {
-  AdmissionEmitInput,
-  AdmissionEmitResult,
-  DispatchCycleResult,
-  IoExecutionResult,
-  IoOutboxQuotaRecord,
-  LifecycleSweepResult,
-  PrometheusSnapshot,
-  ReadonlyViewRows,
-  ReconcileIoInput,
-  SnapshotBackupResult,
-} from "./driver.types";
-import type { AdmissionContext, ClaimedTurnContext } from "./driver.types";
-import type { EngineStoreHandle, SignalRow } from "./store.types";
+} from "@capcli/contracts";
+import type { AdmissionContext, ClaimedTurnContext, IoOutboxQuotaRecord, ReadonlyViewRows } from "./driver.types";
+import type { SignalRow } from "./store.types";
 
 export function insertAdmittedSignalAdapter(
   _store: EngineStoreHandle,
@@ -49,12 +47,15 @@ export function claimNextSignalsAdapter(_store: EngineStoreHandle, _bundleDir: s
   throw new UnimplementedError("sqlite.claimSignals");
 }
 
-export function commitSignalTurnAdapter(
-  _store: EngineStoreHandle,
-  _signalId: string,
-  _output: TurnOutputEnvelope,
-  _remainingBudget: number,
-): DispatchCycleResult {
+export function preDebitPermitBudgetAdapter(_store: EngineStoreHandle, _permitId: string, _units: number): void {
+  throw new UnimplementedError("sqlite.preDebitPermitBudget");
+}
+
+export function stageIoProbeOutboxAdapter(_store: EngineStoreHandle, _signal: SignalRow): DispatchCycleResult {
+  throw new UnimplementedError("sqlite.stageIoProbeOutbox");
+}
+
+export function commitSignalTurnAdapter(_store: EngineStoreHandle, _signalId: string, _output: TurnOutputEnvelope): DispatchCycleResult {
   throw new UnimplementedError("sqlite.commitSignalTurn");
 }
 
@@ -84,6 +85,10 @@ export function readWaitSignalStatusAdapter(_store: EngineStoreHandle, _corrId: 
   throw new UnimplementedError("sqlite.waitCorrSettled");
 }
 
+export function claimPendingIoOutboxIdsAdapter(_store: EngineStoreHandle, _nowMs: number, _limit: number): readonly string[] {
+  throw new UnimplementedError("sqlite.claimPendingIoOutboxIds");
+}
+
 export function readIoOutboxItemAdapter(_store: EngineStoreHandle, _outboxId: string): IoOutboxQuotaRecord {
   throw new UnimplementedError("sqlite.readIoOutbox");
 }
@@ -92,7 +97,7 @@ export function markIoOutboxResultAdapter(_store: EngineStoreHandle, _outboxId: 
   throw new UnimplementedError("sqlite.markIoResult");
 }
 
-export function reconcileAmbiguousIoAdapter(_store: EngineStoreHandle, _input: ReconcileIoInput, _normalizedPayload: JcsValue): boolean {
+export function reconcileAmbiguousIoAdapter(_store: EngineStoreHandle, _input: ReconcileIoInput, _normalizedReply: IoReply): boolean {
   throw new UnimplementedError("sqlite.reconcileIo");
 }
 

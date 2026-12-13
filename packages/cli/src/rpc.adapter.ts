@@ -1,10 +1,24 @@
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { type Socket, connect, createServer } from "node:net";
-import { createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, createCapcliError } from "@capcli/contracts";
 import type { RpcServerHandle } from "./surface.types";
 
-const MAX_RPC_BYTES = 16_777_216;
-const RPC_TIMEOUT_MS = 30_000;
+export function probeUnixSocketAdapter(socketPath: string): Promise<boolean> {
+  const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
+  if (!existsSync(rawPath)) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const socket = connect(rawPath);
+    socket.setTimeout(500, () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once("connect", () => {
+      socket.end();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
 
 function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
   const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
@@ -22,7 +36,7 @@ async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string
     method: "POST",
     headers: { "content-type": "application/json" },
     body: lineJson,
-    signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+    signal: AbortSignal.timeout(FROZEN_LIMITS.RPC_TIMEOUT_MS),
   });
   if (!res.ok) throw createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} returned HTTP ${res.status}`);
   return (await res.text()).trim();
@@ -33,7 +47,7 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
   const socketPath = endpoint.startsWith("unix://") ? endpoint.slice(7) : endpoint;
   return new Promise((resolve, reject) => {
     const socket = connect(socketPath);
-    socket.setTimeout(RPC_TIMEOUT_MS, () => {
+    socket.setTimeout(FROZEN_LIMITS.RPC_TIMEOUT_MS, () => {
       socket.destroy();
       reject(createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} timed out`));
     });
@@ -42,7 +56,7 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
     let settled = false;
     socket.on("data", (chunk: Uint8Array) => {
       total += chunk.byteLength;
-      if (total > MAX_RPC_BYTES) {
+      if (total > FROZEN_LIMITS.MAX_RPC_BYTES) {
         settled = true;
         socket.destroy();
         reject(createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB"));
@@ -75,19 +89,25 @@ function closeServer(server: { close: (done: () => void) => void }): Promise<voi
   });
 }
 
-function drainSocketLines(socket: Socket, buffer: Uint8Array, onLine: (line: string) => Promise<string>): Uint8Array {
+function drainSocketLines(
+  socket: Socket,
+  buffer: Uint8Array,
+  queue: { current: Promise<void> },
+  onLine: (line: string) => Promise<string>,
+): Uint8Array {
   let rem = buffer;
   let nl = rem.indexOf(0x0a);
   while (nl !== -1) {
     const line = new TextDecoder().decode(rem.subarray(0, nl));
     rem = rem.subarray(nl + 1);
-    void onLine(line)
+    void (queue.current = queue.current
+      .then(() => onLine(line))
       .then((reply) => {
         if (!socket.destroyed) socket.write(`${reply}\n`);
       })
       .catch(() => {
         if (!socket.destroyed) socket.destroy();
-      });
+      }));
     nl = rem.indexOf(0x0a);
   }
   return rem;
@@ -99,12 +119,13 @@ export function startRpcSocketServerAdapter(socketPath: string, onLine: (line: s
   return new Promise((resolve) => {
     const server = createServer((socket: Socket) => {
       let buffer: Uint8Array = new Uint8Array();
+      const queue = { current: Promise.resolve() };
       socket.on("data", (chunk: Uint8Array) => {
-        if (buffer.byteLength + chunk.byteLength > MAX_RPC_BYTES) {
+        if (buffer.byteLength + chunk.byteLength > FROZEN_LIMITS.MAX_RPC_BYTES) {
           socket.destroy();
           return;
         }
-        buffer = drainSocketLines(socket, concatBytes([buffer, chunk]), onLine);
+        buffer = drainSocketLines(socket, concatBytes([buffer, chunk]), queue, onLine);
       });
     });
     server.listen(rawPath, () => {

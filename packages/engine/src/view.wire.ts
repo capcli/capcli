@@ -1,7 +1,5 @@
-import { FROZEN_LIMITS } from "@capcli/protocol";
-import type { ViewDefinition, ViewEnvelope, ViewQueryInput } from "./driver.types";
+import { type EngineStoreHandle, FROZEN_LIMITS, type ViewDefinition, type ViewEnvelope, type ViewQueryInput } from "@capcli/contracts";
 import { executeReadonlyViewQueryAdapter } from "./sqlite-ops.adapter";
-import type { EngineStoreHandle } from "./store.types";
 import { assembleViewEnvelopeCore, bindViewScopeParamsCore, buildViewPaginationCore, computeViewResultHashCore } from "./view.core";
 
 export function executeViewQuery(store: EngineStoreHandle, def: ViewDefinition, input: ViewQueryInput): ViewEnvelope {

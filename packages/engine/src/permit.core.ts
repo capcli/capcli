@@ -1,5 +1,4 @@
-import { type Taint, UnimplementedError } from "@capcli/protocol";
-import type { AuthenticatedPermit, PermitAuthContext } from "./permit.types";
+import { type AuthenticatedPermit, type PermitAuthContext, type Taint, UnimplementedError } from "@capcli/contracts";
 import type { PermitRow } from "./store.types";
 
 export function matchPermitRightCore(_grantedRights: readonly string[], _requiredRight: string): boolean {
@@ -20,10 +19,6 @@ export function debitTurnBudgetCore(_currentBudget: number, _units: number): num
 
 export function validateWebhookScopeCore(_resolvedScope: string): string {
   throw new UnimplementedError("permit.validateWebhookScope");
-}
-
-export function hashPermitTokenCore(_token: string): string {
-  throw new UnimplementedError("permit.hashToken");
 }
 
 export function assertActivePermitCore(_row: PermitRow | null, _ctx: PermitAuthContext, _nowMs: number): AuthenticatedPermit {

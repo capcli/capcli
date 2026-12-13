@@ -2,12 +2,11 @@
   "name": "@capcli/cli",
   "version": "1.0.0",
   "type": "module",
-  "capcliScaffold": true,
   "files": ["dist", "assets"],
   "dependencies": {
+    "@capcli/contracts": "workspace:*",
     "@capcli/engine": "workspace:*",
     "@capcli/governance": "workspace:*",
-    "@capcli/protocol": "workspace:*",
     "@capcli/sdk": "workspace:*",
     "@dyffr/cli": "1.0.0",
     "@dyffr/codec": "1.0.0",

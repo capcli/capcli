@@ -1,5 +1,5 @@
+import type { OpenApiSyncInput, OpenApiSyncResult } from "@capcli/contracts";
 import { sha256Hex } from "@capcli/sdk";
-import type { OpenApiSyncInput, OpenApiSyncResult } from "./apply.types";
 import { fetchOpenApiTextAdapter } from "./openapi.adapter";
 import { assertOpenApiServersSafeCore, assertOpenApiSsrfSafeCore, parseOpenApiJsonCore, renderResourceModuleTsCore } from "./openapi.core";
 

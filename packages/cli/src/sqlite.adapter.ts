@@ -41,14 +41,16 @@ export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string): RawSyncD
       };
     },
     putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number): void => {
-      db.run(
-        "INSERT OR REPLACE INTO baselines (scope, state_digest, cas, read_epoch, bundle_sha, entities_json) VALUES (?, ?, ?, ?, ?, ?)",
-        [record.scope, record.stateDigest, record.cas, record.readEpoch, record.bundleSha, entitiesJson],
-      );
-      db.run(
-        "DELETE FROM baselines WHERE scope = ? AND rowid NOT IN (SELECT rowid FROM baselines WHERE scope = ? ORDER BY read_epoch DESC, rowid DESC LIMIT ?)",
-        [record.scope, record.scope, maxBaselinesPerScope],
-      );
+      db.transaction(() => {
+        db.run(
+          "INSERT OR REPLACE INTO baselines (scope, state_digest, cas, read_epoch, bundle_sha, entities_json) VALUES (?, ?, ?, ?, ?, ?)",
+          [record.scope, record.stateDigest, record.cas, record.readEpoch, record.bundleSha, entitiesJson],
+        );
+        db.run(
+          "DELETE FROM baselines WHERE scope = ? AND rowid NOT IN (SELECT rowid FROM baselines WHERE scope = ? ORDER BY read_epoch DESC, rowid DESC LIMIT ?)",
+          [record.scope, record.scope, maxBaselinesPerScope],
+        );
+      })();
     },
     close: () => db.close(),
   };
@@ -61,7 +63,9 @@ export function sha256TextAdapter(input: string): string {
 export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
   if (existsSync(hmacKeyPath)) return readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
   mkdirSync(dirname(hmacKeyPath), { recursive: true });
-  const generated = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const generated = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   try {
     writeFileSync(hmacKeyPath, generated, { encoding: "utf8", mode: 0o600, flag: "wx" });
     return generated;

@@ -1,6 +1,17 @@
-import { DIAGNOSTIC_CODE_SECRET_LEAK, type EndpointBinding, type ResourceOpSpec, type ResourceSpec, type SimMode } from "@capcli/protocol";
+import {
+  DIAGNOSTIC_CODE_SECRET_LEAK,
+  type EndpointBinding,
+  type EngineStoreHandle,
+  type IoExecutionResult,
+  type MirrorConfig,
+  type MirrorHead,
+  type ReconcileIoInput,
+  type ResourceOpSpec,
+  type ResourceSpec,
+  type SimMode,
+  createCapcliError,
+} from "@capcli/contracts";
 import { assertStrictJcs, parseJcs } from "@capcli/sdk";
-import type { IoExecutionResult, MirrorConfig, MirrorHead, ReconcileIoInput } from "./driver.types";
 import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { executeHardenedFetchAdapter } from "./http.adapter";
 import {
@@ -15,9 +26,14 @@ import {
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { shipWalChunks } from "./mirror.wire";
 import { assertNoVaultLeakCore } from "./privacy.core";
-import { markIoOutboxResultAdapter, readIoOutboxItemAdapter, reconcileAmbiguousIoAdapter } from "./sqlite-ops.adapter";
-import type { EngineStoreHandle } from "./store.types";
-import { createEngineError } from "./store.wire";
+import {
+  claimPendingIoOutboxIdsAdapter,
+  markIoOutboxResultAdapter,
+  readIoOutboxItemAdapter,
+  reconcileAmbiguousIoAdapter,
+} from "./sqlite-ops.adapter";
+import { readRuntimeMetaAdapter } from "./sqlite-store.adapter";
+import { parseRuntimeInstanceConfigCore } from "./store.core";
 
 function checkUpstreamEchoLeak(
   store: EngineStoreHandle,
@@ -28,12 +44,11 @@ function checkUpstreamEchoLeak(
   try {
     assertNoVaultLeakCore(body, secretValues);
     return null;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+  } catch {
     const poisoned: IoExecutionResult = {
       status: "failed",
       error_code: DIAGNOSTIC_CODE_SECRET_LEAK,
-      reply_payload: normalizeIoReplyCore(false, { detail: message }, DIAGNOSTIC_CODE_SECRET_LEAK, undefined, outboxId),
+      reply_payload: normalizeIoReplyCore(false, { detail: "secret leak redacted" }, DIAGNOSTIC_CODE_SECRET_LEAK, undefined, outboxId),
     };
     markIoOutboxResultAdapter(store, outboxId, poisoned);
     return poisoned;
@@ -79,7 +94,7 @@ async function executeIoRealCall(
   const parsedBody = response.body.length > 0 ? parseJcs(response.body) : undefined;
   if (baseResult.status === "done") {
     const resErrors = validateSchemaNodeCore(opSpec.res, parsedBody ?? null);
-    if (resErrors.length > 0) throw createEngineError("E_CONTRACT_VIOLATION", resErrors[0] ?? "io response schema mismatch", "engine");
+    if (resErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", resErrors[0] ?? "io response schema mismatch", "engine");
   }
   const replyPayload = normalizeIoReplyCore(baseResult.status === "done", parsedBody, baseResult.error_code, response.status, outboxId);
   const result: IoExecutionResult = { ...baseResult, reply_payload: replyPayload };
@@ -97,15 +112,39 @@ export async function executeIoOutboxItem(
 ): Promise<IoExecutionResult> {
   const { row, minCount, monthCount } = readIoOutboxItemAdapter(store, outboxId);
   const opSpec = spec.operations[row.op];
-  if (opSpec === undefined) throw createEngineError("E_CONTRACT_VIOLATION", `unknown io op ${spec.id}.${row.op}`);
-  if (simMode === "dry-run" || (simMode === "mock" && opSpec.simMock !== undefined)) {
+  if (opSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown io op ${spec.id}.${row.op}`, "engine");
+  if (simMode === "dry-run" || simMode === "mock") {
+    if (simMode === "mock" && opSpec.simMock === undefined) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", `missing simMock for ${spec.id}.${row.op} in mock mode`, "cell");
+    }
     return runIoSimulation(store, outboxId, opSpec, simMode);
   }
   return executeIoRealCall(store, outboxId, binding, spec, opSpec, row, minCount, monthCount, mirror);
 }
 
+export async function runIoOutboxTick(
+  store: EngineStoreHandle,
+  resources: Readonly<Record<string, ResourceSpec>>,
+  mirror?: { readonly config: MirrorConfig; readonly head: MirrorHead },
+): Promise<number> {
+  const config = parseRuntimeInstanceConfigCore(readRuntimeMetaAdapter(store).instance_config_json);
+  const ids = claimPendingIoOutboxIdsAdapter(store, nowMsAdapter(), 16);
+  for (const outboxId of ids) {
+    const { row } = readIoOutboxItemAdapter(store, outboxId);
+    const spec = resources[row.resource_id];
+    if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${row.resource_id}`, "engine");
+    const endpointKey = spec.http.baseUrlRef.replace(/^endpoint:\/\//, "");
+    const binding = config.endpoints[endpointKey];
+    if (binding === undefined && config.sim.mode !== "mock" && config.sim.mode !== "dry-run") {
+      throw createCapcliError("E_MISSING_SECRET", `missing endpoint binding ${spec.http.baseUrlRef}`, "caller");
+    }
+    await executeIoOutboxItem(store, outboxId, binding ?? { baseUrl: "", egressHosts: [] }, spec, config.sim.mode, mirror);
+  }
+  return ids.length;
+}
+
 export function reconcileAmbiguousIo(store: EngineStoreHandle, input: ReconcileIoInput): boolean {
   const normalizedPayload = assertStrictJcs(input.payload ?? null);
-  normalizeIoReplyCore(input.resolution === "ok", normalizedPayload, undefined, undefined, input.ioId);
-  return reconcileAmbiguousIoAdapter(store, input, normalizedPayload);
+  const normalizedReply = normalizeIoReplyCore(input.resolution === "ok", normalizedPayload, undefined, undefined, input.ioId);
+  return reconcileAmbiguousIoAdapter(store, input, normalizedReply);
 }

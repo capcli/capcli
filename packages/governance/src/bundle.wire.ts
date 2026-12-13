@@ -1,4 +1,12 @@
-import type { RegistryCellEntry, RegistryJson, RegistryViewEntry, ResourceSpec, VaultRef } from "@capcli/protocol";
+import type {
+  RegistryCellEntry,
+  RegistryJson,
+  RegistryViewEntry,
+  ResourceSpec,
+  SourceArchive,
+  StagedBundleArtifact,
+  VaultRef,
+} from "@capcli/contracts";
 import { sha256Hex } from "@capcli/sdk";
 import {
   assembleStagedBundleCore,
@@ -9,7 +17,6 @@ import {
   parseRegistryJsonCore,
 } from "./contracts.core";
 import { readStagedBundleDirAdapter, stageSourceArchiveAdapter } from "./verify.adapter";
-import type { SourceArchive, StagedBundleArtifact } from "./verify.types";
 
 export function stageArchiveToDir(archive: SourceArchive): string {
   return stageSourceArchiveAdapter(normalizeArchivePathsCore(archive));

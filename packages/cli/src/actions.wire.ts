@@ -1,20 +1,25 @@
 import {
   type EngineStoreHandle,
+  FROZEN_LIMITS,
+  type RegistryJson,
+  type SchemaNode,
+  createCapcliError,
+} from "@capcli/contracts";
+import {
   admitSignal,
-  authenticatePermit,
-  listPendingApplies,
+  assertEnvMatch,
   putBlob,
-  readAppliedBundle,
-  readRuntimeMeta,
+  readActiveBundle,
   replayDlqSignal,
   waitCorrSettled,
 } from "@capcli/engine";
-import { applyBundleCutover, loadStagedBundle, parseRegistryJson, resolvePendingApply } from "@capcli/governance";
-import { DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, type RegistryJson, type SchemaNode, createCapcliError } from "@capcli/protocol";
+import { parseRegistryJson } from "@capcli/governance";
 import { resolveClientPayloadInput } from "./archive.wire";
-import { readLatestBundleDirAdapter } from "./fs.adapter";
+import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { parseSystemBlobPolicyCore } from "./scaffold.core";
 import { newTraceIdAdapter } from "./stdio.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { resolveRequestPermit } from "./views.wire";
 
 function resolveEmitTarget(
   registry: RegistryJson | null,
@@ -43,7 +48,8 @@ function resolveEmitTarget(
 
 async function runReplayDlq(store: EngineStoreHandle, opts: VerbCommandOptions): Promise<VerbResult> {
   if (opts.dryRun !== true && opts.confirm !== true) throw createCapcliError("E_NEEDS_INPUT", "replay-dlq requires --dry-run or --confirm");
-  const replayed = replayDlqSignal(store, opts.replayDlq ?? "", Boolean(opts.dryRun));
+  const signalOrTarget = (opts.replayDlq ?? "").length > 0 ? (opts.replayDlq ?? "") : (opts.target ?? "");
+  const replayed = replayDlqSignal(store, signalOrTarget, Boolean(opts.dryRun));
   return {
     verb: "emit",
     stateModified: replayed.state_modified,
@@ -59,13 +65,12 @@ function assertAgentIntent(auth: { readonly principal: string }, opts: VerbComma
   }
 }
 
-async function resolveActiveEmitTargetSpec(
+function resolveActiveEmitTargetSpec(
   store: EngineStoreHandle,
   target: string,
   opts: VerbCommandOptions,
-): Promise<{ readonly schema: SchemaNode; readonly requireClean: boolean }> {
-  const meta = readRuntimeMeta(store);
-  const activeBundle = meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null;
+): { readonly schema: SchemaNode; readonly requireClean: boolean } {
+  const { bundle: activeBundle } = readActiveBundle(store);
   if (activeBundle === null) throw createCapcliError("E_NEEDS_INPUT", "no active bundle; run capcli verify && capcli apply");
   return resolveEmitTarget(parseRegistryJson(activeBundle.registry_json), target, opts.env ?? "dev", opts.confirm === true);
 }
@@ -77,22 +82,24 @@ export async function runEmitVerb(
   ctx: SurfaceContext,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
+  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
   if (opts.replayDlq !== undefined) return runReplayDlq(store, opts);
-  const auth = authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
+  const auth = resolveRequestPermit(store, ctx, opts);
   assertAgentIntent(auth, opts);
   const scopeKey = opts.scopeKey ?? auth.scope_key;
+  const blobPolicy = parseSystemBlobPolicyCore(readOptionalTextFileAdapter(`${ctx.workspaceDir}/system.manifest`));
   const payload = resolveClientPayloadInput(rawPayload, ctx.workspaceDir, (bytes) =>
     putBlob(
       store,
       scopeKey,
       bytes,
       "application/octet-stream",
-      ["application/pdf", "application/json", "application/octet-stream"],
-      DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
+      blobPolicy.allowedMime,
+      blobPolicy.maxUploadBytes,
     ),
   );
   const precondition = opts.expectedEpoch !== undefined ? { expected_epoch: opts.expectedEpoch } : undefined;
-  const targetSpec = await resolveActiveEmitTargetSpec(store, target, opts);
+  const targetSpec = resolveActiveEmitTargetSpec(store, target, opts);
   const emitted = admitSignal(store, {
     target,
     payload,
@@ -113,65 +120,4 @@ export async function runEmitVerb(
       ? { signal_id: emitted.signal_id, corr_id: emitted.corr_id, wait_status: waitStatus }
       : { signal_id: emitted.signal_id, corr_id: emitted.corr_id };
   return { verb: "emit", stateModified: emitted.state_modified, data, nextCommand: "capcli status" };
-}
-
-export async function runApplyVerb(
-  store: EngineStoreHandle,
-  ctx: SurfaceContext,
-  opts: VerbCommandOptions,
-  target = "",
-): Promise<VerbResult> {
-  const bundlesDir = `${ctx.stateDir}/public/bundles`;
-  const snapshotDir = `${ctx.stateDir}/private/snapshots`;
-  if (opts.approveId !== undefined)
-    return {
-      verb: "apply",
-      stateModified: true,
-      data: { outcome: (await resolvePendingApply(store, opts.approveId, "approve", bundlesDir, snapshotDir)).outcome },
-      nextCommand: "capcli status",
-    };
-  if (opts.rejectId !== undefined)
-    return {
-      verb: "apply",
-      stateModified: false,
-      data: { outcome: (await resolvePendingApply(store, opts.rejectId, "reject", bundlesDir, snapshotDir)).outcome },
-      nextCommand: "capcli status",
-    };
-  const bundleSha = target.length > 0 ? target : readLatestBundleDirAdapter(bundlesDir);
-  if (bundleSha === null) throw createCapcliError("E_NEEDS_INPUT", "run capcli verify before capcli apply");
-  const stagedBundle = loadStagedBundle(bundlesDir, bundleSha);
-  const auth = authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
-  listPendingApplies(store, "pending");
-  const meta = readRuntimeMeta(store);
-  const activeBundle = meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null;
-  const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
-  const res = await applyBundleCutover(store, stagedBundle, prevRegistry, {
-    env: opts.env ?? "dev",
-    principal: auth.principal,
-    rootId: auth.root_id,
-    proposedBy: auth.id,
-    intent: opts.intent,
-    baseBundleSha: activeBundle?.bundle_sha256,
-    stageOnly: opts.stageOnly,
-    bundlesDir,
-    snapshotDir,
-    worktreeDir: `${ctx.workspaceDir}/.capcli/worktree`,
-  });
-  if (res.outcome === "pending_approval") {
-    throw createCapcliError(
-      "E_APPROVAL_REQUIRED",
-      `Human steward must run: capcli apply --approve ${res.pending_id ?? ""}`,
-      "caller",
-      1,
-      0,
-      `capcli apply --approve ${res.pending_id ?? ""}`,
-    );
-  }
-  return {
-    verb: "apply",
-    stateModified: res.outcome === "applied",
-    data: { outcome: res.outcome, bundle_sha256: res.bundle_sha256 },
-    bundleSha: res.bundle_sha256,
-    nextCommand: "capcli status",
-  };
 }

@@ -1,22 +1,33 @@
 import {
+  type ApplyOptions,
+  type ApplyResult,
+  type ChangeClass,
   type EngineStoreHandle,
-  applyUpcastBatch,
-  commitAppliedBundle,
+  FROZEN_LIMITS,
+  type RegistryJson,
+  type RiskCard,
+  type StagedBundleArtifact,
+  createCapcliError,
+} from "@capcli/contracts";
+import {
+  type CellStateUpgrade,
+  type SignalPayloadUpgrade,
+  commitCutoverAtomic,
   compressBundleCells,
   countAffectedCells,
   createBackupSnapshot,
   insertPendingApply,
   listPendingApplies,
   readAppliedBundle,
+  readPendingUpcastCells,
+  readPendingUpcastSignals,
   reconcileCellIndexes,
   resolveVaultSecrets,
   runColdUpcastWorker,
   updatePendingApplyStatus,
 } from "@capcli/engine";
-import { FROZEN_LIMITS, type RegistryJson, createCapcliError } from "@capcli/protocol";
 import { canonicalizeJcs, parseJcs, toJcsValue } from "@capcli/sdk";
-import type { ApplyOptions, ApplyResult } from "./apply.types";
-import { parseRegistryJsonCore } from "./contracts.core";
+import { parseRegistryJson } from "./bundle.wire";
 import {
   assertApplyIntentCore,
   assertBaseBundleCasCore,
@@ -29,15 +40,17 @@ import {
 import {
   materializeBundleDirAdapter,
   nowMsGovAdapter,
-  readSnapshotPendingRowsAdapter,
   readStagedBundleDirAdapter,
   writeWorktreeContractsDtsAdapter,
 } from "./verify.adapter";
-import type { StagedBundleArtifact } from "./verify.types";
+import { extractTargetCellAndMessageCore } from "./verify.core";
 
-async function runCutoverUpcasters(store: EngineStoreHandle, bundle: StagedBundleArtifact): Promise<void> {
-  const grouped = new Map<string, Record<string, string>>();
-  for (const row of readSnapshotPendingRowsAdapter(store)) {
+async function collectCutoverUpgrades(
+  store: EngineStoreHandle,
+  bundle: StagedBundleArtifact,
+): Promise<{ readonly cellUpgrades: readonly CellStateUpgrade[]; readonly signalUpgrades: readonly SignalPayloadUpgrade[] }> {
+  const cellUpgrades: CellStateUpgrade[] = [];
+  for (const row of readPendingUpcastCells(store)) {
     const targetCell = bundle.registry.cells[row.cellType];
     if (targetCell === undefined || row.schemaVer >= targetCell.schema_ver) continue;
     const res = await runColdUpcastWorker(
@@ -45,11 +58,66 @@ async function runCutoverUpcasters(store: EngineStoreHandle, bundle: StagedBundl
       { kind: "state", from_ver: row.schemaVer, to_ver: targetCell.schema_ver, value: parseJcs(row.jsonState) },
       FROZEN_LIMITS.TIMEOUT_MS,
     );
-    const bucket = grouped.get(row.cellType) ?? {};
-    bucket[row.partitionKey] = canonicalizeJcs(res.value);
-    grouped.set(row.cellType, bucket);
+    cellUpgrades.push({
+      cellType: row.cellType,
+      scopeKey: row.scopeKey,
+      partitionKey: row.partitionKey,
+      expectedEpoch: row.stateEpoch,
+      toSchemaVer: targetCell.schema_ver,
+      nextJsonState: canonicalizeJcs(res.value),
+    });
   }
-  for (const [cellId, upgraded] of grouped) applyUpcastBatch(store, cellId, upgraded);
+  const signalUpgrades: SignalPayloadUpgrade[] = [];
+  for (const sig of readPendingUpcastSignals(store)) {
+    const { cellId, msgName } = extractTargetCellAndMessageCore(sig.target);
+    const targetCell = bundle.registry.cells[cellId];
+    if (targetCell === undefined || sig.schemaVer >= targetCell.schema_ver) continue;
+    const res = await runColdUpcastWorker(
+      bundle.staging_dir,
+      { kind: "signal", from_ver: sig.schemaVer, to_ver: targetCell.schema_ver, message: msgName, value: parseJcs(sig.payloadRef) },
+      FROZEN_LIMITS.TIMEOUT_MS,
+    );
+    signalUpgrades.push({
+      signalId: sig.signalId,
+      toSchemaVer: targetCell.schema_ver,
+      nextPayloadRef: canonicalizeJcs(res.value),
+    });
+  }
+  return { cellUpgrades, signalUpgrades };
+}
+
+function stagePendingApply(
+  store: EngineStoreHandle,
+  bundle: StagedBundleArtifact,
+  options: ApplyOptions,
+  changeClass: ChangeClass,
+  riskCard: RiskCard,
+): ApplyResult {
+  const stageSnap = createBackupSnapshot(store, options.snapshotDir);
+  materializeBundleDirAdapter(options.bundlesDir, bundle);
+  const pending = insertPendingApply(
+    store,
+    {
+      id: bundle.bundle_sha256.slice(0, 12),
+      root_id: options.rootId,
+      bundle_sha256: bundle.bundle_sha256,
+      base_bundle_sha: options.baseBundleSha ?? null,
+      env: options.env,
+      change_class: changeClass,
+      proposed_by: options.proposedBy,
+      created_at: nowMsGovAdapter(),
+      status: "pending",
+    },
+    FROZEN_LIMITS.MAX_PENDING_APPLIES,
+  );
+  return buildApplyDecisionCore(
+    bundle.bundle_sha256,
+    changeClass,
+    options.stageOnly ? "staged" : "pending_approval",
+    riskCard,
+    pending.id,
+    stageSnap.snapshotId,
+  );
 }
 
 export async function applyBundleCutover(
@@ -65,43 +133,25 @@ export async function applyBundleCutover(
   const affectedCells = countAffectedCells(store, computeChangedCellIdsCore(prevRegistry, bundle.registry));
   const riskCard = buildSemanticRiskCardCore(prevRegistry, bundle.registry, affectedCells);
   if (options.stageOnly || (gate === "confirm" && options.approvePendingId === undefined)) {
-    const stageSnap = createBackupSnapshot(store, options.snapshotDir);
-    materializeBundleDirAdapter(options.bundlesDir, bundle);
-    const pending = insertPendingApply(
-      store,
-      {
-        id: bundle.bundle_sha256.slice(0, 12),
-        root_id: options.rootId,
-        bundle_sha256: bundle.bundle_sha256,
-        base_bundle_sha: options.baseBundleSha ?? null,
-        env: options.env,
-        change_class: changeClass,
-        proposed_by: options.proposedBy,
-        created_at: nowMsGovAdapter(),
-        status: "pending",
-      },
-      FROZEN_LIMITS.MAX_PENDING_APPLIES,
-    );
-    return buildApplyDecisionCore(
-      bundle.bundle_sha256,
-      changeClass,
-      options.stageOnly ? "staged" : "pending_approval",
-      riskCard,
-      pending.id,
-      stageSnap.snapshotId,
-    );
+    return stagePendingApply(store, bundle, options, changeClass, riskCard);
   }
   resolveVaultSecrets(bundle.vault_refs);
   const snap = createBackupSnapshot(store, options.snapshotDir);
-  await runCutoverUpcasters(store, bundle);
+  const { cellUpgrades, signalUpgrades } = await collectCutoverUpgrades(store, bundle);
   for (const [cellId, cellEntry] of Object.entries(bundle.registry.cells)) {
     reconcileCellIndexes(store, cellId, cellEntry.indexes);
   }
-  commitAppliedBundle(store, {
-    bundle_sha256: bundle.bundle_sha256,
-    registry_json: canonicalizeJcs(toJcsValue(bundle.registry)),
-    contracts_dts: bundle.contracts_dts,
-    artifacts_zst: compressBundleCells(bundle.cell_js_files),
+  commitCutoverAtomic(store, {
+    bundle: {
+      bundle_sha256: bundle.bundle_sha256,
+      registry_json: canonicalizeJcs(toJcsValue(bundle.registry)),
+      contracts_dts: bundle.contracts_dts,
+      artifacts_zst: compressBundleCells(bundle.cell_js_files),
+    },
+    expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
+    cellUpgrades,
+    signalUpgrades,
+    writeSeqDelta: 1,
   });
   materializeBundleDirAdapter(options.bundlesDir, bundle);
   if (options.worktreeDir !== undefined) writeWorktreeContractsDtsAdapter(options.worktreeDir, bundle.contracts_dts);
@@ -118,7 +168,7 @@ export async function resolvePendingApply(
   const existing = listPendingApplies(store, "pending").find((item) => item.id === pendingId);
   if (existing === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `pending apply ${pendingId} not found`);
   const prevBundle = existing.base_bundle_sha !== null ? readAppliedBundle(store, existing.base_bundle_sha) : null;
-  const prevRegistry = prevBundle !== null ? parseRegistryJsonCore(prevBundle.registry_json) : null;
+  const prevRegistry = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
   const staged = readStagedBundleDirAdapter(bundlesDir, existing.bundle_sha256);
   if (action === "reject") {
     const rejected = updatePendingApplyStatus(store, pendingId, "rejected");

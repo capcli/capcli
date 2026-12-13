@@ -1,4 +1,4 @@
-import { type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/contracts";
 import { isJcsObject } from "@capcli/sdk";
 import type { VerbResult } from "./surface.types";
 
@@ -31,14 +31,14 @@ function formatEntriesTree(data: JcsObject, isTty: boolean, measureWidth: (text:
     .map(([k, v], idx) => {
       const branch = idx === entries.length - 1 ? "└─" : "├─";
       const pad = " ".repeat(Math.max(1, maxKey - measureWidth(k) + 2));
-      return truncateToWidth(`${branch} ${k}${pad}${JSON.stringify(v)}`, 120, measureWidth);
+      return truncateToWidth(`${branch} ${k}${pad}${JSON.stringify(v)}`, FROZEN_LIMITS.TTY_LINE_WIDTH, measureWidth);
     })
     .join("\n");
 }
 
 export function formatControlResultCore(result: VerbResult, isTty: boolean, measureWidth: (text: string) => number): string {
   const body = formatEntriesTree(result.data, isTty, measureWidth);
-  const footer = truncateToWidth(`> next: ${result.nextCommand}`, 120, measureWidth);
+  const footer = truncateToWidth(`> next: ${result.nextCommand}`, FROZEN_LIMITS.TTY_LINE_WIDTH, measureWidth);
   return `${body}\n${footer}`;
 }
 

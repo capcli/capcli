@@ -1,5 +1,4 @@
-import { type JcsObject, UnimplementedError } from "@capcli/protocol";
-import type { ViewDefinition, ViewEnvelope, ViewPagination } from "./driver.types";
+import { type JcsObject, UnimplementedError, type ViewDefinition, type ViewEnvelope, type ViewPagination } from "@capcli/contracts";
 
 export function bindViewScopeParamsCore(_sqlParams: JcsObject, _scopeKey: string, _optionalParams: readonly string[]): JcsObject {
   throw new UnimplementedError("view.bindScopeParams");

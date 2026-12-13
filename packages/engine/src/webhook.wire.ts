@@ -1,17 +1,24 @@
-import type { ResourceSpec, SchemaNode } from "@capcli/protocol";
+import {
+  type EngineStoreHandle,
+  FROZEN_LIMITS,
+  type ResourceSpec,
+  type SchemaNode,
+  type WebhookIngressInput,
+  type WebhookIngressResult,
+  type WebhookServerHandle,
+} from "@capcli/contracts";
 import { admitSignal } from "./dispatch.wire";
-import type { WebhookIngressInput, WebhookIngressResult, WebhookServerHandle } from "./driver.types";
-import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
+import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, utf8ByteLengthAdapter } from "./fs-vault.adapter";
 import { startBunWebhookServerAdapter } from "./http.adapter";
 import { validateWebhookScopeCore } from "./permit.core";
 import { readPrometheusSnapshotAdapter } from "./sqlite-ops.adapter";
 import { readWebhookPermitAdapter } from "./sqlite-store.adapter";
-import type { EngineStoreHandle } from "./store.types";
 import {
   assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
   extractWebhookFieldsCore,
   formatMetricsPrometheusCore,
+  formatWebhookTargetCore,
 } from "./webhook.core";
 
 export function handleWebhookIngress(
@@ -20,8 +27,10 @@ export function handleWebhookIngress(
   input: WebhookIngressInput,
   secrets: readonly string[],
   targetSchema: SchemaNode,
+  requireClean: boolean,
 ): WebhookIngressResult {
   if (resource.webhook === undefined) return { httpStatus: 400 };
+  if (utf8ByteLengthAdapter(input.rawBody) > FROZEN_LIMITS.MAX_WEBHOOK_PAYLOAD_BYTES) return { httpStatus: 413 };
   const permit = readWebhookPermitAdapter(store, resource.id);
   if (permit === null || permit.revoked_at !== null) return { httpStatus: 401 };
   const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
@@ -35,10 +44,7 @@ export function handleWebhookIngress(
   );
   const hook = resource.webhook;
   const extracted = extractWebhookFieldsCore(input.rawBody, hook.scopeKey, hook.scopeKeyFrom, hook.partitionKeyFrom, hook.payloadMap);
-  const target =
-    extracted.partitionKey !== undefined
-      ? `${hook.target.split(".")[0]}:${extracted.partitionKey}.${hook.target.split(".")[1]}`
-      : hook.target;
+  const target = formatWebhookTargetCore(hook.target, extracted.partitionKey);
   const admitted = admitSignal(store, {
     target,
     payload: extracted.payload,
@@ -46,7 +52,7 @@ export function handleWebhookIngress(
     permitId: permit.id,
     signalId: newEngineUuidAdapter(),
     taint: permit.taint,
-    requireClean: false,
+    requireClean,
     scopeKey: validateWebhookScopeCore(extracted.scopeKey),
   });
   return { httpStatus: 202, signalId: admitted.signal_id };
@@ -59,7 +65,7 @@ export function renderPrometheusMetrics(store: EngineStoreHandle): string {
 export function startWebhookServer(
   store: EngineStoreHandle,
   addr: string,
-  entries: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode }[],
+  entries: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[],
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
   return startBunWebhookServerAdapter(
@@ -69,7 +75,7 @@ export function startWebhookServer(
       if (found?.resource.webhook === undefined) return { httpStatus: 400 };
       const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
       const secrets = Object.values(resolveVaultSecretsAdapter(refs));
-      return handleWebhookIngress(store, found.resource, { ...input, nowMs: nowMsAdapter() }, secrets, found.targetSchema);
+      return handleWebhookIngress(store, found.resource, { ...input, nowMs: nowMsAdapter() }, secrets, found.targetSchema, found.requireClean);
     },
     () => renderPrometheusMetrics(store),
   );

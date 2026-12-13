@@ -1,143 +1,218 @@
-export type ProtocolVersion = 1;
+import type { HttpMethod, VaultRef } from "./resource.types";
+import type { SchemaNode } from "./schema.types";
+import type { ChangeClass, RegistryJson, RiskCard, RuntimeEnv } from "./system.types";
+import type { Diagnostic, Principal, Taint } from "./wire.types";
 
-export type JsonValue = string | number | boolean | null | readonly JsonValue[] | { readonly [key: string]: JsonValue };
-
-export interface JsonObject {
-  readonly [key: string]: JsonValue;
+export interface CellMessages {
+  readonly _unaugmented?: true | undefined;
 }
 
-export interface JsonSchemaObject {
-  readonly type: string;
-  readonly description?: string | undefined;
-  readonly properties?: Readonly<Record<string, JsonSchemaObject>> | undefined;
-  readonly required?: readonly string[] | undefined;
-  readonly additionalProperties?: boolean | undefined;
+export interface TopicMessages {
+  readonly _unaugmented?: true | undefined;
 }
 
-export interface AxisFlags {
-  readonly format?: "compact" | "json" | "human" | undefined;
-  readonly repair?: string | undefined;
-  readonly fields?: readonly string[] | undefined;
-  readonly budget?: number | undefined;
-  readonly after?: string | undefined;
-  readonly ifState?: string | undefined;
-  readonly kind?: string | undefined;
-  readonly token?: string | undefined;
-  readonly entities?: readonly string[] | undefined;
-  readonly ops?: readonly string[] | undefined;
-  readonly have?: string | undefined;
-  readonly viewId?: string | undefined;
-  readonly since?: string | undefined;
+export interface IoOperations {
+  readonly _unaugmented?: true | undefined;
 }
 
-export type EntityRecord = JsonObject;
-
-export interface EntityPolicyConfig<E extends EntityRecord = EntityRecord> {
-  readonly key: string;
-  readonly identity: readonly string[];
-  readonly volatile: readonly string[];
-  readonly secret: readonly string[];
-  readonly noise: readonly string[];
-  readonly _record?: E;
+export interface Views {
+  readonly _unaugmented?: true | undefined;
 }
 
-export interface CompiledEntityPolicy<E extends EntityRecord = EntityRecord> {
-  readonly viewId: string;
-  readonly config: EntityPolicyConfig<E>;
+export type ResolveAugmentedMap<TMap, TFallback> = Exclude<keyof TMap, "_unaugmented"> extends never
+  ? TFallback
+  : Omit<TMap, "_unaugmented">;
+
+export interface SourceArchiveEntry {
+  readonly path: string;
+  readonly bytes: Uint8Array;
 }
 
-export interface FieldsRegistry {
-  readonly fields: readonly string[];
+export interface SourceArchive {
+  readonly entries: readonly SourceArchiveEntry[];
+  readonly sliceCell?: string | undefined;
 }
 
-export type FrameKind = "plan" | "unchanged" | "delta" | "snapshot";
-
-export interface FrameJsonEnvelope {
-  readonly scope: string;
-  readonly state: string;
-  readonly cas: string;
+export interface VerifyOptions {
+  readonly fast?: boolean | undefined;
+  readonly contractsOnly?: boolean | undefined;
+  readonly inferRights?: boolean | undefined;
+  readonly sliceCell?: string | undefined;
+  readonly noSurface?: boolean | undefined;
+  readonly tsLibDir?: string | undefined;
+  readonly worktreeDir?: string | undefined;
+  readonly bundlesDir?: string | undefined;
 }
 
-export interface FramePayloadBase {
-  readonly kind: FrameKind;
-  readonly token: string | null;
-  readonly text: string;
-  readonly json: string;
+export type VerifyStageName = "compile_ast" | "determinism" | "resources" | "views" | "snapshot" | "scenarios" | "surface_golden";
+
+export interface VerifyStageResult {
+  readonly stage: VerifyStageName;
+  readonly ok: boolean;
+  readonly duration_ms: number;
+  readonly diagnostics: readonly Diagnostic[];
 }
 
-export interface FramePayload extends FramePayloadBase {
-  readonly envelope: FrameJsonEnvelope;
-  readonly sliceEntities: readonly JsonObject[];
-  readonly renderEntities: readonly JsonObject[];
+export interface StagedBundleArtifact {
+  readonly bundle_sha256: string;
+  readonly staging_dir: string;
+  readonly registry: RegistryJson;
+  readonly contracts_dts: string;
+  readonly cell_js_files: Readonly<Record<string, Uint8Array>>;
+  readonly vault_refs: readonly VaultRef[];
 }
 
-export type TransportFramePayload = FramePayloadBase;
-
-export type ViewSig = string;
-
-export interface ParsedToken {
-  readonly scope: string | null;
-  readonly state: string;
-  readonly cas: string;
-  readonly viewSig: ViewSig | null;
-  readonly viewId?: string | undefined;
+export interface VerifyReport {
+  readonly ok: boolean;
+  readonly bundle_sha256: string;
+  readonly registry: RegistryJson;
+  readonly contracts_dts: string;
+  readonly stages: readonly VerifyStageResult[];
+  readonly staged_bundle?: StagedBundleArtifact | undefined;
+  readonly inferred_rights?: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
-export interface CryptoProvider {
-  readonly algorithm?: "hmac-sha256" | undefined;
-  readonly hmac: (value: string) => string;
+export type ApplyDecisionOutcome = "applied" | "pending_approval" | "staged" | "rejected";
+
+export type PendingApplyStatus = "pending" | "approved" | "rejected" | "expired";
+
+export interface PendingApplyRow {
+  readonly id: string;
+  readonly root_id: string;
+  readonly bundle_sha256: string;
+  readonly base_bundle_sha: string | null;
+  readonly env: RuntimeEnv;
+  readonly change_class: ChangeClass;
+  readonly proposed_by: string;
+  readonly created_at: number;
+  readonly status: PendingApplyStatus;
 }
 
-export interface TransportSyncSection extends AxisFlags {}
-
-export type TransportInvocationOutcome = "OK" | "CONFLICT" | "GATE_TIMEOUT" | "AMBIGUOUS_COMMIT" | "NEEDS_INPUT" | "ERROR";
-
-export type TransportExitCode = 0 | 1 | 4 | 5 | 6;
-
-export interface TransportInvocationInput {
-  readonly command: string;
-  readonly args: Readonly<Record<string, JsonValue | undefined>>;
-  readonly headers?: Readonly<Record<string, string>> | undefined;
-  readonly authHeader?: string | undefined;
-  readonly traceId?: string | undefined;
-  readonly sync: TransportSyncSection;
+export interface ApplyOptions {
+  readonly env: RuntimeEnv;
+  readonly principal: Principal;
+  readonly rootId: string;
+  readonly proposedBy: string;
+  readonly intent?: string | undefined;
+  readonly baseBundleSha?: string | undefined;
+  readonly stageOnly?: boolean | undefined;
+  readonly approvePendingId?: string | undefined;
+  readonly rejectPendingId?: string | undefined;
+  readonly bundlesDir: string;
+  readonly snapshotDir: string;
+  readonly worktreeDir?: string | undefined;
 }
 
-export interface TransportInvocationResult {
-  readonly outcome: TransportInvocationOutcome;
-  readonly exitCode: TransportExitCode;
-  readonly error?: TransportErrorPayload | undefined;
-  readonly frame?: TransportFramePayload | undefined;
-  readonly renderEntities?: readonly JsonObject[] | undefined;
+export interface ApplyResult {
+  readonly outcome: ApplyDecisionOutcome;
+  readonly bundle_sha256: string;
+  readonly change_class: ChangeClass;
+  readonly pending_id?: string | undefined;
+  readonly risk_card: RiskCard;
+  readonly snapshot_id?: string | undefined;
 }
 
-export interface TransportErrorPayload {
-  readonly code: string;
-  readonly retryable: boolean;
-  readonly trace_id: string;
-  readonly hint?: string | undefined;
+export interface OpenApiOpLock {
+  readonly op_id: string;
+  readonly method: HttpMethod;
+  readonly path: string;
+  readonly req: SchemaNode;
+  readonly res: SchemaNode;
 }
 
-export interface TransportCommandSpec {
-  readonly name: string;
-  readonly kind: "query" | "mutate";
+export interface OpenApiSyncInput {
+  readonly resource_id: string;
+  readonly source: string;
+  readonly ops: readonly string[];
+  readonly fetch_remote: boolean;
+}
+
+export interface OpenApiSyncResult {
+  readonly resource_id: string;
+  readonly spec_sha256: string;
+  readonly ops: readonly OpenApiOpLock[];
+  readonly generated_ts: string;
+}
+
+export interface PermitAuthContext {
+  readonly bearerToken?: string | undefined;
+  readonly peerUid?: number | undefined;
+  readonly hostUid?: number | undefined;
+  readonly verifiedIdentity?: string | undefined;
+}
+
+export interface AuthenticatedPermit {
+  readonly id: string;
+  readonly root_id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly rights: readonly string[];
+  readonly turn_budget: number;
+}
+
+export interface PermitGrantInput {
+  readonly root_id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly rights: readonly string[];
+  readonly turn_budget: number;
+  readonly webhook_resource?: string | undefined;
+  readonly expires_at?: number | undefined;
+}
+
+export interface PermitGrantResult {
+  readonly permit_id: string;
+  readonly token: string;
+  readonly root_id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly turn_budget: number;
+}
+
+export interface PermitSummary {
+  readonly id: string;
+  readonly root_id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly rights: readonly string[];
+  readonly webhook_resource: string | null;
+  readonly turn_budget: number;
+  readonly paused_until: number | null;
+  readonly expires_at: number | null;
+  readonly revoked_at: number | null;
+}
+
+export type CapcliVerb = "init" | "status" | "inspect" | "query" | "emit" | "verify" | "apply" | "permit" | "data" | "up" | "down" | "mcp";
+
+export type DefaultViewId = "overview" | "subsequences" | "diagnostic_trace" | "primitive_failures" | "primitive_cost";
+
+export type ScaffoldTargetKind = "cell" | "scenario" | "fixture" | "mock";
+
+export type PermitSubcommand = "list" | "inspect" | "grant" | "revoke" | "secret-set" | "secret-reload" | "approve";
+
+export type DataSubcommand = "backup" | "restore" | "blob-put" | "blob-get" | "repair" | "reconcile-io";
+
+export type CliFlagValueKind = "string" | "boolean" | "number" | "string_list";
+
+export interface CliFlagSpec {
+  readonly cliFlag: string;
+  readonly wireKey: string;
+  readonly optionKey: string;
+  readonly kind: CliFlagValueKind;
   readonly description: string;
-  readonly inputSchema: JsonSchemaObject;
-  readonly requireOpId: boolean;
-  readonly argKeys: readonly string[];
+  readonly verbs: readonly CapcliVerb[] | "universal";
+  readonly headerKey?: string | undefined;
+  readonly scaffoldKind?: ScaffoldTargetKind | undefined;
 }
 
-export interface TransportCapabilities {
-  readonly baseline: boolean;
-  readonly merkle: boolean;
-  readonly wal: boolean;
-  readonly gate: boolean;
-}
-
-export interface TransportApp {
-  readonly name: string;
-  readonly version: number;
-  readonly capabilities: TransportCapabilities;
-  readonly commands: readonly TransportCommandSpec[];
-  readonly invoke: (input: TransportInvocationInput) => Promise<TransportInvocationResult>;
+export interface CliCommandSpec {
+  readonly verb: CapcliVerb;
+  readonly kind: "query" | "mutate" | "lifecycle";
+  readonly description: string;
+  readonly positionalKeys: readonly string[];
+  readonly requiredWireKeys: readonly string[];
 }

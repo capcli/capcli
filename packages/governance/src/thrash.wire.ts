@@ -1,6 +1,6 @@
-import { type EngineStoreHandle, penalizePermit, recordAndCountDenials } from "@capcli/engine";
-import type { DiagnosticCode } from "@capcli/protocol";
-import type { ThrashCheckResult } from "./apply.types";
+import type { DiagnosticCode, EngineStoreHandle } from "@capcli/contracts";
+import { penalizePermit, recordAndCountDenials } from "@capcli/engine";
+import type { ThrashCheckResult } from "./verify.types";
 import { buildThrashCheckResultCore, computeThrashCooldownCore } from "./thrash.core";
 
 export function recordDenialAndCheckThrash(

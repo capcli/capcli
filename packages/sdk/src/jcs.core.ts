@@ -1,5 +1,5 @@
-import type { JcsObject } from "@capcli/protocol";
-import { type JcsValue, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import type { JcsObject } from "@capcli/contracts";
+import { type JcsValue, UnimplementedError, createCapcliError } from "@capcli/contracts";
 
 export function canonicalizeJcsCore(_value: JcsValue): string {
   throw new UnimplementedError("jcs.canonicalize");

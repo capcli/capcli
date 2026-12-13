@@ -1,4 +1,4 @@
-import { type JcsValue, type TurnOutputEnvelope, UnimplementedError, type UpcastOutputEnvelope } from "@capcli/protocol";
+import { type JcsValue, type TurnOutputEnvelope, UnimplementedError, type UpcastOutputEnvelope } from "@capcli/contracts";
 
 export function validateWorkerEgressCore(_bytesLength: number, _ceilingBytes: number): void {
   throw new UnimplementedError("worker.validateEgress");

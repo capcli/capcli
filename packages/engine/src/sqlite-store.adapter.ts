@@ -1,7 +1,19 @@
-import { type DiagnosticCode, UnimplementedError } from "@capcli/protocol";
-import type { AppliedBundleInput, BlobRefInput, BootPragmaSnapshot, CellRepairResult, ScopedBlobRecord } from "./driver.types";
-import type { PermitGrantInput, PermitGrantResult, PermitSummary } from "./permit.types";
-import type { BundleRow, EngineStoreHandle, PendingApplyRow, PendingApplyStatus, PermitRow, RuntimeMetaRow } from "./store.types";
+import {
+  type BlobRefInput,
+  type BundleRow,
+  type CellRepairResult,
+  type DiagnosticCode,
+  type EngineStoreHandle,
+  type PendingApplyRow,
+  type PendingApplyStatus,
+  type PermitGrantInput,
+  type PermitGrantResult,
+  type PermitSummary,
+  type RuntimeMetaRow,
+  UnimplementedError,
+} from "@capcli/contracts";
+import type { BootPragmaSnapshot, CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow, ScopedBlobRecord } from "./driver.types";
+import type { PermitRow } from "./store.types";
 
 export function openSqliteDbAdapter(_dbPath: string): EngineStoreHandle {
   throw new UnimplementedError("sqlite.openDb");
@@ -19,12 +31,24 @@ export function readRuntimeMetaAdapter(_store: EngineStoreHandle): RuntimeMetaRo
   throw new UnimplementedError("sqlite.readRuntimeMeta");
 }
 
+export function seedRuntimeMetaAdapter(_store: EngineStoreHandle, _instanceId: string, _instanceConfigJson: string): void {
+  throw new UnimplementedError("sqlite.seedRuntimeMeta");
+}
+
 export function readAppliedBundleAdapter(_store: EngineStoreHandle, _bundleSha: string): BundleRow | null {
   throw new UnimplementedError("sqlite.readAppliedBundle");
 }
 
-export function commitAppliedBundleAdapter(_store: EngineStoreHandle, _bundle: AppliedBundleInput, _writeSeqDelta: number): void {
-  throw new UnimplementedError("sqlite.commitAppliedBundle");
+export function readPendingUpcastCellsAdapter(_store: EngineStoreHandle): readonly PendingCellUpcastRow[] {
+  throw new UnimplementedError("sqlite.readPendingUpcastCells");
+}
+
+export function readPendingUpcastSignalsAdapter(_store: EngineStoreHandle): readonly PendingSignalUpcastRow[] {
+  throw new UnimplementedError("sqlite.readPendingUpcastSignals");
+}
+
+export function commitCutoverAtomicAdapter(_store: EngineStoreHandle, _input: CutoverCommitInput): void {
+  throw new UnimplementedError("sqlite.commitCutoverAtomic");
 }
 
 export function repairQuarantinedCellAdapter(
@@ -127,12 +151,4 @@ export function recordAndCountDenialsAdapter(
   _nowMs: number,
 ): number {
   throw new UnimplementedError("sqlite.recordAndCountDenials");
-}
-
-export function applyUpcastBatchAdapter(
-  _store: EngineStoreHandle,
-  _cellType: string,
-  _upgradedStates: Readonly<Record<string, string>>,
-): void {
-  throw new UnimplementedError("sqlite.applyUpcastBatch");
 }

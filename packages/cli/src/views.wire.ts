@@ -1,25 +1,41 @@
 import {
   type AuthenticatedPermit,
+  type CapcliVerb,
   type EngineStoreHandle,
+  type JcsObject,
+  type RegistryViewEntry,
+  createCapcliError,
+} from "@capcli/contracts";
+import {
+  assertEnvMatch,
   authenticatePermit,
   authorizeRight,
   executeViewQuery,
   listPendingApplies,
-  readAppliedBundle,
-  readRuntimeMeta,
+  readActiveBundle,
 } from "@capcli/engine";
-import { type JcsObject, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
+import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore, resolveInspectTargetCore } from "./default-views.core";
 import { assertJcsObjectCore } from "./dyffr.core";
 import { assertTokenCageCore, utf8ByteLenCore } from "./format.core";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
-import type { CapcliVerb, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { assertSafeViewIdCore, extractRegistryViewEntryCore, resolveViewVolatileColsCore } from "./sync-cache.core";
+
+export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
+  if (ctx.preAuth !== undefined && opts.permit === undefined) return ctx.preAuth;
+  return authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
+}
+
+function resolveViewSql(stateDir: string, safeId: string, activeBundleSha: string | null): string | null {
+  if (isDefaultViewIdCore(safeId)) return getDefaultViewsSqlCore()[safeId];
+  if (activeBundleSha === null) return null;
+  return readOptionalTextFileAdapter(`${stateDir}/public/bundles/${activeBundleSha}/views/${safeId}.sql`);
+}
 
 export function executeWorkspaceView(
   store: EngineStoreHandle,
-  workspaceDir: string,
+  stateDir: string,
   viewId: string,
   scopeKey: string,
   params: JcsObject,
@@ -27,9 +43,8 @@ export function executeWorkspaceView(
   afterKey?: string,
 ): { readonly items: readonly JcsObject[]; readonly readEpoch: number } {
   const safeId = assertSafeViewIdCore(viewId);
-  const sql = isDefaultViewIdCore(safeId)
-    ? getDefaultViewsSqlCore()[safeId]
-    : readOptionalTextFileAdapter(`${workspaceDir}/views/${safeId}.sql`);
+  const { meta } = readActiveBundle(store);
+  const sql = resolveViewSql(stateDir, safeId, meta.active_bundle_sha);
   if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
   const def = {
     id: safeId,
@@ -55,11 +70,11 @@ function statusBlockingReasons(turnBudget: number, endpoint: string | undefined)
 function statusAttentionTelemetry(store: EngineStoreHandle, ctx: SurfaceContext, scopeKey: string, attention: boolean, receipt: boolean) {
   const pending = attention ? listPendingApplies(store, "pending") : [];
   const failures = attention
-    ? executeWorkspaceView(store, ctx.workspaceDir, "primitive_failures", scopeKey, {}, getDefaultViewEntryCore("primitive_failures")).items
+    ? executeWorkspaceView(store, ctx.stateDir, "primitive_failures", scopeKey, {}, getDefaultViewEntryCore("primitive_failures")).items
         .length
     : 0;
   const lastTrace = receipt
-    ? (executeWorkspaceView(store, ctx.workspaceDir, "diagnostic_trace", scopeKey, {}, getDefaultViewEntryCore("diagnostic_trace"))
+    ? (executeWorkspaceView(store, ctx.stateDir, "diagnostic_trace", scopeKey, {}, getDefaultViewEntryCore("diagnostic_trace"))
         .items[0] ?? null)
     : null;
   return { pending, failures, lastTrace };
@@ -67,12 +82,9 @@ function statusAttentionTelemetry(store: EngineStoreHandle, ctx: SurfaceContext,
 
 export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): VerbResult {
   if (opts.watch && !ctx.isTty) throw createCapcliError("E_BANNED_FLAG", "--watch requires interactive TTY");
-  const auth: AuthenticatedPermit = authenticatePermit(store, {
-    bearerToken: opts.permit ?? ctx.permitToken,
-    peerUid: ctx.peerUid,
-    hostUid: ctx.hostUid,
-  });
-  const meta = readRuntimeMeta(store);
+  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
+  const auth = resolveRequestPermit(store, ctx, opts);
+  const { meta } = readActiveBundle(store);
   const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
   const telemetry = statusAttentionTelemetry(store, ctx, auth.scope_key, opts.attention === true, opts.receipt === true);
   const view = {
@@ -104,16 +116,17 @@ export function runViewVerb(
   opts: VerbCommandOptions,
   entry?: RegistryViewEntry,
 ): VerbResult {
-  const auth = authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
-  const viewId = verb === "inspect" && target.includes(":") ? "overview" : target;
+  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
+  const auth = resolveRequestPermit(store, ctx, opts);
+  const resolved = verb === "inspect" ? resolveInspectTargetCore(target) : { viewId: target, params: {} };
+  const viewId = resolved.viewId;
   if (!authorizeRight(auth.rights, `view:${viewId}`)) throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${viewId}`);
-  const meta = readRuntimeMeta(store);
-  const bundle = meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null;
+  const { bundle } = readActiveBundle(store);
   const resolvedEntry =
     entry ??
     (isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(bundle?.registry_json ?? null, viewId));
-  const params = rawParams.length > 0 ? assertJcsObjectCore(parseJcs(rawParams)) : {};
-  const res = executeWorkspaceView(store, ctx.workspaceDir, viewId, opts.scopeKey ?? auth.scope_key, params, resolvedEntry);
+  const params = rawParams.length > 0 ? assertJcsObjectCore(parseJcs(rawParams)) : resolved.params;
+  const res = executeWorkspaceView(store, ctx.stateDir, viewId, opts.scopeKey ?? auth.scope_key, params, resolvedEntry);
   return {
     verb,
     stateModified: false,

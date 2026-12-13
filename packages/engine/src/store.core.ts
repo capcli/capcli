@@ -1,4 +1,4 @@
-import { type InstanceConfig, type RuntimeEnv, UnimplementedError } from "@capcli/protocol";
+import { type InstanceConfig, type RuntimeEnv, UnimplementedError } from "@capcli/contracts";
 
 export function assertSafeDbPathCore(_dbPath: string): string {
   throw new UnimplementedError("store.open");
