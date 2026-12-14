@@ -1,4 +1,4 @@
-import { type EngineStoreHandle, FROZEN_LIMITS, type ViewDefinition, type ViewEnvelope, type ViewQueryInput } from "@capcli/contracts";
+import { type EngineStoreHandle, FROZEN_LIMITS, type ViewDefinition, type ViewEnvelope, type ViewQueryInput } from "@capcli/protocol";
 import { executeReadonlyViewQueryAdapter } from "./sqlite-ops.adapter";
 import { assembleViewEnvelopeCore, bindViewScopeParamsCore, buildViewPaginationCore, computeViewResultHashCore } from "./view.core";
 

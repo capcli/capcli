@@ -4,7 +4,8 @@
   "type": "module",
   "files": ["dist"],
   "dependencies": {
-    "@capcli/contracts": "workspace:*"
+    "@capcli/contracts": "workspace:*",
+    "@capcli/protocol": "workspace:*"
   },
   "exports": {
     ".": {

@@ -1,6 +1,6 @@
-import type { JcsValue, SourceArchive } from "@capcli/contracts";
+import type { JcsValue, SourceArchive } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
-import { normalizeWorktreeArchiveCore, parseClientPayloadInputCore, validateBundleExportFilesCore } from "./archive.core";
+import { normalizeWorktreeArchiveCore, validateBundleExportFilesCore } from "./archive.core";
 import {
   readPayloadFileSafeAdapter,
   readWorktreeBlobSafeAdapter,
@@ -27,7 +27,7 @@ function resolveBlobRefs(value: JcsValue, worktreeDir: string, uploadBlob: (byte
 export function resolveClientPayloadInput(rawArg: string, worktreeDir: string, uploadBlob?: (bytes: Uint8Array) => string): JcsValue {
   const text = rawArg.startsWith("@") ? readPayloadFileSafeAdapter(rawArg.slice(1), worktreeDir) : rawArg;
   const parsed = parseJcs(text);
-  return uploadBlob !== undefined ? resolveBlobRefs(parsed, worktreeDir, uploadBlob) : parseClientPayloadInputCore(text);
+  return uploadBlob !== undefined ? resolveBlobRefs(parsed, worktreeDir, uploadBlob) : parsed;
 }
 
 export function writeBundleExportFiles(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {

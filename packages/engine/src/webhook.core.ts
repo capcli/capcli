@@ -1,4 +1,4 @@
-import { type JcsObject, type PrometheusSnapshot, UnimplementedError, type WebhookScheme } from "@capcli/contracts";
+import { type JcsObject, type PrometheusSnapshot, UnimplementedError, type WebhookScheme } from "@capcli/protocol";
 
 export function buildWebhookSignaturePayloadCore(
   _scheme: WebhookScheme,

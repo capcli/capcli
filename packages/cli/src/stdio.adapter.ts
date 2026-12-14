@@ -1,4 +1,4 @@
-import { CapcliDomainError, type ExitCode } from "@capcli/contracts";
+import { CapcliDomainError, type ExitCode } from "@capcli/protocol";
 import { serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
 import { type TransportApp, type TransportErrorPayload, ViewSigError } from "@dyffr/contracts";
 import { type McpHttpServerHandle, type ServeMcpOptions, serveMcp } from "@dyffr/mcp";

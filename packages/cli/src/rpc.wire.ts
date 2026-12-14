@@ -1,6 +1,5 @@
-import { FROZEN_LIMITS, type JcsObject, type JcsValue, UnimplementedError, createCapcliError } from "@capcli/contracts";
-import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
-import { isJcsObject } from "@capcli/sdk";
+import { FROZEN_LIMITS, type JcsObject, type JcsValue, type SourceArchive, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import type {
   FrameKind,
   JsonObject,
@@ -12,8 +11,10 @@ import type {
   TransportInvocationOutcome,
   TransportInvocationResult,
 } from "@dyffr/contracts";
+import { collectWorktreeArchive, resolveClientPayloadInput } from "./archive.wire";
 import { TRANSPORT_CAPABILITIES, assertJcsObjectCore, decodeTransportInputCore } from "./dyffr.core";
 import { buildTransportCommandsCore } from "./flags.core";
+import { readOptionalTextFileAdapter } from "./fs.adapter";
 import { invokeRpcSocketAdapter, startRpcSocketServerAdapter } from "./rpc.adapter";
 import { readEnvVarAdapter } from "./stdio.adapter";
 import type { RpcServerHandle } from "./surface.types";
@@ -23,9 +24,40 @@ interface RpcRemoteResult {
   readonly data: JcsValue;
 }
 
-export function resolveRpcEndpoint(stateDir: string, envEndpoint?: string, rootEndpoint?: string): string {
+function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {
+  if (workspaceDir === undefined) return undefined;
+  const rootRaw = readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`);
+  const rootObj = rootRaw !== null ? parseJcs(rootRaw) : null;
+  if (!isJcsObject(rootObj)) return undefined;
+  const profiles = isJcsObject(rootObj["profiles"]) ? rootObj["profiles"] : null;
+  if (envName !== undefined && profiles !== null && typeof profiles[envName] === "string") return profiles[envName];
+  return typeof rootObj["endpoint"] === "string" ? rootObj["endpoint"] : undefined;
+}
+
+export function resolveRpcEndpoint(stateDir: string, envEndpoint?: string, workspaceDir?: string, envName?: string): string {
   const fromEnv = readEnvVarAdapter("CAPCLI_ENDPOINT");
-  return envEndpoint ?? fromEnv ?? rootEndpoint ?? `${stateDir}/public/capcli.sock`;
+  return envEndpoint ?? fromEnv ?? readWorkspaceEndpoint(workspaceDir, envName) ?? `${stateDir}/public/capcli.sock`;
+}
+
+function encodeBytesBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(bin);
+}
+
+function decodeArchiveWire(rawArchive: JcsValue | undefined): SourceArchive | undefined {
+  if (!isJcsObject(rawArchive) || !Array.isArray(rawArchive["entries"])) return undefined;
+  const entries = rawArchive["entries"]
+    .filter((e): e is JcsObject => isJcsObject(e) && typeof e["path"] === "string" && typeof e["b64"] === "string")
+    .map((e) => {
+      const bin = atob(String(e["b64"]));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return { path: String(e["path"]), bytes };
+    });
+  return { entries, sliceCell: typeof rawArchive["sliceCell"] === "string" ? rawArchive["sliceCell"] : undefined };
 }
 
 export async function invokeRpcControlVerb(
@@ -103,33 +135,54 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
     capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommandsCore(),
-    invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
-      if (endpoint.startsWith("ssh://")) throw new UnimplementedError("rpc.sshTransport");
-      const line = JSON.stringify({
-        kind: "transport",
-        input: {
-          command: input.command,
-          args: input.args,
-          headers: input.headers ?? {},
-          sync: input.sync,
-          traceId: input.traceId,
-          authHeader: input.authHeader ?? permitToken ?? null,
-        },
-      });
-      return toTransportResult(await invokeRpcSocketAdapter(endpoint, line));
-    },
+    invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> =>
+      toTransportResult(await invokeRpcSocketAdapter(endpoint, buildTransportRpcLine(endpoint, permitToken, input))),
   };
+}
+
+function encodeTransportArchive(archive: SourceArchive): JcsObject {
+  return {
+    sliceCell: archive.sliceCell ?? null,
+    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBytesBase64(e.bytes) })),
+  };
+}
+
+function resolveTransportArgs(input: TransportInvocationInput): TransportInvocationInput["args"] {
+  if (input.command !== "emit" || typeof input.args["payload"] !== "string" || !input.args["payload"].startsWith("@")) {
+    return input.args;
+  }
+  return { ...input.args, payload: canonicalizeJcs(resolveClientPayloadInput(String(input.args["payload"]), ".")) };
+}
+
+function buildTransportRpcLine(endpoint: string, permitToken: string | undefined, input: TransportInvocationInput): string {
+  if (endpoint.startsWith("ssh://")) throw new UnimplementedError("rpc.sshTransport");
+  const sliceVal = typeof input.args["slice"] === "string" ? input.args["slice"] : undefined;
+  const archive = input.command === "verify" ? collectWorktreeArchive(".", sliceVal) : undefined;
+  const wireArchive = archive !== undefined ? { archive: encodeTransportArchive(archive) } : {};
+  const args = resolveTransportArgs(input);
+  return JSON.stringify({
+    kind: "transport",
+    ...wireArchive,
+    input: {
+      command: input.command,
+      args,
+      headers: input.headers ?? {},
+      sync: input.sync,
+      traceId: input.traceId,
+      authHeader: input.authHeader ?? permitToken ?? null,
+    },
+  });
 }
 
 export function startDaemonRpcListener(
   socketPath: string,
-  onTransport?: (input: TransportInvocationInput) => Promise<TransportInvocationResult>,
+  onTransport?: (input: TransportInvocationInput, archive?: SourceArchive) => Promise<TransportInvocationResult>,
   onControl?: (verb: string, payload: JcsObject, permitToken: string | undefined) => Promise<RpcRemoteResult>,
 ): Promise<RpcServerHandle> {
   return startRpcSocketServerAdapter(socketPath, async (line) => {
     const raw = assertJcsObjectCore(parseJcs(line));
     if (raw["kind"] === "transport" && onTransport !== undefined) {
-      return JSON.stringify(await onTransport(decodeTransportInputCore(raw["input"])));
+      return JSON.stringify(await onTransport(decodeTransportInputCore(raw["input"]), decodeArchiveWire(raw["archive"])));
     }
     if (raw["kind"] === "control" && onControl !== undefined) {
       const verb = typeof raw["verb"] === "string" ? raw["verb"] : "";

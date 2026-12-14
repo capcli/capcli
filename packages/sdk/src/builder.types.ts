@@ -1,19 +1,33 @@
-import type { BuiltCellModule, CellFixtureTurn, CellMode, CellViewSlot, InferSchema, IoReply, JcsObject, JcsValue, OnMaxAttempts, SchemaDef, Taint } from "@capcli/contracts";
-import type { CellBuildPhaseDef, CellHandlersMapDef, CellMessageShapeDef, CellMessageSpecBaseDef, CellMessageSpecDef, CellSubscribeShapeDef, CellSubscribeSpecDef, ContractIoMapDef, ContractSendMapDef, ContractViewsMapDef, EmptyViewsDef, FixtureFactoryDef, InferHandlerTaintDef, InferMessagePayloadDef, InferMessageViewsDef, InitialCellPhaseDef, MessageUpcastBuilderDef, MessageUpcastStepDef, PrefetchFnDef, PrefetchMapDef, PrefetchSlotEntryDef, SchemaNodeCarrierDef, SetPhase, ViewParamsOfDef, ViewRowOfDef } from "./builder.phase.types";
-
-export type ContractSendMap = Readonly<ContractSendMapDef>;
-
-export type ContractIoMap = Readonly<ContractIoMapDef>;
-
-export type ContractViewsMap = Readonly<ContractViewsMapDef>;
-
-export type EmptyViews = Readonly<EmptyViewsDef>;
-
-export type ViewRowOf<TViewName extends string> = ViewRowOfDef<TViewName>;
-
-export type ViewParamsOf<TViewName extends string> = ViewParamsOfDef<TViewName>;
-
-export type SchemaNodeCarrier = Readonly<SchemaNodeCarrierDef>;
+import type {
+  BuiltCellModule,
+  CellFixtureTurn,
+  CellMode,
+  CellViewSlot,
+  InferSchema,
+  IoReply,
+  JcsObject,
+  JcsValue,
+  OnMaxAttempts,
+  SchemaDef,
+  Taint,
+} from "@capcli/protocol";
+import type {
+  CellBuildPhase,
+  CellHandlersMap,
+  CellMessageShape,
+  CellMessageSpec,
+  CellSubscribeShape,
+  CellSubscribeSpec,
+  ContractIoMap,
+  EmptyViews,
+  FixtureFactory,
+  InferMessagePayload,
+  InitialCellPhase,
+  PrefetchMap,
+  SchemaNodeCarrier,
+  SetPhase,
+  ViewRowOf,
+} from "./builder.phase.types";
 
 export type SchemaCompositeArg =
   | SchemaNodeCarrier
@@ -73,60 +87,7 @@ export interface StateConfigBuilder<TState> {
   readonly upcast: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TState) => StateConfigBuilder<TState>;
 }
 
-export type MessageUpcastStep<TPayload = JcsValue> = MessageUpcastStepDef<TPayload>;
-
-export type MessageUpcastBuilder<TPayload> = MessageUpcastBuilderDef<TPayload>;
-
-export type PrefetchFn<TPayload, TState, TParams extends JcsObject = JcsObject> = PrefetchFnDef<TPayload, TState, TParams>;
-
-export type PrefetchSlotEntry<TPayload, TState, TViewId extends keyof ContractViewsMap & string = keyof ContractViewsMap & string> = PrefetchSlotEntryDef<TPayload, TState, TViewId>;
-
-export type CellMessageSpecBase = Readonly<CellMessageSpecBaseDef>;
-
-export type CellMessageSpec<TPayload, TState = JcsValue> = CellMessageSpecDef<TPayload, TState>;
-
-export type InferMessagePayload<TSpec> = InferMessagePayloadDef<TSpec>;
-
-export type InferMessageViews<TSpec, TCellViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews> = InferMessageViewsDef<TSpec, TCellViews>;
-
-export type CellMessageShape = Readonly<CellMessageShapeDef>;
-
-export type CellSubscribeShape = Readonly<CellSubscribeShapeDef>;
-
-export type InferHandlerTaint<TSpec> = InferHandlerTaintDef<TSpec>;
-
-export type PrefetchMap<TState = JcsValue> = PrefetchMapDef<TState>;
-
-export type CellHandlersMap<
-  TMode extends CellMode,
-  TState,
-  TMsgs extends Readonly<Record<string, CellMessageShape>>,
-  TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
-  TCellId extends string = string,
-> = CellHandlersMapDef<TMode, TState, TMsgs, TViews, TCellId>;
-
 export type TopicKey = `topic.${string}`;
-
-export type CellSubscribeSpec<
-  TMode extends CellMode,
-  TState,
-  TPayload,
-  TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
-  TSelfMsg extends string = string,
-  TTaint extends Taint = Taint,
-  TCellId extends string = string,
-> = CellSubscribeSpecDef<TMode, TState, TPayload, TViews, TSelfMsg, TTaint, TCellId>;
-
-export type FixtureFactory<
-  TMode extends CellMode,
-  TState,
-  TMsgs extends Readonly<Record<string, CellMessageShape>>,
-  TSubs extends Readonly<Record<string, CellSubscribeShape>>,
-> = FixtureFactoryDef<TMode, TState, TMsgs, TSubs>;
-
-export type CellBuildPhase = Readonly<CellBuildPhaseDef>;
-
-export type InitialCellPhase = Readonly<InitialCellPhaseDef>;
 
 export interface CellBuilder<
   TCellId extends string,
@@ -207,11 +168,13 @@ export interface CellBuilder<
     : never;
   readonly subscribes: TPhase["hasState"] extends true
     ? TPhase["hasSubscribes"] extends false
-      ? <TSubPayloads>(subs: {
-          readonly [K in keyof TSubPayloads]: K extends TopicKey
-            ? CellSubscribeSpec<TMode, TState, TSubPayloads[K], TViews, keyof TMsgs & string, Taint, TCellId>
-            : never;
-        }) => CellBuilder<
+      ? <TSubPayloads>(
+          subs: {
+            readonly [K in keyof TSubPayloads]: K extends TopicKey
+              ? CellSubscribeSpec<TMode, TState, TSubPayloads[K], TViews, keyof TMsgs & string, Taint, TCellId>
+              : never;
+          },
+        ) => CellBuilder<
           TCellId,
           TMode,
           TState,

@@ -1,4 +1,4 @@
-import { type SourceArchiveEntry, UnimplementedError } from "@capcli/contracts";
+import { type SourceArchiveEntry, UnimplementedError } from "@capcli/protocol";
 
 export function fileExistsAdapter(_filePath: string): boolean {
   throw new UnimplementedError("fs.fileExists");

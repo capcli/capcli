@@ -7,7 +7,7 @@ import type {
   ScenarioSpec,
   SystemManifest,
   VaultRef,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 
 export interface CellAstCheckResult {
   readonly diagnostics: readonly Diagnostic[];

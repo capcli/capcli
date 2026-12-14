@@ -9,8 +9,7 @@ import type {
   ScenarioSpec,
   SchemaDef,
   WebhookSpec,
-} from "@capcli/contracts";
-import type { SchemaNodeCarrier } from "./builder.types";
+} from "@capcli/protocol";
 
 export type InferOpReq<TOp> = TOp extends { readonly req: SchemaDef<infer TReq> } ? TReq : JcsValue;
 

@@ -2,17 +2,20 @@ import {
   type BlobRefInput,
   type BundleRow,
   type CellRepairResult,
-  type DiagnosticCode,
   type EngineStoreHandle,
-  type PendingApplyRow,
-  type PendingApplyStatus,
   type PermitGrantInput,
   type PermitGrantResult,
   type PermitSummary,
   type RuntimeMetaRow,
   UnimplementedError,
-} from "@capcli/contracts";
-import type { BootPragmaSnapshot, CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow, ScopedBlobRecord } from "./driver.types";
+} from "@capcli/protocol";
+import type {
+  BootPragmaSnapshot,
+  CutoverCommitInput,
+  PendingCellUpcastRow,
+  PendingSignalUpcastRow,
+  ScopedBlobRecord,
+} from "./driver.types";
 import type { PermitRow } from "./store.types";
 
 export function openSqliteDbAdapter(_dbPath: string): EngineStoreHandle {
@@ -110,45 +113,6 @@ export function readDbInstanceIdAdapter(_dbPath: string): string {
   throw new UnimplementedError("sqlite.readDbInstanceId");
 }
 
-export function penalizePermitAdapter(
-  _store: EngineStoreHandle,
-  _permitId: string,
-  _penaltyUnits: number,
-  _pausedUntil: number | null,
-): void {
-  throw new UnimplementedError("sqlite.penalizePermit");
-}
-
 export function readWebhookPermitAdapter(_store: EngineStoreHandle, _resourceId: string): PermitRow | null {
   throw new UnimplementedError("sqlite.readWebhookPermit");
-}
-
-export function insertPendingApplyAdapter(_store: EngineStoreHandle, _row: PendingApplyRow, _maxPending: number): PendingApplyRow {
-  throw new UnimplementedError("sqlite.insertPendingApply");
-}
-
-export function listPendingAppliesAdapter(_store: EngineStoreHandle, _status?: PendingApplyStatus): readonly PendingApplyRow[] {
-  throw new UnimplementedError("sqlite.listPendingApplies");
-}
-
-export function updatePendingApplyStatusAdapter(
-  _store: EngineStoreHandle,
-  _pendingId: string,
-  _status: "approved" | "rejected",
-): PendingApplyRow {
-  throw new UnimplementedError("sqlite.updatePendingApplyStatus");
-}
-
-export function countAffectedCellsAdapter(_store: EngineStoreHandle, _cellIds: readonly string[]): number {
-  throw new UnimplementedError("sqlite.countAffectedCells");
-}
-
-export function recordAndCountDenialsAdapter(
-  _store: EngineStoreHandle,
-  _permitId: string,
-  _target: string,
-  _errorCode: DiagnosticCode,
-  _nowMs: number,
-): number {
-  throw new UnimplementedError("sqlite.recordAndCountDenials");
 }

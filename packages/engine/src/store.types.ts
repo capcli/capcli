@@ -1,4 +1,4 @@
-import type { CellStatus, Principal, SignalRecord, SignalStatus, Taint } from "@capcli/contracts";
+import type { CellStatus, Principal, SignalRecord, SignalStatus, Taint } from "@capcli/protocol";
 
 export interface CellRow {
   readonly cell_type: string;

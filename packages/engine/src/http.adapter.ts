@@ -1,4 +1,4 @@
-import { UnimplementedError, type WebhookIngressInput, type WebhookIngressResult, type WebhookServerHandle } from "@capcli/contracts";
+import { UnimplementedError, type WebhookIngressInput, type WebhookIngressResult, type WebhookServerHandle } from "@capcli/protocol";
 import type { HttpTransportResponse } from "./driver.types";
 
 export function executeHardenedFetchAdapter(

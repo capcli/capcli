@@ -1,4 +1,4 @@
-import { type RegistryViewEntry, type SchemaNode, UnimplementedError } from "@capcli/contracts";
+import { type RegistryViewEntry, type SchemaNode, UnimplementedError } from "@capcli/protocol";
 
 export function parseAndProveViewSqlCore(
   _viewId: string,

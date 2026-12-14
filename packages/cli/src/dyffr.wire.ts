@@ -1,33 +1,27 @@
+import { assertEnvMatch, authenticatePermit, authorizeRight, readActiveBundle } from "@capcli/engine";
+import { parseRegistryJson } from "@capcli/governance";
 import {
-  type CapcliVerb,
+  type AuthenticatedPermit,
   CLI_COMMAND_SPECS,
+  type CapcliTransportVerb,
+  type CliCommandSpec,
   FROZEN_LIMITS,
-  type JcsObject,
-  type RegistryViewEntry,
+  type SourceArchive,
   UnimplementedError,
   createCapcliError,
-} from "@capcli/contracts";
-import { authenticatePermit, authorizeRight, readActiveBundle } from "@capcli/engine";
-import { parseJcs } from "@capcli/sdk";
-import type { JsonObject, TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { getDefaultViewEntryCore, isDefaultViewIdCore, resolveInspectTargetCore } from "./default-views.core";
-import {
-  TRANSPORT_CAPABILITIES,
-  assertJcsObjectCore,
-  buildParsedCommandFromTransportCore,
-  buildQueryParamsCore,
-  buildSyncViewOptionsCore,
-  buildTransportOkResultCore,
-  mapTransportFailureCore,
-} from "./dyffr.core";
+} from "@capcli/protocol";
+import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { resolveInspectTargetCore } from "./default-views.core";
+import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
+import { checkEmitPreFlight, runQueryCycle } from "./dyffr-sync.wire";
+import { TRANSPORT_CAPABILITIES, buildTransportOkResultCore, mapTransportFailureCore } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { buildTransportCommandsCore, resolveEffectiveTtyCore } from "./flags.core";
-import { formatControlResultCore, pickJsonFieldCore } from "./format.core";
+import { assertTokenCageCore, formatControlResultCore, pickJsonFieldCore, utf8ByteLenCore } from "./format.core";
 import { writeBinaryFileAdapter } from "./fs.adapter";
 import { newTraceIdAdapter, readEnvMapAdapter, stringWidthAdapter, toCaughtFailureAdapter } from "./stdio.adapter";
-import type { SurfaceContext, VerbDispatcher, VerbResult } from "./surface.types";
-import { extractRegistryViewEntryCore, resolveIfStateViewMetaCore } from "./sync-cache.core";
-import { buildSyncCryptoProvider, checkEmitIfState, openSyncCacheDb, resolveDyffrHmac, runSyncReadCycle } from "./sync-cache.wire";
+import { runVerifyVerb } from "./surface-verify.wire";
+import type { ParsedCommand, SurfaceContext, VerbCommandOptions, VerbDispatcher, VerbResult } from "./surface.types";
 
 export function createCapcliTransportApp(deps: CapcliTransportDeps, dispatchVerb: VerbDispatcher): TransportApp {
   return {
@@ -35,51 +29,105 @@ export function createCapcliTransportApp(deps: CapcliTransportDeps, dispatchVerb
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
     capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommandsCore(),
-    invoke: (input) => invokeTransport(deps, dispatchVerb, input),
+    invoke: (input) => invokeCapcliTransport(deps, dispatchVerb, input),
   };
 }
 
-async function invokeTransport(
+export async function invokeCapcliTransport(
   deps: CapcliTransportDeps,
   dispatchVerb: VerbDispatcher,
   input: TransportInvocationInput,
+  remoteArchive?: SourceArchive,
 ): Promise<TransportInvocationResult> {
   try {
-    const res = await runCommand(deps, dispatchVerb, input);
-    const pickPath = input.headers?.["x-capcli-pick"];
-    const outFile = input.headers?.["x-capcli-out"];
-    const picked = pickPath !== undefined ? { ...res, data: { picked: pickJsonFieldCore(res.data, pickPath) } } : res;
-    const rendered =
-      input.headers?.["x-capcli-quiet"] === "true" ? "" : formatControlResultCore(picked, picked.isTtyRender ?? false, stringWidthAdapter);
-    if (outFile !== undefined && outFile.length > 0) {
-      writeBinaryFileAdapter(outFile, new TextEncoder().encode(JSON.stringify(picked.data)));
-    }
+    const { result, opts } = await runCommand(deps, dispatchVerb, input, remoteArchive);
+    const picked =
+      opts.pick !== undefined ? { ...result, syncFrame: undefined, data: { picked: pickJsonFieldCore(result.data, opts.pick) } } : result;
+    const rendered = renderTransportOutput(picked, opts, input);
     return buildTransportOkResultCore(picked, rendered);
   } catch (error) {
     return mapTransportFailureCore(toCaughtFailureAdapter(error), input.traceId || newTraceIdAdapter());
   }
 }
 
-function resolveRegisteredViewEntry(registryJson: string | null, viewId: string): RegistryViewEntry {
-  return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(registryJson, viewId);
-}
-
-function extractPermitToken(deps: CapcliTransportDeps, input: TransportInvocationInput): string | undefined {
-  return input.headers?.["x-capcli-permit"] ?? input.authHeader?.replace(/^Bearer\s+/, "") ?? deps.permitToken;
-}
-
-function isViewReadVerb(verb: CapcliVerb, targetArg: string): verb is "query" | "inspect" {
-  return verb === "query" || (verb === "inspect" && !targetArg.startsWith("resource:"));
-}
-
-async function runCommand(deps: CapcliTransportDeps, dispatchVerb: VerbDispatcher, input: TransportInvocationInput): Promise<VerbResult> {
-  const cmdSpec = CLI_COMMAND_SPECS.find((c) => c.kind !== "lifecycle" && c.verb !== "mcp" && c.verb === input.command);
-  if (cmdSpec === undefined) throw new UnimplementedError(`transport.command(${input.command})`);
-  const verb = cmdSpec.verb;
-  if (input.args["help"] === true) {
-    return { verb, stateModified: false, data: { command: verb, description: cmdSpec.description }, nextCommand: `capcli ${verb}` };
+function renderTransportOutput(picked: VerbResult, opts: VerbCommandOptions, input: TransportInvocationInput): string {
+  const rendered = opts.quiet ? "" : formatControlResultCore(picked, picked.isTtyRender ?? false, stringWidthAdapter);
+  const outFile = opts.out;
+  if (outFile !== undefined && outFile.length > 0) {
+    writeBinaryFileAdapter(outFile, new TextEncoder().encode(JSON.stringify(picked.data)));
+  } else if (input.sync.format === "json") {
+    assertTokenCageCore("json", utf8ByteLenCore(picked.syncFrame?.json ?? JSON.stringify(picked.data)));
+  } else if (picked.verb === "query" || picked.verb === "inspect") {
+    assertTokenCageCore("leaf", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
   }
-  const authToken = extractPermitToken(deps, input);
+  return rendered;
+}
+
+function runInspectResource(deps: CapcliTransportDeps, resourceTarget: string): VerbResult {
+  const resourceId = resourceTarget.slice(9);
+  const { bundle } = readActiveBundle(deps.store);
+  const spec = bundle !== null ? parseRegistryJson(bundle.registry_json).resources[resourceId] : undefined;
+  if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${resourceId}`);
+  return {
+    verb: "inspect",
+    stateModified: false,
+    data: { id: spec.id, operations: Object.keys(spec.operations), webhook: spec.webhook !== undefined },
+    nextCommand: "capcli status",
+  };
+}
+
+async function runCommand(
+  deps: CapcliTransportDeps,
+  dispatchVerb: VerbDispatcher,
+  input: TransportInvocationInput,
+  remoteArchive?: SourceArchive,
+): Promise<{ readonly result: VerbResult; readonly opts: ParsedCommand["options"] }> {
+  const cmdSpec = resolveTransportCommandSpec(input);
+  const parsed = buildParsedCommandFromTransportCore(cmdSpec.verb, input);
+  if (parsed.options.help) {
+    return {
+      result: {
+        verb: cmdSpec.verb,
+        stateModified: false,
+        data: { command: cmdSpec.verb, description: cmdSpec.description },
+        nextCommand: `capcli ${cmdSpec.verb}`,
+      },
+      opts: parsed.options,
+    };
+  }
+  const { ctx, auth, effectiveTty } = buildTransportContext(deps, input, parsed);
+  const targetArg = parsed.positional[0] ?? "overview";
+  if (cmdSpec.verb === "inspect" && targetArg.startsWith("resource:")) {
+    return { result: { ...runInspectResource(deps, targetArg), isTtyRender: effectiveTty }, opts: parsed.options };
+  }
+  if (cmdSpec.verb === "query" || cmdSpec.verb === "inspect") {
+    const result = await runQueryInspectVerb(deps, input, cmdSpec.verb, parsed, auth, targetArg, effectiveTty);
+    return { result, opts: parsed.options };
+  }
+  if (cmdSpec.verb === "verify" && remoteArchive !== undefined) {
+    return {
+      result: { ...(await runVerifyVerb(deps.store, ctx, parsed.options, remoteArchive)), isTtyRender: effectiveTty },
+      opts: parsed.options,
+    };
+  }
+  const result = await runMutateVerb(deps, dispatchVerb, input, ctx, parsed, auth, effectiveTty);
+  return { result, opts: parsed.options };
+}
+
+function resolveTransportCommandSpec(input: TransportInvocationInput): CliCommandSpec {
+  const cmdSpec = CLI_COMMAND_SPECS.find((c) => (c.kind === "query" || c.kind === "mutate") && c.verb === input.command);
+  if (cmdSpec === undefined) throw new UnimplementedError(`transport.command(${input.command})`);
+  return cmdSpec;
+}
+
+function buildTransportContext(
+  deps: CapcliTransportDeps,
+  input: TransportInvocationInput,
+  parsed: ParsedCommand,
+): { readonly ctx: SurfaceContext; readonly auth: AuthenticatedPermit; readonly effectiveTty: boolean } {
+  if (parsed.options.env !== undefined) assertEnvMatch(deps.store, parsed.options.env);
+  const authToken =
+    input.headers?.["x-capcli-permit"] ?? input.authHeader?.replace(/^Bearer\s+/, "") ?? parsed.options.permit ?? deps.permitToken;
   const auth = authenticatePermit(deps.store, { bearerToken: authToken, peerUid: deps.peerUid, hostUid: deps.hostUid });
   const effectiveTty = resolveEffectiveTtyCore(deps.isTty, auth.principal, readEnvMapAdapter());
   const ctx: SurfaceContext = {
@@ -94,80 +142,49 @@ async function runCommand(deps: CapcliTransportDeps, dispatchVerb: VerbDispatche
     hostUid: deps.hostUid,
     preAuth: auth,
   };
-  const parsed = buildParsedCommandFromTransportCore(verb, input);
-  const targetArg = parsed.positional[0] ?? "overview";
-  if (isViewReadVerb(verb, targetArg)) {
-    const resolved = verb === "inspect" ? resolveInspectTargetCore(targetArg) : { viewId: targetArg, params: {} };
-    const viewId = resolved.viewId;
-    if (!authorizeRight(auth.rights, `view:${viewId}`)) throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${viewId}`);
-    return {
-      ...(await runQueryCycle(deps, input, verb, viewId, resolved.params, auth.principal, auth.scope_key)),
-      isTtyRender: effectiveTty,
-    };
+  return { ctx, auth, effectiveTty };
+}
+
+async function runQueryInspectVerb(
+  deps: CapcliTransportDeps,
+  input: TransportInvocationInput,
+  verb: Extract<CapcliTransportVerb, "query" | "inspect">,
+  parsed: ParsedCommand,
+  auth: AuthenticatedPermit,
+  targetArg: string,
+  effectiveTty: boolean,
+): Promise<VerbResult> {
+  const resolved = verb === "inspect" ? resolveInspectTargetCore(targetArg) : { viewId: targetArg, params: {} };
+  if (!authorizeRight(auth.rights, `view:${resolved.viewId}`)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${resolved.viewId}`);
   }
-  const scopeOverride = verb === "emit" && input.sync.ifState !== undefined ? checkEmitPreFlight(deps, input, auth.scope_key) : undefined;
-  const effectiveParsed = scopeOverride === undefined ? parsed : { ...parsed, options: { ...parsed.options, scopeKey: scopeOverride } };
-  const result = await dispatchVerb(ctx, effectiveParsed, deps.store);
+  const readScope = parsed.options.scopeKey ?? auth.scope_key;
+  const result = await runQueryCycle(deps, input, verb, resolved.viewId, resolved.params, auth.principal, readScope);
   return { ...result, isTtyRender: effectiveTty };
 }
 
-async function runQueryCycle(
+async function runMutateVerb(
   deps: CapcliTransportDeps,
+  dispatchVerb: VerbDispatcher,
   input: TransportInvocationInput,
-  verb: "query" | "inspect",
-  viewId: string,
-  inspectParams: JcsObject,
-  principal: string,
-  scopeKey: string,
+  ctx: SurfaceContext,
+  parsed: ParsedCommand,
+  auth: AuthenticatedPermit,
+  effectiveTty: boolean,
 ): Promise<VerbResult> {
-  const { meta, bundle: activeBundle } = readActiveBundle(deps.store);
-  const viewEntry = resolveRegisteredViewEntry(activeBundle?.registry_json ?? null, viewId);
-  const rawParams = input.args["params"];
-  const explicitParams: JsonObject = typeof rawParams === "string" ? assertJcsObjectCore(parseJcs(rawParams)) : buildQueryParamsCore(rawParams);
-  const params: JsonObject = { ...inspectParams, ...explicitParams };
-  const syncDb = openSyncCacheDb(deps.syncDb);
-  try {
-    const crypto = buildSyncCryptoProvider(resolveDyffrHmac(deps.syncDb));
-    const cycle = await runSyncReadCycle(
-      {
-        store: deps.store,
-        stateDir: deps.stateDir,
-        workspaceDir: deps.workspaceDir,
-        viewId,
-        params,
-        scopeKey: input.headers?.["x-capcli-scope"] ?? scopeKey,
-        principal,
-        crypto,
-        syncDb,
-        activeBundleSha: meta.active_bundle_sha ?? "",
-        view: buildSyncViewOptionsCore(input.sync),
-        sinceToken: input.sync.since,
-        haveToken: input.sync.have,
-      },
-      viewEntry,
-    );
-    return {
-      verb,
-      stateModified: false,
-      data: { view: viewId },
-      entities: cycle.frame.renderEntities,
-      readEpoch: meta.write_seq,
-      syncFrame:
-        cycle.frame.kind === "plan"
-          ? undefined
-          : { kind: cycle.frame.kind, token: cycle.frame.token, text: cycle.frame.text, json: cycle.frame.json },
-      nextCommand: `capcli query ${viewId}`,
-    };
-  } finally {
-    syncDb.close();
-  }
-}
-
-function checkEmitPreFlight(deps: CapcliTransportDeps, input: TransportInvocationInput, scopeKey: string): string {
-  const { meta, bundle: activeBundle } = readActiveBundle(deps.store);
-  const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
-  const metaView = resolveIfStateViewMetaCore(input.sync.ifState ?? "", target);
-  const viewEntry = resolveRegisteredViewEntry(activeBundle?.registry_json ?? null, metaView.viewId);
-  checkEmitIfState(input.sync.ifState ?? "", metaView.viewId, viewEntry, scopeKey, target, metaView.requiredFields, String(meta.write_seq));
-  return scopeKey;
+  const preFlight =
+    parsed.verb === "emit" && input.sync.ifState !== undefined ? checkEmitPreFlight(deps, input, auth.scope_key) : undefined;
+  const effectiveParsed =
+    preFlight === undefined
+      ? parsed
+      : {
+          ...parsed,
+          options: {
+            ...parsed.options,
+            scopeKey: preFlight.scopeKey,
+            expectedEpoch: parsed.options.expectedEpoch ?? preFlight.expectedEpoch,
+          },
+        };
+  const result = await dispatchVerb(ctx, effectiveParsed, deps.store);
+  return { ...result, isTtyRender: effectiveTty };
 }

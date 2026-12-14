@@ -1,4 +1,4 @@
-import { UnimplementedError, type VaultRef } from "@capcli/contracts";
+import { UnimplementedError, type VaultRef } from "@capcli/protocol";
 
 export function nowMsAdapter(): number {
   return Date.now();

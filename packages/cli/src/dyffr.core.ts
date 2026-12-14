@@ -1,13 +1,4 @@
-import {
-  type CapcliVerb,
-  FROZEN_LIMITS,
-  type JcsObject,
-  type JcsValue,
-  type Principal,
-  type RuntimeEnv,
-  type Taint,
-  createCapcliError,
-} from "@capcli/contracts";
+import { FROZEN_LIMITS, type JcsObject, type JcsValue, createCapcliError } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
 import type {
   AxisFlags,
@@ -20,12 +11,7 @@ import type {
 } from "@dyffr/contracts";
 import { isJsonObject } from "@dyffr/contracts";
 import type { SurfaceSyncDbConfig, SyncViewOptions } from "./dyffr.types";
-import type { CaughtFailure, ParsedCommand, VerbCommandOptions, VerbResult } from "./surface.types";
-
-const ENVS: Readonly<Record<string, RuntimeEnv>> = { dev: "dev", sim: "sim", prod: "prod" };
-const PRINCIPALS: Readonly<Record<string, Principal>> = { human: "human", agent: "agent", service: "service" };
-const TAINTS: Readonly<Record<string, Taint>> = { clean: "clean", untrusted: "untrusted" };
-const RESOLUTIONS: Readonly<Record<string, "ok" | "fail">> = { ok: "ok", fail: "fail" };
+import type { CaughtFailure, VerbResult } from "./surface.types";
 
 export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
 
@@ -46,109 +32,11 @@ export function resolveStateDirCore(envStateDir: string | undefined, workspaceDi
   return envStateDir !== undefined && envStateDir.length > 0 ? envStateDir : `${workspaceDir}/.capcli`;
 }
 
-const strOpt = (val: JsonValue | undefined): string | undefined => (typeof val === "string" && val.length > 0 ? val : undefined);
-
-function boolOpt(val: JsonValue | undefined): boolean | undefined {
-  if (typeof val === "boolean") return val;
-  if (val === "true") return true;
-  if (val === "false") return false;
-  return undefined;
-}
-
-function numOpt(val: JsonValue | undefined): number | undefined {
-  if (typeof val === "number") return Number.isFinite(val) ? val : undefined;
-  if (typeof val === "string" && val.length > 0) return Number.isFinite(Number(val)) ? Number(val) : undefined;
-  return undefined;
-}
-
-const listOpt = (val: JsonValue | undefined): readonly string[] | undefined =>
-  typeof val === "string" && val.length > 0 ? val.split(",").filter((s) => s.length > 0) : undefined;
-
-function hdrOrArgStr(h: Readonly<Record<string, string>>, hKey: string, a: Readonly<Record<string, JsonValue | undefined>>, aKey: string): string | undefined {
-  return h[hKey] ?? strOpt(a[aKey]);
-}
-
-function hdrOrArgBool(h: Readonly<Record<string, string>>, hKey: string, a: Readonly<Record<string, JsonValue | undefined>>, aKey: string): boolean {
-  if (h[hKey] !== undefined) return h[hKey] === "true";
-  return boolOpt(a[aKey]) === true;
-}
-
-function buildUniversalOptions(input: TransportInvocationInput): VerbCommandOptions {
-  const a = input.args;
-  const h = input.headers ?? {};
-  return {
-    env: ENVS[hdrOrArgStr(h, "x-capcli-env", a, "env") ?? ""],
-    ifState: input.sync.ifState,
-    scopeKey: hdrOrArgStr(h, "x-capcli-scope", a, "scope_key"),
-    intent: hdrOrArgStr(h, "x-capcli-intent", a, "intent"),
-    corrId: hdrOrArgStr(h, "x-capcli-corr", a, "corr"),
-    pick: hdrOrArgStr(h, "x-capcli-pick", a, "pick"),
-    out: hdrOrArgStr(h, "x-capcli-out", a, "out"),
-    quiet: hdrOrArgBool(h, "x-capcli-quiet", a, "quiet"),
-    noColor: hdrOrArgBool(h, "x-capcli-no_color", a, "no_color"),
-    dryRun: hdrOrArgBool(h, "x-capcli-dry_run", a, "dry_run"),
-    confirm: hdrOrArgBool(h, "x-capcli-confirm", a, "confirm"),
-  };
-}
-
-function buildQueryAndVerifyOptions(a: Readonly<Record<string, JsonValue | undefined>>): VerbCommandOptions {
-  return {
-    sliceCell: strOpt(a["slice"]),
-    attention: boolOpt(a["attention"]),
-    caps: boolOpt(a["caps"]),
-    drift: boolOpt(a["drift"]),
-    receipt: boolOpt(a["receipt"]),
-    watch: boolOpt(a["watch"]),
-    fast: boolOpt(a["fast"]),
-    contractsOnly: boolOpt(a["contracts_only"]),
-    inferRights: boolOpt(a["infer_rights"]),
-    noSurface: boolOpt(a["no_surface"]),
-    bundleOut: strOpt(a["bundle_out"]),
-  };
-}
-
-function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOptions {
-  const a = input.args;
-  return {
-    ...buildUniversalOptions(input),
-    ...buildQueryAndVerifyOptions(a),
-    stageOnly: boolOpt(a["stage"]),
-    approveId: strOpt(a["approve"]),
-    rejectId: strOpt(a["reject"]),
-    expectedEpoch: numOpt(a["expected_epoch"]),
-    dedupKey: strOpt(a["dedup_key"]),
-    wait: boolOpt(a["wait"]),
-    replayDlq: strOpt(a["replay_dlq"]),
-    target: strOpt(a["target"]),
-    principal: PRINCIPALS[strOpt(a["principal"]) ?? ""],
-    taint: TAINTS[strOpt(a["taint"]) ?? ""],
-    rights: listOpt(a["rights"]),
-    turnBudget: numOpt(a["turn_budget"]) ?? (input.command === "permit" ? input.sync.budget : undefined),
-    webhookResource: strOpt(a["webhook_resource"]),
-    note: strOpt(a["note"]),
-    mime: strOpt(a["mime"]),
-    dropPoison: boolOpt(a["drop_poison"]),
-    resolution: RESOLUTIONS[strOpt(a["resolution"]) ?? ""],
-    payloadJson: strOpt(a["payload_json"]),
-  };
-}
-
-function firstStr(a: Readonly<Record<string, JsonValue | undefined>>, keys: readonly string[]): string {
-  for (const key of keys) {
-    const v = strOpt(a[key]);
-    if (v !== undefined) return v;
-  }
-  return "";
-}
-
-export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
-  const a = input.args;
-  const p0 = firstStr(a, ["sub", "view", "target"]);
-  const p1 = firstStr(a, strOpt(a["sub"]) !== undefined ? ["payload", "params", "arg", "target"] : ["payload", "params", "arg"]);
-  let positional: readonly string[] = [];
-  if (p1.length > 0) positional = [p0, p1];
-  else if (p0.length > 0) positional = [p0];
-  return { verb, positional, options: buildOptionsFromInput(input) };
+export function extractFenceTargetKeyCore(target: string): string {
+  const dot = target.indexOf(".");
+  const cellPart = dot === -1 ? target : target.slice(0, dot);
+  const colon = cellPart.indexOf(":");
+  return colon === -1 ? target : cellPart.slice(colon + 1);
 }
 
 const buildErr = (code: string, message: string, traceId: string, retryable: boolean): TransportErrorPayload => ({

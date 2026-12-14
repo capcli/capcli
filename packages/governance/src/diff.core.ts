@@ -7,7 +7,7 @@ import {
   type RiskCard,
   type RuntimeEnv,
   UnimplementedError,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 
 export function checkGoldenDiffCore(_prevRegistry: RegistryJson | null, _nextRegistry: RegistryJson): readonly Diagnostic[] {
   throw new UnimplementedError("governance.checkGoldenDiff");

@@ -1,12 +1,9 @@
 export type {
   CellBuildPhase,
-  CellBuilder,
   CellHandlersMap,
-  CellLimitsInput,
   CellMessageShape,
   CellMessageSpec,
   CellMessageSpecBase,
-  CellModeOptions,
   CellSubscribeShape,
   CellSubscribeSpec,
   ContractIoMap,
@@ -17,19 +14,27 @@ export type {
   InferHandlerTaint,
   InferMessagePayload,
   InferMessageViews,
-  InferObjectShape,
   InitialCellPhase,
   MessageUpcastBuilder,
   MessageUpcastStep,
   PrefetchFn,
   PrefetchMap,
   PrefetchSlotEntry,
-  SchemaDsl,
+  ResolveAugmentedMap,
   SchemaNodeCarrier,
-  StateConfigBuilder,
-  TopicKey,
+  SetPhase,
   ViewParamsOf,
   ViewRowOf,
+} from "./builder.phase.types";
+export type {
+  CellBuilder,
+  CellLimitsInput,
+  CellModeOptions,
+  InferObjectShape,
+  SchemaCompositeArg,
+  SchemaDsl,
+  StateConfigBuilder,
+  TopicKey,
 } from "./builder.types";
 export type {
   InferOpReq,
@@ -54,6 +59,5 @@ export {
   s,
   scenario,
   sha256Hex,
-  toJcsValue,
 } from "./dsl.wire";
-export { runCellTurn, runUpcastTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire";
+export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire";

@@ -2,7 +2,7 @@ import ts from "typescript";
 import { FORBIDDEN_PROTO_KEYS, type GateIssue, TRANSPORT_CONSOLE_ALLOW, addNodeIssue, isProductSrc, isTestPath } from "./types";
 
 const STUB_PATTERN = /\b(?:TODO|FIXME|XXX|HACK)\b|not implemented/i;
-const SSOT_DIRS: readonly string[] = ["packages/contracts/src/"];
+const SSOT_DIRS: readonly string[] = ["packages/protocol/src/", "packages/contracts/src/"];
 const SSOT_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set(["E_PERMIT_INVALID", "E_SECRET_LEAK", "E_VERIFY_AST"]);
 
 function isFuncLike(node: ts.Node): node is ts.FunctionLikeDeclaration {

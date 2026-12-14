@@ -1,5 +1,6 @@
-import { type BuiltCellModule, type JcsValue, UnimplementedError } from "@capcli/contracts";
-import type { CellBuilder, EmptyViews, InitialCellPhase } from "./builder.types";
+import { type BuiltCellModule, type JcsValue, UnimplementedError } from "@capcli/protocol";
+import type { EmptyViews, InitialCellPhase } from "./builder.phase.types";
+import type { CellBuilder } from "./builder.types";
 
 export function createCellBuilderCore<const TId extends string>(
   _id: TId,

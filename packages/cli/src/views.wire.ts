@@ -1,26 +1,17 @@
+import { authenticatePermit, executeViewQuery, readActiveBundle } from "@capcli/engine";
+import { listPendingApplies } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
-  type CapcliVerb,
   type EngineStoreHandle,
   type JcsObject,
   type RegistryViewEntry,
   createCapcliError,
-} from "@capcli/contracts";
-import {
-  assertEnvMatch,
-  authenticatePermit,
-  authorizeRight,
-  executeViewQuery,
-  listPendingApplies,
-  readActiveBundle,
-} from "@capcli/engine";
-import { parseJcs } from "@capcli/sdk";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore, resolveInspectTargetCore } from "./default-views.core";
-import { assertJcsObjectCore } from "./dyffr.core";
+} from "@capcli/protocol";
+import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
 import { assertTokenCageCore, utf8ByteLenCore } from "./format.core";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { assertSafeViewIdCore, extractRegistryViewEntryCore, resolveViewVolatileColsCore } from "./sync-cache.core";
+import { assertSafeViewIdCore, resolveViewVolatileColsCore } from "./sync-cache.core";
 
 export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
   if (ctx.preAuth !== undefined && opts.permit === undefined) return ctx.preAuth;
@@ -74,15 +65,14 @@ function statusAttentionTelemetry(store: EngineStoreHandle, ctx: SurfaceContext,
         .length
     : 0;
   const lastTrace = receipt
-    ? (executeWorkspaceView(store, ctx.stateDir, "diagnostic_trace", scopeKey, {}, getDefaultViewEntryCore("diagnostic_trace"))
-        .items[0] ?? null)
+    ? (executeWorkspaceView(store, ctx.stateDir, "diagnostic_trace", scopeKey, {}, getDefaultViewEntryCore("diagnostic_trace")).items[0] ??
+      null)
     : null;
   return { pending, failures, lastTrace };
 }
 
 export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): VerbResult {
   if (opts.watch && !ctx.isTty) throw createCapcliError("E_BANNED_FLAG", "--watch requires interactive TTY");
-  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
   const auth = resolveRequestPermit(store, ctx, opts);
   const { meta } = readActiveBundle(store);
   const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
@@ -105,36 +95,4 @@ export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opt
   };
   assertTokenCageCore(opts.caps ? "caps" : "status", utf8ByteLenCore(JSON.stringify(view)));
   return { verb: "status", stateModified: false, data: view, nextCommand: "capcli query overview" };
-}
-
-export function runViewVerb(
-  store: EngineStoreHandle,
-  verb: CapcliVerb,
-  target: string,
-  rawParams: string,
-  ctx: SurfaceContext,
-  opts: VerbCommandOptions,
-  entry?: RegistryViewEntry,
-): VerbResult {
-  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
-  const auth = resolveRequestPermit(store, ctx, opts);
-  const resolved = verb === "inspect" ? resolveInspectTargetCore(target) : { viewId: target, params: {} };
-  const viewId = resolved.viewId;
-  if (!authorizeRight(auth.rights, `view:${viewId}`)) throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${viewId}`);
-  const { bundle } = readActiveBundle(store);
-  const resolvedEntry =
-    entry ??
-    (isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(bundle?.registry_json ?? null, viewId));
-  const params = rawParams.length > 0 ? assertJcsObjectCore(parseJcs(rawParams)) : resolved.params;
-  const res = executeWorkspaceView(store, ctx.stateDir, viewId, opts.scopeKey ?? auth.scope_key, params, resolvedEntry);
-  return {
-    verb,
-    stateModified: false,
-    data: { view: viewId, rows: res.items.length },
-    entities: res.items,
-    keyField: resolvedEntry.key_col,
-    viewColumns: resolvedEntry.columns,
-    readEpoch: res.readEpoch,
-    nextCommand: "capcli status",
-  };
 }

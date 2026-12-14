@@ -1,14 +1,4 @@
 import {
-  type AuthenticatedPermit,
-  type DataSubcommand,
-  type EngineStoreHandle,
-  type PermitGrantInput,
-  type PermitSubcommand,
-  UnimplementedError,
-  type VaultRef,
-  createCapcliError,
-} from "@capcli/contracts";
-import {
   createBackupSnapshot,
   getBlob,
   grantPermit,
@@ -23,6 +13,16 @@ import {
   revokePermit,
 } from "@capcli/engine";
 import { parseRegistryJson } from "@capcli/governance";
+import {
+  type AuthenticatedPermit,
+  type DataSubcommand,
+  type EngineStoreHandle,
+  type PermitGrantInput,
+  type PermitSubcommand,
+  UnimplementedError,
+  type VaultRef,
+  createCapcliError,
+} from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
 import { readFileBytesAdapter, readOptionalTextFileAdapter, writeBinaryFileAdapter } from "./fs.adapter";
 import { parseSystemBlobPolicyCore } from "./scaffold.core";

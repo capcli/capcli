@@ -1,4 +1,4 @@
-import { type SchemaDef, type SchemaPrimitiveKind, UnimplementedError } from "@capcli/contracts";
+import { type SchemaDef, type SchemaPrimitiveKind, UnimplementedError } from "@capcli/protocol";
 import type { SchemaCompositeArg } from "./builder.types";
 
 export function createSchemaNodeCore<TOutput>(_primitive: SchemaPrimitiveKind): SchemaDef<TOutput> {

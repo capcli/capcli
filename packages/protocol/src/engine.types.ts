@@ -1,13 +1,6 @@
 import type { IoReply } from "./resource.types";
 import type { SchemaNode } from "./schema.types";
-import type {
-  DiagnosticCode,
-  JcsObject,
-  JcsValue,
-  SignalPrecondition,
-  SignalPriority,
-  Taint,
-} from "./wire.types";
+import type { DiagnosticCode, JcsObject, JcsValue, SignalPrecondition, SignalPriority, Taint } from "./wire.types";
 
 export interface EngineStoreHandle {
   readonly dbPath: string;

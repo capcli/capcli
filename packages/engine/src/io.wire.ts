@@ -10,8 +10,9 @@ import {
   type ResourceSpec,
   type SimMode,
   createCapcliError,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 import { assertStrictJcs, parseJcs } from "@capcli/sdk";
+import type { IoOutboxQuotaRecord } from "./driver.types";
 import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { executeHardenedFetchAdapter } from "./http.adapter";
 import {
@@ -32,8 +33,7 @@ import {
   readIoOutboxItemAdapter,
   reconcileAmbiguousIoAdapter,
 } from "./sqlite-ops.adapter";
-import { readRuntimeMetaAdapter } from "./sqlite-store.adapter";
-import { parseRuntimeInstanceConfigCore } from "./store.core";
+import { readInstanceConfig } from "./store.wire";
 
 function checkUpstreamEchoLeak(
   store: EngineStoreHandle,
@@ -72,9 +72,10 @@ async function executeIoRealCall(
   binding: EndpointBinding,
   spec: ResourceSpec,
   opSpec: ResourceOpSpec,
-  row: ReturnType<typeof readIoOutboxItemAdapter>["row"],
+  row: IoOutboxQuotaRecord["row"],
   minCount: number,
   monthCount: number,
+  nowMs: number,
   mirror?: { readonly config: MirrorConfig; readonly head: MirrorHead },
 ): Promise<IoExecutionResult> {
   assertIoRateQuotaCore(minCount, monthCount, spec.http.rateLimit.callsPerMin, spec.http.rateLimit.callsPerMonth);
@@ -85,12 +86,12 @@ async function executeIoRealCall(
   assertNoVaultLeakCore(row.req_json, secretValues);
   const headers = buildIoRequestHeadersCore(spec.http.auth, secrets, opSpec.idempotencyHeader, row.idempotency_key);
   if (opSpec.delivery === "at_most_once" && mirror !== undefined) {
-    await shipWalChunks(mirror.config, store.dbPath, mirror.head);
+    await shipWalChunks(mirror.config, store.dbPath, mirror.head, nowMs);
   }
   const response = await executeHardenedFetchAdapter(targetUrl, opSpec.method, headers, row.req_json);
   const leaked = checkUpstreamEchoLeak(store, outboxId, response.body, secretValues);
   if (leaked !== null) return leaked;
-  const baseResult = classifyIoResponseCore(response.status, opSpec.delivery, nowMsAdapter(), response.headers["retry-after"] ?? null);
+  const baseResult = classifyIoResponseCore(response.status, opSpec.delivery, nowMs, response.headers["retry-after"] ?? null);
   const parsedBody = response.body.length > 0 ? parseJcs(response.body) : undefined;
   if (baseResult.status === "done") {
     const resErrors = validateSchemaNodeCore(opSpec.res, parsedBody ?? null);
@@ -102,6 +103,26 @@ async function executeIoRealCall(
   return result;
 }
 
+function executeIoOutboxRecord(
+  store: EngineStoreHandle,
+  record: IoOutboxQuotaRecord,
+  binding: EndpointBinding,
+  spec: ResourceSpec,
+  simMode: SimMode,
+  nowMs: number,
+  mirror?: { readonly config: MirrorConfig; readonly head: MirrorHead },
+): Promise<IoExecutionResult> {
+  const opSpec = spec.operations[record.row.op];
+  if (opSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown io op ${spec.id}.${record.row.op}`, "engine");
+  if (simMode === "dry-run" || simMode === "mock") {
+    if (simMode === "mock" && opSpec.simMock === undefined) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", `missing simMock for ${spec.id}.${record.row.op} in mock mode`, "cell");
+    }
+    return Promise.resolve(runIoSimulation(store, record.row.id, opSpec, simMode));
+  }
+  return executeIoRealCall(store, record.row.id, binding, spec, opSpec, record.row, record.minCount, record.monthCount, nowMs, mirror);
+}
+
 export async function executeIoOutboxItem(
   store: EngineStoreHandle,
   outboxId: string,
@@ -109,36 +130,29 @@ export async function executeIoOutboxItem(
   spec: ResourceSpec,
   simMode: SimMode,
   mirror?: { readonly config: MirrorConfig; readonly head: MirrorHead },
+  nowMs: number = nowMsAdapter(),
 ): Promise<IoExecutionResult> {
-  const { row, minCount, monthCount } = readIoOutboxItemAdapter(store, outboxId);
-  const opSpec = spec.operations[row.op];
-  if (opSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown io op ${spec.id}.${row.op}`, "engine");
-  if (simMode === "dry-run" || simMode === "mock") {
-    if (simMode === "mock" && opSpec.simMock === undefined) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", `missing simMock for ${spec.id}.${row.op} in mock mode`, "cell");
-    }
-    return runIoSimulation(store, outboxId, opSpec, simMode);
-  }
-  return executeIoRealCall(store, outboxId, binding, spec, opSpec, row, minCount, monthCount, mirror);
+  return executeIoOutboxRecord(store, readIoOutboxItemAdapter(store, outboxId), binding, spec, simMode, nowMs, mirror);
 }
 
 export async function runIoOutboxTick(
   store: EngineStoreHandle,
   resources: Readonly<Record<string, ResourceSpec>>,
   mirror?: { readonly config: MirrorConfig; readonly head: MirrorHead },
+  nowMs: number = nowMsAdapter(),
 ): Promise<number> {
-  const config = parseRuntimeInstanceConfigCore(readRuntimeMetaAdapter(store).instance_config_json);
-  const ids = claimPendingIoOutboxIdsAdapter(store, nowMsAdapter(), 16);
+  const config = readInstanceConfig(store);
+  const ids = claimPendingIoOutboxIdsAdapter(store, nowMs, 16);
   for (const outboxId of ids) {
-    const { row } = readIoOutboxItemAdapter(store, outboxId);
-    const spec = resources[row.resource_id];
-    if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${row.resource_id}`, "engine");
+    const record = readIoOutboxItemAdapter(store, outboxId);
+    const spec = resources[record.row.resource_id];
+    if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${record.row.resource_id}`, "engine");
     const endpointKey = spec.http.baseUrlRef.replace(/^endpoint:\/\//, "");
     const binding = config.endpoints[endpointKey];
     if (binding === undefined && config.sim.mode !== "mock" && config.sim.mode !== "dry-run") {
-      throw createCapcliError("E_MISSING_SECRET", `missing endpoint binding ${spec.http.baseUrlRef}`, "caller");
+      throw createCapcliError("E_CONTRACT_VIOLATION", `missing endpoint binding ${spec.http.baseUrlRef}`, "caller");
     }
-    await executeIoOutboxItem(store, outboxId, binding ?? { baseUrl: "", egressHosts: [] }, spec, config.sim.mode, mirror);
+    await executeIoOutboxRecord(store, record, binding ?? { baseUrl: "", egressHosts: [] }, spec, config.sim.mode, nowMs, mirror);
   }
   return ids.length;
 }

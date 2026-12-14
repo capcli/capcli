@@ -1,4 +1,4 @@
-import { type OpenApiOpLock, type ResourceSpec, UnimplementedError } from "@capcli/contracts";
+import { type OpenApiOpLock, type ResourceSpec, UnimplementedError } from "@capcli/protocol";
 
 export function assertOpenApiSsrfSafeCore(_sourceUrl: string): void {
   throw new UnimplementedError("openapi.assertSsrf");

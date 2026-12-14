@@ -5,7 +5,7 @@ import {
   type RuntimeEnv,
   type ScaffoldTargetKind,
   UnimplementedError,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 
 export function renderRootConfigCore(_instanceId: string, _mirrorUri?: string, _endpoint?: string): string {
   throw new UnimplementedError("scaffold.rootConfig");
@@ -48,6 +48,7 @@ export function parseSystemBlobPolicyCore(_manifestJson: string | null): {
   readonly maxUploadBytes: number;
   readonly allowedMime: readonly string[];
 } {
-  if (_manifestJson === null) return { maxUploadBytes: DEFAULT_SYSTEM_BLOBS.max_upload_bytes, allowedMime: DEFAULT_SYSTEM_BLOBS.allowed_mime };
+  if (_manifestJson === null)
+    return { maxUploadBytes: DEFAULT_SYSTEM_BLOBS.max_upload_bytes, allowedMime: DEFAULT_SYSTEM_BLOBS.allowed_mime };
   throw new UnimplementedError("scaffold.parseSystemBlobPolicy");
 }

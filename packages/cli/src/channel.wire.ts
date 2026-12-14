@@ -1,16 +1,16 @@
-import { type ExitCode, type JcsObject, LIFECYCLE_VERBS } from "@capcli/contracts";
 import { openEngineStore } from "@capcli/engine";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
+import { type ExitCode, LIFECYCLE_VERBS } from "@capcli/protocol";
 import type { TransportApp } from "@dyffr/contracts";
 import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
+import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { buildSyncDbConfigCore, resolveStateDirCore } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { createCapcliTransportApp } from "./dyffr.wire";
-import { extractCapcliShellArgsCore, parseVerbCommandCore, rejectBannedFlagsCore, resolveEffectiveTtyCore } from "./flags.core";
+import { extractCapcliShellArgsCore, rejectBannedFlagsCore, resolveEffectiveTtyCore } from "./flags.core";
 import { formatControlResultCore, pickJsonFieldCore } from "./format.core";
-import { readOptionalTextFileAdapter, writeBinaryFileAdapter } from "./fs.adapter";
+import { writeBinaryFileAdapter } from "./fs.adapter";
 import { probeUnixSocketAdapter } from "./rpc.adapter";
-import { createRemoteTransportApp } from "./rpc.wire";
+import { createRemoteTransportApp, resolveRpcEndpoint } from "./rpc.wire";
 import {
   newTraceIdAdapter,
   readEnvMapAdapter,
@@ -24,20 +24,21 @@ import {
   writeStderrPayloadAdapter,
   writeStdoutFrameAdapter,
 } from "./stdio.adapter";
-import type { CaughtFailure, SurfaceContext } from "./surface.types";
+import type { CaughtFailure, ExtractedShellArgs, SurfaceContext } from "./surface.types";
 import { dispatchVerb } from "./verbs.wire";
 
 export function runCapcliMcpServer(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
   return serveMcpAdapter(app, options);
 }
 
-async function runLifecycleCli(
-  argv: readonly string[],
-  ctx: SurfaceContext,
-  passthroughArgv: readonly string[],
-  effectiveTty: boolean,
-): Promise<ExitCode> {
-  const parsed = parseVerbCommandCore(argv);
+async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, effectiveTty: boolean): Promise<ExitCode> {
+  const parsed = buildParsedCommandFromTransportCore(shell.verb, {
+    command: shell.verb,
+    args: shell.wireArgs,
+    headers: shell.headers,
+    traceId: "",
+    sync: shell.syncFlags,
+  });
   if (parsed.options.help) {
     writeStdoutFrameAdapter(JSON.stringify({ verb: parsed.verb, help: true }));
     return 0;
@@ -46,8 +47,10 @@ async function runLifecycleCli(
   const picked = parsed.options.pick !== undefined ? { picked: pickJsonFieldCore(result.data, parsed.options.pick) } : result.data;
   if (parsed.options.out !== undefined) writeBinaryFileAdapter(parsed.options.out, new TextEncoder().encode(JSON.stringify(picked)));
   if (!parsed.options.quiet) {
-    const isJson = passthroughArgv.some((arg) => arg === "--format=json");
-    writeStdoutFrameAdapter(isJson ? JSON.stringify(picked) : formatControlResultCore({ ...result, data: picked }, effectiveTty, stringWidthAdapter));
+    const isJson = shell.syncFlags.format === "json";
+    writeStdoutFrameAdapter(
+      isJson ? JSON.stringify(picked) : formatControlResultCore({ ...result, data: picked }, effectiveTty, stringWidthAdapter),
+    );
   }
   return 0;
 }
@@ -59,10 +62,11 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     const env = readEnvMapAdapter();
     const permitToken = shell.permitToken ?? readEnvVarAdapter("CAPCLI_PERMIT");
     const effectiveTty = resolveEffectiveTtyCore(ctx.isTty, "human", env);
-    const endpoint = await resolveEndpoint(ctx, shell.options.env);
+    const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
+    const endpoint = await resolveActiveEndpoint(ctx, envName);
     if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint, permitToken);
-    if (LIFECYCLE_VERBS.includes(shell.verb)) {
-      return await runLifecycleCli(argv, { ...ctx, endpoint, permitToken }, shell.passthroughArgv, effectiveTty);
+    if (LIFECYCLE_VERBS.some((v) => v === shell.verb)) {
+      return await runLifecycleCli(shell, { ...ctx, endpoint, permitToken }, effectiveTty);
     }
     if (endpoint !== undefined) {
       const remoteApp = createRemoteTransportApp(endpoint, permitToken);
@@ -90,23 +94,11 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
   }
 }
 
-function resolveProfileEndpoint(rootObj: JcsObject, envName: string | undefined): string | undefined {
-  const profiles = isJcsObject(rootObj["profiles"]) ? rootObj["profiles"] : null;
-  return envName !== undefined && profiles !== null && typeof profiles[envName] === "string" ? profiles[envName] : undefined;
-}
-
-async function resolveEndpoint(ctx: SurfaceContext, envName?: string): Promise<string | undefined> {
-  const fromEnv = readEnvVarAdapter("CAPCLI_ENDPOINT");
-  if (ctx.endpoint !== undefined || fromEnv !== undefined) return ctx.endpoint ?? fromEnv;
-  const rootRaw = readOptionalTextFileAdapter(`${ctx.workspaceDir}/.capcli-root`);
-  const rootObj = rootRaw !== null ? parseJcs(rootRaw) : null;
-  if (isJcsObject(rootObj)) {
-    const fromProfile = resolveProfileEndpoint(rootObj, envName);
-    if (fromProfile !== undefined) return fromProfile;
-    if (typeof rootObj["endpoint"] === "string") return rootObj["endpoint"];
-  }
+async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string): Promise<string | undefined> {
+  if (ctx.endpoint !== undefined) return ctx.endpoint;
+  const configured = resolveRpcEndpoint(ctx.stateDir, undefined, ctx.workspaceDir, envName);
   const sockPath = `${ctx.stateDir}/public/capcli.sock`;
-  return (await probeUnixSocketAdapter(sockPath)) ? sockPath : undefined;
+  return configured !== sockPath || (await probeUnixSocketAdapter(sockPath)) ? configured : undefined;
 }
 
 function transportDeps(

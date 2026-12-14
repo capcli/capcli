@@ -2,29 +2,24 @@ import {
   type BundleRow,
   type CellRepairResult,
   type EngineStoreHandle,
-  type PendingApplyRow,
-  type PendingApplyStatus,
+  type InstanceConfig,
   type RuntimeEnv,
   type RuntimeMetaRow,
   createCapcliError,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 import type { CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
 import { compressBytesMapZstAdapter, extractBundleZstAdapter } from "./fs-vault.adapter";
 import {
   commitCutoverAtomicAdapter,
-  countAffectedCellsAdapter,
   execSqliteDdlAdapter,
-  insertPendingApplyAdapter,
-  listPendingAppliesAdapter,
   openSqliteDbAdapter,
   readAppliedBundleAdapter,
   readBootPragmasAdapter,
   readPendingUpcastCellsAdapter,
   readPendingUpcastSignalsAdapter,
   readRuntimeMetaAdapter,
-  seedRuntimeMetaAdapter,
   repairQuarantinedCellAdapter,
-  updatePendingApplyStatusAdapter,
+  seedRuntimeMetaAdapter,
 } from "./sqlite-store.adapter";
 import {
   assertBootPragmaCore,
@@ -73,10 +68,12 @@ export function readActiveBundle(store: EngineStoreHandle): { readonly meta: Run
   return { meta, bundle: meta.active_bundle_sha !== null ? readAppliedBundleAdapter(store, meta.active_bundle_sha) : null };
 }
 
+export function readInstanceConfig(store: EngineStoreHandle): InstanceConfig {
+  return parseRuntimeInstanceConfigCore(readRuntimeMetaAdapter(store).instance_config_json);
+}
+
 export function assertEnvMatch(store: EngineStoreHandle, requestedEnv: RuntimeEnv): void {
-  const meta = readRuntimeMetaAdapter(store);
-  const config = parseRuntimeInstanceConfigCore(meta.instance_config_json);
-  assertEnvMatchCore(config.env, requestedEnv);
+  assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);
 }
 
 export function readAppliedBundle(store: EngineStoreHandle, bundleSha: string): BundleRow | null {
@@ -103,20 +100,4 @@ export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: stri
 
 export function compressBundleCells(cellJsFiles: Readonly<Record<string, Uint8Array>>): Uint8Array {
   return compressBytesMapZstAdapter(cellJsFiles);
-}
-
-export function insertPendingApply(store: EngineStoreHandle, row: PendingApplyRow, maxPending: number): PendingApplyRow {
-  return insertPendingApplyAdapter(store, row, maxPending);
-}
-
-export function listPendingApplies(store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
-  return listPendingAppliesAdapter(store, status);
-}
-
-export function updatePendingApplyStatus(store: EngineStoreHandle, pendingId: string, status: "approved" | "rejected"): PendingApplyRow {
-  return updatePendingApplyStatusAdapter(store, pendingId, status);
-}
-
-export function countAffectedCells(store: EngineStoreHandle, cellIds: readonly string[]): number {
-  return countAffectedCellsAdapter(store, cellIds);
 }

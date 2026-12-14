@@ -6,7 +6,7 @@ import type {
   SourceArchive,
   StagedBundleArtifact,
   VaultRef,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 import { sha256Hex } from "@capcli/sdk";
 import {
   assembleStagedBundleCore,

@@ -1,4 +1,4 @@
-import { type MirrorHead, UnimplementedError } from "@capcli/contracts";
+import { type MirrorHead, UnimplementedError } from "@capcli/protocol";
 
 export function buildMirrorHeadKeyCore(_prefix: string): string {
   throw new UnimplementedError("mirror.headKey");

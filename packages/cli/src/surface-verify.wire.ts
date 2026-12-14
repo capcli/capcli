@@ -1,14 +1,15 @@
+import { readActiveBundle } from "@capcli/engine";
+import { applyBundleCutover, loadStagedBundle, parseRegistryJson, resolvePendingApply, verifySystemArchive } from "@capcli/governance";
 import {
   CapcliDomainError,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type RegistryJson,
+  type SourceArchive,
   type VerifyReport,
   createCapcliError,
   createDiagnostic,
-} from "@capcli/contracts";
-import { assertEnvMatch, readActiveBundle } from "@capcli/engine";
-import { applyBundleCutover, loadStagedBundle, parseRegistryJson, resolvePendingApply, verifySystemArchive } from "@capcli/governance";
+} from "@capcli/protocol";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { fileExistsAdapter, readLatestBundleDirAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
@@ -23,21 +24,30 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
   const expected = renderSkillMdCore(report.registry);
   const lineCount = expected.trimEnd().split("\n").length;
   if (lineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `SKILL.md exceeds ${FROZEN_LIMITS.MAX_SKILL_LINES} lines`, "engine", lineCount, FROZEN_LIMITS.MAX_SKILL_LINES);
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `SKILL.md exceeds ${FROZEN_LIMITS.MAX_SKILL_LINES} lines`,
+      "engine",
+      lineCount,
+      FROZEN_LIMITS.MAX_SKILL_LINES,
+    );
   }
   const onDisk = actualSkillMd.length > 0 ? actualSkillMd : (readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "");
   return checkSkillDriftCore(onDisk, expected);
 }
 
-export async function runVerifyVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
-  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
-  const archive = collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
+export async function runVerifyVerb(
+  store: EngineStoreHandle,
+  ctx: SurfaceContext,
+  opts: VerbCommandOptions,
+  remoteArchive?: SourceArchive,
+): Promise<VerbResult> {
+  const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
   const report = await verifySystemArchive(store, archive, {
     fast: opts.fast,
     contractsOnly: opts.contractsOnly,
     inferRights: opts.inferRights,
     sliceCell: opts.sliceCell,
-    noSurface: opts.noSurface,
     worktreeDir: `${ctx.workspaceDir}/.capcli/worktree`,
     bundlesDir: `${ctx.stateDir}/public/bundles`,
   });
@@ -63,12 +73,18 @@ export async function runVerifyVerb(store: EngineStoreHandle, ctx: SurfaceContex
   };
 }
 
-async function resolvePendingApplyVerb(store: EngineStoreHandle, opts: VerbCommandOptions, bundlesDir: string, snapshotDir: string): Promise<VerbResult | undefined> {
+async function resolvePendingApplyVerb(
+  store: EngineStoreHandle,
+  opts: VerbCommandOptions,
+  principal: "human" | "agent" | "service",
+  bundlesDir: string,
+  snapshotDir: string,
+): Promise<VerbResult | undefined> {
   if (opts.approveId !== undefined) {
     return {
       verb: "apply",
       stateModified: true,
-      data: { outcome: (await resolvePendingApply(store, opts.approveId, "approve", bundlesDir, snapshotDir)).outcome },
+      data: { outcome: (await resolvePendingApply(store, opts.approveId, "approve", principal, bundlesDir, snapshotDir)).outcome },
       nextCommand: "capcli status",
     };
   }
@@ -76,7 +92,7 @@ async function resolvePendingApplyVerb(store: EngineStoreHandle, opts: VerbComma
     return {
       verb: "apply",
       stateModified: false,
-      data: { outcome: (await resolvePendingApply(store, opts.rejectId, "reject", bundlesDir, snapshotDir)).outcome },
+      data: { outcome: (await resolvePendingApply(store, opts.rejectId, "reject", principal, bundlesDir, snapshotDir)).outcome },
       nextCommand: "capcli status",
     };
   }
@@ -90,14 +106,18 @@ function resolveTargetBundleSha(target: string, bundlesDir: string): string {
   return bundleSha;
 }
 
-export async function runApplyVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions, target = ""): Promise<VerbResult> {
-  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
+export async function runApplyVerb(
+  store: EngineStoreHandle,
+  ctx: SurfaceContext,
+  opts: VerbCommandOptions,
+  target = "",
+): Promise<VerbResult> {
+  const auth = resolveRequestPermit(store, ctx, opts);
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
-  const pending = await resolvePendingApplyVerb(store, opts, bundlesDir, snapshotDir);
+  const pending = await resolvePendingApplyVerb(store, opts, auth.principal, bundlesDir, snapshotDir);
   if (pending !== undefined) return pending;
   const bundleSha = resolveTargetBundleSha(target, bundlesDir);
-  const auth = resolveRequestPermit(store, ctx, opts);
   const stagedBundle = loadStagedBundle(bundlesDir, bundleSha);
   const { bundle: activeBundle } = readActiveBundle(store);
   const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;

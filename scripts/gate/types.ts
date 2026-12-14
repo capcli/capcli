@@ -15,8 +15,8 @@ export interface PackageContext {
   isPure: boolean;
 }
 
-export const PURE_PACKAGE_DIRS: ReadonlySet<string> = new Set(["contracts", "sdk"]);
-export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/contracts", "@capcli/sdk"]);
+export const PURE_PACKAGE_DIRS: ReadonlySet<string> = new Set(["protocol", "contracts", "sdk"]);
+export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol", "@capcli/contracts", "@capcli/sdk"]);
 
 export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
@@ -143,11 +143,13 @@ export const MOCK_TEST_IMPORTS: ReadonlySet<string> = new Set(["mock", "spyOn"])
 export const SKIP_TEST_PROPS: ReadonlySet<string> = new Set(["skip", "todo", "only"]);
 
 export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
+  "@capcli/protocol": [],
   "@capcli/contracts": [],
-  "@capcli/sdk": ["@capcli/contracts"],
-  "@capcli/engine": ["@capcli/contracts", "@capcli/sdk"],
-  "@capcli/governance": ["@capcli/contracts", "@capcli/sdk", "@capcli/engine"],
+  "@capcli/sdk": ["@capcli/protocol", "@capcli/contracts"],
+  "@capcli/engine": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk"],
+  "@capcli/governance": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/engine"],
   "@capcli/cli": [
+    "@capcli/protocol",
     "@capcli/contracts",
     "@capcli/sdk",
     "@capcli/engine",
@@ -161,7 +163,13 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   ],
 };
 
-const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set(["@capcli/contracts", "@capcli/sdk", "@capcli/engine", "@capcli/governance"]);
+const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set([
+  "@capcli/protocol",
+  "@capcli/contracts",
+  "@capcli/sdk",
+  "@capcli/engine",
+  "@capcli/governance",
+]);
 
 const FORBIDDEN_CORE_DEP_RE: RegExp = /^(?:@dyffr\/|cbor|blake3)/;
 const FORBIDDEN_CLI_DEP_RE: RegExp = /^@dyffr\/(?:store[^/]*|wal|gate)$/;

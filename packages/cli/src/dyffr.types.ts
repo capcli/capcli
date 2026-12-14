@@ -1,16 +1,6 @@
-import type { EngineStoreHandle, RegistryViewEntry } from "@capcli/contracts";
+import type { EngineStoreHandle, RegistryViewEntry } from "@capcli/protocol";
 import type { CodecInstance } from "@dyffr/codec";
-import type {
-  CompiledEntityPolicy,
-  EntityRecord,
-  FieldsRegistry,
-  FrameJsonEnvelope,
-  FrameKind,
-  FramePayload,
-  JsonObject,
-  ProtocolVersion,
-  ViewSig,
-} from "@dyffr/contracts";
+import type { CompiledEntityPolicy, EntityRecord, FrameJsonEnvelope, FramePayload, JsonObject, ProtocolVersion } from "@dyffr/contracts";
 
 export interface RawSyncDbHandle {
   readonly getRow: (scope: string, stateDigest: string) => { readonly record: CachedBaselineRecord; readonly entitiesJson: string } | null;
@@ -75,7 +65,6 @@ export interface SyncViewOptions {
 }
 
 export interface SyncFrameResult extends FramePayload {
-  readonly kind: FrameKind;
   readonly envelope: FrameJsonEnvelope;
   readonly sliceEntities: readonly JsonObject[];
   readonly renderEntities: readonly JsonObject[];
@@ -100,12 +89,4 @@ export interface SyncReadCycleInput {
 export interface SyncReadCycleResult {
   readonly frame: SyncFrameResult;
   readonly baselinesPut: readonly CachedBaselineRecord[];
-}
-
-export interface FramePrev {
-  readonly state: string;
-  readonly cas: string;
-  readonly entities: readonly EntityRecord[];
-  readonly viewSig: ViewSig | null;
-  readonly fieldsRegistry: FieldsRegistry;
 }

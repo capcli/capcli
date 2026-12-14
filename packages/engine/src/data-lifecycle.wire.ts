@@ -8,8 +8,14 @@ import {
   type SchemaNode,
   type SnapshotBackupResult,
   UnimplementedError,
-} from "@capcli/contracts";
-import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore, assertNoVaultLeakCore, redactSecretsCore, synthesizePiiCore } from "./privacy.core";
+} from "@capcli/protocol";
+import {
+  assertBlobScopeAccessCore,
+  assertBlobUploadPolicyCore,
+  assertNoVaultLeakCore,
+  redactSecretsCore,
+  synthesizePiiCore,
+} from "./privacy.core";
 import { restoreSnapshotFileAdapter, runLifecycleSweepAdapter, vacuumBackupAdapter } from "./sqlite-ops.adapter";
 import { attachBlobRefAdapter, detachBlobRefsAdapter, getBlobAdapter, putBlobAdapter } from "./sqlite-store.adapter";
 

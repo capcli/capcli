@@ -36,7 +36,7 @@
       },
     },
     "packages/contracts": {
-      "name": "@dyffr/contracts",
+      "name": "@capcli/contracts",
       "version": "1.0.0",
     },
     "packages/dyffr-cli": {
@@ -45,6 +45,10 @@
       "dependencies": {
         "@dyffr/contracts": "1.0.0",
       },
+    },
+    "packages/dyffr-contracts": {
+      "name": "@dyffr/contracts",
+      "version": "1.0.0",
     },
     "packages/engine": {
       "name": "@capcli/engine",
@@ -87,6 +91,7 @@
       "name": "@capcli/sdk",
       "version": "1.0.0",
       "dependencies": {
+        "@capcli/contracts": "workspace:*",
         "@capcli/protocol": "workspace:*",
       },
     },
@@ -127,6 +132,8 @@
 
     "@capcli/cli": ["@capcli/cli@workspace:packages/cli"],
 
+    "@capcli/contracts": ["@capcli/contracts@workspace:packages/contracts"],
+
     "@capcli/engine": ["@capcli/engine@workspace:packages/engine"],
 
     "@capcli/governance": ["@capcli/governance@workspace:packages/governance"],
@@ -141,7 +148,7 @@
 
     "@dyffr/codec": ["@dyffr/codec@workspace:packages/codec"],
 
-    "@dyffr/contracts": ["@dyffr/contracts@workspace:packages/contracts"],
+    "@dyffr/contracts": ["@dyffr/contracts@workspace:packages/dyffr-contracts"],
 
     "@dyffr/mcp": ["@dyffr/mcp@workspace:packages/mcp"],
 

@@ -26,8 +26,6 @@ export {
   grantPermit,
   inspectPermit,
   listPermits,
-  penalizePermit,
-  recordAndCountDenials,
   resolveVaultSecrets,
   revokePermit,
 } from "./permit.wire";
@@ -46,20 +44,17 @@ export {
   assertEnvMatch,
   commitCutoverAtomic,
   compressBundleCells,
-  countAffectedCells,
   hydrateBundleArtifacts,
-  insertPendingApply,
-  listPendingApplies,
   initRuntimeMeta,
   openEngineStore,
   readActiveBundle,
   readAppliedBundle,
+  readInstanceConfig,
   readPendingUpcastCells,
   readPendingUpcastSignals,
   readRuntimeMeta,
   reconcileCellIndexes,
   repairQuarantinedCell,
-  updatePendingApplyStatus,
 } from "./store.wire";
 export { executeViewQuery } from "./view.wire";
 export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire";

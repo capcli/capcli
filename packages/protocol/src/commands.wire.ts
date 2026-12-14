@@ -1,19 +1,10 @@
-import type { CapcliVerb, CliCommandSpec, CliFlagSpec, DataSubcommand, PermitSubcommand } from "./contracts.types";
+import type { CapcliLifecycleVerb, CliCommandSpec, CliFlagSpec, DataSubcommand, PermitSubcommand } from "./protocol.types";
 
 export const BANNED_FLAGS: readonly string[] = ["--force", "--override-budget", "--force-prod", "--verbose"];
 
-export const AXIS_FLAGS: readonly string[] = [
-  "--since",
-  "--have",
-  "--repair",
-  "--fields",
-  "--budget",
-  "--after",
-  "--format",
-  "--if-state",
-];
+export const AXIS_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
 
-export const LIFECYCLE_VERBS: readonly CapcliVerb[] = ["init", "up", "down"];
+export const LIFECYCLE_VERBS: readonly CapcliLifecycleVerb[] = ["init", "up", "down"];
 
 export const PERMIT_SUBCOMMANDS: Readonly<Record<string, PermitSubcommand>> = {
   list: "list",
@@ -41,8 +32,18 @@ const f = (
   kind: CliFlagSpec["kind"],
   verbs: CliFlagSpec["verbs"],
   description: string,
-  extra?: { readonly headerKey?: string; readonly scaffoldKind?: CliFlagSpec["scaffoldKind"] },
-): CliFlagSpec => ({ cliFlag, wireKey, optionKey, kind, verbs, description, headerKey: extra?.headerKey, scaffoldKind: extra?.scaffoldKind });
+  extra?: { readonly headerKey?: string; readonly scaffoldKind?: CliFlagSpec["scaffoldKind"]; readonly enumValues?: readonly string[] },
+): CliFlagSpec => ({
+  cliFlag,
+  wireKey,
+  optionKey,
+  kind,
+  verbs,
+  description,
+  headerKey: extra?.headerKey,
+  scaffoldKind: extra?.scaffoldKind,
+  enumValues: extra?.enumValues,
+});
 
 export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--permit", "permit", "permit", "string", "universal", "permit token"),
@@ -53,7 +54,7 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--out", "out", "out", "string", "universal", "output file", { headerKey: "x-capcli-out" }),
   f("--dry-run", "dry_run", "dryRun", "boolean", "universal", "dry run", { headerKey: "x-capcli-dry_run" }),
   f("--confirm", "confirm", "confirm", "boolean", "universal", "confirm mutation", { headerKey: "x-capcli-confirm" }),
-  f("--env", "env", "env", "string", "universal", "runtime environment", { headerKey: "x-capcli-env" }),
+  f("--env", "env", "env", "string", "universal", "runtime environment", { headerKey: "x-capcli-env", enumValues: ["dev", "sim", "prod"] }),
   f("--quiet", "quiet", "quiet", "boolean", "universal", "suppress output", { headerKey: "x-capcli-quiet" }),
   f("--no-color", "no_color", "noColor", "boolean", "universal", "disable ANSI color", { headerKey: "x-capcli-no_color" }),
   f("--help", "help", "help", "boolean", "universal", "show help"),
@@ -83,35 +84,45 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--stage", "stage", "stageOnly", "boolean", ["apply"], "stage dry-run"),
   f("--approve", "approve", "approveId", "string", ["apply"], "approval id"),
   f("--reject", "reject", "rejectId", "string", ["apply"], "reject id"),
-  f("--target", "target", "target", "string", ["emit", "permit", "verify", "apply", "init"], "explicit target"),
+  f("--target", "target", "target", "string", ["emit", "init"], "explicit target"),
   f("--expected-epoch", "expected_epoch", "expectedEpoch", "number", ["emit"], "epoch guard"),
   f("--dedup-key", "dedup_key", "dedupKey", "string", ["emit"], "idempotency key"),
   f("--wait", "wait", "wait", "boolean", ["emit"], "wait for settle"),
   f("--replay-dlq", "replay_dlq", "replayDlq", "string", ["emit"], "dlq signal id"),
-  f("--principal", "principal", "principal", "string", ["permit"], "principal class"),
-  f("--taint", "taint", "taint", "string", ["permit"], "taint class"),
+  f("--principal", "principal", "principal", "string", ["permit"], "principal class", { enumValues: ["human", "agent", "service"] }),
+  f("--taint", "taint", "taint", "string", ["permit"], "taint class", { enumValues: ["clean", "untrusted"] }),
   f("--rights", "rights", "rights", "string_list", ["permit"], "comma-separated rights"),
   f("--budget", "turn_budget", "turnBudget", "number", ["permit"], "turn budget"),
   f("--webhook-resource", "webhook_resource", "webhookResource", "string", ["permit"], "webhook resource"),
   f("--note", "note", "note", "string", ["permit"], "approval note"),
   f("--mime", "mime", "mime", "string", ["data"], "blob mime"),
   f("--drop-poison", "drop_poison", "dropPoison", "boolean", ["data"], "drop poisoned signal"),
-  f("--resolution", "resolution", "resolution", "string", ["data"], "reconcile resolution"),
+  f("--resolution", "resolution", "resolution", "string", ["data"], "reconcile resolution", { enumValues: ["ok", "fail"] }),
   f("--payload-json", "payload_json", "payloadJson", "string", ["data"], "reconcile payload"),
   f("--recovery", "recovery", "recovery", "boolean", ["up"], "recovery readonly mode"),
   f("--webhook-addr", "webhook_addr", "webhookAddr", "string", ["up"], "webhook bind address"),
   f("--rpc-addr", "rpc_addr", "rpcAddr", "string", ["up"], "rpc bind address"),
 ];
 
-export const UNIVERSAL_FLAGS: readonly string[] = CLI_FLAG_SPECS.filter((s) => s.verbs === "universal").map((s) => s.cliFlag);
-
 export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = [
-  { verb: "init", kind: "lifecycle", description: "initialize workspace or scaffold", positionalKeys: ["target", "arg", "name"], requiredWireKeys: [] },
+  {
+    verb: "init",
+    kind: "lifecycle",
+    description: "initialize workspace or scaffold",
+    positionalKeys: ["target", "arg", "name"],
+    requiredWireKeys: [],
+  },
   { verb: "up", kind: "lifecycle", description: "start daemon runtime", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
   { verb: "down", kind: "lifecycle", description: "stop daemon runtime", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
-  { verb: "mcp", kind: "query", description: "serve MCP transport", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
+  { verb: "mcp", kind: "mcp", description: "serve MCP transport", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
   { verb: "query", kind: "query", description: "query a registered view", positionalKeys: ["view", "params"], requiredWireKeys: ["view"] },
-  { verb: "inspect", kind: "query", description: "inspect a target or diagnostic view", positionalKeys: ["target", "arg"], requiredWireKeys: ["target"] },
+  {
+    verb: "inspect",
+    kind: "query",
+    description: "inspect a target or diagnostic view",
+    positionalKeys: ["target", "arg"],
+    requiredWireKeys: ["target"],
+  },
   { verb: "emit", kind: "mutate", description: "emit a signal to a target", positionalKeys: ["target", "payload"], requiredWireKeys: [] },
   { verb: "status", kind: "query", description: "read principal status", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
   { verb: "verify", kind: "query", description: "verify worktree bundle", positionalKeys: ["target", "arg"], requiredWireKeys: [] },

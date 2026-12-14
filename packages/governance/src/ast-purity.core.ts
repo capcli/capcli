@@ -1,4 +1,4 @@
-import { type CellManifest, type Diagnostic, UnimplementedError } from "@capcli/contracts";
+import { type CellManifest, type Diagnostic, UnimplementedError } from "@capcli/protocol";
 
 export function checkCellAstPurityCore(_filePath: string, _sourceText: string, _sliceCell?: string): readonly Diagnostic[] {
   throw new UnimplementedError("governance.checkAstPurity");

@@ -1,12 +1,12 @@
 import {
+  DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
-  FROZEN_LIMITS,
   type ResourceSpec,
   type SchemaNode,
   type WebhookIngressInput,
   type WebhookIngressResult,
   type WebhookServerHandle,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 import { admitSignal } from "./dispatch.wire";
 import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, utf8ByteLengthAdapter } from "./fs-vault.adapter";
 import { startBunWebhookServerAdapter } from "./http.adapter";
@@ -28,9 +28,10 @@ export function handleWebhookIngress(
   secrets: readonly string[],
   targetSchema: SchemaNode,
   requireClean: boolean,
+  maxWebhookBytes: number = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
 ): WebhookIngressResult {
   if (resource.webhook === undefined) return { httpStatus: 400 };
-  if (utf8ByteLengthAdapter(input.rawBody) > FROZEN_LIMITS.MAX_WEBHOOK_PAYLOAD_BYTES) return { httpStatus: 413 };
+  if (utf8ByteLengthAdapter(input.rawBody) > maxWebhookBytes) return { httpStatus: 413 };
   const permit = readWebhookPermitAdapter(store, resource.id);
   if (permit === null || permit.revoked_at !== null) return { httpStatus: 401 };
   const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
@@ -66,6 +67,7 @@ export function startWebhookServer(
   store: EngineStoreHandle,
   addr: string,
   entries: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[],
+  maxWebhookBytes: number = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
   return startBunWebhookServerAdapter(
@@ -75,7 +77,15 @@ export function startWebhookServer(
       if (found?.resource.webhook === undefined) return { httpStatus: 400 };
       const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
       const secrets = Object.values(resolveVaultSecretsAdapter(refs));
-      return handleWebhookIngress(store, found.resource, { ...input, nowMs: nowMsAdapter() }, secrets, found.targetSchema, found.requireClean);
+      return handleWebhookIngress(
+        store,
+        found.resource,
+        { ...input, nowMs: nowMsAdapter() },
+        secrets,
+        found.targetSchema,
+        found.requireClean,
+        maxWebhookBytes,
+      );
     },
     () => renderPrometheusMetrics(store),
   );

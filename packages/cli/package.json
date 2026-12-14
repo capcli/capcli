@@ -4,7 +4,7 @@
   "type": "module",
   "files": ["dist", "assets"],
   "dependencies": {
-    "@capcli/contracts": "workspace:*",
+    "@capcli/protocol": "workspace:*",
     "@capcli/engine": "workspace:*",
     "@capcli/governance": "workspace:*",
     "@capcli/sdk": "workspace:*",

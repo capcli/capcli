@@ -8,7 +8,7 @@ import {
   type StagedBundleArtifact,
   UnimplementedError,
   type VaultRef,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 
 export function normalizeArchivePathsCore(_archive: SourceArchive): SourceArchive {
   throw new UnimplementedError("governance.normalizeArchivePaths");

@@ -1,13 +1,12 @@
 import type {
   AuthenticatedPermit,
-  DiagnosticCode,
   EngineStoreHandle,
   PermitAuthContext,
   PermitGrantInput,
   PermitGrantResult,
   PermitSummary,
   VaultRef,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 import { sha256Hex } from "@capcli/sdk";
 import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { assertActivePermitCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
@@ -15,16 +14,14 @@ import {
   insertPermitAdapter,
   inspectPermitAdapter,
   listPermitsAdapter,
-  penalizePermitAdapter,
   readPermitByHashAdapter,
-  recordAndCountDenialsAdapter,
   revokePermitAdapter,
 } from "./sqlite-store.adapter";
 
-export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthContext): AuthenticatedPermit {
+export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthContext, nowMs: number = nowMsAdapter()): AuthenticatedPermit {
   const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256Hex(ctx.bearerToken) : "";
   const row = hash.length > 0 ? readPermitByHashAdapter(store, hash) : null;
-  return assertActivePermitCore(row, ctx, nowMsAdapter());
+  return assertActivePermitCore(row, ctx, nowMs);
 }
 
 export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): PermitGrantResult {
@@ -42,20 +39,6 @@ export function listPermits(store: EngineStoreHandle, scopeKey?: string): readon
 
 export function inspectPermit(store: EngineStoreHandle, permitId: string): PermitSummary | null {
   return inspectPermitAdapter(store, permitId);
-}
-
-export function penalizePermit(store: EngineStoreHandle, permitId: string, penaltyUnits: number, pausedUntil: number | null): void {
-  penalizePermitAdapter(store, permitId, penaltyUnits, pausedUntil);
-}
-
-export function recordAndCountDenials(
-  store: EngineStoreHandle,
-  permitId: string,
-  target: string,
-  errorCode: DiagnosticCode,
-  nowMs: number,
-): number {
-  return recordAndCountDenialsAdapter(store, permitId, target, errorCode, nowMs);
 }
 
 export function authorizeRight(grantedRights: readonly string[], requiredRight: string): boolean {

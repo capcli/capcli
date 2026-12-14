@@ -1,19 +1,13 @@
+import { admitSignal, putBlob, readActiveBundle, replayDlqSignal, waitCorrSettled } from "@capcli/engine";
+import { parseRegistryJson } from "@capcli/governance";
 import {
+  DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type RegistryJson,
   type SchemaNode,
   createCapcliError,
-} from "@capcli/contracts";
-import {
-  admitSignal,
-  assertEnvMatch,
-  putBlob,
-  readActiveBundle,
-  replayDlqSignal,
-  waitCorrSettled,
-} from "@capcli/engine";
-import { parseRegistryJson } from "@capcli/governance";
+} from "@capcli/protocol";
 import { resolveClientPayloadInput } from "./archive.wire";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
 import { parseSystemBlobPolicyCore } from "./scaffold.core";
@@ -82,21 +76,13 @@ export async function runEmitVerb(
   ctx: SurfaceContext,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  if (opts.env !== undefined) assertEnvMatch(store, opts.env);
   if (opts.replayDlq !== undefined) return runReplayDlq(store, opts);
   const auth = resolveRequestPermit(store, ctx, opts);
   assertAgentIntent(auth, opts);
   const scopeKey = opts.scopeKey ?? auth.scope_key;
   const blobPolicy = parseSystemBlobPolicyCore(readOptionalTextFileAdapter(`${ctx.workspaceDir}/system.manifest`));
   const payload = resolveClientPayloadInput(rawPayload, ctx.workspaceDir, (bytes) =>
-    putBlob(
-      store,
-      scopeKey,
-      bytes,
-      "application/octet-stream",
-      blobPolicy.allowedMime,
-      blobPolicy.maxUploadBytes,
-    ),
+    putBlob(store, scopeKey, bytes, "application/octet-stream", blobPolicy.allowedMime, blobPolicy.maxUploadBytes),
   );
   const precondition = opts.expectedEpoch !== undefined ? { expected_epoch: opts.expectedEpoch } : undefined;
   const targetSpec = resolveActiveEmitTargetSpec(store, target, opts);
@@ -114,7 +100,7 @@ export async function runEmitVerb(
     precondition,
     auditMetaJson: opts.intent,
   });
-  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, FROZEN_LIMITS.TIMEOUT_MS) : undefined;
+  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, DEFAULT_SYSTEM_LIMITS.timeout_ms) : undefined;
   const data =
     waitStatus !== undefined
       ? { signal_id: emitted.signal_id, corr_id: emitted.corr_id, wait_status: waitStatus }

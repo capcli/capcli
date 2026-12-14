@@ -1,4 +1,4 @@
-import type { RegistryJson } from "@capcli/contracts";
+import type { RegistryJson } from "@capcli/protocol";
 
 const WIRE_LINES: readonly string[] = [
   "# capcli SKILL.md",

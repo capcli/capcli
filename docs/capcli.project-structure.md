@@ -20,8 +20,9 @@ capcli/
 │   ├── capcli.architecture.md     # Canonical v1.0 runtime & primitive spec
 │   ├── capcli.demo.md             # Reference E2E escrow workspace & 10-verb walkthrough
 │   └── capcli.project-structure.md # This document
-├── packages/                      # Bun workspaces (build order: protocol -> sdk -> engine -> governance -> cli)
+├── packages/                      # Bun workspaces (build order: protocol -> contracts -> sdk -> engine -> governance -> cli)
 │   ├── protocol/                  # @capcli/protocol
+│   ├── contracts/                 # @capcli/contracts (Eden surface only)
 │   ├── sdk/                       # @capcli/sdk
 │   ├── engine/                    # @capcli/engine
 │   ├── governance/                # @capcli/governance

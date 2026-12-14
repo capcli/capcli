@@ -1,4 +1,4 @@
-import type { CellManifest, Diagnostic } from "@capcli/contracts";
+import type { CellManifest, Diagnostic } from "@capcli/protocol";
 import ts from "typescript";
 import {
   checkCellAstPurityCore,

@@ -1,11 +1,13 @@
-import type { RegistryViewEntry } from "@capcli/contracts";
+import type { RegistryViewEntry } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/sdk";
 import { bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
 import {
   type CryptoProvider,
+  type EntityRecord,
   type FieldsRegistry,
   type JsonObject,
   type ParsedToken,
+  type ViewSig,
   ViewSigError,
   isJsonObject,
   parseJsonValue,
@@ -15,7 +17,6 @@ import { assertScopeCompatible, assertVisible, createFieldsRegistry, parseToken 
 import type {
   CachedBaselineRecord,
   DyffrHmacConfig,
-  FramePrev,
   SurfaceSyncDbConfig,
   SyncDbHandle,
   SyncFrameResult,
@@ -24,6 +25,14 @@ import type {
   SyncScopeMeta,
   SyncViewOptions,
 } from "./dyffr.types";
+
+interface FramePrev {
+  readonly state: string;
+  readonly cas: string;
+  readonly entities: readonly EntityRecord[];
+  readonly viewSig: ViewSig | null;
+  readonly fieldsRegistry: FieldsRegistry;
+}
 import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter, sha256TextAdapter } from "./sqlite.adapter";
 import { readEnvVarAdapter } from "./stdio.adapter";
 import {
@@ -123,15 +132,7 @@ function buildPrevInput(
 
 export async function runSyncReadCycle(input: SyncReadCycleInput, entry: RegistryViewEntry): Promise<SyncReadCycleResult> {
   const meta = buildSyncScopeMeta(entry, input.viewId, input.principal, input.scopeKey, input.crypto);
-  const snapshot = executeWorkspaceView(
-    input.store,
-    input.stateDir,
-    input.viewId,
-    input.scopeKey,
-    input.params,
-    entry,
-    input.view.after,
-  );
+  const snapshot = executeWorkspaceView(input.store, input.stateDir, input.viewId, input.scopeKey, input.params, entry, input.view.after);
   const currState = meta.codec.hashState(1, snapshot.items);
   const cas = String(snapshot.readEpoch);
   const registry = createFieldsRegistry();

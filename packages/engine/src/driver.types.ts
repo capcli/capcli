@@ -7,7 +7,7 @@ import type {
   Taint,
   TransitionPair,
   ViewFenceSpec,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 import type { IoOutboxRow } from "./store.types";
 
 export interface BootPragmaSnapshot {

@@ -4,7 +4,7 @@ import {
   type TurnOutputEnvelope,
   type UpcastInputEnvelope,
   type UpcastOutputEnvelope,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 import { canonicalizeEnvelope, parseJcs } from "@capcli/sdk";
 import { assertNoVaultLeakCore } from "./privacy.core";
 import { spawnBunWorkerAdapter } from "./worker.adapter";

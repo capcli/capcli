@@ -1,4 +1,4 @@
-import { type DefaultViewId, type JcsObject, type RegistryViewEntry, UnimplementedError } from "@capcli/contracts";
+import { type DefaultViewId, type JcsObject, type RegistryViewEntry, UnimplementedError } from "@capcli/protocol";
 
 export function isDefaultViewIdCore(_viewId: string): _viewId is DefaultViewId {
   throw new UnimplementedError("surface.isDefaultView");

@@ -1,6 +1,6 @@
-import { UnimplementedError, createCapcliError } from "@capcli/contracts";
 import { grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
+import { UnimplementedError, createCapcliError } from "@capcli/protocol";
 import { resolveStateDirCore } from "./dyffr.core";
 import { materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import {
@@ -85,8 +85,9 @@ async function runInitWorkspaceVerb(workspaceDir: string, options: VerbCommandOp
   }
 }
 
-function initScaffoldKind(positional: readonly string[]): "cell" | "view" | "scenario" {
-  return positional[1] === "view" || positional[1] === "scenario" ? positional[1] : "cell";
+function initScaffoldKind(positional: readonly string[], opts: VerbCommandOptions): "cell" | "view" | "scenario" {
+  if (positional[1] === "view" || positional[1] === "scenario") return positional[1];
+  return opts.toKind === "scenario" ? "scenario" : "cell";
 }
 
 export async function runInitVerb(
@@ -95,7 +96,7 @@ export async function runInitVerb(
   positional: readonly string[] = [],
 ): Promise<VerbResult> {
   if (positional[0] === "scaffold" && options.fromCorr === undefined) {
-    return runInitScaffoldVerb(workspaceDir, initScaffoldKind(positional), positional[2] ?? "draft");
+    return runInitScaffoldVerb(workspaceDir, initScaffoldKind(positional, options), positional[2] ?? "draft");
   }
   if (options.openapi !== undefined)
     return runInitResourceVerb(workspaceDir, positional[1] ?? options.target ?? "api", options.openapi, options);
@@ -103,19 +104,20 @@ export async function runInitVerb(
   if (options.fromCorr !== undefined) return runInitFromCorrVerb(options.fromCorr, options);
   if (options.sliceCell !== undefined) return runInitWorktreeVerb(workspaceDir, options.sliceCell);
   if (options.refreshSurface) {
-    writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore(true));
+    const tsconfig = renderWorktreeTsconfigCore(true);
+    writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, tsconfig);
     writeTextFileAdapter(`${workspaceDir}/SKILL.md`, renderSkillMdCore(null));
     return {
       verb: "init",
       stateModified: true,
-      data: { tsconfig: renderWorktreeTsconfigCore(true), slice: null },
+      data: { tsconfig, slice: null },
       nextCommand: "capcli status",
     };
   }
   return runInitWorkspaceVerb(workspaceDir, options);
 }
 
-export function runInitScaffoldVerb(workspaceDir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult {
+function runInitScaffoldVerb(workspaceDir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult {
   const safeName = assertSafeViewIdCore(name);
   const content = renderScaffoldTargetCore(kind, safeName);
   const relPath = `${kind}s/${safeName}.${kind === "view" ? "sql" : "ts"}`;

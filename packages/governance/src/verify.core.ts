@@ -12,7 +12,7 @@ import {
   type VerifyReport,
   type VerifyStageResult,
   type ViewDefinition,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 
 export function buildFixturePrefetchedViewsCore(
   _prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,

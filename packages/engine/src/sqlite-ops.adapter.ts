@@ -17,7 +17,7 @@ import {
   type TurnOutputEnvelope,
   UnimplementedError,
   type WaitStatus,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 import type { AdmissionContext, ClaimedTurnContext, IoOutboxQuotaRecord, ReadonlyViewRows } from "./driver.types";
 import type { SignalRow } from "./store.types";
 

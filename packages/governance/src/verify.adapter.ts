@@ -1,4 +1,4 @@
-import { type SourceArchive, type StagedBundleArtifact, UnimplementedError } from "@capcli/contracts";
+import { type SourceArchive, type StagedBundleArtifact, UnimplementedError } from "@capcli/protocol";
 import type { ExtractedBundleArtifacts } from "./verify.types";
 
 export function nowMsGovAdapter(): number {
@@ -29,6 +29,14 @@ export function readStagedBundleDirAdapter(_bundlesDir: string, _bundleSha: stri
   throw new UnimplementedError("governance.readStagedBundleDir");
 }
 
-export function writeWorktreeContractsDtsAdapter(_worktreeDir: string, _contractsDts: string): void {
-  throw new UnimplementedError("governance.writeWorktreeContractsDts");
+export function writeContractsDtsAdapter(_destFile: string, _contractsDts: string): void {
+  throw new UnimplementedError("governance.writeContractsDts");
+}
+
+export function promotePublicSdkContractsAdapter(_bundlesDir: string, _contractsDts: string): void {
+  throw new UnimplementedError("governance.promotePublicSdkContracts");
+}
+
+export function cloneSnapshotFileAdapter(_srcPath: string, _destDir: string, _label: string): string {
+  throw new UnimplementedError("governance.cloneSnapshotFile");
 }

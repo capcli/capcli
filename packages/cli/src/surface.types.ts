@@ -7,20 +7,17 @@ import type {
   JcsObject,
   OutputFormat,
   Principal,
-  RegistryViewColumn,
   RuntimeEnv,
   ScaffoldTargetKind,
   Taint,
-} from "@capcli/contracts";
-import type { TransportFramePayload } from "@dyffr/contracts";
+} from "@capcli/protocol";
+import type { AxisFlags, JsonValue, TransportFramePayload } from "@dyffr/contracts";
 
 export interface VerbResult {
   readonly verb: CapcliVerb;
   readonly stateModified: boolean;
   readonly data: JcsObject;
   readonly entities?: readonly JcsObject[] | undefined;
-  readonly keyField?: string | undefined;
-  readonly viewColumns?: readonly RegistryViewColumn[] | undefined;
   readonly readEpoch?: number | undefined;
   readonly bundleSha?: string | undefined;
   readonly syncFrame?: TransportFramePayload | undefined;
@@ -97,7 +94,8 @@ export interface ExtractedShellArgs {
   readonly headers: Readonly<Record<string, string>>;
   readonly verb: CapcliVerb;
   readonly positional: readonly string[];
-  readonly options: VerbCommandOptions;
+  readonly wireArgs: Readonly<Record<string, JsonValue | undefined>>;
+  readonly syncFlags: AxisFlags;
 }
 
 export interface RpcFrame {

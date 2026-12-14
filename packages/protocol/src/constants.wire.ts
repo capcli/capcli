@@ -102,18 +102,11 @@ export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [Diagnost
 };
 
 export const FROZEN_LIMITS = {
-  TIMEOUT_MS: 10_000,
-  LEASE_TTL_MS: 30_000,
-  MAX_ATTEMPTS: 3,
-  MAX_PREFETCH_BYTES: 1_048_576,
-  MAX_CALL_EGRESS_BYTES: 5_242_880,
   MAX_UPCAST_EGRESS_BYTES: 1_048_576,
-  MAX_UPLOAD_BYTES: 10_485_760,
   MAX_RPC_BYTES: 16_777_216,
   RPC_TIMEOUT_MS: 30_000,
   BLOB_GC_GRACE_MS: 300_000,
   TOMBSTONE_GRACE_MS: 86_400_000,
-  DEDUP_TTL_MS: 604_800_000,
   TXN_CEILING_MS: 50,
   WAL_CHECKPOINT_TARGET_BYTES: 104_857_600,
   DLQ_MAX_ITEMS: 1_000,
@@ -124,12 +117,8 @@ export const FROZEN_LIMITS = {
   MAX_LIB_FILE_LOC: 300,
   MAX_LIB_TOTAL_LOC: 1_500,
   MAX_CELL_RIGHTS: 12,
-  MAX_INDEXES: 8,
-  MAX_WEBHOOK_PAYLOAD_BYTES: 1_048_576,
-  MAX_JOURNAL_HOT_DAYS: 30,
   MAX_OPENAPI_OPS: 20,
   MAX_VIEW_ROWS: 200,
-  MAX_PENDING_APPLIES: 3,
   DEFAULT_WORKERS: 8,
   MIN_WORKERS: 2,
   THRASH_CUTOFF: 5,
@@ -156,20 +145,20 @@ export const TOKEN_CAGE = {
 } as const;
 
 export const DEFAULT_SYSTEM_LIMITS: SystemLimits = {
-  timeout_ms: FROZEN_LIMITS.TIMEOUT_MS,
-  lease_ttl_ms: FROZEN_LIMITS.LEASE_TTL_MS,
-  max_attempts: FROZEN_LIMITS.MAX_ATTEMPTS,
-  max_prefetch_bytes: FROZEN_LIMITS.MAX_PREFETCH_BYTES,
-  max_call_egress_bytes: FROZEN_LIMITS.MAX_CALL_EGRESS_BYTES,
-  max_indexes: FROZEN_LIMITS.MAX_INDEXES,
-  max_webhook_payload_bytes: FROZEN_LIMITS.MAX_WEBHOOK_PAYLOAD_BYTES,
-  dedup_ttl_ms: FROZEN_LIMITS.DEDUP_TTL_MS,
-  max_pending_applies: FROZEN_LIMITS.MAX_PENDING_APPLIES,
-  max_journal_hot_days: FROZEN_LIMITS.MAX_JOURNAL_HOT_DAYS,
+  timeout_ms: 10_000,
+  lease_ttl_ms: 30_000,
+  max_attempts: 3,
+  max_prefetch_bytes: 1_048_576,
+  max_call_egress_bytes: 5_242_880,
+  max_indexes: 8,
+  max_webhook_payload_bytes: 1_048_576,
+  dedup_ttl_ms: 604_800_000,
+  max_pending_applies: 3,
+  max_journal_hot_days: 30,
 };
 
 export const DEFAULT_SYSTEM_BLOBS: SystemBlobConfig = {
-  max_upload_bytes: FROZEN_LIMITS.MAX_UPLOAD_BYTES,
+  max_upload_bytes: 10_485_760,
   allowed_mime: ["application/pdf", "application/json"],
   strict_blob_isolation: true,
 };

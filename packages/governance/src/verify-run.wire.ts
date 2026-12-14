@@ -1,3 +1,4 @@
+import { createBackupSnapshot, openEngineStore } from "@capcli/engine";
 import {
   CapcliDomainError,
   type EngineStoreHandle,
@@ -8,8 +9,7 @@ import {
   type VerifyReport,
   type VerifyStageResult,
   createCapcliError,
-} from "@capcli/contracts";
-import { createBackupSnapshot, openEngineStore } from "@capcli/engine";
+} from "@capcli/protocol";
 import { buildBundleMetadata, stageArchiveToDir } from "./bundle.wire";
 import { validateResourceSpecCore } from "./openapi.core";
 import {
@@ -17,11 +17,11 @@ import {
   extractStagedArtifactsAdapter,
   materializeBundleDirAdapter,
   nowMsGovAdapter,
-  writeWorktreeContractsDtsAdapter,
+  writeContractsDtsAdapter,
 } from "./verify.adapter";
 import { assembleVerifyReportCore } from "./verify.core";
 import type { ExtractedBundleArtifacts } from "./verify.types";
-import { runCompileStage, runDeterminismStage, runSnapshotAndTailStages, runViewsStage } from "./verify.wire";
+import { proveWorkspaceViews, runCompileStage, runDeterminismStage, runSnapshotAndTailStages, runViewsIsolationStage } from "./verify.wire";
 
 function runResourcesStage(artifacts: ExtractedBundleArtifacts): VerifyStageResult {
   const start = nowMsGovAdapter();
@@ -40,46 +40,47 @@ async function executeFullVerify(
   staged: StagedBundleArtifact,
   artifacts: ExtractedBundleArtifacts,
   compileStage: VerifyStageResult,
+  provenViews: Readonly<Record<string, RegistryViewEntry>>,
+  viewProofStage: VerifyStageResult,
   inferredRights: Readonly<Record<string, readonly string[]>> | undefined,
 ): Promise<VerifyReport> {
   const detStage = await runDeterminismStage(stagingDir, artifacts);
   const resStage = runResourcesStage(artifacts);
   const snap = createBackupSnapshot(store, stagingDir);
   const snapStore = openEngineStore(snap.filePath);
-  let viewStage: VerifyStageResult;
   try {
-    viewStage = runViewsStage(snapStore, artifacts);
+    const viewStage = runViewsIsolationStage(snapStore, provenViews, viewProofStage, artifacts);
+    const tailStages = await runSnapshotAndTailStages(store, snapStore, stagingDir, snap.filePath, staged, artifacts);
+    return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
   } finally {
     snapStore.close();
   }
-  const tailStages = await runSnapshotAndTailStages(store, stagingDir, snap.filePath, staged, artifacts);
-  return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
 }
 
 export async function verifySystemArchive(store: EngineStoreHandle, archive: SourceArchive, options: VerifyOptions): Promise<VerifyReport> {
   const stagingDir = stageArchiveToDir(archive);
   try {
     const artifacts = extractStagedArtifactsAdapter(stagingDir, options.sliceCell);
-    const compiled = runCompileStage(stagingDir, artifacts, options);
-    const viewEntries: Record<string, RegistryViewEntry> = {};
-    for (const [viewId, viewSpec] of Object.entries(artifacts.views)) viewEntries[viewId] = viewSpec.entry;
+    const { provenViews, stage: viewProofStage } = proveWorkspaceViews(artifacts);
     const staged = buildBundleMetadata(
       archive,
       stagingDir,
       artifacts.registryCells,
-      viewEntries,
+      provenViews,
       artifacts.resources,
       artifacts.cellJsFiles,
       artifacts.vaultRefs,
     );
+    writeContractsDtsAdapter(`${stagingDir}/.capcli/worktree/contracts.d.ts`, staged.contracts_dts);
+    const compiled = runCompileStage(stagingDir, artifacts, options);
     const inferred = options.inferRights ? compiled.inferredRights : undefined;
     if (!compiled.stage.ok) return assembleVerifyReportCore(staged, [compiled.stage], inferred);
     if (options.contractsOnly) {
-      if (options.worktreeDir !== undefined) writeWorktreeContractsDtsAdapter(options.worktreeDir, staged.contracts_dts);
+      if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, staged.contracts_dts);
       return assembleVerifyReportCore(staged, [compiled.stage], inferred);
     }
-    if (options.fast) return assembleVerifyReportCore(staged, [compiled.stage, runViewsStage(null, artifacts)], inferred);
-    const report = await executeFullVerify(store, stagingDir, staged, artifacts, compiled.stage, inferred);
+    if (options.fast) return assembleVerifyReportCore(staged, [compiled.stage, viewProofStage], inferred);
+    const report = await executeFullVerify(store, stagingDir, staged, artifacts, compiled.stage, provenViews, viewProofStage, inferred);
     if (report.ok && options.bundlesDir !== undefined) materializeBundleDirAdapter(options.bundlesDir, staged);
     return report;
   } finally {

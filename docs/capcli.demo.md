@@ -121,6 +121,10 @@ escrow-system/
     "noEmit": true,
     "skipLibCheck": true,
     "paths": {
+      "@capcli/protocol": [
+        "./.capcli/worktree/protocol/index.ts",
+        "./.capcli/public/protocol/index.ts"
+      ],
       "@capcli/sdk": [
         "./.capcli/worktree/sdk/index.ts",
         "./.capcli/public/sdk/index.ts"
@@ -1246,42 +1250,40 @@ export default scenario('escrow_lifecycle_full')
 ### `.capcli/public/sdk/contracts.d.ts` (Generated Eden Type Surface)
 
 ```ts
-declare module '@capcli/contracts' {
-  export interface CellMessages {
-    'buyer_profile.upsert': { account_id: string; blocked: boolean; manual_review: boolean; tier: 'standard' | 'vip' };
-    'ledger.reserve': { order_id: string; amount_cents: number };
-    'ledger.commit': { order_id: string; settled_cents: number };
-    'ledger.release': { order_id: string };
-    'risk_policy.configure': { high_value_cents: number; freeze_captures: boolean };
-    'risk_policy.reset': Record<string, never>;
-    'escrow_order.ledger_reserved': { hold_id: string; ok: boolean };
-    'escrow_order.stripe_webhook_captured': { order_id: string; psp_intent_id: string; captured_cents: number; webhook_ts: number };
-    'escrow_order.stripe_refunded': { ok: boolean; data?: { id: string; status: string }; error_code?: string; http_status?: number };
-  }
-  export interface TopicMessages {
-    'topic.escrow_event': { account_id: string; kind: string; gate_id?: string };
-    'topic.fraud_flagged': Record<string, never>;
-  }
-  export interface IoOperations {
-    stripe: {
-      create_intent: { req: { amount: number; currency: 'USD' }; res: { id: string; client_secret: string } };
-      capture: { req: { id: string; amount_to_capture: number }; res: { id: string; status: string } };
-      refund: { req: { payment_intent: string }; res: { id: string; status: string } };
-    };
-    slack: {
-      post_message: { req: { channel: string; text: string }; res: { ok: boolean; ts?: string } };
-    };
-  }
-  export interface Views {
-    buyer_risk_profile: {
-      params: { account_id?: string; cursor?: string | null; limit?: number };
-      row: { account_id: string; blocked: number; manual_review: number; tier: string; row_epoch: number };
-    };
-    escrow_queue: {
-      params: { status_filter?: string; cursor_priority?: number | null; cursor?: string | null; limit?: number };
-      row: { order_id: string; risk_rank: number; status: string; buyer_account_id: string; gross_cents: number; row_epoch: number };
-    };
-  }
+export interface CellMessages {
+  'buyer_profile.upsert': { account_id: string; blocked: boolean; manual_review: boolean; tier: 'standard' | 'vip' };
+  'ledger.reserve': { order_id: string; amount_cents: number };
+  'ledger.commit': { order_id: string; settled_cents: number };
+  'ledger.release': { order_id: string };
+  'risk_policy.configure': { high_value_cents: number; freeze_captures: boolean };
+  'risk_policy.reset': Record<string, never>;
+  'escrow_order.ledger_reserved': { hold_id: string; ok: boolean };
+  'escrow_order.stripe_webhook_captured': { order_id: string; psp_intent_id: string; captured_cents: number; webhook_ts: number };
+  'escrow_order.stripe_refunded': { ok: boolean; data?: { id: string; status: string }; error_code?: string; http_status?: number };
+}
+export interface TopicMessages {
+  'topic.escrow_event': { account_id: string; kind: string; gate_id?: string };
+  'topic.fraud_flagged': Record<string, never>;
+}
+export interface IoOperations {
+  stripe: {
+    create_intent: { req: { amount: number; currency: 'USD' }; res: { id: string; client_secret: string } };
+    capture: { req: { id: string; amount_to_capture: number }; res: { id: string; status: string } };
+    refund: { req: { payment_intent: string }; res: { id: string; status: string } };
+  };
+  slack: {
+    post_message: { req: { channel: string; text: string }; res: { ok: boolean; ts?: string } };
+  };
+}
+export interface Views {
+  buyer_risk_profile: {
+    params: { account_id?: string; cursor?: string | null; limit?: number };
+    row: { account_id: string; blocked: number; manual_review: number; tier: string; row_epoch: number };
+  };
+  escrow_queue: {
+    params: { status_filter?: string; cursor_priority?: number | null; cursor?: string | null; limit?: number };
+    row: { order_id: string; risk_rank: number; status: string; buyer_account_id: string; gross_cents: number; row_epoch: number };
+  };
 }
 ```
 
@@ -1322,20 +1324,13 @@ capcli permit grant \
 
 ```json
 {
-  "exit_code": 0,
-  "state_modified": true,
-  "data": {
-    "permit_id": "perm_agt_81f2",
-    "token": "cap_agt_9e4c_one_time_secret",
-    "root_id": "perm_root_01",
-    "principal": "agent",
-    "taint": "clean",
-    "scope_key": "tenant_acme",
-    "turn_budget": 500
-  },
-  "affordances": [
-    { "rel": "status", "command": "capcli status", "intent": "Verify active capability constraints", "risk": "none" }
-  ]
+  "permit_id": "perm_agt_81f2",
+  "token": "cap_agt_9e4c_one_time_secret",
+  "root_id": "perm_root_01",
+  "principal": "agent",
+  "taint": "clean",
+  "scope_key": "tenant_acme",
+  "turn_budget": 500
 }
 ```
 
@@ -1347,9 +1342,9 @@ capcli permit grant \
   --scope-key '*' \
   --webhook stripe \
   --rights "send:escrow_order.stripe_webhook_captured" \
-  --json
-capcli permit list --json
-capcli permit inspect perm_agt_81f2 --json
+  --format json
+capcli permit list --format json
+capcli permit inspect perm_agt_81f2 --format json
 ```
 
 ### Step B — Start Daemon, Orient, Explore & Scaffold (`up`, `status`, `emit`, `query`, `init scaffold`)
@@ -1358,35 +1353,27 @@ capcli permit inspect perm_agt_81f2 --json
 # 4. Start dispatcher, Io driver, webhook HTTP edge, /metrics, and RPC listeners
 capcli up --env sim --webhook-addr 127.0.0.1:8080 --rpc-addr 127.0.0.1:8443
 
-# 4b. Verify env pin guard -> exit 3
-capcli status --env prod --json
-# -> exit_code: 3, diagnostic.code: "E_ENV_MISMATCH"
+# 4b. Verify env pin guard -> exit 1
+capcli status --env prod --format json
+# -> exit 1, stderr.code: "E_ENV_MISMATCH"
 
 # 5. Agent exports endpoint + permit and runs budget-exempt orientation (L1 <=200 tokens, L2 <=150 tokens)
 export CAPCLI_ENDPOINT="https://127.0.0.1:8443"
 export CAPCLI_PERMIT="cap_agt_9e4c_one_time_secret"
-capcli status --json
+capcli status --format json
 capcli status --caps
 capcli status --drift
 ```
 
 ```json
 {
-  "exit_code": 0,
-  "state_modified": false,
-  "data": {
-    "principal": "agent",
-    "taint": "clean",
-    "scope_key": "tenant_acme",
-    "turn_budget": 500,
-    "tightest_constraint": "turn_budget: 500",
-    "can_invoke_now": true,
-    "blocking_reasons": [],
-    "isolation": "host-confined"
-  },
-  "affordances": [
-    { "rel": "overview", "command": "capcli query overview --scope-key tenant_acme", "intent": "Inspect live system state", "risk": "none" }
-  ]
+  "principal": "agent",
+  "taint": "clean",
+  "scope_key": "tenant_acme",
+  "turn_budget": 500,
+  "tightest_constraint": "turn_budget: 500",
+  "can_invoke_now": true,
+  "blocking_reasons": []
 }
 ```
 
@@ -1424,34 +1411,16 @@ verify  bundle=9f4c1a8d2e77
 
 ```bash
 # 8. Remote CI staging dry-run, then agent cutover parks at exit 6 (mandatory --intent on apply)
-capcli apply --stage --intent "stage v2 escrow saga" --json
-capcli apply --env sim --intent "cutover v2 escrow saga" --json
+capcli apply --stage --intent "stage v2 escrow saga" --format json
+capcli apply --env sim --intent "cutover v2 escrow saga" --format json
 ```
 
 ```json
 {
-  "exit_code": 6,
-  "state_modified": false,
-  "data": {
-    "pending_id": "pend_77b1",
-    "bundle_sha256": "9f4c1a8d2e77",
-    "change_class": "golden_edit",
-    "env": "sim",
-    "risk_card": {
-      "authority_delta": [],
-      "golden_changed": ["escrow_order:high_value_parks_at_approval_gate"],
-      "affected_cells": 0
-    }
-  },
-  "diagnostic": {
-    "code": "E_APPROVAL_REQUIRED",
-    "domain": "apply",
-    "culprit": "caller",
-    "remedy": "Human steward must run: capcli apply --approve pend_77b1",
-    "next_command": "capcli apply --approve pend_77b1",
-    "measured": 1,
-    "ceiling": 0
-  }
+  "code": "E_APPROVAL_REQUIRED",
+  "retryable": false,
+  "trace_id": "trace_77b1",
+  "hint": "Human steward must run: capcli apply --approve pend_77b1"
 }
 ```
 
@@ -1469,7 +1438,7 @@ capcli apply --approve pend_77b1
 export CAPCLI_PERMIT="cap_agt_9e4c_one_time_secret"
 
 # 10. Upload standalone blob + emit checkout referencing inline @blob and explicit --dedup-key
-capcli data blob put ./invoice_900.pdf --mime application/pdf --json
+capcli data blob put ./invoice_900.pdf --mime application/pdf --format json
 capcli emit escrow_order:ord_900.checkout_submitted '{
   "order_id":"ord_900",
   "buyer_account_id":"acct_1",
@@ -1489,31 +1458,31 @@ capcli emit escrow_order:ord_900.checkout_submitted '{
   "gross_cents":150000,
   "merchants":[{"merchant_id":"m_1","bps":10000}],
   "invoice_pdf_blob":"@blob:./invoice_900.pdf"
-}' --dedup-key ck_ord_900_v1 --json
-# -> exit_code: 0, state_modified: false
+}' --dedup-key ck_ord_900_v1 --format json
+# -> exit 0, state_modified: false
 
 # 11. Inspect causal trace (TTY human vs piped @dyffr compact) + built-in views
 capcli inspect corr_ord_900 --scope-key tenant_acme
 capcli inspect corr_ord_900 --scope-key tenant_acme | cat
-capcli inspect pending_applies --json
-capcli inspect resource:stripe --json
-capcli inspect view:buyer_risk_profile --json
-capcli query overview --scope-key tenant_acme --json
-capcli query diagnostic_trace '{"corr_id":"corr_ord_900"}' --scope-key tenant_acme --json
-capcli query primitive_failures --scope-key tenant_acme --json
-capcli query primitive_cost --scope-key tenant_acme --json
+capcli inspect pending_applies --format json
+capcli inspect resource:stripe --format json
+capcli inspect view:buyer_risk_profile --format json
+capcli query overview --scope-key tenant_acme --format json
+capcli query diagnostic_trace '{"corr_id":"corr_ord_900"}' --scope-key tenant_acme --format json
+capcli query primitive_failures --scope-key tenant_acme --format json
+capcli query primitive_cost --scope-key tenant_acme --format json
 
-# 12. Banned flag -> exit 3; missing approve:escrow.high_value -> exit 2 (5 repeats -> E_THRASH_COOLDOWN)
-capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --force --json
-# -> exit_code: 3, diagnostic.code: "E_BANNED_FLAG"
-capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --json
-# -> exit_code: 2, diagnostic.code: "E_CONTRACT_VIOLATION"
+# 12. Banned flag -> exit 1; missing approve:escrow.high_value -> exit 1 (5 repeats -> E_THRASH_COOLDOWN)
+capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --force --format json
+# -> exit 1, stderr.code: "E_BANNED_FLAG"
+capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --format json
+# -> exit 1, stderr.code: "E_CONTRACT_VIOLATION"
 
 # 13. Steward approves via one-action command & prints receipt (epoch 3 -> 5)
 (unset CAPCLI_PERMIT && capcli permit approve 7d3c2b1a --note "verified wire" --scope-key tenant_acme --wait)
 capcli status --receipt
 
-# 14. Stale retry on epoch=3 -> exit 2 (E_STALE_FENCE)
+# 14. Stale retry on epoch=3 -> exit 4 (E_STALE_FENCE)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' \
   --expected-epoch 3 --scope-key tenant_acme | cat
 # -> @b4c8e1f0:e5
@@ -1521,7 +1490,7 @@ capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decisi
 # -> ! err=E_STALE_FENCE remedy="state changed; re-read or retry with --if-state b4c8e1f0:e5"
 
 # 15. Query scoped Views + priority pagination + @fence-cols + hidden-target OCC + no-change CAS poll
-capcli query escrow_queue '{"limit":10}' --scope-key tenant_acme --json
+capcli query escrow_queue '{"limit":10}' --scope-key tenant_acme --format json
 capcli query buyer_risk_profile '{"account_id":"*"}' --fields blocked,tier --budget 60 | cat
 # -> @k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1
 # -> + acct_1 blocked=0 manual_review=0 tier="vip"
@@ -1536,8 +1505,8 @@ capcli emit escrow_order:ord_999.checkout_submitted '{
   "gross_cents":5000,
   "merchants":[{"merchant_id":"m_1","bps":10000}],
   "invoice_pdf_blob":null
-}' --if-state k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1 --json
-# -> exit_code: 2, diagnostic.code: "E_HIDDEN_TARGET"
+}' --if-state k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1 --format json
+# -> exit 4, stderr.code: "E_HIDDEN_TARGET"
 
 capcli query buyer_risk_profile '{"account_id":"*"}' \
   --since k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1 --fields blocked,tier --budget 60 | cat
@@ -1547,8 +1516,8 @@ capcli query buyer_risk_profile '{"account_id":"*"}' \
 # Request: {"method":"tools/call","params":{"name":"query","arguments":{"view":"buyer_risk_profile","params":{"account_id":"*"},"_sync":{"since":"k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1","fields":["blocked","tier"],"budget":60}}}}
 # Result:  {"isError":false,"content":[{"type":"text","text":"=:9a3f02"}],"_meta":{"exit_code":0,"state_modified":false}}
 
-# 17. Exit 4 & Exit 5 error paths + steward triage & recovery
-# - Handler crash / worker timeout -> exit 4 (E_WORKER_TIMEOUT / E_WORKER_CRASH)
+# 17. Exit 1, 4 & 5 error paths + steward triage & recovery
+# - Handler crash -> exit 1 (E_WORKER_CRASH); worker timeout -> exit 5 (E_WORKER_TIMEOUT)
 # - Handler stdout or Io echo containing resolved Vault secret -> exit 5 (E_SECRET_LEAK) + Permit revoked
 unset CAPCLI_PERMIT
 capcli inspect inbox --scope-key tenant_acme

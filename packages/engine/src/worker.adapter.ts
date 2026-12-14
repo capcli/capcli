@@ -1,4 +1,4 @@
-import { UnimplementedError } from "@capcli/contracts";
+import { UnimplementedError } from "@capcli/protocol";
 
 export function spawnBunWorkerAdapter(
   _bundlePath: string,

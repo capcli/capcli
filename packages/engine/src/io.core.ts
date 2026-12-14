@@ -1,13 +1,13 @@
 import {
   type DiagnosticCode,
   type HttpAuthSpec,
-  type IoExecutionResult,
   type IoDeliveryMode,
+  type IoExecutionResult,
   type IoReply,
   type JcsObject,
   type JcsValue,
   UnimplementedError,
-} from "@capcli/contracts";
+} from "@capcli/protocol";
 
 export function resolveIoTargetUrlCore(
   _baseUrl: string,
