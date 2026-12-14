@@ -26,6 +26,7 @@ const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], wireArgs: {}, syn
 function schemaTypeOf(kind: CliFlagSpec["kind"]): string {
   if (kind === "boolean") return "boolean";
   if (kind === "number") return "number";
+  if (kind === "string_list") return "array";
   return "string";
 }
 
@@ -116,7 +117,7 @@ function flagNameOf(token: string): string {
 export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedShellArgs {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
     return {
-      passthroughArgv: ["--help"],
+      passthroughArgv: ["status", "--help"],
       permitToken: undefined,
       headers: {},
       verb: "status",
@@ -188,10 +189,12 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
   const spec = findFlagSpec(verb, name);
   if (spec === undefined) {
     if (AXIS_FLAGS.includes(name)) {
+      const extraHdr = name === "--format" ? { "x-capcli-explicit-format": "1" } : {};
       return {
         ...acc,
         passthrough: [...acc.passthrough, val.length > 0 ? `${name}=${val}` : name],
         syncFlags: applyAxisFlag(name, val, acc.syncFlags),
+        headers: { ...acc.headers, ...extraHdr },
       };
     }
     throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
@@ -230,7 +233,7 @@ function normalizePassthrough(cmdSpec: CliCommandSpec, positional: readonly stri
     throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected positional argument ${positional[cmdSpec.positionalKeys.length]}`);
   }
   const commandArgs = positional.map((value, position) => `--${cmdSpec.positionalKeys[position]}=${value}`);
-  return [...commandArgs, ...flags];
+  return [cmdSpec.verb, ...commandArgs, ...flags];
 }
 
 function resolveCommandSpec(first: string | undefined): CliCommandSpec {

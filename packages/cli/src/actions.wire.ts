@@ -1,4 +1,4 @@
-import { admitSignal, putBlob, readActiveBundle, replayDlqSignal, waitCorrSettled } from "@capcli/engine";
+import { admitSignal, narrowScopeKey, putBlob, readActiveBundle, replayDlqSignal, waitCorrSettled } from "@capcli/engine";
 import { parseRegistryJson } from "@capcli/governance";
 import {
   DEFAULT_SYSTEM_LIMITS,
@@ -52,10 +52,11 @@ async function runReplayDlq(store: EngineStoreHandle, opts: VerbCommandOptions):
   };
 }
 
-function assertAgentIntent(auth: { readonly principal: string }, opts: VerbCommandOptions): void {
+function assertAgentIntent(auth: { readonly principal: string }, target: string, opts: VerbCommandOptions): void {
   if (auth.principal !== "agent") return;
+  if (opts.env !== "prod" && !target.startsWith("io.")) return;
   if (opts.intent === undefined || opts.intent.length === 0 || opts.intent.length > FROZEN_LIMITS.MAX_INTENT_CHARS) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "agent emit requires --intent <= 120 chars");
+    throw createCapcliError("E_CONTRACT_VIOLATION", "agent prod/io emit requires --intent <= 120 chars");
   }
 }
 
@@ -77,17 +78,26 @@ export async function runEmitVerb(
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
   if (opts.replayDlq !== undefined) return runReplayDlq(store, opts);
+  const effectiveTarget = target.length > 0 ? target : (opts.target ?? "");
   const auth = resolveRequestPermit(store, ctx, opts);
-  assertAgentIntent(auth, opts);
-  const scopeKey = opts.scopeKey ?? auth.scope_key;
+  assertAgentIntent(auth, effectiveTarget, opts);
+  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const blobPolicy = parseSystemBlobPolicyCore(readOptionalTextFileAdapter(`${ctx.workspaceDir}/system.manifest`));
   const payload = resolveClientPayloadInput(rawPayload, ctx.workspaceDir, (bytes) =>
-    putBlob(store, scopeKey, bytes, "application/octet-stream", blobPolicy.allowedMime, blobPolicy.maxUploadBytes),
+    putBlob(
+      store,
+      scopeKey,
+      bytes,
+      "application/octet-stream",
+      blobPolicy.allowedMime,
+      blobPolicy.maxUploadBytes,
+      blobPolicy.strictBlobIsolation,
+    ),
   );
   const precondition = opts.expectedEpoch !== undefined ? { expected_epoch: opts.expectedEpoch } : undefined;
-  const targetSpec = resolveActiveEmitTargetSpec(store, target, opts);
+  const targetSpec = resolveActiveEmitTargetSpec(store, effectiveTarget, opts);
   const emitted = admitSignal(store, {
-    target,
+    target: effectiveTarget,
     payload,
     schema: targetSpec.schema,
     permitId: auth.id,

@@ -32,7 +32,7 @@ export function loadStagedBundle(bundlesDir: string, bundleSha: string): StagedB
 
 export function buildBundleMetadata(
   archive: SourceArchive,
-  stagingDir: string,
+  bundleDir: string,
   cells: Readonly<Record<string, RegistryCellEntry>>,
   views: Readonly<Record<string, RegistryViewEntry>>,
   resources: Readonly<Record<string, ResourceSpec>>,
@@ -41,5 +41,5 @@ export function buildBundleMetadata(
 ): StagedBundleArtifact {
   const bundleSha = sha256Hex(buildManifestSeedJsonCore(archive, cells, views, resources));
   const registry = emitRegistryJsonCore(bundleSha, cells, views, resources);
-  return assembleStagedBundleCore(bundleSha, stagingDir, registry, emitContractsDtsCore(registry), cellJsFiles, vaultRefs);
+  return assembleStagedBundleCore(bundleSha, bundleDir, registry, emitContractsDtsCore(registry), cellJsFiles, vaultRefs);
 }

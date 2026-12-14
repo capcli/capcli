@@ -36,6 +36,10 @@ export function newTraceIdAdapter(): string {
   return crypto.randomUUID();
 }
 
+export function nowMsCliAdapter(): number {
+  return Date.now();
+}
+
 export function readEnvVarAdapter(name: string): string | undefined {
   return process.env[name];
 }

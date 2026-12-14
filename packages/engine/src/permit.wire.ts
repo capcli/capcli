@@ -24,6 +24,10 @@ export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthCont
   return assertActivePermitCore(row, ctx, nowMs);
 }
 
+export function narrowScopeKey(permitScope: string, requestedScope?: string): string {
+  return narrowScopeKeyCore(permitScope, requestedScope);
+}
+
 export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): PermitGrantResult {
   const scopedKey = narrowScopeKeyCore(input.scope_key);
   return insertPermitAdapter(store, input, scopedKey);

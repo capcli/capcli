@@ -7,8 +7,20 @@ import {
 } from "@capcli/protocol";
 import { canonicalizeEnvelope, parseJcs } from "@capcli/sdk";
 import { assertNoVaultLeakCore } from "./privacy.core";
-import { spawnBunWorkerAdapter } from "./worker.adapter";
+import { spawnBunWorkerAdapter, spawnBunWorkerSyncAdapter } from "./worker.adapter";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core";
+
+function encodeTurnWorkerInput(input: TurnInputEnvelope, maxEgressBytes: number, vaultLiterals: readonly string[]): string {
+  const encoded = canonicalizeEnvelope(input);
+  validateWorkerEgressCore(encoded.length, maxEgressBytes);
+  assertNoVaultLeakCore(encoded, vaultLiterals);
+  return encoded;
+}
+
+function decodeTurnWorkerOutput(rawOut: string, vaultLiterals: readonly string[]): TurnOutputEnvelope {
+  assertNoVaultLeakCore(rawOut, vaultLiterals);
+  return decodeTurnOutputCore(parseJcs(rawOut));
+}
 
 export async function runColdCellWorker(
   bundlePath: string,
@@ -17,12 +29,21 @@ export async function runColdCellWorker(
   maxEgressBytes: number,
   vaultLiterals: readonly string[],
 ): Promise<TurnOutputEnvelope> {
-  const encoded = canonicalizeEnvelope(input);
-  validateWorkerEgressCore(encoded.length, maxEgressBytes);
-  assertNoVaultLeakCore(encoded, vaultLiterals);
+  const encoded = encodeTurnWorkerInput(input, maxEgressBytes, vaultLiterals);
   const rawOut = await spawnBunWorkerAdapter(bundlePath, "turn", encoded, timeoutMs, maxEgressBytes);
-  assertNoVaultLeakCore(rawOut, vaultLiterals);
-  return decodeTurnOutputCore(parseJcs(rawOut));
+  return decodeTurnWorkerOutput(rawOut, vaultLiterals);
+}
+
+export function runColdCellWorkerSync(
+  bundlePath: string,
+  input: TurnInputEnvelope,
+  timeoutMs: number,
+  maxEgressBytes: number,
+  vaultLiterals: readonly string[],
+): TurnOutputEnvelope {
+  const encoded = encodeTurnWorkerInput(input, maxEgressBytes, vaultLiterals);
+  const rawOut = spawnBunWorkerSyncAdapter(bundlePath, "turn", encoded, timeoutMs, maxEgressBytes);
+  return decodeTurnWorkerOutput(rawOut, vaultLiterals);
 }
 
 export async function runColdUpcastWorker(

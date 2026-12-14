@@ -4,6 +4,7 @@ import {
   grantPermit,
   inspectPermit,
   listPermits,
+  narrowScopeKey,
   putBlob,
   readActiveBundle,
   reconcileAmbiguousIo,
@@ -98,7 +99,7 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
     scope_key: opts.scopeKey ?? "*",
     rights: opts.rights ?? [],
     turn_budget: opts.turnBudget ?? 100,
-    webhook_resource: opts.webhookResource,
+    webhook_resource: opts.webhook,
   };
   const granted = grantPermit(store, grantSpec);
   return {
@@ -148,6 +149,7 @@ function runDataBlobPutVerb(
     opts.mime ?? "application/octet-stream",
     policy.allowedMime,
     policy.maxUploadBytes,
+    policy.strictBlobIsolation,
   );
   return { verb: "data", stateModified: true, data: { sha256 }, nextCommand: "capcli status" };
 }
@@ -160,8 +162,8 @@ function runDataBlobGetVerb(store: EngineStoreHandle, scopeKey: string, target: 
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: opts.out }, nextCommand: "capcli status" };
 }
 
-function runDataRepairVerb(store: EngineStoreHandle, target: string, opts: VerbCommandOptions): VerbResult {
-  const repaired = repairQuarantinedCell(store, target, Boolean(opts.dropPoison));
+function runDataRepairVerb(store: EngineStoreHandle, scopeKey: string, target: string, opts: VerbCommandOptions): VerbResult {
+  const repaired = repairQuarantinedCell(store, scopeKey, target, Boolean(opts.dropPoison));
   return {
     verb: "data",
     stateModified: true,
@@ -178,14 +180,14 @@ export function runDataVerb(
   opts: VerbCommandOptions,
 ): VerbResult {
   const auth = resolveRequestPermit(store, ctx, opts);
-  const scopeKey = opts.scopeKey ?? auth.scope_key;
+  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   if (sub === "backup") return runDataBackupVerb(store, target);
   if (sub === "blob-put") return runDataBlobPutVerb(store, ctx, scopeKey, target, opts);
   if (sub === "blob-get") return runDataBlobGetVerb(store, scopeKey, target, opts);
   if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", `data ${sub} requires human principal`);
   if (sub === "restore") return runDataRestoreVerb(store, ctx, target);
-  if (sub === "repair") return runDataRepairVerb(store, target, opts);
-  const payload = opts.payloadJson !== undefined ? parseJcs(opts.payloadJson) : undefined;
+  if (sub === "repair") return runDataRepairVerb(store, scopeKey, target, opts);
+  const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
   const reconciled = reconcileAmbiguousIo(store, { ioId: target, resolution: opts.resolution ?? "ok", payload });
   return {
     verb: "data",

@@ -26,10 +26,11 @@ export function putBlob(
   mime: string,
   allowedMime: readonly string[],
   maxBytes: number,
+  strictIsolation: boolean,
   ref?: BlobRefInput,
 ): string {
   assertBlobUploadPolicyCore(bytes.byteLength, mime, allowedMime, maxBytes);
-  return putBlobAdapter(store, scopeKey, bytes, mime, ref);
+  return putBlobAdapter(store, scopeKey, bytes, mime, strictIsolation, ref);
 }
 
 export function getBlob(store: EngineStoreHandle, scopeKey: string, sha256: string, strictIsolation: boolean): BlobRow | null {

@@ -2,10 +2,11 @@ import type {
   AppliedBundleInput,
   BlobRow,
   CellMode,
-  DiagnosticCode,
   JcsObject,
   Taint,
   TransitionPair,
+  VaultRef,
+  ViewDefinition,
   ViewFenceSpec,
 } from "@capcli/protocol";
 import type { IoOutboxRow } from "./store.types";
@@ -39,10 +40,22 @@ export interface HttpTransportResponse {
   readonly body: string;
 }
 
+export interface ClaimedPrefetchRequest {
+  readonly slot: string;
+  readonly def: ViewDefinition;
+  readonly params: JcsObject;
+}
+
 export interface AdmissionContext {
   readonly liveEpoch: number;
   readonly fenceCols: readonly string[];
   readonly targetKey: string;
+  readonly permitScopeKey: string;
+  readonly permitRights: readonly string[];
+  readonly corrTurnCount: number;
+  readonly turnBudgetCeiling: number | null;
+  readonly queueFull: boolean;
+  readonly vaultRefs: readonly VaultRef[];
 }
 
 export interface ClaimedTurnContext {
@@ -57,13 +70,20 @@ export interface ClaimedTurnContext {
   readonly permitPausedUntil: number | null;
   readonly permitBudget: number;
   readonly permitExpiresAt: number | null;
+  readonly rootRevoked: boolean;
+  readonly rootBudget: number;
+  readonly corrTurnCount: number;
+  readonly turnBudgetCeiling: number | null;
+  readonly maxAttempts: number;
+  readonly wireBytesCeiling: number;
   readonly fence: ViewFenceSpec | null;
   readonly actualSyncSha256: string;
   readonly liveEpoch: number;
   readonly expectedEpoch?: number | undefined;
   readonly preStateStatus: string | null;
   readonly allowedTransitions: readonly TransitionPair[];
-  readonly vaultLiterals: readonly string[];
+  readonly prefetchDefs: readonly ClaimedPrefetchRequest[];
+  readonly vaultRefs: readonly VaultRef[];
 }
 
 export interface S3GetObjectResult {
@@ -108,10 +128,4 @@ export interface CutoverCommitInput {
   readonly cellUpgrades: readonly CellStateUpgrade[];
   readonly signalUpgrades: readonly SignalPayloadUpgrade[];
   readonly writeSeqDelta: number;
-}
-
-export interface WebhookTargetSpec {
-  readonly resourceId: string;
-  readonly requireClean: boolean;
-  readonly errorCode?: DiagnosticCode | undefined;
 }

@@ -56,6 +56,7 @@ export function commitCutoverAtomicAdapter(_store: EngineStoreHandle, _input: Cu
 
 export function repairQuarantinedCellAdapter(
   _store: EngineStoreHandle,
+  _scopeKey: string,
   _cellType: string,
   _partitionKey: string,
   _dropPoison: boolean,
@@ -68,6 +69,7 @@ export function putBlobAdapter(
   _scopeKey: string,
   _bytes: Uint8Array,
   _mime: string,
+  _strictIsolation: boolean,
   _ref?: BlobRefInput,
 ): string {
   throw new UnimplementedError("sqlite.putBlob");

@@ -1,6 +1,23 @@
-import { type EngineStoreHandle, FROZEN_LIMITS, type ViewDefinition, type ViewEnvelope, type ViewQueryInput } from "@capcli/protocol";
+import {
+  type EngineStoreHandle,
+  FROZEN_LIMITS,
+  type RegistryViewEntry,
+  type ViewDefinition,
+  type ViewEnvelope,
+  type ViewQueryInput,
+} from "@capcli/protocol";
 import { executeReadonlyViewQueryAdapter } from "./sqlite-ops.adapter";
-import { assembleViewEnvelopeCore, bindViewScopeParamsCore, buildViewPaginationCore, computeViewResultHashCore } from "./view.core";
+import {
+  assembleViewEnvelopeCore,
+  bindViewScopeParamsCore,
+  buildViewDefinitionCore,
+  buildViewPaginationCore,
+  computeViewResultHashCore,
+} from "./view.core";
+
+export function buildViewDefinition(viewId: string, sql: string, entry: RegistryViewEntry): ViewDefinition {
+  return buildViewDefinitionCore(viewId, sql, entry);
+}
 
 export function executeViewQuery(store: EngineStoreHandle, def: ViewDefinition, input: ViewQueryInput): ViewEnvelope {
   const bound = bindViewScopeParamsCore(input.params, input.scopeKey, def.optionalParams);

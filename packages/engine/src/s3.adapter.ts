@@ -1,7 +1,7 @@
 import { UnimplementedError } from "@capcli/protocol";
 import type { S3GetObjectResult } from "./driver.types";
 
-export function s3PutObjectAdapter(_url: string, _headers: Readonly<Record<string, string>>, _body: Uint8Array): Promise<void> {
+export function s3PutObjectAdapter(_url: string, _headers: Readonly<Record<string, string>>, _body: Uint8Array): Promise<string | null> {
   throw new UnimplementedError("s3.putObject");
 }
 

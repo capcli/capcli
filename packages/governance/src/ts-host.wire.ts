@@ -15,19 +15,21 @@ export function typecheckBundleSources(stagingDir: string, tsLibDir: string): re
   return runTypecheckProgramCore(stagingDir, tsLibDir.length > 0 ? tsLibDir : resolveTsLibDirAdapter(), ts.version);
 }
 
+export function checkSourceAstPurity(filePath: string, sourceText: string, sliceCell?: string): readonly Diagnostic[] {
+  return checkCellAstPurityCore(filePath, sourceText, sliceCell);
+}
+
 export function verifyCellAstAndCeilings(
-  filePath: string,
+  _filePath: string,
   sourceText: string,
   manifest: CellManifest,
-  workerBundleBytes: number,
+  workerJsByteLength: number,
   maxIndexes: number,
-  sliceCell?: string,
 ): CellAstCheckResult {
-  const astDiags = checkCellAstPurityCore(filePath, sourceText, sliceCell);
   const complexities = computeHandlerComplexitiesCore(sourceText);
   const inferredRights = inferCellRightsCore(sourceText);
-  const ceilingDiags = enforceVerifyCeilingsCore(manifest, complexities, workerBundleBytes, maxIndexes);
-  return { diagnostics: [...astDiags, ...ceilingDiags], inferredRights };
+  const ceilingDiags = enforceVerifyCeilingsCore(manifest, complexities, workerJsByteLength, maxIndexes);
+  return { diagnostics: ceilingDiags, inferredRights };
 }
 
 export function verifyLibCeilings(libFileLocs: readonly number[]): readonly Diagnostic[] {

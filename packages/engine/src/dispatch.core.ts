@@ -1,4 +1,11 @@
-import { type CellMode, type Effect, type TransitionPair, type TurnInputEnvelope, UnimplementedError } from "@capcli/protocol";
+import {
+  type CellMode,
+  type Effect,
+  type TransitionPair,
+  type TurnInputEnvelope,
+  type TurnViewData,
+  UnimplementedError,
+} from "@capcli/protocol";
 import type { ClaimedTurnContext } from "./driver.types";
 import type { SignalRow } from "./store.types";
 
@@ -10,7 +17,28 @@ export function assertCellTurnBudgetCore(_attempts: number, _maxAttempts: number
   throw new UnimplementedError("dispatch.assertTurnBudget");
 }
 
-export function buildTurnInputCore(_signal: SignalRow, _nowMs: number, _ctx: ClaimedTurnContext): TurnInputEnvelope {
+export function deriveRequiredRightCore(_target: string): string {
+  throw new UnimplementedError("dispatch.deriveRequiredRight");
+}
+
+export function assertAdmissionQueueSpaceCore(_queueFull: boolean): void {
+  throw new UnimplementedError("dispatch.assertAdmissionQueueSpace");
+}
+
+export function assertAdmissionTurnCeilingCore(_corrTurnCount: number, _turnBudgetCeiling: number | null): void {
+  throw new UnimplementedError("dispatch.assertAdmissionTurnCeiling");
+}
+
+export function computeWorkerBatchSizeCore(_maxWorkers: number): number {
+  throw new UnimplementedError("dispatch.computeWorkerBatchSize");
+}
+
+export function buildTurnInputCore(
+  _signal: SignalRow,
+  _nowMs: number,
+  _ctx: ClaimedTurnContext,
+  _prefetchedViews: Readonly<Record<string, TurnViewData>>,
+): TurnInputEnvelope {
   throw new UnimplementedError("dispatch.buildTurnInput");
 }
 

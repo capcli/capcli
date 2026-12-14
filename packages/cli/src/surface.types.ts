@@ -2,7 +2,6 @@ import type {
   AuthenticatedPermit,
   CapcliVerb,
   Diagnostic,
-  EngineStoreHandle,
   ExitCode,
   JcsObject,
   OutputFormat,
@@ -18,16 +17,13 @@ export interface VerbResult {
   readonly stateModified: boolean;
   readonly data: JcsObject;
   readonly entities?: readonly JcsObject[] | undefined;
-  readonly readEpoch?: number | undefined;
-  readonly bundleSha?: string | undefined;
   readonly syncFrame?: TransportFramePayload | undefined;
-  readonly isTtyRender?: boolean | undefined;
+  readonly clientFiles?: Readonly<Record<string, string>> | undefined;
   readonly nextCommand: string;
 }
 
 export interface VerbCommandOptions {
   readonly env?: RuntimeEnv | undefined;
-  readonly ifState?: string | undefined;
   readonly permit?: string | undefined;
   readonly scopeKey?: string | undefined;
   readonly intent?: string | undefined;
@@ -71,12 +67,12 @@ export interface VerbCommandOptions {
   readonly taint?: Taint | undefined;
   readonly rights?: readonly string[] | undefined;
   readonly turnBudget?: number | undefined;
-  readonly webhookResource?: string | undefined;
+  readonly webhook?: string | undefined;
   readonly note?: string | undefined;
   readonly mime?: string | undefined;
   readonly dropPoison?: boolean | undefined;
   readonly resolution?: "ok" | "fail" | undefined;
-  readonly payloadJson?: string | undefined;
+  readonly payload?: string | undefined;
   readonly recovery?: boolean | undefined;
   readonly webhookAddr?: string | undefined;
   readonly rpcAddr?: string | undefined;
@@ -116,7 +112,6 @@ export interface SurfaceContext {
   readonly workspaceDir: string;
   readonly stateDir: string;
   readonly storePath: string;
-  readonly outputFormat: OutputFormat;
   readonly isTty: boolean;
   readonly endpoint?: string | undefined;
   readonly permitToken?: string | undefined;
@@ -145,5 +140,3 @@ export interface DaemonHandle {
   readonly stop: () => Promise<void>;
   readonly waitUntilStopped: () => Promise<void>;
 }
-
-export type VerbDispatcher = (ctx: SurfaceContext, parsed: ParsedCommand, existingStore?: EngineStoreHandle) => Promise<VerbResult>;

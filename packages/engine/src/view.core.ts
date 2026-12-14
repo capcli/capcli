@@ -1,4 +1,15 @@
-import { type JcsObject, UnimplementedError, type ViewDefinition, type ViewEnvelope, type ViewPagination } from "@capcli/protocol";
+import {
+  type JcsObject,
+  type RegistryViewEntry,
+  UnimplementedError,
+  type ViewDefinition,
+  type ViewEnvelope,
+  type ViewPagination,
+} from "@capcli/protocol";
+
+export function buildViewDefinitionCore(_viewId: string, _sql: string, _entry: RegistryViewEntry): ViewDefinition {
+  throw new UnimplementedError("view.buildDefinition");
+}
 
 export function bindViewScopeParamsCore(_sqlParams: JcsObject, _scopeKey: string, _optionalParams: readonly string[]): JcsObject {
   throw new UnimplementedError("view.bindScopeParams");

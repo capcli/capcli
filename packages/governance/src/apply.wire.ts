@@ -105,7 +105,7 @@ export async function applyBundleCutover(
   }
   resolveVaultSecrets(bundle.vault_refs);
   const snap = createBackupSnapshot(store, options.snapshotDir);
-  const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(store, bundle.staging_dir, bundle.registry, limits.timeout_ms);
+  const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(store, bundle.bundle_dir, bundle.registry, limits.timeout_ms);
   commitCutoverAtomic(store, {
     bundle: {
       bundle_sha256: bundle.bundle_sha256,

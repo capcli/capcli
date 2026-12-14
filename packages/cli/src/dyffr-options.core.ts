@@ -1,4 +1,5 @@
 import {
+  CLI_COMMAND_SPECS,
   type CapcliVerb,
   type JcsValue,
   type Principal,
@@ -49,8 +50,10 @@ function numOpt(val: JcsValue | undefined): number | undefined {
   return undefined;
 }
 
-const listOpt = (val: JcsValue | undefined): readonly string[] | undefined =>
-  typeof val === "string" && val.length > 0 ? val.split(",").filter((s) => s.length > 0) : undefined;
+function listOpt(val: JcsValue | undefined): readonly string[] | undefined {
+  if (Array.isArray(val)) return val.filter((s): s is string => typeof s === "string" && s.length > 0);
+  return typeof val === "string" && val.length > 0 ? val.split(",").filter((s) => s.length > 0) : undefined;
+}
 
 function hdrOrArgStr(
   h: Readonly<Record<string, string>>,
@@ -85,7 +88,6 @@ function buildUniversalOptions(input: TransportInvocationInput): VerbCommandOpti
   return {
     env: parseEnv(hdrOrArgStr(h, "x-capcli-env", a, "env")),
     permit: strOpt(a["permit"]),
-    ifState: input.sync.ifState,
     scopeKey: hdrOrArgStr(h, "x-capcli-scope", a, "scope_key"),
     intent: hdrOrArgStr(h, "x-capcli-intent", a, "intent"),
     corrId: hdrOrArgStr(h, "x-capcli-corr", a, "corr"),
@@ -150,31 +152,22 @@ function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOpti
     taint: parseTaint(strOpt(a["taint"])),
     rights: listOpt(a["rights"]),
     turnBudget: numOpt(a["turn_budget"]),
-    webhookResource: strOpt(a["webhook_resource"]),
+    webhook: strOpt(a["webhook"]),
     note: strOpt(a["note"]),
     mime: strOpt(a["mime"]),
     dropPoison: boolOpt(a["drop_poison"]),
     resolution: parseResolution(strOpt(a["resolution"])),
-    payloadJson: strOpt(a["payload_json"]),
+    payload: strOpt(a["payload"]),
   };
-}
-
-function firstStr(a: Readonly<Record<string, JcsValue | undefined>>, keys: readonly string[]): string {
-  for (const key of keys) {
-    const v = strOpt(a[key]);
-    if (v !== undefined) return v;
-  }
-  return "";
 }
 
 export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
   const a = input.args;
-  const p0 = firstStr(a, ["sub", "view", "target"]);
-  const p1 = firstStr(a, ["payload", "params", "arg"]);
-  const p2 = strOpt(a["name"]) ?? "";
+  const posKeys = CLI_COMMAND_SPECS.find((c) => c.verb === verb)?.positionalKeys ?? [];
   const positional: string[] = [];
-  if (p0.length > 0) positional.push(p0);
-  if (p1.length > 0) positional.push(p1);
-  if (p2.length > 0) positional.push(p2);
+  for (const key of posKeys) {
+    const v = strOpt(a[key]);
+    if (v !== undefined) positional.push(v);
+  }
   return { verb, positional, options: buildOptionsFromInput(input) };
 }

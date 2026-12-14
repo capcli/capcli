@@ -14,14 +14,26 @@ import { buildBundleMetadata, stageArchiveToDir } from "./bundle.wire";
 import { validateResourceSpecCore } from "./openapi.core";
 import {
   cleanupStagingDirAdapter,
-  extractStagedArtifactsAdapter,
+  loadBundledArtifactsAdapter,
   materializeBundleDirAdapter,
   nowMsGovAdapter,
+  readStagedSourceTextsAdapter,
   writeContractsDtsAdapter,
 } from "./verify.adapter";
 import { assembleVerifyReportCore } from "./verify.core";
 import type { ExtractedBundleArtifacts } from "./verify.types";
-import { proveWorkspaceViews, runCompileStage, runDeterminismStage, runSnapshotAndTailStages, runViewsIsolationStage } from "./verify.wire";
+import {
+  proveWorkspaceViews,
+  runAstPurityStage,
+  runCompileStage,
+  runDeterminismStage,
+  runSnapshotAndTailStages,
+  runViewsIsolationStage,
+} from "./verify.wire";
+
+function collectCellJsFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
+  return Object.fromEntries(Object.entries(artifacts.cellModules).map(([id, entry]) => [`cells/${id}.js`, entry.workerJsBytes]));
+}
 
 function runResourcesStage(artifacts: ExtractedBundleArtifacts): VerifyStageResult {
   const start = nowMsGovAdapter();
@@ -60,27 +72,40 @@ async function executeFullVerify(
 export async function verifySystemArchive(store: EngineStoreHandle, archive: SourceArchive, options: VerifyOptions): Promise<VerifyReport> {
   const stagingDir = stageArchiveToDir(archive);
   try {
-    const artifacts = extractStagedArtifactsAdapter(stagingDir, options.sliceCell);
+    const sources = readStagedSourceTextsAdapter(stagingDir, options.sliceCell);
+    const astStage = runAstPurityStage(sources, options);
+    if (!astStage.ok) {
+      const emptyStaged = buildBundleMetadata(archive, stagingDir, {}, {}, {}, {}, []);
+      return assembleVerifyReportCore(emptyStaged, [astStage]);
+    }
+    const artifacts = loadBundledArtifactsAdapter(stagingDir, sources, options.sliceCell);
     const { provenViews, stage: viewProofStage } = proveWorkspaceViews(artifacts);
+    const vaultRefs = Object.values(artifacts.resources).flatMap((r) => r.vault_refs);
     const staged = buildBundleMetadata(
       archive,
       stagingDir,
       artifacts.registryCells,
       provenViews,
       artifacts.resources,
-      artifacts.cellJsFiles,
-      artifacts.vaultRefs,
+      collectCellJsFiles(artifacts),
+      vaultRefs,
     );
     writeContractsDtsAdapter(`${stagingDir}/.capcli/worktree/contracts.d.ts`, staged.contracts_dts);
     const compiled = runCompileStage(stagingDir, artifacts, options);
+    const mergedCompileStage: VerifyStageResult = {
+      stage: "compile_ast",
+      ok: astStage.ok && compiled.stage.ok,
+      duration_ms: astStage.duration_ms + compiled.stage.duration_ms,
+      diagnostics: [...astStage.diagnostics, ...compiled.stage.diagnostics],
+    };
     const inferred = options.inferRights ? compiled.inferredRights : undefined;
-    if (!compiled.stage.ok) return assembleVerifyReportCore(staged, [compiled.stage], inferred);
+    if (!mergedCompileStage.ok) return assembleVerifyReportCore(staged, [mergedCompileStage], inferred);
     if (options.contractsOnly) {
       if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, staged.contracts_dts);
-      return assembleVerifyReportCore(staged, [compiled.stage], inferred);
+      return assembleVerifyReportCore(staged, [mergedCompileStage], inferred);
     }
-    if (options.fast) return assembleVerifyReportCore(staged, [compiled.stage, viewProofStage], inferred);
-    const report = await executeFullVerify(store, stagingDir, staged, artifacts, compiled.stage, provenViews, viewProofStage, inferred);
+    if (options.fast) return assembleVerifyReportCore(staged, [mergedCompileStage, viewProofStage], inferred);
+    const report = await executeFullVerify(store, stagingDir, staged, artifacts, mergedCompileStage, provenViews, viewProofStage, inferred);
     if (report.ok && options.bundlesDir !== undefined) materializeBundleDirAdapter(options.bundlesDir, staged);
     return report;
   } finally {

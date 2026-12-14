@@ -133,7 +133,11 @@ export interface MirrorHead {
   readonly wal_bytes: number;
   readonly base_key: string;
   readonly heartbeat_ts: number;
-  readonly etag?: string | undefined;
+}
+
+export interface MirrorLease {
+  readonly head: MirrorHead;
+  readonly etag: string;
 }
 
 export interface MirrorConfig {
@@ -155,6 +159,7 @@ export interface SnapshotBackupResult {
 
 export interface CellRepairResult {
   readonly cell_type: string;
+  readonly scope_key: string;
   readonly partition_key: string;
   readonly status: "active";
   readonly dropped_poison: boolean;

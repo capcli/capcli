@@ -15,7 +15,7 @@ export function renderWorkspaceManifestCore(_instanceId: string, _mirrorUri?: st
   throw new UnimplementedError("scaffold.workspaceManifest");
 }
 
-export function renderWorktreeTsconfigCore(_hasWorktree: boolean): string {
+export function renderWorktreeTsconfigCore(): string {
   throw new UnimplementedError("scaffold.tsconfig");
 }
 
@@ -47,8 +47,13 @@ export function renderInstanceConfigCore(env: RuntimeEnv): string {
 export function parseSystemBlobPolicyCore(_manifestJson: string | null): {
   readonly maxUploadBytes: number;
   readonly allowedMime: readonly string[];
+  readonly strictBlobIsolation: boolean;
 } {
   if (_manifestJson === null)
-    return { maxUploadBytes: DEFAULT_SYSTEM_BLOBS.max_upload_bytes, allowedMime: DEFAULT_SYSTEM_BLOBS.allowed_mime };
+    return {
+      maxUploadBytes: DEFAULT_SYSTEM_BLOBS.max_upload_bytes,
+      allowedMime: DEFAULT_SYSTEM_BLOBS.allowed_mime,
+      strictBlobIsolation: DEFAULT_SYSTEM_BLOBS.strict_blob_isolation,
+    };
   throw new UnimplementedError("scaffold.parseSystemBlobPolicy");
 }

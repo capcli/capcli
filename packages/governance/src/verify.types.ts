@@ -1,30 +1,29 @@
-import type {
-  BuiltCellModule,
-  Diagnostic,
-  RegistryCellEntry,
-  RegistryViewEntry,
-  ResourceSpec,
-  ScenarioSpec,
-  SystemManifest,
-  VaultRef,
-} from "@capcli/protocol";
+import type { BuiltCellModule, Diagnostic, RegistryCellEntry, ResourceSpec, ScenarioSpec, SystemManifest } from "@capcli/protocol";
 
 export interface CellAstCheckResult {
   readonly diagnostics: readonly Diagnostic[];
   readonly inferredRights: readonly string[];
 }
 
+export interface StagedSourceTexts {
+  readonly systemManifest: SystemManifest;
+  readonly libFileLocs: readonly number[];
+  readonly cellSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
+  readonly resourceSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
+  readonly scenarioSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
+  readonly views: readonly StagedExtractedView[];
+}
+
 export interface StagedCellModuleEntry {
   readonly filePath: string;
   readonly sourceText: string;
-  readonly workerBundleBytes: number;
+  readonly workerJsBytes: Uint8Array;
   readonly module: BuiltCellModule;
 }
 
 export interface StagedExtractedView {
   readonly id: string;
   readonly sql: string;
-  readonly entry: RegistryViewEntry;
 }
 
 export interface ExtractedBundleArtifacts {
@@ -35,8 +34,6 @@ export interface ExtractedBundleArtifacts {
   readonly views: Readonly<Record<string, StagedExtractedView>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly scenarios: readonly ScenarioSpec[];
-  readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
-  readonly vaultRefs: readonly VaultRef[];
 }
 
 export interface ThrashCheckResult {

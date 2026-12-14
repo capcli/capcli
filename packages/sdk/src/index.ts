@@ -19,6 +19,7 @@ export type {
   MessageUpcastStep,
   PrefetchFn,
   PrefetchMap,
+  PrefetchSlotAny,
   PrefetchSlotEntry,
   ResolveAugmentedMap,
   SchemaNodeCarrier,

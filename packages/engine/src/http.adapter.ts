@@ -5,7 +5,7 @@ export function executeHardenedFetchAdapter(
   _url: string,
   _method: string,
   _headers: Readonly<Record<string, string>>,
-  _body: string,
+  _body?: string,
 ): Promise<HttpTransportResponse> {
   throw new UnimplementedError("http.executeFetch");
 }

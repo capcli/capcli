@@ -1,4 +1,4 @@
-import { type RegistryViewColumn, type RegistryViewEntry, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { type RegistryViewEntry, UnimplementedError, createCapcliError } from "@capcli/protocol";
 import type { EntityPolicyConfig, EntityRecord, JsonObject } from "@dyffr/contracts";
 
 export function buildSyncCacheDdlCore(): string {
@@ -9,13 +9,9 @@ export function buildMasterHmacInputCore(masterKey: string): string {
   return `capcli:dyffr_hmac:${masterKey}`;
 }
 
-export function assertSafeViewIdCore(viewId: string): string {
-  if (!/^[a-z0-9_]+$/.test(viewId)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid view id ${viewId}`);
-  return viewId;
-}
-
-export function resolveViewVolatileColsCore(columns: readonly RegistryViewColumn[]): readonly string[] {
-  return columns.filter((c) => c.field_class === "volatile" || c.field_class === "noise").map((c) => c.name);
+export function assertSafeIdentifierCore(id: string): string {
+  if (!/^[a-z0-9_]+$/.test(id)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid identifier ${id}`);
+  return id;
 }
 
 export function extractRegistryViewEntryCore(registryJson: string | null, viewId: string): RegistryViewEntry {
@@ -66,6 +62,6 @@ export function buildAuthzIdentityCore(principal: string, scopeKey: string): { r
   return { principal, scope: scopeKey };
 }
 
-export function buildQueryFiltersCore(viewId: string, scopeKey: string): JsonObject {
-  return { view: viewId, scope_key: scopeKey };
+export function buildQueryFiltersCore(viewId: string, scopeKey: string, params: JsonObject = {}): JsonObject {
+  return { view: viewId, scope_key: scopeKey, params };
 }

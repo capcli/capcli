@@ -110,9 +110,7 @@ export interface CellBuilder<
       ) => CellBuilder<TCellId, "partitioned", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>>
     : never;
   readonly stateless: TPhase["modeSet"] extends false
-    ? (
-        opts?: CellModeOptions,
-      ) => CellBuilder<
+    ? () => CellBuilder<
         TCellId,
         "stateless",
         null,

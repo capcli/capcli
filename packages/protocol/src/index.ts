@@ -93,6 +93,7 @@ export type {
   LifecycleSweepResult,
   MirrorConfig,
   MirrorHead,
+  MirrorLease,
   PrometheusSnapshot,
   ReconcileIoInput,
   RuntimeMetaRow,

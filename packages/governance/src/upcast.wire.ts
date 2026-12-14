@@ -5,7 +5,7 @@ import {
   readPendingUpcastSignals,
   runColdUpcastWorker,
 } from "@capcli/engine";
-import type { EngineStoreHandle, RegistryJson } from "@capcli/protocol";
+import { type EngineStoreHandle, type RegistryJson, createCapcliError } from "@capcli/protocol";
 import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
 import { extractTargetCellAndMessageCore } from "./verify.core";
 
@@ -15,39 +15,48 @@ export async function collectPendingUpcasts(
   registry: RegistryJson,
   timeoutMs: number,
 ): Promise<{ readonly cellUpgrades: readonly CellStateUpgrade[]; readonly signalUpgrades: readonly SignalPayloadUpgrade[] }> {
-  const cellUpgrades: CellStateUpgrade[] = [];
-  for (const row of readPendingUpcastCells(store)) {
+  const cellJobs = readPendingUpcastCells(store).flatMap((row) => {
     const targetCell = registry.cells[row.cellType];
-    if (targetCell === undefined || row.schemaVer >= targetCell.schema_ver) continue;
-    const rawState = parseJcs(row.jsonState);
-    if (rawState === null) continue;
-    const res = await runColdUpcastWorker(
-      bundleDir,
-      { kind: "state", from_ver: row.schemaVer, to_ver: targetCell.schema_ver, value: rawState },
-      timeoutMs,
-    );
-    cellUpgrades.push({
-      cellType: row.cellType,
-      scopeKey: row.scopeKey,
-      partitionKey: row.partitionKey,
-      expectedEpoch: row.stateEpoch,
-      toSchemaVer: targetCell.schema_ver,
-      nextJsonState: canonicalizeJcs(res.value),
-    });
-  }
-  const signalUpgrades: SignalPayloadUpgrade[] = [];
-  for (const sig of readPendingUpcastSignals(store)) {
+    if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];
+    if (row.schemaVer > targetCell.schema_ver) {
+      throw createCapcliError("E_SCHEMA_DRIFT", `cell ${row.cellType} schema_ver ${row.schemaVer} > ${targetCell.schema_ver}`, "caller");
+    }
+    return [
+      runColdUpcastWorker(
+        bundleDir,
+        { kind: "state", from_ver: row.schemaVer, to_ver: targetCell.schema_ver, value: parseJcs(row.jsonState) },
+        timeoutMs,
+      ).then(
+        (res): CellStateUpgrade => ({
+          cellType: row.cellType,
+          scopeKey: row.scopeKey,
+          partitionKey: row.partitionKey,
+          expectedEpoch: row.stateEpoch,
+          toSchemaVer: targetCell.schema_ver,
+          nextJsonState: canonicalizeJcs(res.value),
+        }),
+      ),
+    ];
+  });
+  const signalJobs = readPendingUpcastSignals(store).flatMap((sig) => {
+    if (sig.payloadRef.startsWith("blob://")) return [];
     const { cellId, msgName } = extractTargetCellAndMessageCore(sig.target);
     const targetCell = registry.cells[cellId];
-    if (targetCell === undefined || sig.schemaVer >= targetCell.schema_ver) continue;
-    const rawPayload = parseJcs(sig.payloadRef);
-    if (rawPayload === null) continue;
-    const res = await runColdUpcastWorker(
-      bundleDir,
-      { kind: "signal", from_ver: sig.schemaVer, to_ver: targetCell.schema_ver, message: msgName, value: rawPayload },
-      timeoutMs,
-    );
-    signalUpgrades.push({ signalId: sig.signalId, toSchemaVer: targetCell.schema_ver, nextPayloadRef: canonicalizeJcs(res.value) });
-  }
+    if (targetCell === undefined || sig.schemaVer >= targetCell.schema_ver) return [];
+    return [
+      runColdUpcastWorker(
+        bundleDir,
+        { kind: "signal", from_ver: sig.schemaVer, to_ver: targetCell.schema_ver, message: msgName, value: parseJcs(sig.payloadRef) },
+        timeoutMs,
+      ).then(
+        (res): SignalPayloadUpgrade => ({
+          signalId: sig.signalId,
+          toSchemaVer: targetCell.schema_ver,
+          nextPayloadRef: canonicalizeJcs(res.value),
+        }),
+      ),
+    ];
+  });
+  const [cellUpgrades, signalUpgrades] = await Promise.all([Promise.all(cellJobs), Promise.all(signalJobs)]);
   return { cellUpgrades, signalUpgrades };
 }

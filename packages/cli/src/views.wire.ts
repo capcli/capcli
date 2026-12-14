@@ -1,20 +1,21 @@
-import { authenticatePermit, executeViewQuery, readActiveBundle } from "@capcli/engine";
+import { authenticatePermit, buildViewDefinition, executeViewQuery, narrowScopeKey, readActiveBundle } from "@capcli/engine";
 import { listPendingApplies } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   type EngineStoreHandle,
   type JcsObject,
   type RegistryViewEntry,
+  type ViewEnvelope,
   createCapcliError,
 } from "@capcli/protocol";
 import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
 import { assertTokenCageCore, utf8ByteLenCore } from "./format.core";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { assertSafeViewIdCore, resolveViewVolatileColsCore } from "./sync-cache.core";
+import { assertSafeIdentifierCore } from "./sync-cache.core";
 
 export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
-  if (ctx.preAuth !== undefined && opts.permit === undefined) return ctx.preAuth;
+  if (ctx.preAuth !== undefined) return ctx.preAuth;
   return authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
 }
 
@@ -32,23 +33,15 @@ export function executeWorkspaceView(
   params: JcsObject,
   entry: RegistryViewEntry,
   afterKey?: string,
-): { readonly items: readonly JcsObject[]; readonly readEpoch: number } {
-  const safeId = assertSafeViewIdCore(viewId);
-  const { meta } = readActiveBundle(store);
-  const sql = resolveViewSql(stateDir, safeId, meta.active_bundle_sha);
+  activeBundleSha?: string | null,
+): { readonly items: readonly JcsObject[]; readonly readEpoch: number; readonly envelope: ViewEnvelope } {
+  const safeId = assertSafeIdentifierCore(viewId);
+  const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readActiveBundle(store).meta.active_bundle_sha;
+  const sql = resolveViewSql(stateDir, safeId, bundleSha);
   if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
-  const def = {
-    id: safeId,
-    sql,
-    keyCol: entry.key_col,
-    keyCell: entry.key_cell,
-    priorityCol: entry.priority_col,
-    optionalParams: entry.optional_params,
-    fenceCols: entry.fence_cols,
-    volatileCols: resolveViewVolatileColsCore(entry.columns),
-  };
+  const def = buildViewDefinition(safeId, sql, entry);
   const res = executeViewQuery(store, def, { scopeKey, params, afterKey });
-  return { items: res.items, readEpoch: res.read_epoch };
+  return { items: res.items, readEpoch: res.read_epoch, envelope: res };
 }
 
 function statusBlockingReasons(turnBudget: number, endpoint: string | undefined): readonly string[] {
@@ -58,15 +51,38 @@ function statusBlockingReasons(turnBudget: number, endpoint: string | undefined)
   return blockingReasons;
 }
 
-function statusAttentionTelemetry(store: EngineStoreHandle, ctx: SurfaceContext, scopeKey: string, attention: boolean, receipt: boolean) {
+function statusAttentionTelemetry(
+  store: EngineStoreHandle,
+  ctx: SurfaceContext,
+  scopeKey: string,
+  activeBundleSha: string | null,
+  attention: boolean,
+  receipt: boolean,
+) {
   const pending = attention ? listPendingApplies(store, "pending") : [];
   const failures = attention
-    ? executeWorkspaceView(store, ctx.stateDir, "primitive_failures", scopeKey, {}, getDefaultViewEntryCore("primitive_failures")).items
-        .length
+    ? executeWorkspaceView(
+        store,
+        ctx.stateDir,
+        "primitive_failures",
+        scopeKey,
+        {},
+        getDefaultViewEntryCore("primitive_failures"),
+        undefined,
+        activeBundleSha,
+      ).items.length
     : 0;
   const lastTrace = receipt
-    ? (executeWorkspaceView(store, ctx.stateDir, "diagnostic_trace", scopeKey, {}, getDefaultViewEntryCore("diagnostic_trace")).items[0] ??
-      null)
+    ? (executeWorkspaceView(
+        store,
+        ctx.stateDir,
+        "diagnostic_trace",
+        scopeKey,
+        {},
+        getDefaultViewEntryCore("diagnostic_trace"),
+        undefined,
+        activeBundleSha,
+      ).items[0] ?? null)
     : null;
   return { pending, failures, lastTrace };
 }
@@ -74,13 +90,20 @@ function statusAttentionTelemetry(store: EngineStoreHandle, ctx: SurfaceContext,
 export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): VerbResult {
   if (opts.watch && !ctx.isTty) throw createCapcliError("E_BANNED_FLAG", "--watch requires interactive TTY");
   const auth = resolveRequestPermit(store, ctx, opts);
+  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const { meta } = readActiveBundle(store);
+  if (opts.caps) {
+    const capsPayload = { caps: auth.rights.slice(0, 5) };
+    assertTokenCageCore("caps", utf8ByteLenCore(JSON.stringify(capsPayload)));
+    return { verb: "status", stateModified: false, data: capsPayload, nextCommand: "capcli status" };
+  }
   const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
-  const telemetry = statusAttentionTelemetry(store, ctx, auth.scope_key, opts.attention === true, opts.receipt === true);
+  const telemetry = statusAttentionTelemetry(store, ctx, scopeKey, meta.active_bundle_sha, opts.attention === true, opts.receipt === true);
   const view = {
     principal: auth.principal,
     taint: auth.taint,
-    scope_key: auth.scope_key,
+    scope_key: scopeKey,
+    isolation: "cooperative",
     turn_budget: auth.turn_budget,
     tightest_constraint: `turn_budget: ${auth.turn_budget}`,
     can_invoke_now: blockingReasons.length === 0,
@@ -89,10 +112,10 @@ export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opt
     write_seq: meta.write_seq,
     pending_applies: telemetry.pending.length,
     attention_failures: telemetry.failures,
-    ...(opts.caps ? { caps: auth.rights.slice(0, 5) } : {}),
+    ...(opts.sliceCell !== undefined ? { slice: opts.sliceCell } : {}),
     ...(opts.drift ? { drift: meta.active_bundle_sha === null } : {}),
     ...(telemetry.lastTrace !== null ? { receipt: telemetry.lastTrace } : {}),
   };
-  assertTokenCageCore(opts.caps ? "caps" : "status", utf8ByteLenCore(JSON.stringify(view)));
+  assertTokenCageCore("status", utf8ByteLenCore(JSON.stringify(view)));
   return { verb: "status", stateModified: false, data: view, nextCommand: "capcli query overview" };
 }

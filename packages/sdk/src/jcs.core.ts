@@ -20,6 +20,10 @@ export function assertStrictJcsCore(value: unknown): JcsValue {
   if (typeof value !== "object") {
     throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported JCS type ${typeof value}`);
   }
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== Object.getPrototypeOf({}) && proto !== null) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "expected plain JCS object");
+  }
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, assertStrictJcsCore(v)]));
 }
 

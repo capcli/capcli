@@ -1,16 +1,20 @@
 import { readActiveBundle } from "@capcli/engine";
 import { applyBundleCutover, loadStagedBundle, parseRegistryJson, resolvePendingApply, verifySystemArchive } from "@capcli/governance";
 import {
+  BANNED_FLAGS,
   CapcliDomainError,
+  EXIT_CODES,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type RegistryJson,
   type SourceArchive,
+  TOKEN_CAGE,
   type VerifyReport,
   createCapcliError,
   createDiagnostic,
 } from "@capcli/protocol";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
+import { utf8ByteLenCore } from "./format.core";
 import { fileExistsAdapter, readLatestBundleDirAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
@@ -33,7 +37,13 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
     );
   }
   const onDisk = actualSkillMd.length > 0 ? actualSkillMd : (readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "");
-  return checkSkillDriftCore(onDisk, expected);
+  const drift = [...checkSkillDriftCore(onDisk, expected)];
+  for (const flag of BANNED_FLAGS) {
+    if (onDisk.includes(flag)) drift.push(`SKILL.md contains banned flag ${flag}`);
+  }
+  const summaryBytes = utf8ByteLenCore(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 }));
+  if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
+  return drift;
 }
 
 export async function runVerifyVerb(
@@ -59,7 +69,7 @@ export async function runVerifyVerb(
   }
   if (!report.ok) {
     const diag = report.stages.flatMap((s) => s.diagnostics)[0];
-    throw new CapcliDomainError("VerifyError", 1, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
+    throw new CapcliDomainError("VerifyError", EXIT_CODES.ERROR, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
   }
   if (opts.bundleOut !== undefined && report.staged_bundle !== undefined) {
     writeBundleExportFiles(opts.bundleOut, report.staged_bundle.cell_js_files);
@@ -68,7 +78,6 @@ export async function runVerifyVerb(
     verb: "verify",
     stateModified: false,
     data: { ok: report.ok, bundle_sha256: report.bundle_sha256 },
-    bundleSha: report.bundle_sha256,
     nextCommand: report.ok ? "capcli apply" : "capcli verify --fast",
   };
 }
@@ -128,7 +137,6 @@ export async function runApplyVerb(
     rootId: auth.root_id,
     proposedBy: auth.id,
     intent: opts.intent,
-    baseBundleSha: activeBundle?.bundle_sha256,
     stageOnly: opts.stageOnly,
     bundlesDir,
     snapshotDir,
@@ -151,7 +159,6 @@ export async function runApplyVerb(
     verb: "apply",
     stateModified: res.outcome === "applied",
     data: { outcome: res.outcome, bundle_sha256: res.bundle_sha256 },
-    bundleSha: res.bundle_sha256,
     nextCommand: "capcli status",
   };
 }

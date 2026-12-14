@@ -1,15 +1,12 @@
-import { FROZEN_LIMITS, type JcsObject, type JcsValue, createCapcliError } from "@capcli/protocol";
+import { EXIT_CODES, FROZEN_LIMITS, type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
 import type {
   AxisFlags,
-  JsonObject,
-  JsonValue,
   TransportCapabilities,
   TransportErrorPayload,
   TransportInvocationInput,
   TransportInvocationResult,
 } from "@dyffr/contracts";
-import { isJsonObject } from "@dyffr/contracts";
 import type { SurfaceSyncDbConfig, SyncViewOptions } from "./dyffr.types";
 import type { CaughtFailure, VerbResult } from "./surface.types";
 
@@ -22,6 +19,26 @@ export function buildSyncDbConfigCore(workspaceDir: string, stateDir: string): S
     protocolVer: FROZEN_LIMITS.PROTOCOL_VERSION,
     maxBaselinesPerScope: FROZEN_LIMITS.MAX_SYNC_BASELINES,
   };
+}
+
+export function encodeBase64Core(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  return btoa(bin);
+}
+
+export function decodeBase64Core(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export function enforceHeadlessBudgetCore(budget: number | undefined, isTty: boolean, hasOut: boolean): number | undefined {
+  if (isTty || hasOut) return budget;
+  return Math.min(budget ?? TOKEN_CAGE.L3_LEAF_TOKENS, TOKEN_CAGE.L3_LEAF_TOKENS);
 }
 
 export function buildSyncViewOptionsCore(sync: AxisFlags): SyncViewOptions {
@@ -48,31 +65,36 @@ const buildErr = (code: string, message: string, traceId: string, retryable: boo
 
 export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
   if (failure.kind === "viewsig")
-    return { outcome: "CONFLICT", exitCode: 4, error: buildErr(failure.code, failure.message, traceId, true) };
-  if (failure.kind === "other") return { outcome: "ERROR", exitCode: 1, error: buildErr("E_IO_UPSTREAM", failure.message, traceId, false) };
+    return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error: buildErr(failure.code, failure.message, traceId, true) };
+  if (failure.kind === "other")
+    return { outcome: "ERROR", exitCode: EXIT_CODES.ERROR, error: buildErr("E_IO_UPSTREAM", failure.message, traceId, false) };
   const err = buildErr(failure.diagnostic.code, failure.diagnostic.remedy, traceId, false);
-  if (failure.exitCode === 4) return { outcome: "CONFLICT", exitCode: 4, error: err };
-  if (failure.exitCode === 5)
-    return { outcome: failure.diagnostic.code === "E_WORKER_TIMEOUT" ? "GATE_TIMEOUT" : "ERROR", exitCode: 5, error: err };
-  if (failure.exitCode === 6) {
+  if (failure.exitCode === EXIT_CODES.CONFLICT) return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error: err };
+  if (failure.exitCode === EXIT_CODES.GATE_OR_LEAK)
+    return {
+      outcome: failure.diagnostic.code === "E_WORKER_TIMEOUT" ? "GATE_TIMEOUT" : "ERROR",
+      exitCode: EXIT_CODES.GATE_OR_LEAK,
+      error: err,
+    };
+  if (failure.exitCode === EXIT_CODES.PARKED) {
     const outcome = failure.diagnostic.code === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "NEEDS_INPUT";
-    return { outcome, exitCode: 6, error: err };
+    return { outcome, exitCode: EXIT_CODES.PARKED, error: err };
   }
-  return { outcome: "ERROR", exitCode: 1, error: err };
+  return { outcome: "ERROR", exitCode: EXIT_CODES.ERROR, error: err };
 }
 
 export function buildTransportOkResultCore(result: VerbResult, renderedText: string): TransportInvocationResult {
   if (result.syncFrame !== undefined) {
     return {
       outcome: "OK",
-      exitCode: 0,
+      exitCode: EXIT_CODES.OK,
       frame: { kind: result.syncFrame.kind, token: result.syncFrame.token, text: result.syncFrame.text, json: result.syncFrame.json },
       renderEntities: result.entities,
     };
   }
   return {
     outcome: "OK",
-    exitCode: 0,
+    exitCode: EXIT_CODES.OK,
     frame: { kind: "snapshot", token: null, text: renderedText, json: JSON.stringify(result.data) },
     renderEntities: result.entities,
   };
@@ -83,11 +105,6 @@ export function assertJcsObjectCore(value: JcsValue): JcsObject {
     throw createCapcliError("E_CONTRACT_VIOLATION", "expected JCS object payload");
   }
   return value;
-}
-
-export function buildQueryParamsCore(rawParams: JsonValue | undefined): JsonObject {
-  if (!isJsonObject(rawParams)) return {};
-  return rawParams;
 }
 
 function toStringRecord(val: JcsValue | undefined): Readonly<Record<string, string>> {

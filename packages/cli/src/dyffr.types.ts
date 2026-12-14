@@ -1,4 +1,4 @@
-import type { EngineStoreHandle, RegistryViewEntry } from "@capcli/protocol";
+import type { EngineStoreHandle, RegistryViewEntry, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance } from "@dyffr/codec";
 import type { CompiledEntityPolicy, EntityRecord, FrameJsonEnvelope, FramePayload, JsonObject, ProtocolVersion } from "@dyffr/contracts";
 
@@ -49,6 +49,7 @@ export interface CapcliTransportDeps {
   readonly headers: Readonly<Record<string, string>>;
   readonly isTty: boolean;
   readonly syncDb: SurfaceSyncDbConfig;
+  readonly remoteMode?: boolean | undefined;
 }
 
 export interface DyffrHmacConfig {
@@ -89,4 +90,6 @@ export interface SyncReadCycleInput {
 export interface SyncReadCycleResult {
   readonly frame: SyncFrameResult;
   readonly baselinesPut: readonly CachedBaselineRecord[];
+  readonly viewSha256: string;
+  readonly pagination: ViewPagination;
 }

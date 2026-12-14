@@ -124,7 +124,12 @@ function drainSocketLines(
         .then((reply) => {
           socket.write(`${reply}\n`);
         })
-        .catch(() => socket.terminate()),
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          socket.write(
+            `${JSON.stringify({ outcome: "ERROR", exitCode: 1, error: { code: "E_CONTRACT_VIOLATION", retryable: false, trace_id: "", hint: msg } })}\n`,
+          );
+        }),
     );
     nl = rem.indexOf(0x0a);
   }

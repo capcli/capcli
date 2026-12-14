@@ -102,6 +102,7 @@ export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [Diagnost
 };
 
 export const FROZEN_LIMITS = {
+  DB_SCHEMA_VERSION: 1,
   MAX_UPCAST_EGRESS_BYTES: 1_048_576,
   MAX_RPC_BYTES: 16_777_216,
   RPC_TIMEOUT_MS: 30_000,

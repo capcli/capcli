@@ -60,6 +60,10 @@ export type PrefetchSlotEntry<
   TViewId extends keyof ContractViewsMap & string = keyof ContractViewsMap & string,
 > = readonly [TViewId, PrefetchFn<TPayload, TState, ViewParamsOf<TViewId>>];
 
+export type PrefetchSlotAny<TPayload, TState> = {
+  readonly [V in keyof ContractViewsMap & string]: readonly [V, PrefetchFn<TPayload, TState, ViewParamsOf<V>>];
+}[keyof ContractViewsMap & string];
+
 export interface CellMessageSpecBase {
   readonly schema: SchemaNodeCarrier;
   readonly prefetch?: Readonly<Record<string, PrefetchSlotEntry<never, never>>> | undefined;
@@ -71,7 +75,7 @@ export interface CellMessageSpecBase {
 
 export interface CellMessageSpec<TPayload, TState = JcsValue> extends Omit<CellMessageSpecBase, "schema" | "prefetch" | "upcast"> {
   readonly schema: SchemaDef<TPayload>;
-  readonly prefetch?: Readonly<Record<string, PrefetchSlotEntry<TPayload, TState>>> | undefined;
+  readonly prefetch?: Readonly<Record<string, PrefetchSlotAny<TPayload, TState>>> | undefined;
   readonly upcast?: ((u: MessageUpcastBuilder<TPayload>) => MessageUpcastStep<TPayload>) | undefined;
 }
 
@@ -87,14 +91,13 @@ export type CellMessageShape = Omit<CellMessageSpecBase, "upcast">;
 
 export interface CellSubscribeShape {
   readonly schema: SchemaNodeCarrier;
-  readonly prefetch?: Readonly<Record<string, PrefetchSlotEntry<never, never>>> | undefined;
   readonly requireClean?: boolean | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
 }
 
 export type InferHandlerTaint<TSpec> = TSpec extends { readonly requireClean: true } ? "clean" : Taint;
 
-export type PrefetchMap<TState = JcsValue> = Readonly<Record<string, PrefetchSlotEntry<JcsObject, TState>>>;
+export type PrefetchMap<TState = JcsValue> = Readonly<Record<string, PrefetchSlotAny<JcsObject, TState>>>;
 
 export type CellHandlersMap<
   TMode extends CellMode,
@@ -128,7 +131,6 @@ export interface CellSubscribeSpec<
   TCellId extends string = string,
 > {
   readonly schema: SchemaDef<TPayload>;
-  readonly prefetch?: Readonly<Record<string, PrefetchSlotEntry<NoInfer<TPayload>, TState>>> | undefined;
   readonly requireClean?: boolean | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
   readonly handle: (

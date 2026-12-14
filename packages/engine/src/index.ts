@@ -10,7 +10,15 @@ export {
   runLifecycleSweep,
   synthesizePii,
 } from "./data-lifecycle.wire";
-export { admitSignal, cancelSignal, reclaimExpiredLeases, replayDlqSignal, runDispatchTick, waitCorrSettled } from "./dispatch.wire";
+export {
+  admitSignal,
+  cancelSignal,
+  reclaimExpiredLeases,
+  replayDlqSignal,
+  runDispatchBatchSync,
+  runDispatchTick,
+  waitCorrSettled,
+} from "./dispatch.wire";
 export type { CellStateUpgrade, SignalPayloadUpgrade } from "./driver.types";
 export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick } from "./io.wire";
 export {
@@ -26,6 +34,7 @@ export {
   grantPermit,
   inspectPermit,
   listPermits,
+  narrowScopeKey,
   resolveVaultSecrets,
   revokePermit,
 } from "./permit.wire";
@@ -56,6 +65,6 @@ export {
   reconcileCellIndexes,
   repairQuarantinedCell,
 } from "./store.wire";
-export { executeViewQuery } from "./view.wire";
+export { buildViewDefinition, executeViewQuery } from "./view.wire";
 export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire";
-export { runColdCellWorker, runColdUpcastWorker } from "./worker.wire";
+export { runColdCellWorker, runColdCellWorkerSync, runColdUpcastWorker } from "./worker.wire";

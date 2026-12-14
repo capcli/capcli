@@ -7,24 +7,32 @@ import {
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type SystemLimits,
+  type TurnInputEnvelope,
+  type TurnOutputEnvelope,
+  type TurnViewData,
   type WaitStatus,
   createCapcliError,
 } from "@capcli/protocol";
-import { deriveTurnUuid } from "@capcli/sdk";
+import { canonicalizeEnvelope, canonicalizeJcs, deriveTurnUuid } from "@capcli/sdk";
 import {
+  assertAdmissionQueueSpaceCore,
+  assertAdmissionTurnCeilingCore,
   assertCellTurnBudgetCore,
   assertPreTurnPermitCore,
   assertSignalEffectsAllowedCore,
   buildTurnInputCore,
   computeLeaseExpiryCore,
+  computeWorkerBatchSizeCore,
+  deriveRequiredRightCore,
   extractMutatedStatusCore,
   validateDeclaredTransitionsCore,
 } from "./dispatch.core";
+import type { ClaimedPrefetchRequest, ClaimedTurnContext } from "./driver.types";
 import { evaluateAdmissionFenceCore, evaluatePreTurnFenceCore } from "./fence.core";
-import { nowMsAdapter, readFreeDiskPctAdapter } from "./fs-vault.adapter";
+import { nowMsAdapter, readFreeDiskPctAdapter, resolveVaultSecretsAdapter, utf8ByteLengthAdapter } from "./fs-vault.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
-import { canSatisfyTaintCore } from "./permit.core";
-import { redactSecretsCore } from "./privacy.core";
+import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
+import { assertNoVaultLeakCore, redactSecretsCore } from "./privacy.core";
 import {
   cancelSignalAdapter,
   claimNextSignalsAdapter,
@@ -41,19 +49,97 @@ import {
 } from "./sqlite-ops.adapter";
 import { assertDiskMarginCore, assertTxnBudgetCore } from "./store.core";
 import type { SignalRow } from "./store.types";
-import { runColdCellWorker } from "./worker.wire";
+import { readInstanceConfig } from "./store.wire";
+import { executeViewQuery } from "./view.wire";
+import { runColdCellWorker, runColdCellWorkerSync } from "./worker.wire";
+
+type PreparedTurn =
+  | { readonly kind: "staged"; readonly result: DispatchCycleResult }
+  | {
+      readonly kind: "worker";
+      readonly turnCtx: ClaimedTurnContext;
+      readonly turnInput: TurnInputEnvelope;
+      readonly vaultLiterals: readonly string[];
+    };
 
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
+  assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
   const schemaErrors = validateSchemaNodeCore(input.schema, input.payload);
   if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
   if (!canSatisfyTaintCore(input.taint, input.requireClean ?? false)) {
     throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${input.target}`, "caller");
   }
-  const adm = readAdmissionContextAdapter(store, input.target, input.scopeKey, input.precondition);
+  const adm = readAdmissionContextAdapter(store, input.target, input.scopeKey, input.permitId, input.corrId, input.precondition);
+  narrowScopeKeyCore(adm.permitScopeKey, input.scopeKey);
+  if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(input.target))) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `missing right for target ${input.target}`, "caller");
+  }
+  assertAdmissionQueueSpaceCore(adm.queueFull);
+  assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
   evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
   const auditPayload = redactSecretsCore(input.payload, input.schema);
+  assertNoVaultLeakCore(canonicalizeJcs(auditPayload), Object.values(resolveVaultSecretsAdapter(adm.vaultRefs)));
   const idempotencyKey = input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0);
   return insertAdmittedSignalAdapter(store, input, auditPayload, idempotencyKey);
+}
+
+function executeTurnPrefetches(
+  store: EngineStoreHandle,
+  scopeKey: string,
+  prefetchDefs: readonly ClaimedPrefetchRequest[],
+  maxPrefetchBytes: number,
+): Readonly<Record<string, TurnViewData>> {
+  const out: Record<string, TurnViewData> = {};
+  let totalBytes = 0;
+  for (const req of prefetchDefs) {
+    const res = executeViewQuery(store, req.def, { scopeKey, params: req.params });
+    const entry: TurnViewData = { items: res.items, result_sha256: res.result_sha256, view_id: req.def.id, params: req.params };
+    totalBytes += utf8ByteLengthAdapter(canonicalizeEnvelope(entry));
+    if (totalBytes > maxPrefetchBytes) {
+      throw createCapcliError("E_PREFETCH_OVERFLOW", `prefetch exceeded ${maxPrefetchBytes} bytes`, "cell", totalBytes, maxPrefetchBytes);
+    }
+    out[req.slot] = entry;
+  }
+  return out;
+}
+
+function prepareTurnExecution(store: EngineStoreHandle, sig: SignalRow, turnStart: number, limits: SystemLimits): PreparedTurn {
+  const turnCtx = readSignalTurnContextAdapter(store, sig);
+  assertPreTurnPermitCore(turnCtx, sig, turnStart);
+  assertCellTurnBudgetCore(sig.attempts, turnCtx.maxAttempts);
+  assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turnBudgetCeiling);
+  if (!sig.target.startsWith("io.")) {
+    evaluatePreTurnFenceCore(turnCtx.fence, turnCtx.actualSyncSha256, turnCtx.liveEpoch, turnCtx.expectedEpoch);
+  }
+  preDebitPermitBudgetAdapter(store, sig.permit_id, 1);
+  if (sig.target.startsWith("io.")) return { kind: "staged", result: stageIoProbeOutboxAdapter(store, sig) };
+  const prefetched = executeTurnPrefetches(store, sig.scope_key, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
+  const vaultLiterals = Object.values(resolveVaultSecretsAdapter(turnCtx.vaultRefs));
+  return { kind: "worker", turnCtx, turnInput: buildTurnInputCore(sig, turnStart, turnCtx, prefetched), vaultLiterals };
+}
+
+function finalizeTurnExecution(
+  store: EngineStoreHandle,
+  sig: SignalRow,
+  turnCtx: ClaimedTurnContext,
+  output: TurnOutputEnvelope,
+  vaultLiterals: readonly string[],
+): DispatchCycleResult {
+  assertNoVaultLeakCore(canonicalizeEnvelope(output), vaultLiterals);
+  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights);
+  validateDeclaredTransitionsCore(turnCtx.preStateStatus, extractMutatedStatusCore(output.effects), turnCtx.allowedTransitions);
+  const txnStart = nowMsAdapter();
+  const committed = commitSignalTurnAdapter(store, sig.id, output);
+  assertTxnBudgetCore(nowMsAdapter() - txnStart, FROZEN_LIMITS.TXN_CEILING_MS);
+  return committed;
+}
+
+function recordTurnFailure(store: EngineStoreHandle, signalId: string, err: unknown): DispatchCycleResult {
+  if (err instanceof CapcliDomainError) {
+    if (err.diagnostic.culprit === "engine") throw err;
+    return recordSignalFaultAdapter(store, signalId, err.diagnostic.code, err.diagnostic.culprit, err.diagnostic.remedy);
+  }
+  return recordSignalFaultAdapter(store, signalId, "E_WORKER_CRASH", "cell", err instanceof Error ? err.message : String(err));
 }
 
 async function executeSingleTurn(
@@ -63,24 +149,14 @@ async function executeSingleTurn(
   turnStart: number,
   limits: SystemLimits,
 ): Promise<DispatchCycleResult> {
-  const turnCtx = readSignalTurnContextAdapter(store, sig);
-  assertPreTurnPermitCore(turnCtx, sig, turnStart);
-  assertCellTurnBudgetCore(sig.attempts, limits.max_attempts);
-  if (!sig.target.startsWith("io."))
-    evaluatePreTurnFenceCore(turnCtx.fence, turnCtx.actualSyncSha256, turnCtx.liveEpoch, turnCtx.expectedEpoch);
-  preDebitPermitBudgetAdapter(store, sig.permit_id, 1);
-  if (sig.target.startsWith("io.")) return stageIoProbeOutboxAdapter(store, sig);
-  const output = await runColdCellWorker(
-    bundleDir,
-    buildTurnInputCore(sig, turnStart, turnCtx),
-    limits.timeout_ms,
-    limits.max_call_egress_bytes,
-    turnCtx.vaultLiterals,
-  );
-  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights);
-  validateDeclaredTransitionsCore(turnCtx.preStateStatus, extractMutatedStatusCore(output.effects), turnCtx.allowedTransitions);
-  assertTxnBudgetCore(nowMsAdapter() - turnStart, FROZEN_LIMITS.TXN_CEILING_MS);
-  return commitSignalTurnAdapter(store, sig.id, output);
+  try {
+    const prep = prepareTurnExecution(store, sig, turnStart, limits);
+    if (prep.kind === "staged") return prep.result;
+    const output = await runColdCellWorker(bundleDir, prep.turnInput, limits.timeout_ms, prep.turnCtx.wireBytesCeiling, prep.vaultLiterals);
+    return finalizeTurnExecution(store, sig, prep.turnCtx, output, prep.vaultLiterals);
+  } catch (err) {
+    return recordTurnFailure(store, sig.id, err);
+  }
 }
 
 export async function runDispatchTick(
@@ -92,18 +168,45 @@ export async function runDispatchTick(
   const tickNow = nowMs ?? nowMsAdapter();
   reclaimExpiredLeasesAdapter(store, tickNow);
   assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
-  const leaseUntil = computeLeaseExpiryCore(tickNow, limits.lease_ttl_ms);
-  const claimed = claimNextSignalsAdapter(store, bundleDir, leaseUntil);
+  const batchSize = computeWorkerBatchSizeCore(readInstanceConfig(store).max_workers);
+  const claimed = claimNextSignalsAdapter(store, computeLeaseExpiryCore(tickNow, limits.lease_ttl_ms), batchSize);
+  const cycles = await Promise.all(claimed.map((sig) => executeSingleTurn(store, bundleDir, sig, tickNow, limits)));
+  return cycles.reduce((acc, c) => ({ claimed: acc.claimed, committed: acc.committed + c.committed, failed: acc.failed + c.failed }), {
+    claimed: claimed.length,
+    committed: 0,
+    failed: 0,
+  });
+}
+
+export function runDispatchBatchSync(
+  store: EngineStoreHandle,
+  bundleDir: string,
+  nowMs?: number,
+  limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
+): DispatchCycleResult {
+  const tickNow = nowMs ?? nowMsAdapter();
+  reclaimExpiredLeasesAdapter(store, tickNow);
+  assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
+  const claimed = claimNextSignalsAdapter(store, computeLeaseExpiryCore(tickNow, limits.lease_ttl_ms), 1);
   let committed = 0;
   let failed = 0;
   for (const sig of claimed) {
     try {
-      const cycle = await executeSingleTurn(store, bundleDir, sig, tickNow, limits);
+      const prep = prepareTurnExecution(store, sig, tickNow, limits);
+      const cycle =
+        prep.kind === "staged"
+          ? prep.result
+          : finalizeTurnExecution(
+              store,
+              sig,
+              prep.turnCtx,
+              runColdCellWorkerSync(bundleDir, prep.turnInput, limits.timeout_ms, prep.turnCtx.wireBytesCeiling, prep.vaultLiterals),
+              prep.vaultLiterals,
+            );
       committed += cycle.committed;
       failed += cycle.failed;
     } catch (err) {
-      if (!(err instanceof CapcliDomainError) || err.diagnostic.culprit === "engine") throw err;
-      const fault = recordSignalFaultAdapter(store, sig.id, err.diagnostic.code, err.diagnostic.culprit, err.diagnostic.remedy);
+      const fault = recordTurnFailure(store, sig.id, err);
       committed += fault.committed;
       failed += fault.failed;
     }

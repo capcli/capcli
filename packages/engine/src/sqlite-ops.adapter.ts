@@ -34,6 +34,8 @@ export function readAdmissionContextAdapter(
   _store: EngineStoreHandle,
   _target: string,
   _scopeKey: string,
+  _permitId: string,
+  _corrId?: string,
   _precondition?: SignalPrecondition,
 ): AdmissionContext {
   throw new UnimplementedError("sqlite.readAdmissionContext");
@@ -43,7 +45,7 @@ export function readSignalTurnContextAdapter(_store: EngineStoreHandle, _signal:
   throw new UnimplementedError("sqlite.readSignalTurnContext");
 }
 
-export function claimNextSignalsAdapter(_store: EngineStoreHandle, _bundleDir: string, _leaseUntil: number): readonly SignalRow[] {
+export function claimNextSignalsAdapter(_store: EngineStoreHandle, _leaseUntil: number, _limit: number): readonly SignalRow[] {
   throw new UnimplementedError("sqlite.claimSignals");
 }
 

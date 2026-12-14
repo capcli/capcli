@@ -34,7 +34,7 @@ export interface VerifyStageResult {
 
 export interface StagedBundleArtifact {
   readonly bundle_sha256: string;
-  readonly staging_dir: string;
+  readonly bundle_dir: string;
   readonly registry: RegistryJson;
   readonly contracts_dts: string;
   readonly cell_js_files: Readonly<Record<string, Uint8Array>>;
@@ -183,12 +183,10 @@ export type CliFlagValueKind = "string" | "boolean" | "number" | "string_list";
 export interface CliFlagSpec {
   readonly cliFlag: string;
   readonly wireKey: string;
-  readonly optionKey: string;
   readonly kind: CliFlagValueKind;
   readonly description: string;
   readonly verbs: readonly CapcliVerb[] | "universal";
   readonly headerKey?: string | undefined;
-  readonly scaffoldKind?: ScaffoldTargetKind | undefined;
   readonly enumValues?: readonly string[] | undefined;
 }
 

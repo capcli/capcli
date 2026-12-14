@@ -50,9 +50,14 @@ export function reconcileCellIndexes(
   return statements;
 }
 
-export function repairQuarantinedCell(store: EngineStoreHandle, cellTarget: string, dropPoison: boolean): CellRepairResult {
+export function repairQuarantinedCell(
+  store: EngineStoreHandle,
+  scopeKey: string,
+  cellTarget: string,
+  dropPoison: boolean,
+): CellRepairResult {
   const parsed = parseCellTargetCore(cellTarget);
-  return repairQuarantinedCellAdapter(store, parsed.cellType, parsed.partitionKey, dropPoison);
+  return repairQuarantinedCellAdapter(store, scopeKey, parsed.cellType, parsed.partitionKey, dropPoison);
 }
 
 export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {

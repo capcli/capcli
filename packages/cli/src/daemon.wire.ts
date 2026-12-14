@@ -3,6 +3,7 @@ import {
   flushMirrorCheckpoint,
   hydrateBundleArtifacts,
   openEngineStore,
+  putBlob,
   readActiveBundle,
   readInstanceConfig,
   readRuntimeMeta,
@@ -11,6 +12,7 @@ import {
   runDispatchTick,
   runIoOutboxTick,
   runLifecycleSweep,
+  shipWalChunks,
   startWebhookServer,
 } from "@capcli/engine";
 import { parseRegistryJson } from "@capcli/governance";
@@ -19,29 +21,35 @@ import {
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type JcsObject,
-  type MirrorHead,
+  type MirrorLease,
   type ResourceSpec,
   type SchemaNode,
   type SourceArchive,
   UnimplementedError,
   createCapcliError,
 } from "@capcli/protocol";
+import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { resolveRpcEndpoint, startDaemonRpcListener } from "./rpc.wire";
-import { startDispatchIntervalAdapter } from "./stdio.adapter";
-import type { CaughtFailure, DaemonHandle, DaemonStartOptions, VerbResult } from "./surface.types";
+import { decodeBase64Core } from "./dyffr.core";
+import { buildTransportDeps, invokeCapcliTransport } from "./dyffr.wire";
+import { formatControlResultCore } from "./format.core";
+import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { resolveDaemonBindSocket, startDaemonRpcListener } from "./rpc.wire";
+import { parseSystemBlobPolicyCore } from "./scaffold.core";
+import { registerShutdownHookAdapter, startDispatchIntervalAdapter, stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+import type { CaughtFailure, DaemonHandle, DaemonStartOptions, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 
 function loadDaemonRuntime(
   store: EngineStoreHandle,
-  bundlesDir: string,
+  stateDir: string,
 ): {
   readonly journalArchiveDir: string | null;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly webhooks: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[];
 } {
+  const bundlesDir = `${stateDir}/public/bundles`;
   const config = readInstanceConfig(store);
-  const journalArchiveDir =
-    config.journal_archive_mode === "archive" ? `${bundlesDir.replace(/\/public\/bundles$/, "")}/private/archive` : null;
+  const journalArchiveDir = config.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
   const { meta, bundle } = readActiveBundle(store);
   if (meta.active_bundle_sha === null || bundle === null) return { journalArchiveDir, resources: {}, webhooks: [] };
   hydrateBundleArtifacts(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
@@ -49,11 +57,22 @@ function loadDaemonRuntime(
   const webhooks: { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[] = [];
   for (const res of Object.values(registry.resources)) {
     if (res.webhook === undefined) continue;
-    const [cellId, msgName] = res.webhook.target.split(".");
+    const dot = res.webhook.target.indexOf(".");
+    const cellRaw = dot === -1 ? res.webhook.target : res.webhook.target.slice(0, dot);
+    const colon = cellRaw.indexOf(":");
+    const cellId = colon === -1 ? cellRaw : cellRaw.slice(0, colon);
+    const msgName = dot === -1 ? "" : res.webhook.target.slice(dot + 1);
     const msgSpec = cellId !== undefined && msgName !== undefined ? registry.cells[cellId]?.messages[msgName] : undefined;
     if (msgSpec !== undefined) webhooks.push({ resource: res, targetSchema: msgSpec.schema, requireClean: msgSpec.require_clean });
   }
   return { journalArchiveDir, resources: registry.resources, webhooks };
+}
+
+function readRootInstanceId(workspaceDir: string, store: EngineStoreHandle): string {
+  const raw = readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`);
+  const parsed = raw !== null ? parseJcs(raw) : null;
+  if (isJcsObject(parsed) && typeof parsed["instance_id"] === "string") return parsed["instance_id"];
+  return readRuntimeMeta(store).instance_id;
 }
 
 export async function runUpDaemon(
@@ -68,43 +87,53 @@ export async function runUpDaemon(
     verb: string,
     payload: JcsObject,
     permitToken: string | undefined,
+    activeStore: EngineStoreHandle,
   ) => Promise<{ readonly state_modified: boolean; readonly data: JcsObject }>,
 ): Promise<DaemonHandle> {
   if (opts.recovery) throw new UnimplementedError("daemon.recoveryMode");
   if (opts.rpcAddr !== undefined) throw new UnimplementedError(`daemon.httpRpc(${opts.rpcAddr})`);
   const bundlesDir = `${opts.stateDir}/public/bundles`;
   const dbPath = store.dbPath;
-  const initialMeta = readRuntimeMeta(store);
-  let mirrorHead: MirrorHead | undefined;
+  let mirrorLease: MirrorLease | undefined;
   let activeStore = store;
   if (opts.mirrorUri !== undefined) {
+    const expectedInstanceId = readRootInstanceId(".", store);
     store.close();
-    mirrorHead = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, dbPath, initialMeta.instance_id);
+    mirrorLease = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, dbPath, expectedInstanceId);
     activeStore = openEngineStore(dbPath);
   }
-  const rpcEndpoint = resolveRpcEndpoint(opts.stateDir, opts.rpcAddr);
+  const rpcEndpoint = resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr);
   const rpc = await startDaemonRpcListener(
     rpcEndpoint,
     onTransport === undefined ? undefined : (input, archive) => onTransport(input, archive, activeStore),
-    onControl,
+    onControl === undefined ? undefined : (verb, payload, token) => onControl(verb, payload, token, activeStore),
   );
-  const { journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, bundlesDir);
+  const { journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
   const webhook = await startWebhookServer(activeStore, opts.webhookAddr, webhooks, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes);
   reclaimExpiredLeases(activeStore);
-  const activeMirror = (): { readonly config: { readonly uri: string }; readonly head: MirrorHead } | undefined =>
-    opts.mirrorUri !== undefined && mirrorHead !== undefined ? { config: { uri: opts.mirrorUri }, head: mirrorHead } : undefined;
+  const activeMirror = (): { readonly config: { readonly uri: string }; readonly lease: MirrorLease } | undefined =>
+    opts.mirrorUri !== undefined && mirrorLease !== undefined ? { config: { uri: opts.mirrorUri }, lease: mirrorLease } : undefined;
   await runDispatchTick(activeStore, bundlesDir);
-  await runIoOutboxTick(activeStore, resources, activeMirror());
+  const firstIo = await runIoOutboxTick(activeStore, resources, activeMirror());
+  if (firstIo.mirror !== undefined) mirrorLease = firstIo.mirror;
   let lastHeartbeat = 0;
   let lastSweep = 0;
   let lastFailure: CaughtFailure | undefined;
+  const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
   const stopTimer = startDispatchIntervalAdapter(
     async (now) => {
       await runDispatchTick(activeStore, bundlesDir, now);
-      await runIoOutboxTick(activeStore, resources, activeMirror(), now);
-      if (opts.mirrorUri !== undefined && mirrorHead !== undefined && now - lastHeartbeat >= FROZEN_LIMITS.MIRROR_HEARTBEAT_MS) {
-        mirrorHead = await refreshMirrorHeartbeat({ uri: opts.mirrorUri }, mirrorHead, now);
-        lastHeartbeat = now;
+      const ioTick = await runIoOutboxTick(activeStore, resources, activeMirror(), now);
+      if (ioTick.mirror !== undefined) mirrorLease = ioTick.mirror;
+      if (opts.mirrorUri !== undefined && mirrorLease !== undefined) {
+        mirrorLease = await shipWalChunks({ uri: opts.mirrorUri }, activeStore.dbPath, mirrorLease, now);
+        if (mirrorLease.head.wal_bytes >= FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES) {
+          mirrorLease = await flushMirrorCheckpoint({ uri: opts.mirrorUri }, activeStore.dbPath, mirrorLease, now);
+        }
+        if (now - lastHeartbeat >= FROZEN_LIMITS.MIRROR_HEARTBEAT_MS) {
+          mirrorLease = await refreshMirrorHeartbeat({ uri: opts.mirrorUri }, mirrorLease, now);
+          lastHeartbeat = now;
+        }
       }
       if (now - lastSweep >= 60_000) {
         runLifecycleSweep(activeStore, now, journalArchiveDir);
@@ -114,6 +143,9 @@ export async function runUpDaemon(
     FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
     (err) => {
       lastFailure = err;
+      if (err.kind === "capcli" && (err.diagnostic.code === "E_MIRROR_FENCED" || err.diagnostic.culprit === "engine")) {
+        void stopFnRef.current?.();
+      }
     },
   );
   let resolveStopped: (() => void) | undefined;
@@ -121,7 +153,7 @@ export async function runUpDaemon(
     resolveStopped = resolve;
   });
   let stopped = false;
-  return {
+  const handle: DaemonHandle = {
     rpcEndpoint: rpc.endpoint,
     webhookAddr: webhook.addr,
     stop: async () => {
@@ -129,8 +161,8 @@ export async function runUpDaemon(
       stopped = true;
       stopTimer();
       try {
-        if (opts.mirrorUri !== undefined && mirrorHead !== undefined) {
-          await flushMirrorCheckpoint({ uri: opts.mirrorUri }, activeStore.dbPath, mirrorHead);
+        if (opts.mirrorUri !== undefined && mirrorLease !== undefined) {
+          await flushMirrorCheckpoint({ uri: opts.mirrorUri }, activeStore.dbPath, mirrorLease);
         }
         await rpc.stop();
         await webhook.stop();
@@ -145,6 +177,69 @@ export async function runUpDaemon(
     },
     waitUntilStopped: () => stoppedPromise,
   };
+  stopFnRef.current = handle.stop;
+  return handle;
+}
+function handleDaemonBlobPut(store: EngineStoreHandle, workspaceDir: string, payload: JcsObject): JcsObject {
+  const b64 = typeof payload["b64"] === "string" ? payload["b64"] : "";
+  const scopeKey = typeof payload["scope_key"] === "string" ? payload["scope_key"] : "*";
+  const bytes = decodeBase64Core(b64);
+  const policy = parseSystemBlobPolicyCore(readOptionalTextFileAdapter(`${workspaceDir}/system.manifest`));
+  const sha256 = putBlob(
+    store,
+    scopeKey,
+    bytes,
+    "application/octet-stream",
+    policy.allowedMime,
+    policy.maxUploadBytes,
+    policy.strictBlobIsolation,
+  );
+  return { sha256 };
+}
+
+export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
+  const store = openEngineStore(ctx.storePath);
+  const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
+  try {
+    const d = await runUpDaemon(
+      store,
+      {
+        env: opts.env ?? "dev",
+        stateDir: ctx.stateDir,
+        mirrorUri: opts.mirror,
+        webhookAddr: opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
+        rpcAddr: opts.rpcAddr,
+        recovery: opts.recovery,
+      },
+      (input, archive, activeStore) =>
+        invokeCapcliTransport(buildTransportDeps(activeStore ?? store, ctx, {}, false, true), input, archive),
+      async (verb, payload, _token, activeStore) => {
+        if (verb === "blob_put") return { state_modified: true, data: handleDaemonBlobPut(activeStore, ctx.workspaceDir, payload) };
+        if (verb === "worktree_sync")
+          return { state_modified: false, data: { contracts_dts: readActiveBundle(activeStore).bundle?.contracts_dts ?? "" } };
+        if (verb === "down" && stopRef.current !== undefined) await stopRef.current();
+        if (verb === "down") return { state_modified: false, data: { stopped: true } };
+        throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported control verb ${verb}`);
+      },
+    );
+    stopRef.current = d.stop;
+    const detach = registerShutdownHookAdapter(() => d.stop());
+    const ready: VerbResult = {
+      verb: "up",
+      stateModified: false,
+      data: { rpc: d.rpcEndpoint, webhook: d.webhookAddr },
+      nextCommand: "capcli status",
+    };
+    writeStdoutFrameAdapter(formatControlResultCore(ready, ctx.isTty, stringWidthAdapter));
+    try {
+      await d.waitUntilStopped();
+    } finally {
+      detach();
+    }
+    return { verb: "up", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
+  } finally {
+    if (opts.mirror === undefined) store.close();
+  }
 }
 
 export async function runDownDaemon(handle: DaemonHandle): Promise<VerbResult> {

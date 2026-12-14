@@ -11,7 +11,6 @@ import {
   UnimplementedError,
   type VerifyReport,
   type VerifyStageResult,
-  type ViewDefinition,
 } from "@capcli/protocol";
 
 export function buildFixturePrefetchedViewsCore(
@@ -30,10 +29,6 @@ export function assembleVerifyReportCore(
 
 export function checkSafeRetireCore(_prevRegistry: RegistryJson | null, _nextRegistry: RegistryJson): readonly Diagnostic[] {
   throw new UnimplementedError("governance.checkSafeRetire");
-}
-
-export function buildViewDefinitionCore(_viewId: string, _sql: string, _entry: RegistryViewEntry): ViewDefinition {
-  throw new UnimplementedError("governance.buildViewDefinition");
 }
 
 export function buildViewTestParamsCore(_entry: RegistryViewEntry): JcsObject {

@@ -1,5 +1,5 @@
 import type { JcsValue, SourceArchive } from "@capcli/protocol";
-import { parseJcs } from "@capcli/sdk";
+import { isJcsObject, parseJcs } from "@capcli/sdk";
 import { normalizeWorktreeArchiveCore, validateBundleExportFilesCore } from "./archive.core";
 import {
   readPayloadFileSafeAdapter,
@@ -18,7 +18,7 @@ function resolveBlobRefs(value: JcsValue, worktreeDir: string, uploadBlob: (byte
     return `blob://${uploadBlob(readWorktreeBlobSafeAdapter(value.slice(6), worktreeDir))}`;
   }
   if (Array.isArray(value)) return value.map((item) => resolveBlobRefs(item, worktreeDir, uploadBlob));
-  if (value !== null && typeof value === "object") {
+  if (isJcsObject(value)) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveBlobRefs(v, worktreeDir, uploadBlob)]));
   }
   return value;

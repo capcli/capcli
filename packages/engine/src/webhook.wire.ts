@@ -1,4 +1,5 @@
 import {
+  CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
   type ResourceSpec,
@@ -21,6 +22,13 @@ import {
   formatWebhookTargetCore,
 } from "./webhook.core";
 
+function mapWebhookErrorStatus(err: unknown): 400 | 401 | 429 {
+  if (!(err instanceof CapcliDomainError)) return 400;
+  if (err.diagnostic.code === "E_PERMIT_INVALID" || err.diagnostic.code === "E_PERMIT_REVOKED") return 401;
+  if (err.diagnostic.code === "E_QUEUE_FULL") return 429;
+  return 400;
+}
+
 export function handleWebhookIngress(
   store: EngineStoreHandle,
   resource: ResourceSpec,
@@ -34,29 +42,33 @@ export function handleWebhookIngress(
   if (utf8ByteLengthAdapter(input.rawBody) > maxWebhookBytes) return { httpStatus: 413 };
   const permit = readWebhookPermitAdapter(store, resource.id);
   if (permit === null || permit.revoked_at !== null) return { httpStatus: 401 };
-  const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
-  assertWebhookSignatureCore(
-    resource.webhook.scheme,
-    input.headers,
-    signedPayload,
-    secrets,
-    resource.webhook.toleranceSeconds,
-    input.nowMs,
-  );
-  const hook = resource.webhook;
-  const extracted = extractWebhookFieldsCore(input.rawBody, hook.scopeKey, hook.scopeKeyFrom, hook.partitionKeyFrom, hook.payloadMap);
-  const target = formatWebhookTargetCore(hook.target, extracted.partitionKey);
-  const admitted = admitSignal(store, {
-    target,
-    payload: extracted.payload,
-    schema: targetSchema,
-    permitId: permit.id,
-    signalId: newEngineUuidAdapter(),
-    taint: permit.taint,
-    requireClean,
-    scopeKey: validateWebhookScopeCore(extracted.scopeKey),
-  });
-  return { httpStatus: 202, signalId: admitted.signal_id };
+  try {
+    const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
+    assertWebhookSignatureCore(
+      resource.webhook.scheme,
+      input.headers,
+      signedPayload,
+      secrets,
+      resource.webhook.toleranceSeconds,
+      input.nowMs,
+    );
+    const hook = resource.webhook;
+    const extracted = extractWebhookFieldsCore(input.rawBody, hook.scopeKey, hook.scopeKeyFrom, hook.partitionKeyFrom, hook.payloadMap);
+    const target = formatWebhookTargetCore(hook.target, extracted.partitionKey);
+    const admitted = admitSignal(store, {
+      target,
+      payload: extracted.payload,
+      schema: targetSchema,
+      permitId: permit.id,
+      signalId: newEngineUuidAdapter(),
+      taint: permit.taint,
+      requireClean,
+      scopeKey: validateWebhookScopeCore(extracted.scopeKey),
+    });
+    return { httpStatus: 202, signalId: admitted.signal_id };
+  } catch (err) {
+    return { httpStatus: mapWebhookErrorStatus(err) };
+  }
 }
 
 export function renderPrometheusMetrics(store: EngineStoreHandle): string {

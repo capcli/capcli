@@ -38,7 +38,7 @@ export function emitContractsDtsCore(_registry: RegistryJson): string {
 
 export function assembleStagedBundleCore(
   _bundleSha: string,
-  _stagingDir: string,
+  _bundleDir: string,
   _registry: RegistryJson,
   _contractsDts: string,
   _cellJsFiles: Readonly<Record<string, Uint8Array>>,

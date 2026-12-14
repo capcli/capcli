@@ -80,6 +80,7 @@ export interface RegistryRefEdge {
 
 export interface RegistryCellEntry {
   readonly summary: string;
+  readonly supersedes?: string | undefined;
   readonly schema_ver: number;
   readonly concurrency: string;
   readonly lifecycle: string;
