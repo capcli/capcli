@@ -1,4 +1,4 @@
-import { type InstanceConfig, type RuntimeEnv, UnimplementedError } from "@capcli/protocol";
+import { type InstanceConfig, type RuntimeEnv, UnimplementedError, createCapcliError } from "@capcli/protocol";
 
 export function assertSafeDbPathCore(_dbPath: string): string {
   throw new UnimplementedError("store.open");
@@ -16,8 +16,11 @@ export function parseRuntimeInstanceConfigCore(_instanceConfigJson: string): Ins
   throw new UnimplementedError("store.parseInstanceConfig");
 }
 
-export function assertEnvMatchCore(_actualEnv: RuntimeEnv, _requestedEnv: RuntimeEnv): void {
-  throw new UnimplementedError("store.assertEnvMatch");
+export function assertEnvMatchCore(actualEnv: RuntimeEnv, requestedEnv?: RuntimeEnv): RuntimeEnv {
+  if (requestedEnv !== undefined && requestedEnv !== actualEnv) {
+    throw createCapcliError("E_ENV_MISMATCH", `requested env ${requestedEnv} mismatches pinned instance env ${actualEnv}`, "caller");
+  }
+  return actualEnv;
 }
 
 export function assertTxnBudgetCore(_elapsedMs: number, _ceilingMs: number): void {

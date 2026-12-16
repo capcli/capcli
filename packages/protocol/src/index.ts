@@ -26,7 +26,6 @@ export type {
   UpcastStepFn,
 } from "./cell.types";
 export {
-  AXIS_FLAGS,
   BANNED_FLAGS,
   CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,

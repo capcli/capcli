@@ -53,6 +53,10 @@ export function preDebitPermitBudgetAdapter(_store: EngineStoreHandle, _permitId
   throw new UnimplementedError("sqlite.preDebitPermitBudget");
 }
 
+export function refundPermitBudgetAdapter(_store: EngineStoreHandle, _permitId: string, _units: number): void {
+  throw new UnimplementedError("sqlite.refundPermitBudget");
+}
+
 export function stageIoProbeOutboxAdapter(_store: EngineStoreHandle, _signal: SignalRow): DispatchCycleResult {
   throw new UnimplementedError("sqlite.stageIoProbeOutbox");
 }

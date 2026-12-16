@@ -34,11 +34,13 @@ import {
   readIoOutboxItemAdapter,
   reconcileAmbiguousIoAdapter,
 } from "./sqlite-ops.adapter";
+import { revokePermitAdapter } from "./sqlite-store.adapter";
 import { readInstanceConfig } from "./store.wire";
 
 function checkUpstreamEchoLeak(
   store: EngineStoreHandle,
   outboxId: string,
+  permitId: string,
   body: string,
   secretValues: readonly string[],
 ): IoExecutionResult | null {
@@ -46,6 +48,7 @@ function checkUpstreamEchoLeak(
     assertNoVaultLeakCore(body, secretValues);
     return null;
   } catch {
+    revokePermitAdapter(store, permitId);
     const poisoned: IoExecutionResult = {
       status: "failed",
       error_code: DIAGNOSTIC_CODE_SECRET_LEAK,
@@ -78,6 +81,7 @@ async function executeIoRealCall(
   spec: ResourceSpec,
   opSpec: ResourceOpSpec,
   row: IoOutboxQuotaRecord["row"],
+  permitId: string,
   minCount: number,
   monthCount: number,
   nowMs: number,
@@ -96,7 +100,7 @@ async function executeIoRealCall(
       : mirror?.lease;
   const reqBody = opSpec.method === "GET" || opSpec.method === "DELETE" ? undefined : row.req_json;
   const response = await executeHardenedFetchAdapter(targetUrl, opSpec.method, headers, reqBody);
-  const leaked = checkUpstreamEchoLeak(store, outboxId, response.body, secretValues);
+  const leaked = checkUpstreamEchoLeak(store, outboxId, permitId, response.body, secretValues);
   if (leaked !== null) return { result: leaked, mirror: nextLease };
   const baseResult = classifyIoResponseCore(response.status, opSpec.delivery, nowMs, response.headers["retry-after"] ?? null);
   const parsedBody = baseResult.status === "done" && response.body.length > 0 ? parseJcs(response.body) : undefined;
@@ -127,7 +131,19 @@ function executeIoOutboxRecord(
     }
     return Promise.resolve({ result: runIoSimulation(store, record.row.id, opSpec, simMode), mirror: mirror?.lease });
   }
-  return executeIoRealCall(store, record.row.id, binding, spec, opSpec, record.row, record.minCount, record.monthCount, nowMs, mirror);
+  return executeIoRealCall(
+    store,
+    record.row.id,
+    binding,
+    spec,
+    opSpec,
+    record.row,
+    record.permitId,
+    record.minCount,
+    record.monthCount,
+    nowMs,
+    mirror,
+  );
 }
 
 export async function executeIoOutboxItem(

@@ -81,9 +81,10 @@ export function runPermitVerb(
   opts: VerbCommandOptions,
 ): VerbResult {
   const auth = resolveRequestPermit(store, ctx, opts);
+  if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, target);
+  if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", `permit ${sub} requires human principal`);
   if (sub === "list") return runPermitListVerb(store, opts);
   if (sub === "inspect") return runPermitInspectVerb(store, target);
-  if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "permit mutation requires human principal");
   if (sub === "grant") return runPermitGrantVerb(store, auth, opts);
   if (sub === "revoke") return runPermitRevokeVerb(store, target, opts);
   if (sub === "secret-reload") return runPermitSecretReloadVerb(store, target);
@@ -154,9 +155,16 @@ function runDataBlobPutVerb(
   return { verb: "data", stateModified: true, data: { sha256 }, nextCommand: "capcli status" };
 }
 
-function runDataBlobGetVerb(store: EngineStoreHandle, scopeKey: string, target: string, opts: VerbCommandOptions): VerbResult {
+function runDataBlobGetVerb(
+  store: EngineStoreHandle,
+  ctx: SurfaceContext,
+  scopeKey: string,
+  target: string,
+  opts: VerbCommandOptions,
+): VerbResult {
   if (opts.out === undefined) throw createCapcliError("E_NEEDS_INPUT", "blob get requires --out <file>");
-  const blob = getBlob(store, scopeKey, target, true);
+  const policy = parseSystemBlobPolicyCore(readOptionalTextFileAdapter(`${ctx.workspaceDir}/system.manifest`));
+  const blob = getBlob(store, scopeKey, target, policy.strictBlobIsolation);
   if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
   writeBinaryFileAdapter(opts.out, blob.bytes);
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: opts.out }, nextCommand: "capcli status" };
@@ -181,10 +189,13 @@ export function runDataVerb(
 ): VerbResult {
   const auth = resolveRequestPermit(store, ctx, opts);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
-  if (sub === "backup") return runDataBackupVerb(store, target);
   if (sub === "blob-put") return runDataBlobPutVerb(store, ctx, scopeKey, target, opts);
-  if (sub === "blob-get") return runDataBlobGetVerb(store, scopeKey, target, opts);
+  if (sub === "blob-get") return runDataBlobGetVerb(store, ctx, scopeKey, target, opts);
   if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", `data ${sub} requires human principal`);
+  if (sub === "backup") {
+    if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data backup requires root scope");
+    return runDataBackupVerb(store, target);
+  }
   if (sub === "restore") return runDataRestoreVerb(store, ctx, target);
   if (sub === "repair") return runDataRepairVerb(store, scopeKey, target, opts);
   const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;

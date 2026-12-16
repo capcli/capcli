@@ -1,5 +1,5 @@
-import { openEngineStore } from "@capcli/engine";
-import { EXIT_CODES, type ExitCode, LIFECYCLE_VERBS } from "@capcli/protocol";
+import { detectStoreIsolation, openEngineStore } from "@capcli/engine";
+import { EXIT_CODES, type ExitCode, LIFECYCLE_VERBS, createCapcliError } from "@capcli/protocol";
 import type { TransportApp } from "@dyffr/contracts";
 import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
 import { runUpCommand } from "./daemon.wire";
@@ -37,7 +37,7 @@ async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, e
     args: shell.wireArgs,
     headers: shell.headers,
     traceId: "",
-    sync: shell.syncFlags,
+    sync: { format: shell.format },
   });
   if (parsed.options.help) {
     writeStdoutFrameAdapter(JSON.stringify({ verb: parsed.verb, help: true }));
@@ -49,7 +49,7 @@ async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, e
   const jsonText = JSON.stringify(picked);
   if (parsed.options.out !== undefined) writeBinaryFileAdapter(parsed.options.out, new TextEncoder().encode(jsonText));
   if (!parsed.options.quiet) {
-    const isJson = shell.syncFlags.format === "json";
+    const isJson = shell.format === "json";
     if (isJson && parsed.options.out === undefined) assertTokenCageCore("json", utf8ByteLenCore(jsonText));
     writeStdoutFrameAdapter(
       isJson
@@ -78,13 +78,23 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
       return await runLifecycleCli(shell, { ...ctx, endpoint, permitToken }, effectiveTty);
     }
     if (endpoint !== undefined) {
-      const remoteApp = createRemoteTransportApp(endpoint, permitToken);
+      const remoteApp = createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir);
       return await serveDyffrCliAdapter(remoteApp, {
         argv: shell.passthroughArgv,
         isTty: effectiveTty,
         authHeader: permitToken,
         headers: shell.headers,
       });
+    }
+    if (detectStoreIsolation(ctx.storePath) === "host-confined" && shell.verb !== "verify") {
+      throw createCapcliError(
+        "E_NEEDS_INPUT",
+        "daemon offline in host-confined mode; connect via CAPCLI_ENDPOINT or start capcli up",
+        "caller",
+        undefined,
+        undefined,
+        "capcli up",
+      );
     }
     const store = openEngineStore(ctx.storePath);
     try {
@@ -112,7 +122,7 @@ async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string): Pro
 
 async function runMcpVerb(ctx: SurfaceContext, endpoint: string | undefined, permitToken: string | undefined): Promise<ExitCode> {
   if (endpoint !== undefined) {
-    await runCapcliMcpServer(createRemoteTransportApp(endpoint, permitToken), { transport: "stdio" });
+    await runCapcliMcpServer(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), { transport: "stdio" });
     return EXIT_CODES.OK;
   }
   const store = openEngineStore(ctx.storePath);
@@ -127,6 +137,7 @@ async function runMcpVerb(ctx: SurfaceContext, endpoint: string | undefined, per
 
 function handleCliFailure(failure: CaughtFailure): ExitCode {
   const mapped = mapTransportFailureCore(failure, newTraceIdAdapter());
+  if (mapped.frame !== undefined && mapped.frame.text.length > 0) writeStdoutFrameAdapter(mapped.frame.text);
   if (mapped.error !== undefined) writeStderrPayloadAdapter(mapped.error);
   return mapped.exitCode;
 }

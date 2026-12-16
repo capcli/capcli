@@ -1,7 +1,15 @@
-import { type JcsValue, type TurnOutputEnvelope, UnimplementedError, type UpcastOutputEnvelope } from "@capcli/protocol";
+import { type JcsValue, type TurnOutputEnvelope, UnimplementedError, type UpcastOutputEnvelope, createCapcliError } from "@capcli/protocol";
 
-export function validateWorkerEgressCore(_bytesLength: number, _ceilingBytes: number): void {
-  throw new UnimplementedError("worker.validateEgress");
+export function validateWorkerEgressCore(bytesLength: number, ceilingBytes: number): void {
+  if (bytesLength > ceilingBytes) {
+    throw createCapcliError(
+      "E_EGRESS_OVERFLOW",
+      `worker payload ${bytesLength} bytes exceeds ${ceilingBytes}`,
+      "cell",
+      bytesLength,
+      ceilingBytes,
+    );
+  }
 }
 
 export function decodeTurnOutputCore(_parsed: JcsValue): TurnOutputEnvelope {

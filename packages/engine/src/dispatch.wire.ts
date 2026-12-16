@@ -44,6 +44,7 @@ import {
   readWaitSignalStatusAdapter,
   reclaimExpiredLeasesAdapter,
   recordSignalFaultAdapter,
+  refundPermitBudgetAdapter,
   replayDlqSignalAdapter,
   stageIoProbeOutboxAdapter,
 } from "./sqlite-ops.adapter";
@@ -66,10 +67,11 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
   assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
   const schemaErrors = validateSchemaNodeCore(input.schema, input.payload);
   if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
-  if (!canSatisfyTaintCore(input.taint, input.requireClean ?? false)) {
+  const adm = readAdmissionContextAdapter(store, input.target, input.scopeKey, input.permitId, input.corrId, input.precondition);
+  const requireClean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && input.target.startsWith("io."));
+  if (!canSatisfyTaintCore(input.taint, requireClean)) {
     throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${input.target}`, "caller");
   }
-  const adm = readAdmissionContextAdapter(store, input.target, input.scopeKey, input.permitId, input.corrId, input.precondition);
   narrowScopeKeyCore(adm.permitScopeKey, input.scopeKey);
   if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(input.target))) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `missing right for target ${input.target}`, "caller");
@@ -103,7 +105,13 @@ function executeTurnPrefetches(
   return out;
 }
 
-function prepareTurnExecution(store: EngineStoreHandle, sig: SignalRow, turnStart: number, limits: SystemLimits): PreparedTurn {
+function prepareTurnExecution(
+  store: EngineStoreHandle,
+  sig: SignalRow,
+  turnStart: number,
+  limits: SystemLimits,
+  onDebit: () => void,
+): PreparedTurn {
   const turnCtx = readSignalTurnContextAdapter(store, sig);
   assertPreTurnPermitCore(turnCtx, sig, turnStart);
   assertCellTurnBudgetCore(sig.attempts, turnCtx.maxAttempts);
@@ -112,6 +120,7 @@ function prepareTurnExecution(store: EngineStoreHandle, sig: SignalRow, turnStar
     evaluatePreTurnFenceCore(turnCtx.fence, turnCtx.actualSyncSha256, turnCtx.liveEpoch, turnCtx.expectedEpoch);
   }
   preDebitPermitBudgetAdapter(store, sig.permit_id, 1);
+  onDebit();
   if (sig.target.startsWith("io.")) return { kind: "staged", result: stageIoProbeOutboxAdapter(store, sig) };
   const prefetched = executeTurnPrefetches(store, sig.scope_key, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
   const vaultLiterals = Object.values(resolveVaultSecretsAdapter(turnCtx.vaultRefs));
@@ -134,12 +143,14 @@ function finalizeTurnExecution(
   return committed;
 }
 
-function recordTurnFailure(store: EngineStoreHandle, signalId: string, err: unknown): DispatchCycleResult {
+function recordTurnFailure(store: EngineStoreHandle, sig: SignalRow, debited: boolean, err: unknown): DispatchCycleResult {
   if (err instanceof CapcliDomainError) {
-    if (err.diagnostic.culprit === "engine") throw err;
-    return recordSignalFaultAdapter(store, signalId, err.diagnostic.code, err.diagnostic.culprit, err.diagnostic.remedy);
+    if (err.diagnostic.culprit === "engine" && debited) {
+      refundPermitBudgetAdapter(store, sig.permit_id, 1);
+    }
+    return recordSignalFaultAdapter(store, sig.id, err.diagnostic.code, err.diagnostic.culprit, err.diagnostic.remedy);
   }
-  return recordSignalFaultAdapter(store, signalId, "E_WORKER_CRASH", "cell", err instanceof Error ? err.message : String(err));
+  return recordSignalFaultAdapter(store, sig.id, "E_WORKER_CRASH", "cell", err instanceof Error ? err.message : String(err));
 }
 
 async function executeSingleTurn(
@@ -149,13 +160,16 @@ async function executeSingleTurn(
   turnStart: number,
   limits: SystemLimits,
 ): Promise<DispatchCycleResult> {
+  let debited = false;
   try {
-    const prep = prepareTurnExecution(store, sig, turnStart, limits);
+    const prep = prepareTurnExecution(store, sig, turnStart, limits, () => {
+      debited = true;
+    });
     if (prep.kind === "staged") return prep.result;
     const output = await runColdCellWorker(bundleDir, prep.turnInput, limits.timeout_ms, prep.turnCtx.wireBytesCeiling, prep.vaultLiterals);
     return finalizeTurnExecution(store, sig, prep.turnCtx, output, prep.vaultLiterals);
   } catch (err) {
-    return recordTurnFailure(store, sig.id, err);
+    return recordTurnFailure(store, sig, debited, err);
   }
 }
 
@@ -191,8 +205,11 @@ export function runDispatchBatchSync(
   let committed = 0;
   let failed = 0;
   for (const sig of claimed) {
+    let debited = false;
     try {
-      const prep = prepareTurnExecution(store, sig, tickNow, limits);
+      const prep = prepareTurnExecution(store, sig, tickNow, limits, () => {
+        debited = true;
+      });
       const cycle =
         prep.kind === "staged"
           ? prep.result
@@ -206,7 +223,7 @@ export function runDispatchBatchSync(
       committed += cycle.committed;
       failed += cycle.failed;
     } catch (err) {
-      const fault = recordTurnFailure(store, sig.id, err);
+      const fault = recordTurnFailure(store, sig, debited, err);
       committed += fault.committed;
       failed += fault.failed;
     }

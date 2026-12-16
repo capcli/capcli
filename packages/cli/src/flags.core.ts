@@ -1,27 +1,29 @@
 import {
-  AXIS_FLAGS,
   BANNED_FLAGS,
   CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,
   type CapcliVerb,
   type CliCommandSpec,
   type CliFlagSpec,
+  type OutputFormat,
   type Principal,
   createCapcliError,
 } from "@capcli/protocol";
-import type { AxisFlags, JsonSchemaObject, JsonValue, TransportCommandSpec } from "@dyffr/contracts";
+import type { JsonSchemaObject, JsonValue, TransportCommandSpec } from "@dyffr/contracts";
 import type { ExtractedShellArgs } from "./surface.types";
+
+const DYFFR_VALUE_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
 
 interface ShellAcc {
   readonly passthrough: readonly string[];
   readonly positional: readonly string[];
   readonly wireArgs: Readonly<Record<string, JsonValue | undefined>>;
-  readonly syncFlags: AxisFlags;
+  readonly format: OutputFormat | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly permitToken: string | undefined;
 }
 
-const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], wireArgs: {}, syncFlags: {}, headers: {}, permitToken: undefined };
+const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], wireArgs: {}, format: undefined, headers: {}, permitToken: undefined };
 
 function schemaTypeOf(kind: CliFlagSpec["kind"]): string {
   if (kind === "boolean") return "boolean";
@@ -123,7 +125,6 @@ export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedSh
       verb: "status",
       positional: [],
       wireArgs: { help: true },
-      syncFlags: {},
     };
   }
   const cmdSpec = resolveCommandSpec(argv[0]);
@@ -141,7 +142,7 @@ export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedSh
     verb: cmdSpec.verb,
     positional,
     wireArgs,
-    syncFlags: acc.syncFlags,
+    format: acc.format,
   };
 }
 
@@ -167,37 +168,24 @@ function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc
   return acc;
 }
 
-function applyFormatFlag(val: string, syncFlags: AxisFlags): AxisFlags {
-  if (val === "compact" || val === "json" || val === "human") return { ...syncFlags, format: val };
-  return syncFlags;
-}
-
-function applyAxisFlag(name: string, val: string, syncFlags: AxisFlags): AxisFlags {
-  if (name === "--format") return applyFormatFlag(val, syncFlags);
-  if (name === "--since") return { ...syncFlags, since: val };
-  if (name === "--have") return { ...syncFlags, have: val };
-  if (name === "--repair") return { ...syncFlags, repair: val };
-  if (name === "--fields") return { ...syncFlags, fields: val.split(",").filter((s) => s.length > 0) };
-  if (name === "--budget") return { ...syncFlags, budget: Number.isFinite(Number(val)) ? Number(val) : undefined };
-  if (name === "--after") return { ...syncFlags, after: val };
-  if (name === "--if-state") return { ...syncFlags, ifState: val };
-  return syncFlags;
-}
-
 function applyToken(verb: CapcliVerb, token: string, name: string, val: string, acc: ShellAcc): ShellAcc {
   if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
   const spec = findFlagSpec(verb, name);
   if (spec === undefined) {
-    if (AXIS_FLAGS.includes(name)) {
-      const extraHdr = name === "--format" ? { "x-capcli-explicit-format": "1" } : {};
-      return {
-        ...acc,
-        passthrough: [...acc.passthrough, val.length > 0 ? `${name}=${val}` : name],
-        syncFlags: applyAxisFlag(name, val, acc.syncFlags),
-        headers: { ...acc.headers, ...extraHdr },
-      };
+    if (!DYFFR_VALUE_FLAGS.includes(name)) {
+      throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
     }
-    throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
+    if ((verb === "init" || verb === "up" || verb === "down" || verb === "mcp") && name !== "--format") {
+      throw createCapcliError("E_BANNED_FLAG", `flag ${name} is invalid for ${verb}`);
+    }
+    const explicitFmt = name === "--format" && (val === "compact" || val === "json" || val === "human") ? val : undefined;
+    const nextHeaders = name === "--format" ? { ...acc.headers, "x-capcli-explicit-format": "1" } : acc.headers;
+    return {
+      ...acc,
+      passthrough: [...acc.passthrough, token.includes("=") || val.length === 0 ? token : `${name}=${val}`],
+      format: explicitFmt ?? acc.format,
+      headers: nextHeaders,
+    };
   }
   const wireVal = wireOptionValue(spec, val);
   const nextWire = { ...acc.wireArgs, [spec.wireKey]: wireVal };
@@ -209,7 +197,7 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
     passthrough: nextPass,
     positional: acc.positional,
     wireArgs: nextWire,
-    syncFlags: acc.syncFlags,
+    format: acc.format,
     headers: nextHeaders,
     permitToken: nextPermit,
   };

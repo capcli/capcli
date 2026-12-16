@@ -68,12 +68,12 @@ export interface PendingApplyRow {
 }
 
 export interface ApplyOptions {
-  readonly env: RuntimeEnv;
+  readonly env?: RuntimeEnv | undefined;
   readonly principal: Principal;
   readonly rootId: string;
   readonly proposedBy: string;
   readonly intent?: string | undefined;
-  readonly baseBundleSha?: string | undefined;
+  readonly baseBundleSha?: string | null | undefined;
   readonly stageOnly?: boolean | undefined;
   readonly approvePendingId?: string | undefined;
   readonly bundlesDir: string;

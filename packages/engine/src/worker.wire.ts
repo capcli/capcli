@@ -6,13 +6,14 @@ import {
   type UpcastOutputEnvelope,
 } from "@capcli/protocol";
 import { canonicalizeEnvelope, parseJcs } from "@capcli/sdk";
+import { utf8ByteLengthAdapter } from "./fs-vault.adapter";
 import { assertNoVaultLeakCore } from "./privacy.core";
 import { spawnBunWorkerAdapter, spawnBunWorkerSyncAdapter } from "./worker.adapter";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core";
 
 function encodeTurnWorkerInput(input: TurnInputEnvelope, maxEgressBytes: number, vaultLiterals: readonly string[]): string {
   const encoded = canonicalizeEnvelope(input);
-  validateWorkerEgressCore(encoded.length, maxEgressBytes);
+  validateWorkerEgressCore(utf8ByteLengthAdapter(encoded), maxEgressBytes);
   assertNoVaultLeakCore(encoded, vaultLiterals);
   return encoded;
 }
@@ -52,6 +53,7 @@ export async function runColdUpcastWorker(
   timeoutMs: number,
 ): Promise<UpcastOutputEnvelope> {
   const encoded = canonicalizeEnvelope(input);
+  validateWorkerEgressCore(utf8ByteLengthAdapter(encoded), FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
   const rawOut = await spawnBunWorkerAdapter(bundlePath, "upcast", encoded, timeoutMs, FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
   return decodeUpcastOutputCore(parseJcs(rawOut));
 }

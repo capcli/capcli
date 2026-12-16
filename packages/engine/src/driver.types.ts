@@ -3,6 +3,7 @@ import type {
   BlobRow,
   CellMode,
   JcsObject,
+  RuntimeEnv,
   Taint,
   TransitionPair,
   VaultRef,
@@ -24,6 +25,7 @@ export interface ScopedBlobRecord {
 
 export interface IoOutboxQuotaRecord {
   readonly row: IoOutboxRow;
+  readonly permitId: string;
   readonly minCount: number;
   readonly monthCount: number;
 }
@@ -47,6 +49,7 @@ export interface ClaimedPrefetchRequest {
 }
 
 export interface AdmissionContext {
+  readonly instanceEnv: RuntimeEnv;
   readonly liveEpoch: number;
   readonly fenceCols: readonly string[];
   readonly targetKey: string;

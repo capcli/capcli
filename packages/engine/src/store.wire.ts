@@ -3,12 +3,13 @@ import {
   type CellRepairResult,
   type EngineStoreHandle,
   type InstanceConfig,
+  type IsolationLevel,
   type RuntimeEnv,
   type RuntimeMetaRow,
   createCapcliError,
 } from "@capcli/protocol";
 import type { CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
-import { compressBytesMapZstAdapter, extractBundleZstAdapter } from "./fs-vault.adapter";
+import { compressBytesMapZstAdapter, detectIsolationLevelAdapter, extractBundleZstAdapter } from "./fs-vault.adapter";
 import {
   commitCutoverAtomicAdapter,
   execSqliteDdlAdapter,
@@ -77,8 +78,12 @@ export function readInstanceConfig(store: EngineStoreHandle): InstanceConfig {
   return parseRuntimeInstanceConfigCore(readRuntimeMetaAdapter(store).instance_config_json);
 }
 
-export function assertEnvMatch(store: EngineStoreHandle, requestedEnv: RuntimeEnv): void {
-  assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);
+export function assertEnvMatch(store: EngineStoreHandle, requestedEnv?: RuntimeEnv): RuntimeEnv {
+  return assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);
+}
+
+export function detectStoreIsolation(dbPath: string): IsolationLevel {
+  return detectIsolationLevelAdapter(dbPath);
 }
 
 export function readAppliedBundle(store: EngineStoreHandle, bundleSha: string): BundleRow | null {

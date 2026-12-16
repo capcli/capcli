@@ -8,12 +8,12 @@
     "@capcli/engine": "workspace:*",
     "@capcli/governance": "workspace:*",
     "@capcli/sdk": "workspace:*",
-    "@dyffr/cli": "1.0.0",
-    "@dyffr/codec": "1.0.0",
-    "@dyffr/contracts": "1.0.0",
-    "@dyffr/mcp": "1.0.0",
-    "@dyffr/merkle": "1.0.0",
-    "@dyffr/viewsig": "1.0.0"
+    "@dyffr/cli": "^1.0.0",
+    "@dyffr/codec": "^1.0.0",
+    "@dyffr/contracts": "^1.0.0",
+    "@dyffr/mcp": "^1.0.0",
+    "@dyffr/merkle": "^1.0.0",
+    "@dyffr/viewsig": "^1.0.0"
   },
   "exports": {
     ".": {

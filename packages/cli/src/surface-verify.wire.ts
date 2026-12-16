@@ -1,4 +1,4 @@
-import { readActiveBundle } from "@capcli/engine";
+import { authorizeRight, readActiveBundle } from "@capcli/engine";
 import { applyBundleCutover, loadStagedBundle, parseRegistryJson, resolvePendingApply, verifySystemArchive } from "@capcli/governance";
 import {
   BANNED_FLAGS,
@@ -52,13 +52,17 @@ export async function runVerifyVerb(
   opts: VerbCommandOptions,
   remoteArchive?: SourceArchive,
 ): Promise<VerbResult> {
+  const auth = resolveRequestPermit(store, ctx, opts);
+  if (!authorizeRight(auth.rights, "verify")) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "missing right verify");
+  }
   const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
   const report = await verifySystemArchive(store, archive, {
     fast: opts.fast,
     contractsOnly: opts.contractsOnly,
     inferRights: opts.inferRights,
     sliceCell: opts.sliceCell,
-    worktreeDir: `${ctx.workspaceDir}/.capcli/worktree`,
+    worktreeDir: remoteArchive === undefined ? `${ctx.workspaceDir}/.capcli/worktree` : undefined,
     bundlesDir: `${ctx.stateDir}/public/bundles`,
   });
   if (!opts.noSurface) {
@@ -122,6 +126,9 @@ export async function runApplyVerb(
   target = "",
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
+  if (!authorizeRight(auth.rights, "apply")) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "missing right apply");
+  }
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
   const pending = await resolvePendingApplyVerb(store, opts, auth.principal, bundlesDir, snapshotDir);
@@ -132,11 +139,12 @@ export async function runApplyVerb(
   const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const res = await applyBundleCutover(store, stagedBundle, prevRegistry, {
-    env: opts.env ?? "dev",
+    env: opts.env,
     principal: auth.principal,
     rootId: auth.root_id,
     proposedBy: auth.id,
     intent: opts.intent,
+    baseBundleSha: prevRegistry?.bundle_sha256 ?? null,
     stageOnly: opts.stageOnly,
     bundlesDir,
     snapshotDir,

@@ -1,13 +1,14 @@
 import { readActiveBundle } from "@capcli/engine";
-import type { CapcliTransportVerb, JcsObject, RegistryViewEntry } from "@capcli/protocol";
+import { type CapcliTransportVerb, type JcsObject, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
+import { parseToken } from "@dyffr/viewsig";
 import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
 import { assertJcsObjectCore, buildSyncViewOptionsCore, enforceHeadlessBudgetCore, extractFenceTargetKeyCore } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import type { VerbResult } from "./surface.types";
-import { extractRegistryViewEntryCore, resolveIfStateViewMetaCore } from "./sync-cache.core";
-import { buildSyncCryptoProvider, checkEmitIfState, openSyncCacheDb, resolveDyffrHmac, runSyncReadCycle } from "./sync-cache.wire";
+import { extractRegistryViewEntryCore } from "./sync-cache.core";
+import { buildSyncCryptoProvider, checkEmitIfState, openSyncCacheDb, runSyncReadCycle } from "./sync-cache.wire";
 
 function resolveRegisteredViewEntry(registryJson: string | null, viewId: string): RegistryViewEntry {
   return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(registryJson, viewId);
@@ -28,13 +29,14 @@ export async function runQueryCycle(
   if (typeof rawParams === "string") explicitParams = assertJcsObjectCore(parseJcs(rawParams));
   else if (isJcsObject(rawParams)) explicitParams = rawParams;
   const params: JsonObject = { ...inspectParams, ...explicitParams };
+  const hasOut = input.args["out"] !== undefined || (input.headers?.["x-capcli-out"]?.length ?? 0) > 0;
   const viewOpts = {
     ...buildSyncViewOptionsCore(input.sync),
-    budget: enforceHeadlessBudgetCore(input.sync.budget, deps.isTty, input.args["out"] !== undefined),
+    budget: enforceHeadlessBudgetCore(input.sync.budget, deps.isTty, hasOut),
   };
   const syncDb = openSyncCacheDb(deps.syncDb);
   try {
-    const crypto = buildSyncCryptoProvider(resolveDyffrHmac(deps.syncDb));
+    const crypto = buildSyncCryptoProvider(deps.syncDb);
     const cycle = await runSyncReadCycle(
       {
         store: deps.store,
@@ -68,28 +70,21 @@ export async function runQueryCycle(
     syncDb.close();
   }
 }
-export function checkEmitPreFlight(
+export async function checkEmitPreFlight(
   deps: CapcliTransportDeps,
   input: TransportInvocationInput,
   principal: string,
   scopeKey: string,
-): { readonly scopeKey: string; readonly expectedEpoch: number } {
+): Promise<{ readonly scopeKey: string }> {
   const { meta, bundle: activeBundle } = readActiveBundle(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
-  const metaView = resolveIfStateViewMetaCore(input.sync.ifState ?? "", target);
-  const viewEntry = resolveRegisteredViewEntry(activeBundle?.registry_json ?? null, metaView.viewId);
+  const tok = parseToken(input.sync.ifState ?? "");
+  if (tok.viewId === undefined || tok.viewId.length === 0) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--if-state token missing viewId");
+  }
+  const viewEntry = resolveRegisteredViewEntry(activeBundle?.registry_json ?? null, tok.viewId);
   const targetKey = extractFenceTargetKeyCore(target);
-  const crypto = buildSyncCryptoProvider(resolveDyffrHmac(deps.syncDb));
-  const expectedEpoch = checkEmitIfState(
-    input.sync.ifState ?? "",
-    metaView.viewId,
-    viewEntry,
-    principal,
-    scopeKey,
-    crypto,
-    targetKey,
-    metaView.requiredFields,
-    String(meta.write_seq),
-  );
-  return { scopeKey, expectedEpoch };
+  const crypto = buildSyncCryptoProvider(deps.syncDb);
+  await checkEmitIfState(tok, tok.viewId, viewEntry, principal, scopeKey, crypto, targetKey, viewEntry.fence_cols, String(meta.write_seq));
+  return { scopeKey };
 }

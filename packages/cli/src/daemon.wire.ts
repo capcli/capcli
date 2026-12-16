@@ -1,4 +1,5 @@
 import {
+  assertEnvMatch,
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
   hydrateBundleArtifacts,
@@ -15,7 +16,7 @@ import {
   shipWalChunks,
   startWebhookServer,
 } from "@capcli/engine";
-import { parseRegistryJson } from "@capcli/governance";
+import { loadStagedBundle, parseRegistryJson } from "@capcli/governance";
 import {
   DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
@@ -30,7 +31,7 @@ import {
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { decodeBase64Core } from "./dyffr.core";
+import { decodeBase64Core } from "./archive.core";
 import { buildTransportDeps, invokeCapcliTransport } from "./dyffr.wire";
 import { formatControlResultCore } from "./format.core";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
@@ -92,12 +93,13 @@ export async function runUpDaemon(
 ): Promise<DaemonHandle> {
   if (opts.recovery) throw new UnimplementedError("daemon.recoveryMode");
   if (opts.rpcAddr !== undefined) throw new UnimplementedError(`daemon.httpRpc(${opts.rpcAddr})`);
+  assertEnvMatch(store, opts.env);
   const bundlesDir = `${opts.stateDir}/public/bundles`;
   const dbPath = store.dbPath;
   let mirrorLease: MirrorLease | undefined;
   let activeStore = store;
   if (opts.mirrorUri !== undefined) {
-    const expectedInstanceId = readRootInstanceId(".", store);
+    const expectedInstanceId = readRootInstanceId(opts.workspaceDir, store);
     store.close();
     mirrorLease = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, dbPath, expectedInstanceId);
     activeStore = openEngineStore(dbPath);
@@ -199,12 +201,16 @@ function handleDaemonBlobPut(store: EngineStoreHandle, workspaceDir: string, pay
 
 export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
   const store = openEngineStore(ctx.storePath);
+  const env = assertEnvMatch(store, opts.env);
+  const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);
+  const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
   const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
   try {
     const d = await runUpDaemon(
       store,
       {
-        env: opts.env ?? "dev",
+        env,
+        workspaceDir: ctx.workspaceDir,
         stateDir: ctx.stateDir,
         mirrorUri: opts.mirror,
         webhookAddr: opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
@@ -212,11 +218,18 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
         recovery: opts.recovery,
       },
       (input, archive, activeStore) =>
-        invokeCapcliTransport(buildTransportDeps(activeStore ?? store, ctx, {}, false, true), input, archive),
+        invokeCapcliTransport(buildTransportDeps(activeStore ?? store, daemonCtx, {}, false, true), input, archive),
       async (verb, payload, _token, activeStore) => {
         if (verb === "blob_put") return { state_modified: true, data: handleDaemonBlobPut(activeStore, ctx.workspaceDir, payload) };
-        if (verb === "worktree_sync")
-          return { state_modified: false, data: { contracts_dts: readActiveBundle(activeStore).bundle?.contracts_dts ?? "" } };
+        if (verb === "worktree_sync") {
+          const bundleSha =
+            typeof payload["bundle_sha"] === "string" && payload["bundle_sha"].length > 0 ? payload["bundle_sha"] : undefined;
+          const dts =
+            bundleSha !== undefined
+              ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha).contracts_dts
+              : (readActiveBundle(activeStore).bundle?.contracts_dts ?? "");
+          return { state_modified: false, data: { contracts_dts: dts } };
+        }
         if (verb === "down" && stopRef.current !== undefined) await stopRef.current();
         if (verb === "down") return { state_modified: false, data: { stopped: true } };
         throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported control verb ${verb}`);

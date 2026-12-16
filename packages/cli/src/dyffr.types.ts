@@ -1,6 +1,6 @@
 import type { EngineStoreHandle, RegistryViewEntry, ViewPagination } from "@capcli/protocol";
-import type { CodecInstance } from "@dyffr/codec";
-import type { CompiledEntityPolicy, EntityRecord, FrameJsonEnvelope, FramePayload, JsonObject, ProtocolVersion } from "@dyffr/contracts";
+import type { CodecInstance, SyncViewOptions } from "@dyffr/codec";
+import type { CompiledEntityPolicy, EntityRecord, FramePayload, JsonObject, ProtocolVersion } from "@dyffr/contracts";
 
 export interface RawSyncDbHandle {
   readonly getRow: (scope: string, stateDigest: string) => { readonly record: CachedBaselineRecord; readonly entitiesJson: string } | null;
@@ -52,25 +52,6 @@ export interface CapcliTransportDeps {
   readonly remoteMode?: boolean | undefined;
 }
 
-export interface DyffrHmacConfig {
-  readonly algorithm: "hmac-sha256";
-  readonly key: string;
-}
-
-export interface SyncViewOptions {
-  readonly after?: string | undefined;
-  readonly budget?: number | undefined;
-  readonly fields?: readonly string[] | undefined;
-  readonly format?: "compact" | "json" | "human" | undefined;
-  readonly repairPrefix?: string | undefined;
-}
-
-export interface SyncFrameResult extends FramePayload {
-  readonly envelope: FrameJsonEnvelope;
-  readonly sliceEntities: readonly JsonObject[];
-  readonly renderEntities: readonly JsonObject[];
-}
-
 export interface SyncReadCycleInput {
   readonly store: EngineStoreHandle;
   readonly stateDir: string;
@@ -88,7 +69,7 @@ export interface SyncReadCycleInput {
 }
 
 export interface SyncReadCycleResult {
-  readonly frame: SyncFrameResult;
+  readonly frame: FramePayload;
   readonly baselinesPut: readonly CachedBaselineRecord[];
   readonly viewSha256: string;
   readonly pagination: ViewPagination;

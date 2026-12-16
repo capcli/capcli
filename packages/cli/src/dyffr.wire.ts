@@ -11,7 +11,6 @@ import {
   UnimplementedError,
   createCapcliError,
 } from "@capcli/protocol";
-import { isJcsObject } from "@capcli/sdk";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { resolveInspectTargetCore } from "./default-views.core";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
@@ -80,8 +79,7 @@ export async function invokeCapcliTransport(
   const authRef: { permitId?: string | undefined } = {};
   try {
     const { result, opts, effectiveTty } = await runCommand(deps, input, authRef, remoteArchive);
-    const pickSource =
-      result.entities !== undefined && result.entities.length > 0 && isJcsObject(result.entities[0]) ? result.entities[0] : result.data;
+    const pickSource = result.entities !== undefined ? { ...result.data, items: result.entities } : result.data;
     const picked =
       opts.pick !== undefined ? { ...result, syncFrame: undefined, data: { picked: pickJsonFieldCore(pickSource, opts.pick) } } : result;
     const rendered = renderTransportOutput(picked, opts, input, effectiveTty, deps.remoteMode === true);
@@ -187,7 +185,7 @@ function buildTransportContext(
   input: TransportInvocationInput,
   parsed: ParsedCommand,
 ): { readonly ctx: SurfaceContext; readonly auth: AuthenticatedPermit; readonly effectiveTty: boolean } {
-  if (parsed.options.env !== undefined) assertEnvMatch(deps.store, parsed.options.env);
+  assertEnvMatch(deps.store, parsed.options.env);
   const authToken = input.authHeader?.replace(/^Bearer\s+/, "") ?? parsed.options.permit ?? deps.permitToken;
   const auth = authenticatePermit(deps.store, { bearerToken: authToken, peerUid: deps.peerUid, hostUid: deps.hostUid });
   const effectiveTty = resolveEffectiveTtyCore(deps.isTty && parsed.options.noColor !== true, auth.principal, readEnvMapAdapter());
@@ -201,6 +199,7 @@ function buildTransportContext(
     peerUid: deps.peerUid,
     hostUid: deps.hostUid,
     preAuth: auth,
+    remoteMode: deps.remoteMode,
   };
   return { ctx, auth, effectiveTty };
 }
@@ -230,17 +229,9 @@ async function runControlVerb(
 ): Promise<VerbResult> {
   const scopeKey = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   const preFlight =
-    parsed.verb === "emit" && input.sync.ifState !== undefined ? checkEmitPreFlight(deps, input, auth.principal, scopeKey) : undefined;
-  const effectiveParsed =
-    preFlight === undefined
-      ? parsed
-      : {
-          ...parsed,
-          options: {
-            ...parsed.options,
-            scopeKey: preFlight.scopeKey,
-            expectedEpoch: parsed.options.expectedEpoch ?? preFlight.expectedEpoch,
-          },
-        };
+    parsed.verb === "emit" && input.sync.ifState !== undefined
+      ? await checkEmitPreFlight(deps, input, auth.principal, scopeKey)
+      : undefined;
+  const effectiveParsed = preFlight === undefined ? parsed : { ...parsed, options: { ...parsed.options, scopeKey: preFlight.scopeKey } };
   return dispatchControlVerb(deps.store, ctx, effectiveParsed);
 }

@@ -100,8 +100,8 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
     };
     const inferred = options.inferRights ? compiled.inferredRights : undefined;
     if (!mergedCompileStage.ok) return assembleVerifyReportCore(staged, [mergedCompileStage], inferred);
+    if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, staged.contracts_dts);
     if (options.contractsOnly) {
-      if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, staged.contracts_dts);
       return assembleVerifyReportCore(staged, [mergedCompileStage], inferred);
     }
     if (options.fast) return assembleVerifyReportCore(staged, [mergedCompileStage, viewProofStage], inferred);

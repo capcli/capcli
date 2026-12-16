@@ -1,4 +1,11 @@
-import { authenticatePermit, buildViewDefinition, executeViewQuery, narrowScopeKey, readActiveBundle } from "@capcli/engine";
+import {
+  authenticatePermit,
+  buildViewDefinition,
+  detectStoreIsolation,
+  executeViewQuery,
+  narrowScopeKey,
+  readActiveBundle,
+} from "@capcli/engine";
 import { listPendingApplies } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
@@ -103,7 +110,7 @@ export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opt
     principal: auth.principal,
     taint: auth.taint,
     scope_key: scopeKey,
-    isolation: "cooperative",
+    isolation: detectStoreIsolation(store.dbPath),
     turn_budget: auth.turn_budget,
     tightest_constraint: `turn_budget: ${auth.turn_budget}`,
     can_invoke_now: blockingReasons.length === 0,
@@ -117,5 +124,10 @@ export function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opt
     ...(telemetry.lastTrace !== null ? { receipt: telemetry.lastTrace } : {}),
   };
   assertTokenCageCore("status", utf8ByteLenCore(JSON.stringify(view)));
-  return { verb: "status", stateModified: false, data: view, nextCommand: "capcli query overview" };
+  return {
+    verb: "status",
+    stateModified: false,
+    data: view,
+    nextCommand: ctx.endpoint === undefined ? "capcli up" : "capcli query overview",
+  };
 }

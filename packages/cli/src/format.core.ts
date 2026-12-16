@@ -10,8 +10,13 @@ export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined)
   if (pickPath === undefined || pickPath.length === 0) return data;
   let cur: JcsValue = data;
   for (const seg of pickPath.split(".")) {
-    if (!isJcsObject(cur)) return null;
-    cur = cur[seg] ?? null;
+    if (Array.isArray(cur) && /^\d+$/.test(seg)) {
+      cur = cur[Number(seg)] ?? null;
+    } else if (isJcsObject(cur)) {
+      cur = cur[seg] ?? null;
+    } else {
+      return null;
+    }
   }
   return cur;
 }

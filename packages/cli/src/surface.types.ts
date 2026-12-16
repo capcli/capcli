@@ -10,7 +10,7 @@ import type {
   ScaffoldTargetKind,
   Taint,
 } from "@capcli/protocol";
-import type { AxisFlags, JsonValue, TransportFramePayload } from "@dyffr/contracts";
+import type { JsonValue, TransportFramePayload } from "@dyffr/contracts";
 
 export interface VerbResult {
   readonly verb: CapcliVerb;
@@ -91,7 +91,7 @@ export interface ExtractedShellArgs {
   readonly verb: CapcliVerb;
   readonly positional: readonly string[];
   readonly wireArgs: Readonly<Record<string, JsonValue | undefined>>;
-  readonly syncFlags: AxisFlags;
+  readonly format?: OutputFormat | undefined;
 }
 
 export interface RpcFrame {
@@ -118,6 +118,7 @@ export interface SurfaceContext {
   readonly peerUid?: number | undefined;
   readonly hostUid?: number | undefined;
   readonly preAuth?: AuthenticatedPermit | undefined;
+  readonly remoteMode?: boolean | undefined;
 }
 
 export type CaughtFailure =
@@ -127,6 +128,7 @@ export type CaughtFailure =
 
 export interface DaemonStartOptions {
   readonly env: RuntimeEnv;
+  readonly workspaceDir: string;
   readonly stateDir: string;
   readonly mirrorUri?: string | undefined;
   readonly webhookAddr: string;

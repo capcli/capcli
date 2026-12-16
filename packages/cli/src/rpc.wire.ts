@@ -11,10 +11,11 @@ import type {
   TransportInvocationOutcome,
   TransportInvocationResult,
 } from "@dyffr/contracts";
+import { decodeBase64Core, encodeBase64Core } from "./archive.core";
 import { collectWorktreeArchive, resolveClientPayloadInput } from "./archive.wire";
-import { TRANSPORT_CAPABILITIES, assertJcsObjectCore, decodeBase64Core, decodeTransportInputCore, encodeBase64Core } from "./dyffr.core";
+import { TRANSPORT_CAPABILITIES, assertJcsObjectCore, decodeTransportInputCore } from "./dyffr.core";
 import { buildTransportCommandsCore } from "./flags.core";
-import { readOptionalTextFileAdapter, readWorktreeBlobSafeAdapter } from "./fs.adapter";
+import { readOptionalTextFileAdapter, readWorktreeBlobSafeAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { invokeRpcSocketAdapter, startRpcSocketServerAdapter } from "./rpc.adapter";
 import { readEnvVarAdapter } from "./stdio.adapter";
 import type { RpcServerHandle } from "./surface.types";
@@ -116,15 +117,25 @@ function toTransportResult(raw: string): TransportInvocationResult {
   };
 }
 
-export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined): TransportApp {
+export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {
   return {
     name: "capcli",
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
     capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommandsCore(),
     invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
-      const line = await buildTransportRpcLine(endpoint, permitToken, input);
-      return toTransportResult(await invokeRpcSocketAdapter(endpoint, line));
+      const line = await buildTransportRpcLine(endpoint, permitToken, workspaceDir, input);
+      const res = toTransportResult(await invokeRpcSocketAdapter(endpoint, line));
+      if (input.command === "verify" && res.outcome === "OK" && res.frame !== undefined) {
+        const meta = parseJcs(res.frame.json);
+        const bundleSha = isJcsObject(meta) && typeof meta["bundle_sha256"] === "string" ? meta["bundle_sha256"] : undefined;
+        if (bundleSha !== undefined && bundleSha.length > 0) {
+          const synced = await invokeRpcControlVerb(endpoint, "worktree_sync", { bundle_sha: bundleSha }, permitToken);
+          const dts = isJcsObject(synced.data) && typeof synced.data["contracts_dts"] === "string" ? synced.data["contracts_dts"] : "";
+          if (dts.length > 0) writeTextFileAdapter(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, dts);
+        }
+      }
+      return res;
     },
   };
 }
@@ -140,18 +151,21 @@ async function resolveClientBlobsValue(
   value: JcsValue,
   endpoint: string,
   permitToken: string | undefined,
+  workspaceDir: string,
   scopeKey: string,
 ): Promise<JcsValue> {
   if (typeof value === "string" && value.startsWith("@blob:")) {
-    const bytes = readWorktreeBlobSafeAdapter(value.slice(6), ".");
+    const bytes = readWorktreeBlobSafeAdapter(value.slice(6), workspaceDir);
     const res = await invokeRpcControlVerb(endpoint, "blob_put", { scope_key: scopeKey, b64: encodeBase64Core(bytes) }, permitToken);
     const sha = isJcsObject(res.data) && typeof res.data["sha256"] === "string" ? res.data["sha256"] : "";
     return `blob://${sha}`;
   }
-  if (Array.isArray(value)) return Promise.all(value.map((v) => resolveClientBlobsValue(v, endpoint, permitToken, scopeKey)));
+  if (Array.isArray(value)) return Promise.all(value.map((v) => resolveClientBlobsValue(v, endpoint, permitToken, workspaceDir, scopeKey)));
   if (isJcsObject(value)) {
     const entries = await Promise.all(
-      Object.entries(value).map(async ([k, v]) => [k, await resolveClientBlobsValue(v, endpoint, permitToken, scopeKey)] as const),
+      Object.entries(value).map(
+        async ([k, v]) => [k, await resolveClientBlobsValue(v, endpoint, permitToken, workspaceDir, scopeKey)] as const,
+      ),
     );
     return Object.fromEntries(entries);
   }
@@ -169,21 +183,27 @@ function stripUndefinedArgs(args: TransportInvocationInput["args"]): Record<stri
 async function resolveTransportArgs(
   endpoint: string,
   permitToken: string | undefined,
+  workspaceDir: string,
   input: TransportInvocationInput,
 ): Promise<Record<string, JcsValue>> {
   if (input.command !== "emit" || typeof input.args["payload"] !== "string") return stripUndefinedArgs(input.args);
-  const parsed = resolveClientPayloadInput(input.args["payload"], ".");
+  const parsed = resolveClientPayloadInput(input.args["payload"], workspaceDir);
   const scopeKey = input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : "*");
-  const blobbed = await resolveClientBlobsValue(parsed, endpoint, permitToken, scopeKey);
+  const blobbed = await resolveClientBlobsValue(parsed, endpoint, permitToken, workspaceDir, scopeKey);
   return { ...stripUndefinedArgs(input.args), payload: canonicalizeJcs(blobbed) };
 }
 
-async function buildTransportRpcLine(endpoint: string, permitToken: string | undefined, input: TransportInvocationInput): Promise<string> {
+async function buildTransportRpcLine(
+  endpoint: string,
+  permitToken: string | undefined,
+  workspaceDir: string,
+  input: TransportInvocationInput,
+): Promise<string> {
   if (endpoint.startsWith("ssh://")) throw new UnimplementedError("rpc.sshTransport");
   const sliceVal = typeof input.args["slice"] === "string" ? input.args["slice"] : undefined;
-  const archive = input.command === "verify" ? collectWorktreeArchive(".", sliceVal) : undefined;
+  const archive = input.command === "verify" ? collectWorktreeArchive(workspaceDir, sliceVal) : undefined;
   const wireArchive = archive !== undefined ? { archive: encodeTransportArchive(archive) } : {};
-  const args = await resolveTransportArgs(endpoint, permitToken, input);
+  const args = await resolveTransportArgs(endpoint, permitToken, workspaceDir, input);
   const wireLine = JSON.parse(
     JSON.stringify({
       kind: "transport",

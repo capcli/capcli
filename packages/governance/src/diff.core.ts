@@ -2,11 +2,13 @@ import {
   type ApplyResult,
   type ChangeClass,
   type Diagnostic,
+  FROZEN_LIMITS,
   type Principal,
   type RegistryJson,
   type RiskCard,
   type RuntimeEnv,
   UnimplementedError,
+  createCapcliError,
 } from "@capcli/protocol";
 
 export function checkGoldenDiffCore(_prevRegistry: RegistryJson | null, _nextRegistry: RegistryJson): readonly Diagnostic[] {
@@ -21,12 +23,22 @@ export function computeChangedCellIdsCore(_prevRegistry: RegistryJson | null, _n
   throw new UnimplementedError("apply.computeChangedCellIds");
 }
 
-export function assertBaseBundleCasCore(_actualBaseSha: string | null, _expectedBaseSha: string | undefined): void {
-  throw new UnimplementedError("apply.assertBaseBundleCas");
+export function assertBaseBundleCasCore(actualBaseSha: string | null, expectedBaseSha: string | null | undefined): void {
+  if (expectedBaseSha !== undefined && actualBaseSha !== expectedBaseSha) {
+    throw createCapcliError(
+      "E_CAS_DRIFT",
+      `active bundle ${actualBaseSha ?? "none"} drifted from expected ${expectedBaseSha ?? "none"}`,
+      "caller",
+    );
+  }
 }
 
-export function evaluateApplyGateMatrixCore(_changeClass: ChangeClass, _env: RuntimeEnv, _principal: Principal): "auto" | "confirm" {
-  throw new UnimplementedError("apply.gateMatrix");
+export function evaluateApplyGateMatrixCore(changeClass: ChangeClass, env: RuntimeEnv, principal: Principal): "auto" | "confirm" {
+  if (changeClass === "additive_test" || changeClass === "tightening") return "auto";
+  if (changeClass === "additive_surface") return env === "prod" ? "confirm" : "auto";
+  if (changeClass === "loosening") return env === "dev" && principal === "human" ? "auto" : "confirm";
+  if (env === "dev" && principal === "human") return "auto";
+  return "confirm";
 }
 
 export function buildSemanticRiskCardCore(
@@ -48,6 +60,9 @@ export function buildApplyDecisionCore(
   throw new UnimplementedError("apply.buildDecision");
 }
 
-export function assertApplyIntentCore(_principal: Principal, _intent: string | undefined): void {
-  throw new UnimplementedError("apply.assertIntent");
+export function assertApplyIntentCore(principal: Principal, intent: string | undefined): void {
+  if (principal !== "agent") return;
+  if (intent === undefined || intent.length === 0 || intent.length > FROZEN_LIMITS.MAX_INTENT_CHARS) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `agent apply requires --intent <= ${FROZEN_LIMITS.MAX_INTENT_CHARS} chars`, "caller");
+  }
 }

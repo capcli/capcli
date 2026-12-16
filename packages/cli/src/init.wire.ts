@@ -2,8 +2,7 @@ import { grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
 import { UnimplementedError, createCapcliError } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
-import { resolveStateDirCore } from "./dyffr.core";
-import { materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
+import { fileExistsAdapter, materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { invokeRpcControlVerb } from "./rpc.wire";
 import {
   renderInstanceConfigCore,
@@ -14,7 +13,7 @@ import {
   renderWorktreeTsconfigCore,
 } from "./scaffold.core";
 import { renderSkillMdCore } from "./skill.core";
-import { newTraceIdAdapter, readEnvVarAdapter } from "./stdio.adapter";
+import { newTraceIdAdapter } from "./stdio.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { assertSafeIdentifierCore } from "./sync-cache.core";
 
@@ -56,9 +55,12 @@ async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string): Prom
   return { verb: "init", stateModified: true, data: { worktree: worktreeDir, slice: sliceCell }, nextCommand: "capcli verify --fast" };
 }
 
-async function runInitWorkspaceVerb(workspaceDir: string, options: VerbCommandOptions): Promise<VerbResult> {
+async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOptions): Promise<VerbResult> {
+  const { workspaceDir, stateDir } = ctx;
+  if (fileExistsAdapter(ctx.storePath) || fileExistsAdapter(`${workspaceDir}/.capcli-root`)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "workspace already initialized; run capcli init --refresh-surface", "caller");
+  }
   const instanceId = newTraceIdAdapter();
-  const stateDir = resolveStateDirCore(readEnvVarAdapter("CAPCLI_STATE_DIR"), workspaceDir);
   writeTextFileAdapter(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, options.mirror, options.rpcAddr));
   writeTextFileAdapter(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, options.mirror));
   writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore());
@@ -72,7 +74,7 @@ async function runInitWorkspaceVerb(workspaceDir: string, options: VerbCommandOp
     writeTextFileAdapter(`${workspaceDir}/views/starter.sql`, renderScaffoldTargetCore("view", "starter"));
     writeTextFileAdapter(`${workspaceDir}/scenarios/starter.ts`, renderScaffoldTargetCore("scenario", "starter"));
   }
-  const store = openEngineStore(`${stateDir}/private/capcli.db`);
+  const store = openEngineStore(ctx.storePath);
   try {
     initRuntimeMeta(store, instanceId, instanceConfigJson);
     if (options.mirror !== undefined) await initMirrorSeed({ uri: options.mirror }, store.dbPath, instanceId);
@@ -141,7 +143,7 @@ export async function runInitVerb(
 ): Promise<VerbResult> {
   const routed = await routeInitSubVerb(ctx, options, positional);
   if (routed !== undefined) return routed;
-  return runInitWorkspaceVerb(ctx.workspaceDir, options);
+  return runInitWorkspaceVerb(ctx, options);
 }
 
 function runInitScaffoldVerb(workspaceDir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult {

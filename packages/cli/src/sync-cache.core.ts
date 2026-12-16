@@ -31,13 +31,6 @@ export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityP
   };
 }
 
-export function resolveIfStateViewMetaCore(
-  _ifStateToken: string,
-  _target: string,
-): { readonly viewId: string; readonly requiredFields: readonly string[] } {
-  throw new UnimplementedError("syncCache.resolveIfStateViewMeta");
-}
-
 function partitionColumns(entry: RegistryViewEntry): {
   readonly identity: readonly string[];
   readonly volatile: readonly string[];
@@ -64,4 +57,15 @@ export function buildAuthzIdentityCore(principal: string, scopeKey: string): { r
 
 export function buildQueryFiltersCore(viewId: string, scopeKey: string, params: JsonObject = {}): JsonObject {
   return { view: viewId, scope_key: scopeKey, params };
+}
+
+export function mergeFenceFieldsCore(fields: readonly string[] | undefined, fenceCols: readonly string[]): readonly string[] | undefined {
+  if (fields === undefined || fenceCols.length === 0) return fields;
+  const merged = new Set(fields);
+  for (const col of fenceCols) merged.add(col);
+  return [...merged];
+}
+
+export function buildWriteScopeFiltersCore(scopeKey: string, targetKey: string): Readonly<Record<string, string>> {
+  return targetKey.length > 0 ? { scope_key: scopeKey, target_key: targetKey } : { scope_key: scopeKey };
 }

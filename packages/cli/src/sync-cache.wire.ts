@@ -1,11 +1,12 @@
 import type { RegistryViewEntry } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/sdk";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
-import { bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
+import { type SyncViewOptions, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
 import {
   type CryptoProvider,
   type EntityRecord,
   type FieldsRegistry,
+  type FramePayload,
   type JsonObject,
   type ParsedToken,
   type ViewSig,
@@ -15,14 +16,11 @@ import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from 
 import { assertScopeCompatible, assertVisible, createFieldsRegistry, parseToken } from "@dyffr/viewsig";
 import type {
   CachedBaselineRecord,
-  DyffrHmacConfig,
   SurfaceSyncDbConfig,
   SyncDbHandle,
-  SyncFrameResult,
   SyncReadCycleInput,
   SyncReadCycleResult,
   SyncScopeMeta,
-  SyncViewOptions,
 } from "./dyffr.types";
 
 interface FramePrev {
@@ -39,7 +37,9 @@ import {
   buildMasterHmacInputCore,
   buildQueryFiltersCore,
   buildSyncCacheDdlCore,
+  buildWriteScopeFiltersCore,
   compileEntityPolicyConfigCore,
+  mergeFenceFieldsCore,
 } from "./sync-cache.core";
 import { executeWorkspaceView } from "./views.wire";
 
@@ -58,17 +58,13 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
   };
 }
 
-export function resolveDyffrHmac(config: SurfaceSyncDbConfig): DyffrHmacConfig {
+export function buildSyncCryptoProvider(config: SurfaceSyncDbConfig): CryptoProvider {
   const masterKey = readEnvVarAdapter("CAPCLI_MASTER_KEY");
   const key =
     masterKey !== undefined && masterKey.length > 0
       ? sha256TextAdapter(buildMasterHmacInputCore(masterKey))
       : loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
-  return { algorithm: "hmac-sha256", key };
-}
-
-export function buildSyncCryptoProvider(config: DyffrHmacConfig): CryptoProvider {
-  return { hmac: (value: string): string => hmacSha256Hex(config.key, value) };
+  return { algorithm: "hmac-sha256", hmac: (value: string): string => hmacSha256Hex(key, value) };
 }
 
 function buildSyncScopeMeta(
@@ -108,7 +104,7 @@ function tryUnchangedFrame(
   currState: string,
   currCas: string,
   view: SyncViewOptions,
-): SyncFrameResult | null {
+): FramePayload | null {
   if (since === null) return null;
   return meta.codec.tryFrameUnchanged({ scope: meta.scope, since, currState, currCas, view });
 }
@@ -132,6 +128,7 @@ function buildPrevInput(
 
 export async function runSyncReadCycle(input: SyncReadCycleInput, entry: RegistryViewEntry): Promise<SyncReadCycleResult> {
   const meta = buildSyncScopeMeta(entry, input.viewId, input.principal, input.scopeKey, input.params, input.crypto);
+  const viewOpts: SyncViewOptions = { ...input.view, fields: mergeFenceFieldsCore(input.view.fields, entry.fence_cols) };
   const snapshot = executeWorkspaceView(
     input.store,
     input.stateDir,
@@ -139,7 +136,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     input.scopeKey,
     input.params,
     entry,
-    input.view.after,
+    viewOpts.after,
     input.activeBundleSha.length > 0 ? input.activeBundleSha : null,
   );
   const currState = meta.codec.hashState(1, snapshot.items);
@@ -147,7 +144,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
   const registry = createFieldsRegistry();
   const since = input.sinceToken !== undefined ? parseToken(input.sinceToken) : null;
   await checkSinceScope(since, meta.scope, input.principal);
-  const unchanged = tryUnchangedFrame(meta, since, currState, cas, input.view);
+  const unchanged = tryUnchangedFrame(meta, since, currState, cas, viewOpts);
   if (unchanged !== null)
     return { frame: unchanged, baselinesPut: [], viewSha256: snapshot.envelope.view_sha256, pagination: snapshot.envelope.pagination };
   const haveVerified = checkHaveAttestation(input.haveToken, snapshot.items, entry.key_col);
@@ -157,7 +154,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     scope: meta.scope,
     prev: buildPrevInput(since, prevUsable, prevRecord, registry),
     curr: { state: currState, cas, entities: snapshot.items },
-    view: input.view,
+    view: viewOpts,
     forceSnapshot: !haveVerified,
     hasAttestation: haveVerified,
   });
@@ -173,8 +170,8 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
   return { frame, baselinesPut: [record], viewSha256: snapshot.envelope.view_sha256, pagination: snapshot.envelope.pagination };
 }
 
-export function checkEmitIfState(
-  ifStateToken: string,
+export async function checkEmitIfState(
+  tok: ParsedToken,
   viewId: string,
   entry: RegistryViewEntry,
   principal: string,
@@ -183,15 +180,17 @@ export function checkEmitIfState(
   targetKey: string,
   requiredFields: readonly string[],
   currentCas: string,
-): number {
+): Promise<void> {
   const meta = buildSyncScopeMeta(entry, viewId, principal, scopeKey, {}, crypto);
-  const tok = parseToken(ifStateToken);
-  if (tok.scope !== null && tok.scope !== meta.scope)
-    throw viewSigFailure("SCOPE_MISMATCH", `scope ${tok.scope} does not match expected scope`);
+  await assertScopeCompatible({
+    tokenScope: tok.scope,
+    defaultReadScope: meta.scope,
+    expectedWriteScopeFilters: buildWriteScopeFiltersCore(scopeKey, targetKey),
+    expectedAuthzIdentity: principal,
+  });
   if (tok.cas !== currentCas)
     throw viewSigFailure("CAS_CONFLICT", `cas ${currentCas} drifted from expected ${tok.cas}`, tok.cas, currentCas);
   assertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields });
-  return Number(tok.cas);
 }
 function viewSigFailure(code: "SCOPE_MISMATCH" | "CAS_CONFLICT", message: string, expected?: string, actual?: string): ViewSigError {
   return new ViewSigError(code, message, { details: { expected, actual } });

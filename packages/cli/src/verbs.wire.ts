@@ -83,8 +83,9 @@ export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand, e
   const store = openEngineStore(ctx.storePath);
   let storeOpen = true;
   try {
-    if (opts.env !== undefined) assertEnvMatch(store, opts.env);
-    if (parsed.verb === "data" && parsed.positional[0] === "restore") {
+    const isRestore = parsed.verb === "data" && parsed.positional[0] === "restore";
+    if (!isRestore) assertEnvMatch(store, opts.env);
+    if (isRestore) {
       storeOpen = false;
       store.close();
     }

@@ -2,8 +2,6 @@ import type { CapcliLifecycleVerb, CliCommandSpec, CliFlagSpec, DataSubcommand, 
 
 export const BANNED_FLAGS: readonly string[] = ["--force", "--override-budget", "--force-prod", "--verbose"];
 
-export const AXIS_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
-
 export const LIFECYCLE_VERBS: readonly CapcliLifecycleVerb[] = ["init", "up", "down"];
 
 export const PERMIT_SUBCOMMANDS: Readonly<Record<string, PermitSubcommand>> = {

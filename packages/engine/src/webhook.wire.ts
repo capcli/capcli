@@ -11,7 +11,7 @@ import {
 import { admitSignal } from "./dispatch.wire";
 import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, utf8ByteLengthAdapter } from "./fs-vault.adapter";
 import { startBunWebhookServerAdapter } from "./http.adapter";
-import { validateWebhookScopeCore } from "./permit.core";
+import { assertWebhookPermitActiveCore, validateWebhookScopeCore } from "./permit.core";
 import { readPrometheusSnapshotAdapter } from "./sqlite-ops.adapter";
 import { readWebhookPermitAdapter } from "./sqlite-store.adapter";
 import {
@@ -25,7 +25,8 @@ import {
 function mapWebhookErrorStatus(err: unknown): 400 | 401 | 429 {
   if (!(err instanceof CapcliDomainError)) return 400;
   if (err.diagnostic.code === "E_PERMIT_INVALID" || err.diagnostic.code === "E_PERMIT_REVOKED") return 401;
-  if (err.diagnostic.code === "E_QUEUE_FULL") return 429;
+  if (err.diagnostic.code === "E_QUEUE_FULL" || err.diagnostic.code === "E_THRASH_COOLDOWN" || err.diagnostic.code === "E_BUDGET_EXHAUSTED")
+    return 429;
   return 400;
 }
 
@@ -40,9 +41,8 @@ export function handleWebhookIngress(
 ): WebhookIngressResult {
   if (resource.webhook === undefined) return { httpStatus: 400 };
   if (utf8ByteLengthAdapter(input.rawBody) > maxWebhookBytes) return { httpStatus: 413 };
-  const permit = readWebhookPermitAdapter(store, resource.id);
-  if (permit === null || permit.revoked_at !== null) return { httpStatus: 401 };
   try {
+    const permit = assertWebhookPermitActiveCore(readWebhookPermitAdapter(store, resource.id), input.nowMs);
     const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
     assertWebhookSignatureCore(
       resource.webhook.scheme,
@@ -61,7 +61,7 @@ export function handleWebhookIngress(
       schema: targetSchema,
       permitId: permit.id,
       signalId: newEngineUuidAdapter(),
-      taint: permit.taint,
+      taint: "untrusted",
       requireClean,
       scopeKey: validateWebhookScopeCore(extracted.scopeKey),
     });

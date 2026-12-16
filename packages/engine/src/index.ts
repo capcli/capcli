@@ -53,6 +53,7 @@ export {
   assertEnvMatch,
   commitCutoverAtomic,
   compressBundleCells,
+  detectStoreIsolation,
   hydrateBundleArtifacts,
   initRuntimeMeta,
   openEngineStore,

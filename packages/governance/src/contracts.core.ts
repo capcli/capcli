@@ -8,10 +8,22 @@ import {
   type StagedBundleArtifact,
   UnimplementedError,
   type VaultRef,
+  createCapcliError,
 } from "@capcli/protocol";
 
-export function normalizeArchivePathsCore(_archive: SourceArchive): SourceArchive {
-  throw new UnimplementedError("governance.normalizeArchivePaths");
+export function normalizeArchivePathsCore(archive: SourceArchive): SourceArchive {
+  const entries = archive.entries.map((entry) => {
+    if (entry.path.includes("\0") || entry.path.includes("\\") || entry.path.startsWith("/")) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe archive path ${entry.path}`, "caller");
+    }
+    const clean = entry.path.replace(/^\.\//, "");
+    const segments = clean.split("/");
+    if (clean.length === 0 || segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", `invalid archive path ${entry.path}`, "caller");
+    }
+    return { path: clean, bytes: entry.bytes };
+  });
+  return { entries: [...entries].sort((a, b) => a.path.localeCompare(b.path)), sliceCell: archive.sliceCell };
 }
 
 export function buildManifestSeedJsonCore(

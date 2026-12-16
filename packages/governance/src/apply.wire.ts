@@ -1,8 +1,9 @@
 import {
+  assertEnvMatch,
   commitCutoverAtomic,
   compressBundleCells,
   createBackupSnapshot,
-  readAppliedBundle,
+  readActiveBundle,
   reconcileCellIndexes,
   resolveVaultSecrets,
 } from "@capcli/engine";
@@ -17,6 +18,7 @@ import {
   type Principal,
   type RegistryJson,
   type RiskCard,
+  type RuntimeEnv,
   type StagedBundleArtifact,
   type SystemLimits,
   createCapcliError,
@@ -54,6 +56,7 @@ export function listPendingApplies(store: EngineStoreHandle, status?: PendingApp
 function stagePendingApply(
   store: EngineStoreHandle,
   bundle: StagedBundleArtifact,
+  env: RuntimeEnv,
   options: ApplyOptions,
   changeClass: ChangeClass,
   riskCard: RiskCard,
@@ -69,7 +72,7 @@ function stagePendingApply(
       root_id: options.rootId,
       bundle_sha256: bundle.bundle_sha256,
       base_bundle_sha: options.baseBundleSha ?? null,
-      env: options.env,
+      env,
       change_class: changeClass,
       proposed_by: options.proposedBy,
       created_at: createdAt,
@@ -94,18 +97,22 @@ export async function applyBundleCutover(
   options: ApplyOptions,
   limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
 ): Promise<ApplyResult> {
+  const env = assertEnvMatch(store, options.env);
   assertApplyIntentCore(options.principal, options.intent);
   assertBaseBundleCasCore(prevRegistry?.bundle_sha256 ?? null, options.baseBundleSha);
   const changeClass = classifyBundleDiffCore(prevRegistry, bundle.registry);
-  const gate = evaluateApplyGateMatrixCore(changeClass, options.env, options.principal);
+  const gate = evaluateApplyGateMatrixCore(changeClass, env, options.principal);
   const affectedCells = countAffectedCellsAdapter(store, computeChangedCellIdsCore(prevRegistry, bundle.registry));
   const riskCard = buildSemanticRiskCardCore(prevRegistry, bundle.registry, affectedCells);
   if (options.stageOnly || (gate === "confirm" && options.approvePendingId === undefined)) {
-    return stagePendingApply(store, bundle, options, changeClass, riskCard, limits.max_pending_applies);
+    return stagePendingApply(store, bundle, env, options, changeClass, riskCard, limits.max_pending_applies);
   }
   resolveVaultSecrets(bundle.vault_refs);
   const snap = createBackupSnapshot(store, options.snapshotDir);
   const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(store, bundle.bundle_dir, bundle.registry, limits.timeout_ms);
+  for (const [cellId, cellEntry] of Object.entries(bundle.registry.cells)) {
+    reconcileCellIndexes(store, cellId, cellEntry.indexes);
+  }
   commitCutoverAtomic(store, {
     bundle: {
       bundle_sha256: bundle.bundle_sha256,
@@ -118,9 +125,6 @@ export async function applyBundleCutover(
     signalUpgrades,
     writeSeqDelta: 1,
   });
-  for (const [cellId, cellEntry] of Object.entries(bundle.registry.cells)) {
-    reconcileCellIndexes(store, cellId, cellEntry.indexes);
-  }
   materializeBundleDirAdapter(options.bundlesDir, bundle);
   promotePublicSdkContractsAdapter(options.bundlesDir, bundle.contracts_dts);
   if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, bundle.contracts_dts);
@@ -140,7 +144,8 @@ export async function resolvePendingApply(
   if (principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "pending apply resolution requires human principal");
   const existing = listPendingAppliesAdapter(store, "pending").find((item) => item.id === pendingId);
   if (existing === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `pending apply ${pendingId} not found`);
-  const prevBundle = existing.base_bundle_sha !== null ? readAppliedBundle(store, existing.base_bundle_sha) : null;
+  assertEnvMatch(store, existing.env);
+  const { bundle: prevBundle } = readActiveBundle(store);
   const prevRegistry = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
   const staged = readStagedBundleDirAdapter(bundlesDir, existing.bundle_sha256);
   if (action === "reject") {
@@ -162,7 +167,7 @@ export async function resolvePendingApply(
       principal,
       rootId: existing.root_id,
       proposedBy: existing.proposed_by,
-      baseBundleSha: existing.base_bundle_sha ?? undefined,
+      baseBundleSha: existing.base_bundle_sha,
       approvePendingId: existing.id,
       bundlesDir,
       snapshotDir,

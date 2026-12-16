@@ -1,5 +1,6 @@
 import { EXIT_CODES, FROZEN_LIMITS, type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
+import type { SyncViewOptions } from "@dyffr/codec";
 import type {
   AxisFlags,
   TransportCapabilities,
@@ -7,7 +8,7 @@ import type {
   TransportInvocationInput,
   TransportInvocationResult,
 } from "@dyffr/contracts";
-import type { SurfaceSyncDbConfig, SyncViewOptions } from "./dyffr.types";
+import type { SurfaceSyncDbConfig } from "./dyffr.types";
 import type { CaughtFailure, VerbResult } from "./surface.types";
 
 export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
@@ -19,21 +20,6 @@ export function buildSyncDbConfigCore(workspaceDir: string, stateDir: string): S
     protocolVer: FROZEN_LIMITS.PROTOCOL_VERSION,
     maxBaselinesPerScope: FROZEN_LIMITS.MAX_SYNC_BASELINES,
   };
-}
-
-export function encodeBase64Core(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 8192) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  }
-  return btoa(bin);
-}
-
-export function decodeBase64Core(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  return bytes;
 }
 
 export function enforceHeadlessBudgetCore(budget: number | undefined, isTty: boolean, hasOut: boolean): number | undefined {
@@ -63,24 +49,61 @@ const buildErr = (code: string, message: string, traceId: string, retryable: boo
   hint: message,
 });
 
+const formatErrLine = (
+  code: string,
+  remedy: string,
+  span?: { readonly file: string; readonly line: number; readonly col: number },
+  nextCmd?: string,
+): string => {
+  const path = span !== undefined ? ` path="${span.file}:${span.line}:${span.col}"` : "";
+  const fullRemedy = nextCmd !== undefined && nextCmd.length > 0 ? `${remedy} (${nextCmd})` : remedy;
+  return `! err=${code}${path} remedy=${JSON.stringify(fullRemedy)}`;
+};
+
+const failFrame = (text: string, err: TransportErrorPayload) => ({
+  kind: "snapshot" as const,
+  token: null,
+  text,
+  json: JSON.stringify(err),
+});
+
 export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
-  if (failure.kind === "viewsig")
-    return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error: buildErr(failure.code, failure.message, traceId, true) };
-  if (failure.kind === "other")
-    return { outcome: "ERROR", exitCode: EXIT_CODES.ERROR, error: buildErr("E_IO_UPSTREAM", failure.message, traceId, false) };
+  if (failure.kind === "viewsig") {
+    const error = buildErr(failure.code, failure.message, traceId, true);
+    return {
+      outcome: "CONFLICT",
+      exitCode: EXIT_CODES.CONFLICT,
+      error,
+      frame: failFrame(formatErrLine(failure.code, failure.message), error),
+    };
+  }
+  if (failure.kind === "other") {
+    const error = buildErr("E_IO_UPSTREAM", failure.message, traceId, false);
+    return {
+      outcome: "ERROR",
+      exitCode: EXIT_CODES.ERROR,
+      error,
+      frame: failFrame(formatErrLine("E_IO_UPSTREAM", failure.message), error),
+    };
+  }
   const err = buildErr(failure.diagnostic.code, failure.diagnostic.remedy, traceId, false);
-  if (failure.exitCode === EXIT_CODES.CONFLICT) return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error: err };
+  const frame = failFrame(
+    formatErrLine(failure.diagnostic.code, failure.diagnostic.remedy, failure.diagnostic.span, failure.diagnostic.next_command),
+    err,
+  );
+  if (failure.exitCode === EXIT_CODES.CONFLICT) return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error: err, frame };
   if (failure.exitCode === EXIT_CODES.GATE_OR_LEAK)
     return {
       outcome: failure.diagnostic.code === "E_WORKER_TIMEOUT" ? "GATE_TIMEOUT" : "ERROR",
       exitCode: EXIT_CODES.GATE_OR_LEAK,
       error: err,
+      frame,
     };
   if (failure.exitCode === EXIT_CODES.PARKED) {
     const outcome = failure.diagnostic.code === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "NEEDS_INPUT";
-    return { outcome, exitCode: EXIT_CODES.PARKED, error: err };
+    return { outcome, exitCode: EXIT_CODES.PARKED, error: err, frame };
   }
-  return { outcome: "ERROR", exitCode: EXIT_CODES.ERROR, error: err };
+  return { outcome: "ERROR", exitCode: EXIT_CODES.ERROR, error: err, frame };
 }
 
 export function buildTransportOkResultCore(result: VerbResult, renderedText: string): TransportInvocationResult {
