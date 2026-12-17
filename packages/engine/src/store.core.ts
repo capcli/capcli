@@ -38,3 +38,11 @@ export function buildCellIndexDdlCore(_cellId: string, _indexes: readonly (strin
 export function parseCellTargetCore(_cellTarget: string): { readonly cellType: string; readonly partitionKey: string } {
   throw new UnimplementedError("store.parseCellTarget");
 }
+
+export function deriveStateDirFromDbPathCore(_dbPath: string): string {
+  throw new UnimplementedError("store.deriveStateDirFromDbPath");
+}
+
+export function buildJournalArchiveFilenameCore(_fromSeq: number, _toSeq: number): string {
+  throw new UnimplementedError("store.buildJournalArchiveFilename");
+}

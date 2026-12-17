@@ -75,9 +75,20 @@ export async function checkEmitPreFlight(
   input: TransportInvocationInput,
   principal: string,
   scopeKey: string,
-): Promise<{ readonly scopeKey: string }> {
+): Promise<{ readonly scopeKey: string; readonly expectedEpoch?: number | undefined }> {
   const { meta, bundle: activeBundle } = readActiveBundle(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
+  const rawPayload = input.args["payload"];
+  const payloadObj =
+    typeof rawPayload === "string"
+      ? isJcsObject(parseJcs(rawPayload))
+        ? parseJcs(rawPayload)
+        : {}
+      : isJcsObject(rawPayload)
+        ? rawPayload
+        : {};
+  const parsedRegistry =
+    activeBundle !== null && isJcsObject(parseJcs(activeBundle.registry_json)) ? parseJcs(activeBundle.registry_json) : null;
   const tok = parseToken(input.sync.ifState ?? "");
   if (tok.scope === null || tok.scope.length === 0) {
     throw new ViewSigError("INVALID_TOKEN", "--if-state token missing scope");
@@ -89,7 +100,12 @@ export async function checkEmitPreFlight(
       throw new ViewSigError("SCOPE_MISMATCH", `unknown scope ${tok.scope}`);
     }
     const viewEntry = resolveRegisteredViewEntry(activeBundle?.registry_json ?? null, scopeMeta.command);
-    const targetKey = extractFenceTargetKeyCore(target);
+    const targetKey = extractFenceTargetKeyCore(
+      target,
+      isJcsObject(payloadObj) ? payloadObj : {},
+      viewEntry,
+      isJcsObject(parsedRegistry) ? parsedRegistry : null,
+    );
     const crypto = buildSyncCryptoProvider(deps.syncDb);
     await checkEmitIfState(
       tok,

@@ -1,5 +1,12 @@
 import { authorizeRight, readActiveBundle } from "@capcli/engine";
-import { applyBundleCutover, loadStagedBundle, parseRegistryJson, resolvePendingApply, verifySystemArchive } from "@capcli/governance";
+import {
+  applyBundleCutover,
+  loadStagedBundle,
+  materializeStagedBundle,
+  parseRegistryJson,
+  resolvePendingApply,
+  verifySystemArchive,
+} from "@capcli/governance";
 import {
   BANNED_FLAGS,
   CapcliDomainError,
@@ -13,6 +20,8 @@ import {
   createCapcliError,
   createDiagnostic,
 } from "@capcli/protocol";
+import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
+import { encodeBase64Core } from "./archive.core";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { utf8ByteLenCore } from "./format.core";
 import { fileExistsAdapter, readLatestBundleDirAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
@@ -63,10 +72,12 @@ export async function runVerifyVerb(
     inferRights: opts.inferRights,
     sliceCell: opts.sliceCell,
     worktreeDir: remoteArchive === undefined ? `${ctx.workspaceDir}/.capcli/worktree` : undefined,
-    bundlesDir: `${ctx.stateDir}/public/bundles`,
+    bundlesDir: undefined,
   });
   if (!opts.noSurface) {
-    const drift = verifySurfaceConformance(ctx.workspaceDir, report);
+    const remoteSkill = remoteArchive?.entries.find((e) => e.path === "SKILL.md");
+    const skillText = remoteSkill !== undefined ? new TextDecoder().decode(remoteSkill.bytes) : "";
+    const drift = verifySurfaceConformance(ctx.workspaceDir, report, skillText);
     if (drift.length > 0) {
       throw createCapcliError("E_VERIFY_SCOPE", drift[0] ?? "SKILL.md drift", "caller", drift.length, 0, "capcli init --refresh-surface");
     }
@@ -75,13 +86,28 @@ export async function runVerifyVerb(
     const diag = report.stages.flatMap((s) => s.diagnostics)[0];
     throw new CapcliDomainError("VerifyError", EXIT_CODES.ERROR, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
   }
+  if (report.staged_bundle !== undefined) {
+    materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle);
+  }
+  let clientFiles: Record<string, string> | undefined;
   if (opts.bundleOut !== undefined && report.staged_bundle !== undefined) {
-    writeBundleExportFiles(opts.bundleOut, report.staged_bundle.cell_js_files);
+    const enc = new TextEncoder();
+    const exportFiles = {
+      ...report.staged_bundle.cell_js_files,
+      "registry.json": enc.encode(canonicalizeJcs(assertStrictJcs(report.staged_bundle.registry))),
+      "contracts.d.ts": enc.encode(report.staged_bundle.contracts_dts),
+    };
+    if (remoteArchive !== undefined) {
+      clientFiles = Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${opts.bundleOut}/${k}`, encodeBase64Core(v)]));
+    } else {
+      writeBundleExportFiles(opts.bundleOut, exportFiles);
+    }
   }
   return {
     verb: "verify",
     stateModified: false,
     data: { ok: report.ok, bundle_sha256: report.bundle_sha256 },
+    clientFiles,
     nextCommand: report.ok ? "capcli apply" : "capcli verify --fast",
   };
 }

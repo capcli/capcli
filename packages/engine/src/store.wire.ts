@@ -2,6 +2,7 @@ import {
   type BundleRow,
   type CellRepairResult,
   type EngineStoreHandle,
+  FROZEN_LIMITS,
   type InstanceConfig,
   type IsolationLevel,
   type RuntimeEnv,
@@ -9,7 +10,8 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import type { CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
-import { compressBytesMapZstAdapter, detectIsolationLevelAdapter, extractBundleZstAdapter } from "./fs-vault.adapter";
+import { compressBytesMapZstAdapter, detectIsolationLevelAdapter, extractBundleZstAdapter, nowMsAdapter } from "./fs-vault.adapter";
+import { readAttentionSnapshotAdapter } from "./sqlite-ops.adapter";
 import {
   commitCutoverAtomicAdapter,
   execSqliteDdlAdapter,
@@ -26,6 +28,7 @@ import {
   assertBootPragmaCore,
   assertEnvMatchCore,
   assertSafeDbPathCore,
+  assertTxnBudgetCore,
   buildCellIndexDdlCore,
   buildCoreSchemaDdlCore,
   parseCellTargetCore,
@@ -99,7 +102,9 @@ export function readPendingUpcastSignals(store: EngineStoreHandle): readonly Pen
 }
 
 export function commitCutoverAtomic(store: EngineStoreHandle, input: CutoverCommitInput): void {
+  const start = nowMsAdapter();
   commitCutoverAtomicAdapter(store, input);
+  assertTxnBudgetCore(nowMsAdapter() - start, FROZEN_LIMITS.TXN_CEILING_MS);
 }
 
 export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: string, destDir: string): string {
@@ -110,4 +115,11 @@ export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: stri
 
 export function compressBundleCells(cellJsFiles: Readonly<Record<string, Uint8Array>>): Uint8Array {
   return compressBytesMapZstAdapter(cellJsFiles);
+}
+
+export function readAttentionSnapshot(
+  store: EngineStoreHandle,
+  scopeKey: string,
+): { readonly quarantined: number; readonly dlq: number; readonly ambiguousIo: number; readonly awaitingApproval: number } {
+  return readAttentionSnapshotAdapter(store, scopeKey);
 }

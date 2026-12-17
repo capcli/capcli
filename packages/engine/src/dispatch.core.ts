@@ -1,13 +1,22 @@
 import {
   type CellMode,
+  type Culprit,
+  type DiagnosticCode,
   type Effect,
+  type JcsObject,
+  type JcsValue,
+  type RuntimeEnv,
+  type SchemaNode,
+  type SystemLimits,
   type TransitionPair,
   type TurnInputEnvelope,
+  type TurnOutputEnvelope,
   type TurnViewData,
   UnimplementedError,
+  type ViewDefinition,
 } from "@capcli/protocol";
-import type { ClaimedTurnContext } from "./driver.types";
-import type { SignalRow } from "./store.types";
+import type { AdmissionContext, ClaimedTurnContext, RawAdmissionRows, RawTurnRows, TurnCommitPlan, TurnFaultPlan } from "./driver.types";
+import type { JournalRow, SignalRow } from "./store.types";
 
 export function computeLeaseExpiryCore(_nowMs: number, _leaseTtlMs: number): number {
   throw new UnimplementedError("dispatch.computeLeaseExpiry");
@@ -27,6 +36,25 @@ export function assertAdmissionQueueSpaceCore(_queueFull: boolean): void {
 
 export function assertAdmissionTurnCeilingCore(_corrTurnCount: number, _turnBudgetCeiling: number | null): void {
   throw new UnimplementedError("dispatch.assertAdmissionTurnCeiling");
+}
+
+export function buildAdmissionContextCore(
+  _instanceEnv: RuntimeEnv,
+  _target: string,
+  _payload: JcsValue,
+  _parsedRegistry: JcsObject | null,
+  _raw: RawAdmissionRows,
+): AdmissionContext {
+  throw new UnimplementedError("dispatch.buildAdmissionContext");
+}
+
+export function buildClaimedTurnContextCore(
+  _signal: SignalRow,
+  _parsedRegistry: JcsObject | null,
+  _raw: RawTurnRows,
+  _limits: SystemLimits,
+): ClaimedTurnContext {
+  throw new UnimplementedError("dispatch.buildClaimedTurnContext");
 }
 
 export function computeWorkerBatchSizeCore(_maxWorkers: number): number {
@@ -60,4 +88,56 @@ export function assertSignalEffectsAllowedCore(_effects: readonly Effect[], _cel
 
 export function assertPreTurnPermitCore(_ctx: ClaimedTurnContext, _signal: SignalRow, _nowMs: number): void {
   throw new UnimplementedError("dispatch.assertPreTurnPermit");
+}
+
+export function extractEffectOutputChecksCore(
+  _effects: readonly Effect[],
+  _stateSchema: SchemaNode | null,
+  _outboundSchemas: Readonly<Record<string, SchemaNode>>,
+): readonly { readonly schema: SchemaNode; readonly value: JcsValue; readonly label: string }[] {
+  throw new UnimplementedError("dispatch.extractEffectOutputChecks");
+}
+
+export function planTurnCommitCore(
+  _signal: SignalRow,
+  _ctx: ClaimedTurnContext,
+  _output: TurnOutputEnvelope,
+  _redactedInputJson: string,
+  _redactedPrefetchedJson: string | null,
+  _redactedPreStateJson: string | null,
+  _derivedIds: readonly string[],
+  _nowMs: number,
+  _durationMs: number,
+  _dedupTtlMs: number,
+): TurnCommitPlan {
+  throw new UnimplementedError("dispatch.planTurnCommit");
+}
+
+export function planTurnFaultCore(
+  _signal: SignalRow,
+  _errorCode: DiagnosticCode,
+  _culprit: Culprit,
+  _reason: string,
+  _nowMs: number,
+  _durationMs: number,
+): TurnFaultPlan {
+  throw new UnimplementedError("dispatch.planTurnFault");
+}
+
+export function buildDeniedJournalCore(
+  _target: string,
+  _scopeKey: string,
+  _permitId: string,
+  _corrId: string,
+  _signalId: string,
+  _errorCode: DiagnosticCode,
+  _inputJson: string,
+  _auditMetaJson: string | null,
+  _nowMs: number,
+): Omit<JournalRow, "seq"> {
+  throw new UnimplementedError("dispatch.buildDeniedJournal");
+}
+
+export function buildFenceViewDefCore(_viewId: string, _sql: string, _parsedRegistry: JcsObject | null): ViewDefinition {
+  throw new UnimplementedError("dispatch.buildFenceViewDef");
 }

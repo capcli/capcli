@@ -111,3 +111,30 @@ export async function refreshMirrorHeartbeat(
   const nextEtag = await s3PutObjectAdapter(headUrl, signS3RequestCore("PUT", headUrl, cond, sha256BytesAdapter(body)), body);
   return { head: nextHead, etag: nextEtag ?? lease.etag };
 }
+
+export async function pushRestoredMirrorSnapshot(
+  config: MirrorConfig,
+  dbPath: string,
+  instanceId: string,
+  nowMs: number = nowMsAdapter(),
+): Promise<MirrorLease> {
+  const headUrl = buildMirrorHeadKeyCore(config.uri);
+  const headObj = await s3GetObjectAdapter(headUrl, signS3RequestCore("GET", headUrl, {}, ""));
+  const prevHead = headObj !== null ? decodeMirrorHeadCore(headObj.bytes) : null;
+  const nextGen = (prevHead?.gen ?? 0) + 1;
+  const baseUrl = buildMirrorBaseKeyCore(config.uri, nextGen);
+  const baseBytes = compressFileZstAdapter(dbPath);
+  await s3PutObjectAdapter(baseUrl, signS3RequestCore("PUT", baseUrl, {}, sha256BytesAdapter(baseBytes)), baseBytes);
+  const nextHead: MirrorHead = {
+    epoch: (prevHead?.epoch ?? 0) + 1,
+    holder_id: instanceId,
+    gen: nextGen,
+    wal_bytes: 0,
+    base_key: baseUrl,
+    heartbeat_ts: nowMs,
+  };
+  const body = encodeMirrorHeadCore(nextHead);
+  const cond = headObj?.etag ? buildMirrorIfMatchHeadersCore(headObj.etag) : buildMirrorIfNoneMatchHeadersCore();
+  const etag = await s3PutObjectAdapter(headUrl, signS3RequestCore("PUT", headUrl, cond, sha256BytesAdapter(body)), body);
+  return { head: nextHead, etag: etag ?? "" };
+}

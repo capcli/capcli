@@ -1,6 +1,21 @@
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
-import { FROZEN_LIMITS, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, UnimplementedError, createCapcliError } from "@capcli/protocol";
 import type { RpcServerHandle } from "./surface.types";
+
+export function invokeSshRpcAdapter(_endpoint: string, _lineJson: string): Promise<string> {
+  throw new UnimplementedError("rpc.sshTransport");
+}
+
+export function startRpcHttpServerAdapter(
+  _addr: string,
+  _onLine: (line: string, peerUid?: number) => Promise<string>,
+): Promise<RpcServerHandle> {
+  throw new UnimplementedError("rpc.httpRpc");
+}
+
+export function readUnixPeerUidAdapter(_socket: object): number | undefined {
+  return undefined;
+}
 
 export async function probeUnixSocketAdapter(socketPath: string): Promise<boolean> {
   const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
@@ -110,6 +125,7 @@ function drainSocketLines(
   buffer: Uint8Array,
   initialChain: Promise<void>,
   onLine: (line: string) => Promise<string>,
+  formatLineError: (msg: string) => string,
 ): { readonly buffer: Uint8Array; readonly chain: Promise<void> } {
   type ReplyChain = (prev: Promise<void>) => Promise<void>;
   let rem = buffer;
@@ -125,10 +141,7 @@ function drainSocketLines(
           socket.write(`${reply}\n`);
         })
         .catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          socket.write(
-            `${JSON.stringify({ outcome: "ERROR", exitCode: 1, error: { code: "E_CONTRACT_VIOLATION", retryable: false, trace_id: "", hint: msg } })}\n`,
-          );
+          socket.write(`${formatLineError(err instanceof Error ? err.message : String(err))}\n`);
         }),
     );
     nl = rem.indexOf(0x0a);
@@ -136,7 +149,11 @@ function drainSocketLines(
   return { buffer: rem, chain: replies.reduce((acc, next) => next(acc), initialChain) };
 }
 
-export async function startRpcSocketServerAdapter(socketPath: string, onLine: (line: string) => Promise<string>): Promise<RpcServerHandle> {
+export async function startRpcSocketServerAdapter(
+  socketPath: string,
+  onLine: (line: string, peerUid?: number) => Promise<string>,
+  formatLineError: (msg: string) => string,
+): Promise<RpcServerHandle> {
   const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
   if (existsSync(rawPath)) unlinkSync(rawPath);
   const stateMap = new WeakMap<object, { buffer: Uint8Array; readonly queue: { current: Promise<void> } }>();
@@ -153,7 +170,14 @@ export async function startRpcSocketServerAdapter(socketPath: string, onLine: (l
           sock.terminate();
           return;
         }
-        const drained = drainSocketLines(sock, concatBytes([st.buffer, new Uint8Array(chunk)]), st.queue.current, onLine);
+        const peerUid = readUnixPeerUidAdapter(sock);
+        const drained = drainSocketLines(
+          sock,
+          concatBytes([st.buffer, new Uint8Array(chunk)]),
+          st.queue.current,
+          (line) => onLine(line, peerUid),
+          formatLineError,
+        );
         stateMap.set(sock, { buffer: drained.buffer, queue: { current: drained.chain } });
       },
       close(sock) {

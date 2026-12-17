@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SYSTEM_LIMITS,
   DIAGNOSTIC_CODE_SECRET_LEAK,
   type EndpointBinding,
   type EngineStoreHandle,
@@ -21,12 +22,14 @@ import {
   assertSafeEgressHostCore,
   buildIoRequestHeadersCore,
   classifyIoResponseCore,
+  classifyIoTransportFaultCore,
   normalizeIoReplyCore,
   parseIoReqParamsCore,
   resolveIoTargetUrlCore,
+  resolveOutboxEndpointCore,
 } from "./io.core";
 import { validateSchemaNodeCore } from "./json-schema.core";
-import { shipWalChunks } from "./mirror.wire";
+import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
 import { assertNoVaultLeakCore } from "./privacy.core";
 import {
   claimPendingIoOutboxIdsAdapter,
@@ -35,6 +38,7 @@ import {
   reconcileAmbiguousIoAdapter,
 } from "./sqlite-ops.adapter";
 import { revokePermitAdapter } from "./sqlite-store.adapter";
+import { deriveStateDirFromDbPathCore } from "./store.core";
 import { readInstanceConfig } from "./store.wire";
 
 function checkUpstreamEchoLeak(
@@ -88,22 +92,53 @@ async function executeIoRealCall(
   mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
 ): Promise<{ readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined }> {
   assertIoRateQuotaCore(minCount, monthCount, spec.http.rateLimit.callsPerMin, spec.http.rateLimit.callsPerMonth);
-  const secrets = resolveVaultSecretsAdapter(spec.vault_refs);
+  const secrets = resolveVaultSecretsAdapter(spec.vault_refs, deriveStateDirFromDbPathCore(store.dbPath));
   const secretValues = Object.values(secrets);
   const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(row.req_json), binding.egressHosts);
   assertSafeEgressHostCore(targetUrl);
   assertNoVaultLeakCore(row.req_json, secretValues);
   const headers = buildIoRequestHeadersCore(spec.http.auth, secrets, opSpec.idempotencyHeader, row.idempotency_key);
-  const nextLease =
+  let nextLease =
     opSpec.delivery === "at_most_once" && mirror !== undefined
       ? await shipWalChunks(mirror.config, store.dbPath, mirror.lease, nowMs)
       : mirror?.lease;
+  if (opSpec.delivery === "at_most_once" && mirror !== undefined && nextLease !== undefined) {
+    nextLease = await refreshMirrorHeartbeat(mirror.config, nextLease, nowMs);
+  }
   const reqBody = opSpec.method === "GET" || opSpec.method === "DELETE" ? undefined : row.req_json;
-  const response = await executeHardenedFetchAdapter(targetUrl, opSpec.method, headers, reqBody);
+  let response: Awaited<ReturnType<typeof executeHardenedFetchAdapter>>;
+  try {
+    response = await executeHardenedFetchAdapter(targetUrl, opSpec.method, headers, reqBody);
+  } catch (err) {
+    const fault = classifyIoTransportFaultCore(
+      opSpec.delivery,
+      row.attempts,
+      DEFAULT_SYSTEM_LIMITS.max_attempts,
+      nowMs,
+      outboxId,
+      err instanceof Error ? err.message : String(err),
+    );
+    markIoOutboxResultAdapter(store, outboxId, fault);
+    return { result: fault, mirror: nextLease };
+  }
   const leaked = checkUpstreamEchoLeak(store, outboxId, permitId, response.body, secretValues);
   if (leaked !== null) return { result: leaked, mirror: nextLease };
   const baseResult = classifyIoResponseCore(response.status, opSpec.delivery, nowMs, response.headers["retry-after"] ?? null);
-  const parsedBody = baseResult.status === "done" && response.body.length > 0 ? parseJcs(response.body) : undefined;
+  let parsedBody: ReturnType<typeof parseJcs> | undefined;
+  try {
+    parsedBody = baseResult.status === "done" && response.body.length > 0 ? parseJcs(response.body) : undefined;
+  } catch (err) {
+    const fault = classifyIoTransportFaultCore(
+      opSpec.delivery,
+      row.attempts,
+      DEFAULT_SYSTEM_LIMITS.max_attempts,
+      nowMs,
+      outboxId,
+      err instanceof Error ? err.message : String(err),
+    );
+    markIoOutboxResultAdapter(store, outboxId, fault);
+    return { result: fault, mirror: nextLease };
+  }
   if (baseResult.status === "done") {
     const resErrors = validateSchemaNodeCore(opSpec.res, parsedBody ?? null);
     if (resErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", resErrors[0] ?? "io response schema mismatch", "engine");
@@ -130,6 +165,9 @@ function executeIoOutboxRecord(
       throw createCapcliError("E_CONTRACT_VIOLATION", `missing simMock for ${spec.id}.${record.row.op} in mock mode`, "cell");
     }
     return Promise.resolve({ result: runIoSimulation(store, record.row.id, opSpec, simMode), mirror: mirror?.lease });
+  }
+  if (simMode === "prod-only" && readInstanceConfig(store).env !== "prod") {
+    throw createCapcliError("E_ENV_MISMATCH", `io ${spec.id}.${record.row.op} blocked by prod-only sim mode`, "caller");
   }
   return executeIoRealCall(
     store,
@@ -167,13 +205,7 @@ function resolveOutboxTarget(
   simMode: SimMode,
 ) {
   const record = readIoOutboxItemAdapter(store, outboxId);
-  const spec = resources[record.row.resource_id];
-  if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${record.row.resource_id}`, "engine");
-  const binding = endpoints[spec.http.baseUrlRef.replace(/^endpoint:\/\//, "")];
-  if (binding === undefined && simMode !== "mock" && simMode !== "dry-run") {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `missing endpoint binding ${spec.http.baseUrlRef}`, "caller");
-  }
-  return { record, spec, binding: binding ?? { baseUrl: "", egressHosts: [] } };
+  return { record, ...resolveOutboxEndpointCore(record, resources, endpoints, simMode) };
 }
 
 export async function runIoOutboxTick(

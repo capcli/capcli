@@ -6,10 +6,12 @@ import {
   type JsonObject,
   type JsonValue,
   type ScopeMetadata,
+  findUniquePrefixHit,
   isJsonArray,
   isJsonObject,
   parseJsonValue,
 } from "@dyffr/contracts";
+import type { CachedBaselineRecord } from "./dyffr.types";
 
 export function buildSyncCacheDdlCore(): string {
   return [
@@ -130,4 +132,54 @@ export function mergeKnownFieldsCore(
 ): Readonly<Record<string, readonly string[]>> | undefined {
   if (fieldsEntry === undefined) return existing;
   return { ...(existing ?? {}), [fieldsEntry[0]]: fieldsEntry[1] };
+}
+
+export function resolveBaselinePrefixHitCore(
+  rows: readonly {
+    readonly scope: string;
+    readonly stateDigest: string;
+    readonly cas: string;
+    readonly readEpoch: number;
+    readonly bundleSha: string;
+    readonly entitiesJson: string;
+  }[],
+  scopeOrPrefix: string,
+  stateOrPrefix: string,
+): { readonly record: CachedBaselineRecord; readonly entitiesJson: string } | null {
+  const scopeHit = findUniquePrefixHit([...new Set(rows.map((r) => r.scope))], scopeOrPrefix);
+  if (scopeHit === "miss") return null;
+  if (scopeHit === "ambiguous") throw createCapcliError("E_CONTRACT_VIOLATION", `ambiguous baseline scope prefix ${scopeOrPrefix}`);
+  const scopedRows = rows.filter((r) => r.scope === scopeHit);
+  const stateHit = findUniquePrefixHit(
+    scopedRows.map((r) => r.stateDigest),
+    stateOrPrefix,
+  );
+  if (stateHit === "miss") return null;
+  if (stateHit === "ambiguous") throw createCapcliError("E_CONTRACT_VIOLATION", `ambiguous baseline state prefix ${stateOrPrefix}`);
+  const row = scopedRows.find((r) => r.stateDigest === stateHit);
+  if (row === undefined) return null;
+  return {
+    record: {
+      scope: row.scope,
+      stateDigest: row.stateDigest,
+      cas: row.cas,
+      entities: [],
+      readEpoch: row.readEpoch,
+      bundleSha: row.bundleSha,
+    },
+    entitiesJson: row.entitiesJson,
+  };
+}
+
+export function resolveScopeMetaPrefixHitCore(
+  rows: readonly { readonly scope: string; readonly metaJson: string }[],
+  scopeOrPrefix: string,
+): string | null {
+  const hit = findUniquePrefixHit(
+    rows.map((r) => r.scope),
+    scopeOrPrefix,
+  );
+  if (hit === "miss") return null;
+  if (hit === "ambiguous") throw createCapcliError("E_CONTRACT_VIOLATION", `ambiguous scope prefix ${scopeOrPrefix}`);
+  return rows.find((r) => r.scope === hit)?.metaJson ?? null;
 }

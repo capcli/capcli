@@ -3,7 +3,6 @@ import {
   type BundleRow,
   type CellRepairResult,
   type EngineStoreHandle,
-  type PermitGrantInput,
   type PermitGrantResult,
   type PermitSummary,
   type RuntimeMetaRow,
@@ -16,7 +15,7 @@ import type {
   PendingSignalUpcastRow,
   ScopedBlobRecord,
 } from "./driver.types";
-import type { PermitRow } from "./store.types";
+import type { CellRow, PermitRow } from "./store.types";
 
 export function openSqliteDbAdapter(_dbPath: string): EngineStoreHandle {
   throw new UnimplementedError("sqlite.openDb");
@@ -91,7 +90,7 @@ export function readPermitByHashAdapter(_store: EngineStoreHandle, _tokenHash: s
   throw new UnimplementedError("sqlite.readPermitByHash");
 }
 
-export function insertPermitAdapter(_store: EngineStoreHandle, _input: PermitGrantInput, _scopedKey: string): PermitGrantResult {
+export function insertPermitAdapter(_store: EngineStoreHandle, _row: PermitRow, _result: PermitGrantResult): PermitGrantResult {
   throw new UnimplementedError("sqlite.insertPermit");
 }
 
@@ -117,4 +116,8 @@ export function readDbInstanceIdAdapter(_dbPath: string): string {
 
 export function readWebhookPermitAdapter(_store: EngineStoreHandle, _resourceId: string): PermitRow | null {
   throw new UnimplementedError("sqlite.readWebhookPermit");
+}
+
+export function readActiveCellsAdapter(_store: EngineStoreHandle, _scopeKey: string): readonly CellRow[] {
+  throw new UnimplementedError("sqlite.readActiveCells");
 }

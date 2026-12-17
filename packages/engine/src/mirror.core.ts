@@ -16,6 +16,10 @@ export function buildMirrorWalPrefixCore(_prefix: string, _gen: number): string 
   throw new UnimplementedError("mirror.walPrefix");
 }
 
+export function buildMirrorArchiveKeyCore(_prefix: string, _filename: string): string {
+  throw new UnimplementedError("mirror.archiveKey");
+}
+
 export function signS3RequestCore(
   _method: string,
   _urlStr: string,

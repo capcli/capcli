@@ -14,6 +14,7 @@ import { startBunWebhookServerAdapter } from "./http.adapter";
 import { assertWebhookPermitActiveCore, validateWebhookScopeCore } from "./permit.core";
 import { readPrometheusSnapshotAdapter } from "./sqlite-ops.adapter";
 import { readWebhookPermitAdapter } from "./sqlite-store.adapter";
+import { deriveStateDirFromDbPathCore } from "./store.core";
 import {
   assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
@@ -88,7 +89,7 @@ export function startWebhookServer(
       const found = byId.get(resourceId);
       if (found?.resource.webhook === undefined) return { httpStatus: 400 };
       const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
-      const secrets = Object.values(resolveVaultSecretsAdapter(refs));
+      const secrets = Object.values(resolveVaultSecretsAdapter(refs, deriveStateDirFromDbPathCore(store.dbPath)));
       return handleWebhookIngress(
         store,
         found.resource,

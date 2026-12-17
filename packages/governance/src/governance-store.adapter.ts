@@ -5,8 +5,13 @@ import {
   type PendingApplyStatus,
   UnimplementedError,
 } from "@capcli/protocol";
+import type { SafeRetireMetrics } from "./verify.types";
 
-export function insertPendingApplyAdapter(_store: EngineStoreHandle, _row: PendingApplyRow, _maxPending: number): PendingApplyRow {
+export function countPendingAppliesForRootAdapter(_store: EngineStoreHandle, _rootId: string): number {
+  throw new UnimplementedError("governance.countPendingForRoot");
+}
+
+export function insertPendingApplyAdapter(_store: EngineStoreHandle, _row: PendingApplyRow): PendingApplyRow {
   throw new UnimplementedError("governance.insertPendingApply");
 }
 
@@ -43,4 +48,20 @@ export function penalizePermitAdapter(
   _pausedUntil: number | null,
 ): void {
   throw new UnimplementedError("governance.penalizePermit");
+}
+
+export function readSafeRetireMetricsAdapter(_store: EngineStoreHandle): SafeRetireMetrics {
+  throw new UnimplementedError("governance.readSafeRetireMetrics");
+}
+
+export function setCutoverFenceAdapter(_store: EngineStoreHandle, _locked: boolean): void {
+  throw new UnimplementedError("governance.setCutoverFence");
+}
+
+export function readLeasedTurnCountAdapter(_store: EngineStoreHandle): number {
+  throw new UnimplementedError("governance.readLeasedTurnCount");
+}
+
+export function expireStaleSignalsAdapter(_store: EngineStoreHandle): number {
+  throw new UnimplementedError("governance.expireStaleSignals");
 }

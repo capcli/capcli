@@ -6,13 +6,14 @@ import {
   enforceLibCeilingsCore,
   enforceVerifyCeilingsCore,
   inferCellRightsCore,
-  runTypecheckProgramCore,
+  runTypecheckFilesCore,
 } from "./ast-purity.core";
-import { resolveTsLibDirAdapter } from "./verify.adapter";
+import { readDirectoryTsFilesAdapter, readTsLibFilesAdapter, resolveTsLibDirAdapter } from "./verify.adapter";
 import type { CellAstCheckResult } from "./verify.types";
 
 export function typecheckBundleSources(stagingDir: string, tsLibDir: string): readonly Diagnostic[] {
-  return runTypecheckProgramCore(stagingDir, tsLibDir.length > 0 ? tsLibDir : resolveTsLibDirAdapter(), ts.version);
+  const effectiveLib = tsLibDir.length > 0 ? tsLibDir : resolveTsLibDirAdapter();
+  return runTypecheckFilesCore(readDirectoryTsFilesAdapter(stagingDir), readTsLibFilesAdapter(effectiveLib), ts.version);
 }
 
 export function checkSourceAstPurity(filePath: string, sourceText: string, sliceCell?: string): readonly Diagnostic[] {

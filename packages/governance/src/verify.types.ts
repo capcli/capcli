@@ -41,3 +41,8 @@ export interface ThrashCheckResult {
   readonly denial_count: number;
   readonly paused_until: number | null;
 }
+
+export interface SafeRetireMetrics {
+  readonly queuedSignalsByCell: Readonly<Record<string, number>>;
+  readonly pendingIoByCell: Readonly<Record<string, number>>;
+}

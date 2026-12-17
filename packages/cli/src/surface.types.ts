@@ -76,6 +76,7 @@ export interface VerbCommandOptions {
   readonly recovery?: boolean | undefined;
   readonly webhookAddr?: string | undefined;
   readonly rpcAddr?: string | undefined;
+  readonly mcpAddr?: string | undefined;
 }
 
 export interface ParsedCommand {

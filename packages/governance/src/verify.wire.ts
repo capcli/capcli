@@ -14,6 +14,7 @@ import {
 import { parseRegistryJson } from "./bundle.wire";
 import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./contracts.core";
 import { checkGoldenDiffCore } from "./diff.core";
+import { readSafeRetireMetricsAdapter } from "./governance-store.adapter";
 import { createScenarioHarness } from "./scenario-run.wire";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
 import { checkSourceAstPurity, typecheckBundleSources, verifyCellAstAndCeilings, verifyLibCeilings } from "./ts-host.wire";
@@ -21,8 +22,6 @@ import { collectPendingUpcasts } from "./upcast.wire";
 import { cloneSnapshotFileAdapter, nowMsGovAdapter } from "./verify.adapter";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore } from "./verify.core";
 import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types";
-
-export { runDeterminismStage } from "./determinism.wire";
 
 export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions): VerifyStageResult {
   const start = nowMsGovAdapter();
@@ -151,7 +150,7 @@ export async function runSnapshotAndTailStages(
   const snapStart = nowMsGovAdapter();
   const { bundle: prevBundle } = readActiveBundle(store);
   const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
-  const snapDiags = [...checkSafeRetireCore(prevRegistry, staged.registry)];
+  const snapDiags = [...checkSafeRetireCore(prevRegistry, staged.registry, readSafeRetireMetricsAdapter(snapStore))];
   try {
     await collectPendingUpcasts(snapStore, stagingDir, staged.registry, artifacts.systemManifest.limits.timeout_ms);
   } catch (err) {

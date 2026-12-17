@@ -1,13 +1,17 @@
 import {
   type DiagnosticCode,
+  type EndpointBinding,
   type HttpAuthSpec,
   type IoDeliveryMode,
   type IoExecutionResult,
   type IoReply,
   type JcsObject,
   type JcsValue,
+  type ResourceSpec,
+  type SimMode,
   UnimplementedError,
 } from "@capcli/protocol";
+import type { IoOutboxQuotaRecord } from "./driver.types";
 
 export function resolveIoTargetUrlCore(
   _baseUrl: string,
@@ -56,4 +60,24 @@ export function classifyIoResponseCore(
 
 export function assertIoRateQuotaCore(_minCount: number, _monthCount: number, _callsPerMin: number, _callsPerMonth: number): void {
   throw new UnimplementedError("io.assertRateQuota");
+}
+
+export function resolveOutboxEndpointCore(
+  _record: IoOutboxQuotaRecord,
+  _resources: Readonly<Record<string, ResourceSpec>>,
+  _endpoints: Readonly<Record<string, EndpointBinding>>,
+  _simMode: SimMode,
+): { readonly spec: ResourceSpec; readonly binding: EndpointBinding } {
+  throw new UnimplementedError("io.resolveOutboxEndpoint");
+}
+
+export function classifyIoTransportFaultCore(
+  _delivery: IoDeliveryMode,
+  _attempts: number,
+  _maxAttempts: number,
+  _nowMs: number,
+  _outboxId: string,
+  _errMessage: string,
+): IoExecutionResult {
+  throw new UnimplementedError("io.classifyTransportFault");
 }

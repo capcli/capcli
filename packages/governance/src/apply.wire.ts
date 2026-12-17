@@ -28,6 +28,7 @@ import { parseRegistryJson } from "./bundle.wire";
 import {
   assertApplyIntentCore,
   assertBaseBundleCasCore,
+  assertPendingApplyQuotaCore,
   buildApplyDecisionCore,
   buildSemanticRiskCardCore,
   classifyBundleDiffCore,
@@ -36,8 +37,12 @@ import {
 } from "./diff.core";
 import {
   countAffectedCellsAdapter,
+  countPendingAppliesForRootAdapter,
+  expireStaleSignalsAdapter,
   insertPendingApplyAdapter,
   listPendingAppliesAdapter,
+  readLeasedTurnCountAdapter,
+  setCutoverFenceAdapter,
   updatePendingApplyStatusAdapter,
 } from "./governance-store.adapter";
 import { collectPendingUpcasts } from "./upcast.wire";
@@ -65,21 +70,18 @@ function stagePendingApply(
   const createdAt = nowMsGovAdapter();
   const stageSnap = createBackupSnapshot(store, options.snapshotDir);
   materializeBundleDirAdapter(options.bundlesDir, bundle);
-  const pending = insertPendingApplyAdapter(
-    store,
-    {
-      id: `${bundle.bundle_sha256.slice(0, 12)}_${createdAt}`,
-      root_id: options.rootId,
-      bundle_sha256: bundle.bundle_sha256,
-      base_bundle_sha: options.baseBundleSha ?? null,
-      env,
-      change_class: changeClass,
-      proposed_by: options.proposedBy,
-      created_at: createdAt,
-      status: "pending",
-    },
-    maxPendingApplies,
-  );
+  assertPendingApplyQuotaCore(countPendingAppliesForRootAdapter(store, options.rootId), maxPendingApplies);
+  const pending = insertPendingApplyAdapter(store, {
+    id: `${bundle.bundle_sha256.slice(0, 12)}_${createdAt}`,
+    root_id: options.rootId,
+    bundle_sha256: bundle.bundle_sha256,
+    base_bundle_sha: options.baseBundleSha ?? null,
+    env,
+    change_class: changeClass,
+    proposed_by: options.proposedBy,
+    created_at: createdAt,
+    status: "pending",
+  });
   return buildApplyDecisionCore(
     bundle.bundle_sha256,
     changeClass,
@@ -101,30 +103,40 @@ export async function applyBundleCutover(
   assertApplyIntentCore(options.principal, options.intent);
   assertBaseBundleCasCore(prevRegistry?.bundle_sha256 ?? null, options.baseBundleSha);
   const changeClass = classifyBundleDiffCore(prevRegistry, bundle.registry);
-  const gate = evaluateApplyGateMatrixCore(changeClass, env, options.principal);
   const affectedCells = countAffectedCellsAdapter(store, computeChangedCellIdsCore(prevRegistry, bundle.registry));
   const riskCard = buildSemanticRiskCardCore(prevRegistry, bundle.registry, affectedCells);
+  const hasAuthOrEgressDelta = riskCard.authority_delta.length > 0 || riskCard.egress_delta.length > 0;
+  const gate = evaluateApplyGateMatrixCore(changeClass, env, options.principal, hasAuthOrEgressDelta);
   if (options.stageOnly || (gate === "confirm" && options.approvePendingId === undefined)) {
     return stagePendingApply(store, bundle, env, options, changeClass, riskCard, limits.max_pending_applies);
   }
-  resolveVaultSecrets(bundle.vault_refs);
+  resolveVaultSecrets(bundle.vault_refs, options.bundlesDir.replace(/\/public\/bundles$/, ""));
   const snap = createBackupSnapshot(store, options.snapshotDir);
-  const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(store, bundle.bundle_dir, bundle.registry, limits.timeout_ms);
-  for (const [cellId, cellEntry] of Object.entries(bundle.registry.cells)) {
-    reconcileCellIndexes(store, cellId, cellEntry.indexes);
+  setCutoverFenceAdapter(store, true);
+  try {
+    if (readLeasedTurnCountAdapter(store) > 0) {
+      throw createCapcliError("E_QUEUE_FULL", "leased turns active during cutover; retry cutover", "engine");
+    }
+    const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(store, bundle.bundle_dir, bundle.registry, limits.timeout_ms);
+    commitCutoverAtomic(store, {
+      bundle: {
+        bundle_sha256: bundle.bundle_sha256,
+        registry_json: canonicalizeJcs(assertStrictJcs(bundle.registry)),
+        contracts_dts: bundle.contracts_dts,
+        artifacts_zst: compressBundleCells(bundle.cell_js_files),
+      },
+      expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
+      cellUpgrades,
+      signalUpgrades,
+      writeSeqDelta: 1,
+    });
+    for (const [cellId, cellEntry] of Object.entries(bundle.registry.cells)) {
+      reconcileCellIndexes(store, cellId, cellEntry.indexes);
+    }
+    expireStaleSignalsAdapter(store);
+  } finally {
+    setCutoverFenceAdapter(store, false);
   }
-  commitCutoverAtomic(store, {
-    bundle: {
-      bundle_sha256: bundle.bundle_sha256,
-      registry_json: canonicalizeJcs(assertStrictJcs(bundle.registry)),
-      contracts_dts: bundle.contracts_dts,
-      artifacts_zst: compressBundleCells(bundle.cell_js_files),
-    },
-    expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
-    cellUpgrades,
-    signalUpgrades,
-    writeSeqDelta: 1,
-  });
   materializeBundleDirAdapter(options.bundlesDir, bundle);
   promotePublicSdkContractsAdapter(options.bundlesDir, bundle.contracts_dts);
   if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, bundle.contracts_dts);

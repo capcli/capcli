@@ -10,11 +10,11 @@ import {
   type VerifyStageResult,
   createCapcliError,
 } from "@capcli/protocol";
-import { buildBundleMetadata, stageArchiveToDir } from "./bundle.wire";
+import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire";
+import { runDeterminismStage } from "./determinism.wire";
 import { validateResourceSpecCore } from "./openapi.core";
 import {
   cleanupStagingDirAdapter,
-  loadBundledArtifactsAdapter,
   materializeBundleDirAdapter,
   nowMsGovAdapter,
   readStagedSourceTextsAdapter,
@@ -22,17 +22,13 @@ import {
 } from "./verify.adapter";
 import { assembleVerifyReportCore } from "./verify.core";
 import type { ExtractedBundleArtifacts } from "./verify.types";
-import {
-  proveWorkspaceViews,
-  runAstPurityStage,
-  runCompileStage,
-  runDeterminismStage,
-  runSnapshotAndTailStages,
-  runViewsIsolationStage,
-} from "./verify.wire";
+import { proveWorkspaceViews, runAstPurityStage, runCompileStage, runSnapshotAndTailStages, runViewsIsolationStage } from "./verify.wire";
 
-function collectCellJsFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
-  return Object.fromEntries(Object.entries(artifacts.cellModules).map(([id, entry]) => [`cells/${id}.js`, entry.workerJsBytes]));
+function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
+  const enc = new TextEncoder();
+  const cells = Object.entries(artifacts.cellModules).map(([id, entry]) => [`cells/${id}.js`, entry.workerJsBytes] as const);
+  const views = Object.entries(artifacts.views).map(([id, v]) => [`views/${id}.sql`, enc.encode(v.sql)] as const);
+  return Object.fromEntries([...cells, ...views]);
 }
 
 function runResourcesStage(artifacts: ExtractedBundleArtifacts): VerifyStageResult {
@@ -78,7 +74,7 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       const emptyStaged = buildBundleMetadata(archive, stagingDir, {}, {}, {}, {}, []);
       return assembleVerifyReportCore(emptyStaged, [astStage]);
     }
-    const artifacts = loadBundledArtifactsAdapter(stagingDir, sources, options.sliceCell);
+    const artifacts = loadAndBundleArtifacts(stagingDir, sources, options.sliceCell);
     const { provenViews, stage: viewProofStage } = proveWorkspaceViews(artifacts);
     const vaultRefs = Object.values(artifacts.resources).flatMap((r) => r.vault_refs);
     const staged = buildBundleMetadata(
@@ -87,7 +83,7 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       artifacts.registryCells,
       provenViews,
       artifacts.resources,
-      collectCellJsFiles(artifacts),
+      collectBundleFiles(artifacts),
       vaultRefs,
     );
     writeContractsDtsAdapter(`${stagingDir}/.capcli/worktree/contracts.d.ts`, staged.contracts_dts);

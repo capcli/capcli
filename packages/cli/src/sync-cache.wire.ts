@@ -1,5 +1,5 @@
 import type { RegistryViewEntry } from "@capcli/protocol";
-import { hmacSha256Hex, isJcsObject, parseJcs } from "@capcli/sdk";
+import { hmacSha256Hex, isJcsObject, parseJcs, sha256Hex } from "@capcli/sdk";
 import { type FramePrevInput, type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
 import {
   type CryptoProvider,
@@ -19,7 +19,7 @@ import type {
   SyncReadCycleResult,
   SyncScopeMeta,
 } from "./dyffr.types";
-import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter, sha256TextAdapter } from "./sqlite.adapter";
+import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter } from "./sqlite.adapter";
 import { readEnvVarAdapter } from "./stdio.adapter";
 import {
   buildAuthzIdentityCore,
@@ -32,6 +32,8 @@ import {
   mergeFenceFieldsCore,
   mergeKnownFieldsCore,
   parseScopeMetadataCore,
+  resolveBaselinePrefixHitCore,
+  resolveScopeMetaPrefixHitCore,
 } from "./sync-cache.core";
 import { executeWorkspaceView } from "./views.wire";
 
@@ -39,14 +41,15 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
   const raw = openRawSyncCacheDbAdapter(config.dbPath, buildSyncCacheDdlCore());
   return {
     getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
-      const row = raw.getRow(scope, stateDigest);
+      const row = resolveBaselinePrefixHitCore(raw.findBaselineCandidates(scope, stateDigest), scope, stateDigest);
       if (row === null) return null;
       const parsed = parseJcs(row.entitiesJson);
       const entities = Array.isArray(parsed) ? parsed.filter(isJcsObject) : [];
       return { ...row.record, entities };
     },
     putBaseline: (record: CachedBaselineRecord): void => raw.putRow(record, JSON.stringify(record.entities), config.maxBaselinesPerScope),
-    getScopeMeta: (scopeOrPrefix: string): ScopeMetadata | null => parseScopeMetadataCore(raw.getScopeMeta(scopeOrPrefix)),
+    getScopeMeta: (scopeOrPrefix: string): ScopeMetadata | null =>
+      parseScopeMetadataCore(resolveScopeMetaPrefixHitCore(raw.findScopeMetaCandidates(scopeOrPrefix), scopeOrPrefix)),
     putScopeMeta: (meta: ScopeMetadata): void => raw.putScopeMeta(meta.scope, JSON.stringify(meta)),
     close: () => raw.close(),
   };
@@ -56,7 +59,7 @@ export function buildSyncCryptoProvider(config: SurfaceSyncDbConfig): CryptoProv
   const masterKey = readEnvVarAdapter("CAPCLI_MASTER_KEY");
   const key =
     masterKey !== undefined && masterKey.length > 0
-      ? sha256TextAdapter(buildMasterHmacInputCore(masterKey))
+      ? sha256Hex(buildMasterHmacInputCore(masterKey))
       : loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
   return { hmac: (value: string): string => hmacSha256Hex(key, value) };
 }
@@ -154,7 +157,16 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
   const currState = meta.codec.hashState(1, snapshot.items);
   const cas = String(snapshot.readEpoch);
   const since = input.sinceToken !== undefined ? parseToken(input.sinceToken) : null;
-  await checkSinceScope(since, meta.scope, input.viewId, input.principal, input.scopeKey, input.params, meta.codec.schemaHash, input.syncDb);
+  await checkSinceScope(
+    since,
+    meta.scope,
+    input.viewId,
+    input.principal,
+    input.scopeKey,
+    input.params,
+    meta.codec.schemaHash,
+    input.syncDb,
+  );
   const hasAttestation = input.haveToken !== undefined;
   const unchanged = tryUnchangedFrame(meta, since, currState, cas, viewOpts, hasAttestation);
   if (unchanged !== null)

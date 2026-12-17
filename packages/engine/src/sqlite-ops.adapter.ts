@@ -1,8 +1,6 @@
 import {
   type AdmissionEmitInput,
   type AdmissionEmitResult,
-  type Culprit,
-  type DiagnosticCode,
   type DispatchCycleResult,
   type EngineStoreHandle,
   type IoExecutionResult,
@@ -12,37 +10,36 @@ import {
   type LifecycleSweepResult,
   type PrometheusSnapshot,
   type ReconcileIoInput,
-  type SignalPrecondition,
   type SnapshotBackupResult,
-  type TurnOutputEnvelope,
   UnimplementedError,
   type WaitStatus,
 } from "@capcli/protocol";
-import type { AdmissionContext, ClaimedTurnContext, IoOutboxQuotaRecord, ReadonlyViewRows } from "./driver.types";
-import type { SignalRow } from "./store.types";
+import type { IoOutboxQuotaRecord, RawAdmissionRows, RawTurnRows, ReadonlyViewRows, TurnCommitPlan, TurnFaultPlan } from "./driver.types";
+import type { JournalRow, SignalRow } from "./store.types";
 
 export function insertAdmittedSignalAdapter(
   _store: EngineStoreHandle,
   _input: AdmissionEmitInput,
+  _resolvedTarget: string,
   _auditPayload: JcsValue,
   _idempotencyKey: string,
 ): AdmissionEmitResult {
   throw new UnimplementedError("sqlite.insertAdmittedSignal");
 }
 
-export function readAdmissionContextAdapter(
+export function readAdmissionRowsAdapter(
   _store: EngineStoreHandle,
-  _target: string,
+  _cellType: string,
+  _partitionKey: string,
   _scopeKey: string,
   _permitId: string,
   _corrId?: string,
-  _precondition?: SignalPrecondition,
-): AdmissionContext {
-  throw new UnimplementedError("sqlite.readAdmissionContext");
+): RawAdmissionRows {
+  throw new UnimplementedError("sqlite.readAdmissionRows");
 }
 
-export function readSignalTurnContextAdapter(_store: EngineStoreHandle, _signal: SignalRow): ClaimedTurnContext {
-  throw new UnimplementedError("sqlite.readSignalTurnContext");
+export function readTurnRowsAdapter(_store: EngineStoreHandle, _signal: SignalRow): RawTurnRows {
+  throw new UnimplementedError("sqlite.readTurnRows");
 }
 
 export function claimNextSignalsAdapter(_store: EngineStoreHandle, _leaseUntil: number, _limit: number): readonly SignalRow[] {
@@ -53,26 +50,24 @@ export function preDebitPermitBudgetAdapter(_store: EngineStoreHandle, _permitId
   throw new UnimplementedError("sqlite.preDebitPermitBudget");
 }
 
-export function refundPermitBudgetAdapter(_store: EngineStoreHandle, _permitId: string, _units: number): void {
-  throw new UnimplementedError("sqlite.refundPermitBudget");
-}
-
 export function stageIoProbeOutboxAdapter(_store: EngineStoreHandle, _signal: SignalRow): DispatchCycleResult {
   throw new UnimplementedError("sqlite.stageIoProbeOutbox");
 }
 
-export function commitSignalTurnAdapter(_store: EngineStoreHandle, _signalId: string, _output: TurnOutputEnvelope): DispatchCycleResult {
+export function commitTurnPlanAdapter(_store: EngineStoreHandle, _plan: TurnCommitPlan): DispatchCycleResult {
   throw new UnimplementedError("sqlite.commitSignalTurn");
 }
 
-export function recordSignalFaultAdapter(
-  _store: EngineStoreHandle,
-  _signalId: string,
-  _errorCode: DiagnosticCode,
-  _culprit: Culprit,
-  _reason: string,
-): DispatchCycleResult {
+export function commitTurnFaultPlanAdapter(_store: EngineStoreHandle, _plan: TurnFaultPlan): DispatchCycleResult {
   throw new UnimplementedError("sqlite.recordSignalFault");
+}
+
+export function insertDeniedJournalAdapter(_store: EngineStoreHandle, _row: Omit<JournalRow, "seq">): void {
+  throw new UnimplementedError("sqlite.insertDeniedJournal");
+}
+
+export function readJournalByCorrAdapter(_store: EngineStoreHandle, _corrId: string): readonly JournalRow[] {
+  throw new UnimplementedError("sqlite.readJournalByCorr");
 }
 
 export function reclaimExpiredLeasesAdapter(_store: EngineStoreHandle, _nowMs: number): number {
@@ -122,11 +117,15 @@ export function readPrometheusSnapshotAdapter(_store: EngineStoreHandle): Promet
   throw new UnimplementedError("sqlite.readMetrics");
 }
 
-export function runLifecycleSweepAdapter(
-  _store: EngineStoreHandle,
-  _nowMs: number,
-  _journalArchiveDir: string | null,
-): LifecycleSweepResult {
+export function readColdJournalRowsAdapter(_store: EngineStoreHandle, _cutoffTs: number): readonly JournalRow[] {
+  throw new UnimplementedError("sqlite.readColdJournalRows");
+}
+
+export function deleteArchivedJournalRowsAdapter(_store: EngineStoreHandle, _maxSeq: number): number {
+  throw new UnimplementedError("sqlite.deleteArchivedJournalRows");
+}
+
+export function sweepLifecycleRowsAdapter(_store: EngineStoreHandle, _nowMs: number): Omit<LifecycleSweepResult, "archivedJournalRows"> {
   throw new UnimplementedError("sqlite.lifecycleSweep");
 }
 
@@ -136,4 +135,11 @@ export function vacuumBackupAdapter(_store: EngineStoreHandle, _destDir: string)
 
 export function restoreSnapshotFileAdapter(_dbPath: string, _snapshotPath: string): void {
   throw new UnimplementedError("sqlite.restoreSnapshot");
+}
+
+export function readAttentionSnapshotAdapter(
+  _store: EngineStoreHandle,
+  _scopeKey: string,
+): { readonly quarantined: number; readonly dlq: number; readonly ambiguousIo: number; readonly awaitingApproval: number } {
+  throw new UnimplementedError("sqlite.readAttentionSnapshot");
 }

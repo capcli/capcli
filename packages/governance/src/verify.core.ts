@@ -12,6 +12,7 @@ import {
   type VerifyReport,
   type VerifyStageResult,
 } from "@capcli/protocol";
+import type { SafeRetireMetrics } from "./verify.types";
 
 export function buildFixturePrefetchedViewsCore(
   _prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,
@@ -27,7 +28,11 @@ export function assembleVerifyReportCore(
   throw new UnimplementedError("governance.assembleReport");
 }
 
-export function checkSafeRetireCore(_prevRegistry: RegistryJson | null, _nextRegistry: RegistryJson): readonly Diagnostic[] {
+export function checkSafeRetireCore(
+  _prevRegistry: RegistryJson | null,
+  _nextRegistry: RegistryJson,
+  _liveMetrics: SafeRetireMetrics,
+): readonly Diagnostic[] {
   throw new UnimplementedError("governance.checkSafeRetire");
 }
 

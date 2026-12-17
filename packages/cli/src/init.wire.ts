@@ -1,4 +1,4 @@
-import { grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore, readJournalByCorr, synthesizePii } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
 import { UnimplementedError, createCapcliError } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
@@ -37,11 +37,24 @@ async function runInitResourceVerb(
   };
 }
 
-function runInitFromCorrVerb(fromCorr: string, options: VerbCommandOptions): VerbResult {
+function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: VerbCommandOptions): VerbResult {
   if (fromCorr.length === 0) throw createCapcliError("E_NEEDS_INPUT", "missing --from-corr value");
-  void options.toKind;
-  void renderScaffoldFromCorrCore;
-  throw new UnimplementedError(`init.loadCorrFromJournal(${fromCorr})`);
+  const store = openEngineStore(ctx.storePath);
+  try {
+    const rows = readJournalByCorr(store, fromCorr);
+    if (rows.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `no journal rows for corr_id ${fromCorr}`);
+    const first = rows[0];
+    const scrubbed = synthesizePii(
+      { target: first?.target ?? "", input: first?.input_json ?? "{}", effects: first?.effects_json ?? "[]" },
+      null,
+      fromCorr,
+    );
+    const kind = options.toKind ?? "fixture";
+    const code = renderScaffoldFromCorrCore(scrubbed, kind, fromCorr);
+    return { verb: "init", stateModified: false, data: { corr_id: fromCorr, kind, code }, nextCommand: "capcli verify --fast" };
+  } finally {
+    store.close();
+  }
 }
 
 async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string): Promise<VerbResult> {
@@ -130,7 +143,7 @@ async function routeInitSubVerb(
     return runInitResourceVerb(workspaceDir, positional[1] ?? options.target ?? "api", options.openapi, options);
   }
   if (options.inferFromProbe !== undefined) throw new UnimplementedError(`init.inferFromProbe(${options.inferFromProbe})`);
-  if (options.fromCorr !== undefined) return runInitFromCorrVerb(options.fromCorr, options);
+  if (options.fromCorr !== undefined) return runInitFromCorrVerb(ctx, options.fromCorr, options);
   if (positional[0] === "worktree" || options.sliceCell !== undefined) return runInitWorktreeVerb(ctx, options.sliceCell ?? "");
   if (options.refreshSurface) return runInitSurfaceRefreshVerb(workspaceDir);
   return undefined;

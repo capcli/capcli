@@ -19,8 +19,8 @@ export type ResolveAugmentedMap<TMap, TFallback> = Exclude<keyof TMap, "_unaugme
   ? TFallback
   : Omit<TMap, "_unaugmented">;
 
-export type ContractSendMap = ResolveAugmentedMap<CellMessages, Readonly<Record<string, JcsValue>>> &
-  ResolveAugmentedMap<TopicMessages, Readonly<Record<string, JcsValue>>>;
+export type ContractSendMap = ResolveAugmentedMap<CellMessages, Readonly<Record<string, JcsValue | object>>> &
+  ResolveAugmentedMap<TopicMessages, Readonly<Record<string, JcsValue | object>>>;
 
 export type ContractIoMap = ResolveAugmentedMap<IoOperations, Readonly<Record<string, Readonly<Record<string, CellIoOperationShape>>>>>;
 
@@ -52,7 +52,7 @@ export interface MessageUpcastBuilder<TPayload> {
   readonly from: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TPayload) => MessageUpcastStep<TPayload>;
 }
 
-export type PrefetchFn<TPayload, TState, TParams extends JcsObject = JcsObject> = (payload: TPayload, state: TState | null) => TParams;
+export type PrefetchFn<TPayload, TState, TParams extends object = JcsObject> = (payload: TPayload, state: TState | null) => TParams;
 
 export type PrefetchSlotEntry<
   TPayload,

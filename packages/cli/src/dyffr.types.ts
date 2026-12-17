@@ -3,9 +3,19 @@ import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
 
 export interface RawSyncDbHandle {
-  readonly getRow: (scope: string, stateDigest: string) => { readonly record: CachedBaselineRecord; readonly entitiesJson: string } | null;
+  readonly findBaselineCandidates: (
+    scope: string,
+    stateDigest: string,
+  ) => readonly {
+    readonly scope: string;
+    readonly stateDigest: string;
+    readonly cas: string;
+    readonly readEpoch: number;
+    readonly bundleSha: string;
+    readonly entitiesJson: string;
+  }[];
   readonly putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number) => void;
-  readonly getScopeMeta: (scopeOrPrefix: string) => string | null;
+  readonly findScopeMetaCandidates: (scopeOrPrefix: string) => readonly { readonly scope: string; readonly metaJson: string }[];
   readonly putScopeMeta: (scope: string, metaJson: string) => void;
   readonly close: () => void;
 }

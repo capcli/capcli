@@ -214,6 +214,7 @@ function wireOptionValue(spec: CliFlagSpec, val: string): JsonValue {
     if (!Number.isFinite(parsed)) throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a finite number`);
     return parsed;
   }
+  if (spec.kind === "string_list") return val.split(",").filter((s) => s.length > 0);
   return val;
 }
 

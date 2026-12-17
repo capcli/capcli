@@ -69,7 +69,7 @@ export interface CellManifest {
 
 export type EffectLike = Effect | readonly Effect[] | false | null | undefined;
 
-export interface CellViewSlot<TRow extends JcsObject = JcsObject> {
+export interface CellViewSlot<TRow extends object = JcsObject> {
   readonly items: readonly TRow[];
   readonly fence: () => ViewFenceSpec;
 }
@@ -107,11 +107,11 @@ export type CellAwaitSendOptions<TSelfTarget extends string = string> = Omit<Cel
 } & (CellTimeoutSpec<TSelfTarget> | CellNoTimeoutSpec);
 
 export interface CellIoOperationShape {
-  readonly req: JcsValue;
-  readonly res: JcsValue;
+  readonly req: JcsValue | object;
+  readonly res: JcsValue | object;
 }
 
-type CellSendMapDefault = Readonly<Record<string, JcsValue>>;
+type CellSendMapDefault = Readonly<Record<string, JcsValue | object>>;
 type CellIoMapDefault = Readonly<Record<string, Readonly<Record<string, CellIoOperationShape>>>>;
 
 export interface CellContext<

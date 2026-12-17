@@ -13,8 +13,12 @@ export function readFreeDiskPctAdapter(_path: string): number {
   throw new UnimplementedError("fs.readFreeDiskPct");
 }
 
-export function resolveVaultSecretsAdapter(_vaultRefs: readonly VaultRef[]): Readonly<Record<string, string>> {
+export function resolveVaultSecretsAdapter(_vaultRefs: readonly VaultRef[], _stateDir: string): Readonly<Record<string, string>> {
   throw new UnimplementedError("vault.resolveSecrets");
+}
+
+export function writeVaultSecretAdapter(_stateDir: string, _vaultRef: VaultRef, _secretValue: string): void {
+  throw new UnimplementedError("vault.writeSecret");
 }
 
 export function extractBundleZstAdapter(_artifactsZst: Uint8Array, _destDir: string): string {
@@ -35,6 +39,14 @@ export function compressBytesMapZstAdapter(_files: Readonly<Record<string, Uint8
 
 export function sha256BytesAdapter(_bytes: Uint8Array): string {
   throw new UnimplementedError("fs.sha256Bytes");
+}
+
+export function writeCompressedArchiveFileAdapter(_archiveDir: string, _filename: string, _payloadJson: string): Uint8Array {
+  throw new UnimplementedError("fs.writeCompressedArchive");
+}
+
+export function readOptionalEngineTextAdapter(_filePath: string): string | null {
+  throw new UnimplementedError("fs.readOptionalText");
 }
 
 export function readWalDeltaAdapter(_dbPath: string, _offsetBytes: number): Uint8Array {

@@ -13,6 +13,7 @@ export {
 export {
   admitSignal,
   cancelSignal,
+  readJournalByCorr,
   reclaimExpiredLeases,
   replayDlqSignal,
   runDispatchBatchSync,
@@ -25,18 +26,21 @@ export {
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
   initMirrorSeed,
+  pushRestoredMirrorSnapshot,
   refreshMirrorHeartbeat,
   shipWalChunks,
 } from "./mirror.wire";
 export {
   authenticatePermit,
   authorizeRight,
+  findApprovalGate,
   grantPermit,
   inspectPermit,
   listPermits,
   narrowScopeKey,
   resolveVaultSecrets,
   revokePermit,
+  setVaultSecret,
 } from "./permit.wire";
 export type {
   BlobRefRow,
@@ -59,6 +63,7 @@ export {
   openEngineStore,
   readActiveBundle,
   readAppliedBundle,
+  readAttentionSnapshot,
   readInstanceConfig,
   readPendingUpcastCells,
   readPendingUpcastSignals,

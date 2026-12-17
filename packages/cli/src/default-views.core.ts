@@ -12,6 +12,10 @@ export function getDefaultViewEntryCore(_viewId: DefaultViewId): RegistryViewEnt
   throw new UnimplementedError("surface.defaultViewEntry");
 }
 
-export function resolveInspectTargetCore(_target: string): { readonly viewId: string; readonly params: JcsObject } {
+export function resolveInspectTargetCore(_target: string): {
+  readonly kind: "view" | "resource_meta" | "view_meta" | "pending_applies";
+  readonly viewId: string;
+  readonly params: JcsObject;
+} {
   throw new UnimplementedError("surface.resolveInspectTarget");
 }

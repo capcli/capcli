@@ -25,6 +25,10 @@ export function enforceLibCeilingsCore(_libFileLocs: readonly number[]): readonl
   throw new UnimplementedError("governance.enforceLibCeilings");
 }
 
-export function runTypecheckProgramCore(_stagingDir: string, _tsLibDir: string, _tsTargetVersion: string): readonly Diagnostic[] {
+export function runTypecheckFilesCore(
+  _stagedFiles: Readonly<Record<string, string>>,
+  _tsLibFiles: Readonly<Record<string, string>>,
+  _tsTargetVersion: string,
+): readonly Diagnostic[] {
   throw new UnimplementedError("governance.runTypecheck");
 }

@@ -5,13 +5,15 @@ import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
 import { runUpCommand } from "./daemon.wire";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { mapTransportFailureCore, resolveStateDirCore } from "./dyffr.core";
+import { classifyErrorInstanceCore } from "./dyffr.core";
 import { buildTransportDeps, createCapcliTransportApp } from "./dyffr.wire";
 import { extractCapcliShellArgsCore, rejectBannedFlagsCore, resolveEffectiveTtyCore } from "./flags.core";
 import { assertTokenCageCore, formatControlResultCore, pickJsonFieldCore, utf8ByteLenCore } from "./format.core";
-import { writeBinaryFileAdapter } from "./fs.adapter";
+import { writeTextFileAdapter } from "./fs.adapter";
 import { probeUnixSocketAdapter } from "./rpc.adapter";
 import { createRemoteTransportApp, resolveRpcEndpoint } from "./rpc.wire";
 import {
+  extractErrorInfoAdapter,
   newTraceIdAdapter,
   readEnvMapAdapter,
   readEnvVarAdapter,
@@ -19,8 +21,8 @@ import {
   registerCliEntrypointAdapter,
   serveDyffrCliAdapter,
   serveMcpAdapter,
+  serveMcpHttpAdapter,
   stringWidthAdapter,
-  toCaughtFailureAdapter,
   writeStderrPayloadAdapter,
   writeStdoutFrameAdapter,
 } from "./stdio.adapter";
@@ -47,7 +49,7 @@ async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, e
     parsed.verb === "up" ? await runUpCommand({ ...ctx, isTty: effectiveTty }, parsed.options) : await dispatchVerb(ctx, parsed);
   const picked = parsed.options.pick !== undefined ? { picked: pickJsonFieldCore(result.data, parsed.options.pick) } : result.data;
   const jsonText = JSON.stringify(picked);
-  if (parsed.options.out !== undefined) writeBinaryFileAdapter(parsed.options.out, new TextEncoder().encode(jsonText));
+  if (parsed.options.out !== undefined) writeTextFileAdapter(parsed.options.out, jsonText);
   if (!parsed.options.quiet) {
     const isJson = shell.format === "json";
     if (isJson && parsed.options.out === undefined) assertTokenCageCore("json", utf8ByteLenCore(jsonText));
@@ -73,7 +75,8 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     const effectiveTty = resolveEffectiveTtyCore(ctx.isTty, "human", env);
     const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
     const endpoint = await resolveActiveEndpoint(ctx, envName);
-    if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint, permitToken);
+    const mcpAddr = typeof shell.wireArgs["mcp_addr"] === "string" ? shell.wireArgs["mcp_addr"] : undefined;
+    if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
     if (LIFECYCLE_VERBS.some((v) => v === shell.verb)) {
       return await runLifecycleCli(shell, { ...ctx, endpoint, permitToken }, effectiveTty);
     }
@@ -109,7 +112,8 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
       store.close();
     }
   } catch (error) {
-    return handleCliFailure(toCaughtFailureAdapter(error));
+    const info = extractErrorInfoAdapter(error);
+    return handleCliFailure(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.viewSigCode));
   }
 }
 
@@ -120,15 +124,21 @@ async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string): Pro
   return configured !== sockPath || (await probeUnixSocketAdapter(sockPath)) ? configured : undefined;
 }
 
-async function runMcpVerb(ctx: SurfaceContext, endpoint: string | undefined, permitToken: string | undefined): Promise<ExitCode> {
+async function runMcpVerb(
+  ctx: SurfaceContext,
+  endpoint: string | undefined,
+  permitToken: string | undefined,
+  mcpAddr?: string,
+): Promise<ExitCode> {
   if (endpoint !== undefined) {
-    await runCapcliMcpServer(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), { transport: "stdio" });
+    const app = createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir);
+    await (mcpAddr !== undefined ? serveMcpHttpAdapter(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" }));
     return EXIT_CODES.OK;
   }
   const store = openEngineStore(ctx.storePath);
   try {
     const app = createCapcliTransportApp(buildTransportDeps(store, { ...ctx, endpoint, permitToken }, {}, false));
-    await runCapcliMcpServer(app, { transport: "stdio" });
+    await (mcpAddr !== undefined ? serveMcpHttpAdapter(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" }));
     return EXIT_CODES.OK;
   } finally {
     store.close();

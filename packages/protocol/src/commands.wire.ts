@@ -97,6 +97,7 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--recovery", "recovery", "boolean", ["up"], "recovery readonly mode"),
   f("--webhook-addr", "webhook_addr", "string", ["up"], "webhook bind address"),
   f("--rpc-addr", "rpc_addr", "string", ["up"], "rpc bind address"),
+  f("--mcp-addr", "mcp_addr", "string", ["mcp"], "mcp streamable http bind address"),
 ];
 
 export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = [

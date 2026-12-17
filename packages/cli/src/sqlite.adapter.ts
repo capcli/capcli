@@ -1,8 +1,6 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { createCapcliError } from "@capcli/protocol";
-import { findUniquePrefixHit } from "@dyffr/contracts";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
 
 interface RawRow {
@@ -29,60 +27,47 @@ function isRawScopeMetaRow(value: unknown): value is RawScopeMetaRow {
   return typeof value === "object" && value !== null && META_COLUMNS.every((col) => col in value);
 }
 
-function readBaselineRow(db: Database, scopeOrPrefix: string, stateOrPrefix: string): ReturnType<RawSyncDbHandle["getRow"]> {
-  if (scopeOrPrefix.length === 0 || stateOrPrefix.length === 0) return null;
-  const rows = db
+function readBaselineCandidates(
+  db: Database,
+  scopeOrPrefix: string,
+  stateOrPrefix: string,
+): ReturnType<RawSyncDbHandle["findBaselineCandidates"]> {
+  if (scopeOrPrefix.length === 0 || stateOrPrefix.length === 0) return [];
+  return db
     .query(
       "SELECT scope, state_digest, cas, read_epoch, bundle_sha, entities_json FROM baselines WHERE substr(scope, 1, length(?)) = ? AND substr(state_digest, 1, length(?)) = ?",
     )
     .all(scopeOrPrefix, scopeOrPrefix, stateOrPrefix, stateOrPrefix)
-    .filter(isRawRow);
-  const scopeHit = findUniquePrefixHit([...new Set(rows.map((r) => r.scope))], scopeOrPrefix);
-  if (scopeHit === "miss") return null;
-  if (scopeHit === "ambiguous") throw createCapcliError("E_CONTRACT_VIOLATION", `ambiguous baseline scope prefix ${scopeOrPrefix}`);
-  const scopedRows = rows.filter((r) => r.scope === scopeHit);
-  const stateHit = findUniquePrefixHit(
-    scopedRows.map((r) => r.state_digest),
-    stateOrPrefix,
-  );
-  if (stateHit === "miss") return null;
-  if (stateHit === "ambiguous") throw createCapcliError("E_CONTRACT_VIOLATION", `ambiguous baseline state prefix ${stateOrPrefix}`);
-  const row = scopedRows.find((r) => r.state_digest === stateHit);
-  if (row === undefined) return null;
-  return {
-    record: {
-      scope: row.scope,
-      stateDigest: row.state_digest,
-      cas: row.cas,
-      entities: [],
-      readEpoch: row.read_epoch,
-      bundleSha: row.bundle_sha,
-    },
-    entitiesJson: row.entities_json,
-  };
+    .filter(isRawRow)
+    .map((r) => ({
+      scope: r.scope,
+      stateDigest: r.state_digest,
+      cas: r.cas,
+      readEpoch: r.read_epoch,
+      bundleSha: r.bundle_sha,
+      entitiesJson: r.entities_json,
+    }));
 }
 
-function readScopeMetaRow(db: Database, scopeOrPrefix: string): string | null {
-  if (scopeOrPrefix.length === 0) return null;
-  const rows = db
+function readScopeMetaCandidates(db: Database, scopeOrPrefix: string): ReturnType<RawSyncDbHandle["findScopeMetaCandidates"]> {
+  if (scopeOrPrefix.length === 0) return [];
+  return db
     .query("SELECT scope, meta_json FROM scope_meta WHERE substr(scope, 1, length(?)) = ?")
     .all(scopeOrPrefix, scopeOrPrefix)
-    .filter(isRawScopeMetaRow);
-  const hit = findUniquePrefixHit(
-    rows.map((r) => r.scope),
-    scopeOrPrefix,
-  );
-  if (hit === "miss") return null;
-  if (hit === "ambiguous") throw createCapcliError("E_CONTRACT_VIOLATION", `ambiguous scope prefix ${scopeOrPrefix}`);
-  return rows.find((r) => r.scope === hit)?.meta_json ?? null;
+    .filter(isRawScopeMetaRow)
+    .map((r) => ({ scope: r.scope, metaJson: r.meta_json }));
 }
 
 function writeBaselineRow(db: Database, record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number): void {
   db.transaction(() => {
-    db.run(
-      "INSERT OR REPLACE INTO baselines (scope, state_digest, cas, read_epoch, bundle_sha, entities_json) VALUES (?, ?, ?, ?, ?, ?)",
-      [record.scope, record.stateDigest, record.cas, record.readEpoch, record.bundleSha, entitiesJson],
-    );
+    db.run("INSERT OR REPLACE INTO baselines (scope, state_digest, cas, read_epoch, bundle_sha, entities_json) VALUES (?, ?, ?, ?, ?, ?)", [
+      record.scope,
+      record.stateDigest,
+      record.cas,
+      record.readEpoch,
+      record.bundleSha,
+      entitiesJson,
+    ]);
     db.run(
       "DELETE FROM baselines WHERE scope = ? AND rowid NOT IN (SELECT rowid FROM baselines WHERE scope = ? ORDER BY read_epoch DESC, rowid DESC LIMIT ?)",
       [record.scope, record.scope, maxBaselinesPerScope],
@@ -96,19 +81,15 @@ export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string): RawSyncD
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
   db.exec(ddl);
   return {
-    getRow: (scopeOrPrefix: string, stateOrPrefix: string) => readBaselineRow(db, scopeOrPrefix, stateOrPrefix),
+    findBaselineCandidates: (scopeOrPrefix: string, stateOrPrefix: string) => readBaselineCandidates(db, scopeOrPrefix, stateOrPrefix),
     putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number) =>
       writeBaselineRow(db, record, entitiesJson, maxBaselinesPerScope),
-    getScopeMeta: (scopeOrPrefix: string) => readScopeMetaRow(db, scopeOrPrefix),
+    findScopeMetaCandidates: (scopeOrPrefix: string) => readScopeMetaCandidates(db, scopeOrPrefix),
     putScopeMeta: (scope: string, metaJson: string) => {
       db.run("INSERT OR REPLACE INTO scope_meta (scope, meta_json) VALUES (?, ?)", [scope, metaJson]);
     },
     close: () => db.close(),
   };
-}
-
-export function sha256TextAdapter(input: string): string {
-  return new Bun.CryptoHasher("sha256").update(input).digest("hex");
 }
 
 export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {

@@ -131,6 +131,7 @@ function buildLifecycleExtraOptions(a: Readonly<Record<string, JcsValue | undefi
     recovery: boolOpt(a["recovery"]),
     webhookAddr: strOpt(a["webhook_addr"]),
     rpcAddr: strOpt(a["rpc_addr"]),
+    mcpAddr: strOpt(a["mcp_addr"]),
   };
 }
 

@@ -1,5 +1,14 @@
-import { type AuthenticatedPermit, type PermitAuthContext, type Taint, UnimplementedError, createCapcliError } from "@capcli/protocol";
-import type { PermitRow } from "./store.types";
+import {
+  type AuthenticatedPermit,
+  type JcsObject,
+  type PermitAuthContext,
+  type PermitGrantInput,
+  type PermitGrantResult,
+  type Taint,
+  UnimplementedError,
+  createCapcliError,
+} from "@capcli/protocol";
+import type { CellRow, PermitRow } from "./store.types";
 
 export function matchPermitRightCore(_grantedRights: readonly string[], _requiredRight: string): boolean {
   throw new UnimplementedError("permit.matchRight");
@@ -32,4 +41,29 @@ export function assertWebhookPermitActiveCore(row: PermitRow | null, nowMs: numb
     throw createCapcliError("E_THRASH_COOLDOWN", "webhook permit paused", "caller");
   if (row.turn_budget <= 0) throw createCapcliError("E_BUDGET_EXHAUSTED", "webhook permit budget exhausted", "caller");
   return row;
+}
+
+export function buildNewPermitRecordCore(
+  _input: PermitGrantInput,
+  _scopedKey: string,
+  _permitId: string,
+  _rawToken: string,
+  _tokenHash: string,
+): { readonly row: PermitRow; readonly result: PermitGrantResult } {
+  throw new UnimplementedError("permit.buildNewRecord");
+}
+
+export function findMatchingApprovalGateCore(
+  _cells: readonly CellRow[],
+  _gateId: string,
+  _parsedRegistry: JcsObject | null,
+  _note?: string,
+): {
+  readonly target: string;
+  readonly payload: JcsObject;
+  readonly expectedEpoch: number;
+  readonly scopeKey: string;
+  readonly requireRight: string;
+} | null {
+  throw new UnimplementedError("permit.findApprovalGate");
 }

@@ -1,6 +1,9 @@
 import type {
   AuthenticatedPermit,
   EngineStoreHandle,
+  JcsObject,
+  MirrorConfig,
+  MirrorLease,
   PermitAuthContext,
   PermitGrantInput,
   PermitGrantResult,
@@ -8,12 +11,20 @@ import type {
   VaultRef,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/sdk";
-import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
-import { assertActivePermitCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
+import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, writeVaultSecretAdapter } from "./fs-vault.adapter";
+import { refreshMirrorHeartbeat } from "./mirror.wire";
+import {
+  assertActivePermitCore,
+  buildNewPermitRecordCore,
+  findMatchingApprovalGateCore,
+  matchPermitRightCore,
+  narrowScopeKeyCore,
+} from "./permit.core";
 import {
   insertPermitAdapter,
   inspectPermitAdapter,
   listPermitsAdapter,
+  readActiveCellsAdapter,
   readPermitByHashAdapter,
   revokePermitAdapter,
 } from "./sqlite-store.adapter";
@@ -30,11 +41,20 @@ export function narrowScopeKey(permitScope: string, requestedScope?: string): st
 
 export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): PermitGrantResult {
   const scopedKey = narrowScopeKeyCore(input.scope_key);
-  return insertPermitAdapter(store, input, scopedKey);
+  const permitId = `perm_${newEngineUuidAdapter().replaceAll("-", "").slice(0, 12)}`;
+  const rawToken = `cap_${newEngineUuidAdapter().replaceAll("-", "")}`;
+  const built = buildNewPermitRecordCore(input, scopedKey, permitId, rawToken, sha256Hex(rawToken));
+  return insertPermitAdapter(store, built.row, built.result);
 }
 
-export function revokePermit(store: EngineStoreHandle, permitId: string): boolean {
-  return revokePermitAdapter(store, permitId);
+export async function revokePermit(
+  store: EngineStoreHandle,
+  permitId: string,
+  mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
+): Promise<boolean> {
+  const revoked = revokePermitAdapter(store, permitId);
+  if (revoked && mirror !== undefined) await refreshMirrorHeartbeat(mirror.config, mirror.lease);
+  return revoked;
 }
 
 export function listPermits(store: EngineStoreHandle, scopeKey?: string): readonly PermitSummary[] {
@@ -49,6 +69,26 @@ export function authorizeRight(grantedRights: readonly string[], requiredRight: 
   return matchPermitRightCore(grantedRights, requiredRight);
 }
 
-export function resolveVaultSecrets(vaultRefs: readonly VaultRef[]): Readonly<Record<string, string>> {
-  return resolveVaultSecretsAdapter(vaultRefs);
+export function resolveVaultSecrets(vaultRefs: readonly VaultRef[], stateDir: string): Readonly<Record<string, string>> {
+  return resolveVaultSecretsAdapter(vaultRefs, stateDir);
+}
+
+export function setVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string): void {
+  writeVaultSecretAdapter(stateDir, vaultRef, secretValue);
+}
+
+export function findApprovalGate(
+  store: EngineStoreHandle,
+  scopeKey: string,
+  gateId: string,
+  parsedRegistry: JcsObject | null,
+  note?: string,
+): {
+  readonly target: string;
+  readonly payload: JcsObject;
+  readonly expectedEpoch: number;
+  readonly scopeKey: string;
+  readonly requireRight: string;
+} | null {
+  return findMatchingApprovalGateCore(readActiveCellsAdapter(store, scopeKey), gateId, parsedRegistry, note);
 }

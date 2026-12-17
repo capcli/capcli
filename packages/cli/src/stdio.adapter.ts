@@ -1,26 +1,38 @@
-import { CapcliDomainError, type ExitCode } from "@capcli/protocol";
+import { readFileSync } from "node:fs";
+import { type ExitCode, UnimplementedError } from "@capcli/protocol";
 import { type ServeCliOptions, serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
 import { type TransportApp, type TransportErrorPayload, ViewSigError } from "@dyffr/contracts";
 import { type McpHttpServerHandle, type ServeMcpOptions, serveMcp } from "@dyffr/mcp";
-import type { CaughtFailure } from "./surface.types";
 
-export function toCaughtFailureAdapter(error: unknown): CaughtFailure {
-  if (error instanceof CapcliDomainError) return { kind: "capcli", diagnostic: error.diagnostic, exitCode: error.exitCode };
-  if (error instanceof ViewSigError) return { kind: "viewsig", code: error.code, message: error.message };
-  return { kind: "other", message: error instanceof Error ? error.message : String(error) };
+export function extractErrorInfoAdapter(error: unknown): {
+  readonly err: Error | null;
+  readonly message: string;
+  readonly isViewSig: boolean;
+  readonly viewSigCode?: string | undefined;
+} {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    err: error instanceof Error ? error : null,
+    message,
+    isViewSig: error instanceof ViewSigError,
+    viewSigCode: error instanceof ViewSigError ? error.code : undefined,
+  };
 }
 
 export function startDispatchIntervalAdapter<T>(
   tick: (nowMs: number) => Promise<T>,
   intervalMs: number,
-  onError: (err: CaughtFailure) => void,
+  onError: (err: Error | null, message: string, isViewSig: boolean, viewSigCode?: string) => void,
 ): () => void {
   let inFlight = false;
   const timer = setInterval(() => {
     if (inFlight) return;
     inFlight = true;
     void tick(Date.now())
-      .catch((err) => onError(toCaughtFailureAdapter(err)))
+      .catch((err) => {
+        const info = extractErrorInfoAdapter(err);
+        onError(info.err, info.message, info.isViewSig, info.viewSigCode);
+      })
       .finally(() => {
         inFlight = false;
       });
@@ -66,6 +78,15 @@ export function serveDyffrCliAdapter(app: TransportApp, opts: ServeCliOptions): 
 
 export function serveMcpAdapter(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
   return serveMcp(app, options);
+}
+
+export function serveMcpHttpAdapter(_app: TransportApp, _addr: string): Promise<McpHttpServerHandle | undefined> {
+  throw new UnimplementedError("mcp.httpTransport");
+}
+
+export function readPipedStdinSyncAdapter(): string | null {
+  if (process.stdin.isTTY) return null;
+  return new TextDecoder().decode(readFileSync(0)).trimEnd() || null;
 }
 
 export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () => void {

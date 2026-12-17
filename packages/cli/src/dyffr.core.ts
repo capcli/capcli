@@ -1,4 +1,14 @@
-import { EXIT_CODES, FROZEN_LIMITS, type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  type DiagnosticCode,
+  EXIT_CODES,
+  FROZEN_LIMITS,
+  type JcsObject,
+  type JcsValue,
+  type RegistryViewEntry,
+  TOKEN_CAGE,
+  createCapcliError,
+} from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
 import type { ViewOptions } from "@dyffr/codec";
 import type {
@@ -35,11 +45,36 @@ export function resolveStateDirCore(envStateDir: string | undefined, workspaceDi
   return envStateDir !== undefined && envStateDir.length > 0 ? envStateDir : `${workspaceDir}/.capcli`;
 }
 
-export function extractFenceTargetKeyCore(target: string): string {
+export function extractFenceTargetKeyCore(
+  target: string,
+  _payload: JcsObject,
+  _viewEntry: RegistryViewEntry,
+  _parsedRegistry: JcsObject | null,
+): string {
   const dot = target.indexOf(".");
   const cellPart = dot === -1 ? target : target.slice(0, dot);
   const colon = cellPart.indexOf(":");
   return colon === -1 ? target : cellPart.slice(colon + 1);
+}
+
+function mapViewSigCodeToDiagnostic(code: string): DiagnosticCode {
+  if (code === "CAS_CONFLICT") return "E_STALE_FENCE";
+  if (code === "HIDDEN_TARGET") return "E_HIDDEN_TARGET";
+  if (code === "FIELD_MASKED") return "E_FIELD_MASKED";
+  if (code === "SCOPE_MISMATCH") return "E_SCOPE_DENIED";
+  return "E_CONTRACT_VIOLATION";
+}
+
+export function classifyErrorInstanceCore(
+  err: Error | null,
+  fallbackMessage: string,
+  isViewSig: boolean,
+  viewSigCode?: string,
+): CaughtFailure {
+  if (err instanceof CapcliDomainError) return { kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode };
+  if (isViewSig && viewSigCode !== undefined)
+    return { kind: "viewsig", code: mapViewSigCodeToDiagnostic(viewSigCode), message: fallbackMessage };
+  return { kind: "other", message: fallbackMessage };
 }
 
 const buildErr = (code: string, message: string, traceId: string, retryable: boolean): TransportErrorPayload => ({
@@ -69,7 +104,7 @@ const failFrame = (text: string, err: TransportErrorPayload) => ({
 
 export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
   if (failure.kind === "viewsig") {
-    const error = buildErr(failure.code, failure.message, traceId, failure.code === "CAS_CONFLICT");
+    const error = buildErr(failure.code, failure.message, traceId, failure.code === "E_STALE_FENCE");
     return {
       outcome: "CONFLICT",
       exitCode: EXIT_CODES.CONFLICT,

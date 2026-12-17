@@ -1,5 +1,5 @@
 import { type SourceArchive, type StagedBundleArtifact, UnimplementedError } from "@capcli/protocol";
-import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types";
+import type { ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types";
 
 export function nowMsGovAdapter(): number {
   return Date.now();
@@ -21,16 +21,29 @@ export function cleanupStagingDirAdapter(_stagingDir: string): void {
   throw new UnimplementedError("governance.cleanupStagingDir");
 }
 
+export function readDirectoryTsFilesAdapter(_dirPath: string): Readonly<Record<string, string>> {
+  throw new UnimplementedError("verify.readDirectoryTsFiles");
+}
+
+export function readTsLibFilesAdapter(_tsLibDir: string): Readonly<Record<string, string>> {
+  throw new UnimplementedError("verify.readTsLibFiles");
+}
+
 export function readStagedSourceTextsAdapter(_stagingDir: string, _sliceCell?: string): StagedSourceTexts {
   throw new UnimplementedError("verify.readStagedSourceTexts");
 }
 
-export function loadBundledArtifactsAdapter(
+export function bundleCellWorkersAdapter(_entryPaths: Readonly<Record<string, string>>): Readonly<Record<string, Uint8Array>> {
+  throw new UnimplementedError("verify.bundleCellWorkers");
+}
+
+export function loadStagedExportsAdapter(
   _stagingDir: string,
   _sources: StagedSourceTexts,
-  _sliceCell?: string,
-): ExtractedBundleArtifacts {
-  throw new UnimplementedError("verify.loadBundledArtifacts");
+): Omit<ExtractedBundleArtifacts, "cellModules"> & {
+  readonly rawCellModules: Readonly<Record<string, Omit<StagedCellModuleEntry, "workerJsBytes">>>;
+} {
+  throw new UnimplementedError("verify.loadStagedExports");
 }
 
 export function materializeBundleDirAdapter(_bundlesDir: string, _staged: StagedBundleArtifact): void {

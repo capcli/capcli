@@ -70,3 +70,7 @@ export function detectNearDuplicateCellsCore(_registry: RegistryJson): readonly 
 export function parseRegistryJsonCore(_rawJson: string): RegistryJson {
   throw new UnimplementedError("governance.parseRegistryJson");
 }
+
+export function checkSliceBoundaryCore(_filePaths: readonly string[], _sliceCell?: string): readonly Diagnostic[] {
+  throw new UnimplementedError("governance.checkSliceBoundary");
+}

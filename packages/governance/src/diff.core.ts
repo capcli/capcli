@@ -33,10 +33,15 @@ export function assertBaseBundleCasCore(actualBaseSha: string | null, expectedBa
   }
 }
 
-export function evaluateApplyGateMatrixCore(changeClass: ChangeClass, env: RuntimeEnv, principal: Principal): "auto" | "confirm" {
+export function evaluateApplyGateMatrixCore(
+  changeClass: ChangeClass,
+  env: RuntimeEnv,
+  principal: Principal,
+  hasAuthorityOrEgressDelta: boolean,
+): "auto" | "confirm" {
   if (changeClass === "additive_test" || changeClass === "tightening") return "auto";
   if (changeClass === "additive_surface") return env === "prod" ? "confirm" : "auto";
-  if (changeClass === "loosening") return env === "dev" && principal === "human" ? "auto" : "confirm";
+  if (changeClass === "loosening" && hasAuthorityOrEgressDelta) return "confirm";
   if (env === "dev" && principal === "human") return "auto";
   return "confirm";
 }
@@ -64,5 +69,17 @@ export function assertApplyIntentCore(principal: Principal, intent: string | und
   if (principal !== "agent") return;
   if (intent === undefined || intent.length === 0 || intent.length > FROZEN_LIMITS.MAX_INTENT_CHARS) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `agent apply requires --intent <= ${FROZEN_LIMITS.MAX_INTENT_CHARS} chars`, "caller");
+  }
+}
+
+export function assertPendingApplyQuotaCore(pendingForRoot: number, maxPending: number): void {
+  if (pendingForRoot >= maxPending) {
+    throw createCapcliError(
+      "E_QUEUE_FULL",
+      `pending applies ${pendingForRoot} reached cap ${maxPending}`,
+      "caller",
+      pendingForRoot,
+      maxPending,
+    );
   }
 }
