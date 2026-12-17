@@ -52,7 +52,8 @@ export interface CellSubscribeManifest {
 
 export interface CellManifest {
   readonly id: string;
-  readonly doc?: string | undefined;
+  readonly doc: string;
+  readonly summary?: string | undefined;
   readonly supersedes?: string | undefined;
   readonly schema_ver: number;
   readonly concurrency: CellConcurrency;
@@ -180,7 +181,7 @@ export interface CellFixtureTurn<
   readonly prefetched?: TPrefetch | undefined;
   readonly taint?: Taint | undefined;
   readonly ts?: number | undefined;
-  readonly expectEffects?: readonly ExpectedEffectSpec[] | undefined;
+  readonly expectEffects: readonly ExpectedEffectSpec[];
 }
 
 export type UpcastStepFn = (value: JcsValue) => JcsValue;

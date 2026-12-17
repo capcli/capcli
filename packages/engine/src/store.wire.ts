@@ -31,6 +31,7 @@ import {
   assertTxnBudgetCore,
   buildCellIndexDdlCore,
   buildCoreSchemaDdlCore,
+  buildJournalIndexDdlCore,
   parseCellTargetCore,
   parseRuntimeInstanceConfigCore,
 } from "./store.core";
@@ -40,7 +41,7 @@ export function openEngineStore(dbPath: string): EngineStoreHandle {
   const handle = openSqliteDbAdapter(safePath);
   const pragmas = readBootPragmasAdapter(handle);
   assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, 1);
-  execSqliteDdlAdapter(handle, buildCoreSchemaDdlCore());
+  execSqliteDdlAdapter(handle, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]);
   return handle;
 }
 

@@ -77,6 +77,17 @@ export type SignalPriority = "CONTROL" | "OPS" | "WORK";
 
 export type SignalStatus = "queued" | "leased" | "committed" | "cancelled" | "cancelled_revoked" | "expired" | "dlq" | "ambiguous";
 
+export type JournalOutcome =
+  | "committed"
+  | "denied"
+  | "cell_fault"
+  | "engine_fault"
+  | "cancelled"
+  | "cancelled_revoked"
+  | "dlq"
+  | "expired"
+  | "ambiguous";
+
 export interface ViewFenceWindow {
   readonly key_cell?: string | undefined;
   readonly after_key?: string | undefined;

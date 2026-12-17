@@ -2,6 +2,7 @@ import {
   CLI_COMMAND_SPECS,
   type CapcliVerb,
   type JcsValue,
+  type JournalOutcome,
   type Principal,
   type RuntimeEnv,
   type ScaffoldTargetKind,
@@ -33,6 +34,24 @@ const parseTaint = (v: string | undefined): Taint | undefined => {
 const parseResolution = (v: string | undefined): "ok" | "fail" | undefined => {
   if (v === undefined) return undefined;
   return v === "ok" || v === "fail" ? v : badEnum("resolution", v);
+};
+
+const OUTCOMES: readonly JournalOutcome[] = [
+  "committed",
+  "denied",
+  "cell_fault",
+  "engine_fault",
+  "cancelled",
+  "cancelled_revoked",
+  "dlq",
+  "expired",
+  "ambiguous",
+];
+
+const parseOutcome = (v: string | undefined): JournalOutcome | undefined => {
+  if (v === undefined) return undefined;
+  const hit = OUTCOMES.find((o) => o === v);
+  return hit ?? badEnum("outcome", v);
 };
 
 const strOpt = (val: JcsValue | undefined): string | undefined => (typeof val === "string" && val.length > 0 ? val : undefined);
@@ -149,6 +168,14 @@ function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOpti
     wait: boolOpt(a["wait"]),
     replayDlq: strOpt(a["replay_dlq"]),
     target: strOpt(a["target"]),
+    session: hdrOrArgStr(input.headers ?? {}, "x-capcli-session", a, "session"),
+    forPermit: strOpt(a["for"]),
+    turns: boolOpt(a["turns"]),
+    within: strOpt(a["within"]),
+    outcome: parseOutcome(strOpt(a["outcome"])),
+    limit: numOpt(a["limit"]),
+    fixture: strOpt(a["fixture"]),
+    state: strOpt(a["state"]),
     principal: parsePrincipal(strOpt(a["principal"])),
     taint: parseTaint(strOpt(a["taint"])),
     rights: listOpt(a["rights"]),

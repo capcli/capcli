@@ -65,8 +65,8 @@ export function buildApplyDecisionCore(
   throw new UnimplementedError("apply.buildDecision");
 }
 
-export function assertApplyIntentCore(principal: Principal, intent: string | undefined): void {
-  if (principal !== "agent") return;
+export function assertApplyIntentCore(principal: Principal, env: RuntimeEnv, intent: string | undefined): void {
+  if (principal !== "agent" || env === "dev") return;
   if (intent === undefined || intent.length === 0 || intent.length > FROZEN_LIMITS.MAX_INTENT_CHARS) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `agent apply requires --intent <= ${FROZEN_LIMITS.MAX_INTENT_CHARS} chars`, "caller");
   }

@@ -1,4 +1,4 @@
-import { type CellManifest, type Diagnostic, UnimplementedError } from "@capcli/protocol";
+import { type CellFixtureTurn, type CellManifest, type Diagnostic, UnimplementedError } from "@capcli/protocol";
 
 export function checkCellAstPurityCore(_filePath: string, _sourceText: string, _sliceCell?: string): readonly Diagnostic[] {
   throw new UnimplementedError("governance.checkAstPurity");
@@ -14,6 +14,7 @@ export function inferCellRightsCore(_sourceText: string): readonly string[] {
 
 export function enforceVerifyCeilingsCore(
   _manifest: CellManifest,
+  _fixtures: readonly CellFixtureTurn[],
   _handlerComplexities: readonly number[],
   _workerBundleBytes: number,
   _maxIndexes: number,

@@ -100,7 +100,7 @@ export async function applyBundleCutover(
   limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
 ): Promise<ApplyResult> {
   const env = assertEnvMatch(store, options.env);
-  assertApplyIntentCore(options.principal, options.intent);
+  assertApplyIntentCore(options.principal, env, options.intent);
   assertBaseBundleCasCore(prevRegistry?.bundle_sha256 ?? null, options.baseBundleSha);
   const changeClass = classifyBundleDiffCore(prevRegistry, bundle.registry);
   const affectedCells = countAffectedCellsAdapter(store, computeChangedCellIdsCore(prevRegistry, bundle.registry));

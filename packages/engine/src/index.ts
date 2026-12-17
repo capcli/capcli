@@ -18,6 +18,7 @@ export {
   replayDlqSignal,
   runDispatchBatchSync,
   runDispatchTick,
+  simulateTurn,
   waitCorrSettled,
 } from "./dispatch.wire";
 export type { CellStateUpgrade, SignalPayloadUpgrade } from "./driver.types";
@@ -48,7 +49,6 @@ export type {
   DedupKeyRow,
   IoOutboxRow,
   IoOutboxStatus,
-  JournalOutcome,
   JournalRow,
   PermitRow,
   SignalRow,
@@ -73,4 +73,4 @@ export {
 } from "./store.wire";
 export { buildViewDefinition, executeViewQuery } from "./view.wire";
 export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire";
-export { runColdCellWorker, runColdCellWorkerSync, runColdUpcastWorker } from "./worker.wire";
+export { runColdCellWorker, runColdCellWorkerSync, runColdUpcastWorker, upcastFixtureInput } from "./worker.wire";

@@ -1,4 +1,4 @@
-import { assertEnvMatch, authenticatePermit, authorizeRight, narrowScopeKey, readActiveBundle } from "@capcli/engine";
+import { assertEnvMatch, authenticatePermit, authorizeRight, narrowScopeKey } from "@capcli/engine";
 import { recordDenialAndCheckThrash } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
@@ -13,7 +13,6 @@ import {
 } from "@capcli/protocol";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { decodeBase64Core } from "./archive.core";
-import { resolveInspectTargetCore } from "./default-views.core";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { checkEmitPreFlight, runQueryCycle } from "./dyffr-sync.wire";
 import {
@@ -24,14 +23,14 @@ import {
   mapTransportFailureCore,
 } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
-import { buildTransportCommandsCore, resolveEffectiveTtyCore } from "./flags.core";
+import { buildTransportCommandsCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./flags.core";
 import { assertTokenCageCore, formatControlResultCore, pickJsonFieldCore, utf8ByteLenCore } from "./format.core";
 import { writeBinaryFileAdapter, writeTextFileAdapter } from "./fs.adapter";
+import { runInspectTargetProjection } from "./registry-projection.wire";
 import { extractErrorInfoAdapter, newTraceIdAdapter, nowMsCliAdapter, readEnvMapAdapter, stringWidthAdapter } from "./stdio.adapter";
 import { runVerifyVerb } from "./surface-verify.wire";
 import type { ParsedCommand, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { dispatchControlVerb } from "./verbs.wire";
-import { runInspectMetadata } from "./views.wire";
 
 export function buildTransportDeps(
   store: CapcliTransportDeps["store"],
@@ -84,26 +83,25 @@ export async function invokeCapcliTransport(
   input: TransportInvocationInput,
   remoteArchive?: SourceArchive,
 ): Promise<TransportInvocationResult> {
+  const traceId = input.traceId || newTraceIdAdapter();
   const authRef: { permitId?: string | undefined } = {};
   try {
-    const { result, opts, effectiveTty } = await runCommand(deps, input, authRef, remoteArchive);
+    const { result, opts, effectiveTty } = await runCommand(deps, { ...input, traceId }, authRef, remoteArchive);
     const pickSource = result.entities !== undefined ? { ...result.data, items: result.entities } : result.data;
     const picked =
       opts.pick !== undefined ? { ...result, syncFrame: undefined, data: { picked: pickJsonFieldCore(pickSource, opts.pick) } } : result;
-    const rendered = renderTransportOutput(picked, opts, input, effectiveTty, deps.remoteMode === true);
-    return buildTransportOkResultCore(picked, rendered);
+    const normalized = opts.quiet && picked.syncFrame !== undefined ? { ...picked, syncFrame: { ...picked.syncFrame, text: "" } } : picked;
+    const rendered = renderTransportOutput(normalized, opts, input, effectiveTty, deps.remoteMode === true);
+    return buildTransportOkResultCore(normalized, rendered);
   } catch (error) {
     const info = extractErrorInfoAdapter(error);
     const failure = classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.viewSigCode);
     if (info.err instanceof CapcliDomainError) {
       const finalErr = recordDenialThrash(deps, authRef.permitId, input, info.err);
       const finalInfo = extractErrorInfoAdapter(finalErr);
-      return mapTransportFailureCore(
-        classifyErrorInstanceCore(finalInfo.err, finalInfo.message, finalInfo.isViewSig, finalInfo.viewSigCode),
-        input.traceId || newTraceIdAdapter(),
-      );
+      return mapTransportFailureCore(classifyErrorInstanceCore(finalInfo.err, finalInfo.message, finalInfo.isViewSig, finalInfo.viewSigCode), traceId);
     }
-    return mapTransportFailureCore(failure, input.traceId || newTraceIdAdapter());
+    return mapTransportFailureCore(failure, traceId);
   }
 }
 
@@ -125,7 +123,7 @@ function renderTransportOutput(
     writeTextFileAdapter(outFile, JSON.stringify(picked.data));
   } else if (input.sync.format === "json") {
     assertTokenCageCore("json", utf8ByteLenCore(picked.syncFrame?.json ?? JSON.stringify(picked.data)));
-  } else if (picked.verb === "query" || picked.verb === "inspect") {
+  } else if (picked.verb === "query" || picked.verb === "inspect" || (picked.verb === "status" && picked.syncFrame !== undefined)) {
     assertTokenCageCore("leaf", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
   }
   return rendered;
@@ -138,7 +136,10 @@ async function runCommand(
   remoteArchive?: SourceArchive,
 ): Promise<{ readonly result: VerbResult; readonly opts: ParsedCommand["options"]; readonly effectiveTty: boolean }> {
   const cmdSpec = resolveTransportCommandSpec(input);
-  const parsed = buildParsedCommandFromTransportCore(cmdSpec.verb, input);
+  const parsedBase = buildParsedCommandFromTransportCore(cmdSpec.verb, input);
+  const resolvedSession = resolveSessionIdCore(parsedBase.options.session, deps.remoteMode ? {} : readEnvMapAdapter());
+  const parsed =
+    resolvedSession !== parsedBase.options.session ? { ...parsedBase, options: { ...parsedBase.options, session: resolvedSession } } : parsedBase;
   if (parsed.options.help) {
     return {
       result: {
@@ -153,7 +154,7 @@ async function runCommand(
   }
   const { ctx, auth, effectiveTty } = buildTransportContext(deps, input, parsed);
   authRef.permitId = auth.id;
-  const targetArg = parsed.positional[0] ?? "overview";
+  const targetArg = parsed.positional[0] ?? "";
   if (cmdSpec.verb === "query" || cmdSpec.verb === "inspect") {
     const normalizedInput =
       !effectiveTty && input.headers?.["x-capcli-explicit-format"] !== "1"
@@ -201,6 +202,7 @@ function buildTransportContext(
     hostUid: deps.hostUid,
     preAuth: auth,
     remoteMode: deps.remoteMode,
+    traceId: input.traceId,
   };
   return { ctx, auth, effectiveTty };
 }
@@ -213,16 +215,20 @@ async function runQueryInspectVerb(
   auth: AuthenticatedPermit,
   targetArg: string,
 ): Promise<VerbResult> {
-  const { bundle } = readActiveBundle(deps.store);
-  const resolved = verb === "inspect" ? resolveInspectTargetCore(targetArg) : { kind: "view" as const, viewId: targetArg, params: {} };
-  if (!authorizeRight(auth.rights, `view:${resolved.viewId}`)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${resolved.viewId}`);
-  }
-  if (resolved.kind !== "view") {
-    return runInspectMetadata(deps.store, resolved.kind, resolved.viewId, bundle?.registry_json ?? null);
-  }
+  if (targetArg.length === 0) throw createCapcliError("E_NEEDS_INPUT", `${verb} requires a target`);
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
-  return runQueryCycle(deps, input, verb, resolved.viewId, resolved.params, auth.principal, readScope);
+  if (verb === "query") {
+    if (!authorizeRight(auth.rights, `view:${targetArg}`)) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${targetArg}`);
+    }
+    return runQueryCycle(deps, input, verb, targetArg, {}, auth.principal, readScope);
+  }
+  const dispatched = runInspectTargetProjection(deps.store, deps.stateDir, auth, targetArg, parsed.options);
+  if (dispatched.kind === "result") return dispatched.result;
+  if (!authorizeRight(auth.rights, `view:${dispatched.viewId}`)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${dispatched.viewId}`);
+  }
+  return runQueryCycle(deps, input, verb, dispatched.viewId, dispatched.params, auth.principal, readScope);
 }
 
 async function runControlVerb(

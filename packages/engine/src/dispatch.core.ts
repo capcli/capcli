@@ -8,6 +8,7 @@ import {
   type RuntimeEnv,
   type SchemaNode,
   type SystemLimits,
+  type SimulateTurnInput,
   type TransitionPair,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
@@ -16,7 +17,7 @@ import {
   type ViewDefinition,
 } from "@capcli/protocol";
 import type { AdmissionContext, ClaimedTurnContext, RawAdmissionRows, RawTurnRows, TurnCommitPlan, TurnFaultPlan } from "./driver.types";
-import type { JournalRow, SignalRow } from "./store.types";
+import type { CellRow, JournalRow, SignalRow } from "./store.types";
 
 export function computeLeaseExpiryCore(_nowMs: number, _leaseTtlMs: number): number {
   throw new UnimplementedError("dispatch.computeLeaseExpiry");
@@ -140,4 +141,40 @@ export function buildDeniedJournalCore(
 
 export function buildFenceViewDefCore(_viewId: string, _sql: string, _parsedRegistry: JcsObject | null): ViewDefinition {
   throw new UnimplementedError("dispatch.buildFenceViewDef");
+}
+
+export function resolveDryRunMessageMetaCore(
+  _parsedRegistry: JcsObject | null,
+  _target: string,
+): { readonly schema: SchemaNode; readonly cellSchemaVer: number; readonly msgName: string } {
+  throw new UnimplementedError("dispatch.resolveDryRunMessageMeta");
+}
+
+export function buildSyntheticDryRunSignalCore(
+  _input: SimulateTurnInput,
+  _cellSchemaVer: number,
+  _nowMs: number,
+): SignalRow {
+  throw new UnimplementedError("dispatch.buildSyntheticDryRunSignal");
+}
+
+export function buildDryRunTurnContextCore(
+  _signal: SignalRow,
+  _parsedRegistry: JcsObject | null,
+  _raw: RawTurnRows,
+  _preStateOverride: JcsValue | null | undefined,
+  _limits: SystemLimits,
+): ClaimedTurnContext {
+  throw new UnimplementedError("dispatch.buildDryRunTurnContext");
+}
+
+export function evaluateDryRunWouldDenyCore(
+  _input: SimulateTurnInput,
+  _adm: AdmissionContext,
+  _turnCtx: ClaimedTurnContext,
+  _rawCell: CellRow | null,
+  _fenceMatch: boolean,
+  _nowMs: number,
+): readonly DiagnosticCode[] {
+  throw new UnimplementedError("dispatch.evaluateDryRunWouldDeny");
 }

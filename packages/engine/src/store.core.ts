@@ -8,6 +8,13 @@ export function buildCoreSchemaDdlCore(): readonly string[] {
   throw new UnimplementedError("store.schemaDdl");
 }
 
+export function buildJournalIndexDdlCore(): readonly string[] {
+  return [
+    "CREATE INDEX IF NOT EXISTS idx_journal_cell_ingest ON journal(cell_type, ingest_ts)",
+    "CREATE INDEX IF NOT EXISTS idx_journal_scope_cell_ingest ON journal(scope_key, cell_type, ingest_ts)",
+  ];
+}
+
 export function assertBootPragmaCore(_journalMode: string, _synchronous: number, _userVersion: number, _expectedVersion: number): void {
   throw new UnimplementedError("store.assertBootPragma");
 }

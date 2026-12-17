@@ -7,7 +7,7 @@ import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { mapTransportFailureCore, resolveStateDirCore } from "./dyffr.core";
 import { classifyErrorInstanceCore } from "./dyffr.core";
 import { buildTransportDeps, createCapcliTransportApp } from "./dyffr.wire";
-import { extractCapcliShellArgsCore, rejectBannedFlagsCore, resolveEffectiveTtyCore } from "./flags.core";
+import { extractCapcliShellArgsCore, rejectBannedFlagsCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./flags.core";
 import { assertTokenCageCore, formatControlResultCore, pickJsonFieldCore, utf8ByteLenCore } from "./format.core";
 import { writeTextFileAdapter } from "./fs.adapter";
 import { probeUnixSocketAdapter } from "./rpc.adapter";
@@ -72,6 +72,14 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     }
     const env = readEnvMapAdapter();
     const permitToken = shell.permitToken ?? readEnvVarAdapter("CAPCLI_PERMIT");
+    const sessionId = resolveSessionIdCore(
+      shell.headers["x-capcli-session"] ?? (typeof shell.wireArgs["session"] === "string" ? shell.wireArgs["session"] : undefined),
+      env,
+    );
+    const effectiveHeaders =
+      sessionId !== undefined && shell.headers["x-capcli-session"] === undefined
+        ? { ...shell.headers, "x-capcli-session": sessionId }
+        : shell.headers;
     const effectiveTty = resolveEffectiveTtyCore(ctx.isTty, "human", env);
     const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
     const endpoint = await resolveActiveEndpoint(ctx, envName);
@@ -86,7 +94,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
         argv: shell.passthroughArgv,
         isTty: effectiveTty,
         authHeader: permitToken,
-        headers: shell.headers,
+        headers: effectiveHeaders,
       });
     }
     if (detectStoreIsolation(ctx.storePath) === "host-confined" && shell.verb !== "verify") {
@@ -101,12 +109,12 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     }
     const store = openEngineStore(ctx.storePath);
     try {
-      const deps = buildTransportDeps(store, { ...ctx, endpoint, permitToken }, shell.headers, effectiveTty);
+      const deps = buildTransportDeps(store, { ...ctx, endpoint, permitToken }, effectiveHeaders, effectiveTty);
       return await serveDyffrCliAdapter(createCapcliTransportApp(deps), {
         argv: shell.passthroughArgv,
         isTty: effectiveTty,
         authHeader: permitToken,
-        headers: shell.headers,
+        headers: effectiveHeaders,
       });
     } finally {
       store.close();

@@ -163,6 +163,7 @@ export interface FixtureFactory<
 }
 
 export interface CellBuildPhase {
+  readonly hasDoc: boolean;
   readonly modeSet: boolean;
   readonly hasState: boolean;
   readonly hasMessages: boolean;
@@ -172,6 +173,7 @@ export interface CellBuildPhase {
 }
 
 export type InitialCellPhase = {
+  readonly hasDoc: false;
   readonly modeSet: false;
   readonly hasState: false;
   readonly hasMessages: false;
@@ -181,6 +183,7 @@ export type InitialCellPhase = {
 };
 
 export type SetPhase<TPhase extends CellBuildPhase, TPatch extends Partial<CellBuildPhase>> = {
+  readonly hasDoc: TPatch["hasDoc"] extends boolean ? TPatch["hasDoc"] : TPhase["hasDoc"];
   readonly modeSet: TPatch["modeSet"] extends boolean ? TPatch["modeSet"] : TPhase["modeSet"];
   readonly hasState: TPatch["hasState"] extends boolean ? TPatch["hasState"] : TPhase["hasState"];
   readonly hasMessages: TPatch["hasMessages"] extends boolean ? TPatch["hasMessages"] : TPhase["hasMessages"];

@@ -121,7 +121,9 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
       frame: failFrame(formatErrLine("E_IO_UPSTREAM", failure.message), error),
     };
   }
-  const err = buildErr(failure.diagnostic.code, failure.diagnostic.remedy, traceId, false);
+  const nextCmd = failure.diagnostic.next_command;
+  const hint = nextCmd !== undefined && nextCmd.startsWith("inspect ") ? `${nextCmd} for full trace` : failure.diagnostic.remedy;
+  const err = buildErr(failure.diagnostic.code, hint, traceId, false);
   const frame = failFrame(
     formatErrLine(failure.diagnostic.code, failure.diagnostic.remedy, failure.diagnostic.span, failure.diagnostic.next_command),
     err,

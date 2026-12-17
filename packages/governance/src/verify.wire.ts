@@ -51,6 +51,7 @@ export function runCompileStage(
       cellEntry.filePath,
       cellEntry.sourceText,
       cellEntry.module.manifest,
+      cellEntry.module.fixtures,
       cellEntry.workerJsBytes.byteLength,
       artifacts.systemManifest.limits.max_indexes,
     );

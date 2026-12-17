@@ -1,7 +1,7 @@
 import { type DefaultViewId, type JcsObject, type RegistryViewEntry, UnimplementedError } from "@capcli/protocol";
 
-export function isDefaultViewIdCore(_viewId: string): _viewId is DefaultViewId {
-  throw new UnimplementedError("surface.isDefaultView");
+export function isDefaultViewIdCore(viewId: string): viewId is DefaultViewId {
+  return viewId === "subsequences";
 }
 
 export function getDefaultViewsSqlCore(): Readonly<Record<DefaultViewId, string>> {
@@ -12,10 +12,9 @@ export function getDefaultViewEntryCore(_viewId: DefaultViewId): RegistryViewEnt
   throw new UnimplementedError("surface.defaultViewEntry");
 }
 
-export function resolveInspectTargetCore(_target: string): {
-  readonly kind: "view" | "resource_meta" | "view_meta" | "pending_applies";
+export function resolveInspectViewTargetCore(_target: string): {
   readonly viewId: string;
   readonly params: JcsObject;
 } {
-  throw new UnimplementedError("surface.resolveInspectTarget");
+  throw new UnimplementedError("surface.resolveInspectViewTarget");
 }

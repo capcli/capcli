@@ -98,7 +98,10 @@ export interface CellBuilder<
   TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
   TPhase extends CellBuildPhase = InitialCellPhase,
 > {
-  readonly doc: (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
+  readonly doc: TPhase["hasDoc"] extends false
+    ? (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasDoc: true }>>
+    : never;
+  readonly summary: (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
   readonly supersedes: (cellId: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
   readonly retired: () => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
   readonly limits: (limits: CellLimitsInput) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
@@ -190,16 +193,18 @@ export interface CellBuilder<
         ) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasFixtures: true }>>
       : never
     : never;
-  readonly build: TPhase["modeSet"] extends true
-    ? TPhase["hasState"] extends true
-      ? TPhase["hasFixtures"] extends true
-        ? TPhase["hasMessages"] extends true
-          ? TPhase["hasHandlers"] extends true
-            ? () => BuiltCellModule
-            : never
-          : TPhase["hasSubscribes"] extends true
-            ? () => BuiltCellModule
-            : never
+  readonly build: TPhase["hasDoc"] extends true
+    ? TPhase["modeSet"] extends true
+      ? TPhase["hasState"] extends true
+        ? TPhase["hasFixtures"] extends true
+          ? TPhase["hasMessages"] extends true
+            ? TPhase["hasHandlers"] extends true
+              ? () => BuiltCellModule
+              : never
+            : TPhase["hasSubscribes"] extends true
+              ? () => BuiltCellModule
+              : never
+          : never
         : never
       : never
     : never;

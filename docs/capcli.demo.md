@@ -756,6 +756,7 @@ import { escrowMessages, escrowStateSchema, escrowStateV1Schema } from './src/sc
 
 export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('escrow_order')
   .doc('Durable multi-step escrow order saga with human high-value gate')
+  .summary('Escrow saga: high-value gate')
   .partitioned('order_id', { lifecycle: 'ephemeral', ttlMs: 90 * 86_400_000 })
   .limits({ turnBudget: 14, wireBytes: 262_144, onMaxAttempts: 'pause' })
   .state(escrowStateSchema, (st) =>
@@ -1216,7 +1217,7 @@ export default scenario('escrow_lifecycle_full')
   "bundle_sha256": "9f4c1a8d2e77",
   "cells": {
     "escrow_order": {
-      "summary": "Durable multi-step escrow order saga with human high-value gate",
+      "summary": "Escrow saga: high-value gate",
       "schema_ver": 2,
       "concurrency": "partitioned(order_id)",
       "lifecycle": "ephemeral(7776000000)",
@@ -1241,7 +1242,11 @@ export default scenario('escrow_lifecycle_full')
         "reconcile_webhook": [["webhook_received", "captured"], ["webhook_received", "failed"]],
         "stripe_refunded": [],
         "saga_timeout": [["awaiting_payment", "failed"], ["reserved", "failed"], ["awaiting_approval", "failed"]]
-      }
+      },
+      "fixtures": [
+        { "name": "high_value_parks_at_approval_gate", "golden": true, "message": "stripe_intent_ready" },
+        { "name": "v1_checkout_upcasts_to_v2", "golden": true, "schema_ver": 1, "message": "checkout_submitted" }
+      ]
     }
   }
 }
@@ -1345,6 +1350,11 @@ capcli permit grant \
   --format json
 capcli permit list --format json
 capcli permit inspect perm_agt_81f2 --format json
+capcli inspect perm_agt_81f2 --format json
+# (delegates to `permit inspect`; same JSON shape)
+capcli inspect escrow_order --for perm_human_01
+# (re-renders coverage against perm_human_01)  can_invoke 9/9
+#   steward_approved  [covered]   ← flips from [missing: approve:escrow.high_value]
 ```
 
 ### Step B — Start Daemon, Orient, Explore & Scaffold (`up`, `status`, `emit`, `query`, `init scaffold`)
@@ -1360,9 +1370,53 @@ capcli status --env prod --format json
 # 5. Agent exports endpoint + permit and runs budget-exempt orientation (L1 <=200 tokens, L2 <=150 tokens)
 export CAPCLI_ENDPOINT="https://127.0.0.1:8443"
 export CAPCLI_PERMIT="cap_agt_9e4c_one_time_secret"
+export CAPCLI_SESSION="sess_abc123"
 capcli status --format json
 capcli status --caps
+# session: sess_abc123
+# cells (6)
+#   escrow_order     v2  Escrow saga: high-value gate   4 rows  can_invoke 8/9  2 awaiting_approval  0 quarantined  0 dlq
+#   buyer_profile    v1  Buyer risk posture & manual-review flags  12 rows  can_invoke 1/1  0 quarantined
+#   ledger           v1  Double-entry escrow fund reservation  4 rows  can_invoke 0/3  0 quarantined
+#   notify            -  Stateless alert dispatcher   -  can_invoke 0/1  io 3 sent / 1 failed
+#   risk_policy      v1  Per-scope singleton thresholds  1 row  can_invoke 0/2  healthy
+#   legacy_fee_calc  v1  RETIRED (safe)  -  can_invoke 0/1
+# views (3: escrow_queue, buyer_risk_profile, subsequences)
+# resources (2: stripe, slack)
+#   stripe  io 12 ok / 2 err  ambiguous 1
+#   slack   io 3 ok / 1 err
+#
+# > next: inspect escrow_order
+capcli inspect escrow_order
+# escrow_order v2  Escrow saga: high-value gate
+# partitioned by order_id, ephemeral 90d  can_invoke 8/9  (permit perm_agt_81f2)
+# handles:  declared | observed
+#   stripe_intent_ready      reserved → awaiting_approval | reserved | failed   [3 | 0 | 1]   [covered]
+#   steward_approved         awaiting_approval → reserved | failed              [0 | 0]       [missing: approve:escrow.high_value]
+#   stripe_webhook_captured  reserved → webhook_received                        [1]           [covered]
+#   saga_timeout             awaiting_payment | reserved | awaiting_approval → failed   [0]   [covered]
+#   ... 5 more (all covered)
+# subscribes: topic.fraud_flagged
+# fixtures (invocable): high_value_parks_at_approval_gate, v1_checkout_upcasts_to_v2
+# health: ok  0 quarantined  0 dlq
+#
+# > next: emit escrow_order --fixture high_value_parks_at_approval_gate --dry-run
+capcli emit escrow_order:ord_900 --fixture high_value_parks_at_approval_gate --dry-run
+# pre-state: reserved (fixture)  →  next: awaiting_approval
+# effects: [Mutate, Send topic.escrow_event, Cancel, Send]
+# match: true  (expect_effects)
+# state_modified: false
+capcli emit escrow_order:ord_900.steward_approved \
+  '{"gate_id":"7d3c2b1a","decision":"approve"}' --dry-run
+# pre-state: live (awaiting_approval)
+# effects: [Mutate, Io stripe.capture, Send topic.escrow_event]
+# would_deny: E_CONTRACT_VIOLATION (missing approve:escrow.high_value)
+# state_modified: false
+# (dry-run skips ingress gates; `would_deny` reports what the real path would reject)
 capcli status --drift
+# escrow_order  v1 → v2 (schema_ver +1, +5 handles, +2 fixtures)
+# ledger        unchanged
+# 2 staged (pending_applies pend_77b1)
 ```
 
 ```json
@@ -1427,7 +1481,9 @@ capcli apply --env sim --intent "cutover v2 escrow saga" --format json
 ```bash
 # 9. Human steward reviews unified inbox and approves (or rejects)
 unset CAPCLI_PERMIT
-capcli status --attention
+capcli status --caps --attention
+# escrow_order  awaiting_approval 2   dlq 0   quarantined 0
+# pending_applies 1   pend_77b1  staged  base=9f4c1a8d2e77  class=additive_surface  env=sim
 capcli apply --approve pend_77b1
 # (Rejection path: `capcli apply --reject pend_77b1`)
 ```
@@ -1466,17 +1522,33 @@ capcli inspect corr_ord_900 --scope-key tenant_acme
 capcli inspect corr_ord_900 --scope-key tenant_acme | cat
 capcli inspect pending_applies --format json
 capcli inspect resource:stripe --format json
+# {
+#   "resource_id": "stripe",
+#   "static": { "ops": ["create_intent","capture","refund"],
+#               "openapi_lock_sha": "7b91c4e2…",
+#               "vault_refs": ["vault://stripe_sk","vault://stripe_whsec","vault://stripe_whsec_next"] },
+#   "live": { "ambiguous": 1 }
+# }
 capcli inspect view:buyer_risk_profile --format json
-capcli query overview --scope-key tenant_acme --format json
-capcli query diagnostic_trace '{"corr_id":"corr_ord_900"}' --scope-key tenant_acme --format json
-capcli query primitive_failures --scope-key tenant_acme --format json
-capcli query primitive_cost --scope-key tenant_acme --format json
+capcli inspect escrow_order --turns --within 1h --outcome denied --limit 5
+# 1733417890123  trace_88c2  denied  E_CONTRACT_VIOLATION  steward_approved  perm_agt_81f2
+# > next: inspect trace_88c2
 
 # 12. Banned flag -> exit 1; missing approve:escrow.high_value -> exit 1 (5 repeats -> E_THRASH_COOLDOWN)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --force --format json
 # -> exit 1, stderr.code: "E_BANNED_FLAG"
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --format json
-# -> exit 1, stderr.code: "E_CONTRACT_VIOLATION"
+# -> exit 1, stderr: {"code":"E_CONTRACT_VIOLATION","trace_id":"trace_88c2",
+#                     "hint":"inspect trace_88c2 for full trace"}
+capcli inspect trace_88c2
+# outcome: denied  E_CONTRACT_VIOLATION
+# signal:  escrow_order:ord_900.steward_approved  (sig_88c2)
+# permit:  perm_agt_81f2  agent  scope=tenant_acme  budget=499/500 pre-turn
+#   required: approve:escrow.high_value
+#   held:     —
+# pre_state: { status: awaiting_approval, gate: 7d3c2b1a }
+# remedy:    grant approve:escrow.high_value or use a human permit
+# next_command: capcli permit grant --rights approve:escrow.high_value --scope-key tenant_acme
 
 # 13. Steward approves via one-action command & prints receipt (epoch 3 -> 5)
 (unset CAPCLI_PERMIT && capcli permit approve 7d3c2b1a --note "verified wire" --scope-key tenant_acme --wait)
@@ -1512,9 +1584,25 @@ capcli query buyer_risk_profile '{"account_id":"*"}' \
   --since k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1 --fields blocked,tier --budget 60 | cat
 # -> =:9a3f02
 
-# 16. MCP transport (`capcli mcp`) mirrors TransportApp compact frames & _meta
-# Request: {"method":"tools/call","params":{"name":"query","arguments":{"view":"buyer_risk_profile","params":{"account_id":"*"},"_sync":{"since":"k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1","fields":["blocked","tier"],"budget":60}}}}
-# Result:  {"isError":false,"content":[{"type":"text","text":"=:9a3f02"}],"_meta":{"exit_code":0,"state_modified":false}}
+# 16. MCP transport (`capcli mcp`) — 8 tools 1:1 with verb surface, identical grammar to CLI
+#
+# tools/call → status { "caps": true, "session": "sess_abc123" }
+# result → content[0].text = "session: sess_abc123\ncells (6)\n  escrow_order v2 ... can_invoke 8/9 ..."
+#          _meta = { "exit_code": 0, "state_modified": false }
+#
+# tools/call → inspect { "target": "escrow_order" }
+# result → content[0].text = "escrow_order v2  Escrow saga: high-value gate\n..."
+#
+# tools/call → emit { "target": "escrow_order:ord_900", "fixture": "high_value_parks_at_approval_gate", "dry_run": true }
+# result → content[0].text = "pre-state: reserved (fixture)  →  next: awaiting_approval\neffects: [Mutate, Send topic.escrow_event, Cancel, Send]\nmatch: true  (expect_effects)\nstate_modified: false"
+#          _meta = { "exit_code": 0, "state_modified": false }
+#
+# tools/call → query { "view": "buyer_risk_profile", "params": {"account_id":"*"},
+#                      "_sync": {"since":"k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1","fields":["blocked","tier"],"budget":60} }
+# result → content[0].text = "=:9a3f02"
+#          _meta = { "exit_code": 0, "state_modified": false }
+#
+# `init`, `up`, `down` are CLI-only (not registered as MCP tools).
 
 # 17. Exit 1, 4 & 5 error paths + steward triage & recovery
 # - Handler crash -> exit 1 (E_WORKER_CRASH); worker timeout -> exit 5 (E_WORKER_TIMEOUT)
@@ -1533,6 +1621,12 @@ capcli data backup ./backups
 capcli down
 capcli data restore snap_apply_1733417820_9f4c1a8d
 capcli up --env sim --webhook-addr 127.0.0.1:8080 --rpc-addr 127.0.0.1:8443
+capcli inspect session:sess_abc123
+# session sess_abc123
+#   47 turns  committed 41  denied 3  cancelled 2  dlq 1
+#   last error: E_CONTRACT_VIOLATION (trace_88c2)
+#   last remedy: grant approve:escrow.high_value or use a human permit
+# > next: inspect trace_88c2
 capcli permit revoke perm_agt_81f2 --dry-run
 capcli permit revoke perm_agt_81f2 --confirm
 capcli down

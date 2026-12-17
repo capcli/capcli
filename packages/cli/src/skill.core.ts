@@ -26,8 +26,8 @@ const WIRE_LINES: readonly string[] = [
   "",
   "## Loop",
   "",
-  "1. `capcli status` (check can_invoke_now) → 2. `capcli query <view> --since <token>` → 3. `capcli emit <target> <json> --if-state <token>`.",
-  "On `! err=E_* remedy=...` follow the remedy verbatim; on exit 4 re-read and retry with fresh --if-state.",
+  "1. `capcli status --caps` → 2. `capcli inspect <cell>` → 3. `capcli emit <target> [--fixture --dry-run] [--if-state <token>]` → `query <view> --since <token>`.",
+  "On `! err=E_*` run `inspect <turn_id>` / follow remedy verbatim; on exit 4 re-read and retry with fresh --if-state.",
 ];
 
 export function renderSkillMdCore(_registry: RegistryJson | null): string {

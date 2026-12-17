@@ -1,6 +1,6 @@
 import type { IoReply } from "./resource.types";
 import type { SchemaNode } from "./schema.types";
-import type { DiagnosticCode, JcsObject, JcsValue, SignalPrecondition, SignalPriority, Taint } from "./wire.types";
+import type { DiagnosticCode, Effect, JcsObject, JcsValue, SignalPrecondition, SignalPriority, Taint, TurnViewData, ViewFenceSpec } from "./wire.types";
 
 export interface EngineStoreHandle {
   readonly dbPath: string;
@@ -185,4 +185,30 @@ export interface BlobRefInput {
   readonly scopeKey: string;
   readonly refKind: string;
   readonly refId: string;
+}
+
+export interface SimulateTurnInput {
+  readonly target: string;
+  readonly payload: JcsValue;
+  readonly permitId: string;
+  readonly scopeKey: string;
+  readonly taint: Taint;
+  readonly preStateOverride?: JcsValue | null | undefined;
+  readonly preStateSource?: "fixture" | "override" | undefined;
+  readonly prefetchedOverride?: Readonly<Record<string, TurnViewData>> | undefined;
+  readonly sourceSchemaVer?: number | undefined;
+  readonly expectedEpoch?: number | undefined;
+  readonly viewFence?: ViewFenceSpec | undefined;
+  readonly tsOverride?: number | undefined;
+}
+
+export interface SimulateTurnResult {
+  readonly pre_state: JcsValue | null;
+  readonly pre_state_source: "live" | "fixture" | "override";
+  readonly pre_status: string | null;
+  readonly next_status: string | null;
+  readonly effects: readonly Effect[];
+  readonly logs: readonly string[];
+  readonly would_deny: readonly DiagnosticCode[];
+  readonly state_modified: false;
 }

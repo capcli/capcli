@@ -2,6 +2,7 @@ import {
   BANNED_FLAGS,
   CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,
+  FROZEN_LIMITS,
   type CapcliVerb,
   type CliCommandSpec,
   type CliFlagSpec,
@@ -10,7 +11,7 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import type { JsonObject, JsonSchemaObject, JsonSchemaProperty, JsonValue, TransportCommandSpec } from "@dyffr/contracts";
-import type { ExtractedShellArgs } from "./surface.types";
+import type { ExtractedShellArgs, InspectTargetResolution, VerbCommandOptions } from "./surface.types";
 
 const DYFFR_VALUE_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
 
@@ -230,4 +231,49 @@ function resolveCommandSpec(first: string | undefined): CliCommandSpec {
   const found = CLI_COMMAND_SPECS.find((c) => c.verb === first);
   if (found === undefined) throw createCapcliError("E_BANNED_FLAG", `unknown verb ${first ?? ""}`);
   return found;
+}
+
+export function resolveSessionIdCore(
+  explicitSession: string | undefined,
+  envVars: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const candidate = explicitSession !== undefined && explicitSession.length > 0 ? explicitSession : envVars["CAPCLI_SESSION"];
+  if (candidate === undefined || candidate.length === 0) return undefined;
+  if (candidate.length > FROZEN_LIMITS.MAX_SESSION_ID_CHARS) {
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `session id exceeds ${FROZEN_LIMITS.MAX_SESSION_ID_CHARS} chars`,
+      "caller",
+      candidate.length,
+      FROZEN_LIMITS.MAX_SESSION_ID_CHARS,
+    );
+  }
+  return candidate;
+}
+
+export function parseWithinDurationMsCore(raw: string): number {
+  const match = /^(\d+)(ms|s|m|h|d)$/.exec(raw);
+  if (match === null) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --within duration ${raw}; expected <N>(ms|s|m|h|d)`);
+  const mult: Readonly<Record<string, number>> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+  const value = Number(match[1]) * (mult[match[2] ?? ""] ?? 0);
+  if (!Number.isFinite(value) || value <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --within duration ${raw}`);
+  return value;
+}
+
+export function normalizeTurnsLimitCore(raw: number | undefined): number {
+  if (raw === undefined) return FROZEN_LIMITS.DEFAULT_INSPECT_TURNS_LIMIT;
+  if (!Number.isInteger(raw) || raw <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", `--limit must be a positive integer`);
+  return Math.min(raw, FROZEN_LIMITS.MAX_VIEW_ROWS);
+}
+
+export function assertInspectFlagApplicabilityCore(kind: InspectTargetResolution["kind"], opts: VerbCommandOptions): void {
+  if (opts.forPermit !== undefined && kind !== "cell") {
+    throw createCapcliError("E_BANNED_FLAG", "--for is only valid on inspect <cell>");
+  }
+  if (opts.turns && (kind === "corr" || kind === "view" || kind === "resource_meta" || kind === "view_meta" || kind === "pending_applies")) {
+    throw createCapcliError("E_BANNED_FLAG", `--turns is invalid for inspect ${kind} target`);
+  }
+  if (!opts.turns && (opts.within !== undefined || opts.outcome !== undefined || opts.limit !== undefined)) {
+    throw createCapcliError("E_BANNED_FLAG", "--within, --outcome, and --limit require --turns");
+  }
 }

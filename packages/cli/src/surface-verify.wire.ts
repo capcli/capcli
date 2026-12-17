@@ -23,8 +23,10 @@ import {
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { encodeBase64Core } from "./archive.core";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
+import { resolveSessionIdCore } from "./flags.core";
 import { utf8ByteLenCore } from "./format.core";
 import { fileExistsAdapter, readLatestBundleDirAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
+import { projectCaps, projectInspectCell } from "./registry-projection.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
@@ -52,6 +54,34 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
   }
   const summaryBytes = utf8ByteLenCore(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 }));
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
+  const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
+  const caps = projectCaps(report.registry, rootPermit, [], {}, [], { attentionOnly: false });
+  const capCellIds = new Set(caps.cells.map((c) => c.id));
+  const capResIds = new Set(caps.resources.map((r) => r.id));
+  for (const viewId of Object.keys(report.registry.views)) {
+    if (!caps.views.includes(viewId)) drift.push(`status --caps missing view ${viewId}`);
+  }
+  for (const resId of Object.keys(report.registry.resources)) {
+    if (!capResIds.has(resId)) drift.push(`status --caps missing resource ${resId}`);
+  }
+  for (const [cellId, cell] of Object.entries(report.registry.cells)) {
+    if (!capCellIds.has(cellId)) drift.push(`status --caps missing cell ${cellId}`);
+    if (cell.doc.trim().length === 0) drift.push(`cell ${cellId} missing .doc()`);
+    if (cell.summary !== undefined && (cell.summary.length === 0 || cell.summary.length > FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS)) {
+      drift.push(`cell ${cellId} .summary() must be 1..${FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS} chars`);
+    }
+    const inspected = projectInspectCell(report.registry, cellId, rootPermit, undefined, []);
+    for (const msg of Object.keys(cell.messages)) {
+      if (!inspected.handles.some((h) => h.msg === msg)) drift.push(`inspect ${cellId} missing handle ${msg}`);
+    }
+    for (const fix of cell.fixtures) {
+      if (!Array.isArray(fix.expect_effects)) drift.push(`fixture ${cellId}.${fix.name} missing expect_effects`);
+      if (!inspected.fixtures.some((f) => f.name === fix.name)) drift.push(`inspect ${cellId} missing fixture ${fix.name}`);
+    }
+  }
+  if (resolveSessionIdCore("flag_s", { CAPCLI_SESSION: "env_s" }) !== "flag_s" || resolveSessionIdCore(undefined, { CAPCLI_SESSION: "env_s" }) !== "env_s") {
+    drift.push("CAPCLI_SESSION precedence check failed");
+  }
   return drift;
 }
 

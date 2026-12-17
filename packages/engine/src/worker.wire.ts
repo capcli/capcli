@@ -1,5 +1,6 @@
 import {
   FROZEN_LIMITS,
+  type JcsValue,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
   type UpcastInputEnvelope,
@@ -56,4 +57,24 @@ export async function runColdUpcastWorker(
   validateWorkerEgressCore(utf8ByteLengthAdapter(encoded), FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
   const rawOut = await spawnBunWorkerAdapter(bundlePath, "upcast", encoded, timeoutMs, FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
   return decodeUpcastOutputCore(parseJcs(rawOut));
+}
+
+export async function upcastFixtureInput(
+  bundlePath: string,
+  fromVer: number,
+  toVer: number,
+  message: string,
+  state: JcsValue | null,
+  payload: JcsValue,
+  timeoutMs: number,
+): Promise<{ readonly state: JcsValue | null; readonly payload: JcsValue }> {
+  if (fromVer >= toVer) return { state, payload };
+  const nextState =
+    state !== null
+      ? (await runColdUpcastWorker(bundlePath, { kind: "state", from_ver: fromVer, to_ver: toVer, value: state }, timeoutMs)).value
+      : null;
+  const nextPayload = (
+    await runColdUpcastWorker(bundlePath, { kind: "signal", from_ver: fromVer, to_ver: toVer, message, value: payload }, timeoutMs)
+  ).value;
+  return { state: nextState, payload: nextPayload };
 }

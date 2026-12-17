@@ -1,6 +1,7 @@
-import type { CellMessageManifest, CellSubscribeManifest, TransitionPair } from "./cell.types";
+import type { CellMessageManifest, CellSubscribeManifest, ExpectedEffectSpec, PrefetchBindingSpec, TransitionPair } from "./cell.types";
 import type { ResourceSpec } from "./resource.types";
 import type { SchemaNode } from "./schema.types";
+import type { JcsObject, JcsValue, Taint } from "./wire.types";
 
 export type RuntimeEnv = "dev" | "sim" | "prod";
 
@@ -78,14 +79,29 @@ export interface RegistryRefEdge {
   readonly target_cell: string;
 }
 
+export interface RegistryFixtureEntry {
+  readonly name: string;
+  readonly golden: boolean;
+  readonly schema_ver?: number | undefined;
+  readonly state: JcsValue | null;
+  readonly message: string;
+  readonly payload: JcsValue;
+  readonly prefetched?: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined;
+  readonly taint?: Taint | undefined;
+  readonly ts?: number | undefined;
+  readonly expect_effects: readonly ExpectedEffectSpec[];
+}
+
 export interface RegistryCellEntry {
-  readonly summary: string;
+  readonly doc: string;
+  readonly summary?: string | undefined;
   readonly supersedes?: string | undefined;
   readonly schema_ver: number;
   readonly concurrency: string;
   readonly lifecycle: string;
   readonly retired?: boolean | undefined;
-  readonly golden_fixtures?: readonly string[] | undefined;
+  readonly required_rights: readonly string[];
+  readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>> | undefined;
   readonly indexes: readonly (string | readonly string[])[];
   readonly refs: readonly RegistryRefEdge[];
   readonly outbound_edges: readonly string[];
@@ -93,6 +109,7 @@ export interface RegistryCellEntry {
   readonly state_schema: SchemaNode | null;
   readonly messages: Readonly<Record<string, CellMessageManifest>>;
   readonly subscribes: Readonly<Record<string, CellSubscribeManifest>>;
+  readonly fixtures: readonly RegistryFixtureEntry[];
 }
 
 export interface RegistryViewColumn {

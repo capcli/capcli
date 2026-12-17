@@ -1,4 +1,4 @@
-import { runColdCellWorker, runColdUpcastWorker } from "@capcli/engine";
+import { runColdCellWorker, upcastFixtureInput } from "@capcli/engine";
 import {
   CapcliDomainError,
   type CellFixtureTurn,
@@ -19,31 +19,20 @@ async function runFixtureDeterminism(
   limits: SystemLimits,
 ): Promise<readonly Diagnostic[]> {
   const ver = fix.schemaVer ?? mod.manifest.schema_ver;
-  const needsUpcast = ver < mod.manifest.schema_ver;
   try {
-    const stateVal =
-      needsUpcast && fix.state !== null
-        ? (
-            await runColdUpcastWorker(
-              stagingDir,
-              { kind: "state", from_ver: ver, to_ver: mod.manifest.schema_ver, value: fix.state },
-              limits.timeout_ms,
-            )
-          ).value
-        : fix.state;
-    const payloadVal = needsUpcast
-      ? (
-          await runColdUpcastWorker(
-            stagingDir,
-            { kind: "signal", from_ver: ver, to_ver: mod.manifest.schema_ver, message: fix.message, value: fix.payload },
-            limits.timeout_ms,
-          )
-        ).value
-      : fix.payload;
+    const upcasted = await upcastFixtureInput(
+      stagingDir,
+      ver,
+      mod.manifest.schema_ver,
+      fix.message,
+      fix.state,
+      fix.payload,
+      limits.timeout_ms,
+    );
     const input = {
-      state: stateVal,
+      state: upcasted.state,
       message: fix.message,
-      payload: payloadVal,
+      payload: upcasted.payload,
       prefetched_views: buildFixturePrefetchedViewsCore(fix.prefetched),
       ctx: {
         ts: fix.ts ?? 0,

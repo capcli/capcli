@@ -4,9 +4,12 @@ import {
   CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
   type DispatchCycleResult,
+  type Effect,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type JcsObject,
+  type SimulateTurnInput,
+  type SimulateTurnResult,
   type SystemLimits,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
@@ -24,15 +27,19 @@ import {
   buildAdmissionContextCore,
   buildClaimedTurnContextCore,
   buildDeniedJournalCore,
+  buildDryRunTurnContextCore,
   buildFenceViewDefCore,
+  buildSyntheticDryRunSignalCore,
   buildTurnInputCore,
   computeLeaseExpiryCore,
   computeWorkerBatchSizeCore,
   deriveRequiredRightCore,
+  evaluateDryRunWouldDenyCore,
   extractEffectOutputChecksCore,
   extractMutatedStatusCore,
   planTurnCommitCore,
   planTurnFaultCore,
+  resolveDryRunMessageMetaCore,
   validateDeclaredTransitionsCore,
 } from "./dispatch.core";
 import type { ClaimedPrefetchRequest, ClaimedTurnContext } from "./driver.types";
@@ -68,7 +75,7 @@ import { assertDiskMarginCore, assertTxnBudgetCore, deriveStateDirFromDbPathCore
 import type { JournalRow, SignalRow } from "./store.types";
 import { readActiveBundle, readInstanceConfig } from "./store.wire";
 import { executeViewQuery } from "./view.wire";
-import { runColdCellWorker, runColdCellWorkerSync } from "./worker.wire";
+import { runColdCellWorker, runColdCellWorkerSync, upcastFixtureInput } from "./worker.wire";
 
 type PreparedTurn =
   | { readonly kind: "staged"; readonly result: DispatchCycleResult }
@@ -134,6 +141,12 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
         nowMsAdapter(),
       );
       insertDeniedJournalAdapter(store, denied);
+      throw new CapcliDomainError(
+        err.name,
+        err.exitCode,
+        { ...err.diagnostic, next_command: err.diagnostic.next_command ?? `inspect ${denied.turn_id}` },
+        err.message,
+      );
     }
     throw err;
   }
@@ -194,6 +207,22 @@ function prepareTurnExecution(
   return { kind: "worker", turnCtx, turnInput: buildTurnInputCore(sig, turnStart, turnCtx, prefetched), vaultLiterals };
 }
 
+function validateTurnOutputEffects(
+  turnCtx: ClaimedTurnContext,
+  output: TurnOutputEnvelope,
+  vaultLiterals: readonly string[],
+): string | null {
+  assertNoVaultLeakCore(canonicalizeEnvelope(output), vaultLiterals);
+  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights);
+  for (const check of extractEffectOutputChecksCore(output.effects, turnCtx.stateSchema, turnCtx.outboundSchemas)) {
+    const errors = validateSchemaNodeCore(check.schema, check.value);
+    if (errors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", `${check.label}: ${errors[0] ?? "schema mismatch"}`, "cell");
+  }
+  const nextStatus = extractMutatedStatusCore(output.effects);
+  validateDeclaredTransitionsCore(turnCtx.preStateStatus, nextStatus, turnCtx.allowedTransitions);
+  return nextStatus;
+}
+
 function finalizeTurnExecution(
   store: EngineStoreHandle,
   sig: SignalRow,
@@ -204,13 +233,7 @@ function finalizeTurnExecution(
   turnStart: number,
   dedupTtlMs: number,
 ): DispatchCycleResult {
-  assertNoVaultLeakCore(canonicalizeEnvelope(output), vaultLiterals);
-  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights);
-  for (const check of extractEffectOutputChecksCore(output.effects, turnCtx.stateSchema, turnCtx.outboundSchemas)) {
-    const errors = validateSchemaNodeCore(check.schema, check.value);
-    if (errors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", `${check.label}: ${errors[0] ?? "schema mismatch"}`, "cell");
-  }
-  validateDeclaredTransitionsCore(turnCtx.preStateStatus, extractMutatedStatusCore(output.effects), turnCtx.allowedTransitions);
+  validateTurnOutputEffects(turnCtx, output, vaultLiterals);
   const redactedInput = canonicalizeJcs(redactSecretsCore(parseJcs(canonicalizeEnvelope(turnInput)), null));
   const derivedIds = output.effects.map(() => newEngineUuidAdapter());
   const now = nowMsAdapter();
@@ -317,6 +340,89 @@ export function runDispatchBatchSync(
     }
   }
   return { claimed: claimed.length, committed, failed };
+}
+
+export async function simulateTurn(
+  store: EngineStoreHandle,
+  bundleDir: string,
+  input: SimulateTurnInput,
+  limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
+): Promise<SimulateTurnResult> {
+  const now = input.tsOverride ?? nowMsAdapter();
+  const parsedRegistry = readParsedRegistry(store);
+  if (input.target.startsWith("io.")) {
+    const rawAdm = readAdmissionRowsAdapter(store, "", "", input.scopeKey, input.permitId);
+    const adm = buildAdmissionContextCore(readInstanceConfig(store).env, input.target, input.payload, parsedRegistry, rawAdm);
+    const wouldDeny =
+      matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget)) && canSatisfyTaintCore(input.taint, true)
+        ? []
+        : (["E_CONTRACT_VIOLATION"] as const);
+    const [, resourceId = "", op = ""] = input.target.split(".");
+    const effects: readonly Effect[] = [{ kind: "Io", resource_id: resourceId, op, request: input.payload, reply_to: "" }];
+    return {
+      pre_state: null,
+      pre_state_source: "live",
+      pre_status: null,
+      next_status: null,
+      effects,
+      logs: [],
+      would_deny: wouldDeny,
+      state_modified: false,
+    };
+  }
+  const meta = resolveDryRunMessageMetaCore(parsedRegistry, input.target);
+  const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cellSchemaVer, now);
+  const parsedTarget = parseCellTargetCore(syntheticSig.target);
+  const rawAdm = readAdmissionRowsAdapter(store, parsedTarget.cellType, parsedTarget.partitionKey, input.scopeKey, input.permitId);
+  const adm = buildAdmissionContextCore(readInstanceConfig(store).env, syntheticSig.target, input.payload, parsedRegistry, rawAdm);
+  const rawTurn = readTurnRowsAdapter(store, syntheticSig);
+  const turnCtx = buildDryRunTurnContextCore(syntheticSig, parsedRegistry, rawTurn, input.preStateOverride, limits);
+  const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
+  const upcasted = await upcastFixtureInput(
+    bundleDir,
+    input.sourceSchemaVer ?? meta.cellSchemaVer,
+    meta.cellSchemaVer,
+    meta.msgName,
+    rawPreState,
+    input.payload,
+    limits.timeout_ms,
+  );
+  const schemaErrors = validateSchemaNodeCore(meta.schema, upcasted.payload);
+  if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
+  const prefetched =
+    input.prefetchedOverride ?? executeTurnPrefetches(store, input.scopeKey, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
+  let fenceMatch = true;
+  if (input.viewFence !== undefined) {
+    const viewSql = readOptionalEngineTextAdapter(`${bundleDir}/views/${input.viewFence.view_id}.sql`) ?? "";
+    const fenceDef = buildFenceViewDefCore(input.viewFence.view_id, viewSql, parsedRegistry);
+    const actualSha = executeViewQuery(store, fenceDef, {
+      scopeKey: input.scopeKey,
+      params: input.viewFence.params,
+      afterKey: input.viewFence.window?.after_key,
+      cutKey: input.viewFence.window?.cut_key,
+    }).result_sha256;
+    fenceMatch = actualSha === input.viewFence.expected_result_sha256;
+  }
+  const wouldDeny = evaluateDryRunWouldDenyCore(input, adm, turnCtx, rawTurn.cell, fenceMatch, now);
+  const vaultLiterals = Object.values(resolveVaultSecretsAdapter(turnCtx.vaultRefs, deriveStateDirFromDbPathCore(store.dbPath)));
+  const turnInput: TurnInputEnvelope = {
+    ...buildTurnInputCore(syntheticSig, now, turnCtx, prefetched),
+    state: upcasted.state,
+    payload: upcasted.payload,
+  };
+  const output = await runColdCellWorker(bundleDir, turnInput, limits.timeout_ms, turnCtx.wireBytesCeiling, vaultLiterals);
+  const nextStatus = validateTurnOutputEffects(turnCtx, output, vaultLiterals);
+  const preStateSource = input.preStateOverride !== undefined ? (input.preStateSource ?? "override") : "live";
+  return {
+    pre_state: upcasted.state,
+    pre_state_source: preStateSource,
+    pre_status: turnCtx.preStateStatus,
+    next_status: nextStatus,
+    effects: output.effects,
+    logs: output.logs,
+    would_deny: wouldDeny,
+    state_modified: false,
+  };
 }
 
 export function reclaimExpiredLeases(store: EngineStoreHandle, nowMs?: number): number {

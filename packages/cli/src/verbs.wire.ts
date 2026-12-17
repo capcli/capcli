@@ -18,7 +18,7 @@ function localVerbRoutes(
 ): Readonly<Record<ControlRouteVerb, () => Promise<VerbResult> | VerbResult>> {
   const target = positional[0] ?? "";
   const arg2 = positional[1] ?? "";
-  const emitPayload = positional[1] ?? "{}";
+  const emitPayload = positional[1] ?? "";
   return {
     status: () => runStatusVerb(store, ctx, opts),
     emit: () => runEmitVerb(store, target, emitPayload, ctx, opts),

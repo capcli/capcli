@@ -1,4 +1,4 @@
-import type { CellStatus, Principal, SignalRecord, SignalStatus, Taint } from "@capcli/protocol";
+import type { CellStatus, JournalOutcome, Principal, SignalRecord, SignalStatus, Taint } from "@capcli/protocol";
 
 export interface CellRow {
   readonly cell_type: string;
@@ -69,8 +69,6 @@ export interface PermitRow {
   readonly expires_at: number | null;
   readonly revoked_at: number | null;
 }
-
-export type JournalOutcome = "committed" | "denied" | "cell_fault" | "engine_fault" | "cancelled" | "dlq" | "expired" | "ambiguous";
 
 export interface JournalRow {
   readonly seq: number;

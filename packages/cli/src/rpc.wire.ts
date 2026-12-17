@@ -15,6 +15,7 @@ import { decodeBase64Core, encodeBase64Core } from "./archive.core";
 import { collectWorktreeArchive, resolveClientPayloadInput } from "./archive.wire";
 import { TRANSPORT_CAPABILITIES, assertJcsObjectCore, decodeTransportInputCore } from "./dyffr.core";
 import { buildTransportCommandsCore } from "./flags.core";
+import { resolveSessionIdCore } from "./flags.core";
 import {
   readFileBytesAdapter,
   readOptionalTextFileAdapter,
@@ -23,7 +24,7 @@ import {
   writeTextFileAdapter,
 } from "./fs.adapter";
 import { invokeRpcSocketAdapter, invokeSshRpcAdapter, startRpcSocketServerAdapter } from "./rpc.adapter";
-import { readEnvVarAdapter } from "./stdio.adapter";
+import { readEnvMapAdapter, readEnvVarAdapter } from "./stdio.adapter";
 import type { RpcServerHandle } from "./surface.types";
 
 interface RpcRemoteResult {
@@ -227,17 +228,29 @@ function stripUndefinedArgs(args: TransportInvocationInput["args"]): Record<stri
   return out;
 }
 
+async function resolveClientJsonArg(
+  rawArg: string,
+  endpoint: string,
+  permitToken: string | undefined,
+  workspaceDir: string,
+  scopeKey: string,
+): Promise<string> {
+  const parsed = resolveClientPayloadInput(rawArg, workspaceDir);
+  return canonicalizeJcs(await resolveClientBlobsValue(parsed, endpoint, permitToken, workspaceDir, scopeKey));
+}
+
 async function resolveTransportArgs(
   endpoint: string,
   permitToken: string | undefined,
   workspaceDir: string,
   input: TransportInvocationInput,
 ): Promise<Record<string, JcsValue>> {
-  if (input.command !== "emit" || typeof input.args["payload"] !== "string") return stripUndefinedArgs(input.args);
-  const parsed = resolveClientPayloadInput(input.args["payload"], workspaceDir);
+  if (input.command !== "emit") return stripUndefinedArgs(input.args);
   const scopeKey = input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : "*");
-  const blobbed = await resolveClientBlobsValue(parsed, endpoint, permitToken, workspaceDir, scopeKey);
-  return { ...stripUndefinedArgs(input.args), payload: canonicalizeJcs(blobbed) };
+  const next = stripUndefinedArgs(input.args);
+  if (typeof next["payload"] === "string") next["payload"] = await resolveClientJsonArg(next["payload"], endpoint, permitToken, workspaceDir, scopeKey);
+  if (typeof next["state"] === "string") next["state"] = await resolveClientJsonArg(next["state"], endpoint, permitToken, workspaceDir, scopeKey);
+  return next;
 }
 
 function buildWireTransportEnvelope(
@@ -248,6 +261,9 @@ function buildWireTransportEnvelope(
 ): JcsObject {
   const headers: Record<string, JcsValue> = {};
   for (const [k, v] of Object.entries(input.headers ?? {})) headers[k] = v;
+  const rawSession: JcsValue | undefined = headers["x-capcli-session"];
+  const envSession = resolveSessionIdCore(typeof rawSession === "string" ? rawSession : undefined, readEnvMapAdapter());
+  if (envSession !== undefined && headers["x-capcli-session"] === undefined) headers["x-capcli-session"] = envSession;
   const sync: Record<string, JcsValue> = {};
   if (input.sync.format !== undefined) sync["format"] = input.sync.format;
   if (input.sync.fields !== undefined) sync["fields"] = [...input.sync.fields];

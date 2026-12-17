@@ -1,4 +1,4 @@
-import type { CellManifest, Diagnostic } from "@capcli/protocol";
+import type { CellFixtureTurn, CellManifest, Diagnostic } from "@capcli/protocol";
 import ts from "typescript";
 import {
   checkCellAstPurityCore,
@@ -24,12 +24,13 @@ export function verifyCellAstAndCeilings(
   _filePath: string,
   sourceText: string,
   manifest: CellManifest,
+  fixtures: readonly CellFixtureTurn[],
   workerJsByteLength: number,
   maxIndexes: number,
 ): CellAstCheckResult {
   const complexities = computeHandlerComplexitiesCore(sourceText);
   const inferredRights = inferCellRightsCore(sourceText);
-  const ceilingDiags = enforceVerifyCeilingsCore(manifest, complexities, workerJsByteLength, maxIndexes);
+  const ceilingDiags = enforceVerifyCeilingsCore(manifest, fixtures, complexities, workerJsByteLength, maxIndexes);
   return { diagnostics: ceilingDiags, inferredRights };
 }
 

@@ -7,7 +7,7 @@ import {
   readActiveBundle,
   readAttentionSnapshot,
 } from "@capcli/engine";
-import { listPendingApplies, parseRegistryJson } from "@capcli/governance";
+import { listPendingApplies } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   type EngineStoreHandle,
@@ -17,11 +17,13 @@ import {
   type ViewEnvelope,
   createCapcliError,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
-import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
+import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
+import { resolveSessionIdCore } from "./flags.core";
 import { assertTokenCageCore, formatControlResultCore, utf8ByteLenCore } from "./format.core";
-import { readLatestBundleDirAdapter, readOptionalTextFileAdapter } from "./fs.adapter";
-import { registerShutdownHookAdapter, startDispatchIntervalAdapter, stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
+import { readLastJournalRowAdapter } from "./sqlite.adapter";
+import { readEnvMapAdapter, registerShutdownHookAdapter, startDispatchIntervalAdapter, stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { assertSafeIdentifierCore } from "./sync-cache.core";
 
@@ -62,63 +64,28 @@ function statusBlockingReasons(turnBudget: number, endpoint: string | undefined)
   return blockingReasons;
 }
 
-function statusAttentionTelemetry(
-  store: EngineStoreHandle,
-  ctx: SurfaceContext,
-  scopeKey: string,
-  activeBundleSha: string | null,
-  attention: boolean,
-  receipt: boolean,
-) {
-  const pending = attention ? listPendingApplies(store, "pending") : [];
-  const failures = attention
-    ? executeWorkspaceView(
-        store,
-        ctx.stateDir,
-        "primitive_failures",
-        scopeKey,
-        {},
-        getDefaultViewEntryCore("primitive_failures"),
-        undefined,
-        activeBundleSha,
-      ).items.length
-    : 0;
-  const lastTrace = receipt
-    ? (executeWorkspaceView(
-        store,
-        ctx.stateDir,
-        "diagnostic_trace",
-        scopeKey,
-        {},
-        getDefaultViewEntryCore("diagnostic_trace"),
-        undefined,
-        activeBundleSha,
-      ).items[0] ?? null)
-    : null;
-  return { pending, failures, lastTrace };
-}
-
 export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
   if (opts.watch && !ctx.isTty) throw createCapcliError("E_BANNED_FLAG", "--watch requires interactive TTY");
   const auth = resolveRequestPermit(store, ctx, opts);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
-  const { meta } = readActiveBundle(store);
-  if (opts.caps) {
-    const capsPayload = { caps: auth.rights.slice(0, 5) };
-    assertTokenCageCore("caps", utf8ByteLenCore(JSON.stringify(capsPayload)));
-    return { verb: "status", stateModified: false, data: capsPayload, nextCommand: "capcli status" };
+  const session = resolveSessionIdCore(opts.session, ctx.remoteMode ? {} : readEnvMapAdapter());
+  if (opts.caps || opts.attention) {
+    return runCapsProjection(store, ctx.stateDir, auth, scopeKey, { ...opts, session });
   }
-  const snapshot = opts.attention === true ? readAttentionSnapshot(store, scopeKey) : null;
+  if (opts.drift) {
+    return runDriftProjection(store, ctx.stateDir);
+  }
+  const { meta } = readActiveBundle(store);
+  const snapshot = readAttentionSnapshot(store, scopeKey);
+  const pending = listPendingApplies(store, "pending");
   const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
-  const telemetry = statusAttentionTelemetry(store, ctx, scopeKey, meta.active_bundle_sha, opts.attention === true, opts.receipt === true);
-  const latestStaged = opts.drift ? readLatestBundleDirAdapter(`${ctx.stateDir}/public/bundles`) : null;
-  const drifted = meta.active_bundle_sha === null || (latestStaged !== null && latestStaged !== meta.active_bundle_sha);
-  let nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli query overview";
-  if (opts.drift && drifted) nextCommand = "capcli verify && capcli apply";
+  const lastRow = opts.receipt === true ? readLastJournalRowAdapter(store.dbPath, scopeKey) : null;
+  const nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli status --caps";
   const buildView = () => ({
     principal: auth.principal,
     taint: auth.taint,
     scope_key: scopeKey,
+    ...(session !== undefined ? { session } : {}),
     isolation: detectStoreIsolation(store.dbPath),
     turn_budget: auth.turn_budget,
     tightest_constraint: `turn_budget: ${auth.turn_budget}`,
@@ -126,15 +93,13 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
     blocking_reasons: blockingReasons,
     active_bundle_sha: meta.active_bundle_sha,
     write_seq: meta.write_seq,
-    pending_applies: telemetry.pending.length,
-    approval_gates: snapshot?.awaitingApproval ?? 0,
-    quarantined: snapshot?.quarantined ?? 0,
-    dlq: snapshot?.dlq ?? 0,
-    ambiguous_io: snapshot?.ambiguousIo ?? 0,
-    attention_failures: telemetry.failures,
+    pending_applies: pending.length,
+    approval_gates: snapshot.awaitingApproval,
+    quarantined: snapshot.quarantined,
+    dlq: snapshot.dlq,
+    ambiguous_io: snapshot.ambiguousIo,
     ...(opts.sliceCell !== undefined ? { slice: opts.sliceCell } : {}),
-    ...(opts.drift ? { drift: drifted } : {}),
-    ...(telemetry.lastTrace !== null ? { receipt: telemetry.lastTrace } : {}),
+    ...(lastRow !== null ? { receipt: { turn_id: lastRow.turn_id, outcome: lastRow.outcome, error_code: lastRow.error_code } } : {}),
   });
   const buildResult = (): VerbResult => {
     const view = buildView();
@@ -163,45 +128,3 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   return buildResult();
 }
 
-export function runInspectMetadata(
-  store: EngineStoreHandle,
-  kind: "view" | "resource_meta" | "view_meta" | "pending_applies",
-  target: string,
-  registryJson: string | null,
-): VerbResult {
-  if (kind === "pending_applies") {
-    return {
-      verb: "inspect",
-      stateModified: false,
-      data: { pending_applies: canonicalizeJcs(assertStrictJcs(listPendingApplies(store))) },
-      nextCommand: "capcli status",
-    };
-  }
-  const registry = registryJson !== null ? parseRegistryJson(registryJson) : null;
-  if (kind === "resource_meta") {
-    const spec = registry?.resources[target];
-    if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${target}`);
-    return {
-      verb: "inspect",
-      stateModified: false,
-      data: { id: spec.id, operations: Object.keys(spec.operations), webhook: spec.webhook !== undefined },
-      nextCommand: "capcli status",
-    };
-  }
-  if (kind === "view_meta") {
-    const entry = registry?.views[target];
-    if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view ${target}`);
-    return {
-      verb: "inspect",
-      stateModified: false,
-      data: {
-        id: target,
-        key_col: entry.key_col,
-        ...(entry.key_cell !== undefined ? { key_cell: entry.key_cell } : {}),
-        fence_cols: entry.fence_cols,
-      },
-      nextCommand: "capcli status",
-    };
-  }
-  throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported inspect kind ${kind}`);
-}
