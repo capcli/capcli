@@ -1,7 +1,7 @@
 import { readActiveBundle } from "@capcli/engine";
-import { type CapcliTransportVerb, type JcsObject, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
+import type { CapcliTransportVerb, JcsObject, RegistryViewEntry } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
-import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
+import { type JsonObject, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
 import { parseToken } from "@dyffr/viewsig";
 import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
 import { assertJcsObjectCore, buildSyncViewOptionsCore, enforceHeadlessBudgetCore, extractFenceTargetKeyCore } from "./dyffr.core";
@@ -79,12 +79,32 @@ export async function checkEmitPreFlight(
   const { meta, bundle: activeBundle } = readActiveBundle(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
   const tok = parseToken(input.sync.ifState ?? "");
-  if (tok.viewId === undefined || tok.viewId.length === 0) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "--if-state token missing viewId");
+  if (tok.scope === null || tok.scope.length === 0) {
+    throw new ViewSigError("INVALID_TOKEN", "--if-state token missing scope");
   }
-  const viewEntry = resolveRegisteredViewEntry(activeBundle?.registry_json ?? null, tok.viewId);
-  const targetKey = extractFenceTargetKeyCore(target);
-  const crypto = buildSyncCryptoProvider(deps.syncDb);
-  await checkEmitIfState(tok, tok.viewId, viewEntry, principal, scopeKey, crypto, targetKey, viewEntry.fence_cols, String(meta.write_seq));
-  return { scopeKey };
+  const syncDb = openSyncCacheDb(deps.syncDb);
+  try {
+    const scopeMeta = syncDb.getScopeMeta(tok.scope);
+    if (scopeMeta === null) {
+      throw new ViewSigError("SCOPE_MISMATCH", `unknown scope ${tok.scope}`);
+    }
+    const viewEntry = resolveRegisteredViewEntry(activeBundle?.registry_json ?? null, scopeMeta.command);
+    const targetKey = extractFenceTargetKeyCore(target);
+    const crypto = buildSyncCryptoProvider(deps.syncDb);
+    await checkEmitIfState(
+      tok,
+      scopeMeta,
+      viewEntry,
+      principal,
+      scopeKey,
+      crypto,
+      targetKey,
+      viewEntry.fence_cols,
+      String(meta.write_seq),
+      syncDb,
+    );
+    return { scopeKey };
+  } finally {
+    syncDb.close();
+  }
 }

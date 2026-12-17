@@ -10,14 +10,14 @@ import type {
   ScaffoldTargetKind,
   Taint,
 } from "@capcli/protocol";
-import type { JsonValue, TransportFramePayload } from "@dyffr/contracts";
+import type { FramePayload, JsonObject } from "@dyffr/contracts";
 
 export interface VerbResult {
   readonly verb: CapcliVerb;
   readonly stateModified: boolean;
   readonly data: JcsObject;
   readonly entities?: readonly JcsObject[] | undefined;
-  readonly syncFrame?: TransportFramePayload | undefined;
+  readonly syncFrame?: FramePayload | undefined;
   readonly clientFiles?: Readonly<Record<string, string>> | undefined;
   readonly nextCommand: string;
 }
@@ -90,7 +90,7 @@ export interface ExtractedShellArgs {
   readonly headers: Readonly<Record<string, string>>;
   readonly verb: CapcliVerb;
   readonly positional: readonly string[];
-  readonly wireArgs: Readonly<Record<string, JsonValue | undefined>>;
+  readonly wireArgs: JsonObject;
   readonly format?: OutputFormat | undefined;
 }
 

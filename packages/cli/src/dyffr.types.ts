@@ -1,16 +1,20 @@
 import type { EngineStoreHandle, RegistryViewEntry, ViewPagination } from "@capcli/protocol";
-import type { CodecInstance, SyncViewOptions } from "@dyffr/codec";
-import type { CompiledEntityPolicy, EntityRecord, FramePayload, JsonObject, ProtocolVersion } from "@dyffr/contracts";
+import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
+import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
 
 export interface RawSyncDbHandle {
   readonly getRow: (scope: string, stateDigest: string) => { readonly record: CachedBaselineRecord; readonly entitiesJson: string } | null;
   readonly putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number) => void;
+  readonly getScopeMeta: (scopeOrPrefix: string) => string | null;
+  readonly putScopeMeta: (scope: string, metaJson: string) => void;
   readonly close: () => void;
 }
 
 export interface SyncDbHandle {
   readonly getBaseline: (scope: string, stateDigest: string) => CachedBaselineRecord | null;
   readonly putBaseline: (record: CachedBaselineRecord) => void;
+  readonly getScopeMeta: (scopeOrPrefix: string) => ScopeMetadata | null;
+  readonly putScopeMeta: (meta: ScopeMetadata) => void;
   readonly close: () => void;
 }
 
@@ -60,16 +64,16 @@ export interface SyncReadCycleInput {
   readonly params: JsonObject;
   readonly scopeKey: string;
   readonly principal: string;
-  readonly crypto: { readonly hmac: (value: string) => string };
+  readonly crypto: CryptoProvider;
   readonly syncDb: SyncDbHandle;
   readonly activeBundleSha: string;
-  readonly view: SyncViewOptions;
+  readonly view: ViewOptions;
   readonly sinceToken?: string | undefined;
   readonly haveToken?: string | undefined;
 }
 
 export interface SyncReadCycleResult {
-  readonly frame: FramePayload;
+  readonly frame: FrameResult;
   readonly baselinesPut: readonly CachedBaselineRecord[];
   readonly viewSha256: string;
   readonly pagination: ViewPagination;

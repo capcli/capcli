@@ -1,8 +1,21 @@
 import { type RegistryViewEntry, UnimplementedError, createCapcliError } from "@capcli/protocol";
-import type { EntityPolicyConfig, EntityRecord, JsonObject } from "@dyffr/contracts";
+import {
+  type AuthzIdentity,
+  type EntityPolicyConfig,
+  type EntityRecord,
+  type JsonObject,
+  type JsonValue,
+  type ScopeMetadata,
+  isJsonArray,
+  isJsonObject,
+  parseJsonValue,
+} from "@dyffr/contracts";
 
 export function buildSyncCacheDdlCore(): string {
-  return "CREATE TABLE IF NOT EXISTS baselines (scope TEXT NOT NULL, state_digest TEXT NOT NULL, cas TEXT NOT NULL, read_epoch INTEGER NOT NULL, bundle_sha TEXT NOT NULL, entities_json TEXT NOT NULL, PRIMARY KEY (scope, state_digest))";
+  return [
+    "CREATE TABLE IF NOT EXISTS baselines (scope TEXT NOT NULL, state_digest TEXT NOT NULL, cas TEXT NOT NULL, read_epoch INTEGER NOT NULL, bundle_sha TEXT NOT NULL, entities_json TEXT NOT NULL, PRIMARY KEY (scope, state_digest))",
+    "CREATE TABLE IF NOT EXISTS scope_meta (scope TEXT PRIMARY KEY, meta_json TEXT NOT NULL)",
+  ].join("; ");
 }
 
 export function buildMasterHmacInputCore(masterKey: string): string {
@@ -28,6 +41,7 @@ export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityP
     volatile: parts.volatile,
     secret: parts.secret,
     noise: parts.noise,
+    knownPaths: parts.knownPaths,
   };
 }
 
@@ -36,23 +50,30 @@ function partitionColumns(entry: RegistryViewEntry): {
   readonly volatile: readonly string[];
   readonly secret: readonly string[];
   readonly noise: readonly string[];
+  readonly knownPaths: readonly string[];
 } {
   const identity: string[] = [];
   const volatile: string[] = [];
   const secret: string[] = [];
   const noise: string[] = [];
+  const knownPaths: string[] = [];
   for (const col of entry.columns) {
+    knownPaths.push(col.name);
     const fieldClass = col.field_class;
     if (fieldClass === "identity") identity.push(col.name);
     if (fieldClass === "volatile") volatile.push(col.name);
     if (fieldClass === "secret") secret.push(col.name);
     if (fieldClass === "noise") noise.push(col.name);
   }
-  return { identity, volatile, secret, noise };
+  return { identity, volatile, secret, noise, knownPaths };
 }
 
-export function buildAuthzIdentityCore(principal: string, scopeKey: string): { readonly principal: string; readonly scope: string } {
+export function buildAuthzIdentityCore(principal: string, scopeKey: string): AuthzIdentity {
   return { principal, scope: scopeKey };
+}
+
+export function buildAuthzIdentityKeyCore(principal: string, scopeKey: string): string {
+  return `${principal}:${scopeKey}`;
 }
 
 export function buildQueryFiltersCore(viewId: string, scopeKey: string, params: JsonObject = {}): JsonObject {
@@ -68,4 +89,45 @@ export function mergeFenceFieldsCore(fields: readonly string[] | undefined, fenc
 
 export function buildWriteScopeFiltersCore(scopeKey: string, targetKey: string): Readonly<Record<string, string>> {
   return targetKey.length > 0 ? { scope_key: scopeKey, target_key: targetKey } : { scope_key: scopeKey };
+}
+
+function parseKnownFieldsCore(raw: JsonValue | undefined): Readonly<Record<string, readonly string[]>> | undefined {
+  if (raw === undefined || !isJsonObject(raw)) return undefined;
+  const out: Record<string, readonly string[]> = {};
+  for (const [digest, list] of Object.entries(raw)) {
+    if (isJsonArray(list)) out[digest] = list.filter((item): item is string => typeof item === "string");
+  }
+  return out;
+}
+
+export function parseScopeMetadataCore(raw: string | null): ScopeMetadata | null {
+  if (raw === null) return null;
+  const parsed = parseJsonValue(raw);
+  if (parsed === null || !isJsonObject(parsed)) return null;
+  const scope = parsed["scope"];
+  const command = parsed["command"];
+  const authz = parsed["authz_identity"];
+  const schemaHash = parsed["schema_hash"];
+  if (typeof scope !== "string" || typeof command !== "string" || typeof authz !== "string" || typeof schemaHash !== "string") {
+    return null;
+  }
+  const knownFields = parseKnownFieldsCore(parsed["known_fields"]);
+  const issuedViews = parseKnownFieldsCore(parsed["issued_views"]);
+  return {
+    scope,
+    command,
+    canonical_filters: parsed["canonical_filters"] ?? null,
+    authz_identity: authz,
+    schema_hash: schemaHash,
+    ...(knownFields !== undefined ? { known_fields: knownFields } : {}),
+    ...(issuedViews !== undefined ? { issued_views: issuedViews } : {}),
+  };
+}
+
+export function mergeKnownFieldsCore(
+  existing: Readonly<Record<string, readonly string[]>> | undefined,
+  fieldsEntry: readonly [string, readonly string[]] | undefined,
+): Readonly<Record<string, readonly string[]>> | undefined {
+  if (fieldsEntry === undefined) return existing;
+  return { ...(existing ?? {}), [fieldsEntry[0]]: fieldsEntry[1] };
 }

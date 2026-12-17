@@ -1,5 +1,5 @@
 import { CapcliDomainError, type ExitCode } from "@capcli/protocol";
-import { serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
+import { type ServeCliOptions, serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
 import { type TransportApp, type TransportErrorPayload, ViewSigError } from "@dyffr/contracts";
 import { type McpHttpServerHandle, type ServeMcpOptions, serveMcp } from "@dyffr/mcp";
 import type { CaughtFailure } from "./surface.types";
@@ -60,15 +60,7 @@ export function writeStderrPayloadAdapter(payload: TransportErrorPayload): void 
   writeStderrError(payload);
 }
 
-export function serveDyffrCliAdapter(
-  app: TransportApp,
-  opts: {
-    readonly argv: readonly string[];
-    readonly isTty: boolean;
-    readonly authHeader?: string | undefined;
-    readonly headers?: Readonly<Record<string, string>> | undefined;
-  },
-): Promise<ExitCode> {
+export function serveDyffrCliAdapter(app: TransportApp, opts: ServeCliOptions): Promise<ExitCode> {
   return serveCli(app, opts);
 }
 

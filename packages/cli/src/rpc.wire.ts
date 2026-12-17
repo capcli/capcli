@@ -1,15 +1,15 @@
 import { FROZEN_LIMITS, type JcsObject, type JcsValue, type SourceArchive, UnimplementedError, createCapcliError } from "@capcli/protocol";
 import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import type {
-  FrameKind,
+  ExitCode,
+  FramePayload,
   JsonObject,
   TransportApp,
   TransportErrorPayload,
-  TransportExitCode,
-  TransportFramePayload,
+  TransportFrameKind,
   TransportInvocationInput,
-  TransportInvocationOutcome,
   TransportInvocationResult,
+  TransportOutcome,
 } from "@dyffr/contracts";
 import { decodeBase64Core, encodeBase64Core } from "./archive.core";
 import { collectWorktreeArchive, resolveClientPayloadInput } from "./archive.wire";
@@ -64,23 +64,16 @@ export async function invokeRpcControlVerb(
   return { state_modified: record["state_modified"] === true, data: record["data"] ?? {} };
 }
 
-function isTransportOutcome(value: JcsValue | undefined): value is TransportInvocationOutcome {
-  return (
-    value === "OK" ||
-    value === "CONFLICT" ||
-    value === "GATE_TIMEOUT" ||
-    value === "AMBIGUOUS_COMMIT" ||
-    value === "NEEDS_INPUT" ||
-    value === "ERROR"
-  );
+function isTransportOutcome(value: JcsValue | undefined): value is TransportOutcome {
+  return value === "OK" || value === "CONFLICT" || value === "GATE_TIMEOUT" || value === "AMBIGUOUS_COMMIT" || value === "ERROR";
 }
 
-function isTransportExitCode(value: JcsValue | undefined): value is TransportExitCode {
+function isTransportExitCode(value: JcsValue | undefined): value is ExitCode {
   return value === 0 || value === 1 || value === 4 || value === 5 || value === 6;
 }
 
-function isFrameKind(value: JcsValue | undefined): value is FrameKind {
-  return value === "plan" || value === "unchanged" || value === "delta" || value === "snapshot";
+function isFrameKind(value: JcsValue | undefined): value is TransportFrameKind {
+  return value === "plan" || value === "unchanged" || value === "delta" || value === "snapshot" || value === "ambiguous";
 }
 
 function toTransportError(val: JcsValue | null): TransportErrorPayload | undefined {
@@ -93,7 +86,7 @@ function toTransportError(val: JcsValue | null): TransportErrorPayload | undefin
   };
 }
 
-function toTransportFrame(frameRaw: JcsValue | null): TransportFramePayload | undefined {
+function toTransportFrame(frameRaw: JcsValue | null): FramePayload | undefined {
   if (!isJcsObject(frameRaw)) return undefined;
   return {
     kind: isFrameKind(frameRaw["kind"]) ? frameRaw["kind"] : "snapshot",
@@ -213,7 +206,7 @@ async function buildTransportRpcLine(
         args,
         headers: { ...(input.headers ?? {}) },
         sync: { ...input.sync },
-        traceId: input.traceId ?? "",
+        traceId: input.traceId,
         authHeader: input.authHeader ?? permitToken ?? null,
       },
     }),

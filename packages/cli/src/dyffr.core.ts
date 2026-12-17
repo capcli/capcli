@@ -1,6 +1,6 @@
 import { EXIT_CODES, FROZEN_LIMITS, type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
-import type { SyncViewOptions } from "@dyffr/codec";
+import type { ViewOptions } from "@dyffr/codec";
 import type {
   AxisFlags,
   TransportCapabilities,
@@ -27,7 +27,7 @@ export function enforceHeadlessBudgetCore(budget: number | undefined, isTty: boo
   return Math.min(budget ?? TOKEN_CAGE.L3_LEAF_TOKENS, TOKEN_CAGE.L3_LEAF_TOKENS);
 }
 
-export function buildSyncViewOptionsCore(sync: AxisFlags): SyncViewOptions {
+export function buildSyncViewOptionsCore(sync: AxisFlags): ViewOptions {
   return { format: sync.format, repairPrefix: sync.repair, fields: sync.fields, budget: sync.budget, after: sync.after };
 }
 
@@ -69,7 +69,7 @@ const failFrame = (text: string, err: TransportErrorPayload) => ({
 
 export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
   if (failure.kind === "viewsig") {
-    const error = buildErr(failure.code, failure.message, traceId, true);
+    const error = buildErr(failure.code, failure.message, traceId, failure.code === "CAS_CONFLICT");
     return {
       outcome: "CONFLICT",
       exitCode: EXIT_CODES.CONFLICT,
@@ -100,7 +100,7 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
       frame,
     };
   if (failure.exitCode === EXIT_CODES.PARKED) {
-    const outcome = failure.diagnostic.code === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "NEEDS_INPUT";
+    const outcome = failure.diagnostic.code === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "ERROR";
     return { outcome, exitCode: EXIT_CODES.PARKED, error: err, frame };
   }
   return { outcome: "ERROR", exitCode: EXIT_CODES.ERROR, error: err, frame };
@@ -111,7 +111,7 @@ export function buildTransportOkResultCore(result: VerbResult, renderedText: str
     return {
       outcome: "OK",
       exitCode: EXIT_CODES.OK,
-      frame: { kind: result.syncFrame.kind, token: result.syncFrame.token, text: result.syncFrame.text, json: result.syncFrame.json },
+      frame: result.syncFrame,
       renderEntities: result.entities,
     };
   }

@@ -9,7 +9,7 @@ import {
   type Principal,
   createCapcliError,
 } from "@capcli/protocol";
-import type { JsonSchemaObject, JsonValue, TransportCommandSpec } from "@dyffr/contracts";
+import type { JsonObject, JsonSchemaObject, JsonSchemaProperty, JsonValue, TransportCommandSpec } from "@dyffr/contracts";
 import type { ExtractedShellArgs } from "./surface.types";
 
 const DYFFR_VALUE_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
@@ -17,7 +17,7 @@ const DYFFR_VALUE_FLAGS: readonly string[] = ["--since", "--have", "--repair", "
 interface ShellAcc {
   readonly passthrough: readonly string[];
   readonly positional: readonly string[];
-  readonly wireArgs: Readonly<Record<string, JsonValue | undefined>>;
+  readonly wireArgs: JsonObject;
   readonly format: OutputFormat | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly permitToken: string | undefined;
@@ -32,21 +32,22 @@ function schemaTypeOf(kind: CliFlagSpec["kind"]): string {
   return "string";
 }
 
-function toPropSchema(spec: CliFlagSpec): JsonSchemaObject {
+function toPropSchema(spec: CliFlagSpec): JsonSchemaProperty {
   return {
     type: schemaTypeOf(spec.kind),
     description: spec.description,
+    ...(spec.kind === "string_list" ? { items: { type: "string" } } : {}),
     ...(spec.enumValues !== undefined ? { enum: spec.enumValues } : {}),
   };
 }
 
 export function buildTransportCommandsCore(): readonly TransportCommandSpec[] {
-  const universalProps: Record<string, JsonSchemaObject> = {};
+  const universalProps: Record<string, JsonSchemaProperty> = {};
   for (const spec of CLI_FLAG_SPECS) {
     if (spec.verbs === "universal") universalProps[spec.wireKey] = toPropSchema(spec);
   }
   return CLI_COMMAND_SPECS.filter((c) => c.kind === "query" || c.kind === "mutate").map((cmd) => {
-    const props: Record<string, JsonSchemaObject> = { ...universalProps };
+    const props: Record<string, JsonSchemaProperty> = { ...universalProps };
     for (const k of cmd.positionalKeys) props[k] = { type: "string", description: `${cmd.verb} ${k}` };
     for (const f of CLI_FLAG_SPECS) {
       if (f.verbs !== "universal" && f.verbs.includes(cmd.verb)) {
@@ -130,7 +131,7 @@ export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedSh
   const cmdSpec = resolveCommandSpec(argv[0]);
   const acc = foldTokens(argv, cmdSpec.verb, EMPTY_ACC);
   const positional = normalizeSubcommandPositionals(cmdSpec.verb, acc.positional);
-  const wireArgs: Record<string, JsonValue | undefined> = { ...acc.wireArgs };
+  const wireArgs: Record<string, JsonValue> = { ...acc.wireArgs };
   for (const [posIdx, value] of positional.entries()) {
     const posKey = cmdSpec.positionalKeys[posIdx];
     if (posKey !== undefined && wireArgs[posKey] === undefined) wireArgs[posKey] = value;

@@ -20,34 +20,16 @@
         "@capcli/governance": "workspace:*",
         "@capcli/protocol": "workspace:*",
         "@capcli/sdk": "workspace:*",
-        "@dyffr/cli": "1.0.0",
-        "@dyffr/codec": "1.0.0",
-        "@dyffr/contracts": "1.0.0",
-        "@dyffr/mcp": "1.0.0",
-        "@dyffr/merkle": "1.0.0",
-        "@dyffr/viewsig": "1.0.0",
-      },
-    },
-    "packages/codec": {
-      "name": "@dyffr/codec",
-      "version": "1.0.0",
-      "dependencies": {
-        "@dyffr/contracts": "1.0.0",
+        "@dyffr/cli": "^1.0.0",
+        "@dyffr/codec": "^1.0.0",
+        "@dyffr/contracts": "^1.0.0",
+        "@dyffr/mcp": "^1.0.0",
+        "@dyffr/merkle": "^1.0.0",
+        "@dyffr/viewsig": "^1.0.0",
       },
     },
     "packages/contracts": {
       "name": "@capcli/contracts",
-      "version": "1.0.0",
-    },
-    "packages/dyffr-cli": {
-      "name": "@dyffr/cli",
-      "version": "1.0.0",
-      "dependencies": {
-        "@dyffr/contracts": "1.0.0",
-      },
-    },
-    "packages/dyffr-contracts": {
-      "name": "@dyffr/contracts",
       "version": "1.0.0",
     },
     "packages/engine": {
@@ -68,21 +50,6 @@
         "typescript": "^5.7.0",
       },
     },
-    "packages/mcp": {
-      "name": "@dyffr/mcp",
-      "version": "1.0.0",
-      "dependencies": {
-        "@capcli/protocol": "1.0.0",
-        "@dyffr/contracts": "1.0.0",
-      },
-    },
-    "packages/merkle": {
-      "name": "@dyffr/merkle",
-      "version": "1.0.0",
-      "dependencies": {
-        "@dyffr/contracts": "1.0.0",
-      },
-    },
     "packages/protocol": {
       "name": "@capcli/protocol",
       "version": "1.0.0",
@@ -93,13 +60,6 @@
       "dependencies": {
         "@capcli/contracts": "workspace:*",
         "@capcli/protocol": "workspace:*",
-      },
-    },
-    "packages/viewsig": {
-      "name": "@dyffr/viewsig",
-      "version": "1.0.0",
-      "dependencies": {
-        "@dyffr/contracts": "1.0.0",
       },
     },
   },
@@ -144,17 +104,17 @@
 
     "@colors/colors": ["@colors/colors@1.5.0", "", {}, "sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ=="],
 
-    "@dyffr/cli": ["@dyffr/cli@workspace:packages/dyffr-cli"],
+    "@dyffr/cli": ["@dyffr/cli@1.0.0", "", { "dependencies": { "@dyffr/contracts": "1.0.0" } }, "sha512-GOrYIfPe1TEpjn6k73yMhh8RU5QBZhwT1DvG5qBFgYxvD+3rDKbavmcf0s0r+vGgfSWn6AAZMV1j5dqWY/jGFA=="],
 
-    "@dyffr/codec": ["@dyffr/codec@workspace:packages/codec"],
+    "@dyffr/codec": ["@dyffr/codec@1.0.0", "", { "dependencies": { "@dyffr/contracts": "1.0.0", "@dyffr/viewsig": "1.0.0" } }, "sha512-zDICuBLWS1dK67CXbmOniZrM6mSQy/QYRLEdU9N0U12mT9QpYA3moFeSNtqTIQuxn/5rQcnLSyVWgoqnyZjUZg=="],
 
-    "@dyffr/contracts": ["@dyffr/contracts@workspace:packages/dyffr-contracts"],
+    "@dyffr/contracts": ["@dyffr/contracts@1.0.0", "", {}, "sha512-lYJF3TnmwVWsEfnuD/ODAx7FPecaU565iolmJorpaHzFqvjxkgMIXeoZwz1zs2H7/C/tHuRextWEIl34SHs2ww=="],
 
-    "@dyffr/mcp": ["@dyffr/mcp@workspace:packages/mcp"],
+    "@dyffr/mcp": ["@dyffr/mcp@1.0.0", "", { "dependencies": { "@dyffr/contracts": "1.0.0" } }, "sha512-j4s9F/SwEs6ITLwf4GFBhPH5I/jIkSqP4xP6BvCSMdPUvaRZLP//I5jlRzuafZaP+fjxabTPWqEbwrouu+3JwA=="],
 
-    "@dyffr/merkle": ["@dyffr/merkle@workspace:packages/merkle"],
+    "@dyffr/merkle": ["@dyffr/merkle@1.0.0", "", { "dependencies": { "@dyffr/codec": "1.0.0", "@dyffr/contracts": "1.0.0" } }, "sha512-//5dq2dT1KvlAB+j7TrwuLaS/No6IegdwWyWB3tUDJ+X8FT2LMM/4VpKx2I8xfuf4VRxxGo1NNJQNFfB5Kmjdw=="],
 
-    "@dyffr/viewsig": ["@dyffr/viewsig@workspace:packages/viewsig"],
+    "@dyffr/viewsig": ["@dyffr/viewsig@1.0.0", "", { "dependencies": { "@dyffr/contracts": "1.0.0" } }, "sha512-bCgJrV3/t+97matnZLZHsenTGH5npMLkifPF3CBEmWF7WcB/Q/1l1seKQYYVB1Qin8t9ultoLSZ3bS+zi9Pw7g=="],
 
     "@emnapi/core": ["@emnapi/core@2.0.0-beta.3", "", { "dependencies": { "@emnapi/wasi-threads": "2.2.0", "tslib": "^2.4.0" } }, "sha512-KA+gOBtbifRATmUa/Gpf5C2B2EJ0r4brHUT3XSgACeHREcuiObXH56xd+B3fFsEFbUT04VBEe6MuZiCtMp0tQg=="],
 

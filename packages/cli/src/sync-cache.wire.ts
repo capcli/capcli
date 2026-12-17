@@ -1,15 +1,12 @@
 import type { RegistryViewEntry } from "@capcli/protocol";
-import { hmacSha256Hex } from "@capcli/sdk";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
-import { type SyncViewOptions, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
+import { hmacSha256Hex, isJcsObject, parseJcs } from "@capcli/sdk";
+import { type FramePrevInput, type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
 import {
   type CryptoProvider,
-  type EntityRecord,
   type FieldsRegistry,
-  type FramePayload,
   type JsonObject,
   type ParsedToken,
-  type ViewSig,
+  type ScopeMetadata,
   ViewSigError,
 } from "@dyffr/contracts";
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
@@ -22,24 +19,19 @@ import type {
   SyncReadCycleResult,
   SyncScopeMeta,
 } from "./dyffr.types";
-
-interface FramePrev {
-  readonly state: string;
-  readonly cas: string;
-  readonly entities: readonly EntityRecord[];
-  readonly viewSig: ViewSig | null;
-  readonly fieldsRegistry: FieldsRegistry;
-}
 import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter, sha256TextAdapter } from "./sqlite.adapter";
 import { readEnvVarAdapter } from "./stdio.adapter";
 import {
   buildAuthzIdentityCore,
+  buildAuthzIdentityKeyCore,
   buildMasterHmacInputCore,
   buildQueryFiltersCore,
   buildSyncCacheDdlCore,
   buildWriteScopeFiltersCore,
   compileEntityPolicyConfigCore,
   mergeFenceFieldsCore,
+  mergeKnownFieldsCore,
+  parseScopeMetadataCore,
 } from "./sync-cache.core";
 import { executeWorkspaceView } from "./views.wire";
 
@@ -54,6 +46,8 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
       return { ...row.record, entities };
     },
     putBaseline: (record: CachedBaselineRecord): void => raw.putRow(record, JSON.stringify(record.entities), config.maxBaselinesPerScope),
+    getScopeMeta: (scopeOrPrefix: string): ScopeMetadata | null => parseScopeMetadataCore(raw.getScopeMeta(scopeOrPrefix)),
+    putScopeMeta: (meta: ScopeMetadata): void => raw.putScopeMeta(meta.scope, JSON.stringify(meta)),
     close: () => raw.close(),
   };
 }
@@ -64,7 +58,7 @@ export function buildSyncCryptoProvider(config: SurfaceSyncDbConfig): CryptoProv
     masterKey !== undefined && masterKey.length > 0
       ? sha256TextAdapter(buildMasterHmacInputCore(masterKey))
       : loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
-  return { algorithm: "hmac-sha256", hmac: (value: string): string => hmacSha256Hex(key, value) };
+  return { hmac: (value: string): string => hmacSha256Hex(key, value) };
 }
 
 function buildSyncScopeMeta(
@@ -76,7 +70,7 @@ function buildSyncScopeMeta(
   crypto: CryptoProvider,
 ): SyncScopeMeta {
   const policyConfig = compileEntityPolicyConfigCore(entry);
-  const policy = bindEntityPolicy(viewId, policyConfig);
+  const policy = bindEntityPolicy(viewId, policyConfig, policyConfig.knownPaths);
   const codec = createCodec(policy, { crypto });
   const authz = buildAuthzIdentityCore(principal, scopeKey);
   const filters = buildQueryFiltersCore(viewId, scopeKey, params);
@@ -88,13 +82,24 @@ function isStaleBaseline(record: CachedBaselineRecord, readEpoch: number, active
   return record.readEpoch !== readEpoch || record.bundleSha !== activeBundleSha;
 }
 
-async function checkSinceScope(since: ParsedToken | null, scope: string, principal: string): Promise<void> {
+async function checkSinceScope(
+  since: ParsedToken | null,
+  scope: string,
+  viewId: string,
+  principal: string,
+  scopeKey: string,
+  params: JsonObject,
+  schemaHash: string,
+  syncDb: SyncDbHandle,
+): Promise<void> {
   if (since === null) return;
   await assertScopeCompatible({
     tokenScope: since.scope,
     defaultReadScope: scope,
-    expectedWriteScopeFilters: {},
-    expectedAuthzIdentity: principal,
+    expectedWriteScopeFilters: buildQueryFiltersCore(viewId, scopeKey, params),
+    expectedAuthzIdentity: buildAuthzIdentityKeyCore(principal, scopeKey),
+    expectedSchemaHash: schemaHash,
+    resolveScopeMeta: (s) => syncDb.getScopeMeta(s),
   });
 }
 
@@ -103,10 +108,11 @@ function tryUnchangedFrame(
   since: ParsedToken | null,
   currState: string,
   currCas: string,
-  view: SyncViewOptions,
-): FramePayload | null {
+  view: ViewOptions,
+  hasAttestation: boolean,
+): FrameResult | null {
   if (since === null) return null;
-  return meta.codec.tryFrameUnchanged({ scope: meta.scope, since, currState, currCas, view });
+  return meta.codec.tryFrameUnchanged({ scope: meta.scope, since, currState, currCas, view, hasAttestation });
 }
 
 function checkHaveAttestation(haveToken: string | undefined, entities: readonly JsonObject[], keyCol: string): boolean {
@@ -121,14 +127,20 @@ function buildPrevInput(
   prevUsable: boolean,
   prevRecord: CachedBaselineRecord | null,
   registry: FieldsRegistry,
-): FramePrev | null {
+): FramePrevInput | null {
   if (since === null || !prevUsable || prevRecord === null) return null;
   return { state: since.state, cas: since.cas, entities: prevRecord.entities, viewSig: since.viewSig, fieldsRegistry: registry };
 }
 
 export async function runSyncReadCycle(input: SyncReadCycleInput, entry: RegistryViewEntry): Promise<SyncReadCycleResult> {
   const meta = buildSyncScopeMeta(entry, input.viewId, input.principal, input.scopeKey, input.params, input.crypto);
-  const viewOpts: SyncViewOptions = { ...input.view, fields: mergeFenceFieldsCore(input.view.fields, entry.fence_cols) };
+  const existingScopeMeta = input.syncDb.getScopeMeta(meta.scope);
+  const registry = createFieldsRegistry(existingScopeMeta?.known_fields);
+  const viewOpts: ViewOptions = {
+    ...input.view,
+    fields: mergeFenceFieldsCore(input.view.fields, entry.fence_cols),
+    fieldsRegistry: registry,
+  };
   const snapshot = executeWorkspaceView(
     input.store,
     input.stateDir,
@@ -141,10 +153,10 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
   );
   const currState = meta.codec.hashState(1, snapshot.items);
   const cas = String(snapshot.readEpoch);
-  const registry = createFieldsRegistry();
   const since = input.sinceToken !== undefined ? parseToken(input.sinceToken) : null;
-  await checkSinceScope(since, meta.scope, input.principal);
-  const unchanged = tryUnchangedFrame(meta, since, currState, cas, viewOpts);
+  await checkSinceScope(since, meta.scope, input.viewId, input.principal, input.scopeKey, input.params, meta.codec.schemaHash, input.syncDb);
+  const hasAttestation = input.haveToken !== undefined;
+  const unchanged = tryUnchangedFrame(meta, since, currState, cas, viewOpts, hasAttestation);
   if (unchanged !== null)
     return { frame: unchanged, baselinesPut: [], viewSha256: snapshot.envelope.view_sha256, pagination: snapshot.envelope.pagination };
   const haveVerified = checkHaveAttestation(input.haveToken, snapshot.items, entry.key_col);
@@ -155,8 +167,17 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     prev: buildPrevInput(since, prevUsable, prevRecord, registry),
     curr: { state: currState, cas, entities: snapshot.items },
     view: viewOpts,
-    forceSnapshot: !haveVerified,
-    hasAttestation: haveVerified,
+    forceSnapshot: hasAttestation && !haveVerified,
+    hasAttestation: hasAttestation && haveVerified,
+  });
+  const knownFields = mergeKnownFieldsCore(existingScopeMeta?.known_fields, frame.fieldsEntry);
+  input.syncDb.putScopeMeta({
+    scope: meta.scope,
+    command: input.viewId,
+    canonical_filters: buildQueryFiltersCore(input.viewId, input.scopeKey, input.params),
+    authz_identity: buildAuthzIdentityKeyCore(input.principal, input.scopeKey),
+    schema_hash: meta.codec.schemaHash,
+    ...(knownFields !== undefined ? { known_fields: knownFields } : {}),
   });
   const record: CachedBaselineRecord = {
     scope: meta.scope,
@@ -170,9 +191,22 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
   return { frame, baselinesPut: [record], viewSha256: snapshot.envelope.view_sha256, pagination: snapshot.envelope.pagination };
 }
 
+function resolveWindowVisible(
+  meta: SyncScopeMeta,
+  tok: ParsedToken,
+  targetKey: string,
+  fieldsRegistry: FieldsRegistry,
+  syncDb: SyncDbHandle,
+): boolean | undefined {
+  if (tok.viewSig === null || (tok.viewSig.afterKey === undefined && tok.viewSig.cutKey === undefined)) return undefined;
+  const baseline = syncDb.getBaseline(meta.scope, tok.state);
+  if (baseline === null) return false;
+  return meta.codec.checkWindow({ entities: baseline.entities, viewSig: tok.viewSig, fieldsRegistry, targetKey }) === "in";
+}
+
 export async function checkEmitIfState(
   tok: ParsedToken,
-  viewId: string,
+  scopeMeta: ScopeMetadata,
   entry: RegistryViewEntry,
   principal: string,
   scopeKey: string,
@@ -180,17 +214,22 @@ export async function checkEmitIfState(
   targetKey: string,
   requiredFields: readonly string[],
   currentCas: string,
+  syncDb: SyncDbHandle,
 ): Promise<void> {
-  const meta = buildSyncScopeMeta(entry, viewId, principal, scopeKey, {}, crypto);
+  const meta = buildSyncScopeMeta(entry, scopeMeta.command, principal, scopeKey, {}, crypto);
   await assertScopeCompatible({
     tokenScope: tok.scope,
     defaultReadScope: meta.scope,
     expectedWriteScopeFilters: buildWriteScopeFiltersCore(scopeKey, targetKey),
-    expectedAuthzIdentity: principal,
+    expectedAuthzIdentity: buildAuthzIdentityKeyCore(principal, scopeKey),
+    expectedSchemaHash: meta.codec.schemaHash,
+    resolveScopeMeta: (s) => syncDb.getScopeMeta(s),
   });
   if (tok.cas !== currentCas)
     throw viewSigFailure("CAS_CONFLICT", `cas ${currentCas} drifted from expected ${tok.cas}`, tok.cas, currentCas);
-  assertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields });
+  const fieldsRegistry = createFieldsRegistry(scopeMeta.known_fields);
+  const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, syncDb);
+  assertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
 }
 function viewSigFailure(code: "SCOPE_MISMATCH" | "CAS_CONFLICT", message: string, expected?: string, actual?: string): ViewSigError {
   return new ViewSigError(code, message, { details: { expected, actual } });
