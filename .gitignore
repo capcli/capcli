@@ -8,3 +8,4 @@ packages/*/assets/
 *.tsbuildinfo
 *.tmp.*
 .DS_Store
+repomix.md
