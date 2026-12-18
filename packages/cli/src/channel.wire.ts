@@ -84,10 +84,10 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
     const endpoint = await resolveActiveEndpoint(ctx, envName);
     const mcpAddr = typeof shell.wireArgs["mcp_addr"] === "string" ? shell.wireArgs["mcp_addr"] : undefined;
-    if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
     if (LIFECYCLE_VERBS.some((v) => v === shell.verb)) {
       return await runLifecycleCli(shell, { ...ctx, endpoint, permitToken }, effectiveTty);
     }
+    if (shell.verb === "mcp" && endpoint !== undefined) return await runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
     if (endpoint !== undefined) {
       const remoteApp = createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir);
       return await serveDyffrCliAdapter(remoteApp, {
@@ -97,7 +97,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
         headers: effectiveHeaders,
       });
     }
-    if (detectStoreIsolation(ctx.storePath) === "host-confined" && shell.verb !== "verify") {
+    if (endpoint === undefined && detectStoreIsolation(ctx.storePath) === "host-confined" && shell.verb !== "verify") {
       throw createCapcliError(
         "E_NEEDS_INPUT",
         "daemon offline in host-confined mode; connect via CAPCLI_ENDPOINT or start capcli up",
@@ -107,6 +107,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
         "capcli up",
       );
     }
+    if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
     const store = openEngineStore(ctx.storePath);
     try {
       const deps = buildTransportDeps(store, { ...ctx, endpoint, permitToken }, effectiveHeaders, effectiveTty);

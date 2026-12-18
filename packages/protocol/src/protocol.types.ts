@@ -170,7 +170,7 @@ export type CapcliTransportVerb = "status" | "inspect" | "query" | "emit" | "ver
 
 export type CapcliVerb = CapcliLifecycleVerb | CapcliTransportVerb | "mcp";
 
-export type DefaultViewId = "subsequences";
+export type DefaultViewId = "subsequences" | "inbox" | "dlq" | "quarantined" | "ambiguous" | "pending_applies" | "cell_state" | "turns";
 
 export type ScaffoldTargetKind = "cell" | "scenario" | "fixture" | "mock";
 

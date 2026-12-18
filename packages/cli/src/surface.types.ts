@@ -357,7 +357,6 @@ export type InspectTargetResolution =
   | { readonly kind: "session"; readonly sessionId: string }
   | { readonly kind: "resource_meta"; readonly resourceId: string }
   | { readonly kind: "view_meta"; readonly viewId: string }
-  | { readonly kind: "pending_applies" }
   | { readonly kind: "view"; readonly viewId: string; readonly params: JcsObject };
 
 export type { JournalRow };

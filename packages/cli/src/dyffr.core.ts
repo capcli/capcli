@@ -23,18 +23,23 @@ import type { CaughtFailure, VerbResult } from "./surface.types";
 
 export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
 
-export function buildSyncDbConfigCore(workspaceDir: string, stateDir: string): SurfaceSyncDbConfig {
+export function buildSyncDbConfigCore(stateDir: string): SurfaceSyncDbConfig {
   return {
-    dbPath: `${workspaceDir}/.capcli/worktree/surface_sync.db`,
+    dbPath: `${stateDir}/private/surface_sync.db`,
     hmacKeyPath: `${stateDir}/private/keys/dyffr_hmac.key`,
     protocolVer: FROZEN_LIMITS.PROTOCOL_VERSION,
     maxBaselinesPerScope: FROZEN_LIMITS.MAX_SYNC_BASELINES,
   };
 }
 
-export function enforceHeadlessBudgetCore(budget: number | undefined, isTty: boolean, hasOut: boolean): number | undefined {
+export function enforceHeadlessBudgetCore(
+  budget: number | undefined,
+  isTty: boolean,
+  hasOut: boolean,
+  maxDefault: number = TOKEN_CAGE.L3_LEAF_TOKENS,
+): number | undefined {
   if (isTty || hasOut) return budget;
-  return Math.min(budget ?? TOKEN_CAGE.L3_LEAF_TOKENS, TOKEN_CAGE.L3_LEAF_TOKENS);
+  return Math.min(budget ?? maxDefault, maxDefault);
 }
 
 export function buildSyncViewOptionsCore(sync: AxisFlags): ViewOptions {
@@ -45,16 +50,62 @@ export function resolveStateDirCore(envStateDir: string | undefined, workspaceDi
   return envStateDir !== undefined && envStateDir.length > 0 ? envStateDir : `${workspaceDir}/.capcli`;
 }
 
+function resolvePayloadPath(payload: JcsObject, pathExpr: string): string | undefined {
+  const clean = pathExpr.startsWith("$.") ? pathExpr.slice(2) : pathExpr;
+  let cur: JcsValue = payload;
+  for (const seg of clean.split(".")) {
+    if (!isJcsObject(cur)) return undefined;
+    const next: JcsValue | undefined = cur[seg];
+    if (next === undefined) return undefined;
+    cur = next;
+  }
+  return typeof cur === "string" && cur.length > 0 ? cur : undefined;
+}
+
+function resolveCellRefKey(cellObj: JcsObject, keyCell: string, payload: JcsObject): string | undefined {
+  const refs = cellObj["refs"];
+  if (!Array.isArray(refs)) return undefined;
+  for (const item of refs) {
+    if (isJcsObject(item) && item["target_cell"] === keyCell && typeof item["path"] === "string") {
+      const hit = resolvePayloadPath(payload, item["path"]);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+
+function resolvePartitionField(cellObj: JcsObject, payload: JcsObject): string | undefined {
+  const conc = cellObj["concurrency"];
+  if (typeof conc !== "string") return undefined;
+  const match = /^partitioned(?::|\s+(?:by\s+)?|\()([a-zA-Z0-9_]+)\)?$/.exec(conc);
+  const col = match?.[1];
+  const val = col !== undefined ? payload[col] : undefined;
+  return typeof val === "string" && val.length > 0 ? val : undefined;
+}
+
 export function extractFenceTargetKeyCore(
   target: string,
-  _payload: JcsObject,
-  _viewEntry: RegistryViewEntry,
-  _parsedRegistry: JcsObject | null,
+  payload: JcsObject,
+  viewEntry: RegistryViewEntry,
+  parsedRegistry: JcsObject | null,
 ): string {
   const dot = target.indexOf(".");
   const cellPart = dot === -1 ? target : target.slice(0, dot);
   const colon = cellPart.indexOf(":");
-  return colon === -1 ? target : cellPart.slice(colon + 1);
+  const cellId = colon === -1 ? cellPart : cellPart.slice(0, colon);
+  const explicitKey = colon === -1 ? undefined : cellPart.slice(colon + 1);
+  const cells = parsedRegistry !== null && isJcsObject(parsedRegistry["cells"]) ? parsedRegistry["cells"] : null;
+  const cellObj = cells !== null && isJcsObject(cells[cellId]) ? cells[cellId] : null;
+  if (viewEntry.key_cell !== undefined && viewEntry.key_cell !== cellId && cellObj !== null) {
+    const refKey = resolveCellRefKey(cellObj, viewEntry.key_cell, payload);
+    if (refKey !== undefined) return refKey;
+  }
+  if (explicitKey !== undefined) return explicitKey;
+  if (cellObj !== null) {
+    const partKey = resolvePartitionField(cellObj, payload);
+    if (partKey !== undefined) return partKey;
+  }
+  return target;
 }
 
 function mapViewSigCodeToDiagnostic(code: string): DiagnosticCode {
@@ -101,6 +152,20 @@ const failFrame = (text: string, err: TransportErrorPayload) => ({
   text,
   json: JSON.stringify(err),
 });
+
+export function buildDivergenceConflictCore(
+  code: DiagnosticCode,
+  message: string,
+  divergenceText: string,
+  nextToken: string | null,
+  traceId: string,
+): TransportInvocationResult {
+  const remedy = nextToken !== null ? `${message}; retry with --if-state ${nextToken}` : message;
+  const error = buildErr(code, remedy, traceId, code === "E_STALE_FENCE");
+  const errLine = formatErrLine(code, remedy);
+  const text = divergenceText.length > 0 ? `${divergenceText}\n${errLine}` : errLine;
+  return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error, frame: failFrame(text, error) };
+}
 
 export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
   if (failure.kind === "viewsig") {

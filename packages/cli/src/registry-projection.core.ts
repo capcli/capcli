@@ -18,7 +18,6 @@ import { assertStrictJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import { resolveInspectViewTargetCore } from "./default-views.core";
 import type {
   CapsCellEntry,
-  CapsCoverage,
   CapsResourceEntry,
   CapsResult,
   DerivedRemedy,
@@ -119,7 +118,12 @@ export function projectCaps(
   liveCells: readonly LiveCellSummary[],
   ambiguousByResource: Readonly<Record<string, number>>,
   pendingApplies: readonly PendingApplyRow[],
-  opts: { readonly attentionOnly: boolean; readonly sliceCell?: string | undefined; readonly sessionId?: string | undefined; readonly scopeKey?: string | undefined },
+  opts: {
+    readonly attentionOnly: boolean;
+    readonly sliceCell?: string | undefined;
+    readonly sessionId?: string | undefined;
+    readonly scopeKey?: string | undefined;
+  },
 ): CapsResult {
   const liveMap = new Map(liveCells.map((c) => [c.cell_type, c]));
   const cells: CapsCellEntry[] = Object.entries(registry?.cells ?? {})
@@ -154,7 +158,9 @@ export function projectCaps(
   };
 }
 
-export function projectObservedTransitions(committedRows: readonly Pick<JournalRow, "target" | "state_diff_json">[]): readonly ObservedTransition[] {
+export function projectObservedTransitions(
+  committedRows: readonly Pick<JournalRow, "target" | "state_diff_json">[],
+): readonly ObservedTransition[] {
   const counts = new Map<string, ObservedTransition>();
   for (const row of committedRows) {
     if (row.state_diff_json === null) continue;
@@ -391,16 +397,17 @@ export function projectDrift(candidate: RegistryJson | null, active: RegistryJso
   ];
 }
 
+const VIEW_INSPECT_TARGETS: ReadonlySet<string> = new Set(["inbox", "dlq", "quarantined", "ambiguous", "pending_applies"]);
+
 export function resolveStaticInspectTargetCore(target: string, registry: RegistryJson | null): InspectTargetResolution | null {
   if (target.startsWith("resource:")) return { kind: "resource_meta", resourceId: target.slice(9) };
   if (target.startsWith("view:")) return { kind: "view_meta", viewId: target.slice(5) };
   if (target.startsWith("session:")) return { kind: "session", sessionId: target.slice(8) };
   if (target.startsWith("perm_")) return { kind: "permit", permitId: target };
-  if (target === "pending_applies") return { kind: "pending_applies" };
   if (registry !== null && target in registry.cells) return { kind: "cell", cellId: target };
   const colonIdx = target.indexOf(":");
   const isCellKey = colonIdx > 0 && registry !== null && target.slice(0, colonIdx) in registry.cells;
-  if (target === "inbox" || target === "dlq" || target === "quarantined" || target === "ambiguous" || isCellKey) {
+  if (VIEW_INSPECT_TARGETS.has(target) || isCellKey) {
     const viewTarget = resolveInspectViewTargetCore(target);
     return { kind: "view", viewId: viewTarget.viewId, params: viewTarget.params };
   }

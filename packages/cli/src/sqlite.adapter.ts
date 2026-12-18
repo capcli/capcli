@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
-import type { JournalRow } from "@capcli/engine";
-import type { JournalOutcome, Principal, Taint } from "@capcli/protocol";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { JournalRow } from "@capcli/engine";
+import type { JournalOutcome, Principal, Taint } from "@capcli/protocol";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
 import type { LiveCellSummary } from "./surface.types";
 
@@ -79,7 +79,7 @@ function writeBaselineRow(db: Database, record: CachedBaselineRecord, entitiesJs
 }
 
 export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string): RawSyncDbHandle {
-  mkdirSync(dirname(dbPath), { recursive: true });
+  mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new Database(dbPath);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
   db.exec(ddl);
@@ -126,9 +126,7 @@ export function readCellSummariesAdapter(dbPath: string, scopeKey: string): read
       )
       .all(scopeKey, scopeKey) as { readonly cell_type: string; readonly status: string; readonly cnt: number }[];
     const dlqRows = db
-      .query(
-        "SELECT target, COUNT(*) AS cnt FROM signals WHERE status = 'dlq' AND (? = '*' OR scope_key = ?) GROUP BY target",
-      )
+      .query("SELECT target, COUNT(*) AS cnt FROM signals WHERE status = 'dlq' AND (? = '*' OR scope_key = ?) GROUP BY target")
       .all(scopeKey, scopeKey) as { readonly target: string; readonly cnt: number }[];
     const map = new Map<string, { rows: number; statuses: Record<string, number>; quarantined: number; dlq: number }>();
     const getAcc = (cellType: string) => {
@@ -168,9 +166,7 @@ export function readCommittedCellDiffsAdapter(
     dbPath,
     (db) =>
       db
-        .query(
-          "SELECT target, state_diff_json FROM journal WHERE cell_type = ? AND outcome = 'committed' AND (? = '*' OR scope_key = ?)",
-        )
+        .query("SELECT target, state_diff_json FROM journal WHERE cell_type = ? AND outcome = 'committed' AND (? = '*' OR scope_key = ?)")
         .all(cellType, scopeKey, scopeKey) as Pick<JournalRow, "target" | "state_diff_json">[],
   );
 }
@@ -178,7 +174,10 @@ export function readCommittedCellDiffsAdapter(
 export function readCommittedCellJournalRowsAdapter(dbPath: string, cellType: string, scopeKey: string): readonly JournalRow[] {
   return withReadonlyCapcliDb(
     dbPath,
-    (db) => db.query("SELECT * FROM journal WHERE cell_type = ? AND outcome = 'committed' AND (? = '*' OR scope_key = ?)").all(cellType, scopeKey, scopeKey) as JournalRow[],
+    (db) =>
+      db
+        .query("SELECT * FROM journal WHERE cell_type = ? AND outcome = 'committed' AND (? = '*' OR scope_key = ?)")
+        .all(cellType, scopeKey, scopeKey) as JournalRow[],
   );
 }
 
@@ -253,16 +252,18 @@ export function readSessionJournalRowsAdapter(dbPath: string, sessionId: string,
     dbPath,
     (db) =>
       db
-        .query("SELECT * FROM journal WHERE json_extract(audit_meta_json, '$.session_id') = ? AND (? = '*' OR scope_key = ?) ORDER BY seq ASC")
+        .query(
+          "SELECT * FROM journal WHERE json_extract(audit_meta_json, '$.session_id') = ? AND (? = '*' OR scope_key = ?) ORDER BY seq ASC",
+        )
         .all(sessionId, scopeKey, scopeKey) as JournalRow[],
   );
 }
 
 export function readLastJournalRowAdapter(dbPath: string, scopeKey: string): JournalRow | null {
   return withReadonlyCapcliDb(dbPath, (db) => {
-    const row = db.query("SELECT * FROM journal WHERE (? = '*' OR scope_key = ?) ORDER BY seq DESC LIMIT 1").get(scopeKey, scopeKey) as
-      | JournalRow
-      | null;
+    const row = db
+      .query("SELECT * FROM journal WHERE (? = '*' OR scope_key = ?) ORDER BY seq DESC LIMIT 1")
+      .get(scopeKey, scopeKey) as JournalRow | null;
     return row ?? null;
   });
 }
@@ -285,11 +286,15 @@ export function readResourceAmbiguousCountAdapter(
 export function readPermitForCoverageAdapter(
   dbPath: string,
   permitId: string,
-): { readonly id: string; readonly principal: Principal; readonly taint: Taint; readonly scope_key: string; readonly rights_json: string } | null {
+): {
+  readonly id: string;
+  readonly principal: Principal;
+  readonly taint: Taint;
+  readonly scope_key: string;
+  readonly rights_json: string;
+} | null {
   return withReadonlyCapcliDb(dbPath, (db) => {
-    const row = db
-      .query("SELECT id, principal, taint, scope_key, rights_json FROM permits WHERE id = ? LIMIT 1")
-      .get(permitId) as {
+    const row = db.query("SELECT id, principal, taint, scope_key, rights_json FROM permits WHERE id = ? LIMIT 1").get(permitId) as {
       readonly id: string;
       readonly principal: Principal;
       readonly taint: Taint;

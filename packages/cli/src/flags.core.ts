@@ -2,18 +2,19 @@ import {
   BANNED_FLAGS,
   CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,
-  FROZEN_LIMITS,
   type CapcliVerb,
   type CliCommandSpec,
   type CliFlagSpec,
+  FROZEN_LIMITS,
   type OutputFormat,
   type Principal,
   createCapcliError,
 } from "@capcli/protocol";
-import type { JsonObject, JsonSchemaObject, JsonSchemaProperty, JsonValue, TransportCommandSpec } from "@dyffr/contracts";
+import type { AxisFlags, JsonObject, JsonSchemaObject, JsonSchemaProperty, JsonValue, TransportCommandSpec } from "@dyffr/contracts";
 import type { ExtractedShellArgs, InspectTargetResolution, VerbCommandOptions } from "./surface.types";
 
-const DYFFR_VALUE_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after", "--format", "--if-state"];
+const VIEW_SYNC_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after"];
+const ALL_DYFFR_FLAGS: readonly string[] = [...VIEW_SYNC_FLAGS, "--format", "--if-state"];
 
 interface ShellAcc {
   readonly passthrough: readonly string[];
@@ -26,34 +27,27 @@ interface ShellAcc {
 
 const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], wireArgs: {}, format: undefined, headers: {}, permitToken: undefined };
 
-function schemaTypeOf(kind: CliFlagSpec["kind"]): string {
-  if (kind === "boolean") return "boolean";
-  if (kind === "number") return "number";
-  if (kind === "string_list") return "array";
-  return "string";
-}
+const KIND_TYPE_MAP: Readonly<Record<CliFlagSpec["kind"], string>> = {
+  string: "string",
+  boolean: "boolean",
+  number: "number",
+  string_list: "array",
+};
 
-function toPropSchema(spec: CliFlagSpec): JsonSchemaProperty {
-  return {
-    type: schemaTypeOf(spec.kind),
-    description: spec.description,
-    ...(spec.kind === "string_list" ? { items: { type: "string" } } : {}),
-    ...(spec.enumValues !== undefined ? { enum: spec.enumValues } : {}),
-  };
-}
+const toPropSchema = (spec: CliFlagSpec): JsonSchemaProperty => ({
+  type: KIND_TYPE_MAP[spec.kind],
+  description: spec.description,
+  ...(spec.kind === "string_list" ? { items: { type: "string" } } : {}),
+  ...(spec.enumValues !== undefined ? { enum: spec.enumValues } : {}),
+});
 
 export function buildTransportCommandsCore(): readonly TransportCommandSpec[] {
-  const universalProps: Record<string, JsonSchemaProperty> = {};
-  for (const spec of CLI_FLAG_SPECS) {
-    if (spec.verbs === "universal") universalProps[spec.wireKey] = toPropSchema(spec);
-  }
+  const universalProps = Object.fromEntries(CLI_FLAG_SPECS.filter((s) => s.verbs === "universal").map((s) => [s.wireKey, toPropSchema(s)]));
   return CLI_COMMAND_SPECS.filter((c) => c.kind === "query" || c.kind === "mutate").map((cmd) => {
     const props: Record<string, JsonSchemaProperty> = { ...universalProps };
     for (const k of cmd.positionalKeys) props[k] = { type: "string", description: `${cmd.verb} ${k}` };
     for (const f of CLI_FLAG_SPECS) {
-      if (f.verbs !== "universal" && f.verbs.includes(cmd.verb)) {
-        props[f.wireKey] = toPropSchema(f);
-      }
+      if (f.verbs !== "universal" && f.verbs.includes(cmd.verb)) props[f.wireKey] = toPropSchema(f);
     }
     const inputSchema: JsonSchemaObject = {
       type: "object",
@@ -73,9 +67,8 @@ export function buildTransportCommandsCore(): readonly TransportCommandSpec[] {
 }
 
 export function rejectBannedFlagsCore(argv: readonly string[]): void {
-  for (const token of argv) {
-    if (BANNED_FLAGS.some((banned) => banned === token)) throw createCapcliError("E_BANNED_FLAG", `banned flag ${token}`);
-  }
+  const hit = argv.find((t) => BANNED_FLAGS.includes(t));
+  if (hit !== undefined) throw createCapcliError("E_BANNED_FLAG", `banned flag ${hit}`);
 }
 
 function isAgentHarnessVar(key: string, val: string | undefined): boolean {
@@ -114,9 +107,7 @@ function readFlagValue(
   return { val: next, step: 2 };
 }
 
-function flagNameOf(token: string): string {
-  return token.startsWith("--") && token.includes("=") ? token.slice(0, token.indexOf("=")) : token;
-}
+const flagNameOf = (token: string): string => (token.startsWith("--") && token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
 
 export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedShellArgs {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
@@ -174,10 +165,9 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
   if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
   const spec = findFlagSpec(verb, name);
   if (spec === undefined) {
-    if (!DYFFR_VALUE_FLAGS.includes(name)) {
-      throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
-    }
-    if ((verb === "init" || verb === "up" || verb === "down" || verb === "mcp") && name !== "--format") {
+    if (!ALL_DYFFR_FLAGS.includes(name)) throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
+    if (name === "--if-state" && verb !== "emit") throw createCapcliError("E_BANNED_FLAG", `--if-state is invalid for ${verb}`);
+    if (VIEW_SYNC_FLAGS.includes(name) && verb !== "query" && verb !== "inspect" && verb !== "status") {
       throw createCapcliError("E_BANNED_FLAG", `flag ${name} is invalid for ${verb}`);
     }
     const explicitFmt = name === "--format" && (val === "compact" || val === "json" || val === "human") ? val : undefined;
@@ -266,14 +256,38 @@ export function normalizeTurnsLimitCore(raw: number | undefined): number {
   return Math.min(raw, FROZEN_LIMITS.MAX_VIEW_ROWS);
 }
 
-export function assertInspectFlagApplicabilityCore(kind: InspectTargetResolution["kind"], opts: VerbCommandOptions): void {
+const NON_TURN_INSPECT_KINDS: readonly InspectTargetResolution["kind"][] = ["corr", "view", "resource_meta", "view_meta"];
+
+export function assertSyncFlagsAllowedCore(
+  verb: CapcliVerb,
+  wireArgs: JsonObject,
+  sync: AxisFlags,
+  inspectKind?: InspectTargetResolution["kind"],
+): void {
+  if (sync.ifState !== undefined && verb !== "emit") {
+    throw createCapcliError("E_BANNED_FLAG", `--if-state is invalid for ${verb}`);
+  }
+  const hasViewSync = [sync.since, sync.have, sync.repair, sync.fields, sync.budget, sync.after].some((v) => v !== undefined);
+  if (!hasViewSync) return;
+  if (verb === "query") return;
+  if (verb === "status" && (wireArgs["caps"] === true || wireArgs["attention"] === true)) return;
+  if (verb === "inspect" && (inspectKind === undefined || inspectKind === "view" || wireArgs["turns"] === true)) return;
+  throw createCapcliError("E_BANNED_FLAG", `sync flags are invalid for ${verb}`);
+}
+
+export function assertInspectFlagApplicabilityCore(
+  kind: InspectTargetResolution["kind"],
+  opts: VerbCommandOptions,
+  sync?: AxisFlags,
+): void {
   if (opts.forPermit !== undefined && kind !== "cell") {
     throw createCapcliError("E_BANNED_FLAG", "--for is only valid on inspect <cell>");
   }
-  if (opts.turns && (kind === "corr" || kind === "view" || kind === "resource_meta" || kind === "view_meta" || kind === "pending_applies")) {
+  if (opts.turns && NON_TURN_INSPECT_KINDS.includes(kind)) {
     throw createCapcliError("E_BANNED_FLAG", `--turns is invalid for inspect ${kind} target`);
   }
   if (!opts.turns && (opts.within !== undefined || opts.outcome !== undefined || opts.limit !== undefined)) {
     throw createCapcliError("E_BANNED_FLAG", "--within, --outcome, and --limit require --turns");
   }
+  if (sync !== undefined) assertSyncFlagsAllowedCore("inspect", { turns: Boolean(opts.turns) }, sync, kind);
 }

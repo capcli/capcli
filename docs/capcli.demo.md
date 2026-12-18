@@ -1324,7 +1324,7 @@ capcli permit grant \
   --principal agent \
   --scope-key tenant_acme \
   --budget 500 \
-  --rights "send:escrow_order.*,send:buyer_profile.*,io:stripe.create_intent,view:overview,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:diagnostic_trace,view:primitive_failures,view:primitive_cost"
+  --rights "send:escrow_order.*,send:buyer_profile.*,io:stripe.create_intent,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:pending_applies,view:cell_state,view:turns"
 ```
 
 ```json
@@ -1378,13 +1378,13 @@ capcli status --caps
 #   escrow_order     v2  Escrow saga: high-value gate   4 rows  can_invoke 8/9  2 awaiting_approval  0 quarantined  0 dlq
 #   buyer_profile    v1  Buyer risk posture & manual-review flags  12 rows  can_invoke 1/1  0 quarantined
 #   ledger           v1  Double-entry escrow fund reservation  4 rows  can_invoke 0/3  0 quarantined
-#   notify            -  Stateless alert dispatcher   -  can_invoke 0/1  io 3 sent / 1 failed
+#   notify            -  Stateless alert dispatcher   -  can_invoke 0/1
 #   risk_policy      v1  Per-scope singleton thresholds  1 row  can_invoke 0/2  healthy
 #   legacy_fee_calc  v1  RETIRED (safe)  -  can_invoke 0/1
 # views (3: escrow_queue, buyer_risk_profile, subsequences)
 # resources (2: stripe, slack)
-#   stripe  io 12 ok / 2 err  ambiguous 1
-#   slack   io 3 ok / 1 err
+#   stripe  ops 3  ambiguous 1
+#   slack   ops 1  ambiguous 0
 #
 # > next: inspect escrow_order
 capcli inspect escrow_order
@@ -1554,12 +1554,15 @@ capcli inspect trace_88c2
 (unset CAPCLI_PERMIT && capcli permit approve 7d3c2b1a --note "verified wire" --scope-key tenant_acme --wait)
 capcli status --receipt
 
-# 14. Stale retry on epoch=3 -> exit 4 (E_STALE_FENCE)
+# 14. Stale cell-epoch retry -> exit 4 (E_STALE_FENCE); stale view fence -> @dyffr divergence delta + exit 4
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' \
-  --expected-epoch 3 --scope-key tenant_acme | cat
-# -> @b4c8e1f0:e5
-# -> ~ ord_900 /status: "awaiting_approval"→"captured"
-# -> ! err=E_STALE_FENCE remedy="state changed; re-read or retry with --if-state b4c8e1f0:e5"
+  --expected-epoch 3 --scope-key tenant_acme --format json
+# -> exit 4, stderr.code: "E_STALE_FENCE"
+capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' \
+  --if-state k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cord_900 --scope-key tenant_acme | cat
+# -> @k7m2p9x1/n9d1q4z2:e5~g7bd,cord_900
+# -> ~ ord_900 status: "awaiting_approval"→"captured"
+# -> ! err=E_STALE_FENCE remedy="fenced state drifted; retry with --if-state k7m2p9x1/n9d1q4z2:e5~g7bd,cord_900"
 
 # 15. Query scoped Views + priority pagination + @fence-cols + hidden-target OCC + no-change CAS poll
 capcli query escrow_queue '{"limit":10}' --scope-key tenant_acme --format json

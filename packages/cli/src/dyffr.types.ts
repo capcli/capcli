@@ -1,4 +1,4 @@
-import type { EngineStoreHandle, RegistryViewEntry, ViewPagination } from "@capcli/protocol";
+import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
 
@@ -66,20 +66,26 @@ export interface CapcliTransportDeps {
   readonly remoteMode?: boolean | undefined;
 }
 
+export interface SyncSnapshotPayload {
+  readonly items: readonly JsonObject[];
+  readonly readEpoch: number;
+  readonly viewSha256: string;
+  readonly pagination: ViewPagination;
+}
+
 export interface SyncReadCycleInput {
-  readonly store: EngineStoreHandle;
-  readonly stateDir: string;
-  readonly workspaceDir: string;
   readonly viewId: string;
   readonly params: JsonObject;
   readonly scopeKey: string;
   readonly principal: string;
   readonly crypto: CryptoProvider;
   readonly syncDb: SyncDbHandle;
+  readonly currWriteSeq: number;
   readonly activeBundleSha: string;
   readonly view: ViewOptions;
   readonly sinceToken?: string | undefined;
   readonly haveToken?: string | undefined;
+  readonly loadSnapshot: () => SyncSnapshotPayload;
 }
 
 export interface SyncReadCycleResult {
@@ -88,3 +94,13 @@ export interface SyncReadCycleResult {
   readonly viewSha256: string;
   readonly pagination: ViewPagination;
 }
+
+export type EmitPreFlightResult =
+  | { readonly ok: true; readonly scopeKey: string; readonly scopeMeta: ScopeMetadata }
+  | {
+      readonly ok: false;
+      readonly code: DiagnosticCode;
+      readonly message: string;
+      readonly divergenceText: string;
+      readonly nextToken: string | null;
+    };
