@@ -10,11 +10,7 @@ import type {
   TransportInvocationResult,
   TransportOutcome,
 } from "@dyffr/contracts";
-
-function requireJcsObject(value: JcsValue): JcsObject {
-  if (!isJcsObject(value)) throw createCapcliError("E_CONTRACT_VIOLATION", "expected JCS object payload");
-  return value;
-}
+import { assertJcsObjectCore } from "./dyffr.core";
 
 function isTransportOutcome(value: JcsValue | undefined): value is TransportOutcome {
   return value === "OK" || value === "CONFLICT" || value === "GATE_TIMEOUT" || value === "AMBIGUOUS_COMMIT" || value === "ERROR";
@@ -29,19 +25,25 @@ function isFrameKind(value: JcsValue | undefined): value is TransportFrameKind {
 }
 
 function toTransportError(val: JcsValue | null): TransportErrorPayload | undefined {
-  if (!isJcsObject(val)) return undefined;
+  if (val === null) return undefined;
+  if (!isJcsObject(val) || typeof val["code"] !== "string" || typeof val["hint"] !== "string") {
+    throw createCapcliError("E_IO_UPSTREAM", "corrupt RPC transport error payload");
+  }
   return {
-    code: typeof val["code"] === "string" ? val["code"] : "E_IO_UPSTREAM",
+    code: val["code"],
     retryable: val["retryable"] === true,
     trace_id: typeof val["trace_id"] === "string" ? val["trace_id"] : "",
-    hint: typeof val["hint"] === "string" ? val["hint"] : "",
+    hint: val["hint"],
   };
 }
 
 function toTransportFrame(frameRaw: JcsValue | null): FramePayload | undefined {
-  if (!isJcsObject(frameRaw)) return undefined;
+  if (frameRaw === null) return undefined;
+  if (!isJcsObject(frameRaw) || !isFrameKind(frameRaw["kind"])) {
+    throw createCapcliError("E_IO_UPSTREAM", "corrupt RPC transport frame");
+  }
   return {
-    kind: isFrameKind(frameRaw["kind"]) ? frameRaw["kind"] : "snapshot",
+    kind: frameRaw["kind"],
     token: typeof frameRaw["token"] === "string" ? frameRaw["token"] : null,
     text: typeof frameRaw["text"] === "string" ? frameRaw["text"] : "",
     json: typeof frameRaw["json"] === "string" ? frameRaw["json"] : "{}",
@@ -52,19 +54,22 @@ export function decodeTransportResultCore(raw: string): {
   readonly result: TransportInvocationResult;
   readonly clientFiles: Readonly<Record<string, string>>;
 } {
-  const obj = requireJcsObject(parseJcs(raw));
-  if (!isTransportOutcome(obj["outcome"])) throw createCapcliError("E_IO_UPSTREAM", "invalid RPC transport response");
+  const obj = assertJcsObjectCore(parseJcs(raw));
+  if (!isTransportOutcome(obj["outcome"]) || !isTransportExitCode(obj["exitCode"])) {
+    throw createCapcliError("E_IO_UPSTREAM", "invalid RPC transport response");
+  }
   const entitiesRaw = obj["renderEntities"];
   const renderEntities: readonly JsonObject[] | undefined = Array.isArray(entitiesRaw) ? entitiesRaw.filter(isJcsObject) : undefined;
   const filesRaw = isJcsObject(obj["clientFiles"]) ? obj["clientFiles"] : {};
   const clientFiles: Record<string, string> = {};
   for (const [k, v] of Object.entries(filesRaw)) {
-    if (typeof v === "string") clientFiles[k] = v;
+    if (typeof v !== "string") throw createCapcliError("E_IO_UPSTREAM", `corrupt clientFiles entry ${k}`);
+    clientFiles[k] = v;
   }
   return {
     result: {
       outcome: obj["outcome"],
-      exitCode: isTransportExitCode(obj["exitCode"]) ? obj["exitCode"] : 1,
+      exitCode: obj["exitCode"],
       error: toTransportError(obj["error"] ?? null),
       renderEntities,
       frame: toTransportFrame(obj["frame"] ?? null),

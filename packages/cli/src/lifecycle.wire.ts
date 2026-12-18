@@ -1,5 +1,5 @@
 import { assertEnvMatch, openEngineStore } from "@capcli/engine";
-import { type EngineStoreHandle, FROZEN_LIMITS, createCapcliError } from "@capcli/protocol";
+import { type EngineStoreHandle, FROZEN_LIMITS, type OutputFormat, createCapcliError } from "@capcli/protocol";
 import {
   type ParsedCommand,
   type SurfaceContext,
@@ -21,7 +21,7 @@ import { runInitVerb } from "./init.wire";
 import { invokeRpcControlVerb } from "./rpc-client.wire";
 import { stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
 
-export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
+export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions, format?: OutputFormat): Promise<VerbResult> {
   const store = openEngineStore(ctx.storePath);
   const env = assertEnvMatch(store, opts.env);
   const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);
@@ -58,7 +58,13 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
       data: { rpc: d.rpcEndpoint, webhook: d.webhookAddr },
       nextCommand: "capcli status",
     };
-    writeStdoutFrameAdapter(formatControlResultCore(ready, ctx.isTty, stringWidthAdapter));
+    if (!opts.quiet) {
+      writeStdoutFrameAdapter(
+        format === "json"
+          ? JSON.stringify(ready.data)
+          : formatControlResultCore(ready, ctx.isTty && opts.noColor !== true, stringWidthAdapter),
+      );
+    }
     try {
       await d.waitUntilStopped();
     } finally {

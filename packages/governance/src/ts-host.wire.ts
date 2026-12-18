@@ -1,7 +1,6 @@
 import type { CellFixtureTurn, CellManifest, Diagnostic } from "@capcli/protocol";
 import ts from "typescript";
 import {
-  checkCellAstPurityCore,
   computeHandlerComplexitiesCore,
   enforceLibCeilingsCore,
   enforceVerifyCeilingsCore,
@@ -16,12 +15,7 @@ export function typecheckBundleSources(stagingDir: string, tsLibDir: string): re
   return runTypecheckFilesCore(readDirectoryTsFilesAdapter(stagingDir), readTsLibFilesAdapter(effectiveLib), ts.version);
 }
 
-export function checkSourceAstPurity(filePath: string, sourceText: string, sliceCell?: string): readonly Diagnostic[] {
-  return checkCellAstPurityCore(filePath, sourceText, sliceCell);
-}
-
 export function verifyCellAstAndCeilings(
-  _filePath: string,
   sourceText: string,
   manifest: CellManifest,
   fixtures: readonly CellFixtureTurn[],

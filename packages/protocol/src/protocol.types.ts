@@ -76,6 +76,7 @@ export interface ApplyOptions {
   readonly baseBundleSha?: string | null | undefined;
   readonly stageOnly?: boolean | undefined;
   readonly approvePendingId?: string | undefined;
+  readonly stateDir: string;
   readonly bundlesDir: string;
   readonly snapshotDir: string;
   readonly worktreeDir?: string | undefined;

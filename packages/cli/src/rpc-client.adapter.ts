@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { FROZEN_LIMITS, UnimplementedError, createCapcliError } from "@capcli/protocol";
 
 export function invokeSshRpcAdapter(_endpoint: string, _lineJson: string): Promise<string> {
@@ -7,7 +8,6 @@ export function invokeSshRpcAdapter(_endpoint: string, _lineJson: string): Promi
 
 export async function probeUnixSocketAdapter(socketPath: string): Promise<boolean> {
   const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
-  if (!existsSync(rawPath)) return false;
   try {
     const socket = await Bun.connect({
       unix: rawPath,
@@ -18,9 +18,36 @@ export async function probeUnixSocketAdapter(socketPath: string): Promise<boolea
     });
     socket.end();
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    const code = err instanceof Error && "code" in err ? err.code : undefined;
+    if (code === "ENOENT" || code === "ECONNREFUSED") return false;
+    throw createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err));
   }
+}
+
+export function writeConfinedClientFileAdapter(rawPath: string, bytes: Uint8Array): void {
+  if (rawPath.includes("\0") || rawPath.includes("\\") || isAbsolute(rawPath)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe client output path ${rawPath}`, "caller");
+  }
+  const cwd = process.cwd();
+  const target = resolve(cwd, rawPath);
+  const rel = relative(cwd, target);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `client output path escapes cwd: ${rawPath}`, "caller");
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, bytes);
+}
+
+function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
 }
 
 async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string> {
@@ -31,7 +58,25 @@ async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string
     signal: AbortSignal.timeout(FROZEN_LIMITS.RPC_TIMEOUT_MS),
   });
   if (!res.ok) throw createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} returned HTTP ${res.status}`);
-  return (await res.text()).trim();
+  const declaredLen = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declaredLen) && declaredLen > FROZEN_LIMITS.MAX_RPC_BYTES) {
+    throw createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB");
+  }
+  if (res.body === null) return (await res.text()).trim();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > FROZEN_LIMITS.MAX_RPC_BYTES) {
+      await reader.cancel();
+      throw createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB");
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(concatBytes(chunks)).trim();
 }
 
 export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Promise<string> {
@@ -90,6 +135,7 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
         },
       },
     }).catch((err: unknown) => {
+      if (timer !== undefined) clearTimeout(timer);
       if (!settled) {
         settled = true;
         reject(createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err)));

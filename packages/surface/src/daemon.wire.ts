@@ -33,12 +33,11 @@ import {
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { decodeBase64Core } from "./archive.core";
 import { uploadWorkspaceBlob } from "./archive.wire";
 import { classifyErrorInstanceCore } from "./dyffr.core";
-import { materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
+import { decodeBase64Adapter, materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire";
-import { scheduleAfterReplyAdapter, startDispatchIntervalAdapter } from "./runtime.adapter";
+import { nowMsCliAdapter, scheduleAfterReplyAdapter, startDispatchIntervalAdapter } from "./runtime.adapter";
 import { renderSkillMdCore } from "./skill.core";
 import { resolveWorkspaceMirror } from "./surface-policy.wire";
 import type { CaughtFailure, DaemonHandle, DaemonStartOptions, SurfaceContext, VerbResult } from "./surface.types";
@@ -117,7 +116,7 @@ function startDaemonLoop(
   mirrorState: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined },
   onFatal: () => void,
 ): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
-  let lastHeartbeat = 0;
+  let lastHeartbeat = nowMsCliAdapter();
   let lastSweep = 0;
   const rt = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
   const activeMirror = () =>
@@ -209,38 +208,52 @@ export async function runUpDaemon(
           if (out.state_modified) await syncMirrorOnCommit(activeStore, mirrorUri, mirrorState);
           return out;
         };
+  let rpc: Awaited<ReturnType<typeof startDaemonRpcListener>> | undefined;
+  let webhook: Awaited<ReturnType<typeof startWebhookServer>> | undefined;
+  let loop: ReturnType<typeof startDaemonLoop> | undefined;
   const rpcEndpoint = resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr);
-  const rpc =
-    opts.rpcAddr !== undefined
-      ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb))
-      : await startDaemonRpcListener(rpcEndpoint, transportCb, controlCb);
-  const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
-  const webhook = await startWebhookServer(activeStore, opts.webhookAddr, webhooks, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes);
-  if (!opts.recovery) reclaimExpiredLeases(activeStore);
   const activeMirror = () =>
     mirrorUri !== undefined && mirrorState.lease !== undefined ? { config: { uri: mirrorUri }, lease: mirrorState.lease } : undefined;
-  const initialBundleDir = activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir;
-  if (!opts.recovery) await runDispatchTick(activeStore, initialBundleDir, undefined, undefined, activeMirror());
-  const firstIo = opts.recovery
-    ? { processed: 0, mirror: mirrorState.lease }
-    : await runIoOutboxTick(activeStore, resources, activeMirror());
-  if (firstIo.mirror !== undefined) mirrorState.lease = firstIo.mirror;
   const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
-  const loop = startDaemonLoop(
-    activeStore,
-    effectiveOpts,
-    bundlesDir,
-    journalArchiveDir,
-    activeBundleSha,
-    resources,
-    mirrorState,
-    () => void stopFnRef.current?.(),
-  );
+  try {
+    rpc =
+      opts.rpcAddr !== undefined
+        ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb))
+        : await startDaemonRpcListener(rpcEndpoint, transportCb, controlCb);
+    const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
+    webhook = await startWebhookServer(activeStore, opts.webhookAddr, webhooks, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes);
+    if (!opts.recovery) reclaimExpiredLeases(activeStore);
+    const initialBundleDir = activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir;
+    if (!opts.recovery) await runDispatchTick(activeStore, initialBundleDir, undefined, undefined, activeMirror());
+    const firstIo = opts.recovery
+      ? { processed: 0, mirror: mirrorState.lease }
+      : await runIoOutboxTick(activeStore, resources, activeMirror());
+    if (firstIo.mirror !== undefined) mirrorState.lease = firstIo.mirror;
+    loop = startDaemonLoop(
+      activeStore,
+      effectiveOpts,
+      bundlesDir,
+      journalArchiveDir,
+      activeBundleSha,
+      resources,
+      mirrorState,
+      () => void stopFnRef.current?.(),
+    );
+  } catch (err) {
+    loop?.stop();
+    await webhook?.stop();
+    await rpc?.stop();
+    if (activeStore !== store) activeStore.close();
+    throw err;
+  }
   let resolveStopped: (() => void) | undefined;
   const stoppedPromise = new Promise<void>((resolve) => {
     resolveStopped = resolve;
   });
   let stopped = false;
+  const mirrorFault = () =>
+    mirrorState.failure?.kind === "capcli" &&
+    (mirrorState.failure.diagnostic.code === "E_MIRROR_FENCED" || mirrorState.failure.diagnostic.code === "E_MIRROR_IO");
   const handle: DaemonHandle = {
     rpcEndpoint: rpc.endpoint,
     webhookAddr: webhook.addr,
@@ -250,7 +263,7 @@ export async function runUpDaemon(
       loop.stop();
       await loop.waitActive();
       try {
-        if (mirrorUri !== undefined && mirrorState.lease !== undefined && mirrorState.failure?.kind !== "capcli")
+        if (mirrorUri !== undefined && mirrorState.lease !== undefined && !mirrorFault())
           await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, mirrorState.lease);
       } finally {
         await rpc.stop();
@@ -276,8 +289,9 @@ export async function runUpDaemon(
 function handleDaemonBlobPut(store: EngineStoreHandle, workspaceDir: string, permitScope: string, payload: JcsObject): JcsObject {
   const b64 = typeof payload["b64"] === "string" ? payload["b64"] : "";
   const reqScope = typeof payload["scope_key"] === "string" ? payload["scope_key"] : undefined;
+  const mime = typeof payload["mime"] === "string" && payload["mime"].length > 0 ? payload["mime"] : undefined;
   const scopeKey = narrowScopeKey(permitScope, reqScope);
-  return { sha256: uploadWorkspaceBlob(store, workspaceDir, scopeKey, decodeBase64Core(b64)) };
+  return { sha256: uploadWorkspaceBlob(store, workspaceDir, scopeKey, decodeBase64Adapter(b64), mime) };
 }
 
 export async function handleDaemonControlVerb(

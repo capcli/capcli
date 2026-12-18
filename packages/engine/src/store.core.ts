@@ -12,6 +12,9 @@ export function buildJournalIndexDdlCore(): readonly string[] {
   return [
     "CREATE INDEX IF NOT EXISTS idx_journal_cell_ingest ON journal(cell_type, ingest_ts)",
     "CREATE INDEX IF NOT EXISTS idx_journal_scope_cell_ingest ON journal(scope_key, cell_type, ingest_ts)",
+    "CREATE INDEX IF NOT EXISTS idx_journal_corr ON journal(corr_id, seq)",
+    "CREATE INDEX IF NOT EXISTS idx_journal_session ON journal(json_extract(audit_meta_json, '$.session_id'), seq)",
+    "CREATE INDEX IF NOT EXISTS idx_journal_scope_ingest ON journal(scope_key, ingest_ts DESC, seq DESC)",
   ];
 }
 

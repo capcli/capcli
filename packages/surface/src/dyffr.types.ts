@@ -93,7 +93,6 @@ export interface SyncReadCycleInput {
 
 export interface SyncReadCycleResult {
   readonly frame: FrameResult;
-  readonly baselinesPut: readonly CachedBaselineRecord[];
   readonly viewSha256: string;
   readonly pagination: ViewPagination;
 }

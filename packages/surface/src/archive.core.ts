@@ -15,30 +15,30 @@ export function validateBundleExportFilesCore(_bundleFiles: Readonly<Record<stri
   throw new UnimplementedError("archive.validateBundleExport");
 }
 
-export function encodeBase64Core(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 8192) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+export function assertSafeRelativePathCore(rawPath: string): string {
+  if (rawPath.includes("\0") || rawPath.includes("\\") || rawPath.startsWith("/")) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe relative path ${rawPath}`, "caller");
   }
-  return btoa(bin);
+  const clean = rawPath.replace(/^\.\//, "");
+  if (clean.length === 0 || clean.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid relative path ${rawPath}`, "caller");
+  }
+  return clean;
 }
 
-export function decodeBase64Core(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  return bytes;
+export function mapBlobRefsCore(value: JcsValue, resolve: (blobPath: string) => JcsValue): JcsValue {
+  if (typeof value === "string" && value.startsWith("@blob:")) return resolve(value.slice(6));
+  if (Array.isArray(value)) return value.map((item) => mapBlobRefsCore(item, resolve));
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapBlobRefsCore(v, resolve)]));
+  }
+  return value;
 }
 
 export function assertResolvedPayloadCore(value: JcsValue): JcsValue {
-  if (typeof value === "string" && value.startsWith("@blob:")) {
+  return mapBlobRefsCore(value, () => {
     throw createCapcliError("E_CONTRACT_VIOLATION", "unresolved @blob: reference in remote payload", "caller");
-  }
-  if (Array.isArray(value)) return value.map((item) => assertResolvedPayloadCore(item));
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, assertResolvedPayloadCore(v)]));
-  }
-  return value;
+  });
 }
 
 export function parseSystemBlobPolicyCore(manifestJson: string | null): {

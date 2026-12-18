@@ -1,7 +1,9 @@
 import {
+  CapcliDomainError,
   type CellFixtureTurn,
   type CellManifest,
   type Diagnostic,
+  type DiagnosticCode,
   type JcsObject,
   type RegistryJson,
   type RegistryViewEntry,
@@ -11,8 +13,13 @@ import {
   UnimplementedError,
   type VerifyReport,
   type VerifyStageResult,
+  createCapcliError,
 } from "@capcli/protocol";
 import type { SafeRetireMetrics } from "./verify.types";
+
+export function toStageDiagnosticCore(err: unknown, fallbackCode: DiagnosticCode): Diagnostic {
+  return err instanceof CapcliDomainError ? err.diagnostic : createCapcliError(fallbackCode, String(err), "cell").diagnostic;
+}
 
 export function buildFixturePrefetchedViewsCore(
   _prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,

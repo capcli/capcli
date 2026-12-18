@@ -59,15 +59,14 @@ export function readHostUidAdapter(): number | undefined {
 
 export function readPipedStdinSyncAdapter(): string | null {
   if (process.stdin.isTTY) return null;
-  return new TextDecoder().decode(readFileSync(0)).trimEnd() || null;
+  return readFileSync(0, "utf8").trimEnd() || null;
 }
 
 export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () => void {
   const handler = (): void => {
-    void onSignal().then(
-      () => undefined,
-      () => undefined,
-    );
+    void onSignal().catch((err: unknown) => {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    });
   };
   process.on("SIGINT", handler);
   process.on("SIGTERM", handler);
@@ -77,6 +76,6 @@ export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () =
   };
 }
 
-export function scheduleAfterReplyAdapter(fn: () => void, delayMs = 10): void {
-  setTimeout(fn, delayMs);
+export function scheduleAfterReplyAdapter(fn: () => void): void {
+  setImmediate(fn);
 }

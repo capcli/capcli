@@ -1,7 +1,7 @@
 import { recordDenialAndCheckThrash } from "@capcli/governance";
-import { CapcliDomainError, FROZEN_LIMITS, type SourceArchive, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, type SourceArchive, createCapcliError } from "@capcli/protocol";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { decodeBase64Core } from "./archive.core";
+import { assertSafeRelativePathCore } from "./archive.core";
 import { executeTransportCommand } from "./dyffr-dispatch.wire";
 import {
   TRANSPORT_CAPABILITIES,
@@ -11,7 +11,7 @@ import {
   mapTransportFailureCore,
 } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
-import { writeBinaryFileAdapter, writeTextFileAdapter } from "./fs.adapter";
+import { decodeBase64Adapter, writeBinaryFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { extractErrorInfoAdapter, newTraceIdAdapter, nowMsCliAdapter } from "./runtime.adapter";
 import { assertTokenCageCore, buildTransportCommandsCore, pickJsonFieldCore, utf8ByteLenCore } from "./surface-policy.core";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
@@ -47,27 +47,13 @@ export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportAp
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
     capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommandsCore(),
-    invoke: (input) => invokeCapcliTransport(deps, input),
+    invoke: async (input) => (await invokeCapcliTransportWithFiles(deps, input)).result,
   };
 }
 
 export function mapSurfaceFailure(error: unknown, traceId: string): TransportInvocationResult {
   const info = extractErrorInfoAdapter(error);
   return mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.viewSigCode), traceId);
-}
-
-function recordDenialThrash(
-  deps: CapcliTransportDeps,
-  permitId: string | undefined,
-  input: TransportInvocationInput,
-  error: CapcliDomainError,
-): CapcliDomainError {
-  const code = error.diagnostic.code;
-  if (permitId === undefined) return error;
-  if (code !== "E_CONTRACT_VIOLATION" && code !== "E_SCOPE_DENIED" && code !== "E_TAINT_REJECTED") return error;
-  const target = typeof input.args["target"] === "string" ? input.args["target"] : input.command;
-  const thrash = recordDenialAndCheckThrash(deps.store, permitId, target, code, nowMsCliAdapter());
-  return thrash.blocked ? createCapcliError("E_THRASH_COOLDOWN", `permit ${permitId} paused after repeated denials`, "caller") : error;
 }
 
 export async function invokeCapcliTransportWithFiles(
@@ -90,20 +76,24 @@ export async function invokeCapcliTransportWithFiles(
     const rendered = renderTransportOutput(normalized, opts, input, effectiveTty, deps.remoteMode === true, deps.renderText);
     return { result: buildTransportOkResultCore(normalized, rendered), clientFiles: normalized.clientFiles };
   } catch (error) {
-    const info = extractErrorInfoAdapter(error);
-    if (info.err instanceof CapcliDomainError) {
-      return { result: mapSurfaceFailure(recordDenialThrash(deps, authRef.permitId, input, info.err), traceId) };
+    const mapped = mapSurfaceFailure(error, traceId);
+    if (authRef.permitId !== undefined && mapped.error !== undefined) {
+      const code = mapped.error.code;
+      if (code === "E_CONTRACT_VIOLATION" || code === "E_SCOPE_DENIED" || code === "E_TAINT_REJECTED") {
+        const target = typeof input.args["target"] === "string" ? input.args["target"] : input.command;
+        const thrash = recordDenialAndCheckThrash(deps.store, authRef.permitId, target, code, nowMsCliAdapter());
+        if (thrash.blocked) {
+          return {
+            result: mapSurfaceFailure(
+              createCapcliError("E_THRASH_COOLDOWN", `permit ${authRef.permitId} paused after repeated denials`, "caller"),
+              traceId,
+            ),
+          };
+        }
+      }
     }
-    return { result: mapSurfaceFailure(error, traceId) };
+    return { result: mapped };
   }
-}
-
-async function invokeCapcliTransport(
-  deps: CapcliTransportDeps,
-  input: TransportInvocationInput,
-  remoteArchive?: SourceArchive,
-): Promise<TransportInvocationResult> {
-  return (await invokeCapcliTransportWithFiles(deps, input, remoteArchive)).result;
 }
 
 function renderTransportOutput(
@@ -122,7 +112,7 @@ function renderTransportOutput(
         : JSON.stringify(picked.data);
   if (!remoteMode && picked.clientFiles !== undefined) {
     for (const [relPath, b64] of Object.entries(picked.clientFiles)) {
-      writeBinaryFileAdapter(relPath, decodeBase64Core(b64));
+      writeBinaryFileAdapter(assertSafeRelativePathCore(relPath), decodeBase64Adapter(b64));
     }
   }
   const hasOut = opts.out !== undefined && opts.out.length > 0;
@@ -135,21 +125,23 @@ function renderTransportOutput(
     }
   } else if (input.sync.format === "json") {
     assertTokenCageCore("json", utf8ByteLenCore(picked.syncFrame?.json ?? JSON.stringify(picked.data)));
-  } else if (picked.verb === "status" && !opts.caps && !opts.attention && !opts.drift && !opts.quiet) {
-    assertTokenCageCore("status", utf8ByteLenCore(rendered));
-  } else if (
-    picked.verb === "status" &&
-    (opts.caps || opts.attention) &&
-    (picked.syncFrame !== undefined || picked.presentation !== undefined)
-  ) {
-    assertTokenCageCore("caps", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
-  } else if (
-    picked.verb === "query" ||
-    picked.verb === "inspect" ||
-    ((picked.verb === "emit" || (picked.verb === "status" && opts.drift)) &&
-      (picked.syncFrame !== undefined || picked.presentation !== undefined))
-  ) {
-    assertTokenCageCore("leaf", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
+  } else if (!effectiveTty && input.sync.budget === undefined) {
+    if (picked.verb === "status" && !opts.caps && !opts.attention && !opts.drift && !opts.quiet) {
+      assertTokenCageCore("status", utf8ByteLenCore(rendered));
+    } else if (
+      picked.verb === "status" &&
+      (opts.caps || opts.attention) &&
+      (picked.syncFrame !== undefined || picked.presentation !== undefined)
+    ) {
+      assertTokenCageCore("caps", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
+    } else if (
+      picked.verb === "query" ||
+      picked.verb === "inspect" ||
+      ((picked.verb === "emit" || (picked.verb === "status" && opts.drift)) &&
+        (picked.syncFrame !== undefined || picked.presentation !== undefined))
+    ) {
+      assertTokenCageCore("leaf", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
+    }
   }
   return rendered;
 }

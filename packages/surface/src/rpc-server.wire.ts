@@ -10,6 +10,7 @@ import {
   stripUndefinedArgsCore,
 } from "./rpc-codec.core";
 import { startRpcHttpServerAdapter, startRpcSocketServerAdapter } from "./rpc-server.adapter";
+import { newTraceIdAdapter } from "./runtime.adapter";
 import type { RpcServerHandle } from "./surface.types";
 
 export interface RpcRemoteResult {
@@ -80,7 +81,7 @@ export function startDaemonRpcListener(
     canonicalizeJcs({
       outcome: "ERROR",
       exitCode: 1,
-      error: { code: "E_CONTRACT_VIOLATION", retryable: false, trace_id: "", hint: msg },
+      error: { code: "E_CONTRACT_VIOLATION", retryable: false, trace_id: newTraceIdAdapter(), hint: msg },
     }),
   );
 }

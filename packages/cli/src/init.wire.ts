@@ -37,8 +37,8 @@ async function runInitResourceVerb(
   const safeId = assertSafeIdentifier(resourceId);
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
   const rawLocal = options.fetchRemote ? null : readOptionalTextFile(openapi);
-  if (!options.fetchRemote && rawLocal === null) throw createCapcliError("E_NEEDS_INPUT", `openapi spec file not found: ${openapi}`);
-  const synced = options.fetchRemote ? await fetchAndSyncOpenApiResource(input) : syncOpenApiResource(input, rawLocal ?? "");
+  if (rawLocal === null && !options.fetchRemote) throw createCapcliError("E_NEEDS_INPUT", `openapi spec file not found: ${openapi}`);
+  const synced = rawLocal !== null ? syncOpenApiResource(input, rawLocal) : await fetchAndSyncOpenApiResource(input);
   writeTextFile(`${workspaceDir}/resources/${synced.resource_id}.ts`, synced.generated_ts);
   return {
     verb: "init",
@@ -53,13 +53,9 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
   const store = openEngineStore(ctx.storePath);
   try {
     const rows = readJournalByCorr(store, fromCorr);
-    if (rows.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `no journal rows for corr_id ${fromCorr}`);
     const first = rows[0];
-    const scrubbed = synthesizePii(
-      { target: first?.target ?? "", input: first?.input_json ?? "{}", effects: first?.effects_json ?? "[]" },
-      null,
-      fromCorr,
-    );
+    if (first === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `no journal rows for corr_id ${fromCorr}`);
+    const scrubbed = synthesizePii({ target: first.target, input: first.input_json, effects: first.effects_json }, null, fromCorr);
     const kind = options.toKind ?? "fixture";
     const code = renderScaffoldFromCorrCore(scrubbed, kind, fromCorr);
     return { verb: "init", stateModified: false, data: { corr_id: fromCorr, kind, code }, nextCommand: "capcli verify --fast" };
@@ -86,23 +82,7 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
   }
   const instanceId = newTraceId();
   const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
-  writeTextFile(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, mirrorUri, options.rpcAddr));
-  writeTextFile(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, mirrorUri));
-  writeTextFile(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore());
-  writeTextFile(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
-  materializeEmbeddedSdk(`${stateDir}/public`);
-  writeTextFile(`${stateDir}/public/sdk/contracts.d.ts`, STARTER_CONTRACTS_DTS);
-  if (stateDir !== `${workspaceDir}/.capcli`) {
-    materializeEmbeddedSdk(`${workspaceDir}/.capcli/worktree`);
-    writeTextFile(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, STARTER_CONTRACTS_DTS);
-  }
   const instanceConfigJson = renderInstanceConfigCore(options.env ?? "dev");
-  writeTextFile(`${stateDir}/private/instance.json`, instanceConfigJson);
-  if (options.seed) {
-    writeTextFile(`${workspaceDir}/cells/starter.ts`, renderScaffoldTargetCore("cell", "starter"));
-    writeTextFile(`${workspaceDir}/views/starter.sql`, renderScaffoldTargetCore("view", "starter"));
-    writeTextFile(`${workspaceDir}/scenarios/starter.ts`, renderScaffoldTargetCore("scenario", "starter"));
-  }
   const store = openEngineStore(ctx.storePath);
   try {
     initRuntimeMeta(store, instanceId, instanceConfigJson);
@@ -123,8 +103,24 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
       rights: ["view:*"],
       turn_budget: 1_000,
     });
+    writeTextFile(`${stateDir}/private/instance.json`, instanceConfigJson);
     writeTextFile(`${stateDir}/private/keys/root.key`, granted.token);
     writeTextFile(`${stateDir}/private/keys/agent.key`, agentGranted.token);
+    materializeEmbeddedSdk(`${stateDir}/public`);
+    writeTextFile(`${stateDir}/public/sdk/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+    if (stateDir !== `${workspaceDir}/.capcli`) {
+      materializeEmbeddedSdk(`${workspaceDir}/.capcli/worktree`);
+      writeTextFile(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+    }
+    writeTextFile(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, mirrorUri));
+    writeTextFile(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore());
+    writeTextFile(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
+    if (options.seed) {
+      writeTextFile(`${workspaceDir}/cells/starter.ts`, renderScaffoldTargetCore("cell", "starter"));
+      writeTextFile(`${workspaceDir}/views/starter.sql`, renderScaffoldTargetCore("view", "starter"));
+      writeTextFile(`${workspaceDir}/scenarios/starter.ts`, renderScaffoldTargetCore("scenario", "starter"));
+    }
+    writeTextFile(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, mirrorUri, options.rpcAddr));
     return {
       verb: "init",
       stateModified: true,
@@ -137,7 +133,7 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
 }
 
 function initScaffoldKind(positional: readonly string[], opts: VerbCommandOptions): "cell" | "view" | "scenario" {
-  if (positional[1] === "view" || positional[1] === "scenario") return positional[1];
+  if (positional[1] === "cell" || positional[1] === "view" || positional[1] === "scenario") return positional[1];
   if (opts.toKind === "fixture" || opts.toKind === "mock") {
     throw createCapcliError("E_NEEDS_INPUT", `--to-${opts.toKind} requires --from-corr`);
   }
@@ -168,7 +164,8 @@ async function routeInitSubVerb(
     return runInitScaffoldVerb(workspaceDir, initScaffoldKind(positional, options), name);
   }
   if (options.openapi !== undefined) {
-    return runInitResourceVerb(workspaceDir, positional[1] ?? options.target ?? "api", options.openapi, options);
+    const resourceName = positional[0] === "resource" ? (positional[1] ?? "api") : (positional[0] ?? "api");
+    return runInitResourceVerb(workspaceDir, resourceName, options.openapi, options);
   }
   if (options.inferFromProbe !== undefined) throw new UnimplementedError(`init.inferFromProbe(${options.inferFromProbe})`);
   if (options.fromCorr !== undefined) return runInitFromCorrVerb(ctx, options.fromCorr, options);

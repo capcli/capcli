@@ -1,5 +1,5 @@
 import { detectStoreIsolation, openEngineStore } from "@capcli/engine";
-import { EXIT_CODES, type ExitCode, LIFECYCLE_VERBS, createCapcliError } from "@capcli/protocol";
+import { EXIT_CODES, type ExitCode, createCapcliError } from "@capcli/protocol";
 import {
   type SurfaceContext,
   type VerbResult,
@@ -46,28 +46,27 @@ const renderCliText = (result: VerbResult, isTty: boolean): string => formatSurf
 const onCliWatchTick = (result: VerbResult): void => writeStdoutFrameAdapter(formatSurfaceResultCore(result, true, stringWidthAdapter));
 
 function readOptionalRootKey(stateDir: string): string | undefined {
-  try {
-    const raw = readOptionalTextFile(`${stateDir}/private/keys/root.key`)?.trim();
-    return raw !== undefined && raw.length > 0 ? raw : undefined;
-  } catch {
-    return undefined;
-  }
+  const raw = readOptionalTextFile(`${stateDir}/private/keys/root.key`)?.trim();
+  return raw !== undefined && raw.length > 0 ? raw : undefined;
 }
 
-async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, effectiveTty: boolean): Promise<ExitCode> {
+async function runLifecycleCli(
+  shell: ExtractedShellArgs,
+  ctx: SurfaceContext,
+  effectiveTty: boolean,
+  headers: Readonly<Record<string, string>>,
+): Promise<ExitCode> {
   const parsed = buildParsedCommandFromTransport(shell.verb, {
     command: shell.verb,
     args: shell.wireArgs,
-    headers: shell.headers,
-    traceId: "",
+    headers,
+    traceId: newTraceId(),
     sync: { format: shell.format },
   });
-  if (parsed.options.help) {
-    writeStdoutFrameAdapter(JSON.stringify({ verb: parsed.verb, help: true }));
-    return EXIT_CODES.OK;
-  }
   const result =
-    parsed.verb === "up" ? await runUpCommand({ ...ctx, isTty: effectiveTty }, parsed.options) : await dispatchVerb(ctx, parsed);
+    parsed.verb === "up"
+      ? await runUpCommand({ ...ctx, isTty: effectiveTty }, parsed.options, shell.format)
+      : await dispatchVerb(ctx, parsed);
   const picked = parsed.options.pick !== undefined ? { picked: pickJsonField(result.data, parsed.options.pick) } : result.data;
   const jsonText = JSON.stringify(picked);
   if (parsed.options.out !== undefined) writeTextFile(parsed.options.out, jsonText);
@@ -83,18 +82,21 @@ async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, e
   return EXIT_CODES.OK;
 }
 
-async function dispatchNonLifecycleCli(
+async function dispatchCliCommand(
   shell: ExtractedShellArgs,
   ctx: SurfaceContext,
   effectiveHeaders: Readonly<Record<string, string>>,
   effectiveTty: boolean,
   permitToken: string | undefined,
 ): Promise<ExitCode> {
+  if (shell.verb === "init" || shell.verb === "up") {
+    return runLifecycleCli(shell, { ...ctx, permitToken }, effectiveTty, effectiveHeaders);
+  }
   const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
   const endpoint = await resolveActiveEndpoint(ctx, envName);
   const mcpAddr = typeof shell.wireArgs["mcp_addr"] === "string" ? shell.wireArgs["mcp_addr"] : undefined;
-  if (LIFECYCLE_VERBS.some((v) => v === shell.verb)) {
-    return runLifecycleCli(shell, { ...ctx, endpoint, permitToken }, effectiveTty);
+  if (shell.verb === "down") {
+    return runLifecycleCli(shell, { ...ctx, endpoint, permitToken }, effectiveTty, effectiveHeaders);
   }
   if (shell.verb === "mcp" && endpoint !== undefined) return runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
   if (endpoint !== undefined) {
@@ -145,12 +147,12 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
   try {
     rejectBannedFlagsCore(argv);
     const shell = extractCapcliShellArgsCore(argv);
-    if (shell.wireArgs["help"] === true && LIFECYCLE_VERBS.every((v) => v !== shell.verb)) {
+    if (shell.wireArgs["help"] === true) {
       writeStdoutFrameAdapter(JSON.stringify({ verb: shell.verb, help: true }));
       return EXIT_CODES.OK;
     }
     const env = readEnvMap();
-    const permitToken = shell.permitToken ?? readEnvVar("CAPCLI_PERMIT") ?? readOptionalRootKey(ctx.stateDir);
+    const permitToken = shell.permitToken ?? ctx.permitToken ?? readEnvVar("CAPCLI_PERMIT") ?? readOptionalRootKey(ctx.stateDir);
     const sessionId = resolveSessionId(
       shell.headers["x-capcli-session"] ?? (typeof shell.wireArgs["session"] === "string" ? shell.wireArgs["session"] : undefined),
       env,
@@ -161,7 +163,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
       "x-capcli-tty": effectiveTty ? "1" : "0",
       ...(sessionId !== undefined && shell.headers["x-capcli-session"] === undefined ? { "x-capcli-session": sessionId } : {}),
     };
-    return await dispatchNonLifecycleCli(shell, ctx, effectiveHeaders, effectiveTty, permitToken);
+    return await dispatchCliCommand(shell, ctx, effectiveHeaders, effectiveTty, permitToken);
   } catch (error) {
     return handleCliFailure(error);
   }
@@ -170,8 +172,8 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
 async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string): Promise<string | undefined> {
   if (ctx.endpoint !== undefined) return ctx.endpoint;
   const configured = resolveRpcEndpoint(ctx.stateDir, undefined, ctx.workspaceDir, envName);
-  const sockPath = `${ctx.stateDir}/public/capcli.sock`;
-  return configured !== sockPath || (await probeUnixSocketAdapter(sockPath)) ? configured : undefined;
+  if (configured.startsWith("http://") || configured.startsWith("https://") || configured.startsWith("ssh://")) return configured;
+  return (await probeUnixSocketAdapter(configured)) ? configured : undefined;
 }
 
 async function runMcpVerb(

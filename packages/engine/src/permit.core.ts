@@ -17,7 +17,7 @@ import type { CellRow, PermitRow } from "./store.types";
 export function matchPermitRightCore(grantedRights: readonly string[], requiredRight: string): boolean {
   for (const granted of grantedRights) {
     if (granted === "*" || granted === requiredRight) return true;
-    if (granted.endsWith(".*") && requiredRight.startsWith(granted.slice(0, -1))) return true;
+    if ((granted.endsWith(".*") || granted.endsWith(":*")) && requiredRight.startsWith(granted.slice(0, -1))) return true;
   }
   return false;
 }

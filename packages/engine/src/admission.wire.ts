@@ -47,8 +47,10 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
   assertAdmissionQueueSpaceCore(adm.queueFull);
   assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
   evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
-  const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
-  assertNoVaultLeakCore(canonicalizeJcs(auditPayload), Object.values(resolveVaultSecretsAdapter(adm.vaultRefs, stateDir)));
+  if (adm.vaultRefs.length > 0) {
+    const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
+    assertNoVaultLeakCore(canonicalizeJcs(auditPayload), Object.values(resolveVaultSecretsAdapter(adm.vaultRefs, stateDir)));
+  }
   const idempotencyKey = input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0);
   return insertAdmittedSignalAdapter(store, input, adm.resolvedTarget, auditPayload, idempotencyKey);
 }

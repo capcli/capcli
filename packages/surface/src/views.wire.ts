@@ -71,10 +71,10 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const session = opts.session;
   if (opts.caps || opts.attention) {
-    return runCapsProjection(store, ctx.stateDir, auth, scopeKey, opts);
+    return runCapsProjection(store, auth, scopeKey, opts);
   }
   if (opts.drift) {
-    return runDriftProjection(store, ctx.stateDir);
+    return runDriftProjection(store, ctx.stateDir, auth);
   }
   const { meta } = readActiveBundle(store);
   const snapshot = readAttentionSnapshot(store, scopeKey);
@@ -110,8 +110,10 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   };
   if (opts.watch) {
     let stopWatch: () => void = () => undefined;
-    const stopped = new Promise<void>((resolve) => {
+    let failWatch: (err: Error | null) => void = () => undefined;
+    const stopped = new Promise<void>((resolve, reject) => {
       stopWatch = resolve;
+      failWatch = reject;
     });
     const stopHook = registerShutdownHookAdapter(async () => {
       stopWatch();
@@ -121,7 +123,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
         ctx.onWatchTick?.({ ...buildResult(), data: buildView() });
       },
       FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
-      () => undefined,
+      (err, message) => failWatch(err ?? createCapcliError("E_IO_UPSTREAM", message)),
     );
     await stopped;
     stopTimer();

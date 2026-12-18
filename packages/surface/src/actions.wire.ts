@@ -66,6 +66,7 @@ async function runReplayDlq(
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
   if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "replay-dlq requires human principal");
+  if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "replay-dlq requires root scope");
   assertAgentIntent(auth.principal, env, opts.intent, false);
   if (opts.dryRun !== true && opts.confirm !== true) throw createCapcliError("E_NEEDS_INPUT", "replay-dlq requires --dry-run or --confirm");
   const signalOrTarget = (opts.replayDlq ?? "").length > 0 ? (opts.replayDlq ?? "") : (opts.target ?? "");
@@ -89,10 +90,11 @@ function resolveFixtureTarget(
   fixtureName: string,
 ): { readonly effectiveTarget: string; readonly cellEntry: RegistryCellEntry; readonly fixture: RegistryFixtureEntry } {
   const colon = rawTarget.indexOf(":");
-  const dot = rawTarget.lastIndexOf(".");
-  const headRef = parseCellRef(rawTarget.split(".")[0] ?? rawTarget);
-  const tailMsg = dot > 0 ? rawTarget.slice(dot + 1) : "";
-  const hasMsg = dot > 0 && (colon === -1 || (tailMsg.length > 0 && tailMsg in (registry.cells[headRef.cellId]?.messages ?? {})));
+  const headCell = parseCellRef(colon === -1 ? (rawTarget.split(".")[0] ?? rawTarget) : rawTarget.slice(0, colon)).cellId;
+  const afterColon = colon === -1 ? rawTarget : rawTarget.slice(colon + 1);
+  const dot = afterColon.lastIndexOf(".");
+  const tailMsg = dot > 0 ? afterColon.slice(dot + 1) : "";
+  const hasMsg = dot > 0 && tailMsg.length > 0 && tailMsg in (registry.cells[headCell]?.messages ?? {});
   const parsed = hasMsg ? parseSignalTarget(rawTarget) : { ...parseCellRef(rawTarget), msgName: "" };
   const cellId = parsed.cellId;
   const cellEntry = registry.cells[cellId];
@@ -106,10 +108,11 @@ function resolveFixtureTarget(
   let partitionKey = parsed.partitionKey;
   if (partitionKey === undefined && partitionBy !== null) {
     const fromPayload = isJcsObject(fixture.payload) ? fixture.payload[partitionBy] : undefined;
-    if (typeof fromPayload !== "string" || fromPayload.length === 0) {
+    if (typeof fromPayload === "string" && fromPayload.length > 0) partitionKey = fromPayload;
+    else if (typeof fromPayload === "number" && Number.isFinite(fromPayload)) partitionKey = String(fromPayload);
+    else {
       throw createCapcliError("E_NEEDS_INPUT", `fixture ${fixtureName} payload missing partition key ${partitionBy}`);
     }
-    partitionKey = fromPayload;
   }
   const effectiveTarget = partitionKey !== undefined ? `${cellId}:${partitionKey}.${fixture.message}` : `${cellId}.${fixture.message}`;
   return { effectiveTarget, cellEntry, fixture };
@@ -174,12 +177,59 @@ async function runDryRunEmit(
   };
 }
 
-function buildEmitAuditMeta(opts: VerbCommandOptions): string | undefined {
+export async function admitAndMaybeWait(
+  store: EngineStoreHandle,
+  ctx: SurfaceContext,
+  opts: VerbCommandOptions,
+  input: {
+    readonly target: string;
+    readonly payload: JcsValue;
+    readonly schema: SchemaNode;
+    readonly permitId: string;
+    readonly taint: AuthenticatedPermit["taint"];
+    readonly requireClean: boolean;
+    readonly scopeKey: string;
+    readonly expectedEpoch?: number | undefined;
+    readonly corrId?: string | undefined;
+    readonly dedupKey?: string | undefined;
+    readonly note?: string | undefined;
+    readonly offlineMsg: string;
+  },
+): Promise<{
+  readonly signal_id: string;
+  readonly corr_id: string;
+  readonly state_modified: boolean;
+  readonly wait_status?: string | undefined;
+}> {
+  if (opts.wait && ctx.endpoint === undefined) {
+    throw createCapcliError("E_NEEDS_INPUT", input.offlineMsg, "caller", undefined, undefined, "capcli up");
+  }
   const auditObj = {
     ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
     ...(opts.session !== undefined ? { session_id: opts.session } : {}),
+    ...(input.note !== undefined ? { note: input.note } : {}),
   };
-  return Object.keys(auditObj).length > 0 ? canonicalizeJcs(auditObj) : undefined;
+  const emitted = admitSignal(store, {
+    target: input.target,
+    payload: input.payload,
+    schema: input.schema,
+    permitId: input.permitId,
+    signalId: ctx.traceId !== undefined && ctx.traceId.length > 0 ? ctx.traceId : newTraceIdAdapter(),
+    corrId: input.corrId,
+    taint: input.taint,
+    requireClean: input.requireClean,
+    scopeKey: input.scopeKey,
+    dedupKey: input.dedupKey,
+    precondition: input.expectedEpoch !== undefined ? { expected_epoch: input.expectedEpoch } : undefined,
+    auditMetaJson: Object.keys(auditObj).length > 0 ? canonicalizeJcs(auditObj) : undefined,
+  });
+  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, DEFAULT_SYSTEM_LIMITS.timeout_ms) : undefined;
+  return {
+    signal_id: emitted.signal_id,
+    corr_id: emitted.corr_id,
+    state_modified: emitted.state_modified,
+    ...(waitStatus !== undefined ? { wait_status: waitStatus } : {}),
+  };
 }
 
 async function runLiveEmit(
@@ -195,16 +245,6 @@ async function runLiveEmit(
   fixResolved: ReturnType<typeof resolveFixtureTarget> | null,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  if (opts.wait && ctx.endpoint === undefined) {
-    throw createCapcliError(
-      "E_NEEDS_INPUT",
-      "daemon offline; start capcli up before emit --wait",
-      "caller",
-      undefined,
-      undefined,
-      "capcli up",
-    );
-  }
   assertAgentIntent(auth.principal, env, opts.intent, effectiveTarget.startsWith("io."));
   const targetSpec = resolveEmitTarget(registry, effectiveTarget, env, opts.confirm === true);
   let admittedPayload = payload;
@@ -221,28 +261,26 @@ async function runLiveEmit(
     );
     admittedPayload = upcasted.payload;
   }
-  const emitted = admitSignal(store, {
+  const res = await admitAndMaybeWait(store, ctx, opts, {
     target: effectiveTarget,
     payload: admittedPayload,
     schema: targetSpec.schema,
     permitId: auth.id,
-    signalId: ctx.traceId !== undefined && ctx.traceId.length > 0 ? ctx.traceId : newTraceIdAdapter(),
-    corrId: opts.corrId,
     taint: auth.taint,
     requireClean: targetSpec.requireClean,
     scopeKey,
+    expectedEpoch: opts.expectedEpoch,
+    corrId: opts.corrId,
     dedupKey: opts.dedupKey,
-    precondition: opts.expectedEpoch !== undefined ? { expected_epoch: opts.expectedEpoch } : undefined,
-    auditMetaJson: buildEmitAuditMeta(opts),
+    offlineMsg: "daemon offline; start capcli up before emit --wait",
   });
-  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, DEFAULT_SYSTEM_LIMITS.timeout_ms) : undefined;
   return {
     verb: "emit",
-    stateModified: emitted.state_modified,
+    stateModified: res.state_modified,
     data:
-      waitStatus !== undefined
-        ? { signal_id: emitted.signal_id, corr_id: emitted.corr_id, wait_status: waitStatus }
-        : { signal_id: emitted.signal_id, corr_id: emitted.corr_id },
+      res.wait_status !== undefined
+        ? { signal_id: res.signal_id, corr_id: res.corr_id, wait_status: res.wait_status }
+        : { signal_id: res.signal_id, corr_id: res.corr_id },
     nextCommand: "capcli status --caps",
   };
 }

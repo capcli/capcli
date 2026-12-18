@@ -75,12 +75,10 @@ async function runQueryInspectVerb(
       throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${targetArg}`);
     return runQueryCycle(deps, input, verb, targetArg, {}, auth.principal, readScope);
   }
-  const dispatched = runInspectTargetProjection(deps.store, deps.stateDir, auth, targetArg, parsed.options, input.sync);
+  const dispatched = runInspectTargetProjection(deps.store, auth, targetArg, parsed.options, input.sync);
   if (dispatched.kind === "result") return dispatched.result;
   if (dispatched.kind === "sync_entities")
     return runTurnsSyncCycle(deps, input, { ...dispatched, principal: auth.principal, scopeKey: readScope });
-  if (!authorizeRight(auth.rights, `view:${dispatched.viewId}`))
-    throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${dispatched.viewId}`);
   return runQueryCycle(deps, input, verb, dispatched.viewId, dispatched.params, auth.principal, readScope);
 }
 

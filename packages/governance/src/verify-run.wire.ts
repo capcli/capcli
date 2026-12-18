@@ -1,14 +1,12 @@
 import { createBackupSnapshot, openEngineStore } from "@capcli/engine";
-import {
-  CapcliDomainError,
-  type EngineStoreHandle,
-  type RegistryViewEntry,
-  type SourceArchive,
-  type StagedBundleArtifact,
-  type VerifyOptions,
-  type VerifyReport,
-  type VerifyStageResult,
-  createCapcliError,
+import type {
+  EngineStoreHandle,
+  RegistryViewEntry,
+  SourceArchive,
+  StagedBundleArtifact,
+  VerifyOptions,
+  VerifyReport,
+  VerifyStageResult,
 } from "@capcli/protocol";
 import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire";
 import { runDeterminismStage } from "./determinism.wire";
@@ -20,7 +18,7 @@ import {
   readStagedSourceTextsAdapter,
   writeContractsDtsAdapter,
 } from "./verify.adapter";
-import { assembleVerifyReportCore } from "./verify.core";
+import { assembleVerifyReportCore, toStageDiagnosticCore } from "./verify.core";
 import type { ExtractedBundleArtifacts } from "./verify.types";
 import { proveWorkspaceViews, runAstPurityStage, runCompileStage, runSnapshotAndTailStages, runViewsIsolationStage } from "./verify.wire";
 
@@ -37,8 +35,12 @@ function runResourcesStage(artifacts: ExtractedBundleArtifacts): VerifyStageResu
     for (const res of Object.values(artifacts.resources)) validateResourceSpecCore(res);
     return { stage: "resources", ok: true, duration_ms: nowMsGovAdapter() - start, diagnostics: [] };
   } catch (err) {
-    const diag = err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_RESOURCE", String(err), "cell").diagnostic;
-    return { stage: "resources", ok: false, duration_ms: nowMsGovAdapter() - start, diagnostics: [diag] };
+    return {
+      stage: "resources",
+      ok: false,
+      duration_ms: nowMsGovAdapter() - start,
+      diagnostics: [toStageDiagnosticCore(err, "E_VERIFY_RESOURCE")],
+    };
   }
 }
 

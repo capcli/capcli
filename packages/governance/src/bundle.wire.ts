@@ -54,10 +54,9 @@ export function loadAndBundleArtifacts(stagingDir: string, sources: StagedSource
   const loaded = loadStagedExportsAdapter(stagingDir, sources);
   const entryPaths = Object.fromEntries(Object.entries(loaded.rawCellModules).map(([id, entry]) => [id, entry.filePath]));
   const bundled = bundleCellWorkersAdapter(entryPaths);
-  const cellModules: Record<string, StagedCellModuleEntry> = {};
-  for (const [id, entry] of Object.entries(loaded.rawCellModules)) {
-    cellModules[id] = { ...entry, workerJsBytes: bundled[id] ?? new Uint8Array() };
-  }
+  const cellModules: Readonly<Record<string, StagedCellModuleEntry>> = Object.fromEntries(
+    Object.entries(loaded.rawCellModules).map(([id, entry]) => [id, { ...entry, workerJsBytes: bundled[id] ?? new Uint8Array() }]),
+  );
   return { ...loaded, cellModules };
 }
 

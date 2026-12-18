@@ -77,8 +77,8 @@ export function detectIsolationLevelAdapter(dbPath: string): IsolationLevel {
     if (typeof process.getuid === "function" && existsSync(dbPath) && statSync(dbPath).uid !== process.getuid()) {
       return "host-confined";
     }
-  } catch {
-    return "host-confined";
+  } catch (err) {
+    if (!(err instanceof Error && "code" in err && err.code === "ENOENT")) return "host-confined";
   }
   return "cooperative";
 }

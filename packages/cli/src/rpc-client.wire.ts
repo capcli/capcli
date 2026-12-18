@@ -18,12 +18,11 @@ import {
   resolveClientPayloadInput,
   resolveSessionId,
   stripUndefinedArgs,
-  writeClientOutputFile,
   writeTextFile,
 } from "@capcli/surface";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { formatControlResultCore } from "./format.core";
-import { invokeRpcSocketAdapter, invokeSshRpcAdapter } from "./rpc-client.adapter";
+import { invokeRpcSocketAdapter, invokeSshRpcAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
 import { stringWidthAdapter } from "./stdio.adapter";
 
 interface RpcRemoteResult {
@@ -90,10 +89,15 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
         const scopeKey =
           input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
         const token = input.authHeader?.replace(/^Bearer\s+/, "") ?? permitToken;
+        const mime = typeof input.args["mime"] === "string" && input.args["mime"].length > 0 ? input.args["mime"] : undefined;
         const res = await invokeRpcControlVerb(
           endpoint,
           "blob_put",
-          { ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}), b64: encodeBase64(readFileBytes(input.args["arg"])) },
+          {
+            ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}),
+            ...(mime !== undefined ? { mime } : {}),
+            b64: encodeBase64(readFileBytes(input.args["arg"])),
+          },
           token,
         );
         const sha = isJcsObject(res.data) && typeof res.data["sha256"] === "string" ? res.data["sha256"] : "";
@@ -109,7 +113,7 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
       const line = await buildTransportRpcLine(endpoint, permitToken, workspaceDir, input);
       const { result: res, clientFiles } = decodeTransportResult(await sendRpcWireLine(endpoint, line));
       if (res.outcome === "OK") {
-        for (const [path, b64] of Object.entries(clientFiles)) writeClientOutputFile(path, decodeBase64(b64));
+        for (const [path, b64] of Object.entries(clientFiles)) writeConfinedClientFileAdapter(path, decodeBase64(b64));
         if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json);
         if ((input.command === "verify" || input.command === "apply") && res.frame !== undefined) {
           const meta = parseJcs(res.frame.json);
@@ -169,6 +173,7 @@ async function buildTransportRpcLine(
   const archive = input.command === "verify" ? collectWorktreeArchive(workspaceDir, sliceVal) : undefined;
   const wireArchive = archive !== undefined ? { archive: encodeTransportArchive(archive) } : {};
   const args = await resolveTransportArgs(endpoint, permitToken, workspaceDir, input);
-  const session = resolveSessionId(input.headers?.["x-capcli-session"], readEnvMap());
+  const hdrSession = input.headers?.["x-capcli-session"];
+  const session = hdrSession !== undefined ? hdrSession : resolveSessionId(undefined, readEnvMap());
   return canonicalizeJcs(buildWireTransportEnvelope(input, args, permitToken, session, wireArchive));
 }

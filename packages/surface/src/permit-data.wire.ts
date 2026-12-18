@@ -1,5 +1,4 @@
 import {
-  admitSignal,
   authorizeRight,
   createBackupSnapshot,
   findApprovalGate,
@@ -15,11 +14,9 @@ import {
   restoreFromSnapshot,
   revokePermit,
   setVaultSecret,
-  waitCorrSettled,
 } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
-  DEFAULT_SYSTEM_LIMITS,
   type DataSubcommand,
   type EngineStoreHandle,
   type PermitGrantInput,
@@ -28,19 +25,23 @@ import {
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
-import { encodeBase64Core } from "./archive.core";
+import { parseJcs } from "@capcli/sdk";
+import { admitAndMaybeWait } from "./actions.wire";
+import { assertSafeRelativePathCore } from "./archive.core";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
 import { toJcsObjectCore } from "./caps-projection.core";
-import { fileExistsAdapter, readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
+import { encodeBase64Adapter, fileExistsAdapter, readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
 import { projectInspectPermit } from "./inspect-projection.core";
-import { newTraceIdAdapter, readPipedStdinSyncAdapter } from "./runtime.adapter";
+import { readPipedStdinSyncAdapter } from "./runtime.adapter";
 import { resolveWorkspaceMirror } from "./surface-policy.wire";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
 
-function runPermitListVerb(store: EngineStoreHandle, opts: VerbCommandOptions): VerbResult {
-  const permits = listPermits(store, opts.scopeKey);
+function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
+  let scoped: string | undefined = auth.scope_key;
+  if (opts.scopeKey !== undefined) scoped = narrowScopeKey(auth.scope_key, opts.scopeKey);
+  else if (auth.scope_key === "*") scoped = undefined;
+  const permits = listPermits(store, scoped);
   return {
     verb: "permit",
     stateModified: false,
@@ -49,9 +50,11 @@ function runPermitListVerb(store: EngineStoreHandle, opts: VerbCommandOptions): 
   };
 }
 
-function runPermitInspectVerb(store: EngineStoreHandle, target: string): VerbResult {
+function runPermitInspectVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, target: string): VerbResult {
   const found = inspectPermit(store, target);
   if (found === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${target} not found`);
+  if (target !== auth.id && auth.scope_key !== "*" && found.scope_key !== auth.scope_key)
+    throw createCapcliError("E_SCOPE_DENIED", `permit ${target} outside scope`);
   return {
     verb: "permit",
     stateModified: false,
@@ -60,7 +63,13 @@ function runPermitInspectVerb(store: EngineStoreHandle, target: string): VerbRes
   };
 }
 
-async function runPermitRevokeVerb(store: EngineStoreHandle, target: string, opts: VerbCommandOptions): Promise<VerbResult> {
+async function runPermitRevokeVerb(
+  store: EngineStoreHandle,
+  auth: AuthenticatedPermit,
+  target: string,
+  opts: VerbCommandOptions,
+): Promise<VerbResult> {
+  if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "permit revoke requires root scope");
   if (opts.dryRun)
     return {
       verb: "permit",
@@ -82,6 +91,7 @@ function runPermitSecretReloadVerb(store: EngineStoreHandle, ctx: SurfaceContext
 }
 
 function runPermitSecretSetVerb(ctx: SurfaceContext, target: string): VerbResult {
+  if (target.length === 0) throw createCapcliError("E_NEEDS_INPUT", "vault_ref required");
   const secretValue = readPipedStdinSyncAdapter();
   if (secretValue === null) throw createCapcliError("E_NEEDS_INPUT", `pipe secret via stdin for ${target}`);
   const ref: VaultRef = target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`;
@@ -97,16 +107,6 @@ async function runPermitApproveVerb(
   gateId: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  if (opts.wait && ctx.endpoint === undefined) {
-    throw createCapcliError(
-      "E_NEEDS_INPUT",
-      "daemon offline; start capcli up before permit approve --wait",
-      "caller",
-      undefined,
-      undefined,
-      "capcli up",
-    );
-  }
   const reg = readActiveRegistry(store);
   if (reg === null) throw createCapcliError("E_NEEDS_INPUT", "no active bundle; run capcli verify && capcli apply");
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
@@ -116,31 +116,26 @@ async function runPermitApproveVerb(
   const parsedTarget = parseSignalTarget(match.target);
   const msgSpec = reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName];
   if (msgSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown target ${match.target}`);
-  const auditObj = {
-    ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
-    ...(opts.session !== undefined ? { session_id: opts.session } : {}),
-    ...(opts.note !== undefined ? { note: opts.note } : {}),
-  };
-  const emitted = admitSignal(store, {
+  const res = await admitAndMaybeWait(store, ctx, opts, {
     target: match.target,
     payload: match.payload,
     schema: msgSpec.schema,
     permitId: auth.id,
-    signalId: newTraceIdAdapter(),
     taint: auth.taint,
     requireClean: msgSpec.require_clean,
     scopeKey: match.scopeKey,
-    precondition: { expected_epoch: match.expectedEpoch },
-    auditMetaJson: Object.keys(auditObj).length > 0 ? canonicalizeJcs(auditObj) : undefined,
+    expectedEpoch: match.expectedEpoch,
+    dedupKey: opts.dedupKey,
+    note: opts.note,
+    offlineMsg: "daemon offline; start capcli up before permit approve --wait",
   });
-  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, DEFAULT_SYSTEM_LIMITS.timeout_ms) : undefined;
   return {
     verb: "permit",
-    stateModified: emitted.state_modified,
+    stateModified: res.state_modified,
     data:
-      waitStatus !== undefined
-        ? { signal_id: emitted.signal_id, corr_id: emitted.corr_id, gate_id: gateId, wait_status: waitStatus }
-        : { signal_id: emitted.signal_id, corr_id: emitted.corr_id, gate_id: gateId },
+      res.wait_status !== undefined
+        ? { signal_id: res.signal_id, corr_id: res.corr_id, gate_id: gateId, wait_status: res.wait_status }
+        : { signal_id: res.signal_id, corr_id: res.corr_id, gate_id: gateId },
     nextCommand: "capcli status",
   };
 }
@@ -153,15 +148,18 @@ export async function runPermitVerb(
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
-  if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, target);
+  if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, auth, target);
   if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", `permit ${sub} requires human principal`);
-  if (sub === "list") return runPermitListVerb(store, opts);
-  if (sub === "inspect") return runPermitInspectVerb(store, target);
-  if (sub === "grant") return runPermitGrantVerb(store, auth, opts);
-  if (sub === "revoke") return runPermitRevokeVerb(store, target, opts);
-  if (sub === "secret-reload") return runPermitSecretReloadVerb(store, ctx, target);
-  if (sub === "secret-set") return runPermitSecretSetVerb(ctx, target);
-  return runPermitApproveVerb(store, ctx, auth, narrowScopeKey(auth.scope_key, opts.scopeKey), target, opts);
+  const handlers: Readonly<Record<PermitSubcommand, () => Promise<VerbResult> | VerbResult>> = {
+    list: () => runPermitListVerb(store, auth, opts),
+    inspect: () => runPermitInspectVerb(store, auth, target),
+    grant: () => runPermitGrantVerb(store, auth, opts),
+    revoke: () => runPermitRevokeVerb(store, auth, target, opts),
+    "secret-reload": () => runPermitSecretReloadVerb(store, ctx, target),
+    "secret-set": () => runPermitSecretSetVerb(ctx, target),
+    approve: () => runPermitApproveVerb(store, ctx, auth, narrowScopeKey(auth.scope_key, opts.scopeKey), target, opts),
+  };
+  return handlers[sub]();
 }
 
 function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
@@ -192,14 +190,15 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
 }
 
 function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target: string): VerbResult {
-  const snap = createBackupSnapshot(store, ctx.remoteMode ? `${ctx.stateDir}/private/snapshots` : target);
+  const safeOutDir = ctx.remoteMode ? assertSafeRelativePathCore(target) : target;
+  const snap = createBackupSnapshot(store, ctx.remoteMode ? `${ctx.stateDir}/private/snapshots` : safeOutDir);
   const clientFiles = ctx.remoteMode
-    ? { [`${target}/${snap.snapshotId}.db`]: encodeBase64Core(readFileBytesAdapter(snap.filePath)) }
+    ? { [`${safeOutDir}/${snap.snapshotId}.db`]: encodeBase64Adapter(readFileBytesAdapter(snap.filePath)) }
     : undefined;
   return {
     verb: "data",
     stateModified: false,
-    data: { snapshot_id: snap.snapshotId, file_path: ctx.remoteMode ? `${target}/${snap.snapshotId}.db` : snap.filePath },
+    data: { snapshot_id: snap.snapshotId, file_path: ctx.remoteMode ? `${safeOutDir}/${snap.snapshotId}.db` : snap.filePath },
     clientFiles,
     nextCommand: "capcli status",
   };
@@ -228,6 +227,7 @@ function runDataBlobPutVerb(
   target: string,
   opts: VerbCommandOptions,
 ): VerbResult {
+  if (ctx.remoteMode) throw createCapcliError("E_CONTRACT_VIOLATION", "remote blob-put must use control endpoint");
   const sha256 = uploadWorkspaceBlob(
     store,
     ctx.workspaceDir,
@@ -249,9 +249,10 @@ function runDataBlobGetVerb(
   const policy = readWorkspaceBlobPolicy(ctx.workspaceDir);
   const blob = getBlob(store, scopeKey, target, policy.strictBlobIsolation);
   if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
-  const clientFiles = ctx.remoteMode ? { [opts.out]: encodeBase64Core(blob.bytes) } : undefined;
-  if (!ctx.remoteMode) writeBinaryFileAdapter(opts.out, blob.bytes);
-  return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: opts.out }, clientFiles, nextCommand: "capcli status" };
+  const outPath = ctx.remoteMode ? assertSafeRelativePathCore(opts.out) : opts.out;
+  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Adapter(blob.bytes) } : undefined;
+  if (!ctx.remoteMode) writeBinaryFileAdapter(outPath, blob.bytes);
+  return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };
 }
 
 function runDataRepairVerb(store: EngineStoreHandle, scopeKey: string, target: string, opts: VerbCommandOptions): VerbResult {
@@ -276,18 +277,19 @@ export async function runDataVerb(
   if (sub === "blob-put") return runDataBlobPutVerb(store, ctx, scopeKey, target, opts);
   if (sub === "blob-get") return runDataBlobGetVerb(store, ctx, scopeKey, target, opts);
   if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", `data ${sub} requires human principal`);
-  if (sub === "backup") {
-    if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data backup requires root scope");
-    return runDataBackupVerb(store, ctx, target);
-  }
-  if (sub === "restore") return runDataRestoreVerb(store, ctx, target, opts);
-  if (sub === "repair") return runDataRepairVerb(store, scopeKey, target, opts);
-  const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
-  const reconciled = reconcileAmbiguousIo(store, { ioId: target, resolution: opts.resolution ?? "ok", payload });
-  return {
-    verb: "data",
-    stateModified: reconciled,
-    data: { io_id: target, reconciled },
-    nextCommand: "capcli status",
+  const handlers: Readonly<Record<Exclude<DataSubcommand, "blob-put" | "blob-get">, () => Promise<VerbResult> | VerbResult>> = {
+    backup: () => {
+      if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data backup requires root scope");
+      return runDataBackupVerb(store, ctx, target);
+    },
+    restore: () => runDataRestoreVerb(store, ctx, target, opts),
+    repair: () => runDataRepairVerb(store, scopeKey, target, opts),
+    "reconcile-io": () => {
+      if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "reconcile-io requires root scope");
+      const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
+      const reconciled = reconcileAmbiguousIo(store, { ioId: target, resolution: opts.resolution ?? "ok", payload });
+      return { verb: "data", stateModified: reconciled, data: { io_id: target, reconciled }, nextCommand: "capcli status" };
+    },
   };
+  return handlers[sub]();
 }

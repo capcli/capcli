@@ -2,6 +2,7 @@ import {
   CapcliDomainError,
   type DiagnosticCode,
   EXIT_CODES,
+  type ExitCode,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
@@ -41,8 +42,7 @@ export function enforceHeadlessBudgetCore(
   hasOut: boolean,
   maxDefault: number = TOKEN_CAGE.L3_LEAF_TOKENS,
 ): number | undefined {
-  if (isTty || hasOut) return budget;
-  return Math.min(budget ?? maxDefault, maxDefault);
+  return isTty || hasOut ? budget : (budget ?? maxDefault);
 }
 
 export function buildSyncViewOptionsCore(sync: AxisFlags): ViewOptions {
@@ -62,7 +62,8 @@ function resolvePayloadPath(payload: JcsObject, pathExpr: string): string | unde
     if (next === undefined) return undefined;
     cur = next;
   }
-  return typeof cur === "string" && cur.length > 0 ? cur : undefined;
+  if (typeof cur === "string" && cur.length > 0) return cur;
+  return typeof cur === "number" && Number.isFinite(cur) ? String(cur) : undefined;
 }
 
 export function extractFenceTargetKeyCore(
@@ -84,17 +85,19 @@ export function extractFenceTargetKeyCore(
     const partCol = extractPartitionBy(cell.concurrency);
     const partVal = partCol !== null ? payload[partCol] : undefined;
     if (typeof partVal === "string" && partVal.length > 0) return partVal;
+    if (typeof partVal === "number" && Number.isFinite(partVal)) return String(partVal);
   }
   return target;
 }
 
-function mapViewSigCodeToDiagnostic(code: string): DiagnosticCode {
-  if (code === "CAS_CONFLICT") return "E_STALE_FENCE";
-  if (code === "HIDDEN_TARGET") return "E_HIDDEN_TARGET";
-  if (code === "FIELD_MASKED") return "E_FIELD_MASKED";
-  if (code === "SCOPE_MISMATCH") return "E_SCOPE_DENIED";
-  return "E_CONTRACT_VIOLATION";
-}
+const VIEWSIG_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
+  CAS_CONFLICT: "E_STALE_FENCE",
+  HIDDEN_TARGET: "E_HIDDEN_TARGET",
+  FIELD_MASKED: "E_FIELD_MASKED",
+  SCOPE_MISMATCH: "E_SCOPE_DENIED",
+};
+
+export const mapViewSigCodeCore = (code: string): DiagnosticCode => VIEWSIG_DIAG_MAP[code] ?? "E_CONTRACT_VIOLATION";
 
 export function classifyErrorInstanceCore(
   err: Error | null,
@@ -103,8 +106,7 @@ export function classifyErrorInstanceCore(
   viewSigCode?: string,
 ): CaughtFailure {
   if (err instanceof CapcliDomainError) return { kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode };
-  if (isViewSig && viewSigCode !== undefined)
-    return { kind: "viewsig", code: mapViewSigCodeToDiagnostic(viewSigCode), message: fallbackMessage };
+  if (isViewSig && viewSigCode !== undefined) return { kind: "viewsig", code: mapViewSigCodeCore(viewSigCode), message: fallbackMessage };
   return { kind: "other", message: fallbackMessage };
 }
 
@@ -147,6 +149,14 @@ export function buildDivergenceConflictCore(
   return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error, frame: failFrame(text, error) };
 }
 
+const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) => TransportInvocationResult["outcome"]>> = {
+  [EXIT_CODES.OK]: () => "OK",
+  [EXIT_CODES.ERROR]: () => "ERROR",
+  [EXIT_CODES.CONFLICT]: () => "CONFLICT",
+  [EXIT_CODES.GATE_OR_LEAK]: (c) => (c === "E_WORKER_TIMEOUT" ? "GATE_TIMEOUT" : "ERROR"),
+  [EXIT_CODES.PARKED]: (c) => (c === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "ERROR"),
+};
+
 export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
   if (failure.kind === "viewsig") {
     const error = buildErr(failure.code, failure.message, traceId, failure.code === "E_STALE_FENCE");
@@ -174,19 +184,8 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
     formatErrLine(failure.diagnostic.code, failure.diagnostic.remedy, failure.diagnostic.span, failure.diagnostic.next_command),
     err,
   );
-  if (failure.exitCode === EXIT_CODES.CONFLICT) return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error: err, frame };
-  if (failure.exitCode === EXIT_CODES.GATE_OR_LEAK)
-    return {
-      outcome: failure.diagnostic.code === "E_WORKER_TIMEOUT" ? "GATE_TIMEOUT" : "ERROR",
-      exitCode: EXIT_CODES.GATE_OR_LEAK,
-      error: err,
-      frame,
-    };
-  if (failure.exitCode === EXIT_CODES.PARKED) {
-    const outcome = failure.diagnostic.code === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "ERROR";
-    return { outcome, exitCode: EXIT_CODES.PARKED, error: err, frame };
-  }
-  return { outcome: "ERROR", exitCode: EXIT_CODES.ERROR, error: err, frame };
+  const outcome = EXIT_OUTCOME_MAP[failure.exitCode]?.(failure.diagnostic.code) ?? "ERROR";
+  return { outcome, exitCode: failure.exitCode, error: err, frame };
 }
 
 export function buildTransportOkResultCore(result: VerbResult, renderedText: string): TransportInvocationResult {
@@ -214,10 +213,12 @@ export function assertJcsObjectCore(value: JcsValue): JcsObject {
 }
 
 function toStringRecord(val: JcsValue | undefined): Readonly<Record<string, string>> {
-  const rec: JcsObject = isJcsObject(val) ? val : {};
+  if (val === undefined) return {};
+  const rec = assertJcsObjectCore(val);
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(rec)) {
-    if (typeof v === "string") out[k] = v;
+    if (typeof v !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `header ${k} must be string`);
+    out[k] = v;
   }
   return out;
 }
@@ -226,7 +227,11 @@ const strField = (rec: JcsObject, key: string): string | undefined => (typeof re
 const numField = (rec: JcsObject, key: string): number | undefined => (typeof rec[key] === "number" ? rec[key] : undefined);
 const strListField = (rec: JcsObject, key: string): readonly string[] | undefined => {
   const raw = rec[key];
-  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : undefined;
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string")) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be string[]`);
+  }
+  return raw.map((x) => String(x));
 };
 
 export function decodeTransportInputCore(value: JcsValue | undefined): TransportInvocationInput {
@@ -234,7 +239,9 @@ export function decodeTransportInputCore(value: JcsValue | undefined): Transport
   const syncObj = assertJcsObjectCore(obj["sync"] ?? {});
   const argsObj = assertJcsObjectCore(obj["args"] ?? {});
   const formatRaw = syncObj["format"];
-  const format = formatRaw === "compact" || formatRaw === "json" || formatRaw === "human" ? formatRaw : undefined;
+  if (formatRaw !== undefined && formatRaw !== "compact" && formatRaw !== "json" && formatRaw !== "human") {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid sync format ${String(formatRaw)}`);
+  }
   return {
     command: strField(obj, "command") ?? "",
     args: argsObj,
@@ -242,7 +249,7 @@ export function decodeTransportInputCore(value: JcsValue | undefined): Transport
     traceId: strField(obj, "traceId") ?? "",
     authHeader: strField(obj, "authHeader"),
     sync: {
-      format,
+      format: formatRaw,
       fields: strListField(syncObj, "fields"),
       since: strField(syncObj, "since"),
       have: strField(syncObj, "have"),

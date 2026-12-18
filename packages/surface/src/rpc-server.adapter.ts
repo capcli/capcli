@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, unlinkSync } from "node:fs";
-import { FROZEN_LIMITS, UnimplementedError } from "@capcli/protocol";
+import { chmodSync, unlinkSync } from "node:fs";
+import { FROZEN_LIMITS, UnimplementedError, createCapcliError } from "@capcli/protocol";
 import type { RpcServerHandle } from "./surface.types";
 
 export function startRpcHttpServerAdapter(
@@ -11,6 +11,21 @@ export function startRpcHttpServerAdapter(
 
 function readUnixPeerUidAdapter(_socket: object): number | undefined {
   return undefined;
+}
+
+async function assertSocketUnbound(rawPath: string): Promise<void> {
+  try {
+    const sock = await Bun.connect({ unix: rawPath, socket: { data: () => undefined, error: () => undefined } });
+    sock.end();
+    throw createCapcliError("E_IO_UPSTREAM", `rpc socket already bound by live daemon: ${rawPath}`);
+  } catch (err) {
+    if (err instanceof Error && err.name === "CapcliDomainError") throw err;
+  }
+  try {
+    unlinkSync(rawPath);
+  } catch (err) {
+    if (!(err instanceof Error && "code" in err && err.code === "ENOENT")) throw err;
+  }
 }
 
 function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
@@ -25,7 +40,9 @@ function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
 }
 
 function drainSocketLines(
-  socket: { readonly write: (data: string) => number; readonly terminate: () => void },
+  socket: { readonly write: (data: string) => number },
+  state: { closed: boolean },
+  decoder: TextDecoder,
   buffer: Uint8Array,
   initialChain: Promise<void>,
   onLine: (line: string) => Promise<string>,
@@ -36,17 +53,18 @@ function drainSocketLines(
   let nl = rem.indexOf(0x0a);
   const replies: ReplyChain[] = [];
   while (nl !== -1) {
-    const line = new TextDecoder().decode(rem.subarray(0, nl));
+    const line = decoder.decode(rem.subarray(0, nl));
     rem = rem.subarray(nl + 1);
     replies.push((prev) =>
-      prev
-        .then(() => onLine(line))
-        .then((reply) => {
-          socket.write(`${reply}\n`);
-        })
-        .catch((err: unknown) => {
-          socket.write(`${formatLineError(err instanceof Error ? err.message : String(err))}\n`);
-        }),
+      prev.then(async () => {
+        let reply: string;
+        try {
+          reply = await onLine(line);
+        } catch (err) {
+          reply = formatLineError(err instanceof Error ? err.message : String(err));
+        }
+        if (!state.closed) socket.write(`${reply}\n`);
+      }),
     );
     nl = rem.indexOf(0x0a);
   }
@@ -59,13 +77,13 @@ export async function startRpcSocketServerAdapter(
   formatLineError: (msg: string) => string,
 ): Promise<RpcServerHandle> {
   const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
-  if (existsSync(rawPath)) unlinkSync(rawPath);
-  const stateMap = new WeakMap<object, { buffer: Uint8Array; readonly queue: { current: Promise<void> } }>();
+  await assertSocketUnbound(rawPath);
+  const stateMap = new WeakMap<object, { buffer: Uint8Array; chain: Promise<void>; closed: boolean; readonly decoder: TextDecoder }>();
   const listener = Bun.listen({
     unix: rawPath,
     socket: {
       open(sock) {
-        stateMap.set(sock, { buffer: new Uint8Array(), queue: { current: Promise.resolve() } });
+        stateMap.set(sock, { buffer: new Uint8Array(), chain: Promise.resolve(), closed: false, decoder: new TextDecoder() });
       },
       data(sock, chunk) {
         const st = stateMap.get(sock);
@@ -77,18 +95,27 @@ export async function startRpcSocketServerAdapter(
         const peerUid = readUnixPeerUidAdapter(sock);
         const drained = drainSocketLines(
           sock,
+          st,
+          st.decoder,
           concatBytes([st.buffer, new Uint8Array(chunk)]),
-          st.queue.current,
+          st.chain,
           (line) => onLine(line, peerUid),
           formatLineError,
         );
-        stateMap.set(sock, { buffer: drained.buffer, queue: { current: drained.chain } });
+        st.buffer = drained.buffer;
+        st.chain = drained.chain;
+      },
+      error(sock) {
+        const st = stateMap.get(sock);
+        if (st !== undefined) st.closed = true;
       },
       close(sock) {
+        const st = stateMap.get(sock);
+        if (st !== undefined) st.closed = true;
         stateMap.delete(sock);
       },
     },
   });
-  chmodSync(rawPath, 0o666);
+  chmodSync(rawPath, 0o600);
   return { endpoint: rawPath, stop: () => Promise.resolve(listener.stop(true)) };
 }

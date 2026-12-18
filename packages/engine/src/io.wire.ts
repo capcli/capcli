@@ -1,4 +1,5 @@
 import {
+  CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
   DIAGNOSTIC_CODE_SECRET_LEAK,
   type EndpointBinding,
@@ -51,7 +52,8 @@ function checkUpstreamEchoLeak(
   try {
     assertNoVaultLeakCore(body, secretValues);
     return null;
-  } catch {
+  } catch (err) {
+    if (!(err instanceof CapcliDomainError) || err.diagnostic.code !== DIAGNOSTIC_CODE_SECRET_LEAK) throw err;
     revokePermitAdapter(store, permitId);
     const poisoned: IoExecutionResult = {
       status: "failed",

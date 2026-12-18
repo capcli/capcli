@@ -1,5 +1,14 @@
 import type { SystemBlobConfig, SystemLimits } from "./system.types";
-import type { Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode, ParsedSignalTarget, SourceSpan } from "./wire.types";
+import type {
+  Culprit,
+  Diagnostic,
+  DiagnosticCode,
+  DiagnosticDomain,
+  ExitCode,
+  JournalOutcome,
+  ParsedSignalTarget,
+  SourceSpan,
+} from "./wire.types";
 
 export class CapcliDomainError extends Error {
   public override readonly name: string;
@@ -172,6 +181,18 @@ export const DEFAULT_SYSTEM_BLOBS: SystemBlobConfig = {
   allowed_mime: ["application/pdf", "application/json"],
   strict_blob_isolation: true,
 };
+
+export const JOURNAL_OUTCOMES: readonly JournalOutcome[] = [
+  "committed",
+  "denied",
+  "cell_fault",
+  "engine_fault",
+  "cancelled",
+  "cancelled_revoked",
+  "dlq",
+  "expired",
+  "ambiguous",
+];
 
 export function parseCellRef(cellRef: string): { readonly cellId: string; readonly partitionKey?: string | undefined } {
   const colon = cellRef.indexOf(":");

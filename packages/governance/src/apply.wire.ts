@@ -69,6 +69,19 @@ async function stagePendingApply(
   maxPendingApplies: number,
   timeoutMs: number,
 ): Promise<ApplyResult> {
+  const existing = listPendingAppliesAdapter(store, "pending").find(
+    (item) => item.bundle_sha256 === bundle.bundle_sha256 && item.root_id === options.rootId && item.env === env,
+  );
+  if (existing !== undefined) {
+    return buildApplyDecisionCore(
+      bundle.bundle_sha256,
+      changeClass,
+      options.stageOnly ? "staged" : "pending_approval",
+      riskCard,
+      existing.id,
+    );
+  }
+  assertPendingApplyQuotaCore(countPendingAppliesForRootAdapter(store, options.rootId), maxPendingApplies);
   const createdAt = nowMsGovAdapter();
   const stageSnap = createBackupSnapshot(store, options.snapshotDir);
   materializeBundleDirAdapter(options.bundlesDir, bundle);
@@ -80,9 +93,8 @@ async function stagePendingApply(
       snapStore.close();
     }
   }
-  assertPendingApplyQuotaCore(countPendingAppliesForRootAdapter(store, options.rootId), maxPendingApplies);
   const pending = insertPendingApplyAdapter(store, {
-    id: `${bundle.bundle_sha256.slice(0, 12)}_${createdAt}`,
+    id: `${bundle.bundle_sha256.slice(0, 12)}_${options.rootId}_${env}`,
     root_id: options.rootId,
     bundle_sha256: bundle.bundle_sha256,
     base_bundle_sha: options.baseBundleSha ?? null,
@@ -120,7 +132,7 @@ export async function applyBundleCutover(
   if (options.stageOnly || (gate === "confirm" && options.approvePendingId === undefined)) {
     return stagePendingApply(store, bundle, env, options, changeClass, riskCard, limits.max_pending_applies, limits.timeout_ms);
   }
-  resolveVaultSecrets(bundle.vault_refs, options.bundlesDir.replace(/\/public\/bundles$/, ""));
+  if (bundle.vault_refs.length > 0) resolveVaultSecrets(bundle.vault_refs, options.stateDir);
   const snap = createBackupSnapshot(store, options.snapshotDir);
   setCutoverFenceAdapter(store, true);
   try {
@@ -159,6 +171,7 @@ export async function resolvePendingApply(
   pendingId: string,
   action: "approve" | "reject",
   principal: Principal,
+  stateDir: string,
   bundlesDir: string,
   snapshotDir: string,
   limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
@@ -191,6 +204,7 @@ export async function resolvePendingApply(
       proposedBy: existing.proposed_by,
       baseBundleSha: existing.base_bundle_sha,
       approvePendingId: existing.id,
+      stateDir,
       bundlesDir,
       snapshotDir,
     },

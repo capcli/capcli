@@ -16,22 +16,29 @@ import type {
 
 function truncateToWidth(text: string, maxCols: number, measureWidth: (text: string) => number): string {
   if (measureWidth(text) <= maxCols) return text;
-  let end = text.length;
-  while (end > 3 && measureWidth(`${text.slice(0, end)}...`) > maxCols) end -= 1;
-  return `${text.slice(0, end)}...`;
+  const cps = Array.from(text);
+  let lo = 0;
+  let hi = cps.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (measureWidth(`${cps.slice(0, mid).join("")}...`) <= maxCols) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${cps.slice(0, lo).join("")}...`;
+}
+
+function formatTreeLines(items: readonly string[], w: (s: string) => number): readonly string[] {
+  return items.map((item, idx) => line(`${idx === items.length - 1 ? "└─" : "├─"} ${item}`, w));
 }
 
 function formatEntriesTree(data: JcsObject, isTty: boolean, measureWidth: (text: string) => number): string {
   const entries = Object.entries(data);
   if (!isTty) return entries.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ");
   const maxKey = entries.reduce((acc, [k]) => Math.max(acc, measureWidth(k)), 0);
-  return entries
-    .map(([k, v], idx) => {
-      const branch = idx === entries.length - 1 ? "└─" : "├─";
-      const pad = " ".repeat(Math.max(1, maxKey - measureWidth(k) + 2));
-      return truncateToWidth(`${branch} ${k}${pad}${JSON.stringify(v)}`, FROZEN_LIMITS.TTY_LINE_WIDTH, measureWidth);
-    })
-    .join("\n");
+  return formatTreeLines(
+    entries.map(([k, v]) => `${k}${" ".repeat(Math.max(1, maxKey - measureWidth(k) + 2))}${JSON.stringify(v)}`),
+    measureWidth,
+  ).join("\n");
 }
 
 export function formatControlResultCore(result: VerbResult, isTty: boolean, measureWidth: (text: string) => number): string {
@@ -128,11 +135,13 @@ export function formatInspectSessionCore(res: InspectSessionResult, w: (s: strin
 }
 
 export function formatInspectCorrCore(corr: InspectCorrResult, w: (s: string) => number): string {
-  const out = [line(`corr ${corr.corr_id} (${corr.turns.length} turns)`, w)];
-  for (const [i, t] of corr.turns.entries()) {
-    const branch = i === corr.turns.length - 1 ? "└─" : "├─";
-    out.push(line(`${branch} ${t.turn_id}  ${t.target}  ${t.outcome}${t.error_code ? ` ${t.error_code}` : ""}`, w));
-  }
+  const out = [
+    line(`corr ${corr.corr_id} (${corr.turns.length} turns)`, w),
+    ...formatTreeLines(
+      corr.turns.map((t) => `${t.turn_id}  ${t.target}  ${t.outcome}${t.error_code ? ` ${t.error_code}` : ""}`),
+      w,
+    ),
+  ];
   const nextCmd = corr.turns[0] !== undefined ? `capcli inspect ${corr.turns[0].turn_id}` : "capcli status --caps";
   out.push(line(`> next: ${nextCmd}`, w));
   return out.join("\n");
@@ -174,17 +183,20 @@ export function formatDryRunCore(
     );
   }
   if (res.would_deny.length > 0) out.push(line(`would_deny: ${res.would_deny.join(", ")}`, w));
+  if (res.logs.length > 0) out.push(line(`logs: ${res.logs.join(" | ")}`, w));
   out.push(line("state_modified: false", w));
   out.push(line(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
 export function formatVerifyCore(v: VerifyPresentation, w: (s: string) => number, nextCommand = "capcli apply"): string {
-  const out = [line(`verify  bundle=${v.bundle_sha256.slice(0, 12)}`, w)];
-  for (const [idx, st] of v.stages.entries()) {
-    const branch = idx === v.stages.length - 1 ? "└─" : "├─";
-    out.push(line(`${branch} ${st.stage}  ${st.ok ? "ok" : "fail"}  (${st.duration_ms}ms)`, w));
-  }
+  const out = [
+    line(`verify  bundle=${v.bundle_sha256.slice(0, 12)}`, w),
+    ...formatTreeLines(
+      v.stages.map((st) => `${st.stage}  ${st.ok ? "ok" : "fail"}  (${st.duration_ms}ms)`),
+      w,
+    ),
+  ];
   if (v.inferred_rights !== undefined) out.push(line(`inferred_rights: ${JSON.stringify(v.inferred_rights)}`, w));
   out.push(line(`> next: ${nextCommand}`, w));
   return out.join("\n");

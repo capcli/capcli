@@ -1,6 +1,7 @@
 import {
   CLI_COMMAND_SPECS,
   type CapcliVerb,
+  JOURNAL_OUTCOMES,
   type JcsValue,
   type JournalOutcome,
   type Principal,
@@ -9,7 +10,7 @@ import {
   type Taint,
   createCapcliError,
 } from "@capcli/protocol";
-import { canonicalizeJcs, isJcsObject } from "@capcli/sdk";
+import { canonicalizeJcs } from "@capcli/sdk";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types";
 
@@ -37,42 +38,34 @@ const parseResolution = (v: string | undefined): "ok" | "fail" | undefined => {
   return v === "ok" || v === "fail" ? v : badEnum("resolution", v);
 };
 
-const OUTCOMES: readonly JournalOutcome[] = [
-  "committed",
-  "denied",
-  "cell_fault",
-  "engine_fault",
-  "cancelled",
-  "cancelled_revoked",
-  "dlq",
-  "expired",
-  "ambiguous",
-];
-
 const parseOutcome = (v: string | undefined): JournalOutcome | undefined => {
   if (v === undefined) return undefined;
-  const hit = OUTCOMES.find((o) => o === v);
-  return hit ?? badEnum("outcome", v);
+  return JOURNAL_OUTCOMES.find((o) => o === v) ?? badEnum("outcome", v);
 };
 
 const strOpt = (val: JcsValue | undefined): string | undefined => (typeof val === "string" && val.length > 0 ? val : undefined);
 
 const posStrOpt = (val: JcsValue | undefined): string | undefined => {
+  if (val === undefined) return undefined;
   if (typeof val === "string") return val.length > 0 ? val : undefined;
-  return isJcsObject(val) ? canonicalizeJcs(val) : undefined;
+  return canonicalizeJcs(val);
 };
 
 function boolOpt(val: JcsValue | undefined): boolean | undefined {
+  if (val === undefined) return undefined;
   if (typeof val === "boolean") return val;
   if (val === "true") return true;
   if (val === "false") return false;
-  return undefined;
+  throw createCapcliError("E_CONTRACT_VIOLATION", `invalid boolean value ${String(val)}`);
 }
 
-function numOpt(val: JcsValue | undefined): number | undefined {
-  if (typeof val === "number") return Number.isFinite(val) ? val : undefined;
-  if (typeof val === "string" && val.length > 0) return Number.isFinite(Number(val)) ? Number(val) : undefined;
-  return undefined;
+function numOpt(val: JcsValue | undefined, field: string): number | undefined {
+  if (val === undefined) return undefined;
+  let n = Number.NaN;
+  if (typeof val === "number") n = val;
+  else if (typeof val === "string" && val.length > 0) n = Number(val);
+  if (!Number.isFinite(n)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${field} number ${String(val)}`);
+  return n;
 }
 
 function listOpt(val: JcsValue | undefined): readonly string[] | undefined {
@@ -95,8 +88,10 @@ function hdrOrArgBool(
   a: Readonly<Record<string, JcsValue | undefined>>,
   aKey: string,
 ): boolean {
-  if (h[hKey] !== undefined) return h[hKey] === "true";
-  return boolOpt(a[aKey]) === true;
+  const raw = h[hKey];
+  if (raw === undefined) return boolOpt(a[aKey]) === true;
+  if (raw === "true" || raw === "false") return raw === "true";
+  throw createCapcliError("E_CONTRACT_VIOLATION", `invalid boolean header ${hKey}`);
 }
 
 function parseScaffoldKind(a: Readonly<Record<string, JcsValue | undefined>>): ScaffoldTargetKind | undefined {
@@ -169,7 +164,7 @@ function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOpti
     stageOnly: boolOpt(a["stage"]),
     approveId: strOpt(a["approve"]),
     rejectId: strOpt(a["reject"]),
-    expectedEpoch: numOpt(a["expected_epoch"]),
+    expectedEpoch: numOpt(a["expected_epoch"], "expected_epoch"),
     dedupKey: strOpt(a["dedup_key"]),
     wait: boolOpt(a["wait"]),
     replayDlq: strOpt(a["replay_dlq"]),
@@ -179,13 +174,13 @@ function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOpti
     turns: boolOpt(a["turns"]),
     within: strOpt(a["within"]),
     outcome: parseOutcome(strOpt(a["outcome"])),
-    limit: numOpt(a["limit"]),
+    limit: numOpt(a["limit"], "limit"),
     fixture: strOpt(a["fixture"]),
     state: strOpt(a["state"]),
     principal: parsePrincipal(strOpt(a["principal"])),
     taint: parseTaint(strOpt(a["taint"])),
     rights: listOpt(a["rights"]),
-    turnBudget: numOpt(a["turn_budget"]),
+    turnBudget: numOpt(a["turn_budget"], "turn_budget"),
     webhook: strOpt(a["webhook"]),
     note: strOpt(a["note"]),
     mime: strOpt(a["mime"]),

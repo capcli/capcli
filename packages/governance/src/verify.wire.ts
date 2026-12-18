@@ -1,39 +1,34 @@
 import { buildViewDefinition, executeViewQuery, openEngineStore, parseRegistryJson, readActiveBundle } from "@capcli/engine";
-import {
-  CapcliDomainError,
-  type Diagnostic,
-  type EngineStoreHandle,
-  type RegistryJson,
-  type RegistryViewEntry,
-  type SchemaNode,
-  type StagedBundleArtifact,
-  type VerifyOptions,
-  type VerifyStageResult,
-  createCapcliError,
+import type {
+  Diagnostic,
+  EngineStoreHandle,
+  RegistryJson,
+  RegistryViewEntry,
+  SchemaNode,
+  StagedBundleArtifact,
+  VerifyOptions,
+  VerifyStageResult,
 } from "@capcli/protocol";
+import { checkCellAstPurityCore } from "./ast-purity.core";
 import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./contracts.core";
 import { checkGoldenDiffCore } from "./diff.core";
 import { readSafeRetireMetricsAdapter } from "./governance-store.adapter";
 import { createScenarioHarness } from "./scenario-run.wire";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
-import { checkSourceAstPurity, typecheckBundleSources, verifyCellAstAndCeilings, verifyLibCeilings } from "./ts-host.wire";
+import { typecheckBundleSources, verifyCellAstAndCeilings, verifyLibCeilings } from "./ts-host.wire";
 import { collectPendingUpcasts } from "./upcast.wire";
 import { cloneSnapshotFileAdapter, nowMsGovAdapter } from "./verify.adapter";
-import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore } from "./verify.core";
+import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore, toStageDiagnosticCore } from "./verify.core";
 import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types";
 
 export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions): VerifyStageResult {
   const start = nowMsGovAdapter();
-  const diagnostics: Diagnostic[] = [...verifyLibCeilings(sources.libFileLocs)];
-  for (const entry of Object.values(sources.cellSources)) {
-    diagnostics.push(...checkSourceAstPurity(entry.filePath, entry.sourceText, options.sliceCell));
-  }
-  for (const entry of Object.values(sources.resourceSources)) {
-    diagnostics.push(...checkSourceAstPurity(entry.filePath, entry.sourceText));
-  }
-  for (const entry of Object.values(sources.scenarioSources)) {
-    diagnostics.push(...checkSourceAstPurity(entry.filePath, entry.sourceText));
-  }
+  const diagnostics: readonly Diagnostic[] = [
+    ...verifyLibCeilings(sources.libFileLocs),
+    ...Object.values(sources.cellSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText, options.sliceCell)),
+    ...Object.values(sources.resourceSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText)),
+    ...Object.values(sources.scenarioSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText)),
+  ];
   return { stage: "compile_ast", ok: diagnostics.length === 0, duration_ms: nowMsGovAdapter() - start, diagnostics };
 }
 
@@ -43,20 +38,21 @@ export function runCompileStage(
   options: VerifyOptions,
 ): { readonly stage: VerifyStageResult; readonly inferredRights: Readonly<Record<string, readonly string[]>> } {
   const start = nowMsGovAdapter();
-  const diagnostics = [...typecheckBundleSources(stagingDir, options.tsLibDir ?? "")];
-  const inferredRights: Record<string, readonly string[]> = {};
-  for (const [cellId, cellEntry] of Object.entries(artifacts.cellModules)) {
-    const res = verifyCellAstAndCeilings(
-      cellEntry.filePath,
-      cellEntry.sourceText,
-      cellEntry.module.manifest,
-      cellEntry.module.fixtures,
-      cellEntry.workerJsBytes.byteLength,
-      artifacts.systemManifest.limits.max_indexes,
-    );
-    diagnostics.push(...res.diagnostics);
-    if (options.inferRights) inferredRights[cellId] = res.inferredRights;
-  }
+  const results = Object.entries(artifacts.cellModules).map(
+    ([cellId, cellEntry]) =>
+      [
+        cellId,
+        verifyCellAstAndCeilings(
+          cellEntry.sourceText,
+          cellEntry.module.manifest,
+          cellEntry.module.fixtures,
+          cellEntry.workerJsBytes.byteLength,
+          artifacts.systemManifest.limits.max_indexes,
+        ),
+      ] as const,
+  );
+  const diagnostics = [...typecheckBundleSources(stagingDir, options.tsLibDir ?? ""), ...results.flatMap(([, res]) => res.diagnostics)];
+  const inferredRights = options.inferRights ? Object.fromEntries(results.map(([id, res]) => [id, res.inferredRights])) : {};
   return {
     stage: { stage: "compile_ast", ok: diagnostics.length === 0, duration_ms: nowMsGovAdapter() - start, diagnostics },
     inferredRights,
@@ -64,11 +60,11 @@ export function runCompileStage(
 }
 
 function buildStateSchemas(artifacts: ExtractedBundleArtifacts): Record<string, SchemaNode> {
-  const out: Record<string, SchemaNode> = {};
-  for (const [cellId, cellEntry] of Object.entries(artifacts.cellModules)) {
-    if (cellEntry.module.manifest.state_schema !== null) out[cellId] = cellEntry.module.manifest.state_schema;
-  }
-  return out;
+  return Object.fromEntries(
+    Object.entries(artifacts.cellModules).flatMap(([id, e]) =>
+      e.module.manifest.state_schema !== null ? ([[id, e.module.manifest.state_schema]] as const) : [],
+    ),
+  );
 }
 
 export function proveWorkspaceViews(artifacts: ExtractedBundleArtifacts): {
@@ -83,8 +79,7 @@ export function proveWorkspaceViews(artifacts: ExtractedBundleArtifacts): {
     try {
       provenViews[viewId] = parseAndProveViewSqlCore(viewId, viewSpec.sql, stateSchemas);
     } catch (err) {
-      const diag = err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_VIEW", String(err), "cell").diagnostic;
-      diagnostics.push(diag);
+      diagnostics.push(toStageDiagnosticCore(err, "E_VERIFY_VIEW"));
     }
   }
   return { provenViews, stage: { stage: "views", ok: diagnostics.length === 0, duration_ms: nowMsGovAdapter() - start, diagnostics } };
@@ -108,8 +103,7 @@ export function runViewsIsolationStage(
       const resB = executeViewQuery(snapStore, def, { scopeKey: "tenant_b", params });
       diagnostics.push(...assertViewTenantIsolationCore(viewId, resA.items, resB.items));
     } catch (err) {
-      const diag = err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_VIEW", String(err), "cell").diagnostic;
-      diagnostics.push(diag);
+      diagnostics.push(toStageDiagnosticCore(err, "E_VERIFY_VIEW"));
     }
   }
   return {
@@ -129,9 +123,7 @@ function runBundleScenarios(snapPath: string, stagingDir: string, artifacts: Ext
     try {
       spec.run(createScenarioHarness(store, stagingDir, artifacts, spec.scopeKey, startMs));
     } catch (err) {
-      const diag =
-        err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_SCENARIO", String(err), "cell").diagnostic;
-      diagnostics.push(diag);
+      diagnostics.push(toStageDiagnosticCore(err, "E_VERIFY_SCENARIO"));
     } finally {
       store.close();
     }
@@ -154,8 +146,7 @@ export async function runSnapshotAndTailStages(
   try {
     await collectPendingUpcasts(snapStore, stagingDir, staged.registry, artifacts.systemManifest.limits.timeout_ms);
   } catch (err) {
-    const diag = err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_AST", String(err), "cell").diagnostic;
-    snapDiags.push(diag);
+    snapDiags.push(toStageDiagnosticCore(err, "E_VERIFY_AST"));
   }
   const snapStage: VerifyStageResult = {
     stage: "snapshot",

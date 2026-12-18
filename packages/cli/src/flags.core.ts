@@ -96,8 +96,18 @@ function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc
   for (let idx = 1; idx < argv.length; ) {
     const token = argv[idx];
     if (token === undefined) break;
+    if (token === "-h") {
+      acc = applyToken(verb, "--help", "--help", "true", acc);
+      idx += 1;
+      continue;
+    }
+    if (token.startsWith("-") && !token.startsWith("--") && !/^-\d/.test(token)) {
+      throw createCapcliError("E_BANNED_FLAG", `unknown flag ${token}`);
+    }
     const name = flagNameOf(token);
     const spec = token.startsWith("--") ? findFlagSpec(verb, name) : undefined;
+    if (token.startsWith("--") && spec === undefined && !ALL_DYFFR_FLAGS.includes(name))
+      throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
     const isBool = spec?.kind === "boolean";
     const { val, step } = token.startsWith("--") ? readFlagValue(argv, idx, name, isBool) : { val: "", step: 1 };
     acc = applyToken(verb, token, name, val, acc);
@@ -110,10 +120,12 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
   if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
   const spec = findFlagSpec(verb, name);
   if (spec === undefined) {
-    if (!ALL_DYFFR_FLAGS.includes(name)) throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
     if (name === "--if-state" && verb !== "emit") throw createCapcliError("E_BANNED_FLAG", `--if-state is invalid for ${verb}`);
     if (VIEW_SYNC_FLAGS.includes(name) && verb !== "query" && verb !== "inspect" && verb !== "status") {
       throw createCapcliError("E_BANNED_FLAG", `flag ${name} is invalid for ${verb}`);
+    }
+    if (name === "--format" && val !== "compact" && val !== "json" && val !== "human") {
+      throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --format value ${val}`);
     }
     const explicitFmt = name === "--format" && (val === "compact" || val === "json" || val === "human") ? val : undefined;
     const nextHeaders = name === "--format" ? { ...acc.headers, "x-capcli-explicit-format": "1" } : acc.headers;
@@ -144,7 +156,10 @@ function wireOptionValue(spec: CliFlagSpec, val: string): JsonValue {
   if (spec.enumValues !== undefined && !spec.enumValues.includes(val)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${spec.cliFlag} value ${val}`);
   }
-  if (spec.kind === "boolean") return val !== "false";
+  if (spec.kind === "boolean") {
+    if (val !== "true" && val !== "false") throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires true or false`);
+    return val === "true";
+  }
   if (spec.kind === "number") {
     const parsed = Number(val);
     if (!Number.isFinite(parsed)) throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a finite number`);

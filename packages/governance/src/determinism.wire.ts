@@ -1,15 +1,13 @@
 import { runColdCellWorker, upcastFixtureInput } from "@capcli/engine";
-import {
-  CapcliDomainError,
-  type CellFixtureTurn,
-  type Diagnostic,
-  type SystemLimits,
-  type VerifyStageResult,
-  createCapcliError,
-} from "@capcli/protocol";
+import { type CellFixtureTurn, type Diagnostic, type SystemLimits, type VerifyStageResult, createCapcliError } from "@capcli/protocol";
 import { canonicalizeEnvelope } from "@capcli/sdk";
 import { nowMsGovAdapter } from "./verify.adapter";
-import { assertFixtureExpectEffectsCore, buildFixturePrefetchedViewsCore, resolveFixturePartitionKeyCore } from "./verify.core";
+import {
+  assertFixtureExpectEffectsCore,
+  buildFixturePrefetchedViewsCore,
+  resolveFixturePartitionKeyCore,
+  toStageDiagnosticCore,
+} from "./verify.core";
 import type { ExtractedBundleArtifacts, StagedCellModuleEntry } from "./verify.types";
 
 async function runFixtureDeterminism(
@@ -52,9 +50,7 @@ async function runFixtureDeterminism(
     }
     return assertFixtureExpectEffectsCore(mod.manifest.id, fix, runA);
   } catch (err) {
-    const diag =
-      err instanceof CapcliDomainError ? err.diagnostic : createCapcliError("E_VERIFY_DETERMINISM", String(err), "cell").diagnostic;
-    return [diag];
+    return [toStageDiagnosticCore(err, "E_VERIFY_DETERMINISM")];
   }
 }
 

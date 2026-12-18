@@ -41,7 +41,10 @@ export async function collectPendingUpcasts(
     if (sig.payloadRef.startsWith("blob://")) return [];
     const { cellId, msgName } = parseSignalTarget(sig.target);
     const targetCell = registry.cells[cellId];
-    if (targetCell === undefined || sig.schemaVer >= targetCell.schema_ver) return [];
+    if (targetCell === undefined || sig.schemaVer === targetCell.schema_ver) return [];
+    if (sig.schemaVer > targetCell.schema_ver) {
+      throw createCapcliError("E_SCHEMA_DRIFT", `signal ${sig.target} schema_ver ${sig.schemaVer} > ${targetCell.schema_ver}`, "caller");
+    }
     return [
       runColdUpcastWorker(
         bundleDir,

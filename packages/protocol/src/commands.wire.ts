@@ -1,3 +1,4 @@
+import { JOURNAL_OUTCOMES } from "./constants.wire";
 import type { CapcliLifecycleVerb, CliCommandSpec, CliFlagSpec, DataSubcommand, PermitSubcommand } from "./protocol.types";
 
 export const BANNED_FLAGS: readonly string[] = ["--force", "--override-budget", "--force-prod", "--verbose"];
@@ -83,9 +84,7 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--for", "for", "string", ["inspect"], "target permit for coverage"),
   f("--turns", "turns", "boolean", ["inspect"], "list journal turns"),
   f("--within", "within", "string", ["inspect"], "journal lookback duration"),
-  f("--outcome", "outcome", "string", ["inspect"], "filter turns by outcome", {
-    enumValues: ["committed", "denied", "cell_fault", "engine_fault", "cancelled", "cancelled_revoked", "dlq", "expired", "ambiguous"],
-  }),
+  f("--outcome", "outcome", "string", ["inspect"], "filter turns by outcome", { enumValues: JOURNAL_OUTCOMES }),
   f("--limit", "limit", "number", ["inspect"], "max rows returned"),
   f("--target", "target", "string", ["emit"], "explicit target"),
   f("--expected-epoch", "expected_epoch", "number", ["emit"], "epoch guard"),

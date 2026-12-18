@@ -8,7 +8,7 @@ import {
   type RegistryJson,
   createCapcliError,
 } from "@capcli/protocol";
-import { assertStrictJcs, isJcsObject } from "@capcli/sdk";
+import { assertStrictJcs, canonicalizeJcs, isJcsObject } from "@capcli/sdk";
 import type {
   CapsCellEntry,
   CapsResourceEntry,
@@ -18,9 +18,17 @@ import type {
   DriftEntry,
 } from "./projection.types";
 
+function stripUndefined(value: unknown): JcsValue {
+  if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : stripUndefined(item)));
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).flatMap(([k, v]) => (v === undefined ? [] : [[k, stripUndefined(v)] as const])));
+  }
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === null) return value;
+  throw createCapcliError("E_CONTRACT_VIOLATION", "non-JCS value in payload");
+}
+
 export function toJcsObjectCore(value: object): JcsObject {
-  const parsed: JcsValue = JSON.parse(JSON.stringify(value));
-  const jcs = assertStrictJcs(parsed);
+  const jcs: JcsValue = assertStrictJcs(stripUndefined(value));
   if (!isJcsObject(jcs)) throw createCapcliError("E_CONTRACT_VIOLATION", "expected JCS object payload");
   return jcs;
 }
@@ -150,14 +158,14 @@ export function projectDrift(candidate: RegistryJson | null, active: RegistryJso
       if (msgDelta !== 0) parts.push(`${msgDelta > 0 ? "+" : ""}${msgDelta} handles`);
       const fixDelta = n.fixtures.length - p.fixtures.length;
       if (fixDelta !== 0) parts.push(`${fixDelta > 0 ? "+" : ""}${fixDelta} fixtures`);
-      if (parts.length === 0 && JSON.stringify(n) !== JSON.stringify(p)) parts.push("modified");
+      if (parts.length === 0 && canonicalizeJcs(toJcsObjectCore(n)) !== canonicalizeJcs(toJcsObjectCore(p))) parts.push("modified");
       return parts.length > 0 ? parts.join(", ") : null;
     }),
     ...diffRecordKind("view", candidate?.views ?? {}, active?.views ?? {}, (_id, n, p) =>
-      JSON.stringify(n) === JSON.stringify(p) ? null : "modified",
+      canonicalizeJcs(toJcsObjectCore(n)) === canonicalizeJcs(toJcsObjectCore(p)) ? null : "modified",
     ),
     ...diffRecordKind("resource", candidate?.resources ?? {}, active?.resources ?? {}, (_id, n, p) =>
-      JSON.stringify(n) === JSON.stringify(p) ? null : "modified",
+      canonicalizeJcs(toJcsObjectCore(n)) === canonicalizeJcs(toJcsObjectCore(p)) ? null : "modified",
     ),
   ];
 }

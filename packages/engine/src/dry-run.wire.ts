@@ -14,21 +14,19 @@ import { parseJcs } from "@capcli/sdk";
 import {
   buildAdmissionContextCore,
   buildDryRunTurnContextCore,
-  buildFenceViewDefCore,
   buildSyntheticDryRunSignalCore,
   buildTurnInputCore,
   deriveRequiredRightCore,
   evaluateDryRunWouldDenyCore,
   resolveDryRunMessageMetaCore,
 } from "./dispatch.core";
-import { executeTurnPrefetches, validateTurnOutputEffects } from "./dispatch.wire";
-import { nowMsAdapter, readOptionalEngineTextAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
+import { executeTurnPrefetches, resolveFenceViewSha, validateTurnOutputEffects } from "./dispatch.wire";
+import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
 import { readAdmissionRowsAdapter, readTurnRowsAdapter } from "./sqlite-ops.adapter";
 import { deriveStateDirFromDbPathCore } from "./store.core";
 import { readActiveRegistry, readInstanceConfig } from "./store.wire";
-import { executeViewQuery } from "./view.wire";
 import { runColdCellWorker, upcastFixtureInput } from "./worker.wire";
 
 function simulateIoDryRun(
@@ -75,19 +73,6 @@ function simulateIoDryRun(
   };
 }
 
-function checkDryRunFence(store: EngineStoreHandle, bundleDir: string, input: SimulateTurnInput, registry: RegistryJson | null): boolean {
-  if (input.viewFence === undefined) return true;
-  const viewSql = readOptionalEngineTextAdapter(`${bundleDir}/views/${input.viewFence.view_id}.sql`) ?? "";
-  const fenceDef = buildFenceViewDefCore(input.viewFence.view_id, viewSql, registry);
-  const actualSha = executeViewQuery(store, fenceDef, {
-    scopeKey: input.scopeKey,
-    params: input.viewFence.params,
-    afterKey: input.viewFence.window?.after_key,
-    cutKey: input.viewFence.window?.cut_key,
-  }).result_sha256;
-  return actualSha === input.viewFence.expected_result_sha256;
-}
-
 export async function simulateTurn(
   store: EngineStoreHandle,
   bundleDir: string,
@@ -117,14 +102,10 @@ export async function simulateTurn(
   const schemaInvalid = validateSchemaNodeCore(meta.schema, upcasted.payload).length > 0;
   const prefetched =
     input.prefetchedOverride ?? executeTurnPrefetches(store, input.scopeKey, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
-  const wouldDenyBase = evaluateDryRunWouldDenyCore(
-    input,
-    adm,
-    turnCtx,
-    rawTurn.cell,
-    checkDryRunFence(store, bundleDir, input, registry),
-    now,
-  );
+  const fenceOk =
+    input.viewFence === undefined ||
+    resolveFenceViewSha(store, bundleDir, input.viewFence, input.scopeKey, registry) === input.viewFence.expected_result_sha256;
+  const wouldDenyBase = evaluateDryRunWouldDenyCore(input, adm, turnCtx, rawTurn.cell, fenceOk, now);
   const wouldDeny =
     schemaInvalid && !wouldDenyBase.includes("E_CONTRACT_VIOLATION") ? [...wouldDenyBase, "E_CONTRACT_VIOLATION" as const] : wouldDenyBase;
   const vaultLiterals = Object.values(resolveVaultSecretsAdapter(turnCtx.vaultRefs, deriveStateDirFromDbPathCore(store.dbPath)));

@@ -41,6 +41,7 @@ export {
   DIAGNOSTIC_META,
   EXIT_CODES,
   FROZEN_LIMITS,
+  JOURNAL_OUTCOMES,
   TOKEN_CAGE,
   UnimplementedError,
   createCapcliError,

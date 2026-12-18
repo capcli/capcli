@@ -142,7 +142,17 @@ export function assertInspectFlagApplicabilityCore(
 }
 
 export function utf8ByteLenCore(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
 export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined): JcsValue {
@@ -163,29 +173,27 @@ function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil:
     throw createCapcliError("E_BUDGET_EXHAUSTED", `${kind} payload ${bytes} bytes exceeds ${byteCeil}`, "engine", bytes, byteCeil);
 }
 
+const CAGE_BOUNDS: Readonly<Record<"status" | "caps" | "leaf", readonly [number, number]>> = {
+  status: [TOKEN_CAGE.L1_STATUS_TOKENS, TOKEN_CAGE.L1_STATUS_BYTES],
+  caps: [TOKEN_CAGE.L2_CAPS_TOKENS, TOKEN_CAGE.L2_CAPS_BYTES],
+  leaf: [TOKEN_CAGE.L3_LEAF_TOKENS, TOKEN_CAGE.L3_LEAF_BYTES],
+};
+
 export function assertTokenCageCore(kind: "status" | "caps" | "leaf" | "json", utf8Bytes: number): void {
-  const tokenCount = Math.ceil(utf8Bytes / 4);
-  switch (kind) {
-    case "status":
-      enforceCage(tokenCount, TOKEN_CAGE.L1_STATUS_TOKENS, utf8Bytes, TOKEN_CAGE.L1_STATUS_BYTES, "status");
-      break;
-    case "caps":
-      enforceCage(tokenCount, TOKEN_CAGE.L2_CAPS_TOKENS, utf8Bytes, TOKEN_CAGE.L2_CAPS_BYTES, "caps");
-      break;
-    case "leaf":
-      enforceCage(tokenCount, TOKEN_CAGE.L3_LEAF_TOKENS, utf8Bytes, TOKEN_CAGE.L3_LEAF_BYTES, "leaf");
-      break;
-    case "json":
-      if (utf8Bytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
-        throw createCapcliError(
-          "E_BUDGET_EXHAUSTED",
-          `json envelope ${utf8Bytes} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}`,
-          "engine",
-          utf8Bytes,
-          TOKEN_CAGE.ENVELOPE_MAX_BYTES,
-        );
-      break;
+  if (kind === "json") {
+    if (utf8Bytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) {
+      throw createCapcliError(
+        "E_BUDGET_EXHAUSTED",
+        `json envelope ${utf8Bytes} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}`,
+        "engine",
+        utf8Bytes,
+        TOKEN_CAGE.ENVELOPE_MAX_BYTES,
+      );
+    }
+    return;
   }
+  const [tokCeil, byteCeil] = CAGE_BOUNDS[kind];
+  enforceCage(Math.ceil(utf8Bytes / 4), tokCeil, utf8Bytes, byteCeil, kind);
 }
 
 export function resolveMirrorUriCore(

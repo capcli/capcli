@@ -73,7 +73,6 @@ export function buildCapsSnapshot(
 
 export function runCapsProjection(
   store: EngineStoreHandle,
-  _stateDir: string,
   auth: AuthenticatedPermit,
   scopeKey: string,
   opts: VerbCommandOptions,
@@ -83,7 +82,9 @@ export function runCapsProjection(
   return { verb: "status", stateModified: false, data: toJcsObjectCore(caps), presentation: { kind: "caps", value: caps }, nextCommand };
 }
 
-export function runDriftProjection(store: EngineStoreHandle, stateDir: string): VerbResult {
+export function runDriftProjection(store: EngineStoreHandle, stateDir: string, auth: AuthenticatedPermit): VerbResult {
+  if (!authorizeRight(auth.rights, "view:drift") && !authorizeRight(auth.rights, "verify"))
+    throw createCapcliError("E_CONTRACT_VIOLATION", "missing right view:drift");
   const active = readActiveRegistry(store);
   const bundlesDir = `${stateDir}/public/bundles`;
   const latestSha = readLatestBundleDirAdapter(bundlesDir);
@@ -133,7 +134,9 @@ function dispatchCellInspect(
   opts: VerbCommandOptions,
 ): InspectProjectionDispatch {
   if (registry === null) throw createCapcliError("E_NEEDS_INPUT", "no active bundle; run capcli verify && capcli apply");
+  if (!authorizeRight(auth.rights, `view:${cellId}`)) throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${cellId}`);
   if (opts.turns) {
+    if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_CONTRACT_VIOLATION", "missing right view:turns");
     const query = buildTurnsQuery(opts, scopeKey, { cellType: cellId });
     const turns = projectInspectCellTurns(cellId, readJournalTurns(store, query));
     const nextCommand = turns.turns[0] ? `capcli inspect ${turns.turns[0].turn_id}` : `capcli inspect ${cellId}`;
@@ -171,10 +174,13 @@ function dispatchCellInspect(
 function inspectMetaTarget(
   store: EngineStoreHandle,
   registry: RegistryJson | null,
+  auth: AuthenticatedPermit,
   resolved: { readonly kind: "view_meta"; readonly viewId: string } | { readonly kind: "resource_meta"; readonly resourceId: string },
   scopeKey: string,
 ): InspectProjectionDispatch {
   if (resolved.kind === "view_meta") {
+    if (!authorizeRight(auth.rights, `view:${resolved.viewId}`))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${resolved.viewId}`);
     const entry = registry?.views[resolved.viewId];
     if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view ${resolved.viewId}`);
     const data = {
@@ -185,6 +191,8 @@ function inspectMetaTarget(
     };
     return { kind: "result", result: { verb: "inspect", stateModified: false, data, nextCommand: `capcli query ${resolved.viewId}` } };
   }
+  if (!authorizeRight(auth.rights, `view:resource:${resolved.resourceId}`))
+    throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:resource:${resolved.resourceId}`);
   const spec = registry?.resources[resolved.resourceId];
   if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${resolved.resourceId}`);
   const ambiguous = readResourceAmbiguousCounts(store, resolved.resourceId, scopeKey)[resolved.resourceId] ?? 0;
@@ -215,6 +223,8 @@ function inspectPermitTarget(
   if (found === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${permitId} not found`);
   const query = opts.turns ? buildTurnsQuery(opts, scopeKey, { permitId }) : undefined;
   const turns = query !== undefined ? projectInspectCellTurns(permitId, readJournalTurns(store, query)) : undefined;
+  if (turns !== undefined && !authorizeRight(auth.rights, "view:turns"))
+    throw createCapcliError("E_CONTRACT_VIOLATION", "missing right view:turns");
   const res = projectInspectPermit(found, turns);
   if (turns !== undefined && query !== undefined) {
     return {
@@ -234,7 +244,6 @@ function inspectPermitTarget(
 
 export function runInspectTargetProjection(
   store: EngineStoreHandle,
-  _stateDir: string,
   auth: AuthenticatedPermit,
   target: string,
   opts: VerbCommandOptions,
@@ -247,48 +256,67 @@ export function runInspectTargetProjection(
   const corrRows = staticHit === null && turnRow === null ? readJournalByCorrScoped(store, target, scopeKey, opts.session) : [];
   const resolved = staticHit ?? resolveInspectTargetCore(target, registry, turnRow !== null, corrRows.length > 0);
   assertInspectFlagApplicabilityCore(resolved.kind, opts, sync);
-  if (resolved.kind === "view") return { kind: "view", viewId: resolved.viewId, params: resolved.params };
-  if (resolved.kind === "view_meta" || resolved.kind === "resource_meta") return inspectMetaTarget(store, registry, resolved, scopeKey);
-  if (resolved.kind === "permit") return inspectPermitTarget(store, auth, resolved.permitId, scopeKey, opts);
-  if (resolved.kind === "session") {
-    const summary = projectSessionSummary(resolved.sessionId, readSessionJournalRows(store, resolved.sessionId, scopeKey), registry);
-    const nextCommand = summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps";
-    return {
-      kind: "result",
-      result: {
-        verb: "inspect",
-        stateModified: false,
-        data: toJcsObjectCore(summary),
-        presentation: { kind: "inspect_session", value: summary },
-        nextCommand,
-      },
-    };
+  switch (resolved.kind) {
+    case "view":
+      if (!authorizeRight(auth.rights, `view:${resolved.viewId}`)) {
+        throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${resolved.viewId}`);
+      }
+      return { kind: "view", viewId: resolved.viewId, params: resolved.params };
+    case "view_meta":
+    case "resource_meta":
+      return inspectMetaTarget(store, registry, auth, resolved, scopeKey);
+    case "permit":
+      return inspectPermitTarget(store, auth, resolved.permitId, scopeKey, opts);
+    case "session": {
+      if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_CONTRACT_VIOLATION", "missing right view:turns");
+      const summary = projectSessionSummary(resolved.sessionId, readSessionJournalRows(store, resolved.sessionId, scopeKey), registry);
+      const nextCommand = summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps";
+      return {
+        kind: "result",
+        result: {
+          verb: "inspect",
+          stateModified: false,
+          data: toJcsObjectCore(summary),
+          presentation: { kind: "inspect_session", value: summary },
+          nextCommand,
+        },
+      };
+    }
+    case "turn": {
+      if (turnRow === null) throw createCapcliError("E_CONTRACT_VIOLATION", `turn ${resolved.turnId} not found`);
+      if (
+        !authorizeRight(auth.rights, "view:turns") &&
+        (turnRow.cell_type.length === 0 || !authorizeRight(auth.rights, `view:${turnRow.cell_type}`))
+      ) {
+        throw createCapcliError("E_CONTRACT_VIOLATION", "missing right view:turns");
+      }
+      const res = projectInspectTurn(turnRow, registry, inspectPermit(store, turnRow.permit_id));
+      return {
+        kind: "result",
+        result: {
+          verb: "inspect",
+          stateModified: false,
+          data: toJcsObjectCore(res),
+          presentation: { kind: "inspect_turn", value: res },
+          nextCommand: res.next_command,
+        },
+      };
+    }
+    case "corr": {
+      if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_CONTRACT_VIOLATION", "missing right view:turns");
+      const res = projectInspectCorr(resolved.corrId, corrRows, registry);
+      return {
+        kind: "result",
+        result: {
+          verb: "inspect",
+          stateModified: false,
+          data: toJcsObjectCore(res),
+          presentation: { kind: "inspect_corr", value: res },
+          nextCommand: "capcli status --caps",
+        },
+      };
+    }
+    case "cell":
+      return dispatchCellInspect(store, registry, auth, resolved.cellId, scopeKey, opts);
   }
-  if (resolved.kind === "turn" && turnRow !== null) {
-    const res = projectInspectTurn(turnRow, registry, inspectPermit(store, turnRow.permit_id));
-    return {
-      kind: "result",
-      result: {
-        verb: "inspect",
-        stateModified: false,
-        data: toJcsObjectCore(res),
-        presentation: { kind: "inspect_turn", value: res },
-        nextCommand: res.next_command,
-      },
-    };
-  }
-  if (resolved.kind === "corr") {
-    const res = projectInspectCorr(resolved.corrId, corrRows, registry);
-    return {
-      kind: "result",
-      result: {
-        verb: "inspect",
-        stateModified: false,
-        data: toJcsObjectCore(res),
-        presentation: { kind: "inspect_corr", value: res },
-        nextCommand: "capcli status --caps",
-      },
-    };
-  }
-  return dispatchCellInspect(store, registry, auth, resolved.kind === "cell" ? resolved.cellId : target, scopeKey, opts);
 }

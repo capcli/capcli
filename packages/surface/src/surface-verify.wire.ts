@@ -21,10 +21,13 @@ import {
   createDiagnostic,
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
-import { encodeBase64Core } from "./archive.core";
+import { assertSafeRelativePathCore } from "./archive.core";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { projectCaps, summarizeCoverage } from "./caps-projection.core";
 import {
+  decodeUtf8Adapter,
+  encodeBase64Adapter,
+  encodeUtf8Adapter,
   fileExistsAdapter,
   readExportedBundleDirAdapter,
   readLatestBundleDirAdapter,
@@ -33,7 +36,7 @@ import {
 } from "./fs.adapter";
 import { projectInspectCell } from "./inspect-projection.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
-import { resolveSessionIdCore, utf8ByteLenCore } from "./surface-policy.core";
+import { utf8ByteLenCore } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
 
@@ -41,7 +44,7 @@ export function generateSkillMd(registry: RegistryJson | null): string {
   return renderSkillMdCore(registry);
 }
 
-export function verifySurfaceConformance(workspaceDir: string, report: VerifyReport, actualSkillMd = ""): readonly string[] {
+export function verifySurfaceConformance(workspaceDir: string, report: VerifyReport, actualSkillMd?: string): readonly string[] {
   const expected = renderSkillMdCore(report.registry);
   const lineCount = expected.trimEnd().split("\n").length;
   if (lineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
@@ -53,7 +56,7 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
       FROZEN_LIMITS.MAX_SKILL_LINES,
     );
   }
-  const onDisk = actualSkillMd.length > 0 ? actualSkillMd : (readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "");
+  const onDisk = actualSkillMd ?? readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "";
   const drift = [...checkSkillDriftCore(onDisk, expected)];
   for (const flag of BANNED_FLAGS) {
     if (onDisk.includes(flag)) drift.push(`SKILL.md contains banned flag ${flag}`);
@@ -86,12 +89,6 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
       if (!inspected.fixtures.some((f) => f.name === fix.name)) drift.push(`inspect ${cellId} missing fixture ${fix.name}`);
     }
   }
-  if (
-    resolveSessionIdCore("flag_s", { CAPCLI_SESSION: "env_s" }) !== "flag_s" ||
-    resolveSessionIdCore(undefined, { CAPCLI_SESSION: "env_s" }) !== "env_s"
-  ) {
-    drift.push("CAPCLI_SESSION precedence check failed");
-  }
   return drift;
 }
 
@@ -120,10 +117,12 @@ export async function runVerifyVerb(
   }
   if (!opts.noSurface) {
     const remoteSkill = remoteArchive?.entries.find((e) => e.path === "SKILL.md");
-    const skillText = remoteSkill !== undefined ? new TextDecoder().decode(remoteSkill.bytes) : "";
+    const skillText = remoteArchive !== undefined ? (remoteSkill !== undefined ? decodeUtf8Adapter(remoteSkill.bytes) : "") : undefined;
     const drift = verifySurfaceConformance(ctx.workspaceDir, report, skillText);
     if (drift.length > 0) {
-      throw createCapcliError("E_VERIFY_SCOPE", drift[0] ?? "SKILL.md drift", "caller", drift.length, 0, "capcli init --refresh-surface");
+      const first = drift[0] ?? "SKILL.md drift";
+      if (first.startsWith("cell ")) throw createCapcliError("E_VERIFY_COMPILE", first, "cell");
+      throw createCapcliError("E_VERIFY_SCOPE", first, "caller", drift.length, 0, "capcli init --refresh-surface");
     }
   }
   if (report.staged_bundle !== undefined) {
@@ -131,14 +130,14 @@ export async function runVerifyVerb(
   }
   let clientFiles: Record<string, string> | undefined;
   if (opts.bundleOut !== undefined && report.staged_bundle !== undefined) {
-    const enc = new TextEncoder();
     const exportFiles = {
       ...report.staged_bundle.cell_js_files,
-      "registry.json": enc.encode(canonicalizeJcs(assertStrictJcs(report.staged_bundle.registry))),
-      "contracts.d.ts": enc.encode(report.staged_bundle.contracts_dts),
+      "registry.json": encodeUtf8Adapter(canonicalizeJcs(assertStrictJcs(report.staged_bundle.registry))),
+      "contracts.d.ts": encodeUtf8Adapter(report.staged_bundle.contracts_dts),
     };
     if (remoteArchive !== undefined) {
-      clientFiles = Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${opts.bundleOut}/${k}`, encodeBase64Core(v)]));
+      const safeOut = assertSafeRelativePathCore(opts.bundleOut);
+      clientFiles = Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Adapter(v)]));
     } else {
       writeBundleExportFiles(opts.bundleOut, exportFiles);
     }
@@ -168,6 +167,7 @@ async function resolvePendingApplyVerb(
   store: EngineStoreHandle,
   opts: VerbCommandOptions,
   principal: "human" | "agent" | "service",
+  stateDir: string,
   bundlesDir: string,
   snapshotDir: string,
 ): Promise<VerbResult | undefined> {
@@ -175,7 +175,9 @@ async function resolvePendingApplyVerb(
     return {
       verb: "apply",
       stateModified: true,
-      data: { outcome: (await resolvePendingApply(store, opts.approveId, "approve", principal, bundlesDir, snapshotDir)).outcome },
+      data: {
+        outcome: (await resolvePendingApply(store, opts.approveId, "approve", principal, stateDir, bundlesDir, snapshotDir)).outcome,
+      },
       nextCommand: "capcli status",
     };
   }
@@ -183,16 +185,16 @@ async function resolvePendingApplyVerb(
     return {
       verb: "apply",
       stateModified: false,
-      data: { outcome: (await resolvePendingApply(store, opts.rejectId, "reject", principal, bundlesDir, snapshotDir)).outcome },
+      data: { outcome: (await resolvePendingApply(store, opts.rejectId, "reject", principal, stateDir, bundlesDir, snapshotDir)).outcome },
       nextCommand: "capcli status",
     };
   }
   return undefined;
 }
 
-function resolveApplyTargetBundle(target: string, bundlesDir: string): StagedBundleArtifact {
+function resolveApplyTargetBundle(target: string, bundlesDir: string, remoteMode: boolean): StagedBundleArtifact {
   if (target.length > 0 && !/^[a-f0-9]{12,64}$/.test(target)) {
-    if (fileExistsAdapter(`${target}/registry.json`)) return readExportedBundleDirAdapter(target);
+    if (!remoteMode && fileExistsAdapter(`${target}/registry.json`)) return readExportedBundleDirAdapter(target);
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid bundle sha or missing bundle_dir ${target}`);
   }
   const bundleSha = target.length > 0 ? target : readLatestBundleDirAdapter(bundlesDir);
@@ -212,9 +214,9 @@ export async function runApplyVerb(
   }
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
-  const pending = await resolvePendingApplyVerb(store, opts, auth.principal, bundlesDir, snapshotDir);
+  const pending = await resolvePendingApplyVerb(store, opts, auth.principal, ctx.stateDir, bundlesDir, snapshotDir);
   if (pending !== undefined) return pending;
-  const stagedBundle = resolveApplyTargetBundle(target, bundlesDir);
+  const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.remoteMode === true);
   const { bundle: activeBundle } = readActiveBundle(store);
   const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
@@ -226,6 +228,7 @@ export async function runApplyVerb(
     intent: opts.intent,
     baseBundleSha: prevRegistry?.bundle_sha256 ?? null,
     stageOnly: opts.stageOnly,
+    stateDir: ctx.stateDir,
     bundlesDir,
     snapshotDir,
     worktreeDir: fileExistsAdapter(worktreeDir) ? worktreeDir : undefined,

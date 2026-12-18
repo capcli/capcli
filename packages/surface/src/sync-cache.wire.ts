@@ -1,4 +1,4 @@
-import type { DiagnosticCode, RegistryViewEntry } from "@capcli/protocol";
+import { type DiagnosticCode, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
 import { hmacSha256Hex, isJcsObject, parseJcs, sha256Hex } from "@capcli/sdk";
 import { type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
 import {
@@ -13,6 +13,7 @@ import {
 } from "@dyffr/contracts";
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
 import { assertScopeCompatible, assertVisible, createFieldsRegistry, parseToken } from "@dyffr/viewsig";
+import { mapViewSigCodeCore } from "./dyffr.core";
 import type {
   CachedBaselineRecord,
   EmitPreFlightResult,
@@ -47,8 +48,10 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
       const row = resolveBaselinePrefixHitCore(raw.findBaselineCandidates(scope, stateDigest), scope, stateDigest);
       if (row === null) return null;
       const parsed = parseJcs(row.entitiesJson);
-      const entities = Array.isArray(parsed) ? parsed.filter(isJcsObject) : [];
-      return { ...row.record, entities };
+      if (!Array.isArray(parsed) || !parsed.every(isJcsObject)) {
+        throw createCapcliError("E_SCHEMA_DRIFT", "corrupt baseline entities_json", "engine");
+      }
+      return { ...row.record, entities: parsed };
     },
     putBaseline: (record: CachedBaselineRecord): void => raw.putRow(record, JSON.stringify(record.entities), config.maxBaselinesPerScope),
     getScopeMeta: (scopeOrPrefix: string): ScopeMetadata | null =>
@@ -149,7 +152,7 @@ function tryUnchangedFastPath(
     view: viewOpts,
     hasAttestation: false,
   });
-  return fast !== null ? { frame: fast, baselinesPut: [], viewSha256: "", pagination: { has_more: false, next_cursor: null } } : null;
+  return fast !== null ? { frame: fast, viewSha256: "", pagination: { has_more: false, next_cursor: null } } : null;
 }
 
 export async function runSyncReadCycle(input: SyncReadCycleInput, entry: RegistryViewEntry): Promise<SyncReadCycleResult> {
@@ -183,7 +186,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     since !== null
       ? meta.codec.tryFrameUnchanged({ scope: meta.scope, since, currState, currCas: cas, view: viewOpts, hasAttestation })
       : null;
-  if (unchanged !== null) return { frame: unchanged, baselinesPut: [], viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
+  if (unchanged !== null) return { frame: unchanged, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
   const haveVerified = checkHaveAttestation(input.haveToken, snapshot.items, entry.key_col);
   const prevUsable = prevRecord !== null && !isStaleBaseline(prevRecord, input.activeBundleSha);
   const prev =
@@ -207,23 +210,8 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     ...(existingScopeMeta?.known_fields !== undefined ? { known_fields: existingScopeMeta.known_fields } : {}),
   };
   saveSyncState(input.syncDb, nextScopeMeta, frame.fieldsEntry, currState, cas, snapshot.items, snapshot.readEpoch, input.activeBundleSha);
-  const record: CachedBaselineRecord = {
-    scope: meta.scope,
-    stateDigest: currState,
-    cas,
-    entities: snapshot.items,
-    readEpoch: snapshot.readEpoch,
-    bundleSha: input.activeBundleSha,
-  };
-  return { frame, baselinesPut: [record], viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
+  return { frame, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
 }
-
-const MAP_VS_CONFLICT: Readonly<Record<string, DiagnosticCode>> = {
-  CAS_CONFLICT: "E_STALE_FENCE",
-  HIDDEN_TARGET: "E_HIDDEN_TARGET",
-  FIELD_MASKED: "E_FIELD_MASKED",
-  SCOPE_MISMATCH: "E_SCOPE_DENIED",
-};
 
 function resolveWindowVisible(
   meta: SyncScopeMeta,
@@ -251,7 +239,8 @@ function tryAssertVisible(
     assertVisible(policy, viewSig, opts);
     return null;
   } catch (err) {
-    return err instanceof ViewSigError ? err : new ViewSigError("HIDDEN_TARGET", String(err));
+    if (err instanceof ViewSigError) return err;
+    throw err;
   }
 }
 
@@ -327,7 +316,7 @@ export async function checkEmitIfState(
   const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, snap.items);
   const visErr = tryAssertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
   if (currState === tok.state && visErr === null) return { ok: true, scopeKey, scopeMeta };
-  const code = visErr !== null ? (MAP_VS_CONFLICT[visErr.code] ?? "E_STALE_FENCE") : "E_STALE_FENCE";
+  const code = visErr !== null ? mapViewSigCodeCore(visErr.code) : "E_STALE_FENCE";
   const message = visErr !== null ? visErr.message : `fenced state drifted from ${tok.cas} to ${currentCas}`;
   return buildDivergenceResult(
     meta,

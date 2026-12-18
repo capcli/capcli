@@ -7,6 +7,7 @@ import {
   type RegistryJson,
   type RegistryViewEntry,
   TOKEN_CAGE,
+  createCapcliError,
   parseTargetPrefix,
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
@@ -15,7 +16,7 @@ import { parseToken } from "@dyffr/viewsig";
 import { toJcsObjectCore } from "./caps-projection.core";
 import { getCapsViewEntryCore, getDefaultViewEntryCore, isDefaultViewIdCore, toCapsSyncEntitiesCore } from "./default-views.core";
 import { assertJcsObjectCore, buildSyncViewOptionsCore, enforceHeadlessBudgetCore, extractFenceTargetKeyCore } from "./dyffr.core";
-import type { CapcliTransportDeps, EmitPreFlightResult, SyncSnapshotPayload } from "./dyffr.types";
+import type { CapcliTransportDeps, EmitPreFlightResult, SurfaceSyncDbConfig, SyncDbHandle, SyncSnapshotPayload } from "./dyffr.types";
 import { readPayloadFileSafeAdapter } from "./fs.adapter";
 import { buildCapsSnapshot } from "./registry-projection.wire";
 import type { VerbCommandOptions, VerbResult } from "./surface.types";
@@ -30,6 +31,15 @@ function resolveRegisteredViewEntry(registry: RegistryJson | null, viewId: strin
 function extractScopeParams(scopeMeta: ScopeMetadata): JsonObject {
   const filters = scopeMeta.canonical_filters;
   return isJcsObject(filters) && isJcsObject(filters["params"]) ? filters["params"] : {};
+}
+
+async function withSyncDb<T>(config: SurfaceSyncDbConfig, fn: (syncDb: SyncDbHandle) => Promise<T>): Promise<T> {
+  const syncDb = openSyncCacheDb(config);
+  try {
+    return await fn(syncDb);
+  } finally {
+    syncDb.close();
+  }
 }
 
 async function runEntitySyncCycle(
@@ -55,8 +65,7 @@ async function runEntitySyncCycle(
     ...buildSyncViewOptionsCore(input.sync),
     budget: enforceHeadlessBudgetCore(input.sync.budget, deps.isTty, hasOut, cfg.maxBudgetDefault),
   };
-  const syncDb = openSyncCacheDb(deps.syncDb);
-  try {
+  return withSyncDb(deps.syncDb, async (syncDb) => {
     const cycle = await runSyncReadCycle(
       {
         viewId: cfg.viewId,
@@ -86,9 +95,7 @@ async function runEntitySyncCycle(
           : { kind: cycle.frame.kind, token: cycle.frame.token, text: cycle.frame.text, json: cycle.frame.json },
       nextCommand: cfg.nextCommand,
     };
-  } finally {
-    syncDb.close();
-  }
+  });
 }
 
 export async function runQueryCycle(
@@ -209,8 +216,12 @@ function resolveEmitFencePayload(
   target: string,
   workspaceDir: string,
   registry: RegistryJson | null,
+  remoteMode: boolean,
 ): JcsObject {
   if (typeof rawPayload === "string" && rawPayload.length > 0) {
+    if (remoteMode && rawPayload.startsWith("@")) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
+    }
     const text = rawPayload.startsWith("@") ? readPayloadFileSafeAdapter(rawPayload.slice(1), workspaceDir) : rawPayload;
     const parsed = parseJcs(text);
     return isJcsObject(parsed) ? parsed : {};
@@ -232,19 +243,26 @@ export async function checkEmitPreFlight(
   const { meta } = readActiveBundle(deps.store);
   const registry = readActiveRegistry(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
-  const payloadObj = resolveEmitFencePayload(input.args["payload"], input.args["fixture"], target, deps.workspaceDir, registry);
+  const payloadObj = resolveEmitFencePayload(
+    input.args["payload"],
+    input.args["fixture"],
+    target,
+    deps.workspaceDir,
+    registry,
+    deps.remoteMode === true,
+  );
   const tok = parseToken(input.sync.ifState ?? "");
-  if (tok.scope === null || tok.scope.length === 0) {
+  const scope = tok.scope;
+  if (scope === null || scope.length === 0) {
     throw new ViewSigError("INVALID_TOKEN", "--if-state token missing scope");
   }
-  const syncDb = openSyncCacheDb(deps.syncDb);
-  try {
-    const scopeMeta = syncDb.getScopeMeta(tok.scope);
+  return withSyncDb(deps.syncDb, async (syncDb) => {
+    const scopeMeta = syncDb.getScopeMeta(scope);
     if (scopeMeta === null) {
-      throw new ViewSigError("SCOPE_MISMATCH", `unknown scope ${tok.scope}`);
+      throw new ViewSigError("SCOPE_MISMATCH", `unknown scope ${scope}`);
     }
-    if (scopeMeta.command === "caps") {
-      throw new ViewSigError("SCOPE_MISMATCH", "status --caps token cannot be used as --if-state fence");
+    if (scopeMeta.command === "caps" || scopeMeta.command === "turns") {
+      throw new ViewSigError("SCOPE_MISMATCH", `${scopeMeta.command} token cannot be used as --if-state fence`);
     }
     const viewEntry = resolveRegisteredViewEntry(registry, scopeMeta.command);
     const targetKey = extractFenceTargetKeyCore(target, payloadObj, viewEntry, registry);
@@ -281,9 +299,7 @@ export async function checkEmitPreFlight(
         };
       },
     );
-  } finally {
-    syncDb.close();
-  }
+  });
 }
 
 export async function runPostEmitSyncFrame(
@@ -296,7 +312,7 @@ export async function runPostEmitSyncFrame(
   const viewId = scopeMeta.command;
   const nextInput: TransportInvocationInput = {
     ...input,
-    args: { params: extractScopeParams(scopeMeta) },
+    args: { ...(input.args["out"] !== undefined ? { out: input.args["out"] } : {}), params: extractScopeParams(scopeMeta) },
     sync: { ...input.sync, since: input.sync.ifState, ifState: undefined },
   };
   const cycle = await runQueryCycle(deps, nextInput, "query", viewId, {}, principal, scopeKey);

@@ -1,33 +1,32 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { createCapcliError } from "@capcli/protocol";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
 
-interface RawRow {
-  readonly scope: string;
-  readonly state_digest: string;
-  readonly cas: string;
-  readonly read_epoch: number;
-  readonly bundle_sha: string;
-  readonly entities_json: string;
-}
+const reqStr = (rec: Record<string, unknown>, k: string): string => {
+  const v = rec[k];
+  if (typeof v !== "string") throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sync_db column ${k}`, "engine");
+  return v;
+};
 
-interface RawScopeMetaRow {
-  readonly scope: string;
-  readonly meta_json: string;
-}
+const reqNum = (rec: Record<string, unknown>, k: string): number => {
+  const v = rec[k];
+  if (typeof v !== "number" || !Number.isFinite(v)) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sync_db column ${k}`, "engine");
+  return v;
+};
 
-function hasProps<const K extends string>(value: unknown, keys: readonly K[]): value is Record<K, unknown> {
-  return typeof value === "object" && value !== null && keys.every((k) => k in value);
-}
+const asRecord = (value: unknown): Record<string, unknown> => {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sync_db row", "engine");
+  }
+  return Object.fromEntries(Object.entries(value));
+};
 
-function isRawRow(value: unknown): value is RawRow {
-  return hasProps(value, ["scope", "state_digest", "cas", "read_epoch", "bundle_sha", "entities_json"]);
-}
-
-function isRawScopeMetaRow(value: unknown): value is RawScopeMetaRow {
-  return hasProps(value, ["scope", "meta_json"]);
-}
+const prefixRange = (prefix: string): readonly [string, string] => [
+  prefix,
+  `${prefix.slice(0, -1)}${String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1)}`,
+];
 
 function readBaselineCandidates(
   db: Database,
@@ -35,29 +34,36 @@ function readBaselineCandidates(
   stateOrPrefix: string,
 ): ReturnType<RawSyncDbHandle["findBaselineCandidates"]> {
   if (scopeOrPrefix.length === 0 || stateOrPrefix.length === 0) return [];
+  const [sMin, sMax] = prefixRange(scopeOrPrefix);
+  const [dMin, dMax] = prefixRange(stateOrPrefix);
   return db
     .query(
-      "SELECT scope, state_digest, cas, read_epoch, bundle_sha, entities_json FROM baselines WHERE substr(scope, 1, length(?)) = ? AND substr(state_digest, 1, length(?)) = ?",
+      "SELECT scope, state_digest, cas, read_epoch, bundle_sha, entities_json FROM baselines WHERE scope >= ? AND scope < ? AND state_digest >= ? AND state_digest < ?",
     )
-    .all(scopeOrPrefix, scopeOrPrefix, stateOrPrefix, stateOrPrefix)
-    .filter(isRawRow)
-    .map((r) => ({
-      scope: r.scope,
-      stateDigest: r.state_digest,
-      cas: r.cas,
-      readEpoch: r.read_epoch,
-      bundleSha: r.bundle_sha,
-      entitiesJson: r.entities_json,
-    }));
+    .all(sMin, sMax, dMin, dMax)
+    .map((row) => {
+      const r = asRecord(row);
+      return {
+        scope: reqStr(r, "scope"),
+        stateDigest: reqStr(r, "state_digest"),
+        cas: reqStr(r, "cas"),
+        readEpoch: reqNum(r, "read_epoch"),
+        bundleSha: reqStr(r, "bundle_sha"),
+        entitiesJson: reqStr(r, "entities_json"),
+      };
+    });
 }
 
 function readScopeMetaCandidates(db: Database, scopeOrPrefix: string): ReturnType<RawSyncDbHandle["findScopeMetaCandidates"]> {
   if (scopeOrPrefix.length === 0) return [];
+  const [sMin, sMax] = prefixRange(scopeOrPrefix);
   return db
-    .query("SELECT scope, meta_json FROM scope_meta WHERE substr(scope, 1, length(?)) = ?")
-    .all(scopeOrPrefix, scopeOrPrefix)
-    .filter(isRawScopeMetaRow)
-    .map((r) => ({ scope: r.scope, metaJson: r.meta_json }));
+    .query("SELECT scope, meta_json FROM scope_meta WHERE scope >= ? AND scope < ?")
+    .all(sMin, sMax)
+    .map((row) => {
+      const r = asRecord(row);
+      return { scope: reqStr(r, "scope"), metaJson: reqStr(r, "meta_json") };
+    });
 }
 
 function writeBaselineRow(db: Database, record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number): void {
@@ -96,14 +102,15 @@ export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string): RawSyncD
 
 export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
   if (existsSync(hmacKeyPath)) return readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
-  mkdirSync(dirname(hmacKeyPath), { recursive: true });
+  mkdirSync(dirname(hmacKeyPath), { recursive: true, mode: 0o700 });
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   const generated = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   try {
     writeFileSync(hmacKeyPath, generated, { encoding: "utf8", mode: 0o600, flag: "wx" });
     return generated;
-  } catch {
-    return readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
+  } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "EEXIST") return readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
+    throw err;
   }
 }

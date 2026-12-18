@@ -9,10 +9,12 @@ import {
   FROZEN_LIMITS,
   type MirrorConfig,
   type MirrorLease,
+  type RegistryJson,
   type SystemLimits,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
   type TurnViewData,
+  type ViewFenceSpec,
   type WaitStatus,
   createCapcliError,
 } from "@capcli/protocol";
@@ -95,6 +97,22 @@ export function executeTurnPrefetches(
   return out;
 }
 
+export function resolveFenceViewSha(
+  store: EngineStoreHandle,
+  bundleDir: string,
+  viewFence: ViewFenceSpec,
+  scopeKey: string,
+  registry: RegistryJson | null,
+): string {
+  const viewSql = readOptionalEngineTextAdapter(`${bundleDir}/views/${viewFence.view_id}.sql`) ?? "";
+  return executeViewQuery(store, buildFenceViewDefCore(viewFence.view_id, viewSql, registry), {
+    scopeKey,
+    params: viewFence.params,
+    afterKey: viewFence.window?.after_key,
+    cutKey: viewFence.window?.cut_key,
+  }).result_sha256;
+}
+
 function prepareTurnExecution(
   store: EngineStoreHandle,
   bundleDir: string,
@@ -108,17 +126,7 @@ function prepareTurnExecution(
   assertCellTurnBudgetCore(sig.attempts, turnCtx.maxAttempts);
   assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turnBudgetCeiling);
   if (!sig.target.startsWith("io.")) {
-    let fenceSha = "";
-    if (turnCtx.fence !== null) {
-      const viewSql = readOptionalEngineTextAdapter(`${bundleDir}/views/${turnCtx.fence.view_id}.sql`) ?? "";
-      const fenceDef = buildFenceViewDefCore(turnCtx.fence.view_id, viewSql, registry);
-      fenceSha = executeViewQuery(store, fenceDef, {
-        scopeKey: sig.scope_key,
-        params: turnCtx.fence.params,
-        afterKey: turnCtx.fence.window?.after_key,
-        cutKey: turnCtx.fence.window?.cut_key,
-      }).result_sha256;
-    }
+    const fenceSha = turnCtx.fence !== null ? resolveFenceViewSha(store, bundleDir, turnCtx.fence, sig.scope_key, registry) : "";
     evaluatePreTurnFenceCore(turnCtx.fence, fenceSha, turnCtx.liveEpoch, turnCtx.expectedEpoch);
   }
   preDebitPermitBudgetAdapter(store, sig.permit_id, 1);
@@ -229,19 +237,22 @@ export async function runDispatchTick(
 ): Promise<DispatchCycleResult & { readonly mirror?: MirrorLease | undefined }> {
   const tickNow = nowMs ?? nowMsAdapter();
   const claimed = claimDispatchBatch(store, tickNow, limits);
-  const cycles = await Promise.all(claimed.map((sig) => executeSingleTurn(store, bundleDir, sig, tickNow, limits)));
-  const summary = cycles.reduce(
-    (acc, c) => ({ claimed: acc.claimed, committed: acc.committed + c.committed, failed: acc.failed + c.failed }),
-    {
-      claimed: claimed.length,
-      committed: 0,
-      failed: 0,
-    },
+  const settled = await Promise.allSettled(claimed.map((sig) => executeSingleTurn(store, bundleDir, sig, tickNow, limits)));
+  const summary = settled.reduce(
+    (acc, r) =>
+      r.status === "fulfilled"
+        ? { claimed: acc.claimed, committed: acc.committed + r.value.committed, failed: acc.failed + r.value.failed }
+        : acc,
+    { claimed: claimed.length, committed: 0, failed: 0 },
   );
+  const rejected = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (mirror !== undefined && (summary.committed > 0 || summary.failed > 0) && readInstanceConfig(store).mirror_sync) {
     const shipped = await shipWalChunks(mirror.config, store.dbPath, mirror.lease, tickNow);
-    return { ...summary, mirror: await refreshMirrorHeartbeat(mirror.config, shipped, tickNow) };
+    const refreshed = await refreshMirrorHeartbeat(mirror.config, shipped, tickNow);
+    if (rejected !== undefined) throw rejected.reason;
+    return { ...summary, mirror: refreshed };
   }
+  if (rejected !== undefined) throw rejected.reason;
   return summary;
 }
 

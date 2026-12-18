@@ -1,14 +1,10 @@
 import { putBlob } from "@capcli/engine";
-import type { EngineStoreHandle, JcsObject, JcsValue, SourceArchive } from "@capcli/protocol";
+import { type EngineStoreHandle, type JcsObject, type JcsValue, type SourceArchive, createCapcliError } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
+import { mapBlobRefsCore, normalizeWorktreeArchiveCore, parseSystemBlobPolicyCore, validateBundleExportFilesCore } from "./archive.core";
 import {
-  decodeBase64Core,
-  encodeBase64Core,
-  normalizeWorktreeArchiveCore,
-  parseSystemBlobPolicyCore,
-  validateBundleExportFilesCore,
-} from "./archive.core";
-import {
+  decodeBase64Adapter,
+  encodeBase64Adapter,
   readOptionalTextFileAdapter,
   readPayloadFileSafeAdapter,
   readWorktreeBlobSafeAdapter,
@@ -18,26 +14,15 @@ import {
 } from "./fs.adapter";
 
 export function encodeBase64(bytes: Uint8Array): string {
-  return encodeBase64Core(bytes);
+  return encodeBase64Adapter(bytes);
 }
 
 export function decodeBase64(b64: string): Uint8Array {
-  return decodeBase64Core(b64);
+  return decodeBase64Adapter(b64);
 }
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
   return normalizeWorktreeArchiveCore(walkWorktreeSafeAdapter(worktreeDir, sliceCell), sliceCell);
-}
-
-function resolveBlobRefs(value: JcsValue, worktreeDir: string, uploadBlob: (bytes: Uint8Array) => string): JcsValue {
-  if (typeof value === "string" && value.startsWith("@blob:")) {
-    return `blob://${uploadBlob(readWorktreeBlobSafeAdapter(value.slice(6), worktreeDir))}`;
-  }
-  if (Array.isArray(value)) return value.map((item) => resolveBlobRefs(item, worktreeDir, uploadBlob));
-  if (isJcsObject(value)) {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveBlobRefs(v, worktreeDir, uploadBlob)]));
-  }
-  return value;
 }
 
 export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blobPath: string) => Promise<string>): Promise<JcsValue> {
@@ -72,21 +57,32 @@ export function uploadWorkspaceBlob(
 }
 
 export function encodeTransportArchive(archive: SourceArchive): JcsObject {
-  return { sliceCell: archive.sliceCell ?? null, entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64Core(e.bytes) })) };
+  return {
+    sliceCell: archive.sliceCell ?? null,
+    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64Adapter(e.bytes) })),
+  };
 }
 
 export function decodeTransportArchive(rawArchive: JcsValue | undefined): SourceArchive | undefined {
-  if (!isJcsObject(rawArchive) || !Array.isArray(rawArchive["entries"])) return undefined;
-  const entries = rawArchive["entries"]
-    .filter((e): e is JcsObject => isJcsObject(e) && typeof e["path"] === "string" && typeof e["b64"] === "string")
-    .map((e) => ({ path: String(e["path"]), bytes: decodeBase64Core(String(e["b64"])) }));
+  if (rawArchive === undefined) return undefined;
+  if (!isJcsObject(rawArchive) || !Array.isArray(rawArchive["entries"])) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "invalid transport archive", "caller");
+  }
+  const entries = rawArchive["entries"].map((e) => {
+    if (!isJcsObject(e) || typeof e["path"] !== "string" || typeof e["b64"] !== "string") {
+      throw createCapcliError("E_CONTRACT_VIOLATION", "corrupt transport archive entry", "caller");
+    }
+    return { path: e["path"], bytes: decodeBase64Adapter(e["b64"]) };
+  });
   return { entries, sliceCell: typeof rawArchive["sliceCell"] === "string" ? rawArchive["sliceCell"] : undefined };
 }
 
 export function resolveClientPayloadInput(rawArg: string, worktreeDir: string, uploadBlob?: (bytes: Uint8Array) => string): JcsValue {
   const text = rawArg.startsWith("@") ? readPayloadFileSafeAdapter(rawArg.slice(1), worktreeDir) : rawArg;
   const parsed = parseJcs(text);
-  return uploadBlob !== undefined ? resolveBlobRefs(parsed, worktreeDir, uploadBlob) : parsed;
+  return uploadBlob !== undefined
+    ? mapBlobRefsCore(parsed, (p) => `blob://${uploadBlob(readWorktreeBlobSafeAdapter(p, worktreeDir))}`)
+    : parsed;
 }
 
 export function writeBundleExportFiles(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {
