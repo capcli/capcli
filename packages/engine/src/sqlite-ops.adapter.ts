@@ -1,6 +1,7 @@
 import {
   type AdmissionEmitInput,
   type AdmissionEmitResult,
+  type AttentionSnapshot,
   type DispatchCycleResult,
   type EngineStoreHandle,
   type IoExecutionResult,
@@ -137,9 +138,6 @@ export function restoreSnapshotFileAdapter(_dbPath: string, _snapshotPath: strin
   throw new UnimplementedError("sqlite.restoreSnapshot");
 }
 
-export function readAttentionSnapshotAdapter(
-  _store: EngineStoreHandle,
-  _scopeKey: string,
-): { readonly quarantined: number; readonly dlq: number; readonly ambiguousIo: number; readonly awaitingApproval: number } {
+export function readAttentionSnapshotAdapter(_store: EngineStoreHandle, _scopeKey: string): AttentionSnapshot {
   throw new UnimplementedError("sqlite.readAttentionSnapshot");
 }

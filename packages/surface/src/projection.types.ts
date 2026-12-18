@@ -3,6 +3,7 @@ import type {
   ExpectedEffectSpec,
   JcsObject,
   JournalOutcome,
+  LiveCellSummary,
   PendingApplyRow,
   PermitSummary,
   Principal,
@@ -25,14 +26,6 @@ export interface CellCoverageSummary {
   readonly missing: readonly { readonly msg: string; readonly missing_right: string }[];
   readonly total: number;
   readonly perMessage: Readonly<Record<string, { readonly covered: boolean; readonly missing_right?: string }>>;
-}
-
-export interface LiveCellSummary {
-  readonly cell_type: string;
-  readonly rows: number;
-  readonly status_counts: Readonly<Record<string, number>>;
-  readonly quarantined: number;
-  readonly dlq: number;
 }
 
 export interface RegistryResourceEntry {

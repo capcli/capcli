@@ -23,11 +23,10 @@ import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { encodeBase64Core } from "./archive.core";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { projectCaps, summarizeCoverage } from "./caps-projection.core";
-import { resolveSessionIdCore } from "./flags.core";
-import { utf8ByteLenCore } from "./format.core";
 import { fileExistsAdapter, readLatestBundleDirAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { projectInspectCell } from "./inspect-projection.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
+import { resolveSessionIdCore, utf8ByteLenCore } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
 

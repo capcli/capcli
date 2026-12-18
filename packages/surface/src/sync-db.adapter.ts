@@ -1,9 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { parseTargetPrefix } from "@capcli/protocol";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
-import type { LiveCellSummary } from "./projection.types";
 
 interface RawRow {
   readonly scope: string;
@@ -18,9 +16,6 @@ interface RawScopeMetaRow {
   readonly scope: string;
   readonly meta_json: string;
 }
-
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
-const num = (v: unknown): number => (typeof v === "number" ? v : 0);
 
 function hasProps<const K extends string>(value: unknown, keys: readonly K[]): value is Record<K, unknown> {
   return typeof value === "object" && value !== null && keys.every((k) => k in value);
@@ -111,73 +106,4 @@ export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
   } catch {
     return readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
   }
-}
-
-function withReadonlyCapcliDb<T>(dbPath: string, fn: (db: Database) => T): T {
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    return fn(db);
-  } finally {
-    db.close();
-  }
-}
-
-export function readCellSummariesAdapter(dbPath: string, scopeKey: string): readonly LiveCellSummary[] {
-  return withReadonlyCapcliDb(dbPath, (db) => {
-    const cellRows = db
-      .query(
-        "SELECT cell_type, status, COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND (? = '*' OR scope_key = ?) GROUP BY cell_type, status",
-      )
-      .all(scopeKey, scopeKey);
-    const dlqRows = db
-      .query("SELECT target, COUNT(*) AS cnt FROM signals WHERE status = 'dlq' AND (? = '*' OR scope_key = ?) GROUP BY target")
-      .all(scopeKey, scopeKey);
-    const map = new Map<string, { rows: number; statuses: Record<string, number>; quarantined: number; dlq: number }>();
-    const getAcc = (cellType: string) => {
-      let acc = map.get(cellType);
-      if (acc === undefined) {
-        acc = { rows: 0, statuses: {}, quarantined: 0, dlq: 0 };
-        map.set(cellType, acc);
-      }
-      return acc;
-    };
-    for (const r of cellRows) {
-      if (!hasProps(r, ["cell_type", "status", "cnt"])) continue;
-      const acc = getAcc(str(r.cell_type));
-      acc.rows += num(r.cnt);
-      acc.statuses[str(r.status)] = (acc.statuses[str(r.status)] ?? 0) + num(r.cnt);
-      if (r.status === "quarantined") acc.quarantined += num(r.cnt);
-    }
-    for (const d of dlqRows) {
-      if (!hasProps(d, ["target", "cnt"])) continue;
-      const cellType = parseTargetPrefix(str(d.target)).cellId;
-      if (cellType.length > 0) getAcc(cellType).dlq += num(d.cnt);
-    }
-    return [...map.entries()].map(([cell_type, v]) => ({
-      cell_type,
-      rows: v.rows,
-      status_counts: v.statuses,
-      quarantined: v.quarantined,
-      dlq: v.dlq,
-    }));
-  });
-}
-
-export function readResourceAmbiguousCountAdapter(
-  dbPath: string,
-  resourceId: string | null,
-  scopeKey: string,
-): Readonly<Record<string, number>> {
-  return withReadonlyCapcliDb(dbPath, (db) => {
-    const rows = db
-      .query(
-        "SELECT resource_id, COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous' AND (? IS NULL OR resource_id = ?) AND (? = '*' OR scope_key = ?) GROUP BY resource_id",
-      )
-      .all(resourceId, resourceId, scopeKey, scopeKey);
-    const pairs: [string, number][] = [];
-    for (const r of rows) {
-      if (hasProps(r, ["resource_id", "cnt"])) pairs.push([str(r.resource_id), num(r.cnt)]);
-    }
-    return Object.fromEntries(pairs);
-  });
 }

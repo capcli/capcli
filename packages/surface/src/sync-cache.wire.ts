@@ -23,8 +23,7 @@ import type {
   SyncScopeMeta,
   SyncSnapshotPayload,
 } from "./dyffr.types";
-import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter } from "./sqlite.adapter";
-import { readEnvVarAdapter } from "./stdio.adapter";
+import { readEnvVarAdapter } from "./runtime.adapter";
 import {
   buildAuthzIdentityCore,
   buildAuthzIdentityKeyCore,
@@ -39,6 +38,7 @@ import {
   resolveBaselinePrefixHitCore,
   resolveScopeMetaPrefixHitCore,
 } from "./sync-cache.core";
+import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter } from "./sync-db.adapter";
 
 export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
   const raw = openRawSyncCacheDbAdapter(config.dbPath, buildSyncCacheDdlCore());

@@ -148,7 +148,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   "@capcli/sdk": ["@capcli/protocol", "@capcli/contracts"],
   "@capcli/engine": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk"],
   "@capcli/governance": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/engine"],
-  "@capcli/cli": [
+  "@capcli/surface": [
     "@capcli/protocol",
     "@capcli/contracts",
     "@capcli/sdk",
@@ -158,6 +158,15 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@dyffr/codec",
     "@dyffr/viewsig",
     "@dyffr/merkle",
+  ],
+  "@capcli/cli": [
+    "@capcli/protocol",
+    "@capcli/contracts",
+    "@capcli/sdk",
+    "@capcli/engine",
+    "@capcli/governance",
+    "@capcli/surface",
+    "@dyffr/contracts",
     "@dyffr/cli",
     "@dyffr/mcp",
   ],

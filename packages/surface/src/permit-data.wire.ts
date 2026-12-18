@@ -32,7 +32,7 @@ import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
 import { toJcsObjectCore } from "./caps-projection.core";
 import { readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
 import { projectInspectPermit } from "./inspect-projection.core";
-import { newTraceIdAdapter, readPipedStdinSyncAdapter } from "./stdio.adapter";
+import { newTraceIdAdapter, readPipedStdinSyncAdapter } from "./runtime.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
 

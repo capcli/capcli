@@ -1,10 +1,13 @@
 import {
+  type AttentionSnapshot,
   type BundleRow,
   type CellRepairResult,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type InstanceConfig,
   type IsolationLevel,
+  type JournalTurnsFilter,
+  type LiveCellSummary,
   type RegistryJson,
   type RuntimeEnv,
   type RuntimeMetaRow,
@@ -14,6 +17,16 @@ import {
 import type { CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
 import { compressBytesMapZstAdapter, detectIsolationLevelAdapter, extractBundleZstAdapter, nowMsAdapter } from "./fs-vault.adapter";
 import { readAttentionSnapshotAdapter } from "./sqlite-ops.adapter";
+import {
+  readCellSummariesAdapter,
+  readCommittedCellJournalRowsAdapter,
+  readJournalByCorrScopedAdapter,
+  readJournalTurnByIdAdapter,
+  readJournalTurnsAdapter,
+  readLastJournalRowAdapter,
+  readResourceAmbiguousCountAdapter,
+  readSessionJournalRowsAdapter,
+} from "./sqlite-read.adapter";
 import {
   commitCutoverAtomicAdapter,
   execSqliteDdlAdapter,
@@ -37,6 +50,7 @@ import {
   parseRegistryJsonCore,
   parseRuntimeInstanceConfigCore,
 } from "./store.core";
+import type { JournalRow } from "./store.types";
 
 export function openEngineStore(dbPath: string): EngineStoreHandle {
   const safePath = assertSafeDbPathCore(dbPath);
@@ -131,9 +145,47 @@ export function compressBundleCells(cellJsFiles: Readonly<Record<string, Uint8Ar
   return compressBytesMapZstAdapter(cellJsFiles);
 }
 
-export function readAttentionSnapshot(
-  store: EngineStoreHandle,
-  scopeKey: string,
-): { readonly quarantined: number; readonly dlq: number; readonly ambiguousIo: number; readonly awaitingApproval: number } {
+export function readAttentionSnapshot(store: EngineStoreHandle, scopeKey: string): AttentionSnapshot {
   return readAttentionSnapshotAdapter(store, scopeKey);
+}
+
+export function readCommittedCellJournalRows(store: EngineStoreHandle, cellType: string, scopeKey: string): readonly JournalRow[] {
+  return readCommittedCellJournalRowsAdapter(store, cellType, scopeKey);
+}
+
+export function readJournalTurns(store: EngineStoreHandle, filter: JournalTurnsFilter): readonly JournalRow[] {
+  return readJournalTurnsAdapter(store, filter);
+}
+
+export function readJournalTurnById(store: EngineStoreHandle, turnId: string, scopeKey: string): JournalRow | null {
+  return readJournalTurnByIdAdapter(store, turnId, scopeKey);
+}
+
+export function readJournalByCorrScoped(
+  store: EngineStoreHandle,
+  corrId: string,
+  scopeKey: string,
+  sessionId?: string,
+): readonly JournalRow[] {
+  return readJournalByCorrScopedAdapter(store, corrId, scopeKey, sessionId);
+}
+
+export function readSessionJournalRows(store: EngineStoreHandle, sessionId: string, scopeKey: string): readonly JournalRow[] {
+  return readSessionJournalRowsAdapter(store, sessionId, scopeKey);
+}
+
+export function readLastJournalRow(store: EngineStoreHandle, scopeKey: string): JournalRow | null {
+  return readLastJournalRowAdapter(store, scopeKey);
+}
+
+export function readCellSummaries(store: EngineStoreHandle, scopeKey: string): readonly LiveCellSummary[] {
+  return readCellSummariesAdapter(store, scopeKey);
+}
+
+export function readResourceAmbiguousCounts(
+  store: EngineStoreHandle,
+  resourceId: string | null,
+  scopeKey: string,
+): Readonly<Record<string, number>> {
+  return readResourceAmbiguousCountAdapter(store, resourceId, scopeKey);
 }

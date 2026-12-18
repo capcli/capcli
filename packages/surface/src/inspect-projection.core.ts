@@ -1,6 +1,7 @@
 import type { JournalRow } from "@capcli/engine";
 import {
   type DefaultViewId,
+  type LiveCellSummary,
   type PermitSummary,
   type RegistryFixtureEntry,
   type RegistryJson,
@@ -24,7 +25,6 @@ import type {
   InspectSessionResult,
   InspectTargetResolution,
   InspectTurnResult,
-  LiveCellSummary,
   ObservedTransition,
 } from "./projection.types";
 

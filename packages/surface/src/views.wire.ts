@@ -6,6 +6,7 @@ import {
   narrowScopeKey,
   readActiveBundle,
   readAttentionSnapshot,
+  readLastJournalRow,
 } from "@capcli/engine";
 import { listPendingApplies } from "@capcli/governance";
 import {
@@ -18,11 +19,10 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
-import { assertTokenCageCore, formatControlResultCore, utf8ByteLenCore } from "./format.core";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
-import { readLastJournalRowAdapter } from "./journal-sqlite.adapter";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
-import { registerShutdownHookAdapter, startDispatchIntervalAdapter, stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter";
+import { assertTokenCageCore, utf8ByteLenCore } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { assertSafeIdentifierCore } from "./sync-cache.core";
 
@@ -78,7 +78,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   const snapshot = readAttentionSnapshot(store, scopeKey);
   const pending = listPendingApplies(store, "pending");
   const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
-  const lastRow = opts.receipt === true ? readLastJournalRowAdapter(store.dbPath, scopeKey) : null;
+  const lastRow = opts.receipt === true ? readLastJournalRow(store, scopeKey) : null;
   const nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli status --caps";
   const buildView = () => ({
     principal: auth.principal,
@@ -115,7 +115,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
     });
     const stopTimer = startDispatchIntervalAdapter(
       async () => {
-        writeStdoutFrameAdapter(formatControlResultCore({ ...buildResult(), data: buildView() }, true, stringWidthAdapter));
+        ctx.onWatchTick?.({ ...buildResult(), data: buildView() });
       },
       FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
       () => undefined,

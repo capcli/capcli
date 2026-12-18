@@ -5,6 +5,7 @@ import type {
   Effect,
   JcsObject,
   JcsValue,
+  JournalOutcome,
   SignalPrecondition,
   SignalPriority,
   Taint,
@@ -221,4 +222,29 @@ export interface SimulateTurnResult {
   readonly logs: readonly string[];
   readonly would_deny: readonly DiagnosticCode[];
   readonly state_modified: false;
+}
+
+export interface LiveCellSummary {
+  readonly cell_type: string;
+  readonly rows: number;
+  readonly status_counts: Readonly<Record<string, number>>;
+  readonly quarantined: number;
+  readonly dlq: number;
+}
+
+export interface JournalTurnsFilter {
+  readonly cellType?: string | undefined;
+  readonly permitId?: string | undefined;
+  readonly scopeKey: string;
+  readonly sinceTs?: number | undefined;
+  readonly outcome?: JournalOutcome | undefined;
+  readonly sessionId?: string | undefined;
+  readonly limit: number;
+}
+
+export interface AttentionSnapshot {
+  readonly quarantined: number;
+  readonly dlq: number;
+  readonly ambiguousIo: number;
+  readonly awaitingApproval: number;
 }

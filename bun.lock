@@ -20,12 +20,10 @@
         "@capcli/governance": "workspace:*",
         "@capcli/protocol": "workspace:*",
         "@capcli/sdk": "workspace:*",
+        "@capcli/surface": "workspace:*",
         "@dyffr/cli": "^1.0.0",
-        "@dyffr/codec": "^1.0.0",
         "@dyffr/contracts": "^1.0.0",
         "@dyffr/mcp": "^1.0.0",
-        "@dyffr/merkle": "^1.0.0",
-        "@dyffr/viewsig": "^1.0.0",
       },
     },
     "packages/contracts": {
@@ -60,6 +58,20 @@
       "dependencies": {
         "@capcli/contracts": "workspace:*",
         "@capcli/protocol": "workspace:*",
+      },
+    },
+    "packages/surface": {
+      "name": "@capcli/surface",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/engine": "workspace:*",
+        "@capcli/governance": "workspace:*",
+        "@capcli/protocol": "workspace:*",
+        "@capcli/sdk": "workspace:*",
+        "@dyffr/codec": "^1.0.0",
+        "@dyffr/contracts": "^1.0.0",
+        "@dyffr/merkle": "^1.0.0",
+        "@dyffr/viewsig": "^1.0.0",
       },
     },
   },
@@ -101,6 +113,8 @@
     "@capcli/protocol": ["@capcli/protocol@workspace:packages/protocol"],
 
     "@capcli/sdk": ["@capcli/sdk@workspace:packages/sdk"],
+
+    "@capcli/surface": ["@capcli/surface@workspace:packages/surface"],
 
     "@colors/colors": ["@colors/colors@1.5.0", "", {}, "sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ=="],
 

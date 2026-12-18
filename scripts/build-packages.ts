@@ -3,7 +3,7 @@ import { extname, join, resolve } from "node:path";
 import ts from "typescript";
 import { loadBaseTsConfig } from "./shared";
 
-const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "engine", "governance", "cli"];
+const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "engine", "governance", "surface", "cli"];
 
 const TS_LIB_FILE_RE: RegExp = /^lib\.(?:es|decorators).*\.d\.ts$/;
 

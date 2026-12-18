@@ -1,16 +1,5 @@
-export { collectWorktreeArchive, resolveClientPayloadInput, writeBundleExportFiles, writeClientOutputFile } from "./archive.wire";
 export { runCapcliMcpServer, runCliMain } from "./channel.wire";
-export { buildTransportDeps, createCapcliTransportApp } from "./dyffr.wire";
-export { createRemoteTransportApp, invokeRpcControlVerb, resolveRpcEndpoint, startDaemonRpcListener } from "./rpc.wire";
-export { generateSkillMd, runApplyVerb, runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire";
-export type {
-  DaemonHandle,
-  DaemonStartOptions,
-  ParsedCommand,
-  RpcServerHandle,
-  SurfaceContext,
-  VerbCommandOptions,
-  VerbResult,
-} from "./surface.types";
-export { runDownDaemon, runUpCommand, runUpDaemon } from "./daemon.wire";
-export { dispatchVerb } from "./verbs.wire";
+export type { ExtractedShellArgs } from "./cli.types";
+export { runInitVerb } from "./init.wire";
+export { dispatchVerb, runUpCommand } from "./lifecycle.wire";
+export { createRemoteTransportApp, invokeRpcControlVerb, resolveRpcEndpoint } from "./rpc-client.wire";

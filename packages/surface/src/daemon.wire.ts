@@ -36,14 +36,11 @@ import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr
 import { decodeBase64Core } from "./archive.core";
 import { uploadWorkspaceBlob } from "./archive.wire";
 import { classifyErrorInstanceCore } from "./dyffr.core";
-import { buildTransportDeps, invokeCapcliTransportWithFiles } from "./dyffr.wire";
-import { formatControlResultCore } from "./format.core";
 import { materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
-import { startRpcHttpServerAdapter } from "./rpc.adapter";
-import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcListener } from "./rpc.wire";
+import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire";
+import { startDispatchIntervalAdapter } from "./runtime.adapter";
 import { renderSkillMdCore } from "./skill.core";
-import { registerShutdownHookAdapter, startDispatchIntervalAdapter, stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
-import type { CaughtFailure, DaemonHandle, DaemonStartOptions, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import type { CaughtFailure, DaemonHandle, DaemonStartOptions, SurfaceContext, VerbResult } from "./surface.types";
 
 function loadDaemonRuntime(
   store: EngineStoreHandle,
@@ -179,7 +176,7 @@ export async function runUpDaemon(
   const rpcEndpoint = resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr);
   const rpc =
     opts.rpcAddr !== undefined
-      ? await startRpcHttpServerAdapter(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb))
+      ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb))
       : await startDaemonRpcListener(rpcEndpoint, transportCb, controlCb);
   const { journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
   const webhook = await startWebhookServer(activeStore, opts.webhookAddr, webhooks, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes);
@@ -238,6 +235,7 @@ export async function runUpDaemon(
   stopFnRef.current = handle.stop;
   return handle;
 }
+
 function handleDaemonBlobPut(store: EngineStoreHandle, workspaceDir: string, permitScope: string, payload: JcsObject): JcsObject {
   const b64 = typeof payload["b64"] === "string" ? payload["b64"] : "";
   const reqScope = typeof payload["scope_key"] === "string" ? payload["scope_key"] : undefined;
@@ -245,7 +243,7 @@ function handleDaemonBlobPut(store: EngineStoreHandle, workspaceDir: string, per
   return { sha256: uploadWorkspaceBlob(store, workspaceDir, scopeKey, decodeBase64Core(b64)) };
 }
 
-async function handleDaemonControlVerb(
+export async function handleDaemonControlVerb(
   verb: string,
   payload: JcsObject,
   token: string | undefined,
@@ -271,53 +269,6 @@ async function handleDaemonControlVerb(
     return { state_modified: false, data: { stopped: true } };
   }
   throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported control verb ${verb}`);
-}
-
-export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
-  const store = openEngineStore(ctx.storePath);
-  const env = assertEnvMatch(store, opts.env);
-  const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);
-  const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
-  const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
-  try {
-    const d = await runUpDaemon(
-      store,
-      {
-        env,
-        workspaceDir: ctx.workspaceDir,
-        stateDir: ctx.stateDir,
-        mirrorUri: opts.mirror,
-        webhookAddr: opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
-        rpcAddr: opts.rpcAddr,
-        recovery: opts.recovery,
-      },
-      (input, archive, activeStore, peerUid) =>
-        invokeCapcliTransportWithFiles(
-          buildTransportDeps(activeStore ?? store, { ...daemonCtx, peerUid }, {}, false, true),
-          input,
-          archive,
-        ),
-      (verb, payload, token, activeStore, peerUid) =>
-        handleDaemonControlVerb(verb, payload, token, activeStore, ctx, stopRef.current, peerUid),
-    );
-    stopRef.current = d.stop;
-    const detach = registerShutdownHookAdapter(() => d.stop());
-    const ready: VerbResult = {
-      verb: "up",
-      stateModified: false,
-      data: { rpc: d.rpcEndpoint, webhook: d.webhookAddr },
-      nextCommand: "capcli status",
-    };
-    writeStdoutFrameAdapter(formatControlResultCore(ready, ctx.isTty, stringWidthAdapter));
-    try {
-      await d.waitUntilStopped();
-    } finally {
-      detach();
-    }
-    return { verb: "up", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
-  } finally {
-    if (opts.mirror === undefined || opts.recovery) store.close();
-  }
 }
 
 export async function runDownDaemon(handle: DaemonHandle): Promise<VerbResult> {

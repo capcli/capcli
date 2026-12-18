@@ -5,23 +5,46 @@ import type {
   ExitCode,
   JcsObject,
   JournalOutcome,
-  OutputFormat,
   Principal,
   RuntimeEnv,
   ScaffoldTargetKind,
+  SimulateTurnResult,
   Taint,
 } from "@capcli/protocol";
-import type { FramePayload, JsonObject } from "@dyffr/contracts";
+import type { FramePayload } from "@dyffr/contracts";
+import type {
+  CapsResult,
+  DriftEntry,
+  FixtureDryRunResult,
+  InspectCellResult,
+  InspectCorrResult,
+  InspectResourceResult,
+  InspectSessionResult,
+  InspectTurnResult,
+} from "./projection.types";
+
+export type SurfacePresentation =
+  | { readonly kind: "caps"; readonly value: CapsResult }
+  | { readonly kind: "drift"; readonly value: readonly DriftEntry[] }
+  | { readonly kind: "inspect_cell"; readonly value: InspectCellResult }
+  | { readonly kind: "inspect_turn"; readonly value: InspectTurnResult }
+  | { readonly kind: "inspect_session"; readonly value: InspectSessionResult }
+  | { readonly kind: "inspect_corr"; readonly value: InspectCorrResult }
+  | { readonly kind: "inspect_resource"; readonly value: InspectResourceResult }
+  | { readonly kind: "dry_run"; readonly value: SimulateTurnResult | FixtureDryRunResult };
 
 export interface VerbResult {
   readonly verb: CapcliVerb;
   readonly stateModified: boolean;
   readonly data: JcsObject;
+  readonly presentation?: SurfacePresentation | undefined;
   readonly entities?: readonly JcsObject[] | undefined;
   readonly syncFrame?: FramePayload | undefined;
   readonly clientFiles?: Readonly<Record<string, string>> | undefined;
   readonly nextCommand: string;
 }
+
+export type SurfaceTextRenderer = (result: VerbResult, isTty: boolean) => string;
 
 export interface VerbCommandOptions {
   readonly env?: RuntimeEnv | undefined;
@@ -94,16 +117,6 @@ export interface ParsedCommand {
   readonly options: VerbCommandOptions;
 }
 
-export interface ExtractedShellArgs {
-  readonly passthroughArgv: readonly string[];
-  readonly permitToken?: string | undefined;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly verb: CapcliVerb;
-  readonly positional: readonly string[];
-  readonly wireArgs: JsonObject;
-  readonly format?: OutputFormat | undefined;
-}
-
 export interface RpcServerHandle {
   readonly endpoint: string;
   readonly stop: () => Promise<void>;
@@ -121,6 +134,7 @@ export interface SurfaceContext {
   readonly preAuth?: AuthenticatedPermit | undefined;
   readonly remoteMode?: boolean | undefined;
   readonly traceId?: string | undefined;
+  readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
 }
 
 export type CaughtFailure =

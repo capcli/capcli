@@ -1,23 +1,33 @@
 import { detectStoreIsolation, openEngineStore } from "@capcli/engine";
 import { EXIT_CODES, type ExitCode, LIFECYCLE_VERBS, createCapcliError } from "@capcli/protocol";
+import {
+  type SurfaceContext,
+  type VerbResult,
+  assertTokenCage,
+  buildParsedCommandFromTransport,
+  buildTransportDeps,
+  createCapcliTransportApp,
+  mapSurfaceFailure,
+  newTraceId,
+  pickJsonField,
+  readEnvMap,
+  readEnvVar,
+  readHostUid,
+  resolveEffectiveTty,
+  resolveSessionId,
+  resolveStateDir,
+  utf8ByteLen,
+  writeTextFile,
+} from "@capcli/surface";
 import type { TransportApp } from "@dyffr/contracts";
 import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
-import { runUpCommand } from "./daemon.wire";
-import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
-import { mapTransportFailureCore, resolveStateDirCore } from "./dyffr.core";
-import { classifyErrorInstanceCore } from "./dyffr.core";
-import { buildTransportDeps, createCapcliTransportApp } from "./dyffr.wire";
-import { extractCapcliShellArgsCore, rejectBannedFlagsCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./flags.core";
-import { assertTokenCageCore, formatControlResultCore, pickJsonFieldCore, utf8ByteLenCore } from "./format.core";
-import { writeTextFileAdapter } from "./fs.adapter";
-import { probeUnixSocketAdapter } from "./rpc.adapter";
-import { createRemoteTransportApp, resolveRpcEndpoint } from "./rpc.wire";
+import type { ExtractedShellArgs } from "./cli.types";
+import { extractCapcliShellArgsCore, rejectBannedFlagsCore } from "./flags.core";
+import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
+import { dispatchVerb, runUpCommand } from "./lifecycle.wire";
+import { probeUnixSocketAdapter } from "./rpc-client.adapter";
+import { createRemoteTransportApp, resolveRpcEndpoint } from "./rpc-client.wire";
 import {
-  extractErrorInfoAdapter,
-  newTraceIdAdapter,
-  readEnvMapAdapter,
-  readEnvVarAdapter,
-  readHostUidAdapter,
   registerCliEntrypointAdapter,
   serveDyffrCliAdapter,
   serveMcpAdapter,
@@ -26,15 +36,16 @@ import {
   writeStderrPayloadAdapter,
   writeStdoutFrameAdapter,
 } from "./stdio.adapter";
-import type { CaughtFailure, ExtractedShellArgs, SurfaceContext } from "./surface.types";
-import { dispatchVerb } from "./verbs.wire";
 
 export function runCapcliMcpServer(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
   return serveMcpAdapter(app, options);
 }
 
+const renderCliText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
+const onCliWatchTick = (result: VerbResult): void => writeStdoutFrameAdapter(formatSurfaceResultCore(result, true, stringWidthAdapter));
+
 async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, effectiveTty: boolean): Promise<ExitCode> {
-  const parsed = buildParsedCommandFromTransportCore(shell.verb, {
+  const parsed = buildParsedCommandFromTransport(shell.verb, {
     command: shell.verb,
     args: shell.wireArgs,
     headers: shell.headers,
@@ -47,12 +58,12 @@ async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, e
   }
   const result =
     parsed.verb === "up" ? await runUpCommand({ ...ctx, isTty: effectiveTty }, parsed.options) : await dispatchVerb(ctx, parsed);
-  const picked = parsed.options.pick !== undefined ? { picked: pickJsonFieldCore(result.data, parsed.options.pick) } : result.data;
+  const picked = parsed.options.pick !== undefined ? { picked: pickJsonField(result.data, parsed.options.pick) } : result.data;
   const jsonText = JSON.stringify(picked);
-  if (parsed.options.out !== undefined) writeTextFileAdapter(parsed.options.out, jsonText);
+  if (parsed.options.out !== undefined) writeTextFile(parsed.options.out, jsonText);
   if (!parsed.options.quiet) {
     const isJson = shell.format === "json";
-    if (isJson && parsed.options.out === undefined) assertTokenCageCore("json", utf8ByteLenCore(jsonText));
+    if (isJson && parsed.options.out === undefined) assertTokenCage("json", utf8ByteLen(jsonText));
     writeStdoutFrameAdapter(
       isJson
         ? jsonText
@@ -98,7 +109,16 @@ async function dispatchNonLifecycleCli(
   const store = openEngineStore(ctx.storePath);
   try {
     return await serveDyffrCliAdapter(
-      createCapcliTransportApp(buildTransportDeps(store, { ...ctx, endpoint, permitToken }, effectiveHeaders, effectiveTty)),
+      createCapcliTransportApp(
+        buildTransportDeps(
+          store,
+          { ...ctx, endpoint, permitToken, onWatchTick: onCliWatchTick },
+          effectiveHeaders,
+          effectiveTty,
+          false,
+          renderCliText,
+        ),
+      ),
       {
         argv: shell.passthroughArgv,
         isTty: effectiveTty,
@@ -119,9 +139,9 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
       writeStdoutFrameAdapter(JSON.stringify({ verb: shell.verb, help: true }));
       return EXIT_CODES.OK;
     }
-    const env = readEnvMapAdapter();
-    const permitToken = shell.permitToken ?? readEnvVarAdapter("CAPCLI_PERMIT");
-    const sessionId = resolveSessionIdCore(
+    const env = readEnvMap();
+    const permitToken = shell.permitToken ?? readEnvVar("CAPCLI_PERMIT");
+    const sessionId = resolveSessionId(
       shell.headers["x-capcli-session"] ?? (typeof shell.wireArgs["session"] === "string" ? shell.wireArgs["session"] : undefined),
       env,
     );
@@ -129,11 +149,10 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
       sessionId !== undefined && shell.headers["x-capcli-session"] === undefined
         ? { ...shell.headers, "x-capcli-session": sessionId }
         : shell.headers;
-    const effectiveTty = resolveEffectiveTtyCore(ctx.isTty, "human", env);
+    const effectiveTty = resolveEffectiveTty(ctx.isTty, "human", env);
     return await dispatchNonLifecycleCli(shell, ctx, effectiveHeaders, effectiveTty, permitToken);
   } catch (error) {
-    const info = extractErrorInfoAdapter(error);
-    return handleCliFailure(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.viewSigCode));
+    return handleCliFailure(error);
   }
 }
 
@@ -157,7 +176,7 @@ async function runMcpVerb(
   }
   const store = openEngineStore(ctx.storePath);
   try {
-    const app = createCapcliTransportApp(buildTransportDeps(store, { ...ctx, endpoint, permitToken }, {}, false));
+    const app = createCapcliTransportApp(buildTransportDeps(store, { ...ctx, endpoint, permitToken }, {}, false, false, renderCliText));
     await (mcpAddr !== undefined ? serveMcpHttpAdapter(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" }));
     return EXIT_CODES.OK;
   } finally {
@@ -165,20 +184,20 @@ async function runMcpVerb(
   }
 }
 
-function handleCliFailure(failure: CaughtFailure): ExitCode {
-  const mapped = mapTransportFailureCore(failure, newTraceIdAdapter());
+function handleCliFailure(error: unknown): ExitCode {
+  const mapped = mapSurfaceFailure(error, newTraceId());
   if (mapped.frame !== undefined && mapped.frame.text.length > 0) writeStdoutFrameAdapter(mapped.frame.text);
   if (mapped.error !== undefined) writeStderrPayloadAdapter(mapped.error);
   return mapped.exitCode;
 }
 
 registerCliEntrypointAdapter((argv, env, isTty) => {
-  const stateDir = resolveStateDirCore(env["CAPCLI_STATE_DIR"], ".");
+  const stateDir = resolveStateDir(env["CAPCLI_STATE_DIR"], ".");
   return runCliMain(argv, {
     workspaceDir: ".",
     stateDir,
     storePath: `${stateDir}/private/capcli.db`,
     isTty,
-    hostUid: readHostUidAdapter(),
+    hostUid: readHostUid(),
   });
 });

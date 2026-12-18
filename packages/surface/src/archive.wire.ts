@@ -1,7 +1,13 @@
 import { putBlob } from "@capcli/engine";
 import type { EngineStoreHandle, JcsObject, JcsValue, SourceArchive } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
-import { decodeBase64Core, encodeBase64Core, normalizeWorktreeArchiveCore, validateBundleExportFilesCore } from "./archive.core";
+import {
+  decodeBase64Core,
+  encodeBase64Core,
+  normalizeWorktreeArchiveCore,
+  parseSystemBlobPolicyCore,
+  validateBundleExportFilesCore,
+} from "./archive.core";
 import {
   readOptionalTextFileAdapter,
   readPayloadFileSafeAdapter,
@@ -10,7 +16,14 @@ import {
   writeBinaryFileAdapter,
   writeBundleFilesAdapter,
 } from "./fs.adapter";
-import { parseSystemBlobPolicyCore } from "./scaffold.core";
+
+export function encodeBase64(bytes: Uint8Array): string {
+  return encodeBase64Core(bytes);
+}
+
+export function decodeBase64(b64: string): Uint8Array {
+  return decodeBase64Core(b64);
+}
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
   return normalizeWorktreeArchiveCore(walkWorktreeSafeAdapter(worktreeDir, sliceCell), sliceCell);

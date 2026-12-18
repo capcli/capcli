@@ -13,9 +13,9 @@ import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { checkEmitPreFlight, runCapsSyncCycle, runPostEmitSyncFrame, runQueryCycle, runTurnsSyncCycle } from "./dyffr-sync.wire";
 import { buildDivergenceConflictCore } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
-import { assertSyncFlagsAllowedCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./flags.core";
 import { runInspectTargetProjection } from "./registry-projection.wire";
-import { readEnvMapAdapter } from "./stdio.adapter";
+import { readEnvMapAdapter } from "./runtime.adapter";
+import { assertSyncFlagsAllowedCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./surface-policy.core";
 import { runVerifyVerb } from "./surface-verify.wire";
 import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
 import { dispatchControlVerb } from "./verbs.wire";
@@ -52,6 +52,7 @@ function buildTransportContext(
       preAuth: auth,
       remoteMode: deps.remoteMode,
       traceId: input.traceId,
+      onWatchTick: deps.onWatchTick,
     },
     auth,
     effectiveTty,

@@ -2,8 +2,19 @@ import { grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore, readJour
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
 import { UnimplementedError, createCapcliError } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
-import { fileExistsAdapter, materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
-import { invokeRpcControlVerb } from "./rpc.wire";
+import {
+  type SurfaceContext,
+  type VerbCommandOptions,
+  type VerbResult,
+  assertSafeIdentifier,
+  fileExists,
+  generateSkillMd,
+  materializeEmbeddedSdk,
+  newTraceId,
+  readOptionalTextFile,
+  writeTextFile,
+} from "@capcli/surface";
+import { invokeRpcControlVerb } from "./rpc-client.wire";
 import {
   renderInstanceConfigCore,
   renderRootConfigCore,
@@ -12,10 +23,6 @@ import {
   renderWorkspaceManifestCore,
   renderWorktreeTsconfigCore,
 } from "./scaffold.core";
-import { renderSkillMdCore } from "./skill.core";
-import { newTraceIdAdapter } from "./stdio.adapter";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { assertSafeIdentifierCore } from "./sync-cache.core";
 
 async function runInitResourceVerb(
   workspaceDir: string,
@@ -23,12 +30,12 @@ async function runInitResourceVerb(
   openapi: string,
   options: VerbCommandOptions,
 ): Promise<VerbResult> {
-  const safeId = assertSafeIdentifierCore(resourceId);
+  const safeId = assertSafeIdentifier(resourceId);
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
-  const rawLocal = options.fetchRemote ? null : readOptionalTextFileAdapter(openapi);
+  const rawLocal = options.fetchRemote ? null : readOptionalTextFile(openapi);
   if (!options.fetchRemote && rawLocal === null) throw createCapcliError("E_NEEDS_INPUT", `openapi spec file not found: ${openapi}`);
   const synced = options.fetchRemote ? await fetchAndSyncOpenApiResource(input) : syncOpenApiResource(input, rawLocal ?? "");
-  writeTextFileAdapter(`${workspaceDir}/resources/${synced.resource_id}.ts`, synced.generated_ts);
+  writeTextFile(`${workspaceDir}/resources/${synced.resource_id}.ts`, synced.generated_ts);
   return {
     verb: "init",
     stateModified: true,
@@ -59,33 +66,33 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
 
 async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string): Promise<VerbResult> {
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
-  materializeEmbeddedSdkAdapter(worktreeDir);
+  materializeEmbeddedSdk(worktreeDir);
   if (ctx.endpoint !== undefined) {
     const res = await invokeRpcControlVerb(ctx.endpoint, "worktree_sync", { slice: sliceCell }, ctx.permitToken);
     const dts = isJcsObject(res.data) && typeof res.data["contracts_dts"] === "string" ? res.data["contracts_dts"] : "";
-    if (dts.length > 0) writeTextFileAdapter(`${worktreeDir}/contracts.d.ts`, dts);
+    if (dts.length > 0) writeTextFile(`${worktreeDir}/contracts.d.ts`, dts);
   }
   return { verb: "init", stateModified: true, data: { worktree: worktreeDir, slice: sliceCell }, nextCommand: "capcli verify --fast" };
 }
 
 async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOptions): Promise<VerbResult> {
   const { workspaceDir, stateDir } = ctx;
-  if (fileExistsAdapter(ctx.storePath) || fileExistsAdapter(`${workspaceDir}/.capcli-root`)) {
+  if (fileExists(ctx.storePath) || fileExists(`${workspaceDir}/.capcli-root`)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", "workspace already initialized; run capcli init --refresh-surface", "caller");
   }
-  const instanceId = newTraceIdAdapter();
-  writeTextFileAdapter(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, options.mirror, options.rpcAddr));
-  writeTextFileAdapter(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, options.mirror));
-  writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore());
-  writeTextFileAdapter(`${workspaceDir}/SKILL.md`, renderSkillMdCore(null));
-  materializeEmbeddedSdkAdapter(`${stateDir}/public`);
-  if (stateDir !== `${workspaceDir}/.capcli`) materializeEmbeddedSdkAdapter(`${workspaceDir}/.capcli/worktree`);
+  const instanceId = newTraceId();
+  writeTextFile(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, options.mirror, options.rpcAddr));
+  writeTextFile(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, options.mirror));
+  writeTextFile(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore());
+  writeTextFile(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
+  materializeEmbeddedSdk(`${stateDir}/public`);
+  if (stateDir !== `${workspaceDir}/.capcli`) materializeEmbeddedSdk(`${workspaceDir}/.capcli/worktree`);
   const instanceConfigJson = renderInstanceConfigCore(options.env ?? "dev");
-  writeTextFileAdapter(`${stateDir}/private/instance.json`, instanceConfigJson);
+  writeTextFile(`${stateDir}/private/instance.json`, instanceConfigJson);
   if (options.seed) {
-    writeTextFileAdapter(`${workspaceDir}/cells/starter.ts`, renderScaffoldTargetCore("cell", "starter"));
-    writeTextFileAdapter(`${workspaceDir}/views/starter.sql`, renderScaffoldTargetCore("view", "starter"));
-    writeTextFileAdapter(`${workspaceDir}/scenarios/starter.ts`, renderScaffoldTargetCore("scenario", "starter"));
+    writeTextFile(`${workspaceDir}/cells/starter.ts`, renderScaffoldTargetCore("cell", "starter"));
+    writeTextFile(`${workspaceDir}/views/starter.sql`, renderScaffoldTargetCore("view", "starter"));
+    writeTextFile(`${workspaceDir}/scenarios/starter.ts`, renderScaffoldTargetCore("scenario", "starter"));
   }
   const store = openEngineStore(ctx.storePath);
   try {
@@ -120,8 +127,8 @@ function initScaffoldKind(positional: readonly string[], opts: VerbCommandOption
 
 function runInitSurfaceRefreshVerb(workspaceDir: string): VerbResult {
   const tsconfig = renderWorktreeTsconfigCore();
-  writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, tsconfig);
-  writeTextFileAdapter(`${workspaceDir}/SKILL.md`, renderSkillMdCore(null));
+  writeTextFile(`${workspaceDir}/tsconfig.json`, tsconfig);
+  writeTextFile(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
   return {
     verb: "init",
     stateModified: true,
@@ -160,10 +167,10 @@ export async function runInitVerb(
 }
 
 function runInitScaffoldVerb(workspaceDir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult {
-  const safeName = assertSafeIdentifierCore(name);
+  const safeName = assertSafeIdentifier(name);
   const content = renderScaffoldTargetCore(kind, safeName);
   const relPath = `${kind}s/${safeName}.${kind === "view" ? "sql" : "ts"}`;
-  writeTextFileAdapter(`${workspaceDir}/${relPath}`, content);
+  writeTextFile(`${workspaceDir}/${relPath}`, content);
   return {
     verb: "init",
     stateModified: true,

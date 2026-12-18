@@ -32,10 +32,9 @@ import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import { assertResolvedPayloadCore } from "./archive.core";
 import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire";
 import { toJcsObjectCore } from "./caps-projection.core";
-import { formatDryRunCore } from "./format.core";
 import { fileExistsAdapter } from "./fs.adapter";
 import { projectDryRunMatch } from "./inspect-projection.core";
-import { newTraceIdAdapter, stringWidthAdapter } from "./stdio.adapter";
+import { newTraceIdAdapter } from "./runtime.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
 
@@ -166,12 +165,11 @@ async function runDryRunEmit(
     tsOverride: fixResolved?.fixture.ts,
   });
   const outcome = fixResolved !== null ? projectDryRunMatch(fixResolved.fixture, sim) : sim;
-  const text = formatDryRunCore(outcome, stringWidthAdapter);
   return {
     verb: "emit",
     stateModified: false,
     data: toJcsObjectCore(outcome),
-    syncFrame: { kind: "snapshot", token: null, text, json: JSON.stringify(outcome) },
+    presentation: { kind: "dry_run", value: outcome },
     nextCommand: `capcli emit ${effectiveTarget}${opts.fixture !== undefined ? ` --fixture ${opts.fixture}` : ""}`,
   };
 }

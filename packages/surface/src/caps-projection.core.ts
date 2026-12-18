@@ -2,6 +2,7 @@ import {
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
+  type LiveCellSummary,
   type PendingApplyRow,
   type RegistryCellEntry,
   type RegistryJson,
@@ -15,7 +16,6 @@ import type {
   CellCoverageSummary,
   CoveragePermitInput,
   DriftEntry,
-  LiveCellSummary,
 } from "./projection.types";
 
 export function toJcsObjectCore(value: object): JcsObject {

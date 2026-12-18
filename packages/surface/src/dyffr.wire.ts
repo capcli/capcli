@@ -11,11 +11,10 @@ import {
   mapTransportFailureCore,
 } from "./dyffr.core";
 import type { CapcliTransportDeps } from "./dyffr.types";
-import { buildTransportCommandsCore } from "./flags.core";
-import { assertTokenCageCore, formatControlResultCore, pickJsonFieldCore, utf8ByteLenCore } from "./format.core";
 import { writeBinaryFileAdapter, writeTextFileAdapter } from "./fs.adapter";
-import { extractErrorInfoAdapter, newTraceIdAdapter, nowMsCliAdapter, stringWidthAdapter } from "./stdio.adapter";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { extractErrorInfoAdapter, newTraceIdAdapter, nowMsCliAdapter } from "./runtime.adapter";
+import { assertTokenCageCore, buildTransportCommandsCore, pickJsonFieldCore, utf8ByteLenCore } from "./surface-policy.core";
+import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
 
 export function buildTransportDeps(
   store: CapcliTransportDeps["store"],
@@ -23,6 +22,7 @@ export function buildTransportDeps(
   headers: Readonly<Record<string, string>>,
   isTty: boolean,
   remoteMode = false,
+  renderText?: SurfaceTextRenderer,
 ): CapcliTransportDeps {
   return {
     store,
@@ -36,6 +36,8 @@ export function buildTransportDeps(
     isTty,
     syncDb: buildSyncDbConfigCore(ctx.stateDir),
     remoteMode,
+    renderText,
+    onWatchTick: ctx.onWatchTick,
   };
 }
 
@@ -47,6 +49,11 @@ export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportAp
     commands: buildTransportCommandsCore(),
     invoke: (input) => invokeCapcliTransport(deps, input),
   };
+}
+
+export function mapSurfaceFailure(error: unknown, traceId: string): TransportInvocationResult {
+  const info = extractErrorInfoAdapter(error);
+  return mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.viewSigCode), traceId);
 }
 
 function recordDenialThrash(
@@ -76,24 +83,18 @@ export async function invokeCapcliTransportWithFiles(
     const { result, opts, effectiveTty } = cmd;
     const pickSource = result.entities !== undefined ? { ...result.data, items: result.entities } : result.data;
     const picked =
-      opts.pick !== undefined ? { ...result, syncFrame: undefined, data: { picked: pickJsonFieldCore(pickSource, opts.pick) } } : result;
+      opts.pick !== undefined
+        ? { ...result, syncFrame: undefined, presentation: undefined, data: { picked: pickJsonFieldCore(pickSource, opts.pick) } }
+        : result;
     const normalized = opts.quiet && picked.syncFrame !== undefined ? { ...picked, syncFrame: { ...picked.syncFrame, text: "" } } : picked;
-    const rendered = renderTransportOutput(normalized, opts, input, effectiveTty, deps.remoteMode === true);
+    const rendered = renderTransportOutput(normalized, opts, input, effectiveTty, deps.remoteMode === true, deps.renderText);
     return { result: buildTransportOkResultCore(normalized, rendered), clientFiles: normalized.clientFiles };
   } catch (error) {
     const info = extractErrorInfoAdapter(error);
-    const failure = classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.viewSigCode);
     if (info.err instanceof CapcliDomainError) {
-      const finalErr = recordDenialThrash(deps, authRef.permitId, input, info.err);
-      const finalInfo = extractErrorInfoAdapter(finalErr);
-      return {
-        result: mapTransportFailureCore(
-          classifyErrorInstanceCore(finalInfo.err, finalInfo.message, finalInfo.isViewSig, finalInfo.viewSigCode),
-          traceId,
-        ),
-      };
+      return { result: mapSurfaceFailure(recordDenialThrash(deps, authRef.permitId, input, info.err), traceId) };
     }
-    return { result: mapTransportFailureCore(failure, traceId) };
+    return { result: mapSurfaceFailure(error, traceId) };
   }
 }
 
@@ -111,24 +112,34 @@ function renderTransportOutput(
   input: TransportInvocationInput,
   effectiveTty: boolean,
   remoteMode: boolean,
+  renderText?: SurfaceTextRenderer,
 ): string {
-  const rendered = opts.quiet || picked.syncFrame !== undefined ? "" : formatControlResultCore(picked, effectiveTty, stringWidthAdapter);
-  const outFile = opts.out;
+  const rendered =
+    opts.quiet || picked.syncFrame !== undefined
+      ? ""
+      : renderText !== undefined
+        ? renderText(picked, effectiveTty)
+        : JSON.stringify(picked.data);
   if (!remoteMode && picked.clientFiles !== undefined) {
     for (const [relPath, b64] of Object.entries(picked.clientFiles)) {
       writeBinaryFileAdapter(relPath, decodeBase64Core(b64));
     }
   }
-  if (!remoteMode && outFile !== undefined && outFile.length > 0) {
-    writeTextFileAdapter(outFile, JSON.stringify(picked.data));
+  if (!remoteMode && opts.out !== undefined && opts.out.length > 0) {
+    writeTextFileAdapter(opts.out, JSON.stringify(picked.data));
   } else if (input.sync.format === "json") {
     assertTokenCageCore("json", utf8ByteLenCore(picked.syncFrame?.json ?? JSON.stringify(picked.data)));
-  } else if (picked.verb === "status" && (opts.caps || opts.attention) && picked.syncFrame !== undefined) {
-    assertTokenCageCore("caps", utf8ByteLenCore(picked.syncFrame.text));
+  } else if (
+    picked.verb === "status" &&
+    (opts.caps || opts.attention) &&
+    (picked.syncFrame !== undefined || picked.presentation !== undefined)
+  ) {
+    assertTokenCageCore("caps", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
   } else if (
     picked.verb === "query" ||
     picked.verb === "inspect" ||
-    ((picked.verb === "emit" || (picked.verb === "status" && opts.drift)) && picked.syncFrame !== undefined)
+    ((picked.verb === "emit" || (picked.verb === "status" && opts.drift)) &&
+      (picked.syncFrame !== undefined || picked.presentation !== undefined))
   ) {
     assertTokenCageCore("leaf", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
   }

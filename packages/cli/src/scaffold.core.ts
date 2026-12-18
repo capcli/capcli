@@ -1,11 +1,4 @@
-import {
-  DEFAULT_SYSTEM_BLOBS,
-  FROZEN_LIMITS,
-  type JcsValue,
-  type RuntimeEnv,
-  type ScaffoldTargetKind,
-  UnimplementedError,
-} from "@capcli/protocol";
+import { FROZEN_LIMITS, type JcsValue, type RuntimeEnv, type ScaffoldTargetKind, UnimplementedError } from "@capcli/protocol";
 
 export function renderRootConfigCore(_instanceId: string, _mirrorUri?: string, _endpoint?: string): string {
   throw new UnimplementedError("scaffold.rootConfig");
@@ -42,18 +35,4 @@ export function renderInstanceConfigCore(env: RuntimeEnv): string {
     null,
     2,
   );
-}
-
-export function parseSystemBlobPolicyCore(_manifestJson: string | null): {
-  readonly maxUploadBytes: number;
-  readonly allowedMime: readonly string[];
-  readonly strictBlobIsolation: boolean;
-} {
-  if (_manifestJson === null)
-    return {
-      maxUploadBytes: DEFAULT_SYSTEM_BLOBS.max_upload_bytes,
-      allowedMime: DEFAULT_SYSTEM_BLOBS.allowed_mime,
-      strictBlobIsolation: DEFAULT_SYSTEM_BLOBS.strict_blob_isolation,
-    };
-  throw new UnimplementedError("scaffold.parseSystemBlobPolicy");
 }

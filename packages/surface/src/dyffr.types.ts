@@ -1,6 +1,7 @@
 import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
+import type { SurfaceTextRenderer, VerbResult } from "./surface.types";
 
 export interface RawSyncDbHandle {
   readonly findBaselineCandidates: (
@@ -64,6 +65,8 @@ export interface CapcliTransportDeps {
   readonly isTty: boolean;
   readonly syncDb: SurfaceSyncDbConfig;
   readonly remoteMode?: boolean | undefined;
+  readonly renderText?: SurfaceTextRenderer | undefined;
+  readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
 }
 
 export interface SyncSnapshotPayload {

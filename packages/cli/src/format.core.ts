@@ -1,5 +1,4 @@
-import { FROZEN_LIMITS, type JcsObject, type JcsValue, type SimulateTurnResult, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
-import { isJcsObject } from "@capcli/sdk";
+import { FROZEN_LIMITS, type JcsObject, type SimulateTurnResult } from "@capcli/protocol";
 import type {
   CapsResult,
   DriftEntry,
@@ -9,27 +8,9 @@ import type {
   InspectResourceResult,
   InspectSessionResult,
   InspectTurnResult,
-} from "./projection.types";
-import type { VerbResult } from "./surface.types";
-
-export function utf8ByteLenCore(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
-}
-
-export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined): JcsValue {
-  if (pickPath === undefined || pickPath.length === 0) return data;
-  let cur: JcsValue = data;
-  for (const seg of pickPath.split(".")) {
-    if (Array.isArray(cur) && /^\d+$/.test(seg)) {
-      cur = cur[Number(seg)] ?? null;
-    } else if (isJcsObject(cur)) {
-      cur = cur[seg] ?? null;
-    } else {
-      return null;
-    }
-  }
-  return cur;
-}
+  SurfacePresentation,
+  VerbResult,
+} from "@capcli/surface";
 
 function truncateToWidth(text: string, maxCols: number, measureWidth: (text: string) => number): string {
   if (measureWidth(text) <= maxCols) return text;
@@ -55,38 +36,6 @@ export function formatControlResultCore(result: VerbResult, isTty: boolean, meas
   const body = formatEntriesTree(result.data, isTty, measureWidth);
   const footer = truncateToWidth(`> next: ${result.nextCommand}`, FROZEN_LIMITS.TTY_LINE_WIDTH, measureWidth);
   return `${body}\n${footer}`;
-}
-
-export function assertTokenCageCore(kind: "status" | "caps" | "leaf" | "json", utf8Bytes: number): void {
-  const tokenCount = Math.ceil(utf8Bytes / 4);
-  switch (kind) {
-    case "status":
-      enforceCage(tokenCount, TOKEN_CAGE.L1_STATUS_TOKENS, utf8Bytes, TOKEN_CAGE.L1_STATUS_BYTES, "status");
-      break;
-    case "caps":
-      enforceCage(tokenCount, TOKEN_CAGE.L2_CAPS_TOKENS, utf8Bytes, TOKEN_CAGE.L2_CAPS_BYTES, "caps");
-      break;
-    case "leaf":
-      enforceCage(tokenCount, TOKEN_CAGE.L3_LEAF_TOKENS, utf8Bytes, TOKEN_CAGE.L3_LEAF_BYTES, "leaf");
-      break;
-    case "json":
-      if (utf8Bytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
-        throw createCapcliError(
-          "E_BUDGET_EXHAUSTED",
-          `json envelope ${utf8Bytes} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}`,
-          "engine",
-          utf8Bytes,
-          TOKEN_CAGE.ENVELOPE_MAX_BYTES,
-        );
-      break;
-  }
-}
-
-function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {
-  if (tokens > tokenCeil)
-    throw createCapcliError("E_BUDGET_EXHAUSTED", `${kind} payload ${tokens} tokens exceeds ${tokenCeil}`, "engine", tokens, tokenCeil);
-  if (bytes > byteCeil)
-    throw createCapcliError("E_BUDGET_EXHAUSTED", `${kind} payload ${bytes} bytes exceeds ${byteCeil}`, "engine", bytes, byteCeil);
 }
 
 const line = (text: string, w: (s: string) => number): string => truncateToWidth(text, FROZEN_LIMITS.TTY_LINE_WIDTH, w);
@@ -219,4 +168,29 @@ export function formatDryRunCore(res: SimulateTurnResult | FixtureDryRunResult, 
   out.push(line("state_modified: false", w));
   out.push(line("> next: capcli status --caps", w));
   return out.join("\n");
+}
+
+function formatPresentationCore(p: SurfacePresentation, w: (s: string) => number): string {
+  switch (p.kind) {
+    case "caps":
+      return formatCapsResultCore(p.value, w);
+    case "drift":
+      return formatDriftCore(p.value, w);
+    case "inspect_cell":
+      return formatInspectCellCore(p.value, w);
+    case "inspect_turn":
+      return formatInspectTurnCore(p.value, w);
+    case "inspect_session":
+      return formatInspectSessionCore(p.value, w);
+    case "inspect_corr":
+      return formatInspectCorrCore(p.value, w);
+    case "inspect_resource":
+      return formatInspectResourceCore(p.value, w);
+    case "dry_run":
+      return formatDryRunCore(p.value, w);
+  }
+}
+
+export function formatSurfaceResultCore(result: VerbResult, isTty: boolean, w: (s: string) => number): string {
+  return result.presentation !== undefined ? formatPresentationCore(result.presentation, w) : formatControlResultCore(result, isTty, w);
 }

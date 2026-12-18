@@ -1,4 +1,11 @@
-import { type JcsValue, type SourceArchive, type SourceArchiveEntry, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import {
+  DEFAULT_SYSTEM_BLOBS,
+  type JcsValue,
+  type SourceArchive,
+  type SourceArchiveEntry,
+  UnimplementedError,
+  createCapcliError,
+} from "@capcli/protocol";
 
 export function normalizeWorktreeArchiveCore(_entries: readonly SourceArchiveEntry[], _sliceCell?: string): SourceArchive {
   throw new UnimplementedError("archive.normalizeWorktree");
@@ -32,4 +39,19 @@ export function assertResolvedPayloadCore(value: JcsValue): JcsValue {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, assertResolvedPayloadCore(v)]));
   }
   return value;
+}
+
+export function parseSystemBlobPolicyCore(manifestJson: string | null): {
+  readonly maxUploadBytes: number;
+  readonly allowedMime: readonly string[];
+  readonly strictBlobIsolation: boolean;
+} {
+  if (manifestJson === null) {
+    return {
+      maxUploadBytes: DEFAULT_SYSTEM_BLOBS.max_upload_bytes,
+      allowedMime: DEFAULT_SYSTEM_BLOBS.allowed_mime,
+      strictBlobIsolation: DEFAULT_SYSTEM_BLOBS.strict_blob_isolation,
+    };
+  }
+  throw new UnimplementedError("scaffold.parseSystemBlobPolicy");
 }

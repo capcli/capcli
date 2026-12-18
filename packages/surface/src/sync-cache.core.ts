@@ -37,6 +37,7 @@ export function extractRegistryViewEntryCore(registry: RegistryJson | null, view
   if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view ${viewId}`);
   return entry;
 }
+
 export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityPolicyConfig<EntityRecord> {
   const parts = partitionColumns(entry);
   return {
