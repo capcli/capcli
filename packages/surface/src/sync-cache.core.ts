@@ -1,4 +1,4 @@
-import { type RegistryJson, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
+import { type RegistryJson, type RegistryViewEntry, createCapcliError, createNoActiveBundleError } from "@capcli/protocol";
 import {
   type AuthzIdentity,
   type EntityPolicyConfig,
@@ -30,9 +30,7 @@ export function assertSafeIdentifierCore(id: string): string {
 }
 
 export function extractRegistryViewEntryCore(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
-  if (registry === null) {
-    throw createCapcliError("E_NEEDS_INPUT", `no active bundle for view ${viewId}; run capcli verify && capcli apply`);
-  }
+  if (registry === null) throw createNoActiveBundleError(`view ${viewId}`);
   const entry = registry.views[viewId];
   if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view ${viewId}`);
   return entry;
@@ -64,11 +62,20 @@ function partitionColumns(entry: RegistryViewEntry): {
   const knownPaths: string[] = [];
   for (const col of entry.columns) {
     knownPaths.push(col.name);
-    const fieldClass = col.field_class;
-    if (fieldClass === "identity") identity.push(col.name);
-    if (fieldClass === "volatile") volatile.push(col.name);
-    if (fieldClass === "secret") secret.push(col.name);
-    if (fieldClass === "noise") noise.push(col.name);
+    switch (col.field_class) {
+      case "identity":
+        identity.push(col.name);
+        break;
+      case "volatile":
+        volatile.push(col.name);
+        break;
+      case "secret":
+        secret.push(col.name);
+        break;
+      case "noise":
+        noise.push(col.name);
+        break;
+    }
   }
   return { identity, volatile, secret, noise, knownPaths };
 }
@@ -144,11 +151,10 @@ export function resolveBaselinePrefixHitCore(
     readonly cas: string;
     readonly readEpoch: number;
     readonly bundleSha: string;
-    readonly entitiesJson: string;
   }[],
   scopeOrPrefix: string,
   stateOrPrefix: string,
-): { readonly record: CachedBaselineRecord; readonly entitiesJson: string } | null {
+): CachedBaselineRecord | null {
   const scopeHit = findUniquePrefixHit([...new Set(rows.map((r) => r.scope))], scopeOrPrefix);
   if (scopeHit === "miss") return null;
   if (scopeHit === "ambiguous") throw createCapcliError("E_CONTRACT_VIOLATION", `ambiguous baseline scope prefix ${scopeOrPrefix}`);
@@ -162,15 +168,12 @@ export function resolveBaselinePrefixHitCore(
   const row = scopedRows.find((r) => r.stateDigest === stateHit);
   if (row === undefined) return null;
   return {
-    record: {
-      scope: row.scope,
-      stateDigest: row.stateDigest,
-      cas: row.cas,
-      entities: [],
-      readEpoch: row.readEpoch,
-      bundleSha: row.bundleSha,
-    },
-    entitiesJson: row.entitiesJson,
+    scope: row.scope,
+    stateDigest: row.stateDigest,
+    cas: row.cas,
+    entities: [],
+    readEpoch: row.readEpoch,
+    bundleSha: row.bundleSha,
   };
 }
 

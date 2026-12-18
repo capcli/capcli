@@ -47,11 +47,13 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
     getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
       const row = resolveBaselinePrefixHitCore(raw.findBaselineCandidates(scope, stateDigest), scope, stateDigest);
       if (row === null) return null;
-      const parsed = parseJcs(row.entitiesJson);
+      const entitiesJson = raw.readEntitiesJson(row.scope, row.stateDigest);
+      if (entitiesJson === null) return null;
+      const parsed = parseJcs(entitiesJson);
       if (!Array.isArray(parsed) || !parsed.every(isJcsObject)) {
         throw createCapcliError("E_SCHEMA_DRIFT", "corrupt baseline entities_json", "engine");
       }
-      return { ...row.record, entities: parsed };
+      return { ...row, entities: parsed };
     },
     putBaseline: (record: CachedBaselineRecord): void => raw.putRow(record, JSON.stringify(record.entities), config.maxBaselinesPerScope),
     getScopeMeta: (scopeOrPrefix: string): ScopeMetadata | null =>

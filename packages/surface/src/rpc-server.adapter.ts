@@ -1,6 +1,28 @@
 import { chmodSync, unlinkSync } from "node:fs";
-import { FROZEN_LIMITS, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, UnimplementedError, concatBytes, createCapcliError } from "@capcli/protocol";
 import type { RpcServerHandle } from "./surface.types";
+
+interface SocketState {
+  buffer: Uint8Array;
+  pendingWrite: Uint8Array;
+  chain: Promise<void>;
+  closed: boolean;
+  readonly decoder: TextDecoder;
+}
+
+const encoder = new TextEncoder();
+
+function flushPendingWrite(socket: { readonly write: (data: Uint8Array) => number }, state: SocketState): void {
+  if (state.pendingWrite.byteLength === 0) return;
+  const written = socket.write(state.pendingWrite);
+  state.pendingWrite = written >= state.pendingWrite.byteLength ? new Uint8Array() : state.pendingWrite.subarray(written);
+}
+
+function writeFramed(socket: { readonly write: (data: Uint8Array) => number }, state: SocketState, text: string): void {
+  const bytes = encoder.encode(text);
+  state.pendingWrite = state.pendingWrite.byteLength === 0 ? bytes : concatBytes([state.pendingWrite, bytes]);
+  flushPendingWrite(socket, state);
+}
 
 export function startRpcHttpServerAdapter(
   _addr: string,
@@ -28,20 +50,9 @@ async function assertSocketUnbound(rawPath: string): Promise<void> {
   }
 }
 
-function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
-  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
-}
-
 function drainSocketLines(
-  socket: { readonly write: (data: string) => number },
-  state: { closed: boolean },
+  socket: { readonly write: (data: Uint8Array) => number },
+  state: SocketState,
   decoder: TextDecoder,
   buffer: Uint8Array,
   initialChain: Promise<void>,
@@ -63,7 +74,7 @@ function drainSocketLines(
         } catch (err) {
           reply = formatLineError(err instanceof Error ? err.message : String(err));
         }
-        if (!state.closed) socket.write(`${reply}\n`);
+        if (!state.closed) writeFramed(socket, state, `${reply}\n`);
       }),
     );
     nl = rem.indexOf(0x0a);
@@ -78,18 +89,26 @@ export async function startRpcSocketServerAdapter(
 ): Promise<RpcServerHandle> {
   const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
   await assertSocketUnbound(rawPath);
-  const stateMap = new WeakMap<object, { buffer: Uint8Array; chain: Promise<void>; closed: boolean; readonly decoder: TextDecoder }>();
+  const stateMap = new WeakMap<object, SocketState>();
   const listener = Bun.listen({
     unix: rawPath,
     socket: {
       open(sock) {
-        stateMap.set(sock, { buffer: new Uint8Array(), chain: Promise.resolve(), closed: false, decoder: new TextDecoder() });
+        stateMap.set(sock, {
+          buffer: new Uint8Array(),
+          pendingWrite: new Uint8Array(),
+          chain: Promise.resolve(),
+          closed: false,
+          decoder: new TextDecoder(),
+        });
       },
       data(sock, chunk) {
         const st = stateMap.get(sock);
-        if (st === undefined) return;
+        if (st === undefined || st.closed) return;
         if (st.buffer.byteLength + chunk.byteLength > FROZEN_LIMITS.MAX_RPC_BYTES) {
-          sock.terminate();
+          st.closed = true;
+          writeFramed(sock, st, `${formatLineError("rpc request exceeds 16MB")}\n`);
+          sock.end();
           return;
         }
         const peerUid = readUnixPeerUidAdapter(sock);
@@ -104,6 +123,10 @@ export async function startRpcSocketServerAdapter(
         );
         st.buffer = drained.buffer;
         st.chain = drained.chain;
+      },
+      drain(sock) {
+        const st = stateMap.get(sock);
+        if (st !== undefined) flushPendingWrite(sock, st);
       },
       error(sock) {
         const st = stateMap.get(sock);

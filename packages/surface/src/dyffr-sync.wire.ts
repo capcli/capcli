@@ -1,4 +1,4 @@
-import { readActiveBundle, readActiveRegistry } from "@capcli/engine";
+import { readActiveBundle, readActiveState } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,
@@ -8,7 +8,7 @@ import {
   type RegistryViewEntry,
   TOKEN_CAGE,
   createCapcliError,
-  parseTargetPrefix,
+  parseSignalTarget,
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import { type FramePayload, type JsonObject, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
@@ -107,8 +107,8 @@ export async function runQueryCycle(
   principal: string,
   scopeKey: string,
 ): Promise<VerbResult> {
-  const { meta } = readActiveBundle(deps.store);
-  const viewEntry = resolveRegisteredViewEntry(readActiveRegistry(deps.store), viewId);
+  const { meta, registry } = readActiveState(deps.store);
+  const viewEntry = resolveRegisteredViewEntry(registry, viewId);
   const rawParams = input.args["params"];
   let explicitParams: JsonObject = {};
   if (typeof rawParams === "string") explicitParams = assertJcsObjectCore(parseJcs(rawParams));
@@ -223,13 +223,15 @@ function resolveEmitFencePayload(
       throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
     }
     const text = rawPayload.startsWith("@") ? readPayloadFileSafeAdapter(rawPayload.slice(1), workspaceDir) : rawPayload;
-    const parsed = parseJcs(text);
-    return isJcsObject(parsed) ? parsed : {};
+    return assertJcsObjectCore(parseJcs(text));
   }
   if (isJcsObject(rawPayload)) return rawPayload;
   if (typeof fixtureName === "string" && registry !== null && target.length > 0) {
-    const hit = registry.cells[parseTargetPrefix(target).cellId]?.fixtures.find((f) => f.name === fixtureName);
-    if (hit !== undefined && isJcsObject(hit.payload)) return hit.payload;
+    const parsedTarget = parseSignalTarget(target);
+    if (parsedTarget.kind !== "cell") return {};
+    const hit = registry.cells[parsedTarget.cellId]?.fixtures.find((f) => f.name === fixtureName);
+    if (hit === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown fixture ${fixtureName} on ${parsedTarget.cellId}`);
+    return isJcsObject(hit.payload) ? hit.payload : {};
   }
   return {};
 }
@@ -240,8 +242,7 @@ export async function checkEmitPreFlight(
   principal: string,
   scopeKey: string,
 ): Promise<EmitPreFlightResult> {
-  const { meta } = readActiveBundle(deps.store);
-  const registry = readActiveRegistry(deps.store);
+  const { meta, registry } = readActiveState(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
   const payloadObj = resolveEmitFencePayload(
     input.args["payload"],

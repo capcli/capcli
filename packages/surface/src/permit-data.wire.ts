@@ -22,12 +22,13 @@ import {
   type PermitGrantInput,
   type PermitSubcommand,
   type VaultRef,
+  assertSafeRelativePath,
   createCapcliError,
+  createNoActiveBundleError,
   parseSignalTarget,
 } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
 import { admitAndMaybeWait } from "./actions.wire";
-import { assertSafeRelativePathCore } from "./archive.core";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
 import { toJcsObjectCore } from "./caps-projection.core";
 import { encodeBase64Adapter, fileExistsAdapter, readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
@@ -108,11 +109,11 @@ async function runPermitApproveVerb(
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
   const reg = readActiveRegistry(store);
-  if (reg === null) throw createCapcliError("E_NEEDS_INPUT", "no active bundle; run capcli verify && capcli apply");
+  if (reg === null) throw createNoActiveBundleError("permit approve");
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
   if (match === null) throw createCapcliError("E_CONTRACT_VIOLATION", `approval gate ${gateId} not found`);
   if (!authorizeRight(auth.rights, match.requireRight))
-    throw createCapcliError("E_CONTRACT_VIOLATION", `missing right ${match.requireRight}`);
+    throw createCapcliError("E_PERMISSION_DENIED", `missing right ${match.requireRight}`);
   const parsedTarget = parseSignalTarget(match.target);
   const msgSpec = reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName];
   if (msgSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown target ${match.target}`);
@@ -190,7 +191,7 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
 }
 
 function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target: string): VerbResult {
-  const safeOutDir = ctx.remoteMode ? assertSafeRelativePathCore(target) : target;
+  const safeOutDir = ctx.remoteMode ? assertSafeRelativePath(target) : target;
   const snap = createBackupSnapshot(store, ctx.remoteMode ? `${ctx.stateDir}/private/snapshots` : safeOutDir);
   const clientFiles = ctx.remoteMode
     ? { [`${safeOutDir}/${snap.snapshotId}.db`]: encodeBase64Adapter(readFileBytesAdapter(snap.filePath)) }
@@ -249,7 +250,7 @@ function runDataBlobGetVerb(
   const policy = readWorkspaceBlobPolicy(ctx.workspaceDir);
   const blob = getBlob(store, scopeKey, target, policy.strictBlobIsolation);
   if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
-  const outPath = ctx.remoteMode ? assertSafeRelativePathCore(opts.out) : opts.out;
+  const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out) : opts.out;
   const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Adapter(blob.bytes) } : undefined;
   if (!ctx.remoteMode) writeBinaryFileAdapter(outPath, blob.bytes);
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };

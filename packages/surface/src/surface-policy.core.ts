@@ -58,6 +58,10 @@ function isAgentHarnessVar(key: string, val: string | undefined): boolean {
   return val !== undefined && val !== "" && (key.startsWith("CLAUDE_CODE_") || key.startsWith("CODEX_") || key === "CURSOR_AGENT");
 }
 
+export function isAgentHarnessEnvCore(envVars: Readonly<Record<string, string | undefined>>): boolean {
+  return Object.keys(envVars).some((key) => isAgentHarnessVar(key, envVars[key]));
+}
+
 export function resolveEffectiveTtyCore(
   isTty: boolean,
   principal: Principal,
@@ -66,7 +70,7 @@ export function resolveEffectiveTtyCore(
   if (principal !== "human" || (envVars["CI"] !== undefined && envVars["CI"] !== "")) return false;
   const noColor = envVars["NO_COLOR"] !== undefined && envVars["NO_COLOR"] !== "";
   const dumbTerm = envVars["TERM"] === "dumb";
-  return isTty && !noColor && !dumbTerm && !Object.keys(envVars).some((key) => isAgentHarnessVar(key, envVars[key]));
+  return isTty && !noColor && !dumbTerm && !isAgentHarnessEnvCore(envVars);
 }
 
 export function resolveSessionIdCore(
@@ -148,8 +152,11 @@ export function utf8ByteLenCore(text: string): number {
     if (c < 0x80) bytes += 1;
     else if (c < 0x800) bytes += 2;
     else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
-      bytes += 4;
-      i += 1;
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else bytes += 3;
     } else bytes += 3;
   }
   return bytes;

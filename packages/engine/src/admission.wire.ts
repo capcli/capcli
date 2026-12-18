@@ -40,7 +40,7 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
   }
   narrowScopeKeyCore(adm.permitScopeKey, input.scopeKey);
   if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `missing right for target ${adm.resolvedTarget}`, "caller");
+    throw createCapcliError("E_PERMISSION_DENIED", `missing right for target ${adm.resolvedTarget}`, "caller");
   }
   const schemaErrors = validateSchemaNodeCore(input.schema, input.payload);
   if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");

@@ -64,6 +64,7 @@ export {
   assertTokenCage,
   buildParsedCommandFromTransport,
   buildTransportCommands,
+  isAgentHarnessEnv,
   pickJsonField,
   resolveEffectiveTty,
   resolveSessionId,

@@ -28,8 +28,10 @@ import {
   type ResourceSpec,
   type SchemaNode,
   type SourceArchive,
+  type WebhookServerHandle,
   createCapcliError,
   parseSignalTarget,
+  stripBearerPrefix,
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
@@ -42,6 +44,8 @@ import { renderSkillMdCore } from "./skill.core";
 import { resolveWorkspaceMirror } from "./surface-policy.wire";
 import type { CaughtFailure, DaemonHandle, DaemonStartOptions, SurfaceContext, VerbResult } from "./surface.types";
 
+type WebhookEntry = { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean };
+
 function loadDaemonRuntime(
   store: EngineStoreHandle,
   stateDir: string,
@@ -49,7 +53,7 @@ function loadDaemonRuntime(
   readonly activeBundleSha: string | null;
   readonly journalArchiveDir: string | null;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
-  readonly webhooks: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[];
+  readonly webhooks: readonly WebhookEntry[];
 } {
   const bundlesDir = `${stateDir}/public/bundles`;
   const config = readInstanceConfig(store);
@@ -58,7 +62,7 @@ function loadDaemonRuntime(
   if (meta.active_bundle_sha === null || bundle === null) return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
   hydrateBundleArtifacts(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
   const registry = parseRegistryJson(bundle.registry_json);
-  const webhooks: { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[] = [];
+  const webhooks: WebhookEntry[] = [];
   for (const res of Object.values(registry.resources)) {
     if (res.webhook === undefined) continue;
     const parsed = parseSignalTarget(res.webhook.target);
@@ -114,6 +118,7 @@ function startDaemonLoop(
   initialBundleSha: string | null,
   initialResources: Readonly<Record<string, ResourceSpec>>,
   mirrorState: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined },
+  onReloadWebhooks: (entries: readonly WebhookEntry[]) => Promise<void>,
   onFatal: () => void,
 ): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
   let lastHeartbeat = nowMsCliAdapter();
@@ -132,6 +137,7 @@ function startDaemonLoop(
           const reloaded = loadDaemonRuntime(activeStore, opts.stateDir);
           rt.bundleSha = reloaded.activeBundleSha;
           rt.resources = reloaded.resources;
+          await onReloadWebhooks(reloaded.webhooks);
         }
         const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
         const disp = await runDispatchTick(activeStore, bundleDir, now, undefined, activeMirror());
@@ -209,7 +215,8 @@ export async function runUpDaemon(
           return out;
         };
   let rpc: Awaited<ReturnType<typeof startDaemonRpcListener>> | undefined;
-  let webhook: Awaited<ReturnType<typeof startWebhookServer>> | undefined;
+  let initialWebhook: WebhookServerHandle;
+  const webhookRef: { current: WebhookServerHandle | undefined } = { current: undefined };
   let loop: ReturnType<typeof startDaemonLoop> | undefined;
   const rpcEndpoint = resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr);
   const activeMirror = () =>
@@ -221,7 +228,14 @@ export async function runUpDaemon(
         ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb))
         : await startDaemonRpcListener(rpcEndpoint, transportCb, controlCb);
     const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
-    webhook = await startWebhookServer(activeStore, opts.webhookAddr, webhooks, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes);
+    const startHooks = (entries: readonly WebhookEntry[]) =>
+      startWebhookServer(activeStore, opts.webhookAddr, entries, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes);
+    initialWebhook = await startHooks(webhooks);
+    webhookRef.current = initialWebhook;
+    const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
+      await webhookRef.current?.stop();
+      webhookRef.current = await startHooks(entries);
+    };
     if (!opts.recovery) reclaimExpiredLeases(activeStore);
     const initialBundleDir = activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir;
     if (!opts.recovery) await runDispatchTick(activeStore, initialBundleDir, undefined, undefined, activeMirror());
@@ -237,11 +251,12 @@ export async function runUpDaemon(
       activeBundleSha,
       resources,
       mirrorState,
+      reloadWebhooks,
       () => void stopFnRef.current?.(),
     );
   } catch (err) {
     loop?.stop();
-    await webhook?.stop();
+    await webhookRef.current?.stop();
     await rpc?.stop();
     if (activeStore !== store) activeStore.close();
     throw err;
@@ -256,18 +271,23 @@ export async function runUpDaemon(
     (mirrorState.failure.diagnostic.code === "E_MIRROR_FENCED" || mirrorState.failure.diagnostic.code === "E_MIRROR_IO");
   const handle: DaemonHandle = {
     rpcEndpoint: rpc.endpoint,
-    webhookAddr: webhook.addr,
+    webhookAddr: initialWebhook.addr,
     stop: async () => {
       if (stopped) return;
       stopped = true;
       loop.stop();
-      await loop.waitActive();
+      let tickErr: unknown;
       try {
+        try {
+          await loop.waitActive();
+        } catch (err) {
+          tickErr = err;
+        }
         if (mirrorUri !== undefined && mirrorState.lease !== undefined && !mirrorFault())
           await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, mirrorState.lease);
       } finally {
         await rpc.stop();
-        await webhook.stop();
+        await webhookRef.current?.stop();
         if (activeStore !== store) activeStore.close();
         resolveStopped?.();
       }
@@ -279,6 +299,7 @@ export async function runUpDaemon(
           "engine",
         );
       }
+      if (tickErr !== undefined) throw tickErr;
     },
     waitUntilStopped: () => stoppedPromise,
   };
@@ -303,7 +324,7 @@ export async function handleDaemonControlVerb(
   stopFn: (() => Promise<void>) | undefined,
   peerUid?: number,
 ): Promise<{ readonly state_modified: boolean; readonly data: JcsObject }> {
-  const auth = authenticatePermit(activeStore, { bearerToken: token?.replace(/^Bearer\s+/, ""), peerUid, hostUid: ctx.hostUid });
+  const auth = authenticatePermit(activeStore, { bearerToken: stripBearerPrefix(token), peerUid, hostUid: ctx.hostUid });
   if (verb === "blob_put")
     return { state_modified: true, data: handleDaemonBlobPut(activeStore, ctx.workspaceDir, auth.scope_key, payload) };
   if (verb === "worktree_sync") {
@@ -316,7 +337,7 @@ export async function handleDaemonControlVerb(
   }
   if (verb === "down") {
     if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "daemon shutdown requires human principal");
-    if (stopFn !== undefined) scheduleAfterReplyAdapter(() => void stopFn());
+    if (stopFn !== undefined) scheduleAfterReplyAdapter(stopFn);
     return { state_modified: false, data: { stopped: true } };
   }
   throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported control verb ${verb}`);

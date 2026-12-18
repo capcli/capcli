@@ -59,7 +59,10 @@ export function decodeTransportResultCore(raw: string): {
     throw createCapcliError("E_IO_UPSTREAM", "invalid RPC transport response");
   }
   const entitiesRaw = obj["renderEntities"];
-  const renderEntities: readonly JsonObject[] | undefined = Array.isArray(entitiesRaw) ? entitiesRaw.filter(isJcsObject) : undefined;
+  if (entitiesRaw !== undefined && (!Array.isArray(entitiesRaw) || !entitiesRaw.every(isJcsObject))) {
+    throw createCapcliError("E_IO_UPSTREAM", "corrupt RPC transport renderEntities");
+  }
+  const renderEntities: readonly JsonObject[] | undefined = entitiesRaw;
   const filesRaw = isJcsObject(obj["clientFiles"]) ? obj["clientFiles"] : {};
   const clientFiles: Record<string, string> = {};
   for (const [k, v] of Object.entries(filesRaw)) {

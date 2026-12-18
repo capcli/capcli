@@ -5,6 +5,7 @@ import type {
   DiagnosticCode,
   DiagnosticDomain,
   ExitCode,
+  JcsObject,
   JournalOutcome,
   ParsedSignalTarget,
   SourceSpan,
@@ -79,6 +80,7 @@ export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [Diagnost
   E_PERMIT_REVOKED: ["policy", 1],
   E_BUDGET_EXHAUSTED: ["policy", 1],
   E_SCOPE_DENIED: ["policy", 4],
+  E_PERMISSION_DENIED: ["policy", 1],
   E_TAINT_REJECTED: ["policy", 1],
   E_CONTRACT_VIOLATION: ["policy", 1],
   E_THRASH_COOLDOWN: ["policy", 1],
@@ -233,4 +235,46 @@ export function parseTargetPrefix(target: string): ParsedSignalTarget {
 
 export function extractPartitionBy(concurrency: string): string | null {
   return /^partitioned(?::|\s+(?:by\s+)?|\()([a-zA-Z0-9_]+)\)?$/.exec(concurrency)?.[1] ?? null;
+}
+
+export function getDiagnosticExitCode(code: DiagnosticCode): ExitCode {
+  return DIAGNOSTIC_META[code][1];
+}
+
+export function createNoActiveBundleError(context: string): CapcliDomainError {
+  return createCapcliError("E_NEEDS_INPUT", `no active bundle for ${context}; run capcli verify && capcli apply`, "caller");
+}
+
+export function assertSafeRelativePath(rawPath: string): string {
+  if (rawPath.includes("\0") || rawPath.includes("\\") || rawPath.startsWith("/") || /^[a-zA-Z]:/.test(rawPath)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe relative path ${rawPath}`, "caller");
+  }
+  const clean = rawPath.replace(/^\.\//, "");
+  if (clean.length === 0 || clean.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid relative path ${rawPath}`, "caller");
+  }
+  return clean;
+}
+
+export function stripBearerPrefix(header: string | undefined): string | undefined {
+  return header === undefined ? undefined : header.replace(/^Bearer\s+/, "");
+}
+
+export function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+export function extractPartitionKeyFromPayload(concurrency: string, payload: JcsObject): string | undefined {
+  const partCol = extractPartitionBy(concurrency);
+  if (partCol === null) return undefined;
+  const val = payload[partCol];
+  if (typeof val === "string" && val.length > 0) return val;
+  return typeof val === "number" && Number.isFinite(val) ? String(val) : undefined;
 }

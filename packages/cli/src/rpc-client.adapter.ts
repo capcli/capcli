@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { FROZEN_LIMITS, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, UnimplementedError, assertSafeRelativePath, concatBytes, createCapcliError } from "@capcli/protocol";
 
 export function invokeSshRpcAdapter(_endpoint: string, _lineJson: string): Promise<string> {
   throw new UnimplementedError("rpc.sshTransport");
@@ -26,28 +26,15 @@ export async function probeUnixSocketAdapter(socketPath: string): Promise<boolea
 }
 
 export function writeConfinedClientFileAdapter(rawPath: string, bytes: Uint8Array): void {
-  if (rawPath.includes("\0") || rawPath.includes("\\") || isAbsolute(rawPath)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe client output path ${rawPath}`, "caller");
-  }
+  const clean = assertSafeRelativePath(rawPath);
   const cwd = process.cwd();
-  const target = resolve(cwd, rawPath);
+  const target = resolve(cwd, clean);
   const rel = relative(cwd, target);
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `client output path escapes cwd: ${rawPath}`, "caller");
   }
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, bytes);
-}
-
-function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
-  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
 }
 
 async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string> {
@@ -86,8 +73,14 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
     const decoder = new TextDecoder();
     let text = "";
     let total = 0;
+    let pendingWrite = new Uint8Array();
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const flushWrite = (sock: { readonly write: (data: Uint8Array) => number }): void => {
+      if (pendingWrite.byteLength === 0) return;
+      const written = sock.write(pendingWrite);
+      pendingWrite = written >= pendingWrite.byteLength ? new Uint8Array() : pendingWrite.subarray(written);
+    };
     void Bun.connect({
       unix: socketPath,
       socket: {
@@ -99,7 +92,11 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
               reject(createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} timed out`));
             }
           }, FROZEN_LIMITS.RPC_TIMEOUT_MS);
-          sock.write(`${lineJson}\n`);
+          pendingWrite = new TextEncoder().encode(`${lineJson}\n`);
+          flushWrite(sock);
+        },
+        drain(sock) {
+          flushWrite(sock);
         },
         data(sock, chunk) {
           total += chunk.byteLength;

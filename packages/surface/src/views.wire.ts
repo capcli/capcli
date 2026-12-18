@@ -12,7 +12,6 @@ import { listPendingApplies } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   type EngineStoreHandle,
-  FROZEN_LIMITS,
   type JcsObject,
   type RegistryViewEntry,
   type ViewEnvelope,
@@ -25,6 +24,8 @@ import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./run
 import { assertTokenCageCore, utf8ByteLenCore } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { assertSafeIdentifierCore } from "./sync-cache.core";
+
+const WATCH_INTERVAL_MS = 1_000;
 
 export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
   if (ctx.preAuth !== undefined) return ctx.preAuth;
@@ -122,12 +123,15 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
       async () => {
         ctx.onWatchTick?.({ ...buildResult(), data: buildView() });
       },
-      FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
+      WATCH_INTERVAL_MS,
       (err, message) => failWatch(err ?? createCapcliError("E_IO_UPSTREAM", message)),
     );
-    await stopped;
-    stopTimer();
-    stopHook();
+    try {
+      await stopped;
+    } finally {
+      stopTimer();
+      stopHook();
+    }
   }
   return buildResult();
 }

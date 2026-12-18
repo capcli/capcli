@@ -26,12 +26,19 @@ export type {
   UpcastStepFn,
 } from "./cell.types";
 export {
+  ALL_DYFFR_FLAGS,
   BANNED_FLAGS,
   CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,
   DATA_SUBCOMMANDS,
   LIFECYCLE_VERBS,
+  OUTPUT_FORMATS,
   PERMIT_SUBCOMMANDS,
+  VIEW_SYNC_FLAGS,
+  coerceCliFlagValue,
+  findCliFlagSpec,
+  isOutputFormat,
+  resolveCommandSpec,
 } from "./commands.wire";
 export {
   CapcliDomainError,
@@ -44,12 +51,18 @@ export {
   JOURNAL_OUTCOMES,
   TOKEN_CAGE,
   UnimplementedError,
+  assertSafeRelativePath,
+  concatBytes,
   createCapcliError,
   createDiagnostic,
+  createNoActiveBundleError,
   extractPartitionBy,
+  extractPartitionKeyFromPayload,
+  getDiagnosticExitCode,
   parseCellRef,
   parseSignalTarget,
   parseTargetPrefix,
+  stripBearerPrefix,
 } from "./constants.wire";
 export type {
   ApplyDecisionOutcome,

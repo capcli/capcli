@@ -174,3 +174,9 @@ export function evaluateDryRunWouldDenyCore(
 ): readonly DiagnosticCode[] {
   throw new UnimplementedError("dispatch.evaluateDryRunWouldDeny");
 }
+
+export function assertAllSettledCore(settled: readonly PromiseSettledResult<unknown>[], label: string): void {
+  const reasons = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => r.reason);
+  if (reasons.length === 1) throw reasons[0];
+  if (reasons.length > 1) throw new AggregateError(reasons, `${reasons.length} ${label} failures`);
+}

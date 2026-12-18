@@ -14,7 +14,7 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { assertStrictJcs, parseJcs } from "@capcli/sdk";
-import { computeWorkerBatchSizeCore } from "./dispatch.core";
+import { assertAllSettledCore, computeWorkerBatchSizeCore } from "./dispatch.core";
 import type { IoOutboxQuotaRecord } from "./driver.types";
 import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { executeHardenedFetchAdapter } from "./http.adapter";
@@ -129,17 +129,15 @@ async function executeIoRealCall(
   let parsedBody: ReturnType<typeof parseJcs> | undefined;
   try {
     parsedBody = baseResult.status === "done" && response.body.length > 0 ? parseJcs(response.body) : undefined;
-  } catch (err) {
-    const fault = classifyIoTransportFaultCore(
-      opSpec.delivery,
-      row.attempts,
-      DEFAULT_SYSTEM_LIMITS.max_attempts,
-      nowMs,
-      outboxId,
-      err instanceof Error ? err.message : String(err),
-    );
-    markIoOutboxResultAdapter(store, outboxId, fault);
-    return { result: fault, mirror: nextLease };
+  } catch {
+    const badBody: IoExecutionResult = {
+      status: "failed",
+      http_status: response.status,
+      error_code: "E_CONTRACT_VIOLATION",
+      reply_payload: normalizeIoReplyCore(false, undefined, "E_CONTRACT_VIOLATION", response.status, outboxId),
+    };
+    markIoOutboxResultAdapter(store, outboxId, badBody);
+    return { result: badBody, mirror: nextLease };
   }
   if (baseResult.status === "done") {
     const resErrors = validateSchemaNodeCore(opSpec.res, parsedBody ?? null);
@@ -219,12 +217,13 @@ export async function runIoOutboxTick(
   const config = readInstanceConfig(store);
   const ids = claimPendingIoOutboxIdsAdapter(store, nowMs, computeWorkerBatchSizeCore(config.max_workers));
   if (mirror === undefined) {
-    await Promise.all(
-      ids.map((id) => {
+    const settled = await Promise.allSettled(
+      ids.map(async (id) => {
         const item = resolveOutboxTarget(store, id, resources, config.endpoints, config.sim.mode);
         return executeIoOutboxRecord(store, item.record, item.binding, item.spec, config.sim.mode, nowMs);
       }),
     );
+    assertAllSettledCore(settled, "io outbox");
     return { processed: ids.length };
   }
   let lease = mirror.lease;

@@ -53,13 +53,12 @@ export function assertActivePermitCore(_row: PermitRow | null, _ctx: PermitAuthC
   throw new UnimplementedError("permit.assertActive");
 }
 
-export function assertWebhookPermitActiveCore(row: PermitRow | null, nowMs: number): PermitRow {
-  if (row === null) throw createCapcliError("E_PERMIT_INVALID", "missing webhook permit", "caller");
-  if (row.revoked_at !== null) throw createCapcliError("E_PERMIT_REVOKED", "webhook permit revoked", "caller");
-  if (row.expires_at !== null && row.expires_at <= nowMs) throw createCapcliError("E_PERMIT_INVALID", "webhook permit expired", "caller");
-  if (row.paused_until !== null && row.paused_until > nowMs)
-    throw createCapcliError("E_THRASH_COOLDOWN", "webhook permit paused", "caller");
-  if (row.turn_budget <= 0) throw createCapcliError("E_BUDGET_EXHAUSTED", "webhook permit budget exhausted", "caller");
+export function assertPermitRowActiveCore(row: PermitRow | null, label: string, nowMs: number): PermitRow {
+  if (row === null) throw createCapcliError("E_PERMIT_INVALID", `missing ${label}`, "caller");
+  if (row.revoked_at !== null) throw createCapcliError("E_PERMIT_REVOKED", `${label} revoked`, "caller");
+  if (row.expires_at !== null && row.expires_at <= nowMs) throw createCapcliError("E_PERMIT_INVALID", `${label} expired`, "caller");
+  if (row.paused_until !== null && row.paused_until > nowMs) throw createCapcliError("E_THRASH_COOLDOWN", `${label} paused`, "caller");
+  if (row.turn_budget <= 0) throw createCapcliError("E_BUDGET_EXHAUSTED", `${label} budget exhausted`, "caller");
   return row;
 }
 

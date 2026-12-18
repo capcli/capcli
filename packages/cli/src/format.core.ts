@@ -49,7 +49,7 @@ export function formatControlResultCore(result: VerbResult, isTty: boolean, meas
 
 const line = (text: string, w: (s: string) => number): string => truncateToWidth(text, FROZEN_LIMITS.TTY_LINE_WIDTH, w);
 
-export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number): string {
+export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number, nextCommand: string): string {
   const out: string[] = [];
   if (caps.session !== undefined) out.push(line(`session: ${caps.session}`, w));
   out.push(line(`cells (${caps.cells.length})`, w));
@@ -74,8 +74,7 @@ export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number)
     for (const r of caps.resources) out.push(line(`  ${r.id}  ops ${r.ops_count}  ambiguous ${r.ambiguous}`, w));
   }
   if (caps.pending_applies.length > 0) out.push(line(`pending_applies ${caps.pending_applies.length}`, w));
-  const nextCmd = caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify";
-  out.push(line(`> next: ${nextCmd}`, w));
+  out.push(line(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
@@ -86,7 +85,7 @@ function formatInspectHandleLine(h: InspectHandleEntry, transitionsApplicable: b
   return line(`  ${h.msg}  ${tr}  ${covTag}${cleanTag}`, w);
 }
 
-export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) => number): string {
+export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) => number, nextCommand: string): string {
   const out: string[] = [
     line(`${cell.id} v${cell.schema_ver}  ${cell.doc}`, w),
     line(
@@ -100,15 +99,11 @@ export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) =>
   if (cell.subscribes.length > 0) out.push(line(`subscribes: ${cell.subscribes.join(", ")}`, w));
   if (cell.fixtures.length > 0) out.push(line(`fixtures (invocable): ${cell.fixtures.map((f) => f.name).join(", ")}`, w));
   out.push(line(`health: rows=${cell.live.rows} quarantined=${cell.live.quarantined} dlq=${cell.live.dlq}`, w));
-  const nextCmd =
-    cell.fixtures[0] !== undefined
-      ? `capcli emit ${cell.id} --fixture ${cell.fixtures[0].name} --dry-run`
-      : `capcli inspect ${cell.id} --turns`;
-  out.push(line(`> next: ${nextCmd}`, w));
+  out.push(line(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
-export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) => number): string {
+export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) => number, nextCommand: string): string {
   return [
     line(`outcome: ${turn.outcome}${turn.error_code !== null ? `  ${turn.error_code}` : ""}`, w),
     line(`signal:  ${turn.target}  (${turn.signal_id})`, w),
@@ -118,23 +113,22 @@ export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) =>
     ...(turn.pre_state_json !== null ? [line(`pre_state: ${turn.pre_state_json}`, w)] : []),
     ...(turn.state_diff_json !== null ? [line(`state_diff: ${turn.state_diff_json}`, w)] : []),
     line(`remedy:  ${turn.remedy}`, w),
-    line(`> next: ${turn.next_command}`, w),
+    line(`> next: ${nextCommand}`, w),
   ].join("\n");
 }
 
-export function formatInspectSessionCore(res: InspectSessionResult, w: (s: string) => number): string {
+export function formatInspectSessionCore(res: InspectSessionResult, w: (s: string) => number, nextCommand: string): string {
   const summary = Object.entries(res.outcomes)
     .map(([k, v]) => `${k} ${v}`)
     .join("  ");
   const out = [line(`session ${res.session_id}  ${res.turns} turns  ${summary}`, w)];
   if (res.last_error !== null) out.push(line(`last error: ${res.last_error}${res.last_turn_id ? ` (${res.last_turn_id})` : ""}`, w));
   if (res.last_remedy !== null) out.push(line(`last remedy: ${res.last_remedy}`, w));
-  const nextCmd = res.last_turn_id !== null ? `capcli inspect ${res.last_turn_id}` : "capcli status --caps";
-  out.push(line(`> next: ${nextCmd}`, w));
+  out.push(line(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
-export function formatInspectCorrCore(corr: InspectCorrResult, w: (s: string) => number): string {
+export function formatInspectCorrCore(corr: InspectCorrResult, w: (s: string) => number, nextCommand: string): string {
   const out = [
     line(`corr ${corr.corr_id} (${corr.turns.length} turns)`, w),
     ...formatTreeLines(
@@ -142,32 +136,24 @@ export function formatInspectCorrCore(corr: InspectCorrResult, w: (s: string) =>
       w,
     ),
   ];
-  const nextCmd = corr.turns[0] !== undefined ? `capcli inspect ${corr.turns[0].turn_id}` : "capcli status --caps";
-  out.push(line(`> next: ${nextCmd}`, w));
+  out.push(line(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
-export function formatInspectResourceCore(res: InspectResourceResult, w: (s: string) => number): string {
+export function formatInspectResourceCore(res: InspectResourceResult, w: (s: string) => number, nextCommand: string): string {
   return [
     line(`resource: ${res.resource_id}  ops=${res.static.ops.join(",")}`, w),
     line(`ambiguous: ${res.live.ambiguous}  webhook=${res.static.has_webhook}`, w),
-    line("> next: capcli status --caps", w),
+    line(`> next: ${nextCommand}`, w),
   ].join("\n");
 }
 
-export function formatDriftCore(entries: readonly DriftEntry[], w: (s: string) => number): string {
-  if (entries.length === 0) return [line("drift: none", w), line("> next: capcli status --caps", w)].join("\n");
-  return [
-    ...entries.map((e) => line(`${e.kind} ${e.id}  ${e.change} (${e.detail})`, w)),
-    line("> next: capcli verify && capcli apply", w),
-  ].join("\n");
+export function formatDriftCore(entries: readonly DriftEntry[], w: (s: string) => number, nextCommand: string): string {
+  if (entries.length === 0) return [line("drift: none", w), line(`> next: ${nextCommand}`, w)].join("\n");
+  return [...entries.map((e) => line(`${e.kind} ${e.id}  ${e.change} (${e.detail})`, w)), line(`> next: ${nextCommand}`, w)].join("\n");
 }
 
-export function formatDryRunCore(
-  res: SimulateTurnResult | FixtureDryRunResult,
-  w: (s: string) => number,
-  nextCommand = "capcli status --caps",
-): string {
+export function formatDryRunCore(res: SimulateTurnResult | FixtureDryRunResult, w: (s: string) => number, nextCommand: string): string {
   const out = [
     line(`pre-state: ${res.pre_status ?? "none"} (${res.pre_state_source}) → next: ${res.next_status ?? "unchanged"}`, w),
     line(`effects: [${res.effects.map((e) => e.kind).join(", ")}]`, w),
@@ -189,7 +175,7 @@ export function formatDryRunCore(
   return out.join("\n");
 }
 
-export function formatVerifyCore(v: VerifyPresentation, w: (s: string) => number, nextCommand = "capcli apply"): string {
+export function formatVerifyCore(v: VerifyPresentation, w: (s: string) => number, nextCommand: string): string {
   const out = [
     line(`verify  bundle=${v.bundle_sha256.slice(0, 12)}`, w),
     ...formatTreeLines(
@@ -205,19 +191,19 @@ export function formatVerifyCore(v: VerifyPresentation, w: (s: string) => number
 function formatPresentationCore(p: SurfacePresentation, w: (s: string) => number, nextCommand: string): string {
   switch (p.kind) {
     case "caps":
-      return formatCapsResultCore(p.value, w);
+      return formatCapsResultCore(p.value, w, nextCommand);
     case "drift":
-      return formatDriftCore(p.value, w);
+      return formatDriftCore(p.value, w, nextCommand);
     case "inspect_cell":
-      return formatInspectCellCore(p.value, w);
+      return formatInspectCellCore(p.value, w, nextCommand);
     case "inspect_turn":
-      return formatInspectTurnCore(p.value, w);
+      return formatInspectTurnCore(p.value, w, nextCommand);
     case "inspect_session":
-      return formatInspectSessionCore(p.value, w);
+      return formatInspectSessionCore(p.value, w, nextCommand);
     case "inspect_corr":
-      return formatInspectCorrCore(p.value, w);
+      return formatInspectCorrCore(p.value, w, nextCommand);
     case "inspect_resource":
-      return formatInspectResourceCore(p.value, w);
+      return formatInspectResourceCore(p.value, w, nextCommand);
     case "dry_run":
       return formatDryRunCore(p.value, w, nextCommand);
     case "verify":

@@ -105,7 +105,7 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
   const msgName = parseTargetPrefix(row.target).msgName;
   const reqRight = registry?.cells[row.cell_type]?.messages[msgName]?.require_right;
   const scopeFlag = row.scope_key !== "*" ? ` --scope-key ${row.scope_key}` : "";
-  if (row.error_code === "E_CONTRACT_VIOLATION" && reqRight !== undefined) {
+  if (row.error_code === "E_PERMISSION_DENIED" && reqRight !== undefined) {
     return { remedy: `grant ${reqRight} or use a human permit`, next_command: `capcli permit grant --rights ${reqRight}${scopeFlag}` };
   }
   const map: Readonly<Record<string, DerivedRemedy>> = {
@@ -117,6 +117,10 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
     E_STALE_FENCE: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
     E_CAS_DRIFT: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
     E_SCOPE_DENIED: { remedy: `scope ${row.scope_key} denied for permit ${row.permit_id}`, next_command: "capcli status" },
+    E_PERMISSION_DENIED: {
+      remedy: `permit ${row.permit_id} missing required right for ${row.target}`,
+      next_command: "capcli status --caps",
+    },
     E_IO_AMBIGUOUS: {
       remedy: `reconcile ambiguous io for ${row.signal_id}`,
       next_command: "capcli data reconcile-io <io_id> --resolution ok",
@@ -135,7 +139,7 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
 export function projectInspectTurn(row: JournalRow, registry: RegistryJson | null, permit?: PermitSummary | null): InspectTurnResult {
   const derived = deriveRemedy(row, registry);
   const msgName = parseTargetPrefix(row.target).msgName;
-  const reqRight = row.error_code === "E_CONTRACT_VIOLATION" ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
+  const reqRight = row.error_code === "E_PERMISSION_DENIED" ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
   return {
     turn_id: row.turn_id,
     signal_id: row.signal_id,

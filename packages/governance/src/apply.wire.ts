@@ -133,13 +133,14 @@ export async function applyBundleCutover(
     return stagePendingApply(store, bundle, env, options, changeClass, riskCard, limits.max_pending_applies, limits.timeout_ms);
   }
   if (bundle.vault_refs.length > 0) resolveVaultSecrets(bundle.vault_refs, options.stateDir);
-  const snap = createBackupSnapshot(store, options.snapshotDir);
+  let snapshotId: string | undefined;
   setCutoverFenceAdapter(store, true);
   try {
     if (readLeasedTurnCountAdapter(store) > 0) {
       throw createCapcliError("E_QUEUE_FULL", "leased turns active during cutover; retry cutover", "engine");
     }
     const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(store, bundle.bundle_dir, bundle.registry, limits.timeout_ms);
+    snapshotId = createBackupSnapshot(store, options.snapshotDir).snapshotId;
     commitCutoverAtomic(store, {
       bundle: {
         bundle_sha256: bundle.bundle_sha256,
@@ -163,7 +164,7 @@ export async function applyBundleCutover(
   promotePublicSdkContractsAdapter(options.bundlesDir, bundle.contracts_dts);
   if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, bundle.contracts_dts);
   if (options.approvePendingId !== undefined) updatePendingApplyStatusAdapter(store, options.approvePendingId, "approved");
-  return buildApplyDecisionCore(bundle.bundle_sha256, changeClass, "applied", riskCard, options.approvePendingId, snap.snapshotId);
+  return buildApplyDecisionCore(bundle.bundle_sha256, changeClass, "applied", riskCard, options.approvePendingId, snapshotId);
 }
 
 export async function resolvePendingApply(

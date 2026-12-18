@@ -1,7 +1,6 @@
 import { recordDenialAndCheckThrash } from "@capcli/governance";
-import { FROZEN_LIMITS, type SourceArchive, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, type SourceArchive, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { assertSafeRelativePathCore } from "./archive.core";
 import { executeTransportCommand } from "./dyffr-dispatch.wire";
 import {
   TRANSPORT_CAPABILITIES,
@@ -79,7 +78,7 @@ export async function invokeCapcliTransportWithFiles(
     const mapped = mapSurfaceFailure(error, traceId);
     if (authRef.permitId !== undefined && mapped.error !== undefined) {
       const code = mapped.error.code;
-      if (code === "E_CONTRACT_VIOLATION" || code === "E_SCOPE_DENIED" || code === "E_TAINT_REJECTED") {
+      if (code === "E_PERMISSION_DENIED" || code === "E_SCOPE_DENIED" || code === "E_TAINT_REJECTED") {
         const target = typeof input.args["target"] === "string" ? input.args["target"] : input.command;
         const thrash = recordDenialAndCheckThrash(deps.store, authRef.permitId, target, code, nowMsCliAdapter());
         if (thrash.blocked) {
@@ -112,7 +111,7 @@ function renderTransportOutput(
         : JSON.stringify(picked.data);
   if (!remoteMode && picked.clientFiles !== undefined) {
     for (const [relPath, b64] of Object.entries(picked.clientFiles)) {
-      writeBinaryFileAdapter(assertSafeRelativePathCore(relPath), decodeBase64Adapter(b64));
+      writeBinaryFileAdapter(assertSafeRelativePath(relPath), decodeBase64Adapter(b64));
     }
   }
   const hasOut = opts.out !== undefined && opts.out.length > 0;

@@ -1,4 +1,4 @@
-import { FROZEN_LIMITS, type JcsObject, type JcsValue } from "@capcli/protocol";
+import { FROZEN_LIMITS, type JcsObject, type JcsValue, stripBearerPrefix } from "@capcli/protocol";
 import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import {
   assertJcsObject,
@@ -75,7 +75,7 @@ async function syncRemoteWorktree(
 
 function writeRequestedOutFile(input: TransportInvocationInput, jsonText: string): void {
   const outFile = input.headers?.["x-capcli-out"] ?? (typeof input.args["out"] === "string" ? input.args["out"] : undefined);
-  if (outFile !== undefined && outFile.length > 0) writeTextFile(outFile, jsonText);
+  if (outFile !== undefined && outFile.length > 0) writeConfinedClientFileAdapter(outFile, new TextEncoder().encode(jsonText));
 }
 
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {
@@ -88,7 +88,7 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
       if (input.command === "data" && input.args["sub"] === "blob-put" && typeof input.args["arg"] === "string") {
         const scopeKey =
           input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
-        const token = input.authHeader?.replace(/^Bearer\s+/, "") ?? permitToken;
+        const token = stripBearerPrefix(input.authHeader) ?? permitToken;
         const mime = typeof input.args["mime"] === "string" && input.args["mime"].length > 0 ? input.args["mime"] : undefined;
         const res = await invokeRpcControlVerb(
           endpoint,

@@ -24,7 +24,9 @@ import {
   type SchemaNode,
   type TurnViewData,
   createCapcliError,
+  createNoActiveBundleError,
   extractPartitionBy,
+  extractPartitionKeyFromPayload,
   parseCellRef,
   parseSignalTarget,
 } from "@capcli/protocol";
@@ -104,14 +106,11 @@ function resolveFixtureTarget(
   if (parsed.msgName.length > 0 && parsed.msgName !== fixture.message) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `target message ${parsed.msgName} mismatches fixture ${fixture.message}`);
   }
-  const partitionBy = extractPartitionBy(cellEntry.concurrency);
   let partitionKey = parsed.partitionKey;
-  if (partitionKey === undefined && partitionBy !== null) {
-    const fromPayload = isJcsObject(fixture.payload) ? fixture.payload[partitionBy] : undefined;
-    if (typeof fromPayload === "string" && fromPayload.length > 0) partitionKey = fromPayload;
-    else if (typeof fromPayload === "number" && Number.isFinite(fromPayload)) partitionKey = String(fromPayload);
-    else {
-      throw createCapcliError("E_NEEDS_INPUT", `fixture ${fixtureName} payload missing partition key ${partitionBy}`);
+  if (partitionKey === undefined) {
+    partitionKey = isJcsObject(fixture.payload) ? extractPartitionKeyFromPayload(cellEntry.concurrency, fixture.payload) : undefined;
+    if (partitionKey === undefined && extractPartitionBy(cellEntry.concurrency) !== null) {
+      throw createCapcliError("E_NEEDS_INPUT", `fixture ${fixtureName} payload missing partition key for ${cellId}`);
     }
   }
   const effectiveTarget = partitionKey !== undefined ? `${cellId}:${partitionKey}.${fixture.message}` : `${cellId}.${fixture.message}`;
@@ -297,7 +296,7 @@ export async function runEmitVerb(
   if (opts.replayDlq !== undefined) return runReplayDlq(store, auth, env, opts);
   if (opts.state !== undefined && !opts.dryRun) throw createCapcliError("E_BANNED_FLAG", "--state requires --dry-run");
   const { bundle: activeBundle } = readActiveBundle(store);
-  if (activeBundle === null) throw createCapcliError("E_NEEDS_INPUT", "no active bundle; run capcli verify && capcli apply");
+  if (activeBundle === null) throw createNoActiveBundleError("emit");
   const registry = parseRegistryJson(activeBundle.registry_json);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rawTarget = target.length > 0 ? target : (opts.target ?? "");

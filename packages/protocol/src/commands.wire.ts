@@ -1,7 +1,12 @@
-import { JOURNAL_OUTCOMES } from "./constants.wire";
-import type { CapcliLifecycleVerb, CliCommandSpec, CliFlagSpec, DataSubcommand, PermitSubcommand } from "./protocol.types";
+import { JOURNAL_OUTCOMES, createCapcliError } from "./constants.wire";
+import type { CapcliLifecycleVerb, CapcliVerb, CliCommandSpec, CliFlagSpec, DataSubcommand, PermitSubcommand } from "./protocol.types";
+import type { OutputFormat } from "./system.types";
+import type { JcsValue } from "./wire.types";
 
 export const BANNED_FLAGS: readonly string[] = ["--force", "--override-budget", "--force-prod", "--verbose"];
+export const OUTPUT_FORMATS: readonly OutputFormat[] = ["compact", "json", "human"];
+export const VIEW_SYNC_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after"];
+export const ALL_DYFFR_FLAGS: readonly string[] = [...VIEW_SYNC_FLAGS, "--format", "--if-state"];
 
 export const LIFECYCLE_VERBS: readonly CapcliLifecycleVerb[] = ["init", "up", "down"];
 
@@ -135,3 +140,47 @@ export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = [
   { verb: "permit", kind: "mutate", description: "permit subcommand", positionalKeys: ["sub", "arg"], requiredWireKeys: ["sub"] },
   { verb: "data", kind: "mutate", description: "data subcommand", positionalKeys: ["sub", "arg"], requiredWireKeys: ["sub"] },
 ];
+
+export function isOutputFormat(value: unknown): value is OutputFormat {
+  return typeof value === "string" && OUTPUT_FORMATS.includes(value as OutputFormat);
+}
+
+export function resolveCommandSpec(verb: string | undefined): CliCommandSpec | undefined {
+  return CLI_COMMAND_SPECS.find((c) => c.verb === verb);
+}
+
+export function findCliFlagSpec(verb: CapcliVerb, flagName: string): CliFlagSpec | undefined {
+  return (
+    CLI_FLAG_SPECS.find((s) => s.cliFlag === flagName && s.verbs !== "universal" && s.verbs.includes(verb)) ??
+    CLI_FLAG_SPECS.find((s) => s.cliFlag === flagName && s.verbs === "universal")
+  );
+}
+
+export function coerceCliFlagValue(spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined {
+  if (raw === undefined) return undefined;
+  if (spec.kind === "boolean") {
+    if (typeof raw === "boolean") return raw;
+    if (raw === "true" || raw === "false") return raw === "true";
+    throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires true or false`);
+  }
+  if (spec.kind === "number") {
+    const parsed = typeof raw === "number" ? raw : typeof raw === "string" && raw.length > 0 ? Number(raw) : Number.NaN;
+    if (!Number.isFinite(parsed)) throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a finite number`);
+    return parsed;
+  }
+  if (spec.kind === "string_list") {
+    if (Array.isArray(raw)) {
+      if (raw.some((item) => typeof item !== "string")) {
+        throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string[]`);
+      }
+      return raw.filter((s): s is string => typeof s === "string" && s.length > 0);
+    }
+    if (typeof raw === "string") return raw.split(",").filter((s) => s.length > 0);
+    throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string list`);
+  }
+  if (typeof raw !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string`);
+  if (spec.enumValues !== undefined && !spec.enumValues.includes(raw)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${spec.cliFlag} value ${raw}`);
+  }
+  return raw;
+}

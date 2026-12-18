@@ -108,6 +108,15 @@ export function readActiveBundle(store: EngineStoreHandle): { readonly meta: Run
   return { meta, bundle: meta.active_bundle_sha !== null ? readAppliedBundleAdapter(store, meta.active_bundle_sha) : null };
 }
 
+export function readActiveState(store: EngineStoreHandle): {
+  readonly meta: RuntimeMetaRow;
+  readonly bundle: BundleRow | null;
+  readonly registry: RegistryJson | null;
+} {
+  const { meta, bundle } = readActiveBundle(store);
+  return { meta, bundle, registry: bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null };
+}
+
 export function readInstanceConfig(store: EngineStoreHandle): InstanceConfig {
   return parseRuntimeInstanceConfigCore(readRuntimeMetaAdapter(store).instance_config_json);
 }

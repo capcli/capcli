@@ -11,7 +11,7 @@ import {
 import { admitSignal } from "./admission.wire";
 import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, utf8ByteLengthAdapter } from "./fs-vault.adapter";
 import { startBunWebhookServerAdapter } from "./http.adapter";
-import { assertWebhookPermitActiveCore, validateWebhookScopeCore } from "./permit.core";
+import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core";
 import { readPrometheusSnapshotAdapter } from "./sqlite-ops.adapter";
 import { readWebhookPermitAdapter } from "./sqlite-store.adapter";
 import { deriveStateDirFromDbPathCore } from "./store.core";
@@ -43,7 +43,7 @@ export function handleWebhookIngress(
   if (resource.webhook === undefined) return { httpStatus: 400 };
   if (utf8ByteLengthAdapter(input.rawBody) > maxWebhookBytes) return { httpStatus: 413 };
   try {
-    const permit = assertWebhookPermitActiveCore(readWebhookPermitAdapter(store, resource.id), input.nowMs);
+    const permit = assertPermitRowActiveCore(readWebhookPermitAdapter(store, resource.id), "webhook permit", input.nowMs);
     const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
     assertWebhookSignatureCore(
       resource.webhook.scheme,

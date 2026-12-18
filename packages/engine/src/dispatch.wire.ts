@@ -21,6 +21,7 @@ import {
 import { canonicalizeEnvelope, canonicalizeJcs, parseJcs } from "@capcli/sdk";
 import {
   assertAdmissionTurnCeilingCore,
+  assertAllSettledCore,
   assertCellTurnBudgetCore,
   assertPreTurnPermitCore,
   assertSignalEffectsAllowedCore,
@@ -245,14 +246,13 @@ export async function runDispatchTick(
         : acc,
     { claimed: claimed.length, committed: 0, failed: 0 },
   );
-  const rejected = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (mirror !== undefined && (summary.committed > 0 || summary.failed > 0) && readInstanceConfig(store).mirror_sync) {
     const shipped = await shipWalChunks(mirror.config, store.dbPath, mirror.lease, tickNow);
     const refreshed = await refreshMirrorHeartbeat(mirror.config, shipped, tickNow);
-    if (rejected !== undefined) throw rejected.reason;
+    assertAllSettledCore(settled, "dispatch turn");
     return { ...summary, mirror: refreshed };
   }
-  if (rejected !== undefined) throw rejected.reason;
+  assertAllSettledCore(settled, "dispatch turn");
   return summary;
 }
 

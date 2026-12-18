@@ -17,11 +17,11 @@ import {
   type StagedBundleArtifact,
   TOKEN_CAGE,
   type VerifyReport,
+  assertSafeRelativePath,
   createCapcliError,
   createDiagnostic,
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
-import { assertSafeRelativePathCore } from "./archive.core";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { projectCaps, summarizeCoverage } from "./caps-projection.core";
 import {
@@ -59,7 +59,8 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
   const onDisk = actualSkillMd ?? readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "";
   const drift = [...checkSkillDriftCore(onDisk, expected)];
   for (const flag of BANNED_FLAGS) {
-    if (onDisk.includes(flag)) drift.push(`SKILL.md contains banned flag ${flag}`);
+    const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`(?:^|[\\s\`"'(=])${escaped}(?=$|[\\s\`"'),=])`).test(onDisk)) drift.push(`SKILL.md contains banned flag ${flag}`);
   }
   const summaryBytes = utf8ByteLenCore(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 }));
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
@@ -100,7 +101,7 @@ export async function runVerifyVerb(
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
   if (!authorizeRight(auth.rights, "verify")) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "missing right verify");
+    throw createCapcliError("E_PERMISSION_DENIED", "missing right verify");
   }
   const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
   const report = await verifySystemArchive(store, archive, {
@@ -136,7 +137,7 @@ export async function runVerifyVerb(
       "contracts.d.ts": encodeUtf8Adapter(report.staged_bundle.contracts_dts),
     };
     if (remoteArchive !== undefined) {
-      const safeOut = assertSafeRelativePathCore(opts.bundleOut);
+      const safeOut = assertSafeRelativePath(opts.bundleOut);
       clientFiles = Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Adapter(v)]));
     } else {
       writeBundleExportFiles(opts.bundleOut, exportFiles);
@@ -210,7 +211,7 @@ export async function runApplyVerb(
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
   if (!authorizeRight(auth.rights, "apply")) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "missing right apply");
+    throw createCapcliError("E_PERMISSION_DENIED", "missing right apply");
   }
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;

@@ -76,6 +76,12 @@ export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () =
   };
 }
 
-export function scheduleAfterReplyAdapter(fn: () => void): void {
-  setImmediate(fn);
+export function scheduleAfterReplyAdapter(fn: () => Promise<void> | void): void {
+  setImmediate(() => {
+    Promise.resolve()
+      .then(fn)
+      .catch((err: unknown) => {
+        process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      });
+  });
 }

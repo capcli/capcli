@@ -7,6 +7,7 @@ import { readEnvVarAdapter } from "./runtime.adapter";
 import {
   assertTokenCageCore,
   buildTransportCommandsCore,
+  isAgentHarnessEnvCore,
   pickJsonFieldCore,
   resolveEffectiveTtyCore,
   resolveMirrorUriCore,
@@ -18,6 +19,10 @@ import { assertSafeIdentifierCore } from "./sync-cache.core";
 
 export function buildTransportCommands(): readonly TransportCommandSpec[] {
   return buildTransportCommandsCore();
+}
+
+export function isAgentHarnessEnv(envVars: Readonly<Record<string, string | undefined>>): boolean {
+  return isAgentHarnessEnvCore(envVars);
 }
 
 export function resolveEffectiveTty(isTty: boolean, principal: Principal, envVars: Readonly<Record<string, string | undefined>>): boolean {

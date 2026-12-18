@@ -7,6 +7,7 @@ import {
   buildParsedCommandFromTransport,
   buildTransportDeps,
   createCapcliTransportApp,
+  isAgentHarnessEnv,
   mapSurfaceFailure,
   newTraceId,
   pickJsonField,
@@ -152,7 +153,11 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
       return EXIT_CODES.OK;
     }
     const env = readEnvMap();
-    const permitToken = shell.permitToken ?? ctx.permitToken ?? readEnvVar("CAPCLI_PERMIT") ?? readOptionalRootKey(ctx.stateDir);
+    const permitToken =
+      shell.permitToken ??
+      ctx.permitToken ??
+      readEnvVar("CAPCLI_PERMIT") ??
+      (isAgentHarnessEnv(env) ? undefined : readOptionalRootKey(ctx.stateDir));
     const sessionId = resolveSessionId(
       shell.headers["x-capcli-session"] ?? (typeof shell.wireArgs["session"] === "string" ? shell.wireArgs["session"] : undefined),
       env,

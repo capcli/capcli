@@ -1,12 +1,13 @@
 import { assertEnvMatch, authenticatePermit, authorizeRight, narrowScopeKey } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
-  CLI_COMMAND_SPECS,
   type CapcliTransportVerb,
   type CliCommandSpec,
   type SourceArchive,
   UnimplementedError,
   createCapcliError,
+  resolveCommandSpec,
+  stripBearerPrefix,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
@@ -25,8 +26,10 @@ type CommandRunOutcome =
   | { readonly kind: "conflict"; readonly result: TransportInvocationResult };
 
 function resolveTransportCommandSpec(input: TransportInvocationInput): CliCommandSpec {
-  const cmdSpec = CLI_COMMAND_SPECS.find((c) => (c.kind === "query" || c.kind === "mutate") && c.verb === input.command);
-  if (cmdSpec === undefined) throw new UnimplementedError(`transport.command(${input.command})`);
+  const cmdSpec = resolveCommandSpec(input.command);
+  if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate")) {
+    throw new UnimplementedError(`transport.command(${input.command})`);
+  }
   return cmdSpec;
 }
 
@@ -36,7 +39,7 @@ function buildTransportContext(
   parsed: ParsedCommand,
 ): { readonly ctx: SurfaceContext; readonly auth: AuthenticatedPermit; readonly effectiveTty: boolean } {
   assertEnvMatch(deps.store, parsed.options.env);
-  const authToken = input.authHeader?.replace(/^Bearer\s+/, "") ?? parsed.options.permit ?? deps.permitToken;
+  const authToken = stripBearerPrefix(input.authHeader) ?? parsed.options.permit ?? deps.permitToken;
   const auth = authenticatePermit(deps.store, { bearerToken: authToken, peerUid: deps.peerUid, hostUid: deps.hostUid });
   const clientTty = input.headers?.["x-capcli-tty"] !== undefined ? input.headers["x-capcli-tty"] === "1" : deps.isTty;
   const effectiveTty = resolveEffectiveTtyCore(clientTty && parsed.options.noColor !== true, auth.principal, readEnvMapAdapter());
@@ -72,7 +75,7 @@ async function runQueryInspectVerb(
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   if (verb === "query") {
     if (!authorizeRight(auth.rights, `view:${targetArg}`))
-      throw createCapcliError("E_CONTRACT_VIOLATION", `missing right view:${targetArg}`);
+      throw createCapcliError("E_PERMISSION_DENIED", `missing right view:${targetArg}`);
     return runQueryCycle(deps, input, verb, targetArg, {}, auth.principal, readScope);
   }
   const dispatched = runInspectTargetProjection(deps.store, auth, targetArg, parsed.options, input.sync);
@@ -104,7 +107,7 @@ async function runControlVerb(
   const effectiveParsed = preFlight === undefined ? parsed : { ...parsed, options: { ...parsed.options, scopeKey: preFlight.scopeKey } };
   const result = await dispatchControlVerb(deps.store, ctx, effectiveParsed);
   if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined) {
-    const post = await runPostEmitSyncFrame(deps, input, preFlight.scopeMeta, auth.principal, scopeKey);
+    const post = await runPostEmitSyncFrame(deps, input, preFlight.scopeMeta, auth.principal, preFlight.scopeKey);
     if (input.sync.format === "json") {
       const tok = post.syncFrame?.token;
       return {

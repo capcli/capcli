@@ -54,6 +54,7 @@ export type {
   PermitRow,
   SignalRow,
 } from "./store.types";
+export { asSqlRecord, optSqlStr, reqSqlNum, reqSqlStr } from "./sqlite-row.core";
 export {
   assertEnvMatch,
   commitCutoverAtomic,
@@ -64,6 +65,7 @@ export {
   openEngineStore,
   readActiveBundle,
   readActiveRegistry,
+  readActiveState,
   readAppliedBundle,
   readAttentionSnapshot,
   readCellSummaries,

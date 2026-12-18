@@ -10,7 +10,9 @@ import {
   type RegistryViewEntry,
   TOKEN_CAGE,
   createCapcliError,
-  extractPartitionBy,
+  extractPartitionKeyFromPayload,
+  getDiagnosticExitCode,
+  isOutputFormat,
   parseTargetPrefix,
 } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
@@ -81,12 +83,7 @@ export function extractFenceTargetKeyCore(
     if (refKey !== undefined) return refKey;
   }
   if (parsed.partitionKey !== undefined) return parsed.partitionKey;
-  if (cell !== undefined) {
-    const partCol = extractPartitionBy(cell.concurrency);
-    const partVal = partCol !== null ? payload[partCol] : undefined;
-    if (typeof partVal === "string" && partVal.length > 0) return partVal;
-    if (typeof partVal === "number" && Number.isFinite(partVal)) return String(partVal);
-  }
+  if (cell !== undefined) return extractPartitionKeyFromPayload(cell.concurrency, payload) ?? target;
   return target;
 }
 
@@ -159,10 +156,11 @@ const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) => Tran
 
 export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
   if (failure.kind === "viewsig") {
+    const exitCode = getDiagnosticExitCode(failure.code);
     const error = buildErr(failure.code, failure.message, traceId, failure.code === "E_STALE_FENCE");
     return {
-      outcome: "CONFLICT",
-      exitCode: EXIT_CODES.CONFLICT,
+      outcome: exitCode === EXIT_CODES.CONFLICT ? "CONFLICT" : "ERROR",
+      exitCode,
       error,
       frame: failFrame(formatErrLine(failure.code, failure.message), error),
     };
@@ -231,7 +229,7 @@ const strListField = (rec: JcsObject, key: string): readonly string[] | undefine
   if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string")) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be string[]`);
   }
-  return raw.map((x) => String(x));
+  return raw as readonly string[];
 };
 
 export function decodeTransportInputCore(value: JcsValue | undefined): TransportInvocationInput {
@@ -239,7 +237,7 @@ export function decodeTransportInputCore(value: JcsValue | undefined): Transport
   const syncObj = assertJcsObjectCore(obj["sync"] ?? {});
   const argsObj = assertJcsObjectCore(obj["args"] ?? {});
   const formatRaw = syncObj["format"];
-  if (formatRaw !== undefined && formatRaw !== "compact" && formatRaw !== "json" && formatRaw !== "human") {
+  if (formatRaw !== undefined && !isOutputFormat(formatRaw)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid sync format ${String(formatRaw)}`);
   }
   return {

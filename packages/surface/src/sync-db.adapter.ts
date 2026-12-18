@@ -1,32 +1,8 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { createCapcliError } from "@capcli/protocol";
+import { asSqlRecord, reqSqlNum, reqSqlStr } from "@capcli/engine";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
-
-const reqStr = (rec: Record<string, unknown>, k: string): string => {
-  const v = rec[k];
-  if (typeof v !== "string") throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sync_db column ${k}`, "engine");
-  return v;
-};
-
-const reqNum = (rec: Record<string, unknown>, k: string): number => {
-  const v = rec[k];
-  if (typeof v !== "number" || !Number.isFinite(v)) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sync_db column ${k}`, "engine");
-  return v;
-};
-
-const asRecord = (value: unknown): Record<string, unknown> => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sync_db row", "engine");
-  }
-  return Object.fromEntries(Object.entries(value));
-};
-
-const prefixRange = (prefix: string): readonly [string, string] => [
-  prefix,
-  `${prefix.slice(0, -1)}${String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1)}`,
-];
 
 function readBaselineCandidates(
   db: Database,
@@ -34,35 +10,37 @@ function readBaselineCandidates(
   stateOrPrefix: string,
 ): ReturnType<RawSyncDbHandle["findBaselineCandidates"]> {
   if (scopeOrPrefix.length === 0 || stateOrPrefix.length === 0) return [];
-  const [sMin, sMax] = prefixRange(scopeOrPrefix);
-  const [dMin, dMax] = prefixRange(stateOrPrefix);
   return db
     .query(
-      "SELECT scope, state_digest, cas, read_epoch, bundle_sha, entities_json FROM baselines WHERE scope >= ? AND scope < ? AND state_digest >= ? AND state_digest < ?",
+      "SELECT scope, state_digest, cas, read_epoch, bundle_sha FROM baselines WHERE instr(scope, ?) = 1 AND instr(state_digest, ?) = 1",
     )
-    .all(sMin, sMax, dMin, dMax)
+    .all(scopeOrPrefix, stateOrPrefix)
     .map((row) => {
-      const r = asRecord(row);
+      const r = asSqlRecord(row, "sync_db");
       return {
-        scope: reqStr(r, "scope"),
-        stateDigest: reqStr(r, "state_digest"),
-        cas: reqStr(r, "cas"),
-        readEpoch: reqNum(r, "read_epoch"),
-        bundleSha: reqStr(r, "bundle_sha"),
-        entitiesJson: reqStr(r, "entities_json"),
+        scope: reqSqlStr(r, "scope", "sync_db"),
+        stateDigest: reqSqlStr(r, "state_digest", "sync_db"),
+        cas: reqSqlStr(r, "cas", "sync_db"),
+        readEpoch: reqSqlNum(r, "read_epoch", "sync_db"),
+        bundleSha: reqSqlStr(r, "bundle_sha", "sync_db"),
       };
     });
 }
 
+function readBaselineEntities(db: Database, scope: string, stateDigest: string): string | null {
+  const row = db.query("SELECT entities_json FROM baselines WHERE scope = ? AND state_digest = ?").get(scope, stateDigest);
+  if (row === null || row === undefined) return null;
+  return reqSqlStr(asSqlRecord(row, "sync_db"), "entities_json", "sync_db");
+}
+
 function readScopeMetaCandidates(db: Database, scopeOrPrefix: string): ReturnType<RawSyncDbHandle["findScopeMetaCandidates"]> {
   if (scopeOrPrefix.length === 0) return [];
-  const [sMin, sMax] = prefixRange(scopeOrPrefix);
   return db
-    .query("SELECT scope, meta_json FROM scope_meta WHERE scope >= ? AND scope < ?")
-    .all(sMin, sMax)
+    .query("SELECT scope, meta_json FROM scope_meta WHERE instr(scope, ?) = 1")
+    .all(scopeOrPrefix)
     .map((row) => {
-      const r = asRecord(row);
-      return { scope: reqStr(r, "scope"), metaJson: reqStr(r, "meta_json") };
+      const r = asSqlRecord(row, "sync_db");
+      return { scope: reqSqlStr(r, "scope", "sync_db"), metaJson: reqSqlStr(r, "meta_json", "sync_db") };
     });
 }
 
@@ -90,6 +68,7 @@ export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string): RawSyncD
   db.exec(ddl);
   return {
     findBaselineCandidates: (scopeOrPrefix: string, stateOrPrefix: string) => readBaselineCandidates(db, scopeOrPrefix, stateOrPrefix),
+    readEntitiesJson: (scope: string, stateDigest: string) => readBaselineEntities(db, scope, stateDigest),
     putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number) =>
       writeBaselineRow(db, record, entitiesJson, maxBaselinesPerScope),
     findScopeMetaCandidates: (scopeOrPrefix: string) => readScopeMetaCandidates(db, scopeOrPrefix),

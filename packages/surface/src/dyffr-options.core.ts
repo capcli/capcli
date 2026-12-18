@@ -1,49 +1,21 @@
 import {
-  CLI_COMMAND_SPECS,
+  CLI_FLAG_SPECS,
   type CapcliVerb,
-  JOURNAL_OUTCOMES,
   type JcsValue,
   type JournalOutcome,
   type Principal,
   type RuntimeEnv,
   type ScaffoldTargetKind,
   type Taint,
+  coerceCliFlagValue,
   createCapcliError,
+  resolveCommandSpec,
 } from "@capcli/protocol";
 import { canonicalizeJcs } from "@capcli/sdk";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types";
 
-const badEnum = (field: string, v: string): never => {
-  throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${field} value ${v}`);
-};
-
-const parseEnv = (v: string | undefined): RuntimeEnv | undefined => {
-  if (v === undefined) return undefined;
-  return v === "dev" || v === "sim" || v === "prod" ? v : badEnum("env", v);
-};
-
-const parsePrincipal = (v: string | undefined): Principal | undefined => {
-  if (v === undefined) return undefined;
-  return v === "human" || v === "agent" || v === "service" ? v : badEnum("principal", v);
-};
-
-const parseTaint = (v: string | undefined): Taint | undefined => {
-  if (v === undefined) return undefined;
-  return v === "clean" || v === "untrusted" ? v : badEnum("taint", v);
-};
-
-const parseResolution = (v: string | undefined): "ok" | "fail" | undefined => {
-  if (v === undefined) return undefined;
-  return v === "ok" || v === "fail" ? v : badEnum("resolution", v);
-};
-
-const parseOutcome = (v: string | undefined): JournalOutcome | undefined => {
-  if (v === undefined) return undefined;
-  return JOURNAL_OUTCOMES.find((o) => o === v) ?? badEnum("outcome", v);
-};
-
-const strOpt = (val: JcsValue | undefined): string | undefined => (typeof val === "string" && val.length > 0 ? val : undefined);
+const SPEC_BY_WIRE_KEY = new Map(CLI_FLAG_SPECS.map((spec) => [spec.wireKey, spec]));
 
 const posStrOpt = (val: JcsValue | undefined): string | undefined => {
   if (val === undefined) return undefined;
@@ -51,151 +23,108 @@ const posStrOpt = (val: JcsValue | undefined): string | undefined => {
   return canonicalizeJcs(val);
 };
 
-function boolOpt(val: JcsValue | undefined): boolean | undefined {
-  if (val === undefined) return undefined;
-  if (typeof val === "boolean") return val;
-  if (val === "true") return true;
-  if (val === "false") return false;
-  throw createCapcliError("E_CONTRACT_VIOLATION", `invalid boolean value ${String(val)}`);
+function createOptionReader(input: TransportInvocationInput) {
+  const a = input.args;
+  const h = input.headers ?? {};
+  const read = (wireKey: string): JcsValue | undefined => {
+    const spec = SPEC_BY_WIRE_KEY.get(wireKey);
+    if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown wire key ${wireKey}`);
+    const raw = (spec.headerKey !== undefined ? h[spec.headerKey] : undefined) ?? a[wireKey];
+    return coerceCliFlagValue(spec, raw);
+  };
+  return {
+    str: <T extends string = string>(k: string): T | undefined => {
+      const v = read(k);
+      return typeof v === "string" && v.length > 0 ? (v as T) : undefined;
+    },
+    bool: (k: string): boolean | undefined => read(k) as boolean | undefined,
+    flag: (k: string): boolean => read(k) === true,
+    num: (k: string): number | undefined => read(k) as number | undefined,
+    list: (k: string): readonly string[] | undefined => read(k) as readonly string[] | undefined,
+  };
 }
 
-function numOpt(val: JcsValue | undefined, field: string): number | undefined {
-  if (val === undefined) return undefined;
-  let n = Number.NaN;
-  if (typeof val === "number") n = val;
-  else if (typeof val === "string" && val.length > 0) n = Number(val);
-  if (!Number.isFinite(n)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${field} number ${String(val)}`);
-  return n;
-}
-
-function listOpt(val: JcsValue | undefined): readonly string[] | undefined {
-  if (Array.isArray(val)) return val.filter((s): s is string => typeof s === "string" && s.length > 0);
-  return typeof val === "string" && val.length > 0 ? val.split(",").filter((s) => s.length > 0) : undefined;
-}
-
-function hdrOrArgStr(
-  h: Readonly<Record<string, string>>,
-  hKey: string,
-  a: Readonly<Record<string, JcsValue | undefined>>,
-  aKey: string,
-): string | undefined {
-  return h[hKey] ?? strOpt(a[aKey]);
-}
-
-function hdrOrArgBool(
-  h: Readonly<Record<string, string>>,
-  hKey: string,
-  a: Readonly<Record<string, JcsValue | undefined>>,
-  aKey: string,
-): boolean {
-  const raw = h[hKey];
-  if (raw === undefined) return boolOpt(a[aKey]) === true;
-  if (raw === "true" || raw === "false") return raw === "true";
-  throw createCapcliError("E_CONTRACT_VIOLATION", `invalid boolean header ${hKey}`);
-}
-
-function parseScaffoldKind(a: Readonly<Record<string, JcsValue | undefined>>): ScaffoldTargetKind | undefined {
-  if (boolOpt(a["to_cell"])) return "cell";
-  if (boolOpt(a["to_scenario"])) return "scenario";
-  if (boolOpt(a["to_fixture"])) return "fixture";
-  if (boolOpt(a["to_mock"])) return "mock";
+function parseScaffoldKind(r: ReturnType<typeof createOptionReader>): ScaffoldTargetKind | undefined {
+  if (r.bool("to_cell")) return "cell";
+  if (r.bool("to_scenario")) return "scenario";
+  if (r.bool("to_fixture")) return "fixture";
+  if (r.bool("to_mock")) return "mock";
   return undefined;
 }
 
-function buildUniversalOptions(input: TransportInvocationInput): VerbCommandOptions {
-  const a = input.args;
-  const h = input.headers ?? {};
-  return {
-    env: parseEnv(hdrOrArgStr(h, "x-capcli-env", a, "env")),
-    permit: strOpt(a["permit"]),
-    scopeKey: hdrOrArgStr(h, "x-capcli-scope", a, "scope_key"),
-    intent: hdrOrArgStr(h, "x-capcli-intent", a, "intent"),
-    corrId: hdrOrArgStr(h, "x-capcli-corr", a, "corr"),
-    pick: hdrOrArgStr(h, "x-capcli-pick", a, "pick"),
-    out: hdrOrArgStr(h, "x-capcli-out", a, "out"),
-    quiet: hdrOrArgBool(h, "x-capcli-quiet", a, "quiet"),
-    noColor: hdrOrArgBool(h, "x-capcli-no_color", a, "no_color"),
-    dryRun: hdrOrArgBool(h, "x-capcli-dry_run", a, "dry_run"),
-    confirm: hdrOrArgBool(h, "x-capcli-confirm", a, "confirm"),
-    help: boolOpt(a["help"]),
-  };
-}
-
-function buildQueryAndVerifyOptions(a: Readonly<Record<string, JcsValue | undefined>>): VerbCommandOptions {
-  return {
-    sliceCell: strOpt(a["slice"]),
-    attention: boolOpt(a["attention"]),
-    caps: boolOpt(a["caps"]),
-    drift: boolOpt(a["drift"]),
-    receipt: boolOpt(a["receipt"]),
-    watch: boolOpt(a["watch"]),
-    fast: boolOpt(a["fast"]),
-    contractsOnly: boolOpt(a["contracts_only"]),
-    inferRights: boolOpt(a["infer_rights"]),
-    noSurface: boolOpt(a["no_surface"]),
-    bundleOut: strOpt(a["bundle_out"]),
-  };
-}
-
-function buildLifecycleExtraOptions(a: Readonly<Record<string, JcsValue | undefined>>): VerbCommandOptions {
-  return {
-    seed: boolOpt(a["seed"]),
-    mirror: strOpt(a["mirror"]),
-    refreshSurface: boolOpt(a["refresh_surface"]),
-    fromCorr: strOpt(a["from_corr"]),
-    toKind: parseScaffoldKind(a),
-    openapi: strOpt(a["openapi"]),
-    ops: listOpt(a["ops"]),
-    fetchRemote: boolOpt(a["fetch"]),
-    inferFromProbe: strOpt(a["infer_from_probe"]),
-    recovery: boolOpt(a["recovery"]),
-    webhookAddr: strOpt(a["webhook_addr"]),
-    rpcAddr: strOpt(a["rpc_addr"]),
-    mcpAddr: strOpt(a["mcp_addr"]),
-  };
-}
-
 function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOptions {
-  const a = input.args;
+  const r = createOptionReader(input);
   return {
-    ...buildUniversalOptions(input),
-    ...buildQueryAndVerifyOptions(a),
-    ...buildLifecycleExtraOptions(a),
-    stageOnly: boolOpt(a["stage"]),
-    approveId: strOpt(a["approve"]),
-    rejectId: strOpt(a["reject"]),
-    expectedEpoch: numOpt(a["expected_epoch"], "expected_epoch"),
-    dedupKey: strOpt(a["dedup_key"]),
-    wait: boolOpt(a["wait"]),
-    replayDlq: strOpt(a["replay_dlq"]),
-    target: strOpt(a["target"]),
-    session: hdrOrArgStr(input.headers ?? {}, "x-capcli-session", a, "session"),
-    forPermit: strOpt(a["for"]),
-    turns: boolOpt(a["turns"]),
-    within: strOpt(a["within"]),
-    outcome: parseOutcome(strOpt(a["outcome"])),
-    limit: numOpt(a["limit"], "limit"),
-    fixture: strOpt(a["fixture"]),
-    state: strOpt(a["state"]),
-    principal: parsePrincipal(strOpt(a["principal"])),
-    taint: parseTaint(strOpt(a["taint"])),
-    rights: listOpt(a["rights"]),
-    turnBudget: numOpt(a["turn_budget"], "turn_budget"),
-    webhook: strOpt(a["webhook"]),
-    note: strOpt(a["note"]),
-    mime: strOpt(a["mime"]),
-    dropPoison: boolOpt(a["drop_poison"]),
-    resolution: parseResolution(strOpt(a["resolution"])),
-    payload: posStrOpt(a["payload"]),
+    env: r.str<RuntimeEnv>("env"),
+    permit: r.str("permit"),
+    scopeKey: r.str("scope_key"),
+    intent: r.str("intent"),
+    corrId: r.str("corr"),
+    pick: r.str("pick"),
+    out: r.str("out"),
+    quiet: r.flag("quiet"),
+    noColor: r.flag("no_color"),
+    dryRun: r.flag("dry_run"),
+    confirm: r.flag("confirm"),
+    help: r.bool("help"),
+    sliceCell: r.str("slice"),
+    attention: r.bool("attention"),
+    caps: r.bool("caps"),
+    drift: r.bool("drift"),
+    receipt: r.bool("receipt"),
+    watch: r.bool("watch"),
+    fast: r.bool("fast"),
+    contractsOnly: r.bool("contracts_only"),
+    inferRights: r.bool("infer_rights"),
+    noSurface: r.bool("no_surface"),
+    bundleOut: r.str("bundle_out"),
+    seed: r.bool("seed"),
+    mirror: r.str("mirror"),
+    refreshSurface: r.bool("refresh_surface"),
+    fromCorr: r.str("from_corr"),
+    toKind: parseScaffoldKind(r),
+    openapi: r.str("openapi"),
+    ops: r.list("ops"),
+    fetchRemote: r.bool("fetch"),
+    inferFromProbe: r.str("infer_from_probe"),
+    recovery: r.bool("recovery"),
+    webhookAddr: r.str("webhook_addr"),
+    rpcAddr: r.str("rpc_addr"),
+    mcpAddr: r.str("mcp_addr"),
+    stageOnly: r.bool("stage"),
+    approveId: r.str("approve"),
+    rejectId: r.str("reject"),
+    expectedEpoch: r.num("expected_epoch"),
+    dedupKey: r.str("dedup_key"),
+    wait: r.bool("wait"),
+    replayDlq: r.str("replay_dlq"),
+    target: r.str("target"),
+    session: r.str("session"),
+    forPermit: r.str("for"),
+    turns: r.bool("turns"),
+    within: r.str("within"),
+    outcome: r.str<JournalOutcome>("outcome"),
+    limit: r.num("limit"),
+    fixture: r.str("fixture"),
+    state: r.str("state"),
+    principal: r.str<Principal>("principal"),
+    taint: r.str<Taint>("taint"),
+    rights: r.list("rights"),
+    turnBudget: r.num("turn_budget"),
+    webhook: r.str("webhook"),
+    note: r.str("note"),
+    mime: r.str("mime"),
+    dropPoison: r.bool("drop_poison"),
+    resolution: r.str<"ok" | "fail">("resolution"),
+    payload: posStrOpt(input.args["payload"]),
   };
 }
 
 export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
-  const a = input.args;
-  const posKeys = CLI_COMMAND_SPECS.find((c) => c.verb === verb)?.positionalKeys ?? [];
+  const posKeys = resolveCommandSpec(verb)?.positionalKeys ?? [];
   const positional: string[] = [];
   for (const key of posKeys) {
-    const v = posStrOpt(a[key]);
+    const v = posStrOpt(input.args[key]);
     if (v !== undefined) positional.push(v);
   }
   return { verb, positional, options: buildOptionsFromInput(input) };

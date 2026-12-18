@@ -1,4 +1,5 @@
 import {
+  CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
   type DiagnosticCode,
   type EngineStoreHandle,
@@ -23,7 +24,7 @@ import {
 import { executeTurnPrefetches, resolveFenceViewSha, validateTurnOutputEffects } from "./dispatch.wire";
 import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
-import { canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
+import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
 import { readAdmissionRowsAdapter, readTurnRowsAdapter } from "./sqlite-ops.adapter";
 import { deriveStateDirFromDbPathCore } from "./store.core";
 import { readActiveRegistry, readInstanceConfig } from "./store.wire";
@@ -46,20 +47,13 @@ function simulateIoDryRun(
   if (config.sim.mode === "prod-only" && config.env !== "prod") wouldDeny.push("E_ENV_MISMATCH");
   if (adm.permitScopeKey !== "*" && adm.permitScopeKey !== input.scopeKey) wouldDeny.push("E_SCOPE_DENIED");
   if (!canSatisfyTaintCore(input.taint, true)) wouldDeny.push("E_TAINT_REJECTED");
-  if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) wouldDeny.push("E_CONTRACT_VIOLATION");
-  if (validateSchemaNodeCore(opSpec.req, input.payload).length > 0 && !wouldDeny.includes("E_CONTRACT_VIOLATION")) {
-    wouldDeny.push("E_CONTRACT_VIOLATION");
-  }
-  if (
-    rawAdm.permit === null ||
-    rawAdm.permit.revoked_at !== null ||
-    (rawAdm.permit.expires_at !== null && rawAdm.permit.expires_at <= now)
-  ) {
-    wouldDeny.push(rawAdm.permit !== null && rawAdm.permit.revoked_at !== null ? "E_PERMIT_REVOKED" : "E_PERMIT_INVALID");
-  } else if (rawAdm.permit.paused_until !== null && rawAdm.permit.paused_until > now) {
-    wouldDeny.push("E_THRASH_COOLDOWN");
-  } else if (rawAdm.permit.turn_budget <= 0) {
-    wouldDeny.push("E_BUDGET_EXHAUSTED");
+  if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) wouldDeny.push("E_PERMISSION_DENIED");
+  if (validateSchemaNodeCore(opSpec.req, input.payload).length > 0) wouldDeny.push("E_CONTRACT_VIOLATION");
+  try {
+    assertPermitRowActiveCore(rawAdm.permit, "permit", now);
+  } catch (err) {
+    if (err instanceof CapcliDomainError) wouldDeny.push(err.diagnostic.code);
+    else throw err;
   }
   return {
     pre_state: null,

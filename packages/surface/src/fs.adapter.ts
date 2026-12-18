@@ -1,4 +1,4 @@
-import { type SourceArchiveEntry, type StagedBundleArtifact, UnimplementedError } from "@capcli/protocol";
+import { type SourceArchiveEntry, type StagedBundleArtifact, UnimplementedError, createCapcliError } from "@capcli/protocol";
 
 export function encodeUtf8Adapter(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -9,18 +9,14 @@ export function decodeUtf8Adapter(bytes: Uint8Array): string {
 }
 
 export function encodeBase64Adapter(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 8192) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  }
-  return btoa(bin);
+  return Buffer.from(bytes).toString("base64");
 }
 
 export function decodeBase64Adapter(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  return bytes;
+  if (b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "invalid base64 payload", "caller");
+  }
+  return new Uint8Array(Buffer.from(b64, "base64"));
 }
 
 export function fileExistsAdapter(_filePath: string): boolean {

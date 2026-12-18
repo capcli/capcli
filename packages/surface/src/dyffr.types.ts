@@ -13,8 +13,8 @@ export interface RawSyncDbHandle {
     readonly cas: string;
     readonly readEpoch: number;
     readonly bundleSha: string;
-    readonly entitiesJson: string;
   }[];
+  readonly readEntitiesJson: (scope: string, stateDigest: string) => string | null;
   readonly putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number) => void;
   readonly findScopeMetaCandidates: (scopeOrPrefix: string) => readonly { readonly scope: string; readonly metaJson: string }[];
   readonly putScopeMeta: (scope: string, metaJson: string) => void;

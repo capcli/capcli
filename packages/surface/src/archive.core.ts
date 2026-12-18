@@ -15,17 +15,6 @@ export function validateBundleExportFilesCore(_bundleFiles: Readonly<Record<stri
   throw new UnimplementedError("archive.validateBundleExport");
 }
 
-export function assertSafeRelativePathCore(rawPath: string): string {
-  if (rawPath.includes("\0") || rawPath.includes("\\") || rawPath.startsWith("/")) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe relative path ${rawPath}`, "caller");
-  }
-  const clean = rawPath.replace(/^\.\//, "");
-  if (clean.length === 0 || clean.split("/").some((seg) => seg === "" || seg === "." || seg === "..")) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid relative path ${rawPath}`, "caller");
-  }
-  return clean;
-}
-
 export function mapBlobRefsCore(value: JcsValue, resolve: (blobPath: string) => JcsValue): JcsValue {
   if (typeof value === "string" && value.startsWith("@blob:")) return resolve(value.slice(6));
   if (Array.isArray(value)) return value.map((item) => mapBlobRefsCore(item, resolve));

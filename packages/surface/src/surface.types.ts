@@ -2,6 +2,7 @@ import type {
   AuthenticatedPermit,
   CapcliVerb,
   Diagnostic,
+  DiagnosticCode,
   ExitCode,
   JcsObject,
   JournalOutcome,
@@ -141,7 +142,7 @@ export interface SurfaceContext {
 
 export type CaughtFailure =
   | { readonly kind: "capcli"; readonly diagnostic: Diagnostic; readonly exitCode: ExitCode }
-  | { readonly kind: "viewsig"; readonly code: string; readonly message: string }
+  | { readonly kind: "viewsig"; readonly code: DiagnosticCode; readonly message: string }
   | { readonly kind: "other"; readonly message: string };
 
 export interface DaemonStartOptions {
