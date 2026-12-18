@@ -2,7 +2,6 @@ import {
   CapcliDomainError,
   EXIT_CODES,
   type RegistryCellEntry,
-  type RegistryJson,
   type RegistryViewEntry,
   type ResourceSpec,
   type SourceArchive,
@@ -18,7 +17,6 @@ import {
   emitContractsDtsCore,
   emitRegistryJsonCore,
   normalizeArchivePathsCore,
-  parseRegistryJsonCore,
 } from "./contracts.core";
 import {
   bundleCellWorkersAdapter,
@@ -31,10 +29,6 @@ import type { ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts
 
 export function stageArchiveToDir(archive: SourceArchive): string {
   return stageSourceArchiveAdapter(normalizeArchivePathsCore(archive));
-}
-
-export function parseRegistryJson(rawJson: string): RegistryJson {
-  return parseRegistryJsonCore(rawJson);
 }
 
 export function loadStagedBundle(bundlesDir: string, bundleSha: string): StagedBundleArtifact {

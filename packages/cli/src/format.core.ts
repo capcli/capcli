@@ -1,18 +1,16 @@
-import { FROZEN_LIMITS, type JcsObject, type JcsValue, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, type JcsObject, type JcsValue, type SimulateTurnResult, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
 import type {
   CapsResult,
   DriftEntry,
-  DryRunOutcome,
   FixtureDryRunResult,
   InspectCellResult,
-  InspectCellTurnsResult,
   InspectCorrResult,
   InspectResourceResult,
   InspectSessionResult,
   InspectTurnResult,
-  VerbResult,
-} from "./surface.types";
+} from "./projection.types";
+import type { VerbResult } from "./surface.types";
 
 export function utf8ByteLenCore(text: string): number {
   return new TextEncoder().encode(text).byteLength;
@@ -118,7 +116,7 @@ export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number)
     for (const r of caps.resources) out.push(line(`  ${r.id}  ops ${r.ops_count}  ambiguous ${r.ambiguous}`, w));
   }
   if (caps.pending_applies.length > 0) out.push(line(`pending_applies ${caps.pending_applies.length}`, w));
-  const nextCmd = caps.cells[0] !== undefined ? `inspect ${caps.cells[0].id}` : "verify";
+  const nextCmd = caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify";
   out.push(line(`> next: ${nextCmd}`, w));
   return out.join("\n");
 }
@@ -126,11 +124,14 @@ export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number)
 export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) => number): string {
   const out: string[] = [
     line(`${cell.id} v${cell.schema_ver}  ${cell.doc}`, w),
-    line(`${cell.concurrency}, ${cell.lifecycle}  can_invoke ${cell.can_invoke.covered}/${cell.can_invoke.total}  (permit ${cell.permit_id})`, w),
+    line(
+      `${cell.concurrency}, ${cell.lifecycle}  can_invoke ${cell.can_invoke.covered}/${cell.can_invoke.total}  (permit ${cell.permit_id})`,
+      w,
+    ),
   ];
   if (!cell.transitions_applicable) out.push(line("transitions: not applicable", w));
   else {
-    out.push(line("handles:  declared | observed", w));
+    out.push(line("handles:  declared / observed", w));
     for (const h of cell.handles) {
       const tr = h.transitions.map((t) => `${t.from}→${t.to}[${t.observed}]`).join(" ") || "none";
       const covTag = h.covered ? "[covered]" : `[missing: ${h.missing_right ?? "right"}]`;
@@ -142,17 +143,11 @@ export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) =>
   if (cell.fixtures.length > 0) out.push(line(`fixtures (invocable): ${cell.fixtures.map((f) => f.name).join(", ")}`, w));
   out.push(line(`health: rows=${cell.live.rows} quarantined=${cell.live.quarantined} dlq=${cell.live.dlq}`, w));
   const nextCmd =
-    cell.fixtures[0] !== undefined ? `emit ${cell.id} --fixture ${cell.fixtures[0].name} --dry-run` : `inspect ${cell.id} --turns`;
+    cell.fixtures[0] !== undefined
+      ? `capcli emit ${cell.id} --fixture ${cell.fixtures[0].name} --dry-run`
+      : `capcli inspect ${cell.id} --turns`;
   out.push(line(`> next: ${nextCmd}`, w));
   return out.join("\n");
-}
-
-export function formatInspectCellTurnsCore(res: InspectCellTurnsResult, w: (s: string) => number): string {
-  const out = res.turns.map((t) =>
-    line(`${t.ingest_ts}  ${t.turn_id}  ${t.outcome}  ${t.error_code ?? "-"}  ${t.target}  ${t.permit_id}`, w),
-  );
-  if (res.turns[0] !== undefined) out.push(line(`> next: inspect ${res.turns[0].turn_id}`, w));
-  return out.join("\n") || line("no turns matched", w);
 }
 
 export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) => number): string {
@@ -166,23 +161,6 @@ export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) =>
   ].join("\n");
 }
 
-export function formatInspectCorrCore(corr: InspectCorrResult, w: (s: string) => number): string {
-  const out = [line(`corr ${corr.corr_id} (${corr.turns.length} turns)`, w)];
-  for (const [i, t] of corr.turns.entries()) {
-    const branch = i === corr.turns.length - 1 ? "└─" : "├─";
-    out.push(line(`${branch} ${t.turn_id}  ${t.target}  ${t.outcome}${t.error_code ? ` ${t.error_code}` : ""}`, w));
-  }
-  return out.join("\n");
-}
-
-export function formatInspectResourceCore(res: InspectResourceResult, w: (s: string) => number): string {
-  return [
-    line(`resource: ${res.resource_id}  ops=${res.static.ops.join(",")}`, w),
-    line(`ambiguous: ${res.live.ambiguous}  webhook=${res.static.has_webhook}`, w),
-    line(`> next: capcli status --caps`, w),
-  ].join("\n");
-}
-
 export function formatInspectSessionCore(res: InspectSessionResult, w: (s: string) => number): string {
   const summary = Object.entries(res.outcomes)
     .map(([k, v]) => `${k} ${v}`)
@@ -190,24 +168,55 @@ export function formatInspectSessionCore(res: InspectSessionResult, w: (s: strin
   const out = [line(`session ${res.session_id}  ${res.turns} turns  ${summary}`, w)];
   if (res.last_error !== null) out.push(line(`last error: ${res.last_error}${res.last_turn_id ? ` (${res.last_turn_id})` : ""}`, w));
   if (res.last_remedy !== null) out.push(line(`last remedy: ${res.last_remedy}`, w));
-  if (res.last_turn_id !== null) out.push(line(`> next: inspect ${res.last_turn_id}`, w));
+  const nextCmd = res.last_turn_id !== null ? `capcli inspect ${res.last_turn_id}` : "capcli status --caps";
+  out.push(line(`> next: ${nextCmd}`, w));
   return out.join("\n");
 }
 
-export function formatDriftCore(entries: readonly DriftEntry[], w: (s: string) => number): string {
-  if (entries.length === 0) return line("drift: none\n> next: capcli status --caps", w);
-  return [...entries.map((e) => line(`${e.kind} ${e.id}  ${e.change} (${e.detail})`, w)), line("> next: capcli verify && capcli apply", w)].join("\n");
+export function formatInspectCorrCore(corr: InspectCorrResult, w: (s: string) => number): string {
+  const out = [line(`corr ${corr.corr_id} (${corr.turns.length} turns)`, w)];
+  for (const [i, t] of corr.turns.entries()) {
+    const branch = i === corr.turns.length - 1 ? "└─" : "├─";
+    out.push(line(`${branch} ${t.turn_id}  ${t.target}  ${t.outcome}${t.error_code ? ` ${t.error_code}` : ""}`, w));
+  }
+  const nextCmd = corr.turns[0] !== undefined ? `capcli inspect ${corr.turns[0].turn_id}` : "capcli status --caps";
+  out.push(line(`> next: ${nextCmd}`, w));
+  return out.join("\n");
 }
 
-export function formatDryRunCore(res: DryRunOutcome | FixtureDryRunResult, w: (s: string) => number): string {
+export function formatInspectResourceCore(res: InspectResourceResult, w: (s: string) => number): string {
+  return [
+    line(`resource: ${res.resource_id}  ops=${res.static.ops.join(",")}`, w),
+    line(`ambiguous: ${res.live.ambiguous}  webhook=${res.static.has_webhook}`, w),
+    line("> next: capcli status --caps", w),
+  ].join("\n");
+}
+
+export function formatDriftCore(entries: readonly DriftEntry[], w: (s: string) => number): string {
+  if (entries.length === 0) return [line("drift: none", w), line("> next: capcli status --caps", w)].join("\n");
+  return [
+    ...entries.map((e) => line(`${e.kind} ${e.id}  ${e.change} (${e.detail})`, w)),
+    line("> next: capcli verify && capcli apply", w),
+  ].join("\n");
+}
+
+export function formatDryRunCore(res: SimulateTurnResult | FixtureDryRunResult, w: (s: string) => number): string {
   const out = [
     line(`pre-state: ${res.pre_status ?? "none"} (${res.pre_state_source}) → next: ${res.next_status ?? "unchanged"}`, w),
     line(`effects: [${res.effects.map((e) => e.kind).join(", ")}]`, w),
   ];
   if ("match" in res) {
-    out.push(line(res.match ? "match: true  (expect_effects)" : `drift: expected [${res.drift.expected.join(", ")}] got [${res.drift.got.join(", ")}]`, w));
+    out.push(
+      line(
+        res.match
+          ? "match: true  (expect_effects)"
+          : `drift: expected [${res.drift.expected.join(", ")}] got [${res.drift.got.join(", ")}]`,
+        w,
+      ),
+    );
   }
   if (res.would_deny.length > 0) out.push(line(`would_deny: ${res.would_deny.join(", ")}`, w));
-  out.push(line(`state_modified: false`, w));
+  out.push(line("state_modified: false", w));
+  out.push(line("> next: capcli status --caps", w));
   return out.join("\n");
 }

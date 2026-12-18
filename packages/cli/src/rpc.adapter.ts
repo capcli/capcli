@@ -13,7 +13,7 @@ export function startRpcHttpServerAdapter(
   throw new UnimplementedError("rpc.httpRpc");
 }
 
-export function readUnixPeerUidAdapter(_socket: object): number | undefined {
+function readUnixPeerUidAdapter(_socket: object): number | undefined {
   return undefined;
 }
 

@@ -1,9 +1,8 @@
-import { authorizeRight, readActiveBundle } from "@capcli/engine";
+import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import {
   applyBundleCutover,
   loadStagedBundle,
   materializeStagedBundle,
-  parseRegistryJson,
   resolvePendingApply,
   verifySystemArchive,
 } from "@capcli/governance";
@@ -23,10 +22,11 @@ import {
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { encodeBase64Core } from "./archive.core";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
+import { projectCaps, summarizeCoverage } from "./caps-projection.core";
 import { resolveSessionIdCore } from "./flags.core";
 import { utf8ByteLenCore } from "./format.core";
 import { fileExistsAdapter, readLatestBundleDirAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
-import { projectCaps, projectInspectCell } from "./registry-projection.core";
+import { projectInspectCell } from "./inspect-projection.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
@@ -55,7 +55,7 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
   const summaryBytes = utf8ByteLenCore(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 }));
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
   const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
-  const caps = projectCaps(report.registry, rootPermit, [], {}, [], { attentionOnly: false });
+  const caps = projectCaps(report.registry, rootPermit, [], {}, [], { attentionOnly: false }, authorizeRight);
   const capCellIds = new Set(caps.cells.map((c) => c.id));
   const capResIds = new Set(caps.resources.map((r) => r.id));
   for (const viewId of Object.keys(report.registry.views)) {
@@ -70,7 +70,8 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
     if (cell.summary !== undefined && (cell.summary.length === 0 || cell.summary.length > FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS)) {
       drift.push(`cell ${cellId} .summary() must be 1..${FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS} chars`);
     }
-    const inspected = projectInspectCell(report.registry, cellId, rootPermit, undefined, []);
+    const cov = summarizeCoverage(rootPermit, cellId, cell, authorizeRight);
+    const inspected = projectInspectCell(report.registry, cellId, rootPermit.id, cov, undefined, []);
     for (const msg of Object.keys(cell.messages)) {
       if (!inspected.handles.some((h) => h.msg === msg)) drift.push(`inspect ${cellId} missing handle ${msg}`);
     }
@@ -79,7 +80,10 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
       if (!inspected.fixtures.some((f) => f.name === fix.name)) drift.push(`inspect ${cellId} missing fixture ${fix.name}`);
     }
   }
-  if (resolveSessionIdCore("flag_s", { CAPCLI_SESSION: "env_s" }) !== "flag_s" || resolveSessionIdCore(undefined, { CAPCLI_SESSION: "env_s" }) !== "env_s") {
+  if (
+    resolveSessionIdCore("flag_s", { CAPCLI_SESSION: "env_s" }) !== "flag_s" ||
+    resolveSessionIdCore(undefined, { CAPCLI_SESSION: "env_s" }) !== "env_s"
+  ) {
     drift.push("CAPCLI_SESSION precedence check failed");
   }
   return drift;
@@ -104,6 +108,10 @@ export async function runVerifyVerb(
     worktreeDir: remoteArchive === undefined ? `${ctx.workspaceDir}/.capcli/worktree` : undefined,
     bundlesDir: undefined,
   });
+  if (!report.ok) {
+    const diag = report.stages.flatMap((s) => s.diagnostics)[0];
+    throw new CapcliDomainError("VerifyError", EXIT_CODES.ERROR, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
+  }
   if (!opts.noSurface) {
     const remoteSkill = remoteArchive?.entries.find((e) => e.path === "SKILL.md");
     const skillText = remoteSkill !== undefined ? new TextDecoder().decode(remoteSkill.bytes) : "";
@@ -111,10 +119,6 @@ export async function runVerifyVerb(
     if (drift.length > 0) {
       throw createCapcliError("E_VERIFY_SCOPE", drift[0] ?? "SKILL.md drift", "caller", drift.length, 0, "capcli init --refresh-surface");
     }
-  }
-  if (!report.ok) {
-    const diag = report.stages.flatMap((s) => s.diagnostics)[0];
-    throw new CapcliDomainError("VerifyError", EXIT_CODES.ERROR, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
   }
   if (report.staged_bundle !== undefined) {
     materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle);

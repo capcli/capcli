@@ -1,4 +1,4 @@
-import { type InstanceConfig, type RuntimeEnv, UnimplementedError, createCapcliError } from "@capcli/protocol";
+import { type InstanceConfig, type RegistryJson, type RuntimeEnv, UnimplementedError, createCapcliError } from "@capcli/protocol";
 
 export function assertSafeDbPathCore(_dbPath: string): string {
   throw new UnimplementedError("store.open");
@@ -42,8 +42,8 @@ export function buildCellIndexDdlCore(_cellId: string, _indexes: readonly (strin
   throw new UnimplementedError("store.buildCellIndexDdl");
 }
 
-export function parseCellTargetCore(_cellTarget: string): { readonly cellType: string; readonly partitionKey: string } {
-  throw new UnimplementedError("store.parseCellTarget");
+export function parseRegistryJsonCore(_rawJson: string): RegistryJson {
+  throw new UnimplementedError("store.parseRegistryJson");
 }
 
 export function deriveStateDirFromDbPathCore(_dbPath: string): string {

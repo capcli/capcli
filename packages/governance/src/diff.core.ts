@@ -2,7 +2,6 @@ import {
   type ApplyResult,
   type ChangeClass,
   type Diagnostic,
-  FROZEN_LIMITS,
   type Principal,
   type RegistryJson,
   type RiskCard,
@@ -63,13 +62,6 @@ export function buildApplyDecisionCore(
   _snapshotId?: string | undefined,
 ): ApplyResult {
   throw new UnimplementedError("apply.buildDecision");
-}
-
-export function assertApplyIntentCore(principal: Principal, env: RuntimeEnv, intent: string | undefined): void {
-  if (principal !== "agent" || env === "dev") return;
-  if (intent === undefined || intent.length === 0 || intent.length > FROZEN_LIMITS.MAX_INTENT_CHARS) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `agent apply requires --intent <= ${FROZEN_LIMITS.MAX_INTENT_CHARS} chars`, "caller");
-  }
 }
 
 export function assertPendingApplyQuotaCore(pendingForRoot: number, maxPending: number): void {

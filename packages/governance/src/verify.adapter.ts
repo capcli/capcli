@@ -5,10 +5,6 @@ export function nowMsGovAdapter(): number {
   return Date.now();
 }
 
-export function newGovUuidAdapter(): string {
-  return crypto.randomUUID();
-}
-
 export function resolveTsLibDirAdapter(): string {
   throw new UnimplementedError("verify.resolveTsLibDir");
 }

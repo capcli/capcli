@@ -5,9 +5,12 @@ import {
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
+  type RegistryJson,
   type RegistryViewEntry,
   TOKEN_CAGE,
   createCapcliError,
+  extractPartitionBy,
+  parseTargetPrefix,
 } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
 import type { ViewOptions } from "@dyffr/codec";
@@ -62,48 +65,25 @@ function resolvePayloadPath(payload: JcsObject, pathExpr: string): string | unde
   return typeof cur === "string" && cur.length > 0 ? cur : undefined;
 }
 
-function resolveCellRefKey(cellObj: JcsObject, keyCell: string, payload: JcsObject): string | undefined {
-  const refs = cellObj["refs"];
-  if (!Array.isArray(refs)) return undefined;
-  for (const item of refs) {
-    if (isJcsObject(item) && item["target_cell"] === keyCell && typeof item["path"] === "string") {
-      const hit = resolvePayloadPath(payload, item["path"]);
-      if (hit !== undefined) return hit;
-    }
-  }
-  return undefined;
-}
-
-function resolvePartitionField(cellObj: JcsObject, payload: JcsObject): string | undefined {
-  const conc = cellObj["concurrency"];
-  if (typeof conc !== "string") return undefined;
-  const match = /^partitioned(?::|\s+(?:by\s+)?|\()([a-zA-Z0-9_]+)\)?$/.exec(conc);
-  const col = match?.[1];
-  const val = col !== undefined ? payload[col] : undefined;
-  return typeof val === "string" && val.length > 0 ? val : undefined;
-}
-
 export function extractFenceTargetKeyCore(
   target: string,
   payload: JcsObject,
   viewEntry: RegistryViewEntry,
-  parsedRegistry: JcsObject | null,
+  registry: RegistryJson | null,
 ): string {
-  const dot = target.indexOf(".");
-  const cellPart = dot === -1 ? target : target.slice(0, dot);
-  const colon = cellPart.indexOf(":");
-  const cellId = colon === -1 ? cellPart : cellPart.slice(0, colon);
-  const explicitKey = colon === -1 ? undefined : cellPart.slice(colon + 1);
-  const cells = parsedRegistry !== null && isJcsObject(parsedRegistry["cells"]) ? parsedRegistry["cells"] : null;
-  const cellObj = cells !== null && isJcsObject(cells[cellId]) ? cells[cellId] : null;
-  if (viewEntry.key_cell !== undefined && viewEntry.key_cell !== cellId && cellObj !== null) {
-    const refKey = resolveCellRefKey(cellObj, viewEntry.key_cell, payload);
+  if (target.length === 0) return target;
+  const parsed = parseTargetPrefix(target);
+  const cell = registry?.cells[parsed.cellId];
+  if (viewEntry.key_cell !== undefined && viewEntry.key_cell !== parsed.cellId && cell !== undefined) {
+    const refEdge = cell.refs.find((r) => r.target_cell === viewEntry.key_cell);
+    const refKey = refEdge !== undefined ? resolvePayloadPath(payload, refEdge.path) : undefined;
     if (refKey !== undefined) return refKey;
   }
-  if (explicitKey !== undefined) return explicitKey;
-  if (cellObj !== null) {
-    const partKey = resolvePartitionField(cellObj, payload);
-    if (partKey !== undefined) return partKey;
+  if (parsed.partitionKey !== undefined) return parsed.partitionKey;
+  if (cell !== undefined) {
+    const partCol = extractPartitionBy(cell.concurrency);
+    const partVal = partCol !== null ? payload[partCol] : undefined;
+    if (typeof partVal === "string" && partVal.length > 0) return partVal;
   }
   return target;
 }
@@ -187,7 +167,8 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
     };
   }
   const nextCmd = failure.diagnostic.next_command;
-  const hint = nextCmd !== undefined && nextCmd.startsWith("inspect ") ? `${nextCmd} for full trace` : failure.diagnostic.remedy;
+  const isInspectNext = nextCmd !== undefined && (nextCmd.startsWith("capcli inspect ") || nextCmd.startsWith("inspect "));
+  const hint = isInspectNext ? `${nextCmd} for full trace` : failure.diagnostic.remedy;
   const err = buildErr(failure.diagnostic.code, hint, traceId, false);
   const frame = failFrame(
     formatErrLine(failure.diagnostic.code, failure.diagnostic.remedy, failure.diagnostic.span, failure.diagnostic.next_command),

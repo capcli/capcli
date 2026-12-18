@@ -5,9 +5,11 @@ import {
   FROZEN_LIMITS,
   type InstanceConfig,
   type IsolationLevel,
+  type RegistryJson,
   type RuntimeEnv,
   type RuntimeMetaRow,
   createCapcliError,
+  parseCellRef,
 } from "@capcli/protocol";
 import type { CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
 import { compressBytesMapZstAdapter, detectIsolationLevelAdapter, extractBundleZstAdapter, nowMsAdapter } from "./fs-vault.adapter";
@@ -32,7 +34,7 @@ import {
   buildCellIndexDdlCore,
   buildCoreSchemaDdlCore,
   buildJournalIndexDdlCore,
-  parseCellTargetCore,
+  parseRegistryJsonCore,
   parseRuntimeInstanceConfigCore,
 } from "./store.core";
 
@@ -61,8 +63,19 @@ export function repairQuarantinedCell(
   cellTarget: string,
   dropPoison: boolean,
 ): CellRepairResult {
-  const parsed = parseCellTargetCore(cellTarget);
-  return repairQuarantinedCellAdapter(store, scopeKey, parsed.cellType, parsed.partitionKey, dropPoison);
+  const parsed = parseCellRef(cellTarget);
+  if (parsed.partitionKey === undefined)
+    throw createCapcliError("E_CONTRACT_VIOLATION", `repair target missing partition key ${cellTarget}`);
+  return repairQuarantinedCellAdapter(store, scopeKey, parsed.cellId, parsed.partitionKey, dropPoison);
+}
+
+export function parseRegistryJson(rawJson: string): RegistryJson {
+  return parseRegistryJsonCore(rawJson);
+}
+
+export function readActiveRegistry(store: EngineStoreHandle): RegistryJson | null {
+  const { bundle } = readActiveBundle(store);
+  return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
 }
 
 export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {

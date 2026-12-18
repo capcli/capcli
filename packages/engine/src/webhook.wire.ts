@@ -8,7 +8,7 @@ import {
   type WebhookIngressResult,
   type WebhookServerHandle,
 } from "@capcli/protocol";
-import { admitSignal } from "./dispatch.wire";
+import { admitSignal } from "./admission.wire";
 import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, utf8ByteLengthAdapter } from "./fs-vault.adapter";
 import { startBunWebhookServerAdapter } from "./http.adapter";
 import { assertWebhookPermitActiveCore, validateWebhookScopeCore } from "./permit.core";

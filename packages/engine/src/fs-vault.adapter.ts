@@ -1,5 +1,12 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { type IsolationLevel, UnimplementedError, type VaultRef } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  type Culprit,
+  type DiagnosticCode,
+  type IsolationLevel,
+  UnimplementedError,
+  type VaultRef,
+} from "@capcli/protocol";
 
 export function nowMsAdapter(): number {
   return Date.now();
@@ -74,4 +81,21 @@ export function detectIsolationLevelAdapter(dbPath: string): IsolationLevel {
     return "host-confined";
   }
   return "cooperative";
+}
+
+export function extractFaultInfoAdapter(err: unknown): {
+  readonly code: DiagnosticCode;
+  readonly culprit: Culprit;
+  readonly reason: string;
+  readonly domainError: CapcliDomainError | null;
+} {
+  if (err instanceof CapcliDomainError) {
+    return { code: err.diagnostic.code, culprit: err.diagnostic.culprit, reason: err.diagnostic.remedy, domainError: err };
+  }
+  return {
+    code: "E_WORKER_CRASH",
+    culprit: "cell",
+    reason: err instanceof Error ? err.message : String(err),
+    domainError: null,
+  };
 }

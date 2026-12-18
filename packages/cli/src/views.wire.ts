@@ -18,12 +18,11 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
-import { resolveSessionIdCore } from "./flags.core";
 import { assertTokenCageCore, formatControlResultCore, utf8ByteLenCore } from "./format.core";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { readLastJournalRowAdapter } from "./journal-sqlite.adapter";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
-import { readLastJournalRowAdapter } from "./sqlite.adapter";
-import { readEnvMapAdapter, registerShutdownHookAdapter, startDispatchIntervalAdapter, stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+import { registerShutdownHookAdapter, startDispatchIntervalAdapter, stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { assertSafeIdentifierCore } from "./sync-cache.core";
 
@@ -68,9 +67,9 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   if (opts.watch && !ctx.isTty) throw createCapcliError("E_BANNED_FLAG", "--watch requires interactive TTY");
   const auth = resolveRequestPermit(store, ctx, opts);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
-  const session = resolveSessionIdCore(opts.session, ctx.remoteMode ? {} : readEnvMapAdapter());
+  const session = opts.session;
   if (opts.caps || opts.attention) {
-    return runCapsProjection(store, ctx.stateDir, auth, scopeKey, { ...opts, session });
+    return runCapsProjection(store, ctx.stateDir, auth, scopeKey, opts);
   }
   if (opts.drift) {
     return runDriftProjection(store, ctx.stateDir);
@@ -127,4 +126,3 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   }
   return buildResult();
 }
-

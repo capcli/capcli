@@ -11,7 +11,8 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import type { AxisFlags, JsonObject, JsonSchemaObject, JsonSchemaProperty, JsonValue, TransportCommandSpec } from "@dyffr/contracts";
-import type { ExtractedShellArgs, InspectTargetResolution, VerbCommandOptions } from "./surface.types";
+import type { InspectTargetResolution } from "./projection.types";
+import type { ExtractedShellArgs, VerbCommandOptions } from "./surface.types";
 
 const VIEW_SYNC_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after"];
 const ALL_DYFFR_FLAGS: readonly string[] = [...VIEW_SYNC_FLAGS, "--format", "--if-state"];
@@ -123,13 +124,14 @@ export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedSh
   const cmdSpec = resolveCommandSpec(argv[0]);
   const acc = foldTokens(argv, cmdSpec.verb, EMPTY_ACC);
   const positional = normalizeSubcommandPositionals(cmdSpec.verb, acc.positional);
-  const wireArgs: Record<string, JsonValue> = { ...acc.wireArgs };
-  for (const [posIdx, value] of positional.entries()) {
-    const posKey = cmdSpec.positionalKeys[posIdx];
-    if (posKey !== undefined && wireArgs[posKey] === undefined) wireArgs[posKey] = value;
+  const openKeys = cmdSpec.positionalKeys.filter((k) => acc.wireArgs[k] === undefined);
+  if (positional.length > openKeys.length) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected positional argument ${positional[openKeys.length]}`);
   }
+  const mapped = positional.map((value, idx) => [openKeys[idx] ?? "", value] as const);
+  const wireArgs: Record<string, JsonValue> = { ...acc.wireArgs, ...Object.fromEntries(mapped) };
   return {
-    passthroughArgv: normalizePassthrough(cmdSpec, positional, acc.passthrough),
+    passthroughArgv: [cmdSpec.verb, ...mapped.map(([k, v]) => `--${k}=${v}`), ...acc.passthrough],
     permitToken: acc.permitToken,
     headers: acc.headers,
     verb: cmdSpec.verb,
@@ -209,14 +211,6 @@ function wireOptionValue(spec: CliFlagSpec, val: string): JsonValue {
   return val;
 }
 
-function normalizePassthrough(cmdSpec: CliCommandSpec, positional: readonly string[], flags: readonly string[]): readonly string[] {
-  if (positional.length > cmdSpec.positionalKeys.length) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected positional argument ${positional[cmdSpec.positionalKeys.length]}`);
-  }
-  const commandArgs = positional.map((value, position) => `--${cmdSpec.positionalKeys[position]}=${value}`);
-  return [cmdSpec.verb, ...commandArgs, ...flags];
-}
-
 function resolveCommandSpec(first: string | undefined): CliCommandSpec {
   const found = CLI_COMMAND_SPECS.find((c) => c.verb === first);
   if (found === undefined) throw createCapcliError("E_BANNED_FLAG", `unknown verb ${first ?? ""}`);
@@ -252,11 +246,18 @@ export function parseWithinDurationMsCore(raw: string): number {
 
 export function normalizeTurnsLimitCore(raw: number | undefined): number {
   if (raw === undefined) return FROZEN_LIMITS.DEFAULT_INSPECT_TURNS_LIMIT;
-  if (!Number.isInteger(raw) || raw <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", `--limit must be a positive integer`);
+  if (!Number.isInteger(raw) || raw <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", "--limit must be a positive integer");
   return Math.min(raw, FROZEN_LIMITS.MAX_VIEW_ROWS);
 }
 
-const NON_TURN_INSPECT_KINDS: readonly InspectTargetResolution["kind"][] = ["corr", "view", "resource_meta", "view_meta"];
+const NON_TURN_INSPECT_KINDS: readonly InspectTargetResolution["kind"][] = [
+  "turn",
+  "corr",
+  "session",
+  "view",
+  "resource_meta",
+  "view_meta",
+];
 
 export function assertSyncFlagsAllowedCore(
   verb: CapcliVerb,

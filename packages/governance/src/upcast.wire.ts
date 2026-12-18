@@ -5,9 +5,8 @@ import {
   readPendingUpcastSignals,
   runColdUpcastWorker,
 } from "@capcli/engine";
-import { type EngineStoreHandle, type RegistryJson, createCapcliError } from "@capcli/protocol";
+import { type EngineStoreHandle, type RegistryJson, createCapcliError, parseSignalTarget } from "@capcli/protocol";
 import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
-import { extractTargetCellAndMessageCore } from "./verify.core";
 
 export async function collectPendingUpcasts(
   store: EngineStoreHandle,
@@ -40,7 +39,7 @@ export async function collectPendingUpcasts(
   });
   const signalJobs = readPendingUpcastSignals(store).flatMap((sig) => {
     if (sig.payloadRef.startsWith("blob://")) return [];
-    const { cellId, msgName } = extractTargetCellAndMessageCore(sig.target);
+    const { cellId, msgName } = parseSignalTarget(sig.target);
     const targetCell = registry.cells[cellId];
     if (targetCell === undefined || sig.schemaVer >= targetCell.schema_ver) return [];
     return [

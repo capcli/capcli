@@ -3,12 +3,12 @@ import {
   type Culprit,
   type DiagnosticCode,
   type Effect,
-  type JcsObject,
   type JcsValue,
+  type RegistryJson,
   type RuntimeEnv,
   type SchemaNode,
-  type SystemLimits,
   type SimulateTurnInput,
+  type SystemLimits,
   type TransitionPair,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
@@ -43,7 +43,7 @@ export function buildAdmissionContextCore(
   _instanceEnv: RuntimeEnv,
   _target: string,
   _payload: JcsValue,
-  _parsedRegistry: JcsObject | null,
+  _registry: RegistryJson | null,
   _raw: RawAdmissionRows,
 ): AdmissionContext {
   throw new UnimplementedError("dispatch.buildAdmissionContext");
@@ -51,7 +51,7 @@ export function buildAdmissionContextCore(
 
 export function buildClaimedTurnContextCore(
   _signal: SignalRow,
-  _parsedRegistry: JcsObject | null,
+  _registry: RegistryJson | null,
   _raw: RawTurnRows,
   _limits: SystemLimits,
 ): ClaimedTurnContext {
@@ -139,28 +139,24 @@ export function buildDeniedJournalCore(
   throw new UnimplementedError("dispatch.buildDeniedJournal");
 }
 
-export function buildFenceViewDefCore(_viewId: string, _sql: string, _parsedRegistry: JcsObject | null): ViewDefinition {
+export function buildFenceViewDefCore(_viewId: string, _sql: string, _registry: RegistryJson | null): ViewDefinition {
   throw new UnimplementedError("dispatch.buildFenceViewDef");
 }
 
 export function resolveDryRunMessageMetaCore(
-  _parsedRegistry: JcsObject | null,
+  _registry: RegistryJson | null,
   _target: string,
 ): { readonly schema: SchemaNode; readonly cellSchemaVer: number; readonly msgName: string } {
   throw new UnimplementedError("dispatch.resolveDryRunMessageMeta");
 }
 
-export function buildSyntheticDryRunSignalCore(
-  _input: SimulateTurnInput,
-  _cellSchemaVer: number,
-  _nowMs: number,
-): SignalRow {
+export function buildSyntheticDryRunSignalCore(_input: SimulateTurnInput, _cellSchemaVer: number, _nowMs: number): SignalRow {
   throw new UnimplementedError("dispatch.buildSyntheticDryRunSignal");
 }
 
 export function buildDryRunTurnContextCore(
   _signal: SignalRow,
-  _parsedRegistry: JcsObject | null,
+  _registry: RegistryJson | null,
   _raw: RawTurnRows,
   _preStateOverride: JcsValue | null | undefined,
   _limits: SystemLimits,

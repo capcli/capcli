@@ -7,7 +7,6 @@ export type {
   DaemonHandle,
   DaemonStartOptions,
   ParsedCommand,
-  RpcFrame,
   RpcServerHandle,
   SurfaceContext,
   VerbCommandOptions,

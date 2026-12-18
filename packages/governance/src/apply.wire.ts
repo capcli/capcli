@@ -1,8 +1,10 @@
 import {
+  assertAgentIntent,
   assertEnvMatch,
   commitCutoverAtomic,
   compressBundleCells,
   createBackupSnapshot,
+  parseRegistryJson,
   readActiveBundle,
   reconcileCellIndexes,
   resolveVaultSecrets,
@@ -24,9 +26,7 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
-import { parseRegistryJson } from "./bundle.wire";
 import {
-  assertApplyIntentCore,
   assertBaseBundleCasCore,
   assertPendingApplyQuotaCore,
   buildApplyDecisionCore,
@@ -100,7 +100,7 @@ export async function applyBundleCutover(
   limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
 ): Promise<ApplyResult> {
   const env = assertEnvMatch(store, options.env);
-  assertApplyIntentCore(options.principal, env, options.intent);
+  assertAgentIntent(options.principal, env, options.intent);
   assertBaseBundleCasCore(prevRegistry?.bundle_sha256 ?? null, options.baseBundleSha);
   const changeClass = classifyBundleDiffCore(prevRegistry, bundle.registry);
   const affectedCells = countAffectedCellsAdapter(store, computeChangedCellIdsCore(prevRegistry, bundle.registry));

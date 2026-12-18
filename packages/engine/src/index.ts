@@ -10,17 +10,17 @@ export {
   runLifecycleSweep,
   synthesizePii,
 } from "./data-lifecycle.wire";
+export { admitSignal } from "./admission.wire";
 export {
-  admitSignal,
   cancelSignal,
   readJournalByCorr,
   reclaimExpiredLeases,
   replayDlqSignal,
   runDispatchBatchSync,
   runDispatchTick,
-  simulateTurn,
   waitCorrSettled,
 } from "./dispatch.wire";
+export { simulateTurn } from "./dry-run.wire";
 export type { CellStateUpgrade, SignalPayloadUpgrade } from "./driver.types";
 export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick } from "./io.wire";
 export {
@@ -32,6 +32,7 @@ export {
   shipWalChunks,
 } from "./mirror.wire";
 export {
+  assertAgentIntent,
   authenticatePermit,
   authorizeRight,
   findApprovalGate,
@@ -62,9 +63,11 @@ export {
   initRuntimeMeta,
   openEngineStore,
   readActiveBundle,
+  readActiveRegistry,
   readAppliedBundle,
   readAttentionSnapshot,
   readInstanceConfig,
+  parseRegistryJson,
   readPendingUpcastCells,
   readPendingUpcastSignals,
   readRuntimeMeta,

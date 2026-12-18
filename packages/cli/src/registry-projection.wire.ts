@@ -1,8 +1,8 @@
-import { inspectPermit, narrowScopeKey, readActiveBundle } from "@capcli/engine";
-import { listPendingApplies, loadStagedBundle, parseRegistryJson } from "@capcli/governance";
+import { authorizeRight, inspectPermit, narrowScopeKey, readActiveBundle, readActiveRegistry } from "@capcli/engine";
+import { listPendingApplies, loadStagedBundle } from "@capcli/governance";
 import { type AuthenticatedPermit, type EngineStoreHandle, type JcsObject, type RegistryJson, createCapcliError } from "@capcli/protocol";
-import { parseJcs } from "@capcli/sdk";
 import type { AxisFlags } from "@dyffr/contracts";
+import { projectCaps, projectDrift, summarizeCoverage, toJcsObjectCore } from "./caps-projection.core";
 import { toTurnSyncEntitiesCore } from "./default-views.core";
 import { assertInspectFlagApplicabilityCore, normalizeTurnsLimitCore, parseWithinDurationMsCore } from "./flags.core";
 import {
@@ -16,9 +16,6 @@ import {
 } from "./format.core";
 import { readLatestBundleDirAdapter } from "./fs.adapter";
 import {
-  type CoveragePermitInput,
-  projectCaps,
-  projectDrift,
   projectInspectCell,
   projectInspectCellTurns,
   projectInspectCorr,
@@ -28,25 +25,18 @@ import {
   projectSessionSummary,
   resolveInspectTargetCore,
   resolveStaticInspectTargetCore,
-  toJcsObjectCore,
-} from "./registry-projection.core";
+} from "./inspect-projection.core";
 import {
-  readCellSummariesAdapter,
   readCommittedCellJournalRowsAdapter,
   readJournalByCorrScopedAdapter,
   readJournalTurnByIdAdapter,
   readJournalTurnsAdapter,
-  readPermitForCoverageAdapter,
-  readResourceAmbiguousCountAdapter,
   readSessionJournalRowsAdapter,
-} from "./sqlite.adapter";
+} from "./journal-sqlite.adapter";
+import type { CapsResult, CoveragePermitInput } from "./projection.types";
+import { readCellSummariesAdapter, readResourceAmbiguousCountAdapter } from "./sqlite.adapter";
 import { nowMsCliAdapter, stringWidthAdapter } from "./stdio.adapter";
-import type { CapsResult, VerbCommandOptions, VerbResult } from "./surface.types";
-
-function readActiveRegistry(store: EngineStoreHandle): RegistryJson | null {
-  const { bundle } = readActiveBundle(store);
-  return bundle !== null ? parseRegistryJson(bundle.registry_json) : null;
-}
+import type { VerbCommandOptions, VerbResult } from "./surface.types";
 
 function toCoveragePermit(auth: AuthenticatedPermit): CoveragePermitInput {
   return { id: auth.id, principal: auth.principal, taint: auth.taint, scope_key: auth.scope_key, rights: auth.rights };
@@ -57,11 +47,9 @@ function resolveForPermit(store: EngineStoreHandle, auth: AuthenticatedPermit, f
   if (auth.principal !== "human") {
     throw createCapcliError("E_SCOPE_DENIED", `--for ${forPermitId} requires human principal`);
   }
-  const row = readPermitForCoverageAdapter(store.dbPath, forPermitId);
+  const row = inspectPermit(store, forPermitId);
   if (row === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${forPermitId} not found`);
-  const parsed = parseJcs(row.rights_json);
-  const rights = Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-  return { id: row.id, principal: row.principal, taint: row.taint, scope_key: row.scope_key, rights };
+  return { id: row.id, principal: row.principal, taint: row.taint, scope_key: row.scope_key, rights: row.rights };
 }
 
 function snapshotFrame(text: string, data: object) {
@@ -74,17 +62,25 @@ export function buildCapsSnapshot(
   scopeKey: string,
   opts: VerbCommandOptions,
 ): { readonly caps: CapsResult; readonly writeSeq: number; readonly activeBundleSha: string } {
-  const { meta, bundle } = readActiveBundle(store);
-  const registry = bundle !== null ? parseRegistryJson(bundle.registry_json) : null;
+  const { meta } = readActiveBundle(store);
+  const registry = readActiveRegistry(store);
   const liveCells = readCellSummariesAdapter(store.dbPath, scopeKey);
   const ambiguousByRes = readResourceAmbiguousCountAdapter(store.dbPath, null, scopeKey);
   const pending = listPendingApplies(store, "pending");
-  const caps = projectCaps(registry, toCoveragePermit(auth), liveCells, ambiguousByRes, pending, {
-    attentionOnly: Boolean(opts.attention),
-    sliceCell: opts.sliceCell,
-    sessionId: opts.session,
-    scopeKey,
-  });
+  const caps = projectCaps(
+    registry,
+    toCoveragePermit(auth),
+    liveCells,
+    ambiguousByRes,
+    pending,
+    {
+      attentionOnly: Boolean(opts.attention),
+      sliceCell: opts.sliceCell,
+      sessionId: opts.session,
+      scopeKey,
+    },
+    authorizeRight,
+  );
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };
 }
 
@@ -118,7 +114,7 @@ export function runDriftProjection(store: EngineStoreHandle, stateDir: string): 
   };
 }
 
-export type InspectProjectionDispatch =
+type InspectProjectionDispatch =
   | { readonly kind: "result"; readonly result: VerbResult }
   | { readonly kind: "view"; readonly viewId: string; readonly params: JcsObject }
   | {
@@ -177,7 +173,10 @@ function dispatchCellInspect(
   const permit = resolveForPermit(store, auth, opts.forPermit);
   const live = readCellSummariesAdapter(store.dbPath, scopeKey).find((c) => c.cell_type === cellId);
   const committed = readCommittedCellJournalRowsAdapter(store.dbPath, cellId, scopeKey);
-  const res = projectInspectCell(registry, cellId, permit, live, committed, scopeKey);
+  const cellEntry = registry.cells[cellId];
+  if (cellEntry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown cell ${cellId}`);
+  const cov = summarizeCoverage(permit, cellId, cellEntry, authorizeRight, scopeKey);
+  const res = projectInspectCell(registry, cellId, permit.id, cov, live, committed);
   const text = formatInspectCellCore(res, stringWidthAdapter);
   return {
     kind: "result",
@@ -190,6 +189,70 @@ function dispatchCellInspect(
         ? `capcli emit ${cellId} --fixture ${res.fixtures[0].name} --dry-run`
         : `capcli inspect ${cellId} --turns`,
     },
+  };
+}
+
+function inspectMetaTarget(
+  store: EngineStoreHandle,
+  registry: RegistryJson | null,
+  resolved: { readonly kind: "view_meta"; readonly viewId: string } | { readonly kind: "resource_meta"; readonly resourceId: string },
+  scopeKey: string,
+): InspectProjectionDispatch {
+  if (resolved.kind === "view_meta") {
+    const entry = registry?.views[resolved.viewId];
+    if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view ${resolved.viewId}`);
+    const data = {
+      id: resolved.viewId,
+      key_col: entry.key_col,
+      ...(entry.key_cell ? { key_cell: entry.key_cell } : {}),
+      fence_cols: entry.fence_cols,
+    };
+    return { kind: "result", result: { verb: "inspect", stateModified: false, data, nextCommand: `capcli query ${resolved.viewId}` } };
+  }
+  const spec = registry?.resources[resolved.resourceId];
+  if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${resolved.resourceId}`);
+  const ambiguous = readResourceAmbiguousCountAdapter(store.dbPath, resolved.resourceId, scopeKey)[resolved.resourceId] ?? 0;
+  const res = projectInspectResource(spec, ambiguous);
+  return {
+    kind: "result",
+    result: {
+      verb: "inspect",
+      stateModified: false,
+      data: toJcsObjectCore(res),
+      syncFrame: snapshotFrame(formatInspectResourceCore(res, stringWidthAdapter), res),
+      nextCommand: "capcli status --caps",
+    },
+  };
+}
+
+function inspectPermitTarget(
+  store: EngineStoreHandle,
+  auth: AuthenticatedPermit,
+  permitId: string,
+  scopeKey: string,
+  opts: VerbCommandOptions,
+): InspectProjectionDispatch {
+  if (permitId !== auth.id && auth.principal !== "human") {
+    throw createCapcliError("E_SCOPE_DENIED", `permit ${permitId} inspection requires human principal`);
+  }
+  const found = inspectPermit(store, permitId);
+  if (found === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${permitId} not found`);
+  const query = opts.turns ? buildTurnsQuery(opts, scopeKey, { permitId }) : undefined;
+  const turns = query !== undefined ? projectInspectCellTurns(permitId, readJournalTurnsAdapter(store.dbPath, query)) : undefined;
+  const res = projectInspectPermit(found, turns);
+  if (turns !== undefined && query !== undefined) {
+    return {
+      kind: "sync_entities",
+      viewId: "turns",
+      params: buildTurnsScopeParams({ permit_id: permitId }, query, opts),
+      data: toJcsObjectCore(res),
+      items: toTurnSyncEntitiesCore(turns),
+      nextCommand: "capcli status --caps",
+    };
+  }
+  return {
+    kind: "result",
+    result: { verb: "inspect", stateModified: false, data: toJcsObjectCore(res), nextCommand: "capcli status --caps" },
   };
 }
 
@@ -210,97 +273,47 @@ export function runInspectTargetProjection(
   const resolved = staticHit ?? resolveInspectTargetCore(target, registry, turnRow !== null, corrRows.length > 0);
   assertInspectFlagApplicabilityCore(resolved.kind, opts, sync);
   if (resolved.kind === "view") return { kind: "view", viewId: resolved.viewId, params: resolved.params };
-  if (resolved.kind === "view_meta") {
-    const entry = registry?.views[resolved.viewId];
-    if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view ${resolved.viewId}`);
-    const data = {
-      id: resolved.viewId,
-      key_col: entry.key_col,
-      ...(entry.key_cell ? { key_cell: entry.key_cell } : {}),
-      fence_cols: entry.fence_cols,
-    };
-    return { kind: "result", result: { verb: "inspect", stateModified: false, data, nextCommand: `capcli query ${resolved.viewId}` } };
-  }
-  if (resolved.kind === "resource_meta") {
-    const spec = registry?.resources[resolved.resourceId];
-    if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${resolved.resourceId}`);
-    const ambiguous = readResourceAmbiguousCountAdapter(store.dbPath, resolved.resourceId, scopeKey)[resolved.resourceId] ?? 0;
-    const res = projectInspectResource(spec, ambiguous);
-    const text = formatInspectResourceCore(res, stringWidthAdapter);
-    return {
-      kind: "result",
-      result: {
-        verb: "inspect",
-        stateModified: false,
-        data: toJcsObjectCore(res),
-        syncFrame: snapshotFrame(text, res),
-        nextCommand: "capcli status --caps",
-      },
-    };
-  }
+  if (resolved.kind === "view_meta" || resolved.kind === "resource_meta") return inspectMetaTarget(store, registry, resolved, scopeKey);
+  if (resolved.kind === "permit") return inspectPermitTarget(store, auth, resolved.permitId, scopeKey, opts);
   if (resolved.kind === "session") {
-    const rows = readSessionJournalRowsAdapter(store.dbPath, resolved.sessionId, scopeKey);
-    const summary = projectSessionSummary(resolved.sessionId, rows, registry);
-    const text = formatInspectSessionCore(summary, stringWidthAdapter);
+    const summary = projectSessionSummary(
+      resolved.sessionId,
+      readSessionJournalRowsAdapter(store.dbPath, resolved.sessionId, scopeKey),
+      registry,
+    );
     return {
       kind: "result",
       result: {
         verb: "inspect",
         stateModified: false,
         data: toJcsObjectCore(summary),
-        syncFrame: snapshotFrame(text, summary),
+        syncFrame: snapshotFrame(formatInspectSessionCore(summary, stringWidthAdapter), summary),
         nextCommand: summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps",
       },
     };
   }
-  if (resolved.kind === "permit") {
-    if (resolved.permitId !== auth.id && auth.principal !== "human")
-      throw createCapcliError("E_SCOPE_DENIED", `permit ${resolved.permitId} inspection requires human principal`);
-    const found = inspectPermit(store, resolved.permitId);
-    if (found === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${resolved.permitId} not found`);
-    const query = opts.turns ? buildTurnsQuery(opts, scopeKey, { permitId: resolved.permitId }) : undefined;
-    const turns =
-      query !== undefined ? projectInspectCellTurns(resolved.permitId, readJournalTurnsAdapter(store.dbPath, query)) : undefined;
-    const res = projectInspectPermit(found, turns);
-    if (turns !== undefined && query !== undefined) {
-      return {
-        kind: "sync_entities",
-        viewId: "turns",
-        params: buildTurnsScopeParams({ permit_id: resolved.permitId }, query, opts),
-        data: toJcsObjectCore(res),
-        items: toTurnSyncEntitiesCore(turns),
-        nextCommand: "capcli status --caps",
-      };
-    }
-    return {
-      kind: "result",
-      result: { verb: "inspect", stateModified: false, data: toJcsObjectCore(res), nextCommand: "capcli status --caps" },
-    };
-  }
   if (resolved.kind === "turn" && turnRow !== null) {
     const res = projectInspectTurn(turnRow, registry);
-    const text = formatInspectTurnCore(res, stringWidthAdapter);
     return {
       kind: "result",
       result: {
         verb: "inspect",
         stateModified: false,
         data: toJcsObjectCore(res),
-        syncFrame: snapshotFrame(text, res),
+        syncFrame: snapshotFrame(formatInspectTurnCore(res, stringWidthAdapter), res),
         nextCommand: res.next_command,
       },
     };
   }
   if (resolved.kind === "corr") {
     const res = projectInspectCorr(resolved.corrId, corrRows, registry);
-    const text = formatInspectCorrCore(res, stringWidthAdapter);
     return {
       kind: "result",
       result: {
         verb: "inspect",
         stateModified: false,
         data: toJcsObjectCore(res),
-        syncFrame: snapshotFrame(text, res),
+        syncFrame: snapshotFrame(formatInspectCorrCore(res, stringWidthAdapter), res),
         nextCommand: "capcli status --caps",
       },
     };

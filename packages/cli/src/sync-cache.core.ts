@@ -1,4 +1,4 @@
-import { type RegistryViewColumn, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
+import { type RegistryJson, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
 import {
   type AuthzIdentity,
   type EntityPolicyConfig,
@@ -29,48 +29,13 @@ export function assertSafeIdentifierCore(id: string): string {
   return id;
 }
 
-const COL_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
-const FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
-
-const strList = (raw: JsonValue | undefined): readonly string[] =>
-  raw !== undefined && isJsonArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
-
-function parseViewColumns(raw: JsonValue | undefined, viewId: string): readonly RegistryViewColumn[] {
-  if (raw === undefined || !isJsonArray(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid columns for view ${viewId}`);
-  return raw.map((item) => {
-    if (!isJsonObject(item) || typeof item["name"] !== "string") {
-      throw createCapcliError("E_CONTRACT_VIOLATION", `invalid column spec in view ${viewId}`);
-    }
-    const colType = typeof item["type"] === "string" ? COL_TYPES.find((t) => t === item["type"]) : undefined;
-    const fieldClass = typeof item["field_class"] === "string" ? FIELD_CLASSES.find((f) => f === item["field_class"]) : undefined;
-    if (colType === undefined || fieldClass === undefined) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", `invalid column metadata in view ${viewId}`);
-    }
-    return { name: item["name"], type: colType, field_class: fieldClass };
-  });
-}
-
-export function extractRegistryViewEntryCore(registryJson: string | null, viewId: string): RegistryViewEntry {
-  if (registryJson === null) {
+export function extractRegistryViewEntryCore(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
+  if (registry === null) {
     throw createCapcliError("E_NEEDS_INPUT", `no active bundle for view ${viewId}; run capcli verify && capcli apply`);
   }
-  const parsed = parseJsonValue(registryJson);
-  const viewsRaw = isJsonObject(parsed) ? parsed["views"] : undefined;
-  const views = viewsRaw !== undefined && isJsonObject(viewsRaw) ? viewsRaw : null;
-  const entry = views !== null ? views[viewId] : undefined;
-  if (entry === undefined || !isJsonObject(entry) || typeof entry["key_col"] !== "string") {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view ${viewId}`);
-  }
-  const keyCell = typeof entry["key_cell"] === "string" ? entry["key_cell"] : undefined;
-  const priorityCol = typeof entry["priority_col"] === "string" ? entry["priority_col"] : undefined;
-  return {
-    key_col: entry["key_col"],
-    ...(keyCell !== undefined ? { key_cell: keyCell } : {}),
-    ...(priorityCol !== undefined ? { priority_col: priorityCol } : {}),
-    optional_params: strList(entry["optional_params"]),
-    fence_cols: strList(entry["fence_cols"]),
-    columns: parseViewColumns(entry["columns"], viewId),
-  };
+  const entry = registry.views[viewId];
+  if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view ${viewId}`);
+  return entry;
 }
 export function compileEntityPolicyConfigCore(entry: RegistryViewEntry): EntityPolicyConfig<EntityRecord> {
   const parts = partitionColumns(entry);

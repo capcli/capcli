@@ -1,9 +1,11 @@
 import { assertEnvMatch, openEngineStore } from "@capcli/engine";
 import { DATA_SUBCOMMANDS, type EngineStoreHandle, PERMIT_SUBCOMMANDS, createCapcliError } from "@capcli/protocol";
 import { runEmitVerb } from "./actions.wire";
+import { resolveSessionIdCore } from "./flags.core";
 import { runInitVerb } from "./init.wire";
 import { runDataVerb, runPermitVerb } from "./permit-data.wire";
 import { invokeRpcControlVerb } from "./rpc.wire";
+import { readEnvMapAdapter } from "./stdio.adapter";
 import { runApplyVerb, runVerifyVerb } from "./surface-verify.wire";
 import type { ParsedCommand, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { runStatusVerb } from "./views.wire";
@@ -75,11 +77,13 @@ async function routeRemoteLifecycleVerb(
 }
 
 export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand, existingStore?: EngineStoreHandle): Promise<VerbResult> {
-  const opts = parsed.options;
+  const session = resolveSessionIdCore(parsed.options.session, ctx.remoteMode ? {} : readEnvMapAdapter());
+  const opts = session !== parsed.options.session ? { ...parsed.options, session } : parsed.options;
+  const normalized = opts === parsed.options ? parsed : { ...parsed, options: opts };
   const permitToken = ctx.permitToken ?? opts.permit;
-  const routed = await routeRemoteLifecycleVerb(ctx, parsed, opts, permitToken);
+  const routed = await routeRemoteLifecycleVerb(ctx, normalized, opts, permitToken);
   if (routed !== undefined) return routed;
-  if (existingStore !== undefined) return dispatchControlVerb(existingStore, { ...ctx, permitToken }, parsed);
+  if (existingStore !== undefined) return dispatchControlVerb(existingStore, { ...ctx, permitToken }, normalized);
   const store = openEngineStore(ctx.storePath);
   let storeOpen = true;
   try {
@@ -89,7 +93,7 @@ export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand, e
       storeOpen = false;
       store.close();
     }
-    return await dispatchControlVerb(store, { ...ctx, permitToken }, parsed);
+    return await dispatchControlVerb(store, { ...ctx, permitToken }, normalized);
   } finally {
     if (storeOpen) store.close();
   }

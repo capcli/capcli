@@ -1,4 +1,4 @@
-import { buildViewDefinition, executeViewQuery, openEngineStore, readActiveBundle } from "@capcli/engine";
+import { buildViewDefinition, executeViewQuery, openEngineStore, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import {
   CapcliDomainError,
   type Diagnostic,
@@ -11,7 +11,6 @@ import {
   type VerifyStageResult,
   createCapcliError,
 } from "@capcli/protocol";
-import { parseRegistryJson } from "./bundle.wire";
 import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./contracts.core";
 import { checkGoldenDiffCore } from "./diff.core";
 import { readSafeRetireMetricsAdapter } from "./governance-store.adapter";

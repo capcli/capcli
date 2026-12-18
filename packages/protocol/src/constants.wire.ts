@@ -1,5 +1,5 @@
 import type { SystemBlobConfig, SystemLimits } from "./system.types";
-import type { Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode, SourceSpan } from "./wire.types";
+import type { Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode, ParsedSignalTarget, SourceSpan } from "./wire.types";
 
 export class CapcliDomainError extends Error {
   public override readonly name: string;
@@ -172,3 +172,44 @@ export const DEFAULT_SYSTEM_BLOBS: SystemBlobConfig = {
   allowed_mime: ["application/pdf", "application/json"],
   strict_blob_isolation: true,
 };
+
+export function parseCellRef(cellRef: string): { readonly cellId: string; readonly partitionKey?: string | undefined } {
+  const colon = cellRef.indexOf(":");
+  const cellId = colon === -1 ? cellRef : cellRef.slice(0, colon);
+  const partitionKey = colon === -1 ? undefined : cellRef.slice(colon + 1);
+  if (cellId.length === 0 || (colon !== -1 && (partitionKey?.length ?? 0) === 0)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid cell reference ${cellRef}`);
+  }
+  return partitionKey !== undefined ? { cellId, partitionKey } : { cellId };
+}
+
+export function parseSignalTarget(target: string): ParsedSignalTarget {
+  if (target.startsWith("io.")) {
+    const parts = target.split(".");
+    const resourceId = parts[1] ?? "";
+    const op = parts[2] ?? "";
+    if (parts.length !== 3 || resourceId.length === 0 || op.length === 0) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", `invalid io target ${target}`);
+    }
+    return { kind: "io", cellId: "", msgName: op, resourceId, op };
+  }
+  if (target.startsWith("topic.")) {
+    if (target.length <= 6) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid topic target ${target}`);
+    return { kind: "topic", cellId: "", msgName: target.slice(6) };
+  }
+  const dot = target.lastIndexOf(".");
+  if (dot <= 0 || dot === target.length - 1) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid emit target ${target}`);
+  const ref = parseCellRef(target.slice(0, dot));
+  return { kind: "cell", ...ref, msgName: target.slice(dot + 1) };
+}
+
+export function parseTargetPrefix(target: string): ParsedSignalTarget {
+  if (target.startsWith("io.") || target.startsWith("topic.")) return parseSignalTarget(target);
+  const dot = target.lastIndexOf(".");
+  if (dot > 0 && dot < target.length - 1) return parseSignalTarget(target);
+  return { kind: "cell", ...parseCellRef(target), msgName: "" };
+}
+
+export function extractPartitionBy(concurrency: string): string | null {
+  return /^partitioned(?::|\s+(?:by\s+)?|\()([a-zA-Z0-9_]+)\)?$/.exec(concurrency)?.[1] ?? null;
+}

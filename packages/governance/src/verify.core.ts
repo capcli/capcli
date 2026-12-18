@@ -59,7 +59,3 @@ export function assertFixtureExpectEffectsCore(
 ): readonly Diagnostic[] {
   throw new UnimplementedError("governance.assertFixtureExpectEffects");
 }
-
-export function extractTargetCellAndMessageCore(_target: string): { readonly cellId: string; readonly msgName: string } {
-  throw new UnimplementedError("governance.extractTargetCellAndMessage");
-}

@@ -45,6 +45,10 @@ export {
   UnimplementedError,
   createCapcliError,
   createDiagnostic,
+  extractPartitionBy,
+  parseCellRef,
+  parseSignalTarget,
+  parseTargetPrefix,
 } from "./constants.wire";
 export type {
   ApplyDecisionOutcome,
@@ -168,6 +172,7 @@ export type {
   JcsPrimitive,
   JcsValue,
   JournalOutcome,
+  ParsedSignalTarget,
   Principal,
   SignalPrecondition,
   SignalPriority,

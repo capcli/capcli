@@ -8,6 +8,9 @@ import type {
   PermitGrantInput,
   PermitGrantResult,
   PermitSummary,
+  Principal,
+  RegistryJson,
+  RuntimeEnv,
   VaultRef,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/sdk";
@@ -15,6 +18,7 @@ import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, writeVa
 import { refreshMirrorHeartbeat } from "./mirror.wire";
 import {
   assertActivePermitCore,
+  assertAgentIntentCore,
   buildNewPermitRecordCore,
   findMatchingApprovalGateCore,
   matchPermitRightCore,
@@ -69,6 +73,10 @@ export function authorizeRight(grantedRights: readonly string[], requiredRight: 
   return matchPermitRightCore(grantedRights, requiredRight);
 }
 
+export function assertAgentIntent(principal: Principal, env: RuntimeEnv, intent: string | undefined, requireInNonDev = true): void {
+  assertAgentIntentCore(principal, env, intent, requireInNonDev);
+}
+
 export function resolveVaultSecrets(vaultRefs: readonly VaultRef[], stateDir: string): Readonly<Record<string, string>> {
   return resolveVaultSecretsAdapter(vaultRefs, stateDir);
 }
@@ -81,7 +89,7 @@ export function findApprovalGate(
   store: EngineStoreHandle,
   scopeKey: string,
   gateId: string,
-  parsedRegistry: JcsObject | null,
+  registry: RegistryJson | null,
   note?: string,
 ): {
   readonly target: string;
@@ -90,5 +98,5 @@ export function findApprovalGate(
   readonly scopeKey: string;
   readonly requireRight: string;
 } | null {
-  return findMatchingApprovalGateCore(readActiveCellsAdapter(store, scopeKey), gateId, parsedRegistry, note);
+  return findMatchingApprovalGateCore(readActiveCellsAdapter(store, scopeKey), gateId, registry, note);
 }

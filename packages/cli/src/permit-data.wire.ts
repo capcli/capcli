@@ -8,8 +8,7 @@ import {
   inspectPermit,
   listPermits,
   narrowScopeKey,
-  putBlob,
-  readActiveBundle,
+  readActiveRegistry,
   reconcileAmbiguousIo,
   repairQuarantinedCell,
   resolveVaultSecrets,
@@ -17,7 +16,6 @@ import {
   revokePermit,
   setVaultSecret,
 } from "@capcli/engine";
-import { parseRegistryJson } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   type DataSubcommand,
@@ -26,11 +24,14 @@ import {
   type PermitSubcommand,
   type VaultRef,
   createCapcliError,
+  parseSignalTarget,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
+import { parseJcs } from "@capcli/sdk";
 import { encodeBase64Core } from "./archive.core";
-import { readFileBytesAdapter, readOptionalTextFileAdapter, writeBinaryFileAdapter } from "./fs.adapter";
-import { parseSystemBlobPolicyCore } from "./scaffold.core";
+import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
+import { toJcsObjectCore } from "./caps-projection.core";
+import { readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
+import { projectInspectPermit } from "./inspect-projection.core";
 import { newTraceIdAdapter, readPipedStdinSyncAdapter } from "./stdio.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
@@ -51,7 +52,7 @@ function runPermitInspectVerb(store: EngineStoreHandle, target: string): VerbRes
   return {
     verb: "permit",
     stateModified: false,
-    data: { permit_id: found.id, principal: found.principal, scope_key: found.scope_key, turn_budget: found.turn_budget },
+    data: toJcsObjectCore(projectInspectPermit(found)),
     nextCommand: "capcli status",
   };
 }
@@ -70,8 +71,7 @@ async function runPermitRevokeVerb(store: EngineStoreHandle, target: string, opt
 }
 
 function runPermitSecretReloadVerb(store: EngineStoreHandle, ctx: SurfaceContext, target: string): VerbResult {
-  const { bundle: active } = readActiveBundle(store);
-  const registry = active !== null ? parseRegistryJson(active.registry_json) : null;
+  const registry = readActiveRegistry(store);
   const refs: readonly VaultRef[] =
     target.length > 0 ? [`vault://${target}`] : Object.values(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
   resolveVaultSecrets(refs, ctx.stateDir);
@@ -93,17 +93,14 @@ function runPermitApproveVerb(
   gateId: string,
   opts: VerbCommandOptions,
 ): VerbResult {
-  const { bundle } = readActiveBundle(store);
-  if (bundle === null) throw createCapcliError("E_NEEDS_INPUT", "no active bundle; run capcli verify && capcli apply");
-  const parsed = parseJcs(bundle.registry_json);
-  const match = findApprovalGate(store, scopeKey, gateId, isJcsObject(parsed) ? parsed : null, opts.note);
+  const reg = readActiveRegistry(store);
+  if (reg === null) throw createCapcliError("E_NEEDS_INPUT", "no active bundle; run capcli verify && capcli apply");
+  const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
   if (match === null) throw createCapcliError("E_CONTRACT_VIOLATION", `approval gate ${gateId} not found`);
   if (!authorizeRight(auth.rights, match.requireRight))
     throw createCapcliError("E_CONTRACT_VIOLATION", `missing right ${match.requireRight}`);
-  const reg = parseRegistryJson(bundle.registry_json);
-  const cellId = match.target.split(".")[0]?.split(":")[0] ?? "";
-  const msgName = match.target.split(".")[1] ?? "";
-  const msgSpec = reg.cells[cellId]?.messages[msgName];
+  const parsedTarget = parseSignalTarget(match.target);
+  const msgSpec = reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName];
   if (msgSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown target ${match.target}`);
   const emitted = admitSignal(store, {
     target: match.target,
@@ -202,15 +199,12 @@ function runDataBlobPutVerb(
   target: string,
   opts: VerbCommandOptions,
 ): VerbResult {
-  const policy = parseSystemBlobPolicyCore(readOptionalTextFileAdapter(`${ctx.workspaceDir}/system.manifest`));
-  const sha256 = putBlob(
+  const sha256 = uploadWorkspaceBlob(
     store,
+    ctx.workspaceDir,
     scopeKey,
     readFileBytesAdapter(target),
     opts.mime ?? "application/octet-stream",
-    policy.allowedMime,
-    policy.maxUploadBytes,
-    policy.strictBlobIsolation,
   );
   return { verb: "data", stateModified: true, data: { sha256 }, nextCommand: "capcli status" };
 }
@@ -223,7 +217,7 @@ function runDataBlobGetVerb(
   opts: VerbCommandOptions,
 ): VerbResult {
   if (opts.out === undefined) throw createCapcliError("E_NEEDS_INPUT", "blob get requires --out <file>");
-  const policy = parseSystemBlobPolicyCore(readOptionalTextFileAdapter(`${ctx.workspaceDir}/system.manifest`));
+  const policy = readWorkspaceBlobPolicy(ctx.workspaceDir);
   const blob = getBlob(store, scopeKey, target, policy.strictBlobIsolation);
   if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
   const clientFiles = ctx.remoteMode ? { [opts.out]: encodeBase64Core(blob.bytes) } : undefined;

@@ -1,17 +1,37 @@
 import {
   type AuthenticatedPermit,
+  FROZEN_LIMITS,
   type JcsObject,
   type PermitAuthContext,
   type PermitGrantInput,
   type PermitGrantResult,
+  type Principal,
+  type RegistryJson,
+  type RuntimeEnv,
   type Taint,
   UnimplementedError,
   createCapcliError,
 } from "@capcli/protocol";
 import type { CellRow, PermitRow } from "./store.types";
 
-export function matchPermitRightCore(_grantedRights: readonly string[], _requiredRight: string): boolean {
-  throw new UnimplementedError("permit.matchRight");
+export function matchPermitRightCore(grantedRights: readonly string[], requiredRight: string): boolean {
+  for (const granted of grantedRights) {
+    if (granted === "*" || granted === requiredRight) return true;
+    if (granted.endsWith(".*") && requiredRight.startsWith(granted.slice(0, -1))) return true;
+  }
+  return false;
+}
+
+export function assertAgentIntentCore(principal: Principal, env: RuntimeEnv, intent: string | undefined, requireInNonDev = true): void {
+  if (principal !== "agent") return;
+  if (env === "dev" || (env !== "prod" && !requireInNonDev)) return;
+  if (intent === undefined || intent.length === 0 || intent.length > FROZEN_LIMITS.MAX_INTENT_CHARS) {
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `agent operation requires --intent <= ${FROZEN_LIMITS.MAX_INTENT_CHARS} chars`,
+      "caller",
+    );
+  }
 }
 
 export function narrowScopeKeyCore(_permitScope: string, _requestedScope?: string): string {
@@ -56,7 +76,7 @@ export function buildNewPermitRecordCore(
 export function findMatchingApprovalGateCore(
   _cells: readonly CellRow[],
   _gateId: string,
-  _parsedRegistry: JcsObject | null,
+  _registry: RegistryJson | null,
   _note?: string,
 ): {
   readonly target: string;

@@ -1,5 +1,5 @@
-import { type DefaultViewId, type JcsObject, type RegistryViewColumn, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
-import type { CapsResult, InspectCellTurnsResult } from "./surface.types";
+import type { DefaultViewId, JcsObject, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
+import type { CapsResult, InspectCellTurnsResult } from "./projection.types";
 
 const DEFAULT_VIEWS_SQL: Readonly<Record<DefaultViewId, string>> = {
   subsequences:
@@ -12,7 +12,7 @@ const DEFAULT_VIEWS_SQL: Readonly<Record<DefaultViewId, string>> = {
   ambiguous:
     "SELECT id, signal_id, resource_id, op, scope_key, attempts, deliver_at FROM io_outbox WHERE status = 'ambiguous' AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR id > :cursor) ORDER BY id ASC LIMIT :limit",
   pending_applies:
-    "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies WHERE (:status IS NULL OR status = :status) AND (:scope_key = '*' OR :scope_key != '') AND (:cursor IS NULL OR id > :cursor) ORDER BY id ASC LIMIT :limit",
+    "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies WHERE (:status IS NULL OR status = :status) AND :scope_key = '*' AND (:cursor IS NULL OR id > :cursor) ORDER BY id ASC LIMIT :limit",
   cell_state:
     "SELECT partition_key, cell_type, scope_key, schema_ver, state_epoch, taint, status, json_state, last_ts FROM cells WHERE cell_type = :cell_type AND deleted_at IS NULL AND (:partition_key IS NULL OR partition_key = :partition_key) AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY partition_key ASC LIMIT :limit",
   turns:
@@ -166,14 +166,6 @@ const CAPS_VIEW_ENTRY: RegistryViewEntry = viewDef(
   ],
 );
 
-const STATIC_INSPECT_VIEWS: Readonly<Record<string, DefaultViewId>> = {
-  inbox: "inbox",
-  dlq: "dlq",
-  quarantined: "quarantined",
-  ambiguous: "ambiguous",
-  pending_applies: "pending_applies",
-};
-
 export function isDefaultViewIdCore(viewId: string): viewId is DefaultViewId {
   return viewId in DEFAULT_VIEWS_SQL;
 }
@@ -257,21 +249,8 @@ export function toTurnSyncEntitiesCore(turns: InspectCellTurnsResult): readonly 
     outcome: t.outcome,
     error_code: t.error_code ?? "-",
     target: t.target,
-    cell_type: t.target.split(".")[0]?.split(":")[0] ?? "",
+    cell_type: t.cell_type,
     permit_id: t.permit_id,
-    scope_key: "*",
+    scope_key: t.scope_key,
   }));
-}
-
-export function resolveInspectViewTargetCore(target: string): {
-  readonly viewId: DefaultViewId;
-  readonly params: JcsObject;
-} {
-  const direct = STATIC_INSPECT_VIEWS[target];
-  if (direct !== undefined) return { viewId: direct, params: direct === "pending_applies" ? { status: "pending" } : {} };
-  const colon = target.indexOf(":");
-  if (colon > 0 && colon < target.length - 1) {
-    return { viewId: "cell_state", params: { cell_type: target.slice(0, colon), partition_key: target.slice(colon + 1) } };
-  }
-  throw createCapcliError("E_CONTRACT_VIOLATION", `unknown view inspect target ${target}`);
 }

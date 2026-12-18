@@ -62,6 +62,55 @@ async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, e
   return EXIT_CODES.OK;
 }
 
+async function dispatchNonLifecycleCli(
+  shell: ExtractedShellArgs,
+  ctx: SurfaceContext,
+  effectiveHeaders: Readonly<Record<string, string>>,
+  effectiveTty: boolean,
+  permitToken: string | undefined,
+): Promise<ExitCode> {
+  const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
+  const endpoint = await resolveActiveEndpoint(ctx, envName);
+  const mcpAddr = typeof shell.wireArgs["mcp_addr"] === "string" ? shell.wireArgs["mcp_addr"] : undefined;
+  if (LIFECYCLE_VERBS.some((v) => v === shell.verb)) {
+    return runLifecycleCli(shell, { ...ctx, endpoint, permitToken }, effectiveTty);
+  }
+  if (shell.verb === "mcp" && endpoint !== undefined) return runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
+  if (endpoint !== undefined) {
+    return serveDyffrCliAdapter(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), {
+      argv: shell.passthroughArgv,
+      isTty: effectiveTty,
+      authHeader: permitToken,
+      headers: effectiveHeaders,
+    });
+  }
+  if (detectStoreIsolation(ctx.storePath) === "host-confined" && shell.verb !== "verify") {
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      "daemon offline in host-confined mode; connect via CAPCLI_ENDPOINT or start capcli up",
+      "caller",
+      undefined,
+      undefined,
+      "capcli up",
+    );
+  }
+  if (shell.verb === "mcp") return runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
+  const store = openEngineStore(ctx.storePath);
+  try {
+    return await serveDyffrCliAdapter(
+      createCapcliTransportApp(buildTransportDeps(store, { ...ctx, endpoint, permitToken }, effectiveHeaders, effectiveTty)),
+      {
+        argv: shell.passthroughArgv,
+        isTty: effectiveTty,
+        authHeader: permitToken,
+        headers: effectiveHeaders,
+      },
+    );
+  } finally {
+    store.close();
+  }
+}
+
 export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
   try {
     rejectBannedFlagsCore(argv);
@@ -81,45 +130,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
         ? { ...shell.headers, "x-capcli-session": sessionId }
         : shell.headers;
     const effectiveTty = resolveEffectiveTtyCore(ctx.isTty, "human", env);
-    const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
-    const endpoint = await resolveActiveEndpoint(ctx, envName);
-    const mcpAddr = typeof shell.wireArgs["mcp_addr"] === "string" ? shell.wireArgs["mcp_addr"] : undefined;
-    if (LIFECYCLE_VERBS.some((v) => v === shell.verb)) {
-      return await runLifecycleCli(shell, { ...ctx, endpoint, permitToken }, effectiveTty);
-    }
-    if (shell.verb === "mcp" && endpoint !== undefined) return await runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
-    if (endpoint !== undefined) {
-      const remoteApp = createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir);
-      return await serveDyffrCliAdapter(remoteApp, {
-        argv: shell.passthroughArgv,
-        isTty: effectiveTty,
-        authHeader: permitToken,
-        headers: effectiveHeaders,
-      });
-    }
-    if (endpoint === undefined && detectStoreIsolation(ctx.storePath) === "host-confined" && shell.verb !== "verify") {
-      throw createCapcliError(
-        "E_NEEDS_INPUT",
-        "daemon offline in host-confined mode; connect via CAPCLI_ENDPOINT or start capcli up",
-        "caller",
-        undefined,
-        undefined,
-        "capcli up",
-      );
-    }
-    if (shell.verb === "mcp") return await runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
-    const store = openEngineStore(ctx.storePath);
-    try {
-      const deps = buildTransportDeps(store, { ...ctx, endpoint, permitToken }, effectiveHeaders, effectiveTty);
-      return await serveDyffrCliAdapter(createCapcliTransportApp(deps), {
-        argv: shell.passthroughArgv,
-        isTty: effectiveTty,
-        authHeader: permitToken,
-        headers: effectiveHeaders,
-      });
-    } finally {
-      store.close();
-    }
+    return await dispatchNonLifecycleCli(shell, ctx, effectiveHeaders, effectiveTty, permitToken);
   } catch (error) {
     const info = extractErrorInfoAdapter(error);
     return handleCliFailure(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.viewSigCode));

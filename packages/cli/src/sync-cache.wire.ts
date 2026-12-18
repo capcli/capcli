@@ -297,6 +297,7 @@ export async function checkEmitIfState(
   entry: RegistryViewEntry,
   principal: string,
   scopeKey: string,
+  params: JsonObject,
   crypto: CryptoProvider,
   targetKey: string,
   requiredFields: readonly string[],
@@ -305,7 +306,7 @@ export async function checkEmitIfState(
   syncDb: SyncDbHandle,
   loadSnapshot: () => SyncSnapshotPayload,
 ): Promise<EmitPreFlightResult> {
-  const meta = buildSyncScopeMeta(entry, scopeMeta.command, principal, scopeKey, {}, crypto);
+  const meta = buildSyncScopeMeta(entry, scopeMeta.command, principal, scopeKey, params, crypto);
   await assertScopeCompatible({
     tokenScope: tok.scope,
     defaultReadScope: meta.scope,
