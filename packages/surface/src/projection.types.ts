@@ -11,6 +11,7 @@ import type {
   SimulateTurnResult,
   Taint,
   VaultRef,
+  VerifyStageResult,
 } from "@capcli/protocol";
 
 export interface CoveragePermitInput {
@@ -137,6 +138,15 @@ export interface InspectTurnResult {
   readonly state_diff_json: string | null;
   readonly remedy: string;
   readonly next_command: string;
+  readonly required_right?: string | undefined;
+  readonly held_rights?: readonly string[] | undefined;
+}
+
+export interface VerifyPresentation {
+  readonly bundle_sha256: string;
+  readonly ok: boolean;
+  readonly stages: readonly VerifyStageResult[];
+  readonly inferred_rights?: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
 export interface InspectCellTurnsResult {

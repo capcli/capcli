@@ -88,17 +88,21 @@ export function startWebhookServer(
     (resourceId, input) => {
       const found = byId.get(resourceId);
       if (found?.resource.webhook === undefined) return { httpStatus: 400 };
-      const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
-      const secrets = Object.values(resolveVaultSecretsAdapter(refs, deriveStateDirFromDbPathCore(store.dbPath)));
-      return handleWebhookIngress(
-        store,
-        found.resource,
-        { ...input, nowMs: nowMsAdapter() },
-        secrets,
-        found.targetSchema,
-        found.requireClean,
-        maxWebhookBytes,
-      );
+      try {
+        const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
+        const secrets = Object.values(resolveVaultSecretsAdapter(refs, deriveStateDirFromDbPathCore(store.dbPath)));
+        return handleWebhookIngress(
+          store,
+          found.resource,
+          { ...input, nowMs: nowMsAdapter() },
+          secrets,
+          found.targetSchema,
+          found.requireClean,
+          maxWebhookBytes,
+        );
+      } catch (err) {
+        return { httpStatus: mapWebhookErrorStatus(err) };
+      }
     },
     () => renderPrometheusMetrics(store),
   );

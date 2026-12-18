@@ -21,6 +21,7 @@ import type {
   InspectResourceResult,
   InspectSessionResult,
   InspectTurnResult,
+  VerifyPresentation,
 } from "./projection.types";
 
 export type SurfacePresentation =
@@ -31,7 +32,8 @@ export type SurfacePresentation =
   | { readonly kind: "inspect_session"; readonly value: InspectSessionResult }
   | { readonly kind: "inspect_corr"; readonly value: InspectCorrResult }
   | { readonly kind: "inspect_resource"; readonly value: InspectResourceResult }
-  | { readonly kind: "dry_run"; readonly value: SimulateTurnResult | FixtureDryRunResult };
+  | { readonly kind: "dry_run"; readonly value: SimulateTurnResult | FixtureDryRunResult }
+  | { readonly kind: "verify"; readonly value: VerifyPresentation };
 
 export interface VerbResult {
   readonly verb: CapcliVerb;

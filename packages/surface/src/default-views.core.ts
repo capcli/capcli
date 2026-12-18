@@ -12,7 +12,7 @@ const DEFAULT_VIEWS_SQL: Readonly<Record<DefaultViewId, string>> = {
   ambiguous:
     "SELECT id, signal_id, resource_id, op, scope_key, attempts, deliver_at FROM io_outbox WHERE status = 'ambiguous' AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR id > :cursor) ORDER BY id ASC LIMIT :limit",
   pending_applies:
-    "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies WHERE (:status IS NULL OR status = :status) AND :scope_key = '*' AND (:cursor IS NULL OR id > :cursor) ORDER BY id ASC LIMIT :limit",
+    "SELECT id, root_id, bundle_sha256, base_bundle_sha, env, change_class, proposed_by, created_at, status FROM pending_applies WHERE (:status IS NULL OR status = :status) AND (:cursor IS NULL OR id > :cursor) ORDER BY id ASC LIMIT :limit",
   cell_state:
     "SELECT partition_key, cell_type, scope_key, schema_ver, state_epoch, taint, status, json_state, last_ts FROM cells WHERE cell_type = :cell_type AND deleted_at IS NULL AND (:partition_key IS NULL OR partition_key = :partition_key) AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY partition_key ASC LIMIT :limit",
   turns:
@@ -149,7 +149,7 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
 const CAPS_VIEW_ENTRY: RegistryViewEntry = viewDef(
   "id",
   ["attention", "slice", "permit_id"],
-  ["kind", "rows", "quarantined", "dlq", "ambiguous", "can_invoke"],
+  ["kind", "rows", "awaiting_approval", "quarantined", "dlq", "ambiguous", "can_invoke"],
   [
     col("id", "string", "key"),
     col("kind", "string", "semantic"),
@@ -158,6 +158,7 @@ const CAPS_VIEW_ENTRY: RegistryViewEntry = viewDef(
     col("summary", "string", "semantic"),
     col("retired", "boolean", "semantic"),
     col("rows", "int", "semantic"),
+    col("awaiting_approval", "int", "semantic"),
     col("quarantined", "int", "semantic"),
     col("dlq", "int", "semantic"),
     col("ambiguous", "int", "semantic"),
@@ -191,6 +192,7 @@ export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
     summary: c.summary,
     retired: c.retired,
     rows: c.rows,
+    awaiting_approval: c.status_counts["awaiting_approval"] ?? 0,
     quarantined: c.quarantined,
     dlq: c.dlq,
     ambiguous: 0,
@@ -205,6 +207,7 @@ export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
     summary: `${r.ops_count} ops`,
     retired: false,
     rows: r.ops_count,
+    awaiting_approval: 0,
     quarantined: 0,
     dlq: 0,
     ambiguous: r.ambiguous,
@@ -219,6 +222,7 @@ export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
     summary: "view",
     retired: false,
     rows: 0,
+    awaiting_approval: 0,
     quarantined: 0,
     dlq: 0,
     ambiguous: 0,
@@ -233,6 +237,7 @@ export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
     summary: `${p.change_class} ${p.env}`,
     retired: false,
     rows: 1,
+    awaiting_approval: 0,
     quarantined: 0,
     dlq: 0,
     ambiguous: 0,

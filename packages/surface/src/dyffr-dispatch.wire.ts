@@ -38,7 +38,8 @@ function buildTransportContext(
   assertEnvMatch(deps.store, parsed.options.env);
   const authToken = input.authHeader?.replace(/^Bearer\s+/, "") ?? parsed.options.permit ?? deps.permitToken;
   const auth = authenticatePermit(deps.store, { bearerToken: authToken, peerUid: deps.peerUid, hostUid: deps.hostUid });
-  const effectiveTty = resolveEffectiveTtyCore(deps.isTty && parsed.options.noColor !== true, auth.principal, readEnvMapAdapter());
+  const clientTty = input.headers?.["x-capcli-tty"] !== undefined ? input.headers["x-capcli-tty"] === "1" : deps.isTty;
+  const effectiveTty = resolveEffectiveTtyCore(clientTty && parsed.options.noColor !== true, auth.principal, readEnvMapAdapter());
   return {
     ctx: {
       workspaceDir: deps.workspaceDir,
@@ -142,7 +143,7 @@ export async function executeTransportCommand(
   const { ctx, auth, effectiveTty } = buildTransportContext(deps, input, parsed);
   authRef.permitId = auth.id;
   const syncInput =
-    !effectiveTty && input.headers?.["x-capcli-explicit-format"] !== "1"
+    !effectiveTty && input.headers?.["x-capcli-explicit-format"] !== "1" && input.sync.format === undefined
       ? { ...input, sync: { ...input.sync, format: "compact" as const } }
       : input;
   if (cmdSpec.verb === "query" || cmdSpec.verb === "inspect") {
@@ -162,7 +163,15 @@ export async function executeTransportCommand(
     };
   }
   if (cmdSpec.verb === "verify" && remoteArchive !== undefined) {
-    return { kind: "ok", result: await runVerifyVerb(deps.store, ctx, parsed.options, remoteArchive), opts: parsed.options, effectiveTty };
+    const sliceCell =
+      parsed.options.sliceCell ??
+      (parsed.positional[0] !== undefined && parsed.positional[0].length > 0 ? parsed.positional[0] : undefined);
+    return {
+      kind: "ok",
+      result: await runVerifyVerb(deps.store, ctx, { ...parsed.options, sliceCell }, remoteArchive),
+      opts: parsed.options,
+      effectiveTty,
+    };
   }
   return runControlVerb(deps, syncInput, ctx, parsed, auth, effectiveTty);
 }

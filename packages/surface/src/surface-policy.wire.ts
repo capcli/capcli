@@ -2,11 +2,14 @@ import type { CapcliVerb, JcsObject, JcsValue, Principal } from "@capcli/protoco
 import type { TransportCommandSpec, TransportInvocationInput } from "@dyffr/contracts";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { assertJcsObjectCore, resolveStateDirCore } from "./dyffr.core";
+import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { readEnvVarAdapter } from "./runtime.adapter";
 import {
   assertTokenCageCore,
   buildTransportCommandsCore,
   pickJsonFieldCore,
   resolveEffectiveTtyCore,
+  resolveMirrorUriCore,
   resolveSessionIdCore,
   utf8ByteLenCore,
 } from "./surface-policy.core";
@@ -54,4 +57,12 @@ export function assertJcsObject(value: JcsValue): JcsObject {
 
 export function resolveStateDir(envStateDir: string | undefined, workspaceDir: string): string {
   return resolveStateDirCore(envStateDir, workspaceDir);
+}
+
+export function resolveWorkspaceMirror(workspaceDir: string, explicitMirror?: string): string | undefined {
+  return resolveMirrorUriCore(
+    explicitMirror,
+    readEnvVarAdapter("CAPCLI_MIRROR"),
+    readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`),
+  );
 }

@@ -7,6 +7,8 @@ import {
   type DispatchCycleResult,
   type EngineStoreHandle,
   FROZEN_LIMITS,
+  type MirrorConfig,
+  type MirrorLease,
   type SystemLimits,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
@@ -43,6 +45,7 @@ import {
   utf8ByteLengthAdapter,
 } from "./fs-vault.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
+import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
 import { assertNoVaultLeakCore, redactSecretsCore } from "./privacy.core";
 import {
   cancelSignalAdapter,
@@ -222,15 +225,24 @@ export async function runDispatchTick(
   bundleDir: string,
   nowMs?: number,
   limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
-): Promise<DispatchCycleResult> {
+  mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
+): Promise<DispatchCycleResult & { readonly mirror?: MirrorLease | undefined }> {
   const tickNow = nowMs ?? nowMsAdapter();
   const claimed = claimDispatchBatch(store, tickNow, limits);
   const cycles = await Promise.all(claimed.map((sig) => executeSingleTurn(store, bundleDir, sig, tickNow, limits)));
-  return cycles.reduce((acc, c) => ({ claimed: acc.claimed, committed: acc.committed + c.committed, failed: acc.failed + c.failed }), {
-    claimed: claimed.length,
-    committed: 0,
-    failed: 0,
-  });
+  const summary = cycles.reduce(
+    (acc, c) => ({ claimed: acc.claimed, committed: acc.committed + c.committed, failed: acc.failed + c.failed }),
+    {
+      claimed: claimed.length,
+      committed: 0,
+      failed: 0,
+    },
+  );
+  if (mirror !== undefined && (summary.committed > 0 || summary.failed > 0) && readInstanceConfig(store).mirror_sync) {
+    const shipped = await shipWalChunks(mirror.config, store.dbPath, mirror.lease, tickNow);
+    return { ...summary, mirror: await refreshMirrorHeartbeat(mirror.config, shipped, tickNow) };
+  }
+  return summary;
 }
 
 export function runDispatchBatchSync(

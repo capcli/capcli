@@ -1,4 +1,4 @@
-import { type SourceArchiveEntry, UnimplementedError } from "@capcli/protocol";
+import { type SourceArchiveEntry, type StagedBundleArtifact, UnimplementedError } from "@capcli/protocol";
 
 export function fileExistsAdapter(_filePath: string): boolean {
   throw new UnimplementedError("fs.fileExists");
@@ -42,4 +42,8 @@ export function readWorktreeBlobSafeAdapter(_rawPath: string, _worktreeDir: stri
 
 export function readLatestBundleDirAdapter(_bundlesDir: string): string | null {
   throw new UnimplementedError("fs.readLatestBundleDir");
+}
+
+export function readExportedBundleDirAdapter(_bundleDir: string): StagedBundleArtifact {
+  throw new UnimplementedError("fs.readExportedBundleDir");
 }

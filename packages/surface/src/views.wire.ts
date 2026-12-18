@@ -32,9 +32,11 @@ export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceConte
 }
 
 function resolveViewSql(stateDir: string, safeId: string, activeBundleSha: string | null): string | null {
-  if (isDefaultViewIdCore(safeId)) return getDefaultViewsSqlCore()[safeId];
-  if (activeBundleSha === null) return null;
-  return readOptionalTextFileAdapter(`${stateDir}/public/bundles/${activeBundleSha}/views/${safeId}.sql`);
+  if (activeBundleSha !== null) {
+    const overrideSql = readOptionalTextFileAdapter(`${stateDir}/public/bundles/${activeBundleSha}/views/${safeId}.sql`);
+    if (overrideSql !== null && overrideSql.length > 0) return overrideSql;
+  }
+  return isDefaultViewIdCore(safeId) ? getDefaultViewsSqlCore()[safeId] : null;
 }
 
 export function executeWorkspaceView(
@@ -92,6 +94,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
     blocking_reasons: blockingReasons,
     active_bundle_sha: meta.active_bundle_sha,
     write_seq: meta.write_seq,
+    heartbeat_ts: meta.heartbeat_ts,
     pending_applies: pending.length,
     approval_gates: snapshot.awaitingApproval,
     quarantined: snapshot.quarantined,

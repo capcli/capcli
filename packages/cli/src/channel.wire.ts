@@ -13,6 +13,7 @@ import {
   readEnvMap,
   readEnvVar,
   readHostUid,
+  readOptionalTextFile,
   resolveEffectiveTty,
   resolveSessionId,
   resolveStateDir,
@@ -43,6 +44,15 @@ export function runCapcliMcpServer(app: TransportApp, options?: ServeMcpOptions)
 
 const renderCliText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
 const onCliWatchTick = (result: VerbResult): void => writeStdoutFrameAdapter(formatSurfaceResultCore(result, true, stringWidthAdapter));
+
+function readOptionalRootKey(stateDir: string): string | undefined {
+  try {
+    const raw = readOptionalTextFile(`${stateDir}/private/keys/root.key`)?.trim();
+    return raw !== undefined && raw.length > 0 ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 async function runLifecycleCli(shell: ExtractedShellArgs, ctx: SurfaceContext, effectiveTty: boolean): Promise<ExitCode> {
   const parsed = buildParsedCommandFromTransport(shell.verb, {
@@ -140,16 +150,17 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
       return EXIT_CODES.OK;
     }
     const env = readEnvMap();
-    const permitToken = shell.permitToken ?? readEnvVar("CAPCLI_PERMIT");
+    const permitToken = shell.permitToken ?? readEnvVar("CAPCLI_PERMIT") ?? readOptionalRootKey(ctx.stateDir);
     const sessionId = resolveSessionId(
       shell.headers["x-capcli-session"] ?? (typeof shell.wireArgs["session"] === "string" ? shell.wireArgs["session"] : undefined),
       env,
     );
-    const effectiveHeaders =
-      sessionId !== undefined && shell.headers["x-capcli-session"] === undefined
-        ? { ...shell.headers, "x-capcli-session": sessionId }
-        : shell.headers;
     const effectiveTty = resolveEffectiveTty(ctx.isTty, "human", env);
+    const effectiveHeaders: Readonly<Record<string, string>> = {
+      ...shell.headers,
+      "x-capcli-tty": effectiveTty ? "1" : "0",
+      ...(sessionId !== undefined && shell.headers["x-capcli-session"] === undefined ? { "x-capcli-session": sessionId } : {}),
+    };
     return await dispatchNonLifecycleCli(shell, ctx, effectiveHeaders, effectiveTty, permitToken);
   } catch (error) {
     return handleCliFailure(error);

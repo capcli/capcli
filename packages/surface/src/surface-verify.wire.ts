@@ -14,6 +14,7 @@ import {
   FROZEN_LIMITS,
   type RegistryJson,
   type SourceArchive,
+  type StagedBundleArtifact,
   TOKEN_CAGE,
   type VerifyReport,
   createCapcliError,
@@ -23,7 +24,13 @@ import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { encodeBase64Core } from "./archive.core";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { projectCaps, summarizeCoverage } from "./caps-projection.core";
-import { fileExistsAdapter, readLatestBundleDirAdapter, readOptionalTextFileAdapter, writeTextFileAdapter } from "./fs.adapter";
+import {
+  fileExistsAdapter,
+  readExportedBundleDirAdapter,
+  readLatestBundleDirAdapter,
+  readOptionalTextFileAdapter,
+  writeTextFileAdapter,
+} from "./fs.adapter";
 import { projectInspectCell } from "./inspect-projection.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
 import { resolveSessionIdCore, utf8ByteLenCore } from "./surface-policy.core";
@@ -136,10 +143,22 @@ export async function runVerifyVerb(
       writeBundleExportFiles(opts.bundleOut, exportFiles);
     }
   }
+  const presentationVal = {
+    bundle_sha256: report.bundle_sha256,
+    ok: report.ok,
+    stages: report.stages,
+    ...(report.inferred_rights !== undefined ? { inferred_rights: report.inferred_rights } : {}),
+  };
   return {
     verb: "verify",
     stateModified: false,
-    data: { ok: report.ok, bundle_sha256: report.bundle_sha256 },
+    data: {
+      ok: report.ok,
+      bundle_sha256: report.bundle_sha256,
+      stages: report.stages.map((st) => ({ stage: st.stage, ok: st.ok, duration_ms: st.duration_ms })),
+      ...(report.inferred_rights !== undefined ? { inferred_rights: report.inferred_rights } : {}),
+    },
+    presentation: { kind: "verify", value: presentationVal },
     clientFiles,
     nextCommand: report.ok ? "capcli apply" : "capcli verify --fast",
   };
@@ -171,11 +190,14 @@ async function resolvePendingApplyVerb(
   return undefined;
 }
 
-function resolveTargetBundleSha(target: string, bundlesDir: string): string {
+function resolveApplyTargetBundle(target: string, bundlesDir: string): StagedBundleArtifact {
+  if (target.length > 0 && !/^[a-f0-9]{12,64}$/.test(target)) {
+    if (fileExistsAdapter(`${target}/registry.json`)) return readExportedBundleDirAdapter(target);
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid bundle sha or missing bundle_dir ${target}`);
+  }
   const bundleSha = target.length > 0 ? target : readLatestBundleDirAdapter(bundlesDir);
   if (bundleSha === null) throw createCapcliError("E_NEEDS_INPUT", "run capcli verify before capcli apply");
-  if (!/^[a-f0-9]{12,64}$/.test(bundleSha)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid bundle sha ${bundleSha}`);
-  return bundleSha;
+  return loadStagedBundle(bundlesDir, bundleSha);
 }
 
 export async function runApplyVerb(
@@ -192,8 +214,7 @@ export async function runApplyVerb(
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
   const pending = await resolvePendingApplyVerb(store, opts, auth.principal, bundlesDir, snapshotDir);
   if (pending !== undefined) return pending;
-  const bundleSha = resolveTargetBundleSha(target, bundlesDir);
-  const stagedBundle = loadStagedBundle(bundlesDir, bundleSha);
+  const stagedBundle = resolveApplyTargetBundle(target, bundlesDir);
   const { bundle: activeBundle } = readActiveBundle(store);
   const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
@@ -225,7 +246,14 @@ export async function runApplyVerb(
   return {
     verb: "apply",
     stateModified: res.outcome === "applied",
-    data: { outcome: res.outcome, bundle_sha256: res.bundle_sha256 },
+    data: {
+      outcome: res.outcome,
+      bundle_sha256: res.bundle_sha256,
+      change_class: res.change_class,
+      risk_card: { ...res.risk_card },
+      ...(res.pending_id !== undefined ? { pending_id: res.pending_id } : {}),
+      ...(res.snapshot_id !== undefined ? { snapshot_id: res.snapshot_id } : {}),
+    },
     nextCommand: "capcli status",
   };
 }

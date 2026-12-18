@@ -7,6 +7,7 @@ import {
   type SimulateTurnResult,
   type SystemLimits,
   type TurnInputEnvelope,
+  createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
@@ -36,13 +37,21 @@ function simulateIoDryRun(
   registry: RegistryJson | null,
   now: number,
 ): SimulateTurnResult {
+  const parsed = parseSignalTarget(input.target);
+  const opSpec =
+    parsed.resourceId !== undefined && parsed.op !== undefined ? registry?.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
+  if (opSpec === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown io target ${input.target}`, "caller");
   const config = readInstanceConfig(store);
   const rawAdm = readAdmissionRowsAdapter(store, "", "", input.scopeKey, input.permitId);
   const adm = buildAdmissionContextCore(config.env, input.target, input.payload, registry, rawAdm);
   const wouldDeny: DiagnosticCode[] = [];
   if (config.sim.mode === "prod-only" && config.env !== "prod") wouldDeny.push("E_ENV_MISMATCH");
+  if (adm.permitScopeKey !== "*" && adm.permitScopeKey !== input.scopeKey) wouldDeny.push("E_SCOPE_DENIED");
   if (!canSatisfyTaintCore(input.taint, true)) wouldDeny.push("E_TAINT_REJECTED");
   if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) wouldDeny.push("E_CONTRACT_VIOLATION");
+  if (validateSchemaNodeCore(opSpec.req, input.payload).length > 0 && !wouldDeny.includes("E_CONTRACT_VIOLATION")) {
+    wouldDeny.push("E_CONTRACT_VIOLATION");
+  }
   if (
     rawAdm.permit === null ||
     rawAdm.permit.revoked_at !== null ||
@@ -54,7 +63,6 @@ function simulateIoDryRun(
   } else if (rawAdm.permit.turn_budget <= 0) {
     wouldDeny.push("E_BUDGET_EXHAUSTED");
   }
-  const parsed = parseSignalTarget(input.target);
   return {
     pre_state: null,
     pre_state_source: "live",

@@ -4,6 +4,7 @@ import {
   commitCutoverAtomic,
   compressBundleCells,
   createBackupSnapshot,
+  openEngineStore,
   parseRegistryJson,
   readActiveBundle,
   reconcileCellIndexes,
@@ -58,7 +59,7 @@ export function listPendingApplies(store: EngineStoreHandle, status?: PendingApp
   return listPendingAppliesAdapter(store, status);
 }
 
-function stagePendingApply(
+async function stagePendingApply(
   store: EngineStoreHandle,
   bundle: StagedBundleArtifact,
   env: RuntimeEnv,
@@ -66,10 +67,19 @@ function stagePendingApply(
   changeClass: ChangeClass,
   riskCard: RiskCard,
   maxPendingApplies: number,
-): ApplyResult {
+  timeoutMs: number,
+): Promise<ApplyResult> {
   const createdAt = nowMsGovAdapter();
   const stageSnap = createBackupSnapshot(store, options.snapshotDir);
   materializeBundleDirAdapter(options.bundlesDir, bundle);
+  if (options.stageOnly) {
+    const snapStore = openEngineStore(stageSnap.filePath);
+    try {
+      await collectPendingUpcasts(snapStore, bundle.bundle_dir, bundle.registry, timeoutMs);
+    } finally {
+      snapStore.close();
+    }
+  }
   assertPendingApplyQuotaCore(countPendingAppliesForRootAdapter(store, options.rootId), maxPendingApplies);
   const pending = insertPendingApplyAdapter(store, {
     id: `${bundle.bundle_sha256.slice(0, 12)}_${createdAt}`,
@@ -108,7 +118,7 @@ export async function applyBundleCutover(
   const hasAuthOrEgressDelta = riskCard.authority_delta.length > 0 || riskCard.egress_delta.length > 0;
   const gate = evaluateApplyGateMatrixCore(changeClass, env, options.principal, hasAuthOrEgressDelta);
   if (options.stageOnly || (gate === "confirm" && options.approvePendingId === undefined)) {
-    return stagePendingApply(store, bundle, env, options, changeClass, riskCard, limits.max_pending_applies);
+    return stagePendingApply(store, bundle, env, options, changeClass, riskCard, limits.max_pending_applies, limits.timeout_ms);
   }
   resolveVaultSecrets(bundle.vault_refs, options.bundlesDir.replace(/\/public\/bundles$/, ""));
   const snap = createBackupSnapshot(store, options.snapshotDir);

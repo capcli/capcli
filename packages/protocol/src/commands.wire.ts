@@ -90,7 +90,7 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--target", "target", "string", ["emit"], "explicit target"),
   f("--expected-epoch", "expected_epoch", "number", ["emit"], "epoch guard"),
   f("--dedup-key", "dedup_key", "string", ["emit"], "idempotency key"),
-  f("--wait", "wait", "boolean", ["emit"], "wait for settle"),
+  f("--wait", "wait", "boolean", ["emit", "permit"], "wait for settle"),
   f("--replay-dlq", "replay_dlq", "string", ["emit"], "dlq signal id"),
   f("--fixture", "fixture", "string", ["emit"], "cell fixture name"),
   f("--state", "state", "string", ["emit"], "dry-run pre-state json or @file"),

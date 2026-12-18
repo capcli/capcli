@@ -125,10 +125,18 @@ function renderTransportOutput(
       writeBinaryFileAdapter(relPath, decodeBase64Core(b64));
     }
   }
-  if (!remoteMode && opts.out !== undefined && opts.out.length > 0) {
-    writeTextFileAdapter(opts.out, JSON.stringify(picked.data));
+  const hasOut = opts.out !== undefined && opts.out.length > 0;
+  if (hasOut) {
+    if (!remoteMode && opts.out !== undefined) {
+      const outJson =
+        picked.syncFrame?.json ??
+        (picked.entities !== undefined ? JSON.stringify({ ...picked.data, items: picked.entities }) : JSON.stringify(picked.data));
+      writeTextFileAdapter(opts.out, outJson);
+    }
   } else if (input.sync.format === "json") {
     assertTokenCageCore("json", utf8ByteLenCore(picked.syncFrame?.json ?? JSON.stringify(picked.data)));
+  } else if (picked.verb === "status" && !opts.caps && !opts.attention && !opts.drift && !opts.quiet) {
+    assertTokenCageCore("status", utf8ByteLenCore(rendered));
   } else if (
     picked.verb === "status" &&
     (opts.caps || opts.attention) &&

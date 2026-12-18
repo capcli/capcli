@@ -87,12 +87,13 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
     commands: buildTransportCommands(),
     invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
       if (input.command === "data" && input.args["sub"] === "blob-put" && typeof input.args["arg"] === "string") {
-        const scopeKey = input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : "*");
+        const scopeKey =
+          input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
         const token = input.authHeader?.replace(/^Bearer\s+/, "") ?? permitToken;
         const res = await invokeRpcControlVerb(
           endpoint,
           "blob_put",
-          { scope_key: scopeKey, b64: encodeBase64(readFileBytes(input.args["arg"])) },
+          { ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}), b64: encodeBase64(readFileBytes(input.args["arg"])) },
           token,
         );
         const sha = isJcsObject(res.data) && typeof res.data["sha256"] === "string" ? res.data["sha256"] : "";
@@ -126,12 +127,17 @@ async function resolveClientJsonArg(
   endpoint: string,
   permitToken: string | undefined,
   workspaceDir: string,
-  scopeKey: string,
+  scopeKey: string | undefined,
 ): Promise<string> {
   const parsed = resolveClientPayloadInput(rawArg, workspaceDir);
   const resolved = await resolveBlobRefsAsync(parsed, async (blobPath) => {
     const bytes = readWorktreeBlobSafe(blobPath, workspaceDir);
-    const res = await invokeRpcControlVerb(endpoint, "blob_put", { scope_key: scopeKey, b64: encodeBase64(bytes) }, permitToken);
+    const res = await invokeRpcControlVerb(
+      endpoint,
+      "blob_put",
+      { ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}), b64: encodeBase64(bytes) },
+      permitToken,
+    );
     return isJcsObject(res.data) && typeof res.data["sha256"] === "string" ? res.data["sha256"] : "";
   });
   return canonicalizeJcs(resolved);
@@ -144,7 +150,7 @@ async function resolveTransportArgs(
   input: TransportInvocationInput,
 ): Promise<Record<string, JcsValue>> {
   if (input.command !== "emit") return stripUndefinedArgs(input.args);
-  const scopeKey = input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : "*");
+  const scopeKey = input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
   const next = stripUndefinedArgs(input.args);
   if (typeof next["payload"] === "string")
     next["payload"] = await resolveClientJsonArg(next["payload"], endpoint, permitToken, workspaceDir, scopeKey);

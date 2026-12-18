@@ -10,7 +10,7 @@ import {
   TOKEN_CAGE,
   createCapcliError,
 } from "@capcli/protocol";
-import { isJcsObject } from "@capcli/sdk";
+import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { AxisFlags, JsonObject, JsonSchemaObject, JsonSchemaProperty, TransportCommandSpec } from "@dyffr/contracts";
 import type { InspectTargetResolution } from "./projection.types";
 import type { VerbCommandOptions } from "./surface.types";
@@ -186,4 +186,20 @@ export function assertTokenCageCore(kind: "status" | "caps" | "leaf" | "json", u
         );
       break;
   }
+}
+
+export function resolveMirrorUriCore(
+  explicitMirror: string | undefined,
+  envMirror: string | undefined,
+  rootConfigJson: string | null,
+): string | undefined {
+  const fromFlag = explicitMirror !== undefined && explicitMirror.length > 0 ? explicitMirror : undefined;
+  const fromEnv = envMirror !== undefined && envMirror.length > 0 ? envMirror : undefined;
+  let fromRoot: string | undefined;
+  if (rootConfigJson !== null) {
+    const parsed = parseJcs(rootConfigJson);
+    if (isJcsObject(parsed) && typeof parsed["mirror"] === "string" && parsed["mirror"].length > 0) fromRoot = parsed["mirror"];
+  }
+  const chosen = fromFlag ?? fromEnv ?? fromRoot;
+  return chosen === "none" ? undefined : chosen;
 }

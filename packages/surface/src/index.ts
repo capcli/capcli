@@ -33,6 +33,7 @@ export type {
   InspectTurnResult,
   ObservedTransition,
   RegistryResourceEntry,
+  VerifyPresentation,
 } from "./projection.types";
 export {
   type RpcRemoteResult,
@@ -67,6 +68,7 @@ export {
   resolveEffectiveTty,
   resolveSessionId,
   resolveStateDir,
+  resolveWorkspaceMirror,
   utf8ByteLen,
 } from "./surface-policy.wire";
 export { generateSkillMd, runApplyVerb, runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire";

@@ -132,8 +132,10 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
   };
 }
 
-export function projectInspectTurn(row: JournalRow, registry: RegistryJson | null): InspectTurnResult {
+export function projectInspectTurn(row: JournalRow, registry: RegistryJson | null, permit?: PermitSummary | null): InspectTurnResult {
   const derived = deriveRemedy(row, registry);
+  const msgName = parseTargetPrefix(row.target).msgName;
+  const reqRight = row.error_code === "E_CONTRACT_VIOLATION" ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
   return {
     turn_id: row.turn_id,
     signal_id: row.signal_id,
@@ -150,6 +152,7 @@ export function projectInspectTurn(row: JournalRow, registry: RegistryJson | nul
     state_diff_json: row.state_diff_json,
     remedy: derived.remedy,
     next_command: derived.next_command,
+    ...(reqRight !== undefined ? { required_right: reqRight, ...(permit != null ? { held_rights: permit.rights } : {}) } : {}),
   };
 }
 

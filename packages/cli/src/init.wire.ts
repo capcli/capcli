@@ -12,6 +12,7 @@ import {
   materializeEmbeddedSdk,
   newTraceId,
   readOptionalTextFile,
+  resolveWorkspaceMirror,
   writeTextFile,
 } from "@capcli/surface";
 import { invokeRpcControlVerb } from "./rpc-client.wire";
@@ -23,6 +24,9 @@ import {
   renderWorkspaceManifestCore,
   renderWorktreeTsconfigCore,
 } from "./scaffold.core";
+
+const STARTER_CONTRACTS_DTS =
+  "export interface CellMessages {}\nexport interface TopicMessages {}\nexport interface IoOperations {}\nexport interface Views {}\n";
 
 async function runInitResourceVerb(
   workspaceDir: string,
@@ -81,12 +85,17 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
     throw createCapcliError("E_CONTRACT_VIOLATION", "workspace already initialized; run capcli init --refresh-surface", "caller");
   }
   const instanceId = newTraceId();
-  writeTextFile(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, options.mirror, options.rpcAddr));
-  writeTextFile(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, options.mirror));
+  const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
+  writeTextFile(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, mirrorUri, options.rpcAddr));
+  writeTextFile(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, mirrorUri));
   writeTextFile(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore());
   writeTextFile(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
   materializeEmbeddedSdk(`${stateDir}/public`);
-  if (stateDir !== `${workspaceDir}/.capcli`) materializeEmbeddedSdk(`${workspaceDir}/.capcli/worktree`);
+  writeTextFile(`${stateDir}/public/sdk/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+  if (stateDir !== `${workspaceDir}/.capcli`) {
+    materializeEmbeddedSdk(`${workspaceDir}/.capcli/worktree`);
+    writeTextFile(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+  }
   const instanceConfigJson = renderInstanceConfigCore(options.env ?? "dev");
   writeTextFile(`${stateDir}/private/instance.json`, instanceConfigJson);
   if (options.seed) {
@@ -97,7 +106,7 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
   const store = openEngineStore(ctx.storePath);
   try {
     initRuntimeMeta(store, instanceId, instanceConfigJson);
-    if (options.mirror !== undefined) await initMirrorSeed({ uri: options.mirror }, store.dbPath, instanceId);
+    if (mirrorUri !== undefined) await initMirrorSeed({ uri: mirrorUri }, store.dbPath, instanceId);
     const granted = grantPermit(store, {
       root_id: "root",
       principal: "human",
@@ -106,6 +115,16 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
       rights: ["*"],
       turn_budget: 1_000_000,
     });
+    const agentGranted = grantPermit(store, {
+      root_id: granted.permit_id,
+      principal: "agent",
+      taint: "clean",
+      scope_key: "*",
+      rights: ["view:*"],
+      turn_budget: 1_000,
+    });
+    writeTextFile(`${stateDir}/private/keys/root.key`, granted.token);
+    writeTextFile(`${stateDir}/private/keys/agent.key`, agentGranted.token);
     return {
       verb: "init",
       stateModified: true,
@@ -144,7 +163,9 @@ async function routeInitSubVerb(
 ): Promise<VerbResult | undefined> {
   const workspaceDir = ctx.workspaceDir;
   if (positional[0] === "scaffold" && options.fromCorr === undefined) {
-    return runInitScaffoldVerb(workspaceDir, initScaffoldKind(positional, options), positional[2] ?? "draft");
+    const hasKindPos = positional[1] === "cell" || positional[1] === "view" || positional[1] === "scenario";
+    const name = hasKindPos ? (positional[2] ?? "draft") : (positional[1] ?? "draft");
+    return runInitScaffoldVerb(workspaceDir, initScaffoldKind(positional, options), name);
   }
   if (options.openapi !== undefined) {
     return runInitResourceVerb(workspaceDir, positional[1] ?? options.target ?? "api", options.openapi, options);

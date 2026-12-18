@@ -65,12 +65,7 @@ export function buildCapsSnapshot(
     liveCells,
     ambiguousByRes,
     pending,
-    {
-      attentionOnly: Boolean(opts.attention),
-      sliceCell: opts.sliceCell,
-      sessionId: opts.session,
-      scopeKey,
-    },
+    { attentionOnly: Boolean(opts.attention), sliceCell: opts.sliceCell, sessionId: opts.session, scopeKey },
     authorizeRight,
   );
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };
@@ -85,13 +80,7 @@ export function runCapsProjection(
 ): VerbResult {
   const { caps } = buildCapsSnapshot(store, auth, scopeKey, opts);
   const nextCommand = caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify";
-  return {
-    verb: "status",
-    stateModified: false,
-    data: toJcsObjectCore(caps),
-    presentation: { kind: "caps", value: caps },
-    nextCommand,
-  };
+  return { verb: "status", stateModified: false, data: toJcsObjectCore(caps), presentation: { kind: "caps", value: caps }, nextCommand };
 }
 
 export function runDriftProjection(store: EngineStoreHandle, stateDir: string): VerbResult {
@@ -123,23 +112,15 @@ type InspectProjectionDispatch =
 
 function buildTurnsQuery(opts: VerbCommandOptions, scopeKey: string, extra: { readonly cellType?: string; readonly permitId?: string }) {
   const sinceTs = opts.within !== undefined ? nowMsCliAdapter() - parseWithinDurationMsCore(opts.within) : undefined;
-  return {
-    ...extra,
-    scopeKey,
-    sinceTs,
-    outcome: opts.outcome,
-    sessionId: opts.session,
-    limit: normalizeTurnsLimitCore(opts.limit),
-  };
+  return { ...extra, scopeKey, sinceTs, outcome: opts.outcome, sessionId: opts.session, limit: normalizeTurnsLimitCore(opts.limit) };
 }
 
 function buildTurnsScopeParams(base: JcsObject, query: ReturnType<typeof buildTurnsQuery>, opts: VerbCommandOptions): JcsObject {
   return {
     ...base,
-    limit: query.limit,
-    ...(opts.within !== undefined ? { within: opts.within } : {}),
+    ...(query.sinceTs !== undefined ? { since_ts: query.sinceTs } : {}),
     ...(opts.outcome !== undefined ? { outcome: opts.outcome } : {}),
-    ...(opts.session !== undefined ? { session: opts.session } : {}),
+    ...(opts.session !== undefined ? { session_id: opts.session } : {}),
   };
 }
 
@@ -172,6 +153,9 @@ function dispatchCellInspect(
   if (cellEntry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown cell ${cellId}`);
   const cov = summarizeCoverage(permit, cellId, cellEntry, authorizeRight, scopeKey);
   const res = projectInspectCell(registry, cellId, permit.id, cov, live, committed);
+  const nextCommand = res.fixtures[0]
+    ? `capcli emit ${cellId} --fixture ${res.fixtures[0].name} --dry-run`
+    : `capcli inspect ${cellId} --turns`;
   return {
     kind: "result",
     result: {
@@ -179,9 +163,7 @@ function dispatchCellInspect(
       stateModified: false,
       data: toJcsObjectCore(res),
       presentation: { kind: "inspect_cell", value: res },
-      nextCommand: res.fixtures[0]
-        ? `capcli emit ${cellId} --fixture ${res.fixtures[0].name} --dry-run`
-        : `capcli inspect ${cellId} --turns`,
+      nextCommand,
     },
   };
 }
@@ -270,6 +252,7 @@ export function runInspectTargetProjection(
   if (resolved.kind === "permit") return inspectPermitTarget(store, auth, resolved.permitId, scopeKey, opts);
   if (resolved.kind === "session") {
     const summary = projectSessionSummary(resolved.sessionId, readSessionJournalRows(store, resolved.sessionId, scopeKey), registry);
+    const nextCommand = summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps";
     return {
       kind: "result",
       result: {
@@ -277,12 +260,12 @@ export function runInspectTargetProjection(
         stateModified: false,
         data: toJcsObjectCore(summary),
         presentation: { kind: "inspect_session", value: summary },
-        nextCommand: summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps",
+        nextCommand,
       },
     };
   }
   if (resolved.kind === "turn" && turnRow !== null) {
-    const res = projectInspectTurn(turnRow, registry);
+    const res = projectInspectTurn(turnRow, registry, inspectPermit(store, turnRow.permit_id));
     return {
       kind: "result",
       result: {
@@ -307,6 +290,5 @@ export function runInspectTargetProjection(
       },
     };
   }
-  const cellId = resolved.kind === "cell" ? resolved.cellId : target;
-  return dispatchCellInspect(store, registry, auth, cellId, scopeKey, opts);
+  return dispatchCellInspect(store, registry, auth, resolved.kind === "cell" ? resolved.cellId : target, scopeKey, opts);
 }

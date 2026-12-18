@@ -9,6 +9,7 @@ import {
   type Taint,
   createCapcliError,
 } from "@capcli/protocol";
+import { canonicalizeJcs, isJcsObject } from "@capcli/sdk";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types";
 
@@ -55,6 +56,11 @@ const parseOutcome = (v: string | undefined): JournalOutcome | undefined => {
 };
 
 const strOpt = (val: JcsValue | undefined): string | undefined => (typeof val === "string" && val.length > 0 ? val : undefined);
+
+const posStrOpt = (val: JcsValue | undefined): string | undefined => {
+  if (typeof val === "string") return val.length > 0 ? val : undefined;
+  return isJcsObject(val) ? canonicalizeJcs(val) : undefined;
+};
 
 function boolOpt(val: JcsValue | undefined): boolean | undefined {
   if (typeof val === "boolean") return val;
@@ -185,7 +191,7 @@ function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOpti
     mime: strOpt(a["mime"]),
     dropPoison: boolOpt(a["drop_poison"]),
     resolution: parseResolution(strOpt(a["resolution"])),
-    payload: strOpt(a["payload"]),
+    payload: posStrOpt(a["payload"]),
   };
 }
 
@@ -194,7 +200,7 @@ export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: Tra
   const posKeys = CLI_COMMAND_SPECS.find((c) => c.verb === verb)?.positionalKeys ?? [];
   const positional: string[] = [];
   for (const key of posKeys) {
-    const v = strOpt(a[key]);
+    const v = posStrOpt(a[key]);
     if (v !== undefined) positional.push(v);
   }
   return { verb, positional, options: buildOptionsFromInput(input) };

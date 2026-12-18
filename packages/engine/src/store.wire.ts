@@ -78,9 +78,12 @@ export function repairQuarantinedCell(
   dropPoison: boolean,
 ): CellRepairResult {
   const parsed = parseCellRef(cellTarget);
-  if (parsed.partitionKey === undefined)
+  const partitionKey =
+    parsed.partitionKey ?? (readActiveRegistry(store)?.cells[parsed.cellId]?.concurrency === "singleton" ? "_singleton" : undefined);
+  if (partitionKey === undefined) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `repair target missing partition key ${cellTarget}`);
-  return repairQuarantinedCellAdapter(store, scopeKey, parsed.cellId, parsed.partitionKey, dropPoison);
+  }
+  return repairQuarantinedCellAdapter(store, scopeKey, parsed.cellId, partitionKey, dropPoison);
 }
 
 export function parseRegistryJson(rawJson: string): RegistryJson {

@@ -5,11 +5,13 @@ import type {
   FixtureDryRunResult,
   InspectCellResult,
   InspectCorrResult,
+  InspectHandleEntry,
   InspectResourceResult,
   InspectSessionResult,
   InspectTurnResult,
   SurfacePresentation,
   VerbResult,
+  VerifyPresentation,
 } from "@capcli/surface";
 
 function truncateToWidth(text: string, maxCols: number, measureWidth: (text: string) => number): string {
@@ -70,6 +72,13 @@ export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number)
   return out.join("\n");
 }
 
+function formatInspectHandleLine(h: InspectHandleEntry, transitionsApplicable: boolean, w: (s: string) => number): string {
+  const tr = transitionsApplicable ? h.transitions.map((t) => `${t.from}→${t.to}[${t.observed}]`).join(" ") || "none" : "-";
+  const covTag = h.covered ? "[covered]" : `[missing: ${h.missing_right ?? "right"}]`;
+  const cleanTag = h.require_clean ? "" : " [taint any]";
+  return line(`  ${h.msg}  ${tr}  ${covTag}${cleanTag}`, w);
+}
+
 export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) => number): string {
   const out: string[] = [
     line(`${cell.id} v${cell.schema_ver}  ${cell.doc}`, w),
@@ -79,15 +88,8 @@ export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) =>
     ),
   ];
   if (!cell.transitions_applicable) out.push(line("transitions: not applicable", w));
-  else {
-    out.push(line("handles:  declared / observed", w));
-    for (const h of cell.handles) {
-      const tr = h.transitions.map((t) => `${t.from}→${t.to}[${t.observed}]`).join(" ") || "none";
-      const covTag = h.covered ? "[covered]" : `[missing: ${h.missing_right ?? "right"}]`;
-      const cleanTag = h.require_clean ? "" : " [taint any]";
-      out.push(line(`  ${h.msg}  ${tr}  ${covTag}${cleanTag}`, w));
-    }
-  }
+  out.push(line("handles:  declared / observed", w));
+  for (const h of cell.handles) out.push(formatInspectHandleLine(h, cell.transitions_applicable, w));
   if (cell.subscribes.length > 0) out.push(line(`subscribes: ${cell.subscribes.join(", ")}`, w));
   if (cell.fixtures.length > 0) out.push(line(`fixtures (invocable): ${cell.fixtures.map((f) => f.name).join(", ")}`, w));
   out.push(line(`health: rows=${cell.live.rows} quarantined=${cell.live.quarantined} dlq=${cell.live.dlq}`, w));
@@ -104,7 +106,10 @@ export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) =>
     line(`outcome: ${turn.outcome}${turn.error_code !== null ? `  ${turn.error_code}` : ""}`, w),
     line(`signal:  ${turn.target}  (${turn.signal_id})`, w),
     line(`permit:  ${turn.permit_id}  scope=${turn.scope_key}  budget_spent=${turn.budget_spent}`, w),
+    ...(turn.required_right !== undefined ? [line(`  required: ${turn.required_right}`, w)] : []),
+    ...(turn.held_rights !== undefined ? [line(`  held:     ${turn.held_rights.length > 0 ? turn.held_rights.join(",") : "—"}`, w)] : []),
     ...(turn.pre_state_json !== null ? [line(`pre_state: ${turn.pre_state_json}`, w)] : []),
+    ...(turn.state_diff_json !== null ? [line(`state_diff: ${turn.state_diff_json}`, w)] : []),
     line(`remedy:  ${turn.remedy}`, w),
     line(`> next: ${turn.next_command}`, w),
   ].join("\n");
@@ -149,7 +154,11 @@ export function formatDriftCore(entries: readonly DriftEntry[], w: (s: string) =
   ].join("\n");
 }
 
-export function formatDryRunCore(res: SimulateTurnResult | FixtureDryRunResult, w: (s: string) => number): string {
+export function formatDryRunCore(
+  res: SimulateTurnResult | FixtureDryRunResult,
+  w: (s: string) => number,
+  nextCommand = "capcli status --caps",
+): string {
   const out = [
     line(`pre-state: ${res.pre_status ?? "none"} (${res.pre_state_source}) → next: ${res.next_status ?? "unchanged"}`, w),
     line(`effects: [${res.effects.map((e) => e.kind).join(", ")}]`, w),
@@ -166,11 +175,22 @@ export function formatDryRunCore(res: SimulateTurnResult | FixtureDryRunResult, 
   }
   if (res.would_deny.length > 0) out.push(line(`would_deny: ${res.would_deny.join(", ")}`, w));
   out.push(line("state_modified: false", w));
-  out.push(line("> next: capcli status --caps", w));
+  out.push(line(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
-function formatPresentationCore(p: SurfacePresentation, w: (s: string) => number): string {
+export function formatVerifyCore(v: VerifyPresentation, w: (s: string) => number, nextCommand = "capcli apply"): string {
+  const out = [line(`verify  bundle=${v.bundle_sha256.slice(0, 12)}`, w)];
+  for (const [idx, st] of v.stages.entries()) {
+    const branch = idx === v.stages.length - 1 ? "└─" : "├─";
+    out.push(line(`${branch} ${st.stage}  ${st.ok ? "ok" : "fail"}  (${st.duration_ms}ms)`, w));
+  }
+  if (v.inferred_rights !== undefined) out.push(line(`inferred_rights: ${JSON.stringify(v.inferred_rights)}`, w));
+  out.push(line(`> next: ${nextCommand}`, w));
+  return out.join("\n");
+}
+
+function formatPresentationCore(p: SurfacePresentation, w: (s: string) => number, nextCommand: string): string {
   switch (p.kind) {
     case "caps":
       return formatCapsResultCore(p.value, w);
@@ -187,10 +207,14 @@ function formatPresentationCore(p: SurfacePresentation, w: (s: string) => number
     case "inspect_resource":
       return formatInspectResourceCore(p.value, w);
     case "dry_run":
-      return formatDryRunCore(p.value, w);
+      return formatDryRunCore(p.value, w, nextCommand);
+    case "verify":
+      return formatVerifyCore(p.value, w, nextCommand);
   }
 }
 
 export function formatSurfaceResultCore(result: VerbResult, isTty: boolean, w: (s: string) => number): string {
-  return result.presentation !== undefined ? formatPresentationCore(result.presentation, w) : formatControlResultCore(result, isTty, w);
+  return result.presentation !== undefined
+    ? formatPresentationCore(result.presentation, w, result.nextCommand)
+    : formatControlResultCore(result, isTty, w);
 }

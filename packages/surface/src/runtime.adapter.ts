@@ -76,3 +76,7 @@ export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () =
     process.off("SIGTERM", handler);
   };
 }
+
+export function scheduleAfterReplyAdapter(fn: () => void, delayMs = 10): void {
+  setTimeout(fn, delayMs);
+}

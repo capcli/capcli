@@ -27,9 +27,13 @@ import { readActiveRegistry, readInstanceConfig } from "./store.wire";
 
 function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, auditPayload: JcsValue): AdmissionEmitResult {
   assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
+  const config = readInstanceConfig(store);
+  if (config.topology_mode === "sharded" && input.scopeKey === "*") {
+    throw createCapcliError("E_SCOPE_DENIED", "wildcard scope_key disabled in sharded mode", "caller");
+  }
   const parsed = parseSignalTarget(input.target);
   const rawAdm = readAdmissionRowsAdapter(store, parsed.cellId, parsed.partitionKey ?? "", input.scopeKey, input.permitId, input.corrId);
-  const adm = buildAdmissionContextCore(readInstanceConfig(store).env, input.target, input.payload, readActiveRegistry(store), rawAdm);
+  const adm = buildAdmissionContextCore(config.env, input.target, input.payload, readActiveRegistry(store), rawAdm);
   const requireClean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
   if (!canSatisfyTaintCore(input.taint, requireClean)) {
     throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${adm.resolvedTarget}`, "caller");

@@ -13,6 +13,7 @@ import {
   registerShutdownHook,
   resolveDaemonBindSocket,
   resolveSessionId,
+  resolveWorkspaceMirror,
   runUpDaemon,
 } from "@capcli/surface";
 import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
@@ -24,6 +25,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
   const store = openEngineStore(ctx.storePath);
   const env = assertEnvMatch(store, opts.env);
   const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);
+  const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
   const renderText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
   const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
   const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
@@ -34,7 +36,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
         env,
         workspaceDir: ctx.workspaceDir,
         stateDir: ctx.stateDir,
-        mirrorUri: opts.mirror,
+        mirrorUri,
         webhookAddr: opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
         rpcAddr: opts.rpcAddr,
         recovery: opts.recovery,
@@ -64,7 +66,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
     }
     return { verb: "up", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
   } finally {
-    if (opts.mirror === undefined || opts.recovery) store.close();
+    if (mirrorUri === undefined || opts.recovery) store.close();
   }
 }
 
@@ -77,7 +79,8 @@ async function routeRemoteLifecycleVerb(
   if (parsed.verb === "init") return runInitVerb(ctx, opts, parsed.positional);
   if (parsed.verb === "down") {
     if (ctx.endpoint === undefined) throw createCapcliError("E_IO_UPSTREAM", "daemon is not running");
-    const remote = await invokeRpcControlVerb(ctx.endpoint, "down", { mirror: opts.mirror ?? null }, permitToken);
+    const mirror = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+    const remote = await invokeRpcControlVerb(ctx.endpoint, "down", { mirror: mirror ?? null }, permitToken);
     return { verb: "down", stateModified: remote.state_modified, data: { stopped: true }, nextCommand: "capcli up" };
   }
   if (parsed.verb === "up" || parsed.verb === "mcp" || parsed.verb === "query" || parsed.verb === "inspect") {
