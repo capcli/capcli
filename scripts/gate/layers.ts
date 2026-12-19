@@ -16,26 +16,28 @@ function pushLayerIssue(file: string, rule: string, message: string, issues: Gat
   issues.push({ file, line: 1, col: 1, rule, message });
 }
 
+const ALLOWED_ROLE_IMPORTS: Record<SrcRole, readonly SrcRole[]> = {
+  types: ["types"],
+  core: ["types", "core"],
+  adapter: ["types"],
+  wire: ["types", "core", "adapter", "wire"],
+  index: ["types", "wire"],
+};
+
+const ROLE_RULE_MAP: Record<SrcRole, string> = {
+  types: "layer-boundary",
+  core: "core-isolation",
+  adapter: "adapter-isolation",
+  wire: "layer-boundary",
+  index: "layer-boundary",
+};
+
 function validatePair(fromFile: string, role: SrcRole, target: string, targetRole: SrcRole, issues: GateIssue[]): void {
-  switch (role) {
-    case "types":
-      if (targetRole !== "types") pushLayerIssue(fromFile, "layer-boundary", `*.types.ts cannot import '${target}'`, issues);
-      return;
-    case "core":
-      if (targetRole !== "types")
-        pushLayerIssue(fromFile, "core-isolation", `*.core.ts cannot import '${target}' (only *.types.ts allowed)`, issues);
-      return;
-    case "adapter":
-      if (targetRole !== "types")
-        pushLayerIssue(fromFile, "adapter-isolation", `*.adapter.ts cannot import '${target}' (only *.types.ts allowed)`, issues);
-      return;
-    case "wire":
-      if (targetRole === "index") pushLayerIssue(fromFile, "layer-boundary", `*.wire.ts cannot import '${target}'`, issues);
-      return;
-    case "index":
-      if (targetRole === "core" || targetRole === "adapter")
-        pushLayerIssue(fromFile, "layer-boundary", `src/index.ts cannot import '${target}' directly; expose via *.wire.ts`, issues);
-  }
+  const allowed = ALLOWED_ROLE_IMPORTS[role];
+  if (allowed.includes(targetRole)) return;
+  const label = role === "index" ? "src/index.ts" : `*.${role}.ts`;
+  const allowedText = allowed.map((r) => `*.${r}.ts`).join(", ");
+  pushLayerIssue(fromFile, ROLE_RULE_MAP[role], `${label} cannot import '${target}' (allowed: ${allowedText})`, issues);
 }
 
 function checkRoleEdges(relPath: string, role: SrcRole, targets: ReadonlySet<string> | undefined, issues: GateIssue[]): void {

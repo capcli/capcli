@@ -95,7 +95,8 @@ function isTypeOnlyDecl(
 ): boolean {
   if (clauseOrDecl === undefined) return false;
   if (clauseOrDecl.isTypeOnly) return true;
-  return named?.elements.every((el) => el.isTypeOnly) ?? false;
+  if (ts.isImportClause(clauseOrDecl) && clauseOrDecl.name !== undefined) return false;
+  return named !== undefined && named.elements.length > 0 && named.elements.every((el) => el.isTypeOnly);
 }
 
 function validateLocalImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: string, typeOnly: boolean): void {
