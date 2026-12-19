@@ -4,11 +4,10 @@ import {
   CapcliDomainError,
   type EngineStoreHandle,
   FROZEN_LIMITS,
-  type JcsValue,
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { canonicalizeJcs, deriveTurnUuid } from "@capcli/sdk";
+import { canonicalizeJcs, assertStrictJcs, deriveTurnUuid } from "@capcli/sdk";
 import {
   assertAdmissionQueueSpaceCore,
   assertAdmissionTurnCeilingCore,
@@ -17,55 +16,72 @@ import {
   deriveRequiredRightCore,
 } from "./dispatch.core";
 import { evaluateAdmissionFenceCore } from "./fence.core";
-import { nowMsAdapter, readFreeDiskPctAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
-import { assertNoVaultLeakCore, redactSecretsCore } from "./privacy.core";
-import { insertAdmittedSignalAdapter, insertDeniedJournalAdapter, readAdmissionRowsAdapter } from "./sqlite-ops.adapter";
+import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core";
+import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
+import { nowMsAdapter } from "./runtime.adapter";
+import { inImmediateTxn } from "./sqlite-pool.adapter";
+import { insertAdmittedSignalInTxn, insertDeniedJournalAdapter, readAdmissionRowsInTxn } from "./sqlite-signals.adapter";
+import { resolveVaultSecretsAdapter } from "./vault.adapter";
 import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core";
-import { readActiveRegistry, readInstanceConfig } from "./store.wire";
+import { readInstanceConfig } from "./store.wire";
+import { parseRegistryJsonCore } from "./registry.core";
 
-function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, auditPayload: JcsValue): AdmissionEmitResult {
+function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, auditPayloadJson: string, now: number): AdmissionEmitResult {
   assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
   const config = readInstanceConfig(store);
   if (config.topology_mode === "sharded" && input.scopeKey === "*") {
     throw createCapcliError("E_SCOPE_DENIED", "wildcard scope_key disabled in sharded mode", "caller");
   }
   const parsed = parseSignalTarget(input.target);
-  const rawAdm = readAdmissionRowsAdapter(
-    store,
-    parsed.kind === "cell" ? parsed.cellId : "",
-    parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "",
-    input.scopeKey,
-    input.permitId,
-    input.corrId,
-  );
-  const adm = buildAdmissionContextCore(config.env, input.target, input.payload, readActiveRegistry(store), rawAdm);
-  const requireClean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
-  if (!canSatisfyTaintCore(input.taint, requireClean)) {
-    throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${adm.resolvedTarget}`, "caller");
-  }
-  narrowScopeKeyCore(adm.permitScopeKey, input.scopeKey);
-  if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) {
-    throw createCapcliError("E_PERMISSION_DENIED", `missing right for target ${adm.resolvedTarget}`, "caller");
-  }
-  const schemaErrors = validateSchemaNodeCore(input.schema, input.payload);
-  if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
-  assertAdmissionQueueSpaceCore(adm.queueFull);
-  assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
-  evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
-  if (adm.vaultRefs.length > 0) {
-    const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
-    assertNoVaultLeakCore(canonicalizeJcs(auditPayload), Object.values(resolveVaultSecretsAdapter(adm.vaultRefs, stateDir)));
-  }
-  const idempotencyKey = input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0);
-  return insertAdmittedSignalAdapter(store, input, adm.resolvedTarget, auditPayload, idempotencyKey);
+  const cellType = parsed.kind === "cell" ? parsed.cellId : "";
+  const partitionKey = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
+  // Reads + checks + insert + write_seq bump all happen in ONE IMMEDIATE txn (TOCTOU-safe).
+  return inImmediateTxn(store, (db) => {
+    const rawAdm = readAdmissionRowsInTxn(db, cellType, partitionKey, input.scopeKey, input.permitId, input.corrId);
+    const reg = rawAdm.registryJson !== null ? parseRegistryJsonCore(rawAdm.registryJson) : null;
+    const adm = buildAdmissionContextCore(config.env, input.target, input.payload, reg, rawAdm);
+    const requireClean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
+    if (!canSatisfyTaintCore(input.taint, requireClean)) {
+      throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${adm.resolvedTarget}`, "caller");
+    }
+    narrowScopeKeyCore(adm.permitScopeKey, input.scopeKey);
+    if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) {
+      throw createCapcliError("E_PERMISSION_DENIED", `missing right for target ${adm.resolvedTarget}`, "caller");
+    }
+    const schemaErrors = validateSchemaNodeCore(input.schema, input.payload);
+    if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
+    assertAdmissionQueueSpaceCore(adm.queueFull);
+    assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
+    evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
+    if (adm.vaultRefs.length > 0) {
+      const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
+      assertNoVaultLeakCore(auditPayloadJson, Object.values(resolveVaultSecretsAdapter(adm.vaultRefs, stateDir)));
+    }
+    const idempotencyKey = input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0);
+    const schemaVer = cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1;
+    return insertAdmittedSignalInTxn(db, {
+      signalId: input.signalId,
+      permitId: input.permitId,
+      scopeKey: input.scopeKey,
+      corrId: input.corrId ?? input.signalId,
+      resolvedTarget: adm.resolvedTarget,
+      auditPayloadJson,
+      idempotencyKey,
+      priority: input.priority ?? "WORK",
+      schemaVer,
+      preconditionJson: input.precondition !== undefined ? canonicalizeJcs(assertStrictJcs(input.precondition)) : null,
+      taint: input.taint,
+      auditMetaJson: input.auditMetaJson ?? null,
+    }, now);
+  });
 }
 
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
-  const auditPayload = redactSecretsCore(input.payload, input.schema);
+  const auditPayload = redactSecrets(input.payload, input.schema);
   try {
-    return admitSignalInner(store, input, auditPayload);
+    return admitSignalInner(store, input, canonicalizeJcs(auditPayload), nowMsAdapter());
   } catch (err) {
     if (err instanceof CapcliDomainError) {
       const denied = buildDeniedJournalCore(

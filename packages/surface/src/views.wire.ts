@@ -1,17 +1,15 @@
 import {
-  authenticatePermit,
   buildViewDefinition,
   detectStoreIsolation,
   executeViewQuery,
   hydrateBundleArtifacts,
   narrowScopeKey,
   readActiveBundle,
-  readAttentionSnapshot,
-  readLastJournalRow,
+  readAttentionSnapshotAdapter,
+  readLastJournalRowAdapter,
 } from "@capcli/engine";
 import { listPendingApplies } from "@capcli/governance";
 import {
-  type AuthenticatedPermit,
   type EngineStoreHandle,
   type JcsObject,
   type RegistryViewEntry,
@@ -19,6 +17,7 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { assertSafeId, encodeUtf8 } from "@dyffr/contracts";
+import { resolveRequestPermit } from "./auth.wire";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
 import { fileExistsAdapter, readOptionalTextFileAdapter } from "./fs.adapter";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
@@ -28,16 +27,20 @@ import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.t
 
 const WATCH_INTERVAL_MS = 1_000;
 const MAX_VIEW_SQL_CACHE = 256;
-const viewSqlCache = new Map<string, string>();
+const viewSqlCacheByStore = new WeakMap<EngineStoreHandle, Map<string, string>>();
 
-export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
-  if (ctx.preAuth !== undefined) return ctx.preAuth;
-  return authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
+function viewSqlCacheFor(store: EngineStoreHandle): Map<string, string> {
+  const existing = viewSqlCacheByStore.get(store);
+  if (existing !== undefined) return existing;
+  const fresh = new Map<string, string>();
+  viewSqlCacheByStore.set(store, fresh);
+  return fresh;
 }
 
 function resolveViewSql(store: EngineStoreHandle, stateDir: string, safeId: string, activeBundleSha: string | null): string | null {
   if (activeBundleSha !== null) {
     const cacheKey = `${stateDir}\0${activeBundleSha}\0${safeId}`;
+    const viewSqlCache = viewSqlCacheFor(store);
     const hit = viewSqlCache.get(cacheKey);
     if (hit !== undefined) return hit;
     const bundleDir = `${stateDir}/public/bundles/${activeBundleSha}`;
@@ -48,6 +51,9 @@ function resolveViewSql(store: EngineStoreHandle, stateDir: string, safeId: stri
       overrideSql = readOptionalTextFileAdapter(sqlPath);
     }
     if (overrideSql !== null && overrideSql.length > 0) {
+      if (isDefaultViewIdCore(safeId)) {
+        throw createCapcliError("E_CONTRACT_VIOLATION", `workspace view ${safeId}.sql shadows built-in default view`);
+      }
       if (viewSqlCache.size >= MAX_VIEW_SQL_CACHE) {
         const oldest = viewSqlCache.keys().next().value;
         if (oldest !== undefined) viewSqlCache.delete(oldest);
@@ -97,10 +103,10 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
     return runDriftProjection(store, ctx.stateDir, auth);
   }
   const { meta } = readActiveBundle(store);
-  const snapshot = readAttentionSnapshot(store, scopeKey);
+  const snapshot = readAttentionSnapshotAdapter(store, scopeKey);
   const pending = auth.scope_key === "*" ? listPendingApplies(store, "pending") : [];
   const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
-  const lastRow = opts.receipt === true ? readLastJournalRow(store, scopeKey) : null;
+  const lastRow = opts.receipt === true ? readLastJournalRowAdapter(store, scopeKey) : null;
   const nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli status --caps";
   const buildView = () => ({
     principal: auth.principal,

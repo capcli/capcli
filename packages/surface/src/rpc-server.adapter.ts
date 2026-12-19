@@ -1,5 +1,8 @@
 import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
+import { extractErrCode } from "@capcli/protocol";
+import { parseBindAddrCore } from "@capcli/protocol";
+import { readCappedStreamAdapter } from "@capcli/engine";
 import { FROZEN_LIMITS, concatBytes, createCapcliError } from "@capcli/protocol";
 import type { RpcServerHandle } from "./surface.types";
 
@@ -22,8 +25,7 @@ const SHUTDOWN_DRAIN_MS = 5_000;
 const EMPTY = new Uint8Array();
 const encoder = new TextEncoder();
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-const errCode = (err: unknown): string | undefined =>
-  err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : undefined;
+const errCode = (err: Error | null): string | undefined => (err !== null ? extractErrCode(err) : undefined);
 
 const createRpcGate = (max: number) => {
   let active = 0;
@@ -88,43 +90,19 @@ const failAndClose = (
   writeFramed(socket, state, formatLineError(msg, code, retryable));
 };
 
-const parseHttpBind = (addr: string): { readonly hostname: string; readonly port: number; readonly path: string } => {
-  const url = new URL(addr.includes("://") ? addr : addr.startsWith(":") ? `http://127.0.0.1${addr}` : `http://${addr}`);
-  if (url.protocol !== "http:")
-    throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported rpc protocol ${url.protocol}; terminate TLS externally`, "caller");
-  const port = Number(url.port);
-  if (!Number.isInteger(port) || port < 0 || port > 65_535)
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid rpc port in ${addr}`, "caller");
-  const hostname = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
-  return { hostname, port, path: url.pathname || "/" };
-};
-
 const readBoundedBody = async (req: Request, maxBytes: number): Promise<string> => {
-  const cl = Number(req.headers.get("content-length"));
-  if (Number.isFinite(cl) && cl > maxBytes) throw new RangeError("rpc request exceeds 16MB");
-  if (req.body === null) return "";
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  for (let total = 0; ; ) {
-    const { done, value } = await reader.read();
-    if (done) return utf8.decode(concatBytes(chunks));
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel();
-      throw new RangeError("rpc request exceeds 16MB");
-    }
-    chunks.push(value);
-  }
+  const body = await readCappedStreamAdapter(req.body, maxBytes, "rpc body");
+  return utf8.decode(body);
 };
 
 const jsonResp = (body: string, status = 200): Response => new Response(body, { status, headers: { "content-type": "application/json" } });
 
 export function startRpcHttpServerAdapter(
   addr: string,
-  onLine: (line: string, peerUid?: number) => Promise<string>,
+  onLine: (line: string) => Promise<string>,
   formatLineError: LineErrorFormatter,
 ): Promise<RpcServerHandle> {
-  const { hostname, port, path } = parseHttpBind(addr);
+  const { hostname, port, path } = parseBindAddrCore(addr, { allowZeroPort: true });
   const gate = createRpcGate(MAX_CONCURRENT_RPCS);
   const active = new Set<Promise<void>>();
   const server = Bun.serve({
@@ -152,7 +130,7 @@ export function startRpcHttpServerAdapter(
       } catch (err) {
         if (err instanceof RangeError) return jsonResp(formatLineError(err.message, "E_EGRESS_OVERFLOW"), 413);
         if (err instanceof TypeError) return jsonResp(formatLineError("invalid UTF-8 rpc body"), 400);
-        return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 200);
+        return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 500);
       } finally {
         release();
         active.delete(task);
@@ -171,16 +149,11 @@ export function startRpcHttpServerAdapter(
   });
 }
 
-// Bun.listen does not expose Unix socket fd/SO_PEERCRED; unix auth relies on 0o600 socket ACL + bearer token.
-function readUnixPeerUidAdapter(_socket: object): number | undefined {
-  return undefined;
-}
-
 async function assertSocketUnbound(rawPath: string): Promise<void> {
   try {
     if (!lstatSync(rawPath).isSocket()) throw createCapcliError("E_IO_UPSTREAM", `refusing non-socket rpc path: ${rawPath}`, "engine");
   } catch (err) {
-    if (errCode(err) === "ENOENT") return;
+    if (errCode(err instanceof Error ? err : null) === "ENOENT") return;
     throw err;
   }
   try {
@@ -188,13 +161,13 @@ async function assertSocketUnbound(rawPath: string): Promise<void> {
     sock.end();
     throw createCapcliError("E_IO_UPSTREAM", `rpc socket already bound by live daemon: ${rawPath}`);
   } catch (err) {
-    const c = errCode(err);
+    const c = errCode(err instanceof Error ? err : null);
     if (c !== "ECONNREFUSED" && c !== "ENOENT") throw err;
   }
   try {
     unlinkSync(rawPath);
   } catch (err) {
-    if (errCode(err) !== "ENOENT") throw err;
+    if (errCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
   }
 }
 
@@ -267,7 +240,7 @@ function enqueueLines(
 
 export async function startRpcSocketServerAdapter(
   socketPath: string,
-  onLine: (line: string, peerUid?: number) => Promise<string>,
+  onLine: (line: string) => Promise<string>,
   formatLineError: LineErrorFormatter,
 ): Promise<RpcServerHandle> {
   const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
@@ -279,7 +252,6 @@ export async function startRpcSocketServerAdapter(
   const stateMap = new WeakMap<object, SocketState>();
   const active = new Set<Promise<void>>();
   const gate = createRpcGate(MAX_CONCURRENT_RPCS);
-  const prevUmask = process.umask(0o177);
   let listener: ReturnType<typeof Bun.listen>;
   try {
     listener = Bun.listen({
@@ -304,8 +276,7 @@ export async function startRpcSocketServerAdapter(
             failAndClose(sock, st, formatLineError, extracted.error, extracted.code, extracted.code === "E_IO_RATE_LIMIT");
             return;
           }
-          const peerUid = readUnixPeerUidAdapter(sock);
-          enqueueLines(sock, st, extracted.lines, gate, active, (line) => onLine(line, peerUid), formatLineError);
+          enqueueLines(sock, st, extracted.lines, gate, active, onLine, formatLineError);
         },
         drain(sock) {
           const st = stateMap.get(sock);
@@ -323,7 +294,7 @@ export async function startRpcSocketServerAdapter(
       },
     });
   } finally {
-    process.umask(prevUmask);
+    // unix socket dir is 0o700-created; no umask flip needed
   }
   return {
     endpoint: rawPath,

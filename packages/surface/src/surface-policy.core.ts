@@ -4,20 +4,19 @@ import {
   type CapcliVerb,
   type CliFlagSpec,
   FROZEN_LIMITS,
-  type JcsObject,
-  type JcsValue,
   type Principal,
   TOKEN_CAGE,
   createCapcliError,
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
+import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { readEnvVarAdapter } from "./runtime.adapter";
 import {
   type AxisFlags,
   type JsonObject,
   type JsonSchemaObject,
   type JsonSchemaProperty,
   type TransportCommandSpec,
-  parseDurationMs,
 } from "@dyffr/contracts";
 import type { InspectTargetResolution } from "./projection.types";
 import type { VerbCommandOptions } from "./surface.types";
@@ -103,14 +102,15 @@ export function resolveSessionIdCore(
   return candidate;
 }
 
+const DURATION_UNIT_MS: Readonly<Record<string, number>> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
 export function parseWithinDurationMsCore(raw: string): number {
-  const value = parseDurationMs(raw);
-  if (value !== null && Number.isFinite(value) && value > 0) return value;
-  const match = /^(\d+)(h|d)$/.exec(raw);
+  const match = /^(\d+)(ms|s|m|h|d)$/.exec(raw);
   if (match === null) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --within duration ${raw}; expected <N>(ms|s|m|h|d)`);
-  const value2 = Number(match[1]) * (match[2] === "d" ? 86_400_000 : 3_600_000);
-  if (!Number.isFinite(value2) || value2 <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --within duration ${raw}`);
-  return value2;
+  const unitMs = DURATION_UNIT_MS[match[2] ?? ""] ?? 0;
+  const value = Number(match[1]) * unitMs;
+  if (!Number.isFinite(value) || value <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --within duration ${raw}`);
+  return value;
 }
 
 export function normalizeTurnsLimitCore(raw: number | undefined): number {
@@ -158,15 +158,18 @@ export function assertInspectFlagApplicabilityCore(
   if (sync !== undefined) assertSyncFlagsAllowedCore("inspect", { turns: Boolean(opts.turns) }, sync, kind);
 }
 
-export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined): JcsValue {
-  if (pickPath === undefined || pickPath.length === 0) return data;
-  let cur: JcsValue = data;
-  for (const seg of pickPath.split(".")) {
-    if (Array.isArray(cur) && /^\d+$/.test(seg)) cur = cur[Number(seg)] ?? null;
-    else if (isJcsObject(cur)) cur = Object.hasOwn(cur, seg) ? (cur[seg] ?? null) : null;
-    else return null;
-  }
-  return cur;
+export { pickJsonFieldCore } from "./jcs-payload.core";
+
+export function resolveWorkspaceMirrorCore(workspaceDir: string, explicitMirror?: string): string | undefined {
+  return resolveMirrorUriCore(
+    explicitMirror,
+    readEnvVarAdapter("CAPCLI_MIRROR"),
+    readOptionalRootConfigAdapter(workspaceDir),
+  );
+}
+
+function readOptionalRootConfigAdapter(workspaceDir: string): string | null {
+  return readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`);
 }
 
 function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {

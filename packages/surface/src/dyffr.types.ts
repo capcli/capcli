@@ -49,6 +49,8 @@ export interface CachedBaselineRecord {
   readonly bundleSha: string;
 }
 
+export type BaselineRowMeta = Omit<CachedBaselineRecord, "entities">;
+
 export interface SyncScopeMeta {
   readonly viewId: string;
   readonly registryView: RegistryViewEntry;
@@ -63,7 +65,6 @@ export interface CapcliTransportDeps {
   readonly stateDir: string;
   readonly endpoint?: string | undefined;
   readonly permitToken: string | undefined;
-  readonly peerUid?: number | undefined;
   readonly hostUid?: number | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly isTty: boolean;

@@ -33,7 +33,6 @@ export interface CellLimits {
 
 export interface PrefetchBindingSpec {
   readonly view_id: string;
-  readonly bind_expr?: string | undefined;
 }
 
 export interface CellMessageManifest {

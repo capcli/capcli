@@ -1,4 +1,4 @@
-import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/engine";
+import { authorizeRight, readActiveBundle } from "@capcli/engine";
 import {
   applyBundleCutover,
   loadStagedBundle,
@@ -12,7 +12,6 @@ import {
   EXIT_CODES,
   type EngineStoreHandle,
   FROZEN_LIMITS,
-  type RegistryJson,
   type SourceArchive,
   type StagedBundleArtifact,
   TOKEN_CAGE,
@@ -26,23 +25,24 @@ import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { projectCaps } from "./caps-projection.core";
 import {
-  encodeBase64Adapter,
+  encodeBase64BytesAdapter,
   fileExistsAdapter,
   readExportedBundleDirAdapter,
   readLatestBundleDirAdapter,
   readOptionalTextFileAdapter,
   writeTextFileAdapter,
 } from "./fs.adapter";
+import { parseRegistryWireJsonCore } from "./registry-wire.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { resolveRequestPermit } from "./views.wire";
+import { resolveRequestPermit } from "./auth.wire";
 
-export function generateSkillMd(registry: RegistryJson | null): string {
-  return renderSkillMdCore(registry);
+export function generateSkillMd(): string {
+  return renderSkillMdCore();
 }
 
 export function verifySurfaceConformance(workspaceDir: string, report: VerifyReport, actualSkillMd?: string): readonly string[] {
-  const expected = renderSkillMdCore(report.registry);
+  const expected = renderSkillMdCore();
   const lineCount = expected.trimEnd().split("\n").length;
   if (lineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
     throw createCapcliError(
@@ -63,16 +63,7 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
   const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
   const caps = projectCaps(report.registry, rootPermit, [], {}, [], { attentionOnly: false }, authorizeRight);
-  if (encodeUtf8(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("status --caps exceeds envelope max bytes");
-  for (const [cellId, cell] of Object.entries(report.registry.cells)) {
-    if (cell.doc.trim().length === 0) drift.push(`cell ${cellId} missing .doc()`);
-    if (cell.summary !== undefined && (cell.summary.length === 0 || cell.summary.length > FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS)) {
-      drift.push(`cell ${cellId} .summary() must be 1..${FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS} chars`);
-    }
-    for (const fix of cell.fixtures) {
-      if (!Array.isArray(fix.expect_effects)) drift.push(`fixture ${cellId}.${fix.name} missing expect_effects`);
-    }
-  }
+  if (encodeUtf8(JSON.stringify(caps)).byteLength > TOKEN_CAGE.L2_CAPS_BYTES) drift.push("status --caps exceeds L2 caps byte cage");
   return drift;
 }
 
@@ -121,7 +112,7 @@ export async function runVerifyVerb(
     };
     if (remoteArchive !== undefined) {
       const safeOut = assertSafeRelativePath(opts.bundleOut);
-      clientFiles = Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Adapter(v)]));
+      clientFiles = Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64BytesAdapter(v)]));
     } else {
       writeBundleExportFiles(opts.bundleOut, exportFiles);
     }
@@ -206,7 +197,7 @@ export async function runApplyVerb(
   if (pending !== undefined) return pending;
   const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.remoteMode === true);
   const { bundle: activeBundle } = readActiveBundle(store);
-  const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
+  const prevRegistry = activeBundle !== null ? parseRegistryWireJsonCore(activeBundle.registry_json) : null;
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const res = await applyBundleCutover(store, stagedBundle, prevRegistry, {
     env: opts.env,
@@ -231,8 +222,8 @@ export async function runApplyVerb(
       `capcli apply --approve ${res.pending_id ?? ""}`,
     );
   }
-  if (res.outcome === "applied" && fileExistsAdapter(`${ctx.workspaceDir}/SKILL.md`)) {
-    writeTextFileAdapter(`${ctx.workspaceDir}/SKILL.md`, renderSkillMdCore(stagedBundle.registry));
+  if (res.outcome === "applied") {
+    writeTextFileAdapter(`${ctx.workspaceDir}/SKILL.md`, renderSkillMdCore());
   }
   return {
     verb: "apply",

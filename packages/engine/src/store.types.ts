@@ -1,4 +1,12 @@
-import type { CellStatus, JournalOutcome, Principal, SignalRecord, SignalStatus, Taint } from "@capcli/protocol";
+import type {
+  CellStatus,
+  JournalOutcome,
+  Principal,
+  SignalPriority,
+  SignalRecord,
+  SignalStatus,
+  Taint,
+} from "@capcli/protocol";
 
 export interface CellRow {
   readonly cell_type: string;
@@ -17,7 +25,8 @@ export interface CellRow {
 
 export type IoOutboxStatus = "pending" | "in_flight" | "done" | "ambiguous" | "failed";
 
-export interface SignalRow extends Omit<SignalRecord, "precondition"> {
+export interface SignalRow extends Omit<SignalRecord, "precondition" | "reply_to"> {
+  readonly target_cell: string | null;
   readonly precondition_json: string | null;
   readonly attempts: number;
   readonly leased_until: number | null;
@@ -25,18 +34,15 @@ export interface SignalRow extends Omit<SignalRecord, "precondition"> {
   readonly audit_meta_json: string | null;
 }
 
-export interface DedupKeyRow {
-  readonly cell_type: string;
-  readonly scope_key: string;
-  readonly partition_key: string;
-  readonly idempotency_key: string;
-  readonly signal_id: string;
-  readonly expires_at: number;
+export interface SignalInsert extends Omit<SignalRow, "attempts" | "leased_until"> {
+  readonly attempts?: number | undefined;
+  readonly leased_until?: number | null | undefined;
 }
 
 export interface IoOutboxRow {
   readonly id: string;
   readonly signal_id: string;
+  readonly permit_id: string;
   readonly resource_id: string;
   readonly op: string;
   readonly scope_key: string;
@@ -45,6 +51,14 @@ export interface IoOutboxRow {
   readonly idempotency_key: string;
   readonly deliver_at: number;
   readonly attempts: number;
+  readonly leased_until: number | null;
+  readonly http_status: number | null;
+  readonly error_code: string | null;
+  readonly created_at: number;
+  readonly status: IoOutboxStatus;
+}
+
+export interface IoOutboxInsert extends Omit<IoOutboxRow, "attempts" | "status" | "leased_until" | "http_status" | "error_code"> {
   readonly status: IoOutboxStatus;
 }
 
@@ -95,3 +109,7 @@ export interface JournalRow {
   readonly logs_json: string;
   readonly ingest_ts: number;
 }
+
+export type JournalInsert = Omit<JournalRow, "seq">;
+
+export const SIGNAL_PRIORITIES: readonly SignalPriority[] = ["CONTROL", "OPS", "WORK"];

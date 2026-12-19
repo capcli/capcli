@@ -123,7 +123,6 @@ export interface ReconcileIoInput {
 export interface WebhookIngressInput {
   readonly headers: Readonly<Record<string, string>>;
   readonly rawBody: string;
-  readonly sourceIp: string;
   readonly nowMs: number;
 }
 
@@ -247,4 +246,43 @@ export interface AttentionSnapshot {
   readonly dlq: number;
   readonly ambiguousIo: number;
   readonly awaitingApproval: number;
+}
+
+export interface ObservedTransition {
+  readonly msg: string;
+  readonly from_status: string | null;
+  readonly to_status: string;
+  readonly count: number;
+}
+
+export type IoOutboxStatus = "pending" | "in_flight" | "done" | "ambiguous" | "failed";
+
+export interface SafeRetireMetrics {
+  readonly queuedSignalsByCell: Readonly<Record<string, number>>;
+  readonly pendingIoByCell: Readonly<Record<string, number>>;
+}
+
+export interface CellStateUpgrade {
+  readonly cellType: string;
+  readonly scopeKey: string;
+  readonly partitionKey: string;
+  readonly expectedEpoch: number;
+  readonly toSchemaVer: number;
+  readonly nextJsonState: string;
+}
+
+export interface SignalPayloadUpgrade {
+  readonly signalId: string;
+  readonly toSchemaVer: number;
+  readonly nextPayloadRef: string;
+}
+
+export interface FullCutoverCommitInput {
+  readonly bundle: AppliedBundleInput;
+  readonly expectedBaseSha: string | null;
+  readonly cellUpgrades: readonly CellStateUpgrade[];
+  readonly signalUpgrades: readonly SignalPayloadUpgrade[];
+  readonly cellIndexes: Readonly<Record<string, readonly (string | readonly string[])[]>>;
+  readonly approvePendingId?: string | undefined;
+  readonly nowMs: number;
 }

@@ -11,7 +11,7 @@ import {
   isJsonObject,
   parseJsonValue,
 } from "@dyffr/contracts";
-import type { CachedBaselineRecord } from "./dyffr.types";
+import type { BaselineRowMeta } from "./dyffr.types";
 
 export function buildSyncCacheDdlCore(): string {
   return [
@@ -140,16 +140,10 @@ export function mergeKnownFieldsCore(
 }
 
 export function resolveBaselinePrefixHitCore(
-  rows: readonly {
-    readonly scope: string;
-    readonly stateDigest: string;
-    readonly cas: string;
-    readonly readEpoch: number;
-    readonly bundleSha: string;
-  }[],
+  rows: readonly BaselineRowMeta[],
   scopeOrPrefix: string,
   stateOrPrefix: string,
-): CachedBaselineRecord | null {
+): BaselineRowMeta | null {
   const scopeHit = findUniquePrefixHit([...new Set(rows.map((r) => r.scope))], scopeOrPrefix);
   if (scopeHit === "miss") return null;
   if (scopeHit === "ambiguous") throw createCapcliError("E_CONTRACT_VIOLATION", `ambiguous baseline scope prefix ${scopeOrPrefix}`);
@@ -166,7 +160,6 @@ export function resolveBaselinePrefixHitCore(
     scope: row.scope,
     stateDigest: row.stateDigest,
     cas: row.cas,
-    entities: [],
     readEpoch: row.readEpoch,
     bundleSha: row.bundleSha,
   };

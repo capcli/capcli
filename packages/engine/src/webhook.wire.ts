@@ -8,26 +8,45 @@ import {
   type WebhookIngressResult,
   type WebhookServerHandle,
 } from "@capcli/protocol";
+import {
+  decodeBase64Adapter,
+  decodeHexAdapter,
+  hmacSha256BytesAdapter,
+  hmacSha256HexAdapter,
+  timingSafeEqBufAdapter,
+  verifyEd25519Adapter,
+} from "./crypto.adapter";
 import { admitSignal } from "./admission.wire";
-import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, utf8ByteLengthAdapter } from "./fs-vault.adapter";
-import { startBunWebhookServerAdapter } from "./http.adapter";
-import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core";
-import { readPrometheusSnapshotAdapter } from "./sqlite-ops.adapter";
-import { readWebhookPermitAdapter } from "./sqlite-store.adapter";
 import { deriveStateDirFromDbPathCore } from "./store.core";
+import { readPrometheusSnapshotAdapter } from "./sqlite-queries.adapter";
+import { readWebhookPermitAdapter } from "./sqlite-governance.adapter";
+import { formatMetricsPrometheusCore } from "./metrics.core";
+import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core";
+import { newUuidAdapter, utf8ByteLengthAdapter } from "./runtime.adapter";
+import { startBunWebhookServerAdapter } from "./http.adapter";
+import { resolveVaultSecretsAdapter } from "./vault.adapter";
 import {
   assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
   extractWebhookFieldsCore,
-  formatMetricsPrometheusCore,
   formatWebhookTargetCore,
+  type WebhookCryptoDeps,
 } from "./webhook.core";
+
+const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
+  hmacSha256Hex: hmacSha256HexAdapter,
+  hmacSha256Bytes: hmacSha256BytesAdapter,
+  timingSafeEqBuf: timingSafeEqBufAdapter,
+  decodeBase64: decodeBase64Adapter,
+  decodeHex: decodeHexAdapter,
+  verifyEd25519: verifyEd25519Adapter,
+};
 
 function mapWebhookErrorStatus(err: unknown): 400 | 401 | 429 {
   if (!(err instanceof CapcliDomainError)) return 400;
-  if (err.diagnostic.code === "E_PERMIT_INVALID" || err.diagnostic.code === "E_PERMIT_REVOKED") return 401;
-  if (err.diagnostic.code === "E_QUEUE_FULL" || err.diagnostic.code === "E_THRASH_COOLDOWN" || err.diagnostic.code === "E_BUDGET_EXHAUSTED")
-    return 429;
+  const code = err.diagnostic.code;
+  if (code === "E_PERMIT_INVALID" || code === "E_PERMIT_REVOKED") return 401;
+  if (code === "E_QUEUE_FULL" || code === "E_THRASH_COOLDOWN" || code === "E_BUDGET_EXHAUSTED") return 429;
   return 400;
 }
 
@@ -52,6 +71,7 @@ export function handleWebhookIngress(
       secrets,
       resource.webhook.toleranceSeconds,
       input.nowMs,
+      WEBHOOK_CRYPTO,
     );
     const hook = resource.webhook;
     const extracted = extractWebhookFieldsCore(input.rawBody, hook.scopeKey, hook.scopeKeyFrom, hook.partitionKeyFrom, hook.payloadMap);
@@ -61,7 +81,7 @@ export function handleWebhookIngress(
       payload: extracted.payload,
       schema: targetSchema,
       permitId: permit.id,
-      signalId: newEngineUuidAdapter(),
+      signalId: newUuidAdapter(),
       taint: "untrusted",
       requireClean,
       scopeKey: validateWebhookScopeCore(extracted.scopeKey),
@@ -83,18 +103,21 @@ export function startWebhookServer(
   maxWebhookBytes: number = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
+  // vault.adapter resolveVaultSecretsAdapter keeps an mtime/TTL cache — no disk stat per POST.
   return startBunWebhookServerAdapter(
     addr,
     (resourceId, input) => {
       const found = byId.get(resourceId);
       if (found?.resource.webhook === undefined) return { httpStatus: 400 };
       try {
-        const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
+        const refs = Array.isArray(found.resource.webhook.vaultRef)
+          ? found.resource.webhook.vaultRef
+          : [found.resource.webhook.vaultRef];
         const secrets = Object.values(resolveVaultSecretsAdapter(refs, deriveStateDirFromDbPathCore(store.dbPath)));
         return handleWebhookIngress(
           store,
           found.resource,
-          { ...input, nowMs: nowMsAdapter() },
+          input,
           secrets,
           found.targetSchema,
           found.requireClean,

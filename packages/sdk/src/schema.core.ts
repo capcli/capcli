@@ -1,6 +1,6 @@
 import { type SchemaDef, type SchemaMeta, type SchemaNode, type SchemaPrimitiveKind, createCapcliError } from "@capcli/protocol";
-import type { SchemaNodeCarrier } from "./builder.phase.types";
-import type { SchemaCompositeArg } from "./builder.types";
+import type { SchemaNodeCarrier } from "./builder.phase.types.js";
+import type { SchemaCompositeArg } from "./builder.types.js";
 
 const ENTITY_ID_RE = /^[A-Za-z0-9_-]+$/;
 const PRIMITIVES = new Set<string>(["string", "int", "number", "boolean"]);

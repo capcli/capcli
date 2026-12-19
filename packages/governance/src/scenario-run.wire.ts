@@ -1,19 +1,20 @@
-import { Database } from "bun:sqlite";
 import {
   admitSignal,
-  asSqlRecord,
   buildViewDefinition,
+  claimPendingScenarioOutboxAdapter,
   executeViewQuery,
   grantPermit,
-  optSqlStr,
   reconcileAmbiguousIo,
-  reqSqlStr,
+  readCellJsonStateAdapter,
   runDispatchBatchSync,
+  settleScenarioOutboxItemAdapter,
+  withEngineDb,
 } from "@capcli/engine";
 import {
-  CapcliDomainError,
   type DiagnosticCode,
   type EngineStoreHandle,
+  CapcliDomainError,
+  getDotPath,
   type JcsObject,
   type JcsValue,
   type ScenarioDrainOptions,
@@ -27,9 +28,8 @@ import {
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
-import type { ExtractedBundleArtifacts } from "./verify.types";
+import type { ScenarioHarnessArtifacts } from "./verify.types";
 
 const MAX_DRAIN_CYCLES = 1_000;
 const failScenario: (msg: string) => never = (msg) => {
@@ -37,42 +37,22 @@ const failScenario: (msg: string) => never = (msg) => {
 };
 const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
 
+const dotGetStr = (obj: JcsValue, path: string): string | undefined => {
+  const hit = getDotPath(obj, path);
+  if (!hit.found) return undefined;
+  const v = hit.value;
+  return typeof v === "string" && v.length > 0 ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : undefined;
+};
+
 const dotGetRaw = (obj: JcsValue, path: string): JcsValue | undefined => {
-  let cur: JcsValue = obj;
-  for (const seg of path.replace(/^\$\./, "").split(".")) {
-    if (!isJcsObject(cur)) return undefined;
-    const next = cur[seg];
-    if (next === undefined) return undefined;
-    cur = next;
-  }
-  return cur;
+  const hit = getDotPath(obj, path);
+  return hit.found ? hit.value : undefined;
 };
-const dotGet = (obj: JcsValue, path: string): string | undefined => {
-  const cur = dotGetRaw(obj, path);
-  return typeof cur === "string" && cur.length > 0 ? cur : typeof cur === "number" && Number.isFinite(cur) ? String(cur) : undefined;
-};
-
-const stateSchemasOf = (artifacts: ExtractedBundleArtifacts): Readonly<Record<string, SchemaNode>> =>
-  Object.fromEntries(
-    Object.entries(artifacts.cellModules).flatMap(([id, e]) =>
-      e.module.manifest.state_schema !== null ? [[id, e.module.manifest.state_schema]] : [],
-    ),
-  );
-
-function withScenarioDb<T>(store: EngineStoreHandle, fn: (db: Database) => T): T {
-  const db = new Database(store.dbPath);
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    return fn(db);
-  } finally {
-    db.close();
-  }
-}
 
 export function createScenarioHarness(
   store: EngineStoreHandle,
   stagingDir: string,
-  artifacts: ExtractedBundleArtifacts,
+  artifacts: ScenarioHarnessArtifacts,
   scopeKey: string,
   startMs: number,
 ): ScenarioHarness {
@@ -98,20 +78,25 @@ export function createScenarioHarness(
   const mockQueues = new Map<string, ScenarioIoSequenceStep[]>();
   const mockFaults = new Map<string, ScenarioIoFault>();
   const viewCache = new Map<string, ViewDefinition>();
-  const stateSchemas = stateSchemasOf(artifacts);
+  const stateSchemas: Readonly<Record<string, SchemaNode>> = Object.fromEntries(
+    Object.entries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
+  );
 
   const emitTarget = (target: string, payload: JcsValue, taint: Taint, activeScope: string): void => {
     const parsed = parseSignalTarget(target);
-    const spec =
-      parsed.kind === "io"
-        ? artifacts.resources[parsed.resourceId]?.operations[parsed.op]
-        : parsed.kind === "cell"
-          ? artifacts.registryCells[parsed.cellId]?.messages[parsed.msgName]
-          : undefined;
-    if (spec === undefined) failScenario(`unknown scenario target ${target}`);
-    const schema =
-      parsed.kind === "io" && "req" in spec ? spec.req : "schema" in spec ? spec.schema : failScenario(`missing schema for ${target}`);
-    const requireClean = parsed.kind === "io" ? true : "require_clean" in spec ? spec.require_clean : false;
+    const opSpec = parsed.kind === "io" ? artifacts.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
+    const msgSpec = parsed.kind === "cell" ? artifacts.registryCells[parsed.cellId]?.messages[parsed.msgName] : undefined;
+    let schema: SchemaNode;
+    let requireClean: boolean;
+    if (opSpec !== undefined) {
+      schema = opSpec.req;
+      requireClean = true;
+    } else if (msgSpec !== undefined) {
+      schema = msgSpec.schema;
+      requireClean = msgSpec.require_clean ?? false;
+    } else {
+      failScenario(`unknown scenario target ${target}`);
+    }
     seq += 1;
     admitSignal(store, {
       target,
@@ -126,61 +111,55 @@ export function createScenarioHarness(
     });
   };
 
-  const processOutbox = (hold: ReadonlySet<string>): number =>
-    withScenarioDb(store, (db) => {
-      let processed = 0;
-      for (const raw of db
-        .query("SELECT id, resource_id, op, reply_to, scope_key FROM io_outbox WHERE status = 'pending' ORDER BY deliver_at ASC, id ASC")
-        .all()) {
-        const r = asSqlRecord(raw, "io_outbox");
-        const id = reqSqlStr(r, "id", "io_outbox");
-        const resourceId = reqSqlStr(r, "resource_id", "io_outbox");
-        const op = reqSqlStr(r, "op", "io_outbox");
-        const replyTo = optSqlStr(r, "reply_to", "io_outbox") ?? "";
-        const rowScope = reqSqlStr(r, "scope_key", "io_outbox");
-        const key = ioKey(resourceId, op);
-        if (hold.has(key)) continue;
-        processed += 1;
-        const fault = mockFaults.get(key);
-        if (fault !== undefined) {
-          const ambiguous = fault.kind === "timeout_post_egress" || (fault.kind === "upstream_status" && (fault.status ?? 500) >= 500);
-          db.run("UPDATE io_outbox SET status = ? WHERE id = ?", [ambiguous ? "ambiguous" : "failed", id]);
-          if (!ambiguous && replyTo.length > 0)
-            emitTarget(
-              replyTo,
-              { ok: false, error_code: "E_IO_UPSTREAM", ...(fault.status !== undefined ? { http_status: fault.status } : {}), io_id: id },
-              "clean",
-              rowScope,
-            );
-          continue;
+  const processOutbox = (hold: ReadonlySet<string>): number => {
+    const rows = claimPendingScenarioOutboxAdapter(store, hold);
+    let processed = 0;
+    for (const r of rows) {
+      const id = r.id;
+      const key = ioKey(r.resource_id, r.op);
+      if (hold.has(key)) continue;
+      processed += 1;
+      const replyTo = r.reply_to;
+      const rowScope = r.scope_key;
+      const fault = mockFaults.get(key);
+      if (fault !== undefined) {
+        const ambiguous = fault.kind === "timeout_post_egress" || (fault.kind === "upstream_status" && (fault.status ?? 500) >= 500);
+        settleScenarioOutboxItemAdapter(store, id, ambiguous ? "ambiguous" : "failed", null, clock);
+        if (!ambiguous && replyTo.length > 0) {
+          const reply: JcsObject = {
+            ok: false,
+            error_code: "E_IO_UPSTREAM",
+            ...(fault.status !== undefined ? { http_status: fault.status } : {}),
+            io_id: id,
+          };
+          emitTarget(replyTo, reply, "untrusted", rowScope);
         }
-        const queue = mockQueues.get(key);
-        const queued = queue !== undefined && queue.length > 0 ? queue.shift() : undefined;
-        const defBody = mockDefaults.has(key) ? mockDefaults.get(key) : artifacts.resources[resourceId]?.operations[op]?.simMock;
-        if (queued === undefined && defBody === undefined) {
-          db.run("UPDATE io_outbox SET status = 'failed' WHERE id = ?", [id]);
-          failScenario(`missing mockIo for ${key}`);
-        }
-        const status = queued?.status ?? 200;
-        const body = queued?.body ?? defBody;
-        const ok = status >= 200 && status < 300;
-        db.run("UPDATE io_outbox SET status = ? WHERE id = ?", [ok ? "done" : "failed", id]);
-        if (replyTo.length > 0)
-          emitTarget(
-            replyTo,
-            {
-              ok,
-              ...(body !== undefined ? { data: body } : {}),
-              ...(ok ? {} : { error_code: "E_IO_UPSTREAM" }),
-              http_status: status,
-              io_id: id,
-            },
-            "clean",
-            rowScope,
-          );
+        continue;
       }
-      return processed;
-    });
+      const queue = mockQueues.get(key);
+      const queued = queue !== undefined && queue.length > 0 ? queue.shift() : undefined;
+      const defBody = mockDefaults.has(key) ? mockDefaults.get(key) : artifacts.resources[r.resource_id]?.operations[r.op]?.simMock;
+      if (queued === undefined && defBody === undefined) {
+        settleScenarioOutboxItemAdapter(store, id, "failed", null, clock);
+        failScenario(`missing mockIo for ${key}`);
+      }
+      const status = queued?.status ?? 200;
+      const body = queued?.body ?? defBody;
+      const ok = status >= 200 && status < 300;
+      settleScenarioOutboxItemAdapter(store, id, ok ? "done" : "failed", null, clock);
+      if (replyTo.length > 0) {
+        const reply: JcsObject = {
+          ok,
+          ...(body !== undefined ? { data: body } : {}),
+          ...(ok ? {} : { error_code: "E_IO_UPSTREAM" }),
+          http_status: status,
+          io_id: id,
+        };
+        emitTarget(replyTo, reply, "untrusted", rowScope);
+      }
+    }
+    return processed;
+  };
 
   const queryScoped = (targetScope: string, viewId: string, params: JcsObject): ScenarioQueryResult => {
     let def = viewCache.get(viewId);
@@ -229,23 +208,24 @@ export function createScenarioHarness(
       mockFaults.set(ioKey(resourceId, op), fault);
     },
     reconcileIo: (resourceId, op, resolution, payload) => {
-      const ioId = withScenarioDb(store, (db) => {
+      const ioId = withEngineDb(store, "ro", (db) => {
         const row = db
-          .query(
+          .query<{ readonly id: string }, [string, string]>(
             "SELECT id FROM io_outbox WHERE resource_id = ? AND op = ? AND status = 'ambiguous' ORDER BY deliver_at ASC, id ASC LIMIT 1",
           )
           .get(resourceId, op);
-        return row === null || row === undefined ? null : reqSqlStr(asSqlRecord(row, "io_outbox"), "id", "io_outbox");
+        return row === undefined || row === null ? null : row.id;
       });
       if (ioId === null) failScenario(`no ambiguous io_outbox row for ${ioKey(resourceId, op)}`);
-      reconcileAmbiguousIo(store, { ioId, resolution, payload });
+      reconcileAmbiguousIo(store, { ioId, resolution, ...(payload !== undefined ? { payload } : {}) });
     },
     injectWebhook: (resourceId, body) => {
       const hook = artifacts.resources[resourceId]?.webhook;
       if (hook === undefined) failScenario(`resource ${resourceId} has no webhook`);
-      const targetScope = hook.scopeKey ?? (hook.scopeKeyFrom !== undefined ? dotGet(body, hook.scopeKeyFrom) : undefined);
+      const fromScope = hook.scopeKeyFrom !== undefined ? dotGetStr(body, hook.scopeKeyFrom) : undefined;
+      const targetScope = hook.scopeKey ?? fromScope;
       if (targetScope === undefined) failScenario(`webhook ${resourceId} missing scope_key at ${hook.scopeKeyFrom ?? "scopeKey"}`);
-      const partKey = hook.partitionKeyFrom !== undefined ? dotGet(body, hook.partitionKeyFrom) : undefined;
+      const partKey = hook.partitionKeyFrom !== undefined ? dotGetStr(body, hook.partitionKeyFrom) : undefined;
       const dot = hook.target.lastIndexOf(".");
       const target =
         partKey !== undefined && !hook.target.includes(":") && dot > 0
@@ -263,14 +243,7 @@ export function createScenarioHarness(
       emitTarget(target, mapped, "untrusted", targetScope);
     },
     assertCell: (cellId, partitionKey, pred) => {
-      const state = withScenarioDb(store, (db) => {
-        const row = db
-          .query("SELECT json_state FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL")
-          .get(cellId, scopeKey, partitionKey);
-        if (row === null || row === undefined) return null;
-        const parsed = parseJcs(reqSqlStr(asSqlRecord(row, "cells"), "json_state", "cells"));
-        return isJcsObject(parsed) ? parsed : null;
-      });
+      const state = readCellJsonStateAdapter(store, cellId, scopeKey, partitionKey);
       if (!pred(state)) failScenario(`assertCell failed for ${cellId}:${partitionKey}`);
     },
     assertDenied: (fn, expectedCode: DiagnosticCode) => {
@@ -278,7 +251,7 @@ export function createScenarioHarness(
         fn();
       } catch (err) {
         if (err instanceof CapcliDomainError && err.diagnostic.code === expectedCode) return;
-        failScenario(`expected denial ${expectedCode}, got ${err instanceof CapcliDomainError ? err.diagnostic.code : String(err)}`);
+        failScenario(`expected denial ${expectedCode}, got ${err instanceof Error ? err.message : String(err)}`);
       }
       failScenario(`expected denial ${expectedCode}, but call succeeded`);
     },

@@ -1,4 +1,5 @@
-import type { BuiltCellModule, Diagnostic, RegistryCellEntry, ResourceSpec, ScenarioSpec, SystemManifest } from "@capcli/protocol";
+import type { BuiltCellModule, CellManifest, Diagnostic, RegistryCellEntry, ResourceSpec, SystemManifest } from "@capcli/protocol";
+import type { CellModuleDescriptor } from "./registry-mapper.core";
 
 export interface CellAstCheckResult {
   readonly diagnostics: readonly Diagnostic[];
@@ -8,6 +9,7 @@ export interface CellAstCheckResult {
 export interface StagedSourceTexts {
   readonly systemManifest: SystemManifest;
   readonly libFileLocs: readonly number[];
+  readonly libSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
   readonly cellSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
   readonly resourceSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
   readonly scenarioSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
@@ -18,7 +20,7 @@ export interface StagedCellModuleEntry {
   readonly filePath: string;
   readonly sourceText: string;
   readonly workerJsBytes: Uint8Array;
-  readonly module: BuiltCellModule;
+  readonly module: CellModuleDescriptor;
 }
 
 export interface StagedExtractedView {
@@ -33,7 +35,22 @@ export interface ExtractedBundleArtifacts {
   readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, StagedExtractedView>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
-  readonly scenarios: readonly ScenarioSpec[];
+  readonly scenarioFiles: readonly string[];
+}
+
+export interface ScenarioHarnessArtifacts {
+  readonly systemManifest: SystemManifest;
+  readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
+  readonly views: Readonly<Record<string, StagedExtractedView>>;
+  readonly resources: Readonly<Record<string, ResourceSpec>>;
+  readonly cellManifests: Readonly<Record<string, CellManifest>>;
+}
+
+export interface ScenarioRunOutcome {
+  readonly id: string;
+  readonly ok: boolean;
+  readonly code: string;
+  readonly message: string;
 }
 
 export interface ThrashCheckResult {
@@ -42,7 +59,6 @@ export interface ThrashCheckResult {
   readonly paused_until: number | null;
 }
 
-export interface SafeRetireMetrics {
-  readonly queuedSignalsByCell: Readonly<Record<string, number>>;
-  readonly pendingIoByCell: Readonly<Record<string, number>>;
+export interface LoadedModuleExports {
+  readonly module: BuiltCellModule;
 }

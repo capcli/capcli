@@ -1,7 +1,8 @@
 import type {
   AuthenticatedPermit,
-  EngineStoreHandle,
   JcsObject,
+  RegistryJson,
+  EngineStoreHandle,
   MirrorConfig,
   MirrorLease,
   PermitAuthContext,
@@ -9,12 +10,10 @@ import type {
   PermitGrantResult,
   PermitSummary,
   Principal,
-  RegistryJson,
   RuntimeEnv,
   VaultRef,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/sdk";
-import { newEngineUuidAdapter, nowMsAdapter, resolveVaultSecretsAdapter, writeVaultSecretAdapter } from "./fs-vault.adapter";
 import { refreshMirrorHeartbeat } from "./mirror.wire";
 import {
   assertActivePermitCore,
@@ -24,14 +23,17 @@ import {
   matchPermitRightCore,
   narrowScopeKeyCore,
 } from "./permit.core";
+import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter";
 import {
+  grantPermitFromGrantorAdapter,
   insertPermitAdapter,
   inspectPermitAdapter,
   listPermitsAdapter,
   readActiveCellsAdapter,
   readPermitByHashAdapter,
   revokePermitAdapter,
-} from "./sqlite-store.adapter";
+} from "./sqlite-governance.adapter";
+import { resolveVaultSecretsAdapter, writeVaultSecretAdapter } from "./vault.adapter";
 
 export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthContext, nowMs: number = nowMsAdapter()): AuthenticatedPermit {
   const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256Hex(ctx.bearerToken) : "";
@@ -43,12 +45,23 @@ export function narrowScopeKey(permitScope: string, requestedScope?: string): st
   return narrowScopeKeyCore(permitScope, requestedScope);
 }
 
-export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): PermitGrantResult {
+function buildGrantRecord(input: PermitGrantInput): { readonly row: Parameters<typeof insertPermitAdapter>[1]; readonly result: PermitGrantResult } {
   const scopedKey = narrowScopeKeyCore(input.scope_key);
-  const permitId = `perm_${newEngineUuidAdapter().replaceAll("-", "").slice(0, 12)}`;
-  const rawToken = `cap_${newEngineUuidAdapter().replaceAll("-", "")}`;
-  const built = buildNewPermitRecordCore(input, scopedKey, permitId, rawToken, sha256Hex(rawToken));
+  const permitId = `perm_${newUuidAdapter().replaceAll("-", "").slice(0, 12)}`;
+  const rawToken = `cap_${newUuidAdapter().replaceAll("-", "")}`;
+  return buildNewPermitRecordCore(input, scopedKey, permitId, rawToken, sha256Hex(rawToken));
+}
+
+export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): PermitGrantResult {
+  const built = buildGrantRecord(input);
   return insertPermitAdapter(store, built.row, built.result);
+}
+
+/** Section 3C: atomically debit a non-root grantor's turn_budget inside one IMMEDIATE txn. */
+export function grantPermitFromGrantor(store: EngineStoreHandle, grantorPermitId: string, input: PermitGrantInput, nowMs: number): PermitGrantResult {
+  void nowMs;
+  const built = buildGrantRecord(input);
+  return grantPermitFromGrantorAdapter(store, grantorPermitId, built);
 }
 
 export async function revokePermit(
@@ -56,7 +69,7 @@ export async function revokePermit(
   permitId: string,
   mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
 ): Promise<boolean> {
-  const revoked = revokePermitAdapter(store, permitId);
+  const revoked = revokePermitAdapter(store, permitId, nowMsAdapter());
   if (revoked && mirror !== undefined) await refreshMirrorHeartbeat(mirror.config, mirror.lease);
   return revoked;
 }
@@ -100,3 +113,4 @@ export function findApprovalGate(
 } | null {
   return findMatchingApprovalGateCore(readActiveCellsAdapter(store, scopeKey), gateId, registry, note);
 }
+

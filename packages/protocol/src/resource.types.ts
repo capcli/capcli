@@ -7,12 +7,14 @@ export type VaultRef = `vault://${string}`;
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
+export type HttpAuthType = "bearer" | "basic" | "hmac";
+
 export type IoDeliveryMode = "idempotent" | "at_most_once";
 
 export type WebhookScheme = "hmac_sha256" | "stripe_v1" | "rfc_standard" | "ed25519";
 
 export interface HttpAuthSpec {
-  readonly type: "bearer" | "basic" | "hmac";
+  readonly type: HttpAuthType;
   readonly vaultRef: VaultRef;
 }
 

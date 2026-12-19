@@ -4,24 +4,27 @@ import {
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
+  normalizeArchiveEntriesCore,
   type SourceArchive,
+  parseSystemManifestCore,
+  type SystemBlobConfig,
   createCapcliError,
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
-import { mapBlobRefsCore, normalizeWorktreeArchiveCore, parseSystemBlobPolicyCore, validateBundleExportFilesCore } from "./archive.core";
+import { mapBlobRefsCore, validateBundleExportFilesCore } from "./archive.core";
 import {
   decodeBase64Adapter,
-  encodeBase64Adapter,
+  encodeBase64BytesAdapter,
   readOptionalTextFileAdapter,
   readPayloadFileSafeAdapter,
   readWorktreeBlobSafeAdapter,
-  walkWorktreeSafeAdapter,
+  walkWorktreeEntriesAdapter,
   writeBinaryFileAdapter,
   writeBundleFilesAdapter,
 } from "./fs.adapter";
 
 export function encodeBase64(bytes: Uint8Array): string {
-  return encodeBase64Adapter(bytes);
+  return encodeBase64BytesAdapter(bytes);
 }
 
 export function decodeBase64(b64: string): Uint8Array {
@@ -29,7 +32,7 @@ export function decodeBase64(b64: string): Uint8Array {
 }
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
-  return normalizeWorktreeArchiveCore(walkWorktreeSafeAdapter(worktreeDir, sliceCell), sliceCell);
+  return normalizeArchiveEntriesCore(walkWorktreeEntriesAdapter(worktreeDir), sliceCell);
 }
 
 export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blobPath: string) => Promise<string>): Promise<JcsValue> {
@@ -44,12 +47,8 @@ export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blob
   return value;
 }
 
-export function readWorkspaceBlobPolicy(workspaceDir: string): {
-  readonly maxUploadBytes: number;
-  readonly allowedMime: readonly string[];
-  readonly strictBlobIsolation: boolean;
-} {
-  return parseSystemBlobPolicyCore(readOptionalTextFileAdapter(`${workspaceDir}/system.manifest`));
+export function readWorkspaceBlobPolicy(workspaceDir: string): SystemBlobConfig {
+  return parseSystemManifestCore(readOptionalTextFileAdapter(`${workspaceDir}/system.manifest`)).blobs;
 }
 
 export function uploadWorkspaceBlob(
@@ -60,13 +59,17 @@ export function uploadWorkspaceBlob(
   mime = "application/octet-stream",
 ): string {
   const policy = readWorkspaceBlobPolicy(workspaceDir);
-  return putBlob(store, scopeKey, bytes, mime, policy.allowedMime, policy.maxUploadBytes, policy.strictBlobIsolation);
+  return putBlob(store, bytes, mime, policy.allowed_mime, policy.max_upload_bytes, {
+    scopeKey,
+    refKind: "workspace_upload",
+    refId: "workspace",
+  });
 }
 
 export function encodeTransportArchive(archive: SourceArchive): JcsObject {
   return {
     sliceCell: archive.sliceCell ?? null,
-    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64Adapter(e.bytes) })),
+    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64BytesAdapter(e.bytes) })),
   };
 }
 
@@ -90,7 +93,7 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
       throw createCapcliError("E_EGRESS_OVERFLOW", "archive exceeds RPC ceiling", "caller", totalB64, FROZEN_LIMITS.MAX_RPC_BYTES);
     return { path: e["path"], bytes: decodeBase64Adapter(e["b64"]) };
   });
-  return normalizeWorktreeArchiveCore(entries, typeof rawSlice === "string" ? rawSlice : undefined);
+  return normalizeArchiveEntriesCore(entries, typeof rawSlice === "string" ? rawSlice : undefined);
 }
 
 export function resolveClientPayloadInput(rawArg: string, worktreeDir: string, uploadBlob?: (bytes: Uint8Array) => string): JcsValue {

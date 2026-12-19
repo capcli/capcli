@@ -1,11 +1,12 @@
 import { DIAGNOSTIC_CODE_SECRET_LEAK, type JcsValue, type SchemaNode, createCapcliError } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/sdk";
+import { encodeBase64PureCore } from "./sqlite-row.core";
 
 const MIN_SECRET_SCAN_LEN = 8;
 
 const secretForms = (sec: string): readonly string[] => {
   const escaped = JSON.stringify(sec).slice(1, -1);
-  const b64 = Buffer.from(sec, "utf8").toString("base64").replace(/=+$/, "");
+  const b64 = encodeBase64PureCore(new TextEncoder().encode(sec)).replace(/=+$/, "");
   return [sec, escaped, b64];
 };
 
@@ -18,16 +19,16 @@ export function assertNoVaultLeakCore(payloadText: string, vaultLiterals: readon
   }
 }
 
-export function redactSecretsCore(value: JcsValue, schema: SchemaNode | null): JcsValue {
+function redactSecretsInner(value: JcsValue, schema: SchemaNode | null): JcsValue {
   if (schema === null || value === null) return value;
   if (schema.meta.secret) return "[REDACTED]";
-  if (schema.kind === "optional" || schema.kind === "nullable") return redactSecretsCore(value, schema.inner);
-  if (schema.kind === "array" && Array.isArray(value)) return value.map((item) => redactSecretsCore(item, schema.items));
+  if (schema.kind === "optional" || schema.kind === "nullable") return redactSecretsInner(value, schema.inner);
+  if (schema.kind === "array" && Array.isArray(value)) return value.map((item) => redactSecretsInner(item, schema.items));
   if (schema.kind === "object" && typeof value === "object" && !Array.isArray(value)) {
     return Object.fromEntries(
       Object.entries(value).map(([k, v]) => [
         k,
-        redactSecretsCore(v, Object.hasOwn(schema.properties, k) ? (schema.properties[k] ?? null) : null),
+        redactSecretsInner(v, Object.hasOwn(schema.properties, k) ? (schema.properties[k] ?? null) : null),
       ]),
     );
   }
@@ -56,7 +57,7 @@ const synthAt = (value: JcsValue, schema: SchemaNode | null, seed: string, path:
   return value;
 };
 
-export const synthesizePiiCore = (value: JcsValue, schema: SchemaNode | null, seed: string): JcsValue => synthAt(value, schema, seed, "$");
+export const synthesizePii = (value: JcsValue, schema: SchemaNode, seed: string): JcsValue => synthAt(value, schema, seed, "$");
 
 export function assertBlobUploadPolicyCore(bytesLength: number, mime: string, allowedMime: readonly string[], maxBytes: number): void {
   if (!Number.isInteger(bytesLength) || bytesLength < 0 || bytesLength > maxBytes) {
@@ -70,4 +71,8 @@ export function assertBlobUploadPolicyCore(bytesLength: number, mime: string, al
 export function assertBlobScopeAccessCore(blobScopes: readonly string[], requestedScope: string, strictIsolation: boolean): void {
   if (!strictIsolation || requestedScope === "*") return;
   if (!blobScopes.includes(requestedScope)) throw createCapcliError("E_SCOPE_DENIED", `blob denied for scope ${requestedScope}`, "caller");
+}
+
+export function redactSecrets(value: JcsValue, schema: SchemaNode): JcsValue {
+  return redactSecretsInner(value, schema);
 }

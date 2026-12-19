@@ -1,8 +1,7 @@
-import { type JcsObject, type JcsValue, createCapcliError } from "@capcli/protocol";
+import { type JcsObject, type JcsValue, cmpLex, createCapcliError } from "@capcli/protocol";
 
 const MAX_DEPTH = 64;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const codeUnitCmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const fail = (msg: string, measured?: number, ceiling?: number): never => {
   throw createCapcliError("E_CONTRACT_VIOLATION", msg, "caller", measured, ceiling);
 };
@@ -28,7 +27,7 @@ function encodeNode(value: JcsValue | object, seen: WeakSet<object>, depth: numb
     if (Array.isArray(value)) return `[${Array.from(value, (item) => encodeNode(item, seen, depth + 1)).join(",")}]`;
     assertPlain(value);
     return `{${Object.entries(value)
-      .sort(([a], [b]) => codeUnitCmp(a, b))
+      .sort(([a], [b]) => cmpLex(a, b))
       .map(([k, v]) => `${JSON.stringify(validStr(k))}:${encodeNode(v, seen, depth + 1)}`)
       .join(",")}}`;
   } finally {
@@ -53,8 +52,7 @@ function normalizeNode(value: JcsValue | object, seen: WeakSet<object>, depth: n
   }
 }
 
-export const canonicalizeJcsCore = (value: JcsValue): string => encodeNode(value, new WeakSet(), 0);
-export const canonicalizeEnvelopeCore = (value: object): string => encodeNode(value, new WeakSet(), 0);
+export const canonicalizeJcsCore = (value: JcsValue | object): string => encodeNode(value, new WeakSet(), 0);
 export const assertStrictJcsCore = (value: JcsValue | object): JcsValue => normalizeNode(value, new WeakSet(), 0);
 export function parseJcsCore(raw: string): JcsValue {
   if (typeof raw !== "string") return fail("expected JSON string");

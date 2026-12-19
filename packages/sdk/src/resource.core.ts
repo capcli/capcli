@@ -10,8 +10,8 @@ import {
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { assertSha256HexCore } from "./hmac.core";
-import { assertStrictJcsCore } from "./jcs.core";
+import { assertSha256HexCore } from "./hmac.core.js";
+import { assertStrictJcsCore } from "./jcs.core.js";
 import type {
   InferOpReq,
   InferOpRes,
@@ -19,8 +19,8 @@ import type {
   ResourceBuildPhase,
   ResourceBuilder,
   ResourceOpInput,
-} from "./resource-scenario.types";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore } from "./schema.core";
+} from "./resource-scenario.types.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore } from "./schema.core.js";
 
 interface ResourceState {
   readonly http?: HttpTransportSpec;

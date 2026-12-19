@@ -1,44 +1,28 @@
 import {
-  type AttentionSnapshot,
   type BundleRow,
   type CellRepairResult,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type InstanceConfig,
-  type IsolationLevel,
-  type JournalTurnsFilter,
-  type LiveCellSummary,
-  type RegistryJson,
   type RuntimeEnv,
   type RuntimeMetaRow,
   createCapcliError,
-  parseCellRef,
+  type IsolationLevel,
 } from "@capcli/protocol";
-import type { CutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
-import { compressBytesMapZstAdapter, detectIsolationLevelAdapter, extractBundleZstAdapter, nowMsAdapter } from "./fs-vault.adapter";
-import { readAttentionSnapshotAdapter } from "./sqlite-ops.adapter";
+import { compressBytesMapZstAdapter, extractBundleZstAdapter } from "./bundle-archive.adapter";
+import type { EngineRegistry, FullCutoverCommitInput } from "./driver.types";
+import { detectIsolationLevelAdapter } from "./isolation.adapter";
+import { parseRegistryJsonCore } from "./registry.core";
+import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter";
 import {
-  readCellSummariesAdapter,
-  readCommittedCellJournalRowsAdapter,
-  readJournalByCorrScopedAdapter,
-  readJournalTurnByIdAdapter,
-  readJournalTurnsAdapter,
-  readLastJournalRowAdapter,
-  readResourceAmbiguousCountAdapter,
-  readSessionJournalRowsAdapter,
-} from "./sqlite-read.adapter";
-import {
-  commitCutoverAtomicAdapter,
-  execSqliteDdlAdapter,
-  openSqliteDbAdapter,
+  commitCutoverFullAtomicAdapter,
   readAppliedBundleAdapter,
-  readBootPragmasAdapter,
-  readPendingUpcastCellsAdapter,
-  readPendingUpcastSignalsAdapter,
   readRuntimeMetaAdapter,
   repairQuarantinedCellAdapter,
   seedRuntimeMetaAdapter,
-} from "./sqlite-store.adapter";
+  execSqliteDdlAdapter,
+} from "./sqlite-governance.adapter";
+import { openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter";
 import {
   assertBootPragmaCore,
   assertEnvMatchCore,
@@ -47,14 +31,13 @@ import {
   buildCellIndexDdlCore,
   buildCoreSchemaDdlCore,
   buildJournalIndexDdlCore,
-  parseRegistryJsonCore,
   parseRuntimeInstanceConfigCore,
 } from "./store.core";
-import type { JournalRow } from "./store.types";
+import { sha256HexAdapter } from "./crypto.adapter";
 
 export function openEngineStore(dbPath: string): EngineStoreHandle {
   const safePath = assertSafeDbPathCore(dbPath);
-  const handle = openSqliteDbAdapter(safePath);
+  const handle = openEngineDbAdapter(safePath);
   const pragmas = readBootPragmasAdapter(handle);
   assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, 1);
   execSqliteDdlAdapter(handle, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]);
@@ -66,7 +49,7 @@ export function reconcileCellIndexes(
   cellId: string,
   indexes: readonly (string | readonly string[])[],
 ): readonly string[] {
-  const statements = buildCellIndexDdlCore(cellId, indexes);
+  const statements = buildCellIndexDdlCore(cellId, indexes, sha256HexAdapter);
   execSqliteDdlAdapter(store, statements);
   return statements;
 }
@@ -77,30 +60,17 @@ export function repairQuarantinedCell(
   cellTarget: string,
   dropPoison: boolean,
 ): CellRepairResult {
-  const parsed = parseCellRef(cellTarget);
-  const partitionKey =
-    parsed.partitionKey ?? (readActiveRegistry(store)?.cells[parsed.cellId]?.concurrency.mode === "singleton" ? "_singleton" : undefined);
-  if (partitionKey === undefined) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `repair target missing partition key ${cellTarget}`);
-  }
-  return repairQuarantinedCellAdapter(store, scopeKey, parsed.cellId, partitionKey, dropPoison);
+  const registry = readActiveRegistry(store);
+  return repairQuarantinedCellAdapter(store, scopeKey, cellTarget, dropPoison, (cellId) => registry?.cells[cellId]?.concurrency.mode);
 }
 
-export function parseRegistryJson(rawJson: string): RegistryJson {
-  return parseRegistryJsonCore(rawJson);
-}
-
-export function readActiveRegistry(store: EngineStoreHandle): RegistryJson | null {
+export function readActiveRegistry(store: EngineStoreHandle): EngineRegistry | null {
   const { bundle } = readActiveBundle(store);
   return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
 }
 
-export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {
-  return readRuntimeMetaAdapter(store);
-}
-
 export function initRuntimeMeta(store: EngineStoreHandle, instanceId: string, instanceConfigJson: string): void {
-  seedRuntimeMetaAdapter(store, instanceId, instanceConfigJson);
+  seedRuntimeMetaAdapter(store, instanceId, instanceConfigJson, nowMsAdapter());
 }
 
 export function readActiveBundle(store: EngineStoreHandle): { readonly meta: RuntimeMetaRow; readonly bundle: BundleRow | null } {
@@ -111,7 +81,7 @@ export function readActiveBundle(store: EngineStoreHandle): { readonly meta: Run
 export function readActiveState(store: EngineStoreHandle): {
   readonly meta: RuntimeMetaRow;
   readonly bundle: BundleRow | null;
-  readonly registry: RegistryJson | null;
+  readonly registry: EngineRegistry | null;
 } {
   const { meta, bundle } = readActiveBundle(store);
   return { meta, bundle, registry: bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null };
@@ -125,29 +95,16 @@ export function assertEnvMatch(store: EngineStoreHandle, requestedEnv?: RuntimeE
   return assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);
 }
 
-export function detectStoreIsolation(dbPath: string): IsolationLevel {
-  return detectIsolationLevelAdapter(dbPath);
-}
-
-export function readAppliedBundle(store: EngineStoreHandle, bundleSha: string): BundleRow | null {
-  return readAppliedBundleAdapter(store, bundleSha);
-}
-
-export function readPendingUpcastCells(store: EngineStoreHandle): readonly PendingCellUpcastRow[] {
-  return readPendingUpcastCellsAdapter(store);
-}
-
-export function readPendingUpcastSignals(store: EngineStoreHandle): readonly PendingSignalUpcastRow[] {
-  return readPendingUpcastSignalsAdapter(store);
-}
-
-export function commitCutoverAtomic(store: EngineStoreHandle, input: CutoverCommitInput): void {
+export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
   const start = nowMsAdapter();
-  commitCutoverAtomicAdapter(store, input);
   try {
-    assertTxnBudgetCore(nowMsAdapter() - start, FROZEN_LIMITS.TXN_CEILING_MS);
-  } catch (err) {
-    process.stderr.write(`${JSON.stringify({ event: "txn_budget_exceeded", op: "cutover", msg: String(err) })}\n`);
+    commitCutoverFullAtomicAdapter(store, input);
+  } finally {
+    try {
+      assertTxnBudgetCore(nowMsAdapter() - start, FROZEN_LIMITS.TXN_CEILING_MS);
+    } catch (err) {
+      stderrLogAdapter("txn_budget_exceeded", { op: "cutover", msg: err instanceof Error ? err.message : String(err) });
+    }
   }
 }
 
@@ -157,51 +114,10 @@ export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: stri
   return extractBundleZstAdapter(bundle.artifacts_zst, destDir);
 }
 
+export function detectStoreIsolation(dbPath: string): IsolationLevel {
+  return detectIsolationLevelAdapter(dbPath);
+}
+
 export function compressBundleCells(cellJsFiles: Readonly<Record<string, Uint8Array>>): Uint8Array {
   return compressBytesMapZstAdapter(cellJsFiles);
-}
-
-export function readAttentionSnapshot(store: EngineStoreHandle, scopeKey: string): AttentionSnapshot {
-  return readAttentionSnapshotAdapter(store, scopeKey);
-}
-
-export function readCommittedCellJournalRows(store: EngineStoreHandle, cellType: string, scopeKey: string): readonly JournalRow[] {
-  return readCommittedCellJournalRowsAdapter(store, cellType, scopeKey);
-}
-
-export function readJournalTurns(store: EngineStoreHandle, filter: JournalTurnsFilter): readonly JournalRow[] {
-  return readJournalTurnsAdapter(store, filter);
-}
-
-export function readJournalTurnById(store: EngineStoreHandle, turnId: string, scopeKey: string): JournalRow | null {
-  return readJournalTurnByIdAdapter(store, turnId, scopeKey);
-}
-
-export function readJournalByCorrScoped(
-  store: EngineStoreHandle,
-  corrId: string,
-  scopeKey: string,
-  sessionId?: string,
-): readonly JournalRow[] {
-  return readJournalByCorrScopedAdapter(store, corrId, scopeKey, sessionId);
-}
-
-export function readSessionJournalRows(store: EngineStoreHandle, sessionId: string, scopeKey: string): readonly JournalRow[] {
-  return readSessionJournalRowsAdapter(store, sessionId, scopeKey);
-}
-
-export function readLastJournalRow(store: EngineStoreHandle, scopeKey: string): JournalRow | null {
-  return readLastJournalRowAdapter(store, scopeKey);
-}
-
-export function readCellSummaries(store: EngineStoreHandle, scopeKey: string): readonly LiveCellSummary[] {
-  return readCellSummariesAdapter(store, scopeKey);
-}
-
-export function readResourceAmbiguousCounts(
-  store: EngineStoreHandle,
-  resourceId: string | null,
-  scopeKey: string,
-): Readonly<Record<string, number>> {
-  return readResourceAmbiguousCountAdapter(store, resourceId, scopeKey);
 }

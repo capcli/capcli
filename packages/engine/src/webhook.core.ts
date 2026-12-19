@@ -1,20 +1,29 @@
-import { createHmac, timingSafeEqual, verify } from "node:crypto";
 import {
   type JcsObject,
   type JcsValue,
-  type PrometheusSnapshot,
   type WebhookScheme,
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { hmacSha256Hex, isJcsObject, parseJcs } from "@capcli/sdk";
+import { isJcsObject, parseJcs } from "@capcli/sdk";
 
 const hdr = (headers: Readonly<Record<string, string>>, key: string): string => {
   const low = key.toLowerCase();
   for (const [k, v] of Object.entries(headers)) if (k.toLowerCase() === low) return v;
   return "";
 };
-const safeEq = (a: Buffer, b: Buffer): boolean => a.byteLength === b.byteLength && timingSafeEqual(a, b);
+
+export interface WebhookCryptoDeps {
+  readonly hmacSha256Hex: (key: string, message: string) => string;
+  readonly hmacSha256Bytes: (keyBytes: Uint8Array, message: string) => Uint8Array;
+  readonly timingSafeEqBuf: (a: Uint8Array, b: Uint8Array) => boolean;
+  readonly decodeBase64: (encoded: string) => Uint8Array;
+  readonly decodeHex: (encoded: string) => Uint8Array;
+  readonly verifyEd25519: (publicKey: string, signedPayload: string, signature: Uint8Array) => boolean;
+}
+
+const utf8Bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
+
 const assertTs = (rawTs: string, toleranceSeconds: number, nowMs: number): void => {
   const ts = Number(rawTs);
   if (!Number.isFinite(ts) || Math.abs(nowMs / 1_000 - ts) > toleranceSeconds) {
@@ -85,16 +94,6 @@ export function extractWebhookFieldsCore(
   return { scopeKey: resolvedScope, ...(partitionKey !== undefined ? { partitionKey } : {}), payload };
 }
 
-export const formatMetricsPrometheusCore = (metrics: PrometheusSnapshot): string =>
-  `${[
-    `# TYPE capcli_quarantined_cells gauge\ncapcli_quarantined_cells ${metrics.quarantined_cells}`,
-    `# TYPE capcli_dlq_depth gauge\ncapcli_dlq_depth ${metrics.dlq_depth}`,
-    `# TYPE capcli_ambiguous_io gauge\ncapcli_ambiguous_io ${metrics.ambiguous_io}`,
-    `# TYPE capcli_wal_bytes gauge\ncapcli_wal_bytes ${metrics.wal_bytes}`,
-    `# TYPE capcli_free_disk_pct gauge\ncapcli_free_disk_pct ${metrics.free_disk_pct}`,
-    `# TYPE capcli_secret_leaks counter\ncapcli_secret_leaks ${metrics.secret_leaks}`,
-  ].join("\n")}\n`;
-
 export function assertWebhookSignatureCore(
   scheme: WebhookScheme,
   headers: Readonly<Record<string, string>>,
@@ -102,24 +101,25 @@ export function assertWebhookSignatureCore(
   secrets: readonly string[],
   toleranceSeconds: number,
   nowMs: number,
+  deps: WebhookCryptoDeps,
 ): void {
   if (secrets.length === 0) throw createCapcliError("E_PERMIT_INVALID", "missing webhook secret", "caller");
+  const eq = deps.timingSafeEqBuf;
   const ok = (() => {
     if (scheme === "hmac_sha256") {
-      const given = (hdr(headers, "x-hub-signature-256") || hdr(headers, "x-signature") || hdr(headers, "webhook-signature")).replace(
-        /^sha256=/i,
-        "",
-      );
+      const given = (hdr(headers, "x-hub-signature-256") || hdr(headers, "x-signature") || hdr(headers, "webhook-signature"))
+        .replace(/^sha256=/i, "")
+        .toLowerCase();
       if (given.length === 0) return false;
-      const gBuf = Buffer.from(given, "utf8");
-      return secrets.some((s) => safeEq(Buffer.from(hmacSha256Hex(s, signedPayload), "utf8"), gBuf));
+      const givenBytes = deps.decodeHex(given);
+      return secrets.some((s) => eq(deps.hmacSha256Bytes(utf8Bytes(s), signedPayload), givenBytes));
     }
     if (scheme === "stripe_v1") {
       const { ts, v1s } = stripeParts(hdr(headers, "stripe-signature"));
       assertTs(ts, toleranceSeconds, nowMs);
       return secrets.some((s) => {
-        const exp = Buffer.from(hmacSha256Hex(s, signedPayload), "utf8");
-        return v1s.some((v) => safeEq(exp, Buffer.from(v, "utf8")));
+        const exp = utf8Bytes(deps.hmacSha256Hex(s, signedPayload));
+        return v1s.some((v) => eq(exp, utf8Bytes(v.toLowerCase())));
       });
     }
     if (scheme === "rfc_standard") {
@@ -130,23 +130,16 @@ export function assertWebhookSignatureCore(
         .map((p) => p.slice(3));
       if (sigs.length === 0) return false;
       return secrets.some((s) => {
-        const key = Buffer.from(s.replace(/^whsec_/, ""), "base64");
-        const exp = createHmac("sha256", key).update(signedPayload, "utf8").digest();
-        return sigs.some((sig) => safeEq(exp, Buffer.from(sig, "base64")));
+        const key = deps.decodeBase64(s.replace(/^whsec_/, ""));
+        const exp = deps.hmacSha256Bytes(key, signedPayload);
+        return sigs.some((sig) => eq(exp, deps.decodeBase64(sig)));
       });
     }
     assertTs(hdr(headers, "x-signature-timestamp") || hdr(headers, "webhook-timestamp"), toleranceSeconds, nowMs);
     const rawSig = hdr(headers, "x-signature-ed25519") || hdr(headers, "webhook-signature");
     if (rawSig.length === 0) return false;
-    const sigBuf = /^[0-9a-f]+$/i.test(rawSig) && rawSig.length === 128 ? Buffer.from(rawSig, "hex") : Buffer.from(rawSig, "base64");
-    const data = Buffer.from(signedPayload, "utf8");
-    return secrets.some((pub) => {
-      try {
-        return verify(null, data, pub, sigBuf);
-      } catch {
-        return false;
-      }
-    });
+    const sigBytes = /^[0-9a-f]+$/i.test(rawSig) && rawSig.length === 128 ? deps.decodeHex(rawSig) : deps.decodeBase64(rawSig);
+    return secrets.some((pub) => deps.verifyEd25519(pub, signedPayload, sigBytes));
   })();
   if (!ok) throw createCapcliError("E_PERMIT_INVALID", "invalid webhook signature", "caller");
 }

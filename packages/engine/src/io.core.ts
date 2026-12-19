@@ -10,79 +10,21 @@ import {
   type ResourceSpec,
   type SimMode,
   createCapcliError,
+  isBlockedIpCore,
 } from "@capcli/protocol";
 import { hmacSha256Hex, isJcsObject, parseJcs } from "@capcli/sdk";
+import { encodeBase64PureCore } from "./sqlite-row.core";
 import type { IoOutboxQuotaRecord } from "./driver.types";
 
-const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal"];
-const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const CRLF_RE = /[\r\n\0]/;
-
 const hostMatchesAllowlist = (host: string, allow: readonly string[]): boolean =>
   allow.some((entry) => {
     const norm = entry.toLowerCase();
     return norm.startsWith("*.") ? host.endsWith(norm.slice(1)) && host.length > norm.length - 1 : host === norm;
   });
 
-const parseIpv4Octets = (ip: string): readonly number[] | null => {
-  const m = IPV4_RE.exec(ip);
-  if (m === null) return null;
-  const octs = m.slice(1, 5).map(Number);
-  return octs.length === 4 && octs.every((n) => n >= 0 && n <= 255) ? octs : null;
-};
-
-const isBlockedIpv4 = (octs: readonly number[]): boolean => {
-  const [a = 0, b = 0] = octs;
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    a >= 224
-  );
-};
-
 export function assertSafeIpLiteralCore(rawIp: string): void {
-  const ip = rawIp.replace(/^\[|\]$/g, "").toLowerCase();
-  const v4 = parseIpv4Octets(ip);
-  if (v4 !== null) {
-    if (isBlockedIpv4(v4)) throw createCapcliError("E_IO_SSRF", `blocked egress ip ${rawIp}`, "caller");
-    return;
-  }
-  if (ip.includes(":")) {
-    if (
-      ip === "::" ||
-      ip === "::1" ||
-      ip.startsWith("fe8") ||
-      ip.startsWith("fe9") ||
-      ip.startsWith("fea") ||
-      ip.startsWith("feb") ||
-      ip.startsWith("fc") ||
-      ip.startsWith("fd") ||
-      ip.startsWith("ff")
-    ) {
-      throw createCapcliError("E_IO_SSRF", `blocked egress ipv6 ${rawIp}`, "caller");
-    }
-    if (ip.startsWith("::ffff:")) {
-      const tail = ip.slice(7);
-      const mapped = parseIpv4Octets(tail);
-      if (mapped !== null) {
-        if (isBlockedIpv4(mapped)) throw createCapcliError("E_IO_SSRF", `blocked mapped egress ip ${rawIp}`, "caller");
-        return;
-      }
-      const parts = tail.split(":");
-      if (parts.length === 2) {
-        const hi = Number.parseInt(parts[0] ?? "0", 16);
-        const lo = Number.parseInt(parts[1] ?? "0", 16);
-        if (isBlockedIpv4([(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff])) {
-          throw createCapcliError("E_IO_SSRF", `blocked mapped egress ipv6 ${rawIp}`, "caller");
-        }
-      }
-    }
-  }
+  if (isBlockedIpCore(rawIp)) throw createCapcliError("E_IO_SSRF", `blocked egress ip ${rawIp}`, "caller");
 }
 
 const parseRetryAfterMs = (header: string | null, nowMs: number): number => {
@@ -111,23 +53,6 @@ export function resolveIoTargetUrlCore(baseUrl: string, pathTemplate: string, pa
   const resolved = new URL(`${base.pathname.replace(/\/+$/, "")}/${interpolated.replace(/^\/+/, "")}`, base.origin);
   if (resolved.origin !== base.origin) throw createCapcliError("E_IO_SSRF", "resolved URL escaped base origin", "caller");
   return resolved.toString();
-}
-
-export function assertSafeEgressHostCore(urlStr: string): void {
-  const u = new URL(urlStr);
-  if (u.protocol !== "https:" && u.protocol !== "http:")
-    throw createCapcliError("E_IO_SSRF", `disallowed protocol ${u.protocol}`, "caller");
-  if (u.username.length > 0 || u.password.length > 0) throw createCapcliError("E_IO_SSRF", "userinfo disallowed in egress URL", "caller");
-  const host = u.hostname.toLowerCase();
-  if (
-    host.length === 0 ||
-    host === "localhost" ||
-    BLOCKED_HOST_SUFFIXES.some((s) => host.endsWith(s)) ||
-    /^(?:0x[0-9a-f]+|\d+)$/.test(host)
-  ) {
-    throw createCapcliError("E_IO_SSRF", `blocked egress host ${host}`, "caller");
-  }
-  assertSafeIpLiteralCore(host);
 }
 
 export function normalizeIoReplyCore(
@@ -166,7 +91,7 @@ export function buildIoRequestHeadersCore(
   }
   const authHdr: Readonly<Record<HttpAuthSpec["type"], Readonly<Record<string, string>>>> = {
     bearer: { authorization: `Bearer ${secret}` },
-    basic: { authorization: `Basic ${Buffer.from(secret, "utf8").toString("base64")}` },
+    basic: { authorization: `Basic ${encodeBase64PureCore(new TextEncoder().encode(secret))}` },
     hmac: { "x-signature": hmacSha256Hex(secret, idempotencyKey) },
   };
   return {

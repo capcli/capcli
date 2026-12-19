@@ -1,14 +1,21 @@
 import {
   assertAgentIntent,
   assertEnvMatch,
-  commitCutoverAtomic,
+  commitCutoverFullAtomic,
   compressBundleCells,
+  countAffectedCellsAdapter,
+  countPendingAppliesForRootAdapter,
   createBackupSnapshot,
+  insertPendingApplyAdapter,
+  listPendingAppliesAdapter as listPendingAppliesStore,
+  nowMsAdapter,
   openEngineStore,
-  parseRegistryJson,
   readActiveBundle,
-  reconcileCellIndexes,
+  readLeasedTurnCountAdapter,
   resolveVaultSecrets,
+  setCutoverLockedAdapter,
+  sleepMsAdapter,
+  updatePendingApplyStatusAdapter,
 } from "@capcli/engine";
 import {
   type ApplyOptions,
@@ -36,35 +43,20 @@ import {
   computeChangedCellIdsCore,
   evaluateApplyGateMatrixCore,
 } from "./diff.core";
-import {
-  countAffectedCellsAdapter,
-  countPendingAppliesForRootAdapter,
-  expireStaleSignalsAdapter,
-  insertPendingApplyAdapter,
-  listPendingAppliesAdapter,
-  readLeasedTurnCountAdapter,
-  setCutoverFenceAdapter,
-  updatePendingApplyStatusAdapter,
-} from "./governance-store.adapter";
 import { collectPendingUpcasts } from "./upcast.wire";
-import {
-  materializeBundleDirAdapter,
-  nowMsGovAdapter,
-  promotePublicSdkContractsAdapter,
-  readStagedBundleDirAdapter,
-  writeContractsDtsAdapter,
-} from "./verify.adapter";
+import { parseRegistryJson } from "./registry-json.core";
+import { materializeBundleDirAdapter, promotePublicSdkContractsAdapter, readStagedBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter";
 
 export function listPendingApplies(store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
-  return listPendingAppliesAdapter(store, status);
+  return listPendingAppliesStore(store, status);
 }
 
 async function drainLeasedTurns(store: EngineStoreHandle): Promise<void> {
   for (let i = 0; i < 5; i += 1) {
     if (readLeasedTurnCountAdapter(store) === 0) return;
-    await Bun.sleep(50);
+    await sleepMsAdapter(50);
   }
-  throw createCapcliError("E_QUEUE_FULL", "leased turns active during cutover; retry cutover", "engine");
+  throw createCapcliError("E_TXN_TIMEOUT", "leased turns active during cutover; retry cutover", "engine");
 }
 
 async function stagePendingApply(
@@ -77,7 +69,7 @@ async function stagePendingApply(
   maxPendingApplies: number,
   timeoutMs: number,
 ): Promise<ApplyResult> {
-  const existing = listPendingAppliesAdapter(store, "pending").find(
+  const existing = listPendingAppliesStore(store, "pending").find(
     (item) => item.bundle_sha256 === bundle.bundle_sha256 && item.root_id === options.rootId && item.env === env,
   );
   if (existing !== undefined) {
@@ -90,7 +82,7 @@ async function stagePendingApply(
     );
   }
   assertPendingApplyQuotaCore(countPendingAppliesForRootAdapter(store, options.rootId), maxPendingApplies);
-  const createdAt = nowMsGovAdapter();
+  const createdAt = nowMsAdapter();
   const stageSnap = createBackupSnapshot(store, options.snapshotDir);
   materializeBundleDirAdapter(options.bundlesDir, bundle);
   if (options.stageOnly) {
@@ -101,17 +93,21 @@ async function stagePendingApply(
       snapStore.close();
     }
   }
-  const pending = insertPendingApplyAdapter(store, {
-    id: `${bundle.bundle_sha256.slice(0, 12)}_${options.rootId}_${env}`,
-    root_id: options.rootId,
-    bundle_sha256: bundle.bundle_sha256,
-    base_bundle_sha: options.baseBundleSha ?? null,
-    env,
-    change_class: changeClass,
-    proposed_by: options.proposedBy,
-    created_at: createdAt,
-    status: "pending",
-  });
+  const pending = insertPendingApplyAdapter(
+    store,
+    {
+      id: `${bundle.bundle_sha256}_${options.rootId}_${env}`,
+      root_id: options.rootId,
+      bundle_sha256: bundle.bundle_sha256,
+      base_bundle_sha: options.baseBundleSha ?? null,
+      env,
+      change_class: changeClass,
+      proposed_by: options.proposedBy,
+      created_at: createdAt,
+      status: "pending",
+    },
+    createdAt,
+  );
   return buildApplyDecisionCore(
     bundle.bundle_sha256,
     changeClass,
@@ -142,12 +138,13 @@ export async function applyBundleCutover(
   }
   if (bundle.vault_refs.length > 0) resolveVaultSecrets(bundle.vault_refs, options.stateDir);
   let snapshotId: string | undefined;
-  setCutoverFenceAdapter(store, true);
+  const nowMs = nowMsAdapter();
+  setCutoverLockedAdapter(store, true, nowMs);
   try {
     await drainLeasedTurns(store);
     const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(store, bundle.bundle_dir, bundle.registry, limits.timeout_ms);
     snapshotId = createBackupSnapshot(store, options.snapshotDir).snapshotId;
-    commitCutoverAtomic(store, {
+    commitCutoverFullAtomic(store, {
       bundle: {
         bundle_sha256: bundle.bundle_sha256,
         registry_json: canonicalizeJcs(assertStrictJcs(bundle.registry)),
@@ -157,15 +154,14 @@ export async function applyBundleCutover(
       expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
       cellUpgrades,
       signalUpgrades,
-      writeSeqDelta: 1,
+      cellIndexes: Object.fromEntries(
+        Object.entries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes]),
+      ),
+      ...(options.approvePendingId !== undefined ? { approvePendingId: options.approvePendingId } : {}),
+      nowMs,
     });
-    for (const [cellId, cellEntry] of Object.entries(bundle.registry.cells)) {
-      reconcileCellIndexes(store, cellId, cellEntry.indexes);
-    }
-    expireStaleSignalsAdapter(store);
-    if (options.approvePendingId !== undefined) updatePendingApplyStatusAdapter(store, options.approvePendingId, "approved");
   } finally {
-    setCutoverFenceAdapter(store, false);
+    setCutoverLockedAdapter(store, false, nowMsAdapter());
   }
   materializeBundleDirAdapter(options.bundlesDir, bundle);
   promotePublicSdkContractsAdapter(options.bundlesDir, bundle.contracts_dts);
@@ -184,14 +180,14 @@ export async function resolvePendingApply(
   limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
 ): Promise<ApplyResult> {
   if (principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "pending apply resolution requires human principal");
-  const existing = listPendingAppliesAdapter(store, "pending").find((item) => item.id === pendingId);
+  const existing = listPendingAppliesStore(store, "pending").find((item) => item.id === pendingId);
   if (existing === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `pending apply ${pendingId} not found`);
   assertEnvMatch(store, existing.env);
   const { bundle: prevBundle } = readActiveBundle(store);
   const prevRegistry = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
   const staged = readStagedBundleDirAdapter(bundlesDir, existing.bundle_sha256);
   if (action === "reject") {
-    const rejected = updatePendingApplyStatusAdapter(store, pendingId, "rejected");
+    const rejected = updatePendingApplyStatusAdapter(store, pendingId, "rejected", nowMsAdapter());
     return buildApplyDecisionCore(
       rejected.bundle_sha256,
       rejected.change_class,

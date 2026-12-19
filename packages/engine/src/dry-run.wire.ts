@@ -4,13 +4,13 @@ import {
   type DiagnosticCode,
   type EngineStoreHandle,
   type ParsedSignalTarget,
-  type RegistryJson,
   type SimulateTurnInput,
   type SimulateTurnResult,
   type SystemLimits,
   type TurnInputEnvelope,
   createCapcliError,
   parseSignalTarget,
+  resolveCellPartitionKey,
 } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
 import {
@@ -23,30 +23,42 @@ import {
   resolveDryRunMessageMetaCore,
 } from "./dispatch.core";
 import { executeTurnPrefetches, resolveFenceViewSha, validateTurnOutputEffects } from "./dispatch.wire";
-import { nowMsAdapter, resolveVaultSecretsAdapter } from "./fs-vault.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
-import { readAdmissionRowsAdapter, readTurnRowsAdapter } from "./sqlite-ops.adapter";
+import { nowMsAdapter } from "./runtime.adapter";
+import type { EngineRegistry } from "./driver.types";
+import { withEngineDb } from "./sqlite-pool.adapter";
+import { readAdmissionRowsInTxn, readTurnRowsAdapter } from "./sqlite-signals.adapter";
 import { deriveStateDirFromDbPathCore } from "./store.core";
 import { readActiveRegistry, readInstanceConfig } from "./store.wire";
+import { resolveVaultSecretsAdapter } from "./vault.adapter";
 import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire";
 
-const cellPartsOf = (parsed: ParsedSignalTarget): { readonly cellId: string; readonly partitionKey: string } => ({
-  cellId: parsed.kind === "cell" ? parsed.cellId : "",
-  partitionKey: parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "",
-});
+const cellPartsOf = (
+  parsed: ParsedSignalTarget,
+  registry: EngineRegistry | null,
+  payload: SimulateTurnInput["payload"],
+): { readonly cellId: string; readonly partitionKey: string } => {
+  if (parsed.kind !== "cell") return { cellId: "", partitionKey: "" };
+  const cell = registry?.cells[parsed.cellId];
+  const partitionKey =
+    parsed.partitionKey ??
+    (cell !== undefined ? resolveCellPartitionKey(cell.concurrency, payload) : undefined) ??
+    (cell?.concurrency.mode === "singleton" ? "_singleton" : "");
+  return { cellId: parsed.cellId, partitionKey };
+};
 
 function simulateIoDryRun(
   store: EngineStoreHandle,
   input: SimulateTurnInput,
-  registry: RegistryJson | null,
+  registry: EngineRegistry | null,
   now: number,
 ): SimulateTurnResult {
   const parsed = parseSignalTarget(input.target);
   const opSpec = parsed.kind === "io" ? registry?.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
   if (parsed.kind !== "io" || opSpec === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown io target ${input.target}`, "caller");
   const config = readInstanceConfig(store);
-  const rawAdm = readAdmissionRowsAdapter(store, "", "", input.scopeKey, input.permitId);
+  const rawAdm = withEngineDb(store, "ro", (db) => readAdmissionRowsInTxn(db, "", "", input.scopeKey, input.permitId));
   const adm = buildAdmissionContextCore(config.env, input.target, input.payload, registry, rawAdm);
   const wouldDeny: DiagnosticCode[] = [];
   if (config.sim.mode === "prod-only" && config.env !== "prod") wouldDeny.push("E_ENV_MISMATCH");
@@ -84,8 +96,10 @@ export async function simulateTurn(
   const meta = resolveDryRunMessageMetaCore(registry, input.target);
   const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cellSchemaVer, now);
   const parsedTarget = parseSignalTarget(syntheticSig.target);
-  const { cellId, partitionKey } = cellPartsOf(parsedTarget);
-  const rawAdm = readAdmissionRowsAdapter(store, cellId, partitionKey, input.scopeKey, input.permitId);
+  const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
+  const rawAdm = withEngineDb(store, "ro", (db) =>
+    readAdmissionRowsInTxn(db, cellId, partitionKey, input.scopeKey, input.permitId),
+  );
   const adm = buildAdmissionContextCore(readInstanceConfig(store).env, syntheticSig.target, input.payload, registry, rawAdm);
   const rawTurn = readTurnRowsAdapter(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore(syntheticSig, registry, rawTurn, input.preStateOverride, limits);

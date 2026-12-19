@@ -1,0 +1,106 @@
+import { describe, expect, test } from "bun:test";
+import type { SchemaNode } from "@capcli/protocol";
+import { SQL_PROOF_TABLES, parseAndProveViewSqlCore, parseAndProveViewSqlDetailedCore } from "../src/sql-proof.core";
+
+const BASE_SQL =
+  "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
+
+const OPT_PARAM_SQL =
+  "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key AND (:min_ver IS NULL OR schema_ver >= :min_ver) ORDER BY id ASC LIMIT :limit";
+
+const UNPAIRED_PARAM_SQL =
+  "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key AND (:a IS NULL OR schema_ver >= :b) ORDER BY id ASC LIMIT :limit";
+
+const stateSchemas: Readonly<Record<string, SchemaNode>> = {
+  order: { kind: "primitive", primitive: "string", meta: {} },
+};
+
+describe("sql-proof TABLES sync with canonical engine DDL", () => {
+  test("pending_applies table present with canonical columns", () => {
+    const cols = SQL_PROOF_TABLES["pending_applies"];
+    expect(cols).toBeDefined();
+    for (const col of ["id", "root_id", "bundle_sha256", "base_bundle_sha", "env", "change_class", "proposed_by", "created_at", "status"]) {
+      expect(hasCol(cols, col)).toBeTrue();
+    }
+  });
+
+  test("io_outbox carries the full outbox column set", () => {
+    const cols = SQL_PROOF_TABLES["io_outbox"];
+    expect(cols).toBeDefined();
+    for (const col of ["permit_id", "leased_until", "http_status", "error_code", "created_at", "id", "signal_id", "resource_id", "op", "status"]) {
+      expect(hasCol(cols, col)).toBeTrue();
+    }
+  });
+
+  test("deleted tables and columns stay out of the proof surface", () => {
+    expect(SQL_PROOF_TABLES["dedup_keys"]).toBeUndefined();
+    const signals = SQL_PROOF_TABLES["signals"];
+    expect(hasCol(signals, "reply_to")).toBeFalse();
+    expect(hasCol(signals, "target_cell")).toBeTrue();
+  });
+});
+
+describe("sql-proof expression type compatibility", () => {
+  test("rejects string arithmetic ('a' + 'b')", () => {
+    const sql =
+      "SELECT ('a' + 'b') AS v, id AS id FROM signals WHERE scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
+    expect(() => parseAndProveViewSqlCore("v_bad_add", sql, stateSchemas)).toThrow();
+  });
+
+  test("rejects int/boolean mixing (1 AND 'x')", () => {
+    const sql = `${BASE_SQL.slice(0, BASE_SQL.indexOf("ORDER BY"))}AND 1 AND 'x' ${BASE_SQL.slice(BASE_SQL.indexOf("ORDER BY"))}`;
+    expect(() => parseAndProveViewSqlCore("v_bad_and", sql, stateSchemas)).toThrow();
+  });
+
+  test("accepts numeric arithmetic and boolean logic on well-typed operands", () => {
+    const sql =
+      "SELECT attempts + 1 AS next_attempts, id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key AND leased_until > :now AND attempts >= 0 ORDER BY id ASC LIMIT :limit";
+    const entry = parseAndProveViewSqlCore("v_numeric", sql, stateSchemas);
+    expect(entry.columns.map((c) => c.name)).toContain("next_attempts");
+  });
+});
+
+describe("sql-proof optional-null param pairing", () => {
+  test("paired (:p IS NULL OR col <op> :p) is recorded as optional", () => {
+    const entry = parseAndProveViewSqlCore("v_opt", OPT_PARAM_SQL, stateSchemas);
+    expect(entry.optional_params).toEqual(["min_ver"]);
+  });
+
+  test("mismatched param names are not recorded as optional", () => {
+    const entry = parseAndProveViewSqlCore("v_unpaired", UNPAIRED_PARAM_SQL, stateSchemas);
+    expect(entry.optional_params).toEqual([]);
+  });
+});
+
+describe("sql-proof DISTINCT recording", () => {
+  test("DISTINCT is recorded on the proven select AST", () => {
+    const distinct = parseAndProveViewSqlDetailedCore(
+      "v_distinct",
+      `SELECT DISTINCT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit`,
+      stateSchemas,
+    );
+    expect(distinct.distinct).toBeTrue();
+  });
+
+  test("plain SELECT records distinct = false", () => {
+    const plain = parseAndProveViewSqlDetailedCore("v_plain", BASE_SQL, stateSchemas);
+    expect(plain.distinct).toBeFalse();
+  });
+});
+
+describe("sql-proof baseline proving", () => {
+  test("minimal valid view proves with key column field class", () => {
+    const entry = parseAndProveViewSqlCore("v_ok", BASE_SQL, stateSchemas);
+    expect(entry.key_col).toBe("id");
+    const keyCol = entry.columns.find((c) => c.name === "id");
+    expect(keyCol?.field_class).toBe("key");
+  });
+
+  test("missing tenant scope guard is rejected", () => {
+    const sql = "SELECT id AS id FROM signals ORDER BY id ASC LIMIT :limit";
+    expect(() => parseAndProveViewSqlCore("v_no_scope", sql, stateSchemas)).toThrow();
+  });
+});
+
+const hasCol = (cols: Readonly<Record<string, string>> | undefined, name: string): boolean =>
+  cols !== undefined && cols[name] !== undefined;

@@ -2,10 +2,13 @@ export { applyBundleCutover, listPendingApplies, resolvePendingApply } from "./a
 export { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, stageArchiveToDir } from "./bundle.wire";
 export { fetchAndSyncOpenApiResource, syncOpenApiResource } from "./openapi.wire";
 export { recordDenialAndCheckThrash } from "./thrash.wire";
-export { typecheckBundleSources, verifyCellAstAndCeilings, verifyLibCeilings } from "./ts-host.wire";
+export { enforceLibCeilingsCore } from "./ast-metrics.core";
+export { runTypecheckFilesCore } from "./ts-typecheck.core";
 export type {
   CellAstCheckResult,
   ExtractedBundleArtifacts,
+  ScenarioHarnessArtifacts,
+  ScenarioRunOutcome,
   StagedCellModuleEntry,
   StagedExtractedView,
   ThrashCheckResult,

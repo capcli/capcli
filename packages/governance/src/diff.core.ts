@@ -3,14 +3,20 @@ import {
   type ChangeClass,
   type Diagnostic,
   type Principal,
-  type RegistryFixtureEntry,
   type RegistryJson,
+  type RegistryViewColumn,
   type RiskCard,
   type RuntimeEnv,
+  type JcsValue,
+  type SchemaNode,
   createCapcliError,
   createDiagnostic,
 } from "@capcli/protocol";
-import { cmpStr, jcsStr } from "./contracts.core";
+import { cmpLex, hasOwn } from "@capcli/protocol";
+import { jcsStr } from "./contracts-dts.core";
+import { goldenFixtureMapCore } from "./graph-checks.core";
+
+type ChangeDirection = "tightening" | "loosening" | "same";
 
 interface DeltaReport {
   readonly authority: readonly string[];
@@ -26,46 +32,120 @@ const setDelta = (
 ): { readonly added: readonly string[]; readonly removed: readonly string[] } => {
   const p = new Set(prev);
   const n = new Set(next);
-  return { added: [...n].filter((x) => !p.has(x)).sort(cmpStr), removed: [...p].filter((x) => !n.has(x)).sort(cmpStr) };
+  return { added: [...n].filter((x) => !p.has(x)).sort(cmpLex), removed: [...p].filter((x) => !n.has(x)).sort(cmpLex) };
 };
 
-const goldenMap = (reg: RegistryJson): ReadonlyMap<string, RegistryFixtureEntry> =>
-  new Map(
-    Object.entries(reg.cells).flatMap(([cid, cell]) =>
-      cell.fixtures.filter((f) => f.golden).map((f): readonly [string, RegistryFixtureEntry] => [`${cid}.${f.name}`, f]),
-    ),
-  );
+const createFingerprinter = (): ((value: JcsValue | object) => string) => {
+  const cache = new Map<JcsValue | object, string>();
+  return (value: JcsValue | object): string => {
+    const hit = cache.get(value);
+    if (hit !== undefined) return hit;
+    const fp = jcsStr(value);
+    cache.set(value, fp);
+    return fp;
+  };
+};
 
-const diffGoldenNames = (prev: RegistryJson | null, next: RegistryJson): readonly string[] => {
-  if (prev === null) return [];
-  const nextMap = goldenMap(next);
-  return [...goldenMap(prev).entries()]
-    .filter(([k, p]) => {
-      const n = nextMap.get(k);
-      return n === undefined || jcsStr(p) !== jcsStr(n);
-    })
-    .map(([k]) => k)
-    .sort(cmpStr);
+const unwrapSchema = (node: SchemaNode): SchemaNode =>
+  node.kind === "optional" || node.kind === "nullable" ? unwrapSchema(node.inner) : node;
+
+const isNullableSchema = (node: SchemaNode): boolean =>
+  node.kind === "nullable" || (node.kind === "optional" && isNullableSchema(node.inner));
+
+function classifySchemaChangeCore(prev: SchemaNode, next: SchemaNode): ChangeDirection {
+  if (!isNullableSchema(prev) && isNullableSchema(next)) return "loosening";
+  if (isNullableSchema(prev) && !isNullableSchema(next)) return "tightening";
+  const p = unwrapSchema(prev);
+  const n = unwrapSchema(next);
+  if (p.kind === "enum" && n.kind === "enum") {
+    const oldVals = new Set(p.values);
+    const added = n.values.filter((v) => !oldVals.has(v));
+    const newVals = new Set(n.values);
+    const removed = p.values.filter((v) => !newVals.has(v));
+    if (added.length > 0 && removed.length === 0) return "loosening";
+    return "tightening";
+  }
+  if (p.kind === "object" && n.kind === "object") {
+    let verdict: ChangeDirection = "same";
+    const pProps = new Set(Object.keys(p.properties));
+    const nProps = new Set(Object.keys(n.properties));
+    if ([...pProps].some((k) => !nProps.has(k))) return "tightening";
+    const prevRequired = new Set(p.required.filter((k) => hasOwn(p.properties, k)));
+    const nextRequired = new Set(n.required.filter((k) => hasOwn(n.properties, k)));
+    for (const k of nextRequired) {
+      const pk = p.properties[k];
+      if (!prevRequired.has(k) && pk !== undefined && unwrapSchema(pk).kind !== "optional") verdict = "tightening";
+    }
+    for (const k of prevRequired) if (!nextRequired.has(k)) verdict = "loosening";
+    if ([...nProps].some((k) => !pProps.has(k))) verdict = "loosening";
+    for (const k of nProps) {
+      const pk = p.properties[k];
+      const nk = n.properties[k];
+      if (pk === undefined || nk === undefined) continue;
+      const sub = classifySchemaChangeCore(pk, nk);
+      if (sub === "tightening") return "tightening";
+      if (sub === "loosening") verdict = "loosening";
+    }
+    return verdict;
+  }
+  if (p.kind === "array" && n.kind === "array") return classifySchemaChangeCore(p.items, n.items);
+  if (p.kind === "primitive" && n.kind === "primitive") return p.primitive === n.primitive ? "same" : "tightening";
+  if (p.kind === "literal" && n.kind === "literal") return p.value === n.value ? "same" : "tightening";
+  return "tightening";
+}
+
+const classifyViewChangeCore = (
+  prevCols: readonly RegistryViewColumn[],
+  nextCols: readonly RegistryViewColumn[],
+): ChangeDirection => {
+  const pNames = new Set(prevCols.map((c) => c.name));
+  const nNames = new Set(nextCols.map((c) => c.name));
+  if ([...pNames].some((k) => !nNames.has(k))) return "tightening";
+  if ([...nNames].some((k) => !pNames.has(k))) return "loosening";
+  const pMap = new Map(prevCols.map((c) => [c.name, c]));
+  for (const col of nextCols) {
+    const p = pMap.get(col.name);
+    if (p === undefined) continue;
+    if (p.type !== col.type || p.field_class !== col.field_class) return "tightening";
+  }
+  return "same";
 };
 
 function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaReport {
+  const fp = createFingerprinter();
   const prevCells = prev?.cells ?? {};
   const prevRes = prev?.resources ?? {};
   const authority: string[] = [];
   const egress: string[] = [];
   let loosening = false;
   let tightening = false;
-  const prevViews = prev?.views ?? {};
-  let additiveSurface = prev === null || Object.keys(next.views).some((k) => !(k in prevViews));
-  if (
-    prev !== null &&
-    Object.entries(prevViews).some(([vid, pv]) => {
+  let additiveSurface = false;
+  if (prev === null) {
+    additiveSurface = Object.keys(next.cells).length > 0 || Object.keys(next.resources).length > 0;
+    for (const [cid, nCell] of Object.entries(next.cells))
+      authority.push(...nCell.required_rights.map((r) => `+right:${cid}:${r}`));
+    for (const rid of Object.keys(next.resources)) egress.push(`+resource:${rid}`);
+  } else {
+    const prevViews = prev.views;
+    for (const vid of Object.keys(next.views)) if (!hasOwn(prevViews, vid)) additiveSurface = true;
+    for (const vid of Object.keys(prevViews)) {
       const nv = next.views[vid];
-      return nv === undefined || jcsStr(pv) !== jcsStr(nv);
-    })
-  )
-    loosening = true;
-  for (const [cid, nCell] of Object.entries(next.cells).sort(([a], [b]) => cmpStr(a, b))) {
+      if (nv === undefined) {
+        tightening = true;
+        authority.push(`-view:${vid}`);
+        continue;
+      }
+      const vc = classifyViewChangeCore(prevViews[vid]?.columns ?? [], nv.columns);
+      if (vc === "tightening") {
+        tightening = true;
+        authority.push(`view_tightened:${vid}`);
+      } else if (vc === "loosening") {
+        additiveSurface = true;
+        authority.push(`view_added_cols:${vid}`);
+      }
+    }
+  }
+  for (const [cid, nCell] of Object.entries(next.cells).sort(([a], [b]) => cmpLex(a, b))) {
     const pCell = prevCells[cid];
     if (pCell === undefined) {
       additiveSurface = true;
@@ -73,11 +153,40 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
       continue;
     }
     if (nCell.schema_ver > pCell.schema_ver) additiveSurface = true;
-    if (nCell.schema_ver < pCell.schema_ver) loosening = true;
-    if (jcsStr(pCell.concurrency) !== jcsStr(nCell.concurrency) || jcsStr(pCell.lifecycle) !== jcsStr(nCell.lifecycle)) loosening = true;
-    if (jcsStr(pCell.state_schema) !== jcsStr(nCell.state_schema)) loosening = true;
-    if (setDelta(Object.keys(pCell.messages), Object.keys(nCell.messages)).removed.length > 0) loosening = true;
-    if (setDelta(Object.keys(pCell.subscribes), Object.keys(nCell.subscribes)).removed.length > 0) loosening = true;
+    if (nCell.schema_ver < pCell.schema_ver) {
+      tightening = true;
+      authority.push(`schema_ver_down:${cid}:${pCell.schema_ver}->${nCell.schema_ver}`);
+    }
+    if (fp(pCell.concurrency) !== fp(nCell.concurrency)) {
+      tightening = true;
+      authority.push(`concurrency_changed:${cid}`);
+    }
+    if (fp(pCell.lifecycle) !== fp(nCell.lifecycle)) {
+      tightening = true;
+      authority.push(`lifecycle_changed:${cid}`);
+    }
+    if (fp(pCell.state_schema ?? null) !== fp(nCell.state_schema ?? null)) {
+      if (nCell.schema_ver === pCell.schema_ver) {
+        loosening = true;
+        authority.push(`state_schema_unbumped:${cid}`);
+      } else {
+        const sc = classifySchemaChangeCore(pCell.state_schema ?? { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} }, nCell.state_schema ?? { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} });
+        if (sc === "tightening") tightening = true;
+        else if (sc === "loosening") loosening = true;
+      }
+    }
+    const md = setDelta(Object.keys(pCell.messages), Object.keys(nCell.messages));
+    if (md.removed.length > 0) {
+      tightening = true;
+      authority.push(...md.removed.map((m) => `-msg:${cid}.${m}`));
+    }
+    if (md.added.length > 0) additiveSurface = true;
+    const sd = setDelta(Object.keys(pCell.subscribes), Object.keys(nCell.subscribes));
+    if (sd.removed.length > 0) {
+      tightening = true;
+      authority.push(...sd.removed.map((s) => `-sub:${cid}.${s}`));
+    }
+    if (sd.added.length > 0) additiveSurface = true;
     const rd = setDelta(pCell.required_rights, nCell.required_rights);
     if (rd.added.length > 0) {
       loosening = true;
@@ -87,13 +196,14 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
       tightening = true;
       authority.push(...rd.removed.map((r) => `-right:${cid}:${r}`));
     }
-    for (const [msg, nSpec] of Object.entries(nCell.messages).sort(([a], [b]) => cmpStr(a, b))) {
+    for (const [msg, nSpec] of Object.entries(nCell.messages).sort(([a], [b]) => cmpLex(a, b))) {
       const pSpec = pCell.messages[msg];
-      if (pSpec === undefined) {
-        additiveSurface = true;
-        continue;
+      if (pSpec === undefined) continue;
+      if (fp(pSpec.schema) !== fp(nSpec.schema)) {
+        const sc = classifySchemaChangeCore(pSpec.schema, nSpec.schema);
+        if (sc === "tightening") tightening = true;
+        else if (sc === "loosening") loosening = true;
       }
-      if (jcsStr(pSpec.schema) !== jcsStr(nSpec.schema)) loosening = true;
       if (pSpec.require_clean && !nSpec.require_clean) {
         loosening = true;
         authority.push(`taint_relaxed:${cid}.${msg}`);
@@ -103,19 +213,33 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
         authority.push(`taint_tightened:${cid}.${msg}`);
       }
       if (pSpec.require_right !== nSpec.require_right) {
-        if (pSpec.require_right === undefined) tightening = true;
-        else loosening = true;
+        if (pSpec.require_right === undefined) loosening = true;
+        else tightening = true;
         authority.push(`msg_right:${cid}.${msg}:${pSpec.require_right ?? "none"}->${nSpec.require_right ?? "none"}`);
       }
-      if ((pSpec.transitions?.length ?? 0) === 0 && (nSpec.transitions?.length ?? 0) > 0) tightening = true;
-    }
-    for (const [sub, nSub] of Object.entries(nCell.subscribes).sort(([a], [b]) => cmpStr(a, b))) {
-      const pSub = pCell.subscribes[sub];
-      if (pSub === undefined) {
-        additiveSurface = true;
-        continue;
+      const pTrans = pSpec.transitions ?? [];
+      const nTrans = nSpec.transitions ?? [];
+      const pKeys = new Set(pTrans.map((t) => `${t[0]}->${t[1]}`));
+      const nKeys = new Set(nTrans.map((t) => `${t[0]}->${t[1]}`));
+      const addedTrans = nTrans.filter((t) => !pKeys.has(`${t[0]}->${t[1]}`));
+      const removedTrans = pTrans.filter((t) => !nKeys.has(`${t[0]}->${t[1]}`));
+      if (addedTrans.length > 0) {
+        loosening = true;
+        authority.push(...addedTrans.map((t) => `+transition:${cid}.${msg}:${t[0]}->${t[1]}`));
       }
-      if (jcsStr(pSub.schema) !== jcsStr(nSub.schema)) loosening = true;
+      if (removedTrans.length > 0) {
+        tightening = true;
+        authority.push(...removedTrans.map((t) => `-transition:${cid}.${msg}:${t[0]}->${t[1]}`));
+      }
+    }
+    for (const [sub, nSub] of Object.entries(nCell.subscribes).sort(([a], [b]) => cmpLex(a, b))) {
+      const pSub = pCell.subscribes[sub];
+      if (pSub === undefined) continue;
+      if (fp(pSub.schema) !== fp(nSub.schema)) {
+        const sc = classifySchemaChangeCore(pSub.schema, nSub.schema);
+        if (sc === "tightening") tightening = true;
+        else if (sc === "loosening") loosening = true;
+      }
       if (pSub.require_clean && !nSub.require_clean) {
         loosening = true;
         authority.push(`taint_relaxed:${cid}.${sub}`);
@@ -126,13 +250,12 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
       }
     }
   }
-  const resIds = [...new Set([...Object.keys(prevRes), ...Object.keys(next.resources)])].sort(cmpStr);
+  const resIds = [...new Set([...Object.keys(prevRes), ...Object.keys(next.resources)])].sort(cmpLex);
   for (const rid of resIds) {
     const p = prevRes[rid];
     const n = next.resources[rid];
     if (p === undefined && n !== undefined) {
       additiveSurface = true;
-      loosening = prev !== null;
       egress.push(`+resource:${rid}`, ...n.vault_refs.map((v) => `+vault:${v}`));
       continue;
     }
@@ -143,12 +266,12 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
     }
     if (p === undefined || n === undefined) continue;
     if (p.http.baseUrlRef !== n.http.baseUrlRef) {
-      loosening = true;
+      tightening = true;
       egress.push(`endpoint:${rid}:${p.http.baseUrlRef}->${n.http.baseUrlRef}`);
     }
     const od = setDelta(Object.keys(p.operations), Object.keys(n.operations));
     if (od.added.length > 0) {
-      loosening = true;
+      additiveSurface = true;
       egress.push(...od.added.map((op) => `+op:${rid}.${op}`));
     }
     if (od.removed.length > 0) {
@@ -164,18 +287,34 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
       tightening = true;
       egress.push(...vd.removed.map((v) => `-vault:${v}`));
     }
-    if (jcsStr(p.webhook ?? null) !== jcsStr(n.webhook ?? null)) {
+    if (fp(p.webhook ?? null) !== fp(n.webhook ?? null)) {
       if (n.webhook === undefined) {
         tightening = true;
         egress.push(`-webhook:${rid}`);
-      } else {
+      } else if (p.webhook === undefined) {
         loosening = true;
-        egress.push(`webhook:${rid}`);
+        egress.push(`+webhook:${rid}`);
+      } else {
+        tightening = true;
+        egress.push(`webhook_changed:${rid}`);
       }
     }
   }
-  return { authority: [...authority].sort(cmpStr), egress: [...egress].sort(cmpStr), loosening, tightening, additiveSurface };
+  return { authority: [...authority].sort(cmpLex), egress: [...egress].sort(cmpLex), loosening, tightening, additiveSurface };
 }
+
+const diffGoldenNames = (prev: RegistryJson | null, next: RegistryJson): readonly string[] => {
+  if (prev === null) return [];
+  const fp = createFingerprinter();
+  const nextMap = goldenFixtureMapCore(next);
+  return [...goldenFixtureMapCore(prev).entries()]
+    .filter(([k, p]) => {
+      const n = nextMap.get(k);
+      return n === undefined || fp(p) !== fp(n);
+    })
+    .map(([k]) => k)
+    .sort(cmpLex);
+};
 
 export const checkGoldenDiffCore = (prevRegistry: RegistryJson | null, nextRegistry: RegistryJson): readonly Diagnostic[] =>
   diffGoldenNames(prevRegistry, nextRegistry).map((name) =>
@@ -186,11 +325,11 @@ export function classifyBundleDiffCore(prevRegistry: RegistryJson | null, nextRe
   if (prevRegistry === null) return "additive_surface";
   if (
     Object.entries(prevRegistry.cells).some(
-      ([id, prev]) => nextRegistry.cells[id] === undefined || (!prev.retired && nextRegistry.cells[id]?.retired === true),
+      ([id, prev]) => !hasOwn(nextRegistry.cells, id) || (!prev.retired && nextRegistry.cells[id]?.retired === true),
     )
   )
     return "retire";
-  if (diffGoldenNames(prevRegistry, nextRegistry).length > 0) return "golden_edit";
+  if (checkGoldenDiffCore(prevRegistry, nextRegistry).length > 0) return "golden_edit";
   const delta = analyzeDelta(prevRegistry, nextRegistry);
   if (delta.loosening) return "loosening";
   if (delta.tightening) return "tightening";
@@ -198,11 +337,12 @@ export function classifyBundleDiffCore(prevRegistry: RegistryJson | null, nextRe
 }
 
 export const computeChangedCellIdsCore = (prevRegistry: RegistryJson | null, nextRegistry: RegistryJson): readonly string[] => {
+  const fp = createFingerprinter();
   const prevCells = prevRegistry?.cells ?? {};
-  return [...new Set([...Object.keys(prevCells), ...Object.keys(nextRegistry.cells)])].sort(cmpStr).filter((id) => {
+  return [...new Set([...Object.keys(prevCells), ...Object.keys(nextRegistry.cells)])].sort(cmpLex).filter((id) => {
     const p = prevCells[id];
     const n = nextRegistry.cells[id];
-    return p === undefined || n === undefined || jcsStr(p) !== jcsStr(n);
+    return p === undefined || n === undefined || fp(p) !== fp(n);
   });
 };
 
@@ -238,7 +378,7 @@ export const buildSemanticRiskCardCore = (
   return {
     authority_delta: delta.authority,
     egress_delta: delta.egress,
-    golden_changed: diffGoldenNames(prevRegistry, nextRegistry),
+    golden_changed: [...diffGoldenNames(prevRegistry, nextRegistry)],
     affected_cells: affectedCells,
   };
 };

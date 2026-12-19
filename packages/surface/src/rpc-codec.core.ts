@@ -1,4 +1,4 @@
-import { type JcsObject, type JcsValue, createCapcliError } from "@capcli/protocol";
+import { TRANSPORT_HEADERS, type JcsObject, type JcsValue, createCapcliError, stripUndefined } from "@capcli/protocol";
 import { assertStrictJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import {
   type ExitCode,
@@ -17,8 +17,10 @@ const optStr = (rec: JcsObject, k: string): string | undefined => (typeof rec[k]
 const optNum = (rec: JcsObject, k: string): number | undefined =>
   typeof rec[k] === "number" && Number.isFinite(rec[k]) ? rec[k] : undefined;
 
+const TRANSPORT_OUTCOMES: ReadonlySet<string> = new Set(Object.keys(OUTCOME_TO_EXIT_CODE));
+
 function isTransportOutcome(value: JcsValue | undefined): value is TransportOutcome {
-  return typeof value === "string" && value in OUTCOME_TO_EXIT_CODE;
+  return typeof value === "string" && TRANSPORT_OUTCOMES.has(value);
 }
 
 function isTransportExitCode(value: JcsValue | undefined): value is ExitCode {
@@ -114,18 +116,20 @@ export function buildWireTransportEnvelopeCore(
   sessionFromEnv: string | undefined,
   wireArchive: JcsObject,
 ): JcsObject {
-  const headers: Record<string, JcsValue> = {};
-  for (const [k, v] of Object.entries(input.headers ?? {})) headers[k] = v;
-  if (sessionFromEnv !== undefined && headers["x-capcli-session"] === undefined) headers["x-capcli-session"] = sessionFromEnv;
-  const sync: Record<string, JcsValue> = {};
-  if (input.sync.format !== undefined) sync["format"] = input.sync.format;
-  if (input.sync.fields !== undefined) sync["fields"] = [...input.sync.fields];
-  if (input.sync.since !== undefined) sync["since"] = input.sync.since;
-  if (input.sync.have !== undefined) sync["have"] = input.sync.have;
-  if (input.sync.repair !== undefined) sync["repair"] = input.sync.repair;
-  if (input.sync.budget !== undefined) sync["budget"] = input.sync.budget;
-  if (input.sync.after !== undefined) sync["after"] = input.sync.after;
-  if (input.sync.ifState !== undefined) sync["ifState"] = input.sync.ifState;
+  const headers: Record<string, JcsValue> = { ...input.headers };
+  if (sessionFromEnv !== undefined && headers[TRANSPORT_HEADERS.SESSION] === undefined) {
+    headers[TRANSPORT_HEADERS.SESSION] = sessionFromEnv;
+  }
+  const sync: Record<string, JcsValue> = stripUndefined({
+    format: input.sync.format,
+    fields: input.sync.fields !== undefined ? [...input.sync.fields] : undefined,
+    since: input.sync.since,
+    have: input.sync.have,
+    repair: input.sync.repair,
+    budget: input.sync.budget,
+    after: input.sync.after,
+    ifState: input.sync.ifState,
+  });
   return {
     kind: "transport",
     ...wireArchive,

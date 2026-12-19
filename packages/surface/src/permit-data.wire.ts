@@ -4,11 +4,13 @@ import {
   findApprovalGate,
   getBlob,
   grantPermit,
+  grantPermitFromGrantor,
   inspectPermit,
   listPermits,
   narrowScopeKey,
-  readActiveRegistry,
+  readActiveBundle,
   reconcileAmbiguousIo,
+  reloadVaultCacheAdapter,
   repairQuarantinedCell,
   resolveVaultSecrets,
   restoreFromSnapshot,
@@ -21,6 +23,7 @@ import {
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type PermitGrantInput,
+  type RegistryJson,
   type PermitSubcommand,
   type VaultRef,
   assertSafeRelativePath,
@@ -29,18 +32,25 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
+import { unlinkSync } from "node:fs";
 import { assertSafeId } from "@dyffr/contracts";
-import { admitAndMaybeWait } from "./actions.wire";
+import { admitAndMaybeWait } from "./emit-admit.wire";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
-import { toJcsObjectCore } from "./caps-projection.core";
-import { encodeBase64Adapter, fileExistsAdapter, readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
+import { toJcsObjectCore } from "./jcs-payload.core";
+import { encodeBase64BytesAdapter, fileExistsAdapter, readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
 import { projectInspectPermit } from "./inspect-projection.core";
-import { readPipedStdinSyncAdapter } from "./runtime.adapter";
-import { resolveWorkspaceMirror } from "./surface-policy.wire";
+import { nowMsCliAdapter, readPipedStdinSyncAdapter } from "./runtime.adapter";
+import { resolveWorkspaceMirrorCore as resolveWorkspaceMirror } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { resolveRequestPermit } from "./views.wire";
+import { resolveRequestPermit } from "./auth.wire";
+import { parseRegistryWireJsonCore } from "./registry-wire.core";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
+
+function readActiveRegistryWireJson(store: EngineStoreHandle): RegistryJson | null {
+  const { bundle } = readActiveBundle(store);
+  return bundle !== null ? parseRegistryWireJsonCore(bundle.registry_json) : null;
+}
 
 function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
   let scoped: string | undefined = auth.scope_key;
@@ -89,11 +99,12 @@ async function runPermitRevokeVerb(
 
 function runPermitSecretReloadVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
   if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "secret reload requires root scope");
-  const registry = readActiveRegistry(store);
+  const registry = readActiveRegistryWireJson(store);
   const refs: readonly VaultRef[] =
     target.length > 0 ? [`vault://${target}`] : Object.values(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
   resolveVaultSecrets(refs, ctx.stateDir);
-  return { verb: "permit", stateModified: false, data: { reloaded_count: refs.length }, nextCommand: "capcli status" };
+  const reloaded = reloadVaultCacheAdapter(refs, ctx.stateDir);
+  return { verb: "permit", stateModified: false, data: { reloaded_count: reloaded }, nextCommand: "capcli status" };
 }
 
 function runPermitSecretSetVerb(auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
@@ -116,7 +127,7 @@ async function runPermitApproveVerb(
   gateId: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  const reg = readActiveRegistry(store);
+  const reg = readActiveRegistryWireJson(store);
   if (reg === null) throw createNoActiveBundleError("permit approve");
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
   if (match === null) throw createCapcliError("E_CONTRACT_VIOLATION", `approval gate ${gateId} not found`);
@@ -180,7 +191,7 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
   }
   const turnBudget = opts.turnBudget ?? 100;
   if (!Number.isInteger(turnBudget) || turnBudget <= 0)
-    throw createCapcliError("E_CONTRACT_VIOLATION", "--budget must be a positive integer", "caller");
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--turn-budget must be a positive integer", "caller");
   if (auth.scope_key !== "*" && turnBudget > auth.turn_budget) {
     throw createCapcliError(
       "E_SCOPE_DENIED",
@@ -202,7 +213,10 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
     turn_budget: turnBudget,
     webhook_resource: opts.webhook,
   };
-  const granted = grantPermit(store, grantSpec);
+  const granted =
+    auth.scope_key === "*"
+      ? grantPermit(store, grantSpec)
+      : grantPermitFromGrantor(store, auth.id, grantSpec, nowMsCliAdapter());
   return {
     verb: "permit",
     stateModified: true,
@@ -223,24 +237,29 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
   const safeOutDir = ctx.remoteMode ? assertSafeRelativePath(target) : target;
   const snap = createBackupSnapshot(store, ctx.remoteMode ? `${ctx.stateDir}/private/snapshots` : safeOutDir);
   if (ctx.remoteMode) {
-    const bytes = readFileBytesAdapter(snap.filePath);
-    if (bytes.byteLength > MAX_INLINE_RPC_BYTES) {
-      throw createCapcliError(
-        "E_EGRESS_OVERFLOW",
-        `snapshot ${bytes.byteLength} bytes exceeds inline RPC limit; backup locally or via mirror`,
-        "engine",
-        bytes.byteLength,
-        MAX_INLINE_RPC_BYTES,
-      );
+    try {
+      const bytes = readFileBytesAdapter(snap.filePath);
+      if (bytes.byteLength > MAX_INLINE_RPC_BYTES) {
+        throw createCapcliError(
+          "E_EGRESS_OVERFLOW",
+          `snapshot ${bytes.byteLength} bytes exceeds inline RPC limit; backup locally or via mirror`,
+          "engine",
+          bytes.byteLength,
+          MAX_INLINE_RPC_BYTES,
+        );
+      }
+      const relOut = `${safeOutDir}/${snap.snapshotId}.db`;
+      return {
+        verb: "data",
+        stateModified: false,
+        data: { snapshot_id: snap.snapshotId, file_path: relOut },
+        clientFiles: { [relOut]: encodeBase64BytesAdapter(bytes) },
+        nextCommand: "capcli status",
+      };
+    } finally {
+      // The server-side temp snapshot is always removed after base64 encoding (or on failure).
+      unlinkSync(snap.filePath);
     }
-    const relOut = `${safeOutDir}/${snap.snapshotId}.db`;
-    return {
-      verb: "data",
-      stateModified: false,
-      data: { snapshot_id: snap.snapshotId, file_path: relOut },
-      clientFiles: { [relOut]: encodeBase64Adapter(bytes) },
-      nextCommand: "capcli status",
-    };
   }
   return {
     verb: "data",
@@ -293,7 +312,7 @@ function runDataBlobGetVerb(
 ): VerbResult {
   if (opts.out === undefined) throw createCapcliError("E_NEEDS_INPUT", "blob get requires --out <file>");
   const policy = readWorkspaceBlobPolicy(ctx.workspaceDir);
-  const blob = getBlob(store, scopeKey, target, policy.strictBlobIsolation);
+  const blob = getBlob(store, scopeKey, target, policy.strict_blob_isolation);
   if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
   if (ctx.remoteMode && blob.bytes.byteLength > MAX_INLINE_RPC_BYTES) {
     throw createCapcliError(
@@ -305,7 +324,7 @@ function runDataBlobGetVerb(
     );
   }
   const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out) : opts.out;
-  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Adapter(blob.bytes) } : undefined;
+  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64BytesAdapter(blob.bytes) } : undefined;
   if (!ctx.remoteMode) writeBinaryFileAdapter(outPath, blob.bytes);
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };
 }

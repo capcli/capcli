@@ -1,0 +1,128 @@
+import type { SystemBlobConfig, SystemLimits } from "./system.types.js";
+
+const frozen = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
+
+export const FROZEN_LIMITS: Readonly<{
+  DB_SCHEMA_VERSION: 1;
+  MAX_UPCAST_EGRESS_BYTES: number;
+  MAX_RPC_BYTES: number;
+  RPC_TIMEOUT_MS: number;
+  BLOB_GC_GRACE_MS: number;
+  TOMBSTONE_GRACE_MS: number;
+  TXN_CEILING_MS: number;
+  WAL_CHECKPOINT_TARGET_BYTES: number;
+  DLQ_MAX_ITEMS: number;
+  DLQ_MAX_AGE_MS: number;
+  MAX_CELL_MESSAGES: number;
+  MAX_HANDLER_COMPLEXITY: number;
+  MAX_WORKER_BUNDLE_BYTES: number;
+  MAX_LIB_FILE_LOC: number;
+  MAX_LIB_TOTAL_LOC: number;
+  MAX_CELL_RIGHTS: number;
+  MAX_OPENAPI_OPS: number;
+  MAX_VIEW_ROWS: number;
+  DEFAULT_WORKERS: number;
+  MIN_WORKERS: number;
+  THRASH_CUTOFF: number;
+  MAX_INTENT_CHARS: number;
+  MIN_FREE_DISK_PCT: number;
+  MAX_SKILL_LINES: number;
+  DISPATCH_INTERVAL_MS: number;
+  MIRROR_HEARTBEAT_MS: number;
+  TTY_LINE_WIDTH: number;
+  PROTOCOL_VERSION: 1;
+  MAX_SYNC_BASELINES: number;
+  DEFAULT_WEBHOOK_ADDR: string;
+  MAX_CELL_SUMMARY_CHARS: number;
+  MAX_SESSION_ID_CHARS: number;
+  DEFAULT_INSPECT_TURNS_LIMIT: number;
+  MAX_RELATIVE_PATH_CHARS: number;
+}> = frozen({
+  DB_SCHEMA_VERSION: 1,
+  MAX_UPCAST_EGRESS_BYTES: 1_048_576,
+  MAX_RPC_BYTES: 16_777_216,
+  RPC_TIMEOUT_MS: 30_000,
+  BLOB_GC_GRACE_MS: 300_000,
+  TOMBSTONE_GRACE_MS: 86_400_000,
+  TXN_CEILING_MS: 50,
+  WAL_CHECKPOINT_TARGET_BYTES: 104_857_600,
+  DLQ_MAX_ITEMS: 1_000,
+  DLQ_MAX_AGE_MS: 2_592_000_000,
+  MAX_CELL_MESSAGES: 10,
+  MAX_HANDLER_COMPLEXITY: 10,
+  MAX_WORKER_BUNDLE_BYTES: 32_768,
+  MAX_LIB_FILE_LOC: 300,
+  MAX_LIB_TOTAL_LOC: 1_500,
+  MAX_CELL_RIGHTS: 12,
+  MAX_OPENAPI_OPS: 20,
+  MAX_VIEW_ROWS: 200,
+  DEFAULT_WORKERS: 8,
+  MIN_WORKERS: 2,
+  THRASH_CUTOFF: 5,
+  MAX_INTENT_CHARS: 120,
+  MIN_FREE_DISK_PCT: 5,
+  MAX_SKILL_LINES: 30,
+  DISPATCH_INTERVAL_MS: 100,
+  MIRROR_HEARTBEAT_MS: 5_000,
+  TTY_LINE_WIDTH: 120,
+  PROTOCOL_VERSION: 1,
+  MAX_SYNC_BASELINES: 8,
+  DEFAULT_WEBHOOK_ADDR: "127.0.0.1:8080",
+  MAX_CELL_SUMMARY_CHARS: 60,
+  MAX_SESSION_ID_CHARS: 64,
+  DEFAULT_INSPECT_TURNS_LIMIT: 20,
+  MAX_RELATIVE_PATH_CHARS: 1_024,
+});
+
+export const TOKEN_CAGE: Readonly<{
+  L1_STATUS_TOKENS: number;
+  L1_STATUS_BYTES: number;
+  L2_CAPS_TOKENS: number;
+  L2_CAPS_BYTES: number;
+  L2_ENTRY_TOKENS: number;
+  L3_LEAF_TOKENS: number;
+  L3_LEAF_BYTES: number;
+  ENVELOPE_MAX_BYTES: number;
+}> = frozen({
+  L1_STATUS_TOKENS: 200,
+  L1_STATUS_BYTES: 800,
+  L2_CAPS_TOKENS: 150,
+  L2_CAPS_BYTES: 600,
+  L2_ENTRY_TOKENS: 30,
+  L3_LEAF_TOKENS: 500,
+  L3_LEAF_BYTES: 2_000,
+  ENVELOPE_MAX_BYTES: 16_384,
+});
+
+export const DEFAULT_SYSTEM_LIMITS: SystemLimits = Object.freeze({
+  timeout_ms: 10_000,
+  lease_ttl_ms: 30_000,
+  max_attempts: 3,
+  max_prefetch_bytes: 1_048_576,
+  max_call_egress_bytes: 5_242_880,
+  max_indexes: 8,
+  max_webhook_payload_bytes: 1_048_576,
+  dedup_ttl_ms: 604_800_000,
+  max_pending_applies: 3,
+  max_journal_hot_days: 30,
+});
+
+export const DEFAULT_SYSTEM_BLOBS: SystemBlobConfig = Object.freeze({
+  max_upload_bytes: 10_485_760,
+  allowed_mime: Object.freeze(["application/pdf", "application/json"]),
+  strict_blob_isolation: true,
+});
+
+export const SYSTEM_MANIFEST_VERSION = "1" as const;
+
+export const AWAITING_APPROVAL_STATUS = "awaiting_approval";
+
+export const ARCHIVE_LIMITS: Readonly<{
+  readonly MAX_FILES: 1_024;
+  readonly MAX_BYTES: 8_388_608;
+  readonly SKIP_DIRS: ReadonlySet<string>;
+}> = Object.freeze({
+  MAX_FILES: 1_024,
+  MAX_BYTES: 8_388_608,
+  SKIP_DIRS: Object.freeze(new Set<string>([".capcli", ".git", "node_modules"])),
+});

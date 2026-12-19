@@ -23,13 +23,23 @@ export interface VerifyOptions {
   readonly bundlesDir?: string | undefined;
 }
 
-export type VerifyStageName = "compile_ast" | "determinism" | "resources" | "views" | "snapshot" | "scenarios" | "surface_golden";
+export type VerifyStageName =
+  | "ast_purity"
+  | "compile"
+  | "determinism"
+  | "resources"
+  | "view_proof"
+  | "view_isolation"
+  | "snapshot"
+  | "scenarios"
+  | "surface_golden";
 
 export interface VerifyStageResult {
   readonly stage: VerifyStageName;
   readonly ok: boolean;
   readonly duration_ms: number;
   readonly diagnostics: readonly Diagnostic[];
+  readonly requires_approval?: boolean | undefined;
 }
 
 export interface StagedBundleArtifact {
@@ -115,7 +125,6 @@ export interface OpenApiSyncResult {
 
 export interface PermitAuthContext {
   readonly bearerToken?: string | undefined;
-  readonly peerUid?: number | undefined;
   readonly hostUid?: number | undefined;
   readonly verifiedIdentity?: string | undefined;
 }

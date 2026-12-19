@@ -1,14 +1,14 @@
 import type { JcsObject, JcsValue } from "@capcli/protocol";
-import type { EmptyViews, InitialCellPhase } from "./builder.phase.types";
-import type { CellBuilder, SchemaDsl } from "./builder.types";
-import { createCellBuilderCore } from "./cell.core";
-import { hmacSha256HexAdapter, sha256HexAdapter } from "./crypto.adapter";
-import { deriveTurnUuidCore } from "./hmac.core";
-import { assertStrictJcsCore, canonicalizeEnvelopeCore, canonicalizeJcsCore, isJcsObjectValueCore, parseJcsCore } from "./jcs.core";
-import type { ResourceBuilder, ScenarioBuilder } from "./resource-scenario.types";
-import { createResourceBuilderCore } from "./resource.core";
-import { createScenarioBuilderCore } from "./scenario.core";
-import { createSchemaCompositeCore, createSchemaNodeCore } from "./schema.core";
+import type { EmptyViews, InitialCellPhase } from "./builder.phase.types.js";
+import type { CellBuilder, SchemaDsl } from "./builder.types.js";
+import { createCellBuilderCore } from "./cell-builder.core.js";
+import { hmacSha256HexAdapter, sha256HexAdapter } from "./crypto.adapter.js";
+import { deriveTurnUuidCore } from "./hmac.core.js";
+import { assertStrictJcsCore, canonicalizeJcsCore, isJcsObjectValueCore, parseJcsCore } from "./jcs.core.js";
+import type { ResourceBuilder, ScenarioBuilder } from "./resource-scenario.types.js";
+import { createResourceBuilderCore } from "./resource.core.js";
+import { createScenarioBuilderCore } from "./scenario.core.js";
+import { createSchemaCompositeCore, createSchemaNodeCore } from "./schema.core.js";
 
 export const s: SchemaDsl = {
   string: () => createSchemaNodeCore("string"),
@@ -49,10 +49,6 @@ export function parseJcs(raw: string): JcsValue {
 
 export function assertStrictJcs(value: JcsValue | object): JcsValue {
   return assertStrictJcsCore(value);
-}
-
-export function canonicalizeEnvelope(value: object): string {
-  return canonicalizeEnvelopeCore(value);
 }
 
 export function sha256Hex(data: string): string {

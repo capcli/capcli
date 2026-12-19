@@ -1,24 +1,20 @@
 import {
   CapcliDomainError,
   type CellFixtureTurn,
-  type CellManifest,
   type Diagnostic,
   type DiagnosticCode,
   type Effect,
   type JcsObject,
   type RegistryJson,
   type RegistryViewEntry,
+  type SafeRetireMetrics,
   type StagedBundleArtifact,
   type TurnOutputEnvelope,
-  type TurnViewData,
   type VerifyReport,
   type VerifyStageResult,
-  createCapcliError,
   createDiagnostic,
+  hasOwn,
 } from "@capcli/protocol";
-import { isJcsObject } from "@capcli/sdk";
-import { jcsStr } from "./contracts.core";
-import type { SafeRetireMetrics } from "./verify.types";
 
 const effectTarget = (eff: Effect): string | undefined =>
   eff.kind === "Send"
@@ -29,18 +25,9 @@ const effectTarget = (eff: Effect): string | undefined =>
         ? eff.match_value
         : undefined;
 
-export function toStageDiagnosticCore(err: unknown, fallbackCode: DiagnosticCode): Diagnostic {
-  return err instanceof CapcliDomainError ? err.diagnostic : createCapcliError(fallbackCode, String(err), "cell").diagnostic;
+export function toStageDiagnosticCore(err: Error | string, fallbackCode: DiagnosticCode): Diagnostic {
+  return err instanceof CapcliDomainError ? err.diagnostic : createDiagnostic(fallbackCode, String(err), "cell");
 }
-
-export const buildFixturePrefetchedViewsCore = (
-  prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,
-): Readonly<Record<string, TurnViewData>> =>
-  prefetched === undefined
-    ? {}
-    : Object.fromEntries(
-        Object.entries(prefetched).map(([slot, v]) => [slot, { items: v.items, result_sha256: "", view_id: slot, params: {} }]),
-      );
 
 export const assembleVerifyReportCore = (
   staged: StagedBundleArtifact,
@@ -63,6 +50,7 @@ export const checkSafeRetireCore = (
   prevRegistry: RegistryJson | null,
   nextRegistry: RegistryJson,
   liveMetrics: SafeRetireMetrics,
+  liveCellsByCell: Readonly<Record<string, number>>,
 ): readonly Diagnostic[] =>
   prevRegistry === null
     ? []
@@ -74,7 +62,11 @@ export const checkSafeRetireCore = (
         .flatMap((id) => {
           const queued = liveMetrics.queuedSignalsByCell[id] ?? 0;
           const pendingIo = liveMetrics.pendingIoByCell[id] ?? 0;
+          const liveCells = liveCellsByCell[id] ?? 0;
           return [
+            ...(liveCells > 0
+              ? [createDiagnostic("E_VERIFY_SCOPE", `cannot retire ${id}: ${liveCells} live cells`, "caller", liveCells, 0)]
+              : []),
             ...(queued > 0
               ? [createDiagnostic("E_VERIFY_SCOPE", `cannot retire ${id}: ${queued} queued signals`, "caller", queued, 0)]
               : []),
@@ -87,33 +79,52 @@ export const checkSafeRetireCore = (
 export const buildViewTestParamsCore = (entry: RegistryViewEntry): JcsObject =>
   Object.fromEntries(entry.optional_params.map((p) => [p, null]));
 
+const scopeKeyOf = (row: JcsObject): string | null => {
+  if (!hasOwn(row, "scope_key")) return null;
+  const v = row["scope_key"];
+  return typeof v === "string" ? v : null;
+};
+
 export function assertViewTenantIsolationCore(
   viewId: string,
   tenantARows: readonly JcsObject[],
   tenantBRows: readonly JcsObject[],
 ): readonly Diagnostic[] {
-  const aRows = new Set(tenantARows.map((r) => jcsStr(r)));
-  const aLeak = tenantARows.filter((r) => typeof r["scope_key"] === "string" && r["scope_key"] !== "tenant_a").length;
-  const bLeak = tenantBRows.filter(
-    (r) => (typeof r["scope_key"] === "string" && r["scope_key"] !== "tenant_b") || aRows.has(jcsStr(r)),
-  ).length;
+  if (tenantARows.length === 0 && tenantBRows.length === 0) {
+    return [
+      createDiagnostic(
+        "E_VERIFY_VIEW",
+        `view ${viewId} tenant isolation is vacuous: both tenant probes returned zero rows`,
+        "cell",
+      ),
+    ];
+  }
+  const leakOf = (rows: readonly JcsObject[], expected: "tenant_a" | "tenant_b"): number =>
+    rows.filter((r) => {
+      const scope = scopeKeyOf(r);
+      return scope !== expected;
+    }).length;
+  const unscoped =
+    tenantARows.filter((r) => scopeKeyOf(r) === null).length + tenantBRows.filter((r) => scopeKeyOf(r) === null).length;
+  const aLeak = leakOf(tenantARows, "tenant_a");
+  const bLeak = leakOf(tenantBRows, "tenant_b");
   const total = aLeak + bLeak;
-  return total === 0
-    ? []
-    : [createDiagnostic("E_VERIFY_VIEW", `view ${viewId} leaked ${total} rows across tenant scopes`, "cell", total, 0)];
-}
-
-export function resolveFixturePartitionKeyCore(manifest: CellManifest, fixture: CellFixtureTurn): string {
-  if (manifest.concurrency.mode === "stateless") return "_stateless";
-  if (manifest.concurrency.mode === "singleton") return "_singleton";
-  const key = isJcsObject(fixture.payload) ? fixture.payload[manifest.concurrency.partition_by] : undefined;
-  if (typeof key === "string" && key.length > 0) return key;
-  if (typeof key === "number" && Number.isFinite(key)) return String(key);
-  throw createCapcliError(
-    "E_VERIFY_DETERMINISM",
-    `fixture ${manifest.id}.${fixture.name} missing partition key ${manifest.concurrency.partition_by}`,
-    "cell",
-  );
+  return [
+    ...(unscoped > 0
+      ? [
+          createDiagnostic(
+            "E_VERIFY_VIEW",
+            `view ${viewId} does not expose a usable scope_key column for ${unscoped} rows; tenant isolation unprovable`,
+            "cell",
+            unscoped,
+            0,
+          ),
+        ]
+      : []),
+    ...(total > 0
+      ? [createDiagnostic("E_VERIFY_VIEW", `view ${viewId} leaked ${total} rows across tenant scopes`, "cell", total, 0)]
+      : []),
+  ];
 }
 
 export function assertFixtureExpectEffectsCore(

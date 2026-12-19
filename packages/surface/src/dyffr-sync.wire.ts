@@ -1,28 +1,34 @@
-import { readActiveBundle, readActiveState } from "@capcli/engine";
+import { readActiveBundle, readActiveState, sha256HexAdapter } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,
+  type EngineStoreHandle,
   type JcsObject,
-  type JcsValue,
   type RegistryJson,
   type RegistryViewEntry,
   TOKEN_CAGE,
-  createCapcliError,
-  parseSignalTarget,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
+import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import { type FramePayload, type JsonObject, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
-import { parseToken } from "@dyffr/viewsig";
-import { toJcsObjectCore } from "./caps-projection.core";
-import { getCapsViewEntryCore, getDefaultViewEntryCore, isDefaultViewIdCore, toCapsSyncEntitiesCore } from "./default-views.core";
-import { assertJcsObjectCore, buildSyncViewOptionsCore, enforceHeadlessBudgetCore, extractFenceTargetKeyCore } from "./dyffr.core";
+import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
+import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core";
+import { buildSyncViewOptionsCore, enforceHeadlessBudgetCore, hasRequestedOutFileCore } from "./sync-options.core";
+import { parseRegistryWireJsonCore } from "./registry-wire.core";
+import { extractFenceTargetKeyCore } from "./fence-key.core";
+import { assertJcsObjectCore } from "./sync-options.core";
+import { toJcsObjectCore } from "./jcs-payload.core";
 import type { CapcliTransportDeps, EmitPreFlightResult, SyncSnapshotPayload } from "./dyffr.types";
-import { readPayloadFileSafeAdapter } from "./fs.adapter";
 import { buildCapsSnapshot } from "./registry-projection.wire";
 import type { VerbCommandOptions, VerbResult } from "./surface.types";
 import { extractRegistryViewEntryCore } from "./sync-cache.core";
-import { buildSyncCryptoProvider, checkEmitIfState, runSyncReadCycle } from "./sync-cache.wire";
+import { buildSyncCryptoProvider, checkEmitIfState, parseSyncToken, runSyncReadCycle } from "./sync-cache.wire";
+import { resolveEmitFencePayload } from "./actions.wire";
 import { executeWorkspaceView } from "./views.wire";
+
+function readActiveWireRegistry(store: EngineStoreHandle): RegistryJson | null {
+  const { bundle } = readActiveBundle(store);
+  return bundle !== null ? parseRegistryWireJsonCore(bundle.registry_json) : null;
+}
 
 function resolveRegisteredViewEntry(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
   return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(registry, viewId);
@@ -52,8 +58,7 @@ async function runEntitySyncCycle(
     readonly buildData?: (viewSha256: string, pagination: SyncSnapshotPayload["pagination"]) => JcsObject;
   },
 ): Promise<VerbResult> {
-  const outArg = input.args["out"];
-  const hasOut = (typeof outArg === "string" && outArg.length > 0) || (input.headers?.["x-capcli-out"]?.length ?? 0) > 0;
+  const hasOut = hasRequestedOutFileCore(input);
   const viewOpts = {
     ...buildSyncViewOptionsCore(input.sync),
     budget: enforceHeadlessBudgetCore(input.sync.budget, cfg.effectiveTty, hasOut, cfg.maxBudgetDefault),
@@ -100,7 +105,8 @@ export async function runQueryCycle(
   scopeKey: string,
   effectiveTty: boolean,
 ): Promise<VerbResult> {
-  const { meta, registry } = readActiveState(deps.store);
+  const { meta } = readActiveState(deps.store);
+  const registry = readActiveWireRegistry(deps.store);
   const viewEntry = resolveRegisteredViewEntry(registry, viewId);
   const rawParams = input.args["params"];
   let explicitParams: JsonObject = {};
@@ -159,7 +165,7 @@ export function runCapsSyncCycle(
   return runEntitySyncCycle(deps, input, {
     verb: "status",
     viewId: "caps",
-    viewEntry: getCapsViewEntryCore(),
+    viewEntry: CAPS_VIEW_ENTRY,
     params,
     principal: auth.principal,
     scopeKey,
@@ -171,7 +177,7 @@ export function runCapsSyncCycle(
     loadSnapshot: () => ({
       items: toCapsSyncEntitiesCore(caps),
       readEpoch: writeSeq,
-      viewSha256: "",
+      viewSha256: computeSnapshotShaCore("caps", toCapsSyncEntitiesCore(caps)),
       pagination: { has_more: false, next_cursor: null },
     }),
     buildData: () => toJcsObjectCore(caps),
@@ -207,37 +213,11 @@ export function runTurnsSyncCycle(
     loadSnapshot: () => ({
       items: cfg.items,
       readEpoch: meta.write_seq,
-      viewSha256: "",
+      viewSha256: computeSnapshotShaCore("turns", cfg.items),
       pagination: { has_more: false, next_cursor: null },
     }),
     buildData: () => cfg.data,
   });
-}
-
-function resolveEmitFencePayload(
-  rawPayload: JcsValue | undefined,
-  fixtureName: JcsValue | undefined,
-  target: string,
-  workspaceDir: string,
-  registry: RegistryJson | null,
-  remoteMode: boolean,
-): JcsObject {
-  if (typeof rawPayload === "string" && rawPayload.length > 0) {
-    if (remoteMode && rawPayload.startsWith("@")) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
-    }
-    const text = rawPayload.startsWith("@") ? readPayloadFileSafeAdapter(rawPayload.slice(1), workspaceDir) : rawPayload;
-    return assertJcsObjectCore(parseJcs(text));
-  }
-  if (isJcsObject(rawPayload)) return rawPayload;
-  if (typeof fixtureName === "string" && registry !== null && target.length > 0) {
-    const parsedTarget = parseSignalTarget(target);
-    if (parsedTarget.kind !== "cell") return {};
-    const hit = registry.cells[parsedTarget.cellId]?.fixtures.find((f) => f.name === fixtureName);
-    if (hit === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown fixture ${fixtureName} on ${parsedTarget.cellId}`);
-    return isJcsObject(hit.payload) ? hit.payload : {};
-  }
-  return {};
 }
 
 export async function checkEmitPreFlight(
@@ -246,7 +226,8 @@ export async function checkEmitPreFlight(
   principal: string,
   scopeKey: string,
 ): Promise<EmitPreFlightResult> {
-  const { meta, registry } = readActiveState(deps.store);
+  const { meta } = readActiveState(deps.store);
+  const registry = readActiveWireRegistry(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
   const payloadObj = resolveEmitFencePayload(
     input.args["payload"],
@@ -256,7 +237,8 @@ export async function checkEmitPreFlight(
     registry,
     deps.remoteMode === true,
   );
-  const tok = parseToken(input.sync.ifState ?? "");
+  const tok = parseSyncToken(input.sync.ifState ?? "");
+  if (tok === null) throw new ViewSigError("INVALID_TOKEN", "--if-state token is not a valid view signature token");
   const scope = tok.scope;
   if (scope === null || scope.length === 0) {
     throw new ViewSigError("INVALID_TOKEN", "--if-state token missing scope");
@@ -324,4 +306,8 @@ export async function runPostEmitSyncFrame(
   };
   const cycle = await runQueryCycle(deps, nextInput, "query", viewId, {}, principal, scopeKey, effectiveTty);
   return { syncFrame: cycle.syncFrame, entities: cycle.entities };
+}
+
+function computeSnapshotShaCore(viewId: string, items: readonly JcsObject[]): string {
+  return sha256HexAdapter(canonicalizeJcs({ view: viewId, items }));
 }

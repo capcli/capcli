@@ -3,6 +3,7 @@ import {
   BANNED_FLAGS,
   type CapcliVerb,
   type OutputFormat,
+  TRANSPORT_HEADERS,
   VIEW_SYNC_FLAGS,
   coerceCliFlagValue,
   createCapcliError,
@@ -76,6 +77,9 @@ function readFlagValue(
 }
 
 export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedShellArgs {
+  // Bare `--help`/`-h`/no-verb invocations never reach here (runCliMain handles
+  // help before parsing and emits protocol buildHelpText), but keep a benign
+  // shell instead of a fabricated {help:true} stub frame.
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
     return {
       passthroughArgv: ["status", "--help"],
@@ -83,7 +87,7 @@ export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedSh
       headers: {},
       verb: "status",
       positional: [],
-      wireArgs: { help: true },
+      wireArgs: {},
     };
   }
   const cmdSpec = resolveCommandSpec(argv[0]);
@@ -153,18 +157,18 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
   if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
   const spec = findCliFlagSpec(verb, name);
   if (spec === undefined) {
-    if (name === "--if-state" && verb !== "emit") throw createCapcliError("E_BANNED_FLAG", `--if-state is invalid for ${verb}`);
+    // Verb gating for --if-state and the other view/sync flags lives in surface
+    // assertSyncFlagsAllowedCore (transport dispatch) and the DYFFR_FLAG_SPECS
+    // coercion path — no duplicated partial checks here. Budget/limit numeric
+    // rules are enforced by protocol coercion + enforceHeadlessBudgetCore.
     if (VIEW_SYNC_FLAGS.includes(name) && verb !== "query" && verb !== "inspect" && verb !== "status") {
       throw createCapcliError("E_BANNED_FLAG", `flag ${name} is invalid for ${verb}`);
-    }
-    if (name === "--budget" && (val.trim().length === 0 || !Number.isFinite(Number(val)))) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", "flag --budget requires a finite number");
     }
     const explicitFmt = name === "--format" ? (isOutputFormat(val) ? val : undefined) : undefined;
     if (name === "--format" && explicitFmt === undefined) {
       throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --format value ${val}`);
     }
-    const nextHeaders = name === "--format" ? { ...acc.headers, "x-capcli-explicit-format": "1" } : acc.headers;
+    const nextHeaders = name === "--format" ? { ...acc.headers, [TRANSPORT_HEADERS.EXPLICIT_FORMAT]: "1" } : acc.headers;
     return {
       ...acc,
       passthrough: [...acc.passthrough, token.includes("=") || val.length === 0 ? token : `${name}=${val}`],
@@ -175,6 +179,9 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
   const wireVal = coerceCliFlagValue(spec, val) ?? val;
   const nextWire = { ...acc.wireArgs, [spec.wireKey]: wireVal };
   const nextPermit = spec.cliFlag === "--permit" ? val : acc.permitToken;
+  // --format rides the DYFFR_FLAG_SPECS spec path; keep the shell-level format
+  // view in sync so channel renderers see the explicit output format.
+  const nextFormat = spec.cliFlag === "--format" && isOutputFormat(val) ? val : acc.format;
   const nextHeaders = spec.headerKey !== undefined ? { ...acc.headers, [spec.headerKey]: val } : acc.headers;
   const passthroughToken = spec.kind === "boolean" && !token.includes("=") ? `--${spec.wireKey}` : `--${spec.wireKey}=${val}`;
   const nextPass = spec.headerKey !== undefined || spec.cliFlag === "--permit" ? acc.passthrough : [...acc.passthrough, passthroughToken];
@@ -182,7 +189,7 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
     passthrough: nextPass,
     positional: acc.positional,
     wireArgs: nextWire,
-    format: acc.format,
+    format: nextFormat,
     headers: nextHeaders,
     permitToken: nextPermit,
     rawOnly: acc.rawOnly,

@@ -1,4 +1,9 @@
 import type { JournalRow } from "@capcli/engine";
+import { CapcliDomainError, type ObservedTransition } from "@capcli/protocol";
+
+const FENCE_DRIFT_REMEDY: Readonly<Record<"E_STALE_FENCE", DerivedRemedy>> = {
+  E_STALE_FENCE: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
+};
 import {
   type DefaultViewId,
   type LiveCellSummary,
@@ -11,7 +16,6 @@ import {
   createCapcliError,
   parseTargetPrefix,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type {
   CellCoverageSummary,
   DerivedRemedy,
@@ -25,36 +29,20 @@ import type {
   InspectSessionResult,
   InspectTargetResolution,
   InspectTurnResult,
-  ObservedTransition,
 } from "./projection.types";
 
 const cellMsgOf = (target: string): string => {
-  const parsed = parseTargetPrefix(target);
-  return parsed.kind === "cell" ? parsed.msgName : "";
+  try {
+    const parsed = parseTargetPrefix(target);
+    return parsed.kind === "cell" ? parsed.msgName : "";
+  } catch (err) {
+    if (err instanceof CapcliDomainError) return target;
+    throw err;
+  }
 };
 
-function projectObservedTransitions(
-  committedRows: readonly Pick<JournalRow, "target" | "state_diff_json">[],
-): readonly ObservedTransition[] {
-  const counts = new Map<string, ObservedTransition>();
-  for (const row of committedRows) {
-    if (row.state_diff_json === null) continue;
-    const msg = cellMsgOf(row.target) || row.target;
-    const diff = parseJcs(row.state_diff_json);
-    if (!isJcsObject(diff)) continue;
-    const before = isJcsObject(diff["before"]) ? diff["before"] : null;
-    const after = isJcsObject(diff["after"]) ? diff["after"] : null;
-    const toStatus = after !== null && typeof after["status"] === "string" ? after["status"] : null;
-    if (toStatus === null) continue;
-    const fromStatus = before !== null && typeof before["status"] === "string" ? before["status"] : null;
-    const key = `${msg}\0${fromStatus ?? ""}\0${toStatus}`;
-    counts.set(key, { msg, from_status: fromStatus, to_status: toStatus, count: (counts.get(key)?.count ?? 0) + 1 });
-  }
-  return [...counts.values()];
-}
-
 function hasStatusFieldInSchemaCore(schema: SchemaNode | null): boolean {
-  return schema !== null && schema.kind === "object" && "status" in schema.properties;
+  return schema !== null && schema.kind === "object" && Object.hasOwn(schema.properties, "status");
 }
 
 export function projectInspectCell(
@@ -63,11 +51,10 @@ export function projectInspectCell(
   permitId: string,
   cov: CellCoverageSummary,
   live: LiveCellSummary | undefined,
-  committedRows: readonly Pick<JournalRow, "target" | "state_diff_json">[],
+  observed: readonly ObservedTransition[],
 ): InspectCellResult {
   const entry = registry.cells[cellId];
   if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown cell ${cellId}`);
-  const observed = projectObservedTransitions(committedRows);
   const obsIndex = new Map(observed.map((o) => [`${o.msg}\0${o.from_status ?? ""}\0${o.to_status}`, o.count]));
   const handles: InspectHandleEntry[] = Object.entries(entry.messages).map(([msg, spec]) => {
     const declared = entry.transitions[msg] ?? spec.transitions ?? [];
@@ -119,8 +106,8 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
       next_command: `capcli inspect ${row.cell_type}`,
     },
     E_BUDGET_EXHAUSTED: { remedy: `permit ${row.permit_id} budget exhausted`, next_command: `capcli permit inspect ${row.permit_id}` },
-    E_STALE_FENCE: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
-    E_CAS_DRIFT: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
+    ...FENCE_DRIFT_REMEDY,
+    E_CAS_DRIFT: FENCE_DRIFT_REMEDY["E_STALE_FENCE"],
     E_SCOPE_DENIED: { remedy: `scope ${row.scope_key} denied for permit ${row.permit_id}`, next_command: "capcli status" },
     E_PERMISSION_DENIED: {
       remedy: `permit ${row.permit_id} missing required right for ${row.target}`,
@@ -130,7 +117,10 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
       remedy: `reconcile ambiguous io for ${row.signal_id}`,
       next_command: "capcli data reconcile-io <io_id> --resolution ok",
     },
-    E_MISSING_SECRET: { remedy: "configure missing vault secret", next_command: "capcli permit secret set <vault_ref>" },
+    E_MISSING_SECRET: {
+      remedy: "configure missing vault secret (pipe value via stdin)",
+      next_command: "capcli permit secret-set <vault_ref> < secret_file",
+    },
     E_APPROVAL_REQUIRED: { remedy: "pending apply requires human approval", next_command: "capcli inspect pending_applies" },
   };
   const hit = row.error_code !== null ? map[row.error_code] : undefined;
@@ -241,11 +231,11 @@ export function resolveStaticInspectTargetCore(target: string, registry: Registr
   if (target.startsWith("view:")) return { kind: "view_meta", viewId: target.slice(5) };
   if (target.startsWith("session:")) return { kind: "session", sessionId: target.slice(8) };
   if (target.startsWith("perm_")) return { kind: "permit", permitId: target };
-  if (registry !== null && target in registry.cells) return { kind: "cell", cellId: target };
+  if (registry !== null && Object.hasOwn(registry.cells, target)) return { kind: "cell", cellId: target };
   const direct = STATIC_INSPECT_VIEWS[target];
   if (direct !== undefined) return { kind: "view", viewId: direct, params: direct === "pending_applies" ? { status: "pending" } : {} };
   const colonIdx = target.indexOf(":");
-  if (colonIdx > 0 && colonIdx < target.length - 1 && registry !== null && target.slice(0, colonIdx) in registry.cells) {
+  if (colonIdx > 0 && colonIdx < target.length - 1 && registry !== null && Object.hasOwn(registry.cells, target.slice(0, colonIdx))) {
     return {
       kind: "view",
       viewId: "cell_state",
@@ -260,8 +250,9 @@ export function resolveInspectTargetCore(
   registry: RegistryJson | null,
   hasTurn: boolean,
   hasCorr: boolean,
+  staticHit?: InspectTargetResolution | null,
 ): InspectTargetResolution {
-  const staticTarget = resolveStaticInspectTargetCore(target, registry);
+  const staticTarget = staticHit ?? resolveStaticInspectTargetCore(target, registry);
   if (staticTarget !== null) return staticTarget;
   if (hasTurn) return { kind: "turn", turnId: target };
   if (hasCorr) return { kind: "corr", corrId: target };

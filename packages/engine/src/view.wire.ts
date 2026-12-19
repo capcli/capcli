@@ -6,7 +6,7 @@ import {
   type ViewEnvelope,
   type ViewQueryInput,
 } from "@capcli/protocol";
-import { executeReadonlyViewQueryAdapter } from "./sqlite-ops.adapter";
+import { executeReadonlyViewQueryAdapter } from "./sqlite-queries.adapter";
 import {
   assembleViewEnvelopeCore,
   bindViewScopeParamsCore,

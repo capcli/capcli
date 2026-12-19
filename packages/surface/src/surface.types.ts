@@ -133,7 +133,6 @@ export interface SurfaceContext {
   readonly isTty: boolean;
   readonly endpoint?: string | undefined;
   readonly permitToken?: string | undefined;
-  readonly peerUid?: number | undefined;
   readonly hostUid?: number | undefined;
   readonly preAuth?: AuthenticatedPermit | undefined;
   readonly remoteMode?: boolean | undefined;

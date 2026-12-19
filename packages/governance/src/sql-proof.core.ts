@@ -1,5 +1,13 @@
-import { type RegistryViewColumn, type RegistryViewEntry, type SchemaMeta, type SchemaNode, createCapcliError } from "@capcli/protocol";
-import { cmpStr } from "./contracts.core";
+import {
+  type RegistryViewColumn,
+  type RegistryViewEntry,
+  type SchemaMeta,
+  type SchemaNode,
+  assertEntityId,
+  createCapcliError,
+  cmpLex,
+  hasOwn,
+} from "@capcli/protocol";
 
 type ColType = RegistryViewColumn["type"];
 type FieldClass = RegistryViewColumn["field_class"];
@@ -36,6 +44,7 @@ interface TableSrc {
   readonly subProven: boolean;
 }
 interface SelectAst {
+  readonly distinct: boolean;
   readonly projs: readonly Proj[];
   readonly sources: readonly TableSrc[];
   readonly onExprs: readonly Expr[];
@@ -89,13 +98,13 @@ const TABLES: Readonly<Record<string, Readonly<Record<string, ColType>>>> = {
   signals: {
     id: "string",
     target: "string",
+    target_cell: "string",
     payload_ref: "json",
     permit_id: "string",
     root_id: "string",
     scope_key: "string",
     corr_id: "string",
     causation_id: "string",
-    reply_to: "string",
     cancel_key: "string",
     deliver_at: "int",
     idempotency_key: "string",
@@ -114,11 +123,27 @@ const TABLES: Readonly<Record<string, Readonly<Record<string, ColType>>>> = {
     resource_id: "string",
     op: "string",
     scope_key: "string",
+    permit_id: "string",
     req_json: "json",
     reply_to: "string",
     idempotency_key: "string",
     deliver_at: "int",
+    leased_until: "int",
     attempts: "int",
+    http_status: "int",
+    error_code: "string",
+    status: "string",
+    created_at: "int",
+  },
+  pending_applies: {
+    id: "string",
+    root_id: "string",
+    bundle_sha256: "string",
+    base_bundle_sha: "string",
+    env: "string",
+    change_class: "string",
+    proposed_by: "string",
+    created_at: "int",
     status: "string",
   },
 };
@@ -342,9 +367,22 @@ const isOptNullParam = (e: Expr): string | null => {
   if (u.k !== "bin" || u.op !== "or") return null;
   const l = unwrap(u.left);
   const r = unwrap(u.right);
-  if (l.k === "is_null" && !l.negated && l.expr.k === "param") return l.expr.name;
-  if (r.k === "is_null" && !r.negated && r.expr.k === "param") return r.expr.name;
-  return null;
+  const nullSide =
+    l.k === "is_null" && !l.negated && l.expr.k === "param"
+      ? l
+      : r.k === "is_null" && !r.negated && r.expr.k === "param"
+        ? r
+        : null;
+  if (nullSide === null) return null;
+  const other = nullSide === l ? r : l;
+  if (other.k !== "bin" || ["and", "or", "||", "like", "not_like"].includes(other.op)) return null;
+  const paramName = nullSide.expr.k === "param" ? nullSide.expr.name : null;
+  if (paramName === null) return null;
+  const lu = unwrap(other.left);
+  const ru = unwrap(other.right);
+  const cmpHasParam = (lu.k === "param" && lu.name === paramName) || (ru.k === "param" && ru.name === paramName);
+  const cmpHasColumn = lu.k === "col" || ru.k === "col";
+  return cmpHasParam && cmpHasColumn ? paramName : null;
 };
 
 const schemaNodeAt = (root: SchemaNode, path: string): SchemaNode | null => {
@@ -394,11 +432,12 @@ const defaultAlias = (viewId: string, expr: Expr, idx: number): string => {
   fail(viewId, `projection #${idx + 1} requires explicit AS alias`);
 };
 
-export function parseAndProveViewSqlCore(
+export function parseAndProveViewSqlDetailedCore(
   viewId: string,
   sqlText: string,
   stateSchemas: Readonly<Record<string, SchemaNode>>,
-): RegistryViewEntry {
+): { readonly entry: RegistryViewEntry; readonly distinct: boolean } {
+  assertEntityId(viewId, "view id");
   const toks = tokenizeSql(viewId, sqlText);
   if (toks.length === 0) fail(viewId, "empty SQL");
   let pos = 0;
@@ -465,7 +504,7 @@ export function parseAndProveViewSqlCore(
       eat();
       if (isTok("punct", "(")) {
         const fn = t.norm;
-        if (!(fn in ALLOWED_FUNCS)) fail(viewId, `forbidden function ${t.raw}`);
+        if (!hasOwn(ALLOWED_FUNCS, fn)) fail(viewId, `forbidden function ${t.raw}`);
         eat();
         const args: Expr[] = [];
         if (!isTok("punct", ")")) {
@@ -609,7 +648,8 @@ export function parseAndProveViewSqlCore(
         checkExpr(expr.expr, srcMap, allCols, single, params, aliases);
         return "boolean";
       case "neg":
-        checkExpr(expr.expr, srcMap, allCols, single, params, aliases);
+        if (!["int", "number"].includes(checkExpr(expr.expr, srcMap, allCols, single, params, aliases)))
+          fail(viewId, "unary '-' requires a numeric operand");
         return "number";
       case "is_null":
         checkExpr(expr.expr, srcMap, allCols, single, params, aliases);
@@ -620,23 +660,28 @@ export function parseAndProveViewSqlCore(
         return "boolean";
       case "bin": {
         const lt = checkExpr(expr.left, srcMap, allCols, single, params, aliases);
-        checkExpr(expr.right, srcMap, allCols, single, params, aliases);
+        const rt = checkExpr(expr.right, srcMap, allCols, single, params, aliases);
+        if (expr.op === "+" || expr.op === "-" || expr.op === "*" || expr.op === "/") {
+          if (!["int", "number"].includes(lt) || !["int", "number"].includes(rt))
+            fail(viewId, `arithmetic operator '${expr.op}' requires numeric operands`);
+          return "number";
+        }
+        if (expr.op === "and" || expr.op === "or") {
+          if (lt !== "boolean" || rt !== "boolean") fail(viewId, `logical operator '${expr.op}' requires boolean operands`);
+          return "boolean";
+        }
         return expr.op === "||"
           ? "string"
-          : expr.op === "+" || expr.op === "-" || expr.op === "*" || expr.op === "/"
-            ? "number"
-            : expr.op === "and" ||
-                expr.op === "or" ||
-                expr.op === "=" ||
-                expr.op === "!=" ||
-                expr.op === "<" ||
-                expr.op === "<=" ||
-                expr.op === ">" ||
-                expr.op === ">=" ||
-                expr.op === "like" ||
-                expr.op === "not_like"
-              ? "boolean"
-              : lt;
+          : expr.op === "=" ||
+              expr.op === "!=" ||
+              expr.op === "<" ||
+              expr.op === "<=" ||
+              expr.op === ">" ||
+              expr.op === ">=" ||
+              expr.op === "like" ||
+              expr.op === "not_like"
+            ? "boolean"
+            : lt;
       }
       case "col": {
         if (expr.tbl !== null) {
@@ -649,7 +694,7 @@ export function parseAndProveViewSqlCore(
         const aliasType = aliases?.[expr.name];
         if (aliasType !== undefined) return aliasType;
         if (!single) {
-          const matches = [...srcMap.values()].filter((cols) => expr.name in cols);
+          const matches = [...srcMap.values()].filter((cols) => hasOwn(cols, expr.name));
           if (matches.length > 1) fail(viewId, `ambiguous column ${expr.name}`);
         }
         const t = allCols[expr.name];
@@ -691,7 +736,7 @@ export function parseAndProveViewSqlCore(
 
   const parseSelect = (): SelectAst => {
     expectKw("select");
-    eatOptKw("distinct");
+    const distinct = eatOptKw("distinct");
     const projs: Proj[] = [];
     const readProj = (idx: number): Proj => {
       const expr = parseOr();
@@ -749,7 +794,7 @@ export function parseAndProveViewSqlCore(
     }
     const limit = eatOptKw("limit") ? parsePrimary() : null;
     if (isKw("union") || isKw("intersect") || isKw("except")) fail(viewId, "set operations forbidden");
-    return { projs, sources, onExprs, where, groupBy, having, orderBy, limit };
+    return { distinct, projs, sources, onExprs, where, groupBy, having, orderBy, limit };
   };
 
   const proveSelect = (
@@ -759,6 +804,7 @@ export function parseAndProveViewSqlCore(
     readonly keyCol: string;
     readonly keyCell?: string | undefined;
     readonly optionalParams: readonly string[];
+    readonly distinct: boolean;
   } => {
     const ast = parseSelect();
     const single = ast.sources.length === 1;
@@ -774,7 +820,7 @@ export function parseAndProveViewSqlCore(
     const params = new Set<string>();
     const aliasMap: Record<string, ColType> = {};
     const projEntries = ast.projs.map((p) => {
-      if (p.alias in aliasMap) fail(viewId, `duplicate projection alias ${p.alias}`);
+      if (hasOwn(aliasMap, p.alias)) fail(viewId, `duplicate projection alias ${p.alias}`);
       const t = checkExpr(p.expr, srcMap, allCols, single, params);
       aliasMap[p.alias] = t;
       return { proj: p, type: t };
@@ -798,7 +844,7 @@ export function parseAndProveViewSqlCore(
       const r = unwrap(c.right);
       return l.k === "col" && l.name === "cell_type" && r.k === "str" ? r.val : undefined;
     }, undefined);
-    const keyCell = cellTypeVal !== undefined && cellTypeVal in stateSchemas ? cellTypeVal : undefined;
+    const keyCell = cellTypeVal !== undefined && hasOwn(stateSchemas, cellTypeVal) ? cellTypeVal : undefined;
     const cellSchema = keyCell !== undefined ? stateSchemas[keyCell] : undefined;
     const optParams = [
       ...new Set(
@@ -807,7 +853,7 @@ export function parseAndProveViewSqlCore(
           return p !== null && !RESERVED_PARAMS.has(p) ? [p] : [];
         }),
       ),
-    ].sort(cmpStr);
+    ].sort(cmpLex);
     let keyCol = projEntries[0]?.proj.alias ?? "";
     if (isOuter) {
       const firstOrd = ast.orderBy[0];
@@ -848,18 +894,31 @@ export function parseAndProveViewSqlCore(
                 : "semantic";
       return { name: proj.alias, type: jsonNode !== null ? colTypeOfSchema(jsonNode) : type, field_class: fieldClass };
     });
-    return { cols, keyCol, keyCell, optionalParams: optParams };
+    return { cols, keyCol, keyCell, optionalParams: optParams, distinct: ast.distinct };
   };
 
   const proven = proveSelect(true);
   if (pos !== toks.length) fail(viewId, `unexpected trailing token '${toks[pos]?.raw ?? ""}'`);
   const fenceCols = proven.cols.filter((c) => c.field_class === "semantic").map((c) => c.name);
   return {
-    key_col: proven.keyCol,
-    ...(proven.keyCell !== undefined ? { key_cell: proven.keyCell } : {}),
-    ...(proven.cols.some((c) => c.name === "priority") ? { priority_col: "priority" } : {}),
-    optional_params: proven.optionalParams,
-    fence_cols: fenceCols.length > 0 ? fenceCols : [proven.keyCol],
-    columns: proven.cols,
+    entry: {
+      key_col: proven.keyCol,
+      ...(proven.keyCell !== undefined ? { key_cell: proven.keyCell } : {}),
+      ...(proven.cols.some((c) => c.name === "priority") ? { priority_col: "priority" } : {}),
+      optional_params: proven.optionalParams,
+      fence_cols: fenceCols.length > 0 ? fenceCols : [proven.keyCol],
+      columns: proven.cols,
+    },
+    distinct: proven.distinct,
   };
 }
+
+export function parseAndProveViewSqlCore(
+  viewId: string,
+  sqlText: string,
+  stateSchemas: Readonly<Record<string, SchemaNode>>,
+): RegistryViewEntry {
+  return parseAndProveViewSqlDetailedCore(viewId, sqlText, stateSchemas).entry;
+}
+
+export const SQL_PROOF_TABLES: Readonly<Record<string, Readonly<Record<string, ColType>>>> = TABLES;

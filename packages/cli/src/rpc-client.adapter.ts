@@ -4,7 +4,7 @@ import { FROZEN_LIMITS, assertSafeRelativePath, concatBytes, createCapcliError }
 import { writeAtomicBytesAdapter } from "./stdio.adapter";
 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
-const errCodeOf = (err: unknown): unknown => (err instanceof Error && "code" in err ? err.code : undefined);
+const errCodeOf = (err: unknown): string | undefined => (err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : undefined);
 const escapesBase = (base: string, target: string, allowEqual: boolean): boolean => {
   const rel = relative(base, target);
   return (!allowEqual && rel === "") || rel.startsWith("..") || isAbsolute(rel);

@@ -29,6 +29,11 @@ const WIRE_LINES: readonly string[] = [
   "- `--repair <subtree>`: server-side subtree extraction instead of full snapshot.",
   "- `--budget <tokens>`: compact frame token ceiling; `--fields <a,b>`: projection.",
   "- `--format <compact|json|human>`: output mode (compact is headless default).",
+  "- `--confirm`: required for mutating verbs in prod; `--intent <text>`: required for agent emits.",
+  "- `--env <dev|prod>`: target environment; `--scope-key <scope>`: narrow read/write scope.",
+  "- `--session <id>`: correlate turns; `--permit <token>`: explicit permit token.",
+  "- `verify [--fast] [--contracts-only] [--no-surface]`, `apply [--stage] [--approve <id> | --reject <id>]`.",
+  "- `permit grant --rights <a,b> --turn-budget <N> [--taint <clean|untrusted>]`, `permit secret-set <vault_ref> < secret_file`.",
   "",
   "## Loop",
   "",
@@ -36,8 +41,19 @@ const WIRE_LINES: readonly string[] = [
   "On `! err=E_*` run `inspect <turn_id>` / follow remedy verbatim; on exit 4 re-read and retry with fresh --if-state.",
 ];
 
-export function renderSkillMdCore(_registry: RegistryJson | null): string {
-  return `${WIRE_LINES.join("\n")}\n`;
+function registryTableLines(registry: RegistryJson | null): readonly string[] {
+  if (registry === null) return [];
+  const cellLines = Object.entries(registry.cells).map(([id, c]) => {
+    const handles = Object.keys(c.messages).join("/");
+    return `- cell ${id} v${c.schema_ver}: ${handles}${c.retired ? " (retired)" : ""}`;
+  });
+  const resourceLines = Object.entries(registry.resources).map(([id, r]) => `- resource ${id}: ${Object.keys(r.operations).join("/")} ops`);
+  if (cellLines.length === 0 && resourceLines.length === 0) return [];
+  return ["", "## Live registry", "", ...cellLines, ...resourceLines];
+}
+
+export function renderSkillMdCore(registry?: RegistryJson | null): string {
+  return `${[...WIRE_LINES, ...registryTableLines(registry ?? null)].join("\n")}\n`;
 }
 
 export function checkSkillDriftCore(actualSkillMd: string, expectedSkillMd: string): readonly string[] {

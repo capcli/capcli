@@ -1,6 +1,6 @@
 import { type ScenarioHarness, type ScenarioSpec, createCapcliError } from "@capcli/protocol";
-import type { ScenarioBuilder } from "./resource-scenario.types";
-import { assertNonEmptyCore } from "./schema.core";
+import type { ScenarioBuilder } from "./resource-scenario.types.js";
+import { assertNonEmptyCore } from "./schema.core.js";
 
 const UNSAFE_SCENARIO_ID = /[/\\\0]|\.\./;
 

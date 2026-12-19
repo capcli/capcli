@@ -9,7 +9,6 @@ import type {
   InspectResourceResult,
   InspectSessionResult,
   InspectTurnResult,
-  SurfacePresentation,
   VerbResult,
   VerifyPresentation,
 } from "@capcli/surface";
@@ -40,11 +39,14 @@ function formatTreeLines(items: readonly string[], w: (s: string) => number): re
 
 function formatEntriesTree(data: JcsObject, isTty: boolean, measureWidth: (text: string) => number): string {
   const entries = Object.entries(data);
-  const val = (v: JcsObject[string], budget: number): string => truncateToWidth(JSON.stringify(v), budget, measureWidth);
-  if (!isTty) return entries.map(([k, v]) => `${k}=${val(v, FROZEN_LIMITS.TTY_LINE_WIDTH)}`).join(" ");
+  // In non-TTY mode values are emitted verbatim: truncating JSON.stringify at
+  // the TTY line width corrupts tokens, SHAs, UUIDs and ids that scripts parse.
+  const val = (v: JcsObject[string]): string => JSON.stringify(v);
+  if (!isTty) return entries.map(([k, v]) => `${k}=${val(v)}`).join(" ");
+  const valTty = (v: JcsObject[string], budget: number): string => truncateToWidth(JSON.stringify(v), budget, measureWidth);
   const maxKey = entries.reduce((acc, [k]) => Math.max(acc, measureWidth(k)), 0);
   return formatTreeLines(
-    entries.map(([k, v]) => `${k}${" ".repeat(Math.max(1, maxKey - measureWidth(k) + 2))}${val(v, FROZEN_LIMITS.TTY_LINE_WIDTH)}`),
+    entries.map(([k, v]) => `${k}${" ".repeat(Math.max(1, maxKey - measureWidth(k) + 2))}${valTty(v, FROZEN_LIMITS.TTY_LINE_WIDTH)}`),
     measureWidth,
   ).join("\n");
 }
@@ -114,7 +116,8 @@ export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) =>
   return out.join("\n");
 }
 
-export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) => number, nextCommand: string): string {
+export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) => number): string {
+  // remedy and next_command render exactly once, on a single line.
   return [
     line(`outcome: ${turn.outcome}${turn.error_code !== null ? `  ${turn.error_code}` : ""}`, w),
     line(`signal:  ${turn.target}  (${turn.signal_id})`, w),
@@ -123,8 +126,7 @@ export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) =>
     ...(turn.held_rights !== undefined ? [line(`  held:     ${turn.held_rights.length > 0 ? turn.held_rights.join(",") : "—"}`, w)] : []),
     ...(turn.pre_state_json !== null ? [line(`pre_state: ${turn.pre_state_json}`, w)] : []),
     ...(turn.state_diff_json !== null ? [line(`state_diff: ${turn.state_diff_json}`, w)] : []),
-    line(`remedy:  ${turn.remedy}`, w),
-    line(`> next: ${nextCommand}`, w),
+    line(`remedy:  ${turn.remedy}${turn.next_command.length > 0 ? `  →  ${turn.next_command}` : ""}`, w),
   ].join("\n");
 }
 
@@ -199,25 +201,29 @@ export function formatVerifyCore(v: VerifyPresentation, w: (s: string) => number
   return out.join("\n");
 }
 
-const PRESENTATION_FORMATTERS: {
-  readonly [K in SurfacePresentation["kind"]]: (
-    value: Extract<SurfacePresentation, { readonly kind: K }>["value"],
-    w: (s: string) => number,
-    next: string,
-  ) => string;
-} = {
-  caps: formatCapsResultCore,
-  drift: formatDriftCore,
-  inspect_cell: formatInspectCellCore,
-  inspect_turn: formatInspectTurnCore,
-  inspect_session: formatInspectSessionCore,
-  inspect_corr: formatInspectCorrCore,
-  inspect_resource: formatInspectResourceCore,
-  dry_run: formatDryRunCore,
-  verify: formatVerifyCore,
+export const formatSurfaceResultCore = (result: VerbResult, isTty: boolean, w: (s: string) => number): string => {
+  const presentation = result.presentation;
+  // Exhaustive switch on the presentation kind narrows `value` without casts.
+  switch (presentation?.kind) {
+    case undefined:
+      return formatControlResultCore(result, isTty, w);
+    case "caps":
+      return formatCapsResultCore(presentation.value, w, result.nextCommand);
+    case "drift":
+      return formatDriftCore(presentation.value, w, result.nextCommand);
+    case "inspect_cell":
+      return formatInspectCellCore(presentation.value, w, result.nextCommand);
+    case "inspect_turn":
+      return formatInspectTurnCore(presentation.value, w);
+    case "inspect_session":
+      return formatInspectSessionCore(presentation.value, w, result.nextCommand);
+    case "inspect_corr":
+      return formatInspectCorrCore(presentation.value, w, result.nextCommand);
+    case "inspect_resource":
+      return formatInspectResourceCore(presentation.value, w, result.nextCommand);
+    case "dry_run":
+      return formatDryRunCore(presentation.value, w, result.nextCommand);
+    case "verify":
+      return formatVerifyCore(presentation.value, w, result.nextCommand);
+  }
 };
-
-export const formatSurfaceResultCore = (result: VerbResult, isTty: boolean, w: (s: string) => number): string =>
-  result.presentation !== undefined
-    ? PRESENTATION_FORMATTERS[result.presentation.kind](result.presentation.value as never, w, result.nextCommand)
-    : formatControlResultCore(result, isTty, w);

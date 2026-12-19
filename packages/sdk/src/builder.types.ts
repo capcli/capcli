@@ -28,7 +28,7 @@ import type {
   SchemaNodeCarrier,
   SetPhase,
   ViewRowOf,
-} from "./builder.phase.types";
+} from "./builder.phase.types.js";
 
 export type SchemaCompositeArg =
   | SchemaNodeCarrier

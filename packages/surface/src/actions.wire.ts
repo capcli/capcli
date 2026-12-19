@@ -1,19 +1,18 @@
 import {
-  admitSignal,
   assertAgentIntent,
   assertEnvMatch,
   cellWorkerPath,
   hydrateBundleArtifacts,
   narrowScopeKey,
-  parseRegistryJson,
   readActiveBundle,
   replayDlqSignal,
   simulateTurn,
   upcastFixtureInput,
-  waitCorrSettled,
 } from "@capcli/engine";
+import { parseRegistryWireJsonCore } from "./registry-wire.core";
 import {
   type AuthenticatedPermit,
+  CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
   type JcsObject,
@@ -23,28 +22,30 @@ import {
   type RegistryJson,
   type RuntimeEnv,
   type SchemaNode,
-  type TurnViewData,
-  type ViewFenceSpec,
   createCapcliError,
   createNoActiveBundleError,
-  extractPartitionKeyFromPayload,
   parseCellRef,
   parseSignalTarget,
+  resolveCellPartitionKey,
+  toPrefetchedViewsMap,
 } from "@capcli/protocol";
-import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
+import { isJcsObject, parseJcs } from "@capcli/sdk";
+import { resolveRequestPermit } from "./auth.wire";
 import { assertResolvedPayloadCore } from "./archive.core";
 import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire";
-import { toJcsObjectCore } from "./caps-projection.core";
-import { fileExistsAdapter } from "./fs.adapter";
+import { admitAndMaybeWait } from "./emit-admit.wire";
+import { fileExistsAdapter, readPayloadFileSafeAdapter } from "./fs.adapter";
 import { projectDryRunMatch } from "./inspect-projection.core";
-import { newTraceIdAdapter } from "./runtime.adapter";
+import { toJcsObjectCore } from "./jcs-payload.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { resolveRequestPermit } from "./views.wire";
+import { assertJcsObjectCore } from "./sync-options.core";
 
-const workerCellIdOf = (target: string): string => {
-  const parsed = parseSignalTarget(target);
-  return parsed.kind === "cell" ? parsed.cellId : "";
-};
+export interface ResolvedFixtureTarget {
+  readonly effectiveTarget: string;
+  readonly cellId: string;
+  readonly cellEntry: RegistryCellEntry;
+  readonly fixture: RegistryFixtureEntry;
+}
 
 function resolveEmitTarget(
   registry: RegistryJson | null,
@@ -80,8 +81,7 @@ async function runReplayDlq(store: EngineStoreHandle, auth: AuthenticatedPermit,
 
 function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: string, store: EngineStoreHandle, upload: boolean): JcsValue {
   if (ctx.remoteMode) {
-    if (rawInput.startsWith("@"))
-      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
+    if (rawInput.startsWith("@")) throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
     return assertResolvedPayloadCore(parseJcs(rawInput));
   }
   return resolveClientPayloadInput(
@@ -91,53 +91,68 @@ function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: stri
   );
 }
 
-function resolveFixtureTarget(
-  registry: RegistryJson,
-  rawTarget: string,
-  fixtureName: string,
-): { readonly effectiveTarget: string; readonly cellEntry: RegistryCellEntry; readonly fixture: RegistryFixtureEntry } {
-  const colon = rawTarget.indexOf(":");
-  const headCell = parseCellRef(colon === -1 ? (rawTarget.split(".")[0] ?? rawTarget) : rawTarget.slice(0, colon)).cellId;
-  const afterColon = colon === -1 ? rawTarget : rawTarget.slice(colon + 1);
-  const dot = afterColon.lastIndexOf(".");
-  const tailMsg = dot > 0 ? afterColon.slice(dot + 1) : "";
-  const hasMsg = dot > 0 && tailMsg.length > 0 && tailMsg in (registry.cells[headCell]?.messages ?? {});
-  const rawParsed = hasMsg ? parseSignalTarget(rawTarget) : undefined;
-  if (rawParsed !== undefined && rawParsed.kind !== "cell")
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid fixture target ${rawTarget}`);
-  const parsed = rawParsed ?? { ...parseCellRef(rawTarget), msgName: "" };
-  const cellId = parsed.cellId;
+export function resolveFixtureTarget(registry: RegistryJson, rawTarget: string, fixtureName: string): ResolvedFixtureTarget {
+  let cellId: string;
+  let msgHint: string;
+  let explicitKey: string | undefined;
+  try {
+    const parsed = parseSignalTarget(rawTarget);
+    if (parsed.kind !== "cell") throw createCapcliError("E_CONTRACT_VIOLATION", `invalid fixture target ${rawTarget}`);
+    cellId = parsed.cellId;
+    msgHint = parsed.msgName;
+    explicitKey = parsed.partitionKey;
+  } catch (err) {
+    if (!(err instanceof CapcliDomainError)) throw err;
+    const ref = parseCellRef(rawTarget);
+    cellId = ref.cellId;
+    msgHint = "";
+    explicitKey = ref.partitionKey;
+  }
   const cellEntry = registry.cells[cellId];
   if (cellEntry === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown cell ${cellId}`);
   const fixture = cellEntry.fixtures.find((f) => f.name === fixtureName);
   if (fixture === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown fixture ${fixtureName} on ${cellId}`);
-  if (parsed.msgName.length > 0 && parsed.msgName !== fixture.message) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `target message ${parsed.msgName} mismatches fixture ${fixture.message}`);
+  if (msgHint.length > 0 && msgHint !== fixture.message) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `target message ${msgHint} mismatches fixture ${fixture.message}`);
   }
-  let partitionKey = parsed.partitionKey;
-  if (partitionKey === undefined) {
-    partitionKey = isJcsObject(fixture.payload) ? extractPartitionKeyFromPayload(cellEntry.concurrency, fixture.payload) : undefined;
-    if (partitionKey === undefined && cellEntry.concurrency.mode === "partitioned") {
-      throw createCapcliError("E_NEEDS_INPUT", `fixture ${fixtureName} payload missing partition key for ${cellId}`);
-    }
-  }
-  const effectiveTarget = partitionKey !== undefined ? `${cellId}:${partitionKey}.${fixture.message}` : `${cellId}.${fixture.message}`;
-  return { effectiveTarget, cellEntry, fixture };
-}
-
-function toDryRunPrefetchedViews(
-  prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,
-): Readonly<Record<string, TurnViewData>> | undefined {
-  if (prefetched === undefined) return undefined;
-  return Object.fromEntries(
-    Object.entries(prefetched).map(([slot, val]) => [slot, { items: val.items, result_sha256: "", view_id: slot, params: {} }]),
-  );
+  const partitionKey = resolveCellPartitionKey(cellEntry.concurrency, isJcsObject(fixture.payload) ? fixture.payload : {}, explicitKey);
+  const effectiveTarget =
+    partitionKey === "_stateless" || partitionKey === "_singleton"
+      ? `${cellId}.${fixture.message}`
+      : `${cellId}:${partitionKey}.${fixture.message}`;
+  return { effectiveTarget, cellId, cellEntry, fixture };
 }
 
 function ensureActiveBundleDir(store: EngineStoreHandle, stateDir: string, bundleSha: string): string {
   const bundleDir = `${stateDir}/public/bundles/${bundleSha}`;
   if (!fileExistsAdapter(`${bundleDir}/cells`)) hydrateBundleArtifacts(store, bundleSha, bundleDir);
   return bundleDir;
+}
+
+export function resolveEmitFencePayload(
+  rawPayload: JcsValue | undefined,
+  fixtureName: JcsValue | undefined,
+  target: string,
+  workspaceDir: string,
+  registry: RegistryJson | null,
+  remoteMode: boolean,
+): JcsObject {
+  if (typeof rawPayload === "string" && rawPayload.length > 0) {
+    if (remoteMode && rawPayload.startsWith("@")) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
+    }
+    const text = rawPayload.startsWith("@") ? readPayloadFileSafeAdapter(rawPayload.slice(1), workspaceDir) : rawPayload;
+    return assertJcsObjectCore(parseJcs(text));
+  }
+  if (isJcsObject(rawPayload)) return rawPayload;
+  if (typeof fixtureName === "string" && registry !== null && target.length > 0) {
+    const parsedTarget = parseSignalTarget(target);
+    if (parsedTarget.kind !== "cell") return {};
+    const hit = registry.cells[parsedTarget.cellId]?.fixtures.find((f) => f.name === fixtureName);
+    if (hit === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown fixture ${fixtureName} on ${parsedTarget.cellId}`);
+    return isJcsObject(hit.payload) ? hit.payload : {};
+  }
+  return {};
 }
 
 async function runDryRunEmit(
@@ -148,7 +163,7 @@ async function runDryRunEmit(
   scopeKey: string,
   effectiveTarget: string,
   payload: JcsValue,
-  fixResolved: ReturnType<typeof resolveFixtureTarget> | null,
+  fixResolved: ResolvedFixtureTarget | null,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
   const bundleDir = ensureActiveBundleDir(store, ctx.stateDir, bundleSha);
@@ -169,7 +184,7 @@ async function runDryRunEmit(
     taint: fixResolved?.fixture.taint ?? auth.taint,
     preStateOverride,
     preStateSource,
-    prefetchedOverride: fixResolved !== null ? toDryRunPrefetchedViews(fixResolved.fixture.prefetched ?? {}) : undefined,
+    prefetchedOverride: fixResolved !== null ? toPrefetchedViewsMap(fixResolved.fixture.prefetched) : undefined,
     sourceSchemaVer: fixResolved?.fixture.schema_ver,
     expectedEpoch: opts.expectedEpoch,
     tsOverride: fixResolved?.fixture.ts,
@@ -184,70 +199,6 @@ async function runDryRunEmit(
   };
 }
 
-export async function admitAndMaybeWait(
-  store: EngineStoreHandle,
-  ctx: SurfaceContext,
-  opts: VerbCommandOptions,
-  input: {
-    readonly target: string;
-    readonly payload: JcsValue;
-    readonly schema: SchemaNode;
-    readonly permitId: string;
-    readonly taint: AuthenticatedPermit["taint"];
-    readonly requireClean: boolean;
-    readonly scopeKey: string;
-    readonly expectedEpoch?: number | undefined;
-    readonly viewFence?: ViewFenceSpec | undefined;
-    readonly corrId?: string | undefined;
-    readonly dedupKey?: string | undefined;
-    readonly note?: string | undefined;
-    readonly offlineMsg: string;
-  },
-): Promise<{
-  readonly signal_id: string;
-  readonly corr_id: string;
-  readonly state_modified: boolean;
-  readonly wait_status?: string | undefined;
-}> {
-  if (opts.wait && ctx.endpoint === undefined) {
-    throw createCapcliError("E_NEEDS_INPUT", input.offlineMsg, "caller", undefined, undefined, "capcli up");
-  }
-  const auditObj = {
-    ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
-    ...(opts.session !== undefined ? { session_id: opts.session } : {}),
-    ...(ctx.traceId !== undefined && ctx.traceId.length > 0 ? { trace_id: ctx.traceId } : {}),
-    ...(input.note !== undefined ? { note: input.note } : {}),
-  };
-  const precondition =
-    input.expectedEpoch !== undefined || input.viewFence !== undefined
-      ? {
-          ...(input.expectedEpoch !== undefined ? { expected_epoch: input.expectedEpoch } : {}),
-          ...(input.viewFence !== undefined ? { view_fence: input.viewFence } : {}),
-        }
-      : undefined;
-  const emitted = admitSignal(store, {
-    target: input.target,
-    payload: input.payload,
-    schema: input.schema,
-    permitId: input.permitId,
-    signalId: newTraceIdAdapter(),
-    corrId: input.corrId,
-    taint: input.taint,
-    requireClean: input.requireClean,
-    scopeKey: input.scopeKey,
-    dedupKey: input.dedupKey,
-    precondition,
-    auditMetaJson: Object.keys(auditObj).length > 0 ? canonicalizeJcs(auditObj) : undefined,
-  });
-  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, DEFAULT_SYSTEM_LIMITS.timeout_ms) : undefined;
-  return {
-    signal_id: emitted.signal_id,
-    corr_id: emitted.corr_id,
-    state_modified: emitted.state_modified,
-    ...(waitStatus !== undefined ? { wait_status: waitStatus } : {}),
-  };
-}
-
 async function runLiveEmit(
   store: EngineStoreHandle,
   ctx: SurfaceContext,
@@ -258,7 +209,7 @@ async function runLiveEmit(
   scopeKey: string,
   effectiveTarget: string,
   payload: JcsValue,
-  fixResolved: ReturnType<typeof resolveFixtureTarget> | null,
+  fixResolved: ResolvedFixtureTarget | null,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
   assertAgentIntent(auth.principal, env, opts.intent, effectiveTarget.startsWith("io."));
@@ -267,11 +218,11 @@ async function runLiveEmit(
   if (fixResolved?.fixture.schema_ver !== undefined && fixResolved.fixture.schema_ver < fixResolved.cellEntry.schema_ver) {
     const bundleDir = ensureActiveBundleDir(store, ctx.stateDir, bundleSha);
     const upcasted = await upcastFixtureInput(
-      cellWorkerPath(bundleDir, workerCellIdOf(effectiveTarget)),
+      cellWorkerPath(bundleDir, fixResolved.cellId),
       fixResolved.fixture.schema_ver,
       fixResolved.cellEntry.schema_ver,
       fixResolved.fixture.message,
-      null,
+      fixResolved.fixture.state,
       payload,
       DEFAULT_SYSTEM_LIMITS.timeout_ms,
     );
@@ -315,7 +266,7 @@ export async function runEmitVerb(
   if (opts.state !== undefined && !opts.dryRun) throw createCapcliError("E_BANNED_FLAG", "--state requires --dry-run");
   const { bundle: activeBundle } = readActiveBundle(store);
   if (activeBundle === null) throw createNoActiveBundleError("emit");
-  const registry = parseRegistryJson(activeBundle.registry_json);
+  const registry = parseRegistryWireJsonCore(activeBundle.registry_json);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rawTarget = target.length > 0 ? target : (opts.target ?? "");
   if (rawTarget.length === 0) throw createCapcliError("E_NEEDS_INPUT", "emit requires a target");

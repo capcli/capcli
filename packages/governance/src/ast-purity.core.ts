@@ -1,14 +1,10 @@
 import {
-  type CellFixtureTurn,
-  type CellManifest,
   type Diagnostic,
   type DiagnosticCode,
-  FROZEN_LIMITS,
   type SourceSpan,
   createDiagnostic,
 } from "@capcli/protocol";
 import ts from "typescript";
-import { cmpStr } from "./contracts.core";
 
 const ALLOWED_IMPORTS = new Set(["@capcli/sdk", "@capcli/protocol", "@capcli/contracts"]);
 const FORBIDDEN_GLOBALS = new Set([
@@ -52,51 +48,19 @@ const FORBIDDEN_GLOBALS = new Set([
 ]);
 const FORBIDDEN_PROPS = new Set(["constructor", "__proto__", "prototype"]);
 const FORBIDDEN_OBJ_METHODS = new Set(["setPrototypeOf", "getPrototypeOf", "defineProperty", "defineProperties"]);
+const TRACKED_NAMESPACES = new Set(["Math", "Object", "Reflect"]);
+const NAMESPACE_MEMBERS: Readonly<Record<string, ReadonlySet<string>>> = {
+  Math: new Set(["random"]),
+  Object: FORBIDDEN_OBJ_METHODS,
+  Reflect: FORBIDDEN_OBJ_METHODS,
+};
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)\.ts$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;
-const PKG_ENTRY_MAP: Readonly<Record<string, readonly string[]>> = {
-  "@capcli/sdk": [
-    ".capcli/worktree/sdk/index.d.ts",
-    ".capcli/worktree/sdk/index.ts",
-    "node_modules/@capcli/sdk/dist/index.d.ts",
-    "node_modules/@capcli/sdk/src/index.ts",
-  ],
-  "@capcli/protocol": [
-    ".capcli/worktree/protocol/index.d.ts",
-    "node_modules/@capcli/protocol/dist/index.d.ts",
-    "node_modules/@capcli/protocol/src/index.ts",
-  ],
-  "@capcli/contracts": [
-    ".capcli/worktree/contracts.d.ts",
-    "node_modules/@capcli/contracts/dist/index.d.ts",
-    "node_modules/@capcli/contracts/src/index.ts",
-  ],
-};
-const BRANCH_KINDS = new Set<ts.SyntaxKind>([
-  ts.SyntaxKind.IfStatement,
-  ts.SyntaxKind.ForStatement,
-  ts.SyntaxKind.ForInStatement,
-  ts.SyntaxKind.ForOfStatement,
-  ts.SyntaxKind.WhileStatement,
-  ts.SyntaxKind.DoStatement,
-  ts.SyntaxKind.CaseClause,
-  ts.SyntaxKind.ConditionalExpression,
-  ts.SyntaxKind.CatchClause,
-]);
-const BRANCH_OPS = new Set<ts.SyntaxKind>([
-  ts.SyntaxKind.AmpersandAmpersandToken,
-  ts.SyntaxKind.BarBarToken,
-  ts.SyntaxKind.QuestionQuestionToken,
-]);
 
 const norm = (p: string): string => p.replace(/\\/g, "/").replace(/^\.\//, "");
 const dirOf = (p: string): string => {
   const i = p.lastIndexOf("/");
   return i === -1 ? "" : p.slice(0, i);
-};
-const baseOf = (p: string): string => {
-  const i = p.lastIndexOf("/");
-  return i === -1 ? p : p.slice(i + 1);
 };
 const joinPosix = (base: string, rel: string): string => {
   const out: string[] = [];
@@ -117,15 +81,8 @@ const diagAt = (sf: ts.SourceFile, node: ts.Node, code: DiagnosticCode, remedy: 
   createDiagnostic(code, remedy, "cell", undefined, undefined, undefined, spanOf(sf, node));
 const strLit = (node: ts.Expression | undefined): string | null =>
   node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null;
-const propNameText = (name: ts.PropertyName): string | null =>
-  ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : null;
 const isFuncLike = (node: ts.Node): node is ts.FunctionLikeDeclaration =>
   ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node);
-const isCallMethod = (node: ts.CallExpression, obj: string, methods: ReadonlySet<string>): boolean =>
-  ts.isPropertyAccessExpression(node.expression) &&
-  ts.isIdentifier(node.expression.expression) &&
-  node.expression.expression.text === obj &&
-  methods.has(node.expression.name.text);
 const hasAsyncMod = (node: ts.Node): boolean =>
   ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false);
 const isInTypePos = (node: ts.Node): boolean => {
@@ -150,28 +107,27 @@ const isNonRefIdent = (node: ts.Identifier): boolean => {
   );
 };
 
-const collectHandlerNodes = (sf: ts.SourceFile): readonly ts.Node[] => {
-  const out: ts.Node[] = [];
+interface AliasEntry {
+  readonly ns: string;
+  readonly member: string | null;
+}
+
+const collectAliasEntries = (sf: ts.SourceFile): ReadonlyMap<string, AliasEntry> => {
+  const aliases = new Map<string, AliasEntry>();
   const visit = (node: ts.Node): void => {
-    const obj = ts.isCallExpression(node) ? node.arguments[0] : undefined;
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      obj !== undefined &&
-      ts.isObjectLiteralExpression(obj)
-    ) {
-      const method = node.expression.name.text;
-      if (method === "handlers" || method === "subscribes") {
-        for (const prop of obj.properties) {
-          if (method === "handlers") {
-            if (ts.isPropertyAssignment(prop) && isFuncLike(prop.initializer)) out.push(prop.initializer);
-            else if (ts.isMethodDeclaration(prop)) out.push(prop);
-          } else if (ts.isPropertyAssignment(prop) && ts.isObjectLiteralExpression(prop.initializer)) {
-            const h = prop.initializer.properties.find(
-              (p) => (ts.isPropertyAssignment(p) || ts.isMethodDeclaration(p)) && propNameText(p.name) === "handle",
-            );
-            if (h !== undefined && ts.isPropertyAssignment(h) && isFuncLike(h.initializer)) out.push(h.initializer);
-            else if (h !== undefined && ts.isMethodDeclaration(h)) out.push(h);
+    if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
+      const init = node.initializer;
+      if (ts.isIdentifier(node.name)) {
+        if (ts.isIdentifier(init) && (TRACKED_NAMESPACES.has(init.text) || FORBIDDEN_GLOBALS.has(init.text))) {
+          aliases.set(node.name.text, { ns: init.text, member: null });
+        }
+      } else if (ts.isObjectBindingPattern(node.name) && ts.isIdentifier(init) && TRACKED_NAMESPACES.has(init.text)) {
+        const members = NAMESPACE_MEMBERS[init.text];
+        for (const el of node.name.elements) {
+          if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue;
+          const member = el.propertyName !== undefined && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+          if (members !== undefined && members.has(member)) {
+            aliases.set(el.name.text, { ns: init.text, member });
           }
         }
       }
@@ -179,7 +135,35 @@ const collectHandlerNodes = (sf: ts.SourceFile): readonly ts.Node[] => {
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return out;
+  return aliases;
+};
+
+const memberBlocked = (entry: AliasEntry): boolean =>
+  entry.member !== null && (NAMESPACE_MEMBERS[entry.ns]?.has(entry.member) ?? false);
+
+const effectiveNamespace = (expr: ts.Expression, aliases: ReadonlyMap<string, AliasEntry>): string | null => {
+  if (ts.isIdentifier(expr)) {
+    if (TRACKED_NAMESPACES.has(expr.text)) return expr.text;
+    return aliases.get(expr.text)?.member === null ? (aliases.get(expr.text)?.ns ?? null) : null;
+  }
+  return null;
+};
+
+const memberOfAliasedCall = (expr: ts.Expression, aliases: ReadonlyMap<string, AliasEntry>): AliasEntry | null => {
+  if (ts.isIdentifier(expr)) {
+    const hit = aliases.get(expr.text);
+    return hit !== undefined && hit.member !== null ? hit : null;
+  }
+  if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
+    const ns = effectiveNamespace(expr.expression, aliases);
+    if (ns !== null) return { ns, member: expr.name.text };
+  }
+  if (ts.isElementAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
+    const ns = effectiveNamespace(expr.expression, aliases);
+    const lit = strLit(expr.argumentExpression);
+    if (ns !== null && lit !== null) return { ns, member: lit };
+  }
+  return null;
 };
 
 export function checkCellAstPurityCore(filePath: string, sourceText: string, sliceCell?: string): readonly Diagnostic[] {
@@ -207,8 +191,31 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
     diags.push(diagAt(sf, node, "E_VERIFY_AST", `forbidden import '${spec}'`));
   };
   for (const stmt of sf.statements) {
-    if (isCell && ts.isVariableStatement(stmt) && (stmt.declarationList.flags & ts.NodeFlags.Const) === 0) {
-      diags.push(diagAt(sf, stmt, "E_VERIFY_AST", "mutable top-level binding forbidden in cell"));
+    if (!isCell) continue;
+    if (ts.isVariableStatement(stmt) && (stmt.declarationList.flags & ts.NodeFlags.Const) === 0) {
+      diags.push(diagAt(sf, stmt, "E_VERIFY_AST", "mutable top-level binding forbidden in module"));
+      continue;
+    }
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        const init = decl.initializer;
+        if (
+          init !== undefined &&
+          (ts.isObjectLiteralExpression(init) ||
+            ts.isArrayLiteralExpression(init) ||
+            (ts.isNewExpression(init) &&
+              ts.isIdentifier(init.expression) &&
+              ["Map", "Set", "WeakMap", "WeakSet"].includes(init.expression.text)))
+        ) {
+          diags.push(diagAt(sf, stmt, "E_VERIFY_AST", "mutable top-level container forbidden in module"));
+        }
+      }
+    }
+  }
+  const aliases = collectAliasEntries(sf);
+  for (const [name, entry] of aliases) {
+    if (entry.member === null && FORBIDDEN_GLOBALS.has(entry.ns)) {
+      diags.push(diagAt(sf, sf, "E_VERIFY_AST", `aliased forbidden global '${entry.ns}' as '${name}'`));
     }
   }
   const visit = (node: ts.Node): void => {
@@ -226,16 +233,45 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
       ) {
         diags.push(diagAt(sf, node, "E_VERIFY_AST", `forbidden call ${node.expression.text}()`));
       }
-      if (isCell && isCallMethod(node, "Math", new Set(["random"])))
-        diags.push(diagAt(sf, node, "E_VERIFY_AST", "Math.random() forbidden in cell"));
-      if (isCell && isCallMethod(node, "Object", FORBIDDEN_OBJ_METHODS))
-        diags.push(diagAt(sf, node, "E_VERIFY_AST", "Object prototype/descriptor mutation forbidden in cell"));
+      if (isCell) {
+        const aliased = memberOfAliasedCall(node.expression, aliases);
+        if (aliased !== null && aliased.member !== null && memberBlocked(aliased)) {
+          diags.push(diagAt(sf, node, "E_VERIFY_AST", `${aliased.ns}.${aliased.member} forbidden in module`));
+        } else if (ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression)) {
+          const ns = node.expression.expression.text;
+          if (ns === "Math" && node.expression.name.text === "random")
+            diags.push(diagAt(sf, node, "E_VERIFY_AST", "Math.random() forbidden in cell"));
+          if ((ns === "Object" || ns === "Reflect") && FORBIDDEN_OBJ_METHODS.has(node.expression.name.text))
+            diags.push(diagAt(sf, node, "E_VERIFY_AST", "Object prototype/descriptor mutation forbidden in cell"));
+        } else if (ts.isElementAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression)) {
+          const ns = node.expression.expression.text;
+          const lit = strLit(node.expression.argumentExpression);
+          if (ns === "Math" && lit === "random") diags.push(diagAt(sf, node, "E_VERIFY_AST", 'Math["random"] forbidden in cell'));
+          if ((ns === "Object" || ns === "Reflect") && lit !== null && FORBIDDEN_OBJ_METHODS.has(lit))
+            diags.push(diagAt(sf, node, "E_VERIFY_AST", `Object["${lit}"] prototype/descriptor mutation forbidden in cell`));
+        }
+      }
     }
     if (ts.isPropertyAccessExpression(node) && FORBIDDEN_PROPS.has(node.name.text))
       diags.push(diagAt(sf, node, "E_VERIFY_AST", `forbidden property .${node.name.text}`));
     if (ts.isElementAccessExpression(node)) {
       const lit = strLit(node.argumentExpression);
       if (lit !== null && FORBIDDEN_PROPS.has(lit)) diags.push(diagAt(sf, node, "E_VERIFY_AST", `forbidden property ['${lit}']`));
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const prop of node.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const name = ts.isIdentifier(prop.name) ? prop.name.text : ts.isStringLiteral(prop.name) ? prop.name.text : null;
+        if (name === "__proto__")
+          diags.push(diagAt(sf, prop, "E_VERIFY_AST", "__proto__ key forbidden in object literal"));
+        if (
+          ts.isComputedPropertyName(prop.name) &&
+          (ts.isStringLiteral(prop.name.expression) || ts.isNoSubstitutionTemplateLiteral(prop.name.expression)) &&
+          prop.name.expression.text === "__proto__"
+        ) {
+          diags.push(diagAt(sf, prop, "E_VERIFY_AST", '["__proto__"] key forbidden in object literal'));
+        }
+      }
     }
     if (isCell) {
       if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Const) === 0 && (node.flags & ts.NodeFlags.Let) === 0)
@@ -255,203 +291,4 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
   };
   visit(sf);
   return diags;
-}
-
-export function computeHandlerComplexitiesCore(sourceText: string): readonly number[] {
-  const sf = parseTs("cell.ts", sourceText);
-  return collectHandlerNodes(sf).map((handler) => {
-    let score = 1;
-    const count = (node: ts.Node): void => {
-      if (BRANCH_KINDS.has(node.kind)) score += 1;
-      if (ts.isBinaryExpression(node) && BRANCH_OPS.has(node.operatorToken.kind)) score += 1;
-      ts.forEachChild(node, count);
-    };
-    count(handler);
-    return score;
-  });
-}
-
-export function inferCellRightsCore(sourceText: string): readonly string[] {
-  const sf = parseTs("cell.ts", sourceText);
-  const rights = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node)) {
-      if (isCallMethod(node, "ctx", new Set(["send", "awaitSend"]))) {
-        const tgt = strLit(node.arguments[0]);
-        if (tgt !== null) rights.add(`emit:${tgt}`);
-      }
-      if (isCallMethod(node, "ctx", new Set(["io", "awaitIo"]))) {
-        const res = strLit(node.arguments[0]);
-        const op = strLit(node.arguments[1]);
-        if (res !== null && op !== null) rights.add(`io:${res}.${op}`);
-      }
-      if (
-        ts.isPropertyAccessExpression(node.expression) &&
-        node.expression.name.text === "prefetch" &&
-        node.arguments[0] !== undefined &&
-        ts.isObjectLiteralExpression(node.arguments[0])
-      ) {
-        for (const prop of node.arguments[0].properties)
-          if (ts.isPropertyAssignment(prop) && ts.isArrayLiteralExpression(prop.initializer)) {
-            const v = strLit(prop.initializer.elements[0]);
-            if (v !== null) rights.add(`view:${v}`);
-          }
-      }
-    }
-    if (ts.isPropertyAssignment(node) && propNameText(node.name) === "prefetch" && ts.isObjectLiteralExpression(node.initializer)) {
-      for (const prop of node.initializer.properties)
-        if (ts.isPropertyAssignment(prop) && ts.isArrayLiteralExpression(prop.initializer)) {
-          const v = strLit(prop.initializer.elements[0]);
-          if (v !== null) rights.add(`view:${v}`);
-        }
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return [...rights].sort(cmpStr);
-}
-
-export function enforceVerifyCeilingsCore(
-  manifest: CellManifest,
-  fixtures: readonly CellFixtureTurn[],
-  handlerComplexities: readonly number[],
-  workerBundleBytes: number,
-  maxIndexes: number,
-): readonly Diagnostic[] {
-  const diags: Diagnostic[] = [];
-  const msgCount = Object.keys(manifest.messages).length;
-  const check = (measured: number, ceiling: number, label: string): void => {
-    if (measured > ceiling)
-      diags.push(
-        createDiagnostic("E_VERIFY_AST", `cell ${manifest.id} ${label} ${measured} exceeds ${ceiling}`, "cell", measured, ceiling),
-      );
-  };
-  check(msgCount, FROZEN_LIMITS.MAX_CELL_MESSAGES, "messages");
-  check(manifest.required_rights.length, FROZEN_LIMITS.MAX_CELL_RIGHTS, "rights");
-  check(manifest.indexes.length, maxIndexes, "indexes");
-  check(workerBundleBytes, FROZEN_LIMITS.MAX_WORKER_BUNDLE_BYTES, "worker bytes");
-  handlerComplexities.forEach((c, i) => check(c, FROZEN_LIMITS.MAX_HANDLER_COMPLEXITY, `handler[${i}] complexity`));
-  if (manifest.doc.trim().length === 0) diags.push(createDiagnostic("E_VERIFY_AST", `cell ${manifest.id} missing doc()`, "cell"));
-  if (manifest.summary !== undefined && (manifest.summary.length === 0 || manifest.summary.length > FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS)) {
-    diags.push(
-      createDiagnostic(
-        "E_VERIFY_AST",
-        `cell ${manifest.id} summary length invalid`,
-        "cell",
-        manifest.summary.length,
-        FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS,
-      ),
-    );
-  }
-  if (fixtures.length === 0)
-    diags.push(createDiagnostic("E_VERIFY_AST", `cell ${manifest.id} requires at least one fixture`, "cell", 0, 1));
-  const seen = new Set<string>();
-  for (const f of fixtures) {
-    if (seen.has(f.name)) diags.push(createDiagnostic("E_VERIFY_AST", `cell ${manifest.id} duplicate fixture ${f.name}`, "cell"));
-    seen.add(f.name);
-  }
-  return diags;
-}
-
-export function enforceLibCeilingsCore(libFileLocs: readonly number[]): readonly Diagnostic[] {
-  const total = libFileLocs.reduce((sum, n) => sum + n, 0);
-  return [
-    ...libFileLocs.flatMap((loc, i) =>
-      loc > FROZEN_LIMITS.MAX_LIB_FILE_LOC
-        ? [
-            createDiagnostic(
-              "E_VERIFY_AST",
-              `lib file[${i}] ${loc} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_FILE_LOC}`,
-              "cell",
-              loc,
-              FROZEN_LIMITS.MAX_LIB_FILE_LOC,
-            ),
-          ]
-        : [],
-    ),
-    ...(total > FROZEN_LIMITS.MAX_LIB_TOTAL_LOC
-      ? [
-          createDiagnostic(
-            "E_VERIFY_AST",
-            `lib total ${total} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_TOTAL_LOC}`,
-            "cell",
-            total,
-            FROZEN_LIMITS.MAX_LIB_TOTAL_LOC,
-          ),
-        ]
-      : []),
-  ];
-}
-
-export function runTypecheckFilesCore(
-  stagedFiles: Readonly<Record<string, string>>,
-  tsLibFiles: Readonly<Record<string, string>>,
-  _tsTargetVersion: string,
-): readonly Diagnostic[] {
-  const files = new Map<string, string>();
-  for (const [k, v] of Object.entries(stagedFiles)) files.set(norm(k), v);
-  for (const [k, v] of Object.entries(tsLibFiles)) {
-    const n = norm(k);
-    files.set(n, v);
-    files.set(baseOf(n), v);
-  }
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noImplicitAny: true,
-    noUncheckedIndexedAccess: true,
-    exactOptionalPropertyTypes: true,
-    noEmit: true,
-    skipLibCheck: true,
-    types: [],
-  };
-  const resolveLocal = (base: string, spec: string): string | undefined => {
-    const stem = joinPosix(base, spec);
-    return [stem, `${stem}.ts`, `${stem}.d.ts`, `${stem}/index.ts`, `${stem}/index.d.ts`].find((c) => files.has(c));
-  };
-  const host: ts.CompilerHost = {
-    getSourceFile: (fileName, lang) => {
-      const txt = files.get(norm(fileName));
-      return txt === undefined ? undefined : ts.createSourceFile(fileName, txt, lang, true);
-    },
-    writeFile: () => undefined,
-    getCurrentDirectory: () => "",
-    getDirectories: () => [],
-    fileExists: (fileName) => files.has(norm(fileName)),
-    readFile: (fileName) => files.get(norm(fileName)),
-    getCanonicalFileName: (fileName) => norm(fileName),
-    useCaseSensitiveFileNames: () => true,
-    getNewLine: () => "\n",
-    getDefaultLibFileName: (opts) => ts.getDefaultLibFileName(opts),
-    resolveModuleNames: (names, containingFile) =>
-      names.map((name) => {
-        const pkgHit = PKG_ENTRY_MAP[name]?.find((c) => files.has(c));
-        const hit =
-          pkgHit ?? (name.startsWith("./") || name.startsWith("../") ? resolveLocal(dirOf(norm(containingFile)), name) : undefined);
-        return hit === undefined
-          ? undefined
-          : {
-              resolvedFileName: hit,
-              isExternalLibraryImport: false,
-              extension: hit.endsWith(".d.ts") ? ts.Extension.Dts : ts.Extension.Ts,
-            };
-      }),
-  };
-  const roots = Object.keys(stagedFiles)
-    .map(norm)
-    .filter((f) => f.endsWith(".ts") || f.endsWith(".d.ts"));
-  const program = ts.createProgram(roots, options, host);
-  return ts.getPreEmitDiagnostics(program).map((d) => {
-    const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-    const span =
-      d.file !== undefined && d.start !== undefined
-        ? (() => {
-            const pos = d.file.getLineAndCharacterOfPosition(d.start);
-            return { file: d.file.fileName, line: pos.line + 1, col: pos.character + 1 };
-          })()
-        : undefined;
-    return createDiagnostic("E_VERIFY_COMPILE", msg, "cell", undefined, undefined, undefined, span);
-  });
 }

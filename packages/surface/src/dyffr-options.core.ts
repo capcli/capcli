@@ -29,7 +29,10 @@ function createOptionReader(input: TransportInvocationInput) {
   const read = (wireKey: string): JcsValue | undefined => {
     const spec = SPEC_BY_WIRE_KEY.get(wireKey);
     if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown wire key ${wireKey}`);
-    const raw = (spec.headerKey !== undefined ? h[spec.headerKey] : undefined) ?? a[wireKey];
+    // Coerced args win over raw header strings: headers are re-coerced only
+    // when the wire arg was not provided, so a raw header value can never
+    // overwrite an already-coerced wireArgs entry (no double coercion).
+    const raw = a[wireKey] ?? (spec.headerKey !== undefined ? h[spec.headerKey] : undefined);
     return coerceCliFlagValue(spec, raw);
   };
   return {

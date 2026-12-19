@@ -1,13 +1,15 @@
+import { cellWorkerPath, readPendingUpcastCellsAdapter, readPendingUpcastSignalsAdapter } from "@capcli/engine";
 import {
   type CellStateUpgrade,
+  type EngineStoreHandle,
+  FROZEN_LIMITS,
+  type RegistryJson,
   type SignalPayloadUpgrade,
-  cellWorkerPath,
-  readPendingUpcastCells,
-  readPendingUpcastSignals,
-  runColdUpcastWorker,
-} from "@capcli/engine";
-import { type EngineStoreHandle, FROZEN_LIMITS, type RegistryJson, createCapcliError, parseSignalTarget } from "@capcli/protocol";
+  createCapcliError,
+  parseSignalTarget,
+} from "@capcli/protocol";
 import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
+import { runColdUpcastWorkerAdapter } from "./upcast-worker.adapter";
 
 async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<readonly R[]> {
   const out = new Array<R>(items.length);
@@ -31,7 +33,7 @@ export async function collectPendingUpcasts(
   registry: RegistryJson,
   timeoutMs: number,
 ): Promise<{ readonly cellUpgrades: readonly CellStateUpgrade[]; readonly signalUpgrades: readonly SignalPayloadUpgrade[] }> {
-  const cellRows = readPendingUpcastCells(store).flatMap((row) => {
+  const cellRows = readPendingUpcastCellsAdapter(store).flatMap((row) => {
     const targetCell = registry.cells[row.cellType];
     if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];
     if (row.schemaVer > targetCell.schema_ver) {
@@ -39,8 +41,13 @@ export async function collectPendingUpcasts(
     }
     return [{ row, toVer: targetCell.schema_ver }];
   });
-  const signalRows = readPendingUpcastSignals(store).flatMap((sig) => {
-    if (sig.payloadRef.startsWith("blob://")) return [];
+  const signalRows = readPendingUpcastSignalsAdapter(store).flatMap((sig) => {
+    if (sig.payloadRef.startsWith("blob://"))
+      throw createCapcliError(
+        "E_SCHEMA_DRIFT",
+        `signal ${sig.signalId} payload ${sig.payloadRef} requires upcast; blob:// payloads cannot be upcast inline`,
+        "caller",
+      );
     const parsed = parseSignalTarget(sig.target);
     if (parsed.kind !== "cell") return [];
     const targetCell = registry.cells[parsed.cellId];
@@ -51,7 +58,7 @@ export async function collectPendingUpcasts(
     return [{ sig, cellId: parsed.cellId, msgName: parsed.msgName, toVer: targetCell.schema_ver }];
   });
   const cellUpgrades = await mapBounded(cellRows, FROZEN_LIMITS.DEFAULT_WORKERS, async ({ row, toVer }): Promise<CellStateUpgrade> => {
-    const res = await runColdUpcastWorker(
+    const res = await runColdUpcastWorkerAdapter(
       cellWorkerPath(bundleDir, row.cellType),
       { kind: "state", from_ver: row.schemaVer, to_ver: toVer, value: parseJcs(row.jsonState) },
       timeoutMs,
@@ -69,7 +76,7 @@ export async function collectPendingUpcasts(
     signalRows,
     FROZEN_LIMITS.DEFAULT_WORKERS,
     async ({ sig, cellId, msgName, toVer }): Promise<SignalPayloadUpgrade> => {
-      const res = await runColdUpcastWorker(
+      const res = await runColdUpcastWorkerAdapter(
         cellWorkerPath(bundleDir, cellId),
         { kind: "signal", from_ver: sig.schemaVer, to_ver: toVer, message: msgName, value: parseJcs(sig.payloadRef) },
         timeoutMs,

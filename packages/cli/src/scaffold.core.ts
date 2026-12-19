@@ -3,6 +3,7 @@ import {
   DEFAULT_SYSTEM_LIMITS,
   FROZEN_LIMITS,
   type JcsValue,
+  SYSTEM_MANIFEST_VERSION,
   type RuntimeEnv,
   type ScaffoldTargetKind,
 } from "@capcli/protocol";
@@ -10,12 +11,14 @@ import {
 const toJson = (value: object): string => `${JSON.stringify(value, null, 2)}\n`;
 const idLit = (name: string): string => JSON.stringify(name);
 
-const FROM_CORR_RENDERERS: Readonly<Record<ScaffoldTargetKind, (name: string, payload: string) => string>> = {
-  fixture: (name, payload) =>
-    `export const fixture = { name: ${idLit(name)}, golden: true, state: null, message: "replay", payload: ${payload}, expectEffects: [] } as const;\n`,
+const effectLits = (kinds: readonly string[]): string => kinds.map((k) => `{ kind: ${idLit(k)} }`).join(", ");
+
+const FROM_CORR_RENDERERS: Readonly<Record<ScaffoldTargetKind, (name: string, payload: string, effectKinds: readonly string[]) => string>> = {
+  fixture: (name, payload, effectKinds) =>
+    `export const fixture = { name: ${idLit(name)}, golden: true, state: null, message: "replay", payload: ${payload}, expectEffects: [${effectLits(effectKinds)}] } as const;\n`,
   mock: (name, payload) => `export const mock = { name: ${idLit(name)}, simMock: ${payload} } as const;\n`,
-  cell: (name, payload) =>
-    `import { cell, s } from "@capcli/sdk";\nconst captured = ${payload};\nexport default cell(${idLit(name)}).doc("Scaffolded from corr").partitioned("id").state(s.object({ id: s.string(), captured: s.string() })).messages({ replay: { schema: s.object({ id: s.string(), captured: s.string() }) } }).handlers({ replay: ({ ctx, payload }) => [ctx.mutate(payload)] }).fixtures((f) => [f.turn({ name: "replay", golden: true, state: null, message: "replay", payload: { id: ${idLit(name)}, captured: JSON.stringify(captured) }, expectEffects: [{ kind: "Mutate" }] })]).build();\n`,
+  cell: (name, payload, effectKinds) =>
+    `import { cell, s } from "@capcli/sdk";\nconst captured = ${payload};\nexport default cell(${idLit(name)}).doc("Scaffolded from corr").partitioned("id").state(s.object({ id: s.string(), captured: s.string() })).messages({ replay: { schema: s.object({ id: s.string(), captured: s.string() }) } }).handlers({ replay: ({ ctx, payload }) => [ctx.mutate(payload)] }).fixtures((f) => [f.turn({ name: "replay", golden: true, state: null, message: "replay", payload: { id: ${idLit(name)}, captured: JSON.stringify(captured) }, expectEffects: [${effectLits(effectKinds)}] })]).build();\n`,
   scenario: (name, payload) =>
     `import { scenario } from "@capcli/sdk";\nexport default scenario(${idLit(name)}).scope("tenant_a").run((t) => { t.emit("cell.msg", ${payload}); t.drain(); });\n`,
 };
@@ -33,7 +36,7 @@ export const renderRootConfigCore = (instanceId: string, mirrorUri?: string, end
   toJson({ instance_id: instanceId, ...(mirrorUri ? { mirror: mirrorUri } : {}), ...(endpoint ? { endpoint } : {}) });
 
 export const renderWorkspaceManifestCore = (): string =>
-  toJson({ capcli_version: String(FROZEN_LIMITS.PROTOCOL_VERSION), limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS });
+  toJson({ capcli_version: SYSTEM_MANIFEST_VERSION, limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS });
 
 export const renderWorktreeTsconfigCore = (): string =>
   toJson({
@@ -45,13 +48,21 @@ export const renderWorktreeTsconfigCore = (): string =>
       noUncheckedIndexedAccess: true,
       exactOptionalPropertyTypes: true,
       skipLibCheck: true,
-      paths: { "@capcli/sdk": ["./.capcli/worktree/sdk/index.d.ts"], "@capcli/contracts": ["./.capcli/worktree/contracts.d.ts"] },
+      paths: {
+        "@capcli/sdk": ["./.capcli/worktree/sdk/index.d.ts"],
+        "@capcli/protocol": ["./.capcli/worktree/protocol/index.d.ts"],
+        "@capcli/contracts": ["./.capcli/worktree/contracts.d.ts"],
+      },
     },
     include: ["cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts"],
   });
 
-export const renderScaffoldFromCorrCore = (scrubbedPayload: JcsValue, targetKind: ScaffoldTargetKind, name: string): string =>
-  FROM_CORR_RENDERERS[targetKind](name, JSON.stringify(scrubbedPayload, null, 2));
+export const renderScaffoldFromCorrCore = (
+  scrubbedPayload: JcsValue,
+  targetKind: ScaffoldTargetKind,
+  name: string,
+  effectKinds: readonly string[],
+): string => FROM_CORR_RENDERERS[targetKind](name, JSON.stringify(scrubbedPayload, null, 2), effectKinds);
 
 export const renderScaffoldTargetCore = (kind: "cell" | "view" | "scenario", name: string): string => TARGET_RENDERERS[kind](name);
 

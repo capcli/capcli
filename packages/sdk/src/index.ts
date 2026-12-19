@@ -26,7 +26,7 @@ export type {
   SetPhase,
   ViewParamsOf,
   ViewRowOf,
-} from "./builder.phase.types";
+} from "./builder.phase.types.js";
 export type {
   CellBuilder,
   CellLimitsInput,
@@ -36,7 +36,7 @@ export type {
   SchemaDsl,
   StateConfigBuilder,
   TopicKey,
-} from "./builder.types";
+} from "./builder.types.js";
 export type {
   InferOpReq,
   InferOpRes,
@@ -46,10 +46,9 @@ export type {
   ResourceOpInput,
   ScenarioBuilder,
   ScenarioScopedBuilder,
-} from "./resource-scenario.types";
+} from "./resource-scenario.types.js";
 export {
   assertStrictJcs,
-  canonicalizeEnvelope,
   canonicalizeJcs,
   cell,
   deriveTurnUuid,
@@ -60,5 +59,5 @@ export {
   s,
   scenario,
   sha256Hex,
-} from "./dsl.wire";
-export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire";
+} from "./dsl.wire.js";
+export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire.js";

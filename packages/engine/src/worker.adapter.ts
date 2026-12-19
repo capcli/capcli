@@ -1,5 +1,6 @@
+import { createCapcliError } from "@capcli/protocol";
 import { existsSync } from "node:fs";
-import { concatBytes, createCapcliError } from "@capcli/protocol";
+import { readCappedStreamAdapter } from "./stream.adapter";
 
 const MAX_STDERR_BYTES = 8_192;
 const WORKER_ENV: Readonly<Record<string, string>> = { BUN_BE_BUN: "1" };
@@ -7,27 +8,6 @@ const cmdOf = (workerFile: string, mode: "turn" | "upcast"): string[] =>
   mode === "upcast" ? [process.execPath, "run", workerFile, "--upcast"] : [process.execPath, "run", workerFile];
 const assertWorkerExists = (workerFile: string): void => {
   if (!existsSync(workerFile)) throw createCapcliError("E_WORKER_CRASH", `missing worker ${workerFile}`, "engine");
-};
-const readCapped = async (
-  stream: ReadableStream<Uint8Array>,
-  limit: number,
-  onOverflow: () => void,
-): Promise<{ readonly bytes: Uint8Array; readonly overflow: boolean }> => {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > limit) {
-      onOverflow();
-      await reader.cancel().catch(() => undefined);
-      return { bytes: new Uint8Array(), overflow: true };
-    }
-    chunks.push(value);
-  }
-  return { bytes: concatBytes(chunks), overflow: false };
 };
 
 export async function spawnBunWorkerAdapter(
@@ -45,27 +25,25 @@ export async function spawnBunWorkerAdapter(
     env: { ...WORKER_ENV },
   });
   let timedOut = false;
+  let stdoutOverflow = false;
   const timer = setTimeout(() => {
     timedOut = true;
     proc.kill(9);
   }, timeoutMs);
   try {
     const [out, err, code] = await Promise.all([
-      readCapped(proc.stdout, maxEgressBytes, () => proc.kill(9)),
-      readCapped(proc.stderr, MAX_STDERR_BYTES, () => undefined),
+      readCappedStreamAdapter(proc.stdout, maxEgressBytes, "worker stdout", () => {
+        stdoutOverflow = true;
+        proc.kill(9);
+      }),
+      readCappedStreamAdapter(proc.stderr, MAX_STDERR_BYTES, "worker stderr"),
       proc.exited,
     ]);
     if (timedOut) throw createCapcliError("E_WORKER_TIMEOUT", `worker exceeded ${timeoutMs}ms`, "cell", timeoutMs, timeoutMs);
-    if (out.overflow)
-      throw createCapcliError(
-        "E_EGRESS_OVERFLOW",
-        `worker stdout exceeded ${maxEgressBytes} bytes`,
-        "cell",
-        maxEgressBytes + 1,
-        maxEgressBytes,
-      );
-    if (code !== 0) throw createCapcliError("E_WORKER_CRASH", new TextDecoder().decode(err.bytes).trim() || `worker exit ${code}`, "cell");
-    return new TextDecoder().decode(out.bytes).trim();
+    if (stdoutOverflow)
+      throw createCapcliError("E_EGRESS_OVERFLOW", `worker stdout exceeded ${maxEgressBytes} bytes`, "cell", maxEgressBytes + 1, maxEgressBytes);
+    if (code !== 0) throw createCapcliError("E_WORKER_CRASH", new TextDecoder().decode(out.length >= 0 ? err : err).trim() || `worker exit ${code}`, "cell");
+    return new TextDecoder().decode(out).trim();
   } finally {
     clearTimeout(timer);
   }
@@ -79,7 +57,6 @@ export function spawnBunWorkerSyncAdapter(
   maxEgressBytes: number,
 ): string {
   assertWorkerExists(workerFile);
-  const started = Date.now();
   const res = Bun.spawnSync(cmdOf(workerFile, mode), {
     stdin: new TextEncoder().encode(stdinJson),
     stdout: "pipe",
@@ -89,15 +66,13 @@ export function spawnBunWorkerSyncAdapter(
     maxBuffer: maxEgressBytes,
     killSignal: "SIGKILL",
   });
-  if (res.exitedDueToTimeout || (res.signalCode === "SIGKILL" && Date.now() - started >= timeoutMs)) {
-    throw createCapcliError("E_WORKER_TIMEOUT", `worker exceeded ${timeoutMs}ms`, "cell", timeoutMs, timeoutMs);
-  }
-  if (res.stdout.byteLength > maxEgressBytes) {
+  if (res.exitedDueToTimeout) throw createCapcliError("E_WORKER_TIMEOUT", `worker exceeded ${timeoutMs}ms`, "cell", timeoutMs, timeoutMs);
+  if (res.signalCode === "SIGKILL" && !res.exitedDueToTimeout) {
     throw createCapcliError(
       "E_EGRESS_OVERFLOW",
-      `worker stdout exceeded ${maxEgressBytes} bytes`,
+      `worker stdout exceeded ${maxEgressBytes} bytes (maxBuffer kill)`,
       "cell",
-      res.stdout.byteLength,
+      maxEgressBytes + 1,
       maxEgressBytes,
     );
   }

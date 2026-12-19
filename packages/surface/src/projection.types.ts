@@ -6,6 +6,7 @@ import type {
   JcsObject,
   JournalOutcome,
   LiveCellSummary,
+  ObservedTransition,
   PendingApplyRow,
   PermitSummary,
   Principal,
@@ -71,13 +72,6 @@ export interface CapsResult {
   readonly views: readonly string[];
   readonly resources: readonly CapsResourceEntry[];
   readonly pending_applies: readonly PendingApplyRow[];
-}
-
-export interface ObservedTransition {
-  readonly msg: string;
-  readonly from_status: string | null;
-  readonly to_status: string;
-  readonly count: number;
 }
 
 export interface InspectHandleEntry {

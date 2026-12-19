@@ -1,14 +1,13 @@
 import {
+  AWAITING_APPROVAL_STATUS,
   FROZEN_LIMITS,
-  type JcsObject,
-  type JcsValue,
   type LiveCellSummary,
   type PendingApplyRow,
   type RegistryCellEntry,
   type RegistryJson,
-  createCapcliError,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, isJcsObject } from "@capcli/sdk";
+import { canonicalizeJcs } from "@capcli/sdk";
+import { toJcsObjectCore } from "./jcs-payload.core";
 import type {
   CapsCellEntry,
   CapsResourceEntry,
@@ -17,21 +16,6 @@ import type {
   CoveragePermitInput,
   DriftEntry,
 } from "./projection.types";
-
-function stripUndefined(value: unknown): JcsValue {
-  if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : stripUndefined(item)));
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(Object.entries(value).flatMap(([k, v]) => (v === undefined ? [] : [[k, stripUndefined(v)] as const])));
-  }
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" || value === null) return value;
-  throw createCapcliError("E_CONTRACT_VIOLATION", "non-JCS value in payload");
-}
-
-export function toJcsObjectCore(value: object): JcsObject {
-  const jcs: JcsValue = assertStrictJcs(stripUndefined(value));
-  if (!isJcsObject(jcs)) throw createCapcliError("E_CONTRACT_VIOLATION", "expected JCS object payload");
-  return jcs;
-}
 
 function firstSentenceCore(doc: string): string {
   const trimmed = doc.trim().replace(/\s+/g, " ");
@@ -113,7 +97,7 @@ export function projectCaps(
         ...(opts.sliceCell !== undefined ? { in_slice: registry !== null && inCellSlice(registry, id, opts.sliceCell) } : {}),
       };
     })
-    .filter((c) => !opts.attentionOnly || c.quarantined > 0 || c.dlq > 0 || (c.status_counts["awaiting_approval"] ?? 0) > 0);
+    .filter((c) => !opts.attentionOnly || c.quarantined > 0 || c.dlq > 0 || (c.status_counts[AWAITING_APPROVAL_STATUS] ?? 0) > 0);
   const resources: CapsResourceEntry[] = Object.entries(registry?.resources ?? {})
     .map(([id, spec]) => ({ id, ops_count: Object.keys(spec.operations).length, ambiguous: ambiguousByResource[id] ?? 0 }))
     .filter((r) => !opts.attentionOnly || r.ambiguous > 0);

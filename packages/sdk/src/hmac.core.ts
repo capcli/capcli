@@ -1,5 +1,5 @@
 import { type Culprit, createCapcliError } from "@capcli/protocol";
-import { canonicalizeJcsCore } from "./jcs.core";
+import { canonicalizeJcsCore } from "./jcs.core.js";
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 

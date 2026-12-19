@@ -1,17 +1,43 @@
 import type {
-  AppliedBundleInput,
-  BlobRow,
+  CellConcurrency,
   CellMode,
+  CellStateUpgrade,
+  ClockFn,
+  FullCutoverCommitInput,
+  HashFn,
+  HmacFn,
+  IoOutboxStatus,
   JcsObject,
+  JcsValue,
+  LogFn,
+  ObservedTransition,
+  PrefetchBindingSpec,
   RuntimeEnv,
+  SafeRetireMetrics,
   SchemaNode,
+  SignalPayloadUpgrade,
   Taint,
   TransitionPair,
+  UuidFn,
   VaultRef,
   ViewDefinition,
   ViewFenceSpec,
 } from "@capcli/protocol";
-import type { CellRow, IoOutboxRow, JournalRow, PermitRow, SignalRow } from "./store.types";
+import type { IoOutboxInsert, CellRow, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types";
+
+export type {
+  CellStateUpgrade,
+  ClockFn,
+  FullCutoverCommitInput,
+  HashFn,
+  HmacFn,
+  IoOutboxStatus,
+  LogFn,
+  ObservedTransition,
+  SafeRetireMetrics,
+  SignalPayloadUpgrade,
+  UuidFn,
+};
 
 export interface BootPragmaSnapshot {
   readonly journalMode: string;
@@ -20,7 +46,12 @@ export interface BootPragmaSnapshot {
 }
 
 export interface ScopedBlobRecord {
-  readonly blob: BlobRow;
+  readonly blob: {
+    readonly sha256: string;
+    readonly bytes: Uint8Array;
+    readonly mime: string;
+    readonly created_at: number;
+  };
   readonly scopes: readonly string[];
 }
 
@@ -94,6 +125,7 @@ export interface ClaimedTurnContext {
   readonly stateSchema: SchemaNode | null;
   readonly inputSchema: SchemaNode | null;
   readonly outboundSchemas: Readonly<Record<string, SchemaNode>>;
+  readonly ioRequestSchemas: Readonly<Record<string, SchemaNode>>;
   readonly signalTaint: Taint;
   readonly signalScopeKey: string;
   readonly permitScopeKey: string;
@@ -115,6 +147,7 @@ export interface ClaimedTurnContext {
   readonly prefetchDefs: readonly ClaimedPrefetchRequest[];
   readonly topicSubscribers: Readonly<Record<string, readonly string[]>>;
   readonly partitionedByCell: Readonly<Record<string, string>>;
+  readonly cellSchemaVers: Readonly<Record<string, number>>;
   readonly vaultRefs: readonly VaultRef[];
 }
 
@@ -135,19 +168,9 @@ export interface TurnCommitPlan {
   readonly terminalStatus: "committed" | "dlq";
   readonly cellWrite: TurnCellWritePlan | null;
   readonly cancelMatches: readonly { readonly matchKind: "cancel_key" | "corr_id"; readonly matchValue: string }[];
-  readonly childSignals: readonly Omit<SignalRow, "attempts" | "leased_until">[];
-  readonly ioOutboxItems: readonly IoOutboxRow[];
-  readonly journalRow: Omit<JournalRow, "seq">;
-  readonly dedupKeyWrite?:
-    | {
-        readonly cellType: string;
-        readonly scopeKey: string;
-        readonly partitionKey: string;
-        readonly idempotencyKey: string;
-        readonly signalId: string;
-        readonly expiresAt: number;
-      }
-    | undefined;
+  readonly childSignals: readonly SignalInsert[];
+  readonly ioOutboxItems: readonly IoOutboxInsert[];
+  readonly journalRow: JournalInsert;
 }
 
 export interface TurnFaultPlan {
@@ -156,12 +179,9 @@ export interface TurnFaultPlan {
   readonly nextDeliverAt: number;
   readonly quarantineCell: { readonly cellType: string; readonly scopeKey: string; readonly partitionKey: string } | null;
   readonly revokePermitId: string | null;
+  readonly refundBudgetPermitIds: readonly string[];
   readonly pauseEngineDispatch: boolean;
-  readonly journalRow: Omit<JournalRow, "seq">;
-}
-export interface S3GetObjectResult {
-  readonly bytes: Uint8Array;
-  readonly etag: string | null;
+  readonly journalRow: JournalInsert;
 }
 
 export interface PendingCellUpcastRow {
@@ -180,25 +200,79 @@ export interface PendingSignalUpcastRow {
   readonly payloadRef: string;
 }
 
-export interface CellStateUpgrade {
-  readonly cellType: string;
-  readonly scopeKey: string;
-  readonly partitionKey: string;
-  readonly expectedEpoch: number;
-  readonly toSchemaVer: number;
-  readonly nextJsonState: string;
+export interface S3GetObjectResult {
+  readonly bytes: Uint8Array;
+  readonly etag: string | null;
 }
 
-export interface SignalPayloadUpgrade {
-  readonly signalId: string;
-  readonly toSchemaVer: number;
-  readonly nextPayloadRef: string;
+export interface EngineRegistryMessageSpec {
+  readonly schema: SchemaNode;
+  readonly requireClean: boolean;
+  readonly requireRight?: string | undefined;
+  readonly transitions: readonly TransitionPair[];
+  readonly prefetch: Readonly<Record<string, PrefetchBindingSpec>>;
 }
 
-export interface CutoverCommitInput {
-  readonly bundle: AppliedBundleInput;
-  readonly expectedBaseSha: string | null;
-  readonly cellUpgrades: readonly CellStateUpgrade[];
-  readonly signalUpgrades: readonly SignalPayloadUpgrade[];
-  readonly writeSeqDelta: number;
+export interface EngineRegistrySubscribeSpec {
+  readonly schema: SchemaNode;
+  readonly requireClean: boolean;
+  readonly transitions: readonly TransitionPair[];
 }
+
+export interface EngineRegistryCell {
+  readonly schemaVer: number;
+  readonly concurrency: CellConcurrency;
+  readonly requiredRights: readonly string[];
+  readonly stateSchema: SchemaNode | null;
+  readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
+  readonly messages: Readonly<Record<string, EngineRegistryMessageSpec>>;
+  readonly subscribes: Readonly<Record<string, EngineRegistrySubscribeSpec>>;
+  readonly prefetch: Readonly<Record<string, PrefetchBindingSpec>>;
+  readonly turnBudgetCeiling: number | null;
+}
+
+export interface EngineRegistryView {
+  readonly keyCol: string;
+  readonly keyCell?: string | undefined;
+  readonly priorityCol?: string | undefined;
+  readonly optionalParams: readonly string[];
+  readonly fenceCols: readonly string[];
+  readonly volatileCols: readonly string[];
+  readonly secretCols: readonly string[];
+}
+
+export interface EngineRegistryOp {
+  readonly method: string;
+  readonly path: string;
+  readonly delivery: "idempotent" | "at_most_once";
+  readonly idempotencyHeader?: string | undefined;
+  readonly req: SchemaNode;
+  readonly res: SchemaNode;
+  readonly simMock?: JcsValue | undefined;
+}
+
+export interface EngineRegistryResource {
+  readonly vaultRefs: readonly VaultRef[];
+  readonly operations: Readonly<Record<string, EngineRegistryOp>>;
+}
+
+export interface EngineRegistry {
+  readonly bundleSha256: string;
+  readonly cells: Readonly<Record<string, EngineRegistryCell>>;
+  readonly views: Readonly<Record<string, EngineRegistryView>>;
+  readonly resources: Readonly<Record<string, EngineRegistryResource>>;
+}
+
+export interface EgressFetchRequest {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body?: string | undefined;
+  readonly httpsOnly: boolean;
+  readonly egressHosts?: readonly string[] | undefined;
+  readonly maxBytes: number;
+  readonly timeoutMs: number;
+  readonly maxRedirects?: number | undefined;
+}
+
+export type IoSettleStatus = "done" | "failed" | "ambiguous";

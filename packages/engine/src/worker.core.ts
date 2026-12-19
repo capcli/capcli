@@ -2,8 +2,11 @@ import {
   type Effect,
   type JcsObject,
   type JcsValue,
+  type SignalPrecondition,
   type TurnOutputEnvelope,
   type UpcastOutputEnvelope,
+  type ViewFenceSpec,
+  type ViewFenceWindow,
   createCapcliError,
 } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
@@ -44,15 +47,7 @@ const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
       reply_to: optStr(e, "reply_to"),
       cancel_key: optStr(e, "cancel_key"),
       dedup_key: optStr(e, "dedup_key"),
-      precondition:
-        pre !== undefined
-          ? {
-              expected_epoch: optNum(pre, "expected_epoch"),
-              view_fence: isJcsObject(pre["view_fence"])
-                ? (pre["view_fence"] as unknown as NonNullable<Extract<Effect, { kind: "Send" }>["precondition"]>["view_fence"])
-                : undefined,
-            }
-          : undefined,
+      precondition: pre !== undefined ? decodePreconditionOf(pre) : undefined,
     };
   },
   Cancel: (e) => {
@@ -107,3 +102,35 @@ export function decodeUpcastOutputCore(parsed: JcsValue): UpcastOutputEnvelope {
   }
   return { value: parsed["value"] };
 }
+
+const decodeFenceCore = (v: JcsValue | undefined): ViewFenceSpec | undefined => {
+  if (!isJcsObject(v)) return undefined;
+  const viewId = v["view_id"];
+  const params = v["params"];
+  const sha = v["expected_result_sha256"];
+  const win = v["window"];
+  if (typeof viewId !== "string" || viewId.length === 0 || !isJcsObject(params) || typeof sha !== "string" || !/^[0-9a-f]{64}$/.test(sha)) {
+    return undefined;
+  }
+  let window: ViewFenceWindow | undefined;
+  if (isJcsObject(win)) {
+    const fields = win["fields"];
+    const validFields = Array.isArray(fields) ? fields.filter((f): f is string => typeof f === "string") : [];
+    window = {
+      ...(typeof win["key_cell"] === "string" ? { key_cell: win["key_cell"] } : {}),
+      ...(typeof win["after_key"] === "string" ? { after_key: win["after_key"] } : {}),
+      ...(typeof win["cut_key"] === "string" ? { cut_key: win["cut_key"] } : {}),
+      ...(validFields.length > 0 ? { fields: validFields } : {}),
+    };
+  }
+  return { view_id: viewId, params, expected_result_sha256: sha, ...(window !== undefined ? { window } : {}) };
+};
+
+const decodePreconditionOf = (pre: JcsObject): SignalPrecondition => {
+  const epoch = optNum(pre, "expected_epoch");
+  const fence = decodeFenceCore(pre["view_fence"]);
+  return {
+    ...(epoch !== undefined ? { expected_epoch: epoch } : {}),
+    ...(fence !== undefined ? { view_fence: fence } : {}),
+  };
+};

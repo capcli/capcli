@@ -1,5 +1,5 @@
-import type { DefaultViewId, JcsObject, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
-import type { CapsResult, InspectCellTurnsResult } from "./projection.types";
+import type { DefaultViewId, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
+import { hasOwn } from "@capcli/protocol";
 
 const DEFAULT_VIEWS_SQL: Readonly<Record<DefaultViewId, string>> = {
   subsequences:
@@ -146,29 +146,8 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
   ),
 };
 
-const CAPS_VIEW_ENTRY: RegistryViewEntry = viewDef(
-  "id",
-  ["attention", "slice", "permit_id"],
-  ["kind", "rows", "awaiting_approval", "quarantined", "dlq", "ambiguous", "can_invoke"],
-  [
-    col("id", "string", "key"),
-    col("kind", "string", "semantic"),
-    col("name", "string", "semantic"),
-    col("schema_ver", "int", "semantic"),
-    col("summary", "string", "semantic"),
-    col("retired", "boolean", "semantic"),
-    col("rows", "int", "semantic"),
-    col("awaiting_approval", "int", "semantic"),
-    col("quarantined", "int", "semantic"),
-    col("dlq", "int", "semantic"),
-    col("ambiguous", "int", "semantic"),
-    col("can_invoke", "string", "semantic"),
-    col("in_slice", "boolean", "semantic"),
-  ],
-);
-
 export function isDefaultViewIdCore(viewId: string): viewId is DefaultViewId {
-  return viewId in DEFAULT_VIEWS_SQL;
+  return hasOwn(DEFAULT_VIEWS_SQL, viewId);
 }
 
 export function getDefaultViewsSqlCore(): Readonly<Record<DefaultViewId, string>> {
@@ -177,85 +156,4 @@ export function getDefaultViewsSqlCore(): Readonly<Record<DefaultViewId, string>
 
 export function getDefaultViewEntryCore(viewId: DefaultViewId): RegistryViewEntry {
   return DEFAULT_VIEW_ENTRIES[viewId];
-}
-
-export function getCapsViewEntryCore(): RegistryViewEntry {
-  return CAPS_VIEW_ENTRY;
-}
-
-export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
-  const cells: readonly JcsObject[] = caps.cells.map((c) => ({
-    id: `cell:${c.id}`,
-    kind: "cell",
-    name: c.id,
-    schema_ver: c.schema_ver,
-    summary: c.summary,
-    retired: c.retired,
-    rows: c.rows,
-    awaiting_approval: c.status_counts["awaiting_approval"] ?? 0,
-    quarantined: c.quarantined,
-    dlq: c.dlq,
-    ambiguous: 0,
-    can_invoke: `${c.can_invoke.covered}/${c.can_invoke.total}`,
-    in_slice: Boolean(c.in_slice),
-  }));
-  const resources: readonly JcsObject[] = caps.resources.map((r) => ({
-    id: `resource:${r.id}`,
-    kind: "resource",
-    name: r.id,
-    schema_ver: 0,
-    summary: `${r.ops_count} ops`,
-    retired: false,
-    rows: r.ops_count,
-    awaiting_approval: 0,
-    quarantined: 0,
-    dlq: 0,
-    ambiguous: r.ambiguous,
-    can_invoke: "-",
-    in_slice: false,
-  }));
-  const views: readonly JcsObject[] = caps.views.map((v) => ({
-    id: `view:${v}`,
-    kind: "view",
-    name: v,
-    schema_ver: 0,
-    summary: "view",
-    retired: false,
-    rows: 0,
-    awaiting_approval: 0,
-    quarantined: 0,
-    dlq: 0,
-    ambiguous: 0,
-    can_invoke: "-",
-    in_slice: false,
-  }));
-  const applies: readonly JcsObject[] = caps.pending_applies.map((p) => ({
-    id: `pending:${p.id}`,
-    kind: "pending_apply",
-    name: p.id,
-    schema_ver: 0,
-    summary: `${p.change_class} ${p.env}`,
-    retired: false,
-    rows: 1,
-    awaiting_approval: 0,
-    quarantined: 0,
-    dlq: 0,
-    ambiguous: 0,
-    can_invoke: "-",
-    in_slice: false,
-  }));
-  return [...cells, ...resources, ...views, ...applies];
-}
-
-export function toTurnSyncEntitiesCore(turns: InspectCellTurnsResult): readonly JcsObject[] {
-  return turns.turns.map((t) => ({
-    turn_id: t.turn_id,
-    ingest_ts: t.ingest_ts,
-    outcome: t.outcome,
-    error_code: t.error_code ?? "-",
-    target: t.target,
-    cell_type: t.cell_type,
-    permit_id: t.permit_id,
-    scope_key: t.scope_key,
-  }));
 }

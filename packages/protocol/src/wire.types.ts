@@ -111,6 +111,7 @@ export interface SignalPrecondition {
 export interface SignalRecord {
   readonly id: string;
   readonly target: string;
+  readonly target_cell?: string | null | undefined;
   readonly payload_ref: string;
   readonly permit_id: string;
   readonly root_id: string;
@@ -193,3 +194,17 @@ export type ParsedSignalTarget =
   | { readonly kind: "cell"; readonly cellId: string; readonly partitionKey?: string | undefined; readonly msgName: string }
   | { readonly kind: "io"; readonly resourceId: string; readonly op: string }
   | { readonly kind: "topic"; readonly topic: string };
+
+export type ClockFn = () => number;
+
+export type UuidFn = () => string;
+
+export type HashFn = (data: string) => string;
+
+export type HmacFn = (key: string, message: string) => string;
+
+export type LogFn = (event: string, fields: Readonly<Record<string, string | number | boolean>>) => void;
+
+export type LookupResult<T> = { readonly found: true; readonly value: T } | { readonly found: false };
+
+export type SqlScalar = string | number | bigint | Uint8Array | null;
