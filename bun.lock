@@ -16,6 +16,7 @@
       "name": "@capcli/cli",
       "version": "1.0.0",
       "dependencies": {
+        "@capcli/contracts": "workspace:*",
         "@capcli/engine": "workspace:*",
         "@capcli/governance": "workspace:*",
         "@capcli/protocol": "workspace:*",

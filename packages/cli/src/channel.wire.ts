@@ -203,7 +203,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     };
     return await dispatchCliCommand(shell, ctx, effectiveHeaders, effectiveTty, explicitPermit, rootKeyPermit);
   } catch (error) {
-    return handleCliFailure(error);
+    return handleCliFailure(error instanceof Error ? error : null);
   }
 }
 
@@ -249,7 +249,7 @@ async function runMcpVerb(
   return EXIT_CODES.OK;
 }
 
-function handleCliFailure(error: unknown): ExitCode {
+function handleCliFailure(error: Error | null): ExitCode {
   const mapped = mapSurfaceFailure(error instanceof Error ? error : null, newTraceIdAdapter());
   if (mapped.frame !== undefined && mapped.frame.text.length > 0) writeStdoutFrameAdapter(mapped.frame.text);
   if (mapped.error !== undefined) writeStderrPayloadAdapter(mapped.error);

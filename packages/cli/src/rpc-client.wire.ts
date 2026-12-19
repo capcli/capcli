@@ -1,5 +1,5 @@
 import {
-  DIAGNOSTIC_META,
+  DIAGNOSTIC_CODES,
   type DiagnosticCode,
   FROZEN_LIMITS,
   type JcsObject,
@@ -60,6 +60,11 @@ export function resolveRpcEndpoint(stateDir: string, explicitEndpoint?: string, 
   );
 }
 
+const findDiagnosticCode = (raw: string): DiagnosticCode | undefined => {
+  for (const code of DIAGNOSTIC_CODES) if (code === raw) return code;
+  return undefined;
+};
+
 export async function invokeRpcControlVerb(
   endpoint: string,
   verb: string,
@@ -71,7 +76,7 @@ export async function invokeRpcControlVerb(
   if (typeof record["outcome"] === "string" && record["outcome"] !== "OK") {
     const errObj = isJcsObject(record["error"]) ? record["error"] : {};
     const rawCode = typeof errObj["code"] === "string" ? errObj["code"] : "";
-    const code: DiagnosticCode = rawCode in DIAGNOSTIC_META ? (rawCode as DiagnosticCode) : "E_IO_UPSTREAM";
+    const code: DiagnosticCode = findDiagnosticCode(rawCode) ?? "E_IO_UPSTREAM";
     const hint = typeof errObj["hint"] === "string" ? errObj["hint"] : "remote control error";
     throw createCapcliError(code, hint, "engine");
   }

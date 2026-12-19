@@ -42,7 +42,7 @@ const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
   verifyEd25519: verifyEd25519Adapter,
 };
 
-function mapWebhookErrorStatus(err: unknown): 400 | 401 | 429 {
+function mapWebhookErrorStatus(err: Error | null): 400 | 401 | 429 {
   if (!(err instanceof CapcliDomainError)) return 400;
   const code = err.diagnostic.code;
   if (code === "E_PERMIT_INVALID" || code === "E_PERMIT_REVOKED") return 401;
@@ -88,7 +88,7 @@ export function handleWebhookIngress(
     });
     return { httpStatus: 202, signalId: admitted.signal_id };
   } catch (err) {
-    return { httpStatus: mapWebhookErrorStatus(err) };
+    return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
   }
 }
 
@@ -124,7 +124,7 @@ export function startWebhookServer(
           maxWebhookBytes,
         );
       } catch (err) {
-        return { httpStatus: mapWebhookErrorStatus(err) };
+        return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
       }
     },
     () => renderPrometheusMetrics(store),

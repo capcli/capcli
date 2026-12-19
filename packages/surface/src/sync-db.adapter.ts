@@ -32,8 +32,8 @@ function cacheHmacKey(hmacKeyPath: string, entry: { readonly ino: bigint; readon
   }
 }
 const prefixUpper = (prefix: string): string => `${prefix}\u{10FFFF}`;
-const isCorruptDbErr = (err: unknown): boolean =>
-  /(?:SQLITE_CORRUPT|SQLITE_NOTADB|not a database|malformed)/i.test(err instanceof Error ? err.message : String(err));
+const isCorruptDbErr = (err: Error | null): boolean =>
+  err !== null && /(?:SQLITE_CORRUPT|SQLITE_NOTADB|not a database|malformed)/i.test(err.message);
 const unlinkDbFiles = (dbPath: string): void => {
   for (const suffix of ["", "-wal", "-shm"]) {
     try {
@@ -136,7 +136,7 @@ function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Databa
     return db;
   } catch (err) {
     db.close();
-    if (allowRebuild && isCorruptDbErr(err)) {
+    if (allowRebuild && isCorruptDbErr(err instanceof Error ? err : null)) {
       unlinkDbFiles(dbPath);
       return openCacheDb(dbPath, ddl, false);
     }

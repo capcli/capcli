@@ -98,7 +98,7 @@ export async function invokeCapcliTransportWithFiles(
     persistClientOutputs(deps, normalized, opts);
     return { result: buildTransportOkResultCore(normalized, rendered), clientFiles: normalized.clientFiles };
   } catch (error) {
-    const info = extractErrorInfoAdapter(error);
+    const info = extractErrorInfoAdapter(error instanceof Error ? error : new Error(String(error)));
     return { result: mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig), traceId) };
   }
 }

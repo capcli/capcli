@@ -1,10 +1,10 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { FROZEN_LIMITS, assertSafeRelativePath, concatBytes, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, assertSafeRelativePath, concatBytes, createCapcliError, extractErrCode } from "@capcli/protocol";
 import { writeAtomicBytesAdapter } from "./stdio.adapter";
 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
-const errCodeOf = (err: unknown): string | undefined => (err instanceof Error && "code" in err && typeof err.code === "string" ? err.code : undefined);
+const errCodeOf = (err: Error | undefined | null): string | undefined => extractErrCode(err);
 const escapesBase = (base: string, target: string, allowEqual: boolean): boolean => {
   const rel = relative(base, target);
   return (!allowEqual && rel === "") || rel.startsWith("..") || isAbsolute(rel);
@@ -30,7 +30,7 @@ export async function probeUnixSocketAdapter(socketPath: string): Promise<boolea
     socket.end();
     return true;
   } catch (err) {
-    const code = errCodeOf(err);
+    const code = errCodeOf(err instanceof Error ? err : undefined);
     if (code === "ENOENT" || code === "ECONNREFUSED") return false;
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err));
@@ -53,12 +53,12 @@ export function writeConfinedClientFileAdapter(rawPath: string, bytes: Uint8Arra
       }
       break;
     } catch (err) {
-      if (errCodeOf(err) !== "ENOENT") throw err;
+      if (errCodeOf(err instanceof Error ? err : undefined) !== "ENOENT") throw err;
       try {
         lstatSync(probe);
         throw createCapcliError("E_CONTRACT_VIOLATION", `dangling symlink at output path: ${rawPath}`, "caller");
       } catch (linkErr) {
-        if (errCodeOf(linkErr) !== "ENOENT") throw linkErr;
+        if (errCodeOf(linkErr instanceof Error ? linkErr : undefined) !== "ENOENT") throw linkErr;
       }
       const parent = dirname(probe);
       if (parent === probe) break;
@@ -170,7 +170,7 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
           );
         },
       },
-    }).catch((err: unknown) => {
+    }).catch((err) => {
       settle(() => reject(createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err))));
     });
   });

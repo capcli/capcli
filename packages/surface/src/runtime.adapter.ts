@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DyffrDomainError, type DyffrErrorDetails, ViewSigError } from "@dyffr/contracts";
 
-export function extractErrorInfoAdapter(error: unknown): {
+export function extractErrorInfoAdapter(error: Error): {
   readonly err: Error | null;
   readonly message: string;
   readonly isViewSig: boolean;
@@ -13,9 +13,9 @@ export function extractErrorInfoAdapter(error: unknown): {
       }
     | undefined;
 } {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = error.message;
   return {
-    err: error instanceof Error ? error : null,
+    err: error,
     message,
     isViewSig: error instanceof ViewSigError,
     dyffrError: error instanceof DyffrDomainError ? { code: error.code, retryable: error.retryable, details: error.details } : undefined,
@@ -78,7 +78,7 @@ export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () =
   const handler = (): void => {
     if (fired) return;
     fired = true;
-    void onSignal().catch((err: unknown) => {
+    void onSignal().catch((err) => {
       writeStderrJsonLogAdapter("shutdown_error", { error: err instanceof Error ? err.message : String(err) });
     });
   };
@@ -98,7 +98,7 @@ export function scheduleAfterReplyAdapter(fn: () => Promise<void> | void): void 
   setImmediate(() => {
     Promise.resolve()
       .then(fn)
-      .catch((err: unknown) => {
+      .catch((err) => {
         process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
       });
   });

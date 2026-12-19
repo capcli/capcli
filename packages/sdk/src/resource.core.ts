@@ -39,8 +39,9 @@ const fail = (msg: string): never => {
 };
 const once = <T>(curr: T | undefined, label: string, next: T): T => (curr === undefined ? next : fail(`${label} already configured`));
 const isVaultRef = (v: string): v is VaultRef => v.startsWith("vault://") && v.length > 8;
-const isResourceOpInput = (v: unknown): v is ResourceOpInput<JcsValue, JcsValue> =>
-  typeof v === "object" && v !== null && "method" in v && "path" in v && "delivery" in v && "req" in v && "res" in v;
+const isResourceOpInput = (v: object | null): v is ResourceOpInput<JcsValue, JcsValue> =>
+  v !== null &&
+  Object.hasOwn(v, "method") && Object.hasOwn(v, "path") && Object.hasOwn(v, "delivery") && Object.hasOwn(v, "req") && Object.hasOwn(v, "res");
 const isEndpointRef = (v: string): v is EndpointRef => v.startsWith("endpoint://") && v.length > 11;
 const assertVaultRef = (v: string): VaultRef => (isVaultRef(v) ? v : fail(`invalid vaultRef ${v}`));
 export const immutablePropCore = (value: object): PropertyDescriptor => ({ value, enumerable: true, writable: false, configurable: false });
@@ -74,7 +75,7 @@ const normalizeOps = <
   return Object.freeze(
     Object.fromEntries(
       entries.map(([name, rawOp]): readonly [string, ResourceOpSpec] => {
-        if (!isResourceOpInput(rawOp)) return fail(`invalid operation ${name}`);
+        if (typeof rawOp !== "object" || rawOp === null || !isResourceOpInput(rawOp)) return fail(`invalid operation ${name}`);
         const op = rawOp;
         assertSafeEntityIdCore(name, "resource op");
         if (!HTTP_METHODS.has(op.method)) return fail(`invalid http method ${op.method} on ${name}`);

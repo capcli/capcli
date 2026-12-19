@@ -53,7 +53,7 @@ describe("verify stage names", () => {
 
   test("report assembly preserves the canonical stage order", () => {
     const report = assembleVerifyReportCore(staged, CANONICAL_STAGES.map(stageResult));
-    expect(report.stages.map((s) => s.stage)).toEqual(CANONICAL_STAGES);
+    expect(report.stages.map((s) => s.stage)).toEqual([...CANONICAL_STAGES]);
     expect(report.ok).toBeTrue();
   });
 

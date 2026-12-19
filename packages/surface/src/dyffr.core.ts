@@ -270,10 +270,13 @@ const optNumField = (rec: JcsObject, key: string): number | undefined => {
 const strListField = (rec: JcsObject, key: string): readonly string[] | undefined => {
   const raw = rec[key];
   if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string")) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be string[]`);
+  if (!Array.isArray(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be string[]`);
+  const out: string[] = [];
+  for (const x of raw) {
+    if (typeof x !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be string[]`);
+    out.push(x);
   }
-  return raw as readonly string[];
+  return out;
 };
 
 export function decodeTransportInputCore(value: JcsValue | undefined): TransportInvocationInput {

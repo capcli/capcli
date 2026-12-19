@@ -8,6 +8,7 @@
     "@capcli/engine": "workspace:*",
     "@capcli/governance": "workspace:*",
     "@capcli/sdk": "workspace:*",
+    "@capcli/contracts": "workspace:*",
     "@capcli/surface": "workspace:*",
     "@dyffr/cli": "^1.0.0",
     "@dyffr/contracts": "^1.0.0",

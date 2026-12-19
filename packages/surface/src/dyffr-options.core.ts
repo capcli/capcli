@@ -1,12 +1,13 @@
 import {
   CLI_FLAG_SPECS,
   type CapcliVerb,
+  JOURNAL_OUTCOMES,
   type JcsValue,
-  type JournalOutcome,
-  type Principal,
-  type RuntimeEnv,
+  PRINCIPALS,
+  RUNTIME_ENVS,
   type ScaffoldTargetKind,
-  type Taint,
+  type RuntimeEnv,
+  TAINT_VALUES,
   coerceCliFlagValue,
   createCapcliError,
   resolveCommandSpec,
@@ -16,6 +17,12 @@ import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types";
 
 const SPEC_BY_WIRE_KEY = new Map(CLI_FLAG_SPECS.map((spec) => [spec.wireKey, spec]));
+const RESOLUTIONS: readonly ("ok" | "fail")[] = Object.freeze(["ok", "fail"]);
+
+const isMember = <T extends string>(allowed: readonly T[], v: string): v is T => {
+  for (const m of allowed) if (m === v) return true;
+  return false;
+};
 
 const posStrOpt = (val: JcsValue | undefined): string | undefined => {
   if (val === undefined) return undefined;
@@ -36,14 +43,34 @@ function createOptionReader(input: TransportInvocationInput) {
     return coerceCliFlagValue(spec, raw);
   };
   return {
-    str: <T extends string = string>(k: string): T | undefined => {
+    str: (k: string): string | undefined => {
       const v = read(k);
-      return typeof v === "string" && v.length > 0 ? (v as T) : undefined;
+      return typeof v === "string" && v.length > 0 ? v : undefined;
     },
-    bool: (k: string): boolean | undefined => read(k) as boolean | undefined,
+    strIn: <T extends string>(k: string, allowed: readonly T[]): T | undefined => {
+      const v = read(k);
+      if (typeof v !== "string" || v.length === 0) return undefined;
+      return isMember(allowed, v) ? v : undefined;
+    },
+    bool: (k: string): boolean | undefined => {
+      const v = read(k);
+      return typeof v === "boolean" ? v : undefined;
+    },
     flag: (k: string): boolean => read(k) === true,
-    num: (k: string): number | undefined => read(k) as number | undefined,
-    list: (k: string): readonly string[] | undefined => read(k) as readonly string[] | undefined,
+    num: (k: string): number | undefined => {
+      const v = read(k);
+      return typeof v === "number" ? v : undefined;
+    },
+    list: (k: string): readonly string[] | undefined => {
+      const v = read(k);
+      if (!Array.isArray(v)) return undefined;
+      const out: string[] = [];
+      for (const x of v) {
+        if (typeof x !== "string") return undefined;
+        out.push(x);
+      }
+      return out;
+    },
   };
 }
 
@@ -58,7 +85,7 @@ function parseScaffoldKind(r: ReturnType<typeof createOptionReader>): ScaffoldTa
 function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOptions {
   const r = createOptionReader(input);
   return {
-    env: r.str<RuntimeEnv>("env"),
+    env: r.strIn("env", RUNTIME_ENVS) satisfies RuntimeEnv | undefined,
     permit: r.str("permit"),
     scopeKey: r.str("scope_key"),
     intent: r.str("intent"),
@@ -106,19 +133,19 @@ function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOpti
     forPermit: r.str("for"),
     turns: r.bool("turns"),
     within: r.str("within"),
-    outcome: r.str<JournalOutcome>("outcome"),
+    outcome: r.strIn("outcome", JOURNAL_OUTCOMES),
     limit: r.num("limit"),
     fixture: r.str("fixture"),
     state: r.str("state"),
-    principal: r.str<Principal>("principal"),
-    taint: r.str<Taint>("taint"),
+    principal: r.strIn("principal", PRINCIPALS),
+    taint: r.strIn("taint", TAINT_VALUES),
     rights: r.list("rights"),
     turnBudget: r.num("turn_budget"),
     webhook: r.str("webhook"),
     note: r.str("note"),
     mime: r.str("mime"),
     dropPoison: r.bool("drop_poison"),
-    resolution: r.str<"ok" | "fail">("resolution"),
+    resolution: r.strIn("resolution", RESOLUTIONS),
     payload: posStrOpt(input.args["payload"]),
   };
 }

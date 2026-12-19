@@ -155,7 +155,7 @@ async function runControlVerb(
       }
       return { kind: "ok", result: { ...result, syncFrame: post.syncFrame, entities: post.entities }, opts: parsed.options, effectiveTty };
     } catch (err) {
-      const info = extractErrorInfoAdapter(err);
+      const info = extractErrorInfoAdapter(err instanceof Error ? err : new Error(String(err)));
       writeStderrJsonLogAdapter("post_emit_sync_error", {
         code: info.err instanceof CapcliDomainError ? info.err.diagnostic.code : "E_IO_UPSTREAM",
         error: info.message,
@@ -216,7 +216,7 @@ export async function executeTransportCommand(
     return await runDispatchedVerb(deps, input, cmdSpec, parsed, ctx, auth, effectiveTty, remoteArchive);
   } catch (err) {
     // Denial recording + thrash check live here (not in transport error serialization).
-    const info = extractErrorInfoAdapter(err);
+    const info = extractErrorInfoAdapter(err instanceof Error ? err : new Error(String(err)));
     if (info.err instanceof CapcliDomainError && DENIAL_CODES.includes(info.err.diagnostic.code)) {
       const thrash = recordDenialForFailure(deps, auth.id, info.err.diagnostic.code, input, input.traceId);
       if (thrash !== undefined) return { kind: "conflict", result: thrash };
