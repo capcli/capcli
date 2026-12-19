@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
+import { newUuidAdapter, nowMsAdapter, stderrLogAdapter } from "@capcli/engine";
 import { DyffrDomainError, type DyffrErrorDetails, ViewSigError } from "@dyffr/contracts";
+import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { resolveMirrorUriCore } from "./surface-policy.core";
 
 export function extractErrorInfoAdapter(error: Error): {
   readonly err: Error | null;
@@ -36,7 +39,7 @@ export function startDispatchIntervalAdapter<T>(
   const timer = setInterval(() => {
     if (inFlight) return;
     inFlight = true;
-    void tick(Date.now())
+    void tick(nowMsAdapter())
       .catch((err) => {
         const info = extractErrorInfoAdapter(err);
         onError(info.err, info.message, info.isViewSig, info.dyffrError);
@@ -49,11 +52,11 @@ export function startDispatchIntervalAdapter<T>(
 }
 
 export function newTraceIdAdapter(): string {
-  return crypto.randomUUID();
+  return newUuidAdapter();
 }
 
 export function nowMsCliAdapter(): number {
-  return Date.now();
+  return nowMsAdapter();
 }
 
 export function readEnvVarAdapter(name: string): string | undefined {
@@ -91,7 +94,15 @@ export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () =
 }
 
 export function writeStderrJsonLogAdapter(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
-  process.stderr.write(`${JSON.stringify({ ts: Date.now(), event, ...fields })}\n`);
+  stderrLogAdapter(event, { ts: nowMsAdapter(), ...fields });
+}
+
+export function resolveWorkspaceMirrorAdapter(workspaceDir: string, explicitMirror?: string): string | undefined {
+  return resolveMirrorUriCore(
+    explicitMirror,
+    readEnvVarAdapter("CAPCLI_MIRROR"),
+    readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`),
+  );
 }
 
 export function scheduleAfterReplyAdapter(fn: () => Promise<void> | void): void {

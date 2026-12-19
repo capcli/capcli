@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { sha256BytesAdapter } from "@capcli/engine";
 import {
   CapcliDomainError,
   EXIT_CODES,
@@ -11,15 +13,13 @@ import {
   createDiagnostic,
   normalizeArchiveEntriesCore,
 } from "@capcli/protocol";
-import { sha256BytesAdapter } from "@capcli/engine";
 import { sha256Hex } from "@capcli/sdk";
-import { join } from "node:path";
+import { materializeBundleDirAdapter, readStagedBundleDirAdapter } from "./bundle-fs.adapter";
 import { buildManifestSeedJsonCore, emitRegistryJsonCore } from "./bundle-seed.core";
+import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter";
 import { assembleStagedBundleCore, emitContractsDtsCore } from "./contracts-dts.core";
 import { checkSliceBoundaryCore } from "./graph-checks.core";
 import { toRegistryCell } from "./registry-mapper.core";
-import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter";
-import { materializeBundleDirAdapter, readStagedBundleDirAdapter } from "./bundle-fs.adapter";
 import { stageSourceArchiveAdapter } from "./staging.adapter";
 import type { ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types";
 
@@ -36,7 +36,11 @@ export function materializeStagedBundle(bundlesDir: string, staged: StagedBundle
   materializeBundleDirAdapter(bundlesDir, staged);
 }
 
-export async function loadAndBundleArtifacts(stagingDir: string, sources: StagedSourceTexts, sliceCell?: string): Promise<ExtractedBundleArtifacts> {
+export async function loadAndBundleArtifacts(
+  stagingDir: string,
+  sources: StagedSourceTexts,
+  sliceCell?: string,
+): Promise<ExtractedBundleArtifacts> {
   const cellFilePaths = Object.values(sources.cellSources).map((s) => s.filePath);
   const resourceFilePaths = Object.values(sources.resourceSources).map((s) => s.filePath);
   const sliceDiags = checkSliceBoundaryCore([...cellFilePaths, ...resourceFilePaths], sliceCell);

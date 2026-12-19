@@ -7,26 +7,13 @@ import type {
   MirrorLease,
   SnapshotBackupResult,
 } from "@capcli/protocol";
-import { canonicalizeJcs, assertStrictJcs } from "@capcli/sdk";
+import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { writeCompressedArchiveFileAdapter } from "./bundle-archive.adapter";
 import { buildMirrorArchiveKeyCore } from "./mirror.core";
 import { pushRestoredMirrorSnapshot } from "./mirror.wire";
-import {
-  assertBlobScopeAccessCore,
-  assertBlobUploadPolicyCore,
-  assertNoVaultLeakCore,
-  redactSecrets,
-  synthesizePii,
-} from "./privacy.core";
-import { s3PutObjectAdapter } from "./s3.adapter";
+import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore, assertNoVaultLeakCore, redactSecrets, synthesizePii } from "./privacy.core";
 import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter";
-import {
-  attachBlobRefAdapter,
-  detachBlobRefsAdapter,
-  getBlobAdapter,
-  putBlobAdapter,
-  sweepLifecycleRowsAdapter,
-} from "./sqlite-blobs.adapter";
+import { s3PutObjectAdapter } from "./s3.adapter";
 import {
   deleteArchivedJournalRowsAdapter,
   readColdJournalRowsAdapter,
@@ -34,6 +21,13 @@ import {
   restoreSnapshotFileAdapter,
   vacuumBackupAdapter,
 } from "./sqlite-backup.adapter";
+import {
+  attachBlobRefAdapter,
+  detachBlobRefsAdapter,
+  getBlobAdapter,
+  putBlobAdapter,
+  sweepLifecycleRowsAdapter,
+} from "./sqlite-blobs.adapter";
 import { buildJournalArchiveFilenameCore } from "./store.core";
 
 export function putBlob(
@@ -97,7 +91,8 @@ export async function runLifecycleSweep(
 }
 
 export function createBackupSnapshot(store: EngineStoreHandle, destDir: string): SnapshotBackupResult {
-  return vacuumBackupAdapter(store, destDir, newUuidAdapter());
+  const snapshotId = `snap_${nowMsAdapter()}_${newUuidAdapter().replaceAll("-", "").slice(0, 8)}`;
+  return vacuumBackupAdapter(store, destDir, snapshotId);
 }
 
 export async function restoreFromSnapshot(dbPath: string, snapshotPath: string, mirrorConfig?: MirrorConfig): Promise<void> {
@@ -106,4 +101,3 @@ export async function restoreFromSnapshot(dbPath: string, snapshotPath: string, 
     await pushRestoredMirrorSnapshot(mirrorConfig, dbPath, readDbInstanceIdAdapter(dbPath));
   }
 }
-

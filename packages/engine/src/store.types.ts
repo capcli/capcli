@@ -1,5 +1,6 @@
 import type {
   CellStatus,
+  IoOutboxStatus,
   JournalOutcome,
   Principal,
   SignalPriority,
@@ -22,8 +23,6 @@ export interface CellRow {
   readonly deleted_at: number | null;
   readonly last_ts: number;
 }
-
-export type IoOutboxStatus = "pending" | "in_flight" | "done" | "ambiguous" | "failed";
 
 export interface SignalRow extends Omit<SignalRecord, "precondition" | "reply_to"> {
   readonly target_cell: string | null;

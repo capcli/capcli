@@ -24,6 +24,14 @@ export function encodeBase64Adapter(data: string): string {
   return Buffer.from(data, "utf8").toString("base64");
 }
 
+export function encodeBase64BytesAdapter(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64");
+}
+
+export function decodeBase64TextAdapter(encoded: string): string {
+  return Buffer.from(encoded, "base64").toString("utf8");
+}
+
 export function decodeBase64Adapter(encoded: string): Uint8Array {
   return new Uint8Array(Buffer.from(encoded, "base64"));
 }

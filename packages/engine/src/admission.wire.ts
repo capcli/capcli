@@ -7,7 +7,7 @@ import {
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { canonicalizeJcs, assertStrictJcs, deriveTurnUuid } from "@capcli/sdk";
+import { assertStrictJcs, canonicalizeJcs, deriveTurnUuid } from "@capcli/sdk";
 import {
   assertAdmissionQueueSpaceCore,
   assertAdmissionTurnCeilingCore,
@@ -16,17 +16,17 @@ import {
   deriveRequiredRightCore,
 } from "./dispatch.core";
 import { evaluateAdmissionFenceCore } from "./fence.core";
+import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
 import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core";
-import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
+import { parseEngineRegistryCore } from "./registry.core";
 import { nowMsAdapter } from "./runtime.adapter";
 import { inImmediateTxn } from "./sqlite-pool.adapter";
 import { insertAdmittedSignalInTxn, insertDeniedJournalAdapter, readAdmissionRowsInTxn } from "./sqlite-signals.adapter";
-import { resolveVaultSecretsAdapter } from "./vault.adapter";
 import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core";
 import { readInstanceConfig } from "./store.wire";
-import { parseRegistryJsonCore } from "./registry.core";
+import { resolveVaultSecretsAdapter } from "./vault.adapter";
 
 function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, auditPayloadJson: string, now: number): AdmissionEmitResult {
   assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
@@ -40,7 +40,7 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
   // Reads + checks + insert + write_seq bump all happen in ONE IMMEDIATE txn (TOCTOU-safe).
   return inImmediateTxn(store, (db) => {
     const rawAdm = readAdmissionRowsInTxn(db, cellType, partitionKey, input.scopeKey, input.permitId, input.corrId);
-    const reg = rawAdm.registryJson !== null ? parseRegistryJsonCore(rawAdm.registryJson) : null;
+    const reg = rawAdm.registryJson !== null ? parseEngineRegistryCore(rawAdm.registryJson) : null;
     const adm = buildAdmissionContextCore(config.env, input.target, input.payload, reg, rawAdm);
     const requireClean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
     if (!canSatisfyTaintCore(input.taint, requireClean)) {
@@ -61,27 +61,33 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
     }
     const idempotencyKey = input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0);
     const schemaVer = cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1;
-    return insertAdmittedSignalInTxn(db, {
-      signalId: input.signalId,
-      permitId: input.permitId,
-      scopeKey: input.scopeKey,
-      corrId: input.corrId ?? input.signalId,
-      resolvedTarget: adm.resolvedTarget,
-      auditPayloadJson,
-      idempotencyKey,
-      priority: input.priority ?? "WORK",
-      schemaVer,
-      preconditionJson: input.precondition !== undefined ? canonicalizeJcs(assertStrictJcs(input.precondition)) : null,
-      taint: input.taint,
-      auditMetaJson: input.auditMetaJson ?? null,
-    }, now);
+    return insertAdmittedSignalInTxn(
+      db,
+      {
+        signalId: input.signalId,
+        permitId: input.permitId,
+        rootId: adm.rootId,
+        scopeKey: input.scopeKey,
+        corrId: input.corrId ?? input.signalId,
+        resolvedTarget: adm.resolvedTarget,
+        auditPayloadJson,
+        idempotencyKey,
+        priority: input.priority ?? "WORK",
+        schemaVer,
+        preconditionJson: input.precondition !== undefined ? canonicalizeJcs(assertStrictJcs(input.precondition)) : null,
+        taint: input.taint,
+        auditMetaJson: input.auditMetaJson ?? null,
+      },
+      now,
+    );
   });
 }
 
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
+  const now = nowMsAdapter();
   const auditPayload = redactSecrets(input.payload, input.schema);
   try {
-    return admitSignalInner(store, input, canonicalizeJcs(auditPayload), nowMsAdapter());
+    return admitSignalInner(store, input, canonicalizeJcs(auditPayload), now);
   } catch (err) {
     if (err instanceof CapcliDomainError) {
       const denied = buildDeniedJournalCore(
@@ -93,7 +99,7 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
         err.diagnostic.code,
         canonicalizeJcs(auditPayload),
         input.auditMetaJson ?? null,
-        nowMsAdapter(),
+        now,
       );
       insertDeniedJournalAdapter(store, denied);
       throw new CapcliDomainError(

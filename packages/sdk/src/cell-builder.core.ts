@@ -7,6 +7,7 @@ import {
   type CellManifest,
   type CellMessageManifest,
   type CellSubscribeManifest,
+  EFFECT_KINDS,
   type ExpectedEffectSpec,
   FROZEN_LIMITS,
   type JcsObject,
@@ -27,7 +28,7 @@ import { immutablePropCore } from "./resource.core.js";
 import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore } from "./schema.core.js";
 import { type UpcastStep, finalizeSteps, makeUpcastFrom, runUpcastChain } from "./upcast.core.js";
 
-type HandlerFn = HandlerFnT;
+const isEffectKind = (k: string): k is ExpectedEffectSpec["kind"] => EFFECT_KINDS.some((v) => v === k);
 
 interface UpcastStepRef {
   readonly fromVer: number;
@@ -55,9 +56,9 @@ interface CellState {
   readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>>;
   readonly messages?: Readonly<Record<string, CellMessageManifest>>;
   readonly signalUpcasts: ReadonlyMap<string, readonly UpcastStep[]>;
-  readonly handlers?: ReadonlyMap<string, HandlerFn>;
+  readonly handlers?: ReadonlyMap<string, HandlerFnT>;
   readonly subscribes?: Readonly<Record<string, CellSubscribeManifest>>;
-  readonly subHandlers: ReadonlyMap<string, HandlerFn>;
+  readonly subHandlers: ReadonlyMap<string, HandlerFnT>;
   readonly fixtures?: readonly CellFixtureTurn[];
 }
 
@@ -136,7 +137,7 @@ const normalizeFixture = (raw: CellFixtureTurn): CellFixtureTurn => {
   const expectEffects = Object.freeze(
     raw.expectEffects.map(
       (e): ExpectedEffectSpec =>
-        EFFECT_KIND_SET.has(e.kind)
+        isEffectKind(e.kind)
           ? Object.freeze({
               kind: e.kind,
               ...(e.target !== undefined ? { target: assertNonEmptyCore(e.target, `fixture ${raw.name} target`) } : {}),
@@ -168,8 +169,6 @@ const normalizeFixture = (raw: CellFixtureTurn): CellFixtureTurn => {
     ...(raw.ts !== undefined ? { ts: raw.ts } : {}),
   });
 };
-
-const EFFECT_KIND_SET = new Set<string>(["Mutate", "Send", "Cancel", "Io", "Fail"]);
 
 const makeStateBuilder = <TState>(cfg: StateCfg): StateConfigBuilder<TState> => {
   const obj: StateConfigBuilder<TState> = Object.freeze({
@@ -224,7 +223,7 @@ const buildModule = (id: string, state: CellState, sha256: (data: string) => str
     ...(state.supersedes !== undefined ? { supersedes: state.supersedes } : {}),
     ...(state.prefetch !== undefined ? { prefetch: state.prefetch } : {}),
   });
-  const dispatchMap = new Map<string, HandlerFn>([...(state.handlers ?? []), ...state.subHandlers]);
+  const dispatchMap = new Map<string, HandlerFnT>([...(state.handlers ?? []), ...state.subHandlers]);
   return Object.freeze({
     manifest,
     handle: buildHandle(manifest, dispatchMap, sha256),
@@ -297,12 +296,14 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
         sha256,
       ),
     ),
-    state: immutablePropCore((schema: SchemaDef, configure?: HandlerFn) => {
+    state: immutablePropCore((schema: SchemaDef, configure?: HandlerFnT) => {
       if (state.concurrency === undefined) return fail("call mode before .state()");
       if (state.hasState) return fail("state already configured");
       if (!schema?.node) return fail("state requires SchemaDef");
       const init = makeStateBuilder({ indexes: Object.freeze([]), upcasts: Object.freeze([]) });
-      const nextObj: object = configure !== undefined ? Reflect.apply(configure, undefined, [init]) : init;
+      const returned = configure !== undefined ? Reflect.apply(configure, undefined, [init]) : init;
+      if (typeof returned !== "object" || returned === null) return fail("invalid StateConfigBuilder returned");
+      const nextObj: object = returned;
       const cfg = STATE_CFG_MAP.get(nextObj);
       if (cfg === undefined) return fail("invalid StateConfigBuilder returned");
       return makeBuilder(
@@ -327,7 +328,7 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
               readonly requireClean?: boolean;
               readonly requireRight?: string;
               readonly transitions?: readonly TransitionPair[];
-              readonly upcast?: HandlerFn;
+              readonly upcast?: HandlerFnT;
             }
           >
         >,
@@ -366,12 +367,12 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
         return makeBuilder(id, { ...state, messages, signalUpcasts }, sha256);
       },
     ),
-    handlers: immutablePropCore((handlers: Readonly<Record<string, HandlerFn>>) => {
+    handlers: immutablePropCore((handlers: Readonly<Record<string, HandlerFnT>>) => {
       if (state.messages === undefined) return fail("call .messages() before .handlers()");
       if (state.handlers !== undefined) return fail("handlers already configured");
       const msgKeys = Object.keys(state.messages);
-      const map = new Map<string, HandlerFn>(
-        Object.entries(handlers).map(([k, v]): readonly [string, HandlerFn] =>
+      const map = new Map<string, HandlerFnT>(
+        Object.entries(handlers).map(([k, v]): readonly [string, HandlerFnT] =>
           typeof v === "function" ? [k, v] : fail(`handler ${id}.${k} must be function`),
         ),
       );
@@ -387,7 +388,7 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
               readonly schema: SchemaDef;
               readonly requireClean?: boolean;
               readonly transitions?: readonly TransitionPair[];
-              readonly handle: HandlerFn;
+              readonly handle: HandlerFnT;
             }
           >
         >,
@@ -396,7 +397,7 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
         if (state.subscribes !== undefined) return fail("subscribes already configured");
         const entries = Object.entries(subs);
         if (entries.length === 0) return fail("subscribes must be non-empty");
-        const subHandlers = new Map<string, HandlerFn>();
+        const subHandlers = new Map<string, HandlerFnT>();
         const subscribes = Object.freeze(
           Object.fromEntries(
             entries.map(([topic, spec]): readonly [string, CellSubscribeManifest] => {
@@ -418,10 +419,10 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
         return makeBuilder(id, { ...state, subscribes, subHandlers }, sha256);
       },
     ),
-    fixtures: immutablePropCore((fn: HandlerFn) => {
+    fixtures: immutablePropCore((fn: HandlerFnT) => {
       if (!state.hasState) return fail("call .state() before .fixtures()");
       if (state.fixtures !== undefined) return fail("fixtures already configured");
-      const rawList: CellFixtureTurn[] = Reflect.apply(fn, undefined, [Object.freeze({ turn: normalizeFixture })]);
+      const rawList = Reflect.apply(fn, undefined, [Object.freeze({ turn: normalizeFixture })]);
       if (!Array.isArray(rawList)) return fail("fixtures callback must return array");
       return makeBuilder(id, { ...state, fixtures: Object.freeze(rawList.map(normalizeFixture)) }, sha256);
     }),

@@ -2,12 +2,12 @@ import {
   type ApplyResult,
   type ChangeClass,
   type Diagnostic,
+  type JcsValue,
   type Principal,
   type RegistryJson,
   type RegistryViewColumn,
   type RiskCard,
   type RuntimeEnv,
-  type JcsValue,
   type SchemaNode,
   createCapcliError,
   createDiagnostic,
@@ -89,15 +89,34 @@ function classifySchemaChangeCore(prev: SchemaNode, next: SchemaNode): ChangeDir
     return verdict;
   }
   if (p.kind === "array" && n.kind === "array") return classifySchemaChangeCore(p.items, n.items);
-  if (p.kind === "primitive" && n.kind === "primitive") return p.primitive === n.primitive ? "same" : "tightening";
+  if (p.kind === "primitive" && n.kind === "primitive") {
+    if (p.primitive === n.primitive) return "same";
+    return p.primitive === "int" && n.primitive === "number" ? "loosening" : "tightening";
+  }
   if (p.kind === "literal" && n.kind === "literal") return p.value === n.value ? "same" : "tightening";
   return "tightening";
 }
 
-const classifyViewChangeCore = (
-  prevCols: readonly RegistryViewColumn[],
-  nextCols: readonly RegistryViewColumn[],
-): ChangeDirection => {
+function diffTransitions(
+  label: string,
+  pTrans: readonly (readonly [string, string])[],
+  nTrans: readonly (readonly [string, string])[],
+): { readonly added: readonly string[]; readonly removed: readonly string[] } {
+  const pKeys = new Set(pTrans.map((t) => `${t[0]}->${t[1]}`));
+  const nKeys = new Set(nTrans.map((t) => `${t[0]}->${t[1]}`));
+  return {
+    added: [...nKeys]
+      .filter((k) => !pKeys.has(k))
+      .sort(cmpLex)
+      .map((k) => `+transition:${label}:${k}`),
+    removed: [...pKeys]
+      .filter((k) => !nKeys.has(k))
+      .sort(cmpLex)
+      .map((k) => `-transition:${label}:${k}`),
+  };
+}
+
+const classifyViewChangeCore = (prevCols: readonly RegistryViewColumn[], nextCols: readonly RegistryViewColumn[]): ChangeDirection => {
   const pNames = new Set(prevCols.map((c) => c.name));
   const nNames = new Set(nextCols.map((c) => c.name));
   if ([...pNames].some((k) => !nNames.has(k))) return "tightening";
@@ -122,8 +141,7 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
   let additiveSurface = false;
   if (prev === null) {
     additiveSurface = Object.keys(next.cells).length > 0 || Object.keys(next.resources).length > 0;
-    for (const [cid, nCell] of Object.entries(next.cells))
-      authority.push(...nCell.required_rights.map((r) => `+right:${cid}:${r}`));
+    for (const [cid, nCell] of Object.entries(next.cells)) authority.push(...nCell.required_rights.map((r) => `+right:${cid}:${r}`));
     for (const rid of Object.keys(next.resources)) egress.push(`+resource:${rid}`);
   } else {
     const prevViews = prev.views;
@@ -170,7 +188,10 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
         loosening = true;
         authority.push(`state_schema_unbumped:${cid}`);
       } else {
-        const sc = classifySchemaChangeCore(pCell.state_schema ?? { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} }, nCell.state_schema ?? { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} });
+        const sc = classifySchemaChangeCore(
+          pCell.state_schema ?? { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} },
+          nCell.state_schema ?? { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} },
+        );
         if (sc === "tightening") tightening = true;
         else if (sc === "loosening") loosening = true;
       }
@@ -217,19 +238,14 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
         else tightening = true;
         authority.push(`msg_right:${cid}.${msg}:${pSpec.require_right ?? "none"}->${nSpec.require_right ?? "none"}`);
       }
-      const pTrans = pSpec.transitions ?? [];
-      const nTrans = nSpec.transitions ?? [];
-      const pKeys = new Set(pTrans.map((t) => `${t[0]}->${t[1]}`));
-      const nKeys = new Set(nTrans.map((t) => `${t[0]}->${t[1]}`));
-      const addedTrans = nTrans.filter((t) => !pKeys.has(`${t[0]}->${t[1]}`));
-      const removedTrans = pTrans.filter((t) => !nKeys.has(`${t[0]}->${t[1]}`));
-      if (addedTrans.length > 0) {
+      const td = diffTransitions(`${cid}.${msg}`, pSpec.transitions ?? [], nSpec.transitions ?? []);
+      if (td.added.length > 0) {
         loosening = true;
-        authority.push(...addedTrans.map((t) => `+transition:${cid}.${msg}:${t[0]}->${t[1]}`));
+        authority.push(...td.added);
       }
-      if (removedTrans.length > 0) {
+      if (td.removed.length > 0) {
         tightening = true;
-        authority.push(...removedTrans.map((t) => `-transition:${cid}.${msg}:${t[0]}->${t[1]}`));
+        authority.push(...td.removed);
       }
     }
     for (const [sub, nSub] of Object.entries(nCell.subscribes).sort(([a], [b]) => cmpLex(a, b))) {
@@ -247,6 +263,15 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
       if (!pSub.require_clean && nSub.require_clean) {
         tightening = true;
         authority.push(`taint_tightened:${cid}.${sub}`);
+      }
+      const std = diffTransitions(`${cid}.${sub}`, pSub.transitions ?? [], nSub.transitions ?? []);
+      if (std.added.length > 0) {
+        loosening = true;
+        authority.push(...std.added);
+      }
+      if (std.removed.length > 0) {
+        tightening = true;
+        authority.push(...std.removed);
       }
     }
   }

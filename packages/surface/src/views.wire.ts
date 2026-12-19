@@ -9,20 +9,13 @@ import {
   readLastJournalRowAdapter,
 } from "@capcli/engine";
 import { listPendingApplies } from "@capcli/governance";
-import {
-  type EngineStoreHandle,
-  type JcsObject,
-  type RegistryViewEntry,
-  type ViewEnvelope,
-  createCapcliError,
-} from "@capcli/protocol";
-import { assertSafeId, encodeUtf8 } from "@dyffr/contracts";
+import { type EngineStoreHandle, type JcsObject, type RegistryViewEntry, type ViewEnvelope, createCapcliError } from "@capcli/protocol";
+import { assertSafeId } from "@dyffr/contracts";
 import { resolveRequestPermit } from "./auth.wire";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
 import { fileExistsAdapter, readOptionalTextFileAdapter } from "./fs.adapter";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
 import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter";
-import { assertTokenCageCore } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 
 const WATCH_INTERVAL_MS = 1_000;
@@ -131,7 +124,6 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   });
   const buildResult = (): VerbResult => {
     const view = buildView();
-    assertTokenCageCore("status", encodeUtf8(JSON.stringify(view)).byteLength);
     return { verb: "status", stateModified: false, data: view, nextCommand };
   };
   if (opts.watch) {

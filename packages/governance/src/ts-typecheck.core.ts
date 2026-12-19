@@ -3,7 +3,11 @@ import ts from "typescript";
 
 const PKG_ENTRY_MAP: Readonly<Record<string, readonly string[]>> = {
   "@capcli/sdk": [".capcli/worktree/sdk/index.d.ts", ".capcli/worktree/sdk/index.ts", "node_modules/@capcli/sdk/src/index.ts"],
-  "@capcli/protocol": [".capcli/worktree/protocol/index.d.ts", ".capcli/worktree/protocol/index.ts", "node_modules/@capcli/protocol/src/index.ts"],
+  "@capcli/protocol": [
+    ".capcli/worktree/protocol/index.d.ts",
+    ".capcli/worktree/protocol/index.ts",
+    "node_modules/@capcli/protocol/src/index.ts",
+  ],
   "@capcli/contracts": [".capcli/worktree/contracts.d.ts"],
 };
 

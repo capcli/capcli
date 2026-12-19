@@ -1,11 +1,15 @@
 import { decodeSchemaNode } from "@capcli/engine";
 import {
+  AUTH_TYPES,
   type CellConcurrency,
   type CellLifecycle,
   type CellMessageManifest,
   type CellSubscribeManifest,
+  DELIVERY_MODES,
+  EFFECT_KINDS,
   type EndpointRef,
   type ExpectedEffectSpec,
+  HTTP_METHODS,
   type JcsObject,
   type JcsValue,
   type PrefetchBindingSpec,
@@ -18,15 +22,11 @@ import {
   type ResourceOpSpec,
   type ResourceSpec,
   type SchemaNode,
+  TAINT_VALUES,
   type TransitionPair,
   type VaultRef,
-  type WebhookSpec,
-  AUTH_TYPES,
-  DELIVERY_MODES,
-  EFFECT_KINDS,
-  HTTP_METHODS,
-  TAINT_VALUES,
   WEBHOOK_SCHEMES,
+  type WebhookSpec,
   assertBundleSha64,
   createCapcliError,
   isPlainObject,
@@ -40,14 +40,7 @@ import {
 import { parseJcs } from "@capcli/sdk";
 
 const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
-const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = [
-  "key",
-  "identity",
-  "semantic",
-  "volatile",
-  "secret",
-  "noise",
-];
+const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
 
 const isOneOf = <T extends string>(values: readonly T[], s: string): s is T => values.some((v) => v === s);
 
@@ -146,8 +139,7 @@ const decodeTransitionPairs = (rec: JcsObject, key: string): readonly Transition
   const value = rec[key];
   if (!Array.isArray(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be a transition array`);
   return value.map((pair): TransitionPair => {
-    if (!Array.isArray(pair) || pair.length !== 2)
-      throw createCapcliError("E_CONTRACT_VIOLATION", `${key} entries must be [from, to]`);
+    if (!Array.isArray(pair) || pair.length !== 2) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} entries must be [from, to]`);
     const [from, to] = pair;
     if (typeof from !== "string" || typeof to !== "string")
       throw createCapcliError("E_CONTRACT_VIOLATION", `${key} entries must be string pairs`);
@@ -264,9 +256,7 @@ const decodeCellEntry = (raw: JcsObject): RegistryCellEntry => {
     indexes: decodeIndexes(raw),
     refs: reqPlainObjArray(raw, "refs").map(decodeRefEdge),
     outbound_edges: reqStrArr(raw, "outbound_edges"),
-    transitions: Object.fromEntries(
-      reqRecordOf(raw, "transitions").map(([msg, pairs]) => [msg, decodeTransitionPairs(pairs, "entries")]),
-    ),
+    transitions: Object.fromEntries(reqRecordOf(raw, "transitions").map(([msg, pairs]) => [msg, decodeTransitionPairs(pairs, "entries")])),
     state_schema: optSchemaNodeOrNull(raw, "state_schema"),
     messages: Object.fromEntries(reqRecordOf(raw, "messages").map(([msg, spec]) => [msg, decodeMessage(spec)])),
     subscribes: Object.fromEntries(reqRecordOf(raw, "subscribes").map(([sub, spec]) => [sub, decodeSubscribe(spec)])),

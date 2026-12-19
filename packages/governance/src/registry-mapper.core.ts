@@ -3,6 +3,8 @@ import {
   type RegistryCellEntry,
   type RegistryRefEdge,
   type SchemaNode,
+  hasOwn,
+  isPlainObject,
 } from "@capcli/protocol";
 
 export interface CellModuleDescriptor {
@@ -10,8 +12,15 @@ export interface CellModuleDescriptor {
   readonly fixtures: BuiltCellModule["fixtures"];
 }
 
-export const isCellModuleDescriptor = (o: object): o is CellModuleDescriptor =>
-  Object.hasOwn(o, "manifest") && Object.hasOwn(o, "fixtures");
+const MANIFEST_KEYS: readonly string[] = ["id", "doc", "schema_ver", "concurrency", "lifecycle", "messages", "subscribes"];
+
+export const isCellModuleDescriptor = (o: object): o is CellModuleDescriptor => {
+  if (!hasOwn(o, "manifest") || !hasOwn(o, "fixtures")) return false;
+  const manifest = Object.getOwnPropertyDescriptor(o, "manifest")?.value;
+  const fixtures = Object.getOwnPropertyDescriptor(o, "fixtures")?.value;
+  if (!isPlainObject(manifest) || !Array.isArray(fixtures)) return false;
+  return MANIFEST_KEYS.every((k) => hasOwn(manifest, k));
+};
 
 const collectSchemaRefs = (node: SchemaNode | null, path = "$"): readonly RegistryRefEdge[] => {
   if (node === null) return [];

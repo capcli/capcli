@@ -1,17 +1,52 @@
 // @capcli/engine — frozen Section-3C contract surface for @capcli/governance and @capcli/surface/@capcli/cli.
 // Shared runtime adapters (Agents 3 & 4 MUST reuse — zero local copies).
-export { sha256HexAdapter, sha256BytesAdapter, hmacSha256HexAdapter, hmacSha256BytesAdapter, timingSafeEqBufAdapter, encodeBase64Adapter, decodeBase64Adapter, decodeHexAdapter, verifyEd25519Adapter } from "./crypto.adapter";
+export {
+  sha256HexAdapter,
+  sha256BytesAdapter,
+  hmacSha256HexAdapter,
+  hmacSha256BytesAdapter,
+  timingSafeEqBufAdapter,
+  encodeBase64Adapter,
+  encodeBase64BytesAdapter,
+  decodeBase64Adapter,
+  decodeBase64TextAdapter,
+  decodeHexAdapter,
+  verifyEd25519Adapter,
+} from "./crypto.adapter";
 export { nowMsAdapter, newUuidAdapter, sleepMsAdapter, utf8ByteLengthAdapter, stderrLogAdapter } from "./runtime.adapter";
 export { readCappedStreamAdapter } from "./stream.adapter";
 export { fetchWithHardenedRedirectsAdapter } from "./http.adapter";
-export { writeFileAtomicAdapter, writeConfinedFileAdapter, readConfinedBytesAdapter, walkSafeDirAdapter, readOptionalFileTextAdapter, readFileBytesAdapter, fileExistsAdapter, readFreeDiskPctAdapter } from "./fs-safe.adapter";
+export {
+  writeFileAtomicAdapter,
+  writeConfinedFileAdapter,
+  readConfinedBytesAdapter,
+  walkSafeDirAdapter,
+  readOptionalFileTextAdapter,
+  readFileBytesAdapter,
+  fileExistsAdapter,
+  readFreeDiskPctAdapter,
+} from "./fs-safe.adapter";
 export { resolveVaultSecretsAdapter, writeVaultSecretAdapter, reloadVaultCacheAdapter, clearVaultCacheAdapter } from "./vault.adapter";
 export { redactSecrets, synthesizePii, assertNoVaultLeakCore } from "./privacy.core";
 
-
-export { openEngineStore, reconcileCellIndexes, repairQuarantinedCell, readActiveRegistry, readActiveBundle, readActiveState, readInstanceConfig, assertEnvMatch, commitCutoverFullAtomic, hydrateBundleArtifacts, detectStoreIsolation, compressBundleCells, initRuntimeMeta } from "./store.wire";
+export {
+  openEngineStore,
+  reconcileCellIndexes,
+  repairQuarantinedCell,
+  readActiveRegistry,
+  readActiveRegistryJson,
+  readActiveBundle,
+  readActiveState,
+  readInstanceConfig,
+  assertEnvMatch,
+  commitCutoverFullAtomic,
+  hydrateBundleArtifacts,
+  detectStoreIsolation,
+  compressBundleCells,
+  initRuntimeMeta,
+} from "./store.wire";
 export { withEngineDb, inImmediateTxn, openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter";
-export { parseRegistryJsonCore } from "./registry.core";
+export { parseRegistryJsonCore, parseEngineRegistryCore, toEngineRegistryCore } from "./registry.core";
 export { decodeSchemaNode } from "./registry.core";
 
 // ---- Engine-owned governance, scenario & projection SQL ports (Section 3C exact names) ----
@@ -107,9 +142,7 @@ export {
 } from "./sqlite-backup.adapter";
 
 // ---- Admission / dispatch / IO / dry-run orchestration ----
-export {
-  admitSignal,
-} from "./admission.wire";
+export { admitSignal } from "./admission.wire";
 export {
   executeTurnPrefetches,
   resolveFenceViewSha,
@@ -286,5 +319,15 @@ export type {
   TurnCellWritePlan,
   TurnFaultPlan,
 } from "./driver.types";
-export type { SignalRow, SignalInsert, JournalRow, JournalInsert, PermitRow, CellRow, IoOutboxRow, IoOutboxInsert, BlobRefRow } from "./store.types";
+export type {
+  SignalRow,
+  SignalInsert,
+  JournalRow,
+  JournalInsert,
+  PermitRow,
+  CellRow,
+  IoOutboxRow,
+  IoOutboxInsert,
+  BlobRefRow,
+} from "./store.types";
 export type { WebhookCryptoDeps } from "./webhook.core";

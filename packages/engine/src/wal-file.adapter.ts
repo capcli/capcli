@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, constants as fsConstants, existsSync, openSync, readSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, constants as fsConstants, openSync, readSync, statSync, unlinkSync } from "node:fs";
 import { createCapcliError } from "@capcli/protocol";
 
 export function readWalDeltaAdapter(dbPath: string, offsetBytes: number): Uint8Array {

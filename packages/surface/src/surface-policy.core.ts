@@ -7,17 +7,9 @@ import {
   type Principal,
   TOKEN_CAGE,
   createCapcliError,
+  parseRootConfigCore,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
-import { readOptionalTextFileAdapter } from "./fs.adapter";
-import { readEnvVarAdapter } from "./runtime.adapter";
-import {
-  type AxisFlags,
-  type JsonObject,
-  type JsonSchemaObject,
-  type JsonSchemaProperty,
-  type TransportCommandSpec,
-} from "@dyffr/contracts";
+import type { AxisFlags, JsonObject, JsonSchemaObject, JsonSchemaProperty, TransportCommandSpec } from "@dyffr/contracts";
 import type { InspectTargetResolution } from "./projection.types";
 import type { VerbCommandOptions } from "./surface.types";
 
@@ -160,18 +152,6 @@ export function assertInspectFlagApplicabilityCore(
 
 export { pickJsonFieldCore } from "./jcs-payload.core";
 
-export function resolveWorkspaceMirrorCore(workspaceDir: string, explicitMirror?: string): string | undefined {
-  return resolveMirrorUriCore(
-    explicitMirror,
-    readEnvVarAdapter("CAPCLI_MIRROR"),
-    readOptionalRootConfigAdapter(workspaceDir),
-  );
-}
-
-function readOptionalRootConfigAdapter(workspaceDir: string): string | null {
-  return readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`);
-}
-
 function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {
   if (tokens > tokenCeil)
     throw createCapcliError(
@@ -221,11 +201,7 @@ export function resolveMirrorUriCore(
 ): string | undefined {
   const fromFlag = explicitMirror !== undefined && explicitMirror.length > 0 ? explicitMirror : undefined;
   const fromEnv = envMirror !== undefined && envMirror.length > 0 ? envMirror : undefined;
-  let fromRoot: string | undefined;
-  if (rootConfigJson !== null) {
-    const parsed = parseJcs(rootConfigJson);
-    if (isJcsObject(parsed) && typeof parsed["mirror"] === "string" && parsed["mirror"].length > 0) fromRoot = parsed["mirror"];
-  }
+  const fromRoot = parseRootConfigCore(rootConfigJson)?.mirror;
   const chosen = fromFlag ?? fromEnv ?? fromRoot;
   return chosen === "none" ? undefined : chosen;
 }

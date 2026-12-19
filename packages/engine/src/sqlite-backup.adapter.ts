@@ -1,13 +1,18 @@
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { resolve } from "node:path";
-import { type EngineStoreHandle, type SnapshotBackupResult, createCapcliError } from "@capcli/protocol";
-import { unlinkStaleWalSidecarsAdapter } from "./wal-file.adapter";
+import {
+  DEFAULT_SYSTEM_LIMITS,
+  type EngineStoreHandle,
+  type SnapshotBackupResult,
+  assertSnapshotId,
+  createCapcliError,
+} from "@capcli/protocol";
 import { withEngineDb } from "./sqlite-pool.adapter";
 import type { JournalSqlRow } from "./sqlite-row.core";
 import { decodeJournalRow, reqSqlStr } from "./sqlite-row.core";
 import type { JournalRow } from "./store.types";
-import { DEFAULT_SYSTEM_LIMITS } from "@capcli/protocol";
+import { unlinkStaleWalSidecarsAdapter } from "./wal-file.adapter";
 
 const DAY_MS = 86_400_000;
 
@@ -16,24 +21,18 @@ export function vacuumBackupAdapter(store: EngineStoreHandle, destDir: string, s
     throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe backup destDir ${destDir}`, "caller");
   }
   mkdirSync(destDir, { recursive: true, mode: 0o700 });
-  const filePath = resolve(destDir, `${assertSafeSnapshotId(snapshotId)}.db`);
+  const filePath = resolve(destDir, `${assertSnapshotId(snapshotId)}.db`);
   withEngineDb(store, "rw", (db) => db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`));
   return { snapshotId, filePath };
 }
-
-const assertSafeSnapshotId = (snapshotId: string): string => {
-  if (!/^snap_[0-9]+_[0-9a-f]{8}$/.test(snapshotId)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe snapshot id ${snapshotId}`, "engine");
-  }
-  return snapshotId;
-};
 
 export function restoreSnapshotFileAdapter(dbPath: string, snapshotPath: string): void {
   if (!existsSync(snapshotPath)) throw createCapcliError("E_CONTRACT_VIOLATION", `snapshot not found ${snapshotPath}`, "caller");
   const check = new Database(snapshotPath, { readonly: true });
   try {
     const row = check.query<{ integrity_check: string }, []>("PRAGMA integrity_check").get();
-    if (row === null || row.integrity_check !== "ok") throw createCapcliError("E_SCHEMA_DRIFT", "snapshot failed integrity_check", "caller");
+    if (row === null || row.integrity_check !== "ok")
+      throw createCapcliError("E_SCHEMA_DRIFT", "snapshot failed integrity_check", "caller");
   } finally {
     check.close();
   }

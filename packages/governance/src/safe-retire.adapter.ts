@@ -18,7 +18,9 @@ const groupByCell = (rows: readonly TargetCountSqlRow[]): Readonly<Record<string
 export const readSafeRetireMetricsAdapter = (store: EngineStoreHandle): SafeRetireMetrics =>
   withEngineDb(store, "ro", (db) => ({
     queuedSignalsByCell: groupByCell(
-      db.query<TargetCountSqlRow, []>("SELECT target, COUNT(*) AS cnt FROM signals WHERE status IN ('queued', 'leased') GROUP BY target").all(),
+      db
+        .query<TargetCountSqlRow, []>("SELECT target, COUNT(*) AS cnt FROM signals WHERE status IN ('queued', 'leased') GROUP BY target")
+        .all(),
     ),
     pendingIoByCell: groupByCell(
       db

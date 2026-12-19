@@ -1,6 +1,6 @@
 import { type MirrorHead, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import type { JcsObject } from "@capcli/protocol";
+import { assertStrictJcs, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 
 const trimSlash = (prefix: string): string => prefix.replace(/\/+$/, "");
 

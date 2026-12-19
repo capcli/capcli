@@ -1,18 +1,21 @@
-import { nowMsAdapter } from "./runtime.adapter";
+import { type EngineStoreHandle, type IoExecutionResult, type IoReply, type ReconcileIoInput, createCapcliError } from "@capcli/protocol";
+import { deriveTurnUuid } from "@capcli/sdk";
+import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
+import type { IoOutboxQuotaRecord, IoSettleStatus } from "./driver.types";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
 import type { IoOutboxSqlRow, SqlParams } from "./sqlite-row.core";
 import { decodeIoOutboxRow } from "./sqlite-row.core";
-import type { IoOutboxRow, SignalRow } from "./store.types";
 import { enqueueReplyInTxn, insertJournalInTxn, insertSignalInTxn } from "./sqlite-signals.adapter";
-import type { IoOutboxQuotaRecord, IoSettleStatus } from "./driver.types";
-import { deriveTurnUuid } from "@capcli/sdk";
-import { type EngineStoreHandle, type IoExecutionResult, type IoReply, type ReconcileIoInput, createCapcliError } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
+import type { IoOutboxRow, SignalRow } from "./store.types";
 
 const IO_LEASE_MS = 60_000;
 const DAY_MS = 86_400_000;
 
-export function stageIoProbeOutboxAdapter(store: EngineStoreHandle, signal: SignalRow, nowMs: number): { readonly claimed: number; readonly committed: number; readonly failed: number } {
+export function stageIoProbeOutboxAdapter(
+  store: EngineStoreHandle,
+  signal: SignalRow,
+  nowMs: number,
+): { readonly claimed: number; readonly committed: number; readonly failed: number } {
   return inImmediateTxn(store, (db) => {
     const parsed = parseIoTarget(signal.target);
     if (parsed === null) throw createOutboxError(`invalid io probe target ${signal.target}`);
@@ -74,7 +77,9 @@ const createOutboxError = (msg: string): Error => createCapcliError("E_CONTRACT_
 export function claimPendingIoOutboxIdsAdapter(store: EngineStoreHandle, nowMs: number, limit: number): readonly string[] {
   return inImmediateTxn(store, (db) => {
     const ids = db
-      .query<{ id: string }, [number, number]>("SELECT id FROM io_outbox WHERE status = 'pending' AND deliver_at <= ? ORDER BY deliver_at ASC, id ASC LIMIT ?")
+      .query<{ id: string }, [number, number]>(
+        "SELECT id FROM io_outbox WHERE status = 'pending' AND deliver_at <= ? ORDER BY deliver_at ASC, id ASC LIMIT ?",
+      )
       .all(nowMs, limit)
       .map((r) => r.id);
     const claimed: string[] = [];
@@ -128,7 +133,9 @@ export function readIoOutboxItemAdapter(store: EngineStoreHandle, outboxId: stri
 export function markIoOutboxResultAdapter(store: EngineStoreHandle, outboxId: string, result: IoExecutionResult, nowMs: number): void {
   inImmediateTxn(store, (db) => {
     const raw = db
-      .query<{ signal_id: string; scope_key: string; reply_to: string }, [string]>("SELECT signal_id, scope_key, reply_to FROM io_outbox WHERE id = ? LIMIT 1")
+      .query<{ signal_id: string; scope_key: string; reply_to: string }, [string]>(
+        "SELECT signal_id, scope_key, reply_to FROM io_outbox WHERE id = ? LIMIT 1",
+      )
       .get(outboxId);
     if (raw === null) return;
     const nextStatus = result.status === "retry" ? "pending" : result.status;
@@ -152,10 +159,17 @@ export function markIoOutboxResultAdapter(store: EngineStoreHandle, outboxId: st
   });
 }
 
-export function reconcileAmbiguousIoAdapter(store: EngineStoreHandle, input: ReconcileIoInput, normalizedReply: IoReply, nowMs: number): boolean {
+export function reconcileAmbiguousIoAdapter(
+  store: EngineStoreHandle,
+  input: ReconcileIoInput,
+  normalizedReply: IoReply,
+  nowMs: number,
+): boolean {
   return inImmediateTxn(store, (db) => {
     const raw = db
-      .query<{ signal_id: string; scope_key: string; reply_to: string }, [string]>("SELECT signal_id, scope_key, reply_to FROM io_outbox WHERE id = ? AND status = 'ambiguous' LIMIT 1")
+      .query<{ signal_id: string; scope_key: string; reply_to: string }, [string]>(
+        "SELECT signal_id, scope_key, reply_to FROM io_outbox WHERE id = ? AND status = 'ambiguous' LIMIT 1",
+      )
       .get(input.ioId);
     if (raw === null) return false;
     db.run("UPDATE io_outbox SET status = ?, leased_until = NULL WHERE id = ? AND status = 'ambiguous'", [
@@ -170,8 +184,11 @@ export function reconcileAmbiguousIoAdapter(store: EngineStoreHandle, input: Rec
   });
 }
 
-export function claimPendingScenarioOutboxAdapter(store: EngineStoreHandle, holdKeys: ReadonlySet<string>): readonly IoOutboxRow[] {
-  const nowMs = nowMsAdapter();
+export function claimPendingScenarioOutboxAdapter(
+  store: EngineStoreHandle,
+  holdKeys: ReadonlySet<string>,
+  nowMs: number,
+): readonly IoOutboxRow[] {
   return inImmediateTxn(store, (db) => {
     const claimed: IoOutboxRow[] = [];
     for (const id of [...holdKeys].sort()) {
@@ -197,7 +214,9 @@ export function settleScenarioOutboxItemAdapter(
 ): void {
   inImmediateTxn(store, (db) => {
     const raw = db
-      .query<{ signal_id: string; scope_key: string; reply_to: string }, [string]>("SELECT signal_id, scope_key, reply_to FROM io_outbox WHERE id = ? LIMIT 1")
+      .query<{ signal_id: string; scope_key: string; reply_to: string }, [string]>(
+        "SELECT signal_id, scope_key, reply_to FROM io_outbox WHERE id = ? LIMIT 1",
+      )
       .get(outboxId);
     if (raw === null) throw createOutboxError(`io_outbox ${outboxId} not found`);
     db.run("UPDATE io_outbox SET status = ?, leased_until = NULL, http_status = NULL, error_code = NULL WHERE id = ?", [status, outboxId]);

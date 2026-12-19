@@ -9,17 +9,17 @@ import type {
   VerifyStageResult,
 } from "@capcli/protocol";
 import { validateResourceSpecCore } from "@capcli/protocol";
+import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter";
 import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire";
 import { runDeterminismStage } from "./determinism.wire";
 import { cleanupStagingDirAdapter, readStagedSourceTextsAdapter } from "./staging.adapter";
-import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter";
 import { assembleVerifyReportCore, toStageDiagnosticCore } from "./verify.core";
 import type { ExtractedBundleArtifacts } from "./verify.types";
 import {
+  checkRegistryGraphDiags,
   proveWorkspaceViews,
   runAstPurityStage,
   runCompileStage,
-  runRegistryGraphStage,
   runSnapshotAndTailStages,
   runViewsIsolationStage,
 } from "./verify.wire";
@@ -68,7 +68,7 @@ async function executeFullVerify(
   const snapStore = openEngineStore(snap.filePath);
   try {
     const viewStage = runViewsIsolationStage(snapStore, provenViews, viewProofStage, artifacts);
-    const tailStages = await runSnapshotAndTailStages(store, snapStore, stagingDir, snap.filePath, staged, artifacts);
+    const tailStages = await runSnapshotAndTailStages(store, snapStore, stagingDir, snap.filePath, bundleDir, staged, artifacts);
     return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
   } finally {
     snapStore.close();
@@ -98,11 +98,14 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
     );
     writeContractsDtsAdapter(`${stagingDir}/.capcli/worktree/contracts.d.ts`, staged.contracts_dts);
     const compiled = runCompileStage(stagingDir, artifacts, options);
+    const compileDiags = options.contractsOnly
+      ? compiled.stage.diagnostics
+      : [...compiled.stage.diagnostics, ...checkRegistryGraphDiags(staged)];
     const mergedCompileStage: VerifyStageResult = {
       stage: "compile",
-      ok: compiled.stage.ok,
+      ok: compileDiags.length === 0,
       duration_ms: compiled.stage.duration_ms,
-      diagnostics: compiled.stage.diagnostics,
+      diagnostics: compileDiags,
     };
     const inferred = options.inferRights ? compiled.inferredRights : undefined;
     if (!mergedCompileStage.ok) return assembleVerifyReportCore(staged, [astStage, mergedCompileStage], inferred);
@@ -110,10 +113,9 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       writeWorktreeContractsDts(options, staged);
       return assembleVerifyReportCore(staged, [astStage, mergedCompileStage], inferred);
     }
-    const graphStage = runRegistryGraphStage(staged);
     if (options.fast) {
       writeWorktreeContractsDts(options, staged);
-      return assembleVerifyReportCore(staged, [astStage, mergedCompileStage, graphStage, viewProofStage], inferred);
+      return assembleVerifyReportCore(staged, [astStage, mergedCompileStage, viewProofStage], inferred);
     }
     const report = await executeFullVerify(store, stagingDir, staged, artifacts, mergedCompileStage, provenViews, viewProofStage, inferred);
     const fullStages = [astStage, ...report.stages];

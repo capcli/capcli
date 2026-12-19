@@ -1,12 +1,9 @@
 import type { JournalRow } from "@capcli/engine";
-import { CapcliDomainError, type ObservedTransition } from "@capcli/protocol";
-
-const FENCE_DRIFT_REMEDY: Readonly<Record<"E_STALE_FENCE", DerivedRemedy>> = {
-  E_STALE_FENCE: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
-};
 import {
+  CapcliDomainError,
   type DefaultViewId,
   type LiveCellSummary,
+  type ObservedTransition,
   type PermitSummary,
   type RegistryFixtureEntry,
   type RegistryJson,
@@ -30,6 +27,10 @@ import type {
   InspectTargetResolution,
   InspectTurnResult,
 } from "./projection.types";
+
+const FENCE_DRIFT_REMEDY: Readonly<Record<"E_STALE_FENCE", DerivedRemedy>> = {
+  E_STALE_FENCE: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
+};
 
 const cellMsgOf = (target: string): string => {
   try {

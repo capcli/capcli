@@ -1,5 +1,6 @@
 import { createCapcliError } from "./errors.core.js";
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-char filter
 const CTRL_RE = /[\x00-\x1f\x7f]/;
 const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9!#$&^_.+-]*)(?:\s+(.*))?$/;
 

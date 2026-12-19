@@ -9,12 +9,13 @@ import {
   type JcsValue,
   type ResourceSpec,
   type SimMode,
+  assertSafeEgressUrlCore,
   createCapcliError,
   isBlockedIpCore,
 } from "@capcli/protocol";
 import { hmacSha256Hex, isJcsObject, parseJcs } from "@capcli/sdk";
-import { encodeBase64PureCore } from "./sqlite-row.core";
 import type { IoOutboxQuotaRecord } from "./driver.types";
+import { encodeBase64PureCore } from "./sqlite-row.core";
 
 const CRLF_RE = /[\r\n\0]/;
 const hostMatchesAllowlist = (host: string, allow: readonly string[]): boolean =>
@@ -35,9 +36,7 @@ const parseRetryAfterMs = (header: string | null, nowMs: number): number => {
 };
 
 export function resolveIoTargetUrlCore(baseUrl: string, pathTemplate: string, params: JcsObject, egressHosts: readonly string[]): string {
-  const base = new URL(baseUrl);
-  if (base.protocol !== "https:" && base.protocol !== "http:")
-    throw createCapcliError("E_IO_SSRF", `disallowed protocol ${base.protocol}`, "caller");
+  const base = assertSafeEgressUrlCore(baseUrl, { httpsOnly: false });
   if (!hostMatchesAllowlist(base.hostname.toLowerCase(), egressHosts)) {
     throw createCapcliError("E_IO_SSRF", `host ${base.hostname} not in egressHosts`, "caller");
   }

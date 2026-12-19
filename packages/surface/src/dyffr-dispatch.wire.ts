@@ -1,15 +1,15 @@
 import { assertEnvMatch, authenticatePermit, authorizeRight, narrowScopeKey } from "@capcli/engine";
 import { recordDenialAndCheckThrash } from "@capcli/governance";
 import {
+  AWAITING_APPROVAL_STATUS,
   type AuthenticatedPermit,
   CapcliDomainError,
   type CapcliTransportVerb,
   type CliCommandSpec,
-  TRANSPORT_HEADERS,
-  type SourceArchive,
-  UnimplementedError,
-  AWAITING_APPROVAL_STATUS,
   type DiagnosticCode,
+  type SourceArchive,
+  TRANSPORT_HEADERS,
+  UnimplementedError,
   buildHelpText,
   createCapcliError,
   resolveCommandSpec,
@@ -20,9 +20,9 @@ import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { checkEmitPreFlight, runCapsSyncCycle, runPostEmitSyncFrame, runQueryCycle, runTurnsSyncCycle } from "./dyffr-sync.wire";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { buildDivergenceConflictCore } from "./error-map.core";
+import { classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
 import { runInspectTargetProjection } from "./registry-projection.wire";
 import { extractErrorInfoAdapter, nowMsCliAdapter, readEnvMapAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
-import { classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
 import { assertSyncFlagsAllowedCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./surface-policy.core";
 import { runVerifyVerb } from "./surface-verify.wire";
 import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
@@ -31,23 +31,6 @@ import { dispatchControlVerb } from "./verbs.wire";
 type CommandRunOutcome =
   | { readonly kind: "ok"; readonly result: VerbResult; readonly opts: ParsedCommand["options"]; readonly effectiveTty: boolean }
   | { readonly kind: "conflict"; readonly result: TransportInvocationResult };
-
-const MAX_CONCURRENT_VERIFY = 2;
-const verifyCounters = new WeakMap<object, { readonly active: number }>();
-
-function acquireVerifySlot(store: object): () => void {
-  for (;;) {
-    const cur = verifyCounters.get(store) ?? { active: 0 };
-    if (cur.active >= MAX_CONCURRENT_VERIFY) {
-      throw createCapcliError("E_IO_RATE_LIMIT", "verify concurrency limit reached; retry shortly", "engine");
-    }
-    verifyCounters.set(store, { active: cur.active + 1 });
-    return () => {
-      const now = verifyCounters.get(store);
-      if (now !== undefined && now.active > 0) verifyCounters.set(store, { active: now.active - 1 });
-    };
-  }
-}
 
 function resolveTransportCommandSpec(input: TransportInvocationInput): CliCommandSpec {
   const cmdSpec = resolveCommandSpec(input.command);
@@ -108,7 +91,8 @@ async function runQueryInspectVerb(
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   if (verb === "query") {
     if (targetArg === AWAITING_APPROVAL_STATUS || targetArg === "pending_applies") assertPendingAppliesRootScope(auth);
-    if (!authorizeRight(auth.rights, `view:${targetArg}`)) throw createCapcliError("E_PERMISSION_DENIED", `missing right view:${targetArg}`);
+    if (!authorizeRight(auth.rights, `view:${targetArg}`))
+      throw createCapcliError("E_PERMISSION_DENIED", `missing right view:${targetArg}`);
     return runQueryCycle(deps, input, verb, targetArg, {}, auth.principal, readScope, effectiveTty);
   }
   const dispatched = runInspectTargetProjection(deps.store, auth, targetArg, parsed.options, input.sync);
@@ -236,7 +220,7 @@ async function runDispatchedVerb(
   remoteArchive?: SourceArchive,
 ): Promise<CommandRunOutcome> {
   const syncInput =
-    !effectiveTty && (input.headers ?? {})[TRANSPORT_HEADERS.EXPLICIT_FORMAT] !== "1" && input.sync.format === undefined
+    !effectiveTty && input.headers?.[TRANSPORT_HEADERS.EXPLICIT_FORMAT] !== "1" && input.sync.format === undefined
       ? { ...input, sync: { ...input.sync, format: "compact" as const } }
       : input;
   if (cmdSpec.verb === "query" || cmdSpec.verb === "inspect") {
@@ -263,20 +247,15 @@ async function runDispatchedVerb(
     };
   }
   if (cmdSpec.verb === "verify") {
-    const release = acquireVerifySlot(deps.store);
     const sliceCell =
       parsed.options.sliceCell ??
       (parsed.positional[0] !== undefined && parsed.positional[0].length > 0 ? parsed.positional[0] : undefined);
-    try {
-      return {
-        kind: "ok",
-        result: await runVerifyVerb(deps.store, ctx, { ...parsed.options, sliceCell }, remoteArchive),
-        opts: parsed.options,
-        effectiveTty,
-      };
-    } finally {
-      release();
-    }
+    return {
+      kind: "ok",
+      result: await runVerifyVerb(deps.store, ctx, { ...parsed.options, sliceCell }, remoteArchive),
+      opts: parsed.options,
+      effectiveTty,
+    };
   }
   return runControlVerb(deps, syncInput, ctx, parsed, auth, effectiveTty);
 }

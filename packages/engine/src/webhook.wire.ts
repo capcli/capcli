@@ -8,6 +8,7 @@ import {
   type WebhookIngressResult,
   type WebhookServerHandle,
 } from "@capcli/protocol";
+import { admitSignal } from "./admission.wire";
 import {
   decodeBase64Adapter,
   decodeHexAdapter,
@@ -16,21 +17,20 @@ import {
   timingSafeEqBufAdapter,
   verifyEd25519Adapter,
 } from "./crypto.adapter";
-import { admitSignal } from "./admission.wire";
-import { deriveStateDirFromDbPathCore } from "./store.core";
-import { readPrometheusSnapshotAdapter } from "./sqlite-queries.adapter";
-import { readWebhookPermitAdapter } from "./sqlite-governance.adapter";
+import { startBunWebhookServerAdapter } from "./http.adapter";
 import { formatMetricsPrometheusCore } from "./metrics.core";
 import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core";
 import { newUuidAdapter, utf8ByteLengthAdapter } from "./runtime.adapter";
-import { startBunWebhookServerAdapter } from "./http.adapter";
+import { readWebhookPermitAdapter } from "./sqlite-governance.adapter";
+import { readPrometheusSnapshotAdapter } from "./sqlite-queries.adapter";
+import { deriveStateDirFromDbPathCore } from "./store.core";
 import { resolveVaultSecretsAdapter } from "./vault.adapter";
 import {
+  type WebhookCryptoDeps,
   assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
   extractWebhookFieldsCore,
   formatWebhookTargetCore,
-  type WebhookCryptoDeps,
 } from "./webhook.core";
 
 const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
@@ -110,19 +110,9 @@ export function startWebhookServer(
       const found = byId.get(resourceId);
       if (found?.resource.webhook === undefined) return { httpStatus: 400 };
       try {
-        const refs = Array.isArray(found.resource.webhook.vaultRef)
-          ? found.resource.webhook.vaultRef
-          : [found.resource.webhook.vaultRef];
+        const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
         const secrets = Object.values(resolveVaultSecretsAdapter(refs, deriveStateDirFromDbPathCore(store.dbPath)));
-        return handleWebhookIngress(
-          store,
-          found.resource,
-          input,
-          secrets,
-          found.targetSchema,
-          found.requireClean,
-          maxWebhookBytes,
-        );
+        return handleWebhookIngress(store, found.resource, input, secrets, found.targetSchema, found.requireClean, maxWebhookBytes);
       } catch (err) {
         return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
       }

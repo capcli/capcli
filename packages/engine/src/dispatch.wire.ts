@@ -22,11 +22,6 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
-
-const targetCellIdOf = (target: string): string => {
-  const parsed = parseSignalTarget(target);
-  return parsed.kind === "cell" ? parsed.cellId : "";
-};
 import {
   assertAdmissionTurnCeilingCore,
   assertAllSettledCore,
@@ -47,12 +42,13 @@ import {
 import type { ClaimedPrefetchRequest, ClaimedTurnContext, EngineRegistry } from "./driver.types";
 import { evaluatePreTurnFenceCore } from "./fence.core";
 import { readOptionalFileTextAdapter } from "./fs-safe.adapter";
+import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
+import { extractFaultInfoAdapter } from "./isolation.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
 import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core";
 import { nowMsAdapter, stderrLogAdapter, utf8ByteLengthAdapter } from "./runtime.adapter";
-import { extractFaultInfoAdapter } from "./isolation.adapter";
-import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
+import { stageIoProbeOutboxAdapter } from "./sqlite-outbox.adapter";
 import {
   cancelSignalAdapter,
   claimNextSignalsAdapter,
@@ -65,12 +61,11 @@ import {
   reclaimExpiredLeasesAdapter,
   replayDlqSignalAdapter,
 } from "./sqlite-signals.adapter";
-import { stageIoProbeOutboxAdapter } from "./sqlite-outbox.adapter";
-import { computeViewResultHashCore } from "./view.core";
-import { assertDiskMarginCore, assertTxnBudgetCore, deriveStateDirFromDbPathCore } from "./store.core";
+import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core";
 import type { JournalRow, SignalRow } from "./store.types";
 import { readActiveRegistry, readInstanceConfig } from "./store.wire";
 import { resolveVaultSecretsAdapter } from "./vault.adapter";
+import { computeViewResultHashCore } from "./view.core";
 import { executeViewQuery } from "./view.wire";
 import { cellWorkerPath, runColdCellWorker, runColdCellWorkerSync } from "./worker.wire";
 
@@ -84,6 +79,12 @@ type PreparedTurn =
       readonly registry: EngineRegistry | null;
       readonly vaultLiterals: readonly string[];
     };
+
+const targetCellIdOf = (sig: SignalRow): string => {
+  if (sig.target_cell !== null && sig.target_cell.length > 0) return sig.target_cell;
+  const parsed = parseSignalTarget(sig.target);
+  return parsed.kind === "cell" ? parsed.cellId : "";
+};
 
 const canonicalizeEnvelopeText = (value: object): string => canonicalizeJcs(assertStrictJcs(value));
 
@@ -108,13 +109,8 @@ export function executeTurnPrefetches(
 }
 
 /** Strip view columns marked `secret` before the prefetched payload is journalled. */
-const redactPrefetchedViews = (
-  prefetched: Readonly<Record<string, TurnViewData>>,
-  registry: EngineRegistry | null,
-): string => {
-  const secretColsByView = new Map<string, readonly string[]>(
-    Object.entries(registry?.views ?? {}).map(([id, v]) => [id, v.secretCols]),
-  );
+const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnViewData>>, registry: EngineRegistry | null): string => {
+  const secretColsByView = new Map<string, readonly string[]>(Object.entries(registry?.views ?? {}).map(([id, v]) => [id, v.secretCols]));
   const redacted: Record<string, TurnViewData> = {};
   for (const [slot, view] of Object.entries(prefetched)) {
     const secretCols = new Set(secretColsByView.get(view.view_id) ?? []);
@@ -136,10 +132,7 @@ export function resolveFenceViewSha(
   resolveDefaultViewSql?: (viewId: string) => string | null,
 ): string {
   const viewId = viewFence.view_id;
-  const sql =
-    resolveDefaultViewSql !== undefined
-      ? resolveDefaultViewSql(viewId)
-      : readOptionalFileTextAdapter(`${bundleDir}/views/${viewId}.sql`);
+  const sql = readOptionalFileTextAdapter(`${bundleDir}/views/${viewId}.sql`) ?? resolveDefaultViewSql?.(viewId) ?? null;
   if (sql === null || sql.length === 0) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `no sql resolvable for fence view ${viewId}`, "caller");
   }
@@ -177,20 +170,25 @@ function prepareTurnExecution(
   sig: SignalRow,
   turnStart: number,
   limits: SystemLimits,
+  markDebited: () => void,
 ): PreparedTurn {
   const registry = readActiveRegistry(store);
-  const turnCtx = buildClaimedTurnContextCore(sig, registry, readTurnRowsAdapter(store, sig), limits, resolveViewDefFromBundle(bundleDir, registry));
+  const turnCtx = buildClaimedTurnContextCore(
+    sig,
+    registry,
+    readTurnRowsAdapter(store, sig),
+    limits,
+    resolveViewDefFromBundle(bundleDir, registry),
+  );
   assertPreTurnPermitCore(turnCtx, sig, turnStart);
   assertCellTurnBudgetCore(sig.attempts, turnCtx.maxAttempts);
   assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turnBudgetCeiling);
   if (!sig.target.startsWith("io.")) {
-    const fenceSha =
-      turnCtx.fence !== null
-        ? resolveFenceViewSha(store, bundleDir, turnCtx.fence, sig.scope_key, registry)
-        : "";
+    const fenceSha = turnCtx.fence !== null ? resolveFenceViewSha(store, bundleDir, turnCtx.fence, sig.scope_key, registry) : "";
     evaluatePreTurnFenceCore(turnCtx.fence, fenceSha, turnCtx.liveEpoch, turnCtx.expectedEpoch);
   }
   preDebitPermitBudgetAdapter(store, sig.permit_id, sig.root_id, 1);
+  markDebited();
   if (sig.target.startsWith("io.")) {
     return { kind: "staged", result: stageIoProbeOutboxAdapter(store, sig, turnStart) };
   }
@@ -256,10 +254,14 @@ function finalizeTurnExecution(
   );
   const txnStart = nowMsAdapter();
   const committed = commitTurnPlanAdapter(store, plan);
-  try {
-    assertTxnBudgetCore(nowMsAdapter() - txnStart, FROZEN_LIMITS.TXN_CEILING_MS);
-  } catch (err) {
-    stderrLogAdapter("txn_budget_exceeded", { op: "turn_commit", signal_id: sig.id, msg: err instanceof Error ? err.message : String(err) });
+  const elapsed = nowMsAdapter() - txnStart;
+  if (elapsed > FROZEN_LIMITS.TXN_CEILING_MS) {
+    stderrLogAdapter("txn_budget_exceeded", {
+      op: "turn_commit",
+      signal_id: sig.id,
+      elapsed_ms: elapsed,
+      ceiling_ms: FROZEN_LIMITS.TXN_CEILING_MS,
+    });
   }
   return committed;
 }
@@ -275,9 +277,10 @@ function recordTurnFailure(
   },
   turnStart: number,
   limits: SystemLimits,
+  budgetDebited: boolean,
 ): DispatchCycleResult {
   const now = nowMsAdapter();
-  const plan = planTurnFaultCore(sig, fault.code, fault.culprit, fault.reason, now, now - turnStart, limits.max_attempts);
+  const plan = planTurnFaultCore(sig, fault.code, fault.culprit, fault.reason, now, now - turnStart, limits.max_attempts, budgetDebited);
   const res = commitTurnFaultPlanAdapter(store, plan);
   if (plan.pauseEngineDispatch) {
     throw fault.domainError ?? createCapcliError(fault.code, fault.reason, fault.culprit);
@@ -299,11 +302,14 @@ async function executeSingleTurn(
   turnStart: number,
   limits: SystemLimits,
 ): Promise<DispatchCycleResult> {
+  let budgetDebited = false;
   try {
-    const prep = prepareTurnExecution(store, bundleDir, sig, turnStart, limits);
+    const prep = prepareTurnExecution(store, bundleDir, sig, turnStart, limits, () => {
+      budgetDebited = true;
+    });
     if (prep.kind === "staged") return prep.result;
     const output = await runColdCellWorker(
-      cellWorkerPath(bundleDir, targetCellIdOf(sig.target)),
+      cellWorkerPath(bundleDir, targetCellIdOf(sig)),
       prep.turnInput,
       limits.timeout_ms,
       prep.turnCtx.wireBytesCeiling,
@@ -321,7 +327,7 @@ async function executeSingleTurn(
       turnStart,
     );
   } catch (err) {
-    return recordTurnFailure(store, sig, extractFaultInfoAdapter(err instanceof Error ? err : null), turnStart, limits);
+    return recordTurnFailure(store, sig, extractFaultInfoAdapter(err instanceof Error ? err : null), turnStart, limits, budgetDebited);
   }
 }
 
@@ -363,8 +369,11 @@ export function runDispatchBatchSync(
   let committed = 0;
   let failed = 0;
   for (const sig of claimed) {
+    let budgetDebited = false;
     try {
-      const prep = prepareTurnExecution(store, bundleDir, sig, tickNow, limits);
+      const prep = prepareTurnExecution(store, bundleDir, sig, tickNow, limits, () => {
+        budgetDebited = true;
+      });
       const cycle =
         prep.kind === "staged"
           ? prep.result
@@ -376,7 +385,7 @@ export function runDispatchBatchSync(
               prep.prefetched,
               prep.registry,
               runColdCellWorkerSync(
-                cellWorkerPath(bundleDir, targetCellIdOf(sig.target)),
+                cellWorkerPath(bundleDir, targetCellIdOf(sig)),
                 prep.turnInput,
                 limits.timeout_ms,
                 prep.turnCtx.wireBytesCeiling,
@@ -388,7 +397,14 @@ export function runDispatchBatchSync(
       committed += cycle.committed;
       failed += cycle.failed;
     } catch (err) {
-      const fault = recordTurnFailure(store, sig, extractFaultInfoAdapter(err instanceof Error ? err : null), tickNow, limits);
+      const fault = recordTurnFailure(
+        store,
+        sig,
+        extractFaultInfoAdapter(err instanceof Error ? err : null),
+        tickNow,
+        limits,
+        budgetDebited,
+      );
       committed += fault.committed;
       failed += fault.failed;
     }
@@ -401,7 +417,7 @@ export function reclaimExpiredLeases(store: EngineStoreHandle, nowMs?: number): 
 }
 
 export function waitCorrSettled(store: EngineStoreHandle, corrId: string, timeoutMs: number): Promise<WaitStatus> {
-  return readWaitSignalStatusAdapter(store, corrId, timeoutMs, nowMsAdapter());
+  return readWaitSignalStatusAdapter(store, corrId, timeoutMs, nowMsAdapter);
 }
 
 export function replayDlqSignal(store: EngineStoreHandle, signalId: string, dryRun: boolean): AdmissionEmitResult {
@@ -415,4 +431,3 @@ export function cancelSignal(store: EngineStoreHandle, cancelKey: string, scopeK
 export function readJournalByCorr(store: EngineStoreHandle, corrId: string): readonly JournalRow[] {
   return readJournalByCorrAdapter(store, corrId);
 }
-

@@ -1,4 +1,4 @@
-import { TRANSPORT_HEADERS, type JcsObject, type JcsValue, createCapcliError, stripUndefined } from "@capcli/protocol";
+import { type JcsObject, type JcsValue, TRANSPORT_HEADERS, createCapcliError, optNum, optStr, stripUndefined } from "@capcli/protocol";
 import { assertStrictJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import {
   type ExitCode,
@@ -11,20 +11,17 @@ import {
   type TransportInvocationResult,
   type TransportOutcome,
 } from "@dyffr/contracts";
-import { assertJcsObjectCore } from "./dyffr.core";
-
-const optStr = (rec: JcsObject, k: string): string | undefined => (typeof rec[k] === "string" ? rec[k] : undefined);
-const optNum = (rec: JcsObject, k: string): number | undefined =>
-  typeof rec[k] === "number" && Number.isFinite(rec[k]) ? rec[k] : undefined;
+import { assertJcsObjectCore } from "./sync-options.core";
 
 const TRANSPORT_OUTCOMES: ReadonlySet<string> = new Set(Object.keys(OUTCOME_TO_EXIT_CODE));
+const VALID_EXIT_CODES: ReadonlySet<number> = new Set(Object.values(OUTCOME_TO_EXIT_CODE));
 
 function isTransportOutcome(value: JcsValue | undefined): value is TransportOutcome {
   return typeof value === "string" && TRANSPORT_OUTCOMES.has(value);
 }
 
 function isTransportExitCode(value: JcsValue | undefined): value is ExitCode {
-  return typeof value === "number" && Object.values(OUTCOME_TO_EXIT_CODE).some((exit) => exit === value);
+  return typeof value === "number" && VALID_EXIT_CODES.has(value);
 }
 
 function isFrameKind(value: JcsValue | undefined): value is TransportFrameKind {
@@ -99,14 +96,6 @@ export function decodeTransportResultCore(raw: string): {
     },
     clientFiles,
   };
-}
-
-export function stripUndefinedArgsCore(args: TransportInvocationInput["args"]): Record<string, JcsValue> {
-  const out: Record<string, JcsValue> = {};
-  for (const [key, value] of Object.entries(args)) {
-    if (value !== undefined) out[key] = value;
-  }
-  return out;
 }
 
 export function buildWireTransportEnvelopeCore(

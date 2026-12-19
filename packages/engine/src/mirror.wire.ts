@@ -1,6 +1,6 @@
-import { type MirrorConfig, type MirrorHead, type MirrorLease, CapcliDomainError, createCapcliError } from "@capcli/protocol";
-import { readFileBytesAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter";
+import { CapcliDomainError, type MirrorConfig, type MirrorHead, type MirrorLease, createCapcliError } from "@capcli/protocol";
 import { compressBytesZstAdapter, decompressZstAdapter } from "./bundle-archive.adapter";
+import { readFileBytesAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter";
 import {
   assertMirrorIdentityCore,
   buildMirrorBaseKeyCore,
@@ -150,9 +150,10 @@ export async function pushRestoredMirrorSnapshot(
     heartbeat_ts: nowMs,
   };
   const body = encodeMirrorHeadCore(nextHead);
-  const cond = headObj?.etag !== undefined && headObj.etag !== null && headObj.etag.length > 0
-    ? buildMirrorIfMatchHeadersCore(headObj.etag)
-    : buildMirrorIfNoneMatchHeadersCore();
+  const cond =
+    headObj?.etag !== undefined && headObj.etag !== null && headObj.etag.length > 0
+      ? buildMirrorIfMatchHeadersCore(headObj.etag)
+      : buildMirrorIfNoneMatchHeadersCore();
   const etag = await s3PutObjectAdapter(headUrl, cond, body);
   if (etag === null || etag.length === 0) throw createCapcliError("E_MIRROR_IO", "restored mirror head PUT missing etag", "engine");
   return { head: nextHead, etag };

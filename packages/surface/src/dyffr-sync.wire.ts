@@ -1,4 +1,4 @@
-import { readActiveBundle, readActiveState, sha256HexAdapter } from "@capcli/engine";
+import { parseRegistryJsonCore, readActiveBundle, readActiveState, sha256HexAdapter } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,
@@ -7,27 +7,54 @@ import {
   type RegistryJson,
   type RegistryViewEntry,
   TOKEN_CAGE,
+  createCapcliError,
+  parseSignalTarget,
 } from "@capcli/protocol";
 import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import { type FramePayload, type JsonObject, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
-import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
 import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core";
-import { buildSyncViewOptionsCore, enforceHeadlessBudgetCore, hasRequestedOutFileCore } from "./sync-options.core";
-import { parseRegistryWireJsonCore } from "./registry-wire.core";
-import { extractFenceTargetKeyCore } from "./fence-key.core";
-import { assertJcsObjectCore } from "./sync-options.core";
-import { toJcsObjectCore } from "./jcs-payload.core";
+import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
 import type { CapcliTransportDeps, EmitPreFlightResult, SyncSnapshotPayload } from "./dyffr.types";
+import { extractFenceTargetKeyCore } from "./fence-key.core";
+import { readPayloadFileSafeAdapter } from "./fs.adapter";
+import { toJcsObjectCore } from "./jcs-payload.core";
 import { buildCapsSnapshot } from "./registry-projection.wire";
 import type { VerbCommandOptions, VerbResult } from "./surface.types";
 import { extractRegistryViewEntryCore } from "./sync-cache.core";
 import { buildSyncCryptoProvider, checkEmitIfState, parseSyncToken, runSyncReadCycle } from "./sync-cache.wire";
-import { resolveEmitFencePayload } from "./actions.wire";
+import { buildSyncViewOptionsCore, enforceHeadlessBudgetCore, hasRequestedOutFileCore } from "./sync-options.core";
+import { assertJcsObjectCore } from "./sync-options.core";
 import { executeWorkspaceView } from "./views.wire";
 
 function readActiveWireRegistry(store: EngineStoreHandle): RegistryJson | null {
   const { bundle } = readActiveBundle(store);
-  return bundle !== null ? parseRegistryWireJsonCore(bundle.registry_json) : null;
+  return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
+}
+
+function resolveEmitFencePayload(
+  rawPayload: JcsObject[string] | undefined,
+  fixtureName: JcsObject[string] | undefined,
+  target: string,
+  workspaceDir: string,
+  registry: RegistryJson | null,
+  remoteMode: boolean,
+): JcsObject {
+  if (typeof rawPayload === "string" && rawPayload.length > 0) {
+    if (remoteMode && rawPayload.startsWith("@")) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
+    }
+    const text = rawPayload.startsWith("@") ? readPayloadFileSafeAdapter(rawPayload.slice(1), workspaceDir) : rawPayload;
+    return assertJcsObjectCore(parseJcs(text));
+  }
+  if (isJcsObject(rawPayload)) return rawPayload;
+  if (typeof fixtureName === "string" && registry !== null && target.length > 0) {
+    const parsedTarget = parseSignalTarget(target);
+    if (parsedTarget.kind !== "cell") return {};
+    const hit = registry.cells[parsedTarget.cellId]?.fixtures.find((f) => f.name === fixtureName);
+    if (hit === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown fixture ${fixtureName} on ${parsedTarget.cellId}`);
+    return isJcsObject(hit.payload) ? hit.payload : {};
+  }
+  return {};
 }
 
 function resolveRegisteredViewEntry(registry: RegistryJson | null, viewId: string): RegistryViewEntry {

@@ -1,20 +1,23 @@
-import { DIAGNOSTIC_CODES, type JcsObject, type JcsValue, type SourceArchive, createCapcliError, createDiagnostic, getDiagnosticExitCode } from "@capcli/protocol";
+import {
+  DIAGNOSTIC_CODES,
+  type JcsObject,
+  type JcsValue,
+  type SourceArchive,
+  createCapcliError,
+  createDiagnostic,
+  getDiagnosticExitCode,
+} from "@capcli/protocol";
 import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { decodeTransportArchive } from "./archive.wire";
-import { decodeTransportInputCore } from "./sync-options.core";
-import { assertJcsObjectCore } from "./sync-options.core";
 import { mapTransportFailureCore, toRpcErrorLine } from "./error-map.core";
-import type { CaughtFailure } from "./surface.types";
-import {
-  buildWireTransportEnvelopeCore,
-  decodeTransportResultCore,
-  encodeTransportResultCore,
-  stripUndefinedArgsCore,
-} from "./rpc-codec.core";
+import { buildWireTransportEnvelopeCore, decodeTransportResultCore, encodeTransportResultCore } from "./rpc-codec.core";
 import { startRpcHttpServerAdapter, startRpcSocketServerAdapter } from "./rpc-server.adapter";
 import { newTraceIdAdapter } from "./runtime.adapter";
+import type { CaughtFailure } from "./surface.types";
 import type { RpcServerHandle } from "./surface.types";
+import { decodeTransportInputCore } from "./sync-options.core";
+import { assertJcsObjectCore } from "./sync-options.core";
 
 export interface RpcRemoteResult {
   readonly state_modified: boolean;
@@ -32,10 +35,6 @@ const formatRpcLineError = (msg: string, code?: string): string => {
 
 export function resolveDaemonBindSocket(stateDir: string, rpcAddr?: string): string {
   return rpcAddr ?? `${stateDir}/public/capcli.sock`;
-}
-
-export function stripUndefinedArgs(args: TransportInvocationInput["args"]): Record<string, JcsValue> {
-  return stripUndefinedArgsCore(args);
 }
 
 export function buildWireTransportEnvelope(
@@ -90,9 +89,6 @@ export function startDaemonRpcListener(
   return startRpcSocketServerAdapter(socketPath, createDaemonRpcLineHandler(onTransport, onControl), formatRpcLineError);
 }
 
-export function startDaemonRpcHttpListener(
-  addr: string,
-  onLine: (line: string) => Promise<string>,
-): Promise<RpcServerHandle> {
+export function startDaemonRpcHttpListener(addr: string, onLine: (line: string) => Promise<string>): Promise<RpcServerHandle> {
   return startRpcHttpServerAdapter(addr, onLine, formatRpcLineError);
 }

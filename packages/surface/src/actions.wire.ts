@@ -4,18 +4,17 @@ import {
   cellWorkerPath,
   hydrateBundleArtifacts,
   narrowScopeKey,
+  parseRegistryJsonCore,
   readActiveBundle,
   replayDlqSignal,
   simulateTurn,
   upcastFixtureInput,
 } from "@capcli/engine";
-import { parseRegistryWireJsonCore } from "./registry-wire.core";
 import {
   type AuthenticatedPermit,
   CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
-  type JcsObject,
   type JcsValue,
   type RegistryCellEntry,
   type RegistryFixtureEntry,
@@ -30,15 +29,14 @@ import {
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
-import { resolveRequestPermit } from "./auth.wire";
 import { assertResolvedPayloadCore } from "./archive.core";
 import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire";
+import { resolveRequestPermit } from "./auth.wire";
 import { admitAndMaybeWait } from "./emit-admit.wire";
-import { fileExistsAdapter, readPayloadFileSafeAdapter } from "./fs.adapter";
+import { fileExistsAdapter } from "./fs.adapter";
 import { projectDryRunMatch } from "./inspect-projection.core";
 import { toJcsObjectCore } from "./jcs-payload.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { assertJcsObjectCore } from "./sync-options.core";
 
 export interface ResolvedFixtureTarget {
   readonly effectiveTarget: string;
@@ -81,7 +79,8 @@ async function runReplayDlq(store: EngineStoreHandle, auth: AuthenticatedPermit,
 
 function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: string, store: EngineStoreHandle, upload: boolean): JcsValue {
   if (ctx.remoteMode) {
-    if (rawInput.startsWith("@")) throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
+    if (rawInput.startsWith("@"))
+      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
     return assertResolvedPayloadCore(parseJcs(rawInput));
   }
   return resolveClientPayloadInput(
@@ -127,32 +126,6 @@ function ensureActiveBundleDir(store: EngineStoreHandle, stateDir: string, bundl
   const bundleDir = `${stateDir}/public/bundles/${bundleSha}`;
   if (!fileExistsAdapter(`${bundleDir}/cells`)) hydrateBundleArtifacts(store, bundleSha, bundleDir);
   return bundleDir;
-}
-
-export function resolveEmitFencePayload(
-  rawPayload: JcsValue | undefined,
-  fixtureName: JcsValue | undefined,
-  target: string,
-  workspaceDir: string,
-  registry: RegistryJson | null,
-  remoteMode: boolean,
-): JcsObject {
-  if (typeof rawPayload === "string" && rawPayload.length > 0) {
-    if (remoteMode && rawPayload.startsWith("@")) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
-    }
-    const text = rawPayload.startsWith("@") ? readPayloadFileSafeAdapter(rawPayload.slice(1), workspaceDir) : rawPayload;
-    return assertJcsObjectCore(parseJcs(text));
-  }
-  if (isJcsObject(rawPayload)) return rawPayload;
-  if (typeof fixtureName === "string" && registry !== null && target.length > 0) {
-    const parsedTarget = parseSignalTarget(target);
-    if (parsedTarget.kind !== "cell") return {};
-    const hit = registry.cells[parsedTarget.cellId]?.fixtures.find((f) => f.name === fixtureName);
-    if (hit === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown fixture ${fixtureName} on ${parsedTarget.cellId}`);
-    return isJcsObject(hit.payload) ? hit.payload : {};
-  }
-  return {};
 }
 
 async function runDryRunEmit(
@@ -266,7 +239,7 @@ export async function runEmitVerb(
   if (opts.state !== undefined && !opts.dryRun) throw createCapcliError("E_BANNED_FLAG", "--state requires --dry-run");
   const { bundle: activeBundle } = readActiveBundle(store);
   if (activeBundle === null) throw createNoActiveBundleError("emit");
-  const registry = parseRegistryWireJsonCore(activeBundle.registry_json);
+  const registry = parseRegistryJsonCore(activeBundle.registry_json);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rawTarget = target.length > 0 ? target : (opts.target ?? "");
   if (rawTarget.length === 0) throw createCapcliError("E_NEEDS_INPUT", "emit requires a target");

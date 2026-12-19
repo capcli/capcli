@@ -58,17 +58,14 @@ const f = (
   });
 
 export const DYFFR_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
-  f("--format", "format", "string", "universal", "output format", {
-    headerKey: TRANSPORT_HEADERS.EXPLICIT_FORMAT,
-    enumValues: OUTPUT_FORMATS,
-  }),
-  f("--since", "since", "string", ["emit", "status", "inspect", "query"], "sync since cursor"),
-  f("--have", "have", "string", ["emit", "status", "inspect", "query"], "sync have cursor"),
-  f("--repair", "repair", "boolean", ["emit", "status", "inspect", "query"], "repair sync cache"),
-  f("--fields", "fields", "string_list", ["emit", "status", "inspect", "query"], "selected fields"),
-  f("--budget", "budget", "number", ["emit", "status", "inspect", "query"], "sync budget", { integer: true, min: 1 }),
-  f("--after", "after", "string", ["emit", "status", "inspect", "query"], "pagination after cursor"),
-  f("--if-state", "if_state", "string", ["emit", "status", "inspect", "query"], "conditional state guard"),
+  f("--format", "format", "string", "universal", "output format", { enumValues: OUTPUT_FORMATS }),
+  f("--since", "since", "string", ["status", "inspect", "query"], "sync since cursor"),
+  f("--have", "have", "string", ["status", "inspect", "query"], "sync have cursor"),
+  f("--repair", "repair", "boolean", ["status", "inspect", "query"], "repair sync cache"),
+  f("--fields", "fields", "string_list", ["status", "inspect", "query"], "selected fields"),
+  f("--budget", "budget", "number", ["status", "inspect", "query"], "sync budget", { integer: true, min: 1 }),
+  f("--after", "after", "string", ["status", "inspect", "query"], "pagination after cursor"),
+  f("--if-state", "if_state", "string", ["emit"], "conditional state guard"),
 ]);
 
 export const VIEW_SYNC_FLAGS: readonly string[] = Object.freeze(

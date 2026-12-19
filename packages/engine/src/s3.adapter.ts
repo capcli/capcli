@@ -1,7 +1,7 @@
-import { createHmac } from "node:crypto";
 import { createCapcliError } from "@capcli/protocol";
-import { sha256BytesAdapter, sha256HexAdapter } from "./crypto.adapter";
+import { hmacSha256BytesAdapter, sha256BytesAdapter, sha256HexAdapter } from "./crypto.adapter";
 import type { S3GetObjectResult } from "./driver.types";
+import { nowMsAdapter } from "./runtime.adapter";
 
 const S3_TIMEOUT_MS = 30_000;
 const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -53,23 +53,16 @@ export function signS3RequestCore(
   const dateStamp = creds.amzDate.slice(0, 8);
   const scope = `${dateStamp}/${creds.region}/s3/aws4_request`;
   const stringToSign = ["AWS4-HMAC-SHA256", creds.amzDate, scope, sha256HexAdapter(canonicalRequest)].join("\n");
-  const hmacBin = (key: Uint8Array | string, data: string): Uint8Array => {
-    const h = createHmac("sha256", key);
-    h.update(data, "utf8");
-    return new Uint8Array(h.digest());
-  };
-  let kSigning: Uint8Array | string = `AWS4${creds.secretAccessKey}`;
-  for (const part of [dateStamp, creds.region, "s3", "aws4_request"]) kSigning = hmacBin(kSigning, part);
-  const signature = [...hmacBin(kSigning, stringToSign)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  let kSigning: Uint8Array = new TextEncoder().encode(`AWS4${creds.secretAccessKey}`);
+  for (const part of [dateStamp, creds.region, "s3", "aws4_request"]) kSigning = hmacSha256BytesAdapter(kSigning, part);
+  const signature = [...hmacSha256BytesAdapter(kSigning, stringToSign)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return {
     ...lowered,
     authorization: `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
   };
 }
 
-const amzNow = (): string => new Date().toISOString().replace(/[:-]|\.\d{3}/g, "");
+const amzNow = (nowMs: number): string => new Date(nowMs).toISOString().replace(/[:-]|\.\d{3}/g, "");
 const readCreds = (): S3SigningCreds => {
   const accessKeyId = process.env["AWS_ACCESS_KEY_ID"] ?? "";
   const secretAccessKey = process.env["AWS_SECRET_ACCESS_KEY"] ?? "";
@@ -81,7 +74,7 @@ const readCreds = (): S3SigningCreds => {
     secretAccessKey,
     sessionToken: process.env["AWS_SESSION_TOKEN"],
     region: process.env["AWS_REGION"] ?? process.env["AWS_DEFAULT_REGION"] ?? "us-east-1",
-    amzDate: amzNow(),
+    amzDate: amzNow(nowMsAdapter()),
   };
 };
 const resolveS3Url = (

@@ -1,10 +1,4 @@
-import {
-  type JcsObject,
-  type JcsValue,
-  type WebhookScheme,
-  createCapcliError,
-  parseSignalTarget,
-} from "@capcli/protocol";
+import { type JcsObject, type JcsValue, type WebhookScheme, createCapcliError, parseSignalTarget } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 
 const hdr = (headers: Readonly<Record<string, string>>, key: string): string => {

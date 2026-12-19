@@ -1,9 +1,17 @@
-import { DEFAULT_SYSTEM_LIMITS, type InstanceConfig, type RuntimeEnv, createCapcliError } from "@capcli/protocol";
+import {
+  ARCHIVE_MODES,
+  DEFAULT_SYSTEM_LIMITS,
+  ENTITY_ID_RE,
+  FIELD_PATH_RE,
+  type InstanceConfig,
+  RUNTIME_ENVS,
+  type RuntimeEnv,
+  SIM_MODES,
+  TOPOLOGY_MODES,
+  createCapcliError,
+} from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { HashFn } from "./driver.types";
-
-const SAFE_CELL_RE = /^[a-zA-Z0-9._-]+$/;
-const SAFE_FIELD_RE = /^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*$/;
 
 export const CORE_SCHEMA_DDL: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS runtime_meta (id INTEGER PRIMARY KEY CHECK (id = 1), instance_id TEXT NOT NULL, write_seq INTEGER NOT NULL DEFAULT 0, active_bundle_sha TEXT, instance_config_json TEXT NOT NULL, mirror_epoch INTEGER NOT NULL DEFAULT 0, mirror_gen INTEGER NOT NULL DEFAULT 0, heartbeat_ts INTEGER NOT NULL DEFAULT 0, cutover_locked INTEGER NOT NULL DEFAULT 0)",
@@ -71,11 +79,11 @@ export function assertBootPragmaCore(journalMode: string, synchronous: number, u
 export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): InstanceConfig {
   const obj = parseJcs(instanceConfigJson);
   if (!isJcsObject(obj)) throw createCapcliError("E_SCHEMA_DRIFT", "instance config must be object", "engine");
-  const env = findEnumMember(["dev", "sim", "prod"] as const, obj["env"]);
-  const topology = findEnumMember(["standalone", "sharded"] as const, obj["topology_mode"]);
-  const archive = findEnumMember(["disabled", "archive"] as const, obj["journal_archive_mode"]);
+  const env = findEnumMember(RUNTIME_ENVS, obj["env"]);
+  const topology = findEnumMember(TOPOLOGY_MODES, obj["topology_mode"]);
+  const archive = findEnumMember(ARCHIVE_MODES, obj["journal_archive_mode"]);
   const simObj = obj["sim"];
-  const simMode = isJcsObject(simObj) ? findEnumMember(["mock", "sandbox", "dry-run", "prod-only"] as const, simObj["mode"]) : undefined;
+  const simMode = isJcsObject(simObj) ? findEnumMember(SIM_MODES, simObj["mode"]) : undefined;
   const vault = obj["vault"];
   const endpointsObj = obj["endpoints"];
   const maxWorkers = obj["max_workers"];
@@ -119,8 +127,10 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): Inst
   };
 }
 
-const findEnumMember = <T extends string>(members: readonly T[], value: string | number | boolean | null | undefined | object): T | undefined =>
-  typeof value === "string" ? members.find((m) => m === value) : undefined;
+const findEnumMember = <T extends string>(
+  members: readonly T[],
+  value: string | number | boolean | null | undefined | object,
+): T | undefined => (typeof value === "string" ? members.find((m) => m === value) : undefined);
 
 export function assertEnvMatchCore(actualEnv: RuntimeEnv, requestedEnv?: RuntimeEnv): RuntimeEnv {
   if (requestedEnv !== undefined && requestedEnv !== actualEnv) {
@@ -141,13 +151,8 @@ export function assertDiskMarginCore(freePct: number, minFreePct: number): void 
   }
 }
 
-export function buildCellIndexDdlCore(
-  cellId: string,
-  indexes: readonly (string | readonly string[])[],
-  sha256: HashFn,
-): readonly string[] {
-  if (!SAFE_CELL_RE.test(cellId) || cellId === "." || cellId === "..")
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid cell id ${cellId}`);
+export function buildCellIndexDdlCore(cellId: string, indexes: readonly (string | readonly string[])[], sha256: HashFn): readonly string[] {
+  if (!ENTITY_ID_RE.test(cellId)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid cell id ${cellId}`);
   if (indexes.length > DEFAULT_SYSTEM_LIMITS.max_indexes) {
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
@@ -160,7 +165,7 @@ export function buildCellIndexDdlCore(
   const prefix = `${cellId.replace(/[^a-zA-Z0-9_]/g, "_")}_${sha256(cellId).slice(0, 6)}`;
   return indexes.map((spec, idx) => {
     const fields = Array.isArray(spec) ? spec : [spec];
-    if (fields.length === 0 || !fields.every((f) => typeof f === "string" && SAFE_FIELD_RE.test(f))) {
+    if (fields.length === 0 || !fields.every((f) => typeof f === "string" && FIELD_PATH_RE.test(f))) {
       throw createCapcliError("E_CONTRACT_VIOLATION", `invalid index field on ${cellId}`);
     }
     const cols = fields.map((f) => `json_extract(json_state, '$.${f}')`).join(", ");

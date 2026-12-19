@@ -23,7 +23,7 @@ import type {
   ViewDefinition,
   ViewFenceSpec,
 } from "@capcli/protocol";
-import type { IoOutboxInsert, CellRow, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types";
+import type { CellRow, IoOutboxInsert, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types";
 
 export type {
   CellStateUpgrade,

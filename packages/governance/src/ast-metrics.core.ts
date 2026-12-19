@@ -1,10 +1,4 @@
-import {
-  type CellFixtureTurn,
-  type CellManifest,
-  type Diagnostic,
-  FROZEN_LIMITS,
-  createDiagnostic,
-} from "@capcli/protocol";
+import { type CellFixtureTurn, type CellManifest, type Diagnostic, FROZEN_LIMITS, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
 
 const BRANCH_KINDS = new Set<ts.SyntaxKind>([

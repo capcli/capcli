@@ -19,6 +19,7 @@ import {
   UnimplementedError,
   VIEW_SYNC_FLAGS,
   assertSafeRelativePath,
+  assertSnapshotId,
   coerceCliFlagValue,
   concatBytes,
   createCapcliError,
@@ -27,6 +28,7 @@ import {
   extractPartitionKeyFromPayload,
   findCliFlagSpec,
   getDiagnosticExitCode,
+  isBlockedIpCore,
   isOutputFormat,
   parseCellRef,
   parseSignalTarget,
@@ -93,6 +95,14 @@ describe("protocol parsers and auth", () => {
     for (const bad of ["a.b.c", "order.", "order.a b", "io.a.b.c", "io..b", "io.a.b c", "topic.", "topic..a", "topic.a."])
       expect(() => parseSignalTarget(bad)).toThrow();
     for (const bad of ["order.", ".foo", "io.bad", "topic."]) expect(() => parseTargetPrefix(bad)).toThrow();
+    expect(parseTargetPrefix("order:1.2")).toEqual({ kind: "cell", cellId: "order", partitionKey: "1.2", msgName: "" });
+    expect(parseTargetPrefix("order:1.2", new Set(["2"]))).toEqual({ kind: "cell", cellId: "order", partitionKey: "1", msgName: "2" });
+    expect(isBlockedIpCore("fc00::1")).toBe(true);
+    expect(isBlockedIpCore("fd12:3456::1")).toBe(true);
+    expect(isBlockedIpCore("2606:4700:4700::1111")).toBe(false);
+    expect(isBlockedIpCore("0177.0.0.1")).toBe(true);
+    expect(assertSnapshotId("snap_1700000000000_deadbeef")).toBe("snap_1700000000000_deadbeef");
+    expect(() => assertSnapshotId("550e8400-e29b-41d4-a716-446655440000")).toThrow();
   });
 
   test("assertSafeRelativePath blocks traversal, control chars, and whitespace edges", () => {
@@ -135,6 +145,9 @@ describe("protocol command specs and coercion", () => {
     expect(findCliFlagSpec("permit", "--budget")).toBeUndefined();
     expect(findCliFlagSpec("permit", "--turn-budget")?.wireKey).toBe("turn_budget");
     expect(findCliFlagSpec("init", "--rpc-addr")?.wireKey).toBe("rpc_addr");
+    expect(findCliFlagSpec("status", "--format")?.headerKey).toBeUndefined();
+    expect(findCliFlagSpec("emit", "--since")).toBeUndefined();
+    expect(findCliFlagSpec("emit", "--if-state")?.wireKey).toBe("if_state");
     expect(resolveCommandSpec("permit")?.requiredWireKeys).toEqual(["sub"]);
     expect(resolveCommandSpec("bogus")).toBeUndefined();
     const seenFlags = new Set<string>();

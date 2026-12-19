@@ -1,7 +1,7 @@
-import { decodeUpcastOutputCore, readCappedStreamAdapter, utf8ByteLengthAdapter, validateWorkerEgressCore } from "@capcli/engine";
-import { type UpcastInputEnvelope, type UpcastOutputEnvelope, FROZEN_LIMITS, createCapcliError } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
 import { existsSync } from "node:fs";
+import { decodeUpcastOutputCore, readCappedStreamAdapter, utf8ByteLengthAdapter, validateWorkerEgressCore } from "@capcli/engine";
+import { FROZEN_LIMITS, type UpcastInputEnvelope, type UpcastOutputEnvelope, createCapcliError } from "@capcli/protocol";
+import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
 
 const MAX_STDERR_BYTES = 8_192;
 const WORKER_ENV: Readonly<Record<string, string>> = { BUN_BE_BUN: "1" };
@@ -53,8 +53,7 @@ export async function runColdUpcastWorkerAdapter(
         FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES + 1,
         FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES,
       );
-    if (code !== 0)
-      throw createCapcliError("E_WORKER_CRASH", new TextDecoder().decode(err).trim() || `worker exit ${code}`, "cell");
+    if (code !== 0) throw createCapcliError("E_WORKER_CRASH", new TextDecoder().decode(err).trim() || `worker exit ${code}`, "cell");
     return decodeUpcastOutputCore(parseJcs(new TextDecoder().decode(out).trim()));
   } finally {
     clearTimeout(timer);

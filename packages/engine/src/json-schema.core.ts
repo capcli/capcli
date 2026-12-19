@@ -26,9 +26,7 @@ const validateAt = (node: SchemaNode, value: JcsValue, path: string): readonly s
     case "nullable":
       return value === null ? [] : validateAt(node.inner, value, path);
     case "array":
-      return Array.isArray(value)
-        ? value.flatMap((item, i) => validateAt(node.items, item, `${path}[${i}]`))
-        : [`${path}: expected array`];
+      return Array.isArray(value) ? value.flatMap((item, i) => validateAt(node.items, item, `${path}[${i}]`)) : [`${path}: expected array`];
     case "object": {
       if (!isPlain(value)) return [`${path}: expected object`];
       if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];

@@ -6,7 +6,9 @@ import {
   type JcsValue,
   TRANSPORT_HEADERS,
   createCapcliError,
+  parseRootConfigCore,
   stripBearerPrefix,
+  stripUndefined,
 } from "@capcli/protocol";
 import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import {
@@ -20,6 +22,7 @@ import {
   decodeTransportResult,
   encodeBase64,
   encodeTransportArchive,
+  hasRequestedOutFileCore,
   readEnvMapAdapter,
   readEnvVarAdapter,
   readFileBytesAdapter,
@@ -28,7 +31,6 @@ import {
   resolveBlobRefsAsync,
   resolveClientPayloadInput,
   resolveSessionIdCore,
-  stripUndefinedArgs,
 } from "@capcli/surface";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { formatControlResultCore } from "./format.core";
@@ -37,17 +39,10 @@ import { stringWidthAdapter, writeAtomicBytesAdapter } from "./stdio.adapter";
 
 function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {
   if (workspaceDir === undefined) return undefined;
-  const rootRaw = readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`);
-  let rootObj: JcsValue | null = null;
-  try {
-    rootObj = rootRaw !== null ? parseJcs(rootRaw) : null;
-  } catch {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `corrupt ${workspaceDir}/.capcli-root`, "caller");
-  }
-  if (!isJcsObject(rootObj)) return undefined;
-  const profiles = isJcsObject(rootObj["profiles"]) ? rootObj["profiles"] : null;
-  if (envName !== undefined && profiles !== null && typeof profiles[envName] === "string") return profiles[envName];
-  return typeof rootObj["endpoint"] === "string" ? rootObj["endpoint"] : undefined;
+  const cfg = parseRootConfigCore(readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`));
+  if (cfg === null) return undefined;
+  if (envName !== undefined && cfg.profiles?.[envName] !== undefined) return cfg.profiles[envName];
+  return cfg.endpoint;
 }
 
 export function resolveRpcEndpoint(stateDir: string, explicitEndpoint?: string, workspaceDir?: string, envName?: string): string {
@@ -122,7 +117,9 @@ const isDryRunInput = (input: TransportInvocationInput): boolean =>
   input.args["dry_run"] === true || input.headers?.[TRANSPORT_HEADERS.DRY_RUN] === "1";
 
 function writeRequestedOutFile(input: TransportInvocationInput, jsonText: string): void {
-  const outFile = input.headers?.[TRANSPORT_HEADERS.OUT] ?? (typeof input.args["out"] === "string" ? input.args["out"] : undefined);
+  if (!hasRequestedOutFileCore(input)) return;
+  const outFile =
+    typeof input.args["out"] === "string" && input.args["out"].length > 0 ? input.args["out"] : input.headers?.[TRANSPORT_HEADERS.OUT];
   if (outFile !== undefined && outFile.length > 0) writeConfinedClientFileAdapter(outFile, new TextEncoder().encode(jsonText));
 }
 
@@ -188,7 +185,7 @@ async function resolveTransportArgs(
   workspaceDir: string,
   input: TransportInvocationInput,
 ): Promise<Record<string, JcsValue>> {
-  const next = stripUndefinedArgs(input.args);
+  const next: Record<string, JcsValue> = { ...stripUndefined(input.args) };
   if (input.command !== "emit") return next;
   // A --dry-run emit must not upload @blob: payloads: nothing persists, so the
   // bytes would be written to the blob store and immediately orphaned.

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RegistryCellEntry, RegistryJson, SchemaNode } from "@capcli/protocol";
-import { classifyBundleDiffCore, checkGoldenDiffCore, computeChangedCellIdsCore } from "../src/diff.core";
+import { checkGoldenDiffCore, classifyBundleDiffCore, computeChangedCellIdsCore } from "../src/diff.core";
 
 const strSchema: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const intSchema: SchemaNode = { kind: "primitive", primitive: "int", meta: {} };
@@ -46,10 +46,7 @@ describe("diff classification", () => {
 
   test("added message is additive_surface", () => {
     const prev = registry({ order: cellEntry() }, SHA_A);
-    const next = registry(
-      { order: cellEntry({ messages: { created: { schema: strSchema, require_clean: true } } }) },
-      SHA_B,
-    );
+    const next = registry({ order: cellEntry({ messages: { created: { schema: strSchema, require_clean: true } } }) }, SHA_B);
     expect(classifyBundleDiffCore(prev, next)).toBe("additive_surface");
   });
 
@@ -66,14 +63,8 @@ describe("diff classification", () => {
   });
 
   test("require_clean relaxed is loosening", () => {
-    const prev = registry(
-      { order: cellEntry({ messages: { created: { schema: strSchema, require_clean: true } } }) },
-      SHA_A,
-    );
-    const next = registry(
-      { order: cellEntry({ messages: { created: { schema: strSchema, require_clean: false } } }) },
-      SHA_B,
-    );
+    const prev = registry({ order: cellEntry({ messages: { created: { schema: strSchema, require_clean: true } } }) }, SHA_A);
+    const next = registry({ order: cellEntry({ messages: { created: { schema: strSchema, require_clean: false } } }) }, SHA_B);
     expect(classifyBundleDiffCore(prev, next)).toBe("loosening");
   });
 
@@ -86,24 +77,34 @@ describe("diff classification", () => {
 
 describe("state_schema change without schema_ver bump", () => {
   test("state_schema drift with same schema_ver is flagged loosening (unbumped)", () => {
-    const prev = registry(
-      { order: cellEntry({ state_schema: intSchema }) },
-      SHA_A,
-    );
-    const next = registry(
-      { order: cellEntry({ state_schema: strSchema }) },
-      SHA_B,
-    );
+    const prev = registry({ order: cellEntry({ state_schema: intSchema }) }, SHA_A);
+    const next = registry({ order: cellEntry({ state_schema: strSchema }) }, SHA_B);
     expect(classifyBundleDiffCore(prev, next)).toBe("loosening");
   });
 
   test("tightening state_schema change with schema_ver bump is tightening", () => {
     const prev = registry(
-      { order: cellEntry({ schema_ver: 1, state_schema: { kind: "object", properties: { a: strSchema, b: strSchema }, required: ["a", "b"], additionalProperties: false, meta: {} } }) },
+      {
+        order: cellEntry({
+          schema_ver: 1,
+          state_schema: {
+            kind: "object",
+            properties: { a: strSchema, b: strSchema },
+            required: ["a", "b"],
+            additionalProperties: false,
+            meta: {},
+          },
+        }),
+      },
       SHA_A,
     );
     const next = registry(
-      { order: cellEntry({ schema_ver: 2, state_schema: { kind: "object", properties: { a: strSchema }, required: ["a"], additionalProperties: false, meta: {} } }) },
+      {
+        order: cellEntry({
+          schema_ver: 2,
+          state_schema: { kind: "object", properties: { a: strSchema }, required: ["a"], additionalProperties: false, meta: {} },
+        }),
+      },
       SHA_B,
     );
     expect(classifyBundleDiffCore(prev, next)).toBe("tightening");
@@ -125,10 +126,7 @@ describe("state_schema change without schema_ver bump", () => {
       expect_effects: [],
     };
     const prev = registry({ order: cellEntry({ fixtures: [goldenFixture] }) }, SHA_A);
-    const next = registry(
-      { order: cellEntry({ fixtures: [{ ...goldenFixture, payload: { v: 2 } }] }) },
-      SHA_B,
-    );
+    const next = registry({ order: cellEntry({ fixtures: [{ ...goldenFixture, payload: { v: 2 } }] }) }, SHA_B);
     expect(checkGoldenDiffCore(prev, next).length).toBeGreaterThan(0);
     expect(classifyBundleDiffCore(prev, next)).toBe("golden_edit");
   });

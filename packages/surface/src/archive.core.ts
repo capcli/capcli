@@ -4,13 +4,11 @@ const BUNDLE_FILE_RE = /^(?:registry\.json|contracts\.d\.ts|cells\/[A-Za-z0-9_-]
 
 export function validateBundleExportFilesCore(bundleFiles: Readonly<Record<string, Uint8Array>>): readonly string[] {
   const keys = Object.keys(bundleFiles).sort(cmpLex);
-  let totalBytes = 0;
   for (const key of keys) {
     if (assertSafeRelativePath(key) !== key || !BUNDLE_FILE_RE.test(key))
       throw createCapcliError("E_CONTRACT_VIOLATION", `disallowed bundle file ${key}`, "caller");
     const bytes = bundleFiles[key];
     if (!(bytes instanceof Uint8Array)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid bundle bytes for ${key}`, "caller");
-    totalBytes += bytes.byteLength;
   }
   if (!Object.hasOwn(bundleFiles, "registry.json") || !Object.hasOwn(bundleFiles, "contracts.d.ts")) {
     throw createCapcliError("E_CONTRACT_VIOLATION", "bundle missing registry.json or contracts.d.ts", "caller");

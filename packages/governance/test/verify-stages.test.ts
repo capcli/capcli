@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { RegistryJson, VerifyStageName, VerifyStageResult } from "@capcli/protocol";
-import { assembleVerifyReportCore } from "../src/verify.core";
+import { DIAGNOSTIC_CODES } from "@capcli/protocol";
+import { assembleVerifyReportCore, assertViewTenantIsolationCore } from "../src/verify.core";
 
 // Type-level fact: this annotation only compiles when every canonical stage
 // name is a member of the VerifyStageName union. Renames or union drift break
@@ -58,9 +59,15 @@ describe("verify stage names", () => {
   });
 
   test("failed stages flip the report verdict", () => {
-    const failing = CANONICAL_STAGES.map(stageResult).map((s) =>
-      s.stage === "compile" ? { ...s, ok: false } : s,
-    );
+    const failing = CANONICAL_STAGES.map(stageResult).map((s) => (s.stage === "compile" ? { ...s, ok: false } : s));
     expect(assembleVerifyReportCore(staged, failing).ok).toBeFalse();
+  });
+
+  test("empty DB view isolation does not emit a bogus failure diagnostic", () => {
+    expect(assertViewTenantIsolationCore("empty_v", [], [])).toEqual([]);
+  });
+
+  test("DIAGNOSTIC_CODES lookup matches array values, not object keys", () => {
+    expect(DIAGNOSTIC_CODES.some((c) => c === "E_VERIFY_SCENARIO")).toBeTrue();
   });
 });

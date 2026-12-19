@@ -1,11 +1,20 @@
-import { type JcsValue, type UpcastInputEnvelope, type UpcastOutputEnvelope, type UpcastStepFn, createCapcliError } from "@capcli/protocol";
-import type { SchemaDef } from "@capcli/protocol";
+import {
+  type BuiltCellModule,
+  type JcsValue,
+  type SchemaDef,
+  type UpcastInputEnvelope,
+  type UpcastOutputEnvelope,
+  type UpcastStepFn,
+  createCapcliError,
+  optStr,
+  reqNum,
+} from "@capcli/protocol";
 import type { MessageUpcastStep } from "./builder.phase.types.js";
-import { fail, optStr, reqNum, reqObj } from "./cell-runtime.core.js";
+import { fail, reqObj } from "./cell-runtime.core.js";
 import { assertStrictJcsCore } from "./jcs.core.js";
 import { assertPosIntCore } from "./schema.core.js";
 
-type HandlerFn = (input: never) => unknown;
+type UpcastFn = (input: never) => JcsValue;
 
 export interface UpcastStep {
   readonly fromVer: number;
@@ -35,8 +44,8 @@ export const runUpcastChain = (steps: readonly UpcastStep[], schemaVer: number, 
 
 export const makeUpcastFrom = (
   steps: UpcastStep[],
-): (<TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: HandlerFn) => MessageUpcastStep) => {
-  const from = <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: HandlerFn): MessageUpcastStep => {
+): (<TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn) => MessageUpcastStep) => {
+  const from = <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn): MessageUpcastStep => {
     assertPosIntCore(fromVer, "upcast fromVer");
     if (!schema?.node || typeof fn !== "function") return fail("upcast requires SchemaDef and function");
     const upcast: UpcastStepFn = (value) => assertStrictJcsCore(Reflect.apply(fn, undefined, [value]));
@@ -50,16 +59,16 @@ export const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
   const obj = reqObj(raw, "upcast input");
   const kind = obj["kind"];
   if (kind !== "state" && kind !== "signal") return fail("upcast kind must be state or signal");
-  const fromVer = assertPosIntCore(reqNum(obj, "from_ver", "upcast"), "from_ver");
-  const toVer = assertPosIntCore(reqNum(obj, "to_ver", "upcast"), "to_ver");
+  const fromVer = assertPosIntCore(reqNum(obj, "from_ver"), "from_ver");
+  const toVer = assertPosIntCore(reqNum(obj, "to_ver"), "to_ver");
   if (toVer < fromVer) return fail("upcast to_ver < from_ver");
-  const message = optStr(obj, "message", "upcast");
+  const message = optStr(obj, "message");
   if (kind === "signal" && (message === undefined || message.length === 0)) return fail("signal upcast requires message");
   if (obj["value"] === undefined) return fail("upcast input missing value");
   return { kind, from_ver: fromVer, to_ver: toVer, value: obj["value"] ?? null, ...(message !== undefined ? { message } : {}) };
 };
 
-export function executeWorkerUpcastCore(cellModule: import("@capcli/protocol").BuiltCellModule, raw: JcsValue): UpcastOutputEnvelope {
+export function executeWorkerUpcastCore(cellModule: BuiltCellModule, raw: JcsValue): UpcastOutputEnvelope {
   const input = parseUpcastInput(raw);
   if (input.to_ver !== cellModule.manifest.schema_ver)
     throw createCapcliError(

@@ -2,26 +2,34 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deriveTurnUuid, canonicalizeJcs } from "@capcli/sdk";
 import type { EngineStoreHandle, SchemaNode } from "@capcli/protocol";
+import { canonicalizeJcs, deriveTurnUuid } from "@capcli/sdk";
+import { createBackupSnapshot } from "../src/data-lifecycle.wire";
 import {
-  buildClaimedTurnContextCore,
   assertSignalEffectsAllowedCore,
+  buildClaimedTurnContextCore,
+  buildTurnInputCore,
   deriveRequiredRightCore,
+  planTurnCommitCore,
+  planTurnFaultCore,
 } from "../src/dispatch.core";
-import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core";
-import { openEngineDbAdapter, withEngineDb, inImmediateTxn } from "../src/sqlite-pool.adapter";
+import { writeFileAtomicAdapter } from "../src/fs-safe.adapter";
+import { redactSecrets } from "../src/privacy.core";
+import { readCellSummaryByTypeAdapter } from "../src/sqlite-governance.adapter";
+import { readIoOutboxItemAdapter } from "../src/sqlite-outbox.adapter";
+import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter";
+import { readCellSummariesAdapter } from "../src/sqlite-queries.adapter";
+import type { SqlScalar } from "../src/sqlite-row.core";
 import {
   claimNextSignalsAdapter,
-  insertSignalInTxn,
+  commitTurnFaultPlanAdapter,
   insertDeniedJournalAdapter,
+  insertSignalInTxn,
   readJournalByCorrAdapter,
+  reclaimExpiredLeasesAdapter,
 } from "../src/sqlite-signals.adapter";
-import { readIoOutboxItemAdapter } from "../src/sqlite-outbox.adapter";
-import { redactSecrets } from "../src/privacy.core";
-import { writeFileAtomicAdapter } from "../src/fs-safe.adapter";
-import type { SignalRow, JournalInsert } from "../src/store.types";
-import type { SqlScalar } from "../src/sqlite-row.core";
+import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core";
+import type { JournalInsert, SignalRow } from "../src/store.types";
 
 const tmpRoots: string[] = [];
 
@@ -31,9 +39,7 @@ const makeStore = (label: string): EngineStoreHandle => {
   const store = openEngineDbAdapter(join(dir, "capcli.db"));
   for (const ddl of buildCoreSchemaDdlCore()) withEngineDb(store, "rw", (db) => void db.exec(ddl));
   for (const ddl of buildJournalIndexDdlCore()) withEngineDb(store, "rw", (db) => void db.exec(ddl));
-  withEngineDb(store, "rw", (db) =>
-    db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"),
-  );
+  withEngineDb(store, "rw", (db) => db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"));
   return store;
 };
 
@@ -126,7 +132,113 @@ describe("topic fan-out dispatch", () => {
     expect(ctx.inputSchema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
     expect(ctx.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
     expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
-    expect(ctx.requiredRights).toEqual([]);
+    const turnInput = buildTurnInputCore(signal, 1_000, ctx, {});
+    expect(turnInput.message).toBe("topic.order.created");
+    const plan = planTurnCommitCore(
+      signal,
+      ctx,
+      { effects: [{ kind: "Mutate", mode: "set", next_state: "ok" }], logs: [] },
+      "{}",
+      null,
+      null,
+      1_000,
+      1,
+    );
+    expect(plan.cellWrite?.cellType).toBe("subscriber");
+    const sendPlan = planTurnCommitCore(
+      syntheticSignal({ id: "sig_parent" }),
+      ctx,
+      { effects: [{ kind: "Send", target: "topic.order.created", payload: "hi", dedup_key: "dedup_1" }], logs: [] },
+      "{}",
+      null,
+      null,
+      1_000,
+      1,
+    );
+    expect(sendPlan.childSignals[0]?.idempotency_key).toBe("dedup_1");
+  });
+});
+
+describe("regressions: backup, partition quarantine, dlq count, at_most_once, fault guard", () => {
+  test("createBackupSnapshot generates valid snap_<ts>_<hex8> id", () => {
+    const store = makeStore("backup");
+    const dir = mkdtempSync(join(tmpdir(), "capcli-bk-"));
+    tmpRoots.push(dir);
+    const snap = createBackupSnapshot(store, dir);
+    expect(snap.snapshotId).toMatch(/^snap_[0-9]+_[0-9a-f]{8}$/);
+    store.close();
+  });
+  test("quarantining order:1 does not freeze order:2; dlq counts match rows", () => {
+    const store = makeStore("part");
+    inImmediateTxn(store, (db) => {
+      db.run(
+        "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES ('order','s1','1',1,1,'clean','{}','quarantined',NULL,NULL,NULL,1000)",
+      );
+      db.run(
+        "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES ('order','s1','2',1,1,'clean','{}','active',NULL,NULL,NULL,1000)",
+      );
+      insertSignalInTxn(db, syntheticSignal({ id: "s_q1", target: "order:1.go" }));
+      insertSignalInTxn(db, syntheticSignal({ id: "s_q2", target: "order:2.go" }));
+      insertSignalInTxn(db, syntheticSignal({ id: "d1", target: "order:1.go", status: "dlq" }));
+      insertSignalInTxn(db, syntheticSignal({ id: "d2", target: "order:1.go", status: "dlq" }));
+    });
+    expect(claimNextSignalsAdapter(store, 2_000, 10, 1_500).map((s) => s.id)).toEqual(["s_q2"]);
+    expect(readCellSummaryByTypeAdapter(store, "order", "s1").dlq).toBe(2);
+    expect(readCellSummariesAdapter(store, "s1").find((c) => c.cell_type === "order")?.dlq).toBe(2);
+    store.close();
+  });
+  test("reclaimExpiredLeasesAdapter marks at_most_once outbox rows ambiguous", () => {
+    const store = makeStore("amo");
+    const reg = canonicalizeJcs({
+      bundle_sha256: sha64,
+      cells: {},
+      views: {},
+      resources: {
+        r1: {
+          id: "r1",
+          http: {
+            baseUrlRef: "endpoint://r1",
+            auth: { type: "bearer", vaultRef: "vault://r1/k" },
+            rateLimit: { callsPerMin: 1, callsPerMonth: 10 },
+          },
+          operations: {
+            charge: {
+              method: "POST",
+              path: "/c",
+              delivery: "at_most_once",
+              req: { kind: "primitive", primitive: "string", meta: {} },
+              res: { kind: "primitive", primitive: "string", meta: {} },
+            },
+          },
+          vault_refs: ["vault://r1/k"],
+        },
+      },
+    });
+    inImmediateTxn(store, (db) => {
+      db.run(
+        "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
+        [sha64, reg],
+      );
+      db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha64]);
+      db.run(
+        "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, leased_until, status, created_at) VALUES ('io1','sig','p','r1','charge','s1','\"x\"','','k',1000,1,1000,'in_flight',1000)",
+      );
+    });
+    reclaimExpiredLeasesAdapter(store, 2_000, "E_LEASE_RECLAIMED");
+    const status = withEngineDb(
+      store,
+      "ro",
+      (db) => db.query<{ status: string }, []>("SELECT status FROM io_outbox WHERE id = 'io1'").get()?.status,
+    );
+    expect(status).toBe("ambiguous");
+    store.close();
+  });
+  test("un-debited engine fault never refunds budget", () => {
+    const store = makeStore("refund");
+    const plan = planTurnFaultCore(syntheticSignal({ id: "sf", status: "leased" }), "E_TXN_TIMEOUT", "engine", "boom", 1_000, 1, 3, false);
+    expect(plan.refundBudgetPermitIds).toEqual([]);
+    expect(commitTurnFaultPlanAdapter(store, plan).claimed).toBe(0);
+    store.close();
   });
 });
 

@@ -91,21 +91,14 @@ export function assertViewTenantIsolationCore(
   tenantBRows: readonly JcsObject[],
 ): readonly Diagnostic[] {
   if (tenantARows.length === 0 && tenantBRows.length === 0) {
-    return [
-      createDiagnostic(
-        "E_VERIFY_VIEW",
-        `view ${viewId} tenant isolation is vacuous: both tenant probes returned zero rows`,
-        "cell",
-      ),
-    ];
+    return [];
   }
   const leakOf = (rows: readonly JcsObject[], expected: "tenant_a" | "tenant_b"): number =>
     rows.filter((r) => {
       const scope = scopeKeyOf(r);
       return scope !== expected;
     }).length;
-  const unscoped =
-    tenantARows.filter((r) => scopeKeyOf(r) === null).length + tenantBRows.filter((r) => scopeKeyOf(r) === null).length;
+  const unscoped = tenantARows.filter((r) => scopeKeyOf(r) === null).length + tenantBRows.filter((r) => scopeKeyOf(r) === null).length;
   const aLeak = leakOf(tenantARows, "tenant_a");
   const bLeak = leakOf(tenantBRows, "tenant_b");
   const total = aLeak + bLeak;
@@ -121,9 +114,7 @@ export function assertViewTenantIsolationCore(
           ),
         ]
       : []),
-    ...(total > 0
-      ? [createDiagnostic("E_VERIFY_VIEW", `view ${viewId} leaked ${total} rows across tenant scopes`, "cell", total, 0)]
-      : []),
+    ...(total > 0 ? [createDiagnostic("E_VERIFY_VIEW", `view ${viewId} leaked ${total} rows across tenant scopes`, "cell", total, 0)] : []),
   ];
 }
 

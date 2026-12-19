@@ -16,18 +16,17 @@ describe("ast purity: namespace member bans", () => {
   });
 
   test("aliased namespace (const M = Math; M.random()) is flagged", () => {
-    const diags = checkCellAstPurityCore(
-      "cells/order.ts",
-      "const M = Math;\nconst x = M.random();\nexport default x;\n",
-    );
+    const diags = checkCellAstPurityCore("cells/order.ts", "const M = Math;\nconst x = M.random();\nexport default x;\n");
+    expect(contains(msgsOf(diags), "Math.random forbidden")).toBeTrue();
+  });
+
+  test("multi-hop alias (const A = Math; const B = A; B.random()) is flagged", () => {
+    const diags = checkCellAstPurityCore("cells/order.ts", "const A = Math;\nconst B = A;\nconst x = B.random();\nexport default x;\n");
     expect(contains(msgsOf(diags), "Math.random forbidden")).toBeTrue();
   });
 
   test("destructured namespace member (const { random } = Math) is flagged", () => {
-    const diags = checkCellAstPurityCore(
-      "cells/order.ts",
-      "const { random } = Math;\nconst x = random();\nexport default x;\n",
-    );
+    const diags = checkCellAstPurityCore("cells/order.ts", "const { random } = Math;\nconst x = random();\nexport default x;\n");
     expect(contains(msgsOf(diags), "Math.random forbidden")).toBeTrue();
   });
 
@@ -47,18 +46,12 @@ describe("ast purity: namespace member bans", () => {
 
 describe("ast purity: prototype pollution literals", () => {
   test("__proto__ key in object literal is flagged", () => {
-    const diags = checkCellAstPurityCore(
-      "cells/order.ts",
-      "const o = { __proto__: 1, a: 2 };\nexport default o;\n",
-    );
+    const diags = checkCellAstPurityCore("cells/order.ts", "const o = { __proto__: 1, a: 2 };\nexport default o;\n");
     expect(contains(msgsOf(diags), "__proto__ key forbidden")).toBeTrue();
   });
 
   test('computed ["__proto__"] key is flagged', () => {
-    const diags = checkCellAstPurityCore(
-      "cells/order.ts",
-      'const o = { ["__proto__"]: 1, a: 2 };\nexport default o;\n',
-    );
+    const diags = checkCellAstPurityCore("cells/order.ts", 'const o = { ["__proto__"]: 1, a: 2 };\nexport default o;\n');
     expect(contains(msgsOf(diags), '["__proto__"] key forbidden')).toBeTrue();
   });
 });
@@ -81,10 +74,7 @@ describe("ast purity: top-level mutable containers", () => {
   });
 
   test("pure const primitives and frozen objects pass", () => {
-    const diags = checkCellAstPurityCore(
-      "cells/order.ts",
-      'const NAME = "order";\nexport default NAME;\n',
-    );
+    const diags = checkCellAstPurityCore("cells/order.ts", 'const NAME = "order";\nexport default NAME;\n');
     expect(diags.length).toBe(0);
   });
 });

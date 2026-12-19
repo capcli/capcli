@@ -27,7 +27,18 @@ describe("sql-proof TABLES sync with canonical engine DDL", () => {
   test("io_outbox carries the full outbox column set", () => {
     const cols = SQL_PROOF_TABLES["io_outbox"];
     expect(cols).toBeDefined();
-    for (const col of ["permit_id", "leased_until", "http_status", "error_code", "created_at", "id", "signal_id", "resource_id", "op", "status"]) {
+    for (const col of [
+      "permit_id",
+      "leased_until",
+      "http_status",
+      "error_code",
+      "created_at",
+      "id",
+      "signal_id",
+      "resource_id",
+      "op",
+      "status",
+    ]) {
       expect(hasCol(cols, col)).toBeTrue();
     }
   });
@@ -42,8 +53,7 @@ describe("sql-proof TABLES sync with canonical engine DDL", () => {
 
 describe("sql-proof expression type compatibility", () => {
   test("rejects string arithmetic ('a' + 'b')", () => {
-    const sql =
-      "SELECT ('a' + 'b') AS v, id AS id FROM signals WHERE scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
+    const sql = "SELECT ('a' + 'b') AS v, id AS id FROM signals WHERE scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
     expect(() => parseAndProveViewSqlCore("v_bad_add", sql, stateSchemas)).toThrow();
   });
 
@@ -52,6 +62,27 @@ describe("sql-proof expression type compatibility", () => {
     expect(() => parseAndProveViewSqlCore("v_bad_and", sql, stateSchemas)).toThrow();
   });
 
+  test("rejects mismatched comparison operands ('a' > 5 and scope_key = 123)", () => {
+    expect(() =>
+      parseAndProveViewSqlCore(
+        "v_cmp_bad",
+        "SELECT id AS id FROM signals WHERE scope_key = :scope_key AND 'a' > 5 ORDER BY id ASC LIMIT :limit",
+        stateSchemas,
+      ),
+    ).toThrow(/incompatible operand types/);
+    expect(() =>
+      parseAndProveViewSqlCore(
+        "v_scope_int",
+        "SELECT id AS id FROM signals WHERE scope_key = 123 ORDER BY id ASC LIMIT :limit",
+        stateSchemas,
+      ),
+    ).toThrow(/incompatible operand types/);
+  });
+
+  test("proves root-only pending_applies default view", () => {
+    const sql = "SELECT id FROM pending_applies WHERE (:cursor IS NULL OR id > :cursor) ORDER BY id ASC LIMIT :limit";
+    expect(parseAndProveViewSqlCore("pending_applies", sql, stateSchemas).key_col).toBe("id");
+  });
   test("accepts numeric arithmetic and boolean logic on well-typed operands", () => {
     const sql =
       "SELECT attempts + 1 AS next_attempts, id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key AND leased_until > :now AND attempts >= 0 ORDER BY id ASC LIMIT :limit";
@@ -76,7 +107,7 @@ describe("sql-proof DISTINCT recording", () => {
   test("DISTINCT is recorded on the proven select AST", () => {
     const distinct = parseAndProveViewSqlDetailedCore(
       "v_distinct",
-      `SELECT DISTINCT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit`,
+      "SELECT DISTINCT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit",
       stateSchemas,
     );
     expect(distinct.distinct).toBeTrue();

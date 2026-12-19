@@ -14,7 +14,7 @@ import {
   openSyncCacheDb,
   registerShutdownHookAdapter,
   resolveDaemonBindSocket,
-  resolveWorkspaceMirrorCore,
+  resolveWorkspaceMirrorAdapter,
   runUpDaemon,
 } from "@capcli/surface";
 import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
@@ -24,7 +24,7 @@ import { stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
 
 export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions, format?: OutputFormat): Promise<VerbResult> {
   const store = openEngineStore(ctx.storePath);
-  const mirrorUri = resolveWorkspaceMirrorCore(ctx.workspaceDir, opts.mirror);
+  const mirrorUri = resolveWorkspaceMirrorAdapter(ctx.workspaceDir, opts.mirror);
   let syncDbHandle: SyncDbHandle | undefined;
   let storeOwned = true;
   try {
@@ -57,8 +57,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
           input,
           archive,
         ),
-      (verb, payload, token, activeStore) =>
-        handleDaemonControlVerb(verb, payload, token, activeStore, ctx, stopRef.current),
+      (verb, payload, token, activeStore) => handleDaemonControlVerb(verb, payload, token, activeStore, ctx, stopRef.current),
     );
     stopRef.current = d.stop;
     const detach = registerShutdownHookAdapter(() => d.stop());
@@ -96,7 +95,7 @@ async function routeRemoteLifecycleVerb(
   if (parsed.verb === "init") return runInitVerb(ctx, opts, parsed.positional);
   if (parsed.verb === "down") {
     if (ctx.endpoint === undefined) throw createCapcliError("E_IO_UPSTREAM", "daemon is not running");
-    const mirror = resolveWorkspaceMirrorCore(ctx.workspaceDir, opts.mirror);
+    const mirror = resolveWorkspaceMirrorAdapter(ctx.workspaceDir, opts.mirror);
     const remote = await invokeRpcControlVerb(ctx.endpoint, "down", { mirror: mirror ?? null }, permitToken);
     return { verb: "down", stateModified: remote.state_modified, data: { stopped: true }, nextCommand: "capcli up" };
   }

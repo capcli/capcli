@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import {
   type BundleRow,
   type CellRepairResult,
@@ -12,6 +12,7 @@ import {
   type RuntimeMetaRow,
   createCapcliError,
   parseCellRef,
+  parseTargetPrefix,
 } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
 import { isJcsObject } from "@capcli/sdk";
@@ -27,8 +28,8 @@ import {
   decodePendingApplyRow,
   decodePermitRow,
 } from "./sqlite-row.core";
-import type { CellRow, PermitRow } from "./store.types";
 import { buildCellIndexDdlCore, buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "./store.core";
+import type { CellRow, PermitRow } from "./store.types";
 
 export function readRuntimeMetaAdapter(store: EngineStoreHandle): RuntimeMetaRow {
   const row = withEngineDb(store, "ro", (db) => db.query<RuntimeMetaSqlRow, []>("SELECT * FROM runtime_meta WHERE id = 1").get());
@@ -153,7 +154,9 @@ function expireStaleQueuedSignalsInTxn(db: Database): number {
   const queued = db.query<StaleSignalSqlRow, []>("SELECT id, target, schema_ver FROM signals WHERE status = 'queued'").all();
   const cellVer = new Map<string, number>(
     db
-      .query<{ cell_type: string; schema_ver: number }, []>("SELECT cell_type, MAX(schema_ver) AS schema_ver FROM cells WHERE deleted_at IS NULL GROUP BY cell_type")
+      .query<{ cell_type: string; schema_ver: number }, []>(
+        "SELECT cell_type, MAX(schema_ver) AS schema_ver FROM cells WHERE deleted_at IS NULL GROUP BY cell_type",
+      )
       .all()
       .map((r) => [r.cell_type, r.schema_ver]),
   );
@@ -173,10 +176,12 @@ interface StaleSignalSqlRow {
   readonly schema_ver: number;
 }
 const cellIdOfTarget = (target: string): string | null => {
-  const colon = target.indexOf(":");
-  const dot = target.indexOf(".");
-  const end = colon >= 0 ? colon : dot;
-  return end > 0 ? target.slice(0, end) : null;
+  try {
+    const parsed = parseTargetPrefix(target);
+    return parsed.kind === "cell" ? parsed.cellId : null;
+  } catch {
+    return null;
+  }
 };
 
 function reconcileIndexesInTxn(db: Database, cellIndexes: Readonly<Record<string, readonly (string | readonly string[])[]>>): void {
@@ -207,7 +212,8 @@ export function commitCutoverFullAtomicAdapter(store: EngineStoreHandle, input: 
     expireStaleQueuedSignalsInTxn(db);
     if (input.approvePendingId !== undefined) {
       const res = db.run("UPDATE pending_applies SET status = 'approved' WHERE id = ? AND status = 'pending'", [input.approvePendingId]);
-      if (res.changes !== 1) throw createCapcliError("E_CONTRACT_VIOLATION", `pending apply not pending ${input.approvePendingId}`, "caller");
+      if (res.changes !== 1)
+        throw createCapcliError("E_CONTRACT_VIOLATION", `pending apply not pending ${input.approvePendingId}`, "caller");
     }
     db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = write_seq + 1 WHERE id = 1", [input.bundle.bundle_sha256]);
   });
@@ -241,13 +247,14 @@ export function listPendingAppliesAdapter(store: EngineStoreHandle, status?: Pen
     const rows =
       status === undefined
         ? db.query<PendingApplySqlRow, []>("SELECT * FROM pending_applies ORDER BY created_at DESC, id ASC").all()
-        : db.query<PendingApplySqlRow, [string]>("SELECT * FROM pending_applies WHERE status = ? ORDER BY created_at DESC, id ASC").all(status);
+        : db
+            .query<PendingApplySqlRow, [string]>("SELECT * FROM pending_applies WHERE status = ? ORDER BY created_at DESC, id ASC")
+            .all(status);
     return rows.map(decodePendingApplyRow);
   });
 }
 
-export function updatePendingApplyStatusAdapter(store: EngineStoreHandle, pendingId: string, status: PendingApplyStatus, nowMs: number): PendingApplyRow {
-  void nowMs;
+export function updatePendingApplyStatusAdapter(store: EngineStoreHandle, pendingId: string, status: PendingApplyStatus): PendingApplyRow {
   return inImmediateTxn(store, (db) => {
     const res = db.run("UPDATE pending_applies SET status = ? WHERE id = ?", [status, pendingId]);
     if (res.changes === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `pending apply not found ${pendingId}`, "caller");
@@ -281,18 +288,26 @@ export function countLiveCellsByTypeAdapter(store: EngineStoreHandle, cellIds: r
   });
 }
 
-export function recordDenialAndCountAdapter(store: EngineStoreHandle, permitId: string, target: string, errorCode: string, nowMs: number): number {
+export function recordDenialAndCountAdapter(
+  store: EngineStoreHandle,
+  permitId: string,
+  target: string,
+  errorCode: string,
+  nowMs: number,
+): number {
   return inImmediateTxn(store, (db) => {
-    db.run("INSERT INTO denial_events (permit_id, target, error_code, created_at) VALUES (?, ?, ?, ?)", [permitId, target, errorCode, nowMs]);
-    bumpWriteSeq(db);
-    return countRows(db, "SELECT COUNT(*) AS cnt FROM denial_events WHERE permit_id = ? AND created_at > ?", [
+    db.run("INSERT INTO denial_events (permit_id, target, error_code, created_at) VALUES (?, ?, ?, ?)", [
       permitId,
-      nowMs - 60_000,
+      target,
+      errorCode,
+      nowMs,
     ]);
+    bumpWriteSeq(db);
+    return countRows(db, "SELECT COUNT(*) AS cnt FROM denial_events WHERE permit_id = ? AND created_at > ?", [permitId, nowMs - 60_000]);
   });
 }
 
-export function penalizePermitAdapter(store: EngineStoreHandle, permitId: string, penaltyUnits: number, pausedUntil: number, nowMs: number): void {
+export function penalizePermitAdapter(store: EngineStoreHandle, permitId: string, penaltyUnits: number, pausedUntil: number): void {
   inImmediateTxn(store, (db) => {
     const res = db.run(
       "UPDATE permits SET turn_budget = MAX(0, turn_budget - ?), paused_until = MAX(COALESCE(paused_until, 0), ?) WHERE id = ?",
@@ -300,18 +315,14 @@ export function penalizePermitAdapter(store: EngineStoreHandle, permitId: string
     );
     if (res.changes === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `permit not found ${permitId}`, "caller");
     bumpWriteSeq(db);
-    void nowMs;
   });
 }
 
 export function readLeasedTurnCountAdapter(store: EngineStoreHandle): number {
-  return withEngineDb(store, "ro", (db) =>
-    countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status IN ('queued','leased')", []),
-  );
+  return withEngineDb(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'", []));
 }
 
-export function expireStaleSignalsAdapter(store: EngineStoreHandle, nowMs: number): number {
-  void nowMs;
+export function expireStaleSignalsAdapter(store: EngineStoreHandle): number {
   return inImmediateTxn(store, (db) => {
     const expired = expireStaleQueuedSignalsInTxn(db);
     if (expired > 0) bumpWriteSeq(db);
@@ -327,8 +338,7 @@ export function repairQuarantinedCellAdapter(
   registryCellModeOf: (cellId: string) => "stateless" | "singleton" | "partitioned" | undefined,
 ): CellRepairResult {
   const parsed = parseCellRef(cellTarget);
-  const partitionKey =
-    parsed.partitionKey ?? (registryCellModeOf(parsed.cellId) === "singleton" ? "_singleton" : undefined);
+  const partitionKey = parsed.partitionKey ?? (registryCellModeOf(parsed.cellId) === "singleton" ? "_singleton" : undefined);
   if (partitionKey === undefined) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `repair target missing partition key ${cellTarget}`);
   }
@@ -352,7 +362,12 @@ export function repairQuarantinedCellAdapter(
   });
 }
 
-export function readCellJsonStateAdapter(store: EngineStoreHandle, cellType: string, scopeKey: string, partitionKey: string): JcsObject | null {
+export function readCellJsonStateAdapter(
+  store: EngineStoreHandle,
+  cellType: string,
+  scopeKey: string,
+  partitionKey: string,
+): JcsObject | null {
   const row = withEngineDb(store, "ro", (db) =>
     db
       .query<Pick<CellSqlRow, "json_state">, [string, string, string]>(
@@ -381,17 +396,13 @@ export function readCellSummaryByTypeAdapter(store: EngineStoreHandle, cellType:
       if (s.status === "quarantined") quarantined = s.cnt;
     }
     const dlqTargets = db
-      .query<{ t: string }, [string]>(
-        "SELECT target AS t FROM signals WHERE status = 'dlq' AND scope_key = ? GROUP BY target",
+      .query<{ t: string; cnt: number }, [string]>(
+        "SELECT target AS t, COUNT(*) AS cnt FROM signals WHERE status = 'dlq' AND scope_key = ? GROUP BY target",
       )
       .all(scopeKey);
     let dlq = 0;
     for (const t of dlqTargets) {
-      const target = t.t;
-      const colon = target.indexOf(":");
-      const dot = target.indexOf(".");
-      const end = colon >= 0 ? colon : dot;
-      if (end > 0 && target.slice(0, end) === cellType) dlq += 1;
+      if (cellIdOfTarget(t.t) === cellType) dlq += t.cnt;
     }
     return { cell_type: cellType, rows, status_counts: statusCounts, quarantined, dlq };
   });
@@ -503,7 +514,9 @@ export function listPermitsAdapter(store: EngineStoreHandle, scopeKey?: string):
 }
 
 export function inspectPermitAdapter(store: EngineStoreHandle, permitId: string): PermitSummary | null {
-  const row = withEngineDb(store, "ro", (db) => db.query<PermitSqlRow, [string]>("SELECT * FROM permits WHERE id = ? LIMIT 1").get(permitId));
+  const row = withEngineDb(store, "ro", (db) =>
+    db.query<PermitSqlRow, [string]>("SELECT * FROM permits WHERE id = ? LIMIT 1").get(permitId),
+  );
   return row === null ? null : toPermitSummary(decodePermitRow(row));
 }
 
@@ -525,7 +538,9 @@ export function readActiveCellsAdapter(store: EngineStoreHandle, scopeKey: strin
   return withEngineDb(store, "ro", (db) => {
     const rows =
       scopeKey !== "*"
-        ? db.query<CellSqlRow, [string]>("SELECT * FROM cells WHERE deleted_at IS NULL AND status = 'active' AND scope_key = ?").all(scopeKey)
+        ? db
+            .query<CellSqlRow, [string]>("SELECT * FROM cells WHERE deleted_at IS NULL AND status = 'active' AND scope_key = ?")
+            .all(scopeKey)
         : db.query<CellSqlRow, []>("SELECT * FROM cells WHERE deleted_at IS NULL AND status = 'active'").all();
     return rows.map(decodeCellRow);
   });
@@ -534,7 +549,9 @@ export function readActiveCellsAdapter(store: EngineStoreHandle, scopeKey: strin
 export function readCellIdRowsAdapter(store: EngineStoreHandle, scopeKey: string): readonly IdSqlRow[] {
   return withEngineDb(store, "ro", (db) =>
     db
-      .query<IdSqlRow, [string]>("SELECT DISTINCT cell_type AS id FROM cells WHERE deleted_at IS NULL AND scope_key = ? ORDER BY cell_type ASC")
+      .query<IdSqlRow, [string]>(
+        "SELECT DISTINCT cell_type AS id FROM cells WHERE deleted_at IS NULL AND scope_key = ? ORDER BY cell_type ASC",
+      )
       .all(scopeKey),
   );
 }

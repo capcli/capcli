@@ -1,49 +1,52 @@
 import { describe, expect, test } from "bun:test";
-import { SYSTEM_MANIFEST_VERSION, buildHelpText, isOutputFormat } from "@capcli/protocol";
 import {
-  extractCapcliShellArgsCore,
-  parseMcpHttpAddrCore,
-  rejectBannedFlagsCore,
-} from "../src/flags.core.js";
-import {
-  formatControlResultCore,
-  formatInspectTurnCore,
-  formatSurfaceResultCore,
-} from "../src/format.core.js";
-import {
-  renderScaffoldFromCorrCore,
-  renderWorkspaceManifestCore,
-  renderWorktreeTsconfigCore,
-} from "../src/scaffold.core.js";
+  SYSTEM_MANIFEST_VERSION,
+  TRANSPORT_HEADERS,
+  buildHelpText,
+  isOutputFormat,
+  isPlainObject,
+  reqPlainObj,
+  reqStr,
+  reqStrArr,
+} from "@capcli/protocol";
+import { parseJcs } from "@capcli/sdk";
 import type { InspectTurnResult, VerbResult } from "@capcli/surface";
+import { extractCapcliShellArgsCore, parseMcpHttpAddrCore, rejectBannedFlagsCore } from "../src/flags.core.js";
+import { formatControlResultCore, formatInspectTurnCore, formatSurfaceResultCore } from "../src/format.core.js";
+import { renderScaffoldFromCorrCore, renderWorkspaceManifestCore, renderWorktreeTsconfigCore } from "../src/scaffold.core.js";
 
 const noWidth = (): number => 1;
 
 describe("scaffold emits the flattened worktree layout", () => {
   test("tsconfig paths point at flattened sdk/protocol/contracts files", () => {
-    const parsed = JSON.parse(renderWorktreeTsconfigCore()) as { compilerOptions: { paths: Record<string, readonly string[]> } };
-    expect(parsed.compilerOptions.paths["@capcli/sdk"]).toEqual(["./.capcli/worktree/sdk/index.d.ts"]);
-    expect(parsed.compilerOptions.paths["@capcli/protocol"]).toEqual(["./.capcli/worktree/protocol/index.d.ts"]);
-    expect(parsed.compilerOptions.paths["@capcli/contracts"]).toEqual(["./.capcli/worktree/contracts.d.ts"]);
-    expect(JSON.stringify(parsed.compilerOptions.paths)).not.toContain("sdk/sdk");
+    const root = parseJcs(renderWorktreeTsconfigCore());
+    if (!isPlainObject(root)) throw new Error("expected tsconfig object");
+    const paths = reqPlainObj(reqPlainObj(root, "compilerOptions"), "paths");
+    expect(reqStrArr(paths, "@capcli/sdk")).toEqual(["./.capcli/worktree/sdk/index.d.ts"]);
+    expect(reqStrArr(paths, "@capcli/protocol")).toEqual(["./.capcli/worktree/protocol/index.d.ts"]);
+    expect(reqStrArr(paths, "@capcli/contracts")).toEqual(["./.capcli/worktree/contracts.d.ts"]);
+    expect(JSON.stringify(paths)).not.toContain("sdk/sdk");
   });
   test("workspace manifest stamps SYSTEM_MANIFEST_VERSION", () => {
-    const manifest = JSON.parse(renderWorkspaceManifestCore()) as { capcli_version: string };
-    expect(manifest.capcli_version).toBe(SYSTEM_MANIFEST_VERSION);
-    expect(manifest.capcli_version).toBe("1");
+    const manifest = parseJcs(renderWorkspaceManifestCore());
+    if (!isPlainObject(manifest)) throw new Error("expected manifest object");
+    expect(reqStr(manifest, "capcli_version")).toBe(SYSTEM_MANIFEST_VERSION);
+    expect(reqStr(manifest, "capcli_version")).toBe("1");
   });
   test("fixture renderer preserves the actual effect kinds of the corr", () => {
-    const code = renderScaffoldFromCorrCore({ target: "ledger.append", input: { id: "1" }, effects: [{ kind: "Mutate" }, { kind: "Send" }] }, "fixture", "corr-9", [
-      "Mutate",
-      "Send",
-    ]);
+    const code = renderScaffoldFromCorrCore(
+      { target: "ledger.append", input: { id: "1" }, effects: [{ kind: "Mutate" }, { kind: "Send" }] },
+      "fixture",
+      "corr-9",
+      ["Mutate", "Send"],
+    );
     expect(code).toContain('expectEffects: [{ kind: "Mutate" }, { kind: "Send" }]');
     expect(code).not.toContain("expectEffects: []");
   });
   test("cell renderer embeds captured payload shape with preserved kinds", () => {
     const code = renderScaffoldFromCorrCore({ target: "c.m", input: {}, effects: [{ kind: "Mutate" }] }, "cell", "corr-1", ["Mutate"]);
-    expect(code).toContain("expectEffects: [{ kind: \"Mutate\" }]");
-    expect(code).toContain("import { cell, s } from \"@capcli/sdk\"");
+    expect(code).toContain('expectEffects: [{ kind: "Mutate" }]');
+    expect(code).toContain('import { cell, s } from "@capcli/sdk"');
   });
 });
 
@@ -100,7 +103,9 @@ describe("format.core keeps non-TTY output lossless", () => {
       next_command: "capcli status",
     };
     const base: VerbResult = { verb: "inspect", stateModified: false, data: {}, nextCommand: "capcli status" };
-    expect(formatSurfaceResultCore({ ...base, presentation: { kind: "inspect_turn", value: turn } }, false, noWidth)).toContain("outcome: committed");
+    expect(formatSurfaceResultCore({ ...base, presentation: { kind: "inspect_turn", value: turn } }, false, noWidth)).toContain(
+      "outcome: committed",
+    );
     expect(
       formatSurfaceResultCore(
         { ...base, presentation: { kind: "drift", value: [{ kind: "cell", id: "ledger", change: "added", detail: "field added" }] } },
@@ -149,8 +154,9 @@ describe("help text comes from protocol buildHelpText", () => {
       expect(help).toContain(verb);
   });
   test("bare help shell no longer fabricates a {help:true} stub", () => {
-    const shell = extractCapcliShellArgsCore(["--help"]);
-    expect(shell.wireArgs["help"]).toBeUndefined();
-    expect(shell.verb).toBe("status");
+    expect(() => extractCapcliShellArgsCore(["--help"])).toThrow();
+    const fmtShell = extractCapcliShellArgsCore(["status", "--format", "json"]);
+    expect(fmtShell.headers[TRANSPORT_HEADERS.EXPLICIT_FORMAT]).toBe("1");
+    expect(fmtShell.wireArgs["format"]).toBe("json");
   });
 });

@@ -1,16 +1,20 @@
 import {
+  AUTH_TYPES,
+  DELIVERY_MODES,
   type EndpointRef,
+  HTTP_METHODS,
   type HttpTransportSpec,
   type JcsValue,
   type OpenApiLockSpec,
   type ResourceOpSpec,
   type ResourceSpec,
   type VaultRef,
+  WEBHOOK_SCHEMES,
   type WebhookSpec,
+  assertSha256Hex,
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { assertSha256HexCore } from "./hmac.core.js";
 import { assertStrictJcsCore } from "./jcs.core.js";
 import type {
   InferOpReq,
@@ -30,10 +34,6 @@ interface ResourceState {
   readonly webhookRefs: readonly VaultRef[];
 }
 
-const HTTP_METHODS = new Set<string>(["GET", "POST", "PUT", "PATCH", "DELETE"]);
-const AUTH_TYPES = new Set<string>(["bearer", "basic", "hmac"]);
-const DELIVERY_MODES = new Set<string>(["idempotent", "at_most_once"]);
-const WEBHOOK_SCHEMES = new Set<string>(["hmac_sha256", "stripe_v1", "rfc_standard", "ed25519"]);
 const fail = (msg: string): never => {
   throw createCapcliError("E_CONTRACT_VIOLATION", msg);
 };
@@ -41,14 +41,18 @@ const once = <T>(curr: T | undefined, label: string, next: T): T => (curr === un
 const isVaultRef = (v: string): v is VaultRef => v.startsWith("vault://") && v.length > 8;
 const isResourceOpInput = (v: object | null): v is ResourceOpInput<JcsValue, JcsValue> =>
   v !== null &&
-  Object.hasOwn(v, "method") && Object.hasOwn(v, "path") && Object.hasOwn(v, "delivery") && Object.hasOwn(v, "req") && Object.hasOwn(v, "res");
+  Object.hasOwn(v, "method") &&
+  Object.hasOwn(v, "path") &&
+  Object.hasOwn(v, "delivery") &&
+  Object.hasOwn(v, "req") &&
+  Object.hasOwn(v, "res");
 const isEndpointRef = (v: string): v is EndpointRef => v.startsWith("endpoint://") && v.length > 11;
 const assertVaultRef = (v: string): VaultRef => (isVaultRef(v) ? v : fail(`invalid vaultRef ${v}`));
 export const immutablePropCore = (value: object): PropertyDescriptor => ({ value, enumerable: true, writable: false, configurable: false });
 
 const normalizeHttp = (spec: HttpTransportSpec): HttpTransportSpec => {
   if (!isEndpointRef(spec.baseUrlRef)) return fail(`invalid baseUrlRef ${spec.baseUrlRef}`);
-  if (!AUTH_TYPES.has(spec.auth.type)) return fail(`invalid auth type ${spec.auth.type}`);
+  if (!AUTH_TYPES.includes(spec.auth.type)) return fail(`invalid auth type ${spec.auth.type}`);
   return Object.freeze({
     baseUrlRef: spec.baseUrlRef,
     auth: Object.freeze({ type: spec.auth.type, vaultRef: assertVaultRef(spec.auth.vaultRef) }),
@@ -62,7 +66,7 @@ const normalizeLock = (spec: OpenApiLockSpec): OpenApiLockSpec =>
   !Array.isArray(spec.ops) || spec.ops.length === 0
     ? fail("openapiLock ops must be non-empty")
     : Object.freeze({
-        specSha256: assertSha256HexCore(spec.specSha256),
+        specSha256: assertSha256Hex(spec.specSha256),
         ops: Object.freeze([...new Set(spec.ops.map((op) => assertSafeEntityIdCore(op, "openapiLock op")))]),
       });
 const normalizeOps = <
@@ -78,9 +82,9 @@ const normalizeOps = <
         if (typeof rawOp !== "object" || rawOp === null || !isResourceOpInput(rawOp)) return fail(`invalid operation ${name}`);
         const op = rawOp;
         assertSafeEntityIdCore(name, "resource op");
-        if (!HTTP_METHODS.has(op.method)) return fail(`invalid http method ${op.method} on ${name}`);
+        if (!HTTP_METHODS.includes(op.method)) return fail(`invalid http method ${op.method} on ${name}`);
         if (typeof op.path !== "string" || !op.path.startsWith("/") || op.path.includes("\0")) return fail(`invalid path on ${name}`);
-        if (!DELIVERY_MODES.has(op.delivery)) return fail(`invalid delivery mode ${op.delivery} on ${name}`);
+        if (!DELIVERY_MODES.includes(op.delivery)) return fail(`invalid delivery mode ${op.delivery} on ${name}`);
         if (op.idempotencyHeader !== undefined) assertNonEmptyCore(op.idempotencyHeader, `${name}.idempotencyHeader`);
         if (!op.req?.node || !op.res?.node) return fail(`missing req/res schema on ${name}`);
         return [
@@ -101,7 +105,7 @@ const normalizeOps = <
 };
 const normalizeWebhook = (spec: WebhookSpec): { readonly webhook: WebhookSpec; readonly refs: readonly VaultRef[] } => {
   assertNonEmptyCore(spec.signatureHeader, "webhook signatureHeader");
-  if (!WEBHOOK_SCHEMES.has(spec.scheme)) return fail(`invalid webhook scheme ${spec.scheme}`);
+  if (!WEBHOOK_SCHEMES.includes(spec.scheme)) return fail(`invalid webhook scheme ${spec.scheme}`);
   if (!Number.isFinite(spec.toleranceSeconds) || spec.toleranceSeconds <= 0) return fail("webhook toleranceSeconds must be > 0");
   if (parseSignalTarget(spec.target).kind !== "cell") return fail("webhook target must be a cell message");
   if ((spec.scopeKey !== undefined) === (spec.scopeKeyFrom !== undefined))

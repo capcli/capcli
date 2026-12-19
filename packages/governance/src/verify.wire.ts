@@ -3,6 +3,7 @@ import {
   countLiveCellsByTypeAdapter,
   executeViewQuery,
   nowMsAdapter,
+  parseRegistryJsonCore,
   readActiveBundle,
 } from "@capcli/engine";
 import type {
@@ -17,28 +18,22 @@ import type {
   VerifyStageResult,
 } from "@capcli/protocol";
 import { DIAGNOSTIC_CODES, createDiagnostic } from "@capcli/protocol";
-import { hasOwn } from "@capcli/protocol";
-
-const isDiagnosticCode = (s: string): s is DiagnosticCode => hasOwn(DIAGNOSTIC_CODES, s);
-import { checkCellAstPurityCore } from "./ast-purity.core";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core";
+import { checkCellAstPurityCore } from "./ast-purity.core";
 import { inferCellRightsCore } from "./ast-rights.core";
 import { runScenarioBundleAdapter } from "./bundler.adapter";
-import { parseRegistryJson } from "./registry-json.core";
 import { checkGoldenDiffCore } from "./diff.core";
 import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-checks.core";
 import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
-import { resolveTsLibDirAdapter, readTsLibFilesAdapter } from "./ts-lib-cache.adapter";
-import { runTypecheckFilesCore } from "./ts-typecheck.core";
 import { readDirectoryTsFilesAdapter } from "./staging.adapter";
+import { readTsLibFilesAdapter, resolveTsLibDirAdapter } from "./ts-lib-cache.adapter";
+import { runTypecheckFilesCore } from "./ts-typecheck.core";
 import { collectPendingUpcasts } from "./upcast.wire";
-import {
-  type ScenarioHarnessArtifacts,
-  type ExtractedBundleArtifacts,
-  type StagedSourceTexts,
-} from "./verify.types";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore, toStageDiagnosticCore } from "./verify.core";
+import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts, StagedSourceTexts } from "./verify.types";
+
+const isDiagnosticCode = (s: string): s is DiagnosticCode => DIAGNOSTIC_CODES.some((c) => c === s);
 
 export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions): VerifyStageResult {
   const start = nowMsAdapter();
@@ -157,16 +152,18 @@ async function runBundleScenarios(
   artifacts: ExtractedBundleArtifacts,
   startMs: number,
 ): Promise<readonly Diagnostic[]> {
-  const outcomes = await runScenarioBundleAdapter(stagingDir, snapPath, artifacts.scenarioFiles, buildScenarioHarnessArtifacts(artifacts), startMs);
+  const outcomes = await runScenarioBundleAdapter(
+    stagingDir,
+    snapPath,
+    artifacts.scenarioFiles,
+    buildScenarioHarnessArtifacts(artifacts),
+    startMs,
+  );
   return outcomes
     .filter((o) => !o.ok)
     .map((o) => {
       const label = o.id.split("/").pop() ?? o.id;
-      return createDiagnostic(
-        isDiagnosticCode(o.code) ? o.code : "E_VERIFY_SCENARIO",
-        `scenario ${label}: ${o.message}`,
-        "cell",
-      );
+      return createDiagnostic(isDiagnosticCode(o.code) ? o.code : "E_VERIFY_SCENARIO", `scenario ${label}: ${o.message}`, "cell");
     });
 }
 
@@ -175,12 +172,13 @@ export async function runSnapshotAndTailStages(
   snapStore: EngineStoreHandle,
   stagingDir: string,
   snapPath: string,
+  bundleDir: string,
   staged: StagedBundleArtifact,
   artifacts: ExtractedBundleArtifacts,
 ): Promise<readonly VerifyStageResult[]> {
   const snapStart = nowMsAdapter();
   const { bundle: prevBundle } = readActiveBundle(store);
-  const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
+  const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJsonCore(prevBundle.registry_json) : null;
   const snapDiags = [
     ...checkSafeRetireCore(
       prevRegistry,
@@ -190,7 +188,7 @@ export async function runSnapshotAndTailStages(
     ),
   ];
   try {
-    await collectPendingUpcasts(snapStore, staged.bundle_dir, staged.registry, artifacts.systemManifest.limits.timeout_ms);
+    await collectPendingUpcasts(snapStore, bundleDir, staged.registry, artifacts.systemManifest.limits.timeout_ms);
   } catch (err) {
     snapDiags.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), "E_VERIFY_AST"));
   }
@@ -201,11 +199,7 @@ export async function runSnapshotAndTailStages(
     diagnostics: snapDiags,
   };
   const scenStart = nowMsAdapter();
-  const scenRunDiags = [
-    ...(await runBundleScenarios(stagingDir, snapPath, artifacts, snapStart)),
-    ...checkRefReachabilityCore(staged.registry),
-    ...detectNearDuplicateCellsCore(staged.registry),
-  ];
+  const scenRunDiags = await runBundleScenarios(stagingDir, snapPath, artifacts, snapStart);
   const scenStage: VerifyStageResult = {
     stage: "scenarios",
     ok: scenRunDiags.length === 0,
@@ -224,8 +218,7 @@ export async function runSnapshotAndTailStages(
   return [snapStage, scenStage, goldStage];
 }
 
-export function runRegistryGraphStage(staged: StagedBundleArtifact): VerifyStageResult {
-  const start = nowMsAdapter();
-  const diagnostics = [...checkRefReachabilityCore(staged.registry), ...detectNearDuplicateCellsCore(staged.registry)];
-  return { stage: "scenarios", ok: diagnostics.length === 0, duration_ms: nowMsAdapter() - start, diagnostics };
-}
+export const checkRegistryGraphDiags = (staged: StagedBundleArtifact): readonly Diagnostic[] => [
+  ...checkRefReachabilityCore(staged.registry),
+  ...detectNearDuplicateCellsCore(staged.registry),
+];

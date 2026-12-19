@@ -1,5 +1,5 @@
-import { createCapcliError } from "@capcli/protocol";
 import { existsSync } from "node:fs";
+import { createCapcliError } from "@capcli/protocol";
 import { readCappedStreamAdapter } from "./stream.adapter";
 
 const MAX_STDERR_BYTES = 8_192;
@@ -41,8 +41,14 @@ export async function spawnBunWorkerAdapter(
     ]);
     if (timedOut) throw createCapcliError("E_WORKER_TIMEOUT", `worker exceeded ${timeoutMs}ms`, "cell", timeoutMs, timeoutMs);
     if (stdoutOverflow)
-      throw createCapcliError("E_EGRESS_OVERFLOW", `worker stdout exceeded ${maxEgressBytes} bytes`, "cell", maxEgressBytes + 1, maxEgressBytes);
-    if (code !== 0) throw createCapcliError("E_WORKER_CRASH", new TextDecoder().decode(out.length >= 0 ? err : err).trim() || `worker exit ${code}`, "cell");
+      throw createCapcliError(
+        "E_EGRESS_OVERFLOW",
+        `worker stdout exceeded ${maxEgressBytes} bytes`,
+        "cell",
+        maxEgressBytes + 1,
+        maxEgressBytes,
+      );
+    if (code !== 0) throw createCapcliError("E_WORKER_CRASH", new TextDecoder().decode(err).trim() || `worker exit ${code}`, "cell");
     return new TextDecoder().decode(out).trim();
   } finally {
     clearTimeout(timer);

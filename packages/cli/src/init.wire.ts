@@ -1,3 +1,4 @@
+import { relative } from "node:path";
 import {
   authenticatePermit,
   grantPermit,
@@ -6,12 +7,20 @@ import {
   narrowScopeKey,
   openEngineStore,
   readActiveRegistry,
+  readConfinedBytesAdapter,
   readJournalByCorrScopedAdapter,
   redactSecrets,
   synthesizePii,
 } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
-import { type JcsValue, type SchemaNode, STARTER_CONTRACTS_DTS, createCapcliError, parseTargetPrefix } from "@capcli/protocol";
+import {
+  FROZEN_LIMITS,
+  type JcsValue,
+  STARTER_CONTRACTS_DTS,
+  type SchemaNode,
+  createCapcliError,
+  parseSignalTarget,
+} from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import {
   type SurfaceContext,
@@ -22,8 +31,7 @@ import {
   materializeEmbeddedSdkAdapter,
   materializeWorktreeSdk,
   newTraceIdAdapter,
-  readOptionalTextFileAdapter,
-  resolveWorkspaceMirrorCore,
+  resolveWorkspaceMirrorAdapter,
   writeTextFileAdapter,
 } from "@capcli/surface";
 import { assertSafeId } from "@dyffr/contracts";
@@ -52,11 +60,11 @@ async function runInitResourceVerb(
   if (!options.fetchRemote && !isPathInsideDirAdapter(openapi, workspaceDir)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `openapi spec path escapes workspace: ${openapi}`, "caller");
   }
-  // NOTE(agent4): this local read must go through engine readConfinedBytesAdapter
-  // (O_NOFOLLOW + workspace confinement) once agent2 exports it from @capcli/engine.
-  // It is intentionally NOT vendored here; readOptionalTextFileAdapter is the
-  // current temporary path and still enforces the workspace containment check above.
-  const rawLocal = options.fetchRemote ? null : readOptionalTextFileAdapter(openapi);
+  const rawLocal = options.fetchRemote
+    ? null
+    : new TextDecoder("utf-8", { fatal: true }).decode(
+        readConfinedBytesAdapter(workspaceDir, relative(workspaceDir, openapi), FROZEN_LIMITS.MAX_RPC_BYTES),
+      );
   const synced = rawLocal !== null ? syncOpenApiResource(input, rawLocal) : await fetchAndSyncOpenApiResource(input);
   writeTextFileAdapter(`${workspaceDir}/resources/${synced.resource_id}.ts`, synced.generated_ts);
   return {
@@ -68,7 +76,7 @@ async function runInitResourceVerb(
 }
 
 function resolveCellMessageSchema(registry: NonNullable<ReturnType<typeof readActiveRegistry>>, target: string): SchemaNode {
-  const parsed = parseTargetPrefix(target);
+  const parsed = parseSignalTarget(target);
   if (parsed.kind !== "cell" || parsed.msgName.length === 0) {
     throw createCapcliError("E_SCHEMA_DRIFT", `target ${target} does not resolve to a cell message; refusing to scaffold unsanitized`);
   }
@@ -136,7 +144,7 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
   }
   const env = options.env ?? "dev";
   const instanceId = newTraceIdAdapter();
-  const mirrorUri = resolveWorkspaceMirrorCore(workspaceDir, options.mirror);
+  const mirrorUri = resolveWorkspaceMirrorAdapter(workspaceDir, options.mirror);
   const instanceConfigJson = renderInstanceConfigCore(env);
   const createdPaths: string[] = [];
   const track = (path: string): string => {
@@ -157,6 +165,7 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
     track(`${stateDir}/private/instance.json`);
     track(`${stateDir}/private/keys/root.key`);
     track(`${stateDir}/private/keys/agent.key`);
+    track(`${stateDir}/public/contracts.d.ts`);
     store = openEngineStore(ctx.storePath);
     try {
       initRuntimeMeta(store, instanceId, instanceConfigJson);

@@ -70,7 +70,10 @@ const formatErrLine = (
   return `! err=${code}${path} remedy=${JSON.stringify(fullRemedy)}`;
 };
 
-const failFrame = (text: string, err: TransportErrorPayload): { readonly kind: "snapshot"; readonly token: null; readonly text: string; readonly json: string } => ({
+const failFrame = (
+  text: string,
+  err: TransportErrorPayload,
+): { readonly kind: "snapshot"; readonly token: null; readonly text: string; readonly json: string } => ({
   kind: "snapshot",
   token: null,
   text,

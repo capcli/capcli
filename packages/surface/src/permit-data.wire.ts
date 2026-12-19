@@ -1,3 +1,4 @@
+import { unlinkSync } from "node:fs";
 import {
   authorizeRight,
   createBackupSnapshot,
@@ -5,14 +6,13 @@ import {
   getBlob,
   grantPermit,
   grantPermitFromGrantor,
-  inspectPermit,
   listPermits,
   narrowScopeKey,
+  parseRegistryJsonCore,
   readActiveBundle,
   reconcileAmbiguousIo,
   reloadVaultCacheAdapter,
   repairQuarantinedCell,
-  resolveVaultSecrets,
   restoreFromSnapshot,
   revokePermit,
   setVaultSecret,
@@ -23,8 +23,8 @@ import {
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type PermitGrantInput,
-  type RegistryJson,
   type PermitSubcommand,
+  type RegistryJson,
   type VaultRef,
   assertSafeRelativePath,
   createCapcliError,
@@ -32,24 +32,21 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
-import { unlinkSync } from "node:fs";
 import { assertSafeId } from "@dyffr/contracts";
-import { admitAndMaybeWait } from "./emit-admit.wire";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
-import { toJcsObjectCore } from "./jcs-payload.core";
+import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire";
+import { admitAndMaybeWait } from "./emit-admit.wire";
 import { encodeBase64BytesAdapter, fileExistsAdapter, readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
 import { projectInspectPermit } from "./inspect-projection.core";
-import { nowMsCliAdapter, readPipedStdinSyncAdapter } from "./runtime.adapter";
-import { resolveWorkspaceMirrorCore as resolveWorkspaceMirror } from "./surface-policy.core";
+import { toJcsObjectCore } from "./jcs-payload.core";
+import { readPipedStdinSyncAdapter, resolveWorkspaceMirrorAdapter } from "./runtime.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { resolveRequestPermit } from "./auth.wire";
-import { parseRegistryWireJsonCore } from "./registry-wire.core";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
 
 function readActiveRegistryWireJson(store: EngineStoreHandle): RegistryJson | null {
   const { bundle } = readActiveBundle(store);
-  return bundle !== null ? parseRegistryWireJsonCore(bundle.registry_json) : null;
+  return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
 }
 
 function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
@@ -66,10 +63,7 @@ function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, 
 }
 
 function runPermitInspectVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, target: string): VerbResult {
-  const found = inspectPermit(store, target);
-  if (found === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${target} not found`);
-  if (target !== auth.id && auth.scope_key !== "*" && found.scope_key !== auth.scope_key)
-    throw createCapcliError("E_SCOPE_DENIED", `permit ${target} outside scope`);
+  const found = authorizePermitInspect(store, auth, target);
   return {
     verb: "permit",
     stateModified: false,
@@ -102,7 +96,6 @@ function runPermitSecretReloadVerb(store: EngineStoreHandle, auth: Authenticated
   const registry = readActiveRegistryWireJson(store);
   const refs: readonly VaultRef[] =
     target.length > 0 ? [`vault://${target}`] : Object.values(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
-  resolveVaultSecrets(refs, ctx.stateDir);
   const reloaded = reloadVaultCacheAdapter(refs, ctx.stateDir);
   return { verb: "permit", stateModified: false, data: { reloaded_count: reloaded }, nextCommand: "capcli status" };
 }
@@ -213,10 +206,7 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
     turn_budget: turnBudget,
     webhook_resource: opts.webhook,
   };
-  const granted =
-    auth.scope_key === "*"
-      ? grantPermit(store, grantSpec)
-      : grantPermitFromGrantor(store, auth.id, grantSpec, nowMsCliAdapter());
+  const granted = auth.scope_key === "*" ? grantPermit(store, grantSpec) : grantPermitFromGrantor(store, auth.id, grantSpec);
   return {
     verb: "permit",
     stateModified: true,
@@ -280,7 +270,7 @@ async function runDataRestoreVerb(
     !fileExistsAdapter(target) && !target.includes("/") && !target.endsWith(".db")
       ? `${ctx.stateDir}/private/snapshots/${assertSafeId(target, "snapshot_id")}.db`
       : target;
-  const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+  const mirrorUri = resolveWorkspaceMirrorAdapter(ctx.workspaceDir, opts.mirror);
   await restoreFromSnapshot(store.dbPath, snapPath, mirrorUri !== undefined ? { uri: mirrorUri } : undefined);
   return { verb: "data", stateModified: true, data: { restored: target }, nextCommand: "capcli up" };
 }

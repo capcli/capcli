@@ -1,10 +1,10 @@
 import { type BlobRefInput, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS } from "@capcli/protocol";
 import { sha256BytesAdapter } from "./crypto.adapter";
+import type { ScopedBlobRecord } from "./driver.types";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
 import type { BlobScopeSqlRow, BlobSqlRow } from "./sqlite-row.core";
 import { reqSqlBlob } from "./sqlite-row.core";
-import type { ScopedBlobRecord } from "./driver.types";
-import { FROZEN_LIMITS } from "@capcli/protocol";
 
 export function putBlobAdapter(store: EngineStoreHandle, bytes: Uint8Array, mime: string, ref: BlobRefInput, nowMs: number): string {
   const sha = sha256BytesAdapter(bytes);
@@ -56,7 +56,10 @@ export function detachBlobRefsAdapter(store: EngineStoreHandle, scopeKey: string
   });
 }
 
-export function sweepLifecycleRowsAdapter(store: EngineStoreHandle, nowMs: number): { readonly tombstonesDeleted: number; readonly blobsDeleted: number } {
+export function sweepLifecycleRowsAdapter(
+  store: EngineStoreHandle,
+  nowMs: number,
+): { readonly tombstonesDeleted: number; readonly blobsDeleted: number } {
   return inImmediateTxn(store, (db) => {
     const tombstonesDeleted = db.run("DELETE FROM cells WHERE deleted_at IS NOT NULL AND deleted_at <= ?", [
       nowMs - FROZEN_LIMITS.TOMBSTONE_GRACE_MS,

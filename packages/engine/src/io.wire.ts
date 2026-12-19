@@ -16,6 +16,7 @@ import {
 import { assertStrictJcs, parseJcs } from "@capcli/sdk";
 import { assertAllSettledCore, computeWorkerBatchSizeCore } from "./dispatch.core";
 import type { IoOutboxQuotaRecord } from "./driver.types";
+import { fetchWithHardenedRedirectsAdapter } from "./http.adapter";
 import {
   assertIoRateQuotaCore,
   buildIoRequestHeadersCore,
@@ -26,7 +27,6 @@ import {
   resolveIoTargetUrlCore,
   resolveOutboxEndpointCore,
 } from "./io.core";
-import { fetchWithHardenedRedirectsAdapter } from "./http.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
 import { assertNoVaultLeakCore } from "./privacy.core";
@@ -43,12 +43,7 @@ import { readInstanceConfig } from "./store.wire";
 import { resolveVaultSecretsAdapter } from "./vault.adapter";
 
 /** Unified secret-leak policy: revoke the permit, fail the outbox row terminal, emit reply. */
-function applySecretLeakPolicy(
-  store: EngineStoreHandle,
-  outboxId: string,
-  permitId: string,
-  nowMs: number,
-): IoExecutionResult {
+function applySecretLeakPolicy(store: EngineStoreHandle, outboxId: string, permitId: string, nowMs: number): IoExecutionResult {
   revokePermitAdapter(store, permitId, nowMs);
   const poisoned: IoExecutionResult = {
     status: "failed",
@@ -76,7 +71,13 @@ function checkUpstreamEchoLeak(
   }
 }
 
-function runIoSimulation(store: EngineStoreHandle, outboxId: string, opSpec: ResourceOpSpec, simMode: SimMode, nowMs: number): IoExecutionResult {
+function runIoSimulation(
+  store: EngineStoreHandle,
+  outboxId: string,
+  opSpec: ResourceOpSpec,
+  simMode: SimMode,
+  nowMs: number,
+): IoExecutionResult {
   const mockData = simMode === "mock" ? opSpec.simMock : undefined;
   if (simMode === "mock") {
     const resErrors = validateSchemaNodeCore(opSpec.res, mockData ?? null);

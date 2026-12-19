@@ -2,21 +2,50 @@ import {
   type AdmissionEmitResult,
   type EngineStoreHandle,
   type IoReply,
+  JOURNAL_OUTCOMES,
   type SignalPriority,
   type WaitStatus,
-  JOURNAL_OUTCOMES,
   createCapcliError,
+  parseSignalTarget,
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs, deriveTurnUuid } from "@capcli/sdk";
+import type { EngineRegistry } from "./driver.types";
+import type { RawTurnRows, TurnCommitPlan, TurnFaultPlan } from "./driver.types";
+import { parseEngineRegistryCore } from "./registry.core";
 import { sleepMsAdapter } from "./runtime.adapter";
-import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
+import { activeRegistryJson, bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
 import type { CellSqlRow, CorrIdSqlRow, JournalSqlRow, PermitSqlRow, SignalSqlRow, SqlParams } from "./sqlite-row.core";
 import { decodeCellRow, decodeJournalRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core";
 import type { JournalInsert, PermitRow, SignalInsert, SignalRow } from "./store.types";
-import type { RawTurnRows, TurnCommitPlan, TurnFaultPlan } from "./driver.types";
 
 const TERMINAL_SIGNAL_STATUSES: ReadonlySet<string> = new Set(["committed", "cancelled", "cancelled_revoked", "dlq", "expired"]);
 const QUEUE_MAX_ITEMS = 10_000;
+const BLOB_REF_RE = /"blob:\/\/([0-9a-f]{64})"/g;
+const extractBlobShas = (jsonText: string): readonly string[] => {
+  const shas: string[] = [];
+  for (const m of jsonText.matchAll(BLOB_REF_RE)) if (m[1] !== undefined) shas.push(m[1]);
+  return [...new Set(shas)];
+};
+const detachSignalBlobs = (db: Parameters<Parameters<typeof inImmediateTxn>[1]>[0], scopeKey: string, signalId: string): void => {
+  db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = 'signal' AND ref_id = ?", [scopeKey, signalId]);
+};
+const targetCellPart = (
+  target: string,
+  targetCell: string | null,
+  registry: EngineRegistry | null,
+): { readonly cellId: string; readonly partitionKey: string } | null => {
+  if (target.startsWith("io.")) return null;
+  if (targetCell !== null) {
+    const cell = registry?.cells[targetCell];
+    if (cell?.concurrency.mode === "singleton") return { cellId: targetCell, partitionKey: "_singleton" };
+    return null;
+  }
+  const parsed = parseSignalTarget(target);
+  if (parsed.kind !== "cell") return null;
+  const cell = registry?.cells[parsed.cellId];
+  const pk = parsed.partitionKey ?? (cell?.concurrency.mode === "singleton" ? "_singleton" : "");
+  return pk.length > 0 ? { cellId: parsed.cellId, partitionKey: pk } : null;
+};
 
 export function insertSignalInTxn(db: Parameters<Parameters<typeof inImmediateTxn>[1]>[0], s: SignalInsert): void {
   db.run(
@@ -168,28 +197,29 @@ const reqPriorityOf = (v: string | undefined): SignalPriority => {
 
 export function readTurnRowsAdapter(store: EngineStoreHandle, signal: SignalRow): RawTurnRows {
   return withEngineDb(store, "ro", (db) => {
-    const colon = signal.target.indexOf(":");
-    const dot = signal.target.indexOf(".");
-    const end = colon >= 0 ? colon : dot;
-    const cellId = signal.target_cell ?? (end > 0 ? signal.target.slice(0, end) : "");
-    const pk = colon >= 0 && dot > colon ? signal.target.slice(colon + 1, dot) : "";
+    const registryRaw = activeRegistryJsonOf(db);
+    const registry = registryRaw !== null ? parseEngineRegistryCore(registryRaw) : null;
+    const part = targetCellPart(signal.target, signal.target_cell, registry);
     const cRow =
-      cellId.length > 0 && !signal.target.startsWith("io.")
+      part !== null
         ? db
-            .query<CellSqlRow, [string, string, string, string]>(
-              "SELECT * FROM cells WHERE cell_type = ? AND scope_key = ? AND (partition_key = ? OR (? = '' AND partition_key = '_singleton')) AND deleted_at IS NULL LIMIT 1",
+            .query<CellSqlRow, [string, string, string]>(
+              "SELECT * FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL LIMIT 1",
             )
-            .get(cellId, signal.scope_key, pk, pk)
+            .get(part.cellId, signal.scope_key, part.partitionKey)
         : null;
     const pRow = db.query<PermitSqlRow, [string]>("SELECT * FROM permits WHERE id = ? LIMIT 1").get(signal.permit_id);
-    const rootRow = signal.root_id !== signal.permit_id ? db.query<PermitSqlRow, [string]>("SELECT * FROM permits WHERE id = ? LIMIT 1").get(signal.root_id) : null;
+    const rootRow =
+      signal.root_id !== signal.permit_id
+        ? db.query<PermitSqlRow, [string]>("SELECT * FROM permits WHERE id = ? LIMIT 1").get(signal.root_id)
+        : null;
     const cntRow = db.query<{ cnt: number }, [string]>("SELECT COUNT(*) AS cnt FROM journal WHERE corr_id = ?").get(signal.corr_id);
     return {
       cell: cRow === null ? null : decodeCellRow(cRow),
       permit: pRow === null ? null : decodePermitRow(pRow),
       rootPermit: rootRow === null ? null : decodePermitRow(rootRow),
       corrTurnCount: cntRow === null ? 0 : cntRow.cnt,
-      registryJson: activeRegistryJsonOf(db),
+      registryJson: registryRaw,
     };
   });
 }
@@ -199,6 +229,7 @@ export function insertAdmittedSignalInTxn(
   input: {
     readonly signalId: string;
     readonly permitId: string;
+    readonly rootId: string;
     readonly scopeKey: string;
     readonly corrId: string;
     readonly resolvedTarget: string;
@@ -218,15 +249,13 @@ export function insertAdmittedSignalInTxn(
     )
     .get(input.scopeKey, input.resolvedTarget, input.idempotencyKey);
   if (dup !== null) return { signal_id: dup.id, corr_id: dup.corr_id, state_modified: false, deduplicated: true };
-  const pRow = db.query<{ root_id: string }, [string]>("SELECT root_id FROM permits WHERE id = ? LIMIT 1").get(input.permitId);
-  const rootId = pRow !== null ? pRow.root_id : input.permitId;
   insertSignalInTxn(db, {
     id: input.signalId,
     target: input.resolvedTarget,
     target_cell: null,
     payload_ref: input.auditPayloadJson,
     permit_id: input.permitId,
-    root_id: rootId,
+    root_id: input.rootId,
     scope_key: input.scopeKey,
     corr_id: input.corrId,
     causation_id: null,
@@ -240,22 +269,33 @@ export function insertAdmittedSignalInTxn(
     status: "queued",
     audit_meta_json: input.auditMetaJson,
   });
+  for (const sha of extractBlobShas(input.auditPayloadJson)) {
+    db.run("INSERT OR IGNORE INTO blob_refs (sha256, scope_key, ref_kind, ref_id) VALUES (?, ?, 'signal', ?)", [
+      sha,
+      input.scopeKey,
+      input.signalId,
+    ]);
+  }
   bumpWriteSeq(db);
   return { signal_id: input.signalId, corr_id: input.corrId, state_modified: true, deduplicated: false };
 }
 
-const busyKeyOf = (scopeKey: string, target: string, targetCell: string | null): string =>
-  `${scopeKey}\0${targetCell ?? ""}\0${target}`;
+const busyKeyOf = (scopeKey: string, target: string, targetCell: string | null, registry: EngineRegistry | null): string => {
+  const part = targetCellPart(target, targetCell, registry);
+  return part !== null ? `${scopeKey}\0${part.cellId}\0${part.partitionKey}` : `${scopeKey}\0${targetCell ?? ""}\0${target}`;
+};
 
 export function claimNextSignalsAdapter(store: EngineStoreHandle, leaseUntil: number, limit: number, nowMs: number): readonly SignalRow[] {
   return inImmediateTxn(store, (db) => {
     const locked = db.query<{ cutover_locked: number }, []>("SELECT cutover_locked FROM runtime_meta WHERE id = 1").get();
     if (locked !== null && locked.cutover_locked !== 0) return [];
+    const regRaw = activeRegistryJson(db);
+    const registry = regRaw !== null ? parseEngineRegistryCore(regRaw) : null;
     const busy = new Set<string>(
       db
         .query<SignalSqlRow, []>("SELECT * FROM signals WHERE status = 'leased'")
         .all()
-        .map((r) => busyKeyOf(r.scope_key, r.target, r.target_cell)),
+        .map((r) => busyKeyOf(r.scope_key, r.target, r.target_cell, registry)),
     );
     const candidates = db
       .query<SignalSqlRow, [number, number]>(
@@ -266,17 +306,21 @@ export function claimNextSignalsAdapter(store: EngineStoreHandle, leaseUntil: nu
     const claimed: SignalRow[] = [];
     for (const sig of candidates) {
       if (claimed.length >= limit) break;
-      const key = busyKeyOf(sig.scope_key, sig.target, sig.target_cell);
+      const key = busyKeyOf(sig.scope_key, sig.target, sig.target_cell, registry);
       if (busy.has(key)) continue;
+      const part = targetCellPart(sig.target, sig.target_cell, registry);
       const cellStatus =
-        sig.target_cell !== null
+        part !== null
           ? db
-              .query<{ status: string }, [string, string]>(
-                "SELECT status FROM cells WHERE cell_type = ? AND scope_key = ? AND deleted_at IS NULL LIMIT 1",
+              .query<{ status: string }, [string, string, string]>(
+                "SELECT status FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL LIMIT 1",
               )
-              .get(sig.target_cell, sig.scope_key)
+              .get(part.cellId, sig.scope_key, part.partitionKey)
           : cellStatusForDirectTarget(db, sig.target, sig.scope_key);
-      if (cellStatus !== null && (cellStatus.status === "quarantined" || cellStatus.status === "paused" || cellStatus.status === "retired")) {
+      if (
+        cellStatus !== null &&
+        (cellStatus.status === "quarantined" || cellStatus.status === "paused" || cellStatus.status === "retired")
+      ) {
         continue;
       }
       const res = db.run(
@@ -320,7 +364,10 @@ export function preDebitPermitBudgetAdapter(store: EngineStoreHandle, permitId: 
   });
 }
 
-export function commitTurnPlanAdapter(store: EngineStoreHandle, plan: TurnCommitPlan): { readonly claimed: number; readonly committed: number; readonly failed: number } {
+export function commitTurnPlanAdapter(
+  store: EngineStoreHandle,
+  plan: TurnCommitPlan,
+): { readonly claimed: number; readonly committed: number; readonly failed: number } {
   return inImmediateTxn(store, (db) => {
     const claimed = db.run("UPDATE signals SET status = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
       plan.terminalStatus,
@@ -334,6 +381,10 @@ export function commitTurnPlanAdapter(store: EngineStoreHandle, plan: TurnCommit
           "UPDATE cells SET deleted_at = ?, status = 'deleted', state_epoch = ?, last_ts = ? WHERE cell_type = ? AND scope_key = ? AND partition_key = ?",
           [cw.lastTs, cw.nextEpoch, cw.lastTs, cw.cellType, cw.scopeKey, cw.partitionKey],
         );
+        db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = 'cell' AND ref_id = ?", [
+          cw.scopeKey,
+          `${cw.cellType}:${cw.partitionKey}`,
+        ]);
       } else {
         db.run(
           "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, NULL, NULL, ?) ON CONFLICT(cell_type, scope_key, partition_key) DO UPDATE SET schema_ver=excluded.schema_ver, state_epoch=excluded.state_epoch, taint=excluded.taint, json_state=excluded.json_state, status='active', deleted_at=NULL, last_ts=excluded.last_ts",
@@ -343,10 +394,10 @@ export function commitTurnPlanAdapter(store: EngineStoreHandle, plan: TurnCommit
     }
     for (const c of plan.cancelMatches) {
       const col = c.matchKind === "cancel_key" ? "cancel_key" : "corr_id";
-      db.run(`UPDATE signals SET status = 'cancelled' WHERE scope_key = ? AND ${col === "cancel_key" ? "cancel_key" : "corr_id"} = ? AND status = 'queued'`, [
-        plan.journalRow.scope_key,
-        c.matchValue,
-      ]);
+      db.run(
+        `UPDATE signals SET status = 'cancelled' WHERE scope_key = ? AND ${col === "cancel_key" ? "cancel_key" : "corr_id"} = ? AND status = 'queued'`,
+        [plan.journalRow.scope_key, c.matchValue],
+      );
     }
     for (const child of plan.childSignals) insertSignalInTxn(db, child);
     for (const item of plan.ioOutboxItems) {
@@ -367,19 +418,24 @@ export function commitTurnPlanAdapter(store: EngineStoreHandle, plan: TurnCommit
         ],
       );
     }
+    detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
     insertJournalInTxn(db, plan.journalRow);
     bumpWriteSeq(db);
     return { claimed: 1, committed: plan.terminalStatus === "committed" ? 1 : 0, failed: plan.terminalStatus === "dlq" ? 1 : 0 };
   });
 }
 
-export function commitTurnFaultPlanAdapter(store: EngineStoreHandle, plan: TurnFaultPlan): { readonly claimed: number; readonly committed: number; readonly failed: number } {
+export function commitTurnFaultPlanAdapter(
+  store: EngineStoreHandle,
+  plan: TurnFaultPlan,
+): { readonly claimed: number; readonly committed: number; readonly failed: number } {
   return inImmediateTxn(store, (db) => {
-    db.run("UPDATE signals SET status = ?, deliver_at = ?, leased_until = NULL WHERE id = ?", [
+    const updated = db.run("UPDATE signals SET status = ?, deliver_at = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
       plan.nextSignalStatus,
       plan.nextDeliverAt,
       plan.signalId,
     ]);
+    if (updated.changes !== 1) return { claimed: 0, committed: 0, failed: 0 };
     if (plan.quarantineCell !== null) {
       const q = plan.quarantineCell;
       db.run("UPDATE cells SET status = 'quarantined', paused_until = ? WHERE cell_type = ? AND scope_key = ? AND partition_key = ?", [
@@ -396,6 +452,7 @@ export function commitTurnFaultPlanAdapter(store: EngineStoreHandle, plan: TurnF
     for (const refundId of plan.refundBudgetPermitIds) {
       db.run("UPDATE permits SET turn_budget = turn_budget + 1 WHERE id = ?", [refundId]);
     }
+    if (plan.nextSignalStatus === "dlq") detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
     insertJournalInTxn(db, plan.journalRow);
     bumpWriteSeq(db);
     return { claimed: 1, committed: 0, failed: 1 };
@@ -452,15 +509,20 @@ export function reclaimExpiredLeasesAdapter(store: EngineStoreHandle, nowMs: num
         });
       }
     }
+    const regRaw = activeRegistryJson(db);
+    const registry = regRaw !== null ? parseEngineRegistryCore(regRaw) : null;
     const stuckIo = db
-      .query<{ id: string; resource_id: string; op: string; delivery: string }, [number]>(
-        "SELECT o.id AS id, o.resource_id AS resource_id, o.op AS op, COALESCE(j.delivery, 'idempotent') AS delivery FROM io_outbox o LEFT JOIN (SELECT resource_id, MAX(delivery) AS delivery FROM (SELECT resource_id, 'idempotent' AS delivery FROM io_outbox GROUP BY resource_id)) j ON TRUE WHERE o.status = 'in_flight' AND o.leased_until IS NOT NULL AND o.leased_until <= ?",
+      .query<{ id: string; resource_id: string; op: string }, [number]>(
+        "SELECT id, resource_id, op FROM io_outbox WHERE status = 'in_flight' AND leased_until IS NOT NULL AND leased_until <= ?",
       )
       .all(nowMs);
     for (const row of stuckIo) {
-      reclaimed += row.delivery === "at_most_once"
-        ? db.run("UPDATE io_outbox SET status = 'ambiguous', error_code = 'E_IO_AMBIGUOUS', leased_until = NULL WHERE id = ?", [row.id]).changes
-        : db.run("UPDATE io_outbox SET status = 'pending', leased_until = NULL WHERE id = ?", [row.id]).changes;
+      const delivery = registry?.resources[row.resource_id]?.operations[row.op]?.delivery;
+      reclaimed +=
+        delivery === "at_most_once"
+          ? db.run("UPDATE io_outbox SET status = 'ambiguous', error_code = 'E_IO_AMBIGUOUS', leased_until = NULL WHERE id = ?", [row.id])
+              .changes
+          : db.run("UPDATE io_outbox SET status = 'pending', leased_until = NULL WHERE id = ?", [row.id]).changes;
     }
     if (reclaimed > 0) bumpWriteSeq(db);
     return reclaimed;
@@ -483,7 +545,9 @@ const partitionOfTarget = (target: string): string => {
 export function replayDlqSignalAdapter(store: EngineStoreHandle, signalId: string, dryRun: boolean, nowMs: number): AdmissionEmitResult {
   return inImmediateTxn(store, (db) => {
     const row = db
-      .query<CorrIdSqlRow, [string, string]>("SELECT id, corr_id FROM signals WHERE status = 'dlq' AND (id = ? OR target = ?) ORDER BY deliver_at DESC LIMIT 1")
+      .query<CorrIdSqlRow, [string, string]>(
+        "SELECT id, corr_id FROM signals WHERE status = 'dlq' AND (id = ? OR target = ?) ORDER BY deliver_at DESC LIMIT 1",
+      )
       .get(signalId, signalId);
     if (row === null) throw createCapcliError("E_CONTRACT_VIOLATION", `dlq signal not found ${signalId}`, "caller");
     if (!dryRun) {
@@ -509,27 +573,26 @@ export function cancelSignalAdapter(store: EngineStoreHandle, cancelKey: string,
   );
 }
 
-export async function readWaitSignalStatusAdapter(store: EngineStoreHandle, corrId: string, timeoutMs: number, nowMs: number): Promise<WaitStatus> {
-  const deadline = nowMs + timeoutMs;
-  let polled = nowMs;
+export async function readWaitSignalStatusAdapter(
+  store: EngineStoreHandle,
+  corrId: string,
+  timeoutMs: number,
+  clockFn: () => number,
+): Promise<WaitStatus> {
+  const deadline = clockFn() + timeoutMs;
   for (;;) {
+    const now = clockFn();
     const rows = withEngineDb(store, "ro", (db) =>
-      db
-        .query<{ status: string; deliver_at: number }, [string]>("SELECT status, deliver_at FROM signals WHERE corr_id = ?")
-        .all(corrId),
+      db.query<{ status: string; deliver_at: number }, [string]>("SELECT status, deliver_at FROM signals WHERE corr_id = ?").all(corrId),
     );
     if (rows.length === 0) return "settled";
     if (rows.some((r) => r.status === "ambiguous")) return "parked_gate";
     if (rows.every((r) => TERMINAL_SIGNAL_STATUSES.has(r.status))) return "settled";
-    if (
-      !rows.some((r) => r.status === "leased") &&
-      rows.filter((r) => r.status === "queued").every((r) => r.deliver_at > polled + 250)
-    ) {
+    if (!rows.some((r) => r.status === "leased") && rows.filter((r) => r.status === "queued").every((r) => r.deliver_at > now + 250)) {
       return "parked_backoff";
     }
-    if (polled >= deadline) return "timeout";
+    if (now >= deadline) return "timeout";
     await sleepMsAdapter(25);
-    polled += 25;
   }
 }
 

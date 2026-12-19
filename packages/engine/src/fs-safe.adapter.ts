@@ -1,14 +1,14 @@
 import {
+  type Stats,
   closeSync,
   constants as fsConstants,
-  type Stats,
   fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readSync,
+  readdirSync,
   renameSync,
   statfsSync,
   unlinkSync,
@@ -57,7 +57,11 @@ const assertRegularOrMissing = (filePath: string): void => {
   }
 };
 
-export function writeFileAtomicAdapter(filePath: string, bytes: Uint8Array, opts?: { readonly mode?: number; readonly dirMode?: number }): void {
+export function writeFileAtomicAdapter(
+  filePath: string,
+  bytes: Uint8Array,
+  opts?: { readonly mode?: number; readonly dirMode?: number },
+): void {
   const mode = opts?.mode ?? 0o600;
   const dirMode = opts?.dirMode ?? 0o700;
   const target = resolve(filePath);
@@ -98,12 +102,7 @@ const assertConfinedPath = (rootDir: string, rawRelPath: string): string => {
   return target;
 };
 
-export function writeConfinedFileAdapter(
-  rootDir: string,
-  rawRelPath: string,
-  bytes: Uint8Array,
-  opts?: { readonly mode?: number },
-): void {
+export function writeConfinedFileAdapter(rootDir: string, rawRelPath: string, bytes: Uint8Array, opts?: { readonly mode?: number }): void {
   writeFileAtomicAdapter(assertConfinedPath(rootDir, rawRelPath), bytes, { mode: opts?.mode ?? 0o600 });
 }
 

@@ -1,5 +1,5 @@
 import { authenticatePermit, inspectPermit } from "@capcli/engine";
-import type { AuthenticatedPermit, EngineStoreHandle } from "@capcli/protocol";
+import type { AuthenticatedPermit, EngineStoreHandle, PermitSummary } from "@capcli/protocol";
 import { createCapcliError } from "@capcli/protocol";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types";
 
@@ -8,7 +8,7 @@ export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceConte
   return authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, hostUid: ctx.hostUid });
 }
 
-export function authorizePermitInspect(store: EngineStoreHandle, auth: AuthenticatedPermit, permitId: string): AuthenticatedPermit {
+export function authorizePermitInspect(store: EngineStoreHandle, auth: AuthenticatedPermit, permitId: string): PermitSummary {
   if (permitId !== auth.id && auth.principal !== "human") {
     throw createCapcliError("E_SCOPE_DENIED", `permit ${permitId} inspection requires human principal`);
   }

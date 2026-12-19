@@ -43,7 +43,6 @@ export {
   resolveEffectiveTtyCore,
   resolveMirrorUriCore,
   resolveSessionIdCore,
-  resolveWorkspaceMirrorCore,
 } from "./surface-policy.core";
 export { pickJsonFieldCore, toJcsObjectCore } from "./jcs-payload.core";
 export {
@@ -77,6 +76,7 @@ export {
   readEnvVarAdapter,
   readHostUidAdapter,
   registerShutdownHookAdapter,
+  resolveWorkspaceMirrorAdapter,
 } from "./runtime.adapter";
 export {
   buildWireTransportEnvelope,
@@ -85,7 +85,6 @@ export {
   resolveDaemonBindSocket,
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
-  stripUndefinedArgs,
 } from "./rpc-server.wire";
 export type { RpcRemoteResult } from "./rpc-server.wire";
 export type {

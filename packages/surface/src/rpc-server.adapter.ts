@@ -1,9 +1,7 @@
 import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
-import { extractErrCode } from "@capcli/protocol";
-import { parseBindAddrCore } from "@capcli/protocol";
 import { readCappedStreamAdapter } from "@capcli/engine";
-import { FROZEN_LIMITS, concatBytes, createCapcliError } from "@capcli/protocol";
+import { CapcliDomainError, FROZEN_LIMITS, concatBytes, createCapcliError, extractErrCode, parseBindAddrCore } from "@capcli/protocol";
 import type { RpcServerHandle } from "./surface.types";
 
 type LineErrorFormatter = (msg: string, code?: string, retryable?: boolean) => string;
@@ -97,6 +95,16 @@ const readBoundedBody = async (req: Request, maxBytes: number): Promise<string> 
 
 const jsonResp = (body: string, status = 200): Response => new Response(body, { status, headers: { "content-type": "application/json" } });
 
+const statusForDomainCode = (code: string): number => {
+  if (code === "E_PERMIT_INVALID" || code === "E_PERMIT_REVOKED") return 401;
+  if (code === "E_PERMISSION_DENIED" || code === "E_SCOPE_DENIED" || code === "E_TAINT_REJECTED") return 403;
+  if (code === "E_CAS_DRIFT" || code === "E_STALE_FENCE") return 409;
+  if (code === "E_EGRESS_OVERFLOW") return 413;
+  if (code === "E_IO_RATE_LIMIT" || code === "E_THRASH_COOLDOWN") return 429;
+  if (code === "E_CONTRACT_VIOLATION" || code === "E_NEEDS_INPUT" || code === "E_BANNED_FLAG") return 400;
+  return 500;
+};
+
 export function startRpcHttpServerAdapter(
   addr: string,
   onLine: (line: string) => Promise<string>,
@@ -119,15 +127,14 @@ export function startRpcHttpServerAdapter(
       }
       const release = gate.tryAcquire();
       if (release === null) return jsonResp(formatLineError("rpc server saturated", "E_IO_RATE_LIMIT", true), 503);
-      let done!: () => void;
-      const task = new Promise<void>((res) => {
-        done = res;
-      });
+      const { promise: task, resolve: done } = Promise.withResolvers<void>();
       active.add(task);
       try {
         const body = await readBoundedBody(req, FROZEN_LIMITS.MAX_RPC_BYTES);
         return jsonResp(await onLine(body));
       } catch (err) {
+        if (err instanceof CapcliDomainError)
+          return jsonResp(formatLineError(err.diagnostic.remedy, err.diagnostic.code), statusForDomainCode(err.diagnostic.code));
         if (err instanceof RangeError) return jsonResp(formatLineError(err.message, "E_EGRESS_OVERFLOW"), 413);
         if (err instanceof TypeError) return jsonResp(formatLineError("invalid UTF-8 rpc body"), 400);
         return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 500);
@@ -252,50 +259,45 @@ export async function startRpcSocketServerAdapter(
   const stateMap = new WeakMap<object, SocketState>();
   const active = new Set<Promise<void>>();
   const gate = createRpcGate(MAX_CONCURRENT_RPCS);
-  let listener: ReturnType<typeof Bun.listen>;
-  try {
-    listener = Bun.listen({
-      unix: rawPath,
-      socket: {
-        open(sock) {
-          stateMap.set(sock, {
-            chunks: [],
-            bufferedBytes: 0,
-            pendingWrite: EMPTY,
-            chain: Promise.resolve(),
-            inFlight: 0,
-            closed: false,
-            closeAfterDrain: false,
-          });
-        },
-        data(sock, chunk) {
-          const st = stateMap.get(sock);
-          if (st === undefined || st.closed) return;
-          const extracted = extractLines(st, new Uint8Array(chunk));
-          if ("error" in extracted) {
-            failAndClose(sock, st, formatLineError, extracted.error, extracted.code, extracted.code === "E_IO_RATE_LIMIT");
-            return;
-          }
-          enqueueLines(sock, st, extracted.lines, gate, active, onLine, formatLineError);
-        },
-        drain(sock) {
-          const st = stateMap.get(sock);
-          if (st !== undefined) flushPendingWrite(sock, st);
-        },
-        error(sock) {
-          const st = stateMap.get(sock);
-          if (st !== undefined) st.closed = true;
-        },
-        close(sock) {
-          const st = stateMap.get(sock);
-          if (st !== undefined) st.closed = true;
-          stateMap.delete(sock);
-        },
+  const listener = Bun.listen({
+    unix: rawPath,
+    socket: {
+      open(sock) {
+        stateMap.set(sock, {
+          chunks: [],
+          bufferedBytes: 0,
+          pendingWrite: EMPTY,
+          chain: Promise.resolve(),
+          inFlight: 0,
+          closed: false,
+          closeAfterDrain: false,
+        });
       },
-    });
-  } finally {
-    // unix socket dir is 0o700-created; no umask flip needed
-  }
+      data(sock, chunk) {
+        const st = stateMap.get(sock);
+        if (st === undefined || st.closed) return;
+        const extracted = extractLines(st, new Uint8Array(chunk));
+        if ("error" in extracted) {
+          failAndClose(sock, st, formatLineError, extracted.error, extracted.code, extracted.code === "E_IO_RATE_LIMIT");
+          return;
+        }
+        enqueueLines(sock, st, extracted.lines, gate, active, onLine, formatLineError);
+      },
+      drain(sock) {
+        const st = stateMap.get(sock);
+        if (st !== undefined) flushPendingWrite(sock, st);
+      },
+      error(sock) {
+        const st = stateMap.get(sock);
+        if (st !== undefined) st.closed = true;
+      },
+      close(sock) {
+        const st = stateMap.get(sock);
+        if (st !== undefined) st.closed = true;
+        stateMap.delete(sock);
+      },
+    },
+  });
   return {
     endpoint: rawPath,
     stop: async () => {

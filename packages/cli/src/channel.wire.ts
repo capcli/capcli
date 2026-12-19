@@ -124,11 +124,18 @@ async function dispatchCliCommand(
   const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
   const endpoint = await resolveActiveEndpoint(ctx, envName);
   const mcpAddr = typeof shell.wireArgs["mcp_addr"] === "string" ? shell.wireArgs["mcp_addr"] : undefined;
+  const localSock = `${ctx.stateDir}/public/capcli.sock`;
+  const isRemoteEndpoint = endpoint !== undefined && endpoint !== localSock;
   if (shell.verb === "down") {
-    return runLifecycleCli(shell, { ...ctx, endpoint, permitToken: localPermit }, effectiveTty, effectiveHeaders);
+    return runLifecycleCli(
+      shell,
+      { ...ctx, endpoint, permitToken: isRemoteEndpoint ? remotePermit : localPermit },
+      effectiveTty,
+      effectiveHeaders,
+    );
   }
   if (shell.verb === "mcp" && endpoint !== undefined) {
-    return runMcpVerb(ctx, endpoint, remotePermit, mcpAddr);
+    return runMcpVerb(ctx, endpoint, isRemoteEndpoint ? remotePermit : localPermit, mcpAddr);
   }
   if (endpoint !== undefined) {
     return serveDyffrCliAdapter(createRemoteTransportApp(endpoint, remotePermit, ctx.workspaceDir), {
@@ -149,21 +156,27 @@ async function dispatchCliCommand(
     );
   }
   if (shell.verb === "mcp") return runMcpVerb(ctx, undefined, localPermit, mcpAddr);
-  return withLocalTransportApp({ ...ctx, endpoint, permitToken: localPermit, onWatchTick: onCliWatchTick }, localPermit, effectiveHeaders, effectiveTty, (app) =>
-    serveDyffrCliAdapter(app, {
-      argv: shell.passthroughArgv,
-      isTty: effectiveTty,
-      authHeader: localPermit,
-      headers: effectiveHeaders,
-    }),
+  return withLocalTransportApp(
+    { ...ctx, endpoint, permitToken: localPermit, onWatchTick: onCliWatchTick },
+    localPermit,
+    effectiveHeaders,
+    effectiveTty,
+    (app) =>
+      serveDyffrCliAdapter(app, {
+        argv: shell.passthroughArgv,
+        isTty: effectiveTty,
+        authHeader: localPermit,
+        headers: effectiveHeaders,
+      }),
   );
 }
 
 const wantsHelp = (argv: readonly string[]): boolean => {
   if (argv.length === 0) return true;
+  if (argv[0] === "help") return true;
   const end = argv.indexOf("--");
   const scanned = end === -1 ? argv : argv.slice(0, end);
-  return scanned.some((t) => t === "--help" || t === "-h" || t === "help");
+  return scanned.some((t) => t === "--help" || t === "-h");
 };
 
 // Help is handled BEFORE rejectBannedFlagsCore so `capcli <verb> --help` always
@@ -171,9 +184,7 @@ const wantsHelp = (argv: readonly string[]): boolean => {
 function emitHelpForVerb(argv: readonly string[]): ExitCode {
   const verbArg = argv[0];
   const verbSpec =
-    verbArg !== undefined && verbArg !== "--help" && verbArg !== "-h" && verbArg !== "help"
-      ? resolveCommandSpec(verbArg)
-      : undefined;
+    verbArg !== undefined && verbArg !== "--help" && verbArg !== "-h" && verbArg !== "help" ? resolveCommandSpec(verbArg) : undefined;
   writeStdoutFrameAdapter(buildHelpText(verbSpec?.verb));
   return EXIT_CODES.OK;
 }
@@ -240,12 +251,16 @@ async function runMcpVerb(
   permitToken: string | undefined,
   mcpAddr?: string,
 ): Promise<ExitCode> {
-  // One serve path for local and remote: only the TransportApp source differs.
-  const app =
-    endpoint !== undefined
-      ? createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir)
-      : await withLocalTransportApp({ ...ctx, endpoint }, permitToken, {}, false, async (local) => local);
-  await (mcpAddr !== undefined ? serveMcpHttpUntilStopped(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" }));
+  const serve = (app: TransportApp): Promise<unknown> =>
+    mcpAddr !== undefined ? serveMcpHttpUntilStopped(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" });
+  if (endpoint !== undefined) {
+    await serve(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir));
+  } else {
+    // Keep store and syncDbHandle open for the entire lifetime of the MCP server.
+    await withLocalTransportApp({ ...ctx, endpoint }, permitToken, {}, false, async (local) => {
+      await serve(local);
+    });
+  }
   return EXIT_CODES.OK;
 }
 

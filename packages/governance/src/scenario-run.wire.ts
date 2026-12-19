@@ -3,18 +3,18 @@ import {
   buildViewDefinition,
   claimPendingScenarioOutboxAdapter,
   executeViewQuery,
+  formatWebhookTargetCore,
   grantPermit,
-  reconcileAmbiguousIo,
   readCellJsonStateAdapter,
+  reconcileAmbiguousIo,
   runDispatchBatchSync,
   settleScenarioOutboxItemAdapter,
   withEngineDb,
 } from "@capcli/engine";
 import {
+  CapcliDomainError,
   type DiagnosticCode,
   type EngineStoreHandle,
-  CapcliDomainError,
-  getDotPath,
   type JcsObject,
   type JcsValue,
   type ScenarioDrainOptions,
@@ -26,6 +26,7 @@ import {
   type Taint,
   type ViewDefinition,
   createCapcliError,
+  getDotPath,
   parseSignalTarget,
 } from "@capcli/protocol";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
@@ -112,7 +113,7 @@ export function createScenarioHarness(
   };
 
   const processOutbox = (hold: ReadonlySet<string>): number => {
-    const rows = claimPendingScenarioOutboxAdapter(store, hold);
+    const rows = claimPendingScenarioOutboxAdapter(store, hold, clock);
     let processed = 0;
     for (const r of rows) {
       const id = r.id;
@@ -226,11 +227,7 @@ export function createScenarioHarness(
       const targetScope = hook.scopeKey ?? fromScope;
       if (targetScope === undefined) failScenario(`webhook ${resourceId} missing scope_key at ${hook.scopeKeyFrom ?? "scopeKey"}`);
       const partKey = hook.partitionKeyFrom !== undefined ? dotGetStr(body, hook.partitionKeyFrom) : undefined;
-      const dot = hook.target.lastIndexOf(".");
-      const target =
-        partKey !== undefined && !hook.target.includes(":") && dot > 0
-          ? `${hook.target.slice(0, dot)}:${partKey}${hook.target.slice(dot)}`
-          : hook.target;
+      const target = formatWebhookTargetCore(hook.target, partKey);
       const mapped =
         hook.payloadMap === undefined
           ? body

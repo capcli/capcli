@@ -13,4 +13,5 @@ interface URL {
   readonly pathname: string;
 }
 
-declare var URL: { new (url: string, base?: string): URL };
+// biome-ignore lint/style/noVar: ambient declarations require var
+var URL: { new (url: string, base?: string): URL };

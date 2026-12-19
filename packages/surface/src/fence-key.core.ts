@@ -1,4 +1,11 @@
-import { type JcsObject, type RegistryJson, type RegistryViewEntry, extractPartitionKeyFromPayload, getDotPath, parseTargetPrefix } from "@capcli/protocol";
+import {
+  type JcsObject,
+  type RegistryJson,
+  type RegistryViewEntry,
+  extractPartitionKeyFromPayload,
+  getDotPath,
+  parseTargetPrefix,
+} from "@capcli/protocol";
 import { normalizeDotPath } from "@dyffr/contracts";
 
 function resolvePayloadStringPath(payload: JcsObject, pathExpr: string): string | undefined {

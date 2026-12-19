@@ -4,6 +4,7 @@ import {
   flushMirrorCheckpoint,
   hydrateBundleArtifacts,
   openEngineStore,
+  parseRegistryJsonCore,
   readActiveBundle,
   readInstanceConfig,
   readRuntimeMetaAdapter,
@@ -27,12 +28,15 @@ import {
   resolveCommandSpec,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { materializeEmbeddedSdkAdapter, readOptionalTextFileAdapter, resolveCanonicalPathAdapter, writeTextFileAdapter } from "./fs.adapter";
-import { parseRegistryWireJsonCore } from "./registry-wire.core";
-import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire";
-import { nowMsCliAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
-import { resolveWorkspaceMirrorCore } from "./surface-policy.core";
 import { isFatalMirrorFailure, startDaemonLoop } from "./daemon-loop.wire";
+import {
+  materializeEmbeddedSdkAdapter,
+  readOptionalTextFileAdapter,
+  resolveCanonicalPathAdapter,
+  writeTextFileAdapter,
+} from "./fs.adapter";
+import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire";
+import { nowMsCliAdapter, resolveWorkspaceMirrorAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
 import type { CaughtFailure, DaemonHandle, DaemonStartOptions } from "./surface.types";
 
 export type WebhookEntry = { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean };
@@ -65,7 +69,7 @@ export function loadDaemonRuntime(
   const { meta, bundle } = readActiveBundle(store);
   if (meta.active_bundle_sha === null || bundle === null) return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
   hydrateBundleArtifacts(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
-  const registry = parseRegistryWireJsonCore(bundle.registry_json);
+  const registry = parseRegistryJsonCore(bundle.registry_json);
   const webhooks: WebhookEntry[] = [];
   for (const res of Object.values(registry.resources)) {
     if (res.webhook === undefined) continue;
@@ -124,13 +128,18 @@ export async function runUpDaemon(
     archive?: SourceArchive,
     activeStore?: EngineStoreHandle,
   ) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>,
-  onControl?: (verb: string, payload: JcsObject, permitToken: string | undefined, activeStore: EngineStoreHandle) => Promise<{
+  onControl?: (
+    verb: string,
+    payload: JcsObject,
+    permitToken: string | undefined,
+    activeStore: EngineStoreHandle,
+  ) => Promise<{
     readonly state_modified: boolean;
     readonly data: JcsObject;
   }>,
 ): Promise<DaemonHandle> {
   const bundlesDir = `${opts.stateDir}/public/bundles`;
-  const mirrorUri = resolveWorkspaceMirrorCore(opts.workspaceDir, opts.mirrorUri);
+  const mirrorUri = resolveWorkspaceMirrorAdapter(opts.workspaceDir, opts.mirrorUri);
   const effectiveOpts: DaemonStartOptions = { ...opts, mirrorUri };
   const booted = await bootDaemonStore(store, effectiveOpts);
   const activeStore = booted.activeStore;

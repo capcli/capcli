@@ -4,8 +4,8 @@ import {
   type SchemaMeta,
   type SchemaNode,
   assertEntityId,
-  createCapcliError,
   cmpLex,
+  createCapcliError,
   hasOwn,
 } from "@capcli/protocol";
 
@@ -197,6 +197,8 @@ const TWO_OPS = new Set(["<=", ">=", "!=", "<>", "||"]);
 const ONE_OPS = new Set(["=", "<", ">", "+", "-", "*", "/"]);
 const PUNCTS = new Set(["(", ")", ",", "."]);
 const RESERVED_PARAMS = new Set(["scope_key", "cursor", "limit"]);
+const ROOT_ONLY_TABLES = new Set(["pending_applies"]);
+const CMP_OPS = new Set(["=", "!=", "<", "<=", ">", ">=", "like", "not_like"]);
 
 function fail(viewId: string, msg: string): never {
   throw createCapcliError("E_VERIFY_VIEW", `view ${viewId}: ${msg}`, "cell");
@@ -368,11 +370,7 @@ const isOptNullParam = (e: Expr): string | null => {
   const l = unwrap(u.left);
   const r = unwrap(u.right);
   const nullSide =
-    l.k === "is_null" && !l.negated && l.expr.k === "param"
-      ? l
-      : r.k === "is_null" && !r.negated && r.expr.k === "param"
-        ? r
-        : null;
+    l.k === "is_null" && !l.negated && l.expr.k === "param" ? l : r.k === "is_null" && !r.negated && r.expr.k === "param" ? r : null;
   if (nullSide === null) return null;
   const other = nullSide === l ? r : l;
   if (other.k !== "bin" || ["and", "or", "||", "like", "not_like"].includes(other.op)) return null;
@@ -670,6 +668,14 @@ export function parseAndProveViewSqlDetailedCore(
           if (lt !== "boolean" || rt !== "boolean") fail(viewId, `logical operator '${expr.op}' requires boolean operands`);
           return "boolean";
         }
+        if (CMP_OPS.has(expr.op) && lt !== "json" && rt !== "json") {
+          const numCompat = (lt === "int" || lt === "number") && (rt === "int" || rt === "number");
+          if (!numCompat && lt !== rt) {
+            fail(viewId, `incompatible operand types '${lt}' ${expr.op} '${rt}'`);
+          }
+          if ((expr.op === "like" || expr.op === "not_like") && (lt !== "string" || rt !== "string"))
+            fail(viewId, `LIKE requires string operands, got '${lt}' and '${rt}'`);
+        }
         return expr.op === "||"
           ? "string"
           : expr.op === "=" ||
@@ -829,7 +835,7 @@ export function parseAndProveViewSqlDetailedCore(
     const whereConj = ast.where === null ? [] : conjuncts(ast.where);
     if (ast.where !== null) checkExpr(ast.where, srcMap, allCols, single, params);
     for (const s of ast.sources) {
-      if (s.subProven) continue;
+      if (s.subProven || (s.table !== null && ROOT_ONLY_TABLES.has(s.table))) continue;
       const targetAlias = s.alias ?? s.table;
       if (!whereConj.some((c) => isScopeGuard(c, targetAlias, single)))
         fail(viewId, `missing mandatory tenant scope guard for ${targetAlias ?? "table"}`);

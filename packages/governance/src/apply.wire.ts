@@ -10,6 +10,7 @@ import {
   listPendingAppliesAdapter as listPendingAppliesStore,
   nowMsAdapter,
   openEngineStore,
+  parseRegistryJsonCore,
   readActiveBundle,
   readLeasedTurnCountAdapter,
   resolveVaultSecrets,
@@ -35,6 +36,12 @@ import {
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import {
+  materializeBundleDirAdapter,
+  promotePublicSdkContractsAdapter,
+  readStagedBundleDirAdapter,
+  writeContractsDtsAdapter,
+} from "./bundle-fs.adapter";
+import {
   assertBaseBundleCasCore,
   assertPendingApplyQuotaCore,
   buildApplyDecisionCore,
@@ -44,8 +51,6 @@ import {
   evaluateApplyGateMatrixCore,
 } from "./diff.core";
 import { collectPendingUpcasts } from "./upcast.wire";
-import { parseRegistryJson } from "./registry-json.core";
-import { materializeBundleDirAdapter, promotePublicSdkContractsAdapter, readStagedBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter";
 
 export function listPendingApplies(store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
   return listPendingAppliesStore(store, status);
@@ -154,9 +159,7 @@ export async function applyBundleCutover(
       expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
       cellUpgrades,
       signalUpgrades,
-      cellIndexes: Object.fromEntries(
-        Object.entries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes]),
-      ),
+      cellIndexes: Object.fromEntries(Object.entries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
       ...(options.approvePendingId !== undefined ? { approvePendingId: options.approvePendingId } : {}),
       nowMs,
     });
@@ -184,10 +187,10 @@ export async function resolvePendingApply(
   if (existing === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `pending apply ${pendingId} not found`);
   assertEnvMatch(store, existing.env);
   const { bundle: prevBundle } = readActiveBundle(store);
-  const prevRegistry = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
+  const prevRegistry = prevBundle !== null ? parseRegistryJsonCore(prevBundle.registry_json) : null;
   const staged = readStagedBundleDirAdapter(bundlesDir, existing.bundle_sha256);
   if (action === "reject") {
-    const rejected = updatePendingApplyStatusAdapter(store, pendingId, "rejected", nowMsAdapter());
+    const rejected = updatePendingApplyStatusAdapter(store, pendingId, "rejected");
     return buildApplyDecisionCore(
       rejected.bundle_sha256,
       rejected.change_class,

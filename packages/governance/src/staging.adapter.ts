@@ -1,14 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import {
-  type SourceArchive,
-  assertEntityId,
-  assertSafeRelativePath,
-  createCapcliError,
-  parseSystemManifestCore,
-} from "@capcli/protocol";
-import { walkSafeDirAdapter } from "@capcli/engine";
+import { join } from "node:path";
+import { readOptionalFileTextAdapter, walkSafeDirAdapter, writeFileAtomicAdapter } from "@capcli/engine";
+import { type SourceArchive, assertEntityId, assertSafeRelativePath, createCapcliError, parseSystemManifestCore } from "@capcli/protocol";
 import type { StagedSourceTexts } from "./verify.types";
 
 const STAGE_PREFIX = `${tmpdir()}/capcli-verify-`;
@@ -36,8 +30,7 @@ export function stageSourceArchiveAdapter(archive: SourceArchive, repoPackagesDi
   for (const entry of archive.entries) {
     const clean = assertSafeRelativePath(entry.path);
     const dest = join(dir, clean);
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, entry.bytes, { flag: "wx" });
+    writeFileAtomicAdapter(dest, entry.bytes, { mode: 0o600 });
   }
   const nmDir = join(dir, "node_modules", "@capcli");
   mkdirSync(nmDir, { recursive: true });
@@ -63,8 +56,7 @@ export const readDirectoryTsFilesAdapter = (dirPath: string): Readonly<Record<st
 };
 
 export function readStagedSourceTextsAdapter(stagingDir: string, sliceCell?: string): StagedSourceTexts {
-  const manifestPath = join(stagingDir, "system.manifest");
-  const manifestRaw = readFileSyncSafe(manifestPath);
+  const manifestRaw = readOptionalFileTextAdapter(join(stagingDir, "system.manifest"));
   const systemManifest = parseSystemManifestCore(manifestRaw);
   const files = walkSafeDirAdapter(stagingDir, { skipDirs: WALK_SKIP_DIRS });
   const cellSources: Record<string, { readonly filePath: string; readonly sourceText: string }> = {};
@@ -90,12 +82,4 @@ export function readStagedSourceTextsAdapter(stagingDir: string, sliceCell?: str
     else if (rel.startsWith("views/") && rel.endsWith(".sql")) views.push({ id: assertEntityId(rel.slice(6, -4), "view id"), sql: text });
   }
   return { systemManifest, libFileLocs, libSources, cellSources, resourceSources, scenarioSources, views };
-}
-
-function readFileSyncSafe(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
 }

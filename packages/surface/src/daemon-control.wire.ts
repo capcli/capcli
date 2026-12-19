@@ -1,16 +1,10 @@
-import { authenticatePermit, authorizeRight, narrowScopeKey, readActiveBundle } from "@capcli/engine";
-import {
-  type EngineStoreHandle,
-  type JcsObject,
-  createCapcliError,
-  stripBearerPrefix,
-} from "@capcli/protocol";
+import { authenticatePermit, authorizeRight, narrowScopeKey, parseRegistryJsonCore, readActiveBundle } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
+import { type EngineStoreHandle, type JcsObject, assertBundleSha64, createCapcliError, stripBearerPrefix } from "@capcli/protocol";
+import { uploadWorkspaceBlob } from "./archive.wire";
 import { decodeBase64Adapter } from "./fs.adapter";
-import { parseRegistryWireJsonCore } from "./registry-wire.core";
 import { scheduleAfterReplyAdapter } from "./runtime.adapter";
 import { renderSkillMdCore } from "./skill.core";
-import { uploadWorkspaceBlob } from "./archive.wire";
 import type { SurfaceContext } from "./surface.types";
 
 function handleDaemonBlobPut(store: EngineStoreHandle, workspaceDir: string, permitScope: string, payload: JcsObject): JcsObject {
@@ -43,18 +37,14 @@ export async function handleDaemonControlVerb(
       throw createCapcliError("E_PERMISSION_DENIED", "missing right verify or apply for worktree_sync");
     }
     const rawSha = payload["bundle_sha"];
-    if (
-      rawSha !== undefined &&
-      rawSha !== null &&
-      (typeof rawSha !== "string" || (rawSha.length > 0 && !/^[a-f0-9]{12,64}$/.test(rawSha)))
-    ) {
+    if (rawSha !== undefined && rawSha !== null && typeof rawSha !== "string") {
       throw createCapcliError("E_CONTRACT_VIOLATION", "invalid bundle_sha", "caller");
     }
-    const bundleSha = typeof rawSha === "string" && rawSha.length > 0 ? rawSha : undefined;
+    const bundleSha = typeof rawSha === "string" && rawSha.length > 0 ? assertBundleSha64(rawSha, "caller") : undefined;
     const staged = bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha) : null;
     const activeBundle = staged === null ? readActiveBundle(activeStore).bundle : null;
     const dts = staged?.contracts_dts ?? activeBundle?.contracts_dts ?? "";
-    const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryWireJsonCore(activeBundle.registry_json) : null);
+    const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null);
     return { state_modified: false, data: { contracts_dts: dts, skill_md: renderSkillMdCore(reg) } };
   }
   if (verb === "down") {

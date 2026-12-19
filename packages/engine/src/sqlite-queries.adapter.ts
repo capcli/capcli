@@ -1,5 +1,12 @@
-import { type AttentionSnapshot, type EngineStoreHandle, type JcsObject, type JournalTurnsFilter, type LiveCellSummary, type PrometheusSnapshot } from "@capcli/protocol";
 import { statSync } from "node:fs";
+import type {
+  AttentionSnapshot,
+  EngineStoreHandle,
+  JcsObject,
+  JournalTurnsFilter,
+  LiveCellSummary,
+  PrometheusSnapshot,
+} from "@capcli/protocol";
 import type { ObservedTransition, ReadonlyViewRows } from "./driver.types";
 import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
 import { withEngineDb } from "./sqlite-pool.adapter";
@@ -145,7 +152,9 @@ export function readCellSummariesAdapter(store: EngineStoreHandle, scopeKey: str
       )
       .all(...cellParams);
     const dlqRows = db
-      .query<{ target: string; cnt: number }, (string | number)[]>(`SELECT target, COUNT(*) AS cnt FROM signals ${whereSqlOf(dlqClauses)} GROUP BY target`)
+      .query<{ target: string; cnt: number }, (string | number)[]>(
+        `SELECT target, COUNT(*) AS cnt FROM signals ${whereSqlOf(dlqClauses)} GROUP BY target`,
+      )
       .all(...dlqParams);
     const map = new Map<string, { rows: number; statuses: Record<string, number>; quarantined: number; dlq: number }>();
     const getAcc = (cellType: string) => {

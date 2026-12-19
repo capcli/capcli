@@ -62,10 +62,8 @@ export function assertOpenApiServersSafeCore(rawJson: string): void {
     for (const name of varNames) {
       const candidates = serverVarCandidates(vars, name);
       const expanded: Record<string, string>[] = [];
-      for (const combo of combos)
-        for (const candidate of candidates) expanded.push({ ...combo, [name]: candidate });
-      if (expanded.length > MAX_SERVER_COMBOS)
-        fail(`OpenAPI server variables exceed ${MAX_SERVER_COMBOS} bounded combinations`);
+      for (const combo of combos) for (const candidate of candidates) expanded.push({ ...combo, [name]: candidate });
+      if (expanded.length > MAX_SERVER_COMBOS) fail(`OpenAPI server variables exceed ${MAX_SERVER_COMBOS} bounded combinations`);
       combos = expanded;
     }
     for (const combo of combos) {

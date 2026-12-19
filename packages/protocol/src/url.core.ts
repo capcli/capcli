@@ -27,7 +27,7 @@ export function parseBindAddrCore(
   if (url.protocol !== "http:")
     throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported rpc protocol ${url.protocol}; terminate TLS externally`, "caller");
   if (url.username.length > 0 || url.password.length > 0)
-    throw createCapcliError("E_CONTRACT_VIOLATION", `bind address must not contain credentials`, "caller");
+    throw createCapcliError("E_CONTRACT_VIOLATION", "bind address must not contain credentials", "caller");
   const port = Number(url.port);
   if (!Number.isInteger(port) || port < 0 || port > 65_535 || Object.is(port, -0))
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid rpc port in ${rawAddr}`, "caller");

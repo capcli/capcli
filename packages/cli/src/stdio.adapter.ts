@@ -1,20 +1,13 @@
-import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { writeFileAtomicAdapter } from "@capcli/engine";
 import type { ExitCode } from "@capcli/protocol";
 import { type ServeCliOptions, serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
 import type { TransportApp, TransportErrorPayload } from "@dyffr/contracts";
 import { type McpHttpOptions, type McpHttpServerHandle, type ServeMcpOptions, serveMcp, serveMcpHttp } from "@dyffr/mcp";
 
 export function writeAtomicBytesAdapter(filePath: string, bytes: Uint8Array, fileMode = 0o644, dirMode = 0o755): void {
-  mkdirSync(dirname(filePath), { recursive: true, mode: dirMode });
-  const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmp, bytes, { mode: fileMode });
-    renameSync(tmp, filePath);
-  } catch (err) {
-    rmSync(tmp, { force: true });
-    throw err;
-  }
+  writeFileAtomicAdapter(filePath, bytes, { mode: fileMode, dirMode });
 }
 
 export const writeSecretFileAdapter = (filePath: string, content: string): void =>

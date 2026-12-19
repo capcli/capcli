@@ -63,9 +63,7 @@ export async function fetchWithHardenedRedirectsAdapter(req: EgressFetchRequest)
       if (hop === maxRedirects) throw createCapcliError("E_IO_SSRF", "redirect limit exceeded", "caller");
       const next = new URL(loc, parsed.toString());
       if (next.origin !== parsed.origin) {
-        currHeaders = Object.fromEntries(
-          Object.entries(currHeaders).filter(([k]) => !CROSS_ORIGIN_STRIPPED_HEADERS.has(k.toLowerCase())),
-        );
+        currHeaders = Object.fromEntries(Object.entries(currHeaders).filter(([k]) => !CROSS_ORIGIN_STRIPPED_HEADERS.has(k.toLowerCase())));
       }
       if (res.status === 303) {
         currMethod = "GET";

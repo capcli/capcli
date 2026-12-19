@@ -1,4 +1,5 @@
 import { createCapcliError } from "./errors.core.js";
+import { isPlainObject } from "./validators.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
 export function reqStr(rec: JcsObject, key: string): string {
@@ -66,15 +67,9 @@ export function reqEnum(rec: JcsObject, key: string, values: readonly string[]):
   return value;
 }
 
-function isJcsPlainObject(value: JcsValue | undefined): value is JcsObject {
-  if (value === null || typeof value !== "object") return false;
-  const proto: object | null = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 export function reqPlainObj(rec: JcsObject, key: string): JcsObject {
   const value = rec[key];
-  if (!isJcsPlainObject(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be a plain object`);
+  if (!isPlainObject(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be a plain object`);
   return value;
 }
 

@@ -4,6 +4,7 @@ import { ENTITY_ID_RE, assertEntityId, isPlainObject } from "./validators.core.j
 import type { JcsObject, JcsValue, ParsedSignalTarget, TurnViewData } from "./wire.types.js";
 
 export const TOPIC_RE: RegExp = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-char filter
 export const PARTITION_KEY_RE: RegExp = /^[^\s\x00-\x1f\x7f]{1,128}$/;
 
 export function parseCellRef(cellRef: string): { readonly cellId: string; readonly partitionKey?: string | undefined } {

@@ -4,36 +4,36 @@ import {
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type InstanceConfig,
+  type IsolationLevel,
+  type RegistryJson,
   type RuntimeEnv,
   type RuntimeMetaRow,
   createCapcliError,
-  type IsolationLevel,
 } from "@capcli/protocol";
 import { compressBytesMapZstAdapter, extractBundleZstAdapter } from "./bundle-archive.adapter";
+import { sha256HexAdapter } from "./crypto.adapter";
 import type { EngineRegistry, FullCutoverCommitInput } from "./driver.types";
 import { detectIsolationLevelAdapter } from "./isolation.adapter";
-import { parseRegistryJsonCore } from "./registry.core";
+import { parseEngineRegistryCore, parseRegistryJsonCore } from "./registry.core";
 import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter";
 import {
   commitCutoverFullAtomicAdapter,
+  execSqliteDdlAdapter,
   readAppliedBundleAdapter,
   readRuntimeMetaAdapter,
   repairQuarantinedCellAdapter,
   seedRuntimeMetaAdapter,
-  execSqliteDdlAdapter,
 } from "./sqlite-governance.adapter";
 import { openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter";
 import {
   assertBootPragmaCore,
   assertEnvMatchCore,
   assertSafeDbPathCore,
-  assertTxnBudgetCore,
   buildCellIndexDdlCore,
   buildCoreSchemaDdlCore,
   buildJournalIndexDdlCore,
   parseRuntimeInstanceConfigCore,
 } from "./store.core";
-import { sha256HexAdapter } from "./crypto.adapter";
 
 export function openEngineStore(dbPath: string): EngineStoreHandle {
   const safePath = assertSafeDbPathCore(dbPath);
@@ -66,6 +66,11 @@ export function repairQuarantinedCell(
 
 export function readActiveRegistry(store: EngineStoreHandle): EngineRegistry | null {
   const { bundle } = readActiveBundle(store);
+  return bundle !== null ? parseEngineRegistryCore(bundle.registry_json) : null;
+}
+
+export function readActiveRegistryJson(store: EngineStoreHandle): RegistryJson | null {
+  const { bundle } = readActiveBundle(store);
   return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
 }
 
@@ -84,7 +89,7 @@ export function readActiveState(store: EngineStoreHandle): {
   readonly registry: EngineRegistry | null;
 } {
   const { meta, bundle } = readActiveBundle(store);
-  return { meta, bundle, registry: bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null };
+  return { meta, bundle, registry: bundle !== null ? parseEngineRegistryCore(bundle.registry_json) : null };
 }
 
 export function readInstanceConfig(store: EngineStoreHandle): InstanceConfig {
@@ -100,10 +105,9 @@ export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCut
   try {
     commitCutoverFullAtomicAdapter(store, input);
   } finally {
-    try {
-      assertTxnBudgetCore(nowMsAdapter() - start, FROZEN_LIMITS.TXN_CEILING_MS);
-    } catch (err) {
-      stderrLogAdapter("txn_budget_exceeded", { op: "cutover", msg: err instanceof Error ? err.message : String(err) });
+    const elapsed = nowMsAdapter() - start;
+    if (elapsed > FROZEN_LIMITS.TXN_CEILING_MS) {
+      stderrLogAdapter("txn_budget_exceeded", { op: "cutover", elapsed_ms: elapsed, ceiling_ms: FROZEN_LIMITS.TXN_CEILING_MS });
     }
   }
 }

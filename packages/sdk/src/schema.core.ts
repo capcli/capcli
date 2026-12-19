@@ -1,9 +1,16 @@
-import { type SchemaDef, type SchemaMeta, type SchemaNode, type SchemaPrimitiveKind, createCapcliError } from "@capcli/protocol";
+import {
+  ENTITY_ID_RE,
+  type SchemaDef,
+  type SchemaMeta,
+  type SchemaNode,
+  type SchemaPrimitiveKind,
+  createCapcliError,
+  hasOwn,
+} from "@capcli/protocol";
 import type { SchemaNodeCarrier } from "./builder.phase.types.js";
 import type { SchemaCompositeArg } from "./builder.types.js";
 
-const ENTITY_ID_RE = /^[A-Za-z0-9_-]+$/;
-const PRIMITIVES = new Set<string>(["string", "int", "number", "boolean"]);
+const PRIMITIVES: readonly SchemaPrimitiveKind[] = ["string", "int", "number", "boolean"];
 const EMPTY_META: SchemaMeta = Object.freeze({});
 const fail = (msg: string): never => {
   throw createCapcliError("E_CONTRACT_VIOLATION", msg);
@@ -18,18 +25,20 @@ export const assertPosIntCore = (n: number, label: string): number =>
 
 const isValidLit = (v: string | number | boolean): boolean =>
   typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0));
-const isNode = (v: SchemaNode | SchemaNodeCarrier): v is SchemaNode =>
-  typeof v === "object" && v !== null && "kind" in v && "meta" in v && typeof v.meta === "object" && v.meta !== null;
-const isIoReplyArg = (arg: SchemaCompositeArg): arg is { readonly resource: string; readonly op: string } =>
-  typeof arg === "object" &&
-  arg !== null &&
-  !Array.isArray(arg) &&
-  "resource" in arg &&
-  typeof arg.resource === "string" &&
-  "op" in arg &&
-  typeof arg.op === "string";
-const isSchemaCarrier = (arg: SchemaCompositeArg): arg is SchemaNodeCarrier =>
-  typeof arg === "object" && arg !== null && !Array.isArray(arg) && !isIoReplyArg(arg) && "node" in arg && isNode(arg.node);
+const isNode = (v: SchemaNode | SchemaNodeCarrier): v is SchemaNode => {
+  if (typeof v !== "object" || v === null || !hasOwn(v, "kind") || !hasOwn(v, "meta")) return false;
+  const meta: unknown = (v as Record<string, unknown>)["meta"];
+  return typeof meta === "object" && meta !== null;
+};
+const isIoReplyArg = (arg: SchemaCompositeArg): arg is { readonly resource: string; readonly op: string } => {
+  if (typeof arg !== "object" || arg === null || Array.isArray(arg) || !hasOwn(arg, "resource") || !hasOwn(arg, "op")) return false;
+  const rec = arg as Record<string, unknown>;
+  return typeof rec["resource"] === "string" && typeof rec["op"] === "string";
+};
+const isSchemaCarrier = (arg: SchemaCompositeArg): arg is SchemaNodeCarrier => {
+  if (typeof arg !== "object" || arg === null || Array.isArray(arg) || isIoReplyArg(arg) || !hasOwn(arg, "node")) return false;
+  return isNode((arg as Record<string, unknown>)["node"] as SchemaNode | SchemaNodeCarrier);
+};
 const isShapeRecord = (arg: SchemaCompositeArg): arg is Readonly<Record<string, SchemaNodeCarrier>> =>
   typeof arg === "object" && arg !== null && !Array.isArray(arg) && !isIoReplyArg(arg) && !isSchemaCarrier(arg);
 const isOptionalNode = (node: SchemaNode): boolean => node.kind === "optional" || (node.kind === "nullable" && isOptionalNode(node.inner));
@@ -117,7 +126,9 @@ function wrap<TOutput>(node: SchemaNode): SchemaDef<TOutput> {
 }
 
 export const createSchemaNodeCore = <TOutput>(primitive: SchemaPrimitiveKind): SchemaDef<TOutput> =>
-  PRIMITIVES.has(primitive) ? wrap<TOutput>({ kind: "primitive", primitive, meta: EMPTY_META }) : fail(`invalid primitive ${primitive}`);
+  PRIMITIVES.includes(primitive)
+    ? wrap<TOutput>({ kind: "primitive", primitive, meta: EMPTY_META })
+    : fail(`invalid primitive ${primitive}`);
 export function createSchemaCompositeCore<TOutput>(kind: string, arg: SchemaCompositeArg): SchemaDef<TOutput> {
   const build = COMPOSITES.get(kind);
   return build !== undefined ? wrap<TOutput>(build(arg)) : fail(`unknown schema kind ${kind}`);

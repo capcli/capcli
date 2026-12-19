@@ -12,6 +12,6 @@ export function recordDenialAndCheckThrash(
 ): ThrashCheckResult {
   const denialCount = recordDenialAndCountAdapter(store, permitId, target, errorCode, nowMs);
   const pausedUntil = computeThrashCooldownCore(denialCount, nowMs);
-  if (pausedUntil !== null) penalizePermitAdapter(store, permitId, denialCount, pausedUntil, nowMs);
+  if (pausedUntil !== null) penalizePermitAdapter(store, permitId, denialCount, pausedUntil);
   return buildThrashCheckResultCore(denialCount, pausedUntil);
 }

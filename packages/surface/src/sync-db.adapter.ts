@@ -1,7 +1,17 @@
 import { Database } from "bun:sqlite";
-import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
-import { createCapcliError } from "@capcli/protocol";
+import { createCapcliError, extractErrCode } from "@capcli/protocol";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
 
 const SYNC_SCHEMA_VER = 1;
@@ -17,7 +27,8 @@ const reqSqlStr = (rec: SqlRecord, key: string): string => {
 };
 const reqSqlNum = (rec: SqlRecord, key: string): number => {
   const v = rec[key];
-  if (typeof v !== "number" || !Number.isFinite(v)) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sqlite numeric column ${key}`, "engine");
+  if (typeof v !== "number" || !Number.isFinite(v))
+    throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sqlite numeric column ${key}`, "engine");
   return v;
 };
 const HMAC_KEY_CACHE_MAX = 8;
@@ -42,6 +53,33 @@ const unlinkDbFiles = (dbPath: string): void => {
       /* absent */
     }
   }
+};
+const LOCK_STALE_MS = 10_000;
+const withRebuildLock = <T>(dbPath: string, fn: () => T): T => {
+  const lockPath = `${dbPath}.rebuild.lock`;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      const fd = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
+      try {
+        return fn();
+      } finally {
+        closeSync(fd);
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          /* cleared */
+        }
+      }
+    } catch (err) {
+      if (extractErrCode(err instanceof Error ? err : null) !== "EEXIST") throw err;
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) unlinkSync(lockPath);
+      } catch {
+        /* raced */
+      }
+    }
+  }
+  throw createCapcliError("E_TXN_TIMEOUT", `timed out acquiring cache rebuild lock ${lockPath}`, "engine");
 };
 
 function readBaselineCandidates(
@@ -68,7 +106,9 @@ function readBaselineCandidates(
 }
 
 function readBaselineEntities(db: Database, scope: string, stateDigest: string): string | null {
-  const row = db.query<SqlRecord, string[]>("SELECT entities_json FROM baselines WHERE scope = ? AND state_digest = ?").get(scope, stateDigest);
+  const row = db
+    .query<SqlRecord, string[]>("SELECT entities_json FROM baselines WHERE scope = ? AND state_digest = ?")
+    .get(scope, stateDigest);
   if (row === null || row === undefined) return null;
   return reqSqlStr(asSqlRecord(row), "entities_json");
 }
@@ -114,7 +154,7 @@ function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Databa
   try {
     db = new Database(dbPath);
   } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+    if (extractErrCode(err instanceof Error ? err : null) === "ENOENT") {
       mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
       db = new Database(dbPath);
     } else {
@@ -128,8 +168,10 @@ function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Databa
     if (ver !== 0 && ver !== SYNC_SCHEMA_VER) {
       if (!allowRebuild) throw createCapcliError("E_SCHEMA_DRIFT", `sync cache schema version ${ver} != ${SYNC_SCHEMA_VER}`, "engine");
       db.close();
-      unlinkDbFiles(dbPath);
-      return openCacheDb(dbPath, ddl, false);
+      return withRebuildLock(dbPath, () => {
+        unlinkDbFiles(dbPath);
+        return openCacheDb(dbPath, ddl, false);
+      });
     }
     db.exec(ddl);
     if (ver === 0) db.exec(`PRAGMA user_version = ${SYNC_SCHEMA_VER};`);
@@ -137,8 +179,10 @@ function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Databa
   } catch (err) {
     db.close();
     if (allowRebuild && isCorruptDbErr(err instanceof Error ? err : null)) {
-      unlinkDbFiles(dbPath);
-      return openCacheDb(dbPath, ddl, false);
+      return withRebuildLock(dbPath, () => {
+        unlinkDbFiles(dbPath);
+        return openCacheDb(dbPath, ddl, false);
+      });
     }
     throw err;
   }
@@ -174,7 +218,7 @@ export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
     return readValidatedHmacKey(hmacKeyPath);
   } catch (err) {
     hmacKeyCache.delete(hmacKeyPath);
-    if (!(err instanceof Error && "code" in err && err.code === "ENOENT")) throw err;
+    if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
   }
   mkdirSync(dirname(hmacKeyPath), { recursive: true, mode: 0o700 });
   const bytes = new Uint8Array(32);
@@ -184,7 +228,7 @@ export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
     writeFileSync(hmacKeyPath, generated, { encoding: "utf8", mode: 0o600, flag: "wx" });
     return readValidatedHmacKey(hmacKeyPath);
   } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "EEXIST") return readValidatedHmacKey(hmacKeyPath);
+    if (extractErrCode(err instanceof Error ? err : null) === "EEXIST") return readValidatedHmacKey(hmacKeyPath);
     throw err;
   }
 }

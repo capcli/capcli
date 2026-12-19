@@ -9,6 +9,7 @@ import {
   type ParsedSignalTarget,
   type PrefetchBindingSpec,
   type RuntimeEnv,
+  SHA256_HEX_RE,
   type SchemaNode,
   type SignalPrecondition,
   type SimulateTurnInput,
@@ -27,10 +28,19 @@ import {
   parseTargetPrefix,
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs, deriveTurnUuid, isJcsObject, parseJcs } from "@capcli/sdk";
-import type { AdmissionContext, ClaimedPrefetchRequest, ClaimedTurnContext, EngineRegistry, RawAdmissionRows, RawTurnRows, TurnCommitPlan, TurnFaultPlan } from "./driver.types";
+import type {
+  AdmissionContext,
+  ClaimedPrefetchRequest,
+  ClaimedTurnContext,
+  EngineRegistry,
+  RawAdmissionRows,
+  RawTurnRows,
+  TurnCommitPlan,
+  TurnFaultPlan,
+} from "./driver.types";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
 import { redactSecrets } from "./privacy.core";
-import { parseRegistryJsonCore } from "./registry.core";
+import { parseEngineRegistryCore } from "./registry.core";
 import type { CellRow, JournalRow, SignalInsert, SignalRow } from "./store.types";
 
 const NON_RETRYABLE_CODES: ReadonlySet<DiagnosticCode> = new Set([
@@ -57,7 +67,7 @@ const statusOfJson = (raw: string | null): string | null => {
 };
 const messageOfTarget = (target: string): string => {
   const parsed = parseSignalTarget(target);
-  return parsed.kind === "cell" ? parsed.msgName : parsed.kind === "topic" ? parsed.topic : parsed.op;
+  return parsed.kind === "cell" ? parsed.msgName : parsed.kind === "topic" ? target : parsed.op;
 };
 const cellTypeOf = (parsed: ParsedSignalTarget): string => (parsed.kind === "cell" ? parsed.cellId : "");
 const resourceVaultRefsOf = (registry: EngineRegistry | null, target: string): readonly VaultRef[] => {
@@ -66,14 +76,14 @@ const resourceVaultRefsOf = (registry: EngineRegistry | null, target: string): r
   return registry?.resources[parsed.resourceId]?.vaultRefs ?? [];
 };
 const resolveRegistry = (registry: EngineRegistry | null, rawJson: string | null): EngineRegistry | null =>
-  registry ?? (rawJson !== null ? parseRegistryJsonCore(rawJson) : null);
+  registry ?? (rawJson !== null ? parseEngineRegistryCore(rawJson) : null);
 const decodeFence = (v: JcsValue): ViewFenceSpec | undefined => {
   if (!isJcsObject(v)) return undefined;
   const viewId = v["view_id"];
   const params = v["params"];
   const sha = v["expected_result_sha256"];
   const win = v["window"];
-  if (typeof viewId !== "string" || viewId.length === 0 || !isJcsObject(params) || typeof sha !== "string" || !/^[0-9a-f]{64}$/.test(sha)) {
+  if (typeof viewId !== "string" || viewId.length === 0 || !isJcsObject(params) || typeof sha !== "string" || !SHA256_HEX_RE.test(sha)) {
     return undefined;
   }
   let window: ViewFenceWindow | undefined;
@@ -202,6 +212,7 @@ export function buildClaimedTurnContextCore(
   const parsed = parseSignalTarget(signal.target);
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cellId] : undefined;
   const subCell = parsed.kind === "topic" && signal.target_cell !== null ? reg?.cells[signal.target_cell] : undefined;
+  const activeCell = parsed.kind === "topic" ? subCell : cell;
   const msgSpec = parsed.kind === "cell" ? cell?.messages[parsed.msgName] : undefined;
   const subSpec = parsed.kind === "topic" ? subCell?.subscribes[signal.target] : undefined;
   const mode = cellModeOf(cell?.concurrency);
@@ -229,7 +240,7 @@ export function buildClaimedTurnContextCore(
   }
   const prefetchDefs: ClaimedPrefetchRequest[] = [];
   const bindings: readonly (readonly [string, PrefetchBindingSpec])[] = [
-    ...Object.entries(cell?.prefetch ?? {}),
+    ...Object.entries(activeCell?.prefetch ?? {}),
     ...(msgSpec !== undefined ? Object.entries(msgSpec.prefetch) : []),
   ];
   for (const [slot, spec] of bindings) {
@@ -238,14 +249,19 @@ export function buildClaimedTurnContextCore(
   }
   return {
     cellMode: mode,
-    partitionKey: parsed.kind === "cell" ? (parsed.partitionKey ?? (mode === "singleton" ? "_singleton" : "")) : "",
-    requiredRights: cell?.requiredRights ?? [],
+    partitionKey:
+      parsed.kind === "cell"
+        ? (parsed.partitionKey ?? (mode === "singleton" ? "_singleton" : ""))
+        : mode === "singleton"
+          ? "_singleton"
+          : "",
+    requiredRights: activeCell?.requiredRights ?? [],
     requireClean: msgSpec?.requireClean ?? subSpec?.requireClean ?? false,
     inboundRequireRight: msgSpec?.requireRight,
     cellTaint: raw.cell?.taint ?? "clean",
     cellLastTs: raw.cell?.last_ts ?? 0,
     preStateJson,
-    stateSchema: cell?.stateSchema ?? null,
+    stateSchema: activeCell?.stateSchema ?? null,
     inputSchema: msgSpec?.schema ?? subSpec?.schema ?? null,
     outboundSchemas,
     ioRequestSchemas,
@@ -259,7 +275,7 @@ export function buildClaimedTurnContextCore(
     rootRevoked: raw.rootPermit !== null && raw.rootPermit.revoked_at !== null,
     rootBudget: raw.rootPermit !== null ? raw.rootPermit.turn_budget : (raw.permit?.turn_budget ?? 0),
     corrTurnCount: raw.corrTurnCount,
-    turnBudgetCeiling: cell?.turnBudgetCeiling ?? null,
+    turnBudgetCeiling: activeCell?.turnBudgetCeiling ?? null,
     maxAttempts: limits.max_attempts,
     wireBytesCeiling: limits.max_call_egress_bytes,
     fence: pre?.view_fence ?? null,
@@ -278,6 +294,14 @@ export function buildClaimedTurnContextCore(
 
 export const computeWorkerBatchSizeCore = (maxWorkers: number): number => Math.max(1, Math.min(64, Math.trunc(maxWorkers)));
 
+const parsePayloadRef = (ref: string): JcsValue => {
+  try {
+    return parseJcs(ref);
+  } catch {
+    return ref;
+  }
+};
+
 export function buildTurnInputCore(
   signal: SignalRow,
   nowMs: number,
@@ -287,7 +311,7 @@ export function buildTurnInputCore(
   return {
     state: ctx.preStateJson !== null ? parseJcs(ctx.preStateJson) : null,
     message: messageOfTarget(signal.target),
-    payload: parseJcs(signal.payload_ref),
+    payload: parsePayloadRef(signal.payload_ref),
     prefetched_views: prefetchedViews,
     ctx: {
       ts: nowMs,
@@ -405,6 +429,7 @@ export function planTurnCommitCore(
   durationMs: number,
 ): TurnCommitPlan {
   const parsed = parseSignalTarget(signal.target);
+  const activeCellType = signal.target_cell ?? cellTypeOf(parsed);
   const turn_id = deriveTurnUuid(signal.permit_id, signal.id, signal.attempts);
   const failEffect = output.effects.find((e) => e.kind === "Fail");
   const baseJournal = {
@@ -412,7 +437,7 @@ export function planTurnCommitCore(
     signal_id: signal.id,
     corr_id: signal.corr_id,
     target: signal.target,
-    cell_type: cellTypeOf(parsed),
+    cell_type: activeCellType,
     partition_key: ctx.partitionKey,
     scope_key: signal.scope_key,
     permit_id: signal.permit_id,
@@ -445,9 +470,9 @@ export function planTurnCommitCore(
   const redactedMutateState =
     rawMutateState !== null && ctx.stateSchema !== null ? redactSecrets(rawMutateState, ctx.stateSchema) : rawMutateState;
   const cellWrite =
-    mutate !== undefined && parsed.kind === "cell"
+    mutate !== undefined && activeCellType.length > 0
       ? {
-          cellType: parsed.cellId,
+          cellType: activeCellType,
           scopeKey: signal.scope_key,
           partitionKey: ctx.partitionKey,
           mode: mutate.mode,
@@ -477,7 +502,7 @@ export function planTurnCommitCore(
         causation_id: signal.id,
         cancel_key: e.cancel_key ?? null,
         deliver_at: e.deliver_at ?? nowMs,
-        idempotency_key: deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:${sIdx}`, 0),
+        idempotency_key: e.dedup_key ?? deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:${sIdx}`, 0),
         priority: signal.priority,
         schema_ver: ctx.cellSchemaVers[cid] ?? 1,
         precondition_json: e.precondition !== undefined ? canonicalizeJcs(assertStrictJcs(e.precondition)) : null,
@@ -500,7 +525,7 @@ export function planTurnCommitCore(
         causation_id: signal.id,
         cancel_key: e.cancel_key ?? null,
         deliver_at: e.deliver_at ?? nowMs,
-        idempotency_key: deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:0`, 0),
+        idempotency_key: e.dedup_key ?? deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:0`, 0),
         priority: signal.priority,
         schema_ver: p.kind === "cell" ? (ctx.cellSchemaVers[p.cellId] ?? signal.schema_ver) : signal.schema_ver,
         precondition_json: e.precondition !== undefined ? canonicalizeJcs(assertStrictJcs(e.precondition)) : null,
@@ -556,6 +581,7 @@ export function planTurnFaultCore(
   nowMs: number,
   durationMs: number,
   maxAttempts: number,
+  budgetDebited: boolean,
 ): TurnFaultPlan {
   const isLeak = errorCode === DIAGNOSTIC_CODE_SECRET_LEAK;
   const isEngine = culprit === "engine";
@@ -570,17 +596,14 @@ export function planTurnFaultCore(
     cellType = "";
     pk = "";
   }
-  const refundBudgetPermitIds = isEngine
-    ? [...new Set([signal.permit_id, ...(signal.root_id !== signal.permit_id ? [signal.root_id] : [])])]
-    : [];
+  const refundBudgetPermitIds =
+    isEngine && budgetDebited ? [...new Set([signal.permit_id, ...(signal.root_id !== signal.permit_id ? [signal.root_id] : [])])] : [];
   return {
     signalId: signal.id,
     nextSignalStatus: terminal ? "dlq" : "queued",
     nextDeliverAt: terminal ? nowMs : nowMs + Math.min(60_000, 500 * 2 ** Math.max(0, signal.attempts - 1)),
     quarantineCell:
-      !isEngine && terminal && cellType.length > 0 && pk.length > 0
-        ? { cellType, scopeKey: signal.scope_key, partitionKey: pk }
-        : null,
+      !isEngine && terminal && cellType.length > 0 && pk.length > 0 ? { cellType, scopeKey: signal.scope_key, partitionKey: pk } : null,
     revokePermitId: isLeak ? signal.permit_id : null,
     refundBudgetPermitIds,
     pauseEngineDispatch: isEngine || isLeak,
@@ -725,8 +748,9 @@ export function buildDryRunTurnContextCore(
   raw: RawTurnRows,
   preStateOverride: JcsValue | null | undefined,
   limits: { readonly max_attempts: number; readonly max_call_egress_bytes: number },
+  resolveViewDef: (viewId: string) => ViewDefinition | null = () => null,
 ): ClaimedTurnContext {
-  const base = buildClaimedTurnContextCore(signal, registry, raw, limits);
+  const base = buildClaimedTurnContextCore(signal, registry, raw, limits, resolveViewDef);
   if (preStateOverride === undefined) return base;
   const preStateJson = preStateOverride === null ? null : canonicalizeJcs(preStateOverride);
   return { ...base, preStateJson, preStateStatus: statusOfJson(preStateJson) };

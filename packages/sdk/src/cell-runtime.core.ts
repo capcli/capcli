@@ -9,6 +9,7 @@ import {
   type Effect,
   type JcsObject,
   type JcsValue,
+  TAINT_VALUES,
   type Taint,
   type TurnContextWire,
   type TurnInputEnvelope,
@@ -16,18 +17,21 @@ import {
   type ViewFenceSpec,
   type ViewFenceWindow,
   createCapcliError,
+  isPlainObject,
+  optStr,
   parseSignalTarget,
+  reqNum,
+  reqStr,
+  reqStrArr,
 } from "@capcli/protocol";
 import type { SignalPrecondition } from "@capcli/protocol";
 import type { TurnViewData } from "@capcli/protocol";
 import { flattenEffects } from "./effects.core.js";
 import { deriveTurnUuidCore } from "./hmac.core.js";
-import { assertStrictJcsCore, isJcsObjectValueCore } from "./jcs.core.js";
+import { assertStrictJcsCore } from "./jcs.core.js";
 import { assertNonEmptyCore, assertSafeEntityIdCore } from "./schema.core.js";
 
-export type HandlerFnT = (input: never) => unknown;
-
-type HandlerFn = HandlerFnT;
+export type HandlerFnT = (input: never) => object | JcsValue | undefined;
 
 export const fail = (msg: string): never => {
   throw createCapcliError("E_CONTRACT_VIOLATION", msg);
@@ -36,38 +40,22 @@ export const fail = (msg: string): never => {
 export const once = <T>(curr: T | undefined, label: string, next: T): T =>
   curr === undefined ? next : fail(`${label} already configured`);
 
-const TAINT_SET = new Set<string>(["clean", "untrusted"]);
+const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" && TAINT_VALUES.some((t) => t === v);
 
-export const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" && TAINT_SET.has(v);
-
-export const reqObj = (v: JcsValue | undefined, label: string): JcsObject =>
-  isJcsObjectValueCore(v) ? v : fail(`${label} must be object`);
-
-export const reqStr = (rec: JcsObject, k: string, label: string): string =>
-  typeof rec[k] === "string" ? rec[k] : fail(`${label}.${k} must be string`);
-
-export const reqNum = (rec: JcsObject, k: string, label: string): number =>
-  typeof rec[k] === "number" && Number.isFinite(rec[k]) ? rec[k] : fail(`${label}.${k} must be finite number`);
-
-export const optStr = (rec: JcsObject, k: string, label: string): string | undefined =>
-  rec[k] === undefined ? undefined : reqStr(rec, k, label);
-
-export const optStrArr = (rec: JcsObject, k: string, label: string): readonly string[] | undefined => {
-  const v = rec[k];
-  if (v === undefined) return undefined;
-  return Array.isArray(v) && v.every((x): x is string => typeof x === "string") ? v : fail(`${label}.${k} must be string[]`);
-};
+export const reqObj = (v: JcsValue | undefined, label: string): JcsObject => (isPlainObject(v) ? v : fail(`${label} must be plain object`));
 
 export const reqArrObj = (v: JcsValue | undefined, label: string): readonly JcsObject[] =>
   Array.isArray(v) ? v.map((item) => reqObj(item, `${label}[]`)) : fail(`${label} must be array`);
 
+const optStrArr = (rec: JcsObject, k: string): readonly string[] | undefined => (rec[k] === undefined ? undefined : reqStrArr(rec, k));
+
 const parseWindow = (raw: JcsValue | undefined, label: string): ViewFenceWindow | undefined => {
   if (raw === undefined) return undefined;
   const w = reqObj(raw, label);
-  const key_cell = optStr(w, "key_cell", label);
-  const after_key = optStr(w, "after_key", label);
-  const cut_key = optStr(w, "cut_key", label);
-  const fields = optStrArr(w, "fields", label);
+  const key_cell = optStr(w, "key_cell");
+  const after_key = optStr(w, "after_key");
+  const cut_key = optStr(w, "cut_key");
+  const fields = optStrArr(w, "fields");
   return Object.freeze({
     ...(key_cell !== undefined ? { key_cell } : {}),
     ...(after_key !== undefined ? { after_key } : {}),
@@ -101,14 +89,14 @@ const parseTurnContext = (raw: JcsValue | undefined): TurnContextWire => {
   const taint = c["taint"];
   if (!isTaint(taint)) return fail("ctx.taint must be clean or untrusted");
   return {
-    ts: reqNum(c, "ts", "ctx"),
-    scope_key: reqStr(c, "scope_key", "ctx"),
+    ts: reqNum(c, "ts"),
+    scope_key: reqStr(c, "scope_key"),
     taint,
-    corr_id: reqStr(c, "corr_id", "ctx"),
-    epoch: reqNum(c, "epoch", "ctx"),
-    partition_key: reqStr(c, "partition_key", "ctx"),
-    permit_id: reqStr(c, "permit_id", "ctx"),
-    signal_id: reqStr(c, "signal_id", "ctx"),
+    corr_id: reqStr(c, "corr_id"),
+    epoch: reqNum(c, "epoch"),
+    partition_key: reqStr(c, "partition_key"),
+    permit_id: reqStr(c, "permit_id"),
+    signal_id: reqStr(c, "signal_id"),
   };
 };
 
@@ -123,8 +111,8 @@ export const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
         slot,
         {
           items: reqArrObj(entry["items"], `prefetched_views.${slot}.items`),
-          result_sha256: reqStr(entry, "result_sha256", slot),
-          view_id: reqStr(entry, "view_id", slot),
+          result_sha256: reqStr(entry, "result_sha256"),
+          view_id: reqStr(entry, "view_id"),
           params: reqObj(entry["params"], `${slot}.params`),
           ...(window !== undefined ? { window } : {}),
         },
@@ -133,7 +121,7 @@ export const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
   );
   return {
     state: obj["state"] ?? null,
-    message: reqStr(obj, "message", "turn input"),
+    message: reqStr(obj, "message"),
     payload: obj["payload"] ?? null,
     prefetched_views,
     ctx: parseTurnContext(obj["ctx"]),
@@ -141,7 +129,7 @@ export const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
 };
 
 export const buildHandle =
-  (manifest: CellManifest, dispatchMap: ReadonlyMap<string, HandlerFn>, sha256: (data: string) => string) =>
+  (manifest: CellManifest, dispatchMap: ReadonlyMap<string, HandlerFnT>, sha256: (data: string) => string) =>
   (input: TurnInputEnvelope): TurnOutputEnvelope => {
     const fn = dispatchMap.get(input.message);
     if (fn === undefined) return fail(`unknown message ${input.message} on ${manifest.id}`);

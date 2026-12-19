@@ -1,14 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import { createCapcliError } from "@capcli/protocol";
-import {
-  classifyErrorInstanceCore,
-  mapTransportFailureCore,
-  mapViewSigCodeCore,
-} from "../src/error-map.core.js";
-import { pickJsonFieldCore } from "../src/jcs-payload.core.js";
-import { renderSkillMdCore, checkSkillDriftCore } from "../src/skill.core.js";
-import { decodeTransportInputCore, enforceHeadlessBudgetCore, resolveStateDirCore } from "../src/sync-options.core.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import { CLI_FLAG_SPECS, DYFFR_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
+import { isFatalMirrorFailure } from "../src/daemon-loop.wire.js";
+import { classifyErrorInstanceCore, mapTransportFailureCore, mapViewSigCodeCore } from "../src/error-map.core.js";
+import { pickJsonFieldCore } from "../src/jcs-payload.core.js";
+import { checkSkillDriftCore, renderSkillMdCore } from "../src/skill.core.js";
+import { openSyncCacheDb } from "../src/sync-cache.wire.js";
+import {
+  buildSyncDbConfigCore,
+  decodeTransportInputCore,
+  enforceHeadlessBudgetCore,
+  hasRequestedOutFileCore,
+  resolveStateDirCore,
+} from "../src/sync-options.core.js";
 
 describe("pickJsonFieldCore distinguishes missing key from literal null", () => {
   test("literal null resolves and is returned as null", () => {
@@ -113,5 +120,34 @@ describe("skill.md and CLI flags stay aligned", () => {
     const md = renderSkillMdCore(null);
     expect(checkSkillDriftCore(md, md)).toEqual([]);
     expect(checkSkillDriftCore("stale content", md).length).toBeGreaterThan(0);
+  });
+
+  test("sync cache putState/getBaseline round-trips entity array intact", () => {
+    const dir = mkdtempSync(join(tmpdir(), "capcli-sync-rt-"));
+    const db = openSyncCacheDb(buildSyncDbConfigCore(dir));
+    try {
+      db.putState(
+        { scope: "sc1", command: "inbox", canonical_filters: {}, authz_identity: "human:*", schema_hash: "h1" },
+        { scope: "sc1", stateDigest: "st1", cas: "1", entities: [{ id: "row1" }], readEpoch: 1, bundleSha: "b1" },
+      );
+      expect(db.getBaseline("sc1", "st1")?.entities).toEqual([{ id: "row1" }]);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("hasRequestedOutFileCore honors TRANSPORT_HEADERS.OUT", () => {
+    expect(
+      hasRequestedOutFileCore({ command: "query", args: {}, headers: { [TRANSPORT_HEADERS.OUT]: "out.json" }, traceId: "t", sync: {} }),
+    ).toBe(true);
+    expect(hasRequestedOutFileCore({ command: "query", args: {}, headers: {}, traceId: "t", sync: {} })).toBe(false);
+  });
+
+  test("isFatalMirrorFailure ignores transient engine timeouts", () => {
+    const timeoutErr = createCapcliError("E_TXN_TIMEOUT", "busy", "engine");
+    expect(isFatalMirrorFailure({ kind: "capcli", diagnostic: timeoutErr.diagnostic, exitCode: timeoutErr.exitCode })).toBe(false);
+    const fencedErr = createCapcliError("E_MIRROR_FENCED", "fenced", "engine");
+    expect(isFatalMirrorFailure({ kind: "capcli", diagnostic: fencedErr.diagnostic, exitCode: fencedErr.exitCode })).toBe(true);
   });
 });

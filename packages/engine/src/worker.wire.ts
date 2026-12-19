@@ -5,22 +5,16 @@ import {
   type TurnOutputEnvelope,
   type UpcastInputEnvelope,
   type UpcastOutputEnvelope,
-  createCapcliError,
+  assertEntityId,
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
-import { utf8ByteLengthAdapter } from "./runtime.adapter";
 import { assertNoVaultLeakCore } from "./privacy.core";
+import { utf8ByteLengthAdapter } from "./runtime.adapter";
 import { spawnBunWorkerAdapter, spawnBunWorkerSyncAdapter } from "./worker.adapter";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core";
 
-const SAFE_CELL_ID = /^[a-zA-Z0-9._-]+$/;
-
-/** Canonical compiled worker JS path inside a bundle directory. */
 export function cellWorkerPath(bundleDir: string, cellId: string): string {
-  if (!SAFE_CELL_ID.test(cellId) || cellId === "." || cellId === "..") {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid cell id ${cellId}`, "engine");
-  }
-  return `${bundleDir}/cells/${cellId}.js`;
+  return `${bundleDir}/cells/${assertEntityId(cellId, "cell id")}.js`;
 }
 
 function encodeTurnWorkerInput(input: TurnInputEnvelope, maxEgressBytes: number, vaultLiterals: readonly string[]): string {

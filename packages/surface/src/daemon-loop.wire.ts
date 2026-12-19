@@ -7,16 +7,15 @@ import {
   runLifecycleSweep,
   shipWalChunks,
 } from "@capcli/engine";
-import { FROZEN_LIMITS, type EngineStoreHandle, type MirrorLease, type ResourceSpec } from "@capcli/protocol";
-import { classifyErrorInstanceCore } from "./dyffr.core";
+import { type EngineStoreHandle, FROZEN_LIMITS, type MirrorLease, type ResourceSpec } from "@capcli/protocol";
+import { type MirrorLock, type WebhookEntry, loadDaemonRuntime } from "./daemon-boot.wire";
+import { classifyErrorInstanceCore } from "./error-map.core";
 import { startDispatchIntervalAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
-import { loadDaemonRuntime, type MirrorLock, type WebhookEntry } from "./daemon-boot.wire";
 import type { CaughtFailure, DaemonStartOptions } from "./surface.types";
 
-/** Single fatal-shutdown predicate shared by the tick error path and daemon shutdown. */
 export function isFatalMirrorFailure(failure: CaughtFailure | undefined): boolean {
   if (failure === undefined || failure.kind !== "capcli") return false;
-  return failure.diagnostic.code === "E_MIRROR_FENCED" || failure.diagnostic.code === "E_MIRROR_IO" || failure.diagnostic.culprit === "engine";
+  return failure.diagnostic.code === "E_MIRROR_FENCED" || failure.diagnostic.code === "E_MIRROR_IO";
 }
 
 export function startDaemonLoop(
@@ -38,10 +37,6 @@ export function startDaemonLoop(
   let lastHeartbeat = 0;
   let lastSweep = 0;
   const rt = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
-  const activeMirror = () =>
-    opts.mirrorUri !== undefined && mirrorState.lease !== undefined
-      ? { config: { uri: opts.mirrorUri }, lease: mirrorState.lease }
-      : undefined;
   const stopTimer = startDispatchIntervalAdapter(
     async (now) => {
       const tick = (async () => {
@@ -52,14 +47,9 @@ export function startDaemonLoop(
           rt.bundleSha = reloaded.activeBundleSha;
           rt.resources = reloaded.resources;
         }
-        // Dispatch and IO outbox run OUTSIDE the mirror lock: the 100ms cadence must never
-        // queue behind S3 uploads, checkpoints or 15s HTTP outbox calls.
         const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
-        const disp = await runDispatchTick(activeStore, bundleDir, now, undefined, activeMirror());
-        if (disp.mirror !== undefined) mirrorState.lease = disp.mirror;
-        const ioTick = await runIoOutboxTick(activeStore, rt.resources, activeMirror(), now);
-        if (ioTick.mirror !== undefined) mirrorState.lease = ioTick.mirror;
-        // Only mirror maintenance (WAL shipping, checkpoint, heartbeat) takes the mirror lock.
+        await runDispatchTick(activeStore, bundleDir, now);
+        await runIoOutboxTick(activeStore, rt.resources, undefined, now);
         const mirrorUri = opts.mirrorUri;
         if (mirrorUri !== undefined && mirrorState.lease !== undefined) {
           await withMirrorLock(async () => {
@@ -75,9 +65,12 @@ export function startDaemonLoop(
             mirrorState.lease = lease;
           });
         }
-        // GC sweeps run outside the mirror lock on their own cadence.
         if (now - lastSweep >= 60_000) {
-          await runLifecycleSweep(activeStore, now, journalArchiveDir, activeMirror());
+          const sweepMirror =
+            mirrorUri !== undefined && mirrorState.lease !== undefined
+              ? { config: { uri: mirrorUri }, lease: mirrorState.lease }
+              : undefined;
+          await runLifecycleSweep(activeStore, now, journalArchiveDir, sweepMirror);
           lastSweep = now;
         }
       })();

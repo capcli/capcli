@@ -22,11 +22,11 @@ import {
   evaluateDryRunWouldDenyCore,
   resolveDryRunMessageMetaCore,
 } from "./dispatch.core";
-import { executeTurnPrefetches, resolveFenceViewSha, validateTurnOutputEffects } from "./dispatch.wire";
+import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle, validateTurnOutputEffects } from "./dispatch.wire";
+import type { EngineRegistry } from "./driver.types";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
 import { nowMsAdapter } from "./runtime.adapter";
-import type { EngineRegistry } from "./driver.types";
 import { withEngineDb } from "./sqlite-pool.adapter";
 import { readAdmissionRowsInTxn, readTurnRowsAdapter } from "./sqlite-signals.adapter";
 import { deriveStateDirFromDbPathCore } from "./store.core";
@@ -42,9 +42,7 @@ const cellPartsOf = (
   if (parsed.kind !== "cell") return { cellId: "", partitionKey: "" };
   const cell = registry?.cells[parsed.cellId];
   const partitionKey =
-    parsed.partitionKey ??
-    (cell !== undefined ? resolveCellPartitionKey(cell.concurrency, payload) : undefined) ??
-    (cell?.concurrency.mode === "singleton" ? "_singleton" : "");
+    cell !== undefined ? resolveCellPartitionKey(cell.concurrency, payload, parsed.partitionKey) : (parsed.partitionKey ?? "");
   return { cellId: parsed.cellId, partitionKey };
 };
 
@@ -97,12 +95,17 @@ export async function simulateTurn(
   const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cellSchemaVer, now);
   const parsedTarget = parseSignalTarget(syntheticSig.target);
   const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
-  const rawAdm = withEngineDb(store, "ro", (db) =>
-    readAdmissionRowsInTxn(db, cellId, partitionKey, input.scopeKey, input.permitId),
-  );
+  const rawAdm = withEngineDb(store, "ro", (db) => readAdmissionRowsInTxn(db, cellId, partitionKey, input.scopeKey, input.permitId));
   const adm = buildAdmissionContextCore(readInstanceConfig(store).env, syntheticSig.target, input.payload, registry, rawAdm);
   const rawTurn = readTurnRowsAdapter(store, syntheticSig);
-  const turnCtx = buildDryRunTurnContextCore(syntheticSig, registry, rawTurn, input.preStateOverride, limits);
+  const turnCtx = buildDryRunTurnContextCore(
+    syntheticSig,
+    registry,
+    rawTurn,
+    input.preStateOverride,
+    limits,
+    resolveViewDefFromBundle(bundleDir, registry),
+  );
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
   const workerFile = cellWorkerPath(bundleDir, cellId);
   const upcasted = await upcastFixtureInput(

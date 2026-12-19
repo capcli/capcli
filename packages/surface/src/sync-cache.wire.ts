@@ -1,6 +1,5 @@
 import { type DiagnosticCode, type RegistryViewEntry, type ViewFenceSpec, createCapcliError, stripUndefined } from "@capcli/protocol";
-import { parseSyncTokenAdapter } from "./sync-token.core";
-import { canonicalizeJcs, hmacSha256Hex, isJcsObject, parseJcs, sha256Hex } from "@capcli/sdk";
+import { assertStrictJcs, canonicalizeJcs, hmacSha256Hex, isJcsObject, parseJcs, sha256Hex } from "@capcli/sdk";
 import { type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec, projectSync } from "@dyffr/codec";
 import {
   type CompiledEntityPolicy,
@@ -14,9 +13,7 @@ import {
   ViewSigError,
 } from "@dyffr/contracts";
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
-import { assertScopeCompatible, assertVisible, createFieldsRegistry, decodeFieldsTag } from "@dyffr/viewsig";
-import { mapViewSigCodeCore } from "./dyffr.core";
-import { toJcsObjectCore } from "./jcs-payload.core";
+import { assertScopeCompatible, assertVisible, createFieldsRegistry, decodeFieldsTag, parseToken } from "@dyffr/viewsig";
 import type {
   CachedBaselineRecord,
   EmitPreFlightResult,
@@ -27,6 +24,7 @@ import type {
   SyncScopeMeta,
   SyncSnapshotPayload,
 } from "./dyffr.types";
+import { mapViewSigCodeCore } from "./error-map.core";
 import { readEnvVarAdapter } from "./runtime.adapter";
 import {
   buildAuthzIdentityCore,
@@ -63,7 +61,13 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
     getScopeMeta: (scopeOrPrefix: string): ScopeMetadata | null =>
       parseScopeMetadataCore(resolveScopeMetaPrefixHitCore(raw.findScopeMetaCandidates(scopeOrPrefix), scopeOrPrefix)),
     putState: (meta: ScopeMetadata, record: CachedBaselineRecord): void =>
-      raw.putState(meta.scope, canonicalizeJcs(stripUndefined(meta)), record, canonicalizeJcs(toJcsObjectCore(record.entities)), config.maxBaselinesPerScope),
+      raw.putState(
+        meta.scope,
+        canonicalizeJcs(stripUndefined(meta)),
+        record,
+        canonicalizeJcs(assertStrictJcs(record.entities)),
+        config.maxBaselinesPerScope,
+      ),
     close: () => raw.close(),
   };
 }
@@ -188,7 +192,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     fields: mergeFenceFieldsCore(input.view.fields, entry.fence_cols),
     fieldsRegistry: registry,
   };
-  const since = input.sinceToken !== undefined ? parseSyncTokenAdapter(input.sinceToken) : null;
+  const since = input.sinceToken !== undefined ? parseToken(input.sinceToken) : null;
   await checkSinceScope(
     since,
     meta.scope,
@@ -386,5 +390,5 @@ export async function checkEmitIfState(
 }
 
 export function parseSyncToken(rawToken: string): ParsedToken | null {
-  return parseSyncTokenAdapter(rawToken);
+  return parseToken(rawToken);
 }

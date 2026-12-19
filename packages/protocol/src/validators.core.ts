@@ -8,7 +8,9 @@ import type { JcsObject, JcsValue } from "./wire.types.js";
 export const ENTITY_ID_RE: RegExp = /^[A-Za-z0-9_-]{1,64}$/;
 export const FIELD_PATH_RE: RegExp = /^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*$/;
 export const SHA256_HEX_RE: RegExp = /^[0-9a-f]{64}$/;
+export const SNAPSHOT_ID_RE: RegExp = /^snap_[0-9]+_[0-9a-f]{8}$/;
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-char filter
 const CTRL_RE = /[\x00-\x1f\x7f]/;
 const CRLF_RE = /[\r\n\0]/;
 
@@ -61,9 +63,14 @@ export function assertSha256Hex(digest: string, culprit: "engine" | "cell" | "ca
 }
 
 export function assertBundleSha64(digest: string, culprit: "engine" | "cell" | "caller" = "caller"): string {
-  if (!SHA256_HEX_RE.test(digest) || digest.length !== 64)
+  if (!SHA256_HEX_RE.test(digest))
     throw createCapcliError("E_CONTRACT_VIOLATION", "bundle sha256 must be the full 64-char lowercase hex digest", culprit);
   return digest;
+}
+
+export function assertSnapshotId(value: string): string {
+  if (!SNAPSHOT_ID_RE.test(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe snapshot id ${value}`, "engine");
+  return value;
 }
 
 export function assertSafeRelativePath(rawPath: string): string {
@@ -107,21 +114,21 @@ function webhookVaultRefs(resource: ResourceSpec): readonly VaultRef[] {
 
 export function validateResourceSpecCore(resource: ResourceSpec): void {
   assertEntityId(resource.id, "resource id");
-  if (!isEndpointRef(resource.http.baseUrlRef)) return failResource(`invalid baseUrlRef ${JSON.stringify(resource.http.baseUrlRef)}`);
-  if (!AUTH_TYPES.includes(resource.http.auth.type)) return failResource(`invalid auth type ${resource.http.auth.type}`);
+  if (!isEndpointRef(resource.http.baseUrlRef)) failResource(`invalid baseUrlRef ${JSON.stringify(resource.http.baseUrlRef)}`);
+  if (!AUTH_TYPES.includes(resource.http.auth.type)) failResource(`invalid auth type ${resource.http.auth.type}`);
   assertVaultRef(resource.http.auth.vaultRef);
   if (!Number.isSafeInteger(resource.http.rateLimit.callsPerMin) || resource.http.rateLimit.callsPerMin < 1)
-    return failResource("rateLimit.callsPerMin must be a positive integer");
+    failResource("rateLimit.callsPerMin must be a positive integer");
   if (!Number.isSafeInteger(resource.http.rateLimit.callsPerMonth) || resource.http.rateLimit.callsPerMonth < 1)
-    return failResource("rateLimit.callsPerMonth must be a positive integer");
+    failResource("rateLimit.callsPerMonth must be a positive integer");
 
   const opEntries = Object.entries(resource.operations);
-  if (opEntries.length === 0) return failResource(`resource ${resource.id} requires at least one operation`);
+  if (opEntries.length === 0) failResource(`resource ${resource.id} requires at least one operation`);
   if (opEntries.length > FROZEN_LIMITS.MAX_OPENAPI_OPS)
-    return failResource(`resource ${resource.id} exceeds ${FROZEN_LIMITS.MAX_OPENAPI_OPS} operations`);
+    failResource(`resource ${resource.id} exceeds ${FROZEN_LIMITS.MAX_OPENAPI_OPS} operations`);
   for (const [name, op] of opEntries) {
     assertEntityId(name, "operation name");
-    if (!HTTP_METHODS.includes(op.method)) return failResource(`invalid http method ${op.method} on ${name}`);
+    if (!HTTP_METHODS.includes(op.method)) failResource(`invalid http method ${op.method} on ${name}`);
     if (
       !op.path.startsWith("/") ||
       op.path.includes("..") ||
@@ -130,48 +137,46 @@ export function validateResourceSpecCore(resource: ResourceSpec): void {
       CRLF_RE.test(op.path) ||
       CTRL_RE.test(op.path)
     ) {
-      return failResource(`invalid path ${JSON.stringify(op.path)} on ${name}`);
+      failResource(`invalid path ${JSON.stringify(op.path)} on ${name}`);
     }
     if (op.idempotencyHeader !== undefined) assertHeaderName(op.idempotencyHeader, `${name}.idempotencyHeader`);
     if (op.delivery === "idempotent" && (op.method === "POST" || op.method === "PATCH") && op.idempotencyHeader === undefined)
-      return failResource(`idempotent ${op.method} ${name} requires idempotencyHeader`);
+      failResource(`idempotent ${op.method} ${name} requires idempotencyHeader`);
   }
 
   if (resource.openapi_lock !== undefined) {
     const lock = resource.openapi_lock;
     assertSha256Hex(lock.specSha256);
-    if (!Array.isArray(lock.ops) || lock.ops.length === 0) return failResource("openapi_lock ops must be non-empty");
+    if (!Array.isArray(lock.ops) || lock.ops.length === 0) failResource("openapi_lock ops must be non-empty");
     for (const op of lock.ops) {
       assertEntityId(op, "openapi_lock op");
-      if (!hasOwn(resource.operations, op)) return failResource(`openapi_lock op ${op} missing from operations`);
+      if (!hasOwn(resource.operations, op)) failResource(`openapi_lock op ${op} missing from operations`);
     }
   }
 
   if (resource.webhook !== undefined) {
     const webhook = resource.webhook;
     assertHeaderName(webhook.signatureHeader, "webhook.signatureHeader");
-    if (!WEBHOOK_SCHEMES.includes(webhook.scheme)) return failResource(`invalid webhook scheme ${webhook.scheme}`);
-    if (!Number.isFinite(webhook.toleranceSeconds) || webhook.toleranceSeconds <= 0)
-      return failResource("webhook.toleranceSeconds must be > 0");
+    if (!WEBHOOK_SCHEMES.includes(webhook.scheme)) failResource(`invalid webhook scheme ${webhook.scheme}`);
+    if (!Number.isFinite(webhook.toleranceSeconds) || webhook.toleranceSeconds <= 0) failResource("webhook.toleranceSeconds must be > 0");
     if ((webhook.scopeKey !== undefined) === (webhook.scopeKeyFrom !== undefined))
-      return failResource("webhook requires exactly one of scopeKey or scopeKeyFrom");
+      failResource("webhook requires exactly one of scopeKey or scopeKeyFrom");
     if (webhook.scopeKey !== undefined) {
-      if (webhook.scopeKey.length === 0) return failResource("webhook.scopeKey must be non-empty");
-      if (webhook.scopeKey === "*") return failResource("webhook.scopeKey cannot be wildcard");
+      if (webhook.scopeKey.length === 0) failResource("webhook.scopeKey must be non-empty");
+      if (webhook.scopeKey === "*") failResource("webhook.scopeKey cannot be wildcard");
     }
-    if (webhook.scopeKeyFrom !== undefined && webhook.scopeKeyFrom.length === 0)
-      return failResource("webhook.scopeKeyFrom must be non-empty");
+    if (webhook.scopeKeyFrom !== undefined && webhook.scopeKeyFrom.length === 0) failResource("webhook.scopeKeyFrom must be non-empty");
     if (webhook.partitionKeyFrom !== undefined && webhook.partitionKeyFrom.length === 0)
-      return failResource("webhook.partitionKeyFrom must be non-empty");
+      failResource("webhook.partitionKeyFrom must be non-empty");
     if (webhook.payloadMap !== undefined) {
       for (const [key, value] of Object.entries(webhook.payloadMap)) {
-        if (key.length === 0 || value.length === 0) return failResource("webhook.payloadMap entries must be non-empty");
+        if (key.length === 0 || value.length === 0) failResource("webhook.payloadMap entries must be non-empty");
       }
     }
   }
 
   const declared = new Set<string>(resource.vault_refs);
   for (const ref of [resource.http.auth.vaultRef, ...webhookVaultRefs(resource)]) {
-    if (!declared.has(ref)) return failResource(`vault_ref ${ref} missing from declared vault_refs`);
+    if (!declared.has(ref)) failResource(`vault_ref ${ref} missing from declared vault_refs`);
   }
 }

@@ -103,6 +103,7 @@ export {
   assertFieldPath,
   assertSafeRelativePath,
   assertSha256Hex,
+  assertSnapshotId,
   cmpLex,
   extractErrCode,
   hasOwn,
@@ -112,6 +113,7 @@ export {
   ENTITY_ID_RE,
   FIELD_PATH_RE,
   SHA256_HEX_RE,
+  SNAPSHOT_ID_RE,
 } from "./validators.core.js";
 export { getDotPath } from "./dot-path.core.js";
 export { assertSafeEgressUrlCore, isBlockedIpCore } from "./ssrf.core.js";

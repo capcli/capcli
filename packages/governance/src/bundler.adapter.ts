@@ -1,10 +1,10 @@
-import { mkdirSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { readCappedStreamAdapter, writeFileAtomicAdapter } from "@capcli/engine";
 import { type JcsValue, type ResourceSpec, createCapcliError, isPlainObject } from "@capcli/protocol";
-import { readCappedStreamAdapter } from "@capcli/engine";
 import { parseJcs } from "@capcli/sdk";
-import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types";
 import { type CellModuleDescriptor, isCellModuleDescriptor } from "./registry-mapper.core";
+import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types";
 
 const CELL_BOOTSTRAP = `import { parseJcs, canonicalizeJcs, assertStrictJcs } from "@capcli/sdk";
 const request = parseJcs(await Bun.file(new URL("./descriptors.request.json", import.meta.url)).text());
@@ -96,7 +96,7 @@ async function spawnIsolatedLoader(
   const proc = Bun.spawn({
     cmd: [process.execPath, bootstrapFile],
     cwd: stagingDir,
-    env: {},
+    env: { BUN_BE_BUN: "1" },
     stdout: "pipe",
     stderr: "pipe",
     timeout: timeoutMs,
@@ -110,9 +110,7 @@ async function spawnIsolatedLoader(
 }
 
 function writeBootstrapFile(stagingDir: string, relPath: string, contents: string): void {
-  const file = join(stagingDir, relPath);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, contents, "utf8");
+  writeFileAtomicAdapter(join(stagingDir, relPath), new TextEncoder().encode(contents), { mode: 0o600 });
 }
 
 export async function loadStagedExportsAdapter(
@@ -155,8 +153,7 @@ function parseLoadResult(text: string): StagedLoadResult {
       if (isPlainObject(v) && isResourceSpecValue(v)) resources[id] = v;
       else errors[id] = "invalid resource descriptor";
   const rawErrors = doc["errors"];
-  if (isPlainObject(rawErrors))
-    for (const [path, v] of Object.entries(rawErrors)) if (typeof v === "string") errors[path] = v;
+  if (isPlainObject(rawErrors)) for (const [path, v] of Object.entries(rawErrors)) if (typeof v === "string") errors[path] = v;
   return { cells, cellFilePaths, resources, errors };
 }
 
@@ -182,11 +179,11 @@ export async function runScenarioBundleAdapter(
   );
   const outcome = await spawnIsolatedLoader(stagingDir, SCENARIO_BOOTSTRAP_PATH, SCENARIO_TIMEOUT_MS, false);
   const doc: ReturnType<typeof parseJcs> = parseJcs(new TextDecoder().decode(outcome.stdout));
-  if (outcome.code !== 0 || !isPlainObject(doc) || !isPlainObject(doc["outcomes"])) {
+  if (outcome.code !== 0 || !isPlainObject(doc) || !Array.isArray(doc["outcomes"])) {
     return [{ id: "scenario-runner", ok: false, code: "E_VERIFY_SCENARIO", message: `scenario runner exited ${outcome.code}` }];
   }
   const results: ScenarioRunOutcome[] = [];
-  for (const v of Object.values(doc["outcomes"])) {
+  for (const v of doc["outcomes"]) {
     if (!isPlainObject(v)) continue;
     const id = typeof v["id"] === "string" ? v["id"] : "scenario";
     const ok = v["ok"] === true;
@@ -204,15 +201,21 @@ export function bundleCellWorkersAdapter(
   const out: Record<string, Uint8Array> = {};
   for (const [id, entryPath] of Object.entries(entryPaths).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const wrapper = join(dirname(entryPath), `.__worker_${id}.ts`);
-    writeFileSync(
+    writeFileAtomicAdapter(
       wrapper,
-      `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(`./${relativePosix(dirname(entryPath), entryPath)}`)};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures"));\nvoid runWorkerEntrypoint(mod);\n`,
-      "utf8",
+      new TextEncoder().encode(
+        `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(`./${relativePosix(dirname(entryPath), entryPath)}`)};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures"));\nvoid runWorkerEntrypoint(mod);\n`,
+      ),
+      { mode: 0o600 },
     );
     try {
       const res = Bun.spawnSync([process.execPath, "build", "--target=bun", "--minify", "--format=esm", wrapper], { cwd: stagingDir });
       if (res.exitCode !== 0)
-        throw createCapcliError("E_VERIFY_COMPILE", `bundle failed for ${id}: ${new TextDecoder().decode(res.stderr).slice(0, 2000)}`, "cell");
+        throw createCapcliError(
+          "E_VERIFY_COMPILE",
+          `bundle failed for ${id}: ${new TextDecoder().decode(res.stderr).slice(0, 2000)}`,
+          "cell",
+        );
       out[id] = new Uint8Array(res.stdout);
     } finally {
       if (existsSync(wrapper)) unlinkSync(wrapper);

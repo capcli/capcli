@@ -1,9 +1,4 @@
-import {
-  type Diagnostic,
-  type DiagnosticCode,
-  type SourceSpan,
-  createDiagnostic,
-} from "@capcli/protocol";
+import { type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
 
 const ALLOWED_IMPORTS = new Set(["@capcli/sdk", "@capcli/protocol", "@capcli/contracts"]);
@@ -110,36 +105,95 @@ const isNonRefIdent = (node: ts.Identifier): boolean => {
 interface AliasEntry {
   readonly ns: string;
   readonly member: string | null;
+  readonly node: ts.Node;
 }
+
+const MUTABLE_CTOR_NAMES = new Set([
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Array",
+  "Uint8Array",
+  "Int8Array",
+  "Int16Array",
+  "Int32Array",
+  "Float32Array",
+  "Float64Array",
+]);
+
+const hasMutableContainer = (expr: ts.Expression): boolean => {
+  if (ts.isObjectLiteralExpression(expr)) {
+    return expr.properties.some((p) => ts.isPropertyAssignment(p) && hasMutableContainer(p.initializer)) || true;
+  }
+  if (ts.isArrayLiteralExpression(expr)) return true;
+  if (ts.isNewExpression(expr) && ts.isIdentifier(expr.expression) && MUTABLE_CTOR_NAMES.has(expr.expression.text)) return true;
+  if (ts.isCallExpression(expr)) {
+    if (
+      ts.isPropertyAccessExpression(expr.expression) &&
+      ts.isIdentifier(expr.expression.expression) &&
+      expr.expression.expression.text === "Object" &&
+      expr.expression.name.text === "freeze" &&
+      expr.arguments[0] !== undefined
+    ) {
+      const arg = expr.arguments[0];
+      if (ts.isArrayLiteralExpression(arg)) return arg.elements.some((el) => !ts.isLiteralExpression(el));
+      if (ts.isObjectLiteralExpression(arg))
+        return arg.properties.some((p) => ts.isPropertyAssignment(p) && hasMutableContainer(p.initializer));
+      return hasMutableContainer(arg);
+    }
+    if (
+      ts.isPropertyAccessExpression(expr.expression) &&
+      ts.isIdentifier(expr.expression.expression) &&
+      expr.expression.expression.text === "Array" &&
+      expr.expression.name.text === "from"
+    )
+      return true;
+  }
+  return false;
+};
 
 const collectAliasEntries = (sf: ts.SourceFile): ReadonlyMap<string, AliasEntry> => {
   const aliases = new Map<string, AliasEntry>();
+  const decls: ts.VariableDeclaration[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
+    if (ts.isVariableDeclaration(node) && node.initializer !== undefined) decls.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of decls) {
       const init = node.initializer;
-      if (ts.isIdentifier(node.name)) {
-        if (ts.isIdentifier(init) && (TRACKED_NAMESPACES.has(init.text) || FORBIDDEN_GLOBALS.has(init.text))) {
-          aliases.set(node.name.text, { ns: init.text, member: null });
-        }
-      } else if (ts.isObjectBindingPattern(node.name) && ts.isIdentifier(init) && TRACKED_NAMESPACES.has(init.text)) {
-        const members = NAMESPACE_MEMBERS[init.text];
+      if (init === undefined || !ts.isIdentifier(init)) continue;
+      const targetNs =
+        TRACKED_NAMESPACES.has(init.text) || FORBIDDEN_GLOBALS.has(init.text)
+          ? init.text
+          : aliases.get(init.text)?.member === null
+            ? aliases.get(init.text)?.ns
+            : undefined;
+      if (targetNs === undefined) continue;
+      if (ts.isIdentifier(node.name) && !aliases.has(node.name.text)) {
+        aliases.set(node.name.text, { ns: targetNs, member: null, node });
+        changed = true;
+      } else if (ts.isObjectBindingPattern(node.name) && TRACKED_NAMESPACES.has(targetNs)) {
+        const members = NAMESPACE_MEMBERS[targetNs];
         for (const el of node.name.elements) {
-          if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue;
+          if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name) || aliases.has(el.name.text)) continue;
           const member = el.propertyName !== undefined && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
-          if (members !== undefined && members.has(member)) {
-            aliases.set(el.name.text, { ns: init.text, member });
+          if (members?.has(member) === true) {
+            aliases.set(el.name.text, { ns: targetNs, member, node: el });
+            changed = true;
           }
         }
       }
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+  }
   return aliases;
 };
 
-const memberBlocked = (entry: AliasEntry): boolean =>
-  entry.member !== null && (NAMESPACE_MEMBERS[entry.ns]?.has(entry.member) ?? false);
+const memberBlocked = (entry: AliasEntry): boolean => entry.member !== null && (NAMESPACE_MEMBERS[entry.ns]?.has(entry.member) ?? false);
 
 const effectiveNamespace = (expr: ts.Expression, aliases: ReadonlyMap<string, AliasEntry>): string | null => {
   if (ts.isIdentifier(expr)) {
@@ -156,12 +210,12 @@ const memberOfAliasedCall = (expr: ts.Expression, aliases: ReadonlyMap<string, A
   }
   if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
     const ns = effectiveNamespace(expr.expression, aliases);
-    if (ns !== null) return { ns, member: expr.name.text };
+    if (ns !== null) return { ns, member: expr.name.text, node: expr };
   }
   if (ts.isElementAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
     const ns = effectiveNamespace(expr.expression, aliases);
     const lit = strLit(expr.argumentExpression);
-    if (ns !== null && lit !== null) return { ns, member: lit };
+    if (ns !== null && lit !== null) return { ns, member: lit, node: expr };
   }
   return null;
 };
@@ -199,14 +253,7 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
     if (ts.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
         const init = decl.initializer;
-        if (
-          init !== undefined &&
-          (ts.isObjectLiteralExpression(init) ||
-            ts.isArrayLiteralExpression(init) ||
-            (ts.isNewExpression(init) &&
-              ts.isIdentifier(init.expression) &&
-              ["Map", "Set", "WeakMap", "WeakSet"].includes(init.expression.text)))
-        ) {
+        if (init !== undefined && hasMutableContainer(init)) {
           diags.push(diagAt(sf, stmt, "E_VERIFY_AST", "mutable top-level container forbidden in module"));
         }
       }
@@ -215,7 +262,7 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
   const aliases = collectAliasEntries(sf);
   for (const [name, entry] of aliases) {
     if (entry.member === null && FORBIDDEN_GLOBALS.has(entry.ns)) {
-      diags.push(diagAt(sf, sf, "E_VERIFY_AST", `aliased forbidden global '${entry.ns}' as '${name}'`));
+      diags.push(diagAt(sf, entry.node, "E_VERIFY_AST", `aliased forbidden global '${entry.ns}' as '${name}'`));
     }
   }
   const visit = (node: ts.Node): void => {
@@ -262,8 +309,7 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
       for (const prop of node.properties) {
         if (!ts.isPropertyAssignment(prop)) continue;
         const name = ts.isIdentifier(prop.name) ? prop.name.text : ts.isStringLiteral(prop.name) ? prop.name.text : null;
-        if (name === "__proto__")
-          diags.push(diagAt(sf, prop, "E_VERIFY_AST", "__proto__ key forbidden in object literal"));
+        if (name === "__proto__") diags.push(diagAt(sf, prop, "E_VERIFY_AST", "__proto__ key forbidden in object literal"));
         if (
           ts.isComputedPropertyName(prop.name) &&
           (ts.isStringLiteral(prop.name.expression) || ts.isNoSubstitutionTemplateLiteral(prop.name.expression)) &&

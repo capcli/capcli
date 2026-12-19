@@ -86,7 +86,7 @@ function isBlockedIpv6(ip: string): boolean {
     return isBlockedIpv4(hi >> 8, hi & 255, lo >> 8);
   }
   const first = groups[0] ?? 0;
-  if (first === 0xfc || first === 0xfd) return true;
+  if ((first & 0xfe00) === 0xfc00) return true;
   if (first >= 0xfe80 && first <= 0xfebf) return true;
   if (first >> 8 === 0xff) return true;
   return false;
@@ -123,7 +123,7 @@ export function assertSafeEgressUrlCore(
   try {
     url = new URL(urlStr);
   } catch {
-    throw createCapcliError("E_IO_SSRF", `invalid egress url`, "caller");
+    throw createCapcliError("E_IO_SSRF", "invalid egress url", "caller");
   }
   if (url.protocol !== "https:" && (opts.httpsOnly || url.protocol !== "http:"))
     throw createCapcliError("E_IO_SSRF", `blocked egress protocol ${url.protocol}`, "caller");

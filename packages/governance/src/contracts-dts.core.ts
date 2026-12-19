@@ -1,11 +1,11 @@
-import {
-  type JcsValue,
-  type RegistryJson,
-  type RegistryViewColumn,
-  type SchemaNode,
-  type SchemaPrimitiveKind,
-  type StagedBundleArtifact,
-  type VaultRef,
+import type {
+  JcsValue,
+  RegistryJson,
+  RegistryViewColumn,
+  SchemaNode,
+  SchemaPrimitiveKind,
+  StagedBundleArtifact,
+  VaultRef,
 } from "@capcli/protocol";
 import { cmpLex } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";

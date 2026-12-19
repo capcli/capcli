@@ -3,8 +3,8 @@ import {
   DEFAULT_SYSTEM_LIMITS,
   FROZEN_LIMITS,
   type JcsValue,
-  SYSTEM_MANIFEST_VERSION,
   type RuntimeEnv,
+  SYSTEM_MANIFEST_VERSION,
   type ScaffoldTargetKind,
 } from "@capcli/protocol";
 
@@ -13,15 +13,16 @@ const idLit = (name: string): string => JSON.stringify(name);
 
 const effectLits = (kinds: readonly string[]): string => kinds.map((k) => `{ kind: ${idLit(k)} }`).join(", ");
 
-const FROM_CORR_RENDERERS: Readonly<Record<ScaffoldTargetKind, (name: string, payload: string, effectKinds: readonly string[]) => string>> = {
-  fixture: (name, payload, effectKinds) =>
-    `export const fixture = { name: ${idLit(name)}, golden: true, state: null, message: "replay", payload: ${payload}, expectEffects: [${effectLits(effectKinds)}] } as const;\n`,
-  mock: (name, payload) => `export const mock = { name: ${idLit(name)}, simMock: ${payload} } as const;\n`,
-  cell: (name, payload, effectKinds) =>
-    `import { cell, s } from "@capcli/sdk";\nconst captured = ${payload};\nexport default cell(${idLit(name)}).doc("Scaffolded from corr").partitioned("id").state(s.object({ id: s.string(), captured: s.string() })).messages({ replay: { schema: s.object({ id: s.string(), captured: s.string() }) } }).handlers({ replay: ({ ctx, payload }) => [ctx.mutate(payload)] }).fixtures((f) => [f.turn({ name: "replay", golden: true, state: null, message: "replay", payload: { id: ${idLit(name)}, captured: JSON.stringify(captured) }, expectEffects: [${effectLits(effectKinds)}] })]).build();\n`,
-  scenario: (name, payload) =>
-    `import { scenario } from "@capcli/sdk";\nexport default scenario(${idLit(name)}).scope("tenant_a").run((t) => { t.emit("cell.msg", ${payload}); t.drain(); });\n`,
-};
+const FROM_CORR_RENDERERS: Readonly<Record<ScaffoldTargetKind, (name: string, payload: string, effectKinds: readonly string[]) => string>> =
+  {
+    fixture: (name, payload, effectKinds) =>
+      `export const fixture = { name: ${idLit(name)}, golden: true, state: null, message: "replay", payload: ${payload}, expectEffects: [${effectLits(effectKinds)}] } as const;\n`,
+    mock: (name, payload) => `export const mock = { name: ${idLit(name)}, simMock: ${payload} } as const;\n`,
+    cell: (name, payload, effectKinds) =>
+      `import { cell, s } from "@capcli/sdk";\nconst captured = ${payload};\nexport default cell(${idLit(name)}).doc("Scaffolded from corr").partitioned("id").state(s.object({ id: s.string(), captured: s.string() })).messages({ replay: { schema: s.object({ id: s.string(), captured: s.string() }) } }).handlers({ replay: ({ ctx, payload }) => [ctx.mutate(payload)] }).fixtures((f) => [f.turn({ name: "replay", golden: true, state: null, message: "replay", payload: { id: ${idLit(name)}, captured: JSON.stringify(captured) }, expectEffects: [${effectLits(effectKinds)}] })]).build();\n`,
+    scenario: (name, payload) =>
+      `import { scenario } from "@capcli/sdk";\nexport default scenario(${idLit(name)}).scope("tenant_a").run((t) => { t.emit("cell.msg", ${payload}); t.drain(); });\n`,
+  };
 
 const TARGET_RENDERERS: Readonly<Record<"cell" | "view" | "scenario", (name: string) => string>> = {
   cell: (name) =>

@@ -1,8 +1,7 @@
 import type {
   AuthenticatedPermit,
-  JcsObject,
-  RegistryJson,
   EngineStoreHandle,
+  JcsObject,
   MirrorConfig,
   MirrorLease,
   PermitAuthContext,
@@ -10,6 +9,7 @@ import type {
   PermitGrantResult,
   PermitSummary,
   Principal,
+  RegistryJson,
   RuntimeEnv,
   VaultRef,
 } from "@capcli/protocol";
@@ -45,7 +45,10 @@ export function narrowScopeKey(permitScope: string, requestedScope?: string): st
   return narrowScopeKeyCore(permitScope, requestedScope);
 }
 
-function buildGrantRecord(input: PermitGrantInput): { readonly row: Parameters<typeof insertPermitAdapter>[1]; readonly result: PermitGrantResult } {
+function buildGrantRecord(input: PermitGrantInput): {
+  readonly row: Parameters<typeof insertPermitAdapter>[1];
+  readonly result: PermitGrantResult;
+} {
   const scopedKey = narrowScopeKeyCore(input.scope_key);
   const permitId = `perm_${newUuidAdapter().replaceAll("-", "").slice(0, 12)}`;
   const rawToken = `cap_${newUuidAdapter().replaceAll("-", "")}`;
@@ -57,9 +60,7 @@ export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): 
   return insertPermitAdapter(store, built.row, built.result);
 }
 
-/** Section 3C: atomically debit a non-root grantor's turn_budget inside one IMMEDIATE txn. */
-export function grantPermitFromGrantor(store: EngineStoreHandle, grantorPermitId: string, input: PermitGrantInput, nowMs: number): PermitGrantResult {
-  void nowMs;
+export function grantPermitFromGrantor(store: EngineStoreHandle, grantorPermitId: string, input: PermitGrantInput): PermitGrantResult {
   const built = buildGrantRecord(input);
   return grantPermitFromGrantorAdapter(store, grantorPermitId, built);
 }
@@ -113,4 +114,3 @@ export function findApprovalGate(
 } | null {
   return findMatchingApprovalGateCore(readActiveCellsAdapter(store, scopeKey), gateId, registry, note);
 }
-

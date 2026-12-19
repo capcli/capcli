@@ -1,16 +1,19 @@
-import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   decodeBase64Adapter,
+  decodeBase64TextAdapter,
   encodeBase64Adapter,
+  encodeBase64BytesAdapter,
   fileExistsAdapter as engineFileExistsAdapter,
   readFileBytesAdapter as engineReadFileBytesAdapter,
+  parseRegistryJsonCore,
   readConfinedBytesAdapter,
   readOptionalFileTextAdapter,
   walkSafeDirAdapter,
-  writeFileAtomicAdapter,
   writeConfinedFileAdapter,
+  writeFileAtomicAdapter,
 } from "@capcli/engine";
 import {
   ARCHIVE_LIMITS,
@@ -22,24 +25,13 @@ import {
   createCapcliError,
   extractErrCode,
 } from "@capcli/protocol";
-import { parseRegistryWireJsonCore } from "./registry-wire.core";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const enc = new TextEncoder();
 const PRIVATE_PATH_RE = /(?:^|\/)private(?:\/|$)|\.(?:key|db)$/;
 const BUNDLE_ENTRY_RE = /^[A-Za-z0-9_-]+\.(?:js|sql)$/;
 
-export { decodeBase64Adapter, encodeBase64Adapter };
-
-/** Base64 of raw bytes (engine's encodeBase64Adapter only accepts text). */
-export function encodeBase64BytesAdapter(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString("base64");
-}
-
-/** Bytes from a base64 text payload (engine's decodeBase64Adapter returns raw bytes). */
-export function decodeBase64TextAdapter(encoded: string): string {
-  return Buffer.from(encoded, "base64").toString("utf8");
-}
+export { decodeBase64Adapter, decodeBase64TextAdapter, encodeBase64Adapter, encodeBase64BytesAdapter };
 
 const modeFor = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 0o600 : 0o644);
 const dirModeFor = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 0o700 : 0o755);
@@ -155,7 +147,7 @@ export function readWorktreeBlobSafeAdapter(rawPath: string, worktreeDir: string
 }
 
 export function readLatestBundleDirAdapter(bundlesDir: string): string | null {
-  let items;
+  let items: Dirent[];
   try {
     items = readdirSync(bundlesDir, { withFileTypes: true });
   } catch (err) {
@@ -183,7 +175,7 @@ export function readLatestBundleDirAdapter(bundlesDir: string): string | null {
 
 const collectSubdirBytes = (rootReal: string, sub: "cells" | "views", suffix: ".js" | ".sql", out: Record<string, Uint8Array>): void => {
   const abs = join(rootReal, sub);
-  let items;
+  let items: Dirent[];
   try {
     if (!lstatSync(abs).isDirectory()) throw createCapcliError("E_CONTRACT_VIOLATION", `bundle ${sub} not directory`, "caller");
     items = readdirSync(abs, { withFileTypes: true });
@@ -208,7 +200,7 @@ export function readExportedBundleDirAdapter(bundleDir: string): StagedBundleArt
         throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected bundle entry: ${d.name}`, "caller");
       }
     }
-    const registry = parseRegistryWireJsonCore(utf8.decode(readConfinedBytesAdapter(rootReal, "registry.json", ARCHIVE_LIMITS.MAX_BYTES)));
+    const registry = parseRegistryJsonCore(utf8.decode(readConfinedBytesAdapter(rootReal, "registry.json", ARCHIVE_LIMITS.MAX_BYTES)));
     const bundleSha = assertBundleSha64(registry.bundle_sha256);
     const contractsDts = utf8.decode(readConfinedBytesAdapter(rootReal, "contracts.d.ts", ARCHIVE_LIMITS.MAX_BYTES));
     const files: Record<string, Uint8Array> = {};

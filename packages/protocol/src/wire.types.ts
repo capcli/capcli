@@ -118,7 +118,6 @@ export interface SignalRecord {
   readonly scope_key: string;
   readonly corr_id: string;
   readonly causation_id: string | null;
-  readonly reply_to: string | null;
   readonly cancel_key: string | null;
   readonly deliver_at: number;
   readonly idempotency_key: string;

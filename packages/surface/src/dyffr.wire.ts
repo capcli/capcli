@@ -1,20 +1,14 @@
 import { writeConfinedFileAdapter } from "@capcli/engine";
 import { FROZEN_LIMITS, type SourceArchive, assertSafeRelativePath } from "@capcli/protocol";
-import {
-  type TransportApp,
-  type TransportInvocationInput,
-  type TransportInvocationResult,
-  encodeUtf8,
-} from "@dyffr/contracts";
-import { TRANSPORT_CAPABILITIES } from "./dyffr.core";
+import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire";
+import type { CapcliTransportDeps, SurfaceSyncDbConfig } from "./dyffr.types";
 import { buildTransportOkResultCore, classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
-import { buildSyncDbConfigCore } from "./sync-options.core";
 import { decodeBase64Adapter } from "./fs.adapter";
 import { extractErrorInfoAdapter, newTraceIdAdapter } from "./runtime.adapter";
 import { assertTokenCageCore, buildTransportCommandsCore, pickJsonFieldCore } from "./surface-policy.core";
-import type { CapcliTransportDeps, SurfaceSyncDbConfig } from "./dyffr.types";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
+import { TRANSPORT_CAPABILITIES, buildSyncDbConfigCore } from "./sync-options.core";
 
 export { TRANSPORT_CAPABILITIES };
 
@@ -123,8 +117,14 @@ function renderTransportOutput(
   if (input.sync.format === "json") {
     assertTokenCageCore("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
   } else if (!effectiveTty && !opts.quiet) {
-    if (picked.verb === "status" && (opts.caps || opts.attention) && (picked.syncFrame !== undefined || picked.presentation !== undefined)) {
+    if (
+      picked.verb === "status" &&
+      (opts.caps || opts.attention) &&
+      (picked.syncFrame !== undefined || picked.presentation !== undefined)
+    ) {
       assertTokenCageCore("caps", encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
+    } else if (picked.verb === "status" && !opts.drift) {
+      assertTokenCageCore("status", encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
     } else if (
       picked.verb === "query" ||
       picked.verb === "inspect" ||

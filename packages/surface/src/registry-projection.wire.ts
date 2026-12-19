@@ -2,6 +2,7 @@ import {
   authorizeRight,
   inspectPermit,
   narrowScopeKey,
+  parseRegistryJsonCore,
   readActiveBundle,
   readCellSummariesAdapter,
   readCellSummaryByTypeAdapter,
@@ -22,11 +23,10 @@ import {
   createNoActiveBundleError,
 } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
+import { authorizePermitInspect } from "./auth.wire";
 import { projectCaps, projectDrift, summarizeCoverage } from "./caps-projection.core";
-import { toJcsObjectCore } from "./jcs-payload.core";
 import { toTurnSyncEntitiesCore } from "./caps-sync.core";
 import { readLatestBundleDirAdapter } from "./fs.adapter";
-import { parseRegistryWireJsonCore } from "./registry-wire.core";
 import {
   projectInspectCell,
   projectInspectCellTurns,
@@ -38,6 +38,7 @@ import {
   resolveInspectTargetCore,
   resolveStaticInspectTargetCore,
 } from "./inspect-projection.core";
+import { toJcsObjectCore } from "./jcs-payload.core";
 import type { CapsResult, CoveragePermitInput } from "./projection.types";
 import { nowMsCliAdapter } from "./runtime.adapter";
 import { assertInspectFlagApplicabilityCore, normalizeTurnsLimitCore, parseWithinDurationMsCore } from "./surface-policy.core";
@@ -49,7 +50,7 @@ function toCoveragePermit(auth: AuthenticatedPermit): CoveragePermitInput {
 
 function readActiveRegistryWireJson(store: EngineStoreHandle): RegistryJson | null {
   const { bundle } = readActiveBundle(store);
-  return bundle !== null ? parseRegistryWireJsonCore(bundle.registry_json) : null;
+  return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
 }
 
 function resolveForPermit(store: EngineStoreHandle, auth: AuthenticatedPermit, forPermitId: string | undefined): CoveragePermitInput {
@@ -233,14 +234,7 @@ function inspectPermitTarget(
   scopeKey: string,
   opts: VerbCommandOptions,
 ): InspectProjectionDispatch {
-  if (permitId !== auth.id && auth.principal !== "human") {
-    throw createCapcliError("E_SCOPE_DENIED", `permit ${permitId} inspection requires human principal`);
-  }
-  const found = inspectPermit(store, permitId);
-  if (found === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${permitId} not found`);
-  if (permitId !== auth.id && auth.scope_key !== "*" && found.scope_key !== auth.scope_key) {
-    throw createCapcliError("E_SCOPE_DENIED", `permit ${permitId} outside scope`);
-  }
+  const found = authorizePermitInspect(store, auth, permitId);
   const query = opts.turns ? buildTurnsQuery(opts, scopeKey, { permitId }) : undefined;
   const turns = query !== undefined ? projectInspectCellTurns(permitId, readJournalTurnsAdapter(store, query)) : undefined;
   if (turns !== undefined && !authorizeRight(auth.rights, "view:turns"))
@@ -289,7 +283,11 @@ export function runInspectTargetProjection(
       return inspectPermitTarget(store, auth, resolved.permitId, scopeKey, opts);
     case "session": {
       if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
-      const summary = projectSessionSummary(resolved.sessionId, readSessionJournalRowsAdapter(store, resolved.sessionId, scopeKey), registry);
+      const summary = projectSessionSummary(
+        resolved.sessionId,
+        readSessionJournalRowsAdapter(store, resolved.sessionId, scopeKey),
+        registry,
+      );
       const nextCommand = summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps";
       return {
         kind: "result",

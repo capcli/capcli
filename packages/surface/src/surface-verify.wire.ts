@@ -1,4 +1,4 @@
-import { authorizeRight, readActiveBundle } from "@capcli/engine";
+import { authorizeRight, parseRegistryJsonCore, readActiveBundle } from "@capcli/engine";
 import {
   applyBundleCutover,
   loadStagedBundle,
@@ -12,6 +12,7 @@ import {
   EXIT_CODES,
   type EngineStoreHandle,
   FROZEN_LIMITS,
+  SHA256_HEX_RE,
   type SourceArchive,
   type StagedBundleArtifact,
   TOKEN_CAGE,
@@ -23,6 +24,7 @@ import {
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
+import { resolveRequestPermit } from "./auth.wire";
 import { projectCaps } from "./caps-projection.core";
 import {
   encodeBase64BytesAdapter,
@@ -32,24 +34,37 @@ import {
   readOptionalTextFileAdapter,
   writeTextFileAdapter,
 } from "./fs.adapter";
-import { parseRegistryWireJsonCore } from "./registry-wire.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { resolveRequestPermit } from "./auth.wire";
+
+const MAX_CONCURRENT_VERIFY = 2;
+const verifyCounters = new WeakMap<object, number>();
+
+function acquireVerifySlot(store: object): () => void {
+  const cur = verifyCounters.get(store) ?? 0;
+  if (cur >= MAX_CONCURRENT_VERIFY) {
+    throw createCapcliError("E_IO_RATE_LIMIT", "verify concurrency limit reached; retry shortly", "engine");
+  }
+  verifyCounters.set(store, cur + 1);
+  return () => {
+    const now = verifyCounters.get(store) ?? 0;
+    if (now > 0) verifyCounters.set(store, now - 1);
+  };
+}
 
 export function generateSkillMd(): string {
   return renderSkillMdCore();
 }
 
 export function verifySurfaceConformance(workspaceDir: string, report: VerifyReport, actualSkillMd?: string): readonly string[] {
-  const expected = renderSkillMdCore();
-  const lineCount = expected.trimEnd().split("\n").length;
-  if (lineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
+  const baseLineCount = renderSkillMdCore().trimEnd().split("\n").length;
+  const expected = renderSkillMdCore(report.registry);
+  if (baseLineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
       `SKILL.md exceeds ${FROZEN_LIMITS.MAX_SKILL_LINES} lines`,
       "engine",
-      lineCount,
+      baseLineCount,
       FROZEN_LIMITS.MAX_SKILL_LINES,
     );
   }
@@ -77,15 +92,21 @@ export async function runVerifyVerb(
   if (!authorizeRight(auth.rights, "verify")) {
     throw createCapcliError("E_PERMISSION_DENIED", "missing right verify");
   }
-  const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
-  const report = await verifySystemArchive(store, archive, {
-    fast: opts.fast,
-    contractsOnly: opts.contractsOnly,
-    inferRights: opts.inferRights,
-    sliceCell: opts.sliceCell,
-    worktreeDir: remoteArchive === undefined ? `${ctx.workspaceDir}/.capcli/worktree` : undefined,
-    bundlesDir: undefined,
-  });
+  const release = acquireVerifySlot(store);
+  let report: VerifyReport;
+  try {
+    const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
+    report = await verifySystemArchive(store, archive, {
+      fast: opts.fast,
+      contractsOnly: opts.contractsOnly,
+      inferRights: opts.inferRights,
+      sliceCell: opts.sliceCell,
+      worktreeDir: remoteArchive === undefined ? `${ctx.workspaceDir}/.capcli/worktree` : undefined,
+      bundlesDir: undefined,
+    });
+  } finally {
+    release();
+  }
   if (!report.ok) {
     const diag = report.stages.flatMap((s) => s.diagnostics)[0];
     throw new CapcliDomainError("VerifyError", EXIT_CODES.ERROR, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
@@ -168,7 +189,7 @@ async function resolvePendingApplyVerb(
 }
 
 function resolveApplyTargetBundle(target: string, bundlesDir: string, remoteMode: boolean): StagedBundleArtifact {
-  if (target.length > 0 && !/^[a-f0-9]{12,64}$/.test(target)) {
+  if (target.length > 0 && !SHA256_HEX_RE.test(target)) {
     if (!remoteMode && fileExistsAdapter(`${target}/registry.json`)) return readExportedBundleDirAdapter(target);
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid bundle sha or missing bundle_dir ${target}`);
   }
@@ -197,7 +218,7 @@ export async function runApplyVerb(
   if (pending !== undefined) return pending;
   const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.remoteMode === true);
   const { bundle: activeBundle } = readActiveBundle(store);
-  const prevRegistry = activeBundle !== null ? parseRegistryWireJsonCore(activeBundle.registry_json) : null;
+  const prevRegistry = activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null;
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const res = await applyBundleCutover(store, stagedBundle, prevRegistry, {
     env: opts.env,
@@ -223,7 +244,7 @@ export async function runApplyVerb(
     );
   }
   if (res.outcome === "applied") {
-    writeTextFileAdapter(`${ctx.workspaceDir}/SKILL.md`, renderSkillMdCore());
+    writeTextFileAdapter(`${ctx.workspaceDir}/SKILL.md`, renderSkillMdCore(stagedBundle.registry));
   }
   return {
     verb: "apply",
