@@ -19,6 +19,7 @@ import {
   type AuthenticatedPermit,
   type DataSubcommand,
   type EngineStoreHandle,
+  FROZEN_LIMITS,
   type PermitGrantInput,
   type PermitSubcommand,
   type VaultRef,
@@ -28,6 +29,7 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { parseJcs } from "@capcli/sdk";
+import { assertSafeId } from "@dyffr/contracts";
 import { admitAndMaybeWait } from "./actions.wire";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
 import { toJcsObjectCore } from "./caps-projection.core";
@@ -37,6 +39,8 @@ import { readPipedStdinSyncAdapter } from "./runtime.adapter";
 import { resolveWorkspaceMirror } from "./surface-policy.wire";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
+
+const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
 
 function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
   let scoped: string | undefined = auth.scope_key;
@@ -83,7 +87,8 @@ async function runPermitRevokeVerb(
   return { verb: "permit", stateModified: revoked, data: { permit_id: target, revoked }, nextCommand: "capcli permit list" };
 }
 
-function runPermitSecretReloadVerb(store: EngineStoreHandle, ctx: SurfaceContext, target: string): VerbResult {
+function runPermitSecretReloadVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
+  if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "secret reload requires root scope");
   const registry = readActiveRegistry(store);
   const refs: readonly VaultRef[] =
     target.length > 0 ? [`vault://${target}`] : Object.values(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
@@ -91,7 +96,10 @@ function runPermitSecretReloadVerb(store: EngineStoreHandle, ctx: SurfaceContext
   return { verb: "permit", stateModified: false, data: { reloaded_count: refs.length }, nextCommand: "capcli status" };
 }
 
-function runPermitSecretSetVerb(ctx: SurfaceContext, target: string): VerbResult {
+function runPermitSecretSetVerb(auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
+  if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "secret set requires root scope");
+  if (ctx.remoteMode)
+    throw createCapcliError("E_CONTRACT_VIOLATION", "permit secret set cannot read daemon stdin over remote RPC; run locally", "caller");
   if (target.length === 0) throw createCapcliError("E_NEEDS_INPUT", "vault_ref required");
   const secretValue = readPipedStdinSyncAdapter();
   if (secretValue === null) throw createCapcliError("E_NEEDS_INPUT", `pipe secret via stdin for ${target}`);
@@ -156,21 +164,42 @@ export async function runPermitVerb(
     inspect: () => runPermitInspectVerb(store, auth, target),
     grant: () => runPermitGrantVerb(store, auth, opts),
     revoke: () => runPermitRevokeVerb(store, auth, target, opts),
-    "secret-reload": () => runPermitSecretReloadVerb(store, ctx, target),
-    "secret-set": () => runPermitSecretSetVerb(ctx, target),
+    "secret-reload": () => runPermitSecretReloadVerb(store, auth, ctx, target),
+    "secret-set": () => runPermitSecretSetVerb(auth, ctx, target),
     approve: () => runPermitApproveVerb(store, ctx, auth, narrowScopeKey(auth.scope_key, opts.scopeKey), target, opts),
   };
   return handlers[sub]();
 }
 
 function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
+  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
+  const rights = opts.rights ?? [];
+  for (const right of rights) {
+    if (!authorizeRight(auth.rights, right))
+      throw createCapcliError("E_PERMISSION_DENIED", `cannot delegate unheld right ${right}`, "caller");
+  }
+  const turnBudget = opts.turnBudget ?? 100;
+  if (!Number.isInteger(turnBudget) || turnBudget <= 0)
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--budget must be a positive integer", "caller");
+  if (auth.scope_key !== "*" && turnBudget > auth.turn_budget) {
+    throw createCapcliError(
+      "E_SCOPE_DENIED",
+      `turn_budget ${turnBudget} exceeds grantor budget ${auth.turn_budget}`,
+      "caller",
+      turnBudget,
+      auth.turn_budget,
+    );
+  }
+  const taint = opts.taint ?? auth.taint;
+  if (auth.taint === "untrusted" && taint === "clean")
+    throw createCapcliError("E_TAINT_REJECTED", "untrusted permit cannot mint clean permit", "caller");
   const grantSpec: PermitGrantInput = {
     root_id: auth.root_id,
     principal: opts.principal ?? "agent",
-    taint: opts.taint ?? "clean",
-    scope_key: opts.scopeKey ?? "*",
-    rights: opts.rights ?? [],
-    turn_budget: opts.turnBudget ?? 100,
+    taint,
+    scope_key: scopeKey,
+    rights,
+    turn_budget: turnBudget,
     webhook_resource: opts.webhook,
   };
   const granted = grantPermit(store, grantSpec);
@@ -193,14 +222,30 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
 function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target: string): VerbResult {
   const safeOutDir = ctx.remoteMode ? assertSafeRelativePath(target) : target;
   const snap = createBackupSnapshot(store, ctx.remoteMode ? `${ctx.stateDir}/private/snapshots` : safeOutDir);
-  const clientFiles = ctx.remoteMode
-    ? { [`${safeOutDir}/${snap.snapshotId}.db`]: encodeBase64Adapter(readFileBytesAdapter(snap.filePath)) }
-    : undefined;
+  if (ctx.remoteMode) {
+    const bytes = readFileBytesAdapter(snap.filePath);
+    if (bytes.byteLength > MAX_INLINE_RPC_BYTES) {
+      throw createCapcliError(
+        "E_EGRESS_OVERFLOW",
+        `snapshot ${bytes.byteLength} bytes exceeds inline RPC limit; backup locally or via mirror`,
+        "engine",
+        bytes.byteLength,
+        MAX_INLINE_RPC_BYTES,
+      );
+    }
+    const relOut = `${safeOutDir}/${snap.snapshotId}.db`;
+    return {
+      verb: "data",
+      stateModified: false,
+      data: { snapshot_id: snap.snapshotId, file_path: relOut },
+      clientFiles: { [relOut]: encodeBase64Adapter(bytes) },
+      nextCommand: "capcli status",
+    };
+  }
   return {
     verb: "data",
     stateModified: false,
-    data: { snapshot_id: snap.snapshotId, file_path: ctx.remoteMode ? `${safeOutDir}/${snap.snapshotId}.db` : snap.filePath },
-    clientFiles,
+    data: { snapshot_id: snap.snapshotId, file_path: snap.filePath },
     nextCommand: "capcli status",
   };
 }
@@ -214,7 +259,7 @@ async function runDataRestoreVerb(
   if (ctx.endpoint !== undefined) throw createCapcliError("E_CONTRACT_VIOLATION", "stop daemon with capcli down before restore");
   const snapPath =
     !fileExistsAdapter(target) && !target.includes("/") && !target.endsWith(".db")
-      ? `${ctx.stateDir}/private/snapshots/${target}.db`
+      ? `${ctx.stateDir}/private/snapshots/${assertSafeId(target, "snapshot_id")}.db`
       : target;
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
   await restoreFromSnapshot(store.dbPath, snapPath, mirrorUri !== undefined ? { uri: mirrorUri } : undefined);
@@ -250,6 +295,15 @@ function runDataBlobGetVerb(
   const policy = readWorkspaceBlobPolicy(ctx.workspaceDir);
   const blob = getBlob(store, scopeKey, target, policy.strictBlobIsolation);
   if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
+  if (ctx.remoteMode && blob.bytes.byteLength > MAX_INLINE_RPC_BYTES) {
+    throw createCapcliError(
+      "E_EGRESS_OVERFLOW",
+      `blob ${blob.bytes.byteLength} bytes exceeds inline RPC limit`,
+      "caller",
+      blob.bytes.byteLength,
+      MAX_INLINE_RPC_BYTES,
+    );
+  }
   const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out) : opts.out;
   const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Adapter(blob.bytes) } : undefined;
   if (!ctx.remoteMode) writeBinaryFileAdapter(outPath, blob.bytes);
@@ -283,7 +337,10 @@ export async function runDataVerb(
       if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data backup requires root scope");
       return runDataBackupVerb(store, ctx, target);
     },
-    restore: () => runDataRestoreVerb(store, ctx, target, opts),
+    restore: () => {
+      if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data restore requires root scope");
+      return runDataRestoreVerb(store, ctx, target, opts);
+    },
     repair: () => runDataRepairVerb(store, scopeKey, target, opts),
     "reconcile-io": () => {
       if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "reconcile-io requires root scope");

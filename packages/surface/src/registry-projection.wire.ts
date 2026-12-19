@@ -52,6 +52,9 @@ function resolveForPermit(store: EngineStoreHandle, auth: AuthenticatedPermit, f
   }
   const row = inspectPermit(store, forPermitId);
   if (row === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${forPermitId} not found`);
+  if (auth.scope_key !== "*" && row.scope_key !== auth.scope_key) {
+    throw createCapcliError("E_SCOPE_DENIED", `permit ${forPermitId} outside scope`);
+  }
   return { id: row.id, principal: row.principal, taint: row.taint, scope_key: row.scope_key, rights: row.rights };
 }
 
@@ -64,7 +67,7 @@ export function buildCapsSnapshot(
   const { meta, registry } = readActiveState(store);
   const liveCells = readCellSummaries(store, scopeKey);
   const ambiguousByRes = readResourceAmbiguousCounts(store, null, scopeKey);
-  const pending = listPendingApplies(store, "pending");
+  const pending = auth.scope_key === "*" ? listPendingApplies(store, "pending") : [];
   const caps = projectCaps(
     registry,
     toCoveragePermit(auth),
@@ -227,6 +230,9 @@ function inspectPermitTarget(
   }
   const found = inspectPermit(store, permitId);
   if (found === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${permitId} not found`);
+  if (permitId !== auth.id && auth.scope_key !== "*" && found.scope_key !== auth.scope_key) {
+    throw createCapcliError("E_SCOPE_DENIED", `permit ${permitId} outside scope`);
+  }
   const query = opts.turns ? buildTurnsQuery(opts, scopeKey, { permitId }) : undefined;
   const turns = query !== undefined ? projectInspectCellTurns(permitId, readJournalTurns(store, query)) : undefined;
   if (turns !== undefined && !authorizeRight(auth.rights, "view:turns"))
@@ -296,7 +302,8 @@ export function runInspectTargetProjection(
       ) {
         throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
       }
-      const res = projectInspectTurn(turnRow, registry, inspectPermit(store, turnRow.permit_id));
+      const targetPermit = turnRow.permit_id === auth.id || auth.scope_key === "*" ? inspectPermit(store, turnRow.permit_id) : null;
+      const res = projectInspectTurn(turnRow, registry, targetPermit);
       return {
         kind: "result",
         result: {

@@ -1,4 +1,4 @@
-import { type DiagnosticCode, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
+import { type DiagnosticCode, type RegistryViewEntry, type ViewFenceSpec, createCapcliError } from "@capcli/protocol";
 import { hmacSha256Hex, isJcsObject, parseJcs, sha256Hex } from "@capcli/sdk";
 import { type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec, projectSync } from "@dyffr/codec";
 import {
@@ -42,6 +42,8 @@ import {
 } from "./sync-cache.core";
 import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter } from "./sync-db.adapter";
 
+const UNCACHEABLE_FAST_VIEWS = new Set(["caps", "turns", "pending_applies"]);
+
 export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
   const raw = openRawSyncCacheDbAdapter(config.dbPath, buildSyncCacheDdlCore());
   return {
@@ -56,10 +58,10 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
       }
       return { ...row, entities: parsed };
     },
-    putBaseline: (record: CachedBaselineRecord): void => raw.putRow(record, JSON.stringify(record.entities), config.maxBaselinesPerScope),
     getScopeMeta: (scopeOrPrefix: string): ScopeMetadata | null =>
       parseScopeMetadataCore(resolveScopeMetaPrefixHitCore(raw.findScopeMetaCandidates(scopeOrPrefix), scopeOrPrefix)),
-    putScopeMeta: (meta: ScopeMetadata): void => raw.putScopeMeta(meta.scope, JSON.stringify(meta)),
+    putState: (meta: ScopeMetadata, record: CachedBaselineRecord): void =>
+      raw.putState(meta.scope, JSON.stringify(meta), record, JSON.stringify(record.entities), config.maxBaselinesPerScope),
     close: () => raw.close(),
   };
 }
@@ -139,8 +141,10 @@ function saveSyncState(
   bundleSha: string,
 ): void {
   const knownFields = mergeKnownFieldsCore(scopeMeta.known_fields, fieldsEntry);
-  syncDb.putScopeMeta({ ...scopeMeta, ...(knownFields !== undefined ? { known_fields: knownFields } : {}) });
-  syncDb.putBaseline({ scope: scopeMeta.scope, stateDigest, cas, entities, readEpoch, bundleSha });
+  syncDb.putState(
+    { ...scopeMeta, ...(knownFields !== undefined ? { known_fields: knownFields } : {}) },
+    { scope: scopeMeta.scope, stateDigest, cas, entities, readEpoch, bundleSha },
+  );
 }
 
 function tryUnchangedFastPath(
@@ -152,7 +156,14 @@ function tryUnchangedFastPath(
   viewOpts: ViewOptions,
   hasAttestation: boolean,
 ): SyncReadCycleResult | null {
-  if (since === null || prevRecord === null || isStaleBaseline(prevRecord, activeBundleSha) || hasAttestation) return null;
+  if (
+    since === null ||
+    prevRecord === null ||
+    UNCACHEABLE_FAST_VIEWS.has(meta.viewId) ||
+    isStaleBaseline(prevRecord, activeBundleSha) ||
+    hasAttestation
+  )
+    return null;
   const currCas = String(currWriteSeq);
   if (since.cas !== currCas) return null;
   const fast = meta.codec.tryFrameUnchanged({
@@ -333,18 +344,25 @@ export async function checkEmitIfState(
   });
   const fieldsRegistry = createFieldsRegistry(scopeMeta.known_fields);
   const prevRecord = syncDb.getBaseline(scopeMeta.scope, tok.state);
-  const prevUsable = prevRecord !== null && !isStaleBaseline(prevRecord, activeBundleSha);
-  const needsWindow = tok.viewSig !== null && (tok.viewSig.afterKey !== undefined || tok.viewSig.cutKey !== undefined);
-  if (tok.cas === currentCas && (prevRecord === null ? !needsWindow : prevUsable)) {
-    const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, prevRecord?.entities ?? null);
-    assertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
-    return { ok: true, scopeKey, scopeMeta };
-  }
   const snap = loadSnapshot();
   const currState = meta.codec.hashState(protocolVer, snap.items);
   const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, snap.items);
   const visErr = tryAssertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
-  if (currState === tok.state && visErr === null) return { ok: true, scopeKey, scopeMeta };
+  if (currState === tok.state && visErr === null) {
+    const window =
+      tok.viewSig?.afterKey !== undefined || tok.viewSig?.cutKey !== undefined
+        ? {
+            ...(entry.key_cell !== undefined ? { key_cell: entry.key_cell } : {}),
+            ...(tok.viewSig.afterKey !== undefined ? { after_key: tok.viewSig.afterKey } : {}),
+            ...(tok.viewSig.cutKey !== undefined ? { cut_key: tok.viewSig.cutKey } : {}),
+          }
+        : undefined;
+    const viewFence: ViewFenceSpec | undefined =
+      snap.resultSha256 !== undefined
+        ? { view_id: scopeMeta.command, params, expected_result_sha256: snap.resultSha256, ...(window !== undefined ? { window } : {}) }
+        : undefined;
+    return { ok: true, scopeKey, scopeMeta, ...(viewFence !== undefined ? { viewFence } : {}) };
+  }
   const code = visErr !== null ? mapViewSigCodeCore(visErr.code) : "E_STALE_FENCE";
   const message = visErr !== null ? visErr.message : `fenced state drifted from ${tok.cas} to ${currentCas}`;
   return buildDivergenceResult(

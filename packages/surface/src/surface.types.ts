@@ -11,6 +11,7 @@ import type {
   ScaffoldTargetKind,
   SimulateTurnResult,
   Taint,
+  ViewFenceSpec,
 } from "@capcli/protocol";
 import type { DyffrErrorDetails, FramePayload } from "@dyffr/contracts";
 import type {
@@ -137,6 +138,7 @@ export interface SurfaceContext {
   readonly preAuth?: AuthenticatedPermit | undefined;
   readonly remoteMode?: boolean | undefined;
   readonly traceId?: string | undefined;
+  readonly viewFence?: ViewFenceSpec | undefined;
   readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
 }
 

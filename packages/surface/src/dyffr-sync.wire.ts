@@ -44,6 +44,7 @@ async function runEntitySyncCycle(
     readonly principal: string;
     readonly scopeKey: string;
     readonly writeSeq: number;
+    readonly effectiveTty: boolean;
     readonly activeBundleSha: string;
     readonly maxBudgetDefault: number;
     readonly nextCommand: string;
@@ -55,7 +56,7 @@ async function runEntitySyncCycle(
   const hasOut = (typeof outArg === "string" && outArg.length > 0) || (input.headers?.["x-capcli-out"]?.length ?? 0) > 0;
   const viewOpts = {
     ...buildSyncViewOptionsCore(input.sync),
-    budget: enforceHeadlessBudgetCore(input.sync.budget, deps.isTty, hasOut, cfg.maxBudgetDefault),
+    budget: enforceHeadlessBudgetCore(input.sync.budget, cfg.effectiveTty, hasOut, cfg.maxBudgetDefault),
   };
   const cycle = await runSyncReadCycle(
     {
@@ -97,6 +98,7 @@ export async function runQueryCycle(
   inspectParams: JcsObject,
   principal: string,
   scopeKey: string,
+  effectiveTty: boolean,
 ): Promise<VerbResult> {
   const { meta, registry } = readActiveState(deps.store);
   const viewEntry = resolveRegisteredViewEntry(registry, viewId);
@@ -104,7 +106,7 @@ export async function runQueryCycle(
   let explicitParams: JsonObject = {};
   if (typeof rawParams === "string") explicitParams = assertJcsObjectCore(parseJcs(rawParams));
   else if (isJcsObject(rawParams)) explicitParams = rawParams;
-  const params: JsonObject = { ...inspectParams, ...explicitParams };
+  const params: JsonObject = { ...explicitParams, ...inspectParams };
   return runEntitySyncCycle(deps, input, {
     verb,
     viewId,
@@ -113,6 +115,7 @@ export async function runQueryCycle(
     principal,
     scopeKey,
     writeSeq: meta.write_seq,
+    effectiveTty,
     activeBundleSha: meta.active_bundle_sha ?? "",
     maxBudgetDefault: TOKEN_CAGE.L3_LEAF_TOKENS,
     nextCommand: `capcli query ${viewId}`,
@@ -127,7 +130,13 @@ export async function runQueryCycle(
         input.sync.after,
         meta.active_bundle_sha,
       );
-      return { items: snap.items, readEpoch: snap.readEpoch, viewSha256: snap.envelope.view_sha256, pagination: snap.envelope.pagination };
+      return {
+        items: snap.items,
+        readEpoch: snap.readEpoch,
+        viewSha256: snap.envelope.view_sha256,
+        resultSha256: snap.envelope.result_sha256,
+        pagination: snap.envelope.pagination,
+      };
     },
     buildData: (viewSha256, pagination) => ({ view: viewId, view_sha256: viewSha256, pagination: { ...pagination } }),
   });
@@ -139,6 +148,7 @@ export function runCapsSyncCycle(
   auth: AuthenticatedPermit,
   scopeKey: string,
   opts: VerbCommandOptions,
+  effectiveTty: boolean,
 ): Promise<VerbResult> {
   const { caps, writeSeq, activeBundleSha } = buildCapsSnapshot(deps.store, auth, scopeKey, opts);
   const params: JsonObject = {
@@ -154,6 +164,7 @@ export function runCapsSyncCycle(
     principal: auth.principal,
     scopeKey,
     writeSeq,
+    effectiveTty,
     activeBundleSha,
     maxBudgetDefault: TOKEN_CAGE.L2_CAPS_TOKENS,
     nextCommand: caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify",
@@ -176,6 +187,7 @@ export function runTurnsSyncCycle(
     readonly items: readonly JcsObject[];
     readonly principal: string;
     readonly scopeKey: string;
+    readonly effectiveTty: boolean;
     readonly nextCommand: string;
   },
 ): Promise<VerbResult> {
@@ -188,6 +200,7 @@ export function runTurnsSyncCycle(
     principal: cfg.principal,
     scopeKey: cfg.scopeKey,
     writeSeq: meta.write_seq,
+    effectiveTty: cfg.effectiveTty,
     activeBundleSha: meta.active_bundle_sha ?? "",
     maxBudgetDefault: TOKEN_CAGE.L3_LEAF_TOKENS,
     nextCommand: cfg.nextCommand,
@@ -281,13 +294,14 @@ export async function checkEmitPreFlight(
         scopeKey,
         scopedParams,
         viewEntry,
-        undefined,
+        tok.viewSig?.afterKey,
         meta.active_bundle_sha,
       );
       return {
         items: snap.items,
         readEpoch: snap.readEpoch,
         viewSha256: snap.envelope.view_sha256,
+        resultSha256: snap.envelope.result_sha256,
         pagination: snap.envelope.pagination,
       };
     },
@@ -300,6 +314,7 @@ export async function runPostEmitSyncFrame(
   scopeMeta: ScopeMetadata,
   principal: string,
   scopeKey: string,
+  effectiveTty: boolean,
 ): Promise<{ readonly syncFrame: FramePayload | undefined; readonly entities: readonly JcsObject[] | undefined }> {
   const viewId = scopeMeta.command;
   const nextInput: TransportInvocationInput = {
@@ -307,6 +322,6 @@ export async function runPostEmitSyncFrame(
     args: { ...(input.args["out"] !== undefined ? { out: input.args["out"] } : {}), params: extractScopeParams(scopeMeta) },
     sync: { ...input.sync, since: input.sync.ifState, ifState: undefined },
   };
-  const cycle = await runQueryCycle(deps, nextInput, "query", viewId, {}, principal, scopeKey);
+  const cycle = await runQueryCycle(deps, nextInput, "query", viewId, {}, principal, scopeKey, effectiveTty);
   return { syncFrame: cycle.syncFrame, entities: cycle.entities };
 }

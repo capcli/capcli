@@ -74,9 +74,12 @@ export function readPipedStdinSyncAdapter(): string | null {
 }
 
 export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () => void {
+  let fired = false;
   const handler = (): void => {
+    if (fired) return;
+    fired = true;
     void onSignal().catch((err: unknown) => {
-      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      writeStderrJsonLogAdapter("shutdown_error", { error: err instanceof Error ? err.message : String(err) });
     });
   };
   process.on("SIGINT", handler);
@@ -85,6 +88,10 @@ export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () =
     process.off("SIGINT", handler);
     process.off("SIGTERM", handler);
   };
+}
+
+export function writeStderrJsonLogAdapter(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
+  process.stderr.write(`${JSON.stringify({ ts: Date.now(), event, ...fields })}\n`);
 }
 
 export function scheduleAfterReplyAdapter(fn: () => Promise<void> | void): void {

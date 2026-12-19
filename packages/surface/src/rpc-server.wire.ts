@@ -18,6 +18,13 @@ export interface RpcRemoteResult {
   readonly data: JcsValue;
 }
 
+const formatRpcLineError = (msg: string, code = "E_CONTRACT_VIOLATION", retryable = false): string =>
+  canonicalizeJcs({
+    outcome: "ERROR",
+    exitCode: 1,
+    error: { code, retryable, trace_id: newTraceIdAdapter(), hint: msg },
+  });
+
 export function resolveDaemonBindSocket(stateDir: string, rpcAddr?: string): string {
   return rpcAddr ?? `${stateDir}/public/capcli.sock`;
 }
@@ -77,18 +84,12 @@ export function startDaemonRpcListener(
   ) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>,
   onControl?: (verb: string, payload: JcsObject, permitToken: string | undefined, peerUid?: number) => Promise<RpcRemoteResult>,
 ): Promise<RpcServerHandle> {
-  return startRpcSocketServerAdapter(socketPath, createDaemonRpcLineHandler(onTransport, onControl), (msg) =>
-    canonicalizeJcs({
-      outcome: "ERROR",
-      exitCode: 1,
-      error: { code: "E_CONTRACT_VIOLATION", retryable: false, trace_id: newTraceIdAdapter(), hint: msg },
-    }),
-  );
+  return startRpcSocketServerAdapter(socketPath, createDaemonRpcLineHandler(onTransport, onControl), formatRpcLineError);
 }
 
 export function startDaemonRpcHttpListener(
   addr: string,
   onLine: (line: string, peerUid?: number) => Promise<string>,
 ): Promise<RpcServerHandle> {
-  return startRpcHttpServerAdapter(addr, onLine);
+  return startRpcHttpServerAdapter(addr, onLine, formatRpcLineError);
 }

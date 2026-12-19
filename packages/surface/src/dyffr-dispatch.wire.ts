@@ -25,6 +25,9 @@ type CommandRunOutcome =
   | { readonly kind: "ok"; readonly result: VerbResult; readonly opts: ParsedCommand["options"]; readonly effectiveTty: boolean }
   | { readonly kind: "conflict"; readonly result: TransportInvocationResult };
 
+const MAX_CONCURRENT_VERIFY = 2;
+let activeVerifies = 0;
+
 function resolveTransportCommandSpec(input: TransportInvocationInput): CliCommandSpec {
   const cmdSpec = resolveCommandSpec(input.command);
   if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate")) {
@@ -42,7 +45,11 @@ function buildTransportContext(
   const authToken = stripBearerPrefix(input.authHeader) ?? parsed.options.permit ?? deps.permitToken;
   const auth = authenticatePermit(deps.store, { bearerToken: authToken, peerUid: deps.peerUid, hostUid: deps.hostUid });
   const clientTty = input.headers?.["x-capcli-tty"] !== undefined ? input.headers["x-capcli-tty"] === "1" : deps.isTty;
-  const effectiveTty = resolveEffectiveTtyCore(clientTty && parsed.options.noColor !== true, auth.principal, readEnvMapAdapter());
+  const effectiveTty = resolveEffectiveTtyCore(
+    clientTty && parsed.options.noColor !== true,
+    auth.principal,
+    deps.remoteMode ? {} : readEnvMapAdapter(),
+  );
   return {
     ctx: {
       workspaceDir: deps.workspaceDir,
@@ -70,19 +77,24 @@ async function runQueryInspectVerb(
   parsed: ParsedCommand,
   auth: AuthenticatedPermit,
   targetArg: string,
+  effectiveTty: boolean,
 ): Promise<VerbResult> {
   if (targetArg.length === 0) throw createCapcliError("E_NEEDS_INPUT", `${verb} requires a target`);
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   if (verb === "query") {
+    if (targetArg === "pending_applies" && auth.scope_key !== "*")
+      throw createCapcliError("E_SCOPE_DENIED", "pending_applies requires root scope");
     if (!authorizeRight(auth.rights, `view:${targetArg}`))
       throw createCapcliError("E_PERMISSION_DENIED", `missing right view:${targetArg}`);
-    return runQueryCycle(deps, input, verb, targetArg, {}, auth.principal, readScope);
+    return runQueryCycle(deps, input, verb, targetArg, {}, auth.principal, readScope, effectiveTty);
   }
   const dispatched = runInspectTargetProjection(deps.store, auth, targetArg, parsed.options, input.sync);
   if (dispatched.kind === "result") return dispatched.result;
   if (dispatched.kind === "sync_entities")
-    return runTurnsSyncCycle(deps, input, { ...dispatched, principal: auth.principal, scopeKey: readScope });
-  return runQueryCycle(deps, input, verb, dispatched.viewId, dispatched.params, auth.principal, readScope);
+    return runTurnsSyncCycle(deps, input, { ...dispatched, principal: auth.principal, scopeKey: readScope, effectiveTty });
+  if (dispatched.viewId === "pending_applies" && auth.scope_key !== "*")
+    throw createCapcliError("E_SCOPE_DENIED", "pending_applies requires root scope");
+  return runQueryCycle(deps, input, verb, dispatched.viewId, dispatched.params, auth.principal, readScope, effectiveTty);
 }
 
 async function runControlVerb(
@@ -105,19 +117,24 @@ async function runControlVerb(
     };
   }
   const effectiveParsed = preFlight === undefined ? parsed : { ...parsed, options: { ...parsed.options, scopeKey: preFlight.scopeKey } };
-  const result = await dispatchControlVerb(deps.store, ctx, effectiveParsed);
+  const effectiveCtx = preFlight?.viewFence !== undefined ? { ...ctx, viewFence: preFlight.viewFence } : ctx;
+  const result = await dispatchControlVerb(deps.store, effectiveCtx, effectiveParsed);
   if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined) {
-    const post = await runPostEmitSyncFrame(deps, input, preFlight.scopeMeta, auth.principal, preFlight.scopeKey);
-    if (input.sync.format === "json") {
-      const tok = post.syncFrame?.token;
-      return {
-        kind: "ok",
-        result: { ...result, data: tok !== null && tok !== undefined ? { ...result.data, sync_token: tok } : result.data },
-        opts: parsed.options,
-        effectiveTty,
-      };
+    try {
+      const post = await runPostEmitSyncFrame(deps, input, preFlight.scopeMeta, auth.principal, preFlight.scopeKey, effectiveTty);
+      if (input.sync.format === "json") {
+        const tok = post.syncFrame?.token;
+        return {
+          kind: "ok",
+          result: { ...result, data: tok !== null && tok !== undefined ? { ...result.data, sync_token: tok } : result.data },
+          opts: parsed.options,
+          effectiveTty,
+        };
+      }
+      return { kind: "ok", result: { ...result, syncFrame: post.syncFrame, entities: post.entities }, opts: parsed.options, effectiveTty };
+    } catch {
+      return { kind: "ok", result: { ...result, data: { ...result.data, post_sync_omitted: true } }, opts: parsed.options, effectiveTty };
     }
-    return { kind: "ok", result: { ...result, syncFrame: post.syncFrame, entities: post.entities }, opts: parsed.options, effectiveTty };
   }
   return { kind: "ok", result, opts: parsed.options, effectiveTty };
 }
@@ -150,7 +167,7 @@ export async function executeTransportCommand(
   if (cmdSpec.verb === "query" || cmdSpec.verb === "inspect") {
     return {
       kind: "ok",
-      result: await runQueryInspectVerb(deps, syncInput, cmdSpec.verb, parsed, auth, parsed.positional[0] ?? ""),
+      result: await runQueryInspectVerb(deps, syncInput, cmdSpec.verb, parsed, auth, parsed.positional[0] ?? "", effectiveTty),
       opts: parsed.options,
       effectiveTty,
     };
@@ -158,21 +175,36 @@ export async function executeTransportCommand(
   if (cmdSpec.verb === "status" && (parsed.options.caps || parsed.options.attention)) {
     return {
       kind: "ok",
-      result: await runCapsSyncCycle(deps, syncInput, auth, narrowScopeKey(auth.scope_key, parsed.options.scopeKey), parsed.options),
+      result: await runCapsSyncCycle(
+        deps,
+        syncInput,
+        auth,
+        narrowScopeKey(auth.scope_key, parsed.options.scopeKey),
+        parsed.options,
+        effectiveTty,
+      ),
       opts: parsed.options,
       effectiveTty,
     };
   }
-  if (cmdSpec.verb === "verify" && remoteArchive !== undefined) {
+  if (cmdSpec.verb === "verify") {
+    if (activeVerifies >= MAX_CONCURRENT_VERIFY) {
+      throw createCapcliError("E_IO_RATE_LIMIT", "verify concurrency limit reached; retry shortly", "engine");
+    }
+    activeVerifies += 1;
     const sliceCell =
       parsed.options.sliceCell ??
       (parsed.positional[0] !== undefined && parsed.positional[0].length > 0 ? parsed.positional[0] : undefined);
-    return {
-      kind: "ok",
-      result: await runVerifyVerb(deps.store, ctx, { ...parsed.options, sliceCell }, remoteArchive),
-      opts: parsed.options,
-      effectiveTty,
-    };
+    try {
+      return {
+        kind: "ok",
+        result: await runVerifyVerb(deps.store, ctx, { ...parsed.options, sliceCell }, remoteArchive),
+        opts: parsed.options,
+        effectiveTty,
+      };
+    } finally {
+      activeVerifies -= 1;
+    }
   }
   return runControlVerb(deps, syncInput, ctx, parsed, auth, effectiveTty);
 }

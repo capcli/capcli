@@ -80,6 +80,8 @@ export function resolveEffectiveTtyCore(
   return isTty && !noColor && !dumbTerm && !isAgentHarnessEnvCore(envVars);
 }
 
+const SESSION_ID_RE = /^[A-Za-z0-9._:@/-]+$/;
+
 export function resolveSessionIdCore(
   explicitSession: string | undefined,
   envVars: Readonly<Record<string, string | undefined>>,
@@ -94,6 +96,9 @@ export function resolveSessionIdCore(
       candidate.length,
       FROZEN_LIMITS.MAX_SESSION_ID_CHARS,
     );
+  }
+  if (!SESSION_ID_RE.test(candidate)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "session id contains disallowed characters", "caller");
   }
   return candidate;
 }
@@ -158,7 +163,7 @@ export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined)
   let cur: JcsValue = data;
   for (const seg of pickPath.split(".")) {
     if (Array.isArray(cur) && /^\d+$/.test(seg)) cur = cur[Number(seg)] ?? null;
-    else if (isJcsObject(cur)) cur = cur[seg] ?? null;
+    else if (isJcsObject(cur)) cur = Object.hasOwn(cur, seg) ? (cur[seg] ?? null) : null;
     else return null;
   }
   return cur;

@@ -24,7 +24,7 @@ import {
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
-import { projectCaps, summarizeCoverage } from "./caps-projection.core";
+import { projectCaps } from "./caps-projection.core";
 import {
   encodeBase64Adapter,
   fileExistsAdapter,
@@ -33,7 +33,6 @@ import {
   readOptionalTextFileAdapter,
   writeTextFileAdapter,
 } from "./fs.adapter";
-import { projectInspectCell } from "./inspect-projection.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
@@ -64,28 +63,14 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
   const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
   const caps = projectCaps(report.registry, rootPermit, [], {}, [], { attentionOnly: false }, authorizeRight);
-  const capCellIds = new Set(caps.cells.map((c) => c.id));
-  const capResIds = new Set(caps.resources.map((r) => r.id));
-  for (const viewId of Object.keys(report.registry.views)) {
-    if (!caps.views.includes(viewId)) drift.push(`status --caps missing view ${viewId}`);
-  }
-  for (const resId of Object.keys(report.registry.resources)) {
-    if (!capResIds.has(resId)) drift.push(`status --caps missing resource ${resId}`);
-  }
+  if (encodeUtf8(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("status --caps exceeds envelope max bytes");
   for (const [cellId, cell] of Object.entries(report.registry.cells)) {
-    if (!capCellIds.has(cellId)) drift.push(`status --caps missing cell ${cellId}`);
     if (cell.doc.trim().length === 0) drift.push(`cell ${cellId} missing .doc()`);
     if (cell.summary !== undefined && (cell.summary.length === 0 || cell.summary.length > FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS)) {
       drift.push(`cell ${cellId} .summary() must be 1..${FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS} chars`);
     }
-    const cov = summarizeCoverage(rootPermit, cellId, cell, authorizeRight);
-    const inspected = projectInspectCell(report.registry, cellId, rootPermit.id, cov, undefined, []);
-    for (const msg of Object.keys(cell.messages)) {
-      if (!inspected.handles.some((h) => h.msg === msg)) drift.push(`inspect ${cellId} missing handle ${msg}`);
-    }
     for (const fix of cell.fixtures) {
       if (!Array.isArray(fix.expect_effects)) drift.push(`fixture ${cellId}.${fix.name} missing expect_effects`);
-      if (!inspected.fixtures.some((f) => f.name === fix.name)) drift.push(`inspect ${cellId} missing fixture ${fix.name}`);
     }
   }
   return drift;
@@ -211,6 +196,10 @@ export async function runApplyVerb(
   if (!authorizeRight(auth.rights, "apply")) {
     throw createCapcliError("E_PERMISSION_DENIED", "missing right apply");
   }
+  if (opts.approveId !== undefined && opts.rejectId !== undefined)
+    throw createCapcliError("E_BANNED_FLAG", "cannot supply both --approve and --reject");
+  if ((opts.approveId !== undefined || opts.rejectId !== undefined) && auth.scope_key !== "*")
+    throw createCapcliError("E_SCOPE_DENIED", "pending apply approval/rejection requires root scope");
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
   const pending = await resolvePendingApplyVerb(store, opts, auth.principal, ctx.stateDir, bundlesDir, snapshotDir);

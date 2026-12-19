@@ -1,4 +1,4 @@
-import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewPagination } from "@capcli/protocol";
+import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
 import type { SurfaceTextRenderer, VerbResult } from "./surface.types";
@@ -15,17 +15,21 @@ export interface RawSyncDbHandle {
     readonly bundleSha: string;
   }[];
   readonly readEntitiesJson: (scope: string, stateDigest: string) => string | null;
-  readonly putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number) => void;
   readonly findScopeMetaCandidates: (scopeOrPrefix: string) => readonly { readonly scope: string; readonly metaJson: string }[];
-  readonly putScopeMeta: (scope: string, metaJson: string) => void;
+  readonly putState: (
+    scope: string,
+    metaJson: string,
+    record: CachedBaselineRecord,
+    entitiesJson: string,
+    maxBaselinesPerScope: number,
+  ) => void;
   readonly close: () => void;
 }
 
 export interface SyncDbHandle {
   readonly getBaseline: (scope: string, stateDigest: string) => CachedBaselineRecord | null;
-  readonly putBaseline: (record: CachedBaselineRecord) => void;
   readonly getScopeMeta: (scopeOrPrefix: string) => ScopeMetadata | null;
-  readonly putScopeMeta: (meta: ScopeMetadata) => void;
+  readonly putState: (meta: ScopeMetadata, record: CachedBaselineRecord) => void;
   readonly close: () => void;
 }
 
@@ -74,6 +78,7 @@ export interface SyncSnapshotPayload {
   readonly items: readonly JsonObject[];
   readonly readEpoch: number;
   readonly viewSha256: string;
+  readonly resultSha256?: string | undefined;
   readonly pagination: ViewPagination;
 }
 
@@ -100,7 +105,7 @@ export interface SyncReadCycleResult {
 }
 
 export type EmitPreFlightResult =
-  | { readonly ok: true; readonly scopeKey: string; readonly scopeMeta: ScopeMetadata }
+  | { readonly ok: true; readonly scopeKey: string; readonly scopeMeta: ScopeMetadata; readonly viewFence?: ViewFenceSpec | undefined }
   | {
       readonly ok: false;
       readonly code: DiagnosticCode;

@@ -1,5 +1,12 @@
 import { putBlob } from "@capcli/engine";
-import { type EngineStoreHandle, type JcsObject, type JcsValue, type SourceArchive, createCapcliError } from "@capcli/protocol";
+import {
+  type EngineStoreHandle,
+  FROZEN_LIMITS,
+  type JcsObject,
+  type JcsValue,
+  type SourceArchive,
+  createCapcliError,
+} from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import { mapBlobRefsCore, normalizeWorktreeArchiveCore, parseSystemBlobPolicyCore, validateBundleExportFilesCore } from "./archive.core";
 import {
@@ -68,13 +75,22 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
   if (!isJcsObject(rawArchive) || !Array.isArray(rawArchive["entries"])) {
     throw createCapcliError("E_CONTRACT_VIOLATION", "invalid transport archive", "caller");
   }
+  const rawSlice = rawArchive["sliceCell"];
+  if (rawSlice !== undefined && rawSlice !== null && typeof rawSlice !== "string")
+    throw createCapcliError("E_CONTRACT_VIOLATION", "invalid transport archive sliceCell", "caller");
+  if (rawArchive["entries"].length > 1_024)
+    throw createCapcliError("E_EGRESS_OVERFLOW", "archive exceeds 1024 files", "caller", rawArchive["entries"].length, 1_024);
+  let totalB64 = 0;
   const entries = rawArchive["entries"].map((e) => {
     if (!isJcsObject(e) || typeof e["path"] !== "string" || typeof e["b64"] !== "string") {
       throw createCapcliError("E_CONTRACT_VIOLATION", "corrupt transport archive entry", "caller");
     }
+    totalB64 += e["b64"].length;
+    if (totalB64 > FROZEN_LIMITS.MAX_RPC_BYTES)
+      throw createCapcliError("E_EGRESS_OVERFLOW", "archive exceeds RPC ceiling", "caller", totalB64, FROZEN_LIMITS.MAX_RPC_BYTES);
     return { path: e["path"], bytes: decodeBase64Adapter(e["b64"]) };
   });
-  return { entries, sliceCell: typeof rawArchive["sliceCell"] === "string" ? rawArchive["sliceCell"] : undefined };
+  return normalizeWorktreeArchiveCore(entries, typeof rawSlice === "string" ? rawSlice : undefined);
 }
 
 export function resolveClientPayloadInput(rawArg: string, worktreeDir: string, uploadBlob?: (bytes: Uint8Array) => string): JcsValue {

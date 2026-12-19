@@ -3,6 +3,7 @@ import {
   buildViewDefinition,
   detectStoreIsolation,
   executeViewQuery,
+  hydrateBundleArtifacts,
   narrowScopeKey,
   readActiveBundle,
   readAttentionSnapshot,
@@ -19,23 +20,41 @@ import {
 } from "@capcli/protocol";
 import { assertSafeId, encodeUtf8 } from "@dyffr/contracts";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
-import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { fileExistsAdapter, readOptionalTextFileAdapter } from "./fs.adapter";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
 import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter";
 import { assertTokenCageCore } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 
 const WATCH_INTERVAL_MS = 1_000;
+const MAX_VIEW_SQL_CACHE = 256;
+const viewSqlCache = new Map<string, string>();
 
 export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
   if (ctx.preAuth !== undefined) return ctx.preAuth;
   return authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
 }
 
-function resolveViewSql(stateDir: string, safeId: string, activeBundleSha: string | null): string | null {
+function resolveViewSql(store: EngineStoreHandle, stateDir: string, safeId: string, activeBundleSha: string | null): string | null {
   if (activeBundleSha !== null) {
-    const overrideSql = readOptionalTextFileAdapter(`${stateDir}/public/bundles/${activeBundleSha}/views/${safeId}.sql`);
-    if (overrideSql !== null && overrideSql.length > 0) return overrideSql;
+    const cacheKey = `${stateDir}\0${activeBundleSha}\0${safeId}`;
+    const hit = viewSqlCache.get(cacheKey);
+    if (hit !== undefined) return hit;
+    const bundleDir = `${stateDir}/public/bundles/${activeBundleSha}`;
+    const sqlPath = `${bundleDir}/views/${safeId}.sql`;
+    let overrideSql = readOptionalTextFileAdapter(sqlPath);
+    if (overrideSql === null && !fileExistsAdapter(`${bundleDir}/cells`)) {
+      hydrateBundleArtifacts(store, activeBundleSha, bundleDir);
+      overrideSql = readOptionalTextFileAdapter(sqlPath);
+    }
+    if (overrideSql !== null && overrideSql.length > 0) {
+      if (viewSqlCache.size >= MAX_VIEW_SQL_CACHE) {
+        const oldest = viewSqlCache.keys().next().value;
+        if (oldest !== undefined) viewSqlCache.delete(oldest);
+      }
+      viewSqlCache.set(cacheKey, overrideSql);
+      return overrideSql;
+    }
   }
   return isDefaultViewIdCore(safeId) ? getDefaultViewsSqlCore()[safeId] : null;
 }
@@ -52,7 +71,7 @@ export function executeWorkspaceView(
 ): { readonly items: readonly JcsObject[]; readonly readEpoch: number; readonly envelope: ViewEnvelope } {
   const safeId = assertSafeId(viewId, "view_id");
   const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readActiveBundle(store).meta.active_bundle_sha;
-  const sql = resolveViewSql(stateDir, safeId, bundleSha);
+  const sql = resolveViewSql(store, stateDir, safeId, bundleSha);
   if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
   const def = buildViewDefinition(safeId, sql, entry);
   const res = executeViewQuery(store, def, { scopeKey, params, afterKey });
@@ -79,7 +98,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   }
   const { meta } = readActiveBundle(store);
   const snapshot = readAttentionSnapshot(store, scopeKey);
-  const pending = listPendingApplies(store, "pending");
+  const pending = auth.scope_key === "*" ? listPendingApplies(store, "pending") : [];
   const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
   const lastRow = opts.receipt === true ? readLastJournalRow(store, scopeKey) : null;
   const nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli status --caps";
@@ -121,7 +140,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
     });
     const stopTimer = startDispatchIntervalAdapter(
       async () => {
-        ctx.onWatchTick?.({ ...buildResult(), data: buildView() });
+        ctx.onWatchTick?.(buildResult());
       },
       WATCH_INTERVAL_MS,
       (err, message) => failWatch(err ?? createCapcliError("E_IO_UPSTREAM", message)),

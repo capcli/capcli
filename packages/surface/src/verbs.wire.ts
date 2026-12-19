@@ -22,12 +22,12 @@ function localVerbRoutes(
     verify: () => runVerifyVerb(store, ctx, { ...opts, sliceCell: opts.sliceCell ?? (target.length > 0 ? target : undefined) }),
     apply: () => runApplyVerb(store, ctx, opts, target),
     permit: () => {
-      const sub = PERMIT_SUBCOMMANDS[target];
+      const sub = Object.hasOwn(PERMIT_SUBCOMMANDS, target) ? PERMIT_SUBCOMMANDS[target] : undefined;
       if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown permit subcommand ${target}`);
       return runPermitVerb(store, ctx, sub, arg2, opts);
     },
     data: () => {
-      const sub = DATA_SUBCOMMANDS[target];
+      const sub = Object.hasOwn(DATA_SUBCOMMANDS, target) ? DATA_SUBCOMMANDS[target] : undefined;
       if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown data subcommand ${target}`);
       return runDataVerb(store, ctx, sub, arg2, opts);
     },

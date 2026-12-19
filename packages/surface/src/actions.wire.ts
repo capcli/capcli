@@ -24,6 +24,7 @@ import {
   type RuntimeEnv,
   type SchemaNode,
   type TurnViewData,
+  type ViewFenceSpec,
   createCapcliError,
   createNoActiveBundleError,
   extractPartitionBy,
@@ -62,15 +63,9 @@ function resolveEmitTarget(
   return { schema: msgSpec.schema, requireClean: msgSpec.require_clean };
 }
 
-async function runReplayDlq(
-  store: EngineStoreHandle,
-  auth: AuthenticatedPermit,
-  env: RuntimeEnv,
-  opts: VerbCommandOptions,
-): Promise<VerbResult> {
+async function runReplayDlq(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): Promise<VerbResult> {
   if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "replay-dlq requires human principal");
   if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "replay-dlq requires root scope");
-  assertAgentIntent(auth.principal, env, opts.intent, false);
   if (opts.dryRun !== true && opts.confirm !== true) throw createCapcliError("E_NEEDS_INPUT", "replay-dlq requires --dry-run or --confirm");
   const signalOrTarget = (opts.replayDlq ?? "").length > 0 ? (opts.replayDlq ?? "") : (opts.target ?? "");
   const replayed = replayDlqSignal(store, signalOrTarget, Boolean(opts.dryRun));
@@ -82,9 +77,17 @@ async function runReplayDlq(
   };
 }
 
-function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: string, store: EngineStoreHandle): JcsValue {
-  if (ctx.remoteMode) return assertResolvedPayloadCore(parseJcs(rawInput));
-  return resolveClientPayloadInput(rawInput, ctx.workspaceDir, (bytes) => uploadWorkspaceBlob(store, ctx.workspaceDir, scopeKey, bytes));
+function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: string, store: EngineStoreHandle, upload: boolean): JcsValue {
+  if (ctx.remoteMode) {
+    if (rawInput.startsWith("@"))
+      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
+    return assertResolvedPayloadCore(parseJcs(rawInput));
+  }
+  return resolveClientPayloadInput(
+    rawInput,
+    ctx.workspaceDir,
+    upload ? (bytes) => uploadWorkspaceBlob(store, ctx.workspaceDir, scopeKey, bytes) : undefined,
+  );
 }
 
 function resolveFixtureTarget(
@@ -148,7 +151,7 @@ async function runDryRunEmit(
   let preStateOverride: JcsValue | undefined;
   let preStateSource: "override" | "fixture" | undefined;
   if (opts.state !== undefined) {
-    preStateOverride = resolveInputValue(opts.state, ctx, scopeKey, store);
+    preStateOverride = resolveInputValue(opts.state, ctx, scopeKey, store, false);
     preStateSource = "override";
   } else if (fixResolved !== null) {
     preStateOverride = fixResolved.fixture.state;
@@ -190,6 +193,7 @@ export async function admitAndMaybeWait(
     readonly requireClean: boolean;
     readonly scopeKey: string;
     readonly expectedEpoch?: number | undefined;
+    readonly viewFence?: ViewFenceSpec | undefined;
     readonly corrId?: string | undefined;
     readonly dedupKey?: string | undefined;
     readonly note?: string | undefined;
@@ -207,20 +211,28 @@ export async function admitAndMaybeWait(
   const auditObj = {
     ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
     ...(opts.session !== undefined ? { session_id: opts.session } : {}),
+    ...(ctx.traceId !== undefined && ctx.traceId.length > 0 ? { trace_id: ctx.traceId } : {}),
     ...(input.note !== undefined ? { note: input.note } : {}),
   };
+  const precondition =
+    input.expectedEpoch !== undefined || input.viewFence !== undefined
+      ? {
+          ...(input.expectedEpoch !== undefined ? { expected_epoch: input.expectedEpoch } : {}),
+          ...(input.viewFence !== undefined ? { view_fence: input.viewFence } : {}),
+        }
+      : undefined;
   const emitted = admitSignal(store, {
     target: input.target,
     payload: input.payload,
     schema: input.schema,
     permitId: input.permitId,
-    signalId: ctx.traceId !== undefined && ctx.traceId.length > 0 ? ctx.traceId : newTraceIdAdapter(),
+    signalId: newTraceIdAdapter(),
     corrId: input.corrId,
     taint: input.taint,
     requireClean: input.requireClean,
     scopeKey: input.scopeKey,
     dedupKey: input.dedupKey,
-    precondition: input.expectedEpoch !== undefined ? { expected_epoch: input.expectedEpoch } : undefined,
+    precondition,
     auditMetaJson: Object.keys(auditObj).length > 0 ? canonicalizeJcs(auditObj) : undefined,
   });
   const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, DEFAULT_SYSTEM_LIMITS.timeout_ms) : undefined;
@@ -270,6 +282,7 @@ async function runLiveEmit(
     requireClean: targetSpec.requireClean,
     scopeKey,
     expectedEpoch: opts.expectedEpoch,
+    viewFence: ctx.viewFence,
     corrId: opts.corrId,
     dedupKey: opts.dedupKey,
     offlineMsg: "daemon offline; start capcli up before emit --wait",
@@ -294,7 +307,7 @@ export async function runEmitVerb(
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
   const env = assertEnvMatch(store, opts.env);
-  if (opts.replayDlq !== undefined) return runReplayDlq(store, auth, env, opts);
+  if (opts.replayDlq !== undefined) return runReplayDlq(store, auth, opts);
   if (opts.state !== undefined && !opts.dryRun) throw createCapcliError("E_BANNED_FLAG", "--state requires --dry-run");
   const { bundle: activeBundle } = readActiveBundle(store);
   if (activeBundle === null) throw createNoActiveBundleError("emit");
@@ -308,7 +321,9 @@ export async function runEmitVerb(
   }
   const effectiveTarget = fixResolved !== null ? fixResolved.effectiveTarget : rawTarget;
   const payload =
-    fixResolved !== null ? fixResolved.fixture.payload : resolveInputValue(rawPayload.length > 0 ? rawPayload : "{}", ctx, scopeKey, store);
+    fixResolved !== null
+      ? fixResolved.fixture.payload
+      : resolveInputValue(rawPayload.length > 0 ? rawPayload : "{}", ctx, scopeKey, store, !opts.dryRun);
   if (opts.dryRun) {
     return runDryRunEmit(store, ctx, auth, activeBundle.bundle_sha256, scopeKey, effectiveTarget, payload, fixResolved, opts);
   }

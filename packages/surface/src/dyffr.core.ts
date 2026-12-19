@@ -254,8 +254,18 @@ function toStringRecord(val: JcsValue | undefined): Readonly<Record<string, stri
   return out;
 }
 
-const strField = (rec: JcsObject, key: string): string | undefined => (typeof rec[key] === "string" ? rec[key] : undefined);
-const numField = (rec: JcsObject, key: string): number | undefined => (typeof rec[key] === "number" ? rec[key] : undefined);
+const optStrField = (rec: JcsObject, key: string): string | undefined => {
+  const raw = rec[key];
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be string`);
+  return raw;
+};
+const optNumField = (rec: JcsObject, key: string): number | undefined => {
+  const raw = rec[key];
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be finite number`);
+  return raw;
+};
 const strListField = (rec: JcsObject, key: string): readonly string[] | undefined => {
   const raw = rec[key];
   if (raw === undefined) return undefined;
@@ -274,20 +284,20 @@ export function decodeTransportInputCore(value: JcsValue | undefined): Transport
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid sync format ${String(formatRaw)}`);
   }
   return {
-    command: strField(obj, "command") ?? "",
+    command: optStrField(obj, "command") ?? "",
     args: argsObj,
     headers: toStringRecord(obj["headers"]),
-    traceId: strField(obj, "traceId") ?? "",
-    authHeader: strField(obj, "authHeader"),
+    traceId: optStrField(obj, "traceId") ?? "",
+    authHeader: optStrField(obj, "authHeader"),
     sync: {
       format: formatRaw,
       fields: strListField(syncObj, "fields"),
-      since: strField(syncObj, "since"),
-      have: strField(syncObj, "have"),
-      repair: strField(syncObj, "repair"),
-      budget: numField(syncObj, "budget"),
-      after: strField(syncObj, "after"),
-      ifState: strField(syncObj, "ifState"),
+      since: optStrField(syncObj, "since"),
+      have: optStrField(syncObj, "have"),
+      repair: optStrField(syncObj, "repair"),
+      budget: optNumField(syncObj, "budget"),
+      after: optStrField(syncObj, "after"),
+      ifState: optStrField(syncObj, "ifState"),
     },
   };
 }

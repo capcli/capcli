@@ -10,7 +10,7 @@ import {
   mapTransportFailureCore,
 } from "./dyffr.core";
 import type { CapcliTransportDeps, SurfaceSyncDbConfig } from "./dyffr.types";
-import { decodeBase64Adapter, writeBinaryFileAdapter, writeTextFileAdapter } from "./fs.adapter";
+import { decodeBase64Adapter, writeBundleFilesAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { extractErrorInfoAdapter, newTraceIdAdapter, nowMsCliAdapter } from "./runtime.adapter";
 import { assertTokenCageCore, buildTransportCommandsCore, pickJsonFieldCore } from "./surface-policy.core";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
@@ -118,9 +118,12 @@ function renderTransportOutput(
         ? renderText(picked, effectiveTty)
         : JSON.stringify(picked.data);
   if (!remoteMode && picked.clientFiles !== undefined) {
-    for (const [relPath, b64] of Object.entries(picked.clientFiles)) {
-      writeBinaryFileAdapter(assertSafeRelativePath(relPath), decodeBase64Adapter(b64));
-    }
+    writeBundleFilesAdapter(
+      process.cwd(),
+      Object.fromEntries(
+        Object.entries(picked.clientFiles).map(([relPath, b64]) => [assertSafeRelativePath(relPath), decodeBase64Adapter(b64)]),
+      ),
+    );
   }
   const hasOut = opts.out !== undefined && opts.out.length > 0;
   if (hasOut) {
@@ -130,6 +133,8 @@ function renderTransportOutput(
         (picked.entities !== undefined ? JSON.stringify({ ...picked.data, items: picked.entities }) : JSON.stringify(picked.data));
       writeTextFileAdapter(opts.out, outJson);
     }
+  } else if (picked.stateModified) {
+    return rendered;
   } else if (input.sync.format === "json") {
     assertTokenCageCore("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
   } else if (!effectiveTty) {
