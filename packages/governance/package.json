@@ -1,0 +1,19 @@
+{
+  "name": "@capcli/governance",
+  "version": "1.0.0",
+  "type": "module",
+  "files": ["dist", "assets"],
+  "dependencies": {
+    "@capcli/protocol": "workspace:*",
+    "@capcli/engine": "workspace:*",
+    "@capcli/sdk": "workspace:*",
+    "typescript": "^5.7.0"
+  },
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
+}

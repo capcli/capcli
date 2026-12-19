@@ -1,0 +1,44 @@
+import type { JcsValue } from "./wire.types";
+
+export type SchemaPrimitiveKind = "string" | "int" | "number" | "boolean";
+
+export interface SchemaMeta {
+  readonly pii?: boolean | undefined;
+  readonly secret?: boolean | undefined;
+  readonly volatile?: boolean | undefined;
+  readonly noise?: boolean | undefined;
+  readonly indexed?: boolean | undefined;
+  readonly refCell?: string | undefined;
+  readonly doc?: string | undefined;
+}
+
+export type SchemaNode =
+  | { readonly kind: "primitive"; readonly primitive: SchemaPrimitiveKind; readonly meta: SchemaMeta }
+  | { readonly kind: "enum"; readonly values: readonly (string | number | boolean)[]; readonly meta: SchemaMeta }
+  | { readonly kind: "literal"; readonly value: string | number | boolean; readonly meta: SchemaMeta }
+  | { readonly kind: "array"; readonly items: SchemaNode; readonly meta: SchemaMeta }
+  | {
+      readonly kind: "object";
+      readonly properties: Readonly<Record<string, SchemaNode>>;
+      readonly required: readonly string[];
+      readonly additionalProperties: false;
+      readonly meta: SchemaMeta;
+    }
+  | { readonly kind: "optional"; readonly inner: SchemaNode; readonly meta: SchemaMeta }
+  | { readonly kind: "nullable"; readonly inner: SchemaNode; readonly meta: SchemaMeta }
+  | { readonly kind: "io_reply"; readonly resource: string; readonly op: string; readonly meta: SchemaMeta };
+
+export interface SchemaDef<TOutput = JcsValue> {
+  readonly node: SchemaNode;
+  readonly _infer?: (() => TOutput) | undefined;
+  readonly optional: () => SchemaDef<TOutput | undefined>;
+  readonly nullable: () => SchemaDef<TOutput | null>;
+  readonly index: () => SchemaDef<TOutput>;
+  readonly pii: () => SchemaDef<TOutput>;
+  readonly secret: () => SchemaDef<TOutput>;
+  readonly volatile: () => SchemaDef<TOutput>;
+  readonly noise: () => SchemaDef<TOutput>;
+  readonly doc: (text: string) => SchemaDef<TOutput>;
+}
+
+export type InferSchema<TSchema> = TSchema extends SchemaDef<infer TOutput> ? TOutput : never;

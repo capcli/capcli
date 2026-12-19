@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - uses: ./.github/actions/setup-bun
+      - run: bun audit --audit-level=high
+      - run: bun run lint
+      - run: bun run typecheck
+      - if: github.event_name == 'pull_request'
+        run: |
+          BASE="origin/${{ github.base_ref }}"
+          BASE_COV=$(git show "$BASE:bunfig.toml" | sed -n 's/^coverageThreshold = //p')
+          CURR_COV=$(sed -n 's/^coverageThreshold = //p' bunfig.toml)
+          bun -e "if (Number('$CURR_COV') < Number('$BASE_COV')) process.exit(1)"
+          if git diff "$BASE...HEAD" -- 'packages/*/src/**/*.ts' | grep -E '^\+.*export .*(V2|Legacy|Old|Compat)\b'; then exit 1; fi
+
+  test:
+    needs: gate
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-bun
+      - run: bun run test
+
+  build:
+    needs: gate
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-bun
+      - run: bun run build
+      - run: bun run compile
+      - run: |
+          H1=$(bun -e 'import { Glob } from "bun"; const h = new Bun.CryptoHasher("sha256"); for (const p of [...new Glob("packages/*/dist/**/*").scanSync({ cwd: ".", onlyFiles: true })].toSorted().concat(["dist/capcli"])) { h.update(p); h.update(await Bun.file(p).bytes()); } console.log(h.digest("hex"));')
+          bun run build
+          bun run compile
+          H2=$(bun -e 'import { Glob } from "bun"; const h = new Bun.CryptoHasher("sha256"); for (const p of [...new Glob("packages/*/dist/**/*").scanSync({ cwd: ".", onlyFiles: true })].toSorted().concat(["dist/capcli"])) { h.update(p); h.update(await Bun.file(p).bytes()); } console.log(h.digest("hex"));')
+          test "$H1" = "$H2"
+          test -z "$(git status --porcelain)"
+          test -x dist/capcli
+          SIZE=$(bun -e "console.log(Bun.file('dist/capcli').size)")
+          test "$SIZE" -lt 167772160
+          OUT=$(./dist/capcli --__capcli_invalid_flag__ --json 2>/tmp/capcli.err || echo "EXIT:$?")
+          echo "$OUT" | grep -q "^EXIT:3$"
+          test -z "$(echo "$OUT" | sed '/^EXIT:/d')"
+          bun -e "const e = JSON.parse(await Bun.file('/tmp/capcli.err').text()); if (!e.code) process.exit(1);"
+          BIN="$PWD/dist/capcli"
+          for verb in "init --seed" "verify" "status --json"; do
+            OUT=$(cd "$(mktemp -d)" && PATH="/usr/bin:/bin" "$BIN" $verb 2>/tmp/smoke.err || echo "EXIT:$?")
+            echo "$OUT" | grep -q "^EXIT:"
+            test -z "$(echo "$OUT" | sed '/^EXIT:/d')"
+            bun -e "const e = JSON.parse(await Bun.file('/tmp/smoke.err').text()); if (!e.code || !e.trace_id) process.exit(1)"
+          done

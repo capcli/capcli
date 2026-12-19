@@ -1,0 +1,110 @@
+import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewPagination } from "@capcli/protocol";
+import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
+import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
+import type { SurfaceTextRenderer, VerbResult } from "./surface.types";
+
+export interface RawSyncDbHandle {
+  readonly findBaselineCandidates: (
+    scope: string,
+    stateDigest: string,
+  ) => readonly {
+    readonly scope: string;
+    readonly stateDigest: string;
+    readonly cas: string;
+    readonly readEpoch: number;
+    readonly bundleSha: string;
+  }[];
+  readonly readEntitiesJson: (scope: string, stateDigest: string) => string | null;
+  readonly putRow: (record: CachedBaselineRecord, entitiesJson: string, maxBaselinesPerScope: number) => void;
+  readonly findScopeMetaCandidates: (scopeOrPrefix: string) => readonly { readonly scope: string; readonly metaJson: string }[];
+  readonly putScopeMeta: (scope: string, metaJson: string) => void;
+  readonly close: () => void;
+}
+
+export interface SyncDbHandle {
+  readonly getBaseline: (scope: string, stateDigest: string) => CachedBaselineRecord | null;
+  readonly putBaseline: (record: CachedBaselineRecord) => void;
+  readonly getScopeMeta: (scopeOrPrefix: string) => ScopeMetadata | null;
+  readonly putScopeMeta: (meta: ScopeMetadata) => void;
+  readonly close: () => void;
+}
+
+export interface SurfaceSyncDbConfig {
+  readonly dbPath: string;
+  readonly hmacKeyPath: string;
+  readonly protocolVer: ProtocolVersion;
+  readonly maxBaselinesPerScope: number;
+}
+
+export interface CachedBaselineRecord {
+  readonly scope: string;
+  readonly stateDigest: string;
+  readonly cas: string;
+  readonly entities: readonly EntityRecord[];
+  readonly readEpoch: number;
+  readonly bundleSha: string;
+}
+
+export interface SyncScopeMeta {
+  readonly viewId: string;
+  readonly registryView: RegistryViewEntry;
+  readonly policy: CompiledEntityPolicy<EntityRecord>;
+  readonly codec: CodecInstance<EntityRecord>;
+  readonly scope: string;
+}
+
+export interface CapcliTransportDeps {
+  readonly store: EngineStoreHandle;
+  readonly workspaceDir: string;
+  readonly stateDir: string;
+  readonly endpoint?: string | undefined;
+  readonly permitToken: string | undefined;
+  readonly peerUid?: number | undefined;
+  readonly hostUid?: number | undefined;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly isTty: boolean;
+  readonly syncDb: SurfaceSyncDbConfig;
+  readonly syncDbHandle: SyncDbHandle;
+  readonly remoteMode?: boolean | undefined;
+  readonly renderText?: SurfaceTextRenderer | undefined;
+  readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
+}
+
+export interface SyncSnapshotPayload {
+  readonly items: readonly JsonObject[];
+  readonly readEpoch: number;
+  readonly viewSha256: string;
+  readonly pagination: ViewPagination;
+}
+
+export interface SyncReadCycleInput {
+  readonly viewId: string;
+  readonly params: JsonObject;
+  readonly scopeKey: string;
+  readonly principal: string;
+  readonly crypto: CryptoProvider;
+  readonly syncDb: SyncDbHandle;
+  readonly protocolVer: ProtocolVersion;
+  readonly currWriteSeq: number;
+  readonly activeBundleSha: string;
+  readonly view: ViewOptions;
+  readonly sinceToken?: string | undefined;
+  readonly haveToken?: string | undefined;
+  readonly loadSnapshot: () => SyncSnapshotPayload;
+}
+
+export interface SyncReadCycleResult {
+  readonly frame: FrameResult;
+  readonly viewSha256: string;
+  readonly pagination: ViewPagination;
+}
+
+export type EmitPreFlightResult =
+  | { readonly ok: true; readonly scopeKey: string; readonly scopeMeta: ScopeMetadata }
+  | {
+      readonly ok: false;
+      readonly code: DiagnosticCode;
+      readonly message: string;
+      readonly divergenceText: string;
+      readonly nextToken: string | null;
+    };

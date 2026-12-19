@@ -1,0 +1,34 @@
+import { cell, s } from "@capcli/sdk";
+
+export const { manifest, handle, fixtures } = cell("notify")
+  .doc("Stateless alert dispatcher routing operational notices to Slack")
+  .stateless()
+  .rights(["io:slack.post_message"])
+  .messages({ slack_ack: { schema: s.ioReply("slack", "post_message"), requireClean: true } })
+  .handlers({
+    slack_ack: ({ payload, ctx }) => (!payload.ok || !payload.data?.ok ? [ctx.fail(payload.error_code ?? "slack_post_failed")] : []),
+  })
+  .subscribes({
+    "topic.escrow_event": {
+      schema: s.object({ account_id: s.string(), kind: s.string(), gate_id: s.string().optional() }),
+      requireClean: true,
+      handle: ({ payload, ctx }) => {
+        const channel = payload.kind === "steward_approval_needed" ? "#ops-approvals" : "#escrow-events";
+        const text = payload.gate_id
+          ? `[${payload.kind}] acct=${payload.account_id} gate=${payload.gate_id}`
+          : `[${payload.kind}] acct=${payload.account_id}`;
+        return [ctx.io("slack", "post_message", { channel, text }, ctx.self("slack_ack"))];
+      },
+    },
+  })
+  .fixtures((f) => [
+    f.turn({
+      name: "approval_notice_emits_io",
+      golden: true,
+      state: null,
+      message: "topic.escrow_event",
+      payload: { account_id: "acct_1", kind: "steward_approval_needed", gate_id: "g_1" },
+      expectEffects: [{ kind: "Io" }],
+    }),
+  ])
+  .build();

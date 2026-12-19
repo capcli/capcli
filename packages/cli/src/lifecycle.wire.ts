@@ -1,0 +1,126 @@
+import { assertEnvMatch, openEngineStore } from "@capcli/engine";
+import { type EngineStoreHandle, FROZEN_LIMITS, type OutputFormat, createCapcliError } from "@capcli/protocol";
+import {
+  type ParsedCommand,
+  type SurfaceContext,
+  type SyncDbHandle,
+  type VerbCommandOptions,
+  type VerbResult,
+  buildSyncDbConfig,
+  buildTransportDeps,
+  dispatchControlVerb,
+  handleDaemonControlVerb,
+  invokeCapcliTransportWithFiles,
+  openSyncCacheDb,
+  readEnvMap,
+  registerShutdownHook,
+  resolveDaemonBindSocket,
+  resolveSessionId,
+  resolveWorkspaceMirror,
+  runUpDaemon,
+} from "@capcli/surface";
+import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
+import { runInitVerb } from "./init.wire";
+import { invokeRpcControlVerb } from "./rpc-client.wire";
+import { stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+
+export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions, format?: OutputFormat): Promise<VerbResult> {
+  const store = openEngineStore(ctx.storePath);
+  const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+  let syncDbHandle: SyncDbHandle | undefined;
+  try {
+    syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    const handle = syncDbHandle;
+    const env = assertEnvMatch(store, opts.env);
+    const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);
+    const renderText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
+    const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
+    const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
+    const d = await runUpDaemon(
+      store,
+      {
+        env,
+        workspaceDir: ctx.workspaceDir,
+        stateDir: ctx.stateDir,
+        mirrorUri,
+        webhookAddr: opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
+        rpcAddr: opts.rpcAddr,
+        recovery: opts.recovery,
+      },
+      (input, archive, activeStore, peerUid) =>
+        invokeCapcliTransportWithFiles(
+          buildTransportDeps(activeStore ?? store, handle, { ...daemonCtx, peerUid }, {}, false, true, renderText),
+          input,
+          archive,
+        ),
+      (verb, payload, token, activeStore, peerUid) =>
+        handleDaemonControlVerb(verb, payload, token, activeStore, ctx, stopRef.current, peerUid),
+    );
+    stopRef.current = d.stop;
+    const detach = registerShutdownHook(() => d.stop());
+    const ready: VerbResult = {
+      verb: "up",
+      stateModified: false,
+      data: { rpc: d.rpcEndpoint, webhook: d.webhookAddr },
+      nextCommand: "capcli status",
+    };
+    if (!opts.quiet) {
+      writeStdoutFrameAdapter(
+        format === "json"
+          ? JSON.stringify(ready.data)
+          : formatControlResultCore(ready, ctx.isTty && opts.noColor !== true, stringWidthAdapter),
+      );
+    }
+    try {
+      await d.waitUntilStopped();
+    } finally {
+      detach();
+    }
+    return { verb: "up", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
+  } finally {
+    syncDbHandle?.close();
+    if (mirrorUri === undefined || opts.recovery) store.close();
+  }
+}
+
+async function routeRemoteLifecycleVerb(
+  ctx: SurfaceContext,
+  parsed: ParsedCommand,
+  opts: VerbCommandOptions,
+  permitToken: string | undefined,
+): Promise<VerbResult | undefined> {
+  if (parsed.verb === "init") return runInitVerb(ctx, opts, parsed.positional);
+  if (parsed.verb === "down") {
+    if (ctx.endpoint === undefined) throw createCapcliError("E_IO_UPSTREAM", "daemon is not running");
+    const mirror = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+    const remote = await invokeRpcControlVerb(ctx.endpoint, "down", { mirror: mirror ?? null }, permitToken);
+    return { verb: "down", stateModified: remote.state_modified, data: { stopped: true }, nextCommand: "capcli up" };
+  }
+  if (parsed.verb === "up" || parsed.verb === "mcp" || parsed.verb === "query" || parsed.verb === "inspect") {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `${parsed.verb} routes through daemon/TransportApp`);
+  }
+  return undefined;
+}
+
+export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand, existingStore?: EngineStoreHandle): Promise<VerbResult> {
+  const session = resolveSessionId(parsed.options.session, ctx.remoteMode ? {} : readEnvMap());
+  const opts = session !== parsed.options.session ? { ...parsed.options, session } : parsed.options;
+  const normalized = opts === parsed.options ? parsed : { ...parsed, options: opts };
+  const permitToken = ctx.permitToken ?? opts.permit;
+  const routed = await routeRemoteLifecycleVerb(ctx, normalized, opts, permitToken);
+  if (routed !== undefined) return routed;
+  if (existingStore !== undefined) return dispatchControlVerb(existingStore, { ...ctx, permitToken }, normalized);
+  const store = openEngineStore(ctx.storePath);
+  let storeOpen = true;
+  try {
+    const isRestore = parsed.verb === "data" && parsed.positional[0] === "restore";
+    if (!isRestore) assertEnvMatch(store, opts.env);
+    if (isRestore) {
+      storeOpen = false;
+      store.close();
+    }
+    return await dispatchControlVerb(store, { ...ctx, permitToken }, normalized);
+  } finally {
+    if (storeOpen) store.close();
+  }
+}

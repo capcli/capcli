@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.capcli/
+packages/*/assets/
+.env
+.env.*
+*.tsbuildinfo
+*.tmp.*
+.DS_Store
+repomix.md

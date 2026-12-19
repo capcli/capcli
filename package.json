@@ -1,0 +1,29 @@
+{
+  "name": "capcli-monorepo",
+  "private": true,
+  "engines": {
+    "bun": ">=1.2.15"
+  },
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "test": "bun test --concurrent --pass-with-no-tests",
+    "typecheck": "tsc --noEmit -p tsconfig.base.json",
+    "lint:biome": "biome check .",
+    "lint:gate": "bun run scripts/gate.ts",
+    "lint:dead": "knip --no-progress",
+    "lint:dry": "jscpd --config .jscpd.json",
+    "lint": "bun run lint:biome && bun run lint:gate && bun run lint:dead && bun run lint:dry",
+    "comments:clean": "bun run scripts/gate.ts --fix-comments && biome check --write .",
+    "build": "bun run scripts/build-packages.ts",
+    "compile": "bun build packages/cli/src/index.ts --compile --outfile dist/capcli",
+    "ci": "bun run lint && bun run typecheck && bun run test && bun run build && bun run compile",
+    "prepare": "git config core.hooksPath .githooks || true"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.0",
+    "@types/bun": "latest",
+    "jscpd": "^4.0.5",
+    "knip": "^5.46.0",
+    "typescript": "^5.7.0"
+  }
+}

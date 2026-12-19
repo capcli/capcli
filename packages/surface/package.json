@@ -1,0 +1,23 @@
+{
+  "name": "@capcli/surface",
+  "version": "1.0.0",
+  "type": "module",
+  "files": ["dist"],
+  "dependencies": {
+    "@capcli/protocol": "workspace:*",
+    "@capcli/engine": "workspace:*",
+    "@capcli/governance": "workspace:*",
+    "@capcli/sdk": "workspace:*",
+    "@dyffr/codec": "^1.0.0",
+    "@dyffr/contracts": "^1.0.0",
+    "@dyffr/merkle": "^1.0.0",
+    "@dyffr/viewsig": "^1.0.0"
+  },
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
+}

@@ -1,0 +1,137 @@
+import {
+  authenticatePermit,
+  buildViewDefinition,
+  detectStoreIsolation,
+  executeViewQuery,
+  narrowScopeKey,
+  readActiveBundle,
+  readAttentionSnapshot,
+  readLastJournalRow,
+} from "@capcli/engine";
+import { listPendingApplies } from "@capcli/governance";
+import {
+  type AuthenticatedPermit,
+  type EngineStoreHandle,
+  type JcsObject,
+  type RegistryViewEntry,
+  type ViewEnvelope,
+  createCapcliError,
+} from "@capcli/protocol";
+import { assertSafeId, encodeUtf8 } from "@dyffr/contracts";
+import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
+import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
+import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter";
+import { assertTokenCageCore } from "./surface-policy.core";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+
+const WATCH_INTERVAL_MS = 1_000;
+
+export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
+  if (ctx.preAuth !== undefined) return ctx.preAuth;
+  return authenticatePermit(store, { bearerToken: opts.permit ?? ctx.permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
+}
+
+function resolveViewSql(stateDir: string, safeId: string, activeBundleSha: string | null): string | null {
+  if (activeBundleSha !== null) {
+    const overrideSql = readOptionalTextFileAdapter(`${stateDir}/public/bundles/${activeBundleSha}/views/${safeId}.sql`);
+    if (overrideSql !== null && overrideSql.length > 0) return overrideSql;
+  }
+  return isDefaultViewIdCore(safeId) ? getDefaultViewsSqlCore()[safeId] : null;
+}
+
+export function executeWorkspaceView(
+  store: EngineStoreHandle,
+  stateDir: string,
+  viewId: string,
+  scopeKey: string,
+  params: JcsObject,
+  entry: RegistryViewEntry,
+  afterKey?: string,
+  activeBundleSha?: string | null,
+): { readonly items: readonly JcsObject[]; readonly readEpoch: number; readonly envelope: ViewEnvelope } {
+  const safeId = assertSafeId(viewId, "view_id");
+  const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readActiveBundle(store).meta.active_bundle_sha;
+  const sql = resolveViewSql(stateDir, safeId, bundleSha);
+  if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
+  const def = buildViewDefinition(safeId, sql, entry);
+  const res = executeViewQuery(store, def, { scopeKey, params, afterKey });
+  return { items: res.items, readEpoch: res.read_epoch, envelope: res };
+}
+
+function statusBlockingReasons(turnBudget: number, endpoint: string | undefined): readonly string[] {
+  const blockingReasons: string[] = [];
+  if (turnBudget <= 0) blockingReasons.push("turn_budget_exhausted");
+  if (endpoint === undefined) blockingReasons.push("dispatcher_offline");
+  return blockingReasons;
+}
+
+export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
+  if (opts.watch && !ctx.isTty) throw createCapcliError("E_BANNED_FLAG", "--watch requires interactive TTY");
+  const auth = resolveRequestPermit(store, ctx, opts);
+  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
+  const session = opts.session;
+  if (opts.caps || opts.attention) {
+    return runCapsProjection(store, auth, scopeKey, opts);
+  }
+  if (opts.drift) {
+    return runDriftProjection(store, ctx.stateDir, auth);
+  }
+  const { meta } = readActiveBundle(store);
+  const snapshot = readAttentionSnapshot(store, scopeKey);
+  const pending = listPendingApplies(store, "pending");
+  const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
+  const lastRow = opts.receipt === true ? readLastJournalRow(store, scopeKey) : null;
+  const nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli status --caps";
+  const buildView = () => ({
+    principal: auth.principal,
+    taint: auth.taint,
+    scope_key: scopeKey,
+    ...(session !== undefined ? { session } : {}),
+    isolation: detectStoreIsolation(store.dbPath),
+    turn_budget: auth.turn_budget,
+    tightest_constraint: `turn_budget: ${auth.turn_budget}`,
+    can_invoke_now: blockingReasons.length === 0,
+    blocking_reasons: blockingReasons,
+    active_bundle_sha: meta.active_bundle_sha,
+    write_seq: meta.write_seq,
+    heartbeat_ts: meta.heartbeat_ts,
+    pending_applies: pending.length,
+    approval_gates: snapshot.awaitingApproval,
+    quarantined: snapshot.quarantined,
+    dlq: snapshot.dlq,
+    ambiguous_io: snapshot.ambiguousIo,
+    ...(opts.sliceCell !== undefined ? { slice: opts.sliceCell } : {}),
+    ...(lastRow !== null ? { receipt: { turn_id: lastRow.turn_id, outcome: lastRow.outcome, error_code: lastRow.error_code } } : {}),
+  });
+  const buildResult = (): VerbResult => {
+    const view = buildView();
+    assertTokenCageCore("status", encodeUtf8(JSON.stringify(view)).byteLength);
+    return { verb: "status", stateModified: false, data: view, nextCommand };
+  };
+  if (opts.watch) {
+    let stopWatch: () => void = () => undefined;
+    let failWatch: (err: Error | null) => void = () => undefined;
+    const stopped = new Promise<void>((resolve, reject) => {
+      stopWatch = resolve;
+      failWatch = reject;
+    });
+    const stopHook = registerShutdownHookAdapter(async () => {
+      stopWatch();
+    });
+    const stopTimer = startDispatchIntervalAdapter(
+      async () => {
+        ctx.onWatchTick?.({ ...buildResult(), data: buildView() });
+      },
+      WATCH_INTERVAL_MS,
+      (err, message) => failWatch(err ?? createCapcliError("E_IO_UPSTREAM", message)),
+    );
+    try {
+      await stopped;
+    } finally {
+      stopTimer();
+      stopHook();
+    }
+  }
+  return buildResult();
+}
