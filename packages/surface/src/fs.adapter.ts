@@ -1,13 +1,5 @@
 import { type SourceArchiveEntry, type StagedBundleArtifact, UnimplementedError, createCapcliError } from "@capcli/protocol";
 
-export function encodeUtf8Adapter(text: string): Uint8Array {
-  return new TextEncoder().encode(text);
-}
-
-export function decodeUtf8Adapter(bytes: Uint8Array): string {
-  return new TextDecoder().decode(bytes);
-}
-
 export function encodeBase64Adapter(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
 }

@@ -24,9 +24,8 @@ export function buildMasterHmacInputCore(masterKey: string): string {
   return `capcli:dyffr_hmac:${masterKey}`;
 }
 
-export function assertSafeIdentifierCore(id: string): string {
-  if (!/^[a-z0-9_]+$/.test(id)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid identifier ${id}`);
-  return id;
+export function buildHmacMessageCore(value: string, fieldPath?: string): string {
+  return fieldPath !== undefined ? `${fieldPath}\0${value}` : value;
 }
 
 export function extractRegistryViewEntryCore(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
@@ -97,10 +96,6 @@ export function mergeFenceFieldsCore(fields: readonly string[] | undefined, fenc
   const merged = new Set(fields);
   for (const col of fenceCols) merged.add(col);
   return [...merged];
-}
-
-export function buildWriteScopeFiltersCore(scopeKey: string, targetKey: string): Readonly<Record<string, string>> {
-  return targetKey.length > 0 ? { scope_key: scopeKey, target_key: targetKey } : { scope_key: scopeKey };
 }
 
 function parseKnownFieldsCore(raw: JsonValue | undefined): Readonly<Record<string, readonly string[]>> | undefined {

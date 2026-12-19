@@ -17,13 +17,13 @@ import {
   type ViewEnvelope,
   createCapcliError,
 } from "@capcli/protocol";
+import { assertSafeId, encodeUtf8 } from "@dyffr/contracts";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
 import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter";
-import { assertTokenCageCore, utf8ByteLenCore } from "./surface-policy.core";
+import { assertTokenCageCore } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { assertSafeIdentifierCore } from "./sync-cache.core";
 
 const WATCH_INTERVAL_MS = 1_000;
 
@@ -50,7 +50,7 @@ export function executeWorkspaceView(
   afterKey?: string,
   activeBundleSha?: string | null,
 ): { readonly items: readonly JcsObject[]; readonly readEpoch: number; readonly envelope: ViewEnvelope } {
-  const safeId = assertSafeIdentifierCore(viewId);
+  const safeId = assertSafeId(viewId, "view_id");
   const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readActiveBundle(store).meta.active_bundle_sha;
   const sql = resolveViewSql(stateDir, safeId, bundleSha);
   if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
@@ -106,7 +106,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   });
   const buildResult = (): VerbResult => {
     const view = buildView();
-    assertTokenCageCore("status", utf8ByteLenCore(JSON.stringify(view)));
+    assertTokenCageCore("status", encodeUtf8(JSON.stringify(view)).byteLength);
     return { verb: "status", stateModified: false, data: view, nextCommand };
   };
   if (opts.watch) {

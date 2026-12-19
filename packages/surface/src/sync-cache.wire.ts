@@ -1,6 +1,6 @@
 import { type DiagnosticCode, type RegistryViewEntry, createCapcliError } from "@capcli/protocol";
 import { hmacSha256Hex, isJcsObject, parseJcs, sha256Hex } from "@capcli/sdk";
-import { type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
+import { type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec, projectSync } from "@dyffr/codec";
 import {
   type CompiledEntityPolicy,
   type CryptoProvider,
@@ -8,11 +8,12 @@ import {
   type FieldsRegistry,
   type JsonObject,
   type ParsedToken,
+  type ProtocolVersion,
   type ScopeMetadata,
   ViewSigError,
 } from "@dyffr/contracts";
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
-import { assertScopeCompatible, assertVisible, createFieldsRegistry, parseToken } from "@dyffr/viewsig";
+import { assertScopeCompatible, assertVisible, createFieldsRegistry, decodeFieldsTag, parseToken } from "@dyffr/viewsig";
 import { mapViewSigCodeCore } from "./dyffr.core";
 import type {
   CachedBaselineRecord,
@@ -28,10 +29,10 @@ import { readEnvVarAdapter } from "./runtime.adapter";
 import {
   buildAuthzIdentityCore,
   buildAuthzIdentityKeyCore,
+  buildHmacMessageCore,
   buildMasterHmacInputCore,
   buildQueryFiltersCore,
   buildSyncCacheDdlCore,
-  buildWriteScopeFiltersCore,
   compileEntityPolicyConfigCore,
   mergeFenceFieldsCore,
   mergeKnownFieldsCore,
@@ -69,10 +70,11 @@ export function buildSyncCryptoProvider(config: SurfaceSyncDbConfig): CryptoProv
     masterKey !== undefined && masterKey.length > 0
       ? sha256Hex(buildMasterHmacInputCore(masterKey))
       : loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
-  return { hmac: (value: string): string => hmacSha256Hex(key, value) };
+  return { hmac: (value: string, fieldPath?: string): string => hmacSha256Hex(key, buildHmacMessageCore(value, fieldPath)) };
 }
 
 function buildSyncScopeMeta(
+  protocolVer: ProtocolVersion,
   entry: RegistryViewEntry,
   viewId: string,
   principal: string,
@@ -82,10 +84,10 @@ function buildSyncScopeMeta(
 ): SyncScopeMeta {
   const policyConfig = compileEntityPolicyConfigCore(entry);
   const policy = bindEntityPolicy(viewId, policyConfig, policyConfig.knownPaths);
-  const codec = createCodec(policy, { crypto });
+  const codec = createCodec(policy, { crypto, protocolVer });
   const authz = buildAuthzIdentityCore(principal, scopeKey);
   const filters = buildQueryFiltersCore(viewId, scopeKey, params);
-  const scope = computeScope(1, viewId, filters, authz, codec.schemaHash);
+  const scope = computeScope(protocolVer, viewId, filters, authz, codec.schemaHash);
   return { viewId, registryView: entry, policy, codec, scope };
 }
 
@@ -112,10 +114,17 @@ async function checkSinceScope(
   });
 }
 
-function checkHaveAttestation(haveToken: string | undefined, entities: readonly JsonObject[], keyCol: string): boolean {
+function checkHaveAttestation(
+  meta: SyncScopeMeta,
+  crypto: CryptoProvider,
+  protocolVer: ProtocolVersion,
+  haveToken: string | undefined,
+  entities: readonly JsonObject[],
+): boolean {
   if (haveToken === undefined) return true;
   const expected = parseHaveAttestation(haveToken);
-  const actual = computeAttestation(1, entities, keyCol);
+  const projected = entities.map((entity) => projectSync(meta.policy, entity, crypto));
+  const actual = computeAttestation(protocolVer, projected, meta.policy.keyField);
   return verifyHaveAttestation(expected, actual);
 }
 
@@ -158,7 +167,7 @@ function tryUnchangedFastPath(
 }
 
 export async function runSyncReadCycle(input: SyncReadCycleInput, entry: RegistryViewEntry): Promise<SyncReadCycleResult> {
-  const meta = buildSyncScopeMeta(entry, input.viewId, input.principal, input.scopeKey, input.params, input.crypto);
+  const meta = buildSyncScopeMeta(input.protocolVer, entry, input.viewId, input.principal, input.scopeKey, input.params, input.crypto);
   const existingScopeMeta = input.syncDb.getScopeMeta(meta.scope);
   const registry = createFieldsRegistry(existingScopeMeta?.known_fields);
   const viewOpts: ViewOptions = {
@@ -178,19 +187,27 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     input.syncDb,
   );
   const prevRecord = since !== null ? input.syncDb.getBaseline(meta.scope, since.state) : null;
+  const prevUsable = prevRecord !== null && !isStaleBaseline(prevRecord, input.activeBundleSha);
   const hasAttestation = input.haveToken !== undefined;
   const fast = tryUnchangedFastPath(meta, since, prevRecord, input.currWriteSeq, input.activeBundleSha, viewOpts, hasAttestation);
   if (fast !== null) return fast;
   const snapshot = input.loadSnapshot();
-  const currState = meta.codec.hashState(1, snapshot.items);
+  const currState = meta.codec.hashState(input.protocolVer, snapshot.items);
   const cas = String(snapshot.readEpoch);
+  const haveVerified = checkHaveAttestation(meta, input.crypto, input.protocolVer, input.haveToken, snapshot.items);
+  const canSkipUnchanged = prevRecord === null || prevUsable;
   const unchanged =
-    since !== null
-      ? meta.codec.tryFrameUnchanged({ scope: meta.scope, since, currState, currCas: cas, view: viewOpts, hasAttestation })
+    since !== null && canSkipUnchanged
+      ? meta.codec.tryFrameUnchanged({
+          scope: meta.scope,
+          since,
+          currState,
+          currCas: cas,
+          view: viewOpts,
+          hasAttestation: hasAttestation && haveVerified,
+        })
       : null;
   if (unchanged !== null) return { frame: unchanged, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
-  const haveVerified = checkHaveAttestation(input.haveToken, snapshot.items, entry.key_col);
-  const prevUsable = prevRecord !== null && !isStaleBaseline(prevRecord, input.activeBundleSha);
   const prev =
     since !== null && prevUsable && prevRecord !== null
       ? { state: since.state, cas: since.cas, entities: prevRecord.entities, viewSig: since.viewSig, fieldsRegistry: registry }
@@ -210,6 +227,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     authz_identity: buildAuthzIdentityKeyCore(input.principal, input.scopeKey),
     schema_hash: meta.codec.schemaHash,
     ...(existingScopeMeta?.known_fields !== undefined ? { known_fields: existingScopeMeta.known_fields } : {}),
+    ...(existingScopeMeta?.issued_views !== undefined ? { issued_views: existingScopeMeta.issued_views } : {}),
   };
   saveSyncState(input.syncDb, nextScopeMeta, frame.fieldsEntry, currState, cas, snapshot.items, snapshot.readEpoch, input.activeBundleSha);
   return { frame, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
@@ -256,6 +274,7 @@ function buildDivergenceResult(
   currItems: readonly JsonObject[],
   currState: string,
   currentCas: string,
+  readEpoch: number,
   activeBundleSha: string,
   syncDb: SyncDbHandle,
   code: DiagnosticCode,
@@ -267,7 +286,12 @@ function buildDivergenceResult(
       : null;
   const view: ViewOptions = {
     format: "compact",
-    fields: mergeFenceFieldsCore(scopeMeta.known_fields?.[tok.state], entry.fence_cols),
+    fields: mergeFenceFieldsCore(
+      tok.viewSig?.fieldsTag !== undefined
+        ? (decodeFieldsTag(meta.policy.knownPaths, tok.viewSig.fieldsTag, fieldsRegistry) ?? undefined)
+        : undefined,
+      entry.fence_cols,
+    ),
     fieldsRegistry,
   };
   const divFrame = meta.codec.frame({
@@ -278,11 +302,12 @@ function buildDivergenceResult(
     forceSnapshot: false,
     hasAttestation: false,
   });
-  saveSyncState(syncDb, scopeMeta, divFrame.fieldsEntry, currState, currentCas, currItems, Number(currentCas), activeBundleSha);
+  saveSyncState(syncDb, scopeMeta, divFrame.fieldsEntry, currState, currentCas, currItems, readEpoch, activeBundleSha);
   return { ok: false, code, message, divergenceText: divFrame.text, nextToken: divFrame.token };
 }
 
 export async function checkEmitIfState(
+  protocolVer: ProtocolVersion,
   tok: ParsedToken,
   scopeMeta: ScopeMetadata,
   entry: RegistryViewEntry,
@@ -297,24 +322,26 @@ export async function checkEmitIfState(
   syncDb: SyncDbHandle,
   loadSnapshot: () => SyncSnapshotPayload,
 ): Promise<EmitPreFlightResult> {
-  const meta = buildSyncScopeMeta(entry, scopeMeta.command, principal, scopeKey, params, crypto);
+  const meta = buildSyncScopeMeta(protocolVer, entry, scopeMeta.command, principal, scopeKey, params, crypto);
   await assertScopeCompatible({
     tokenScope: tok.scope,
     defaultReadScope: meta.scope,
-    expectedWriteScopeFilters: buildWriteScopeFiltersCore(scopeKey, targetKey),
+    expectedWriteScopeFilters: buildQueryFiltersCore(scopeMeta.command, scopeKey, params),
     expectedAuthzIdentity: buildAuthzIdentityKeyCore(principal, scopeKey),
     expectedSchemaHash: meta.codec.schemaHash,
     resolveScopeMeta: (s) => syncDb.getScopeMeta(s),
   });
   const fieldsRegistry = createFieldsRegistry(scopeMeta.known_fields);
   const prevRecord = syncDb.getBaseline(scopeMeta.scope, tok.state);
-  if (tok.cas === currentCas) {
+  const prevUsable = prevRecord !== null && !isStaleBaseline(prevRecord, activeBundleSha);
+  const needsWindow = tok.viewSig !== null && (tok.viewSig.afterKey !== undefined || tok.viewSig.cutKey !== undefined);
+  if (tok.cas === currentCas && (prevRecord === null ? !needsWindow : prevUsable)) {
     const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, prevRecord?.entities ?? null);
     assertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
     return { ok: true, scopeKey, scopeMeta };
   }
   const snap = loadSnapshot();
-  const currState = meta.codec.hashState(1, snap.items);
+  const currState = meta.codec.hashState(protocolVer, snap.items);
   const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, snap.items);
   const visErr = tryAssertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
   if (currState === tok.state && visErr === null) return { ok: true, scopeKey, scopeMeta };
@@ -330,6 +357,7 @@ export async function checkEmitIfState(
     snap.items,
     currState,
     currentCas,
+    snap.readEpoch,
     activeBundleSha,
     syncDb,
     code,

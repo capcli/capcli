@@ -6,7 +6,6 @@ import {
   type SurfaceContext,
   type VerbCommandOptions,
   type VerbResult,
-  assertSafeIdentifier,
   fileExists,
   generateSkillMd,
   materializeEmbeddedSdk,
@@ -15,6 +14,7 @@ import {
   resolveWorkspaceMirror,
   writeTextFile,
 } from "@capcli/surface";
+import { assertSafeId } from "@dyffr/contracts";
 import { invokeRpcControlVerb } from "./rpc-client.wire";
 import {
   renderInstanceConfigCore,
@@ -34,7 +34,7 @@ async function runInitResourceVerb(
   openapi: string,
   options: VerbCommandOptions,
 ): Promise<VerbResult> {
-  const safeId = assertSafeIdentifier(resourceId);
+  const safeId = assertSafeId(resourceId, "resource_id");
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
   const rawLocal = options.fetchRemote ? null : readOptionalTextFile(openapi);
   if (rawLocal === null && !options.fetchRemote) throw createCapcliError("E_NEEDS_INPUT", `openapi spec file not found: ${openapi}`);
@@ -185,7 +185,7 @@ export async function runInitVerb(
 }
 
 function runInitScaffoldVerb(workspaceDir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult {
-  const safeName = assertSafeIdentifier(name);
+  const safeName = assertSafeId(name, "scaffold_name");
   const content = renderScaffoldTargetCore(kind, safeName);
   const relPath = `${kind}s/${safeName}.${kind === "view" ? "sql" : "ts"}`;
   writeTextFile(`${workspaceDir}/${relPath}`, content);

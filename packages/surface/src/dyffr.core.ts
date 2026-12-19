@@ -17,12 +17,14 @@ import {
 } from "@capcli/protocol";
 import { isJcsObject } from "@capcli/sdk";
 import type { ViewOptions } from "@dyffr/codec";
-import type {
-  AxisFlags,
-  TransportCapabilities,
-  TransportErrorPayload,
-  TransportInvocationInput,
-  TransportInvocationResult,
+import {
+  type AxisFlags,
+  type DyffrErrorDetails,
+  type TransportCapabilities,
+  type TransportErrorPayload,
+  type TransportInvocationInput,
+  type TransportInvocationResult,
+  normalizeDotPath,
 } from "@dyffr/contracts";
 import type { SurfaceSyncDbConfig } from "./dyffr.types";
 import type { CaughtFailure, VerbResult } from "./surface.types";
@@ -44,7 +46,11 @@ export function enforceHeadlessBudgetCore(
   hasOut: boolean,
   maxDefault: number = TOKEN_CAGE.L3_LEAF_TOKENS,
 ): number | undefined {
-  return isTty || hasOut ? budget : (budget ?? maxDefault);
+  if (budget !== undefined && (!Number.isInteger(budget) || budget <= 0)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--budget must be a positive integer");
+  }
+  if (isTty || hasOut) return budget;
+  return budget === undefined ? maxDefault : Math.min(budget, maxDefault);
 }
 
 export function buildSyncViewOptionsCore(sync: AxisFlags): ViewOptions {
@@ -56,7 +62,7 @@ export function resolveStateDirCore(envStateDir: string | undefined, workspaceDi
 }
 
 function resolvePayloadPath(payload: JcsObject, pathExpr: string): string | undefined {
-  const clean = pathExpr.startsWith("$.") ? pathExpr.slice(2) : pathExpr;
+  const clean = normalizeDotPath(pathExpr.startsWith("$.") ? pathExpr.slice(2) : pathExpr);
   let cur: JcsValue = payload;
   for (const seg of clean.split(".")) {
     if (!isJcsObject(cur)) return undefined;
@@ -96,22 +102,44 @@ const VIEWSIG_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
 
 export const mapViewSigCodeCore = (code: string): DiagnosticCode => VIEWSIG_DIAG_MAP[code] ?? "E_CONTRACT_VIOLATION";
 
+const RETRYABLE_DIAGNOSTICS: readonly DiagnosticCode[] = ["E_STALE_FENCE", "E_CAS_DRIFT", "E_IO_RATE_LIMIT", "E_TXN_TIMEOUT"];
+
 export function classifyErrorInstanceCore(
   err: Error | null,
   fallbackMessage: string,
   isViewSig: boolean,
-  viewSigCode?: string,
+  dyffrError?: { readonly code: string; readonly retryable: boolean; readonly details: DyffrErrorDetails },
 ): CaughtFailure {
   if (err instanceof CapcliDomainError) return { kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode };
-  if (isViewSig && viewSigCode !== undefined) return { kind: "viewsig", code: mapViewSigCodeCore(viewSigCode), message: fallbackMessage };
+  if (dyffrError !== undefined) {
+    const mappedCode = isViewSig ? mapViewSigCodeCore(dyffrError.code) : null;
+    return {
+      kind: "dyffr",
+      mappedCode,
+      code: mappedCode ?? dyffrError.code,
+      retryable: dyffrError.retryable,
+      message: fallbackMessage,
+      details: dyffrError.details,
+    };
+  }
   return { kind: "other", message: fallbackMessage };
 }
 
-const buildErr = (code: string, message: string, traceId: string, retryable: boolean): TransportErrorPayload => ({
+const buildErr = (
+  code: string,
+  message: string,
+  traceId: string,
+  retryable: boolean,
+  details?: DyffrErrorDetails,
+): TransportErrorPayload => ({
   code,
   retryable,
   trace_id: traceId,
   hint: message,
+  ...(details?.retryAfterMs !== undefined ? { retry_after_ms: details.retryAfterMs } : {}),
+  ...(details?.expected !== undefined ? { expected: details.expected } : {}),
+  ...(details?.actual !== undefined ? { actual: details.actual } : {}),
+  ...(details?.opId !== undefined ? { op_id: details.opId } : {}),
 });
 
 const formatErrLine = (
@@ -140,7 +168,7 @@ export function buildDivergenceConflictCore(
   traceId: string,
 ): TransportInvocationResult {
   const remedy = nextToken !== null ? `${message}; retry with --if-state ${nextToken}` : message;
-  const error = buildErr(code, remedy, traceId, code === "E_STALE_FENCE");
+  const error = buildErr(code, remedy, traceId, RETRYABLE_DIAGNOSTICS.includes(code));
   const errLine = formatErrLine(code, remedy);
   const text = divergenceText.length > 0 ? `${divergenceText}\n${errLine}` : errLine;
   return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error, frame: failFrame(text, error) };
@@ -155,14 +183,15 @@ const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) => Tran
 };
 
 export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
-  if (failure.kind === "viewsig") {
-    const exitCode = getDiagnosticExitCode(failure.code);
-    const error = buildErr(failure.code, failure.message, traceId, failure.code === "E_STALE_FENCE");
+  if (failure.kind === "dyffr") {
+    const exitCode = failure.mappedCode !== null ? getDiagnosticExitCode(failure.mappedCode) : EXIT_CODES.ERROR;
+    const hint = failure.details.hint ?? failure.message;
+    const error = buildErr(failure.code, hint, traceId, failure.retryable, failure.details);
     return {
       outcome: exitCode === EXIT_CODES.CONFLICT ? "CONFLICT" : "ERROR",
       exitCode,
       error,
-      frame: failFrame(formatErrLine(failure.code, failure.message), error),
+      frame: failFrame(formatErrLine(failure.code, hint), error),
     };
   }
   if (failure.kind === "other") {
@@ -177,7 +206,11 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
   const nextCmd = failure.diagnostic.next_command;
   const isInspectNext = nextCmd !== undefined && (nextCmd.startsWith("capcli inspect ") || nextCmd.startsWith("inspect "));
   const hint = isInspectNext ? `${nextCmd} for full trace` : failure.diagnostic.remedy;
-  const err = buildErr(failure.diagnostic.code, hint, traceId, false);
+  const details: DyffrErrorDetails = {
+    ...(failure.diagnostic.ceiling !== undefined ? { expected: String(failure.diagnostic.ceiling) } : {}),
+    ...(failure.diagnostic.measured !== undefined ? { actual: String(failure.diagnostic.measured) } : {}),
+  };
+  const err = buildErr(failure.diagnostic.code, hint, traceId, RETRYABLE_DIAGNOSTICS.includes(failure.diagnostic.code), details);
   const frame = failFrame(
     formatErrLine(failure.diagnostic.code, failure.diagnostic.remedy, failure.diagnostic.span, failure.diagnostic.next_command),
     err,

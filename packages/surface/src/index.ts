@@ -11,7 +11,14 @@ export {
 } from "./archive.wire";
 export { handleDaemonControlVerb, runDownDaemon, runUpDaemon } from "./daemon.wire";
 export type { CapcliTransportDeps, CachedBaselineRecord, SurfaceSyncDbConfig, SyncDbHandle } from "./dyffr.types";
-export { buildTransportDeps, createCapcliTransportApp, invokeCapcliTransportWithFiles, mapSurfaceFailure } from "./dyffr.wire";
+export {
+  TRANSPORT_CAPABILITIES,
+  buildSyncDbConfig,
+  buildTransportDeps,
+  createCapcliTransportApp,
+  invokeCapcliTransportWithFiles,
+  mapSurfaceFailure,
+} from "./dyffr.wire";
 export type {
   CapsCellEntry,
   CapsCoverage,
@@ -60,7 +67,6 @@ export {
 } from "./surface-io.wire";
 export {
   assertJcsObject,
-  assertSafeIdentifier,
   assertTokenCage,
   buildParsedCommandFromTransport,
   buildTransportCommands,
@@ -70,7 +76,6 @@ export {
   resolveSessionId,
   resolveStateDir,
   resolveWorkspaceMirror,
-  utf8ByteLen,
 } from "./surface-policy.wire";
 export { generateSkillMd, runApplyVerb, runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire";
 export type {

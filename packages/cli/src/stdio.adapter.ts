@@ -1,7 +1,7 @@
-import { type ExitCode, UnimplementedError } from "@capcli/protocol";
+import type { ExitCode } from "@capcli/protocol";
 import { type ServeCliOptions, serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
 import type { TransportApp, TransportErrorPayload } from "@dyffr/contracts";
-import { type McpHttpServerHandle, type ServeMcpOptions, serveMcp } from "@dyffr/mcp";
+import { type McpHttpOptions, type McpHttpServerHandle, type ServeMcpOptions, serveMcp, serveMcpHttp } from "@dyffr/mcp";
 
 export function stringWidthAdapter(text: string): number {
   return Bun.stringWidth(text);
@@ -23,8 +23,8 @@ export function serveMcpAdapter(app: TransportApp, options?: ServeMcpOptions): P
   return serveMcp(app, options);
 }
 
-export function serveMcpHttpAdapter(_app: TransportApp, _addr: string): Promise<McpHttpServerHandle | undefined> {
-  throw new UnimplementedError("mcp.httpTransport");
+export function serveMcpHttpAdapter(app: TransportApp, options: McpHttpOptions): Promise<McpHttpServerHandle> {
+  return serveMcpHttp(app, options);
 }
 
 export function registerCliEntrypointAdapter(

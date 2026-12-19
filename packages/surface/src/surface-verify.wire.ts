@@ -22,12 +22,11 @@ import {
   createDiagnostic,
 } from "@capcli/protocol";
 import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
+import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { projectCaps, summarizeCoverage } from "./caps-projection.core";
 import {
-  decodeUtf8Adapter,
   encodeBase64Adapter,
-  encodeUtf8Adapter,
   fileExistsAdapter,
   readExportedBundleDirAdapter,
   readLatestBundleDirAdapter,
@@ -36,7 +35,6 @@ import {
 } from "./fs.adapter";
 import { projectInspectCell } from "./inspect-projection.core";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
-import { utf8ByteLenCore } from "./surface-policy.core";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
 
@@ -62,7 +60,7 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
     const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     if (new RegExp(`(?:^|[\\s\`"'(=])${escaped}(?=$|[\\s\`"'),=])`).test(onDisk)) drift.push(`SKILL.md contains banned flag ${flag}`);
   }
-  const summaryBytes = utf8ByteLenCore(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 }));
+  const summaryBytes = encodeUtf8(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 })).byteLength;
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
   const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
   const caps = projectCaps(report.registry, rootPermit, [], {}, [], { attentionOnly: false }, authorizeRight);
@@ -118,7 +116,7 @@ export async function runVerifyVerb(
   }
   if (!opts.noSurface) {
     const remoteSkill = remoteArchive?.entries.find((e) => e.path === "SKILL.md");
-    const skillText = remoteArchive !== undefined ? (remoteSkill !== undefined ? decodeUtf8Adapter(remoteSkill.bytes) : "") : undefined;
+    const skillText = remoteArchive !== undefined ? (remoteSkill !== undefined ? decodeUtf8(remoteSkill.bytes) : "") : undefined;
     const drift = verifySurfaceConformance(ctx.workspaceDir, report, skillText);
     if (drift.length > 0) {
       const first = drift[0] ?? "SKILL.md drift";
@@ -133,8 +131,8 @@ export async function runVerifyVerb(
   if (opts.bundleOut !== undefined && report.staged_bundle !== undefined) {
     const exportFiles = {
       ...report.staged_bundle.cell_js_files,
-      "registry.json": encodeUtf8Adapter(canonicalizeJcs(assertStrictJcs(report.staged_bundle.registry))),
-      "contracts.d.ts": encodeUtf8Adapter(report.staged_bundle.contracts_dts),
+      "registry.json": encodeUtf8(canonicalizeJcs(assertStrictJcs(report.staged_bundle.registry))),
+      "contracts.d.ts": encodeUtf8(report.staged_bundle.contracts_dts),
     };
     if (remoteArchive !== undefined) {
       const safeOut = assertSafeRelativePath(opts.bundleOut);

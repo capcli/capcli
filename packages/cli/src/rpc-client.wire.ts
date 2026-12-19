@@ -1,6 +1,8 @@
 import { FROZEN_LIMITS, type JcsObject, type JcsValue, stripBearerPrefix } from "@capcli/protocol";
 import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import {
+  type RpcRemoteResult,
+  TRANSPORT_CAPABILITIES,
   assertJcsObject,
   buildTransportCommands,
   buildWireTransportEnvelope,
@@ -24,11 +26,6 @@ import type { TransportApp, TransportInvocationInput, TransportInvocationResult 
 import { formatControlResultCore } from "./format.core";
 import { invokeRpcSocketAdapter, invokeSshRpcAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
 import { stringWidthAdapter } from "./stdio.adapter";
-
-interface RpcRemoteResult {
-  readonly state_modified: boolean;
-  readonly data: JcsValue;
-}
 
 function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {
   if (workspaceDir === undefined) return undefined;
@@ -82,7 +79,7 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
   return {
     name: "capcli",
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
-    capabilities: { baseline: true, merkle: true, wal: false, gate: false },
+    capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommands(),
     invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
       if (input.command === "data" && input.args["sub"] === "blob-put" && typeof input.args["arg"] === "string") {

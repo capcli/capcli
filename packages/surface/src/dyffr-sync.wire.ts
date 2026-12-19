@@ -16,12 +16,12 @@ import { parseToken } from "@dyffr/viewsig";
 import { toJcsObjectCore } from "./caps-projection.core";
 import { getCapsViewEntryCore, getDefaultViewEntryCore, isDefaultViewIdCore, toCapsSyncEntitiesCore } from "./default-views.core";
 import { assertJcsObjectCore, buildSyncViewOptionsCore, enforceHeadlessBudgetCore, extractFenceTargetKeyCore } from "./dyffr.core";
-import type { CapcliTransportDeps, EmitPreFlightResult, SurfaceSyncDbConfig, SyncDbHandle, SyncSnapshotPayload } from "./dyffr.types";
+import type { CapcliTransportDeps, EmitPreFlightResult, SyncSnapshotPayload } from "./dyffr.types";
 import { readPayloadFileSafeAdapter } from "./fs.adapter";
 import { buildCapsSnapshot } from "./registry-projection.wire";
 import type { VerbCommandOptions, VerbResult } from "./surface.types";
 import { extractRegistryViewEntryCore } from "./sync-cache.core";
-import { buildSyncCryptoProvider, checkEmitIfState, openSyncCacheDb, runSyncReadCycle } from "./sync-cache.wire";
+import { buildSyncCryptoProvider, checkEmitIfState, runSyncReadCycle } from "./sync-cache.wire";
 import { executeWorkspaceView } from "./views.wire";
 
 function resolveRegisteredViewEntry(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
@@ -31,15 +31,6 @@ function resolveRegisteredViewEntry(registry: RegistryJson | null, viewId: strin
 function extractScopeParams(scopeMeta: ScopeMetadata): JsonObject {
   const filters = scopeMeta.canonical_filters;
   return isJcsObject(filters) && isJcsObject(filters["params"]) ? filters["params"] : {};
-}
-
-async function withSyncDb<T>(config: SurfaceSyncDbConfig, fn: (syncDb: SyncDbHandle) => Promise<T>): Promise<T> {
-  const syncDb = openSyncCacheDb(config);
-  try {
-    return await fn(syncDb);
-  } finally {
-    syncDb.close();
-  }
 }
 
 async function runEntitySyncCycle(
@@ -60,42 +51,42 @@ async function runEntitySyncCycle(
     readonly buildData?: (viewSha256: string, pagination: SyncSnapshotPayload["pagination"]) => JcsObject;
   },
 ): Promise<VerbResult> {
-  const hasOut = input.args["out"] !== undefined || (input.headers?.["x-capcli-out"]?.length ?? 0) > 0;
+  const outArg = input.args["out"];
+  const hasOut = (typeof outArg === "string" && outArg.length > 0) || (input.headers?.["x-capcli-out"]?.length ?? 0) > 0;
   const viewOpts = {
     ...buildSyncViewOptionsCore(input.sync),
     budget: enforceHeadlessBudgetCore(input.sync.budget, deps.isTty, hasOut, cfg.maxBudgetDefault),
   };
-  return withSyncDb(deps.syncDb, async (syncDb) => {
-    const cycle = await runSyncReadCycle(
-      {
-        viewId: cfg.viewId,
-        params: cfg.params,
-        scopeKey: cfg.scopeKey,
-        principal: cfg.principal,
-        crypto: buildSyncCryptoProvider(deps.syncDb),
-        syncDb,
-        currWriteSeq: cfg.writeSeq,
-        activeBundleSha: cfg.activeBundleSha,
-        view: viewOpts,
-        sinceToken: input.sync.since,
-        haveToken: input.sync.have,
-        loadSnapshot: cfg.loadSnapshot,
-      },
-      cfg.viewEntry,
-    );
-    const data = cfg.buildData ? cfg.buildData(cycle.viewSha256, cycle.pagination) : { view: cfg.viewId };
-    return {
-      verb: cfg.verb,
-      stateModified: false,
-      data,
-      entities: cycle.frame.renderEntities,
-      syncFrame:
-        cycle.frame.kind === "plan"
-          ? undefined
-          : { kind: cycle.frame.kind, token: cycle.frame.token, text: cycle.frame.text, json: cycle.frame.json },
-      nextCommand: cfg.nextCommand,
-    };
-  });
+  const cycle = await runSyncReadCycle(
+    {
+      viewId: cfg.viewId,
+      params: cfg.params,
+      scopeKey: cfg.scopeKey,
+      principal: cfg.principal,
+      crypto: buildSyncCryptoProvider(deps.syncDb),
+      syncDb: deps.syncDbHandle,
+      protocolVer: deps.syncDb.protocolVer,
+      currWriteSeq: cfg.writeSeq,
+      activeBundleSha: cfg.activeBundleSha,
+      view: viewOpts,
+      sinceToken: input.sync.since,
+      haveToken: input.sync.have,
+      loadSnapshot: cfg.loadSnapshot,
+    },
+    cfg.viewEntry,
+  );
+  const data = cfg.buildData ? cfg.buildData(cycle.viewSha256, cycle.pagination) : { view: cfg.viewId };
+  return {
+    verb: cfg.verb,
+    stateModified: false,
+    data,
+    entities: cycle.frame.renderEntities,
+    syncFrame:
+      cycle.frame.kind === "plan"
+        ? undefined
+        : { kind: cycle.frame.kind, token: cycle.frame.token, text: cycle.frame.text, json: cycle.frame.json },
+    nextCommand: cfg.nextCommand,
+  };
 }
 
 export async function runQueryCycle(
@@ -257,50 +248,50 @@ export async function checkEmitPreFlight(
   if (scope === null || scope.length === 0) {
     throw new ViewSigError("INVALID_TOKEN", "--if-state token missing scope");
   }
-  return withSyncDb(deps.syncDb, async (syncDb) => {
-    const scopeMeta = syncDb.getScopeMeta(scope);
-    if (scopeMeta === null) {
-      throw new ViewSigError("SCOPE_MISMATCH", `unknown scope ${scope}`);
-    }
-    if (scopeMeta.command === "caps" || scopeMeta.command === "turns") {
-      throw new ViewSigError("SCOPE_MISMATCH", `${scopeMeta.command} token cannot be used as --if-state fence`);
-    }
-    const viewEntry = resolveRegisteredViewEntry(registry, scopeMeta.command);
-    const targetKey = extractFenceTargetKeyCore(target, payloadObj, viewEntry, registry);
-    const scopedParams = extractScopeParams(scopeMeta);
-    return await checkEmitIfState(
-      tok,
-      scopeMeta,
-      viewEntry,
-      principal,
-      scopeKey,
-      scopedParams,
-      buildSyncCryptoProvider(deps.syncDb),
-      targetKey,
-      viewEntry.fence_cols,
-      String(meta.write_seq),
-      meta.active_bundle_sha ?? "",
-      syncDb,
-      () => {
-        const snap = executeWorkspaceView(
-          deps.store,
-          deps.stateDir,
-          scopeMeta.command,
-          scopeKey,
-          scopedParams,
-          viewEntry,
-          undefined,
-          meta.active_bundle_sha,
-        );
-        return {
-          items: snap.items,
-          readEpoch: snap.readEpoch,
-          viewSha256: snap.envelope.view_sha256,
-          pagination: snap.envelope.pagination,
-        };
-      },
-    );
-  });
+  const syncDb = deps.syncDbHandle;
+  const scopeMeta = syncDb.getScopeMeta(scope);
+  if (scopeMeta === null) {
+    throw new ViewSigError("SCOPE_MISMATCH", `unknown scope ${scope}`);
+  }
+  if (scopeMeta.command === "caps" || scopeMeta.command === "turns") {
+    throw new ViewSigError("SCOPE_MISMATCH", `${scopeMeta.command} token cannot be used as --if-state fence`);
+  }
+  const viewEntry = resolveRegisteredViewEntry(registry, scopeMeta.command);
+  const targetKey = extractFenceTargetKeyCore(target, payloadObj, viewEntry, registry);
+  const scopedParams = extractScopeParams(scopeMeta);
+  return checkEmitIfState(
+    deps.syncDb.protocolVer,
+    tok,
+    scopeMeta,
+    viewEntry,
+    principal,
+    scopeKey,
+    scopedParams,
+    buildSyncCryptoProvider(deps.syncDb),
+    targetKey,
+    viewEntry.fence_cols,
+    String(meta.write_seq),
+    meta.active_bundle_sha ?? "",
+    syncDb,
+    () => {
+      const snap = executeWorkspaceView(
+        deps.store,
+        deps.stateDir,
+        scopeMeta.command,
+        scopeKey,
+        scopedParams,
+        viewEntry,
+        undefined,
+        meta.active_bundle_sha,
+      );
+      return {
+        items: snap.items,
+        readEpoch: snap.readEpoch,
+        viewSha256: snap.envelope.view_sha256,
+        pagination: snap.envelope.pagination,
+      };
+    },
+  );
 }
 
 export async function runPostEmitSyncFrame(

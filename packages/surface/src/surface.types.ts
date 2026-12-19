@@ -12,7 +12,7 @@ import type {
   SimulateTurnResult,
   Taint,
 } from "@capcli/protocol";
-import type { FramePayload } from "@dyffr/contracts";
+import type { DyffrErrorDetails, FramePayload } from "@dyffr/contracts";
 import type {
   CapsResult,
   DriftEntry,
@@ -142,7 +142,14 @@ export interface SurfaceContext {
 
 export type CaughtFailure =
   | { readonly kind: "capcli"; readonly diagnostic: Diagnostic; readonly exitCode: ExitCode }
-  | { readonly kind: "viewsig"; readonly code: DiagnosticCode; readonly message: string }
+  | {
+      readonly kind: "dyffr";
+      readonly mappedCode: DiagnosticCode | null;
+      readonly code: string;
+      readonly retryable: boolean;
+      readonly message: string;
+      readonly details: DyffrErrorDetails;
+    }
   | { readonly kind: "other"; readonly message: string };
 
 export interface DaemonStartOptions {

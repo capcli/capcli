@@ -12,10 +12,8 @@ import {
   resolveEffectiveTtyCore,
   resolveMirrorUriCore,
   resolveSessionIdCore,
-  utf8ByteLenCore,
 } from "./surface-policy.core";
 import type { ParsedCommand } from "./surface.types";
-import { assertSafeIdentifierCore } from "./sync-cache.core";
 
 export function buildTransportCommands(): readonly TransportCommandSpec[] {
   return buildTransportCommandsCore();
@@ -44,16 +42,8 @@ export function pickJsonField(data: JcsObject, pickPath: string | undefined): Jc
   return pickJsonFieldCore(data, pickPath);
 }
 
-export function utf8ByteLen(text: string): number {
-  return utf8ByteLenCore(text);
-}
-
 export function buildParsedCommandFromTransport(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
   return buildParsedCommandFromTransportCore(verb, input);
-}
-
-export function assertSafeIdentifier(id: string): string {
-  return assertSafeIdentifierCore(id);
 }
 
 export function assertJcsObject(value: JcsValue): JcsObject {

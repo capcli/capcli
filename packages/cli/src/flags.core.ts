@@ -11,6 +11,7 @@ import {
   resolveCommandSpec,
 } from "@capcli/protocol";
 import type { JsonObject, JsonValue } from "@dyffr/contracts";
+import type { McpHttpOptions } from "@dyffr/mcp";
 import type { ExtractedShellArgs } from "./cli.types";
 
 interface ShellAcc {
@@ -27,6 +28,22 @@ const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], wireArgs: {}, for
 export function rejectBannedFlagsCore(argv: readonly string[]): void {
   const hit = argv.find((t) => BANNED_FLAGS.includes(t));
   if (hit !== undefined) throw createCapcliError("E_BANNED_FLAG", `banned flag ${hit}`);
+}
+
+export function parseMcpHttpAddrCore(rawAddr: string): McpHttpOptions {
+  let url: URL;
+  try {
+    url = new URL(rawAddr.includes("://") ? rawAddr : rawAddr.startsWith(":") ? `http://127.0.0.1${rawAddr}` : `http://${rawAddr}`);
+  } catch {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --mcp-addr ${rawAddr}`);
+  }
+  if (url.protocol !== "http:") throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported --mcp-addr protocol ${url.protocol}`);
+  const port = Number(url.port);
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --mcp-addr port in ${rawAddr}`);
+  }
+  const hostname = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
+  return { hostname, port, ...(url.pathname !== "/" ? { path: url.pathname } : {}) };
 }
 
 function readFlagValue(

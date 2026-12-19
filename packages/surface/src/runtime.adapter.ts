@@ -1,25 +1,36 @@
 import { readFileSync } from "node:fs";
-import { ViewSigError } from "@dyffr/contracts";
+import { DyffrDomainError, type DyffrErrorDetails, ViewSigError } from "@dyffr/contracts";
 
 export function extractErrorInfoAdapter(error: unknown): {
   readonly err: Error | null;
   readonly message: string;
   readonly isViewSig: boolean;
-  readonly viewSigCode?: string | undefined;
+  readonly dyffrError?:
+    | {
+        readonly code: string;
+        readonly retryable: boolean;
+        readonly details: DyffrErrorDetails;
+      }
+    | undefined;
 } {
   const message = error instanceof Error ? error.message : String(error);
   return {
     err: error instanceof Error ? error : null,
     message,
     isViewSig: error instanceof ViewSigError,
-    viewSigCode: error instanceof ViewSigError ? error.code : undefined,
+    dyffrError: error instanceof DyffrDomainError ? { code: error.code, retryable: error.retryable, details: error.details } : undefined,
   };
 }
 
 export function startDispatchIntervalAdapter<T>(
   tick: (nowMs: number) => Promise<T>,
   intervalMs: number,
-  onError: (err: Error | null, message: string, isViewSig: boolean, viewSigCode?: string) => void,
+  onError: (
+    err: Error | null,
+    message: string,
+    isViewSig: boolean,
+    dyffrError?: { readonly code: string; readonly retryable: boolean; readonly details: DyffrErrorDetails },
+  ) => void,
 ): () => void {
   let inFlight = false;
   const timer = setInterval(() => {
@@ -28,7 +39,7 @@ export function startDispatchIntervalAdapter<T>(
     void tick(Date.now())
       .catch((err) => {
         const info = extractErrorInfoAdapter(err);
-        onError(info.err, info.message, info.isViewSig, info.viewSigCode);
+        onError(info.err, info.message, info.isViewSig, info.dyffrError);
       })
       .finally(() => {
         inFlight = false;

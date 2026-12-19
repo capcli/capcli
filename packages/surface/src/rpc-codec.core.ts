@@ -1,23 +1,24 @@
 import { type JcsObject, type JcsValue, createCapcliError } from "@capcli/protocol";
 import { assertStrictJcs, isJcsObject, parseJcs } from "@capcli/sdk";
-import type {
-  ExitCode,
-  FramePayload,
-  JsonObject,
-  TransportErrorPayload,
-  TransportFrameKind,
-  TransportInvocationInput,
-  TransportInvocationResult,
-  TransportOutcome,
+import {
+  type ExitCode,
+  type FramePayload,
+  type JsonObject,
+  OUTCOME_TO_EXIT_CODE,
+  type TransportErrorPayload,
+  type TransportFrameKind,
+  type TransportInvocationInput,
+  type TransportInvocationResult,
+  type TransportOutcome,
 } from "@dyffr/contracts";
 import { assertJcsObjectCore } from "./dyffr.core";
 
 function isTransportOutcome(value: JcsValue | undefined): value is TransportOutcome {
-  return value === "OK" || value === "CONFLICT" || value === "GATE_TIMEOUT" || value === "AMBIGUOUS_COMMIT" || value === "ERROR";
+  return typeof value === "string" && value in OUTCOME_TO_EXIT_CODE;
 }
 
 function isTransportExitCode(value: JcsValue | undefined): value is ExitCode {
-  return value === 0 || value === 1 || value === 4 || value === 5 || value === 6;
+  return typeof value === "number" && Object.values(OUTCOME_TO_EXIT_CODE).some((exit) => exit === value);
 }
 
 function isFrameKind(value: JcsValue | undefined): value is TransportFrameKind {

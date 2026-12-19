@@ -11,7 +11,14 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
-import type { AxisFlags, JsonObject, JsonSchemaObject, JsonSchemaProperty, TransportCommandSpec } from "@dyffr/contracts";
+import {
+  type AxisFlags,
+  type JsonObject,
+  type JsonSchemaObject,
+  type JsonSchemaProperty,
+  type TransportCommandSpec,
+  parseDurationMs,
+} from "@dyffr/contracts";
 import type { InspectTargetResolution } from "./projection.types";
 import type { VerbCommandOptions } from "./surface.types";
 
@@ -92,12 +99,13 @@ export function resolveSessionIdCore(
 }
 
 export function parseWithinDurationMsCore(raw: string): number {
-  const match = /^(\d+)(ms|s|m|h|d)$/.exec(raw);
+  const value = parseDurationMs(raw);
+  if (value !== null && Number.isFinite(value) && value > 0) return value;
+  const match = /^(\d+)(h|d)$/.exec(raw);
   if (match === null) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --within duration ${raw}; expected <N>(ms|s|m|h|d)`);
-  const mult: Readonly<Record<string, number>> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-  const value = Number(match[1]) * (mult[match[2] ?? ""] ?? 0);
-  if (!Number.isFinite(value) || value <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --within duration ${raw}`);
-  return value;
+  const value2 = Number(match[1]) * (match[2] === "d" ? 86_400_000 : 3_600_000);
+  if (!Number.isFinite(value2) || value2 <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --within duration ${raw}`);
+  return value2;
 }
 
 export function normalizeTurnsLimitCore(raw: number | undefined): number {
@@ -145,23 +153,6 @@ export function assertInspectFlagApplicabilityCore(
   if (sync !== undefined) assertSyncFlagsAllowedCore("inspect", { turns: Boolean(opts.turns) }, sync, kind);
 }
 
-export function utf8ByteLenCore(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i);
-    if (c < 0x80) bytes += 1;
-    else if (c < 0x800) bytes += 2;
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
-      const low = text.charCodeAt(i + 1);
-      if (low >= 0xdc00 && low <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else bytes += 3;
-    } else bytes += 3;
-  }
-  return bytes;
-}
-
 export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined): JcsValue {
   if (pickPath === undefined || pickPath.length === 0) return data;
   let cur: JcsValue = data;
@@ -175,9 +166,21 @@ export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined)
 
 function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {
   if (tokens > tokenCeil)
-    throw createCapcliError("E_BUDGET_EXHAUSTED", `${kind} payload ${tokens} tokens exceeds ${tokenCeil}`, "engine", tokens, tokenCeil);
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      `${kind} payload ${tokens} tokens exceeds ${tokenCeil}; re-read with --fields or --out`,
+      "caller",
+      tokens,
+      tokenCeil,
+    );
   if (bytes > byteCeil)
-    throw createCapcliError("E_BUDGET_EXHAUSTED", `${kind} payload ${bytes} bytes exceeds ${byteCeil}`, "engine", bytes, byteCeil);
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      `${kind} payload ${bytes} bytes exceeds ${byteCeil}; re-read with --fields or --out`,
+      "caller",
+      bytes,
+      byteCeil,
+    );
 }
 
 const CAGE_BOUNDS: Readonly<Record<"status" | "caps" | "leaf", readonly [number, number]>> = {
@@ -190,9 +193,9 @@ export function assertTokenCageCore(kind: "status" | "caps" | "leaf" | "json", u
   if (kind === "json") {
     if (utf8Bytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) {
       throw createCapcliError(
-        "E_BUDGET_EXHAUSTED",
-        `json envelope ${utf8Bytes} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}`,
-        "engine",
+        "E_NEEDS_INPUT",
+        `json envelope ${utf8Bytes} bytes exceeds ${TOKEN_CAGE.ENVELOPE_MAX_BYTES}; re-read with --fields or --out`,
+        "caller",
         utf8Bytes,
         TOKEN_CAGE.ENVELOPE_MAX_BYTES,
       );

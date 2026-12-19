@@ -5,26 +5,28 @@ import {
   type VerbResult,
   assertTokenCage,
   buildParsedCommandFromTransport,
+  buildSyncDbConfig,
   buildTransportDeps,
   createCapcliTransportApp,
   isAgentHarnessEnv,
   mapSurfaceFailure,
   newTraceId,
+  openSyncCacheDb,
   pickJsonField,
   readEnvMap,
   readEnvVar,
   readHostUid,
   readOptionalTextFile,
+  registerShutdownHook,
   resolveEffectiveTty,
   resolveSessionId,
   resolveStateDir,
-  utf8ByteLen,
   writeTextFile,
 } from "@capcli/surface";
-import type { TransportApp } from "@dyffr/contracts";
+import { type TransportApp, encodeUtf8 } from "@dyffr/contracts";
 import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
 import type { ExtractedShellArgs } from "./cli.types";
-import { extractCapcliShellArgsCore, rejectBannedFlagsCore } from "./flags.core";
+import { extractCapcliShellArgsCore, parseMcpHttpAddrCore, rejectBannedFlagsCore } from "./flags.core";
 import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
 import { dispatchVerb, runUpCommand } from "./lifecycle.wire";
 import { probeUnixSocketAdapter } from "./rpc-client.adapter";
@@ -73,7 +75,7 @@ async function runLifecycleCli(
   if (parsed.options.out !== undefined) writeTextFile(parsed.options.out, jsonText);
   if (!parsed.options.quiet) {
     const isJson = shell.format === "json";
-    if (isJson && parsed.options.out === undefined) assertTokenCage("json", utf8ByteLen(jsonText));
+    if (isJson && parsed.options.out === undefined) assertTokenCage("json", encodeUtf8(jsonText).byteLength);
     writeStdoutFrameAdapter(
       isJson
         ? jsonText
@@ -121,24 +123,30 @@ async function dispatchCliCommand(
   if (shell.verb === "mcp") return runMcpVerb(ctx, endpoint, permitToken, mcpAddr);
   const store = openEngineStore(ctx.storePath);
   try {
-    return await serveDyffrCliAdapter(
-      createCapcliTransportApp(
-        buildTransportDeps(
-          store,
-          { ...ctx, endpoint, permitToken, onWatchTick: onCliWatchTick },
-          effectiveHeaders,
-          effectiveTty,
-          false,
-          renderCliText,
+    const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    try {
+      return await serveDyffrCliAdapter(
+        createCapcliTransportApp(
+          buildTransportDeps(
+            store,
+            syncDbHandle,
+            { ...ctx, endpoint, permitToken, onWatchTick: onCliWatchTick },
+            effectiveHeaders,
+            effectiveTty,
+            false,
+            renderCliText,
+          ),
         ),
-      ),
-      {
-        argv: shell.passthroughArgv,
-        isTty: effectiveTty,
-        authHeader: permitToken,
-        headers: effectiveHeaders,
-      },
-    );
+        {
+          argv: shell.passthroughArgv,
+          isTty: effectiveTty,
+          authHeader: permitToken,
+          headers: effectiveHeaders,
+        },
+      );
+    } finally {
+      syncDbHandle.close();
+    }
   } finally {
     store.close();
   }
@@ -181,6 +189,23 @@ async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string): Pro
   return (await probeUnixSocketAdapter(configured)) ? configured : undefined;
 }
 
+async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string): Promise<void> {
+  const handle = await serveMcpHttpAdapter(app, parseMcpHttpAddrCore(mcpAddr));
+  let resolveStopped: () => void = () => undefined;
+  const stopped = new Promise<void>((resolve) => {
+    resolveStopped = resolve;
+  });
+  const detach = registerShutdownHook(async () => {
+    await handle.stop();
+    resolveStopped();
+  });
+  try {
+    await stopped;
+  } finally {
+    detach();
+  }
+}
+
 async function runMcpVerb(
   ctx: SurfaceContext,
   endpoint: string | undefined,
@@ -189,14 +214,21 @@ async function runMcpVerb(
 ): Promise<ExitCode> {
   if (endpoint !== undefined) {
     const app = createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir);
-    await (mcpAddr !== undefined ? serveMcpHttpAdapter(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" }));
+    await (mcpAddr !== undefined ? serveMcpHttpUntilStopped(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" }));
     return EXIT_CODES.OK;
   }
   const store = openEngineStore(ctx.storePath);
   try {
-    const app = createCapcliTransportApp(buildTransportDeps(store, { ...ctx, endpoint, permitToken }, {}, false, false, renderCliText));
-    await (mcpAddr !== undefined ? serveMcpHttpAdapter(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" }));
-    return EXIT_CODES.OK;
+    const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    try {
+      const app = createCapcliTransportApp(
+        buildTransportDeps(store, syncDbHandle, { ...ctx, endpoint, permitToken }, {}, false, false, renderCliText),
+      );
+      await (mcpAddr !== undefined ? serveMcpHttpUntilStopped(app, mcpAddr) : runCapcliMcpServer(app, { transport: "stdio" }));
+      return EXIT_CODES.OK;
+    } finally {
+      syncDbHandle.close();
+    }
   } finally {
     store.close();
   }

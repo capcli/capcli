@@ -162,8 +162,8 @@ function startDaemonLoop(
       await tick;
     },
     FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
-    (err, message, isViewSig, viewSigCode) => {
-      const failure = classifyErrorInstanceCore(err, message, isViewSig, viewSigCode);
+    (err, message, isViewSig, dyffrError) => {
+      const failure = classifyErrorInstanceCore(err, message, isViewSig, dyffrError);
       mirrorState.failure = failure;
       if (failure.kind === "capcli" && (failure.diagnostic.code === "E_MIRROR_FENCED" || failure.diagnostic.culprit === "engine"))
         onFatal();

@@ -64,6 +64,7 @@ export interface CapcliTransportDeps {
   readonly headers: Readonly<Record<string, string>>;
   readonly isTty: boolean;
   readonly syncDb: SurfaceSyncDbConfig;
+  readonly syncDbHandle: SyncDbHandle;
   readonly remoteMode?: boolean | undefined;
   readonly renderText?: SurfaceTextRenderer | undefined;
   readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
@@ -83,6 +84,7 @@ export interface SyncReadCycleInput {
   readonly principal: string;
   readonly crypto: CryptoProvider;
   readonly syncDb: SyncDbHandle;
+  readonly protocolVer: ProtocolVersion;
   readonly currWriteSeq: number;
   readonly activeBundleSha: string;
   readonly view: ViewOptions;

@@ -1,6 +1,6 @@
 import { recordDenialAndCheckThrash } from "@capcli/governance";
 import { FROZEN_LIMITS, type SourceArchive, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
-import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire";
 import {
   TRANSPORT_CAPABILITIES,
@@ -9,14 +9,21 @@ import {
   classifyErrorInstanceCore,
   mapTransportFailureCore,
 } from "./dyffr.core";
-import type { CapcliTransportDeps } from "./dyffr.types";
+import type { CapcliTransportDeps, SurfaceSyncDbConfig } from "./dyffr.types";
 import { decodeBase64Adapter, writeBinaryFileAdapter, writeTextFileAdapter } from "./fs.adapter";
 import { extractErrorInfoAdapter, newTraceIdAdapter, nowMsCliAdapter } from "./runtime.adapter";
-import { assertTokenCageCore, buildTransportCommandsCore, pickJsonFieldCore, utf8ByteLenCore } from "./surface-policy.core";
+import { assertTokenCageCore, buildTransportCommandsCore, pickJsonFieldCore } from "./surface-policy.core";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
+
+export { TRANSPORT_CAPABILITIES };
+
+export function buildSyncDbConfig(stateDir: string): SurfaceSyncDbConfig {
+  return buildSyncDbConfigCore(stateDir);
+}
 
 export function buildTransportDeps(
   store: CapcliTransportDeps["store"],
+  syncDbHandle: CapcliTransportDeps["syncDbHandle"],
   ctx: SurfaceContext,
   headers: Readonly<Record<string, string>>,
   isTty: boolean,
@@ -34,6 +41,7 @@ export function buildTransportDeps(
     headers,
     isTty,
     syncDb: buildSyncDbConfigCore(ctx.stateDir),
+    syncDbHandle,
     remoteMode,
     renderText,
     onWatchTick: ctx.onWatchTick,
@@ -52,7 +60,7 @@ export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportAp
 
 export function mapSurfaceFailure(error: unknown, traceId: string): TransportInvocationResult {
   const info = extractErrorInfoAdapter(error);
-  return mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.viewSigCode), traceId);
+  return mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.dyffrError), traceId);
 }
 
 export async function invokeCapcliTransportWithFiles(
@@ -123,23 +131,23 @@ function renderTransportOutput(
       writeTextFileAdapter(opts.out, outJson);
     }
   } else if (input.sync.format === "json") {
-    assertTokenCageCore("json", utf8ByteLenCore(picked.syncFrame?.json ?? JSON.stringify(picked.data)));
-  } else if (!effectiveTty && input.sync.budget === undefined) {
+    assertTokenCageCore("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
+  } else if (!effectiveTty) {
     if (picked.verb === "status" && !opts.caps && !opts.attention && !opts.drift && !opts.quiet) {
-      assertTokenCageCore("status", utf8ByteLenCore(rendered));
+      assertTokenCageCore("status", encodeUtf8(rendered).byteLength);
     } else if (
       picked.verb === "status" &&
       (opts.caps || opts.attention) &&
       (picked.syncFrame !== undefined || picked.presentation !== undefined)
     ) {
-      assertTokenCageCore("caps", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
+      assertTokenCageCore("caps", encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
     } else if (
       picked.verb === "query" ||
       picked.verb === "inspect" ||
       ((picked.verb === "emit" || (picked.verb === "status" && opts.drift)) &&
         (picked.syncFrame !== undefined || picked.presentation !== undefined))
     ) {
-      assertTokenCageCore("leaf", utf8ByteLenCore(picked.syncFrame?.text ?? rendered));
+      assertTokenCageCore("leaf", encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
     }
   }
   return rendered;

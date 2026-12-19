@@ -3,12 +3,15 @@ import { type EngineStoreHandle, FROZEN_LIMITS, type OutputFormat, createCapcliE
 import {
   type ParsedCommand,
   type SurfaceContext,
+  type SyncDbHandle,
   type VerbCommandOptions,
   type VerbResult,
+  buildSyncDbConfig,
   buildTransportDeps,
   dispatchControlVerb,
   handleDaemonControlVerb,
   invokeCapcliTransportWithFiles,
+  openSyncCacheDb,
   readEnvMap,
   registerShutdownHook,
   resolveDaemonBindSocket,
@@ -23,13 +26,16 @@ import { stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
 
 export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions, format?: OutputFormat): Promise<VerbResult> {
   const store = openEngineStore(ctx.storePath);
-  const env = assertEnvMatch(store, opts.env);
-  const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
-  const renderText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
-  const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
-  const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
+  let syncDbHandle: SyncDbHandle | undefined;
   try {
+    syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    const handle = syncDbHandle;
+    const env = assertEnvMatch(store, opts.env);
+    const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);
+    const renderText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
+    const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
+    const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
     const d = await runUpDaemon(
       store,
       {
@@ -43,7 +49,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
       },
       (input, archive, activeStore, peerUid) =>
         invokeCapcliTransportWithFiles(
-          buildTransportDeps(activeStore ?? store, { ...daemonCtx, peerUid }, {}, false, true, renderText),
+          buildTransportDeps(activeStore ?? store, handle, { ...daemonCtx, peerUid }, {}, false, true, renderText),
           input,
           archive,
         ),
@@ -72,6 +78,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
     }
     return { verb: "up", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
   } finally {
+    syncDbHandle?.close();
     if (mirrorUri === undefined || opts.recovery) store.close();
   }
 }
