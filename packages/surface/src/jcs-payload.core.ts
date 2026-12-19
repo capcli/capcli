@@ -1,5 +1,12 @@
-import { type JcsObject, type JcsValue, createCapcliError, getDotPath, stripUndefined } from "@capcli/protocol";
-import { assertStrictJcs, isJcsObject } from "@capcli/sdk";
+import {
+  type JcsObject,
+  type JcsValue,
+  assertStrictJcs,
+  createCapcliError,
+  getDotPath,
+  isJcsObject,
+  stripUndefined,
+} from "@capcli/protocol";
 
 export function toJcsObjectCore(value: object): JcsObject {
   const jcs: JcsValue = assertStrictJcs(stripUndefined(value));

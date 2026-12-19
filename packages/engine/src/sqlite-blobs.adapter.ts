@@ -1,5 +1,4 @@
-import { type BlobRefInput, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
-import { FROZEN_LIMITS } from "@capcli/protocol";
+import { type BlobRefInput, type EngineStoreHandle, FROZEN_LIMITS } from "@capcli/protocol";
 import { sha256BytesAdapter } from "./crypto.adapter";
 import type { ScopedBlobRecord } from "./driver.types";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
@@ -70,9 +69,4 @@ export function sweepLifecycleRowsAdapter(
     if (tombstonesDeleted + blobsDeleted > 0) bumpWriteSeq(db);
     return { tombstonesDeleted, blobsDeleted };
   });
-}
-
-export function assertBlobScopeAccessAdapter(blobScopes: readonly string[], requestedScope: string, strictIsolation: boolean): void {
-  if (!strictIsolation || requestedScope === "*") return;
-  if (!blobScopes.includes(requestedScope)) throw createCapcliError("E_SCOPE_DENIED", `blob denied for scope ${requestedScope}`, "caller");
 }

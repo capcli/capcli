@@ -17,18 +17,19 @@ import {
   type SchemaDef,
   TAINT_VALUES,
   type TransitionPair,
+  assertStrictJcs,
+  pickOneOf,
 } from "@capcli/protocol";
 import type { CellBuildPhase, EmptyViews, InitialCellPhase } from "./builder.phase.types.js";
 import type { CellModeOptions } from "./builder.types.js";
 import type { CellBuilder, CellLimitsInput, StateConfigBuilder } from "./builder.types.js";
-import { type HandlerFnT, buildHandle, fail, once, reqArrObj } from "./cell-runtime.core.js";
+import { type HandlerFnT, buildHandle, reqArrObj } from "./cell-runtime.core.js";
 import { flattenEffects } from "./effects.core.js";
-import { assertStrictJcsCore } from "./jcs.core.js";
 import { immutablePropCore } from "./resource.core.js";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore } from "./schema.core.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail, once } from "./schema.core.js";
 import { type UpcastStep, finalizeSteps, makeUpcastFrom, runUpcastChain } from "./upcast.core.js";
 
-const isEffectKind = (k: string): k is ExpectedEffectSpec["kind"] => EFFECT_KINDS.some((v) => v === k);
+const isEffectKind = (k: string): k is ExpectedEffectSpec["kind"] => pickOneOf(EFFECT_KINDS, k) !== undefined;
 
 interface UpcastStepRef {
   readonly fromVer: number;
@@ -76,7 +77,8 @@ const EMPTY_CELL: CellState = {
   subHandlers: new Map(),
 };
 
-const isTaintValue = (v: JcsValue | undefined): v is "clean" | "untrusted" => typeof v === "string" && TAINT_VALUES.some((t) => t === v);
+const isTaintValue = (v: JcsValue | undefined): v is "clean" | "untrusted" =>
+  typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
 
 const normalizeLifecycle = (opts?: CellModeOptions): CellLifecycle =>
   opts?.lifecycle === "ephemeral"
@@ -151,7 +153,7 @@ const normalizeFixture = (raw: CellFixtureTurn): CellFixtureTurn => {
           Object.fromEntries(
             Object.entries(raw.prefetched).map(([slot, v]): readonly [string, { readonly items: readonly JcsObject[] }] => [
               assertNonEmptyCore(slot, `fixture ${raw.name} slot`),
-              Object.freeze({ items: Object.freeze(reqArrObj(assertStrictJcsCore(v.items), `fixture.${raw.name}.${slot}.items`)) }),
+              Object.freeze({ items: Object.freeze(reqArrObj(assertStrictJcs(v.items), `fixture.${raw.name}.${slot}.items`)) }),
             ]),
           ),
         )
@@ -160,8 +162,8 @@ const normalizeFixture = (raw: CellFixtureTurn): CellFixtureTurn => {
     name: raw.name,
     golden: raw.golden,
     message: assertNonEmptyCore(raw.message, `fixture ${raw.name} message`),
-    state: raw.state === null ? null : assertStrictJcsCore(raw.state),
-    payload: assertStrictJcsCore(raw.payload),
+    state: raw.state === null ? null : assertStrictJcs(raw.state),
+    payload: assertStrictJcs(raw.payload),
     expectEffects,
     ...(raw.schemaVer !== undefined ? { schemaVer: assertPosIntCore(raw.schemaVer, `fixture ${raw.name} schemaVer`) } : {}),
     ...(prefetched !== undefined ? { prefetched } : {}),
@@ -179,7 +181,7 @@ const makeStateBuilder = <TState>(cfg: StateCfg): StateConfigBuilder<TState> => 
       if (!schema?.node || typeof fn !== "function") return fail("upcast requires SchemaDef and function");
       return makeStateBuilder<TState>({
         ...cfg,
-        upcasts: Object.freeze([...cfg.upcasts, { fromVer, upcast: (v) => assertStrictJcsCore(Reflect.apply(fn, undefined, [v])) }]),
+        upcasts: Object.freeze([...cfg.upcasts, { fromVer, upcast: (v) => assertStrictJcs(Reflect.apply(fn, undefined, [v])) }]),
       });
     },
   });

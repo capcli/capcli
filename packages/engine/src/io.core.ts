@@ -1,6 +1,8 @@
 import {
+  CRLF_RE,
   type DiagnosticCode,
   type EndpointBinding,
+  type HmacFn,
   type HttpAuthSpec,
   type IoDeliveryMode,
   type IoExecutionResult,
@@ -11,13 +13,13 @@ import {
   type SimMode,
   assertSafeEgressUrlCore,
   createCapcliError,
+  encodeBase64PureCore,
   isBlockedIpCore,
+  isJcsObject,
+  parseJcs,
 } from "@capcli/protocol";
-import { hmacSha256Hex, isJcsObject, parseJcs } from "@capcli/sdk";
 import type { IoOutboxQuotaRecord } from "./driver.types";
-import { encodeBase64PureCore } from "./sqlite-row.core";
 
-const CRLF_RE = /[\r\n\0]/;
 const hostMatchesAllowlist = (host: string, allow: readonly string[]): boolean =>
   allow.some((entry) => {
     const norm = entry.toLowerCase();
@@ -81,6 +83,7 @@ export function buildIoRequestHeadersCore(
   secrets: Readonly<Record<string, string>>,
   idempotencyHeader: string | undefined,
   idempotencyKey: string,
+  hmacSha256Hex: HmacFn,
 ): Readonly<Record<string, string>> {
   const secret = secrets[auth.vaultRef];
   if (secret === undefined || secret.length === 0)

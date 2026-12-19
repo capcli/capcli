@@ -168,7 +168,7 @@ export async function runUpDaemon(
         };
   let rpc: Awaited<ReturnType<typeof startDaemonRpcListener>> | undefined;
   let initialWebhook: WebhookServerHandle;
-  const webhookRef: { current: WebhookServerHandle | undefined; entries: readonly WebhookEntry[] } = { current: undefined, entries: [] };
+  const webhookRef: { current: WebhookServerHandle | undefined } = { current: undefined };
   let loop: ReturnType<typeof startDaemonLoop> | undefined;
   const rpcEndpoint = resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr);
   const activeMirror = () =>
@@ -184,13 +184,11 @@ export async function runUpDaemon(
     const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
     initialWebhook = await startHooks(webhooks);
     webhookRef.current = initialWebhook;
-    webhookRef.entries = webhooks;
     // Hot-reload binds the new webhook server BEFORE closing the old one; the old server stays
     // alive untouched when the new bind fails.
     const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
       const prev = webhookRef.current;
       const next = await startHooks(entries);
-      webhookRef.entries = entries;
       webhookRef.current = next;
       await prev?.stop();
     };

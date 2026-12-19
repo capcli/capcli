@@ -11,9 +11,11 @@ import {
   type ResourceOpSpec,
   type ResourceSpec,
   type SimMode,
+  assertStrictJcs,
   createCapcliError,
+  parseJcs,
 } from "@capcli/protocol";
-import { assertStrictJcs, parseJcs } from "@capcli/sdk";
+import { hmacSha256HexAdapter } from "./crypto.adapter";
 import { assertAllSettledCore, computeWorkerBatchSizeCore } from "./dispatch.core";
 import type { IoOutboxQuotaRecord } from "./driver.types";
 import { fetchWithHardenedRedirectsAdapter } from "./http.adapter";
@@ -124,7 +126,7 @@ async function executeIoRealCall(
     const secretValues = Object.values(secrets);
     const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(row.req_json), binding.egressHosts);
     assertNoVaultLeakCore(row.req_json, secretValues);
-    const headers = buildIoRequestHeadersCore(spec.http.auth, secrets, opSpec.idempotencyHeader, row.idempotency_key);
+    const headers = buildIoRequestHeadersCore(spec.http.auth, secrets, opSpec.idempotencyHeader, row.idempotency_key, hmacSha256HexAdapter);
     let nextLease =
       opSpec.delivery === "at_most_once" && mirror !== undefined
         ? await shipWalChunks(mirror.config, store.dbPath, mirror.lease, nowMs)

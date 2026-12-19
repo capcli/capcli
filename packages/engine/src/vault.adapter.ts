@@ -22,11 +22,6 @@ export function clearVaultCacheAdapter(): void {
   CACHE.clear();
 }
 
-const statVaultFile = (file: string): number => {
-  const st = statSync(file);
-  return st.mtimeMs;
-};
-
 const readVaultFile = (stateDir: string, rel: string): string => {
   const bytes = readConfinedBytesAdapter(resolve(stateDir, "private/vault"), rel, MAX_SECRET_BYTES);
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\r?\n$/, "");
@@ -37,7 +32,7 @@ const readSecretCached = (stateDir: string, ref: VaultRef, rel: string, nowMs: n
   const hit = CACHE.get(cacheKey);
   if (hit !== undefined && nowMs - hit.cachedAtMs < VAULT_TTL_MS) return hit.value;
   const file = resolve(stateDir, "private/vault", rel);
-  const mtimeMs = statVaultFile(file);
+  const mtimeMs = statSync(file).mtimeMs;
   if (hit !== undefined && hit.mtimeMs === mtimeMs) {
     CACHE.set(cacheKey, { ...hit, cachedAtMs: nowMs });
     return hit.value;
@@ -53,22 +48,18 @@ export function resolveVaultSecretsAdapter(
   nowMs: number = nowMsAdapter(),
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const ref of vaultRefs) {
-    const rel = vaultRelPath(ref);
-    const envVal = process.env[vaultEnvKey(rel)];
-    if (envVal !== undefined && envVal.length > 0) {
-      out[ref] = envVal;
-      continue;
-    }
-    const value = readSecretCached(stateDir, ref, rel, nowMs);
-    if (value.length > 0) {
-      out[ref] = value;
-      continue;
-    }
-    throw createCapcliError("E_MISSING_SECRET", `missing vault secret ${ref}`, "caller");
-  }
+  for (const ref of vaultRefs) out[ref] = resolveSecret(stateDir, ref, nowMs);
   return out;
 }
+
+const resolveSecret = (stateDir: string, ref: VaultRef, nowMs: number): string => {
+  const rel = vaultRelPath(ref);
+  const envVal = process.env[vaultEnvKey(rel)];
+  if (envVal !== undefined && envVal.length > 0) return envVal;
+  const value = readSecretCached(stateDir, ref, rel, nowMs);
+  if (value.length > 0) return value;
+  throw createCapcliError("E_MISSING_SECRET", `missing vault secret ${ref}`, "caller");
+};
 
 export function writeVaultSecretAdapter(stateDir: string, vaultRef: VaultRef, secretValue: string): void {
   if (secretValue.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `empty secret for ${vaultRef}`, "caller");
@@ -79,17 +70,7 @@ export function writeVaultSecretAdapter(stateDir: string, vaultRef: VaultRef, se
 
 export function reloadVaultCacheAdapter(vaultRefs: readonly VaultRef[], stateDir: string): number {
   clearVaultCacheAdapter();
-  let resolved = 0;
-  for (const ref of vaultRefs) {
-    const rel = vaultRelPath(ref);
-    const envVal = process.env[vaultEnvKey(rel)];
-    if (envVal !== undefined && envVal.length > 0) {
-      resolved += 1;
-      continue;
-    }
-    const value = readVaultFile(stateDir, rel);
-    if (value.length === 0) throw createCapcliError("E_MISSING_SECRET", `missing vault secret ${ref}`, "caller");
-    resolved += 1;
-  }
-  return resolved;
+  const nowMs = nowMsAdapter();
+  for (const ref of vaultRefs) resolveSecret(stateDir, ref, nowMs);
+  return vaultRefs.length;
 }

@@ -1,5 +1,13 @@
-import { type JcsObject, type JcsValue, type WebhookScheme, createCapcliError, parseSignalTarget } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
+import {
+  type JcsObject,
+  type JcsValue,
+  type WebhookScheme,
+  createCapcliError,
+  getDotPath,
+  isJcsObject,
+  parseJcs,
+  parseSignalTarget,
+} from "@capcli/protocol";
 
 const hdr = (headers: Readonly<Record<string, string>>, key: string): string => {
   const low = key.toLowerCase();
@@ -38,12 +46,8 @@ const stripeParts = (sigHdr: string): { readonly ts: string; readonly v1s: reado
   return { ts, v1s };
 };
 const getPath = (obj: JcsObject, pathExpr: string): JcsValue | undefined => {
-  let cur: JcsValue = obj;
-  for (const seg of pathExpr.replace(/^\$\./, "").split(".")) {
-    if (seg === "__proto__" || !isJcsObject(cur) || !Object.hasOwn(cur, seg)) return undefined;
-    cur = cur[seg] ?? null;
-  }
-  return cur;
+  const hit = getDotPath(obj, pathExpr.replace(/^\$\./, ""));
+  return hit.found ? hit.value : undefined;
 };
 const coerceKey = (val: JcsValue | undefined): string | undefined =>
   typeof val === "string" && val.length > 0 ? val : typeof val === "number" && Number.isFinite(val) ? String(val) : undefined;

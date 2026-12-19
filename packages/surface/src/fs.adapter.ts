@@ -25,11 +25,11 @@ import {
   createCapcliError,
   extractErrCode,
 } from "@capcli/protocol";
+import { BUNDLE_ENTRY_RE } from "./archive.core";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const enc = new TextEncoder();
 const PRIVATE_PATH_RE = /(?:^|\/)private(?:\/|$)|\.(?:key|db)$/;
-const BUNDLE_ENTRY_RE = /^[A-Za-z0-9_-]+\.(?:js|sql)$/;
 
 export { decodeBase64Adapter, decodeBase64TextAdapter, encodeBase64Adapter, encodeBase64BytesAdapter };
 

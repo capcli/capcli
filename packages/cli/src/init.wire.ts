@@ -19,18 +19,19 @@ import {
   STARTER_CONTRACTS_DTS,
   type SchemaNode,
   createCapcliError,
+  isJcsObject,
+  parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 import {
   type SurfaceContext,
   type VerbCommandOptions,
   type VerbResult,
   fileExistsAdapter,
-  generateSkillMd,
   materializeEmbeddedSdkAdapter,
   materializeWorktreeSdk,
   newTraceIdAdapter,
+  renderSkillMdCore,
   resolveWorkspaceMirrorAdapter,
   writeTextFileAdapter,
 } from "@capcli/surface";
@@ -202,7 +203,7 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
       }
       writeTextFileAdapter(track(`${workspaceDir}/system.manifest`), renderWorkspaceManifestCore());
       writeTextFileAdapter(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfigCore());
-      writeTextFileAdapter(track(`${workspaceDir}/SKILL.md`), generateSkillMd());
+      writeTextFileAdapter(track(`${workspaceDir}/SKILL.md`), renderSkillMdCore());
       if (options.seed) {
         writeTextFileAdapter(track(`${workspaceDir}/cells/starter.ts`), renderScaffoldTargetCore("cell", "starter"));
         writeTextFileAdapter(track(`${workspaceDir}/views/starter.sql`), renderScaffoldTargetCore("view", "starter"));
@@ -247,7 +248,7 @@ function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
   writeTextFileAdapter(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
   const tsconfig = renderWorktreeTsconfigCore();
   writeTextFileAdapter(`${workspaceDir}/tsconfig.json`, tsconfig);
-  writeTextFileAdapter(`${workspaceDir}/SKILL.md`, generateSkillMd());
+  writeTextFileAdapter(`${workspaceDir}/SKILL.md`, renderSkillMdCore());
   return {
     verb: "init",
     stateModified: true,

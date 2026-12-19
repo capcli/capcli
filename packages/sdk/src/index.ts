@@ -47,17 +47,5 @@ export type {
   ScenarioBuilder,
   ScenarioScopedBuilder,
 } from "./resource-scenario.types.js";
-export {
-  assertStrictJcs,
-  canonicalizeJcs,
-  cell,
-  deriveTurnUuid,
-  hmacSha256Hex,
-  isJcsObject,
-  parseJcs,
-  resource,
-  s,
-  scenario,
-  sha256Hex,
-} from "./dsl.wire.js";
+export { cell, resource, s, scenario } from "./dsl.wire.js";
 export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire.js";

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { sha256BytesAdapter } from "@capcli/engine";
+import { sha256BytesAdapter, sha256HexAdapter } from "@capcli/engine";
 import {
   CapcliDomainError,
   EXIT_CODES,
@@ -9,11 +9,11 @@ import {
   type SourceArchive,
   type StagedBundleArtifact,
   type VaultRef,
+  cmpLex,
   createCapcliError,
   createDiagnostic,
   normalizeArchiveEntriesCore,
 } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/sdk";
 import { materializeBundleDirAdapter, readStagedBundleDirAdapter } from "./bundle-fs.adapter";
 import { buildManifestSeedJsonCore, emitRegistryJsonCore } from "./bundle-seed.core";
 import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter";
@@ -52,7 +52,7 @@ export async function loadAndBundleArtifacts(
     );
   }
   const loaded = await loadStagedExportsAdapter(stagingDir, cellFilePaths, resourceFilePaths);
-  const firstError = Object.entries(loaded.errors).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))[0];
+  const firstError = Object.entries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined) throw createCapcliError("E_VERIFY_COMPILE", `${firstError[0]}: ${firstError[1]}`, "cell");
   const entryPaths: Record<string, string> = {};
   for (const [id, descriptor] of Object.entries(loaded.cells)) entryPaths[id] = descriptor.filePath;
@@ -89,7 +89,7 @@ export function buildBundleMetadata(
   cellJsFiles: Readonly<Record<string, Uint8Array>>,
   vaultRefs: readonly VaultRef[],
 ): StagedBundleArtifact {
-  const bundleSha = sha256Hex(buildManifestSeedJsonCore(archive, cells, views, resources, sha256BytesAdapter));
+  const bundleSha = sha256HexAdapter(buildManifestSeedJsonCore(archive, cells, views, resources, sha256BytesAdapter));
   const registry = emitRegistryJsonCore(bundleSha, cells, views, resources);
   return assembleStagedBundleCore(bundleSha, bundleDir, registry, emitContractsDtsCore(registry), cellJsFiles, vaultRefs);
 }

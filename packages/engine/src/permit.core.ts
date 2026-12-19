@@ -1,4 +1,5 @@
 import {
+  AWAITING_APPROVAL_STATUS,
   type AuthenticatedPermit,
   FROZEN_LIMITS,
   type JcsObject,
@@ -10,10 +11,20 @@ import {
   type RegistryJson,
   type RuntimeEnv,
   type Taint,
+  canonicalizeJcs,
   createCapcliError,
+  isJcsObject,
+  parseJcs,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { CellRow, PermitRow } from "./store.types";
+
+export function parseRightsJsonCore(rightsJson: string): readonly string[] {
+  const parsed = parseJcs(rightsJson);
+  if (!Array.isArray(parsed) || !parsed.every((r): r is string => typeof r === "string")) {
+    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt permit rights_json", "engine");
+  }
+  return parsed;
+}
 
 export function matchPermitRightCore(grantedRights: readonly string[], requiredRight: string): boolean {
   for (const granted of grantedRights) {
@@ -55,10 +66,7 @@ export function validateWebhookScopeCore(resolvedScope: string): string {
 export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
   if (!ctx.bearerToken) throw createCapcliError("E_PERMIT_INVALID", "missing permit token", "caller");
   const active = assertPermitRowActiveCore(row, "permit", nowMs);
-  const parsedRights = parseJcs(active.rights_json);
-  if (!Array.isArray(parsedRights) || !parsedRights.every((r): r is string => typeof r === "string")) {
-    throw createCapcliError("E_SCHEMA_DRIFT", `corrupt rights_json on ${active.id}`, "engine");
-  }
+  const parsedRights = parseRightsJsonCore(active.rights_json);
   return {
     id: active.id,
     root_id: active.root_id,
@@ -97,7 +105,7 @@ export function buildNewPermitRecordCore(
       principal: input.principal,
       taint: input.taint,
       scope_key: scopedKey,
-      rights_json: JSON.stringify([...input.rights]),
+      rights_json: canonicalizeJcs([...input.rights]),
       webhook_resource: input.webhook_resource ?? null,
       turn_budget: input.turn_budget,
       paused_until: null,
@@ -132,14 +140,14 @@ export function findMatchingApprovalGateCore(
   for (const cell of cells) {
     if (cell.deleted_at !== null || cell.status !== "active") continue;
     const state = parseJcs(cell.json_state);
-    if (!isJcsObject(state) || state["status"] !== "awaiting_approval") continue;
+    if (!isJcsObject(state) || state["status"] !== AWAITING_APPROVAL_STATUS) continue;
     if (gateId !== `${cell.cell_type}:${cell.partition_key}` && gateId !== cell.partition_key && state["gate_id"] !== gateId) continue;
     const entry = registry.cells[cell.cell_type];
     if (entry === undefined) continue;
     const msgHit = Object.entries(entry.messages).find(
       ([name, spec]) =>
         name === "approve" ||
-        (entry.transitions[name] ?? spec.transitions ?? []).some(([from, to]) => from === "awaiting_approval" && to === "approved"),
+        (entry.transitions[name] ?? spec.transitions ?? []).some(([from, to]) => from === AWAITING_APPROVAL_STATUS && to === "approved"),
     );
     if (msgHit === undefined) continue;
     const [msgName, msgSpec] = msgHit;

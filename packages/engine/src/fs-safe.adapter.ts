@@ -10,24 +10,20 @@ import {
   readSync,
   readdirSync,
   renameSync,
+  statSync,
   statfsSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { type SourceArchiveEntry, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
+import { ARCHIVE_LIMITS, type SourceArchiveEntry, assertSafeRelativePath, createCapcliError, extractErrCode } from "@capcli/protocol";
 import { newUuidAdapter } from "./runtime.adapter";
 
 const O_NOFOLLOW_RDONLY = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
 const O_ATOMIC_CREATE = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
 const O_DIR_RDONLY = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY;
 
-const errCodeOf = (err: object | null | undefined): string | null => {
-  if (err === null || err === undefined) return null;
-  const value = Object.getOwnPropertyDescriptor(err, "code")?.value;
-  return typeof value === "string" ? value : null;
-};
-const isEnoent = (err: object | null | undefined): boolean => errCodeOf(err) === "ENOENT";
+const isEnoent = (err: object | null | undefined): boolean => extractErrCode(err) === "ENOENT";
 
 const ensureDirSync = (dir: string, mode: number): void => {
   mkdirSync(dir, { recursive: true, mode });
@@ -158,6 +154,23 @@ export function fileExistsAdapter(filePath: string): boolean {
   }
 }
 
+export function readFileSizeAdapter(filePath: string): number {
+  try {
+    return statSync(filePath).size;
+  } catch (err) {
+    if (isEnoent(err instanceof Error ? err : null)) return 0;
+    throw err;
+  }
+}
+
+export function unlinkFileAdapter(filePath: string): void {
+  try {
+    unlinkSync(filePath);
+  } catch (err) {
+    if (!isEnoent(err instanceof Error ? err : null)) throw err;
+  }
+}
+
 export function readFreeDiskPctAdapter(path: string): number {
   let probe = resolve(path);
   for (;;) {
@@ -170,15 +183,13 @@ export function readFreeDiskPctAdapter(path: string): number {
   return st.blocks === 0 ? 0 : (Number(st.bavail) / Number(st.blocks)) * 100;
 }
 
-const DEFAULT_SKIP_DIRS: ReadonlySet<string> = new Set([".capcli", ".git", "node_modules"]);
-
 export function walkSafeDirAdapter(
   rootDir: string,
   opts?: { readonly skipDirs?: ReadonlySet<string>; readonly maxFiles?: number; readonly maxBytes?: number },
 ): readonly SourceArchiveEntry[] {
-  const skip = opts?.skipDirs ?? DEFAULT_SKIP_DIRS;
-  const maxFiles = opts?.maxFiles ?? 1_024;
-  const maxBytes = opts?.maxBytes ?? 8_388_608;
+  const skip = opts?.skipDirs ?? ARCHIVE_LIMITS.SKIP_DIRS;
+  const maxFiles = opts?.maxFiles ?? ARCHIVE_LIMITS.MAX_FILES;
+  const maxBytes = opts?.maxBytes ?? ARCHIVE_LIMITS.MAX_BYTES;
   const root = resolve(rootDir);
   const out: SourceArchiveEntry[] = [];
   let totalBytes = 0;

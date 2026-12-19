@@ -20,7 +20,6 @@
         "@capcli/engine": "workspace:*",
         "@capcli/governance": "workspace:*",
         "@capcli/protocol": "workspace:*",
-        "@capcli/sdk": "workspace:*",
         "@capcli/surface": "workspace:*",
         "@dyffr/cli": "^1.0.0",
         "@dyffr/contracts": "^1.0.0",
@@ -39,7 +38,6 @@
       "version": "1.0.0",
       "dependencies": {
         "@capcli/protocol": "workspace:*",
-        "@capcli/sdk": "workspace:*",
       },
     },
     "packages/governance": {
@@ -74,7 +72,6 @@
         "@capcli/engine": "workspace:*",
         "@capcli/governance": "workspace:*",
         "@capcli/protocol": "workspace:*",
-        "@capcli/sdk": "workspace:*",
         "@dyffr/codec": "^1.0.0",
         "@dyffr/contracts": "^1.0.0",
         "@dyffr/merkle": "^1.0.0",

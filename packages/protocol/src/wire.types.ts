@@ -39,6 +39,7 @@ export type DiagnosticCode =
   | "E_WORKER_TIMEOUT"
   | "E_EGRESS_OVERFLOW"
   | "E_SECRET_LEAK"
+  | "E_LEASE_RECLAIMED"
   | "E_IO_UPSTREAM"
   | "E_IO_SSRF"
   | "E_IO_RATE_LIMIT"

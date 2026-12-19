@@ -1,4 +1,3 @@
-import { unlinkSync } from "node:fs";
 import {
   authorizeRight,
   createBackupSnapshot,
@@ -8,14 +7,14 @@ import {
   grantPermitFromGrantor,
   listPermits,
   narrowScopeKey,
-  parseRegistryJsonCore,
-  readActiveBundle,
+  readActiveRegistryJson,
   reconcileAmbiguousIo,
   reloadVaultCacheAdapter,
   repairQuarantinedCell,
   restoreFromSnapshot,
   revokePermit,
   setVaultSecret,
+  unlinkFileAdapter,
 } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
@@ -24,14 +23,13 @@ import {
   FROZEN_LIMITS,
   type PermitGrantInput,
   type PermitSubcommand,
-  type RegistryJson,
   type VaultRef,
   assertSafeRelativePath,
   createCapcliError,
   createNoActiveBundleError,
+  parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { parseJcs } from "@capcli/sdk";
 import { assertSafeId } from "@dyffr/contracts";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire";
@@ -43,11 +41,6 @@ import { readPipedStdinSyncAdapter, resolveWorkspaceMirrorAdapter } from "./runt
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
-
-function readActiveRegistryWireJson(store: EngineStoreHandle): RegistryJson | null {
-  const { bundle } = readActiveBundle(store);
-  return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
-}
 
 function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
   let scoped: string | undefined = auth.scope_key;
@@ -93,7 +86,7 @@ async function runPermitRevokeVerb(
 
 function runPermitSecretReloadVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
   if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "secret reload requires root scope");
-  const registry = readActiveRegistryWireJson(store);
+  const registry = readActiveRegistryJson(store);
   const refs: readonly VaultRef[] =
     target.length > 0 ? [`vault://${target}`] : Object.values(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
   const reloaded = reloadVaultCacheAdapter(refs, ctx.stateDir);
@@ -120,7 +113,7 @@ async function runPermitApproveVerb(
   gateId: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  const reg = readActiveRegistryWireJson(store);
+  const reg = readActiveRegistryJson(store);
   if (reg === null) throw createNoActiveBundleError("permit approve");
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
   if (match === null) throw createCapcliError("E_CONTRACT_VIOLATION", `approval gate ${gateId} not found`);
@@ -248,7 +241,7 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
       };
     } finally {
       // The server-side temp snapshot is always removed after base64 encoding (or on failure).
-      unlinkSync(snap.filePath);
+      unlinkFileAdapter(snap.filePath);
     }
   }
   return {

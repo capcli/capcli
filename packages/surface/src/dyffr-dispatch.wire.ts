@@ -1,7 +1,6 @@
 import { assertEnvMatch, authenticatePermit, authorizeRight, narrowScopeKey } from "@capcli/engine";
 import { recordDenialAndCheckThrash } from "@capcli/governance";
 import {
-  AWAITING_APPROVAL_STATUS,
   type AuthenticatedPermit,
   CapcliDomainError,
   type CapcliTransportVerb,
@@ -24,7 +23,6 @@ import { classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.
 import { runInspectTargetProjection } from "./registry-projection.wire";
 import { extractErrorInfoAdapter, nowMsCliAdapter, readEnvMapAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
 import { assertSyncFlagsAllowedCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./surface-policy.core";
-import { runVerifyVerb } from "./surface-verify.wire";
 import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
 import { dispatchControlVerb } from "./verbs.wire";
 
@@ -90,7 +88,7 @@ async function runQueryInspectVerb(
   if (targetArg.length === 0) throw createCapcliError("E_NEEDS_INPUT", `${verb} requires a target`);
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   if (verb === "query") {
-    if (targetArg === AWAITING_APPROVAL_STATUS || targetArg === "pending_applies") assertPendingAppliesRootScope(auth);
+    if (targetArg === "pending_applies") assertPendingAppliesRootScope(auth);
     if (!authorizeRight(auth.rights, `view:${targetArg}`))
       throw createCapcliError("E_PERMISSION_DENIED", `missing right view:${targetArg}`);
     return runQueryCycle(deps, input, verb, targetArg, {}, auth.principal, readScope, effectiveTty);
@@ -110,6 +108,7 @@ async function runControlVerb(
   parsed: ParsedCommand,
   auth: AuthenticatedPermit,
   effectiveTty: boolean,
+  remoteArchive?: SourceArchive,
 ): Promise<CommandRunOutcome> {
   const scopeKey = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   const preFlight =
@@ -124,7 +123,7 @@ async function runControlVerb(
   }
   const effectiveParsed = preFlight === undefined ? parsed : { ...parsed, options: { ...parsed.options, scopeKey: preFlight.scopeKey } };
   const effectiveCtx = preFlight?.viewFence !== undefined ? { ...ctx, viewFence: preFlight.viewFence } : ctx;
-  const result = await dispatchControlVerb(deps.store, effectiveCtx, effectiveParsed);
+  const result = await dispatchControlVerb(deps.store, effectiveCtx, effectiveParsed, remoteArchive);
   if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined) {
     try {
       const post = await runPostEmitSyncFrame(deps, input, preFlight.scopeMeta, auth.principal, preFlight.scopeKey, effectiveTty);
@@ -246,16 +245,5 @@ async function runDispatchedVerb(
       effectiveTty,
     };
   }
-  if (cmdSpec.verb === "verify") {
-    const sliceCell =
-      parsed.options.sliceCell ??
-      (parsed.positional[0] !== undefined && parsed.positional[0].length > 0 ? parsed.positional[0] : undefined);
-    return {
-      kind: "ok",
-      result: await runVerifyVerb(deps.store, ctx, { ...parsed.options, sliceCell }, remoteArchive),
-      opts: parsed.options,
-      effectiveTty,
-    };
-  }
-  return runControlVerb(deps, syncInput, ctx, parsed, auth, effectiveTty);
+  return runControlVerb(deps, syncInput, ctx, parsed, auth, effectiveTty, remoteArchive);
 }

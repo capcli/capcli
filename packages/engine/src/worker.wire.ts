@@ -6,8 +6,9 @@ import {
   type UpcastInputEnvelope,
   type UpcastOutputEnvelope,
   assertEntityId,
+  canonicalizeJcs,
+  parseJcs,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
 import { assertNoVaultLeakCore } from "./privacy.core";
 import { utf8ByteLengthAdapter } from "./runtime.adapter";
 import { spawnBunWorkerAdapter, spawnBunWorkerSyncAdapter } from "./worker.adapter";
@@ -18,7 +19,7 @@ export function cellWorkerPath(bundleDir: string, cellId: string): string {
 }
 
 function encodeTurnWorkerInput(input: TurnInputEnvelope, maxEgressBytes: number, vaultLiterals: readonly string[]): string {
-  const encoded = canonicalizeJcs(assertStrictJcs(input));
+  const encoded = canonicalizeJcs(input);
   validateWorkerEgressCore(utf8ByteLengthAdapter(encoded), maxEgressBytes);
   assertNoVaultLeakCore(encoded, vaultLiterals);
   return encoded;
@@ -58,7 +59,7 @@ export async function runColdUpcastWorker(
   input: UpcastInputEnvelope,
   timeoutMs: number,
 ): Promise<UpcastOutputEnvelope> {
-  const encoded = canonicalizeJcs(assertStrictJcs(input));
+  const encoded = canonicalizeJcs(input);
   validateWorkerEgressCore(utf8ByteLengthAdapter(encoded), FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
   const rawOut = await spawnBunWorkerAdapter(workerFile, "upcast", encoded, timeoutMs, FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
   return decodeUpcastOutputCore(parseJcs(rawOut));

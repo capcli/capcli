@@ -5,11 +5,11 @@ import {
   buildHelpText,
   isOutputFormat,
   isPlainObject,
+  parseJcs,
   reqPlainObj,
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
-import { parseJcs } from "@capcli/sdk";
 import type { InspectTurnResult, VerbResult } from "@capcli/surface";
 import { extractCapcliShellArgsCore, parseMcpHttpAddrCore, rejectBannedFlagsCore } from "../src/flags.core.js";
 import { formatControlResultCore, formatInspectTurnCore, formatSurfaceResultCore } from "../src/format.core.js";

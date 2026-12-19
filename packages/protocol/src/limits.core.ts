@@ -2,6 +2,8 @@ import type { SystemBlobConfig, SystemLimits } from "./system.types.js";
 
 const frozen = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
 
+export const DAY_MS = 86_400_000 as const;
+
 export const FROZEN_LIMITS: Readonly<{
   DB_SCHEMA_VERSION: 1;
   MAX_UPCAST_EGRESS_BYTES: number;
@@ -43,11 +45,11 @@ export const FROZEN_LIMITS: Readonly<{
   MAX_RPC_BYTES: 16_777_216,
   RPC_TIMEOUT_MS: 30_000,
   BLOB_GC_GRACE_MS: 300_000,
-  TOMBSTONE_GRACE_MS: 86_400_000,
+  TOMBSTONE_GRACE_MS: DAY_MS,
   TXN_CEILING_MS: 50,
   WAL_CHECKPOINT_TARGET_BYTES: 104_857_600,
   DLQ_MAX_ITEMS: 1_000,
-  DLQ_MAX_AGE_MS: 2_592_000_000,
+  DLQ_MAX_AGE_MS: 30 * DAY_MS,
   MAX_CELL_MESSAGES: 10,
   MAX_HANDLER_COMPLEXITY: 10,
   MAX_WORKER_BUNDLE_BYTES: 32_768,
@@ -102,7 +104,7 @@ export const DEFAULT_SYSTEM_LIMITS: SystemLimits = Object.freeze({
   max_call_egress_bytes: 5_242_880,
   max_indexes: 8,
   max_webhook_payload_bytes: 1_048_576,
-  dedup_ttl_ms: 604_800_000,
+  dedup_ttl_ms: 7 * DAY_MS,
   max_pending_applies: 3,
   max_journal_hot_days: 30,
 });

@@ -15,74 +15,28 @@ import {
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
   type ViewFenceSpec,
-  type ViewFenceWindow,
-  createCapcliError,
+  assertStrictJcs,
+  decodePreconditionCore,
+  decodeViewFenceWindowCore,
+  deriveTurnUuidCore,
   isPlainObject,
-  optStr,
   parseSignalTarget,
+  pickOneOf,
   reqNum,
   reqStr,
-  reqStrArr,
 } from "@capcli/protocol";
-import type { SignalPrecondition } from "@capcli/protocol";
 import type { TurnViewData } from "@capcli/protocol";
 import { flattenEffects } from "./effects.core.js";
-import { deriveTurnUuidCore } from "./hmac.core.js";
-import { assertStrictJcsCore } from "./jcs.core.js";
-import { assertNonEmptyCore, assertSafeEntityIdCore } from "./schema.core.js";
+import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./schema.core.js";
 
 export type HandlerFnT = (input: never) => object | JcsValue | undefined;
 
-export const fail = (msg: string): never => {
-  throw createCapcliError("E_CONTRACT_VIOLATION", msg);
-};
-
-export const once = <T>(curr: T | undefined, label: string, next: T): T =>
-  curr === undefined ? next : fail(`${label} already configured`);
-
-const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" && TAINT_VALUES.some((t) => t === v);
+const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
 
 export const reqObj = (v: JcsValue | undefined, label: string): JcsObject => (isPlainObject(v) ? v : fail(`${label} must be plain object`));
 
 export const reqArrObj = (v: JcsValue | undefined, label: string): readonly JcsObject[] =>
   Array.isArray(v) ? v.map((item) => reqObj(item, `${label}[]`)) : fail(`${label} must be array`);
-
-const optStrArr = (rec: JcsObject, k: string): readonly string[] | undefined => (rec[k] === undefined ? undefined : reqStrArr(rec, k));
-
-const parseWindow = (raw: JcsValue | undefined, label: string): ViewFenceWindow | undefined => {
-  if (raw === undefined) return undefined;
-  const w = reqObj(raw, label);
-  const key_cell = optStr(w, "key_cell");
-  const after_key = optStr(w, "after_key");
-  const cut_key = optStr(w, "cut_key");
-  const fields = optStrArr(w, "fields");
-  return Object.freeze({
-    ...(key_cell !== undefined ? { key_cell } : {}),
-    ...(after_key !== undefined ? { after_key } : {}),
-    ...(cut_key !== undefined ? { cut_key } : {}),
-    ...(fields !== undefined ? { fields } : {}),
-  });
-};
-
-const cleanPrecondition = (p: SignalPrecondition): SignalPrecondition => {
-  if (p.expected_epoch !== undefined && (!Number.isInteger(p.expected_epoch) || p.expected_epoch < 0))
-    return fail("expected_epoch must be non-negative int");
-  const vf =
-    p.view_fence !== undefined
-      ? Object.freeze({
-          view_id: assertNonEmptyCore(p.view_fence.view_id, "view_fence.view_id"),
-          params: reqObj(assertStrictJcsCore(p.view_fence.params), "view_fence.params"),
-          expected_result_sha256: assertNonEmptyCore(p.view_fence.expected_result_sha256, "view_fence.expected_result_sha256"),
-          ...(p.view_fence.window !== undefined
-            ? { window: parseWindow(assertStrictJcsCore(p.view_fence.window), "view_fence.window") }
-            : {}),
-        })
-      : undefined;
-  return Object.freeze({
-    ...(p.expected_epoch !== undefined ? { expected_epoch: p.expected_epoch } : {}),
-    ...(vf !== undefined ? { view_fence: vf } : {}),
-  });
-};
 
 const parseTurnContext = (raw: JcsValue | undefined): TurnContextWire => {
   const c = reqObj(raw, "ctx");
@@ -106,7 +60,8 @@ export const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
   const prefetched_views = Object.fromEntries(
     Object.entries(reqObj(obj["prefetched_views"], "prefetched_views")).map(([slot, v]): readonly [string, TurnViewData] => {
       const entry = reqObj(v, `prefetched_views.${slot}`);
-      const window = parseWindow(entry["window"], `prefetched_views.${slot}.window`);
+      const window =
+        entry["window"] !== undefined ? decodeViewFenceWindowCore(entry["window"], `prefetched_views.${slot}.window`) : undefined;
       return [
         slot,
         {
@@ -154,12 +109,14 @@ export const buildHandle =
       return Object.freeze({
         kind: "Send",
         target: resolved,
-        payload: assertStrictJcsCore(payload),
+        payload: assertStrictJcs(payload),
         ...(opts?.deliverAt !== undefined ? { deliver_at: opts.deliverAt } : {}),
         ...(opts?.replyTo !== undefined ? { reply_to: routeSelf(opts.replyTo) } : {}),
         ...(opts?.cancelKey !== undefined ? { cancel_key: assertNonEmptyCore(opts.cancelKey, "cancelKey") } : {}),
         ...(opts?.dedupKey !== undefined ? { dedup_key: assertNonEmptyCore(opts.dedupKey, "dedupKey") } : {}),
-        ...(opts?.precondition !== undefined ? { precondition: cleanPrecondition(opts.precondition) } : {}),
+        ...(opts?.precondition !== undefined
+          ? { precondition: decodePreconditionCore(assertStrictJcs(opts.precondition), "precondition", { requireSha64: false }) }
+          : {}),
       });
     };
     const ctx: CellContext = Object.freeze({
@@ -177,7 +134,7 @@ export const buildHandle =
       mutate: (nextState: JcsValue | object) =>
         manifest.concurrency.mode === "stateless"
           ? fail("stateless cell cannot mutate")
-          : Object.freeze({ kind: "Mutate", mode: "set", next_state: assertStrictJcsCore(nextState) }),
+          : Object.freeze({ kind: "Mutate", mode: "set", next_state: assertStrictJcs(nextState) }),
       delete: () =>
         manifest.concurrency.mode === "stateless"
           ? fail("stateless cell cannot delete")
@@ -192,7 +149,7 @@ export const buildHandle =
           kind: "Io",
           resource_id: assertSafeEntityIdCore(resourceId, "io resourceId"),
           op: assertSafeEntityIdCore(op, "io op"),
-          request: assertStrictJcsCore(request),
+          request: assertStrictJcs(request),
           reply_to: routeSelf(replyTo),
         }),
       fail: (reason: string) => Object.freeze({ kind: "Fail", terminal_reason: assertNonEmptyCore(reason, "fail reason") }),

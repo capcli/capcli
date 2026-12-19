@@ -2,7 +2,7 @@ import { writeConfinedFileAdapter } from "@capcli/engine";
 import { FROZEN_LIMITS, type SourceArchive, assertSafeRelativePath } from "@capcli/protocol";
 import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire";
-import type { CapcliTransportDeps, SurfaceSyncDbConfig } from "./dyffr.types";
+import type { CapcliTransportDeps } from "./dyffr.types";
 import { buildTransportOkResultCore, classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
 import { decodeBase64Adapter } from "./fs.adapter";
 import { extractErrorInfoAdapter, newTraceIdAdapter } from "./runtime.adapter";
@@ -11,10 +11,6 @@ import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResul
 import { TRANSPORT_CAPABILITIES, buildSyncDbConfigCore } from "./sync-options.core";
 
 export { TRANSPORT_CAPABILITIES };
-
-export function buildSyncDbConfig(stateDir: string): SurfaceSyncDbConfig {
-  return buildSyncDbConfigCore(stateDir);
-}
 
 export function buildTransportDeps(
   store: CapcliTransportDeps["store"],

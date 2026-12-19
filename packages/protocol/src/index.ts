@@ -40,7 +40,6 @@ export {
   findCliFlagSpec,
   isOutputFormat,
   resolveCommandSpec,
-  resolveSubcommand,
 } from "./commands.core.js";
 export {
   CapcliDomainError,
@@ -48,12 +47,15 @@ export {
   createCapcliError,
   createDiagnostic,
   createNoActiveBundleError,
+  findDiagnosticCode,
   getDiagnosticExitCode,
+  isDiagnosticCode,
 } from "./errors.core.js";
 export { DIAGNOSTIC_CODES, DIAGNOSTIC_CODE_SECRET_LEAK, DIAGNOSTIC_META, EXIT_CODES } from "./errors.core.js";
 export {
   ARCHIVE_LIMITS,
   AWAITING_APPROVAL_STATUS,
+  DAY_MS,
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
   FROZEN_LIMITS,
@@ -83,7 +85,7 @@ export {
   WEBHOOK_SCHEMES,
 } from "./enums.core.js";
 export {
-  isJcsValueValue,
+  optEnum,
   reqBool,
   reqEnum,
   reqNonEmptyStr,
@@ -107,14 +109,22 @@ export {
   cmpLex,
   extractErrCode,
   hasOwn,
+  isEndpointRef,
   isPlainObject,
+  isVaultRef,
+  pickOneOf,
   stripUndefined,
   validateResourceSpecCore,
+  CRLF_RE,
+  CTRL_RE,
   ENTITY_ID_RE,
   FIELD_PATH_RE,
   SHA256_HEX_RE,
   SNAPSHOT_ID_RE,
 } from "./validators.core.js";
+export { assertStrictJcs, canonicalizeJcs, deriveTurnUuidCore, isJcsObject, isValidJcsValue, parseJcs } from "./jcs.core.js";
+export { decodePreconditionCore, decodeViewFenceCore, decodeViewFenceWindowCore } from "./wire-decode.core.js";
+export type { PreconditionDecodeOpts } from "./wire-decode.core.js";
 export { getDotPath } from "./dot-path.core.js";
 export { assertSafeEgressUrlCore, isBlockedIpCore } from "./ssrf.core.js";
 export { parseBindAddrCore } from "./url.core.js";
@@ -129,7 +139,7 @@ export {
 export { stripBearerPrefix } from "./auth-header.core.js";
 export { parseRootConfigCore, parseSystemManifestCore } from "./manifest.core.js";
 export { normalizeArchiveEntriesCore } from "./archive.core.js";
-export { concatBytes } from "./bytes.core.js";
+export { concatBytes, encodeBase64PureCore } from "./bytes.core.js";
 export { STARTER_CONTRACTS_DTS } from "./contracts-starter.core.js";
 export type {
   ApplyDecisionOutcome,

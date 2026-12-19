@@ -1,6 +1,6 @@
 import { createCapcliError } from "./errors.core.js";
-import { isPlainObject } from "./validators.core.js";
-import type { JcsObject, JcsValue } from "./wire.types.js";
+import { isPlainObject, pickOneOf } from "./validators.core.js";
+import type { JcsObject } from "./wire.types.js";
 
 export function reqStr(rec: JcsObject, key: string): string {
   const value = rec[key];
@@ -61,10 +61,19 @@ export function reqStrArr(rec: JcsObject, key: string): readonly string[] {
   return value;
 }
 
-export function reqEnum(rec: JcsObject, key: string, values: readonly string[]): string {
+export function reqEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[]): T {
   const value = reqStr(rec, key);
-  if (!values.includes(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be one of: ${values.join(", ")}`);
-  return value;
+  const hit = pickOneOf(values, value);
+  if (hit === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be one of: ${values.join(", ")}`);
+  return hit;
+}
+
+export function optEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[]): T | undefined {
+  const value = optStr(rec, key);
+  if (value === undefined) return undefined;
+  const hit = pickOneOf(values, value);
+  if (hit === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be one of: ${values.join(", ")}`);
+  return hit;
 }
 
 export function reqPlainObj(rec: JcsObject, key: string): JcsObject {
@@ -76,15 +85,4 @@ export function reqPlainObj(rec: JcsObject, key: string): JcsObject {
 export function optPlainObj(rec: JcsObject, key: string): JcsObject | undefined {
   if (rec[key] === undefined) return undefined;
   return reqPlainObj(rec, key);
-}
-
-export function isJcsValueValue(value: JcsValue | object | bigint | symbol, depth = 0): value is JcsValue {
-  if (depth > 64) return false;
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
-  if (typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.every((item) => isJcsValueValue(item, depth + 1));
-  const proto: object | null = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return false;
-  return Object.values(value).every((item) => isJcsValueValue(item, depth + 1));
 }

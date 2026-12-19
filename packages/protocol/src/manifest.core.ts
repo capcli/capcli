@@ -1,26 +1,11 @@
-import { isJcsValueValue } from "./decode.core.js";
 import { createCapcliError } from "./errors.core.js";
+import { parseJcs } from "./jcs.core.js";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.core.js";
 import type { CapcliRootConfig, SystemBlobConfig, SystemLimits, SystemManifest } from "./system.types.js";
 import { assertEntityId, isPlainObject } from "./validators.core.js";
 import type { JcsValue } from "./wire.types.js";
 
 const RFC_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
-
-function parseJsonDoc(rawJson: string): JcsValue {
-  let parsed: JcsValue | object | bigint | symbol;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch (err) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `invalid JSON document: ${err instanceof Error ? err.message : "parse failure"}`,
-      "caller",
-    );
-  }
-  if (!isJcsValueValue(parsed)) throw createCapcliError("E_CONTRACT_VIOLATION", "JSON document must contain only JCS values", "caller");
-  return parsed;
-}
 
 function parseLimits(raw: JcsValue): SystemLimits {
   if (!isPlainObject(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", "system.manifest limits must be an object", "caller");
@@ -88,7 +73,7 @@ export function parseSystemManifestCore(rawJson: string | null): SystemManifest 
   }
   if (rawJson.length === 0 || rawJson.length > FROZEN_LIMITS.MAX_RPC_BYTES)
     throw createCapcliError("E_CONTRACT_VIOLATION", `system.manifest must be 1..${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`, "caller");
-  const doc = parseJsonDoc(rawJson);
+  const doc = parseJcs(rawJson);
   if (!isPlainObject(doc)) throw createCapcliError("E_CONTRACT_VIOLATION", "system.manifest must be a JSON object", "caller");
   const version = doc["capcli_version"];
   if (typeof version !== "string" || version.length === 0)
@@ -106,7 +91,7 @@ export function parseSystemManifestCore(rawJson: string | null): SystemManifest 
 
 export function parseRootConfigCore(rawJson: string | null): CapcliRootConfig | null {
   if (rawJson === null) return null;
-  const doc = parseJsonDoc(rawJson);
+  const doc = parseJcs(rawJson);
   if (!isPlainObject(doc)) throw createCapcliError("E_CONTRACT_VIOLATION", ".capcli-root must be a JSON object", "caller");
   const instanceId = doc["instance_id"];
   if (typeof instanceId !== "string")

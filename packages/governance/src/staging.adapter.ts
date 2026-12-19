@@ -2,11 +2,17 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readOptionalFileTextAdapter, walkSafeDirAdapter, writeFileAtomicAdapter } from "@capcli/engine";
-import { type SourceArchive, assertEntityId, assertSafeRelativePath, createCapcliError, parseSystemManifestCore } from "@capcli/protocol";
+import {
+  ARCHIVE_LIMITS,
+  type SourceArchive,
+  assertEntityId,
+  assertSafeRelativePath,
+  createCapcliError,
+  parseSystemManifestCore,
+} from "@capcli/protocol";
 import type { StagedSourceTexts } from "./verify.types";
 
 const STAGE_PREFIX = `${tmpdir()}/capcli-verify-`;
-const WALK_SKIP_DIRS = new Set([".capcli", ".git", "node_modules"]);
 
 function countCodeLoc(text: string): number {
   let inBlock = false;
@@ -48,7 +54,7 @@ export function cleanupStagingDirAdapter(stagingDir: string): void {
 
 export const readDirectoryTsFilesAdapter = (dirPath: string): Readonly<Record<string, string>> => {
   const out: Record<string, string> = {};
-  for (const entry of walkSafeDirAdapter(dirPath, { skipDirs: WALK_SKIP_DIRS })) {
+  for (const entry of walkSafeDirAdapter(dirPath, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
     if (!entry.path.endsWith(".ts")) continue;
     out[entry.path] = new TextDecoder().decode(entry.bytes);
   }
@@ -58,7 +64,7 @@ export const readDirectoryTsFilesAdapter = (dirPath: string): Readonly<Record<st
 export function readStagedSourceTextsAdapter(stagingDir: string, sliceCell?: string): StagedSourceTexts {
   const manifestRaw = readOptionalFileTextAdapter(join(stagingDir, "system.manifest"));
   const systemManifest = parseSystemManifestCore(manifestRaw);
-  const files = walkSafeDirAdapter(stagingDir, { skipDirs: WALK_SKIP_DIRS });
+  const files = walkSafeDirAdapter(stagingDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS });
   const cellSources: Record<string, { readonly filePath: string; readonly sourceText: string }> = {};
   const resourceSources: Record<string, { readonly filePath: string; readonly sourceText: string }> = {};
   const scenarioSources: Record<string, { readonly filePath: string; readonly sourceText: string }> = {};

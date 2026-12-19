@@ -1,17 +1,18 @@
-import { statSync } from "node:fs";
-import type {
-  AttentionSnapshot,
-  EngineStoreHandle,
-  JcsObject,
-  JournalTurnsFilter,
-  LiveCellSummary,
-  PrometheusSnapshot,
+import {
+  AWAITING_APPROVAL_STATUS,
+  type AttentionSnapshot,
+  type EngineStoreHandle,
+  type JcsObject,
+  type JournalTurnsFilter,
+  type LiveCellSummary,
+  encodeBase64PureCore,
+  parseSignalTarget,
 } from "@capcli/protocol";
+import { safeParseTargetCellPartsCore } from "./dispatch.core";
 import type { ObservedTransition, ReadonlyViewRows } from "./driver.types";
-import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
-import { withEngineDb } from "./sqlite-pool.adapter";
+import { countRows, withEngineDb } from "./sqlite-pool.adapter";
 import type { JournalSqlRow } from "./sqlite-row.core";
-import { type SqlScalar, decodeJournalRow, encodeBase64PureCore } from "./sqlite-row.core";
+import { type SqlScalar, decodeJournalRow } from "./sqlite-row.core";
 import type { JournalRow } from "./store.types";
 
 function pushScopeClause(clauses: string[], params: (string | number)[], scopeKey: string): void {
@@ -134,14 +135,22 @@ interface TransitionGroupSqlRow {
   readonly cnt: number;
 }
 const msgNameOfTarget = (target: string): string => {
-  const dot = target.lastIndexOf(".");
-  return dot >= 0 ? target.slice(dot + 1) : target;
+  try {
+    const parsed = parseSignalTarget(target);
+    return parsed.kind === "cell" ? parsed.msgName : target;
+  } catch {
+    return target;
+  }
 };
 
-export function readCellSummariesAdapter(store: EngineStoreHandle, scopeKey: string): readonly LiveCellSummary[] {
+function aggregateCellSummaries(store: EngineStoreHandle, scopeKey: string, cellType?: string): readonly LiveCellSummary[] {
   return withEngineDb(store, "ro", (db) => {
     const cellClauses = ["deleted_at IS NULL"];
     const cellParams: (string | number)[] = [];
+    if (cellType !== undefined) {
+      cellClauses.push("cell_type = ?");
+      cellParams.push(cellType);
+    }
     pushScopeClause(cellClauses, cellParams, scopeKey);
     const dlqClauses = ["status = 'dlq'"];
     const dlqParams: (string | number)[] = [];
@@ -172,10 +181,8 @@ export function readCellSummariesAdapter(store: EngineStoreHandle, scopeKey: str
       if (r.status === "quarantined") acc.quarantined += r.cnt;
     }
     for (const d of dlqRows) {
-      const colon = d.target.indexOf(":");
-      const end = colon >= 0 ? colon : d.target.indexOf(".");
-      const cellId = end > 0 ? d.target.slice(0, end) : "";
-      if (cellId.length > 0) getAcc(cellId).dlq += d.cnt;
+      const { cellType: cellId } = safeParseTargetCellPartsCore(d.target);
+      if (cellId.length > 0 && (cellType === undefined || cellId === cellType)) getAcc(cellId).dlq += d.cnt;
     }
     return [...map.entries()].map(([cell_type, v]) => ({
       cell_type,
@@ -185,6 +192,16 @@ export function readCellSummariesAdapter(store: EngineStoreHandle, scopeKey: str
       dlq: v.dlq,
     }));
   });
+}
+
+export function readCellSummariesAdapter(store: EngineStoreHandle, scopeKey: string): readonly LiveCellSummary[] {
+  return aggregateCellSummaries(store, scopeKey);
+}
+
+export function readCellSummaryByTypeAdapter(store: EngineStoreHandle, cellType: string, scopeKey: string): LiveCellSummary {
+  return (
+    aggregateCellSummaries(store, scopeKey, cellType)[0] ?? { cell_type: cellType, rows: 0, status_counts: {}, quarantined: 0, dlq: 0 }
+  );
 }
 
 export function readResourceAmbiguousCountAdapter(
@@ -253,46 +270,32 @@ const sanitizeRow = (row: Record<string, SqlScalar>): JcsObject => {
   return out;
 };
 
-export function readPrometheusSnapshotAdapter(store: EngineStoreHandle): PrometheusSnapshot {
-  const walPath = `${store.dbPath}-wal`;
-  return withEngineDb(store, "ro", (db) => {
-    const count = (sql: string): number => {
-      const r = db.query<{ cnt: number }, []>(sql).get();
-      return r === null ? 0 : r.cnt;
-    };
-    let walBytes = 0;
-    try {
-      walBytes = statSize(walPath);
-    } catch {
-      walBytes = 0;
-    }
-    return {
-      quarantined_cells: count("SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL"),
-      dlq_depth: count("SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'"),
-      ambiguous_io: count("SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'"),
-      wal_bytes: walBytes,
-      free_disk_pct: readFreeDiskPctAdapter(store.dbPath),
-      secret_leaks: count("SELECT COUNT(*) AS cnt FROM journal WHERE error_code = 'E_SECRET_LEAK'"),
-    };
-  });
+export function readPrometheusDbCountsAdapter(store: EngineStoreHandle): {
+  readonly quarantined_cells: number;
+  readonly dlq_depth: number;
+  readonly ambiguous_io: number;
+  readonly secret_leaks: number;
+} {
+  return withEngineDb(store, "ro", (db) => ({
+    quarantined_cells: countRows(db, "SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL", []),
+    dlq_depth: countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'", []),
+    ambiguous_io: countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'", []),
+    secret_leaks: countRows(db, "SELECT COUNT(*) AS cnt FROM journal WHERE error_code = 'E_SECRET_LEAK'", []),
+  }));
 }
-const statSize = (p: string): number => statSync(p).size;
 
 export function readAttentionSnapshotAdapter(store: EngineStoreHandle, scopeKey: string): AttentionSnapshot {
   const scoped = scopeKey !== "*";
   const sc = scoped ? " AND scope_key = ?" : "";
   return withEngineDb(store, "ro", (db) => {
-    const count = (sql: string, params: readonly (string | number)[]): number => {
-      const r = db.query<{ cnt: number }, (string | number)[]>(sql).get(...params);
-      return r === null ? 0 : r.cnt;
-    };
     const p = scoped ? [scopeKey] : [];
     return {
-      quarantined: count(`SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL${sc}`, p),
-      dlq: count(`SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'${sc}`, p),
-      ambiguousIo: count(`SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'${sc}`, p),
-      awaitingApproval: count(
-        `SELECT COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND status = 'active' AND json_extract(json_state, '$.status') = 'awaiting_approval'${sc}`,
+      quarantined: countRows(db, `SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL${sc}`, p),
+      dlq: countRows(db, `SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'${sc}`, p),
+      ambiguousIo: countRows(db, `SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'${sc}`, p),
+      awaitingApproval: countRows(
+        db,
+        `SELECT COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND status = 'active' AND json_extract(json_state, '$.status') = '${AWAITING_APPROVAL_STATUS}'${sc}`,
         p,
       ),
     };

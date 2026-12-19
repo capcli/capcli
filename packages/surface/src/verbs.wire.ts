@@ -1,4 +1,11 @@
-import { DATA_SUBCOMMANDS, type EngineStoreHandle, PERMIT_SUBCOMMANDS, createCapcliError, resolveSubcommand } from "@capcli/protocol";
+import {
+  DATA_SUBCOMMANDS,
+  type EngineStoreHandle,
+  PERMIT_SUBCOMMANDS,
+  type SourceArchive,
+  createCapcliError,
+  pickOneOf,
+} from "@capcli/protocol";
 import { runEmitVerb } from "./actions.wire";
 import { runDataVerb, runPermitVerb } from "./permit-data.wire";
 import { runApplyVerb, runVerifyVerb } from "./surface-verify.wire";
@@ -12,6 +19,7 @@ function localVerbRoutes(
   ctx: SurfaceContext,
   opts: VerbCommandOptions,
   positional: readonly string[],
+  remoteArchive?: SourceArchive,
 ): Readonly<Record<ControlRouteVerb, () => Promise<VerbResult> | VerbResult>> {
   const target = positional[0] ?? "";
   const arg2 = positional[1] ?? "";
@@ -19,15 +27,16 @@ function localVerbRoutes(
   return {
     status: () => runStatusVerb(store, ctx, opts),
     emit: () => runEmitVerb(store, target, emitPayload, ctx, opts),
-    verify: () => runVerifyVerb(store, ctx, { ...opts, sliceCell: opts.sliceCell ?? (target.length > 0 ? target : undefined) }),
+    verify: () =>
+      runVerifyVerb(store, ctx, { ...opts, sliceCell: opts.sliceCell ?? (target.length > 0 ? target : undefined) }, remoteArchive),
     apply: () => runApplyVerb(store, ctx, opts, target),
     permit: () => {
-      const sub = resolveSubcommand(PERMIT_SUBCOMMANDS, target);
+      const sub = pickOneOf(PERMIT_SUBCOMMANDS, target);
       if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown permit subcommand ${target}`);
       return runPermitVerb(store, ctx, sub, arg2, opts);
     },
     data: () => {
-      const sub = resolveSubcommand(DATA_SUBCOMMANDS, target);
+      const sub = pickOneOf(DATA_SUBCOMMANDS, target);
       if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown data subcommand ${target}`);
       return runDataVerb(store, ctx, sub, arg2, opts);
     },
@@ -38,6 +47,7 @@ export function dispatchControlVerb(
   store: EngineStoreHandle,
   ctx: SurfaceContext,
   parsed: ParsedCommand,
+  remoteArchive?: SourceArchive,
 ): Promise<VerbResult> | VerbResult {
   const routeVerb = parsed.verb;
   if (
@@ -50,5 +60,5 @@ export function dispatchControlVerb(
   ) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `${routeVerb} is not a control verb`);
   }
-  return localVerbRoutes(store, ctx, parsed.options, parsed.positional)[routeVerb]();
+  return localVerbRoutes(store, ctx, parsed.options, parsed.positional, remoteArchive)[routeVerb]();
 }

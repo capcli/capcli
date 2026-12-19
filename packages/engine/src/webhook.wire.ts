@@ -17,12 +17,13 @@ import {
   timingSafeEqBufAdapter,
   verifyEd25519Adapter,
 } from "./crypto.adapter";
+import { readFileSizeAdapter, readFreeDiskPctAdapter } from "./fs-safe.adapter";
 import { startBunWebhookServerAdapter } from "./http.adapter";
 import { formatMetricsPrometheusCore } from "./metrics.core";
 import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core";
 import { newUuidAdapter, utf8ByteLengthAdapter } from "./runtime.adapter";
 import { readWebhookPermitAdapter } from "./sqlite-governance.adapter";
-import { readPrometheusSnapshotAdapter } from "./sqlite-queries.adapter";
+import { readPrometheusDbCountsAdapter } from "./sqlite-queries.adapter";
 import { deriveStateDirFromDbPathCore } from "./store.core";
 import { resolveVaultSecretsAdapter } from "./vault.adapter";
 import {
@@ -93,7 +94,12 @@ export function handleWebhookIngress(
 }
 
 export function renderPrometheusMetrics(store: EngineStoreHandle): string {
-  return formatMetricsPrometheusCore(readPrometheusSnapshotAdapter(store));
+  const counts = readPrometheusDbCountsAdapter(store);
+  return formatMetricsPrometheusCore({
+    ...counts,
+    wal_bytes: readFileSizeAdapter(`${store.dbPath}-wal`),
+    free_disk_pct: readFreeDiskPctAdapter(store.dbPath),
+  });
 }
 
 export function startWebhookServer(

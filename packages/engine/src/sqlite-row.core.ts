@@ -19,6 +19,7 @@ import {
   TAINT_VALUES,
   type Taint,
   createCapcliError,
+  pickOneOf,
 } from "@capcli/protocol";
 import type { CellRow, IoOutboxRow, JournalRow, PermitRow, SignalRow } from "./store.types";
 import { SIGNAL_PRIORITIES } from "./store.types";
@@ -39,10 +40,6 @@ export interface CorrIdSqlRow {
 
 /** `{ id }` projection over distinct live cell types. */
 export type IdSqlRow = { readonly id: string };
-
-export function decodeCountRow(row: CountSqlRow | null): number {
-  return row === null ? 0 : row.cnt;
-}
 
 export interface PermitSqlRow {
   readonly id: string;
@@ -166,7 +163,7 @@ export interface PendingApplySqlRow {
 }
 
 const enumOf = <T extends string>(values: readonly T[], v: string, label: string): T => {
-  const hit = values.find((x) => x === v);
+  const hit = pickOneOf(values, v);
   if (hit === undefined) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt ${label} ${v}`, "engine");
   return hit;
 };
@@ -178,7 +175,7 @@ const reqOutboxStatus = (v: string): IoOutboxStatus => enumOf(IO_OUTBOX_STATUSES
 const reqPendingApplyStatus = (v: string): PendingApplyStatus => enumOf(PENDING_APPLY_STATUSES, v, "pending_applies status");
 const reqRuntimeEnv = (v: string): RuntimeEnv => enumOf(RUNTIME_ENVS, v, "env");
 const reqChangeClass = (v: string): ChangeClass => enumOf(CHANGE_CLASSES, v, "change_class");
-const reqPriority = (v: string): SignalPriority => enumOf(SIGNAL_PRIORITIES, v, "signal priority");
+export const reqSignalPriority = (v: string): SignalPriority => enumOf(SIGNAL_PRIORITIES, v, "signal priority");
 
 export const reqSqlStr = (v: SqlScalar): string => {
   if (typeof v !== "string") throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite text column", "engine");
@@ -205,25 +202,6 @@ export const reqSqlBlob = (v: SqlScalar): Uint8Array => {
   if (!(v instanceof Uint8Array)) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite blob column", "engine");
   return v;
 };
-
-const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/** Pure base64 encoding (used by pure cores that must not import node:crypto). */
-export function encodeBase64PureCore(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.byteLength; i += 3) {
-    const b0 = bytes[i] ?? 0;
-    const b1 = i + 1 < bytes.byteLength ? (bytes[i + 1] ?? 0) : 0;
-    const b2 = i + 2 < bytes.byteLength ? (bytes[i + 2] ?? 0) : 0;
-    const has1 = i + 1 < bytes.byteLength;
-    const has2 = i + 2 < bytes.byteLength;
-    out += B64_ALPHABET[b0 >> 2] ?? "";
-    out += B64_ALPHABET[((b0 & 0x03) << 4) | (has1 ? b1 >> 4 : 0)] ?? "";
-    out += has1 ? (B64_ALPHABET[((b1 & 0x0f) << 2) | (has2 ? b2 >> 6 : 0)] ?? "") : "=";
-    out += has2 ? (B64_ALPHABET[b2 & 0x3f] ?? "") : "=";
-  }
-  return out;
-}
 
 export function decodePermitRow(row: PermitSqlRow): PermitRow {
   return {
@@ -273,7 +251,7 @@ export function decodeSignalRow(row: SignalSqlRow): SignalRow {
     cancel_key: row.cancel_key,
     deliver_at: row.deliver_at,
     idempotency_key: row.idempotency_key,
-    priority: reqPriority(row.priority),
+    priority: reqSignalPriority(row.priority),
     schema_ver: row.schema_ver,
     precondition_json: row.precondition_json,
     taint: reqTaint(row.taint),
@@ -285,8 +263,7 @@ export function decodeSignalRow(row: SignalSqlRow): SignalRow {
 }
 
 export function decodeJournalRow(row: JournalSqlRow): JournalRow {
-  const outcome = JOURNAL_OUTCOMES.find((o) => o === row.outcome);
-  if (outcome === undefined) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt journal outcome", "engine");
+  const outcome = enumOf(JOURNAL_OUTCOMES, row.outcome, "journal outcome");
   return {
     seq: row.seq,
     turn_id: row.turn_id,

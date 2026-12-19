@@ -6,9 +6,9 @@ import {
   type JcsValue,
   type SchemaNode,
   type ViewFenceSpec,
+  canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import { canonicalizeJcs } from "@capcli/sdk";
 import { newTraceIdAdapter } from "./runtime.adapter";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types";
 

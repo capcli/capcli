@@ -25,9 +25,11 @@ export {
   readFileBytesAdapter,
   fileExistsAdapter,
   readFreeDiskPctAdapter,
+  readFileSizeAdapter,
+  unlinkFileAdapter,
 } from "./fs-safe.adapter";
 export { resolveVaultSecretsAdapter, writeVaultSecretAdapter, reloadVaultCacheAdapter, clearVaultCacheAdapter } from "./vault.adapter";
-export { redactSecrets, synthesizePii, assertNoVaultLeakCore } from "./privacy.core";
+export { redactSecrets, synthesizePiiCore, assertNoVaultLeakCore } from "./privacy.core";
 
 export {
   openEngineStore,
@@ -64,7 +66,6 @@ export {
   setCutoverLockedAdapter,
   commitCutoverFullAtomicAdapter,
   readCellJsonStateAdapter,
-  readCellSummaryByTypeAdapter,
   grantPermitFromGrantorAdapter,
   insertPermitAdapter,
   revokePermitAdapter,
@@ -78,12 +79,12 @@ export {
   readPendingUpcastCellsAdapter,
   readPendingUpcastSignalsAdapter,
   execSqliteDdlAdapter,
-  applyCoreSchemaDdlAdapter,
 } from "./sqlite-governance.adapter";
 
 export {
   readCommittedTransitionCountsAdapter,
   readCellSummariesAdapter,
+  readCellSummaryByTypeAdapter,
   readCommittedCellJournalRowsAdapter,
   readJournalTurnsAdapter,
   readJournalTurnByIdAdapter,
@@ -92,7 +93,7 @@ export {
   readLastJournalRowAdapter,
   readResourceAmbiguousCountAdapter,
   executeReadonlyViewQueryAdapter,
-  readPrometheusSnapshotAdapter,
+  readPrometheusDbCountsAdapter,
   readAttentionSnapshotAdapter,
 } from "./sqlite-queries.adapter";
 
@@ -129,7 +130,6 @@ export {
   attachBlobRefAdapter,
   detachBlobRefsAdapter,
   sweepLifecycleRowsAdapter,
-  assertBlobScopeAccessAdapter,
 } from "./sqlite-blobs.adapter";
 
 export {
@@ -170,9 +170,11 @@ export {
   computeWorkerBatchSizeCore,
   deriveRequiredRightCore,
   evaluateDryRunWouldDenyCore,
+  extractFaultInfoCore,
   planTurnCommitCore,
   planTurnFaultCore,
   resolveDryRunMessageMetaCore,
+  safeParseTargetCellPartsCore,
   validateDeclaredTransitionsCore,
   assertSignalEffectsAllowedCore,
   assertPreTurnPermitCore,
@@ -218,6 +220,7 @@ export {
   findMatchingApprovalGateCore,
   matchPermitRightCore,
   narrowScopeKeyCore,
+  parseRightsJsonCore,
   validateWebhookScopeCore,
 } from "./permit.core";
 
@@ -266,6 +269,7 @@ export {
   createBackupSnapshot,
   restoreFromSnapshot,
   assertNoVaultLeak,
+  synthesizePii,
 } from "./data-lifecycle.wire";
 
 // ---- Views / fence / privacy / store cores ----
@@ -291,6 +295,7 @@ export {
   cellWorkerPath,
   runColdCellWorker,
   runColdCellWorkerSync,
+  runColdUpcastWorker,
   upcastFixtureInput,
 } from "./worker.wire";
 export {
@@ -306,6 +311,7 @@ export type {
   ClaimedTurnContext,
   EngineRegistry,
   EgressFetchRequest,
+  FaultInfo,
   FullCutoverCommitInput,
   HttpTransportResponse,
   IoOutboxQuotaRecord,

@@ -11,8 +11,9 @@ import {
   cmpLex,
   createCapcliError,
   hasOwn,
+  isJcsObject,
+  parseJcs,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 
 const EMPTY_OBJ: SchemaNode = { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} };
 const MAX_SERVER_COMBOS = 64;

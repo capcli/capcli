@@ -5,14 +5,14 @@ import {
   type UpcastInputEnvelope,
   type UpcastOutputEnvelope,
   type UpcastStepFn,
+  assertStrictJcs,
   createCapcliError,
   optStr,
   reqNum,
 } from "@capcli/protocol";
 import type { MessageUpcastStep } from "./builder.phase.types.js";
-import { fail, reqObj } from "./cell-runtime.core.js";
-import { assertStrictJcsCore } from "./jcs.core.js";
-import { assertPosIntCore } from "./schema.core.js";
+import { reqObj } from "./cell-runtime.core.js";
+import { assertPosIntCore, fail } from "./schema.core.js";
 
 type UpcastFn = (input: never) => JcsValue;
 
@@ -39,7 +39,7 @@ export const runUpcastChain = (steps: readonly UpcastStep[], schemaVer: number, 
       fromVer,
       schemaVer,
     );
-  return steps.reduce((curr, step) => (step.fromVer >= fromVer ? step.upcast(curr) : curr), assertStrictJcsCore(value));
+  return steps.reduce((curr, step) => (step.fromVer >= fromVer ? step.upcast(curr) : curr), assertStrictJcs(value));
 };
 
 export const makeUpcastFrom = (
@@ -48,7 +48,7 @@ export const makeUpcastFrom = (
   const from = <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn): MessageUpcastStep => {
     assertPosIntCore(fromVer, "upcast fromVer");
     if (!schema?.node || typeof fn !== "function") return fail("upcast requires SchemaDef and function");
-    const upcast: UpcastStepFn = (value) => assertStrictJcsCore(Reflect.apply(fn, undefined, [value]));
+    const upcast: UpcastStepFn = (value) => assertStrictJcs(Reflect.apply(fn, undefined, [value]));
     steps.push({ fromVer, upcast });
     return Object.freeze({ fromVer, schema: { node: schema.node }, upcast, from });
   };
@@ -78,11 +78,11 @@ export function executeWorkerUpcastCore(cellModule: BuiltCellModule, raw: JcsVal
       input.to_ver,
       cellModule.manifest.schema_ver,
     );
-  if (input.from_ver === input.to_ver) return { value: assertStrictJcsCore(input.value) };
+  if (input.from_ver === input.to_ver) return { value: assertStrictJcs(input.value) };
   if (input.kind === "state")
-    return { value: assertStrictJcsCore(cellModule.upcastState ? cellModule.upcastState(input.from_ver, input.value) : input.value) };
+    return { value: assertStrictJcs(cellModule.upcastState ? cellModule.upcastState(input.from_ver, input.value) : input.value) };
   return {
-    value: assertStrictJcsCore(
+    value: assertStrictJcs(
       cellModule.upcastSignal ? cellModule.upcastSignal(input.message ?? "", input.from_ver, input.value) : input.value,
     ),
   };

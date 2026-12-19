@@ -31,9 +31,15 @@ import {
   type WebhookSpec,
   assertBundleSha64,
   createCapcliError,
+  isEndpointRef,
+  isJcsObject,
   isPlainObject,
+  isVaultRef,
+  optEnum,
   optNum,
   optStr,
+  parseJcs,
+  pickOneOf,
   reqBool,
   reqEnum,
   reqNonNegInt,
@@ -41,23 +47,12 @@ import {
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { EngineRegistry, EngineRegistryCell, EngineRegistryOp, EngineRegistryResource, EngineRegistryView } from "./driver.types";
 
 const SCHEMA_PRIMITIVES: readonly SchemaPrimitiveKind[] = ["string", "int", "number", "boolean"];
 const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
 const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
 
-const pick = <T extends string>(values: readonly T[], raw: string, label: string): T => {
-  const hit = values.find((v) => v === raw);
-  if (hit === undefined) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt ${label} ${raw}`, "engine");
-  return hit;
-};
-const reqEnumOf = <T extends string>(rec: JcsObject, key: string, values: readonly T[]): T => pick(values, reqEnum(rec, key, values), key);
-const optEnumOf = <T extends string>(rec: JcsObject, key: string, values: readonly T[]): T | undefined => {
-  const raw = optStr(rec, key);
-  return raw === undefined ? undefined : pick(values, raw, key);
-};
 const reqRecordOf = (rec: JcsObject, key: string): readonly (readonly [string, JcsObject])[] =>
   Object.entries(reqPlainObj(rec, key)).map(([k, v]) => {
     if (!isPlainObject(v)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key}.${k} must be a plain object`);
@@ -69,13 +64,13 @@ const reqObjArr = (rec: JcsObject, key: string): readonly JcsObject[] => {
   return v;
 };
 const toVaultRef = (raw: string, label: string): VaultRef => {
-  if (!raw.startsWith("vault://") || raw.length <= 8) throw createCapcliError("E_CONTRACT_VIOLATION", `${label} must be vault:// ref`);
-  return `vault://${raw.slice(8)}`;
+  if (!isVaultRef(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `${label} must be vault:// ref`);
+  return raw;
 };
 const reqEndpointRef = (rec: JcsObject, key: string): EndpointRef => {
   const raw = reqStr(rec, key);
-  if (!raw.startsWith("endpoint://") || raw.length <= 11) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be endpoint:// ref`);
-  return `endpoint://${raw.slice(11)}`;
+  if (!isEndpointRef(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be endpoint:// ref`);
+  return raw;
 };
 const reqSchema = (rec: JcsObject, key: string): SchemaNode => {
   const v = rec[key];
@@ -85,7 +80,7 @@ const reqSchema = (rec: JcsObject, key: string): SchemaNode => {
 const optSchema = (rec: JcsObject, key: string): SchemaNode | null =>
   rec[key] === null || rec[key] === undefined ? null : decodeSchemaNode(rec[key]);
 const reqPrimitive = (v: string): SchemaPrimitiveKind => {
-  const hit = SCHEMA_PRIMITIVES.find((p) => p === v);
+  const hit = pickOneOf(SCHEMA_PRIMITIVES, v);
   if (hit === undefined) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt schema primitive ${v}`, "engine");
   return hit;
 };
@@ -230,7 +225,7 @@ const decodeIndexes = (rec: JcsObject): readonly (string | readonly string[])[] 
 };
 const decodeFixture = (raw: JcsObject): RegistryFixtureEntry => {
   const schemaVer = optNum(raw, "schema_ver");
-  const taint = optEnumOf(raw, "taint", TAINT_VALUES);
+  const taint = optEnum(raw, "taint", TAINT_VALUES);
   const ts = optNum(raw, "ts");
   const prefetchedRaw = raw["prefetched"];
   const payload = raw["payload"];
@@ -256,7 +251,7 @@ const decodeFixture = (raw: JcsObject): RegistryFixtureEntry => {
     ...(ts !== undefined ? { ts } : {}),
     expect_effects: reqObjArr(raw, "expect_effects").map((e): ExpectedEffectSpec => {
       const target = optStr(e, "target");
-      return { kind: reqEnumOf(e, "kind", EFFECT_KINDS), ...(target !== undefined ? { target } : {}) };
+      return { kind: reqEnum(e, "kind", EFFECT_KINDS), ...(target !== undefined ? { target } : {}) };
     }),
   };
 };
@@ -321,8 +316,8 @@ const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
     columns: reqObjArr(raw, "columns").map(
       (c): RegistryViewColumn => ({
         name: reqStr(c, "name"),
-        type: reqEnumOf(c, "type", VIEW_COLUMN_TYPES),
-        field_class: reqEnumOf(c, "field_class", VIEW_FIELD_CLASSES),
+        type: reqEnum(c, "type", VIEW_COLUMN_TYPES),
+        field_class: reqEnum(c, "field_class", VIEW_FIELD_CLASSES),
       }),
     ),
   };
@@ -345,7 +340,7 @@ const decodeWebhook = (raw: JcsObject): WebhookSpec => {
           })();
   const base = {
     signatureHeader: reqStr(raw, "signatureHeader"),
-    scheme: reqEnumOf(raw, "scheme", WEBHOOK_SCHEMES),
+    scheme: reqEnum(raw, "scheme", WEBHOOK_SCHEMES),
     vaultRef,
     toleranceSeconds: reqNonNegInt(raw, "toleranceSeconds"),
     target: reqStr(raw, "target"),
@@ -373,7 +368,7 @@ const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
     id: reqStr(raw, "id"),
     http: {
       baseUrlRef: reqEndpointRef(http, "baseUrlRef"),
-      auth: { type: reqEnumOf(auth, "type", AUTH_TYPES), vaultRef: toVaultRef(reqStr(auth, "vaultRef"), "auth.vaultRef") },
+      auth: { type: reqEnum(auth, "type", AUTH_TYPES), vaultRef: toVaultRef(reqStr(auth, "vaultRef"), "auth.vaultRef") },
       rateLimit: { callsPerMin: reqNonNegInt(rateLimit, "callsPerMin"), callsPerMonth: reqNonNegInt(rateLimit, "callsPerMonth") },
     },
     ...(isPlainObject(lockRaw) ? { openapi_lock: { specSha256: reqStr(lockRaw, "specSha256"), ops: reqStrArr(lockRaw, "ops") } } : {}),
@@ -383,9 +378,9 @@ const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
         return [
           op,
           {
-            method: reqEnumOf(spec, "method", HTTP_METHODS),
+            method: reqEnum(spec, "method", HTTP_METHODS),
             path: reqStr(spec, "path"),
-            delivery: reqEnumOf(spec, "delivery", DELIVERY_MODES),
+            delivery: reqEnum(spec, "delivery", DELIVERY_MODES),
             ...(idempotencyHeader !== undefined ? { idempotencyHeader } : {}),
             req: reqSchema(spec, "req"),
             res: reqSchema(spec, "res"),

@@ -3,6 +3,7 @@ import {
   CLI_FLAG_SPECS,
   type CapcliVerb,
   type CliFlagSpec,
+  DAY_MS,
   FROZEN_LIMITS,
   type Principal,
   TOKEN_CAGE,
@@ -94,7 +95,7 @@ export function resolveSessionIdCore(
   return candidate;
 }
 
-const DURATION_UNIT_MS: Readonly<Record<string, number>> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+const DURATION_UNIT_MS: Readonly<Record<string, number>> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS };
 
 export function parseWithinDurationMsCore(raw: string): number {
   const match = /^(\d+)(ms|s|m|h|d)$/.exec(raw);

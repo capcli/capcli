@@ -6,7 +6,7 @@ import {
   type SyncDbHandle,
   type VerbCommandOptions,
   type VerbResult,
-  buildSyncDbConfig,
+  buildSyncDbConfigCore,
   buildTransportDeps,
   dispatchControlVerb,
   handleDaemonControlVerb,
@@ -28,7 +28,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
   let syncDbHandle: SyncDbHandle | undefined;
   let storeOwned = true;
   try {
-    syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    syncDbHandle = openSyncCacheDb(buildSyncDbConfigCore(ctx.stateDir));
     const handle = syncDbHandle;
     const env = assertEnvMatch(store, opts.env);
     const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);

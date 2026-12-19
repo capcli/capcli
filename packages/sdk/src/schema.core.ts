@@ -12,9 +12,12 @@ import type { SchemaCompositeArg } from "./builder.types.js";
 
 const PRIMITIVES: readonly SchemaPrimitiveKind[] = ["string", "int", "number", "boolean"];
 const EMPTY_META: SchemaMeta = Object.freeze({});
-const fail = (msg: string): never => {
+export const fail = (msg: string): never => {
   throw createCapcliError("E_CONTRACT_VIOLATION", msg);
 };
+
+export const once = <T>(curr: T | undefined, label: string, next: T): T =>
+  curr === undefined ? next : fail(`${label} already configured`);
 
 export const assertNonEmptyCore = (value: string, label: string): string =>
   typeof value === "string" && value.trim().length > 0 ? value : fail(`${label} must be non-empty`);

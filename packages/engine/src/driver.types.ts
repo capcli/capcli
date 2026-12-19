@@ -1,8 +1,11 @@
 import type {
+  CapcliDomainError,
   CellConcurrency,
   CellMode,
   CellStateUpgrade,
   ClockFn,
+  Culprit,
+  DiagnosticCode,
   FullCutoverCommitInput,
   HashFn,
   HmacFn,
@@ -276,3 +279,18 @@ export interface EgressFetchRequest {
 }
 
 export type IoSettleStatus = "done" | "failed" | "ambiguous";
+
+export interface FaultInfo {
+  readonly code: DiagnosticCode;
+  readonly culprit: Culprit;
+  readonly reason: string;
+  readonly domainError: CapcliDomainError | null;
+}
+
+export interface S3SigningCreds {
+  readonly accessKeyId: string;
+  readonly secretAccessKey: string;
+  readonly sessionToken?: string | undefined;
+  readonly region: string;
+  readonly amzDate: string;
+}

@@ -9,8 +9,10 @@ import {
   SIM_MODES,
   TOPOLOGY_MODES,
   createCapcliError,
+  isJcsObject,
+  parseJcs,
+  pickOneOf,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { HashFn } from "./driver.types";
 
 export const CORE_SCHEMA_DDL: readonly string[] = [
@@ -79,11 +81,11 @@ export function assertBootPragmaCore(journalMode: string, synchronous: number, u
 export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): InstanceConfig {
   const obj = parseJcs(instanceConfigJson);
   if (!isJcsObject(obj)) throw createCapcliError("E_SCHEMA_DRIFT", "instance config must be object", "engine");
-  const env = findEnumMember(RUNTIME_ENVS, obj["env"]);
-  const topology = findEnumMember(TOPOLOGY_MODES, obj["topology_mode"]);
-  const archive = findEnumMember(ARCHIVE_MODES, obj["journal_archive_mode"]);
+  const env = typeof obj["env"] === "string" ? pickOneOf(RUNTIME_ENVS, obj["env"]) : undefined;
+  const topology = typeof obj["topology_mode"] === "string" ? pickOneOf(TOPOLOGY_MODES, obj["topology_mode"]) : undefined;
+  const archive = typeof obj["journal_archive_mode"] === "string" ? pickOneOf(ARCHIVE_MODES, obj["journal_archive_mode"]) : undefined;
   const simObj = obj["sim"];
-  const simMode = isJcsObject(simObj) ? findEnumMember(SIM_MODES, simObj["mode"]) : undefined;
+  const simMode = isJcsObject(simObj) && typeof simObj["mode"] === "string" ? pickOneOf(SIM_MODES, simObj["mode"]) : undefined;
   const vault = obj["vault"];
   const endpointsObj = obj["endpoints"];
   const maxWorkers = obj["max_workers"];
@@ -126,11 +128,6 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): Inst
     max_workers: maxWorkers,
   };
 }
-
-const findEnumMember = <T extends string>(
-  members: readonly T[],
-  value: string | number | boolean | null | undefined | object,
-): T | undefined => (typeof value === "string" ? members.find((m) => m === value) : undefined);
 
 export function assertEnvMatchCore(actualEnv: RuntimeEnv, requestedEnv?: RuntimeEnv): RuntimeEnv {
   if (requestedEnv !== undefined && requestedEnv !== actualEnv) {

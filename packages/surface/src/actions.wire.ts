@@ -23,12 +23,13 @@ import {
   type SchemaNode,
   createCapcliError,
   createNoActiveBundleError,
+  isJcsObject,
   parseCellRef,
+  parseJcs,
   parseSignalTarget,
   resolveCellPartitionKey,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 import { assertResolvedPayloadCore } from "./archive.core";
 import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire";
 import { resolveRequestPermit } from "./auth.wire";

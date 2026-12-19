@@ -1,5 +1,6 @@
 import { type CellFixtureTurn, type CellManifest, type Diagnostic, FROZEN_LIMITS, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
+import { isFuncLike, parseTsSource } from "./ast-util.core";
 
 const BRANCH_KINDS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.IfStatement,
@@ -18,18 +19,6 @@ const BRANCH_OPS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.QuestionQuestionToken,
 ]);
 
-const parseTs = (sourceText: string): ts.SourceFile =>
-  ts.createSourceFile("module.ts", sourceText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
-
-const isFuncLike = (node: ts.Node): node is ts.FunctionLikeDeclaration =>
-  ts.isArrowFunction(node) ||
-  ts.isFunctionExpression(node) ||
-  ts.isMethodDeclaration(node) ||
-  ts.isFunctionDeclaration(node) ||
-  ts.isGetAccessorDeclaration(node) ||
-  ts.isSetAccessorDeclaration(node) ||
-  ts.isConstructorDeclaration(node);
-
 function complexityOf(fn: ts.FunctionLikeDeclaration): number {
   let score = 1;
   const count = (node: ts.Node): void => {
@@ -43,7 +32,7 @@ function complexityOf(fn: ts.FunctionLikeDeclaration): number {
 }
 
 export function computeModuleComplexitiesCore(sourceText: string): readonly number[] {
-  const sf = parseTs(sourceText);
+  const sf = parseTsSource("module.ts", sourceText);
   const out: number[] = [];
   const visit = (node: ts.Node): void => {
     if (isFuncLike(node) && node.body !== undefined) out.push(complexityOf(node));

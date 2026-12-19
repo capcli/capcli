@@ -1,5 +1,6 @@
-import { appendFileSync, closeSync, existsSync, constants as fsConstants, openSync, readSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, constants as fsConstants, openSync, readSync, statSync } from "node:fs";
 import { createCapcliError } from "@capcli/protocol";
+import { unlinkFileAdapter } from "./fs-safe.adapter";
 
 export function readWalDeltaAdapter(dbPath: string, offsetBytes: number): Uint8Array {
   const walPath = `${dbPath}-wal`;
@@ -30,18 +31,6 @@ export function applyWalChunkAdapter(dbPath: string, chunkBytes: Uint8Array): vo
 
 export function unlinkStaleWalSidecarsAdapter(dbPath: string): void {
   for (const suffix of ["-wal", "-shm"]) {
-    try {
-      existsCheckThenUnlink(`${dbPath}${suffix}`);
-    } catch (err) {
-      if (errCodeOf(err instanceof Error ? err : null) !== "ENOENT") throw err;
-    }
+    unlinkFileAdapter(`${dbPath}${suffix}`);
   }
 }
-const existsCheckThenUnlink = (path: string): void => {
-  unlinkSync(path);
-};
-const errCodeOf = (err: object | null | undefined): string | null => {
-  if (err === null || err === undefined) return null;
-  const value = Object.getOwnPropertyDescriptor(err, "code")?.value;
-  return typeof value === "string" ? value : null;
-};

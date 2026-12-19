@@ -1,8 +1,6 @@
 export {
   collectWorktreeArchive,
-  decodeBase64,
   decodeTransportArchive,
-  encodeBase64,
   encodeTransportArchive,
   readWorkspaceBlobPolicy,
   resolveBlobRefsAsync,
@@ -17,7 +15,6 @@ export { isFatalMirrorFailure } from "./daemon-loop.wire";
 export type { MirrorLock, WebhookEntry } from "./daemon-boot.wire";
 export {
   TRANSPORT_CAPABILITIES,
-  buildSyncDbConfig,
   buildTransportDeps,
   createCapcliTransportApp,
   invokeCapcliTransportWithFiles,
@@ -55,6 +52,8 @@ export {
 } from "./sync-options.core";
 export { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 export {
+  decodeBase64Adapter,
+  encodeBase64BytesAdapter,
   fileExistsAdapter,
   materializeEmbeddedSdkAdapter,
   materializeWorktreeSdk,
@@ -79,14 +78,14 @@ export {
   resolveWorkspaceMirrorAdapter,
 } from "./runtime.adapter";
 export {
-  buildWireTransportEnvelope,
   createDaemonRpcLineHandler,
-  decodeTransportResult,
   resolveDaemonBindSocket,
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
 } from "./rpc-server.wire";
 export type { RpcRemoteResult } from "./rpc-server.wire";
+export { buildWireTransportEnvelopeCore, decodeTransportResultCore } from "./rpc-codec.core";
+export { renderSkillMdCore } from "./skill.core";
 export type {
   CapsCellEntry,
   CapsCoverage,
@@ -109,7 +108,7 @@ export type {
   RegistryResourceEntry,
   VerifyPresentation,
 } from "./projection.types";
-export { generateSkillMd, runApplyVerb, runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire";
+export { runApplyVerb, runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire";
 export type {
   CaughtFailure,
   DaemonHandle,

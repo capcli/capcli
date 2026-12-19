@@ -1,5 +1,6 @@
 import { type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
+import { dirOfPath, isFuncLike, joinPosix, normPath, parseTsSource, strLit } from "./ast-util.core";
 
 const ALLOWED_IMPORTS = new Set(["@capcli/sdk", "@capcli/protocol", "@capcli/contracts"]);
 const FORBIDDEN_GLOBALS = new Set([
@@ -52,32 +53,12 @@ const NAMESPACE_MEMBERS: Readonly<Record<string, ReadonlySet<string>>> = {
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)\.ts$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;
 
-const norm = (p: string): string => p.replace(/\\/g, "/").replace(/^\.\//, "");
-const dirOf = (p: string): string => {
-  const i = p.lastIndexOf("/");
-  return i === -1 ? "" : p.slice(0, i);
-};
-const joinPosix = (base: string, rel: string): string => {
-  const out: string[] = [];
-  for (const s of `${base}/${rel}`.split("/")) {
-    if (s === "" || s === ".") continue;
-    if (s === "..") out.pop();
-    else out.push(s);
-  }
-  return out.join("/");
-};
-const parseTs = (filePath: string, sourceText: string): ts.SourceFile =>
-  ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
 const spanOf = (sf: ts.SourceFile, node: ts.Node): SourceSpan => {
   const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
   return { file: sf.fileName, line: pos.line + 1, col: pos.character + 1 };
 };
 const diagAt = (sf: ts.SourceFile, node: ts.Node, code: DiagnosticCode, remedy: string): Diagnostic =>
   createDiagnostic(code, remedy, "cell", undefined, undefined, undefined, spanOf(sf, node));
-const strLit = (node: ts.Expression | undefined): string | null =>
-  node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null;
-const isFuncLike = (node: ts.Node): node is ts.FunctionLikeDeclaration =>
-  ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node);
 const hasAsyncMod = (node: ts.Node): boolean =>
   ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false);
 const isInTypePos = (node: ts.Node): boolean => {
@@ -123,10 +104,7 @@ const MUTABLE_CTOR_NAMES = new Set([
 ]);
 
 const hasMutableContainer = (expr: ts.Expression): boolean => {
-  if (ts.isObjectLiteralExpression(expr)) {
-    return expr.properties.some((p) => ts.isPropertyAssignment(p) && hasMutableContainer(p.initializer)) || true;
-  }
-  if (ts.isArrayLiteralExpression(expr)) return true;
+  if (ts.isObjectLiteralExpression(expr) || ts.isArrayLiteralExpression(expr)) return true;
   if (ts.isNewExpression(expr) && ts.isIdentifier(expr.expression) && MUTABLE_CTOR_NAMES.has(expr.expression.text)) return true;
   if (ts.isCallExpression(expr)) {
     if (
@@ -221,9 +199,9 @@ const memberOfAliasedCall = (expr: ts.Expression, aliases: ReadonlyMap<string, A
 };
 
 export function checkCellAstPurityCore(filePath: string, sourceText: string, sliceCell?: string): readonly Diagnostic[] {
-  const sf = parseTs(filePath, sourceText);
+  const sf = parseTsSource(filePath, sourceText);
   const diags: Diagnostic[] = [];
-  const normFile = norm(filePath);
+  const normFile = normPath(filePath);
   const isCell = !NON_CELL_RE.test(normFile);
   const cellHit = CELL_PATH_RE.exec(normFile);
   if (sliceCell !== undefined && sliceCell.length > 0 && cellHit !== null && cellHit[1] !== sliceCell) {
@@ -232,7 +210,7 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
   const checkSpec = (node: ts.Node, spec: string): void => {
     if (ALLOWED_IMPORTS.has(spec)) return;
     if (spec.startsWith("./") || spec.startsWith("../")) {
-      const resolved = joinPosix(dirOf(normFile), spec).replace(/\.ts$/, "");
+      const resolved = joinPosix(dirOfPath(normFile), spec).replace(/\.ts$/, "");
       const targetCell = CELL_PATH_RE.exec(`${resolved}.ts`)?.[1];
       if (sliceCell !== undefined && sliceCell.length > 0 && targetCell !== undefined && targetCell !== sliceCell) {
         diags.push(diagAt(sf, node, "E_VERIFY_SCOPE", `slice ${sliceCell} cannot import cell ${targetCell}`));

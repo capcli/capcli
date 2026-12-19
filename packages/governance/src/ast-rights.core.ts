@@ -1,10 +1,7 @@
 import { cmpLex } from "@capcli/protocol";
 import ts from "typescript";
+import { parseTsSource, strLit } from "./ast-util.core";
 
-const parseTs = (sourceText: string): ts.SourceFile =>
-  ts.createSourceFile("module.ts", sourceText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
-const strLit = (node: ts.Expression | undefined): string | null =>
-  node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null;
 const propNameText = (name: ts.PropertyName): string | null =>
   ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : null;
 
@@ -17,7 +14,7 @@ const extractPrefetchViewSlots = (obj: ts.ObjectLiteralExpression, add: (slot: s
 };
 
 export function inferCellRightsCore(sourceText: string): readonly string[] {
-  const sf = parseTs(sourceText);
+  const sf = parseTsSource("module.ts", sourceText);
   const rights = new Set<string>();
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {

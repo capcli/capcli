@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
+import { type EngineStoreHandle, FROZEN_LIMITS, createCapcliError } from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types";
 import type { SqlParams, SqlScalar } from "./sqlite-row.core";
 import { reqSqlNum, reqSqlStr } from "./sqlite-row.core";
@@ -67,7 +67,7 @@ export function openEngineDbAdapter(dbPath: string): EngineStoreHandle {
   const rw = new Database(dbPath, { create: true });
   rw.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
   const ver = rw.query<{ user_version: SqlScalar }, []>("PRAGMA user_version").get();
-  if (ver !== null && ver.user_version === 0) rw.exec("PRAGMA user_version = 1;");
+  if (ver !== null && ver.user_version === 0) rw.exec(`PRAGMA user_version = ${FROZEN_LIMITS.DB_SCHEMA_VERSION};`);
   const ro = new Database(dbPath, { readonly: true });
   ro.exec("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;");
   const handle: EngineStoreHandle = {

@@ -5,7 +5,7 @@ import {
   type VerbResult,
   assertTokenCageCore,
   buildParsedCommandFromTransportCore,
-  buildSyncDbConfig,
+  buildSyncDbConfigCore,
   buildTransportDeps,
   createCapcliTransportApp,
   isAgentHarnessEnvCore,
@@ -62,7 +62,7 @@ async function withLocalTransportApp<T>(
 ): Promise<T> {
   const store = openEngineStore(ctx.storePath);
   try {
-    const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    const syncDbHandle = openSyncCacheDb(buildSyncDbConfigCore(ctx.stateDir));
     try {
       return await fn(
         createCapcliTransportApp(buildTransportDeps(store, syncDbHandle, { ...ctx, permitToken }, headers, isTty, false, renderCliText)),
@@ -94,7 +94,7 @@ async function runLifecycleCli(
       : await dispatchVerb(ctx, parsed);
   const picked = parsed.options.pick !== undefined ? { picked: pickJsonFieldCore(result.data, parsed.options.pick) } : result.data;
   const jsonText = JSON.stringify(picked);
-  if (parsed.options.out !== undefined) writeConfinedClientFileAdapter(parsed.options.out, encodeUtf8(jsonText));
+  if (parsed.options.out !== undefined) writeConfinedClientFileAdapter(parsed.options.out, encodeUtf8(jsonText), ctx.workspaceDir);
   // `up` prints its own ready frame from runUpCommand before the daemon blocks;
   // printing again here would duplicate it.
   if (!parsed.options.quiet && parsed.verb !== "up") {

@@ -1,15 +1,15 @@
-import { cellWorkerPath, readPendingUpcastCellsAdapter, readPendingUpcastSignalsAdapter } from "@capcli/engine";
+import { cellWorkerPath, readPendingUpcastCellsAdapter, readPendingUpcastSignalsAdapter, runColdUpcastWorker } from "@capcli/engine";
 import {
   type CellStateUpgrade,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type RegistryJson,
   type SignalPayloadUpgrade,
+  canonicalizeJcs,
   createCapcliError,
+  parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
-import { runColdUpcastWorkerAdapter } from "./upcast-worker.adapter";
 
 async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<readonly R[]> {
   const out = new Array<R>(items.length);
@@ -58,7 +58,7 @@ export async function collectPendingUpcasts(
     return [{ sig, cellId: parsed.cellId, msgName: parsed.msgName, toVer: targetCell.schema_ver }];
   });
   const cellUpgrades = await mapBounded(cellRows, FROZEN_LIMITS.DEFAULT_WORKERS, async ({ row, toVer }): Promise<CellStateUpgrade> => {
-    const res = await runColdUpcastWorkerAdapter(
+    const res = await runColdUpcastWorker(
       cellWorkerPath(bundleDir, row.cellType),
       { kind: "state", from_ver: row.schemaVer, to_ver: toVer, value: parseJcs(row.jsonState) },
       timeoutMs,
@@ -76,7 +76,7 @@ export async function collectPendingUpcasts(
     signalRows,
     FROZEN_LIMITS.DEFAULT_WORKERS,
     async ({ sig, cellId, msgName, toVer }): Promise<SignalPayloadUpgrade> => {
-      const res = await runColdUpcastWorkerAdapter(
+      const res = await runColdUpcastWorker(
         cellWorkerPath(bundleDir, cellId),
         { kind: "signal", from_ver: sig.schemaVer, to_ver: toVer, message: msgName, value: parseJcs(sig.payloadRef) },
         timeoutMs,

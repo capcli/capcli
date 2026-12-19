@@ -5,17 +5,20 @@ import {
   JOURNAL_OUTCOMES,
   type SignalPriority,
   type WaitStatus,
+  canonicalizeJcs,
   createCapcliError,
+  deriveTurnUuidCore,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, deriveTurnUuid } from "@capcli/sdk";
+import { sha256HexAdapter } from "./crypto.adapter";
+import { safeParseTargetCellPartsCore } from "./dispatch.core";
 import type { EngineRegistry } from "./driver.types";
 import type { RawTurnRows, TurnCommitPlan, TurnFaultPlan } from "./driver.types";
 import { parseEngineRegistryCore } from "./registry.core";
 import { sleepMsAdapter } from "./runtime.adapter";
-import { activeRegistryJson, bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
-import type { CellSqlRow, CorrIdSqlRow, JournalSqlRow, PermitSqlRow, SignalSqlRow, SqlParams } from "./sqlite-row.core";
-import { decodeCellRow, decodeJournalRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core";
+import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
+import type { CellSqlRow, CorrIdSqlRow, JournalSqlRow, PermitSqlRow, SignalSqlRow } from "./sqlite-row.core";
+import { decodeCellRow, decodeJournalRow, decodePermitRow, decodeSignalRow, reqSignalPriority } from "./sqlite-row.core";
 import type { JournalInsert, PermitRow, SignalInsert, SignalRow } from "./store.types";
 
 const TERMINAL_SIGNAL_STATUSES: ReadonlySet<string> = new Set(["committed", "cancelled", "cancelled_revoked", "dlq", "expired"]);
@@ -124,7 +127,7 @@ export function enqueueReplyInTxn(
     id: `${dedupPrefix}_${outboxId}`,
     target: replyTo,
     target_cell: null,
-    payload_ref: canonicalizeJcs(assertStrictJcs(reply)),
+    payload_ref: canonicalizeJcs(reply),
     permit_id: src?.permit_id ?? "",
     root_id: src?.root_id ?? "",
     scope_key: scopeKey,
@@ -133,7 +136,7 @@ export function enqueueReplyInTxn(
     cancel_key: null,
     deliver_at: nowMs,
     idempotency_key: `${dedupPrefix}:${outboxId}`,
-    priority: reqPriorityOf(src?.priority),
+    priority: src !== null ? reqSignalPriority(src.priority) : "WORK",
     schema_ver: src?.schema_ver ?? 1,
     precondition_json: null,
     taint: "untrusted",
@@ -167,37 +170,18 @@ export function readAdmissionRowsInTxn(
           )
           .get(cellType, scopeKey, partitionKey)
       : null;
-  const cnt = (sql: string, params: readonly SqlParams[]): number => {
-    const row = db.query<{ cnt: number }, SqlParams[]>(sql).get(...params);
-    return row === null ? 0 : row.cnt;
-  };
   return {
     permit: pRow === null ? null : decodePermitRow(pRow),
     liveEpoch: cRow === null ? 0 : decodeCellRow(cRow).state_epoch,
-    corrTurnCount: corrId !== undefined ? cnt("SELECT COUNT(*) AS cnt FROM journal WHERE corr_id = ?", [corrId]) : 0,
-    queueFull: cnt("SELECT COUNT(*) AS cnt FROM signals WHERE status IN ('queued','leased')", []) >= QUEUE_MAX_ITEMS,
-    registryJson: activeRegistryJsonOf(db),
+    corrTurnCount: corrId !== undefined ? countRows(db, "SELECT COUNT(*) AS cnt FROM journal WHERE corr_id = ?", [corrId]) : 0,
+    queueFull: countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status IN ('queued','leased')", []) >= QUEUE_MAX_ITEMS,
+    registryJson: activeRegistryJson(db),
   };
 }
 
-const activeRegistryJsonOf = (db: Parameters<Parameters<typeof inImmediateTxn>[1]>[0]): string | null => {
-  const row = db
-    .query<{ registry_json: string | null }, []>(
-      "SELECT b.registry_json FROM runtime_meta m LEFT JOIN applied_bundles b ON b.bundle_sha256 = m.active_bundle_sha WHERE m.id = 1",
-    )
-    .get();
-  return row === null ? null : row.registry_json;
-};
-
-const reqPriorityOf = (v: string | undefined): SignalPriority => {
-  const p = v ?? "WORK";
-  if (p !== "CONTROL" && p !== "OPS" && p !== "WORK") return "WORK";
-  return p;
-};
-
 export function readTurnRowsAdapter(store: EngineStoreHandle, signal: SignalRow): RawTurnRows {
   return withEngineDb(store, "ro", (db) => {
-    const registryRaw = activeRegistryJsonOf(db);
+    const registryRaw = activeRegistryJson(db);
     const registry = registryRaw !== null ? parseEngineRegistryCore(registryRaw) : null;
     const part = targetCellPart(signal.target, signal.target_cell, registry);
     const cRow =
@@ -341,15 +325,13 @@ const cellStatusForDirectTarget = (
   target: string,
   scopeKey: string,
 ): { readonly status: string } | null => {
-  const colon = target.indexOf(":");
-  const end = colon >= 0 ? colon : target.indexOf(".");
-  const cellId = end > 0 ? target.slice(0, end) : "";
-  if (cellId.length === 0 || target.startsWith("io.")) return null;
+  const { cellType } = safeParseTargetCellPartsCore(target);
+  if (cellType.length === 0) return null;
   return db
     .query<{ status: string }, [string, string]>(
       "SELECT status FROM cells WHERE cell_type = ? AND scope_key = ? AND deleted_at IS NULL ORDER BY state_epoch DESC LIMIT 1",
     )
-    .get(cellId, scopeKey);
+    .get(cellType, scopeKey);
 };
 
 export function preDebitPermitBudgetAdapter(store: EngineStoreHandle, permitId: string, rootId: string, units: number): void {
@@ -483,13 +465,14 @@ export function reclaimExpiredLeasesAdapter(store: EngineStoreHandle, nowMs: num
       const res = db.run("UPDATE signals SET status = 'queued', leased_until = NULL WHERE id = ? AND status = 'leased'", [sig.id]);
       if (res.changes === 1) {
         reclaimed += 1;
+        const { cellType, partitionKey } = safeParseTargetCellPartsCore(sig.target, sig.target_cell);
         insertJournalInTxn(db, {
-          turn_id: deriveTurnUuid(sig.permit_id, sig.id, sig.attempts),
+          turn_id: deriveTurnUuidCore(sig.permit_id, sig.id, sig.attempts, sha256HexAdapter),
           signal_id: sig.id,
           corr_id: sig.corr_id,
           target: sig.target,
-          cell_type: cellTypeOfTarget(sig.target, sig.target_cell),
-          partition_key: partitionOfTarget(sig.target),
+          cell_type: cellType,
+          partition_key: partitionKey,
           scope_key: sig.scope_key,
           permit_id: sig.permit_id,
           audit_meta_json: sig.audit_meta_json,
@@ -528,19 +511,6 @@ export function reclaimExpiredLeasesAdapter(store: EngineStoreHandle, nowMs: num
     return reclaimed;
   });
 }
-
-const cellTypeOfTarget = (target: string, targetCell: string | null): string => {
-  if (targetCell !== null) return targetCell;
-  const colon = target.indexOf(":");
-  const end = colon >= 0 ? colon : target.indexOf(".");
-  return end > 0 ? target.slice(0, end) : "";
-};
-const partitionOfTarget = (target: string): string => {
-  const colon = target.indexOf(":");
-  const dot = target.indexOf(".");
-  if (colon >= 0 && dot > colon) return target.slice(colon + 1, dot);
-  return "";
-};
 
 export function replayDlqSignalAdapter(store: EngineStoreHandle, signalId: string, dryRun: boolean, nowMs: number): AdmissionEmitResult {
   return inImmediateTxn(store, (db) => {

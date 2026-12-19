@@ -18,10 +18,12 @@ import {
   type ViewDefinition,
   type ViewFenceSpec,
   type WaitStatus,
+  canonicalizeJcs,
   createCapcliError,
+  parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
+import { sha256HexAdapter } from "./crypto.adapter";
 import {
   assertAdmissionTurnCeilingCore,
   assertAllSettledCore,
@@ -34,6 +36,7 @@ import {
   computeLeaseExpiryCore,
   computeWorkerBatchSizeCore,
   extractEffectOutputChecksCore,
+  extractFaultInfoCore,
   extractMutatedStatusCore,
   planTurnCommitCore,
   planTurnFaultCore,
@@ -43,7 +46,6 @@ import type { ClaimedPrefetchRequest, ClaimedTurnContext, EngineRegistry } from 
 import { evaluatePreTurnFenceCore } from "./fence.core";
 import { readOptionalFileTextAdapter } from "./fs-safe.adapter";
 import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
-import { extractFaultInfoAdapter } from "./isolation.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
 import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core";
@@ -86,8 +88,6 @@ const targetCellIdOf = (sig: SignalRow): string => {
   return parsed.kind === "cell" ? parsed.cellId : "";
 };
 
-const canonicalizeEnvelopeText = (value: object): string => canonicalizeJcs(assertStrictJcs(value));
-
 export function executeTurnPrefetches(
   store: EngineStoreHandle,
   scopeKey: string,
@@ -99,7 +99,7 @@ export function executeTurnPrefetches(
   for (const req of prefetchDefs) {
     const res = executeViewQuery(store, req.def, { scopeKey, params: req.params });
     const entry: TurnViewData = { items: res.items, result_sha256: res.result_sha256, view_id: req.def.id, params: req.params };
-    totalBytes += utf8ByteLengthAdapter(canonicalizeJcs(assertStrictJcs(entry)));
+    totalBytes += utf8ByteLengthAdapter(canonicalizeJcs(entry));
     if (totalBytes > maxPrefetchBytes) {
       throw createCapcliError("E_PREFETCH_OVERFLOW", `prefetch exceeded ${maxPrefetchBytes} bytes`, "cell", totalBytes, maxPrefetchBytes);
     }
@@ -119,7 +119,7 @@ const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnViewData>
       items: view.items.map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => !secretCols.has(k)))),
     };
   }
-  return canonicalizeJcs(assertStrictJcs(redacted));
+  return canonicalizeJcs(redacted);
 };
 
 /** Resolve the fence view sha. Falls back to an injected default-view SQL resolver (never `""`). */
@@ -152,7 +152,7 @@ export function resolveFenceViewSha(
     for (const [k, v] of Object.entries(row)) if (wanted.has(k)) out[k] = v;
     return out;
   });
-  return computeViewResultHashCore(projected, envelope.pagination, def.volatileCols);
+  return computeViewResultHashCore(projected, envelope.pagination, def.volatileCols, sha256HexAdapter);
 }
 
 /** Bundle-file-backed view resolver wiring actual `cell.prefetch` / `msg.prefetch` bindings. */
@@ -209,7 +209,7 @@ export function validateTurnOutputEffects(
   output: TurnOutputEnvelope,
   vaultLiterals: readonly string[],
 ): string | null {
-  assertNoVaultLeakCore(canonicalizeEnvelopeText(output), vaultLiterals);
+  assertNoVaultLeakCore(canonicalizeJcs(output), vaultLiterals);
   assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights);
   for (const check of extractEffectOutputChecksCore(output.effects, turnCtx.stateSchema, turnCtx.outboundSchemas)) {
     const errors = validateSchemaNodeCore(check.schema, check.value);
@@ -234,7 +234,7 @@ function finalizeTurnExecution(
   validateTurnOutputEffects(turnCtx, output, vaultLiterals);
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
   const redactedState = rawPreState !== null && turnCtx.stateSchema !== null ? redactSecrets(rawPreState, turnCtx.stateSchema) : null;
-  const redactedInput = canonicalizeEnvelopeText({
+  const redactedInput = canonicalizeJcs({
     ...turnInput,
     state: redactedState,
     payload: turnCtx.inputSchema !== null ? redactSecrets(turnInput.payload, turnCtx.inputSchema) : turnInput.payload,
@@ -251,6 +251,7 @@ function finalizeTurnExecution(
     redactedState !== null ? canonicalizeJcs(redactedState) : null,
     now,
     now - turnStart,
+    sha256HexAdapter,
   );
   const txnStart = nowMsAdapter();
   const committed = commitTurnPlanAdapter(store, plan);
@@ -280,7 +281,17 @@ function recordTurnFailure(
   budgetDebited: boolean,
 ): DispatchCycleResult {
   const now = nowMsAdapter();
-  const plan = planTurnFaultCore(sig, fault.code, fault.culprit, fault.reason, now, now - turnStart, limits.max_attempts, budgetDebited);
+  const plan = planTurnFaultCore(
+    sig,
+    fault.code,
+    fault.culprit,
+    fault.reason,
+    now,
+    now - turnStart,
+    limits.max_attempts,
+    budgetDebited,
+    sha256HexAdapter,
+  );
   const res = commitTurnFaultPlanAdapter(store, plan);
   if (plan.pauseEngineDispatch) {
     throw fault.domainError ?? createCapcliError(fault.code, fault.reason, fault.culprit);
@@ -327,7 +338,7 @@ async function executeSingleTurn(
       turnStart,
     );
   } catch (err) {
-    return recordTurnFailure(store, sig, extractFaultInfoAdapter(err instanceof Error ? err : null), turnStart, limits, budgetDebited);
+    return recordTurnFailure(store, sig, extractFaultInfoCore(err instanceof Error ? err : null), turnStart, limits, budgetDebited);
   }
 }
 
@@ -397,14 +408,7 @@ export function runDispatchBatchSync(
       committed += cycle.committed;
       failed += cycle.failed;
     } catch (err) {
-      const fault = recordTurnFailure(
-        store,
-        sig,
-        extractFaultInfoAdapter(err instanceof Error ? err : null),
-        tickNow,
-        limits,
-        budgetDebited,
-      );
+      const fault = recordTurnFailure(store, sig, extractFaultInfoCore(err instanceof Error ? err : null), tickNow, limits, budgetDebited);
       committed += fault.committed;
       failed += fault.failed;
     }

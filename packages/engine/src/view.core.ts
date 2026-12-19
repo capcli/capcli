@@ -1,12 +1,13 @@
 import {
+  type HashFn,
   type JcsObject,
   type RegistryViewEntry,
   type ViewDefinition,
   type ViewEnvelope,
   type ViewPagination,
+  canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import { canonicalizeJcs, sha256Hex } from "@capcli/sdk";
 
 export function buildViewDefinitionCore(viewId: string, sql: string, entry: RegistryViewEntry): ViewDefinition {
   if (viewId.length === 0 || sql.length === 0 || entry.key_col.length === 0) {
@@ -55,6 +56,7 @@ export function computeViewResultHashCore(
   items: readonly JcsObject[],
   pagination: ViewPagination,
   volatileCols: readonly string[],
+  sha256Hex: HashFn,
 ): string {
   const vol = new Set(volatileCols);
   const scrubbed = items.map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => !vol.has(k))));
@@ -70,6 +72,7 @@ export function assembleViewEnvelopeCore(
   resultSha256: string,
   readEpoch: number,
   staleSnapshot: boolean,
+  sha256Hex: HashFn,
 ): ViewEnvelope {
   const view_sha256 = sha256Hex(canonicalizeJcs({ id: def.id, sql: def.sql, key_col: def.keyCol, result_sha256: resultSha256 }));
   return {

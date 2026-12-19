@@ -2,8 +2,7 @@ import {
   authorizeRight,
   inspectPermit,
   narrowScopeKey,
-  parseRegistryJsonCore,
-  readActiveBundle,
+  readActiveRegistryJson,
   readCellSummariesAdapter,
   readCellSummaryByTypeAdapter,
   readCommittedTransitionCountsAdapter,
@@ -11,6 +10,7 @@ import {
   readJournalTurnByIdAdapter,
   readJournalTurnsAdapter,
   readResourceAmbiguousCountAdapter,
+  readRuntimeMetaAdapter,
   readSessionJournalRowsAdapter,
 } from "@capcli/engine";
 import { listPendingApplies, loadStagedBundle } from "@capcli/governance";
@@ -48,11 +48,6 @@ function toCoveragePermit(auth: AuthenticatedPermit): CoveragePermitInput {
   return { id: auth.id, principal: auth.principal, taint: auth.taint, scope_key: auth.scope_key, rights: auth.rights };
 }
 
-function readActiveRegistryWireJson(store: EngineStoreHandle): RegistryJson | null {
-  const { bundle } = readActiveBundle(store);
-  return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
-}
-
 function resolveForPermit(store: EngineStoreHandle, auth: AuthenticatedPermit, forPermitId: string | undefined): CoveragePermitInput {
   if (forPermitId === undefined || forPermitId === auth.id) return toCoveragePermit(auth);
   if (auth.principal !== "human") {
@@ -72,8 +67,8 @@ export function buildCapsSnapshot(
   scopeKey: string,
   opts: VerbCommandOptions,
 ): { readonly caps: CapsResult; readonly writeSeq: number; readonly activeBundleSha: string } {
-  const { meta } = readActiveBundle(store);
-  const registry = readActiveRegistryWireJson(store);
+  const meta = readRuntimeMetaAdapter(store);
+  const registry = readActiveRegistryJson(store);
   const liveCells = readCellSummariesAdapter(store, scopeKey);
   const ambiguousByRes = readResourceAmbiguousCountAdapter(store, null, scopeKey);
   const pending = auth.scope_key === "*" ? listPendingApplies(store, "pending") : [];
@@ -103,7 +98,7 @@ export function runCapsProjection(
 export function runDriftProjection(store: EngineStoreHandle, stateDir: string, auth: AuthenticatedPermit): VerbResult {
   if (!authorizeRight(auth.rights, "view:drift") && !authorizeRight(auth.rights, "verify"))
     throw createCapcliError("E_PERMISSION_DENIED", "missing right view:drift");
-  const active = readActiveRegistryWireJson(store);
+  const active = readActiveRegistryJson(store);
   const bundlesDir = `${stateDir}/public/bundles`;
   const latestSha = readLatestBundleDirAdapter(bundlesDir);
   const candidate = latestSha !== null ? loadStagedBundle(bundlesDir, latestSha).registry : null;
@@ -264,7 +259,7 @@ export function runInspectTargetProjection(
   sync?: AxisFlags,
 ): InspectProjectionDispatch {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
-  const registry = readActiveRegistryWireJson(store);
+  const registry = readActiveRegistryJson(store);
   const staticHit = resolveStaticInspectTargetCore(target, registry);
   const turnRow = staticHit === null ? readJournalTurnByIdAdapter(store, target, scopeKey) : null;
   const corrRows = staticHit === null && turnRow === null ? readJournalByCorrScopedAdapter(store, target, scopeKey, opts.session) : [];

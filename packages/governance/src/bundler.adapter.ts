@@ -1,12 +1,11 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { readCappedStreamAdapter, writeFileAtomicAdapter } from "@capcli/engine";
-import { type JcsValue, type ResourceSpec, createCapcliError, isPlainObject } from "@capcli/protocol";
-import { parseJcs } from "@capcli/sdk";
+import { type JcsValue, type ResourceSpec, cmpLex, createCapcliError, isPlainObject, parseJcs } from "@capcli/protocol";
 import { type CellModuleDescriptor, isCellModuleDescriptor } from "./registry-mapper.core";
 import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types";
 
-const CELL_BOOTSTRAP = `import { parseJcs, canonicalizeJcs, assertStrictJcs } from "@capcli/sdk";
+const CELL_BOOTSTRAP = `import { parseJcs, canonicalizeJcs } from "@capcli/protocol";
 const request = parseJcs(await Bun.file(new URL("./descriptors.request.json", import.meta.url)).text());
 const pick = (ns) => {
   if (Object.hasOwn(ns, "default")) return ns.default;
@@ -29,12 +28,13 @@ for (const p of request.resources) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
 }
-await new Response(canonicalizeJcs(assertStrictJcs(out))).body.pipeTo(Bun.stdout.writer());
+await new Response(canonicalizeJcs(out)).body.pipeTo(Bun.stdout.writer());
 `;
 
 const SCENARIO_BOOTSTRAP = `import { createScenarioHarness } from ${JSON.stringify(new URL("./scenario-run.wire.ts", import.meta.url).href)};
 import { openEngineStore } from "@capcli/engine";
-const request = JSON.parse(await Bun.file(new URL("./scenarios.request.json", import.meta.url)).text());
+import { canonicalizeJcs, parseJcs } from "@capcli/protocol";
+const request = parseJcs(await Bun.file(new URL("./scenarios.request.json", import.meta.url)).text());
 const store = openEngineStore(request.snapPath);
 const out = [];
 for (const s of request.scenarios) {
@@ -54,7 +54,7 @@ for (const s of request.scenarios) {
   }
 }
 store.close();
-await new Response(JSON.stringify({ outcomes: out })).body.pipeTo(Bun.stdout.writer());
+await new Response(canonicalizeJcs({ outcomes: out })).body.pipeTo(Bun.stdout.writer());
 `;
 
 const CELL_BOOTSTRAP_PATH = ".capcli/load-bootstrap.ts";
@@ -199,7 +199,7 @@ export function bundleCellWorkersAdapter(
   entryPaths: Readonly<Record<string, string>>,
 ): Readonly<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
-  for (const [id, entryPath] of Object.entries(entryPaths).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+  for (const [id, entryPath] of Object.entries(entryPaths).sort(([a], [b]) => cmpLex(a, b))) {
     const wrapper = join(dirname(entryPath), `.__worker_${id}.ts`);
     writeFileAtomicAdapter(
       wrapper,

@@ -1,8 +1,9 @@
-import { isJcsValueValue } from "./decode.core.js";
 import { AUTH_TYPES, HTTP_METHODS, WEBHOOK_SCHEMES } from "./enums.core.js";
 import { createCapcliError } from "./errors.core.js";
+import { parseSignalTarget } from "./grammar.core.js";
+import { isValidJcsValue } from "./jcs.core.js";
 import { FROZEN_LIMITS } from "./limits.core.js";
-import type { ResourceSpec, VaultRef } from "./resource.types.js";
+import type { EndpointRef, ResourceSpec, VaultRef } from "./resource.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
 export const ENTITY_ID_RE: RegExp = /^[A-Za-z0-9_-]{1,64}$/;
@@ -11,8 +12,8 @@ export const SHA256_HEX_RE: RegExp = /^[0-9a-f]{64}$/;
 export const SNAPSHOT_ID_RE: RegExp = /^snap_[0-9]+_[0-9a-f]{8}$/;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-char filter
-const CTRL_RE = /[\x00-\x1f\x7f]/;
-const CRLF_RE = /[\r\n\0]/;
+export const CTRL_RE: RegExp = /[\x00-\x1f\x7f]/;
+export const CRLF_RE: RegExp = /[\r\n\0]/;
 
 export function hasOwn(obj: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -20,6 +21,10 @@ export function hasOwn(obj: object, key: PropertyKey): boolean {
 
 export function cmpLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function pickOneOf<T extends string>(values: readonly T[], raw: string): T | undefined {
+  return values.find((v) => v === raw);
 }
 
 export function isPlainObject(
@@ -35,7 +40,7 @@ export function stripUndefined<T extends object>(obj: T): JcsObject {
   for (const entry of Object.entries(obj)) {
     const key = entry[0];
     const value = entry[1];
-    if (value !== undefined && isJcsValueValue(value)) out[key] = value;
+    if (value !== undefined && isValidJcsValue(value)) out[key] = value;
   }
   return out;
 }
@@ -90,9 +95,9 @@ export function assertSafeRelativePath(rawPath: string): string {
   return clean;
 }
 
-const isVaultRef = (value: string): value is VaultRef => value.startsWith("vault://") && value.length > 8;
+export const isVaultRef = (value: string): value is VaultRef => value.startsWith("vault://") && value.length > 8;
 const assertVaultRef = (value: string): VaultRef => (isVaultRef(value) ? value : failResource(`invalid vaultRef ${JSON.stringify(value)}`));
-const isEndpointRef = (value: string): value is `endpoint://${string}` => value.startsWith("endpoint://") && value.length > 11;
+export const isEndpointRef = (value: string): value is EndpointRef => value.startsWith("endpoint://") && value.length > 11;
 
 function failResource(msg: string): never {
   throw createCapcliError("E_VERIFY_RESOURCE", msg, "caller");
@@ -159,6 +164,7 @@ export function validateResourceSpecCore(resource: ResourceSpec): void {
     assertHeaderName(webhook.signatureHeader, "webhook.signatureHeader");
     if (!WEBHOOK_SCHEMES.includes(webhook.scheme)) failResource(`invalid webhook scheme ${webhook.scheme}`);
     if (!Number.isFinite(webhook.toleranceSeconds) || webhook.toleranceSeconds <= 0) failResource("webhook.toleranceSeconds must be > 0");
+    if (parseSignalTarget(webhook.target).kind !== "cell") failResource("webhook.target must be a cell message");
     if ((webhook.scopeKey !== undefined) === (webhook.scopeKeyFrom !== undefined))
       failResource("webhook requires exactly one of scopeKey or scopeKeyFrom");
     if (webhook.scopeKey !== undefined) {

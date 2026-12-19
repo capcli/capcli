@@ -9,16 +9,17 @@ import {
   writeFileAtomicAdapter,
 } from "@capcli/engine";
 import {
+  ARCHIVE_LIMITS,
   type RegistryJson,
   type StagedBundleArtifact,
   type VaultRef,
   assertBundleSha64,
   assertEntityId,
+  canonicalizeJcs,
   createCapcliError,
+  isVaultRef,
+  parseJcs,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
-
-const WALK_SKIP_DIRS = new Set([".capcli", ".git", "node_modules"]);
 
 const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean => {
   try {
@@ -51,9 +52,9 @@ export function materializeBundleDirAdapter(bundlesDir: string, staged: StagedBu
   mkdirSync(tmpDir, { recursive: true });
   try {
     const enc = new TextEncoder();
-    writeFileAtomicAdapter(join(tmpDir, "registry.json"), enc.encode(canonicalizeJcs(assertStrictJcs(staged.registry))));
+    writeFileAtomicAdapter(join(tmpDir, "registry.json"), enc.encode(canonicalizeJcs(staged.registry)));
     writeFileAtomicAdapter(join(tmpDir, "contracts.d.ts"), enc.encode(staged.contracts_dts));
-    writeFileAtomicAdapter(join(tmpDir, "vault_refs.json"), enc.encode(canonicalizeJcs(assertStrictJcs(staged.vault_refs))));
+    writeFileAtomicAdapter(join(tmpDir, "vault_refs.json"), enc.encode(canonicalizeJcs(staged.vault_refs)));
     for (const [rel, bytes] of Object.entries(staged.cell_js_files)) {
       const dest = join(tmpDir, rel);
       mkdirSync(dirname(dest), { recursive: true });
@@ -84,10 +85,10 @@ export function readStagedBundleDirAdapter(bundlesDir: string, bundleSha: string
   const refsText = readOptionalFileTextAdapter(join(dir, "vault_refs.json"));
   const rawRefs = refsText !== null ? parseJcs(refsText) : [];
   const vaultRefs: VaultRef[] = Array.isArray(rawRefs)
-    ? rawRefs.flatMap((x): VaultRef[] => (typeof x === "string" && x.startsWith("vault://") ? [`vault://${x.slice(8)}`] : []))
+    ? rawRefs.flatMap((x): VaultRef[] => (typeof x === "string" && isVaultRef(x) ? [x] : []))
     : [];
   const files: Record<string, Uint8Array> = {};
-  for (const entry of walkSafeDirAdapter(dir, { skipDirs: WALK_SKIP_DIRS })) {
+  for (const entry of walkSafeDirAdapter(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
     if ((entry.path.startsWith("cells/") && entry.path.endsWith(".js")) || (entry.path.startsWith("views/") && entry.path.endsWith(".sql")))
       files[entry.path] = entry.bytes;
   }

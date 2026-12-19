@@ -1,17 +1,19 @@
-import { parseRegistryJsonCore, readActiveBundle, readActiveState, sha256HexAdapter } from "@capcli/engine";
+import { readActiveRegistryJson, readRuntimeMetaAdapter, sha256HexAdapter } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,
-  type EngineStoreHandle,
   type JcsObject,
   type RegistryJson,
   type RegistryViewEntry,
   TOKEN_CAGE,
+  canonicalizeJcs,
   createCapcliError,
+  isJcsObject,
+  parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import { type FramePayload, type JsonObject, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
+import { parseToken } from "@dyffr/viewsig";
 import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core";
 import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
 import type { CapcliTransportDeps, EmitPreFlightResult, SyncSnapshotPayload } from "./dyffr.types";
@@ -21,15 +23,10 @@ import { toJcsObjectCore } from "./jcs-payload.core";
 import { buildCapsSnapshot } from "./registry-projection.wire";
 import type { VerbCommandOptions, VerbResult } from "./surface.types";
 import { extractRegistryViewEntryCore } from "./sync-cache.core";
-import { buildSyncCryptoProvider, checkEmitIfState, parseSyncToken, runSyncReadCycle } from "./sync-cache.wire";
+import { buildSyncCryptoProvider, checkEmitIfState, runSyncReadCycle } from "./sync-cache.wire";
 import { buildSyncViewOptionsCore, enforceHeadlessBudgetCore, hasRequestedOutFileCore } from "./sync-options.core";
 import { assertJcsObjectCore } from "./sync-options.core";
 import { executeWorkspaceView } from "./views.wire";
-
-function readActiveWireRegistry(store: EngineStoreHandle): RegistryJson | null {
-  const { bundle } = readActiveBundle(store);
-  return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
-}
 
 function resolveEmitFencePayload(
   rawPayload: JcsObject[string] | undefined,
@@ -132,8 +129,8 @@ export async function runQueryCycle(
   scopeKey: string,
   effectiveTty: boolean,
 ): Promise<VerbResult> {
-  const { meta } = readActiveState(deps.store);
-  const registry = readActiveWireRegistry(deps.store);
+  const meta = readRuntimeMetaAdapter(deps.store);
+  const registry = readActiveRegistryJson(deps.store);
   const viewEntry = resolveRegisteredViewEntry(registry, viewId);
   const rawParams = input.args["params"];
   let explicitParams: JsonObject = {};
@@ -224,7 +221,7 @@ export function runTurnsSyncCycle(
     readonly nextCommand: string;
   },
 ): Promise<VerbResult> {
-  const { meta } = readActiveBundle(deps.store);
+  const meta = readRuntimeMetaAdapter(deps.store);
   return runEntitySyncCycle(deps, input, {
     verb: "inspect",
     viewId: "turns",
@@ -253,8 +250,8 @@ export async function checkEmitPreFlight(
   principal: string,
   scopeKey: string,
 ): Promise<EmitPreFlightResult> {
-  const { meta } = readActiveState(deps.store);
-  const registry = readActiveWireRegistry(deps.store);
+  const meta = readRuntimeMetaAdapter(deps.store);
+  const registry = readActiveRegistryJson(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
   const payloadObj = resolveEmitFencePayload(
     input.args["payload"],
@@ -264,7 +261,7 @@ export async function checkEmitPreFlight(
     registry,
     deps.remoteMode === true,
   );
-  const tok = parseSyncToken(input.sync.ifState ?? "");
+  const tok = parseToken(input.sync.ifState ?? "");
   if (tok === null) throw new ViewSigError("INVALID_TOKEN", "--if-state token is not a valid view signature token");
   const scope = tok.scope;
   if (scope === null || scope.length === 0) {

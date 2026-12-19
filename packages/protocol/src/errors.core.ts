@@ -70,6 +70,7 @@ export const DIAGNOSTIC_CODES: readonly DiagnosticCode[] = Object.freeze([
   "E_WORKER_TIMEOUT",
   "E_EGRESS_OVERFLOW",
   "E_SECRET_LEAK",
+  "E_LEASE_RECLAIMED",
   "E_IO_UPSTREAM",
   "E_IO_SSRF",
   "E_IO_RATE_LIMIT",
@@ -113,6 +114,7 @@ export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [Diagnost
   E_WORKER_TIMEOUT: meta("worker", EXIT_CODES.GATE_OR_LEAK),
   E_EGRESS_OVERFLOW: meta("worker", EXIT_CODES.ERROR),
   E_SECRET_LEAK: meta("worker", EXIT_CODES.GATE_OR_LEAK),
+  E_LEASE_RECLAIMED: meta("worker", EXIT_CODES.ERROR),
   E_IO_UPSTREAM: meta("io", EXIT_CODES.ERROR),
   E_IO_SSRF: meta("io", EXIT_CODES.ERROR),
   E_IO_RATE_LIMIT: meta("io", EXIT_CODES.ERROR),
@@ -164,6 +166,12 @@ export function createCapcliError(
 }
 
 export const getDiagnosticExitCode = (code: DiagnosticCode): ExitCode => DIAGNOSTIC_META[code][1];
+
+const DIAGNOSTIC_CODE_MAP: ReadonlyMap<string, DiagnosticCode> = new Map(DIAGNOSTIC_CODES.map((c) => [c, c]));
+
+export const findDiagnosticCode = (raw: string): DiagnosticCode | undefined => DIAGNOSTIC_CODE_MAP.get(raw);
+
+export const isDiagnosticCode = (raw: string): raw is DiagnosticCode => DIAGNOSTIC_CODE_MAP.has(raw);
 
 export const createNoActiveBundleError = (context: string): CapcliDomainError =>
   createCapcliError("E_NEEDS_INPUT", `no active bundle for ${context}; run capcli verify && capcli apply`, "caller");

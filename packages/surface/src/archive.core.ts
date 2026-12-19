@@ -1,6 +1,7 @@
 import { type JcsValue, assertSafeRelativePath, cmpLex, createCapcliError } from "@capcli/protocol";
 
-const BUNDLE_FILE_RE = /^(?:registry\.json|contracts\.d\.ts|cells\/[A-Za-z0-9_-]+\.js|views\/[A-Za-z0-9_-]+\.sql)$/;
+export const BUNDLE_ENTRY_RE: RegExp = /^[A-Za-z0-9_-]+\.(?:js|sql)$/;
+export const BUNDLE_FILE_RE: RegExp = /^(?:registry\.json|contracts\.d\.ts|cells\/[A-Za-z0-9_-]+\.js|views\/[A-Za-z0-9_-]+\.sql)$/;
 
 export function validateBundleExportFilesCore(bundleFiles: Readonly<Record<string, Uint8Array>>): readonly string[] {
   const keys = Object.keys(bundleFiles).sort(cmpLex);

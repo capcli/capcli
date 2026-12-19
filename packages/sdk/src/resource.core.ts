@@ -1,21 +1,15 @@
 import {
-  AUTH_TYPES,
-  DELIVERY_MODES,
-  type EndpointRef,
-  HTTP_METHODS,
   type HttpTransportSpec,
   type JcsValue,
   type OpenApiLockSpec,
   type ResourceOpSpec,
   type ResourceSpec,
   type VaultRef,
-  WEBHOOK_SCHEMES,
   type WebhookSpec,
-  assertSha256Hex,
-  createCapcliError,
-  parseSignalTarget,
+  assertStrictJcs,
+  isVaultRef,
+  validateResourceSpecCore,
 } from "@capcli/protocol";
-import { assertStrictJcsCore } from "./jcs.core.js";
 import type {
   InferOpReq,
   InferOpRes,
@@ -24,7 +18,7 @@ import type {
   ResourceBuilder,
   ResourceOpInput,
 } from "./resource-scenario.types.js";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore } from "./schema.core.js";
+import { assertSafeEntityIdCore, fail, once } from "./schema.core.js";
 
 interface ResourceState {
   readonly http?: HttpTransportSpec;
@@ -34,11 +28,6 @@ interface ResourceState {
   readonly webhookRefs: readonly VaultRef[];
 }
 
-const fail = (msg: string): never => {
-  throw createCapcliError("E_CONTRACT_VIOLATION", msg);
-};
-const once = <T>(curr: T | undefined, label: string, next: T): T => (curr === undefined ? next : fail(`${label} already configured`));
-const isVaultRef = (v: string): v is VaultRef => v.startsWith("vault://") && v.length > 8;
 const isResourceOpInput = (v: object | null): v is ResourceOpInput<JcsValue, JcsValue> =>
   v !== null &&
   Object.hasOwn(v, "method") &&
@@ -46,29 +35,17 @@ const isResourceOpInput = (v: object | null): v is ResourceOpInput<JcsValue, Jcs
   Object.hasOwn(v, "delivery") &&
   Object.hasOwn(v, "req") &&
   Object.hasOwn(v, "res");
-const isEndpointRef = (v: string): v is EndpointRef => v.startsWith("endpoint://") && v.length > 11;
 const assertVaultRef = (v: string): VaultRef => (isVaultRef(v) ? v : fail(`invalid vaultRef ${v}`));
 export const immutablePropCore = (value: object): PropertyDescriptor => ({ value, enumerable: true, writable: false, configurable: false });
 
-const normalizeHttp = (spec: HttpTransportSpec): HttpTransportSpec => {
-  if (!isEndpointRef(spec.baseUrlRef)) return fail(`invalid baseUrlRef ${spec.baseUrlRef}`);
-  if (!AUTH_TYPES.includes(spec.auth.type)) return fail(`invalid auth type ${spec.auth.type}`);
-  return Object.freeze({
+const freezeHttp = (spec: HttpTransportSpec): HttpTransportSpec =>
+  Object.freeze({
     baseUrlRef: spec.baseUrlRef,
     auth: Object.freeze({ type: spec.auth.type, vaultRef: assertVaultRef(spec.auth.vaultRef) }),
-    rateLimit: Object.freeze({
-      callsPerMin: assertPosIntCore(spec.rateLimit.callsPerMin, "callsPerMin"),
-      callsPerMonth: assertPosIntCore(spec.rateLimit.callsPerMonth, "callsPerMonth"),
-    }),
+    rateLimit: Object.freeze({ callsPerMin: spec.rateLimit.callsPerMin, callsPerMonth: spec.rateLimit.callsPerMonth }),
   });
-};
-const normalizeLock = (spec: OpenApiLockSpec): OpenApiLockSpec =>
-  !Array.isArray(spec.ops) || spec.ops.length === 0
-    ? fail("openapiLock ops must be non-empty")
-    : Object.freeze({
-        specSha256: assertSha256Hex(spec.specSha256),
-        ops: Object.freeze([...new Set(spec.ops.map((op) => assertSafeEntityIdCore(op, "openapiLock op")))]),
-      });
+const freezeLock = (spec: OpenApiLockSpec): OpenApiLockSpec =>
+  Object.freeze({ specSha256: spec.specSha256, ops: Object.freeze([...new Set(spec.ops)]) });
 const normalizeOps = <
   const TOps extends { readonly [K in keyof TOps]: ResourceOpInput<NoInfer<InferOpReq<TOps[K]>>, NoInfer<InferOpRes<TOps[K]>>> },
 >(
@@ -80,40 +57,24 @@ const normalizeOps = <
     Object.fromEntries(
       entries.map(([name, rawOp]): readonly [string, ResourceOpSpec] => {
         if (typeof rawOp !== "object" || rawOp === null || !isResourceOpInput(rawOp)) return fail(`invalid operation ${name}`);
-        const op = rawOp;
-        assertSafeEntityIdCore(name, "resource op");
-        if (!HTTP_METHODS.includes(op.method)) return fail(`invalid http method ${op.method} on ${name}`);
-        if (typeof op.path !== "string" || !op.path.startsWith("/") || op.path.includes("\0")) return fail(`invalid path on ${name}`);
-        if (!DELIVERY_MODES.includes(op.delivery)) return fail(`invalid delivery mode ${op.delivery} on ${name}`);
-        if (op.idempotencyHeader !== undefined) assertNonEmptyCore(op.idempotencyHeader, `${name}.idempotencyHeader`);
-        if (!op.req?.node || !op.res?.node) return fail(`missing req/res schema on ${name}`);
+        if (!rawOp.req?.node || !rawOp.res?.node) return fail(`missing req/res schema on ${name}`);
         return [
           name,
           Object.freeze({
-            method: op.method,
-            path: op.path,
-            delivery: op.delivery,
-            req: op.req.node,
-            res: op.res.node,
-            ...(op.idempotencyHeader !== undefined ? { idempotencyHeader: op.idempotencyHeader } : {}),
-            ...(op.simMock !== undefined ? { simMock: assertStrictJcsCore(op.simMock) } : {}),
+            method: rawOp.method,
+            path: rawOp.path,
+            delivery: rawOp.delivery,
+            req: rawOp.req.node,
+            res: rawOp.res.node,
+            ...(rawOp.idempotencyHeader !== undefined ? { idempotencyHeader: rawOp.idempotencyHeader } : {}),
+            ...(rawOp.simMock !== undefined ? { simMock: assertStrictJcs(rawOp.simMock) } : {}),
           }),
         ];
       }),
     ),
   );
 };
-const normalizeWebhook = (spec: WebhookSpec): { readonly webhook: WebhookSpec; readonly refs: readonly VaultRef[] } => {
-  assertNonEmptyCore(spec.signatureHeader, "webhook signatureHeader");
-  if (!WEBHOOK_SCHEMES.includes(spec.scheme)) return fail(`invalid webhook scheme ${spec.scheme}`);
-  if (!Number.isFinite(spec.toleranceSeconds) || spec.toleranceSeconds <= 0) return fail("webhook toleranceSeconds must be > 0");
-  if (parseSignalTarget(spec.target).kind !== "cell") return fail("webhook target must be a cell message");
-  if ((spec.scopeKey !== undefined) === (spec.scopeKeyFrom !== undefined))
-    return fail("webhook requires exactly one of scopeKey or scopeKeyFrom");
-  if (spec.scopeKey !== undefined && assertNonEmptyCore(spec.scopeKey, "webhook scopeKey") === "*")
-    return fail("webhook scopeKey cannot be wildcard");
-  if (spec.scopeKeyFrom !== undefined) assertNonEmptyCore(spec.scopeKeyFrom, "webhook scopeKeyFrom");
-  if (spec.partitionKeyFrom !== undefined) assertNonEmptyCore(spec.partitionKeyFrom, "webhook partitionKeyFrom");
+const freezeWebhook = (spec: WebhookSpec): { readonly webhook: WebhookSpec; readonly refs: readonly VaultRef[] } => {
   const single = typeof spec.vaultRef === "string" ? assertVaultRef(spec.vaultRef) : undefined;
   const refs =
     single !== undefined
@@ -121,17 +82,7 @@ const normalizeWebhook = (spec: WebhookSpec): { readonly webhook: WebhookSpec; r
       : Array.isArray(spec.vaultRef) && spec.vaultRef.length > 0
         ? Object.freeze(spec.vaultRef.map(assertVaultRef))
         : fail("webhook vaultRef must be vault:// string or non-empty array");
-  const payloadMap =
-    spec.payloadMap !== undefined
-      ? Object.freeze(
-          Object.fromEntries(
-            Object.entries(spec.payloadMap).map(([k, v]): readonly [string, string] => [
-              assertNonEmptyCore(k, "payloadMap key"),
-              assertNonEmptyCore(v, "payloadMap value"),
-            ]),
-          ),
-        )
-      : undefined;
+  const payloadMap = spec.payloadMap !== undefined ? Object.freeze({ ...spec.payloadMap }) : undefined;
   const base = {
     signatureHeader: spec.signatureHeader,
     scheme: spec.scheme,
@@ -158,7 +109,7 @@ const buildSpec = (id: string, state: ResourceState): ResourceSpec => {
     if (unlocked !== undefined) return fail(`operation ${id}.${unlocked} not in openapiLock`);
   }
   const vault_refs = Object.freeze([...new Set<VaultRef>([state.http.auth.vaultRef, ...state.webhookRefs])].sort());
-  return Object.freeze({
+  const spec: ResourceSpec = Object.freeze({
     id,
     http: state.http,
     operations: state.operations,
@@ -166,14 +117,14 @@ const buildSpec = (id: string, state: ResourceState): ResourceSpec => {
     ...(state.openapi_lock !== undefined ? { openapi_lock: state.openapi_lock } : {}),
     ...(state.webhook !== undefined ? { webhook: state.webhook } : {}),
   });
+  validateResourceSpecCore(spec);
+  return spec;
 };
 const makeBuilder = <TPhase extends ResourceBuildPhase>(id: string, state: ResourceState): ResourceBuilder<TPhase> =>
   Object.create(null, {
-    http: immutablePropCore((spec: HttpTransportSpec) =>
-      makeBuilder(id, { ...state, http: once(state.http, "http", normalizeHttp(spec)) }),
-    ),
+    http: immutablePropCore((spec: HttpTransportSpec) => makeBuilder(id, { ...state, http: once(state.http, "http", freezeHttp(spec)) })),
     openapiLock: immutablePropCore((spec: OpenApiLockSpec) =>
-      makeBuilder(id, { ...state, openapi_lock: once(state.openapi_lock, "openapiLock", normalizeLock(spec)) }),
+      makeBuilder(id, { ...state, openapi_lock: once(state.openapi_lock, "openapiLock", freezeLock(spec)) }),
     ),
     operations: immutablePropCore(
       <const TOps extends { readonly [K in keyof TOps]: ResourceOpInput<NoInfer<InferOpReq<TOps[K]>>, NoInfer<InferOpRes<TOps[K]>>> }>(
@@ -182,7 +133,7 @@ const makeBuilder = <TPhase extends ResourceBuildPhase>(id: string, state: Resou
     ),
     webhook: immutablePropCore((spec: WebhookSpec) => {
       if (state.webhook !== undefined) return fail("webhook already configured");
-      const next = normalizeWebhook(spec);
+      const next = freezeWebhook(spec);
       return makeBuilder(id, { ...state, webhook: next.webhook, webhookRefs: next.refs });
     }),
     build: immutablePropCore(() => buildSpec(id, state)),

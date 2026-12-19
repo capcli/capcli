@@ -1,15 +1,24 @@
-import { type EngineStoreHandle, type IoExecutionResult, type IoReply, type ReconcileIoInput, createCapcliError } from "@capcli/protocol";
-import { deriveTurnUuid } from "@capcli/sdk";
-import { assertStrictJcs, canonicalizeJcs, parseJcs } from "@capcli/sdk";
+import {
+  DAY_MS,
+  type EngineStoreHandle,
+  type IoExecutionResult,
+  type IoReply,
+  type ReconcileIoInput,
+  canonicalizeJcs,
+  createCapcliError,
+  deriveTurnUuidCore,
+  parseJcs,
+  parseSignalTarget,
+} from "@capcli/protocol";
+import { sha256HexAdapter } from "./crypto.adapter";
 import type { IoOutboxQuotaRecord, IoSettleStatus } from "./driver.types";
-import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
-import type { IoOutboxSqlRow, SqlParams } from "./sqlite-row.core";
+import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
+import type { IoOutboxSqlRow } from "./sqlite-row.core";
 import { decodeIoOutboxRow } from "./sqlite-row.core";
-import { enqueueReplyInTxn, insertJournalInTxn, insertSignalInTxn } from "./sqlite-signals.adapter";
+import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals.adapter";
 import type { IoOutboxRow, SignalRow } from "./store.types";
 
 const IO_LEASE_MS = 60_000;
-const DAY_MS = 86_400_000;
 
 export function stageIoProbeOutboxAdapter(
   store: EngineStoreHandle,
@@ -17,8 +26,8 @@ export function stageIoProbeOutboxAdapter(
   nowMs: number,
 ): { readonly claimed: number; readonly committed: number; readonly failed: number } {
   return inImmediateTxn(store, (db) => {
-    const parsed = parseIoTarget(signal.target);
-    if (parsed === null) throw createOutboxError(`invalid io probe target ${signal.target}`);
+    const parsed = parseSignalTarget(signal.target);
+    if (parsed.kind !== "io") throw createOutboxError(`invalid io probe target ${signal.target}`);
     db.run("UPDATE signals SET status = 'committed', leased_until = NULL WHERE id = ?", [signal.id]);
     db.run(
       "INSERT OR IGNORE INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?)",
@@ -37,7 +46,7 @@ export function stageIoProbeOutboxAdapter(
       ],
     );
     insertJournalInTxn(db, {
-      turn_id: deriveTurnUuid(signal.permit_id, signal.id, signal.attempts),
+      turn_id: deriveTurnUuidCore(signal.permit_id, signal.id, signal.attempts, sha256HexAdapter),
       signal_id: signal.id,
       corr_id: signal.corr_id,
       target: signal.target,
@@ -65,13 +74,6 @@ export function stageIoProbeOutboxAdapter(
   });
 }
 
-const parseIoTarget = (target: string): { readonly resourceId: string; readonly op: string } | null => {
-  const rest = target.slice(3);
-  const dot = rest.indexOf(".");
-  if (dot <= 0) return null;
-  return { resourceId: rest.slice(0, dot), op: rest.slice(dot + 1) };
-};
-
 const createOutboxError = (msg: string): Error => createCapcliError("E_CONTRACT_VIOLATION", msg, "caller");
 
 export function claimPendingIoOutboxIdsAdapter(store: EngineStoreHandle, nowMs: number, limit: number): readonly string[] {
@@ -94,21 +96,11 @@ export function claimPendingIoOutboxIdsAdapter(store: EngineStoreHandle, nowMs: 
   });
 }
 
-const reqPriorityOf = (v: string | undefined): "CONTROL" | "OPS" | "WORK" => {
-  const p = v ?? "WORK";
-  if (p !== "CONTROL" && p !== "OPS" && p !== "WORK") return "WORK";
-  return p;
-};
-
 export function readIoOutboxItemAdapter(store: EngineStoreHandle, outboxId: string, nowMs: number): IoOutboxQuotaRecord {
   return withEngineDb(store, "ro", (db) => {
     const raw = db.query<IoOutboxSqlRow, [string]>("SELECT * FROM io_outbox WHERE id = ? LIMIT 1").get(outboxId);
     if (raw === null) throw createOutboxError(`io_outbox ${outboxId} not found`);
     const row = decodeIoOutboxRow(raw);
-    const count = (sql: string, params: readonly SqlParams[]): number => {
-      const r = db.query<{ cnt: number }, SqlParams[]>(sql).get(...params);
-      return r === null ? 0 : r.cnt;
-    };
     let permitId = row.permit_id;
     if (permitId.length === 0) {
       const sig = db.query<{ permit_id: string }, [string]>("SELECT permit_id FROM signals WHERE id = ? LIMIT 1").get(row.signal_id);
@@ -117,12 +109,12 @@ export function readIoOutboxItemAdapter(store: EngineStoreHandle, outboxId: stri
     return {
       row,
       permitId,
-      minCount: count("SELECT COUNT(*) AS cnt FROM io_outbox WHERE resource_id = ? AND id != ? AND created_at >= ?", [
+      minCount: countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE resource_id = ? AND id != ? AND created_at >= ?", [
         row.resource_id,
         outboxId,
         nowMs - 60_000,
       ]),
-      monthCount: count("SELECT COUNT(*) AS cnt FROM io_outbox WHERE resource_id = ? AND id != ? AND created_at >= ?", [
+      monthCount: countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE resource_id = ? AND id != ? AND created_at >= ?", [
         row.resource_id,
         outboxId,
         nowMs - 30 * DAY_MS,
@@ -221,29 +213,7 @@ export function settleScenarioOutboxItemAdapter(
     if (raw === null) throw createOutboxError(`io_outbox ${outboxId} not found`);
     db.run("UPDATE io_outbox SET status = ?, leased_until = NULL, http_status = NULL, error_code = NULL WHERE id = ?", [status, outboxId]);
     if (reply !== null && raw.reply_to.length > 0) {
-      const src = db
-        .query<{ priority: string; schema_ver: number }, [string]>("SELECT priority, schema_ver FROM signals WHERE id = ? LIMIT 1")
-        .get(raw.signal_id);
-      insertSignalInTxn(db, {
-        id: `settle_${outboxId}`,
-        target: raw.reply_to,
-        target_cell: null,
-        payload_ref: canonicalizeJcs(assertStrictJcs(reply)),
-        permit_id: "",
-        root_id: "",
-        scope_key: raw.scope_key,
-        corr_id: raw.signal_id,
-        causation_id: raw.signal_id,
-        cancel_key: null,
-        deliver_at: nowMs,
-        idempotency_key: `settle:${outboxId}`,
-        priority: reqPriorityOf(src?.priority),
-        schema_ver: src?.schema_ver ?? 1,
-        precondition_json: null,
-        taint: "untrusted",
-        status: "queued",
-        audit_meta_json: null,
-      });
+      enqueueReplyInTxn(db, outboxId, raw.scope_key, raw.reply_to, raw.signal_id, reply, "settle", nowMs);
     }
     bumpWriteSeq(db);
   });

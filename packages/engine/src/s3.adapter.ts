@@ -1,66 +1,14 @@
 import { createCapcliError } from "@capcli/protocol";
 import { hmacSha256BytesAdapter, sha256BytesAdapter, sha256HexAdapter } from "./crypto.adapter";
-import type { S3GetObjectResult } from "./driver.types";
+import type { S3GetObjectResult, S3SigningCreds } from "./driver.types";
 import { nowMsAdapter } from "./runtime.adapter";
+import { signS3RequestCore } from "./s3-sigv4.core";
 
 const S3_TIMEOUT_MS = 30_000;
 const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 const unescXml = (s: string): string => s.replace(/&(amp|lt|gt|quot|apos);/g, (_m, k: string) => XML_ENTITIES[k] ?? "");
 
-export interface S3SigningCreds {
-  readonly accessKeyId: string;
-  readonly secretAccessKey: string;
-  readonly sessionToken?: string | undefined;
-  readonly region: string;
-  readonly amzDate: string;
-}
-
-const enc3986 = (s: string): string => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
-const encS3Path = (pathname: string): string => pathname.split("/").map(enc3986).join("/");
-
-/** Single SigV4 signing point for every S3 call (mirror.wire passes only conditional headers). */
-export function signS3RequestCore(
-  method: string,
-  urlStr: string,
-  headers: Readonly<Record<string, string>>,
-  payloadSha256: string,
-  creds: S3SigningCreds,
-): Readonly<Record<string, string>> {
-  const u = new URL(urlStr);
-  const payloadHash = payloadSha256.length > 0 ? payloadSha256 : sha256HexAdapter("");
-  const lowered: Record<string, string> = {};
-  for (const [k, v] of Object.entries(headers)) lowered[k.toLowerCase()] = v.trim();
-  lowered["host"] = u.host;
-  lowered["x-amz-content-sha256"] = payloadHash;
-  lowered["x-amz-date"] = creds.amzDate;
-  if (creds.sessionToken !== undefined && creds.sessionToken.length > 0) lowered["x-amz-security-token"] = creds.sessionToken;
-  const keys = Object.keys(lowered).sort();
-  const canonicalHeaders = keys.map((k) => `${k}:${(lowered[k] ?? "").replace(/\s+/g, " ")}\n`).join("");
-  const signedHeaders = keys.join(";");
-  const canonicalQuery = [...u.searchParams.entries()]
-    .map(([k, v]) => [enc3986(k), enc3986(v)] as const)
-    .sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[0] < b[0] ? -1 : 1))
-    .map(([k, v]) => `${k}=${v}`)
-    .join("&");
-  const canonicalRequest = [
-    method.toUpperCase(),
-    encS3Path(u.pathname || "/"),
-    canonicalQuery,
-    canonicalHeaders,
-    signedHeaders,
-    payloadHash,
-  ].join("\n");
-  const dateStamp = creds.amzDate.slice(0, 8);
-  const scope = `${dateStamp}/${creds.region}/s3/aws4_request`;
-  const stringToSign = ["AWS4-HMAC-SHA256", creds.amzDate, scope, sha256HexAdapter(canonicalRequest)].join("\n");
-  let kSigning: Uint8Array = new TextEncoder().encode(`AWS4${creds.secretAccessKey}`);
-  for (const part of [dateStamp, creds.region, "s3", "aws4_request"]) kSigning = hmacSha256BytesAdapter(kSigning, part);
-  const signature = [...hmacSha256BytesAdapter(kSigning, stringToSign)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return {
-    ...lowered,
-    authorization: `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
-  };
-}
+const S3_CRYPTO = { sha256Hex: sha256HexAdapter, hmacSha256Bytes: hmacSha256BytesAdapter };
 
 const amzNow = (nowMs: number): string => new Date(nowMs).toISOString().replace(/[:-]|\.\d{3}/g, "");
 const readCreds = (): S3SigningCreds => {
@@ -107,7 +55,7 @@ const signedFetch = (
   body?: Uint8Array,
 ): Promise<Response> => {
   const payloadHash = body !== undefined && body.byteLength > 0 ? sha256BytesAdapter(body) : "";
-  const signed = signS3RequestCore(method, httpUrl, headers, payloadHash, creds);
+  const signed = signS3RequestCore(method, httpUrl, headers, payloadHash, creds, S3_CRYPTO);
   const init: RequestInit = { method, headers: signed, signal: AbortSignal.timeout(S3_TIMEOUT_MS) };
   if (body !== undefined && method !== "GET" && method !== "HEAD") init.body = new Uint8Array(body);
   return fetch(httpUrl, init);

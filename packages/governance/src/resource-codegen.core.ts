@@ -1,4 +1,4 @@
-import { type OpenApiOpLock, assertEntityId, cmpLex, validateResourceSpecCore } from "@capcli/protocol";
+import { type OpenApiOpLock, assertEntityId, cmpLex } from "@capcli/protocol";
 import { assertResourceEntityIdCore } from "./openapi-parse.core";
 
 const renderSchemaDsl = (node: OpenApiOpLock["req"]): string => {
@@ -41,6 +41,3 @@ export function renderResourceModuleTsCore(resourceId: string, specSha256: strin
     });
   return `import { resource, s } from "@capcli/sdk";\n\nexport default resource(${JSON.stringify(resourceId)})\n  .http({ baseUrlRef: ${JSON.stringify(`endpoint://${resourceId}`)}, auth: { type: "bearer", vaultRef: ${JSON.stringify(`vault://${resourceId}/api_key`)} }, rateLimit: { callsPerMin: 60, callsPerMonth: 10000 } })\n  .openapiLock({ specSha256: ${JSON.stringify(specSha256)}, ops: ${JSON.stringify(ops.map((o) => o.op_id).sort(cmpLex))} })\n  .operations({\n${opLines.join("\n")}\n  })\n  .build();\n`;
 }
-
-export const assertGeneratedResourceSpecValidCore = (spec: Parameters<typeof validateResourceSpecCore>[0]): void =>
-  validateResourceSpecCore(spec);

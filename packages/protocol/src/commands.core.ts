@@ -11,6 +11,7 @@ import type {
   DataSubcommand,
   PermitSubcommand,
 } from "./protocol.types.js";
+import { pickOneOf } from "./validators.core.js";
 import type { JcsValue } from "./wire.types.js";
 
 const DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
@@ -177,9 +178,7 @@ export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = Object.freeze([
 ]);
 
 export const isOutputFormat = (value: JcsValue | undefined): value is "compact" | "json" | "human" =>
-  typeof value === "string" && OUTPUT_FORMATS.some((fmt) => fmt === value);
-
-export const resolveSubcommand = <T extends string>(list: readonly T[], raw: string): T | undefined => list.find((s) => s === raw);
+  typeof value === "string" && pickOneOf(OUTPUT_FORMATS, value) !== undefined;
 
 export const resolveCommandSpec = (verb: string | undefined): CliCommandSpec | undefined =>
   CLI_COMMAND_SPECS.find((spec) => spec.verb === verb);

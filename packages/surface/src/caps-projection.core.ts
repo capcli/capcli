@@ -5,8 +5,8 @@ import {
   type PendingApplyRow,
   type RegistryCellEntry,
   type RegistryJson,
+  canonicalizeJcs,
 } from "@capcli/protocol";
-import { canonicalizeJcs } from "@capcli/sdk";
 import { toJcsObjectCore } from "./jcs-payload.core";
 import type {
   CapsCellEntry,

@@ -5,9 +5,9 @@ import {
   TOKEN_CAGE,
   TRANSPORT_HEADERS,
   createCapcliError,
+  isJcsObject,
   isOutputFormat,
 } from "@capcli/protocol";
-import { isJcsObject } from "@capcli/sdk";
 import type { ViewOptions } from "@dyffr/codec";
 import type { TransportCapabilities, TransportInvocationInput } from "@dyffr/contracts";
 import type { SurfaceSyncDbConfig } from "./dyffr.types";

@@ -4,20 +4,20 @@ import {
   type CellRepairResult,
   type EngineStoreHandle,
   type JcsObject,
-  type LiveCellSummary,
   type PendingApplyRow,
   type PendingApplyStatus,
   type PermitGrantResult,
   type PermitSummary,
   type RuntimeMetaRow,
   createCapcliError,
+  isJcsObject,
   parseCellRef,
-  parseTargetPrefix,
+  parseJcs,
 } from "@capcli/protocol";
-import { parseJcs } from "@capcli/sdk";
-import { isJcsObject } from "@capcli/sdk";
 import { sha256HexAdapter } from "./crypto.adapter";
+import { safeParseTargetCellPartsCore } from "./dispatch.core";
 import type { CellStateUpgrade, FullCutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
+import { parseRightsJsonCore } from "./permit.core";
 import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
 import {
   type CellSqlRow,
@@ -28,7 +28,7 @@ import {
   decodePendingApplyRow,
   decodePermitRow,
 } from "./sqlite-row.core";
-import { buildCellIndexDdlCore, buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "./store.core";
+import { buildCellIndexDdlCore } from "./store.core";
 import type { CellRow, PermitRow } from "./store.types";
 
 export function readRuntimeMetaAdapter(store: EngineStoreHandle): RuntimeMetaRow {
@@ -162,8 +162,8 @@ function expireStaleQueuedSignalsInTxn(db: Database): number {
   );
   let expired = 0;
   for (const sig of queued) {
-    const cellId = cellIdOfTarget(sig.target);
-    const liveVer = cellId !== null ? cellVer.get(cellId) : undefined;
+    const { cellType: cellId } = safeParseTargetCellPartsCore(sig.target);
+    const liveVer = cellId.length > 0 ? cellVer.get(cellId) : undefined;
     if (liveVer !== undefined && sig.schema_ver < liveVer) {
       expired += db.run("UPDATE signals SET status = 'expired' WHERE id = ? AND status = 'queued'", [sig.id]).changes;
     }
@@ -175,14 +175,6 @@ interface StaleSignalSqlRow {
   readonly target: string;
   readonly schema_ver: number;
 }
-const cellIdOfTarget = (target: string): string | null => {
-  try {
-    const parsed = parseTargetPrefix(target);
-    return parsed.kind === "cell" ? parsed.cellId : null;
-  } catch {
-    return null;
-  }
-};
 
 function reconcileIndexesInTxn(db: Database, cellIndexes: Readonly<Record<string, readonly (string | readonly string[])[]>>): void {
   for (const cellId of Object.keys(cellIndexes).sort()) {
@@ -380,53 +372,29 @@ export function readCellJsonStateAdapter(
   return isJcsObject(parsed) ? parsed : null;
 }
 
-export function readCellSummaryByTypeAdapter(store: EngineStoreHandle, cellType: string, scopeKey: string): LiveCellSummary {
-  return withEngineDb(store, "ro", (db) => {
-    const statuses = db
-      .query<{ status: string; cnt: number }, [string, string]>(
-        "SELECT status, COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND cell_type = ? AND scope_key = ? GROUP BY status",
-      )
-      .all(cellType, scopeKey);
-    const statusCounts: Record<string, number> = {};
-    let rows = 0;
-    let quarantined = 0;
-    for (const s of statuses) {
-      statusCounts[s.status] = s.cnt;
-      rows += s.cnt;
-      if (s.status === "quarantined") quarantined = s.cnt;
-    }
-    const dlqTargets = db
-      .query<{ t: string; cnt: number }, [string]>(
-        "SELECT target AS t, COUNT(*) AS cnt FROM signals WHERE status = 'dlq' AND scope_key = ? GROUP BY target",
-      )
-      .all(scopeKey);
-    let dlq = 0;
-    for (const t of dlqTargets) {
-      if (cellIdOfTarget(t.t) === cellType) dlq += t.cnt;
-    }
-    return { cell_type: cellType, rows, status_counts: statusCounts, quarantined, dlq };
-  });
-}
+const insertPermitRowInTxn = (db: Database, row: PermitRow): void => {
+  db.run(
+    "INSERT INTO permits (id, root_id, token_hash, principal, taint, scope_key, rights_json, webhook_resource, turn_budget, paused_until, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [
+      row.id,
+      row.root_id,
+      row.token_hash,
+      row.principal,
+      row.taint,
+      row.scope_key,
+      row.rights_json,
+      row.webhook_resource,
+      row.turn_budget,
+      row.paused_until,
+      row.expires_at,
+      row.revoked_at,
+    ],
+  );
+};
 
 export function insertPermitAdapter(store: EngineStoreHandle, row: PermitRow, result: PermitGrantResult): PermitGrantResult {
   inImmediateTxn(store, (db) => {
-    db.run(
-      "INSERT INTO permits (id, root_id, token_hash, principal, taint, scope_key, rights_json, webhook_resource, turn_budget, paused_until, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        row.id,
-        row.root_id,
-        row.token_hash,
-        row.principal,
-        row.taint,
-        row.scope_key,
-        row.rights_json,
-        row.webhook_resource,
-        row.turn_budget,
-        row.paused_until,
-        row.expires_at,
-        row.revoked_at,
-      ],
-    );
+    insertPermitRowInTxn(db, row);
     bumpWriteSeq(db);
   });
   return result;
@@ -451,23 +419,7 @@ export function grantPermitFromGrantorAdapter(
       ]);
       if (res.changes === 0) throw createCapcliError("E_BUDGET_EXHAUSTED", `grantor ${grantorRow.id} budget exhausted`, "caller");
     }
-    db.run(
-      "INSERT INTO permits (id, root_id, token_hash, principal, taint, scope_key, rights_json, webhook_resource, turn_budget, paused_until, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [
-        insert.row.id,
-        insert.row.root_id,
-        insert.row.token_hash,
-        insert.row.principal,
-        insert.row.taint,
-        insert.row.scope_key,
-        insert.row.rights_json,
-        insert.row.webhook_resource,
-        insert.row.turn_budget,
-        insert.row.paused_until,
-        insert.row.expires_at,
-        insert.row.revoked_at,
-      ],
-    );
+    insertPermitRowInTxn(db, insert.row);
     bumpWriteSeq(db);
     return insert.result;
   });
@@ -484,17 +436,13 @@ export function revokePermitAdapter(store: EngineStoreHandle, permitId: string, 
 }
 
 const toPermitSummary = (row: PermitRow): PermitSummary => {
-  const parsed = parseJcs(row.rights_json);
-  if (!Array.isArray(parsed) || !parsed.every((x): x is string => typeof x === "string")) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt permit rights", "engine");
-  }
   return {
     id: row.id,
     root_id: row.root_id,
     principal: row.principal,
     taint: row.taint,
     scope_key: row.scope_key,
-    rights: parsed,
+    rights: parseRightsJsonCore(row.rights_json),
     webhook_resource: row.webhook_resource,
     turn_budget: row.turn_budget,
     paused_until: row.paused_until,
@@ -564,8 +512,4 @@ export function execSqliteDdlAdapter(store: EngineStoreHandle, statements: reado
   withEngineDb(store, "rw", (db) => {
     for (const sql of statements) db.exec(sql);
   });
-}
-
-export function applyCoreSchemaDdlAdapter(store: EngineStoreHandle): void {
-  execSqliteDdlAdapter(store, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]);
 }

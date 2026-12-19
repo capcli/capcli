@@ -1,10 +1,10 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { FROZEN_LIMITS, assertSafeRelativePath, concatBytes, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { readCappedStreamAdapter } from "@capcli/engine";
+import { FROZEN_LIMITS, assertSafeRelativePath, createCapcliError, extractErrCode } from "@capcli/protocol";
 import { writeAtomicBytesAdapter } from "./stdio.adapter";
 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
-const errCodeOf = (err: Error | undefined | null): string | undefined => extractErrCode(err);
 const escapesBase = (base: string, target: string, allowEqual: boolean): boolean => {
   const rel = relative(base, target);
   return (!allowEqual && rel === "") || rel.startsWith("..") || isAbsolute(rel);
@@ -30,7 +30,7 @@ export async function probeUnixSocketAdapter(socketPath: string): Promise<boolea
     socket.end();
     return true;
   } catch (err) {
-    const code = errCodeOf(err instanceof Error ? err : undefined);
+    const code = extractErrCode(err instanceof Error ? err : undefined);
     if (code === "ENOENT" || code === "ECONNREFUSED") return false;
     if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err));
@@ -39,26 +39,26 @@ export async function probeUnixSocketAdapter(socketPath: string): Promise<boolea
   }
 }
 
-export function writeConfinedClientFileAdapter(rawPath: string, bytes: Uint8Array): void {
+export function writeConfinedClientFileAdapter(rawPath: string, bytes: Uint8Array, baseDir: string = process.cwd()): void {
   const clean = assertSafeRelativePath(rawPath);
-  const realCwd = realpathSync(process.cwd());
-  const target = resolve(realCwd, clean);
-  if (escapesBase(realCwd, target, false)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `client output path escapes cwd: ${rawPath}`, "caller");
+  const realBase = realpathSync(baseDir);
+  const target = resolve(realBase, clean);
+  if (escapesBase(realBase, target, false)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `client output path escapes workspace: ${rawPath}`, "caller");
   }
   for (let probe = target; ; ) {
     try {
-      if (escapesBase(realCwd, realpathSync(probe), true)) {
-        throw createCapcliError("E_CONTRACT_VIOLATION", `client output path escapes cwd via symlink: ${rawPath}`, "caller");
+      if (escapesBase(realBase, realpathSync(probe), true)) {
+        throw createCapcliError("E_CONTRACT_VIOLATION", `client output path escapes workspace via symlink: ${rawPath}`, "caller");
       }
       break;
     } catch (err) {
-      if (errCodeOf(err instanceof Error ? err : undefined) !== "ENOENT") throw err;
+      if (extractErrCode(err instanceof Error ? err : undefined) !== "ENOENT") throw err;
       try {
         lstatSync(probe);
         throw createCapcliError("E_CONTRACT_VIOLATION", `dangling symlink at output path: ${rawPath}`, "caller");
       } catch (linkErr) {
-        if (errCodeOf(linkErr instanceof Error ? linkErr : undefined) !== "ENOENT") throw linkErr;
+        if (extractErrCode(linkErr instanceof Error ? linkErr : undefined) !== "ENOENT") throw linkErr;
       }
       const parent = dirname(probe);
       if (parent === probe) break;
@@ -82,20 +82,7 @@ async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string
     throw createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB");
   }
   if (res.body === null) return (await res.text()).trim();
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > FROZEN_LIMITS.MAX_RPC_BYTES) {
-      await reader.cancel();
-      throw createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB");
-    }
-    chunks.push(value);
-  }
-  return new TextDecoder().decode(concatBytes(chunks)).trim();
+  return new TextDecoder().decode(await readCappedStreamAdapter(res.body, FROZEN_LIMITS.MAX_RPC_BYTES, "rpc response")).trim();
 }
 
 export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Promise<string> {

@@ -1,5 +1,6 @@
 import { putBlob } from "@capcli/engine";
 import {
+  ARCHIVE_LIMITS,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type JcsObject,
@@ -7,10 +8,11 @@ import {
   type SourceArchive,
   type SystemBlobConfig,
   createCapcliError,
+  isJcsObject,
   normalizeArchiveEntriesCore,
+  parseJcs,
   parseSystemManifestCore,
 } from "@capcli/protocol";
-import { isJcsObject, parseJcs } from "@capcli/sdk";
 import { mapBlobRefsCore, validateBundleExportFilesCore } from "./archive.core";
 import {
   decodeBase64Adapter,
@@ -22,14 +24,6 @@ import {
   writeBinaryFileAdapter,
   writeBundleFilesAdapter,
 } from "./fs.adapter";
-
-export function encodeBase64(bytes: Uint8Array): string {
-  return encodeBase64BytesAdapter(bytes);
-}
-
-export function decodeBase64(b64: string): Uint8Array {
-  return decodeBase64Adapter(b64);
-}
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
   return normalizeArchiveEntriesCore(walkWorktreeEntriesAdapter(worktreeDir), sliceCell);
@@ -81,8 +75,15 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
   const rawSlice = rawArchive["sliceCell"];
   if (rawSlice !== undefined && rawSlice !== null && typeof rawSlice !== "string")
     throw createCapcliError("E_CONTRACT_VIOLATION", "invalid transport archive sliceCell", "caller");
-  if (rawArchive["entries"].length > 1_024)
-    throw createCapcliError("E_EGRESS_OVERFLOW", "archive exceeds 1024 files", "caller", rawArchive["entries"].length, 1_024);
+  if (rawArchive["entries"].length > ARCHIVE_LIMITS.MAX_FILES) {
+    throw createCapcliError(
+      "E_EGRESS_OVERFLOW",
+      `archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} files`,
+      "caller",
+      rawArchive["entries"].length,
+      ARCHIVE_LIMITS.MAX_FILES,
+    );
+  }
   let totalB64 = 0;
   const entries = rawArchive["entries"].map((e) => {
     if (!isJcsObject(e) || typeof e["path"] !== "string" || typeof e["b64"] !== "string") {

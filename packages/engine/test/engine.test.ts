@@ -2,8 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineStoreHandle, SchemaNode } from "@capcli/protocol";
-import { canonicalizeJcs, deriveTurnUuid } from "@capcli/sdk";
+import { type EngineStoreHandle, type SchemaNode, canonicalizeJcs, deriveTurnUuidCore } from "@capcli/protocol";
+import { sha256HexAdapter } from "../src/crypto.adapter";
 import { createBackupSnapshot } from "../src/data-lifecycle.wire";
 import {
   assertSignalEffectsAllowedCore,
@@ -15,10 +15,9 @@ import {
 } from "../src/dispatch.core";
 import { writeFileAtomicAdapter } from "../src/fs-safe.adapter";
 import { redactSecrets } from "../src/privacy.core";
-import { readCellSummaryByTypeAdapter } from "../src/sqlite-governance.adapter";
 import { readIoOutboxItemAdapter } from "../src/sqlite-outbox.adapter";
 import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter";
-import { readCellSummariesAdapter } from "../src/sqlite-queries.adapter";
+import { readCellSummariesAdapter, readCellSummaryByTypeAdapter } from "../src/sqlite-queries.adapter";
 import type { SqlScalar } from "../src/sqlite-row.core";
 import {
   claimNextSignalsAdapter,
@@ -143,6 +142,7 @@ describe("topic fan-out dispatch", () => {
       null,
       1_000,
       1,
+      sha256HexAdapter,
     );
     expect(plan.cellWrite?.cellType).toBe("subscriber");
     const sendPlan = planTurnCommitCore(
@@ -154,6 +154,7 @@ describe("topic fan-out dispatch", () => {
       null,
       1_000,
       1,
+      sha256HexAdapter,
     );
     expect(sendPlan.childSignals[0]?.idempotency_key).toBe("dedup_1");
   });
@@ -235,7 +236,17 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
   });
   test("un-debited engine fault never refunds budget", () => {
     const store = makeStore("refund");
-    const plan = planTurnFaultCore(syntheticSignal({ id: "sf", status: "leased" }), "E_TXN_TIMEOUT", "engine", "boom", 1_000, 1, 3, false);
+    const plan = planTurnFaultCore(
+      syntheticSignal({ id: "sf", status: "leased" }),
+      "E_TXN_TIMEOUT",
+      "engine",
+      "boom",
+      1_000,
+      1,
+      3,
+      false,
+      sha256HexAdapter,
+    );
     expect(plan.refundBudgetPermitIds).toEqual([]);
     expect(commitTurnFaultPlanAdapter(store, plan).claimed).toBe(0);
     store.close();
@@ -348,10 +359,10 @@ describe("journal secret redaction", () => {
 
 describe("deterministic ids and atomic writer", () => {
   test("deriveTurnUuid is deterministic and input-sensitive", () => {
-    const a1 = deriveTurnUuid("perm_1", "sig_1", 0);
-    const a2 = deriveTurnUuid("perm_1", "sig_1", 0);
-    const b = deriveTurnUuid("perm_1", "sig_2", 0);
-    const c = deriveTurnUuid("perm_1", "sig_1", 1);
+    const a1 = deriveTurnUuidCore("perm_1", "sig_1", 0, sha256HexAdapter);
+    const a2 = deriveTurnUuidCore("perm_1", "sig_1", 0, sha256HexAdapter);
+    const b = deriveTurnUuidCore("perm_1", "sig_2", 0, sha256HexAdapter);
+    const c = deriveTurnUuidCore("perm_1", "sig_1", 1, sha256HexAdapter);
     expect(a1).toBe(a2);
     expect(a1).not.toBe(b);
     expect(a1).not.toBe(c);

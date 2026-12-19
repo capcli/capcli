@@ -13,7 +13,7 @@ import type {
   RuntimeEnv,
   VaultRef,
 } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/sdk";
+import { sha256HexAdapter as sha256Hex } from "./crypto.adapter";
 import { refreshMirrorHeartbeat } from "./mirror.wire";
 import {
   assertActivePermitCore,

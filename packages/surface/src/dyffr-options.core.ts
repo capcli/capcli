@@ -8,21 +8,17 @@ import {
   type RuntimeEnv,
   type ScaffoldTargetKind,
   TAINT_VALUES,
+  canonicalizeJcs,
   coerceCliFlagValue,
   createCapcliError,
+  pickOneOf,
   resolveCommandSpec,
 } from "@capcli/protocol";
-import { canonicalizeJcs } from "@capcli/sdk";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types";
 
 const SPEC_BY_WIRE_KEY = new Map(CLI_FLAG_SPECS.map((spec) => [spec.wireKey, spec]));
 const RESOLUTIONS: readonly ("ok" | "fail")[] = Object.freeze(["ok", "fail"]);
-
-const isMember = <T extends string>(allowed: readonly T[], v: string): v is T => {
-  for (const m of allowed) if (m === v) return true;
-  return false;
-};
 
 const posStrOpt = (val: JcsValue | undefined): string | undefined => {
   if (val === undefined) return undefined;
@@ -50,7 +46,7 @@ function createOptionReader(input: TransportInvocationInput) {
     strIn: <T extends string>(k: string, allowed: readonly T[]): T | undefined => {
       const v = read(k);
       if (typeof v !== "string" || v.length === 0) return undefined;
-      return isMember(allowed, v) ? v : undefined;
+      return pickOneOf(allowed, v);
     },
     bool: (k: string): boolean | undefined => {
       const v = read(k);

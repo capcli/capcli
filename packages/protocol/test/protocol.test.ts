@@ -33,8 +33,8 @@ import {
   parseCellRef,
   parseSignalTarget,
   parseTargetPrefix,
+  pickOneOf,
   resolveCommandSpec,
-  resolveSubcommand,
   stripBearerPrefix,
 } from "../src/index.js";
 
@@ -136,11 +136,11 @@ describe("protocol parsers and auth", () => {
 
 describe("protocol command specs and coercion", () => {
   test("subcommands block prototype keys and flag specs preserve invariants", () => {
-    expect(resolveSubcommand(PERMIT_SUBCOMMANDS, "list")).toBe("list");
-    expect(resolveSubcommand(DATA_SUBCOMMANDS, "blob-get")).toBe("blob-get");
+    expect(pickOneOf(PERMIT_SUBCOMMANDS, "list")).toBe("list");
+    expect(pickOneOf(DATA_SUBCOMMANDS, "blob-get")).toBe("blob-get");
     for (const bad of ["toString", "constructor", "__proto__", "hasOwnProperty"]) {
-      expect(resolveSubcommand(PERMIT_SUBCOMMANDS, bad)).toBeUndefined();
-      expect(resolveSubcommand(DATA_SUBCOMMANDS, bad)).toBeUndefined();
+      expect(pickOneOf(PERMIT_SUBCOMMANDS, bad)).toBeUndefined();
+      expect(pickOneOf(DATA_SUBCOMMANDS, bad)).toBeUndefined();
     }
     expect(findCliFlagSpec("permit", "--budget")).toBeUndefined();
     expect(findCliFlagSpec("permit", "--turn-budget")?.wireKey).toBe("turn_budget");

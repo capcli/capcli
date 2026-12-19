@@ -7,8 +7,7 @@ import type {
   StagedBundleArtifact,
   VaultRef,
 } from "@capcli/protocol";
-import { cmpLex } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
+import { canonicalizeJcs, cmpLex } from "@capcli/protocol";
 
 const PRIM_TS: Readonly<Record<SchemaPrimitiveKind, string>> = { string: "string", int: "number", number: "number", boolean: "boolean" };
 const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
@@ -19,7 +18,7 @@ const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
   json: "JcsValue",
 };
 
-export const jcsStr = (value: JcsValue | object): string => canonicalizeJcs(assertStrictJcs(value));
+export const jcsStr = (value: JcsValue | object): string => canonicalizeJcs(value);
 
 export const sortRecord = <T>(rec: Readonly<Record<string, T>>): Readonly<Record<string, T>> =>
   Object.fromEntries(Object.entries(rec).sort(([a], [b]) => cmpLex(a, b)));

@@ -1,6 +1,14 @@
-import { type MirrorHead, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
-import type { JcsObject } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
+import {
+  type JcsObject,
+  type MirrorHead,
+  assertSafeRelativePath,
+  canonicalizeJcs,
+  createCapcliError,
+  isJcsObject,
+  parseJcs,
+  reqNonEmptyStr,
+  reqNonNegInt,
+} from "@capcli/protocol";
 
 const trimSlash = (prefix: string): string => prefix.replace(/\/+$/, "");
 
@@ -31,19 +39,15 @@ export function assertMirrorIdentityCore(dbInstanceId: string, expectedInstanceI
   }
 }
 
-const reqNonNegInt = (o: JcsObject, k: string): number => {
-  const v = o[k];
-  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || Object.is(v, -0))
+const mirrorField = <T>(fn: (o: JcsObject, k: string) => T, o: JcsObject, k: string): T => {
+  try {
+    return fn(o, k);
+  } catch {
     throw createCapcliError("E_MIRROR_IO", `corrupt mirror head ${k}`, "engine");
-  return v;
-};
-const reqStr = (o: JcsObject, k: string): string => {
-  const v = o[k];
-  if (typeof v !== "string" || v.length === 0) throw createCapcliError("E_MIRROR_IO", `corrupt mirror head ${k}`, "engine");
-  return v;
+  }
 };
 
-export const encodeMirrorHeadCore = (head: MirrorHead): Uint8Array => new TextEncoder().encode(canonicalizeJcs(assertStrictJcs(head)));
+export const encodeMirrorHeadCore = (head: MirrorHead): Uint8Array => new TextEncoder().encode(canonicalizeJcs(head));
 
 export function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
   let parsed: ReturnType<typeof parseJcs>;
@@ -54,11 +58,11 @@ export function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
   }
   if (!isJcsObject(parsed)) throw createCapcliError("E_MIRROR_IO", "mirror head must be object", "engine");
   return {
-    epoch: reqNonNegInt(parsed, "epoch"),
-    holder_id: reqStr(parsed, "holder_id"),
-    gen: reqNonNegInt(parsed, "gen"),
-    wal_bytes: reqNonNegInt(parsed, "wal_bytes"),
-    base_key: reqStr(parsed, "base_key"),
-    heartbeat_ts: reqNonNegInt(parsed, "heartbeat_ts"),
+    epoch: mirrorField(reqNonNegInt, parsed, "epoch"),
+    holder_id: mirrorField(reqNonEmptyStr, parsed, "holder_id"),
+    gen: mirrorField(reqNonNegInt, parsed, "gen"),
+    wal_bytes: mirrorField(reqNonNegInt, parsed, "wal_bytes"),
+    base_key: mirrorField(reqNonEmptyStr, parsed, "base_key"),
+    heartbeat_ts: mirrorField(reqNonNegInt, parsed, "heartbeat_ts"),
   };
 }

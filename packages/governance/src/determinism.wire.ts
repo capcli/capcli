@@ -4,11 +4,11 @@ import {
   type Diagnostic,
   type SystemLimits,
   type VerifyStageResult,
+  canonicalizeJcs,
   createCapcliError,
   resolveCellPartitionKey,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { assertFixtureExpectEffectsCore, toStageDiagnosticCore } from "./verify.core";
 import type { ExtractedBundleArtifacts, StagedCellModuleEntry } from "./verify.types";
 
@@ -48,7 +48,7 @@ async function runFixtureDeterminism(
     } as const;
     const runA = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
     const runB = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
-    if (canonicalizeJcs(assertStrictJcs(runA)) !== canonicalizeJcs(assertStrictJcs(runB))) {
+    if (canonicalizeJcs(runA) !== canonicalizeJcs(runB)) {
       return [createCapcliError("E_VERIFY_DETERMINISM", `non-deterministic fixture ${mod.manifest.id}.${fix.name}`, "cell").diagnostic];
     }
     return assertFixtureExpectEffectsCore(mod.manifest.id, fix, runA);

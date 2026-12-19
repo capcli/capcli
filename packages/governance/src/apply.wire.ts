@@ -32,9 +32,9 @@ import {
   type RuntimeEnv,
   type StagedBundleArtifact,
   type SystemLimits,
+  canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import {
   materializeBundleDirAdapter,
   promotePublicSdkContractsAdapter,
@@ -152,7 +152,7 @@ export async function applyBundleCutover(
     commitCutoverFullAtomic(store, {
       bundle: {
         bundle_sha256: bundle.bundle_sha256,
-        registry_json: canonicalizeJcs(assertStrictJcs(bundle.registry)),
+        registry_json: canonicalizeJcs(bundle.registry),
         contracts_dts: bundle.contracts_dts,
         artifacts_zst: compressBundleCells(bundle.cell_js_files),
       },

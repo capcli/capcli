@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
-import { CLI_FLAG_SPECS, DYFFR_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
+import { CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
 import { isFatalMirrorFailure } from "../src/daemon-loop.wire.js";
 import { classifyErrorInstanceCore, mapTransportFailureCore, mapViewSigCodeCore } from "../src/error-map.core.js";
 import { pickJsonFieldCore } from "../src/jcs-payload.core.js";
@@ -108,7 +108,7 @@ describe("sync-options transport parsing", () => {
 });
 
 describe("skill.md and CLI flags stay aligned", () => {
-  const knownFlags: ReadonlySet<string> = new Set([...CLI_FLAG_SPECS, ...DYFFR_FLAG_SPECS].map((s) => s.cliFlag));
+  const knownFlags: ReadonlySet<string> = new Set(CLI_FLAG_SPECS.map((s) => s.cliFlag));
   test("every --flag documented in SKILL.md exists in the protocol flag specs", () => {
     const md = renderSkillMdCore(null);
     const documented = [...md.matchAll(/--[a-z][a-z0-9-]*/g)].map((m) => m[0]);

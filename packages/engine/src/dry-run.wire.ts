@@ -9,10 +9,10 @@ import {
   type SystemLimits,
   type TurnInputEnvelope,
   createCapcliError,
+  parseJcs,
   parseSignalTarget,
   resolveCellPartitionKey,
 } from "@capcli/protocol";
-import { parseJcs } from "@capcli/sdk";
 import {
   buildAdmissionContextCore,
   buildDryRunTurnContextCore,

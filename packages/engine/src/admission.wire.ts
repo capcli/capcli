@@ -4,10 +4,12 @@ import {
   CapcliDomainError,
   type EngineStoreHandle,
   FROZEN_LIMITS,
+  canonicalizeJcs,
   createCapcliError,
+  deriveTurnUuidCore,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, deriveTurnUuid } from "@capcli/sdk";
+import { sha256HexAdapter } from "./crypto.adapter";
 import {
   assertAdmissionQueueSpaceCore,
   assertAdmissionTurnCeilingCore,
@@ -26,6 +28,7 @@ import { inImmediateTxn } from "./sqlite-pool.adapter";
 import { insertAdmittedSignalInTxn, insertDeniedJournalAdapter, readAdmissionRowsInTxn } from "./sqlite-signals.adapter";
 import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core";
 import { readInstanceConfig } from "./store.wire";
+import { readActiveRegistry } from "./store.wire";
 import { resolveVaultSecretsAdapter } from "./vault.adapter";
 
 function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, auditPayloadJson: string, now: number): AdmissionEmitResult {
@@ -37,6 +40,10 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
   const parsed = parseSignalTarget(input.target);
   const cellType = parsed.kind === "cell" ? parsed.cellId : "";
   const partitionKey = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
+  const preVaultRefs = parsed.kind === "io" ? (readActiveRegistry(store)?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
+  const preVaultLiterals =
+    preVaultRefs.length > 0 ? Object.values(resolveVaultSecretsAdapter(preVaultRefs, deriveStateDirFromDbPathCore(store.dbPath))) : [];
+  const preVaultSet = new Set(preVaultRefs);
   // Reads + checks + insert + write_seq bump all happen in ONE IMMEDIATE txn (TOCTOU-safe).
   return inImmediateTxn(store, (db) => {
     const rawAdm = readAdmissionRowsInTxn(db, cellType, partitionKey, input.scopeKey, input.permitId, input.corrId);
@@ -56,10 +63,12 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
     assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
     evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
     if (adm.vaultRefs.length > 0) {
-      const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
-      assertNoVaultLeakCore(auditPayloadJson, Object.values(resolveVaultSecretsAdapter(adm.vaultRefs, stateDir)));
+      if (adm.vaultRefs.some((r) => !preVaultSet.has(r))) {
+        throw createCapcliError("E_CAS_DRIFT", "active bundle vault refs changed during admission; retry", "engine");
+      }
+      assertNoVaultLeakCore(auditPayloadJson, preVaultLiterals);
     }
-    const idempotencyKey = input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0);
+    const idempotencyKey = input.dedupKey ?? deriveTurnUuidCore(input.permitId, input.signalId, 0, sha256HexAdapter);
     const schemaVer = cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1;
     return insertAdmittedSignalInTxn(
       db,
@@ -74,7 +83,7 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
         idempotencyKey,
         priority: input.priority ?? "WORK",
         schemaVer,
-        preconditionJson: input.precondition !== undefined ? canonicalizeJcs(assertStrictJcs(input.precondition)) : null,
+        preconditionJson: input.precondition !== undefined ? canonicalizeJcs(input.precondition) : null,
         taint: input.taint,
         auditMetaJson: input.auditMetaJson ?? null,
       },
@@ -100,6 +109,7 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
         canonicalizeJcs(auditPayload),
         input.auditMetaJson ?? null,
         now,
+        sha256HexAdapter,
       );
       insertDeniedJournalAdapter(store, denied);
       throw new CapcliDomainError(

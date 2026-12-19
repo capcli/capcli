@@ -18,10 +18,10 @@ import {
   TOKEN_CAGE,
   type VerifyReport,
   assertSafeRelativePath,
+  canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
 } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs } from "@capcli/sdk";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { resolveRequestPermit } from "./auth.wire";
@@ -50,10 +50,6 @@ function acquireVerifySlot(store: object): () => void {
     const now = verifyCounters.get(store) ?? 0;
     if (now > 0) verifyCounters.set(store, now - 1);
   };
-}
-
-export function generateSkillMd(): string {
-  return renderSkillMdCore();
 }
 
 export function verifySurfaceConformance(workspaceDir: string, report: VerifyReport, actualSkillMd?: string): readonly string[] {
@@ -128,7 +124,7 @@ export async function runVerifyVerb(
   if (opts.bundleOut !== undefined && report.staged_bundle !== undefined) {
     const exportFiles = {
       ...report.staged_bundle.cell_js_files,
-      "registry.json": encodeUtf8(canonicalizeJcs(assertStrictJcs(report.staged_bundle.registry))),
+      "registry.json": encodeUtf8(canonicalizeJcs(report.staged_bundle.registry)),
       "contracts.d.ts": encodeUtf8(report.staged_bundle.contracts_dts),
     };
     if (remoteArchive !== undefined) {

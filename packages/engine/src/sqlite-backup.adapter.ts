@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  DAY_MS,
   DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
   type SnapshotBackupResult,
@@ -10,11 +11,9 @@ import {
 } from "@capcli/protocol";
 import { withEngineDb } from "./sqlite-pool.adapter";
 import type { JournalSqlRow } from "./sqlite-row.core";
-import { decodeJournalRow, reqSqlStr } from "./sqlite-row.core";
+import { decodeJournalRow } from "./sqlite-row.core";
 import type { JournalRow } from "./store.types";
 import { unlinkStaleWalSidecarsAdapter } from "./wal-file.adapter";
-
-const DAY_MS = 86_400_000;
 
 export function vacuumBackupAdapter(store: EngineStoreHandle, destDir: string, snapshotId: string): SnapshotBackupResult {
   if (destDir.includes("\0") || destDir.includes("'") || destDir.trim() !== destDir || destDir.length === 0) {
@@ -62,8 +61,12 @@ export function readDbInstanceIdAdapter(dbPath: string): string {
   }
 }
 
-export function readColdJournalRowsAdapter(store: EngineStoreHandle, cutoffTs: number): readonly JournalRow[] {
-  const hotCutoff = cutoffTs - DEFAULT_SYSTEM_LIMITS.max_journal_hot_days * DAY_MS;
+export function readColdJournalRowsAdapter(
+  store: EngineStoreHandle,
+  cutoffTs: number,
+  maxJournalHotDays: number = DEFAULT_SYSTEM_LIMITS.max_journal_hot_days,
+): readonly JournalRow[] {
+  const hotCutoff = cutoffTs - maxJournalHotDays * DAY_MS;
   return withEngineDb(store, "ro", (db) =>
     db
       .query<JournalSqlRow, [number]>("SELECT * FROM journal WHERE ingest_ts < ? ORDER BY seq ASC LIMIT 1000")
@@ -81,8 +84,3 @@ const inDeleteTxn = (store: EngineStoreHandle, seqs: readonly number[]): number 
     const placeholders = seqs.map(() => "?").join(", ");
     return db.run(`DELETE FROM journal WHERE seq IN (${placeholders})`, [...seqs]).changes;
   });
-
-export function assertSnapshotIntegritySqlAdapter(row: { readonly integrity_check: string } | null): string {
-  if (row === null) throw createCapcliError("E_SCHEMA_DRIFT", "missing integrity row", "engine");
-  return reqSqlStr(row.integrity_check);
-}

@@ -1,5 +1,14 @@
-import { type DiagnosticCode, type RegistryViewEntry, type ViewFenceSpec, createCapcliError, stripUndefined } from "@capcli/protocol";
-import { assertStrictJcs, canonicalizeJcs, hmacSha256Hex, isJcsObject, parseJcs, sha256Hex } from "@capcli/sdk";
+import { hmacSha256HexAdapter, sha256HexAdapter } from "@capcli/engine";
+import {
+  type DiagnosticCode,
+  type RegistryViewEntry,
+  type ViewFenceSpec,
+  canonicalizeJcs,
+  createCapcliError,
+  isJcsObject,
+  parseJcs,
+  stripUndefined,
+} from "@capcli/protocol";
 import { type FrameResult, type ViewOptions, bindEntityPolicy, computeScope, createCodec, projectSync } from "@dyffr/codec";
 import {
   type CompiledEntityPolicy,
@@ -65,7 +74,7 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
         meta.scope,
         canonicalizeJcs(stripUndefined(meta)),
         record,
-        canonicalizeJcs(assertStrictJcs(record.entities)),
+        canonicalizeJcs(record.entities),
         config.maxBaselinesPerScope,
       ),
     close: () => raw.close(),
@@ -76,9 +85,9 @@ export function buildSyncCryptoProvider(config: SurfaceSyncDbConfig): CryptoProv
   const masterKey = readEnvVarAdapter("CAPCLI_MASTER_KEY");
   const key =
     masterKey !== undefined && masterKey.length > 0
-      ? sha256Hex(buildMasterHmacInputCore(masterKey))
+      ? sha256HexAdapter(buildMasterHmacInputCore(masterKey))
       : loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
-  return { hmac: (value: string, fieldPath?: string): string => hmacSha256Hex(key, buildHmacMessageCore(value, fieldPath)) };
+  return { hmac: (value: string, fieldPath?: string): string => hmacSha256HexAdapter(key, buildHmacMessageCore(value, fieldPath)) };
 }
 
 function buildSyncScopeMeta(
@@ -387,8 +396,4 @@ export async function checkEmitIfState(
     code,
     message,
   );
-}
-
-export function parseSyncToken(rawToken: string): ParsedToken | null {
-  return parseToken(rawToken);
 }

@@ -1,11 +1,6 @@
-import type { JcsObject, JcsValue, SchemaNode, SchemaPrimitiveKind } from "@capcli/protocol";
+import { type JcsValue, type SchemaNode, type SchemaPrimitiveKind, isPlainObject } from "@capcli/protocol";
 
 const IO_REPLY_KEYS = new Set(["ok", "data", "error_code", "http_status", "io_id"]);
-const isPlain = (v: JcsValue): v is JcsObject => {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const p = Object.getPrototypeOf(v);
-  return p === Object.prototype || p === null;
-};
 const PRIMITIVE_CHECKS: Readonly<Record<SchemaPrimitiveKind, (v: JcsValue) => boolean>> = {
   string: (v) => typeof v === "string",
   int: (v) => typeof v === "number" && Number.isSafeInteger(v) && !Object.is(v, -0),
@@ -28,7 +23,7 @@ const validateAt = (node: SchemaNode, value: JcsValue, path: string): readonly s
     case "array":
       return Array.isArray(value) ? value.flatMap((item, i) => validateAt(node.items, item, `${path}[${i}]`)) : [`${path}: expected array`];
     case "object": {
-      if (!isPlain(value)) return [`${path}: expected object`];
+      if (!isPlainObject(value)) return [`${path}: expected object`];
       if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
       const errs: string[] = [];
       for (const k of node.required) if (!Object.hasOwn(value, k)) errs.push(`${path}.${k}: missing required field`);
@@ -43,7 +38,7 @@ const validateAt = (node: SchemaNode, value: JcsValue, path: string): readonly s
       return errs;
     }
     case "io_reply": {
-      if (!isPlain(value)) return [`${path}: expected io_reply object`];
+      if (!isPlainObject(value)) return [`${path}: expected io_reply object`];
       if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
       const errs: string[] = typeof value["ok"] === "boolean" ? [] : [`${path}.ok: expected boolean`];
       if (value["error_code"] !== undefined && typeof value["error_code"] !== "string") errs.push(`${path}.error_code: expected string`);

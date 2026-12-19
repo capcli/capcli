@@ -23,7 +23,6 @@ const SHUTDOWN_DRAIN_MS = 5_000;
 const EMPTY = new Uint8Array();
 const encoder = new TextEncoder();
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-const errCode = (err: Error | null): string | undefined => (err !== null ? extractErrCode(err) : undefined);
 
 const createRpcGate = (max: number) => {
   let active = 0;
@@ -160,7 +159,7 @@ async function assertSocketUnbound(rawPath: string): Promise<void> {
   try {
     if (!lstatSync(rawPath).isSocket()) throw createCapcliError("E_IO_UPSTREAM", `refusing non-socket rpc path: ${rawPath}`, "engine");
   } catch (err) {
-    if (errCode(err instanceof Error ? err : null) === "ENOENT") return;
+    if (extractErrCode(err instanceof Error ? err : null) === "ENOENT") return;
     throw err;
   }
   try {
@@ -168,13 +167,13 @@ async function assertSocketUnbound(rawPath: string): Promise<void> {
     sock.end();
     throw createCapcliError("E_IO_UPSTREAM", `rpc socket already bound by live daemon: ${rawPath}`);
   } catch (err) {
-    const c = errCode(err instanceof Error ? err : null);
+    const c = extractErrCode(err instanceof Error ? err : null);
     if (c !== "ECONNREFUSED" && c !== "ENOENT") throw err;
   }
   try {
     unlinkSync(rawPath);
   } catch (err) {
-    if (errCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+    if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
   }
 }
 

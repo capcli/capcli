@@ -1,17 +1,18 @@
 import {
-  DIAGNOSTIC_CODES,
   type JcsObject,
   type JcsValue,
   type SourceArchive,
+  canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
+  findDiagnosticCode,
   getDiagnosticExitCode,
+  parseJcs,
 } from "@capcli/protocol";
-import { canonicalizeJcs, parseJcs } from "@capcli/sdk";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { decodeTransportArchive } from "./archive.wire";
 import { mapTransportFailureCore, toRpcErrorLine } from "./error-map.core";
-import { buildWireTransportEnvelopeCore, decodeTransportResultCore, encodeTransportResultCore } from "./rpc-codec.core";
+import { encodeTransportResultCore } from "./rpc-codec.core";
 import { startRpcHttpServerAdapter, startRpcSocketServerAdapter } from "./rpc-server.adapter";
 import { newTraceIdAdapter } from "./runtime.adapter";
 import type { CaughtFailure } from "./surface.types";
@@ -25,7 +26,7 @@ export interface RpcRemoteResult {
 }
 
 const formatRpcLineError = (msg: string, code?: string): string => {
-  const diagCode = code !== undefined ? DIAGNOSTIC_CODES.find((c) => c === code) : undefined;
+  const diagCode = code !== undefined ? findDiagnosticCode(code) : undefined;
   const failure: CaughtFailure =
     diagCode === undefined
       ? { kind: "other", message: msg }
@@ -35,23 +36,6 @@ const formatRpcLineError = (msg: string, code?: string): string => {
 
 export function resolveDaemonBindSocket(stateDir: string, rpcAddr?: string): string {
   return rpcAddr ?? `${stateDir}/public/capcli.sock`;
-}
-
-export function buildWireTransportEnvelope(
-  input: TransportInvocationInput,
-  args: Record<string, JcsValue>,
-  permitToken: string | undefined,
-  sessionFromEnv: string | undefined,
-  wireArchive: JcsObject,
-): JcsObject {
-  return buildWireTransportEnvelopeCore(input, args, permitToken, sessionFromEnv, wireArchive);
-}
-
-export function decodeTransportResult(raw: string): {
-  readonly result: TransportInvocationResult;
-  readonly clientFiles: Readonly<Record<string, string>>;
-} {
-  return decodeTransportResultCore(raw);
 }
 
 export function createDaemonRpcLineHandler(

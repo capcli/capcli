@@ -8,7 +8,6 @@ import {
 } from "@capcli/engine";
 import type {
   Diagnostic,
-  DiagnosticCode,
   EngineStoreHandle,
   RegistryJson,
   RegistryViewEntry,
@@ -17,7 +16,7 @@ import type {
   VerifyOptions,
   VerifyStageResult,
 } from "@capcli/protocol";
-import { DIAGNOSTIC_CODES, createDiagnostic } from "@capcli/protocol";
+import { createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core";
 import { checkCellAstPurityCore } from "./ast-purity.core";
 import { inferCellRightsCore } from "./ast-rights.core";
@@ -32,8 +31,6 @@ import { runTypecheckFilesCore } from "./ts-typecheck.core";
 import { collectPendingUpcasts } from "./upcast.wire";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore, toStageDiagnosticCore } from "./verify.core";
 import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts, StagedSourceTexts } from "./verify.types";
-
-const isDiagnosticCode = (s: string): s is DiagnosticCode => DIAGNOSTIC_CODES.some((c) => c === s);
 
 export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions): VerifyStageResult {
   const start = nowMsAdapter();
@@ -163,7 +160,7 @@ async function runBundleScenarios(
     .filter((o) => !o.ok)
     .map((o) => {
       const label = o.id.split("/").pop() ?? o.id;
-      return createDiagnostic(isDiagnosticCode(o.code) ? o.code : "E_VERIFY_SCENARIO", `scenario ${label}: ${o.message}`, "cell");
+      return createDiagnostic(findDiagnosticCode(o.code) ?? "E_VERIFY_SCENARIO", `scenario ${label}: ${o.message}`, "cell");
     });
 }
 
