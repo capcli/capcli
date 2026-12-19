@@ -1,40 +1,71 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { FROZEN_LIMITS, UnimplementedError, assertSafeRelativePath, concatBytes, createCapcliError } from "@capcli/protocol";
+import { FROZEN_LIMITS, assertSafeRelativePath, concatBytes, createCapcliError } from "@capcli/protocol";
+import { writeAtomicBytesAdapter } from "./stdio.adapter";
 
-export function invokeSshRpcAdapter(_endpoint: string, _lineJson: string): Promise<string> {
-  throw new UnimplementedError("rpc.sshTransport");
-}
+const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
+const errCodeOf = (err: unknown): unknown => (err instanceof Error && "code" in err ? err.code : undefined);
+const escapesBase = (base: string, target: string, allowEqual: boolean): boolean => {
+  const rel = relative(base, target);
+  return (!allowEqual && rel === "") || rel.startsWith("..") || isAbsolute(rel);
+};
 
 export async function probeUnixSocketAdapter(socketPath: string): Promise<boolean> {
   const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const socket = await Bun.connect({
-      unix: rawPath,
-      socket: {
-        data: () => undefined,
-        error: () => undefined,
-      },
-    });
+    const connect = Bun.connect({ unix: rawPath, socket: { data: () => undefined, error: () => undefined } });
+    const socket = await Promise.race([
+      connect,
+      new Promise<never>((_, rej) => {
+        timer = setTimeout(() => {
+          void connect.then(
+            (s) => s.terminate(),
+            () => undefined,
+          );
+          rej(createCapcliError("E_IO_UPSTREAM", `rpc probe timed out: ${rawPath}`));
+        }, PROBE_TIMEOUT_MS);
+      }),
+    ]);
     socket.end();
     return true;
   } catch (err) {
-    const code = err instanceof Error && "code" in err ? err.code : undefined;
+    const code = errCodeOf(err);
     if (code === "ENOENT" || code === "ECONNREFUSED") return false;
+    if (err instanceof Error && err.name === "CapcliDomainError") throw err;
     throw createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err));
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
 export function writeConfinedClientFileAdapter(rawPath: string, bytes: Uint8Array): void {
   const clean = assertSafeRelativePath(rawPath);
-  const cwd = process.cwd();
-  const target = resolve(cwd, clean);
-  const rel = relative(cwd, target);
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+  const realCwd = realpathSync(process.cwd());
+  const target = resolve(realCwd, clean);
+  if (escapesBase(realCwd, target, false)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `client output path escapes cwd: ${rawPath}`, "caller");
   }
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, bytes);
+  for (let probe = target; ; ) {
+    try {
+      if (escapesBase(realCwd, realpathSync(probe), true)) {
+        throw createCapcliError("E_CONTRACT_VIOLATION", `client output path escapes cwd via symlink: ${rawPath}`, "caller");
+      }
+      break;
+    } catch (err) {
+      if (errCodeOf(err) !== "ENOENT") throw err;
+      try {
+        lstatSync(probe);
+        throw createCapcliError("E_CONTRACT_VIOLATION", `dangling symlink at output path: ${rawPath}`, "caller");
+      } catch (linkErr) {
+        if (errCodeOf(linkErr) !== "ENOENT") throw linkErr;
+      }
+      const parent = dirname(probe);
+      if (parent === probe) break;
+      probe = parent;
+    }
+  }
+  writeAtomicBytesAdapter(target, bytes);
 }
 
 async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string> {
@@ -42,6 +73,7 @@ async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string
     method: "POST",
     headers: { "content-type": "application/json" },
     body: lineJson,
+    redirect: "error",
     signal: AbortSignal.timeout(FROZEN_LIMITS.RPC_TIMEOUT_MS),
   });
   if (!res.ok) throw createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} returned HTTP ${res.status}`);
@@ -75,23 +107,37 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
     let total = 0;
     let pendingWrite = new Uint8Array();
     let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let activeSock: { readonly terminate: () => void } | undefined;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      activeSock?.terminate();
+      reject(createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} timed out`));
+    }, FROZEN_LIMITS.RPC_TIMEOUT_MS);
+    const settle = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const flushWrite = (sock: { readonly write: (data: Uint8Array) => number }): void => {
       if (pendingWrite.byteLength === 0) return;
-      const written = sock.write(pendingWrite);
-      pendingWrite = written >= pendingWrite.byteLength ? new Uint8Array() : pendingWrite.subarray(written);
+      try {
+        const written = sock.write(pendingWrite);
+        pendingWrite = written >= pendingWrite.byteLength ? new Uint8Array() : pendingWrite.subarray(written);
+      } catch (err) {
+        settle(() => reject(createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err))));
+      }
     };
     void Bun.connect({
       unix: socketPath,
       socket: {
         open(sock) {
-          timer = setTimeout(() => {
-            if (!settled) {
-              settled = true;
-              sock.terminate();
-              reject(createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} timed out`));
-            }
-          }, FROZEN_LIMITS.RPC_TIMEOUT_MS);
+          if (settled) {
+            sock.terminate();
+            return;
+          }
+          activeSock = sock;
           pendingWrite = new TextEncoder().encode(`${lineJson}\n`);
           flushWrite(sock);
         },
@@ -101,42 +147,31 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
         data(sock, chunk) {
           total += chunk.byteLength;
           if (total > FROZEN_LIMITS.MAX_RPC_BYTES) {
-            settled = true;
-            if (timer !== undefined) clearTimeout(timer);
             sock.terminate();
-            reject(createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB"));
+            settle(() => reject(createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB")));
             return;
           }
           text += decoder.decode(chunk, { stream: true });
-          if (chunk.indexOf(0x0a) !== -1 && !settled) {
-            settled = true;
-            if (timer !== undefined) clearTimeout(timer);
+          const nl = text.indexOf("\n");
+          if (nl !== -1) {
             sock.end();
-            resolve((text + decoder.decode()).trim());
+            settle(() => resolve(text.slice(0, nl).trim()));
           }
         },
         error(_sock, err) {
-          if (timer !== undefined) clearTimeout(timer);
-          if (!settled) {
-            settled = true;
-            reject(createCapcliError("E_IO_UPSTREAM", err.message));
-          }
+          settle(() => reject(createCapcliError("E_IO_UPSTREAM", err.message)));
         },
         close() {
-          if (timer !== undefined) clearTimeout(timer);
-          if (settled) return;
-          settled = true;
           const body = (text + decoder.decode()).trim();
-          if (body.length === 0) reject(createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} closed with empty response`));
-          else resolve(body);
+          settle(() =>
+            body.length === 0
+              ? reject(createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} closed with empty response`))
+              : resolve(body),
+          );
         },
       },
     }).catch((err: unknown) => {
-      if (timer !== undefined) clearTimeout(timer);
-      if (!settled) {
-        settled = true;
-        reject(createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err)));
-      }
+      settle(() => reject(createCapcliError("E_IO_UPSTREAM", err instanceof Error ? err.message : String(err))));
     });
   });
 }

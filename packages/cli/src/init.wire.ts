@@ -1,7 +1,17 @@
-import { grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore, readJournalByCorr, synthesizePii } from "@capcli/engine";
+import {
+  authenticatePermit,
+  grantPermit,
+  initMirrorSeed,
+  initRuntimeMeta,
+  narrowScopeKey,
+  openEngineStore,
+  readActiveRegistry,
+  readJournalByCorrScoped,
+  synthesizePii,
+} from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
-import { UnimplementedError, createCapcliError } from "@capcli/protocol";
-import { isJcsObject } from "@capcli/sdk";
+import { createCapcliError } from "@capcli/protocol";
+import { isJcsObject, parseJcs } from "@capcli/sdk";
 import {
   type SurfaceContext,
   type VerbCommandOptions,
@@ -24,6 +34,7 @@ import {
   renderWorkspaceManifestCore,
   renderWorktreeTsconfigCore,
 } from "./scaffold.core";
+import { isPathInsideDirAdapter, removePathAdapter, writeSecretFileAdapter } from "./stdio.adapter";
 
 const STARTER_CONTRACTS_DTS =
   "export interface CellMessages {}\nexport interface TopicMessages {}\nexport interface IoOperations {}\nexport interface Views {}\n";
@@ -36,8 +47,13 @@ async function runInitResourceVerb(
 ): Promise<VerbResult> {
   const safeId = assertSafeId(resourceId, "resource_id");
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
+  if (!options.fetchRemote && !fileExists(openapi)) {
+    throw createCapcliError("E_NEEDS_INPUT", `openapi spec file not found: ${openapi}`);
+  }
+  if (!options.fetchRemote && !isPathInsideDirAdapter(openapi, workspaceDir)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `openapi spec path escapes workspace: ${openapi}`, "caller");
+  }
   const rawLocal = options.fetchRemote ? null : readOptionalTextFile(openapi);
-  if (rawLocal === null && !options.fetchRemote) throw createCapcliError("E_NEEDS_INPUT", `openapi spec file not found: ${openapi}`);
   const synced = rawLocal !== null ? syncOpenApiResource(input, rawLocal) : await fetchAndSyncOpenApiResource(input);
   writeTextFile(`${workspaceDir}/resources/${synced.resource_id}.ts`, synced.generated_ts);
   return {
@@ -52,10 +68,19 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
   if (fromCorr.length === 0) throw createCapcliError("E_NEEDS_INPUT", "missing --from-corr value");
   const store = openEngineStore(ctx.storePath);
   try {
-    const rows = readJournalByCorr(store, fromCorr);
+    const auth = authenticatePermit(store, {
+      bearerToken: options.permit ?? ctx.permitToken,
+      peerUid: ctx.peerUid,
+      hostUid: ctx.hostUid,
+    });
+    const rows = readJournalByCorrScoped(store, fromCorr, narrowScopeKey(auth.scope_key, options.scopeKey));
     const first = rows[0];
     if (first === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `no journal rows for corr_id ${fromCorr}`);
-    const scrubbed = synthesizePii({ target: first.target, input: first.input_json, effects: first.effects_json }, null, fromCorr);
+    const scrubbed = synthesizePii(
+      { target: first.target, input: parseJcs(first.input_json), effects: parseJcs(first.effects_json) },
+      null,
+      fromCorr,
+    );
     const kind = options.toKind ?? "fixture";
     const code = renderScaffoldFromCorrCore(scrubbed, kind, fromCorr);
     return { verb: "init", stateModified: false, data: { corr_id: fromCorr, kind, code }, nextCommand: "capcli verify --fast" };
@@ -80,55 +105,81 @@ async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOpt
   if (fileExists(ctx.storePath) || fileExists(`${workspaceDir}/.capcli-root`)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", "workspace already initialized; run capcli init --refresh-surface", "caller");
   }
+  const env = options.env ?? "dev";
   const instanceId = newTraceId();
   const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
-  const instanceConfigJson = renderInstanceConfigCore(options.env ?? "dev");
-  const store = openEngineStore(ctx.storePath);
+  const instanceConfigJson = renderInstanceConfigCore(env);
+  const createdPaths: string[] = [];
+  const track = (path: string): string => {
+    if (!fileExists(path)) createdPaths.push(path);
+    return path;
+  };
+  let store: ReturnType<typeof openEngineStore> | undefined;
   try {
-    initRuntimeMeta(store, instanceId, instanceConfigJson);
-    if (mirrorUri !== undefined) await initMirrorSeed({ uri: mirrorUri }, store.dbPath, instanceId);
-    const granted = grantPermit(store, {
-      root_id: "root",
-      principal: "human",
-      taint: "clean",
-      scope_key: "*",
-      rights: ["*"],
-      turn_budget: 1_000_000,
-    });
-    const agentGranted = grantPermit(store, {
-      root_id: granted.permit_id,
-      principal: "agent",
-      taint: "clean",
-      scope_key: "*",
-      rights: ["view:*"],
-      turn_budget: 1_000,
-    });
-    writeTextFile(`${stateDir}/private/instance.json`, instanceConfigJson);
-    writeTextFile(`${stateDir}/private/keys/root.key`, granted.token);
-    writeTextFile(`${stateDir}/private/keys/agent.key`, agentGranted.token);
-    materializeEmbeddedSdk(`${stateDir}/public`);
-    writeTextFile(`${stateDir}/public/sdk/contracts.d.ts`, STARTER_CONTRACTS_DTS);
-    if (stateDir !== `${workspaceDir}/.capcli`) {
-      materializeEmbeddedSdk(`${workspaceDir}/.capcli/worktree`);
-      writeTextFile(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+    if (!fileExists(stateDir)) track(stateDir);
+    else {
+      track(`${stateDir}/private`);
+      track(`${stateDir}/public`);
     }
-    writeTextFile(`${workspaceDir}/system.manifest`, renderWorkspaceManifestCore(instanceId, mirrorUri));
-    writeTextFile(`${workspaceDir}/tsconfig.json`, renderWorktreeTsconfigCore());
-    writeTextFile(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
-    if (options.seed) {
-      writeTextFile(`${workspaceDir}/cells/starter.ts`, renderScaffoldTargetCore("cell", "starter"));
-      writeTextFile(`${workspaceDir}/views/starter.sql`, renderScaffoldTargetCore("view", "starter"));
-      writeTextFile(`${workspaceDir}/scenarios/starter.ts`, renderScaffoldTargetCore("scenario", "starter"));
+    store = openEngineStore(ctx.storePath);
+    try {
+      initRuntimeMeta(store, instanceId, instanceConfigJson);
+      if (mirrorUri !== undefined) await initMirrorSeed({ uri: mirrorUri }, store.dbPath, instanceId);
+      const granted = grantPermit(store, {
+        root_id: "root",
+        principal: "human",
+        taint: "clean",
+        scope_key: "*",
+        rights: ["*"],
+        turn_budget: 1_000_000,
+      });
+      const agentGranted =
+        env !== "prod" || options.scopeKey !== undefined
+          ? grantPermit(store, {
+              root_id: granted.permit_id,
+              principal: "agent",
+              taint: "clean",
+              scope_key: options.scopeKey ?? "*",
+              rights: ["view:*"],
+              turn_budget: 1_000,
+            })
+          : null;
+      writeSecretFileAdapter(`${stateDir}/private/instance.json`, instanceConfigJson);
+      writeSecretFileAdapter(`${stateDir}/private/keys/root.key`, granted.token);
+      if (agentGranted !== null) writeSecretFileAdapter(`${stateDir}/private/keys/agent.key`, agentGranted.token);
+      materializeEmbeddedSdk(`${stateDir}/public`);
+      writeTextFile(`${stateDir}/public/sdk/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+      if (stateDir !== `${workspaceDir}/.capcli`) {
+        track(`${workspaceDir}/.capcli/worktree`);
+        materializeEmbeddedSdk(`${workspaceDir}/.capcli/worktree`);
+        writeTextFile(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+      }
+      writeTextFile(track(`${workspaceDir}/system.manifest`), renderWorkspaceManifestCore());
+      writeTextFile(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfigCore());
+      writeTextFile(track(`${workspaceDir}/SKILL.md`), generateSkillMd(null));
+      if (options.seed) {
+        writeTextFile(track(`${workspaceDir}/cells/starter.ts`), renderScaffoldTargetCore("cell", "starter"));
+        writeTextFile(track(`${workspaceDir}/views/starter.sql`), renderScaffoldTargetCore("view", "starter"));
+        writeTextFile(track(`${workspaceDir}/scenarios/starter.ts`), renderScaffoldTargetCore("scenario", "starter"));
+      }
+      writeTextFile(track(`${workspaceDir}/.capcli-root`), renderRootConfigCore(instanceId, mirrorUri, options.rpcAddr));
+      return {
+        verb: "init",
+        stateModified: true,
+        data: {
+          initialized: true,
+          instance_id: instanceId,
+          root_permit_id: granted.permit_id,
+          root_key_path: `${stateDir}/private/keys/root.key`,
+        },
+        nextCommand: "capcli status",
+      };
+    } finally {
+      store?.close();
     }
-    writeTextFile(`${workspaceDir}/.capcli-root`, renderRootConfigCore(instanceId, mirrorUri, options.rpcAddr));
-    return {
-      verb: "init",
-      stateModified: true,
-      data: { initialized: true, instance_id: instanceId, root_permit_id: granted.permit_id, token: granted.token },
-      nextCommand: "capcli status",
-    };
-  } finally {
-    store.close();
+  } catch (err) {
+    for (const p of createdPaths.reverse()) removePathAdapter(p);
+    throw err;
   }
 }
 
@@ -140,10 +191,20 @@ function initScaffoldKind(positional: readonly string[], opts: VerbCommandOption
   return opts.toKind === "scenario" ? "scenario" : "cell";
 }
 
-function runInitSurfaceRefreshVerb(workspaceDir: string): VerbResult {
+function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
+  const { workspaceDir, storePath } = ctx;
+  let registry = null;
+  if (fileExists(storePath)) {
+    const store = openEngineStore(storePath);
+    try {
+      registry = readActiveRegistry(store);
+    } finally {
+      store.close();
+    }
+  }
   const tsconfig = renderWorktreeTsconfigCore();
   writeTextFile(`${workspaceDir}/tsconfig.json`, tsconfig);
-  writeTextFile(`${workspaceDir}/SKILL.md`, generateSkillMd(null));
+  writeTextFile(`${workspaceDir}/SKILL.md`, generateSkillMd(registry));
   return {
     verb: "init",
     stateModified: true,
@@ -167,10 +228,10 @@ async function routeInitSubVerb(
     const resourceName = positional[0] === "resource" ? (positional[1] ?? "api") : (positional[0] ?? "api");
     return runInitResourceVerb(workspaceDir, resourceName, options.openapi, options);
   }
-  if (options.inferFromProbe !== undefined) throw new UnimplementedError(`init.inferFromProbe(${options.inferFromProbe})`);
+  if (options.inferFromProbe !== undefined) throw createCapcliError("E_BANNED_FLAG", "--infer-from-probe is not supported", "caller");
   if (options.fromCorr !== undefined) return runInitFromCorrVerb(ctx, options.fromCorr, options);
   if (positional[0] === "worktree" || options.sliceCell !== undefined) return runInitWorktreeVerb(ctx, options.sliceCell ?? "");
-  if (options.refreshSurface) return runInitSurfaceRefreshVerb(workspaceDir);
+  if (options.refreshSurface) return runInitSurfaceRefreshVerb(ctx);
   return undefined;
 }
 

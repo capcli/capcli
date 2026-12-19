@@ -14,17 +14,24 @@ import type {
   VerifyPresentation,
 } from "@capcli/surface";
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matches the ANSI escape control char by design
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+const GRAPHEME_SEG = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const stripAnsi = (text: string): string => text.replace(ANSI_RE, "");
+const graphemes = (text: string): readonly string[] => [...GRAPHEME_SEG.segment(stripAnsi(text))].map((s) => s.segment);
+
 function truncateToWidth(text: string, maxCols: number, measureWidth: (text: string) => number): string {
-  if (measureWidth(text) <= maxCols) return text;
-  const cps = Array.from(text);
+  const clean = stripAnsi(text);
+  if (measureWidth(clean) <= maxCols) return text;
+  const units = graphemes(clean);
   let lo = 0;
-  let hi = cps.length;
+  let hi = units.length;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (measureWidth(`${cps.slice(0, mid).join("")}...`) <= maxCols) lo = mid;
+    if (measureWidth(`${units.slice(0, mid).join("")}...`) <= maxCols) lo = mid;
     else hi = mid - 1;
   }
-  return `${cps.slice(0, lo).join("")}...`;
+  return `${units.slice(0, lo).join("")}...`;
 }
 
 function formatTreeLines(items: readonly string[], w: (s: string) => number): readonly string[] {
@@ -33,10 +40,11 @@ function formatTreeLines(items: readonly string[], w: (s: string) => number): re
 
 function formatEntriesTree(data: JcsObject, isTty: boolean, measureWidth: (text: string) => number): string {
   const entries = Object.entries(data);
-  if (!isTty) return entries.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(" ");
+  const val = (v: JcsObject[string], budget: number): string => truncateToWidth(JSON.stringify(v), budget, measureWidth);
+  if (!isTty) return entries.map(([k, v]) => `${k}=${val(v, FROZEN_LIMITS.TTY_LINE_WIDTH)}`).join(" ");
   const maxKey = entries.reduce((acc, [k]) => Math.max(acc, measureWidth(k)), 0);
   return formatTreeLines(
-    entries.map(([k, v]) => `${k}${" ".repeat(Math.max(1, maxKey - measureWidth(k) + 2))}${JSON.stringify(v)}`),
+    entries.map(([k, v]) => `${k}${" ".repeat(Math.max(1, maxKey - measureWidth(k) + 2))}${val(v, FROZEN_LIMITS.TTY_LINE_WIDTH)}`),
     measureWidth,
   ).join("\n");
 }
@@ -188,31 +196,25 @@ export function formatVerifyCore(v: VerifyPresentation, w: (s: string) => number
   return out.join("\n");
 }
 
-function formatPresentationCore(p: SurfacePresentation, w: (s: string) => number, nextCommand: string): string {
-  switch (p.kind) {
-    case "caps":
-      return formatCapsResultCore(p.value, w, nextCommand);
-    case "drift":
-      return formatDriftCore(p.value, w, nextCommand);
-    case "inspect_cell":
-      return formatInspectCellCore(p.value, w, nextCommand);
-    case "inspect_turn":
-      return formatInspectTurnCore(p.value, w, nextCommand);
-    case "inspect_session":
-      return formatInspectSessionCore(p.value, w, nextCommand);
-    case "inspect_corr":
-      return formatInspectCorrCore(p.value, w, nextCommand);
-    case "inspect_resource":
-      return formatInspectResourceCore(p.value, w, nextCommand);
-    case "dry_run":
-      return formatDryRunCore(p.value, w, nextCommand);
-    case "verify":
-      return formatVerifyCore(p.value, w, nextCommand);
-  }
-}
+const PRESENTATION_FORMATTERS: {
+  readonly [K in SurfacePresentation["kind"]]: (
+    value: Extract<SurfacePresentation, { readonly kind: K }>["value"],
+    w: (s: string) => number,
+    next: string,
+  ) => string;
+} = {
+  caps: formatCapsResultCore,
+  drift: formatDriftCore,
+  inspect_cell: formatInspectCellCore,
+  inspect_turn: formatInspectTurnCore,
+  inspect_session: formatInspectSessionCore,
+  inspect_corr: formatInspectCorrCore,
+  inspect_resource: formatInspectResourceCore,
+  dry_run: formatDryRunCore,
+  verify: formatVerifyCore,
+};
 
-export function formatSurfaceResultCore(result: VerbResult, isTty: boolean, w: (s: string) => number): string {
-  return result.presentation !== undefined
-    ? formatPresentationCore(result.presentation, w, result.nextCommand)
+export const formatSurfaceResultCore = (result: VerbResult, isTty: boolean, w: (s: string) => number): string =>
+  result.presentation !== undefined
+    ? PRESENTATION_FORMATTERS[result.presentation.kind](result.presentation.value as never, w, result.nextCommand)
     : formatControlResultCore(result, isTty, w);
-}

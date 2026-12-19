@@ -1,38 +1,68 @@
-import { FROZEN_LIMITS, type JcsValue, type RuntimeEnv, type ScaffoldTargetKind, UnimplementedError } from "@capcli/protocol";
+import {
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  FROZEN_LIMITS,
+  type JcsValue,
+  type RuntimeEnv,
+  type ScaffoldTargetKind,
+} from "@capcli/protocol";
 
-export function renderRootConfigCore(_instanceId: string, _mirrorUri?: string, _endpoint?: string): string {
-  throw new UnimplementedError("scaffold.rootConfig");
-}
+const toJson = (value: object): string => `${JSON.stringify(value, null, 2)}\n`;
+const idLit = (name: string): string => JSON.stringify(name);
 
-export function renderWorkspaceManifestCore(_instanceId: string, _mirrorUri?: string): string {
-  throw new UnimplementedError("scaffold.workspaceManifest");
-}
+const FROM_CORR_RENDERERS: Readonly<Record<ScaffoldTargetKind, (name: string, payload: string) => string>> = {
+  fixture: (name, payload) =>
+    `export const fixture = { name: ${idLit(name)}, golden: true, state: null, message: "replay", payload: ${payload}, expectEffects: [] } as const;\n`,
+  mock: (name, payload) => `export const mock = { name: ${idLit(name)}, simMock: ${payload} } as const;\n`,
+  cell: (name, payload) =>
+    `import { cell, s } from "@capcli/sdk";\nconst captured = ${payload};\nexport default cell(${idLit(name)}).doc("Scaffolded from corr").partitioned("id").state(s.object({ id: s.string(), captured: s.string() })).messages({ replay: { schema: s.object({ id: s.string(), captured: s.string() }) } }).handlers({ replay: ({ ctx, payload }) => [ctx.mutate(payload)] }).fixtures((f) => [f.turn({ name: "replay", golden: true, state: null, message: "replay", payload: { id: ${idLit(name)}, captured: JSON.stringify(captured) }, expectEffects: [{ kind: "Mutate" }] })]).build();\n`,
+  scenario: (name, payload) =>
+    `import { scenario } from "@capcli/sdk";\nexport default scenario(${idLit(name)}).scope("tenant_a").run((t) => { t.emit("cell.msg", ${payload}); t.drain(); });\n`,
+};
 
-export function renderWorktreeTsconfigCore(): string {
-  throw new UnimplementedError("scaffold.tsconfig");
-}
+const TARGET_RENDERERS: Readonly<Record<"cell" | "view" | "scenario", (name: string) => string>> = {
+  cell: (name) =>
+    `import { cell, s } from "@capcli/sdk";\nexport default cell(${idLit(name)}).doc("Starter cell").partitioned("id").state(s.object({ id: s.string() })).messages({ ping: { schema: s.object({ id: s.string() }) } }).handlers({ ping: ({ ctx, payload }) => [ctx.mutate({ id: payload.id })] }).fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { id: "1" }, expectEffects: [{ kind: "Mutate" }] })]).build();\n`,
+  view: (name) =>
+    `SELECT partition_key, scope_key, status, json_state FROM cells WHERE cell_type = '${name.replaceAll("'", "''")}' AND deleted_at IS NULL AND (:scope_key = '*' OR scope_key = :scope_key) AND (:cursor IS NULL OR partition_key > :cursor) ORDER BY partition_key ASC LIMIT :limit\n`,
+  scenario: (name) =>
+    `import { scenario } from "@capcli/sdk";\nexport default scenario(${idLit(name)}).scope("tenant_a").run((t) => { t.assert(true, "ready"); });\n`,
+};
 
-export function renderScaffoldFromCorrCore(_scrubbedPayload: JcsValue, _targetKind: ScaffoldTargetKind, _name: string): string {
-  throw new UnimplementedError("scaffold.fromCorr");
-}
+export const renderRootConfigCore = (instanceId: string, mirrorUri?: string, endpoint?: string): string =>
+  toJson({ instance_id: instanceId, ...(mirrorUri ? { mirror: mirrorUri } : {}), ...(endpoint ? { endpoint } : {}) });
 
-export function renderScaffoldTargetCore(_kind: "cell" | "view" | "scenario", _name: string): string {
-  throw new UnimplementedError("scaffold.target");
-}
+export const renderWorkspaceManifestCore = (): string =>
+  toJson({ capcli_version: String(FROZEN_LIMITS.PROTOCOL_VERSION), limits: DEFAULT_SYSTEM_LIMITS, blobs: DEFAULT_SYSTEM_BLOBS });
 
-export function renderInstanceConfigCore(env: RuntimeEnv): string {
-  return JSON.stringify(
-    {
-      env,
-      mirror_sync: false,
-      topology_mode: "standalone",
-      journal_archive_mode: "disabled",
-      sim: { mode: "mock" },
-      endpoints: {},
-      vault: { backend: "env_or_host_store" },
-      max_workers: FROZEN_LIMITS.DEFAULT_WORKERS,
+export const renderWorktreeTsconfigCore = (): string =>
+  toJson({
+    compilerOptions: {
+      target: "ES2022",
+      module: "ESNext",
+      moduleResolution: "bundler",
+      strict: true,
+      noUncheckedIndexedAccess: true,
+      exactOptionalPropertyTypes: true,
+      skipLibCheck: true,
+      paths: { "@capcli/sdk": ["./.capcli/worktree/sdk/index.d.ts"], "@capcli/contracts": ["./.capcli/worktree/contracts.d.ts"] },
     },
-    null,
-    2,
-  );
-}
+    include: ["cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts"],
+  });
+
+export const renderScaffoldFromCorrCore = (scrubbedPayload: JcsValue, targetKind: ScaffoldTargetKind, name: string): string =>
+  FROM_CORR_RENDERERS[targetKind](name, JSON.stringify(scrubbedPayload, null, 2));
+
+export const renderScaffoldTargetCore = (kind: "cell" | "view" | "scenario", name: string): string => TARGET_RENDERERS[kind](name);
+
+export const renderInstanceConfigCore = (env: RuntimeEnv): string =>
+  toJson({
+    env,
+    mirror_sync: false,
+    topology_mode: "standalone",
+    journal_archive_mode: "disabled",
+    sim: { mode: env === "prod" ? "prod-only" : "mock" },
+    endpoints: {},
+    vault: { backend: "env_or_host_store" },
+    max_workers: FROZEN_LIMITS.DEFAULT_WORKERS,
+  });

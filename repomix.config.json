@@ -27,10 +27,7 @@
       "includeLogsCount": 50
     }
   },
-  "include": [
-    "docs/",
-  //      "packages/"
-],
+  "include": ["docs/"],
   "ignore": {
     "useGitignore": true,
     "useDotIgnore": true,

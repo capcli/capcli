@@ -21,12 +21,25 @@ interface ShellAcc {
   readonly format: OutputFormat | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly permitToken: string | undefined;
+  readonly rawOnly: boolean;
 }
 
-const EMPTY_ACC: ShellAcc = { passthrough: [], positional: [], wireArgs: {}, format: undefined, headers: {}, permitToken: undefined };
+const EMPTY_ACC: ShellAcc = {
+  passthrough: [],
+  positional: [],
+  wireArgs: {},
+  format: undefined,
+  headers: {},
+  permitToken: undefined,
+  rawOnly: false,
+};
+
+const flagNameOf = (token: string): string => (token.startsWith("--") && token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
 
 export function rejectBannedFlagsCore(argv: readonly string[]): void {
-  const hit = argv.find((t) => BANNED_FLAGS.includes(t));
+  const end = argv.indexOf("--");
+  const scanned = end === -1 ? argv : argv.slice(0, end);
+  const hit = scanned.find((t) => BANNED_FLAGS.includes(flagNameOf(t)));
   if (hit !== undefined) throw createCapcliError("E_BANNED_FLAG", `banned flag ${hit}`);
 }
 
@@ -57,11 +70,10 @@ function readFlagValue(
   if (eq !== -1) return { val: token.slice(eq + 1), step: 1 };
   if (isBool) return { val: "true", step: 1 };
   const next = argv[idx + 1];
-  if (next === undefined) throw createCapcliError("E_NEEDS_INPUT", `flag ${name} requires a value`);
+  if (next === undefined || (next.startsWith("--") && next !== "--"))
+    throw createCapcliError("E_NEEDS_INPUT", `flag ${name} requires a value`);
   return { val: next, step: 2 };
 }
-
-const flagNameOf = (token: string): string => (token.startsWith("--") && token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
 
 export function extractCapcliShellArgsCore(argv: readonly string[]): ExtractedShellArgs {
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h") {
@@ -107,6 +119,16 @@ function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc
   for (let idx = 1; idx < argv.length; ) {
     const token = argv[idx];
     if (token === undefined) break;
+    if (!acc.rawOnly && token === "--") {
+      acc = { ...acc, rawOnly: true };
+      idx += 1;
+      continue;
+    }
+    if (acc.rawOnly) {
+      acc = { ...acc, positional: [...acc.positional, token] };
+      idx += 1;
+      continue;
+    }
     if (token === "-h") {
       acc = applyToken(verb, "--help", "--help", "true", acc);
       idx += 1;
@@ -163,5 +185,6 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
     format: acc.format,
     headers: nextHeaders,
     permitToken: nextPermit,
+    rawOnly: acc.rawOnly,
   };
 }

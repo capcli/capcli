@@ -1,4 +1,12 @@
-import { FROZEN_LIMITS, type JcsObject, type JcsValue, stripBearerPrefix } from "@capcli/protocol";
+import {
+  DIAGNOSTIC_META,
+  type DiagnosticCode,
+  FROZEN_LIMITS,
+  type JcsObject,
+  type JcsValue,
+  createCapcliError,
+  stripBearerPrefix,
+} from "@capcli/protocol";
 import { canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/sdk";
 import {
   type RpcRemoteResult,
@@ -20,17 +28,21 @@ import {
   resolveClientPayloadInput,
   resolveSessionId,
   stripUndefinedArgs,
-  writeTextFile,
 } from "@capcli/surface";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { formatControlResultCore } from "./format.core";
-import { invokeRpcSocketAdapter, invokeSshRpcAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
-import { stringWidthAdapter } from "./stdio.adapter";
+import { invokeRpcSocketAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
+import { stringWidthAdapter, writeAtomicBytesAdapter } from "./stdio.adapter";
 
 function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {
   if (workspaceDir === undefined) return undefined;
   const rootRaw = readOptionalTextFile(`${workspaceDir}/.capcli-root`);
-  const rootObj = rootRaw !== null ? parseJcs(rootRaw) : null;
+  let rootObj: JcsValue | null = null;
+  try {
+    rootObj = rootRaw !== null ? parseJcs(rootRaw) : null;
+  } catch {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `corrupt ${workspaceDir}/.capcli-root`, "caller");
+  }
   if (!isJcsObject(rootObj)) return undefined;
   const profiles = isJcsObject(rootObj["profiles"]) ? rootObj["profiles"] : null;
   if (envName !== undefined && profiles !== null && typeof profiles[envName] === "string") return profiles[envName];
@@ -38,12 +50,13 @@ function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string 
 }
 
 export function resolveRpcEndpoint(stateDir: string, explicitEndpoint?: string, workspaceDir?: string, envName?: string): string {
-  const fromEnv = readEnvVar("CAPCLI_ENDPOINT");
-  return explicitEndpoint ?? fromEnv ?? readWorkspaceEndpoint(workspaceDir, envName) ?? `${stateDir}/public/capcli.sock`;
-}
-
-async function sendRpcWireLine(endpoint: string, line: string): Promise<string> {
-  return endpoint.startsWith("ssh://") ? invokeSshRpcAdapter(endpoint, line) : invokeRpcSocketAdapter(endpoint, line);
+  const nonEmpty = (v: string | undefined): string | undefined => (v !== undefined && v.length > 0 ? v : undefined);
+  return (
+    nonEmpty(explicitEndpoint) ??
+    nonEmpty(readEnvVar("CAPCLI_ENDPOINT")) ??
+    readWorkspaceEndpoint(workspaceDir, envName) ??
+    `${stateDir}/public/capcli.sock`
+  );
 }
 
 export async function invokeRpcControlVerb(
@@ -53,8 +66,33 @@ export async function invokeRpcControlVerb(
   permitToken?: string,
 ): Promise<RpcRemoteResult> {
   const encoded = canonicalizeJcs({ kind: "control", verb, payload, permit_token: permitToken ?? null });
-  const record = assertJcsObject(parseJcs(await sendRpcWireLine(endpoint, encoded)));
+  const record = assertJcsObject(parseJcs(await invokeRpcSocketAdapter(endpoint, encoded)));
+  if (typeof record["outcome"] === "string" && record["outcome"] !== "OK") {
+    const errObj = isJcsObject(record["error"]) ? record["error"] : {};
+    const rawCode = typeof errObj["code"] === "string" ? errObj["code"] : "";
+    const code: DiagnosticCode = rawCode in DIAGNOSTIC_META ? (rawCode as DiagnosticCode) : "E_IO_UPSTREAM";
+    const hint = typeof errObj["hint"] === "string" ? errObj["hint"] : "remote control error";
+    throw createCapcliError(code, hint, "engine");
+  }
   return { state_modified: record["state_modified"] === true, data: record["data"] ?? {} };
+}
+
+async function uploadBlobB64(
+  endpoint: string,
+  token: string | undefined,
+  scopeKey: string | undefined,
+  bytes: Uint8Array,
+  mime?: string,
+): Promise<string> {
+  const res = await invokeRpcControlVerb(
+    endpoint,
+    "blob_put",
+    { ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}), ...(mime !== undefined ? { mime } : {}), b64: encodeBase64(bytes) },
+    token,
+  );
+  const sha = isJcsObject(res.data) && typeof res.data["sha256"] === "string" ? res.data["sha256"] : "";
+  if (sha.length === 0) throw createCapcliError("E_IO_UPSTREAM", "daemon returned empty blob sha256", "engine");
+  return sha;
 }
 
 async function syncRemoteWorktree(
@@ -64,10 +102,11 @@ async function syncRemoteWorktree(
   bundleSha?: string,
 ): Promise<void> {
   const synced = await invokeRpcControlVerb(endpoint, "worktree_sync", bundleSha ? { bundle_sha: bundleSha } : {}, permitToken);
+  const enc = new TextEncoder();
   const dts = isJcsObject(synced.data) && typeof synced.data["contracts_dts"] === "string" ? synced.data["contracts_dts"] : "";
-  if (dts.length > 0) writeTextFile(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, dts);
+  if (dts.length > 0) writeAtomicBytesAdapter(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, enc.encode(dts));
   const skillMd = isJcsObject(synced.data) && typeof synced.data["skill_md"] === "string" ? synced.data["skill_md"] : "";
-  if (skillMd.length > 0) writeTextFile(`${workspaceDir}/SKILL.md`, skillMd);
+  if (skillMd.length > 0) writeAtomicBytesAdapter(`${workspaceDir}/SKILL.md`, enc.encode(skillMd));
 }
 
 function writeRequestedOutFile(input: TransportInvocationInput, jsonText: string): void {
@@ -82,22 +121,12 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
     capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommands(),
     invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
+      const reqToken = stripBearerPrefix(input.authHeader) ?? permitToken;
       if (input.command === "data" && input.args["sub"] === "blob-put" && typeof input.args["arg"] === "string") {
         const scopeKey =
           input.headers?.["x-capcli-scope"] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
-        const token = stripBearerPrefix(input.authHeader) ?? permitToken;
         const mime = typeof input.args["mime"] === "string" && input.args["mime"].length > 0 ? input.args["mime"] : undefined;
-        const res = await invokeRpcControlVerb(
-          endpoint,
-          "blob_put",
-          {
-            ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}),
-            ...(mime !== undefined ? { mime } : {}),
-            b64: encodeBase64(readFileBytes(input.args["arg"])),
-          },
-          token,
-        );
-        const sha = isJcsObject(res.data) && typeof res.data["sha256"] === "string" ? res.data["sha256"] : "";
+        const sha = await uploadBlobB64(endpoint, reqToken, scopeKey, readFileBytes(input.args["arg"]), mime);
         const json = JSON.stringify({ sha256: sha });
         writeRequestedOutFile(input, json);
         const text = formatControlResultCore(
@@ -107,16 +136,16 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
         );
         return { outcome: "OK", exitCode: 0, frame: { kind: "snapshot", token: null, text, json } };
       }
-      const line = await buildTransportRpcLine(endpoint, permitToken, workspaceDir, input);
-      const { result: res, clientFiles } = decodeTransportResult(await sendRpcWireLine(endpoint, line));
+      const line = await buildTransportRpcLine(endpoint, reqToken, workspaceDir, input);
+      const { result: res, clientFiles } = decodeTransportResult(await invokeRpcSocketAdapter(endpoint, line));
       if (res.outcome === "OK") {
-        for (const [path, b64] of Object.entries(clientFiles)) writeConfinedClientFileAdapter(path, decodeBase64(b64));
-        if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json);
         if ((input.command === "verify" || input.command === "apply") && res.frame !== undefined) {
           const meta = parseJcs(res.frame.json);
           const bundleSha = isJcsObject(meta) && typeof meta["bundle_sha256"] === "string" ? meta["bundle_sha256"] : undefined;
-          await syncRemoteWorktree(endpoint, permitToken, workspaceDir, bundleSha);
+          await syncRemoteWorktree(endpoint, reqToken, workspaceDir, bundleSha);
         }
+        for (const [path, b64] of Object.entries(clientFiles)) writeConfinedClientFileAdapter(path, decodeBase64(b64));
+        if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json);
       }
       return res;
     },
@@ -131,16 +160,9 @@ async function resolveClientJsonArg(
   scopeKey: string | undefined,
 ): Promise<string> {
   const parsed = resolveClientPayloadInput(rawArg, workspaceDir);
-  const resolved = await resolveBlobRefsAsync(parsed, async (blobPath) => {
-    const bytes = readWorktreeBlobSafe(blobPath, workspaceDir);
-    const res = await invokeRpcControlVerb(
-      endpoint,
-      "blob_put",
-      { ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}), b64: encodeBase64(bytes) },
-      permitToken,
-    );
-    return isJcsObject(res.data) && typeof res.data["sha256"] === "string" ? res.data["sha256"] : "";
-  });
+  const resolved = await resolveBlobRefsAsync(parsed, (blobPath) =>
+    uploadBlobB64(endpoint, permitToken, scopeKey, readWorktreeBlobSafe(blobPath, workspaceDir)),
+  );
   return canonicalizeJcs(resolved);
 }
 

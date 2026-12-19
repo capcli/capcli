@@ -1,4 +1,4 @@
-import { assertEnvMatch, openEngineStore } from "@capcli/engine";
+import { assertEnvMatch, authenticatePermit, openEngineStore } from "@capcli/engine";
 import { type EngineStoreHandle, FROZEN_LIMITS, type OutputFormat, createCapcliError } from "@capcli/protocol";
 import {
   type ParsedCommand,
@@ -28,6 +28,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
   const store = openEngineStore(ctx.storePath);
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
   let syncDbHandle: SyncDbHandle | undefined;
+  let storeOwned = true;
   try {
     syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     const handle = syncDbHandle;
@@ -36,6 +37,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
     const renderText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
     const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
     const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
+    storeOwned = mirrorUri === undefined || opts.recovery === true;
     const d = await runUpDaemon(
       store,
       {
@@ -79,7 +81,7 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
     return { verb: "up", stateModified: false, data: { stopped: true }, nextCommand: "capcli up" };
   } finally {
     syncDbHandle?.close();
-    if (mirrorUri === undefined || opts.recovery) store.close();
+    if (storeOwned) store.close();
   }
 }
 
@@ -109,17 +111,25 @@ export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand, e
   const permitToken = ctx.permitToken ?? opts.permit;
   const routed = await routeRemoteLifecycleVerb(ctx, normalized, opts, permitToken);
   if (routed !== undefined) return routed;
-  if (existingStore !== undefined) return dispatchControlVerb(existingStore, { ...ctx, permitToken }, normalized);
+  if (existingStore !== undefined) {
+    if (parsed.verb === "data" && parsed.positional[0] === "restore") {
+      throw createCapcliError("E_CONTRACT_VIOLATION", "stop daemon with capcli down before restore");
+    }
+    return dispatchControlVerb(existingStore, { ...ctx, permitToken }, normalized);
+  }
   const store = openEngineStore(ctx.storePath);
   let storeOpen = true;
+  let preAuth = ctx.preAuth;
   try {
     const isRestore = parsed.verb === "data" && parsed.positional[0] === "restore";
-    if (!isRestore) assertEnvMatch(store, opts.env);
     if (isRestore) {
+      preAuth = authenticatePermit(store, { bearerToken: permitToken, peerUid: ctx.peerUid, hostUid: ctx.hostUid });
       storeOpen = false;
       store.close();
+    } else {
+      assertEnvMatch(store, opts.env);
     }
-    return await dispatchControlVerb(store, { ...ctx, permitToken }, normalized);
+    return await dispatchControlVerb(store, { ...ctx, permitToken, preAuth }, normalized);
   } finally {
     if (storeOpen) store.close();
   }
