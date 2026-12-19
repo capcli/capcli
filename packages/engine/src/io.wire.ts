@@ -93,7 +93,19 @@ async function executeIoRealCall(
   nowMs: number,
   mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
 ): Promise<{ readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined }> {
-  assertIoRateQuotaCore(minCount, monthCount, spec.http.rateLimit.callsPerMin, spec.http.rateLimit.callsPerMonth);
+  try {
+    assertIoRateQuotaCore(minCount, monthCount, spec.http.rateLimit.callsPerMin, spec.http.rateLimit.callsPerMonth);
+  } catch (err) {
+    if (!(err instanceof CapcliDomainError) || err.diagnostic.code !== "E_IO_RATE_LIMIT") throw err;
+    const limited: IoExecutionResult = {
+      status: "retry",
+      error_code: "E_IO_RATE_LIMIT",
+      next_deliver_at: nowMs + 60_000,
+      reply_payload: normalizeIoReplyCore(false, undefined, "E_IO_RATE_LIMIT", 429, outboxId),
+    };
+    markIoOutboxResultAdapter(store, outboxId, limited);
+    return { result: limited, mirror: mirror?.lease };
+  }
   const secrets = resolveVaultSecretsAdapter(spec.vault_refs, deriveStateDirFromDbPathCore(store.dbPath));
   const secretValues = Object.values(secrets);
   const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(row.req_json), binding.egressHosts);

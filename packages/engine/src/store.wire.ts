@@ -144,7 +144,11 @@ export function readPendingUpcastSignals(store: EngineStoreHandle): readonly Pen
 export function commitCutoverAtomic(store: EngineStoreHandle, input: CutoverCommitInput): void {
   const start = nowMsAdapter();
   commitCutoverAtomicAdapter(store, input);
-  assertTxnBudgetCore(nowMsAdapter() - start, FROZEN_LIMITS.TXN_CEILING_MS);
+  try {
+    assertTxnBudgetCore(nowMsAdapter() - start, FROZEN_LIMITS.TXN_CEILING_MS);
+  } catch (err) {
+    process.stderr.write(`${JSON.stringify({ event: "txn_budget_exceeded", op: "cutover", msg: String(err) })}\n`);
+  }
 }
 
 export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: string, destDir: string): string {

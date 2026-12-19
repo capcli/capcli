@@ -86,4 +86,4 @@ export {
 } from "./store.wire";
 export { buildViewDefinition, executeViewQuery } from "./view.wire";
 export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire";
-export { runColdCellWorker, runColdCellWorkerSync, runColdUpcastWorker, upcastFixtureInput } from "./worker.wire";
+export { cellWorkerPath, runColdCellWorker, runColdCellWorkerSync, runColdUpcastWorker, upcastFixtureInput } from "./worker.wire";

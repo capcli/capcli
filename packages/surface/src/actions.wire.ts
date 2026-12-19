@@ -2,6 +2,7 @@ import {
   admitSignal,
   assertAgentIntent,
   assertEnvMatch,
+  cellWorkerPath,
   hydrateBundleArtifacts,
   narrowScopeKey,
   parseRegistryJson,
@@ -250,7 +251,7 @@ async function runLiveEmit(
   if (fixResolved?.fixture.schema_ver !== undefined && fixResolved.fixture.schema_ver < fixResolved.cellEntry.schema_ver) {
     const bundleDir = ensureActiveBundleDir(store, ctx.stateDir, bundleSha);
     const upcasted = await upcastFixtureInput(
-      bundleDir,
+      cellWorkerPath(bundleDir, parseSignalTarget(effectiveTarget).cellId),
       fixResolved.fixture.schema_ver,
       fixResolved.cellEntry.schema_ver,
       fixResolved.fixture.message,

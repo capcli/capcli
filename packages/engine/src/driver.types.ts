@@ -92,6 +92,7 @@ export interface ClaimedTurnContext {
   readonly cellLastTs: number;
   readonly preStateJson: string | null;
   readonly stateSchema: SchemaNode | null;
+  readonly inputSchema: SchemaNode | null;
   readonly outboundSchemas: Readonly<Record<string, SchemaNode>>;
   readonly signalTaint: Taint;
   readonly signalScopeKey: string;

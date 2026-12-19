@@ -39,6 +39,7 @@ export async function initMirrorSeed(
     signS3RequestCore("PUT", headKey, buildMirrorIfNoneMatchHeadersCore(), sha256BytesAdapter(headBytes)),
     headBytes,
   );
+  if (!etag) throw createCapcliError("E_MIRROR_IO", "mirror head PUT missing etag", "engine");
   return { head, etag: etag ?? "" };
 }
 
@@ -51,6 +52,7 @@ export async function claimMirrorOnBoot(
   const headUrl = buildMirrorHeadKeyCore(config.uri);
   const headObj = await s3GetObjectAdapter(headUrl, signS3RequestCore("GET", headUrl, {}, ""));
   if (headObj === null) throw createCapcliError("E_MIRROR_IO", "mirror head.json not found", "engine");
+  if (!headObj.etag) throw createCapcliError("E_MIRROR_IO", "mirror head GET missing etag", "engine");
   const head = decodeMirrorHeadCore(headObj.bytes);
   const baseUrl = buildMirrorBaseKeyCore(config.uri, head.gen);
   const baseZst = await s3GetObjectAdapter(baseUrl, signS3RequestCore("GET", baseUrl, {}, ""));
@@ -62,11 +64,15 @@ export async function claimMirrorOnBoot(
     const walObj = await s3GetObjectAdapter(chunkUrl, signS3RequestCore("GET", chunkUrl, {}, ""));
     if (walObj !== null) applyWalChunkAdapter(dbPath, walObj.bytes);
   }
-  const claimed: MirrorLease = {
-    head: { ...head, epoch: head.epoch + 1, holder_id: instanceId },
-    etag: headObj.etag ?? "",
-  };
-  return flushMirrorCheckpoint(config, dbPath, claimed, nowMs);
+  const acquired = await refreshMirrorHeartbeat(
+    config,
+    {
+      head: { ...head, epoch: head.epoch + 1, holder_id: instanceId },
+      etag: headObj.etag,
+    },
+    nowMs,
+  );
+  return flushMirrorCheckpoint(config, dbPath, acquired, nowMs);
 }
 
 export async function shipWalChunks(
@@ -104,10 +110,11 @@ export async function refreshMirrorHeartbeat(
   lease: MirrorLease,
   nowMs: number = nowMsAdapter(),
 ): Promise<MirrorLease> {
+  if (lease.etag.length === 0) throw createCapcliError("E_MIRROR_FENCED", "mirror lease missing etag", "engine");
   const headUrl = buildMirrorHeadKeyCore(config.uri);
   const nextHead: MirrorHead = { ...lease.head, heartbeat_ts: nowMs };
   const body = encodeMirrorHeadCore(nextHead);
-  const cond = lease.etag.length > 0 ? buildMirrorIfMatchHeadersCore(lease.etag) : {};
+  const cond = buildMirrorIfMatchHeadersCore(lease.etag);
   const nextEtag = await s3PutObjectAdapter(headUrl, signS3RequestCore("PUT", headUrl, cond, sha256BytesAdapter(body)), body);
   return { head: nextHead, etag: nextEtag ?? lease.etag };
 }

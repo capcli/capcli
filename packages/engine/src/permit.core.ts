@@ -2,6 +2,7 @@ import {
   type AuthenticatedPermit,
   FROZEN_LIMITS,
   type JcsObject,
+  type JcsValue,
   type PermitAuthContext,
   type PermitGrantInput,
   type PermitGrantResult,
@@ -9,9 +10,10 @@ import {
   type RegistryJson,
   type RuntimeEnv,
   type Taint,
-  UnimplementedError,
   createCapcliError,
+  extractPartitionBy,
 } from "@capcli/protocol";
+import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { CellRow, PermitRow } from "./store.types";
 
 export function matchPermitRightCore(grantedRights: readonly string[], requiredRight: string): boolean {
@@ -34,13 +36,15 @@ export function assertAgentIntentCore(principal: Principal, env: RuntimeEnv, int
   }
 }
 
-export function narrowScopeKeyCore(_permitScope: string, _requestedScope?: string): string {
-  throw new UnimplementedError("permit.narrowScopeKey");
+export function narrowScopeKeyCore(permitScope: string, requestedScope?: string): string {
+  if (permitScope.length === 0) throw createCapcliError("E_SCOPE_DENIED", "empty permit scope", "caller");
+  if (requestedScope === undefined) return permitScope;
+  if (requestedScope.length === 0) throw createCapcliError("E_SCOPE_DENIED", "empty requested scope", "caller");
+  if (permitScope === "*" || requestedScope === permitScope) return requestedScope;
+  throw createCapcliError("E_SCOPE_DENIED", `scope ${requestedScope} escapes permit scope ${permitScope}`, "caller");
 }
 
-export function canSatisfyTaintCore(_signalTaint: Taint, _requireClean: boolean): boolean {
-  throw new UnimplementedError("permit.canSatisfyTaint");
-}
+export const canSatisfyTaintCore = (signalTaint: Taint, requireClean: boolean): boolean => !requireClean || signalTaint === "clean";
 
 export function validateWebhookScopeCore(resolvedScope: string): string {
   if (resolvedScope.length === 0 || resolvedScope === "*") {
@@ -49,8 +53,22 @@ export function validateWebhookScopeCore(resolvedScope: string): string {
   return resolvedScope;
 }
 
-export function assertActivePermitCore(_row: PermitRow | null, _ctx: PermitAuthContext, _nowMs: number): AuthenticatedPermit {
-  throw new UnimplementedError("permit.assertActive");
+export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
+  if (!ctx.bearerToken) throw createCapcliError("E_PERMIT_INVALID", "missing permit token", "caller");
+  const active = assertPermitRowActiveCore(row, "permit", nowMs);
+  const parsedRights = parseJcs(active.rights_json);
+  if (!Array.isArray(parsedRights) || !parsedRights.every((r): r is string => typeof r === "string")) {
+    throw createCapcliError("E_SCHEMA_DRIFT", `corrupt rights_json on ${active.id}`, "engine");
+  }
+  return {
+    id: active.id,
+    root_id: active.root_id,
+    principal: active.principal,
+    taint: active.taint,
+    scope_key: active.scope_key,
+    rights: parsedRights,
+    turn_budget: active.turn_budget,
+  };
 }
 
 export function assertPermitRowActiveCore(row: PermitRow | null, label: string, nowMs: number): PermitRow {
@@ -63,20 +81,47 @@ export function assertPermitRowActiveCore(row: PermitRow | null, label: string, 
 }
 
 export function buildNewPermitRecordCore(
-  _input: PermitGrantInput,
-  _scopedKey: string,
-  _permitId: string,
-  _rawToken: string,
-  _tokenHash: string,
+  input: PermitGrantInput,
+  scopedKey: string,
+  permitId: string,
+  rawToken: string,
+  tokenHash: string,
 ): { readonly row: PermitRow; readonly result: PermitGrantResult } {
-  throw new UnimplementedError("permit.buildNewRecord");
+  if (!Number.isInteger(input.turn_budget) || input.turn_budget < 0)
+    throw createCapcliError("E_CONTRACT_VIOLATION", "turn_budget must be non-negative int");
+  if (scopedKey.length === 0) throw createCapcliError("E_SCOPE_DENIED", "empty scope_key");
+  return {
+    row: {
+      id: permitId,
+      root_id: input.root_id,
+      token_hash: tokenHash,
+      principal: input.principal,
+      taint: input.taint,
+      scope_key: scopedKey,
+      rights_json: JSON.stringify([...input.rights]),
+      webhook_resource: input.webhook_resource ?? null,
+      turn_budget: input.turn_budget,
+      paused_until: null,
+      expires_at: input.expires_at ?? null,
+      revoked_at: null,
+    },
+    result: {
+      permit_id: permitId,
+      token: rawToken,
+      root_id: input.root_id,
+      principal: input.principal,
+      taint: input.taint,
+      scope_key: scopedKey,
+      turn_budget: input.turn_budget,
+    },
+  };
 }
 
 export function findMatchingApprovalGateCore(
-  _cells: readonly CellRow[],
-  _gateId: string,
-  _registry: RegistryJson | null,
-  _note?: string,
+  cells: readonly CellRow[],
+  gateId: string,
+  registry: RegistryJson | null,
+  note?: string,
 ): {
   readonly target: string;
   readonly payload: JcsObject;
@@ -84,5 +129,39 @@ export function findMatchingApprovalGateCore(
   readonly scopeKey: string;
   readonly requireRight: string;
 } | null {
-  throw new UnimplementedError("permit.findApprovalGate");
+  if (registry === null) return null;
+  for (const cell of cells) {
+    if (cell.deleted_at !== null || cell.status !== "active") continue;
+    const state = parseJcs(cell.json_state);
+    if (!isJcsObject(state) || state["status"] !== "awaiting_approval") continue;
+    if (gateId !== `${cell.cell_type}:${cell.partition_key}` && gateId !== cell.partition_key && state["gate_id"] !== gateId) continue;
+    const entry = registry.cells[cell.cell_type];
+    if (entry === undefined) continue;
+    const msgHit = Object.entries(entry.messages).find(
+      ([name, spec]) =>
+        name === "approve" ||
+        (entry.transitions[name] ?? spec.transitions ?? []).some(([from, to]) => from === "awaiting_approval" && to === "approved"),
+    );
+    if (msgHit === undefined) continue;
+    const [msgName, msgSpec] = msgHit;
+    const partBy = extractPartitionBy(entry.concurrency);
+    const candidates: Record<string, JcsValue> = {
+      gate_id: gateId,
+      ...(partBy !== null ? { [partBy]: cell.partition_key } : {}),
+      ...(note !== undefined ? { note } : {}),
+    };
+    const schema = msgSpec.schema;
+    const payload =
+      schema.kind === "object"
+        ? Object.fromEntries(Object.entries(candidates).filter(([k]) => Object.hasOwn(schema.properties, k)))
+        : candidates;
+    return {
+      target: `${cell.cell_type}:${cell.partition_key}.${msgName}`,
+      payload,
+      expectedEpoch: cell.state_epoch,
+      scopeKey: cell.scope_key,
+      requireRight: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
+    };
+  }
+  return null;
 }

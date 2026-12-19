@@ -54,13 +54,15 @@ async function executeFullVerify(
   viewProofStage: VerifyStageResult,
   inferredRights: Readonly<Record<string, readonly string[]>> | undefined,
 ): Promise<VerifyReport> {
-  const detStage = await runDeterminismStage(stagingDir, artifacts);
+  materializeBundleDirAdapter(stagingDir, staged);
+  const bundleDir = `${stagingDir}/${staged.bundle_sha256}`;
+  const detStage = await runDeterminismStage(bundleDir, artifacts);
   const resStage = runResourcesStage(artifacts);
   const snap = createBackupSnapshot(store, stagingDir);
   const snapStore = openEngineStore(snap.filePath);
   try {
     const viewStage = runViewsIsolationStage(snapStore, provenViews, viewProofStage, artifacts);
-    const tailStages = await runSnapshotAndTailStages(store, snapStore, stagingDir, snap.filePath, staged, artifacts);
+    const tailStages = await runSnapshotAndTailStages(store, snapStore, bundleDir, snap.filePath, staged, artifacts);
     return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
   } finally {
     snapStore.close();

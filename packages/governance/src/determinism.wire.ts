@@ -1,4 +1,4 @@
-import { runColdCellWorker, upcastFixtureInput } from "@capcli/engine";
+import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "@capcli/engine";
 import { type CellFixtureTurn, type Diagnostic, type SystemLimits, type VerifyStageResult, createCapcliError } from "@capcli/protocol";
 import { canonicalizeEnvelope } from "@capcli/sdk";
 import { nowMsGovAdapter } from "./verify.adapter";
@@ -18,8 +18,9 @@ async function runFixtureDeterminism(
 ): Promise<readonly Diagnostic[]> {
   const ver = fix.schemaVer ?? mod.manifest.schema_ver;
   try {
+    const workerFile = cellWorkerPath(stagingDir, mod.manifest.id);
     const upcasted = await upcastFixtureInput(
-      stagingDir,
+      workerFile,
       ver,
       mod.manifest.schema_ver,
       fix.message,
@@ -43,8 +44,8 @@ async function runFixtureDeterminism(
         signal_id: fix.name,
       },
     } as const;
-    const runA = await runColdCellWorker(stagingDir, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
-    const runB = await runColdCellWorker(stagingDir, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
+    const runA = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
+    const runB = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
     if (canonicalizeEnvelope(runA) !== canonicalizeEnvelope(runB)) {
       return [createCapcliError("E_VERIFY_DETERMINISM", `non-deterministic fixture ${mod.manifest.id}.${fix.name}`, "cell").diagnostic];
     }

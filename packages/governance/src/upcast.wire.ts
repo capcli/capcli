@@ -1,6 +1,7 @@
 import {
   type CellStateUpgrade,
   type SignalPayloadUpgrade,
+  cellWorkerPath,
   readPendingUpcastCells,
   readPendingUpcastSignals,
   runColdUpcastWorker,
@@ -22,7 +23,7 @@ export async function collectPendingUpcasts(
     }
     return [
       runColdUpcastWorker(
-        bundleDir,
+        cellWorkerPath(bundleDir, row.cellType),
         { kind: "state", from_ver: row.schemaVer, to_ver: targetCell.schema_ver, value: parseJcs(row.jsonState) },
         timeoutMs,
       ).then(
@@ -47,7 +48,7 @@ export async function collectPendingUpcasts(
     }
     return [
       runColdUpcastWorker(
-        bundleDir,
+        cellWorkerPath(bundleDir, cellId),
         { kind: "signal", from_ver: sig.schemaVer, to_ver: targetCell.schema_ver, message: msgName, value: parseJcs(sig.payloadRef) },
         timeoutMs,
       ).then(

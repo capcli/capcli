@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import {
   type EngineStoreHandle,
   JOURNAL_OUTCOMES,
@@ -8,6 +7,7 @@ import {
   parseTargetPrefix,
 } from "@capcli/protocol";
 import { asSqlRecord, optSqlStr, reqSqlNum, reqSqlStr } from "./sqlite-row.core";
+import { withRoDb } from "./sqlite-store.adapter";
 import type { JournalRow } from "./store.types";
 
 function pushScopeClause(clauses: string[], params: (string | number)[], scopeKey: string): void {
@@ -50,23 +50,13 @@ function decodeJournalRow(value: unknown): JournalRow {
   };
 }
 
-function withReadonlyCapcliDb<T>(dbPath: string, fn: (db: Database) => T): T {
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    return fn(db);
-  } finally {
-    db.close();
-  }
-}
-
 function queryJournalRows(
-  dbPath: string,
+  store: EngineStoreHandle,
   clauses: readonly string[],
   tailSql: string,
   params: readonly (string | number)[],
 ): readonly JournalRow[] {
-  return withReadonlyCapcliDb(dbPath, (db) =>
+  return withRoDb(store, (db) =>
     db
       .query(`SELECT * FROM journal ${whereSqlOf(clauses)} ${tailSql}`)
       .all(...params)
@@ -78,7 +68,7 @@ export function readCommittedCellJournalRowsAdapter(store: EngineStoreHandle, ce
   const clauses = ["cell_type = ?", "outcome = 'committed'"];
   const params: (string | number)[] = [cellType];
   pushScopeClause(clauses, params, scopeKey);
-  return queryJournalRows(store.dbPath, clauses, "ORDER BY seq ASC", params);
+  return queryJournalRows(store, clauses, "ORDER BY seq ASC", params);
 }
 
 export function readJournalTurnsAdapter(store: EngineStoreHandle, filter: JournalTurnsFilter): readonly JournalRow[] {
@@ -98,14 +88,14 @@ export function readJournalTurnsAdapter(store: EngineStoreHandle, filter: Journa
       params.push(value);
     }
   params.push(filter.limit);
-  return queryJournalRows(store.dbPath, clauses, "ORDER BY ingest_ts DESC, seq DESC LIMIT ?", params);
+  return queryJournalRows(store, clauses, "ORDER BY ingest_ts DESC, seq DESC LIMIT ?", params);
 }
 
 export function readJournalTurnByIdAdapter(store: EngineStoreHandle, turnId: string, scopeKey: string): JournalRow | null {
   const clauses = ["turn_id = ?"];
   const params: (string | number)[] = [turnId];
   pushScopeClause(clauses, params, scopeKey);
-  return queryJournalRows(store.dbPath, clauses, "LIMIT 1", params)[0] ?? null;
+  return queryJournalRows(store, clauses, "LIMIT 1", params)[0] ?? null;
 }
 
 export function readJournalByCorrScopedAdapter(
@@ -121,25 +111,25 @@ export function readJournalByCorrScopedAdapter(
     clauses.push("json_extract(audit_meta_json, '$.session_id') = ?");
     params.push(sessionId);
   }
-  return queryJournalRows(store.dbPath, clauses, "ORDER BY seq ASC", params);
+  return queryJournalRows(store, clauses, "ORDER BY seq ASC", params);
 }
 
 export function readSessionJournalRowsAdapter(store: EngineStoreHandle, sessionId: string, scopeKey: string): readonly JournalRow[] {
   const clauses = ["json_extract(audit_meta_json, '$.session_id') = ?"];
   const params: (string | number)[] = [sessionId];
   pushScopeClause(clauses, params, scopeKey);
-  return queryJournalRows(store.dbPath, clauses, "ORDER BY seq ASC", params);
+  return queryJournalRows(store, clauses, "ORDER BY seq ASC", params);
 }
 
 export function readLastJournalRowAdapter(store: EngineStoreHandle, scopeKey: string): JournalRow | null {
   const clauses: string[] = [];
   const params: (string | number)[] = [];
   pushScopeClause(clauses, params, scopeKey);
-  return queryJournalRows(store.dbPath, clauses, "ORDER BY seq DESC LIMIT 1", params)[0] ?? null;
+  return queryJournalRows(store, clauses, "ORDER BY seq DESC LIMIT 1", params)[0] ?? null;
 }
 
 export function readCellSummariesAdapter(store: EngineStoreHandle, scopeKey: string): readonly LiveCellSummary[] {
-  return withReadonlyCapcliDb(store.dbPath, (db) => {
+  return withRoDb(store, (db) => {
     const cellClauses = ["deleted_at IS NULL"];
     const cellParams: (string | number)[] = [];
     pushScopeClause(cellClauses, cellParams, scopeKey);
@@ -195,7 +185,7 @@ export function readResourceAmbiguousCountAdapter(
     params.push(resourceId);
   }
   pushScopeClause(clauses, params, scopeKey);
-  return withReadonlyCapcliDb(store.dbPath, (db) =>
+  return withRoDb(store, (db) =>
     Object.fromEntries(
       db
         .query(`SELECT resource_id, COUNT(*) AS cnt FROM io_outbox ${whereSqlOf(clauses)} GROUP BY resource_id`)

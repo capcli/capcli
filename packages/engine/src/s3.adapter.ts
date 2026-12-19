@@ -1,14 +1,101 @@
-import { UnimplementedError } from "@capcli/protocol";
+import { createCapcliError } from "@capcli/protocol";
 import type { S3GetObjectResult } from "./driver.types";
+import { sha256BytesAdapter } from "./fs-vault.adapter";
+import { type S3SigningCreds, signS3RequestCore } from "./mirror.core";
 
-export function s3PutObjectAdapter(_url: string, _headers: Readonly<Record<string, string>>, _body: Uint8Array): Promise<string | null> {
-  throw new UnimplementedError("s3.putObject");
+const S3_TIMEOUT_MS = 30_000;
+const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+const unescXml = (s: string): string => s.replace(/&(amp|lt|gt|quot|apos);/g, (_m, k: string) => XML_ENTITIES[k] ?? "");
+const amzNow = (): string => new Date().toISOString().replace(/[:-]|\.\d{3}/g, "");
+const readCreds = (): S3SigningCreds => {
+  const accessKeyId = process.env["AWS_ACCESS_KEY_ID"] ?? "";
+  const secretAccessKey = process.env["AWS_SECRET_ACCESS_KEY"] ?? "";
+  if (accessKeyId.length === 0 || secretAccessKey.length === 0) {
+    throw createCapcliError("E_MISSING_SECRET", "missing AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY", "caller");
+  }
+  return {
+    accessKeyId,
+    secretAccessKey,
+    sessionToken: process.env["AWS_SESSION_TOKEN"],
+    region: process.env["AWS_REGION"] ?? process.env["AWS_DEFAULT_REGION"] ?? "us-east-1",
+    amzDate: amzNow(),
+  };
+};
+const resolveS3Url = (
+  rawUrl: string,
+  region: string,
+): { readonly httpUrl: string; readonly schemePrefix: string; readonly key: string } => {
+  if (!rawUrl.startsWith("s3://")) {
+    const u = new URL(rawUrl);
+    const key = u.pathname.replace(/^\/+/, "");
+    return { httpUrl: rawUrl, schemePrefix: `${u.origin}/`, key };
+  }
+  const rest = rawUrl.slice(5);
+  const slash = rest.indexOf("/");
+  const bucket = slash === -1 ? rest : rest.slice(0, slash);
+  const key = slash === -1 ? "" : rest.slice(slash + 1);
+  const custom = (process.env["AWS_ENDPOINT_URL_S3"] ?? process.env["S3_ENDPOINT"])?.replace(/\/+$/, "");
+  const httpUrl =
+    custom !== undefined && custom.length > 0 ? `${custom}/${bucket}/${key}` : `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
+  return { httpUrl, schemePrefix: `s3://${bucket}/`, key };
+};
+const assertS3Ok = (status: number, op: string): void => {
+  if (status === 412) throw createCapcliError("E_MIRROR_FENCED", `s3 ${op} precondition failed (412)`, "engine");
+  if (status < 200 || status >= 300) throw createCapcliError("E_MIRROR_IO", `s3 ${op} HTTP ${status}`, "engine");
+};
+const signedFetch = (
+  method: string,
+  httpUrl: string,
+  headers: Readonly<Record<string, string>>,
+  creds: S3SigningCreds,
+  body?: Uint8Array,
+): Promise<Response> => {
+  const payloadHash = body !== undefined && body.byteLength > 0 ? sha256BytesAdapter(body) : "";
+  const signed = signS3RequestCore(method, httpUrl, headers, payloadHash, creds);
+  const init: RequestInit = { method, headers: signed, signal: AbortSignal.timeout(S3_TIMEOUT_MS) };
+  if (body !== undefined && method !== "GET" && method !== "HEAD") init.body = new Uint8Array(body);
+  return fetch(httpUrl, init);
+};
+
+export async function s3PutObjectAdapter(url: string, headers: Readonly<Record<string, string>>, body: Uint8Array): Promise<string | null> {
+  const creds = readCreds();
+  const { httpUrl } = resolveS3Url(url, creds.region);
+  const res = await signedFetch("PUT", httpUrl, headers, creds, body);
+  await res.body?.cancel().catch(() => undefined);
+  assertS3Ok(res.status, "PUT");
+  return res.headers.get("etag");
 }
 
-export function s3GetObjectAdapter(_url: string, _headers: Readonly<Record<string, string>>): Promise<S3GetObjectResult | null> {
-  throw new UnimplementedError("s3.getObject");
+export async function s3GetObjectAdapter(url: string, headers: Readonly<Record<string, string>>): Promise<S3GetObjectResult | null> {
+  const creds = readCreds();
+  const { httpUrl } = resolveS3Url(url, creds.region);
+  const res = await signedFetch("GET", httpUrl, headers, creds);
+  if (res.status === 404) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  assertS3Ok(res.status, "GET");
+  return { bytes: new Uint8Array(await res.arrayBuffer()), etag: res.headers.get("etag") };
 }
 
-export function s3ListKeysAdapter(_prefixUrl: string, _headers: Readonly<Record<string, string>>): Promise<readonly string[]> {
-  throw new UnimplementedError("s3.listKeys");
+export async function s3ListKeysAdapter(prefixUrl: string, headers: Readonly<Record<string, string>>): Promise<readonly string[]> {
+  const creds = readCreds();
+  const { httpUrl, schemePrefix, key: prefix } = resolveS3Url(prefixUrl, creds.region);
+  const baseUrl = httpUrl.slice(0, httpUrl.length - prefix.length);
+  const keys: string[] = [];
+  let token: string | undefined;
+  for (;;) {
+    const listUrl = new URL(baseUrl);
+    listUrl.searchParams.set("list-type", "2");
+    listUrl.searchParams.set("prefix", prefix);
+    if (token !== undefined) listUrl.searchParams.set("continuation-token", token);
+    const res = await signedFetch("GET", listUrl.toString(), headers, creds);
+    assertS3Ok(res.status, "LIST");
+    const xml = await res.text();
+    for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) if (m[1] !== undefined) keys.push(`${schemePrefix}${unescXml(m[1])}`);
+    const truncated = /<IsTruncated>true<\/IsTruncated>/.test(xml);
+    token = truncated ? (/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1] ?? undefined) : undefined;
+    if (!truncated || token === undefined) break;
+  }
+  return keys.sort();
 }

@@ -28,7 +28,7 @@ import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } 
 import { readAdmissionRowsAdapter, readTurnRowsAdapter } from "./sqlite-ops.adapter";
 import { deriveStateDirFromDbPathCore } from "./store.core";
 import { readActiveRegistry, readInstanceConfig } from "./store.wire";
-import { runColdCellWorker, upcastFixtureInput } from "./worker.wire";
+import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire";
 
 function simulateIoDryRun(
   store: EngineStoreHandle,
@@ -84,8 +84,9 @@ export async function simulateTurn(
   const rawTurn = readTurnRowsAdapter(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore(syntheticSig, registry, rawTurn, input.preStateOverride, limits);
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
+  const workerFile = cellWorkerPath(bundleDir, parsedTarget.cellId);
   const upcasted = await upcastFixtureInput(
-    bundleDir,
+    workerFile,
     input.sourceSchemaVer ?? meta.cellSchemaVer,
     meta.cellSchemaVer,
     meta.msgName,
@@ -108,7 +109,7 @@ export async function simulateTurn(
     state: upcasted.state,
     payload: upcasted.payload,
   };
-  const output = await runColdCellWorker(bundleDir, turnInput, limits.timeout_ms, turnCtx.wireBytesCeiling, vaultLiterals);
+  const output = await runColdCellWorker(workerFile, turnInput, limits.timeout_ms, turnCtx.wireBytesCeiling, vaultLiterals);
   const nextStatus = validateTurnOutputEffects(turnCtx, output, vaultLiterals);
   return {
     pre_state: upcasted.state,

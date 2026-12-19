@@ -17,6 +17,7 @@ import {
   type ViewFenceSpec,
   type WaitStatus,
   createCapcliError,
+  parseSignalTarget,
 } from "@capcli/protocol";
 import { canonicalizeEnvelope, canonicalizeJcs, parseJcs } from "@capcli/sdk";
 import {
@@ -67,7 +68,7 @@ import { assertDiskMarginCore, assertTxnBudgetCore, deriveStateDirFromDbPathCore
 import type { JournalRow, SignalRow } from "./store.types";
 import { readActiveRegistry, readInstanceConfig } from "./store.wire";
 import { executeViewQuery } from "./view.wire";
-import { runColdCellWorker, runColdCellWorkerSync } from "./worker.wire";
+import { cellWorkerPath, runColdCellWorker, runColdCellWorkerSync } from "./worker.wire";
 
 type PreparedTurn =
   | { readonly kind: "staged"; readonly result: DispatchCycleResult }
@@ -164,7 +165,13 @@ function finalizeTurnExecution(
   dedupTtlMs: number,
 ): DispatchCycleResult {
   validateTurnOutputEffects(turnCtx, output, vaultLiterals);
-  const redactedInput = canonicalizeJcs(redactSecretsCore(parseJcs(canonicalizeEnvelope(turnInput)), null));
+  const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
+  const redactedState = rawPreState !== null ? redactSecretsCore(rawPreState, turnCtx.stateSchema) : null;
+  const redactedInput = canonicalizeEnvelope({
+    ...turnInput,
+    state: redactedState,
+    payload: redactSecretsCore(turnInput.payload, turnCtx.inputSchema),
+  });
   const derivedIds = output.effects.map(() => newEngineUuidAdapter());
   const now = nowMsAdapter();
   const plan = planTurnCommitCore(
@@ -173,7 +180,7 @@ function finalizeTurnExecution(
     output,
     redactedInput,
     null,
-    turnCtx.preStateJson,
+    redactedState !== null ? canonicalizeJcs(redactedState) : null,
     derivedIds,
     now,
     now - turnStart,
@@ -181,7 +188,11 @@ function finalizeTurnExecution(
   );
   const txnStart = nowMsAdapter();
   const committed = commitTurnPlanAdapter(store, plan);
-  assertTxnBudgetCore(nowMsAdapter() - txnStart, FROZEN_LIMITS.TXN_CEILING_MS);
+  try {
+    assertTxnBudgetCore(nowMsAdapter() - txnStart, FROZEN_LIMITS.TXN_CEILING_MS);
+  } catch (err) {
+    process.stderr.write(`${JSON.stringify({ event: "txn_budget_exceeded", op: "turn_commit", signal_id: sig.id, msg: String(err) })}\n`);
+  }
   return committed;
 }
 
@@ -222,7 +233,13 @@ async function executeSingleTurn(
   try {
     const prep = prepareTurnExecution(store, bundleDir, sig, turnStart, limits);
     if (prep.kind === "staged") return prep.result;
-    const output = await runColdCellWorker(bundleDir, prep.turnInput, limits.timeout_ms, prep.turnCtx.wireBytesCeiling, prep.vaultLiterals);
+    const output = await runColdCellWorker(
+      cellWorkerPath(bundleDir, parseSignalTarget(sig.target).cellId),
+      prep.turnInput,
+      limits.timeout_ms,
+      prep.turnCtx.wireBytesCeiling,
+      prep.vaultLiterals,
+    );
     return finalizeTurnExecution(store, sig, prep.turnCtx, prep.turnInput, output, prep.vaultLiterals, turnStart, limits.dedup_ttl_ms);
   } catch (err) {
     return recordTurnFailure(store, sig, extractFaultInfoAdapter(err), turnStart);
@@ -277,7 +294,13 @@ export function runDispatchBatchSync(
               sig,
               prep.turnCtx,
               prep.turnInput,
-              runColdCellWorkerSync(bundleDir, prep.turnInput, limits.timeout_ms, prep.turnCtx.wireBytesCeiling, prep.vaultLiterals),
+              runColdCellWorkerSync(
+                cellWorkerPath(bundleDir, parseSignalTarget(sig.target).cellId),
+                prep.turnInput,
+                limits.timeout_ms,
+                prep.turnCtx.wireBytesCeiling,
+                prep.vaultLiterals,
+              ),
               prep.vaultLiterals,
               tickNow,
               limits.dedup_ttl_ms,
