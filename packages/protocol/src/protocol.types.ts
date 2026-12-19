@@ -1,7 +1,7 @@
-import type { HttpMethod, VaultRef } from "./resource.types";
-import type { SchemaNode } from "./schema.types";
-import type { ChangeClass, RegistryJson, RiskCard, RuntimeEnv } from "./system.types";
-import type { Diagnostic, Principal, Taint } from "./wire.types";
+import type { HttpMethod, VaultRef } from "./resource.types.js";
+import type { SchemaNode } from "./schema.types.js";
+import type { ChangeClass, RegistryJson, RiskCard, RuntimeEnv } from "./system.types.js";
+import type { Diagnostic, Principal, Taint } from "./wire.types.js";
 
 export interface SourceArchiveEntry {
   readonly path: string;
@@ -189,6 +189,8 @@ export interface CliFlagSpec {
   readonly verbs: readonly CapcliVerb[] | "universal";
   readonly headerKey?: string | undefined;
   readonly enumValues?: readonly string[] | undefined;
+  readonly integer?: true | undefined;
+  readonly min?: number | undefined;
 }
 
 export interface CliCommandSpec {

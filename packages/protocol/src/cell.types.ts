@@ -1,4 +1,4 @@
-import type { SchemaNode } from "./schema.types";
+import type { SchemaNode } from "./schema.types.js";
 import type {
   Effect,
   JcsObject,
@@ -8,7 +8,7 @@ import type {
   TurnInputEnvelope,
   TurnOutputEnvelope,
   ViewFenceSpec,
-} from "./wire.types";
+} from "./wire.types.js";
 
 export type CellMode = "stateless" | "partitioned" | "singleton";
 

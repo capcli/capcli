@@ -32,7 +32,14 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
     throw createCapcliError("E_SCOPE_DENIED", "wildcard scope_key disabled in sharded mode", "caller");
   }
   const parsed = parseSignalTarget(input.target);
-  const rawAdm = readAdmissionRowsAdapter(store, parsed.cellId, parsed.partitionKey ?? "", input.scopeKey, input.permitId, input.corrId);
+  const rawAdm = readAdmissionRowsAdapter(
+    store,
+    parsed.kind === "cell" ? parsed.cellId : "",
+    parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "",
+    input.scopeKey,
+    input.permitId,
+    input.corrId,
+  );
   const adm = buildAdmissionContextCore(config.env, input.target, input.payload, readActiveRegistry(store), rawAdm);
   const requireClean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
   if (!canSatisfyTaintCore(input.taint, requireClean)) {

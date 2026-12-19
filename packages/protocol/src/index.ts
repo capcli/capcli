@@ -24,7 +24,7 @@ export type {
   PrefetchBindingSpec,
   TransitionPair,
   UpcastStepFn,
-} from "./cell.types";
+} from "./cell.types.js";
 export {
   ALL_DYFFR_FLAGS,
   BANNED_FLAGS,
@@ -39,7 +39,8 @@ export {
   findCliFlagSpec,
   isOutputFormat,
   resolveCommandSpec,
-} from "./commands.wire";
+  resolveSubcommand,
+} from "./commands.wire.js";
 export {
   CapcliDomainError,
   DEFAULT_SYSTEM_BLOBS,
@@ -56,14 +57,13 @@ export {
   createCapcliError,
   createDiagnostic,
   createNoActiveBundleError,
-  extractPartitionBy,
   extractPartitionKeyFromPayload,
   getDiagnosticExitCode,
   parseCellRef,
   parseSignalTarget,
   parseTargetPrefix,
   stripBearerPrefix,
-} from "./constants.wire";
+} from "./constants.wire.js";
 export type {
   ApplyDecisionOutcome,
   ApplyOptions,
@@ -95,7 +95,7 @@ export type {
   VerifyReport,
   VerifyStageName,
   VerifyStageResult,
-} from "./protocol.types";
+} from "./protocol.types.js";
 export type {
   AdmissionEmitInput,
   AdmissionEmitResult,
@@ -127,7 +127,7 @@ export type {
   WebhookIngressInput,
   WebhookIngressResult,
   WebhookServerHandle,
-} from "./engine.types";
+} from "./engine.types.js";
 export type {
   EndpointRef,
   HttpAuthSpec,
@@ -144,7 +144,7 @@ export type {
   WebhookScopeSelector,
   WebhookSpec,
   WebhookSpecBase,
-} from "./resource.types";
+} from "./resource.types.js";
 export type {
   ScenarioDrainOptions,
   ScenarioHarness,
@@ -153,8 +153,8 @@ export type {
   ScenarioQueryResult,
   ScenarioScopeView,
   ScenarioSpec,
-} from "./scenario.types";
-export type { InferSchema, SchemaDef, SchemaMeta, SchemaNode, SchemaPrimitiveKind } from "./schema.types";
+} from "./scenario.types.js";
+export type { InferSchema, SchemaDef, SchemaLiteral, SchemaMeta, SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 export type {
   CapcliRootConfig,
   ChangeClass,
@@ -177,7 +177,7 @@ export type {
   SystemManifest,
   TopologyMode,
   WaitStatus,
-} from "./system.types";
+} from "./system.types.js";
 export type {
   Culprit,
   Diagnostic,
@@ -205,4 +205,4 @@ export type {
   UpcastOutputEnvelope,
   ViewFenceSpec,
   ViewFenceWindow,
-} from "./wire.types";
+} from "./wire.types.js";

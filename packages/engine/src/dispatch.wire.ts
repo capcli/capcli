@@ -20,6 +20,11 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { canonicalizeEnvelope, canonicalizeJcs, parseJcs } from "@capcli/sdk";
+
+const targetCellIdOf = (target: string): string => {
+  const parsed = parseSignalTarget(target);
+  return parsed.kind === "cell" ? parsed.cellId : "";
+};
 import {
   assertAdmissionTurnCeilingCore,
   assertAllSettledCore,
@@ -234,7 +239,7 @@ async function executeSingleTurn(
     const prep = prepareTurnExecution(store, bundleDir, sig, turnStart, limits);
     if (prep.kind === "staged") return prep.result;
     const output = await runColdCellWorker(
-      cellWorkerPath(bundleDir, parseSignalTarget(sig.target).cellId),
+      cellWorkerPath(bundleDir, targetCellIdOf(sig.target)),
       prep.turnInput,
       limits.timeout_ms,
       prep.turnCtx.wireBytesCeiling,
@@ -295,7 +300,7 @@ export function runDispatchBatchSync(
               prep.turnCtx,
               prep.turnInput,
               runColdCellWorkerSync(
-                cellWorkerPath(bundleDir, parseSignalTarget(sig.target).cellId),
+                cellWorkerPath(bundleDir, targetCellIdOf(sig.target)),
                 prep.turnInput,
                 limits.timeout_ms,
                 prep.turnCtx.wireBytesCeiling,

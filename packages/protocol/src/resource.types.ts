@@ -1,5 +1,5 @@
-import type { SchemaNode } from "./schema.types";
-import type { JcsValue } from "./wire.types";
+import type { SchemaNode } from "./schema.types.js";
+import type { JcsValue } from "./wire.types.js";
 
 export type EndpointRef = `endpoint://${string}`;
 

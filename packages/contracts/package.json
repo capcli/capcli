@@ -2,7 +2,18 @@
   "name": "@capcli/contracts",
   "version": "1.0.0",
   "type": "module",
+  "sideEffects": false,
   "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test",
+    "prepack": "bun run clean && bun run build",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  },
   "exports": {
     ".": {
       "bun": "./src/index.ts",

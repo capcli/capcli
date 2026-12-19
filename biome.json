@@ -68,6 +68,16 @@
           }
         }
       }
+    },
+    {
+      "include": ["packages/protocol/src/constants.wire.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noControlCharactersInRegex": "off"
+          }
+        }
+      }
     }
   ]
 }

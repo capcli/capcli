@@ -11,7 +11,6 @@ import {
   type RuntimeEnv,
   type Taint,
   createCapcliError,
-  extractPartitionBy,
 } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/sdk";
 import type { CellRow, PermitRow } from "./store.types";
@@ -144,7 +143,7 @@ export function findMatchingApprovalGateCore(
     );
     if (msgHit === undefined) continue;
     const [msgName, msgSpec] = msgHit;
-    const partBy = extractPartitionBy(entry.concurrency);
+    const partBy = entry.concurrency.mode === "partitioned" ? entry.concurrency.partition_by : null;
     const candidates: Record<string, JcsValue> = {
       gate_id: gateId,
       ...(partBy !== null ? { [partBy]: cell.partition_key } : {}),

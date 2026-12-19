@@ -74,7 +74,7 @@ function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaRepor
     }
     if (nCell.schema_ver > pCell.schema_ver) additiveSurface = true;
     if (nCell.schema_ver < pCell.schema_ver) loosening = true;
-    if (pCell.concurrency !== nCell.concurrency || pCell.lifecycle !== nCell.lifecycle) loosening = true;
+    if (jcsStr(pCell.concurrency) !== jcsStr(nCell.concurrency) || jcsStr(pCell.lifecycle) !== jcsStr(nCell.lifecycle)) loosening = true;
     if (jcsStr(pCell.state_schema) !== jcsStr(nCell.state_schema)) loosening = true;
     if (setDelta(Object.keys(pCell.messages), Object.keys(nCell.messages)).removed.length > 0) loosening = true;
     if (setDelta(Object.keys(pCell.subscribes), Object.keys(nCell.subscribes)).removed.length > 0) loosening = true;

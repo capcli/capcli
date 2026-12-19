@@ -3,6 +3,7 @@ import {
   DEFAULT_SYSTEM_LIMITS,
   type DiagnosticCode,
   type EngineStoreHandle,
+  type ParsedSignalTarget,
   type RegistryJson,
   type SimulateTurnInput,
   type SimulateTurnResult,
@@ -30,6 +31,11 @@ import { deriveStateDirFromDbPathCore } from "./store.core";
 import { readActiveRegistry, readInstanceConfig } from "./store.wire";
 import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire";
 
+const cellPartsOf = (parsed: ParsedSignalTarget): { readonly cellId: string; readonly partitionKey: string } => ({
+  cellId: parsed.kind === "cell" ? parsed.cellId : "",
+  partitionKey: parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "",
+});
+
 function simulateIoDryRun(
   store: EngineStoreHandle,
   input: SimulateTurnInput,
@@ -37,9 +43,8 @@ function simulateIoDryRun(
   now: number,
 ): SimulateTurnResult {
   const parsed = parseSignalTarget(input.target);
-  const opSpec =
-    parsed.resourceId !== undefined && parsed.op !== undefined ? registry?.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
-  if (opSpec === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown io target ${input.target}`, "caller");
+  const opSpec = parsed.kind === "io" ? registry?.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
+  if (parsed.kind !== "io" || opSpec === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown io target ${input.target}`, "caller");
   const config = readInstanceConfig(store);
   const rawAdm = readAdmissionRowsAdapter(store, "", "", input.scopeKey, input.permitId);
   const adm = buildAdmissionContextCore(config.env, input.target, input.payload, registry, rawAdm);
@@ -60,7 +65,7 @@ function simulateIoDryRun(
     pre_state_source: "live",
     pre_status: null,
     next_status: null,
-    effects: [{ kind: "Io", resource_id: parsed.resourceId ?? "", op: parsed.op ?? "", request: input.payload, reply_to: "" }],
+    effects: [{ kind: "Io", resource_id: parsed.resourceId, op: parsed.op, request: input.payload, reply_to: "" }],
     logs: [],
     would_deny: wouldDeny,
     state_modified: false,
@@ -79,12 +84,13 @@ export async function simulateTurn(
   const meta = resolveDryRunMessageMetaCore(registry, input.target);
   const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cellSchemaVer, now);
   const parsedTarget = parseSignalTarget(syntheticSig.target);
-  const rawAdm = readAdmissionRowsAdapter(store, parsedTarget.cellId, parsedTarget.partitionKey ?? "", input.scopeKey, input.permitId);
+  const { cellId, partitionKey } = cellPartsOf(parsedTarget);
+  const rawAdm = readAdmissionRowsAdapter(store, cellId, partitionKey, input.scopeKey, input.permitId);
   const adm = buildAdmissionContextCore(readInstanceConfig(store).env, syntheticSig.target, input.payload, registry, rawAdm);
   const rawTurn = readTurnRowsAdapter(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore(syntheticSig, registry, rawTurn, input.preStateOverride, limits);
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
-  const workerFile = cellWorkerPath(bundleDir, parsedTarget.cellId);
+  const workerFile = cellWorkerPath(bundleDir, cellId);
   const upcasted = await upcastFixtureInput(
     workerFile,
     input.sourceSchemaVer ?? meta.cellSchemaVer,

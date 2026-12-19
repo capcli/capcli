@@ -1,4 +1,5 @@
 import {
+  type CellConcurrency,
   type CellMode,
   type Culprit,
   DEFAULT_SYSTEM_LIMITS,
@@ -6,6 +7,7 @@ import {
   type DiagnosticCode,
   type Effect,
   type JcsValue,
+  type ParsedSignalTarget,
   type RegistryJson,
   type RuntimeEnv,
   type SchemaNode,
@@ -20,7 +22,6 @@ import {
   type VaultRef,
   type ViewDefinition,
   createCapcliError,
-  extractPartitionBy,
   extractPartitionKeyFromPayload,
   parseSignalTarget,
   parseTargetPrefix,
@@ -47,13 +48,18 @@ const parseRights = (rightsJson: string): readonly string[] => {
   }
   return parsed;
 };
-const cellModeOf = (concurrency: string | undefined): CellMode =>
-  concurrency === "stateless" ? "stateless" : concurrency === "singleton" ? "singleton" : "partitioned";
+const cellModeOf = (concurrency: CellConcurrency | undefined): CellMode =>
+  concurrency === undefined || concurrency.mode === "partitioned" ? "partitioned" : concurrency.mode;
 const statusOfJson = (raw: string | null): string | null => {
   if (raw === null) return null;
   const parsed = parseJcs(raw);
   return isJcsObject(parsed) && typeof parsed["status"] === "string" ? parsed["status"] : null;
 };
+const messageOfTarget = (target: string): string => {
+  const parsed = parseSignalTarget(target);
+  return parsed.kind === "cell" ? parsed.msgName : parsed.kind === "topic" ? parsed.topic : parsed.op;
+};
+const cellTypeOf = (parsed: ParsedSignalTarget): string => (parsed.kind === "cell" ? parsed.cellId : "");
 const allVaultRefs = (registry: RegistryJson | null): readonly VaultRef[] => [
   ...new Set(Object.values(registry?.resources ?? {}).flatMap((r) => r.vault_refs)),
 ];
@@ -113,11 +119,11 @@ export function buildAdmissionContextCore(
   const reg = resolveRegistry(registry, raw.registryJson);
   const parsed = parseSignalTarget(target);
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cellId] : undefined;
-  const partCol = cell !== undefined ? extractPartitionBy(cell.concurrency) : null;
+  const partCol = cell !== undefined && cell.concurrency.mode === "partitioned" ? cell.concurrency.partition_by : null;
   const partitionKey =
     parsed.kind === "cell"
       ? (parsed.partitionKey ??
-        (cell?.concurrency === "singleton"
+        (cell?.concurrency.mode === "singleton"
           ? "_singleton"
           : ((cell !== undefined && isJcsObject(payload) ? extractPartitionKeyFromPayload(cell.concurrency, payload) : undefined) ?? "")))
       : "";
@@ -131,7 +137,7 @@ export function buildAdmissionContextCore(
   return {
     instanceEnv,
     resolvedTarget,
-    cellType: parsed.cellId,
+    cellType: parsed.kind === "cell" ? parsed.cellId : "",
     partitionKey,
     liveEpoch: raw.liveEpoch,
     fenceCols:
@@ -164,7 +170,7 @@ export function buildClaimedTurnContextCore(
   const reg = resolveRegistry(registry, raw.registryJson);
   const parsed = parseSignalTarget(signal.target);
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cellId] : undefined;
-  const msgSpec = cell?.messages[parsed.msgName];
+  const msgSpec = parsed.kind === "cell" ? cell?.messages[parsed.msgName] : undefined;
   const subSpec = parsed.kind === "topic" ? cell?.subscribes[signal.target] : undefined;
   const mode = cellModeOf(cell?.concurrency);
   const preStateJson = raw.cell !== null && raw.cell.deleted_at === null ? raw.cell.json_state : null;
@@ -176,8 +182,7 @@ export function buildClaimedTurnContextCore(
   const topicSubscribers: Record<string, string[]> = {};
   const partitionedByCell: Record<string, string> = {};
   for (const [cid, entry] of Object.entries(reg?.cells ?? {})) {
-    const pb = extractPartitionBy(entry.concurrency);
-    if (pb !== null) partitionedByCell[cid] = pb;
+    if (entry.concurrency.mode === "partitioned") partitionedByCell[cid] = entry.concurrency.partition_by;
     for (const topic of Object.keys(entry.subscribes)) {
       const subs = topicSubscribers[topic] ?? [];
       subs.push(cid);
@@ -186,7 +191,7 @@ export function buildClaimedTurnContextCore(
   }
   return {
     cellMode: mode,
-    partitionKey: parsed.partitionKey ?? (mode === "singleton" ? "_singleton" : ""),
+    partitionKey: parsed.kind === "cell" ? (parsed.partitionKey ?? (mode === "singleton" ? "_singleton" : "")) : "",
     requiredRights: cell?.required_rights ?? [],
     requireClean: msgSpec?.require_clean ?? subSpec?.require_clean ?? false,
     inboundRequireRight: msgSpec?.require_right,
@@ -213,7 +218,8 @@ export function buildClaimedTurnContextCore(
     liveEpoch: raw.cell?.state_epoch ?? 0,
     expectedEpoch: pre?.expected_epoch,
     preStateStatus: statusOfJson(preStateJson),
-    allowedTransitions: cell?.transitions[parsed.msgName] ?? msgSpec?.transitions ?? subSpec?.transitions ?? [],
+    allowedTransitions:
+      (parsed.kind === "cell" ? cell?.transitions[parsed.msgName] : undefined) ?? msgSpec?.transitions ?? subSpec?.transitions ?? [],
     prefetchDefs: [],
     topicSubscribers,
     partitionedByCell,
@@ -231,7 +237,7 @@ export function buildTurnInputCore(
 ): TurnInputEnvelope {
   return {
     state: ctx.preStateJson !== null ? parseJcs(ctx.preStateJson) : null,
-    message: parseSignalTarget(signal.target).msgName,
+    message: messageOfTarget(signal.target),
     payload: parseJcs(signal.payload_ref),
     prefetched_views: prefetchedViews,
     ctx: {
@@ -314,7 +320,7 @@ export function extractEffectOutputChecksCore(
       return [{ schema: stateSchema, value: e.next_state, label: "mutate.state" }];
     if (e.kind === "Send") {
       const p = parseSignalTarget(e.target);
-      const schema = outboundSchemas[e.target] ?? outboundSchemas[`${p.cellId}.${p.msgName}`];
+      const schema = outboundSchemas[e.target] ?? (p.kind === "cell" ? outboundSchemas[`${p.cellId}.${p.msgName}`] : undefined);
       if (schema !== undefined) return [{ schema, value: e.payload, label: `send.${e.target}` }];
     }
     return [];
@@ -341,7 +347,7 @@ export function planTurnCommitCore(
     signal_id: signal.id,
     corr_id: signal.corr_id,
     target: signal.target,
-    cell_type: parsed.cellId,
+    cell_type: cellTypeOf(parsed),
     partition_key: ctx.partitionKey,
     scope_key: signal.scope_key,
     permit_id: signal.permit_id,
@@ -475,7 +481,7 @@ export function planTurnFaultCore(
   const isEngine = culprit === "engine";
   const terminal = isLeak || isEngine || NON_RETRYABLE_CODES.has(errorCode) || signal.attempts >= DEFAULT_SYSTEM_LIMITS.max_attempts;
   const parsed = parseTargetPrefix(signal.target);
-  const pk = parsed.partitionKey ?? "";
+  const pk = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
   return {
     signalId: signal.id,
     nextSignalStatus: terminal ? "dlq" : "queued",
@@ -491,7 +497,7 @@ export function planTurnFaultCore(
       signal_id: signal.id,
       corr_id: signal.corr_id,
       target: signal.target,
-      cell_type: parsed.cellId,
+      cell_type: parsed.kind === "cell" ? parsed.cellId : "",
       partition_key: pk,
       scope_key: signal.scope_key,
       permit_id: signal.permit_id,
@@ -530,8 +536,8 @@ export function buildDeniedJournalCore(
     signal_id: signalId,
     corr_id: corrId,
     target,
-    cell_type: parsed.cellId,
-    partition_key: parsed.partitionKey ?? "",
+    cell_type: parsed.kind === "cell" ? parsed.cellId : "",
+    partition_key: parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "",
     scope_key: scopeKey,
     permit_id: permitId,
     audit_meta_json: auditMetaJson,
@@ -562,7 +568,8 @@ export function resolveDryRunMessageMetaCore(
   target: string,
 ): { readonly schema: SchemaNode; readonly cellSchemaVer: number; readonly msgName: string } {
   const p = parseSignalTarget(target);
-  const cell = p.kind === "cell" ? registry?.cells[p.cellId] : undefined;
+  if (p.kind !== "cell") throw createCapcliError("E_NEEDS_INPUT", `unknown dry-run target ${target}`, "caller");
+  const cell = registry?.cells[p.cellId];
   const msg = cell?.messages[p.msgName];
   if (cell === undefined || msg === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown dry-run target ${target}`, "caller");
   return { schema: msg.schema, cellSchemaVer: cell.schema_ver, msgName: p.msgName };

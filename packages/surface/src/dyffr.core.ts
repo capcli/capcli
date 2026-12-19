@@ -82,6 +82,7 @@ export function extractFenceTargetKeyCore(
 ): string {
   if (target.length === 0) return target;
   const parsed = parseTargetPrefix(target);
+  if (parsed.kind !== "cell") return target;
   const cell = registry?.cells[parsed.cellId];
   if (viewEntry.key_cell !== undefined && viewEntry.key_cell !== parsed.cellId && cell !== undefined) {
     const refEdge = cell.refs.find((r) => r.target_cell === viewEntry.key_cell);

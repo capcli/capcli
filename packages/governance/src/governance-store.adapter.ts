@@ -145,8 +145,8 @@ function groupByCell(db: Database, sql: string): Readonly<Record<string, number>
   const acc: Record<string, number> = {};
   for (const row of db.query(sql).all()) {
     const r = asSqlRecord(row, "governance");
-    const cellId = parseTargetPrefix(reqSqlStr(r, "target", "governance")).cellId;
-    if (cellId.length > 0) acc[cellId] = (acc[cellId] ?? 0) + reqSqlNum(r, "cnt", "governance");
+    const parsed = parseTargetPrefix(reqSqlStr(r, "target", "governance"));
+    if (parsed.kind === "cell") acc[parsed.cellId] = (acc[parsed.cellId] ?? 0) + reqSqlNum(r, "cnt", "governance");
   }
   return acc;
 }

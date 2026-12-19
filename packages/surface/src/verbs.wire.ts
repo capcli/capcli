@@ -1,4 +1,4 @@
-import { DATA_SUBCOMMANDS, type EngineStoreHandle, PERMIT_SUBCOMMANDS, createCapcliError } from "@capcli/protocol";
+import { DATA_SUBCOMMANDS, type EngineStoreHandle, PERMIT_SUBCOMMANDS, createCapcliError, resolveSubcommand } from "@capcli/protocol";
 import { runEmitVerb } from "./actions.wire";
 import { runDataVerb, runPermitVerb } from "./permit-data.wire";
 import { runApplyVerb, runVerifyVerb } from "./surface-verify.wire";
@@ -22,12 +22,12 @@ function localVerbRoutes(
     verify: () => runVerifyVerb(store, ctx, { ...opts, sliceCell: opts.sliceCell ?? (target.length > 0 ? target : undefined) }),
     apply: () => runApplyVerb(store, ctx, opts, target),
     permit: () => {
-      const sub = Object.hasOwn(PERMIT_SUBCOMMANDS, target) ? PERMIT_SUBCOMMANDS[target] : undefined;
+      const sub = resolveSubcommand(PERMIT_SUBCOMMANDS, target);
       if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown permit subcommand ${target}`);
       return runPermitVerb(store, ctx, sub, arg2, opts);
     },
     data: () => {
-      const sub = Object.hasOwn(DATA_SUBCOMMANDS, target) ? DATA_SUBCOMMANDS[target] : undefined;
+      const sub = resolveSubcommand(DATA_SUBCOMMANDS, target);
       if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown data subcommand ${target}`);
       return runDataVerb(store, ctx, sub, arg2, opts);
     },

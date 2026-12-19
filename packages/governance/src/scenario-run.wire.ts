@@ -104,10 +104,10 @@ export function createScenarioHarness(
     const parsed = parseSignalTarget(target);
     const spec =
       parsed.kind === "io"
-        ? parsed.resourceId !== undefined && parsed.op !== undefined
-          ? artifacts.resources[parsed.resourceId]?.operations[parsed.op]
-          : undefined
-        : artifacts.registryCells[parsed.cellId]?.messages[parsed.msgName];
+        ? artifacts.resources[parsed.resourceId]?.operations[parsed.op]
+        : parsed.kind === "cell"
+          ? artifacts.registryCells[parsed.cellId]?.messages[parsed.msgName]
+          : undefined;
     if (spec === undefined) failScenario(`unknown scenario target ${target}`);
     const schema =
       parsed.kind === "io" && "req" in spec ? spec.req : "schema" in spec ? spec.schema : failScenario(`missing schema for ${target}`);

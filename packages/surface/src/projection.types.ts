@@ -1,4 +1,6 @@
 import type {
+  CellConcurrency,
+  CellLifecycle,
   Effect,
   ExpectedEffectSpec,
   JcsObject,
@@ -92,8 +94,8 @@ export interface InspectCellResult {
   readonly schema_ver: number;
   readonly doc: string;
   readonly summary?: string | undefined;
-  readonly concurrency: string;
-  readonly lifecycle: string;
+  readonly concurrency: CellConcurrency;
+  readonly lifecycle: CellLifecycle;
   readonly retired: boolean;
   readonly indexes: RegistryCellEntry["indexes"];
   readonly refs: RegistryCellEntry["refs"];

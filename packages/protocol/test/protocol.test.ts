@@ -1,0 +1,181 @@
+import { describe, expect, test } from "bun:test";
+import {
+  ALL_DYFFR_FLAGS,
+  BANNED_FLAGS,
+  CLI_COMMAND_SPECS,
+  CLI_FLAG_SPECS,
+  CapcliDomainError,
+  DATA_SUBCOMMANDS,
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  DIAGNOSTIC_META,
+  EXIT_CODES,
+  FROZEN_LIMITS,
+  JOURNAL_OUTCOMES,
+  LIFECYCLE_VERBS,
+  OUTPUT_FORMATS,
+  PERMIT_SUBCOMMANDS,
+  TOKEN_CAGE,
+  UnimplementedError,
+  VIEW_SYNC_FLAGS,
+  assertSafeRelativePath,
+  coerceCliFlagValue,
+  concatBytes,
+  createCapcliError,
+  createDiagnostic,
+  createNoActiveBundleError,
+  extractPartitionKeyFromPayload,
+  findCliFlagSpec,
+  getDiagnosticExitCode,
+  isOutputFormat,
+  parseCellRef,
+  parseSignalTarget,
+  parseTargetPrefix,
+  resolveCommandSpec,
+  resolveSubcommand,
+  stripBearerPrefix,
+} from "../src/index.js";
+
+describe("protocol immutability and diagnostics", () => {
+  test("exports are frozen and reject mutation", () => {
+    for (const target of [
+      EXIT_CODES,
+      DIAGNOSTIC_META,
+      FROZEN_LIMITS,
+      TOKEN_CAGE,
+      DEFAULT_SYSTEM_LIMITS,
+      DEFAULT_SYSTEM_BLOBS,
+      DEFAULT_SYSTEM_BLOBS.allowed_mime,
+      JOURNAL_OUTCOMES,
+      BANNED_FLAGS,
+      OUTPUT_FORMATS,
+      VIEW_SYNC_FLAGS,
+      ALL_DYFFR_FLAGS,
+      LIFECYCLE_VERBS,
+      PERMIT_SUBCOMMANDS,
+      DATA_SUBCOMMANDS,
+      CLI_FLAG_SPECS,
+      CLI_COMMAND_SPECS,
+      ...Object.values(DIAGNOSTIC_META),
+      ...CLI_FLAG_SPECS,
+      ...CLI_COMMAND_SPECS,
+    ])
+      expect(Object.isFrozen(target)).toBe(true);
+    expect(Reflect.set(FROZEN_LIMITS, "PROTOCOL_VERSION", 2)).toBe(false);
+  });
+
+  test("createDiagnostic omits undefined keys and freezes copy of span", () => {
+    const plain = createDiagnostic("E_CONTRACT_VIOLATION", "bad");
+    expect(Object.keys(plain).sort()).toEqual(["code", "culprit", "domain", "remedy"]);
+    expect(Object.isFrozen(plain)).toBe(true);
+    const span = { file: "a.ts", line: 1, col: 2 };
+    const withSpan = createDiagnostic("E_VERIFY_AST", "fix", "cell", 1, 2, "capcli verify", span);
+    expect(Object.isFrozen(withSpan.span)).toBe(true);
+    expect(Object.isFrozen(span)).toBe(false);
+    const err = createCapcliError("E_IO_AMBIGUOUS", "park");
+    expect(err instanceof CapcliDomainError).toBe(true);
+    expect(err.exitCode).toBe(getDiagnosticExitCode("E_IO_AMBIGUOUS"));
+    expect(createNoActiveBundleError("emit").exitCode).toBe(EXIT_CODES.PARKED);
+    expect(new UnimplementedError("x.y").feature).toBe("x.y");
+    expect(Array.from(concatBytes([new Uint8Array([1, 2]), new Uint8Array([3])]))).toEqual([1, 2, 3]);
+    expect(concatBytes([]).byteLength).toBe(0);
+  });
+});
+
+describe("protocol parsers and auth", () => {
+  test("parseCellRef, parseSignalTarget, and parseTargetPrefix enforce grammar", () => {
+    expect(parseCellRef("order:123")).toEqual({ cellId: "order", partitionKey: "123" });
+    expect(parseSignalTarget("order:a.b.submit")).toEqual({ kind: "cell", cellId: "order", partitionKey: "a.b", msgName: "submit" });
+    expect(parseSignalTarget("io.stripe.charge")).toEqual({ kind: "io", resourceId: "stripe", op: "charge" });
+    expect(parseSignalTarget("topic.order.created")).toEqual({ kind: "topic", topic: "order.created" });
+    expect(parseTargetPrefix("order")).toEqual({ kind: "cell", cellId: "order", msgName: "" });
+    for (const bad of ["order.", ".foo", "order:", ":1", "order:a b", "order:a\nb"]) expect(() => parseCellRef(bad)).toThrow();
+    for (const bad of ["a.b.c", "order.", "order.a b", "io.a.b.c", "io..b", "io.a.b c", "topic.", "topic..a", "topic.a."])
+      expect(() => parseSignalTarget(bad)).toThrow();
+    for (const bad of ["order.", ".foo", "io.bad", "topic."]) expect(() => parseTargetPrefix(bad)).toThrow();
+  });
+
+  test("assertSafeRelativePath blocks traversal, control chars, and whitespace edges", () => {
+    expect(assertSafeRelativePath("././foo/bar.ts")).toBe("foo/bar.ts");
+    expect(assertSafeRelativePath(".env")).toBe(".env");
+    for (const bad of ["", "./", "././", "../a", "a/../b", "a/./b", "/abs", "C:a", "a\\b", "a\0b", "a\nb", "a//b", "a/", " a", "a "])
+      expect(() => assertSafeRelativePath(bad)).toThrow();
+  });
+
+  test("stripBearerPrefix is case-insensitive and fail-closed", () => {
+    expect(stripBearerPrefix(undefined)).toBeUndefined();
+    expect(stripBearerPrefix("   ")).toBeUndefined();
+    expect(stripBearerPrefix("cap_123")).toBe("cap_123");
+    expect(stripBearerPrefix("123raw")).toBe("123raw");
+    expect(stripBearerPrefix("bearer  cap_123  ")).toBe("cap_123");
+    expect(stripBearerPrefix("BEARER cap_123")).toBe("cap_123");
+    for (const bad of ["Bearer", "Bearer   ", "Bearer a b", "Basic dXNlcjpwYXNz", "cap_1\n", "cap_1 extra"])
+      expect(() => stripBearerPrefix(bad)).toThrow();
+  });
+
+  test("extractPartitionKeyFromPayload resists prototypes and -0", () => {
+    expect(extractPartitionKeyFromPayload({ mode: "partitioned", partition_by: "id" }, { id: "x" })).toBe("x");
+    expect(extractPartitionKeyFromPayload({ mode: "partitioned", partition_by: "id" }, { id: 0 })).toBe("0");
+    expect(extractPartitionKeyFromPayload({ mode: "partitioned", partition_by: "id" }, { id: -0 })).toBeUndefined();
+    expect(extractPartitionKeyFromPayload({ mode: "partitioned", partition_by: "id" }, { id: "a b\n" })).toBeUndefined();
+    expect(extractPartitionKeyFromPayload({ mode: "partitioned", partition_by: "toString" }, {})).toBeUndefined();
+    expect(extractPartitionKeyFromPayload({ mode: "singleton" }, { id: "x" })).toBeUndefined();
+    expect(extractPartitionKeyFromPayload({ mode: "stateless" }, { id: "x" })).toBeUndefined();
+  });
+});
+
+describe("protocol command specs and coercion", () => {
+  test("subcommands block prototype keys and flag specs preserve invariants", () => {
+    expect(resolveSubcommand(PERMIT_SUBCOMMANDS, "list")).toBe("list");
+    expect(resolveSubcommand(DATA_SUBCOMMANDS, "blob-get")).toBe("blob-get");
+    for (const bad of ["toString", "constructor", "__proto__", "hasOwnProperty"]) {
+      expect(resolveSubcommand(PERMIT_SUBCOMMANDS, bad)).toBeUndefined();
+      expect(resolveSubcommand(DATA_SUBCOMMANDS, bad)).toBeUndefined();
+    }
+    expect(findCliFlagSpec("permit", "--budget")).toBeUndefined();
+    expect(findCliFlagSpec("permit", "--turn-budget")?.wireKey).toBe("turn_budget");
+    expect(findCliFlagSpec("init", "--rpc-addr")?.wireKey).toBe("rpc_addr");
+    expect(resolveCommandSpec("permit")?.requiredWireKeys).toEqual(["sub"]);
+    expect(resolveCommandSpec("bogus")).toBeUndefined();
+    const seenFlags = new Set<string>();
+    const seenWire = new Set<string>();
+    const headers = new Map<string, string>();
+    const allVerbs = CLI_COMMAND_SPECS.map((c) => c.verb);
+    for (const spec of CLI_FLAG_SPECS) {
+      expect(BANNED_FLAGS.includes(spec.cliFlag)).toBe(false);
+      if (spec.headerKey !== undefined) {
+        const prev = headers.get(spec.headerKey);
+        expect(prev === undefined || prev === spec.wireKey).toBe(true);
+        headers.set(spec.headerKey, spec.wireKey);
+      }
+      for (const verb of spec.verbs === "universal" ? allVerbs : spec.verbs) {
+        expect(seenFlags.has(`${verb}:${spec.cliFlag}`)).toBe(false);
+        expect(seenWire.has(`${verb}:${spec.wireKey}`)).toBe(false);
+        seenFlags.add(`${verb}:${spec.cliFlag}`);
+        seenWire.add(`${verb}:${spec.wireKey}`);
+      }
+    }
+  });
+
+  test("coerceCliFlagValue validates numbers, lists, booleans, enums, and dist loads", async () => {
+    const limit = findCliFlagSpec("inspect", "--limit");
+    const rights = findCliFlagSpec("permit", "--rights");
+    const dryRun = findCliFlagSpec("emit", "--dry-run");
+    const env = findCliFlagSpec("status", "--env");
+    if (!limit || !rights || !dryRun || !env) throw new Error("missing flag specs");
+    expect(coerceCliFlagValue(limit, "20")).toBe(20);
+    for (const bad of ["", "   ", "-0", -0, "0x10", "1e5", "1.5", "0", "-1", "999999999999999999999999999", Number.POSITIVE_INFINITY])
+      expect(() => coerceCliFlagValue(limit, bad)).toThrow();
+    const parsedRights = coerceCliFlagValue(rights, " view:a , emit:b , ");
+    expect(parsedRights).toEqual(["view:a", "emit:b"]);
+    expect(typeof parsedRights === "object" && parsedRights !== null && Object.isFrozen(parsedRights)).toBe(true);
+    expect(() => coerceCliFlagValue(rights, ["ok", 1])).toThrow();
+    expect(coerceCliFlagValue(dryRun, "true")).toBe(true);
+    expect(() => coerceCliFlagValue(dryRun, "yes")).toThrow();
+    expect(() => coerceCliFlagValue(env, "staging")).toThrow();
+    expect(isOutputFormat("compact")).toBe(true);
+    expect(isOutputFormat("xml")).toBe(false);
+    expect(isOutputFormat(undefined)).toBe(false);
+    expect(Object.keys(await import("../dist/index.js")).length).toBeGreaterThan(0);
+  });
+});

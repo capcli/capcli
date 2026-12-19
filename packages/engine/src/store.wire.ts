@@ -79,7 +79,7 @@ export function repairQuarantinedCell(
 ): CellRepairResult {
   const parsed = parseCellRef(cellTarget);
   const partitionKey =
-    parsed.partitionKey ?? (readActiveRegistry(store)?.cells[parsed.cellId]?.concurrency === "singleton" ? "_singleton" : undefined);
+    parsed.partitionKey ?? (readActiveRegistry(store)?.cells[parsed.cellId]?.concurrency.mode === "singleton" ? "_singleton" : undefined);
   if (partitionKey === undefined) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `repair target missing partition key ${cellTarget}`);
   }

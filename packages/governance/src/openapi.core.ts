@@ -133,7 +133,9 @@ const toSchemaNode = (root: JcsObject, raw: JcsValue, seen: ReadonlySet<string> 
       (v): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean",
     );
     if (values.length === 0) fail("OpenAPI enum has no primitive values");
-    return wrapNullable({ kind: "enum", values, meta: {} });
+    const [first, ...rest] = values;
+    if (first === undefined) fail("OpenAPI enum has no primitive values");
+    return wrapNullable({ kind: "enum", values: [first, ...rest], meta: {} });
   }
   const t = obj["type"];
   if (t === "string" || t === "boolean" || t === "number") return wrapNullable({ kind: "primitive", primitive: t, meta: {} });

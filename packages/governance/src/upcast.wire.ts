@@ -41,13 +41,14 @@ export async function collectPendingUpcasts(
   });
   const signalRows = readPendingUpcastSignals(store).flatMap((sig) => {
     if (sig.payloadRef.startsWith("blob://")) return [];
-    const { cellId, msgName } = parseSignalTarget(sig.target);
-    const targetCell = registry.cells[cellId];
+    const parsed = parseSignalTarget(sig.target);
+    if (parsed.kind !== "cell") return [];
+    const targetCell = registry.cells[parsed.cellId];
     if (targetCell === undefined || sig.schemaVer === targetCell.schema_ver) return [];
     if (sig.schemaVer > targetCell.schema_ver) {
       throw createCapcliError("E_SCHEMA_DRIFT", `signal ${sig.target} schema_ver ${sig.schemaVer} > ${targetCell.schema_ver}`, "caller");
     }
-    return [{ sig, cellId, msgName, toVer: targetCell.schema_ver }];
+    return [{ sig, cellId: parsed.cellId, msgName: parsed.msgName, toVer: targetCell.schema_ver }];
   });
   const cellUpgrades = await mapBounded(cellRows, FROZEN_LIMITS.DEFAULT_WORKERS, async ({ row, toVer }): Promise<CellStateUpgrade> => {
     const res = await runColdUpcastWorker(

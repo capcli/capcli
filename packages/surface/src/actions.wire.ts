@@ -27,7 +27,6 @@ import {
   type ViewFenceSpec,
   createCapcliError,
   createNoActiveBundleError,
-  extractPartitionBy,
   extractPartitionKeyFromPayload,
   parseCellRef,
   parseSignalTarget,
@@ -42,6 +41,11 @@ import { newTraceIdAdapter } from "./runtime.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { resolveRequestPermit } from "./views.wire";
 
+const workerCellIdOf = (target: string): string => {
+  const parsed = parseSignalTarget(target);
+  return parsed.kind === "cell" ? parsed.cellId : "";
+};
+
 function resolveEmitTarget(
   registry: RegistryJson | null,
   target: string,
@@ -51,10 +55,7 @@ function resolveEmitTarget(
   const parsed = parseSignalTarget(target);
   if (parsed.kind === "io") {
     if (env === "prod" && !confirm) throw createCapcliError("E_NEEDS_INPUT", "prod io probe requires --confirm");
-    const opSpec =
-      parsed.resourceId !== undefined && parsed.op !== undefined
-        ? registry?.resources[parsed.resourceId]?.operations[parsed.op]
-        : undefined;
+    const opSpec = registry?.resources[parsed.resourceId]?.operations[parsed.op];
     if (opSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown io probe target ${target}`);
     return { schema: opSpec.req, requireClean: true };
   }
@@ -101,7 +102,10 @@ function resolveFixtureTarget(
   const dot = afterColon.lastIndexOf(".");
   const tailMsg = dot > 0 ? afterColon.slice(dot + 1) : "";
   const hasMsg = dot > 0 && tailMsg.length > 0 && tailMsg in (registry.cells[headCell]?.messages ?? {});
-  const parsed = hasMsg ? parseSignalTarget(rawTarget) : { ...parseCellRef(rawTarget), msgName: "" };
+  const rawParsed = hasMsg ? parseSignalTarget(rawTarget) : undefined;
+  if (rawParsed !== undefined && rawParsed.kind !== "cell")
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid fixture target ${rawTarget}`);
+  const parsed = rawParsed ?? { ...parseCellRef(rawTarget), msgName: "" };
   const cellId = parsed.cellId;
   const cellEntry = registry.cells[cellId];
   if (cellEntry === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown cell ${cellId}`);
@@ -113,7 +117,7 @@ function resolveFixtureTarget(
   let partitionKey = parsed.partitionKey;
   if (partitionKey === undefined) {
     partitionKey = isJcsObject(fixture.payload) ? extractPartitionKeyFromPayload(cellEntry.concurrency, fixture.payload) : undefined;
-    if (partitionKey === undefined && extractPartitionBy(cellEntry.concurrency) !== null) {
+    if (partitionKey === undefined && cellEntry.concurrency.mode === "partitioned") {
       throw createCapcliError("E_NEEDS_INPUT", `fixture ${fixtureName} payload missing partition key for ${cellId}`);
     }
   }
@@ -263,7 +267,7 @@ async function runLiveEmit(
   if (fixResolved?.fixture.schema_ver !== undefined && fixResolved.fixture.schema_ver < fixResolved.cellEntry.schema_ver) {
     const bundleDir = ensureActiveBundleDir(store, ctx.stateDir, bundleSha);
     const upcasted = await upcastFixtureInput(
-      cellWorkerPath(bundleDir, parseSignalTarget(effectiveTarget).cellId),
+      cellWorkerPath(bundleDir, workerCellIdOf(effectiveTarget)),
       fixResolved.fixture.schema_ver,
       fixResolved.cellEntry.schema_ver,
       fixResolved.fixture.message,

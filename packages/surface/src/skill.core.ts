@@ -1,10 +1,16 @@
-import type { RegistryJson } from "@capcli/protocol";
+import { DIAGNOSTIC_META, EXIT_CODES, type RegistryJson } from "@capcli/protocol";
+
+const EXIT_6_CODES = Object.entries(DIAGNOSTIC_META)
+  .filter(([, [, exitCode]]) => exitCode === EXIT_CODES.PARKED)
+  .map(([code]) => code)
+  .sort()
+  .join(" / ");
 
 const WIRE_LINES: readonly string[] = [
   "# capcli SKILL.md",
   "",
   "- Invariant 1: every stdout frame is canonical @dyffr wire; follow `> next:` remedies before acting.",
-  "- Invariant 2: halt cleanly on exit 6 (E_APPROVAL_REQUIRED / E_MISSING_SECRET / E_NEEDS_INPUT); never guess secrets.",
+  `- Invariant 2: halt cleanly on exit 6 (${EXIT_6_CODES}); never guess secrets.`,
   "",
   "## @dyffr wire legend (compact stdout)",
   "",

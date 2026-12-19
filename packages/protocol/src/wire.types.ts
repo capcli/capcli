@@ -189,11 +189,7 @@ export interface UpcastOutputEnvelope {
   readonly value: JcsValue;
 }
 
-export interface ParsedSignalTarget {
-  readonly kind: "cell" | "io" | "topic";
-  readonly cellId: string;
-  readonly partitionKey?: string | undefined;
-  readonly msgName: string;
-  readonly resourceId?: string | undefined;
-  readonly op?: string | undefined;
-}
+export type ParsedSignalTarget =
+  | { readonly kind: "cell"; readonly cellId: string; readonly partitionKey?: string | undefined; readonly msgName: string }
+  | { readonly kind: "io"; readonly resourceId: string; readonly op: string }
+  | { readonly kind: "topic"; readonly topic: string };

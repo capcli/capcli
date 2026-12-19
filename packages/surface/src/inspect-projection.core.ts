@@ -28,13 +28,18 @@ import type {
   ObservedTransition,
 } from "./projection.types";
 
+const cellMsgOf = (target: string): string => {
+  const parsed = parseTargetPrefix(target);
+  return parsed.kind === "cell" ? parsed.msgName : "";
+};
+
 function projectObservedTransitions(
   committedRows: readonly Pick<JournalRow, "target" | "state_diff_json">[],
 ): readonly ObservedTransition[] {
   const counts = new Map<string, ObservedTransition>();
   for (const row of committedRows) {
     if (row.state_diff_json === null) continue;
-    const msg = parseTargetPrefix(row.target).msgName || row.target;
+    const msg = cellMsgOf(row.target) || row.target;
     const diff = parseJcs(row.state_diff_json);
     if (!isJcsObject(diff)) continue;
     const before = isJcsObject(diff["before"]) ? diff["before"] : null;
@@ -102,7 +107,7 @@ export function projectInspectCell(
 }
 
 function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRemedy {
-  const msgName = parseTargetPrefix(row.target).msgName;
+  const msgName = cellMsgOf(row.target);
   const reqRight = registry?.cells[row.cell_type]?.messages[msgName]?.require_right;
   const scopeFlag = row.scope_key !== "*" ? ` --scope-key ${row.scope_key}` : "";
   if (row.error_code === "E_PERMISSION_DENIED" && reqRight !== undefined) {
@@ -138,7 +143,7 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
 
 export function projectInspectTurn(row: JournalRow, registry: RegistryJson | null, permit?: PermitSummary | null): InspectTurnResult {
   const derived = deriveRemedy(row, registry);
-  const msgName = parseTargetPrefix(row.target).msgName;
+  const msgName = cellMsgOf(row.target);
   const reqRight = row.error_code === "E_PERMISSION_DENIED" ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
   return {
     turn_id: row.turn_id,

@@ -1,6 +1,8 @@
-import type { JcsValue } from "./wire.types";
+import type { JcsValue } from "./wire.types.js";
 
 export type SchemaPrimitiveKind = "string" | "int" | "number" | "boolean";
+
+export type SchemaLiteral = string | number | boolean;
 
 export interface SchemaMeta {
   readonly pii?: boolean | undefined;
@@ -14,8 +16,8 @@ export interface SchemaMeta {
 
 export type SchemaNode =
   | { readonly kind: "primitive"; readonly primitive: SchemaPrimitiveKind; readonly meta: SchemaMeta }
-  | { readonly kind: "enum"; readonly values: readonly (string | number | boolean)[]; readonly meta: SchemaMeta }
-  | { readonly kind: "literal"; readonly value: string | number | boolean; readonly meta: SchemaMeta }
+  | { readonly kind: "enum"; readonly values: readonly [SchemaLiteral, ...SchemaLiteral[]]; readonly meta: SchemaMeta }
+  | { readonly kind: "literal"; readonly value: SchemaLiteral; readonly meta: SchemaMeta }
   | { readonly kind: "array"; readonly items: SchemaNode; readonly meta: SchemaMeta }
   | {
       readonly kind: "object";

@@ -65,7 +65,19 @@ function isTypeOnlyPosition(node: ts.Node): boolean {
 
 export function resolveLocalTarget(rootDir: string, fromFile: string, specifier: string): string | null {
   const base = resolve(dirname(fromFile), specifier);
-  for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.d.ts`, `${base}.js`, `${base}/index.ts`, `${base}/index.tsx`]) {
+  const nodeNextBase = base.endsWith(".js") ? base.slice(0, -3) : base;
+  for (const candidate of [
+    base,
+    nodeNextBase,
+    `${nodeNextBase}.ts`,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.d.ts`,
+    `${base}.js`,
+    `${nodeNextBase}/index.ts`,
+    `${base}/index.ts`,
+    `${base}/index.tsx`,
+  ]) {
     if (existsSync(candidate)) return relative(rootDir, candidate).replaceAll("\\", "/");
   }
   return null;

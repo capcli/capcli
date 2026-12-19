@@ -1,4 +1,4 @@
-import { FROZEN_LIMITS, type JcsObject, type SimulateTurnResult } from "@capcli/protocol";
+import { type CellConcurrency, type CellLifecycle, FROZEN_LIMITS, type JcsObject, type SimulateTurnResult } from "@capcli/protocol";
 import type {
   CapsResult,
   DriftEntry,
@@ -93,11 +93,14 @@ function formatInspectHandleLine(h: InspectHandleEntry, transitionsApplicable: b
   return line(`  ${h.msg}  ${tr}  ${covTag}${cleanTag}`, w);
 }
 
+const formatConcurrency = (c: CellConcurrency): string => (c.mode === "partitioned" ? `partitioned:${c.partition_by}` : c.mode);
+const formatLifecycle = (l: CellLifecycle): string => (l.mode === "ephemeral" ? `ephemeral:${l.ttl_ms}ms` : l.mode);
+
 export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) => number, nextCommand: string): string {
   const out: string[] = [
     line(`${cell.id} v${cell.schema_ver}  ${cell.doc}`, w),
     line(
-      `${cell.concurrency}, ${cell.lifecycle}  can_invoke ${cell.can_invoke.covered}/${cell.can_invoke.total}  (permit ${cell.permit_id})`,
+      `${formatConcurrency(cell.concurrency)}, ${formatLifecycle(cell.lifecycle)}  can_invoke ${cell.can_invoke.covered}/${cell.can_invoke.total}  (permit ${cell.permit_id})`,
       w,
     ),
   ];

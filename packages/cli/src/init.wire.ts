@@ -37,7 +37,10 @@ import {
 import { isPathInsideDirAdapter, removePathAdapter, writeSecretFileAdapter } from "./stdio.adapter";
 
 const STARTER_CONTRACTS_DTS =
-  "export interface CellMessages {}\nexport interface TopicMessages {}\nexport interface IoOperations {}\nexport interface Views {}\n";
+  "export interface CellMessages { readonly _unaugmented?: true | undefined; }\n" +
+  "export interface TopicMessages { readonly _unaugmented?: true | undefined; }\n" +
+  "export interface IoOperations { readonly _unaugmented?: true | undefined; }\n" +
+  "export interface Views { readonly _unaugmented?: true | undefined; }\n";
 
 async function runInitResourceVerb(
   workspaceDir: string,

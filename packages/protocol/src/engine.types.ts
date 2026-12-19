@@ -1,5 +1,5 @@
-import type { IoReply } from "./resource.types";
-import type { SchemaNode } from "./schema.types";
+import type { IoReply } from "./resource.types.js";
+import type { SchemaNode } from "./schema.types.js";
 import type {
   DiagnosticCode,
   Effect,
@@ -11,7 +11,7 @@ import type {
   Taint,
   TurnViewData,
   ViewFenceSpec,
-} from "./wire.types";
+} from "./wire.types.js";
 
 export interface EngineStoreHandle {
   readonly dbPath: string;

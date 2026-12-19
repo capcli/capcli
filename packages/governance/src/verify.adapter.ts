@@ -209,8 +209,6 @@ const collectSchemaRefs = (node: SchemaNode | null, path = "$"): readonly Regist
 
 function toRegistryCell(mod: BuiltCellModule): RegistryCellEntry {
   const m = mod.manifest;
-  const concurrency = m.concurrency.mode === "partitioned" ? `partitioned:${m.concurrency.partition_by}` : m.concurrency.mode;
-  const lifecycle = m.lifecycle.mode === "ephemeral" ? `ephemeral:${m.lifecycle.ttl_ms}` : "permanent";
   const refs = [
     ...collectSchemaRefs(m.state_schema),
     ...Object.entries(m.messages).flatMap(([msg, spec]) => collectSchemaRefs(spec.schema, `$.${msg}`)),
@@ -223,8 +221,8 @@ function toRegistryCell(mod: BuiltCellModule): RegistryCellEntry {
     ...(m.summary !== undefined ? { summary: m.summary } : {}),
     ...(m.supersedes !== undefined ? { supersedes: m.supersedes } : {}),
     schema_ver: m.schema_ver,
-    concurrency,
-    lifecycle,
+    concurrency: m.concurrency,
+    lifecycle: m.lifecycle,
     ...(m.retired ? { retired: true } : {}),
     required_rights: m.required_rights,
     ...(m.prefetch !== undefined ? { prefetch: m.prefetch } : {}),

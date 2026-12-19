@@ -1,33 +1,43 @@
-import { JOURNAL_OUTCOMES, createCapcliError } from "./constants.wire";
-import type { CapcliLifecycleVerb, CapcliVerb, CliCommandSpec, CliFlagSpec, DataSubcommand, PermitSubcommand } from "./protocol.types";
-import type { OutputFormat } from "./system.types";
-import type { JcsValue } from "./wire.types";
+import { JOURNAL_OUTCOMES, createCapcliError } from "./constants.wire.js";
+import type {
+  CapcliLifecycleVerb,
+  CapcliVerb,
+  CliCommandSpec,
+  CliFlagSpec,
+  CliFlagValueKind,
+  DataSubcommand,
+  PermitSubcommand,
+} from "./protocol.types.js";
+import type { OutputFormat } from "./system.types.js";
+import type { JcsValue } from "./wire.types.js";
 
-export const BANNED_FLAGS: readonly string[] = ["--force", "--override-budget", "--force-prod", "--verbose"];
-export const OUTPUT_FORMATS: readonly OutputFormat[] = ["compact", "json", "human"];
-export const VIEW_SYNC_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after"];
-export const ALL_DYFFR_FLAGS: readonly string[] = [...VIEW_SYNC_FLAGS, "--format", "--if-state"];
+const DECIMAL_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 
-export const LIFECYCLE_VERBS: readonly CapcliLifecycleVerb[] = ["init", "up", "down"];
+export const BANNED_FLAGS: readonly string[] = Object.freeze(["--force", "--override-budget", "--force-prod", "--verbose"]);
+export const OUTPUT_FORMATS: readonly OutputFormat[] = Object.freeze(["compact", "json", "human"]);
+export const VIEW_SYNC_FLAGS: readonly string[] = Object.freeze(["--since", "--have", "--repair", "--fields", "--budget", "--after"]);
+export const ALL_DYFFR_FLAGS: readonly string[] = Object.freeze([...VIEW_SYNC_FLAGS, "--format", "--if-state"]);
 
-export const PERMIT_SUBCOMMANDS: Readonly<Record<string, PermitSubcommand>> = {
-  list: "list",
-  inspect: "inspect",
-  grant: "grant",
-  revoke: "revoke",
-  "secret-set": "secret-set",
-  "secret-reload": "secret-reload",
-  approve: "approve",
-};
+export const LIFECYCLE_VERBS: readonly CapcliLifecycleVerb[] = Object.freeze(["init", "up", "down"]);
 
-export const DATA_SUBCOMMANDS: Readonly<Record<string, DataSubcommand>> = {
-  backup: "backup",
-  restore: "restore",
-  "blob-put": "blob-put",
-  "blob-get": "blob-get",
-  repair: "repair",
-  "reconcile-io": "reconcile-io",
-};
+export const PERMIT_SUBCOMMANDS: readonly PermitSubcommand[] = Object.freeze([
+  "list",
+  "inspect",
+  "grant",
+  "revoke",
+  "secret-set",
+  "secret-reload",
+  "approve",
+]);
+
+export const DATA_SUBCOMMANDS: readonly DataSubcommand[] = Object.freeze([
+  "backup",
+  "restore",
+  "blob-put",
+  "blob-get",
+  "repair",
+  "reconcile-io",
+]);
 
 const f = (
   cliFlag: string,
@@ -35,18 +45,21 @@ const f = (
   kind: CliFlagSpec["kind"],
   verbs: CliFlagSpec["verbs"],
   description: string,
-  extra?: { readonly headerKey?: string; readonly enumValues?: readonly string[] },
-): CliFlagSpec => ({
-  cliFlag,
-  wireKey,
-  kind,
-  verbs,
-  description,
-  headerKey: extra?.headerKey,
-  enumValues: extra?.enumValues,
-});
+  extra?: { readonly headerKey?: string; readonly enumValues?: readonly string[]; readonly integer?: true; readonly min?: number },
+): CliFlagSpec =>
+  Object.freeze({
+    cliFlag,
+    wireKey,
+    kind,
+    verbs: verbs === "universal" ? verbs : Object.freeze(verbs),
+    description,
+    ...(extra?.headerKey !== undefined ? { headerKey: extra.headerKey } : {}),
+    ...(extra?.enumValues !== undefined ? { enumValues: Object.freeze(extra.enumValues) } : {}),
+    ...(extra?.integer !== undefined ? { integer: extra.integer } : {}),
+    ...(extra?.min !== undefined ? { min: extra.min } : {}),
+  });
 
-export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
+export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f("--permit", "permit", "string", "universal", "permit token"),
   f("--scope-key", "scope_key", "string", "universal", "tenant scope key", { headerKey: "x-capcli-scope" }),
   f("--intent", "intent", "string", "universal", "audit intent", { headerKey: "x-capcli-intent" }),
@@ -90,9 +103,9 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--turns", "turns", "boolean", ["inspect"], "list journal turns"),
   f("--within", "within", "string", ["inspect"], "journal lookback duration"),
   f("--outcome", "outcome", "string", ["inspect"], "filter turns by outcome", { enumValues: JOURNAL_OUTCOMES }),
-  f("--limit", "limit", "number", ["inspect"], "max rows returned"),
+  f("--limit", "limit", "number", ["inspect"], "max rows returned", { integer: true, min: 1 }),
   f("--target", "target", "string", ["emit"], "explicit target"),
-  f("--expected-epoch", "expected_epoch", "number", ["emit"], "epoch guard"),
+  f("--expected-epoch", "expected_epoch", "number", ["emit"], "epoch guard", { integer: true, min: 0 }),
   f("--dedup-key", "dedup_key", "string", ["emit"], "idempotency key"),
   f("--wait", "wait", "boolean", ["emit", "permit"], "wait for settle"),
   f("--replay-dlq", "replay_dlq", "string", ["emit"], "dlq signal id"),
@@ -101,7 +114,7 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--principal", "principal", "string", ["permit"], "principal class", { enumValues: ["human", "agent", "service"] }),
   f("--taint", "taint", "string", ["permit"], "taint class", { enumValues: ["clean", "untrusted"] }),
   f("--rights", "rights", "string_list", ["permit"], "comma-separated rights"),
-  f("--budget", "turn_budget", "number", ["permit"], "turn budget"),
+  f("--turn-budget", "turn_budget", "number", ["permit"], "turn budget", { integer: true, min: 0 }),
   f("--webhook", "webhook", "string", ["permit"], "webhook resource"),
   f("--note", "note", "string", ["permit"], "approval note"),
   f("--mime", "mime", "string", ["data"], "blob mime"),
@@ -110,77 +123,94 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = [
   f("--payload", "payload", "string", ["data"], "reconcile payload"),
   f("--recovery", "recovery", "boolean", ["up"], "recovery readonly mode"),
   f("--webhook-addr", "webhook_addr", "string", ["up"], "webhook bind address"),
-  f("--rpc-addr", "rpc_addr", "string", ["up"], "rpc bind address"),
+  f("--rpc-addr", "rpc_addr", "string", ["init", "up"], "rpc bind address"),
   f("--mcp-addr", "mcp_addr", "string", ["mcp"], "mcp streamable http bind address"),
-];
+]);
 
-export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = [
-  {
-    verb: "init",
-    kind: "lifecycle",
-    description: "initialize workspace or scaffold",
-    positionalKeys: ["target", "arg", "name"],
-    requiredWireKeys: [],
-  },
-  { verb: "up", kind: "lifecycle", description: "start daemon runtime", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
-  { verb: "down", kind: "lifecycle", description: "stop daemon runtime", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
-  { verb: "mcp", kind: "mcp", description: "serve MCP transport", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
-  { verb: "query", kind: "query", description: "query a registered view", positionalKeys: ["view", "params"], requiredWireKeys: ["view"] },
-  {
-    verb: "inspect",
-    kind: "query",
-    description: "inspect a target or diagnostic view",
-    positionalKeys: ["target", "arg"],
-    requiredWireKeys: ["target"],
-  },
-  { verb: "emit", kind: "mutate", description: "emit a signal to a target", positionalKeys: ["target", "payload"], requiredWireKeys: [] },
-  { verb: "status", kind: "query", description: "read principal status", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
-  { verb: "verify", kind: "query", description: "verify worktree bundle", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
-  { verb: "apply", kind: "mutate", description: "apply a staged bundle", positionalKeys: ["target", "arg"], requiredWireKeys: [] },
-  { verb: "permit", kind: "mutate", description: "permit subcommand", positionalKeys: ["sub", "arg"], requiredWireKeys: ["sub"] },
-  { verb: "data", kind: "mutate", description: "data subcommand", positionalKeys: ["sub", "arg"], requiredWireKeys: ["sub"] },
-];
+const c = (
+  verb: CapcliVerb,
+  kind: CliCommandSpec["kind"],
+  description: string,
+  positionalKeys: readonly string[],
+  requiredWireKeys: readonly string[] = [],
+): CliCommandSpec =>
+  Object.freeze({
+    verb,
+    kind,
+    description,
+    positionalKeys: Object.freeze(positionalKeys),
+    requiredWireKeys: Object.freeze(requiredWireKeys),
+  });
 
-export function isOutputFormat(value: unknown): value is OutputFormat {
-  return typeof value === "string" && OUTPUT_FORMATS.includes(value as OutputFormat);
-}
+export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = Object.freeze([
+  c("init", "lifecycle", "initialize workspace or scaffold", ["target", "arg", "name"]),
+  c("up", "lifecycle", "start daemon runtime", ["target", "arg"]),
+  c("down", "lifecycle", "stop daemon runtime", ["target", "arg"]),
+  c("mcp", "mcp", "serve MCP transport", ["target", "arg"]),
+  c("query", "query", "query a registered view", ["view", "params"], ["view"]),
+  c("inspect", "query", "inspect a target or diagnostic view", ["target", "arg"], ["target"]),
+  c("emit", "mutate", "emit a signal to a target", ["target", "payload"]),
+  c("status", "query", "read principal status", ["target", "arg"]),
+  c("verify", "query", "verify worktree bundle", ["target", "arg"]),
+  c("apply", "mutate", "apply a staged bundle", ["target", "arg"]),
+  c("permit", "mutate", "permit subcommand", ["sub", "arg"], ["sub"]),
+  c("data", "mutate", "data subcommand", ["sub", "arg"], ["sub"]),
+]);
 
-export function resolveCommandSpec(verb: string | undefined): CliCommandSpec | undefined {
-  return CLI_COMMAND_SPECS.find((c) => c.verb === verb);
-}
+export const isOutputFormat = (value: JcsValue | undefined): value is OutputFormat =>
+  typeof value === "string" && OUTPUT_FORMATS.some((fmt) => fmt === value);
 
-export function findCliFlagSpec(verb: CapcliVerb, flagName: string): CliFlagSpec | undefined {
-  return (
-    CLI_FLAG_SPECS.find((s) => s.cliFlag === flagName && s.verbs !== "universal" && s.verbs.includes(verb)) ??
-    CLI_FLAG_SPECS.find((s) => s.cliFlag === flagName && s.verbs === "universal")
-  );
-}
+export const resolveSubcommand = <T extends string>(list: readonly T[], raw: string): T | undefined => list.find((s) => s === raw);
 
-export function coerceCliFlagValue(spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined {
-  if (raw === undefined) return undefined;
-  if (spec.kind === "boolean") {
-    if (typeof raw === "boolean") return raw;
-    if (raw === "true" || raw === "false") return raw === "true";
+export const resolveCommandSpec = (verb: string | undefined): CliCommandSpec | undefined =>
+  CLI_COMMAND_SPECS.find((spec) => spec.verb === verb);
+
+export const findCliFlagSpec = (verb: CapcliVerb, flagName: string): CliFlagSpec | undefined =>
+  CLI_FLAG_SPECS.find((s) => s.cliFlag === flagName && s.verbs !== "universal" && s.verbs.includes(verb)) ??
+  CLI_FLAG_SPECS.find((s) => s.cliFlag === flagName && s.verbs === "universal");
+
+const coerceNumber = (spec: CliFlagSpec, raw: JcsValue): number => {
+  const parsed = typeof raw === "number" ? raw : typeof raw === "string" && DECIMAL_RE.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
+  if (!Number.isFinite(parsed) || Object.is(parsed, -0))
+    throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a finite JCS number`);
+  if (spec.integer && !Number.isSafeInteger(parsed))
+    throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a safe integer`);
+  if (spec.min !== undefined && parsed < spec.min)
+    throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} must be >= ${spec.min}`);
+  return parsed;
+};
+
+const COERCERS: Readonly<Record<CliFlagValueKind, (spec: CliFlagSpec, raw: JcsValue) => JcsValue>> = Object.freeze({
+  boolean: (spec, raw) => {
+    if (typeof raw === "boolean" || raw === "true" || raw === "false") return raw === true || raw === "true";
     throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires true or false`);
-  }
-  if (spec.kind === "number") {
-    const parsed = typeof raw === "number" ? raw : typeof raw === "string" && raw.length > 0 ? Number(raw) : Number.NaN;
-    if (!Number.isFinite(parsed)) throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a finite number`);
-    return parsed;
-  }
-  if (spec.kind === "string_list") {
-    if (Array.isArray(raw)) {
-      if (raw.some((item) => typeof item !== "string")) {
-        throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string[]`);
-      }
-      return raw.filter((s): s is string => typeof s === "string" && s.length > 0);
-    }
-    if (typeof raw === "string") return raw.split(",").filter((s) => s.length > 0);
-    throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string list`);
-  }
-  if (typeof raw !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string`);
-  if (spec.enumValues !== undefined && !spec.enumValues.includes(raw)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${spec.cliFlag} value ${raw}`);
-  }
-  return raw;
-}
+  },
+  number: coerceNumber,
+  string_list: (spec, raw) => {
+    if (typeof raw === "string")
+      return Object.freeze(
+        raw
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0),
+      );
+    if (!Array.isArray(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string list`);
+    return Object.freeze(
+      raw
+        .map((item: JcsValue) => {
+          if (typeof item !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string[]`);
+          return item.trim();
+        })
+        .filter((s) => s.length > 0),
+    );
+  },
+  string: (spec, raw) => {
+    if (typeof raw !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires string`);
+    if (spec.enumValues !== undefined && !spec.enumValues.includes(raw))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${spec.cliFlag} value ${raw}`);
+    return raw;
+  },
+});
+
+export const coerceCliFlagValue = (spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined =>
+  raw === undefined ? undefined : COERCERS[spec.kind](spec, raw);

@@ -44,7 +44,7 @@ const optSqlNum = (r: Record<string, unknown>, k: string): number | null => {
 };
 const partKeyOf = (scopeKey: string, target: string): string => {
   const p = parseTargetPrefix(target);
-  return `${scopeKey}\0${p.cellId}:${p.partitionKey ?? ""}`;
+  return `${scopeKey}\0${p.kind === "cell" ? p.cellId : ""}:${p.kind === "cell" ? (p.partitionKey ?? "") : ""}`;
 };
 const decodePermit = (value: unknown): PermitRow => {
   const r = asSqlRecord(value);
@@ -249,7 +249,8 @@ export function insertAdmittedSignalAdapter(
     const rootId = pRow !== null ? reqSqlStr(asSqlRecord(pRow), "root_id") : input.permitId;
     const regRaw = activeRegistryJson(db);
     const reg = regRaw !== null ? parseRegistryJsonCore(regRaw) : null;
-    const cellId = parseTargetPrefix(resolvedTarget).cellId;
+    const parsedTarget = parseTargetPrefix(resolvedTarget);
+    const cellId = parsedTarget.kind === "cell" ? parsedTarget.cellId : "";
     const schemaVer = reg?.cells[cellId]?.schema_ver ?? 1;
     const corrId = input.corrId ?? input.signalId;
     insertSignal(db, {
@@ -308,7 +309,7 @@ export function readAdmissionRowsAdapter(
 export function readTurnRowsAdapter(store: EngineStoreHandle, signal: SignalRow): RawTurnRows {
   return withRoDb(store, (db) => {
     const parsed = parseTargetPrefix(signal.target);
-    const pk = parsed.partitionKey ?? "";
+    const pk = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
     const cRow =
       parsed.kind === "cell"
         ? db

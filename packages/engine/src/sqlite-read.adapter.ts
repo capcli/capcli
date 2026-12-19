@@ -160,8 +160,8 @@ export function readCellSummariesAdapter(store: EngineStoreHandle, scopeKey: str
     }
     for (const d of dlqRows) {
       const rec = asSqlRecord(d);
-      const cellType = parseTargetPrefix(reqSqlStr(rec, "target")).cellId;
-      if (cellType.length > 0) getAcc(cellType).dlq += reqSqlNum(rec, "cnt");
+      const parsed = parseTargetPrefix(reqSqlStr(rec, "target"));
+      if (parsed.kind === "cell") getAcc(parsed.cellId).dlq += reqSqlNum(rec, "cnt");
     }
     return [...map.entries()].map(([cell_type, v]) => ({
       cell_type,

@@ -1,4 +1,4 @@
-import type { DiagnosticCode, JcsObject, JcsValue } from "./wire.types";
+import type { DiagnosticCode, JcsObject, JcsValue } from "./wire.types.js";
 
 export interface ScenarioIoSequenceStep {
   readonly status: number;

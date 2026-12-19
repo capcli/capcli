@@ -29,6 +29,9 @@
     "packages/contracts": {
       "name": "@capcli/contracts",
       "version": "1.0.0",
+      "devDependencies": {
+        "typescript": "^5.7.0",
+      },
     },
     "packages/engine": {
       "name": "@capcli/engine",
@@ -51,6 +54,9 @@
     "packages/protocol": {
       "name": "@capcli/protocol",
       "version": "1.0.0",
+      "devDependencies": {
+        "typescript": "^5.7.0",
+      },
     },
     "packages/sdk": {
       "name": "@capcli/sdk",

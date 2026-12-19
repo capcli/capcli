@@ -123,7 +123,7 @@ async function runPermitApproveVerb(
   if (!authorizeRight(auth.rights, match.requireRight))
     throw createCapcliError("E_PERMISSION_DENIED", `missing right ${match.requireRight}`);
   const parsedTarget = parseSignalTarget(match.target);
-  const msgSpec = reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName];
+  const msgSpec = parsedTarget.kind === "cell" ? reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName] : undefined;
   if (msgSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown target ${match.target}`);
   const res = await admitAndMaybeWait(store, ctx, opts, {
     target: match.target,

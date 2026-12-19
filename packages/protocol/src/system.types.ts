@@ -1,7 +1,15 @@
-import type { CellMessageManifest, CellSubscribeManifest, ExpectedEffectSpec, PrefetchBindingSpec, TransitionPair } from "./cell.types";
-import type { ResourceSpec } from "./resource.types";
-import type { SchemaNode } from "./schema.types";
-import type { JcsObject, JcsValue, Taint } from "./wire.types";
+import type {
+  CellConcurrency,
+  CellLifecycle,
+  CellMessageManifest,
+  CellSubscribeManifest,
+  ExpectedEffectSpec,
+  PrefetchBindingSpec,
+  TransitionPair,
+} from "./cell.types.js";
+import type { ResourceSpec } from "./resource.types.js";
+import type { SchemaNode } from "./schema.types.js";
+import type { JcsObject, JcsValue, Taint } from "./wire.types.js";
 
 export type RuntimeEnv = "dev" | "sim" | "prod";
 
@@ -97,8 +105,8 @@ export interface RegistryCellEntry {
   readonly summary?: string | undefined;
   readonly supersedes?: string | undefined;
   readonly schema_ver: number;
-  readonly concurrency: string;
-  readonly lifecycle: string;
+  readonly concurrency: CellConcurrency;
+  readonly lifecycle: CellLifecycle;
   readonly retired?: boolean | undefined;
   readonly required_rights: readonly string[];
   readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>> | undefined;

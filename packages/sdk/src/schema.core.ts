@@ -43,10 +43,13 @@ const wrapInner = (kind: "optional" | "nullable", arg: SchemaCompositeArg): Sche
 const COMPOSITES = new Map<string, (arg: SchemaCompositeArg) => SchemaNode>([
   [
     "enum",
-    (arg) =>
-      !Array.isArray(arg) || arg.length === 0 || !arg.every(isValidLit) || new Set(arg).size !== arg.length
-        ? fail("enum requires non-empty unique primitives")
-        : { kind: "enum", values: Object.freeze([...arg]), meta: EMPTY_META },
+    (arg): SchemaNode => {
+      if (!Array.isArray(arg) || arg.length === 0 || !arg.every(isValidLit) || new Set(arg).size !== arg.length) {
+        return fail("enum requires non-empty unique primitives");
+      }
+      const [first, ...rest] = arg;
+      return { kind: "enum", values: Object.freeze([first, ...rest]), meta: EMPTY_META };
+    },
   ],
   [
     "literal",

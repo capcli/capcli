@@ -9,6 +9,7 @@ import type {
   JcsValue,
   OnMaxAttempts,
   SchemaDef,
+  SchemaLiteral,
   Taint,
 } from "@capcli/protocol";
 import type {
@@ -31,10 +32,8 @@ import type {
 
 export type SchemaCompositeArg =
   | SchemaNodeCarrier
-  | string
-  | number
-  | boolean
-  | readonly (string | number | boolean)[]
+  | SchemaLiteral
+  | readonly [SchemaLiteral, ...SchemaLiteral[]]
   | Readonly<Record<string, SchemaNodeCarrier>>
   | { readonly resource: string; readonly op: string };
 
@@ -55,8 +54,8 @@ export interface SchemaDsl {
   readonly int: () => SchemaDef<number>;
   readonly number: () => SchemaDef<number>;
   readonly boolean: () => SchemaDef<boolean>;
-  readonly enum: <const TValues extends readonly (string | number | boolean)[]>(values: TValues) => SchemaDef<TValues[number]>;
-  readonly literal: <const TValue extends string | number | boolean>(value: TValue) => SchemaDef<TValue>;
+  readonly enum: <const TValues extends readonly [SchemaLiteral, ...SchemaLiteral[]]>(values: TValues) => SchemaDef<TValues[number]>;
+  readonly literal: <const TValue extends SchemaLiteral>(value: TValue) => SchemaDef<TValue>;
   readonly array: <TItem>(items: SchemaDef<TItem>) => SchemaDef<readonly TItem[]>;
   readonly object: <TShape extends Readonly<Record<string, SchemaNodeCarrier>>>(shape: TShape) => SchemaDef<InferObjectShape<TShape>>;
   readonly ref: (cellId: string) => SchemaDef<string>;
