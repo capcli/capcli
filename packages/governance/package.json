@@ -3,6 +3,11 @@
   "version": "1.0.0",
   "type": "module",
   "files": ["dist", "assets"],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
   "dependencies": {
     "@capcli/protocol": "workspace:*",
     "@capcli/engine": "workspace:*",

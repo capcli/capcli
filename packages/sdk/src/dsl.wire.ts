@@ -2,7 +2,8 @@ import type { JcsObject, JcsValue } from "@capcli/protocol";
 import type { EmptyViews, InitialCellPhase } from "./builder.phase.types";
 import type { CellBuilder, SchemaDsl } from "./builder.types";
 import { createCellBuilderCore } from "./cell.core";
-import { deriveTurnUuidCore, hmacSha256HexCore, sha256HexCore } from "./hmac.core";
+import { hmacSha256HexAdapter, sha256HexAdapter } from "./crypto.adapter";
+import { deriveTurnUuidCore } from "./hmac.core";
 import { assertStrictJcsCore, canonicalizeEnvelopeCore, canonicalizeJcsCore, isJcsObjectValueCore, parseJcsCore } from "./jcs.core";
 import type { ResourceBuilder, ScenarioBuilder } from "./resource-scenario.types";
 import { createResourceBuilderCore } from "./resource.core";
@@ -27,7 +28,7 @@ export const s: SchemaDsl = {
 export function cell<const TId extends string>(
   id: TId,
 ): CellBuilder<TId, "partitioned", null, Readonly<Record<never, never>>, Readonly<Record<never, never>>, EmptyViews, InitialCellPhase> {
-  return createCellBuilderCore(id);
+  return createCellBuilderCore(id, sha256HexAdapter);
 }
 
 export function resource(id: string): ResourceBuilder {
@@ -55,15 +56,15 @@ export function canonicalizeEnvelope(value: object): string {
 }
 
 export function sha256Hex(data: string): string {
-  return sha256HexCore(data);
+  return sha256HexAdapter(data);
 }
 
 export function hmacSha256Hex(key: string, message: string): string {
-  return hmacSha256HexCore(key, message);
+  return hmacSha256HexAdapter(key, message);
 }
 
 export function deriveTurnUuid(permitId: string, signalId: string, opSeq: number): string {
-  return deriveTurnUuidCore(permitId, signalId, opSeq);
+  return deriveTurnUuidCore(permitId, signalId, opSeq, sha256HexAdapter);
 }
 
 export function isJcsObject(value: JcsValue | undefined | null): value is JcsObject {

@@ -1,140 +1,70 @@
 import { type JcsObject, type JcsValue, createCapcliError } from "@capcli/protocol";
 
 const MAX_DEPTH = 64;
-const WS_RE = /[ \t\n\r]*/y;
-const NUM_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: RFC 8785 requires rejecting raw control chars in strings
-const STR_RE = /"(?:[^"\\\u0000-\u001F]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
-
-const isPlain = (v: unknown): v is Record<string, unknown> => {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const p: unknown = Object.getPrototypeOf(v);
-  return p === Object.prototype || p === null;
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const codeUnitCmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+const fail = (msg: string, measured?: number, ceiling?: number): never => {
+  throw createCapcliError("E_CONTRACT_VIOLATION", msg, "caller", measured, ceiling);
 };
-const assertStr = (s: string): string => {
-  if (!s.isWellFormed()) throw createCapcliError("E_CONTRACT_VIOLATION", "lone surrogate in JCS string");
-  return s;
+const validNum = (n: number): number => (Number.isFinite(n) && !Object.is(n, -0) ? n : fail("invalid JCS number"));
+const validStr = (s: string): string => (LONE_SURROGATE.test(s) ? fail("lone UTF-16 surrogate in JCS string") : s);
+const enter = (value: object, seen: WeakSet<object>, depth: number): void => {
+  if (depth > MAX_DEPTH) fail(`JCS depth exceeds ${MAX_DEPTH}`, depth, MAX_DEPTH);
+  if (seen.has(value)) fail("cyclic JCS value");
+  seen.add(value);
 };
-const assertNum = (n: number): number => {
-  if (!Number.isFinite(n) || Object.is(n, -0)) throw createCapcliError("E_CONTRACT_VIOLATION", "invalid JCS number");
-  return n;
-};
-const assertKey = (k: string): string => {
-  if (k === "__proto__") throw createCapcliError("E_CONTRACT_VIOLATION", "forbidden __proto__ key");
-  return assertStr(k);
+const assertPlain = (value: object): void => {
+  const proto: object | null = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) fail("expected plain JCS object");
 };
 
-/** RFC 8785 canonical JSON serializer. */
-export function canonicalizeJcsCore(value: JcsValue): string {
+function encodeNode(value: JcsValue | object, seen: WeakSet<object>, depth: number): string {
   if (value === null || typeof value === "boolean") return String(value);
-  if (typeof value === "number") return String(assertNum(value));
-  if (typeof value === "string") return JSON.stringify(assertStr(value));
-  if (Array.isArray(value)) return `[${value.map(canonicalizeJcsCore).join(",")}]`;
-  if (!isPlain(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported JCS type ${typeof value}`);
-  return `{${Object.keys(value)
-    .sort()
-    .map((k) => {
-      const v = value[assertKey(k)];
-      if (v === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `undefined JCS value for ${k}`);
-      return `${JSON.stringify(k)}:${canonicalizeJcsCore(v as JcsValue)}`;
-    })
-    .join(",")}}`;
+  if (typeof value === "string") return JSON.stringify(validStr(value));
+  if (typeof value === "number") return JSON.stringify(validNum(value));
+  if (typeof value !== "object") return fail(`unsupported JCS type ${typeof value}`);
+  enter(value, seen, depth);
+  try {
+    if (Array.isArray(value)) return `[${Array.from(value, (item) => encodeNode(item, seen, depth + 1)).join(",")}]`;
+    assertPlain(value);
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => codeUnitCmp(a, b))
+      .map(([k, v]) => `${JSON.stringify(validStr(k))}:${encodeNode(v, seen, depth + 1)}`)
+      .join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
 }
 
-/** Strict RFC 8259/8785 parser rejecting dup keys, __proto__, -0, lone surrogates, depth > 64. */
-export function parseJcsCore(raw: string): JcsValue {
-  if (typeof raw !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", "expected JSON string");
-  let i = 0;
-  const fail: (msg: string) => never = (msg) => {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `${msg} at ${i}`);
-  };
-  const ws = (): void => {
-    WS_RE.lastIndex = i;
-    WS_RE.exec(raw);
-    i = WS_RE.lastIndex;
-  };
-  const eat = (ch: string): boolean => {
-    if (raw[i] !== ch) return false;
-    i += 1;
-    return true;
-  };
-  const match = (re: RegExp, msg: string): string => {
-    re.lastIndex = i;
-    const tok = re.exec(raw)?.[0];
-    if (tok === undefined) return fail(msg);
-    i = re.lastIndex;
-    return tok;
-  };
-  const str = (): string => assertStr(JSON.parse(match(STR_RE, "invalid string")) as string);
-  const val = (d: number): JcsValue => {
-    if (d > MAX_DEPTH) return fail("nesting depth exceeded");
-    ws();
-    const ch = raw[i];
-    if (ch === '"') return str();
-    if (ch === "[") return arr(d + 1);
-    if (ch === "{") return obj(d + 1);
-    if (raw.startsWith("true", i)) {
-      i += 4;
-      return true;
-    }
-    if (raw.startsWith("false", i)) {
-      i += 5;
-      return false;
-    }
-    if (raw.startsWith("null", i)) {
-      i += 4;
-      return null;
-    }
-    return assertNum(Number(match(NUM_RE, "unexpected token")));
-  };
-  const arr = (d: number): JcsValue[] => {
-    i += 1;
-    ws();
-    const out: JcsValue[] = [];
-    if (eat("]")) return out;
-    do {
-      out.push(val(d));
-      ws();
-    } while (eat(","));
-    return eat("]") ? out : fail("expected ]");
-  };
-  const obj = (d: number): JcsObject => {
-    i += 1;
-    ws();
-    const out: Record<string, JcsValue> = {};
-    if (eat("}")) return out;
-    const seen = new Set<string>();
-    do {
-      ws();
-      const k = assertKey(str());
-      if (seen.has(k)) return fail(`duplicate key ${k}`);
-      seen.add(k);
-      ws();
-      if (!eat(":")) return fail("expected :");
-      out[k] = val(d);
-      ws();
-    } while (eat(","));
-    return eat("}") ? out : fail("expected }");
-  };
-  const res = val(0);
-  ws();
-  return i === raw.length ? res : fail("trailing input");
-}
-
-/** Validate plain JSON value recursively with RFC 8785 constraints. */
-export function assertStrictJcsCore(value: unknown): JcsValue {
+function normalizeNode(value: JcsValue | object, seen: WeakSet<object>, depth: number): JcsValue {
   if (value === null || typeof value === "boolean") return value;
-  if (typeof value === "string") return assertStr(value);
-  if (typeof value === "number") return assertNum(value);
-  if (Array.isArray(value)) return value.map((item) => assertStrictJcsCore(item));
-  if (!isPlain(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported JCS type ${typeof value}`);
-  return Object.fromEntries(Object.entries(value).map(([k, v]) => [assertKey(k), assertStrictJcsCore(v)]));
+  if (typeof value === "string") return validStr(value);
+  if (typeof value === "number") return validNum(value);
+  if (typeof value !== "object") return fail(`unsupported JCS type ${typeof value}`);
+  enter(value, seen, depth);
+  try {
+    if (Array.isArray(value)) return Array.from(value, (item) => normalizeNode(item, seen, depth + 1));
+    assertPlain(value);
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]): readonly [string, JcsValue] => [validStr(k), normalizeNode(v, seen, depth + 1)]),
+    );
+  } finally {
+    seen.delete(value);
+  }
 }
 
-export function canonicalizeEnvelopeCore(value: object): string {
-  return canonicalizeJcsCore(assertStrictJcsCore(value));
+export const canonicalizeJcsCore = (value: JcsValue): string => encodeNode(value, new WeakSet(), 0);
+export const canonicalizeEnvelopeCore = (value: object): string => encodeNode(value, new WeakSet(), 0);
+export const assertStrictJcsCore = (value: JcsValue | object): JcsValue => normalizeNode(value, new WeakSet(), 0);
+export function parseJcsCore(raw: string): JcsValue {
+  if (typeof raw !== "string") return fail("expected JSON string");
+  let parsed: JcsValue;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : "invalid JSON");
+  }
+  return normalizeNode(parsed, new WeakSet(), 0);
 }
-
-export function isJcsObjectValueCore(value: JcsValue | undefined | null): value is JcsObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export const isJcsObjectValueCore = (value: JcsValue | undefined | null): value is JcsObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
