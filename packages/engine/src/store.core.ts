@@ -4,6 +4,7 @@ import {
   ENTITY_ID_RE,
   FIELD_PATH_RE,
   type InstanceConfig,
+  type JcsValue,
   RUNTIME_ENVS,
   type RuntimeEnv,
   SIM_MODES,
@@ -78,6 +79,26 @@ export function assertBootPragmaCore(journalMode: string, synchronous: number, u
   }
 }
 
+const isValidMaxWorkers = (value: JcsValue | undefined): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 64;
+
+const parseEndpoints = (
+  raw: JcsValue | undefined,
+): Readonly<Record<string, { readonly baseUrl: string; readonly egressHosts: readonly string[] }>> => {
+  if (!isJcsObject(raw)) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt instance_config_json", "engine");
+  const endpoints: Record<string, { readonly baseUrl: string; readonly egressHosts: readonly string[] }> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!isJcsObject(v) || typeof v["baseUrl"] !== "string" || !Array.isArray(v["egressHosts"])) {
+      throw createCapcliError("E_SCHEMA_DRIFT", `corrupt endpoint binding ${k}`, "engine");
+    }
+    if (!v["egressHosts"].every((h): h is string => typeof h === "string")) {
+      throw createCapcliError("E_SCHEMA_DRIFT", `corrupt endpoint binding ${k}`, "engine");
+    }
+    endpoints[k] = { baseUrl: v["baseUrl"], egressHosts: v["egressHosts"] };
+  }
+  return endpoints;
+};
+
 export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): InstanceConfig {
   const obj = parseJcs(instanceConfigJson);
   if (!isJcsObject(obj)) throw createCapcliError("E_SCHEMA_DRIFT", "instance config must be object", "engine");
@@ -87,35 +108,18 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): Inst
   const simObj = obj["sim"];
   const simMode = isJcsObject(simObj) && typeof simObj["mode"] === "string" ? pickOneOf(SIM_MODES, simObj["mode"]) : undefined;
   const vault = obj["vault"];
-  const endpointsObj = obj["endpoints"];
   const maxWorkers = obj["max_workers"];
   if (
     env === undefined ||
     topology === undefined ||
     archive === undefined ||
     simMode === undefined ||
-    typeof obj["mirror_sync"] !== "boolean" ||
-    !isJcsObject(vault) ||
-    typeof vault["backend"] !== "string" ||
-    !isJcsObject(endpointsObj) ||
-    typeof maxWorkers !== "number" ||
-    !Number.isInteger(maxWorkers) ||
-    maxWorkers < 1 ||
-    maxWorkers > 64
+    typeof obj["mirror_sync"] !== "boolean"
   ) {
     throw createCapcliError("E_SCHEMA_DRIFT", "corrupt instance_config_json", "engine");
   }
-  const endpoints: Record<string, { readonly baseUrl: string; readonly egressHosts: readonly string[] }> = {};
-  for (const [k, v] of Object.entries(endpointsObj)) {
-    if (!isJcsObject(v) || typeof v["baseUrl"] !== "string" || !Array.isArray(v["egressHosts"])) {
-      throw createCapcliError("E_SCHEMA_DRIFT", `corrupt endpoint binding ${k}`, "engine");
-    }
-    const hosts: string[] = [];
-    for (const h of v["egressHosts"]) {
-      if (typeof h !== "string") throw createCapcliError("E_SCHEMA_DRIFT", `corrupt endpoint binding ${k}`, "engine");
-      hosts.push(h);
-    }
-    endpoints[k] = { baseUrl: v["baseUrl"], egressHosts: hosts };
+  if (!isJcsObject(vault) || typeof vault["backend"] !== "string" || !isValidMaxWorkers(maxWorkers)) {
+    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt instance_config_json", "engine");
   }
   return {
     env,
@@ -123,7 +127,7 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): Inst
     topology_mode: topology,
     journal_archive_mode: archive,
     sim: { mode: simMode },
-    endpoints,
+    endpoints: parseEndpoints(obj["endpoints"]),
     vault: { backend: vault["backend"] },
     max_workers: maxWorkers,
   };

@@ -18,7 +18,7 @@ const stateSchemas: Readonly<Record<string, SchemaNode>> = {
 describe("sql-proof TABLES sync with canonical engine DDL", () => {
   test("pending_applies table present with canonical columns", () => {
     const cols = SQL_PROOF_TABLES["pending_applies"];
-    expect(cols).toBeDefined();
+    expect(Object.keys(cols ?? {}).length).toBe(9);
     for (const col of ["id", "root_id", "bundle_sha256", "base_bundle_sha", "env", "change_class", "proposed_by", "created_at", "status"]) {
       expect(hasCol(cols, col)).toBeTrue();
     }
@@ -26,7 +26,7 @@ describe("sql-proof TABLES sync with canonical engine DDL", () => {
 
   test("io_outbox carries the full outbox column set", () => {
     const cols = SQL_PROOF_TABLES["io_outbox"];
-    expect(cols).toBeDefined();
+    expect(Object.keys(cols ?? {}).length).toBe(16);
     for (const col of [
       "permit_id",
       "leased_until",

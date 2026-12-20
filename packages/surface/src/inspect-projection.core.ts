@@ -2,6 +2,7 @@ import type { JournalRow } from "@capcli/engine";
 import {
   CapcliDomainError,
   type DefaultViewId,
+  type Effect,
   type LiveCellSummary,
   type ObservedTransition,
   type PermitSummary,
@@ -214,7 +215,7 @@ export function projectSessionSummary(sessionId: string, rows: readonly JournalR
 
 export function projectDryRunMatch(fixture: RegistryFixtureEntry, outcome: SimulateTurnResult): FixtureDryRunResult {
   const expected = fixture.expect_effects.map((e) => e.kind);
-  const got = outcome.effects.map((e) => e.kind);
+  const got = outcome.effects.map((e: Effect) => e.kind);
   if (expected.length === got.length && expected.every((k, i) => k === got[i])) return { ...outcome, match: true };
   return { ...outcome, match: false, drift: { expected, got } };
 }

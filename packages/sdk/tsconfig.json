@@ -23,5 +23,5 @@
       "@capcli/contracts": ["../contracts/src/index.ts"]
     }
   },
-  "include": ["src/**/*.ts", "../protocol/src/url-shim.d.ts"]
+  "include": ["src/**/*.ts"]
 }

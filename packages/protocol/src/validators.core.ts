@@ -35,6 +35,14 @@ export function isPlainObject(
   return proto === Object.prototype || proto === null;
 }
 
+export function hasCtrlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export function stripUndefined<T extends object>(obj: T): JcsObject {
   const out: Record<string, JcsValue> = {};
   for (const entry of Object.entries(obj)) {

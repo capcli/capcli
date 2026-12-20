@@ -8,21 +8,29 @@ import {
   createCapcliError,
   parseBindAddrCore,
 } from "@capcli/protocol";
-import type { EgressFetchRequest, HttpTransportResponse } from "./driver.types";
-import { assertSafeIpLiteralCore } from "./io.core";
-import { nowMsAdapter } from "./runtime.adapter";
-import { readCappedStreamAdapter } from "./stream.adapter";
+import type {
+  EgressFetchRequest,
+  HttpTransportDeps,
+  HttpTransportResponse,
+  ReadCappedStreamFn,
+  WebhookServerDeps,
+} from "./engine-registry.types";
 
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_REDIRECTS = 3;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CROSS_ORIGIN_STRIPPED_HEADERS: ReadonlySet<string> = new Set(["authorization", "x-signature"]);
 
-const verifyResolvedHost = async (urlStr: string, httpsOnly: boolean, egressHosts?: readonly string[]): Promise<URL> => {
+const verifyResolvedHost = async (
+  urlStr: string,
+  httpsOnly: boolean,
+  assertSafeIp: HttpTransportDeps["assertSafeIp"],
+  egressHosts?: readonly string[],
+): Promise<URL> => {
   const parsed = assertSafeEgressUrlCore(urlStr, { httpsOnly, ...(egressHosts !== undefined ? { egressHosts } : {}) });
   const addrs = await lookup(parsed.hostname, { all: true, verbatim: true });
   if (addrs.length === 0) throw createCapcliError("E_IO_UPSTREAM", `dns empty for ${parsed.hostname}`, "engine");
-  for (const a of addrs) assertSafeIpLiteralCore(a.address);
+  for (const a of addrs) assertSafeIp(a.address);
   return parsed;
 };
 
@@ -32,31 +40,32 @@ const fetchOnce = async (
   url: string,
   init: RequestInit,
   maxBytes: number,
+  readCappedStream: ReadCappedStreamFn,
 ): Promise<{ readonly status: number; readonly headers: Record<string, string>; readonly body: string }> => {
   const res = await fetch(url, { ...init, redirect: "manual" });
   const resHeaders: Record<string, string> = {};
   res.headers.forEach((v, k) => {
     resHeaders[k.toLowerCase()] = v;
   });
-  const bytes = await readCappedStreamAdapter(res.body, maxBytes, `response from ${url}`);
+  const bytes = await readCappedStream(res.body, maxBytes, `response from ${url}`);
   return { status: res.status, headers: resHeaders, body: decodeUtf8(bytes) };
 };
 
-export async function fetchWithHardenedRedirectsAdapter(req: EgressFetchRequest): Promise<HttpTransportResponse> {
+export async function fetchWithHardenedRedirectsAdapter(req: EgressFetchRequest, deps: HttpTransportDeps): Promise<HttpTransportResponse> {
   let currUrl = req.url;
   let currMethod = req.method.toUpperCase();
   let currHeaders: Record<string, string> = { ...req.headers };
   let currBody = req.body;
   const maxRedirects = req.maxRedirects ?? MAX_REDIRECTS;
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const parsed = await verifyResolvedHost(currUrl, req.httpsOnly, req.egressHosts);
+    const parsed = await verifyResolvedHost(currUrl, req.httpsOnly, deps.assertSafeIp, req.egressHosts);
     const init: RequestInit = {
       method: currMethod,
       headers: currHeaders,
       signal: AbortSignal.timeout(Math.min(req.timeoutMs, FETCH_TIMEOUT_MS)),
     };
     if (currBody !== undefined && currMethod !== "GET" && currMethod !== "HEAD") init.body = currBody;
-    const res = await fetchOnce(parsed.toString(), init, req.maxBytes);
+    const res = await fetchOnce(parsed.toString(), init, req.maxBytes, deps.readCappedStream);
     if (REDIRECT_STATUSES.has(res.status)) {
       const loc = res.headers["location"];
       if (loc === undefined || loc.length === 0) throw createCapcliError("E_IO_SSRF", "redirect without location", "caller");
@@ -79,8 +88,9 @@ export async function fetchWithHardenedRedirectsAdapter(req: EgressFetchRequest)
 
 export function startBunWebhookServerAdapter(
   addr: string,
-  onWebhook: (resourceId: string, input: WebhookIngressInput) => WebhookIngressResult,
+  onWebhook: (resourceId: string, input: WebhookIngressInput) => Promise<WebhookIngressResult>,
   onMetrics: () => string,
+  deps: WebhookServerDeps,
 ): Promise<WebhookServerHandle> {
   const { hostname, port } = parseBindAddrCore(addr, { allowZeroPort: true });
   const server = Bun.serve({
@@ -94,13 +104,13 @@ export function startBunWebhookServerAdapter(
       if (req.method === "POST" && pathname.startsWith("/webhooks/")) {
         const resourceId = pathname.slice("/webhooks/".length);
         if (resourceId.length === 0 || resourceId.includes("/")) return new Response("bad resource", { status: 400 });
-        const bytes = await readCappedStreamAdapter(req.body, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes, "webhook payload");
+        const bytes = await deps.readCappedStream(req.body, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes, "webhook payload");
         const headers: Record<string, string> = {};
         req.headers.forEach((v, k) => {
           headers[k.toLowerCase()] = v;
         });
-        const input: WebhookIngressInput = { headers, rawBody: decodeUtf8(bytes), nowMs: nowMsAdapter() };
-        const out = onWebhook(resourceId, input);
+        const input: WebhookIngressInput = { headers, rawBody: decodeUtf8(bytes), nowMs: deps.nowMs() };
+        const out = await onWebhook(resourceId, input);
         return Response.json(out.signalId !== undefined ? { signal_id: out.signalId } : { status: out.httpStatus }, {
           status: out.httpStatus,
         });

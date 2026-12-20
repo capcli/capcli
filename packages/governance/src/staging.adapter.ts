@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readOptionalFileTextAdapter, walkSafeDirAdapter, writeFileAtomicAdapter } from "@capcli/engine";
+import { readOptionalFileText, walkSafeDir, writeFileAtomic } from "@capcli/engine";
 import {
   ARCHIVE_LIMITS,
   type SourceArchive,
@@ -13,6 +13,8 @@ import {
 import type { StagedSourceTexts } from "./verify.types";
 
 const STAGE_PREFIX = `${tmpdir()}/capcli-verify-`;
+
+export const resolveRepoPackagesDirAdapter = (): string => join(import.meta.dir, "../../..", "packages");
 
 function countCodeLoc(text: string): number {
   let inBlock = false;
@@ -36,7 +38,7 @@ export function stageSourceArchiveAdapter(archive: SourceArchive, repoPackagesDi
   for (const entry of archive.entries) {
     const clean = assertSafeRelativePath(entry.path);
     const dest = join(dir, clean);
-    writeFileAtomicAdapter(dest, entry.bytes, { mode: 0o600 });
+    writeFileAtomic(dest, entry.bytes, { mode: 0o600 });
   }
   const nmDir = join(dir, "node_modules", "@capcli");
   mkdirSync(nmDir, { recursive: true });
@@ -54,38 +56,87 @@ export function cleanupStagingDirAdapter(stagingDir: string): void {
 
 export const readDirectoryTsFilesAdapter = (dirPath: string): Readonly<Record<string, string>> => {
   const out: Record<string, string> = {};
-  for (const entry of walkSafeDirAdapter(dirPath, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+  for (const entry of walkSafeDir(dirPath, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
     if (!entry.path.endsWith(".ts")) continue;
     out[entry.path] = new TextDecoder().decode(entry.bytes);
   }
   return out;
 };
 
+interface StageAcc {
+  readonly stagingDir: string;
+  readonly sliceCell: string | undefined;
+  readonly cellSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
+  readonly resourceSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
+  readonly scenarioSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
+  readonly views: { readonly id: string; readonly sql: string }[];
+  readonly libFileLocs: number[];
+  readonly libSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
+}
+
+const STAGE_HANDLERS: readonly {
+  readonly match: (rel: string) => boolean;
+  readonly apply: (acc: StageAcc, rel: string, text: string) => void;
+}[] = [
+  {
+    match: (r) => r.startsWith("lib/") && r.endsWith(".ts"),
+    apply: (a, r, t) => {
+      a.libFileLocs.push(countCodeLoc(t));
+      a.libSources[r] = { filePath: join(a.stagingDir, r), sourceText: t };
+    },
+  },
+  {
+    match: (r) => r.startsWith("cells/") && r.endsWith(".ts"),
+    apply: (a, r, t) => {
+      const id = assertEntityId(r.slice(6, -3), "cell id");
+      if (a.sliceCell === undefined || a.sliceCell.length === 0 || id === a.sliceCell)
+        a.cellSources[id] = { filePath: join(a.stagingDir, r), sourceText: t };
+    },
+  },
+  {
+    match: (r) => r.startsWith("resources/") && r.endsWith(".ts"),
+    apply: (a, r, t) => {
+      a.resourceSources[assertEntityId(r.slice(10, -3), "resource id")] = { filePath: join(a.stagingDir, r), sourceText: t };
+    },
+  },
+  {
+    match: (r) => r.startsWith("scenarios/") && r.endsWith(".ts"),
+    apply: (a, r, t) => {
+      a.scenarioSources[assertEntityId(r.slice(10, -3), "scenario id")] = { filePath: join(a.stagingDir, r), sourceText: t };
+    },
+  },
+  {
+    match: (r) => r.startsWith("views/") && r.endsWith(".sql"),
+    apply: (a, r, t) => {
+      a.views.push({ id: assertEntityId(r.slice(6, -4), "view id"), sql: t });
+    },
+  },
+];
+
 export function readStagedSourceTextsAdapter(stagingDir: string, sliceCell?: string): StagedSourceTexts {
-  const manifestRaw = readOptionalFileTextAdapter(join(stagingDir, "system.manifest"));
+  const manifestRaw = readOptionalFileText(join(stagingDir, "system.manifest"));
   const systemManifest = parseSystemManifestCore(manifestRaw);
-  const files = walkSafeDirAdapter(stagingDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS });
-  const cellSources: Record<string, { readonly filePath: string; readonly sourceText: string }> = {};
-  const resourceSources: Record<string, { readonly filePath: string; readonly sourceText: string }> = {};
-  const scenarioSources: Record<string, { readonly filePath: string; readonly sourceText: string }> = {};
-  const views: { readonly id: string; readonly sql: string }[] = [];
-  const libFileLocs: number[] = [];
-  const libSources: Record<string, { readonly filePath: string; readonly sourceText: string }> = {};
-  for (const entry of files) {
-    const rel = entry.path;
-    const text = new TextDecoder().decode(entry.bytes);
-    if (rel.startsWith("lib/") && rel.endsWith(".ts")) {
-      libFileLocs.push(countCodeLoc(text));
-      libSources[rel] = { filePath: join(stagingDir, rel), sourceText: text };
-    } else if (rel.startsWith("cells/") && rel.endsWith(".ts")) {
-      const id = assertEntityId(rel.slice(6, -3), "cell id");
-      if (sliceCell === undefined || sliceCell.length === 0 || id === sliceCell)
-        cellSources[id] = { filePath: join(stagingDir, rel), sourceText: text };
-    } else if (rel.startsWith("resources/") && rel.endsWith(".ts"))
-      resourceSources[assertEntityId(rel.slice(10, -3), "resource id")] = { filePath: join(stagingDir, rel), sourceText: text };
-    else if (rel.startsWith("scenarios/") && rel.endsWith(".ts"))
-      scenarioSources[assertEntityId(rel.slice(10, -3), "scenario id")] = { filePath: join(stagingDir, rel), sourceText: text };
-    else if (rel.startsWith("views/") && rel.endsWith(".sql")) views.push({ id: assertEntityId(rel.slice(6, -4), "view id"), sql: text });
+  const acc: StageAcc = {
+    stagingDir,
+    sliceCell,
+    cellSources: {},
+    resourceSources: {},
+    scenarioSources: {},
+    views: [],
+    libFileLocs: [],
+    libSources: {},
+  };
+  for (const entry of walkSafeDir(stagingDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+    const handler = STAGE_HANDLERS.find((h) => h.match(entry.path));
+    if (handler !== undefined) handler.apply(acc, entry.path, new TextDecoder().decode(entry.bytes));
   }
-  return { systemManifest, libFileLocs, libSources, cellSources, resourceSources, scenarioSources, views };
+  return {
+    systemManifest,
+    libFileLocs: acc.libFileLocs,
+    libSources: acc.libSources,
+    cellSources: acc.cellSources,
+    resourceSources: acc.resourceSources,
+    scenarioSources: acc.scenarioSources,
+    views: acc.views,
+  };
 }

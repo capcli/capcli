@@ -2,8 +2,7 @@ export { applyBundleCutover, listPendingApplies, resolvePendingApply } from "./a
 export { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, stageArchiveToDir } from "./bundle.wire";
 export { fetchAndSyncOpenApiResource, syncOpenApiResource } from "./openapi.wire";
 export { recordDenialAndCheckThrash } from "./thrash.wire";
-export { enforceLibCeilingsCore } from "./ast-metrics.core";
-export { runTypecheckFilesCore } from "./ts-typecheck.core";
+export { createScenarioHarness } from "./scenario-run.wire";
 export type {
   CellAstCheckResult,
   ExtractedBundleArtifacts,

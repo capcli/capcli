@@ -1,4 +1,38 @@
 export {
+  assertTokenCage,
+  buildTransportCommands,
+  isAgentHarnessEnv,
+  resolveEffectiveTty,
+  resolveSessionId,
+  buildParsedCommandFromTransport,
+  pickJsonField,
+  assertJcsObject,
+  buildSyncDbConfig,
+  decodeTransportInput,
+  enforceHeadlessBudget,
+  hasRequestedOutFile,
+  resolveStateDir,
+  buildWireTransportEnvelope,
+  decodeTransportResult,
+  mapTransportFailure,
+  renderSkillMd,
+  decodeBase64Surface,
+  encodeBase64BytesSurface,
+  fileExistsSurface,
+  materializeEmbeddedSdk,
+  materializeWorktreeSdkSurface,
+  readFileBytesSurface,
+  readOptionalTextFile,
+  readWorktreeBlobSafe,
+  writeTextFile,
+  newTraceId,
+  readEnvMap,
+  readEnvVar,
+  readHostUid,
+  registerShutdownHook,
+  resolveWorkspaceMirror,
+} from "./surface-exports.wire";
+export {
   collectWorktreeArchive,
   decodeTransportArchive,
   encodeTransportArchive,
@@ -52,8 +86,8 @@ export {
 } from "./sync-options.core";
 export { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 export {
-  decodeBase64Adapter,
-  encodeBase64BytesAdapter,
+  decodeBase64,
+  encodeBase64Bytes,
   fileExistsAdapter,
   materializeEmbeddedSdkAdapter,
   materializeWorktreeSdk,
@@ -75,7 +109,6 @@ export {
   readEnvVarAdapter,
   readHostUidAdapter,
   registerShutdownHookAdapter,
-  resolveWorkspaceMirrorAdapter,
 } from "./runtime.adapter";
 export {
   createDaemonRpcLineHandler,

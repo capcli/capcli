@@ -1,6 +1,6 @@
 import {
   flushMirrorCheckpoint,
-  readRuntimeMetaAdapter,
+  readRuntimeMeta,
   refreshMirrorHeartbeat,
   runDispatchTick,
   runIoOutboxTick,
@@ -8,10 +8,9 @@ import {
   shipWalChunks,
 } from "@capcli/engine";
 import { type EngineStoreHandle, FROZEN_LIMITS, type MirrorLease, type ResourceSpec } from "@capcli/protocol";
-import { type MirrorLock, type WebhookEntry, loadDaemonRuntime } from "./daemon-boot.wire";
 import { classifyErrorInstanceCore } from "./error-map.core";
 import { startDispatchIntervalAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
-import type { CaughtFailure, DaemonStartOptions } from "./surface.types";
+import type { CaughtFailure, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types";
 
 export function isFatalMirrorFailure(failure: CaughtFailure | undefined): boolean {
   if (failure === undefined || failure.kind !== "capcli") return false;
@@ -27,10 +26,14 @@ export function startDaemonLoop(
   initialResources: Readonly<Record<string, ResourceSpec>>,
   mirrorState: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined },
   withMirrorLock: MirrorLock,
+  reloadRuntime: () => {
+    readonly activeBundleSha: string | null;
+    readonly resources: Readonly<Record<string, ResourceSpec>>;
+    readonly webhooks: readonly WebhookEntry[];
+  },
   onReloadWebhooks: (entries: readonly WebhookEntry[]) => Promise<void>,
   onFatal: () => void,
 ): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
-  // Recovery mode performs no background dispatch: never spin an empty interval.
   if (opts.recovery === true) {
     return { stop: () => undefined, waitActive: () => Promise.resolve() };
   }
@@ -40,9 +43,9 @@ export function startDaemonLoop(
   const stopTimer = startDispatchIntervalAdapter(
     async (now) => {
       const tick = (async () => {
-        const currSha = readRuntimeMetaAdapter(activeStore).active_bundle_sha;
+        const currSha = readRuntimeMeta(activeStore).active_bundle_sha;
         if (currSha !== rt.bundleSha) {
-          const reloaded = loadDaemonRuntime(activeStore, opts.stateDir);
+          const reloaded = reloadRuntime();
           await onReloadWebhooks(reloaded.webhooks);
           rt.bundleSha = reloaded.activeBundleSha;
           rt.resources = reloaded.resources;

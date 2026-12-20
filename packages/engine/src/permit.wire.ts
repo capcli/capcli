@@ -24,20 +24,20 @@ import {
   narrowScopeKeyCore,
 } from "./permit.core";
 import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter";
+import { readActiveCells } from "./sqlite-meta.wire";
 import {
-  grantPermitFromGrantorAdapter,
-  insertPermitAdapter,
-  inspectPermitAdapter,
-  listPermitsAdapter,
-  readActiveCellsAdapter,
-  readPermitByHashAdapter,
-  revokePermitAdapter,
-} from "./sqlite-governance.adapter";
-import { resolveVaultSecretsAdapter, writeVaultSecretAdapter } from "./vault.adapter";
+  grantPermitFromGrantorRow,
+  insertPermit,
+  inspectPermitRow,
+  listPermitsRows,
+  readPermitByHash,
+  revokePermitRow,
+} from "./sqlite-permits.wire";
+import { resolveVaultSecrets as resolveVaultSecretsWire, writeVaultSecret } from "./vault.wire";
 
 export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthContext, nowMs: number = nowMsAdapter()): AuthenticatedPermit {
   const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256Hex(ctx.bearerToken) : "";
-  const row = hash.length > 0 ? readPermitByHashAdapter(store, hash) : null;
+  const row = hash.length > 0 ? readPermitByHash(store, hash) : null;
   return assertActivePermitCore(row, ctx, nowMs);
 }
 
@@ -46,7 +46,7 @@ export function narrowScopeKey(permitScope: string, requestedScope?: string): st
 }
 
 function buildGrantRecord(input: PermitGrantInput): {
-  readonly row: Parameters<typeof insertPermitAdapter>[1];
+  readonly row: Parameters<typeof insertPermit>[1];
   readonly result: PermitGrantResult;
 } {
   const scopedKey = narrowScopeKeyCore(input.scope_key);
@@ -57,12 +57,12 @@ function buildGrantRecord(input: PermitGrantInput): {
 
 export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): PermitGrantResult {
   const built = buildGrantRecord(input);
-  return insertPermitAdapter(store, built.row, built.result);
+  return insertPermit(store, built.row, built.result);
 }
 
 export function grantPermitFromGrantor(store: EngineStoreHandle, grantorPermitId: string, input: PermitGrantInput): PermitGrantResult {
   const built = buildGrantRecord(input);
-  return grantPermitFromGrantorAdapter(store, grantorPermitId, built);
+  return grantPermitFromGrantorRow(store, grantorPermitId, built);
 }
 
 export async function revokePermit(
@@ -70,17 +70,17 @@ export async function revokePermit(
   permitId: string,
   mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
 ): Promise<boolean> {
-  const revoked = revokePermitAdapter(store, permitId, nowMsAdapter());
+  const revoked = revokePermitRow(store, permitId, nowMsAdapter());
   if (revoked && mirror !== undefined) await refreshMirrorHeartbeat(mirror.config, mirror.lease);
   return revoked;
 }
 
 export function listPermits(store: EngineStoreHandle, scopeKey?: string): readonly PermitSummary[] {
-  return listPermitsAdapter(store, scopeKey);
+  return listPermitsRows(store, scopeKey);
 }
 
 export function inspectPermit(store: EngineStoreHandle, permitId: string): PermitSummary | null {
-  return inspectPermitAdapter(store, permitId);
+  return inspectPermitRow(store, permitId);
 }
 
 export function authorizeRight(grantedRights: readonly string[], requiredRight: string): boolean {
@@ -92,11 +92,11 @@ export function assertAgentIntent(principal: Principal, env: RuntimeEnv, intent:
 }
 
 export function resolveVaultSecrets(vaultRefs: readonly VaultRef[], stateDir: string): Readonly<Record<string, string>> {
-  return resolveVaultSecretsAdapter(vaultRefs, stateDir);
+  return resolveVaultSecretsWire(vaultRefs, stateDir);
 }
 
 export function setVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string): void {
-  writeVaultSecretAdapter(stateDir, vaultRef, secretValue);
+  writeVaultSecret(stateDir, vaultRef, secretValue);
 }
 
 export function findApprovalGate(
@@ -112,5 +112,5 @@ export function findApprovalGate(
   readonly scopeKey: string;
   readonly requireRight: string;
 } | null {
-  return findMatchingApprovalGateCore(readActiveCellsAdapter(store, scopeKey), gateId, registry, note);
+  return findMatchingApprovalGateCore(readActiveCells(store, scopeKey), gateId, registry, note);
 }

@@ -1,8 +1,7 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { readCappedStreamAdapter, writeFileAtomicAdapter } from "@capcli/engine";
+import { readCappedStream, writeFileAtomic } from "@capcli/engine";
 import { type JcsValue, type ResourceSpec, cmpLex, createCapcliError, isPlainObject, parseJcs } from "@capcli/protocol";
-import { type CellModuleDescriptor, isCellModuleDescriptor } from "./registry-mapper.core";
 import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types";
 
 const CELL_BOOTSTRAP = `import { parseJcs, canonicalizeJcs } from "@capcli/protocol";
@@ -65,15 +64,8 @@ const MAX_DESCRIPTOR_BYTES = 64 * 1024 * 1024;
 const LOAD_TIMEOUT_MS = 60_000;
 const SCENARIO_TIMEOUT_MS = 120_000;
 
-export interface StagedCellDescriptor {
-  readonly manifest: CellModuleDescriptor["manifest"];
-  readonly fixtures: CellModuleDescriptor["fixtures"];
-  readonly filePath: string;
-}
-
 export interface StagedLoadResult {
-  readonly cells: Readonly<Record<string, StagedCellDescriptor>>;
-  readonly cellFilePaths: Readonly<Record<string, string>>;
+  readonly rawCells: Readonly<Record<string, JcsValue>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly errors: Readonly<Record<string, string>>;
 }
@@ -102,15 +94,15 @@ async function spawnIsolatedLoader(
     timeout: timeoutMs,
   });
   const [outBytes, , code] = await Promise.all([
-    readCappedStreamAdapter(proc.stdout, MAX_DESCRIPTOR_BYTES, "staged descriptor stdout", killOnOverflow ? () => proc.kill() : undefined),
-    readCappedStreamAdapter(proc.stderr, 1_048_576, "staged descriptor stderr"),
+    readCappedStream(proc.stdout, MAX_DESCRIPTOR_BYTES, "staged descriptor stdout", killOnOverflow ? () => proc.kill() : undefined),
+    readCappedStream(proc.stderr, 1_048_576, "staged descriptor stderr"),
     proc.exited,
   ]);
   return { code, stdout: outBytes };
 }
 
 function writeBootstrapFile(stagingDir: string, relPath: string, contents: string): void {
-  writeFileAtomicAdapter(join(stagingDir, relPath), new TextEncoder().encode(contents), { mode: 0o600 });
+  writeFileAtomic(join(stagingDir, relPath), new TextEncoder().encode(contents), { mode: 0o600 });
 }
 
 export async function loadStagedExportsAdapter(
@@ -125,36 +117,29 @@ export async function loadStagedExportsAdapter(
   return parseLoadResult(new TextDecoder().decode(outcome.stdout));
 }
 
-const readCellDescriptor = (v: JcsValue): CellModuleDescriptor | null => {
-  if (!isPlainObject(v) || !isCellModuleDescriptor(v)) return null;
-  return v;
+const parseRawResources = (raw: JcsValue | undefined, errors: Record<string, string>): Readonly<Record<string, ResourceSpec>> => {
+  const resources: Record<string, ResourceSpec> = {};
+  if (!isPlainObject(raw)) return resources;
+  for (const [id, v] of Object.entries(raw)) {
+    if (isPlainObject(v) && isResourceSpecValue(v)) resources[id] = v;
+    else errors[id] = "invalid resource descriptor";
+  }
+  return resources;
+};
+
+const parseRawErrors = (raw: JcsValue | undefined, errors: Record<string, string>): void => {
+  if (!isPlainObject(raw)) return;
+  for (const [path, v] of Object.entries(raw)) if (typeof v === "string") errors[path] = v;
 };
 
 function parseLoadResult(text: string): StagedLoadResult {
   const doc = parseJcs(text);
-  const cells: Record<string, StagedCellDescriptor> = {};
-  const cellFilePaths: Record<string, string> = {};
-  const resources: Record<string, ResourceSpec> = {};
   const errors: Record<string, string> = {};
   if (!isPlainObject(doc)) throw createCapcliError("E_VERIFY_COMPILE", "descriptor loader output not an object", "cell");
-  const rawCells = doc["cells"];
-  if (isPlainObject(rawCells))
-    for (const [id, v] of Object.entries(rawCells)) {
-      const filePath = isPlainObject(v) && typeof v["filePath"] === "string" ? v["filePath"] : "";
-      const desc = readCellDescriptor(v);
-      if (desc !== null) {
-        cells[id] = { manifest: desc.manifest, fixtures: desc.fixtures, filePath };
-        cellFilePaths[id] = filePath;
-      } else errors[id] = "invalid cell descriptor";
-    }
-  const rawResources = doc["resources"];
-  if (isPlainObject(rawResources))
-    for (const [id, v] of Object.entries(rawResources))
-      if (isPlainObject(v) && isResourceSpecValue(v)) resources[id] = v;
-      else errors[id] = "invalid resource descriptor";
-  const rawErrors = doc["errors"];
-  if (isPlainObject(rawErrors)) for (const [path, v] of Object.entries(rawErrors)) if (typeof v === "string") errors[path] = v;
-  return { cells, cellFilePaths, resources, errors };
+  const rawCells: Record<string, JcsValue> = isPlainObject(doc["cells"]) ? { ...doc["cells"] } : {};
+  const resources = parseRawResources(doc["resources"], errors);
+  parseRawErrors(doc["errors"], errors);
+  return { rawCells, resources, errors };
 }
 
 export async function runScenarioBundleAdapter(
@@ -201,7 +186,7 @@ export function bundleCellWorkersAdapter(
   const out: Record<string, Uint8Array> = {};
   for (const [id, entryPath] of Object.entries(entryPaths).sort(([a], [b]) => cmpLex(a, b))) {
     const wrapper = join(dirname(entryPath), `.__worker_${id}.ts`);
-    writeFileAtomicAdapter(
+    writeFileAtomic(
       wrapper,
       new TextEncoder().encode(
         `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(`./${relativePosix(dirname(entryPath), entryPath)}`)};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures"));\nvoid runWorkerEntrypoint(mod);\n`,

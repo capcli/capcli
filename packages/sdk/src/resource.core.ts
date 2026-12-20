@@ -74,14 +74,21 @@ const normalizeOps = <
     ),
   );
 };
+const extractWebhookRefs = (vaultRef: WebhookSpec["vaultRef"]): readonly VaultRef[] => {
+  if (typeof vaultRef === "string") return [assertVaultRef(vaultRef)];
+  if (Array.isArray(vaultRef) && vaultRef.length > 0) return Object.freeze(vaultRef.map(assertVaultRef));
+  return fail("webhook vaultRef must be vault:// string or non-empty array");
+};
+
+const withWebhookScope = (base: Omit<WebhookSpec, "scopeKey" | "scopeKeyFrom">, spec: WebhookSpec): WebhookSpec => {
+  if (spec.scopeKey !== undefined) return { ...base, scopeKey: spec.scopeKey };
+  if (spec.scopeKeyFrom !== undefined) return { ...base, scopeKeyFrom: spec.scopeKeyFrom };
+  return fail("webhook requires scopeKey or scopeKeyFrom");
+};
+
 const freezeWebhook = (spec: WebhookSpec): { readonly webhook: WebhookSpec; readonly refs: readonly VaultRef[] } => {
   const single = typeof spec.vaultRef === "string" ? assertVaultRef(spec.vaultRef) : undefined;
-  const refs =
-    single !== undefined
-      ? [single]
-      : Array.isArray(spec.vaultRef) && spec.vaultRef.length > 0
-        ? Object.freeze(spec.vaultRef.map(assertVaultRef))
-        : fail("webhook vaultRef must be vault:// string or non-empty array");
+  const refs = extractWebhookRefs(spec.vaultRef);
   const payloadMap = spec.payloadMap !== undefined ? Object.freeze({ ...spec.payloadMap }) : undefined;
   const base = {
     signatureHeader: spec.signatureHeader,
@@ -92,13 +99,7 @@ const freezeWebhook = (spec: WebhookSpec): { readonly webhook: WebhookSpec; read
     ...(spec.partitionKeyFrom !== undefined ? { partitionKeyFrom: spec.partitionKeyFrom } : {}),
     ...(payloadMap !== undefined ? { payloadMap } : {}),
   };
-  const webhook: WebhookSpec =
-    spec.scopeKey !== undefined
-      ? { ...base, scopeKey: spec.scopeKey }
-      : spec.scopeKeyFrom !== undefined
-        ? { ...base, scopeKeyFrom: spec.scopeKeyFrom }
-        : fail("webhook requires scopeKey or scopeKeyFrom");
-  return { webhook: Object.freeze(webhook), refs };
+  return { webhook: Object.freeze(withWebhookScope(base, spec)), refs };
 };
 const buildSpec = (id: string, state: ResourceState): ResourceSpec => {
   if (state.http === undefined) return fail(`resource ${id} missing .http()`);

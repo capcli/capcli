@@ -1,20 +1,14 @@
 import type {
-  CapcliDomainError,
-  CellConcurrency,
   CellMode,
   CellStateUpgrade,
   ClockFn,
-  Culprit,
-  DiagnosticCode,
   FullCutoverCommitInput,
   HashFn,
   HmacFn,
   IoOutboxStatus,
   JcsObject,
-  JcsValue,
   LogFn,
   ObservedTransition,
-  PrefetchBindingSpec,
   RuntimeEnv,
   SafeRetireMetrics,
   SchemaNode,
@@ -26,6 +20,25 @@ import type {
   ViewDefinition,
   ViewFenceSpec,
 } from "@capcli/protocol";
+export type {
+  EgressFetchRequest,
+  EngineRegistry,
+  EngineRegistryCell,
+  EngineRegistryMessageSpec,
+  EngineRegistryOp,
+  EngineRegistryResource,
+  EngineRegistrySubscribeSpec,
+  EngineRegistryView,
+  FaultInfo,
+  HttpTransportDeps,
+  HttpTransportResponse,
+  IoSettleStatus,
+  ReadCappedStreamFn,
+  S3AdapterDeps,
+  S3GetObjectResult,
+  S3SigningCreds,
+  WebhookServerDeps,
+} from "./engine-registry.types";
 import type { CellRow, IoOutboxInsert, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types";
 
 export type {
@@ -69,12 +82,6 @@ export interface ReadonlyViewRows {
   readonly items: readonly JcsObject[];
   readonly readEpoch: number;
   readonly staleSnapshot: boolean;
-}
-
-export interface HttpTransportResponse {
-  readonly status: number;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body: string;
 }
 
 export interface ClaimedPrefetchRequest {
@@ -201,96 +208,4 @@ export interface PendingSignalUpcastRow {
   readonly target: string;
   readonly schemaVer: number;
   readonly payloadRef: string;
-}
-
-export interface S3GetObjectResult {
-  readonly bytes: Uint8Array;
-  readonly etag: string | null;
-}
-
-export interface EngineRegistryMessageSpec {
-  readonly schema: SchemaNode;
-  readonly requireClean: boolean;
-  readonly requireRight?: string | undefined;
-  readonly transitions: readonly TransitionPair[];
-  readonly prefetch: Readonly<Record<string, PrefetchBindingSpec>>;
-}
-
-export interface EngineRegistrySubscribeSpec {
-  readonly schema: SchemaNode;
-  readonly requireClean: boolean;
-  readonly transitions: readonly TransitionPair[];
-}
-
-export interface EngineRegistryCell {
-  readonly schemaVer: number;
-  readonly concurrency: CellConcurrency;
-  readonly requiredRights: readonly string[];
-  readonly stateSchema: SchemaNode | null;
-  readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
-  readonly messages: Readonly<Record<string, EngineRegistryMessageSpec>>;
-  readonly subscribes: Readonly<Record<string, EngineRegistrySubscribeSpec>>;
-  readonly prefetch: Readonly<Record<string, PrefetchBindingSpec>>;
-  readonly turnBudgetCeiling: number | null;
-}
-
-export interface EngineRegistryView {
-  readonly keyCol: string;
-  readonly keyCell?: string | undefined;
-  readonly priorityCol?: string | undefined;
-  readonly optionalParams: readonly string[];
-  readonly fenceCols: readonly string[];
-  readonly volatileCols: readonly string[];
-  readonly secretCols: readonly string[];
-}
-
-export interface EngineRegistryOp {
-  readonly method: string;
-  readonly path: string;
-  readonly delivery: "idempotent" | "at_most_once";
-  readonly idempotencyHeader?: string | undefined;
-  readonly req: SchemaNode;
-  readonly res: SchemaNode;
-  readonly simMock?: JcsValue | undefined;
-}
-
-export interface EngineRegistryResource {
-  readonly vaultRefs: readonly VaultRef[];
-  readonly operations: Readonly<Record<string, EngineRegistryOp>>;
-}
-
-export interface EngineRegistry {
-  readonly bundleSha256: string;
-  readonly cells: Readonly<Record<string, EngineRegistryCell>>;
-  readonly views: Readonly<Record<string, EngineRegistryView>>;
-  readonly resources: Readonly<Record<string, EngineRegistryResource>>;
-}
-
-export interface EgressFetchRequest {
-  readonly url: string;
-  readonly method: string;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body?: string | undefined;
-  readonly httpsOnly: boolean;
-  readonly egressHosts?: readonly string[] | undefined;
-  readonly maxBytes: number;
-  readonly timeoutMs: number;
-  readonly maxRedirects?: number | undefined;
-}
-
-export type IoSettleStatus = "done" | "failed" | "ambiguous";
-
-export interface FaultInfo {
-  readonly code: DiagnosticCode;
-  readonly culprit: Culprit;
-  readonly reason: string;
-  readonly domainError: CapcliDomainError | null;
-}
-
-export interface S3SigningCreds {
-  readonly accessKeyId: string;
-  readonly secretAccessKey: string;
-  readonly sessionToken?: string | undefined;
-  readonly region: string;
-  readonly amzDate: string;
 }

@@ -1,17 +1,12 @@
 import { createCapcliError } from "@capcli/protocol";
-import { hmacSha256BytesAdapter, sha256BytesAdapter, sha256HexAdapter } from "./crypto.adapter";
-import type { S3GetObjectResult, S3SigningCreds } from "./driver.types";
-import { nowMsAdapter } from "./runtime.adapter";
-import { signS3RequestCore } from "./s3-sigv4.core";
+import type { S3AdapterDeps, S3GetObjectResult, S3SigningCreds } from "./engine-registry.types";
 
 const S3_TIMEOUT_MS = 30_000;
 const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 const unescXml = (s: string): string => s.replace(/&(amp|lt|gt|quot|apos);/g, (_m, k: string) => XML_ENTITIES[k] ?? "");
 
-const S3_CRYPTO = { sha256Hex: sha256HexAdapter, hmacSha256Bytes: hmacSha256BytesAdapter };
-
 const amzNow = (nowMs: number): string => new Date(nowMs).toISOString().replace(/[:-]|\.\d{3}/g, "");
-const readCreds = (): S3SigningCreds => {
+const readCreds = (nowMs: number): S3SigningCreds => {
   const accessKeyId = process.env["AWS_ACCESS_KEY_ID"] ?? "";
   const secretAccessKey = process.env["AWS_SECRET_ACCESS_KEY"] ?? "";
   if (accessKeyId.length === 0 || secretAccessKey.length === 0) {
@@ -22,7 +17,7 @@ const readCreds = (): S3SigningCreds => {
     secretAccessKey,
     sessionToken: process.env["AWS_SESSION_TOKEN"],
     region: process.env["AWS_REGION"] ?? process.env["AWS_DEFAULT_REGION"] ?? "us-east-1",
-    amzDate: amzNow(nowMsAdapter()),
+    amzDate: amzNow(nowMs),
   };
 };
 const resolveS3Url = (
@@ -52,28 +47,38 @@ const signedFetch = (
   httpUrl: string,
   headers: Readonly<Record<string, string>>,
   creds: S3SigningCreds,
+  deps: S3AdapterDeps,
   body?: Uint8Array,
 ): Promise<Response> => {
-  const payloadHash = body !== undefined && body.byteLength > 0 ? sha256BytesAdapter(body) : "";
-  const signed = signS3RequestCore(method, httpUrl, headers, payloadHash, creds, S3_CRYPTO);
+  const payloadHash = body !== undefined && body.byteLength > 0 ? deps.sha256Bytes(body) : "";
+  const signed = deps.signRequest(method, httpUrl, headers, payloadHash, creds);
   const init: RequestInit = { method, headers: signed, signal: AbortSignal.timeout(S3_TIMEOUT_MS) };
   if (body !== undefined && method !== "GET" && method !== "HEAD") init.body = new Uint8Array(body);
   return fetch(httpUrl, init);
 };
 
-export async function s3PutObjectAdapter(url: string, headers: Readonly<Record<string, string>>, body: Uint8Array): Promise<string | null> {
-  const creds = readCreds();
+export async function s3PutObjectAdapter(
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  body: Uint8Array,
+  deps: S3AdapterDeps,
+): Promise<string | null> {
+  const creds = readCreds(deps.nowMs());
   const { httpUrl } = resolveS3Url(url, creds.region);
-  const res = await signedFetch("PUT", httpUrl, headers, creds, body);
+  const res = await signedFetch("PUT", httpUrl, headers, creds, deps, body);
   await res.body?.cancel().catch(() => undefined);
   assertS3Ok(res.status, "PUT");
   return res.headers.get("etag");
 }
 
-export async function s3GetObjectAdapter(url: string, headers: Readonly<Record<string, string>> = {}): Promise<S3GetObjectResult | null> {
-  const creds = readCreds();
+export async function s3GetObjectAdapter(
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  deps: S3AdapterDeps,
+): Promise<S3GetObjectResult | null> {
+  const creds = readCreds(deps.nowMs());
   const { httpUrl } = resolveS3Url(url, creds.region);
-  const res = await signedFetch("GET", httpUrl, headers, creds);
+  const res = await signedFetch("GET", httpUrl, headers, creds, deps);
   if (res.status === 404) {
     await res.body?.cancel().catch(() => undefined);
     return null;
@@ -82,16 +87,16 @@ export async function s3GetObjectAdapter(url: string, headers: Readonly<Record<s
   return { bytes: new Uint8Array(await res.arrayBuffer()), etag: res.headers.get("etag") };
 }
 
-export async function s3DeleteObjectAdapter(url: string): Promise<void> {
-  const creds = readCreds();
+export async function s3DeleteObjectAdapter(url: string, deps: S3AdapterDeps): Promise<void> {
+  const creds = readCreds(deps.nowMs());
   const { httpUrl } = resolveS3Url(url, creds.region);
-  const res = await signedFetch("DELETE", httpUrl, {}, creds);
+  const res = await signedFetch("DELETE", httpUrl, {}, creds, deps);
   await res.body?.cancel().catch(() => undefined);
   if (res.status !== 404) assertS3Ok(res.status, "DELETE");
 }
 
-export async function s3ListKeysAdapter(prefixUrl: string): Promise<readonly string[]> {
-  const creds = readCreds();
+export async function s3ListKeysAdapter(prefixUrl: string, deps: S3AdapterDeps): Promise<readonly string[]> {
+  const creds = readCreds(deps.nowMs());
   const { httpUrl, schemePrefix, key: prefix } = resolveS3Url(prefixUrl, creds.region);
   const baseUrl = httpUrl.slice(0, httpUrl.length - prefix.length);
   const keys: string[] = [];
@@ -101,7 +106,7 @@ export async function s3ListKeysAdapter(prefixUrl: string): Promise<readonly str
     listUrl.searchParams.set("list-type", "2");
     listUrl.searchParams.set("prefix", prefix);
     if (token !== undefined) listUrl.searchParams.set("continuation-token", token);
-    const res = await signedFetch("GET", listUrl.toString(), {}, creds);
+    const res = await signedFetch("GET", listUrl.toString(), {}, creds, deps);
     assertS3Ok(res.status, "LIST");
     const xml = await res.text();
     for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) if (m[1] !== undefined) keys.push(`${schemePrefix}${unescXml(m[1])}`);

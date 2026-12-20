@@ -35,6 +35,24 @@ export interface EmitAdmitResult {
   readonly wait_status?: string | undefined;
 }
 
+const buildAuditMetaJson = (opts: VerbCommandOptions, ctx: SurfaceContext, note?: string): string | undefined => {
+  const auditObj = {
+    ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
+    ...(opts.session !== undefined ? { session_id: opts.session } : {}),
+    ...(ctx.traceId !== undefined && ctx.traceId.length > 0 ? { trace_id: ctx.traceId } : {}),
+    ...(note !== undefined ? { note } : {}),
+  };
+  return Object.keys(auditObj).length > 0 ? canonicalizeJcs(auditObj) : undefined;
+};
+
+const buildPrecondition = (input: EmitAdmitInput) =>
+  input.expectedEpoch !== undefined || input.viewFence !== undefined
+    ? {
+        ...(input.expectedEpoch !== undefined ? { expected_epoch: input.expectedEpoch } : {}),
+        ...(input.viewFence !== undefined ? { view_fence: input.viewFence } : {}),
+      }
+    : undefined;
+
 export async function admitAndMaybeWait(
   store: EngineStoreHandle,
   ctx: SurfaceContext,
@@ -44,19 +62,6 @@ export async function admitAndMaybeWait(
   if (opts.wait && ctx.endpoint === undefined) {
     throw createCapcliError("E_NEEDS_INPUT", input.offlineMsg, "caller", undefined, undefined, "capcli up");
   }
-  const auditObj = {
-    ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
-    ...(opts.session !== undefined ? { session_id: opts.session } : {}),
-    ...(ctx.traceId !== undefined && ctx.traceId.length > 0 ? { trace_id: ctx.traceId } : {}),
-    ...(input.note !== undefined ? { note: input.note } : {}),
-  };
-  const precondition =
-    input.expectedEpoch !== undefined || input.viewFence !== undefined
-      ? {
-          ...(input.expectedEpoch !== undefined ? { expected_epoch: input.expectedEpoch } : {}),
-          ...(input.viewFence !== undefined ? { view_fence: input.viewFence } : {}),
-        }
-      : undefined;
   const emitted = admitSignal(store, {
     target: input.target,
     payload: input.payload,
@@ -68,8 +73,8 @@ export async function admitAndMaybeWait(
     requireClean: input.requireClean,
     scopeKey: input.scopeKey,
     dedupKey: input.dedupKey,
-    precondition,
-    auditMetaJson: Object.keys(auditObj).length > 0 ? canonicalizeJcs(auditObj) : undefined,
+    precondition: buildPrecondition(input),
+    auditMetaJson: buildAuditMetaJson(opts, ctx, input.note),
   });
   const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, DEFAULT_SYSTEM_LIMITS.timeout_ms) : undefined;
   return {

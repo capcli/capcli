@@ -51,7 +51,7 @@ describe("scaffold emits the flattened worktree layout", () => {
 });
 
 describe("format.core keeps non-TTY output lossless", () => {
-  const longToken = "tok".repeat(60); // 180 chars, far beyond the 120-col TTY width
+  const longToken = "tok".repeat(60);
   test("non-TTY control result never truncates JSON values", () => {
     const result: VerbResult = {
       verb: "permit",

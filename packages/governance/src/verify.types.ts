@@ -1,5 +1,9 @@
 import type { BuiltCellModule, CellManifest, Diagnostic, RegistryCellEntry, ResourceSpec, SystemManifest } from "@capcli/protocol";
-import type { CellModuleDescriptor } from "./registry-mapper.core";
+
+export interface CellModuleDescriptor {
+  readonly manifest: BuiltCellModule["manifest"];
+  readonly fixtures: BuiltCellModule["fixtures"];
+}
 
 export interface CellAstCheckResult {
   readonly diagnostics: readonly Diagnostic[];

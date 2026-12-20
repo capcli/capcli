@@ -1,4 +1,4 @@
-import { authorizeRight, parseRegistryJsonCore, readActiveBundle } from "@capcli/engine";
+import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import {
   applyBundleCutover,
   loadStagedBundle,
@@ -23,11 +23,12 @@ import {
   createDiagnostic,
 } from "@capcli/protocol";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
+import { BUNDLE_ENTRY_RE } from "./archive.core";
 import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
 import { resolveRequestPermit } from "./auth.wire";
 import { projectCaps } from "./caps-projection.core";
 import {
-  encodeBase64BytesAdapter,
+  encodeBase64Bytes,
   fileExistsAdapter,
   readExportedBundleDirAdapter,
   readLatestBundleDirAdapter,
@@ -66,9 +67,18 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
   }
   const onDisk = actualSkillMd ?? readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "";
   const drift = [...checkSkillDriftCore(onDisk, expected)];
+  const isBoundary = (ch: string | undefined): boolean => ch === undefined || /[\s`"'),(=]/.test(ch);
+  const containsBannedFlag = (text: string, flag: string): boolean => {
+    for (let from = 0; ; ) {
+      const idx = text.indexOf(flag, from);
+      if (idx === -1) return false;
+      if (isBoundary(text[idx - 1]) && isBoundary(text[idx + flag.length])) return true;
+      from = idx + flag.length;
+    }
+  };
+
   for (const flag of BANNED_FLAGS) {
-    const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (new RegExp(`(?:^|[\\s\`"'(=])${escaped}(?=$|[\\s\`"'),=])`).test(onDisk)) drift.push(`SKILL.md contains banned flag ${flag}`);
+    if (containsBannedFlag(onDisk, flag)) drift.push(`SKILL.md contains banned flag ${flag}`);
   }
   const summaryBytes = encodeUtf8(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 })).byteLength;
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
@@ -120,19 +130,22 @@ export async function runVerifyVerb(
   if (report.staged_bundle !== undefined) {
     materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle);
   }
-  let clientFiles: Record<string, string> | undefined;
-  if (opts.bundleOut !== undefined && report.staged_bundle !== undefined) {
+  const exportClientFiles = (bundle: StagedBundleArtifact, bundleOut: string): Record<string, string> | undefined => {
     const exportFiles = {
-      ...report.staged_bundle.cell_js_files,
-      "registry.json": encodeUtf8(canonicalizeJcs(report.staged_bundle.registry)),
-      "contracts.d.ts": encodeUtf8(report.staged_bundle.contracts_dts),
+      ...bundle.cell_js_files,
+      "registry.json": encodeUtf8(canonicalizeJcs(bundle.registry)),
+      "contracts.d.ts": encodeUtf8(bundle.contracts_dts),
     };
     if (remoteArchive !== undefined) {
-      const safeOut = assertSafeRelativePath(opts.bundleOut);
-      clientFiles = Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64BytesAdapter(v)]));
-    } else {
-      writeBundleExportFiles(opts.bundleOut, exportFiles);
+      const safeOut = assertSafeRelativePath(bundleOut);
+      return Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Bytes(v)]));
     }
+    writeBundleExportFiles(bundleOut, exportFiles);
+    return undefined;
+  };
+  let clientFiles: Record<string, string> | undefined;
+  if (opts.bundleOut !== undefined && report.staged_bundle !== undefined) {
+    clientFiles = exportClientFiles(report.staged_bundle, opts.bundleOut);
   }
   const presentationVal = {
     bundle_sha256: report.bundle_sha256,
@@ -186,7 +199,8 @@ async function resolvePendingApplyVerb(
 
 function resolveApplyTargetBundle(target: string, bundlesDir: string, remoteMode: boolean): StagedBundleArtifact {
   if (target.length > 0 && !SHA256_HEX_RE.test(target)) {
-    if (!remoteMode && fileExistsAdapter(`${target}/registry.json`)) return readExportedBundleDirAdapter(target);
+    if (!remoteMode && fileExistsAdapter(`${target}/registry.json`))
+      return readExportedBundleDirAdapter(target, (name) => BUNDLE_ENTRY_RE.test(name));
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid bundle sha or missing bundle_dir ${target}`);
   }
   const bundleSha = target.length > 0 ? target : readLatestBundleDirAdapter(bundlesDir);
@@ -214,7 +228,7 @@ export async function runApplyVerb(
   if (pending !== undefined) return pending;
   const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.remoteMode === true);
   const { bundle: activeBundle } = readActiveBundle(store);
-  const prevRegistry = activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null;
+  const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const res = await applyBundleCutover(store, stagedBundle, prevRegistry, {
     env: opts.env,

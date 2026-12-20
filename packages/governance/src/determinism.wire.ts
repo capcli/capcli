@@ -1,4 +1,4 @@
-import { cellWorkerPath, nowMsAdapter, runColdCellWorker, upcastFixtureInput } from "@capcli/engine";
+import { cellWorkerPath, nowMs, runColdCellWorker, upcastFixtureInput } from "@capcli/engine";
 import {
   type CellFixtureTurn,
   type Diagnostic,
@@ -58,12 +58,12 @@ async function runFixtureDeterminism(
 }
 
 export async function runDeterminismStage(stagingDir: string, artifacts: ExtractedBundleArtifacts): Promise<VerifyStageResult> {
-  const start = nowMsAdapter();
+  const start = nowMs();
   const diagnostics: Diagnostic[] = [];
   for (const cellEntry of Object.values(artifacts.cellModules)) {
     for (const fix of cellEntry.module.fixtures) {
       diagnostics.push(...(await runFixtureDeterminism(stagingDir, cellEntry.module, fix, artifacts.systemManifest.limits)));
     }
   }
-  return { stage: "determinism", ok: diagnostics.length === 0, duration_ms: nowMsAdapter() - start, diagnostics };
+  return { stage: "determinism", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics };
 }

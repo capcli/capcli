@@ -1,4 +1,4 @@
-import { cellWorkerPath, readPendingUpcastCellsAdapter, readPendingUpcastSignalsAdapter, runColdUpcastWorker } from "@capcli/engine";
+import { cellWorkerPath, readPendingUpcastCells, readPendingUpcastSignals, runColdUpcastWorker } from "@capcli/engine";
 import {
   type CellStateUpgrade,
   type EngineStoreHandle,
@@ -33,7 +33,7 @@ export async function collectPendingUpcasts(
   registry: RegistryJson,
   timeoutMs: number,
 ): Promise<{ readonly cellUpgrades: readonly CellStateUpgrade[]; readonly signalUpgrades: readonly SignalPayloadUpgrade[] }> {
-  const cellRows = readPendingUpcastCellsAdapter(store).flatMap((row) => {
+  const cellRows = readPendingUpcastCells(store).flatMap((row) => {
     const targetCell = registry.cells[row.cellType];
     if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];
     if (row.schemaVer > targetCell.schema_ver) {
@@ -41,7 +41,7 @@ export async function collectPendingUpcasts(
     }
     return [{ row, toVer: targetCell.schema_ver }];
   });
-  const signalRows = readPendingUpcastSignalsAdapter(store).flatMap((sig) => {
+  const signalRows = readPendingUpcastSignals(store).flatMap((sig) => {
     if (sig.payloadRef.startsWith("blob://"))
       throw createCapcliError(
         "E_SCHEMA_DRIFT",

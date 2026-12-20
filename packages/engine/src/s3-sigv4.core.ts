@@ -4,7 +4,6 @@ import type { HashFn, S3SigningCreds } from "./driver.types";
 const enc3986 = (s: string): string => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 const encS3Path = (pathname: string): string => pathname.split("/").map(enc3986).join("/");
 
-/** Pure SigV4 signing core (injected hash/HMAC adapters; zero env/HTTP I/O). */
 export function signS3RequestCore(
   method: string,
   urlStr: string,

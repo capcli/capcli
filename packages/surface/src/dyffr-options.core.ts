@@ -17,7 +17,9 @@ import {
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types";
 
-const SPEC_BY_WIRE_KEY = new Map(CLI_FLAG_SPECS.map((spec) => [spec.wireKey, spec]));
+const SPEC_BY_WIRE_KEY: Readonly<Record<string, (typeof CLI_FLAG_SPECS)[number]>> = Object.fromEntries(
+  CLI_FLAG_SPECS.map((spec) => [spec.wireKey, spec]),
+);
 const RESOLUTIONS: readonly ("ok" | "fail")[] = Object.freeze(["ok", "fail"]);
 
 const posStrOpt = (val: JcsValue | undefined): string | undefined => {
@@ -30,11 +32,8 @@ function createOptionReader(input: TransportInvocationInput) {
   const a = input.args;
   const h = input.headers ?? {};
   const read = (wireKey: string): JcsValue | undefined => {
-    const spec = SPEC_BY_WIRE_KEY.get(wireKey);
+    const spec = Object.hasOwn(SPEC_BY_WIRE_KEY, wireKey) ? SPEC_BY_WIRE_KEY[wireKey] : undefined;
     if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown wire key ${wireKey}`);
-    // Coerced args win over raw header strings: headers are re-coerced only
-    // when the wire arg was not provided, so a raw header value can never
-    // overwrite an already-coerced wireArgs entry (no double coercion).
     const raw = a[wireKey] ?? (spec.headerKey !== undefined ? h[spec.headerKey] : undefined);
     return coerceCliFlagValue(spec, raw);
   };

@@ -10,20 +10,21 @@ import {
   type RuntimeMetaRow,
   createCapcliError,
 } from "@capcli/protocol";
-import { compressBytesMapZstAdapter, extractBundleZstAdapter } from "./bundle-archive.adapter";
+import { compressBytesMapZstAdapter, unpackBundleZstAdapter } from "./bundle-archive.adapter";
 import { sha256HexAdapter } from "./crypto.adapter";
 import type { EngineRegistry, FullCutoverCommitInput } from "./driver.types";
+import { writeFileAtomicAdapter } from "./fs-safe.adapter";
 import { detectIsolationLevelAdapter } from "./isolation.adapter";
 import { parseEngineRegistryCore, parseRegistryJsonCore } from "./registry.core";
 import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter";
 import {
-  commitCutoverFullAtomicAdapter,
-  execSqliteDdlAdapter,
-  readAppliedBundleAdapter,
-  readRuntimeMetaAdapter,
-  repairQuarantinedCellAdapter,
-  seedRuntimeMetaAdapter,
-} from "./sqlite-governance.adapter";
+  commitCutoverFullAtomicRaw,
+  execSqliteDdl,
+  readAppliedBundle,
+  readRuntimeMeta,
+  repairQuarantinedCellDb,
+  seedRuntimeMeta,
+} from "./sqlite-meta.wire";
 import { openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter";
 import {
   assertBootPragmaCore,
@@ -40,7 +41,7 @@ export function openEngineStore(dbPath: string): EngineStoreHandle {
   const handle = openEngineDbAdapter(safePath);
   const pragmas = readBootPragmasAdapter(handle);
   assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, FROZEN_LIMITS.DB_SCHEMA_VERSION);
-  execSqliteDdlAdapter(handle, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]);
+  execSqliteDdl(handle, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]);
   return handle;
 }
 
@@ -50,7 +51,7 @@ export function reconcileCellIndexes(
   indexes: readonly (string | readonly string[])[],
 ): readonly string[] {
   const statements = buildCellIndexDdlCore(cellId, indexes, sha256HexAdapter);
-  execSqliteDdlAdapter(store, statements);
+  execSqliteDdl(store, statements);
   return statements;
 }
 
@@ -61,7 +62,7 @@ export function repairQuarantinedCell(
   dropPoison: boolean,
 ): CellRepairResult {
   const registry = readActiveRegistry(store);
-  return repairQuarantinedCellAdapter(store, scopeKey, cellTarget, dropPoison, (cellId) => registry?.cells[cellId]?.concurrency.mode);
+  return repairQuarantinedCellDb(store, scopeKey, cellTarget, dropPoison, (cellId: string) => registry?.cells[cellId]?.concurrency.mode);
 }
 
 export function readActiveRegistry(store: EngineStoreHandle): EngineRegistry | null {
@@ -75,12 +76,12 @@ export function readActiveRegistryJson(store: EngineStoreHandle): RegistryJson |
 }
 
 export function initRuntimeMeta(store: EngineStoreHandle, instanceId: string, instanceConfigJson: string): void {
-  seedRuntimeMetaAdapter(store, instanceId, instanceConfigJson, nowMsAdapter());
+  seedRuntimeMeta(store, instanceId, instanceConfigJson, nowMsAdapter());
 }
 
 export function readActiveBundle(store: EngineStoreHandle): { readonly meta: RuntimeMetaRow; readonly bundle: BundleRow | null } {
-  const meta = readRuntimeMetaAdapter(store);
-  return { meta, bundle: meta.active_bundle_sha !== null ? readAppliedBundleAdapter(store, meta.active_bundle_sha) : null };
+  const meta = readRuntimeMeta(store);
+  return { meta, bundle: meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null };
 }
 
 export function readActiveState(store: EngineStoreHandle): {
@@ -93,7 +94,7 @@ export function readActiveState(store: EngineStoreHandle): {
 }
 
 export function readInstanceConfig(store: EngineStoreHandle): InstanceConfig {
-  return parseRuntimeInstanceConfigCore(readRuntimeMetaAdapter(store).instance_config_json);
+  return parseRuntimeInstanceConfigCore(readRuntimeMeta(store).instance_config_json);
 }
 
 export function assertEnvMatch(store: EngineStoreHandle, requestedEnv?: RuntimeEnv): RuntimeEnv {
@@ -103,7 +104,7 @@ export function assertEnvMatch(store: EngineStoreHandle, requestedEnv?: RuntimeE
 export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
   const start = nowMsAdapter();
   try {
-    commitCutoverFullAtomicAdapter(store, input);
+    commitCutoverFullAtomicRaw(store, input);
   } finally {
     const elapsed = nowMsAdapter() - start;
     if (elapsed > FROZEN_LIMITS.TXN_CEILING_MS) {
@@ -113,9 +114,11 @@ export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCut
 }
 
 export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: string, destDir: string): string {
-  const bundle = readAppliedBundleAdapter(store, bundleSha);
+  const bundle = readAppliedBundle(store, bundleSha);
   if (bundle === null) throw createCapcliError("E_SCHEMA_DRIFT", `bundle ${bundleSha} not found in capcli.db`, "engine");
-  return extractBundleZstAdapter(bundle.artifacts_zst, destDir);
+  const unpacked = unpackBundleZstAdapter(bundle.artifacts_zst, destDir);
+  for (const file of unpacked.files) writeFileAtomicAdapter(file.filePath, file.bytes, { mode: 0o600 });
+  return unpacked.root;
 }
 
 export function detectStoreIsolation(dbPath: string): IsolationLevel {

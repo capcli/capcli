@@ -2,6 +2,10 @@ export function nowMsAdapter(): number {
   return Date.now();
 }
 
+export function parseDateMsAdapter(raw: string): number {
+  return Date.parse(raw);
+}
+
 export function newUuidAdapter(): string {
   return crypto.randomUUID();
 }

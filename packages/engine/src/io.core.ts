@@ -30,10 +30,10 @@ export function assertSafeIpLiteralCore(rawIp: string): void {
   if (isBlockedIpCore(rawIp)) throw createCapcliError("E_IO_SSRF", `blocked egress ip ${rawIp}`, "caller");
 }
 
-const parseRetryAfterMs = (header: string | null, nowMs: number): number => {
+const parseRetryAfterMs = (header: string | null, nowMs: number, parseHttpDate: (raw: string) => number): number => {
   if (header === null || header.trim().length === 0) return 5_000;
   const secs = Number(header);
-  const raw = Number.isFinite(secs) ? secs * 1_000 : Date.parse(header) - nowMs;
+  const raw = Number.isFinite(secs) ? secs * 1_000 : parseHttpDate(header) - nowMs;
   return Number.isFinite(raw) ? Math.max(1_000, Math.min(300_000, Math.round(raw))) : 5_000;
 };
 
@@ -108,6 +108,7 @@ export function classifyIoResponseCore(
   delivery: IoDeliveryMode,
   nowMs: number,
   retryAfterHeader: string | null,
+  parseHttpDate: (raw: string) => number = () => Number.NaN,
 ): IoExecutionResult {
   if (status >= 200 && status < 300) return { status: "done", http_status: status };
   if (status === 429)
@@ -115,7 +116,7 @@ export function classifyIoResponseCore(
       status: "retry",
       http_status: status,
       error_code: "E_IO_RATE_LIMIT",
-      next_deliver_at: nowMs + parseRetryAfterMs(retryAfterHeader, nowMs),
+      next_deliver_at: nowMs + parseRetryAfterMs(retryAfterHeader, nowMs, parseHttpDate),
     };
   if (status >= 500) {
     if (delivery === "at_most_once") return { status: "ambiguous", http_status: status, error_code: "E_IO_AMBIGUOUS" };
@@ -123,7 +124,7 @@ export function classifyIoResponseCore(
       status: "retry",
       http_status: status,
       error_code: "E_IO_UPSTREAM",
-      next_deliver_at: nowMs + parseRetryAfterMs(retryAfterHeader, nowMs),
+      next_deliver_at: nowMs + parseRetryAfterMs(retryAfterHeader, nowMs, parseHttpDate),
     };
   }
   return { status: "failed", http_status: status, error_code: "E_IO_UPSTREAM" };

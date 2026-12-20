@@ -1,6 +1,6 @@
 import { type JcsValue, type SchemaNode, type SchemaPrimitiveKind, isPlainObject } from "@capcli/protocol";
 
-const IO_REPLY_KEYS = new Set(["ok", "data", "error_code", "http_status", "io_id"]);
+const IO_REPLY_KEYS: readonly string[] = Object.freeze(["ok", "data", "error_code", "http_status", "io_id"]);
 const PRIMITIVE_CHECKS: Readonly<Record<SchemaPrimitiveKind, (v: JcsValue) => boolean>> = {
   string: (v) => typeof v === "string",
   int: (v) => typeof v === "number" && Number.isSafeInteger(v) && !Object.is(v, -0),
@@ -8,48 +8,47 @@ const PRIMITIVE_CHECKS: Readonly<Record<SchemaPrimitiveKind, (v: JcsValue) => bo
   boolean: (v) => typeof v === "boolean",
 };
 
-const validateAt = (node: SchemaNode, value: JcsValue, path: string): readonly string[] => {
-  switch (node.kind) {
-    case "primitive":
-      return PRIMITIVE_CHECKS[node.primitive](value) ? [] : [`${path}: expected ${node.primitive}`];
-    case "enum":
-      return !Object.is(value, -0) && node.values.some((x) => Object.is(x, value)) ? [] : [`${path}: value not in enum`];
-    case "literal":
-      return !Object.is(value, -0) && Object.is(node.value, value) ? [] : [`${path}: expected literal ${String(node.value)}`];
-    case "optional":
-      return value === undefined ? [] : validateAt(node.inner, value, path);
-    case "nullable":
-      return value === null ? [] : validateAt(node.inner, value, path);
-    case "array":
-      return Array.isArray(value) ? value.flatMap((item, i) => validateAt(node.items, item, `${path}[${i}]`)) : [`${path}: expected array`];
-    case "object": {
-      if (!isPlainObject(value)) return [`${path}: expected object`];
-      if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
-      const errs: string[] = [];
-      for (const k of node.required) if (!Object.hasOwn(value, k)) errs.push(`${path}.${k}: missing required field`);
-      for (const k of Object.keys(value)) {
-        if (!Object.hasOwn(node.properties, k)) {
-          errs.push(`${path}.${k}: unexpected field`);
-          continue;
-        }
-        const prop = node.properties[k];
-        if (prop !== undefined) errs.push(...validateAt(prop, value[k] ?? null, `${path}.${k}`));
-      }
-      return errs;
+const validateObject = (node: Extract<SchemaNode, { readonly kind: "object" }>, value: JcsValue, path: string): readonly string[] => {
+  if (!isPlainObject(value)) return [`${path}: expected object`];
+  if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
+  const errs: string[] = [];
+  for (const k of node.required) if (!Object.hasOwn(value, k)) errs.push(`${path}.${k}: missing required field`);
+  for (const k of Object.keys(value)) {
+    if (!Object.hasOwn(node.properties, k)) {
+      errs.push(`${path}.${k}: unexpected field`);
+      continue;
     }
-    case "io_reply": {
-      if (!isPlainObject(value)) return [`${path}: expected io_reply object`];
-      if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
-      const errs: string[] = typeof value["ok"] === "boolean" ? [] : [`${path}.ok: expected boolean`];
-      if (value["error_code"] !== undefined && typeof value["error_code"] !== "string") errs.push(`${path}.error_code: expected string`);
-      if (value["io_id"] !== undefined && typeof value["io_id"] !== "string") errs.push(`${path}.io_id: expected string`);
-      if (value["http_status"] !== undefined && (typeof value["http_status"] !== "number" || !Number.isFinite(value["http_status"]))) {
-        errs.push(`${path}.http_status: expected number`);
-      }
-      for (const k of Object.keys(value)) if (!IO_REPLY_KEYS.has(k)) errs.push(`${path}.${k}: unexpected io_reply field`);
-      return errs;
-    }
+    const prop = node.properties[k];
+    if (prop !== undefined) errs.push(...validateAt(prop, value[k] ?? null, `${path}.${k}`));
   }
+  return errs;
 };
+
+const validateIoReply = (value: JcsValue, path: string): readonly string[] => {
+  if (!isPlainObject(value)) return [`${path}: expected io_reply object`];
+  if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
+  const errs: string[] = typeof value["ok"] === "boolean" ? [] : [`${path}.ok: expected boolean`];
+  if (value["error_code"] !== undefined && typeof value["error_code"] !== "string") errs.push(`${path}.error_code: expected string`);
+  if (value["io_id"] !== undefined && typeof value["io_id"] !== "string") errs.push(`${path}.io_id: expected string`);
+  if (value["http_status"] !== undefined && (typeof value["http_status"] !== "number" || !Number.isFinite(value["http_status"]))) {
+    errs.push(`${path}.http_status: expected number`);
+  }
+  for (const k of Object.keys(value)) if (!IO_REPLY_KEYS.includes(k)) errs.push(`${path}.${k}: unexpected io_reply field`);
+  return errs;
+};
+
+const VALIDATORS: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, value: JcsValue, path: string) => readonly string[]>> = {
+  primitive: (n, v, p) => (n.kind === "primitive" && PRIMITIVE_CHECKS[n.primitive](v) ? [] : [`${p}: expected primitive`]),
+  enum: (n, v, p) => (n.kind === "enum" && !Object.is(v, -0) && n.values.some((x) => Object.is(x, v)) ? [] : [`${p}: value not in enum`]),
+  literal: (n, v, p) => (n.kind === "literal" && !Object.is(v, -0) && Object.is(n.value, v) ? [] : [`${p}: expected literal`]),
+  optional: (n, v, p) => (n.kind !== "optional" || v === undefined ? [] : validateAt(n.inner, v, p)),
+  nullable: (n, v, p) => (n.kind !== "nullable" || v === null ? [] : validateAt(n.inner, v, p)),
+  array: (n, v, p) =>
+    n.kind === "array" && Array.isArray(v) ? v.flatMap((item, i) => validateAt(n.items, item, `${p}[${i}]`)) : [`${p}: expected array`],
+  object: (n, v, p) => (n.kind === "object" ? validateObject(n, v, p) : []),
+  io_reply: (_n, v, p) => validateIoReply(v, p),
+};
+
+const validateAt = (node: SchemaNode, value: JcsValue, path: string): readonly string[] => VALIDATORS[node.kind](node, value, path);
 
 export const validateSchemaNodeCore = (node: SchemaNode, value: JcsValue): readonly string[] => validateAt(node, value, "$");

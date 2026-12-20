@@ -5,28 +5,17 @@ import { join } from "node:path";
 import { type EngineStoreHandle, type SchemaNode, canonicalizeJcs, deriveTurnUuidCore } from "@capcli/protocol";
 import { sha256HexAdapter } from "../src/crypto.adapter";
 import { createBackupSnapshot } from "../src/data-lifecycle.wire";
-import {
-  assertSignalEffectsAllowedCore,
-  buildClaimedTurnContextCore,
-  buildTurnInputCore,
-  deriveRequiredRightCore,
-  planTurnCommitCore,
-  planTurnFaultCore,
-} from "../src/dispatch.core";
+import { deriveRequiredRightCore } from "../src/dispatch-admission.core";
+import { planTurnCommitCore, planTurnFaultCore } from "../src/dispatch-plan.core";
+import { assertSignalEffectsAllowedCore, buildClaimedTurnContextCore, buildTurnInputCore } from "../src/dispatch-turn.core";
 import { writeFileAtomicAdapter } from "../src/fs-safe.adapter";
 import { redactSecrets } from "../src/privacy.core";
-import { readIoOutboxItemAdapter } from "../src/sqlite-outbox.adapter";
+import { readIoOutboxItem } from "../src/sqlite-outbox.wire";
 import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter";
-import { readCellSummariesAdapter, readCellSummaryByTypeAdapter } from "../src/sqlite-queries.adapter";
-import type { SqlScalar } from "../src/sqlite-row.core";
-import {
-  claimNextSignalsAdapter,
-  commitTurnFaultPlanAdapter,
-  insertDeniedJournalAdapter,
-  insertSignalInTxn,
-  readJournalByCorrAdapter,
-  reclaimExpiredLeasesAdapter,
-} from "../src/sqlite-signals.adapter";
+import { claimNextSignals, readJournalByCorrRows } from "../src/sqlite-signals-claim.wire";
+import { reclaimExpiredLeasesDb } from "../src/sqlite-signals-lease.wire";
+import { commitTurnFaultPlan, insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals-write.wire";
+import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-views.wire";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core";
 import type { JournalInsert, SignalRow } from "../src/store.types";
 
@@ -183,9 +172,9 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       insertSignalInTxn(db, syntheticSignal({ id: "d1", target: "order:1.go", status: "dlq" }));
       insertSignalInTxn(db, syntheticSignal({ id: "d2", target: "order:1.go", status: "dlq" }));
     });
-    expect(claimNextSignalsAdapter(store, 2_000, 10, 1_500).map((s) => s.id)).toEqual(["s_q2"]);
-    expect(readCellSummaryByTypeAdapter(store, "order", "s1").dlq).toBe(2);
-    expect(readCellSummariesAdapter(store, "s1").find((c) => c.cell_type === "order")?.dlq).toBe(2);
+    expect(claimNextSignals(store, 2_000, 10, 1_500).map((s) => s.id)).toEqual(["s_q2"]);
+    expect(readCellSummaryByType(store, "order", "s1").dlq).toBe(2);
+    expect(readCellSummaries(store, "s1").find((c) => c.cell_type === "order")?.dlq).toBe(2);
     store.close();
   });
   test("reclaimExpiredLeasesAdapter marks at_most_once outbox rows ambiguous", () => {
@@ -225,12 +214,8 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
         "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, leased_until, status, created_at) VALUES ('io1','sig','p','r1','charge','s1','\"x\"','','k',1000,1,1000,'in_flight',1000)",
       );
     });
-    reclaimExpiredLeasesAdapter(store, 2_000, "E_LEASE_RECLAIMED");
-    const status = withEngineDb(
-      store,
-      "ro",
-      (db) => db.query<{ status: string }, []>("SELECT status FROM io_outbox WHERE id = 'io1'").get()?.status,
-    );
+    reclaimExpiredLeasesDb(store, 2_000, "E_LEASE_RECLAIMED");
+    const status = withEngineDb(store, "ro", (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'")?.status);
     expect(status).toBe("ambiguous");
     store.close();
   });
@@ -248,7 +233,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       sha256HexAdapter,
     );
     expect(plan.refundBudgetPermitIds).toEqual([]);
-    expect(commitTurnFaultPlanAdapter(store, plan).claimed).toBe(0);
+    expect(commitTurnFaultPlan(store, plan).claimed).toBe(0);
     store.close();
   });
 });
@@ -270,7 +255,7 @@ describe("claim filters unhealthy cells", () => {
         insertSignalInTxn(db, syntheticSignal({ id: `sig_${type}`, target: `${type}.go` }));
       }
     });
-    const claimed = claimNextSignalsAdapter(store, 2_000, 10, 1_500);
+    const claimed = claimNextSignals(store, 2_000, 10, 1_500);
     const ids = claimed.map((s) => s.id).sort();
     expect(ids).toEqual(["sig_c_ok"]);
     store.close();
@@ -281,15 +266,14 @@ describe("io quota self-exclusion", () => {
   test("current outboxId is excluded from counts", () => {
     const store = makeStore("quota");
     inImmediateTxn(store, (db) => {
-      const insert = db.query<Record<string, SqlScalar>, [string, string, string, string, number, number]>(
-        "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES (?, ?, 'perm_1', ?, 'get', 's1', '{}', 'reply', ?, ?, 0, 'pending', ?)",
-      );
-      insert.run("io_a", "sig_a", "r1", `idem_a_${1}`, 1_000, 1_000);
-      insert.run("io_b", "sig_b", "r1", "idem_b", 1_000, 1_000);
-      insert.run("io_c", "sig_c", "r1", "idem_c", 1_000, 1_000 - 120_000);
-      insert.run("io_d", "sig_d", "r2", "idem_d", 1_000, 1_000);
+      const sql =
+        "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES (?, ?, 'perm_1', ?, 'get', 's1', '{}', 'reply', ?, ?, 0, 'pending', ?)";
+      db.run(sql, ["io_a", "sig_a", "r1", "idem_a_1", 1_000, 1_000]);
+      db.run(sql, ["io_b", "sig_b", "r1", "idem_b", 1_000, 1_000]);
+      db.run(sql, ["io_c", "sig_c", "r1", "idem_c", 1_000, 1_000 - 120_000]);
+      db.run(sql, ["io_d", "sig_d", "r2", "idem_d", 1_000, 1_000]);
     });
-    const rec = readIoOutboxItemAdapter(store, "io_a", 1_000);
+    const rec = readIoOutboxItem(store, "io_a", 1_000);
     expect(rec.row.id).toBe("io_a");
     expect(rec.permitId).toBe("perm_1");
     expect(rec.minCount).toBe(1);
@@ -301,14 +285,12 @@ describe("io quota self-exclusion", () => {
 describe("admission deny path atomicity", () => {
   test("deny journals, inserts nothing, bumps write_seq", () => {
     const store = makeStore("deny");
-    insertDeniedJournalAdapter(store, journalInsert({ turn_id: "turn_deny_1", corr_id: "corr_deny" }));
-    const rows = readJournalByCorrAdapter(store, "corr_deny");
+    insertDeniedJournal(store, journalInsert({ turn_id: "turn_deny_1", corr_id: "corr_deny" }));
+    const rows = readJournalByCorrRows(store, "corr_deny");
     expect(rows.length).toBe(1);
     expect(rows[0]?.outcome).toBe("denied");
     expect(rows[0]?.error_code).toBe("E_PERMISSION_DENIED");
-    const seq = withEngineDb(store, "ro", (db) =>
-      db.query<{ write_seq: number }, []>("SELECT write_seq FROM runtime_meta WHERE id = 1").get(),
-    );
+    const seq = withEngineDb(store, "ro", (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1"));
     expect(seq?.write_seq).toBe(1);
     store.close();
   });

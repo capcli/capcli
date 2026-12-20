@@ -1,6 +1,7 @@
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
+  DIAGNOSTIC_CODE_PERMIT_INVALID,
   type EngineStoreHandle,
   type ResourceSpec,
   type SchemaNode,
@@ -21,11 +22,12 @@ import { readFileSizeAdapter, readFreeDiskPctAdapter } from "./fs-safe.adapter";
 import { startBunWebhookServerAdapter } from "./http.adapter";
 import { formatMetricsPrometheusCore } from "./metrics.core";
 import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core";
-import { newUuidAdapter, utf8ByteLengthAdapter } from "./runtime.adapter";
-import { readWebhookPermitAdapter } from "./sqlite-governance.adapter";
-import { readPrometheusDbCountsAdapter } from "./sqlite-queries.adapter";
+import { newUuidAdapter, nowMsAdapter, utf8ByteLengthAdapter } from "./runtime.adapter";
+import { readPrometheusDbCounts } from "./sqlite-journal.wire";
+import { readWebhookPermit } from "./sqlite-permits.wire";
 import { deriveStateDirFromDbPathCore } from "./store.core";
-import { resolveVaultSecretsAdapter } from "./vault.adapter";
+import { readCappedStreamAdapter } from "./stream.adapter";
+import { resolveVaultSecrets } from "./vault.wire";
 import {
   type WebhookCryptoDeps,
   assertWebhookSignatureCore,
@@ -46,12 +48,12 @@ const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
 function mapWebhookErrorStatus(err: Error | null): 400 | 401 | 429 {
   if (!(err instanceof CapcliDomainError)) return 400;
   const code = err.diagnostic.code;
-  if (code === "E_PERMIT_INVALID" || code === "E_PERMIT_REVOKED") return 401;
+  if (code === DIAGNOSTIC_CODE_PERMIT_INVALID || code === "E_PERMIT_REVOKED") return 401;
   if (code === "E_QUEUE_FULL" || code === "E_THRASH_COOLDOWN" || code === "E_BUDGET_EXHAUSTED") return 429;
   return 400;
 }
 
-export function handleWebhookIngress(
+export async function handleWebhookIngress(
   store: EngineStoreHandle,
   resource: ResourceSpec,
   input: WebhookIngressInput,
@@ -59,13 +61,13 @@ export function handleWebhookIngress(
   targetSchema: SchemaNode,
   requireClean: boolean,
   maxWebhookBytes: number = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
-): WebhookIngressResult {
+): Promise<WebhookIngressResult> {
   if (resource.webhook === undefined) return { httpStatus: 400 };
   if (utf8ByteLengthAdapter(input.rawBody) > maxWebhookBytes) return { httpStatus: 413 };
   try {
-    const permit = assertPermitRowActiveCore(readWebhookPermitAdapter(store, resource.id), "webhook permit", input.nowMs);
+    const permit = assertPermitRowActiveCore(readWebhookPermit(store, resource.id), "webhook permit", input.nowMs);
     const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
-    assertWebhookSignatureCore(
+    await assertWebhookSignatureCore(
       resource.webhook.scheme,
       input.headers,
       signedPayload,
@@ -94,7 +96,7 @@ export function handleWebhookIngress(
 }
 
 export function renderPrometheusMetrics(store: EngineStoreHandle): string {
-  const counts = readPrometheusDbCountsAdapter(store);
+  const counts = readPrometheusDbCounts(store);
   return formatMetricsPrometheusCore({
     ...counts,
     wal_bytes: readFileSizeAdapter(`${store.dbPath}-wal`),
@@ -109,20 +111,20 @@ export function startWebhookServer(
   maxWebhookBytes: number = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
-  // vault.adapter resolveVaultSecretsAdapter keeps an mtime/TTL cache — no disk stat per POST.
   return startBunWebhookServerAdapter(
     addr,
-    (resourceId, input) => {
+    async (resourceId, input) => {
       const found = byId.get(resourceId);
       if (found?.resource.webhook === undefined) return { httpStatus: 400 };
       try {
         const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
-        const secrets = Object.values(resolveVaultSecretsAdapter(refs, deriveStateDirFromDbPathCore(store.dbPath)));
-        return handleWebhookIngress(store, found.resource, input, secrets, found.targetSchema, found.requireClean, maxWebhookBytes);
+        const secrets = Object.values(resolveVaultSecrets(refs, deriveStateDirFromDbPathCore(store.dbPath)));
+        return await handleWebhookIngress(store, found.resource, input, secrets, found.targetSchema, found.requireClean, maxWebhookBytes);
       } catch (err) {
         return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
       }
     },
     () => renderPrometheusMetrics(store),
+    { readCappedStream: readCappedStreamAdapter, nowMs: nowMsAdapter },
   );
 }

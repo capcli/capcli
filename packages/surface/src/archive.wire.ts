@@ -15,8 +15,8 @@ import {
 } from "@capcli/protocol";
 import { mapBlobRefsCore, validateBundleExportFilesCore } from "./archive.core";
 import {
-  decodeBase64Adapter,
-  encodeBase64BytesAdapter,
+  decodeBase64,
+  encodeBase64Bytes,
   readOptionalTextFileAdapter,
   readPayloadFileSafeAdapter,
   readWorktreeBlobSafeAdapter,
@@ -63,7 +63,7 @@ export function uploadWorkspaceBlob(
 export function encodeTransportArchive(archive: SourceArchive): JcsObject {
   return {
     sliceCell: archive.sliceCell ?? null,
-    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64BytesAdapter(e.bytes) })),
+    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64Bytes(e.bytes) })),
   };
 }
 
@@ -92,7 +92,7 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
     totalB64 += e["b64"].length;
     if (totalB64 > FROZEN_LIMITS.MAX_RPC_BYTES)
       throw createCapcliError("E_EGRESS_OVERFLOW", "archive exceeds RPC ceiling", "caller", totalB64, FROZEN_LIMITS.MAX_RPC_BYTES);
-    return { path: e["path"], bytes: decodeBase64Adapter(e["b64"]) };
+    return { path: e["path"], bytes: decodeBase64(e["b64"]) };
   });
   return normalizeArchiveEntriesCore(entries, typeof rawSlice === "string" ? rawSlice : undefined);
 }

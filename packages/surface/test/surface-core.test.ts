@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
+import { TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import { CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
 import { isFatalMirrorFailure } from "../src/daemon-loop.wire.js";
 import { classifyErrorInstanceCore, mapTransportFailureCore, mapViewSigCodeCore } from "../src/error-map.core.js";
@@ -94,7 +94,7 @@ describe("sync-options transport parsing", () => {
     expect(input.sync.ifState).toBeUndefined();
   });
   test("enforceHeadlessBudgetCore clamps headless output and rejects bad budgets", () => {
-    expect(enforceHeadlessBudgetCore(undefined, false, false)).toBeDefined();
+    expect(enforceHeadlessBudgetCore(undefined, false, false)).toBe(TOKEN_CAGE.L3_LEAF_TOKENS);
     expect(enforceHeadlessBudgetCore(undefined, true, false)).toBeUndefined();
     expect(enforceHeadlessBudgetCore(5, false, false)).toBe(5);
     expect(() => enforceHeadlessBudgetCore(0, true, false)).toThrow(/positive integer/);

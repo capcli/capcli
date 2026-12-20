@@ -6,10 +6,13 @@ import {
   type MirrorConfig,
   type MirrorLease,
   type SnapshotBackupResult,
+  assertSafeRelativePath,
   canonicalizeJcs,
+  createCapcliError,
 } from "@capcli/protocol";
-import { writeCompressedArchiveFileAdapter } from "./bundle-archive.adapter";
+import { compressBytesZstAdapter } from "./bundle-archive.adapter";
 import { hmacSha256HexAdapter } from "./crypto.adapter";
+import { writeFileAtomicAdapter } from "./fs-safe.adapter";
 import { buildMirrorArchiveKeyCore } from "./mirror.core";
 import { pushRestoredMirrorSnapshot } from "./mirror.wire";
 import {
@@ -20,21 +23,9 @@ import {
   synthesizePiiCore,
 } from "./privacy.core";
 import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter";
-import { s3PutObjectAdapter } from "./s3.adapter";
-import {
-  deleteArchivedJournalRowsAdapter,
-  readColdJournalRowsAdapter,
-  readDbInstanceIdAdapter,
-  restoreSnapshotFileAdapter,
-  vacuumBackupAdapter,
-} from "./sqlite-backup.adapter";
-import {
-  attachBlobRefAdapter,
-  detachBlobRefsAdapter,
-  getBlobAdapter,
-  putBlobAdapter,
-  sweepLifecycleRowsAdapter,
-} from "./sqlite-blobs.adapter";
+import { s3PutObject } from "./s3.wire";
+import { deleteArchivedJournalRows, readColdJournalRows, readDbInstanceId, restoreSnapshotFile, vacuumBackup } from "./sqlite-backup.wire";
+import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow, sweepLifecycleRows } from "./sqlite-blobs.wire";
 import { buildJournalArchiveFilenameCore } from "./store.core";
 
 export function putBlob(
@@ -47,22 +38,22 @@ export function putBlob(
   nowMs: number = nowMsAdapter(),
 ): string {
   assertBlobUploadPolicyCore(bytes.byteLength, mime, allowedMime, maxBytes);
-  return putBlobAdapter(store, bytes, mime, ref, nowMs);
+  return putBlobRow(store, bytes, mime, ref, nowMs);
 }
 
 export function getBlob(store: EngineStoreHandle, scopeKey: string, sha256: string, strictIsolation: boolean): BlobRow | null {
-  const found = getBlobAdapter(store, sha256);
+  const found = getBlobRow(store, sha256);
   if (found === null) return null;
   assertBlobScopeAccessCore(found.scopes, scopeKey, strictIsolation);
   return found.blob;
 }
 
 export function attachBlobRef(store: EngineStoreHandle, sha256: string, ref: BlobRefInput): void {
-  attachBlobRefAdapter(store, sha256, ref);
+  attachBlobRefRow(store, sha256, ref);
 }
 
 export function detachBlobRefs(store: EngineStoreHandle, scopeKey: string, refKind: string, refId: string): number {
-  return detachBlobRefsAdapter(store, scopeKey, refKind, refId);
+  return detachBlobRefsRow(store, scopeKey, refKind, refId);
 }
 
 export function assertNoVaultLeak(payloadText: string, vaultLiterals: readonly string[]): void {
@@ -86,32 +77,33 @@ export async function runLifecycleSweep(
 ): Promise<LifecycleSweepResult> {
   let archivedJournalRows = 0;
   if (journalArchiveDir !== null) {
-    const coldRows = readColdJournalRowsAdapter(store, nowMs, maxJournalHotDays);
+    const coldRows = readColdJournalRows(store, nowMs, maxJournalHotDays);
     if (coldRows.length > 0) {
       const seqs = coldRows.map((r) => r.seq);
       const archiveName = buildJournalArchiveFilenameCore(seqs[0] ?? 0, seqs[seqs.length - 1] ?? 0);
-      const archiveBytes = writeCompressedArchiveFileAdapter(journalArchiveDir, archiveName, canonicalizeJcs(coldRows));
+      const archiveBytes = compressBytesZstAdapter(new TextEncoder().encode(canonicalizeJcs(coldRows)));
+      writeFileAtomicAdapter(`${journalArchiveDir}/${assertSafeRelativePath(archiveName)}`, archiveBytes, { mode: 0o600 });
       if (mirror !== undefined) {
         const url = buildMirrorArchiveKeyCore(mirror.config.uri, archiveName);
-        const etag = await s3PutObjectAdapter(url, {}, archiveBytes);
-        if (etag === null || etag.length === 0) throw new Error(`mirror archive PUT missing etag ${archiveName}`);
+        const etag = await s3PutObject(url, {}, archiveBytes);
+        if (etag === null || etag.length === 0)
+          throw createCapcliError("E_MIRROR_IO", `mirror archive PUT missing etag ${archiveName}`, "engine");
       }
-      // Delete EXACTLY the archived seq IDs — never a `seq <=` range (hot-row hazard).
-      archivedJournalRows = deleteArchivedJournalRowsAdapter(store, seqs);
+      archivedJournalRows = deleteArchivedJournalRows(store, seqs);
     }
   }
-  const swept = sweepLifecycleRowsAdapter(store, nowMs);
+  const swept = sweepLifecycleRows(store, nowMs);
   return { ...swept, archivedJournalRows };
 }
 
 export function createBackupSnapshot(store: EngineStoreHandle, destDir: string): SnapshotBackupResult {
   const snapshotId = `snap_${nowMsAdapter()}_${newUuidAdapter().replaceAll("-", "").slice(0, 8)}`;
-  return vacuumBackupAdapter(store, destDir, snapshotId);
+  return vacuumBackup(store, destDir, snapshotId);
 }
 
 export async function restoreFromSnapshot(dbPath: string, snapshotPath: string, mirrorConfig?: MirrorConfig): Promise<void> {
-  restoreSnapshotFileAdapter(dbPath, snapshotPath);
+  restoreSnapshotFile(dbPath, snapshotPath);
   if (mirrorConfig !== undefined) {
-    await pushRestoredMirrorSnapshot(mirrorConfig, dbPath, readDbInstanceIdAdapter(dbPath));
+    await pushRestoredMirrorSnapshot(mirrorConfig, dbPath, readDbInstanceId(dbPath));
   }
 }

@@ -4,9 +4,9 @@ import {
   executeViewQuery,
   hydrateBundleArtifacts,
   narrowScopeKey,
-  readAttentionSnapshotAdapter,
-  readLastJournalRowAdapter,
-  readRuntimeMetaAdapter,
+  readAttentionSnapshot,
+  readLastJournalRow,
+  readRuntimeMeta,
 } from "@capcli/engine";
 import { listPendingApplies } from "@capcli/governance";
 import { type EngineStoreHandle, type JcsObject, type RegistryViewEntry, type ViewEnvelope, createCapcliError } from "@capcli/protocol";
@@ -69,7 +69,7 @@ export function executeWorkspaceView(
   activeBundleSha?: string | null,
 ): { readonly items: readonly JcsObject[]; readonly readEpoch: number; readonly envelope: ViewEnvelope } {
   const safeId = assertSafeId(viewId, "view_id");
-  const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readRuntimeMetaAdapter(store).active_bundle_sha;
+  const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readRuntimeMeta(store).active_bundle_sha;
   const sql = resolveViewSql(store, stateDir, safeId, bundleSha);
   if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
   const def = buildViewDefinition(safeId, sql, entry);
@@ -95,11 +95,11 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   if (opts.drift) {
     return runDriftProjection(store, ctx.stateDir, auth);
   }
-  const meta = readRuntimeMetaAdapter(store);
-  const snapshot = readAttentionSnapshotAdapter(store, scopeKey);
+  const meta = readRuntimeMeta(store);
+  const snapshot = readAttentionSnapshot(store, scopeKey);
   const pending = auth.scope_key === "*" ? listPendingApplies(store, "pending") : [];
   const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
-  const lastRow = opts.receipt === true ? readLastJournalRowAdapter(store, scopeKey) : null;
+  const lastRow = opts.receipt === true ? readLastJournalRow(store, scopeKey) : null;
   const nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli status --caps";
   const buildView = () => ({
     principal: auth.principal,

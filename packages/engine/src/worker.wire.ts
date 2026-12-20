@@ -11,6 +11,7 @@ import {
 } from "@capcli/protocol";
 import { assertNoVaultLeakCore } from "./privacy.core";
 import { utf8ByteLengthAdapter } from "./runtime.adapter";
+import { readCappedStreamAdapter } from "./stream.adapter";
 import { spawnBunWorkerAdapter, spawnBunWorkerSyncAdapter } from "./worker.adapter";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core";
 
@@ -38,7 +39,7 @@ export async function runColdCellWorker(
   vaultLiterals: readonly string[],
 ): Promise<TurnOutputEnvelope> {
   const encoded = encodeTurnWorkerInput(input, maxEgressBytes, vaultLiterals);
-  const rawOut = await spawnBunWorkerAdapter(workerFile, "turn", encoded, timeoutMs, maxEgressBytes);
+  const rawOut = await spawnBunWorkerAdapter(workerFile, "turn", encoded, timeoutMs, maxEgressBytes, readCappedStreamAdapter);
   return decodeTurnWorkerOutput(rawOut, vaultLiterals);
 }
 
@@ -61,7 +62,14 @@ export async function runColdUpcastWorker(
 ): Promise<UpcastOutputEnvelope> {
   const encoded = canonicalizeJcs(input);
   validateWorkerEgressCore(utf8ByteLengthAdapter(encoded), FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
-  const rawOut = await spawnBunWorkerAdapter(workerFile, "upcast", encoded, timeoutMs, FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
+  const rawOut = await spawnBunWorkerAdapter(
+    workerFile,
+    "upcast",
+    encoded,
+    timeoutMs,
+    FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES,
+    readCappedStreamAdapter,
+  );
   return decodeUpcastOutputCore(parseJcs(rawOut));
 }
 

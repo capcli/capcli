@@ -1,15 +1,5 @@
 import { Database } from "bun:sqlite";
-import {
-  closeSync,
-  constants as fsConstants,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { constants, closeSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { createCapcliError, extractErrCode } from "@capcli/protocol";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
@@ -49,33 +39,36 @@ const unlinkDbFiles = (dbPath: string): void => {
   for (const suffix of ["", "-wal", "-shm"]) {
     try {
       unlinkSync(`${dbPath}${suffix}`);
-    } catch {
-      /* absent */
+    } catch (err) {
+      if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
     }
   }
 };
 const LOCK_STALE_MS = 10_000;
+const removeRebuildLock = (lockPath: string): void => {
+  try {
+    unlinkSync(lockPath);
+  } catch (err) {
+    if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+  }
+};
 const withRebuildLock = <T>(dbPath: string, fn: () => T): T => {
   const lockPath = `${dbPath}.rebuild.lock`;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {
-      const fd = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
+      const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
       try {
         return fn();
       } finally {
         closeSync(fd);
-        try {
-          unlinkSync(lockPath);
-        } catch {
-          /* cleared */
-        }
+        removeRebuildLock(lockPath);
       }
     } catch (err) {
       if (extractErrCode(err instanceof Error ? err : null) !== "EEXIST") throw err;
       try {
         if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) unlinkSync(lockPath);
-      } catch {
-        /* raced */
+      } catch (raceErr) {
+        if (extractErrCode(raceErr instanceof Error ? raceErr : null) !== "ENOENT") throw raceErr;
       }
     }
   }
@@ -149,18 +142,18 @@ function writeStateAtomic(
   })();
 }
 
-function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Database {
-  let db: Database;
+function openOrCreateDb(dbPath: string): Database {
   try {
-    db = new Database(dbPath);
+    return new Database(dbPath);
   } catch (err) {
-    if (extractErrCode(err instanceof Error ? err : null) === "ENOENT") {
-      mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
-      db = new Database(dbPath);
-    } else {
-      throw err;
-    }
+    if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+    return new Database(dbPath);
   }
+}
+
+function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Database {
+  const db = openOrCreateDb(dbPath);
   try {
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
     const verRow = db.query<SqlRecord, string[]>("PRAGMA user_version").get();

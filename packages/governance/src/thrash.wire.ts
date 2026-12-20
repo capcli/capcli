@@ -1,4 +1,4 @@
-import { penalizePermitAdapter, recordDenialAndCountAdapter } from "@capcli/engine";
+import { penalizePermit, recordDenialAndCount } from "@capcli/engine";
 import type { DiagnosticCode, EngineStoreHandle } from "@capcli/protocol";
 import { buildThrashCheckResultCore, computeThrashCooldownCore } from "./thrash.core";
 import type { ThrashCheckResult } from "./verify.types";
@@ -10,8 +10,8 @@ export function recordDenialAndCheckThrash(
   errorCode: DiagnosticCode,
   nowMs: number,
 ): ThrashCheckResult {
-  const denialCount = recordDenialAndCountAdapter(store, permitId, target, errorCode, nowMs);
+  const denialCount = recordDenialAndCount(store, permitId, target, errorCode, nowMs);
   const pausedUntil = computeThrashCooldownCore(denialCount, nowMs);
-  if (pausedUntil !== null) penalizePermitAdapter(store, permitId, denialCount, pausedUntil);
+  if (pausedUntil !== null) penalizePermit(store, permitId, denialCount, pausedUntil);
   return buildThrashCheckResultCore(denialCount, pausedUntil);
 }

@@ -1,8 +1,8 @@
-import { authenticatePermit, authorizeRight, narrowScopeKey, parseRegistryJsonCore, readActiveBundle } from "@capcli/engine";
+import { authenticatePermit, authorizeRight, narrowScopeKey, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
 import { type EngineStoreHandle, type JcsObject, assertBundleSha64, createCapcliError, stripBearerPrefix } from "@capcli/protocol";
 import { uploadWorkspaceBlob } from "./archive.wire";
-import { decodeBase64Adapter } from "./fs.adapter";
+import { decodeBase64 } from "./fs.adapter";
 import { scheduleAfterReplyAdapter } from "./runtime.adapter";
 import { renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext } from "./surface.types";
@@ -13,8 +13,25 @@ function handleDaemonBlobPut(store: EngineStoreHandle, workspaceDir: string, per
   const reqScope = typeof payload["scope_key"] === "string" ? payload["scope_key"] : undefined;
   const mime = typeof payload["mime"] === "string" && payload["mime"].length > 0 ? payload["mime"] : undefined;
   const scopeKey = narrowScopeKey(permitScope, reqScope);
-  return { sha256: uploadWorkspaceBlob(store, workspaceDir, scopeKey, decodeBase64Adapter(b64), mime) };
+  return { sha256: uploadWorkspaceBlob(store, workspaceDir, scopeKey, decodeBase64(b64), mime) };
 }
+
+const handleWorktreeSync = (activeStore: EngineStoreHandle, ctx: SurfaceContext, authRights: readonly string[], payload: JcsObject) => {
+  if (!authorizeRight(authRights, "verify") && !authorizeRight(authRights, "apply")) {
+    throw createCapcliError("E_PERMISSION_DENIED", "missing right verify or apply for worktree_sync");
+  }
+  const rawSha = payload["bundle_sha"];
+  if (rawSha !== undefined && rawSha !== null && typeof rawSha !== "string")
+    throw createCapcliError("E_CONTRACT_VIOLATION", "invalid bundle_sha", "caller");
+  const bundleSha = typeof rawSha === "string" && rawSha.length > 0 ? assertBundleSha64(rawSha, "caller") : undefined;
+  const staged = bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha) : null;
+  const activeBundle = staged === null ? readActiveBundle(activeStore).bundle : null;
+  const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null);
+  return {
+    state_modified: false,
+    data: { contracts_dts: staged?.contracts_dts ?? activeBundle?.contracts_dts ?? "", skill_md: renderSkillMdCore(reg) },
+  };
+};
 
 export async function handleDaemonControlVerb(
   verb: string,
@@ -25,33 +42,22 @@ export async function handleDaemonControlVerb(
   stopFn: (() => Promise<void>) | undefined,
 ): Promise<{ readonly state_modified: boolean; readonly data: JcsObject }> {
   const auth = authenticatePermit(activeStore, { bearerToken: stripBearerPrefix(token), hostUid: ctx.hostUid });
-  if (verb === "blob_put") {
-    // blob_put requires an explicit blob:put right (or root "*"); emit:* rights are NOT enough.
-    if (!authorizeRight(auth.rights, "blob:put") && !auth.rights.some((r) => r === "*")) {
-      throw createCapcliError("E_PERMISSION_DENIED", "blob_put requires the blob:put right");
-    }
-    return { state_modified: true, data: handleDaemonBlobPut(activeStore, ctx.workspaceDir, auth.scope_key, payload) };
-  }
-  if (verb === "worktree_sync") {
-    if (!authorizeRight(auth.rights, "verify") && !authorizeRight(auth.rights, "apply")) {
-      throw createCapcliError("E_PERMISSION_DENIED", "missing right verify or apply for worktree_sync");
-    }
-    const rawSha = payload["bundle_sha"];
-    if (rawSha !== undefined && rawSha !== null && typeof rawSha !== "string") {
-      throw createCapcliError("E_CONTRACT_VIOLATION", "invalid bundle_sha", "caller");
-    }
-    const bundleSha = typeof rawSha === "string" && rawSha.length > 0 ? assertBundleSha64(rawSha, "caller") : undefined;
-    const staged = bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha) : null;
-    const activeBundle = staged === null ? readActiveBundle(activeStore).bundle : null;
-    const dts = staged?.contracts_dts ?? activeBundle?.contracts_dts ?? "";
-    const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null);
-    return { state_modified: false, data: { contracts_dts: dts, skill_md: renderSkillMdCore(reg) } };
-  }
-  if (verb === "down") {
-    if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "daemon shutdown requires human principal");
-    if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "daemon shutdown requires root scope");
-    if (stopFn !== undefined) scheduleAfterReplyAdapter(stopFn);
-    return { state_modified: false, data: { stopped: true } };
-  }
-  throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported control verb ${verb}`);
+  const handlers: Readonly<Record<string, () => { readonly state_modified: boolean; readonly data: JcsObject }>> = {
+    blob_put: () => {
+      if (!authorizeRight(auth.rights, "blob:put") && !auth.rights.some((r) => r === "*")) {
+        throw createCapcliError("E_PERMISSION_DENIED", "blob_put requires the blob:put right");
+      }
+      return { state_modified: true, data: handleDaemonBlobPut(activeStore, ctx.workspaceDir, auth.scope_key, payload) };
+    },
+    worktree_sync: () => handleWorktreeSync(activeStore, ctx, auth.rights, payload),
+    down: () => {
+      if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "daemon shutdown requires human principal");
+      if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "daemon shutdown requires root scope");
+      if (stopFn !== undefined) scheduleAfterReplyAdapter(stopFn);
+      return { state_modified: false, data: { stopped: true } };
+    },
+  };
+  const hit = Object.hasOwn(handlers, verb) ? handlers[verb] : undefined;
+  if (hit === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported control verb ${verb}`);
+  return hit();
 }

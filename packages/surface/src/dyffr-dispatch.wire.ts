@@ -8,7 +8,6 @@ import {
   type DiagnosticCode,
   type SourceArchive,
   TRANSPORT_HEADERS,
-  UnimplementedError,
   buildHelpText,
   createCapcliError,
   resolveCommandSpec,
@@ -33,7 +32,7 @@ type CommandRunOutcome =
 function resolveTransportCommandSpec(input: TransportInvocationInput): CliCommandSpec {
   const cmdSpec = resolveCommandSpec(input.command);
   if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate")) {
-    throw new UnimplementedError(`transport.command(${input.command})`);
+    throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported transport command ${input.command}`);
   }
   return cmdSpec;
 }

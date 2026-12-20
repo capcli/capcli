@@ -1,4 +1,4 @@
-import { readActiveRegistryJson, readRuntimeMetaAdapter, sha256HexAdapter } from "@capcli/engine";
+import { readActiveRegistryJson, readRuntimeMeta, sha256Hex } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,
@@ -129,7 +129,7 @@ export async function runQueryCycle(
   scopeKey: string,
   effectiveTty: boolean,
 ): Promise<VerbResult> {
-  const meta = readRuntimeMetaAdapter(deps.store);
+  const meta = readRuntimeMeta(deps.store);
   const registry = readActiveRegistryJson(deps.store);
   const viewEntry = resolveRegisteredViewEntry(registry, viewId);
   const rawParams = input.args["params"];
@@ -221,7 +221,7 @@ export function runTurnsSyncCycle(
     readonly nextCommand: string;
   },
 ): Promise<VerbResult> {
-  const meta = readRuntimeMetaAdapter(deps.store);
+  const meta = readRuntimeMeta(deps.store);
   return runEntitySyncCycle(deps, input, {
     verb: "inspect",
     viewId: "turns",
@@ -250,7 +250,7 @@ export async function checkEmitPreFlight(
   principal: string,
   scopeKey: string,
 ): Promise<EmitPreFlightResult> {
-  const meta = readRuntimeMetaAdapter(deps.store);
+  const meta = readRuntimeMeta(deps.store);
   const registry = readActiveRegistryJson(deps.store);
   const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
   const payloadObj = resolveEmitFencePayload(
@@ -333,5 +333,5 @@ export async function runPostEmitSyncFrame(
 }
 
 function computeSnapshotShaCore(viewId: string, items: readonly JcsObject[]): string {
-  return sha256HexAdapter(canonicalizeJcs({ view: viewId, items }));
+  return sha256Hex(canonicalizeJcs({ view: viewId, items }));
 }

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { createCapcliError } from "@capcli/protocol";
-import { readCappedStreamAdapter } from "./stream.adapter";
+import type { ReadCappedStreamFn } from "./engine-registry.types";
 
 const MAX_STDERR_BYTES = 8_192;
 const WORKER_ENV: Readonly<Record<string, string>> = { BUN_BE_BUN: "1" };
@@ -16,6 +16,7 @@ export async function spawnBunWorkerAdapter(
   stdinJson: string,
   timeoutMs: number,
   maxEgressBytes: number,
+  readCappedStream: ReadCappedStreamFn,
 ): Promise<string> {
   assertWorkerExists(workerFile);
   const proc = Bun.spawn(cmdOf(workerFile, mode), {
@@ -32,11 +33,11 @@ export async function spawnBunWorkerAdapter(
   }, timeoutMs);
   try {
     const [out, err, code] = await Promise.all([
-      readCappedStreamAdapter(proc.stdout, maxEgressBytes, "worker stdout", () => {
+      readCappedStream(proc.stdout, maxEgressBytes, "worker stdout", () => {
         stdoutOverflow = true;
         proc.kill(9);
       }),
-      readCappedStreamAdapter(proc.stderr, MAX_STDERR_BYTES, "worker stderr"),
+      readCappedStream(proc.stderr, MAX_STDERR_BYTES, "worker stderr"),
       proc.exited,
     ]);
     if (timedOut) throw createCapcliError("E_WORKER_TIMEOUT", `worker exceeded ${timeoutMs}ms`, "cell", timeoutMs, timeoutMs);

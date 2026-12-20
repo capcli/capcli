@@ -1,12 +1,13 @@
-import { writeConfinedFileAdapter } from "@capcli/engine";
+import { writeConfinedFile } from "@capcli/engine";
 import { FROZEN_LIMITS, type SourceArchive, assertSafeRelativePath } from "@capcli/protocol";
 import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { buildTransportOkResultCore, classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
-import { decodeBase64Adapter } from "./fs.adapter";
+import { decodeBase64 } from "./fs.adapter";
+import { pickJsonFieldCore } from "./jcs-payload.core";
 import { extractErrorInfoAdapter, newTraceIdAdapter } from "./runtime.adapter";
-import { assertTokenCageCore, buildTransportCommandsCore, pickJsonFieldCore } from "./surface-policy.core";
+import { assertTokenCageCore, buildTransportCommandsCore } from "./surface-policy.core";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
 import { TRANSPORT_CAPABILITIES, buildSyncDbConfigCore } from "./sync-options.core";
 
@@ -56,14 +57,14 @@ function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opt
   if (deps.remoteMode === true) return;
   if (picked.clientFiles !== undefined) {
     for (const [relPath, b64] of Object.entries(picked.clientFiles)) {
-      writeConfinedFileAdapter(deps.workspaceDir, assertSafeRelativePath(relPath), decodeBase64Adapter(b64));
+      writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(relPath), decodeBase64(b64));
     }
   }
   if (opts.out !== undefined && opts.out.length > 0) {
     const outJson =
       picked.syncFrame?.json ??
       (picked.entities !== undefined ? JSON.stringify({ ...picked.data, items: picked.entities }) : JSON.stringify(picked.data));
-    writeConfinedFileAdapter(deps.workspaceDir, assertSafeRelativePath(opts.out), encodeUtf8(outJson));
+    writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(opts.out), encodeUtf8(outJson));
   }
 }
 
@@ -93,6 +94,11 @@ export async function invokeCapcliTransportWithFiles(
   }
 }
 
+const _resolveRenderedText = (picked: VerbResult, opts: VerbCommandOptions, renderText?: SurfaceTextRenderer): string => {
+  if (opts.quiet || picked.syncFrame !== undefined) return "";
+  return renderText !== undefined ? renderText(picked, false) : JSON.stringify(picked.data);
+};
+
 function renderTransportOutput(
   picked: VerbResult,
   opts: VerbCommandOptions,
@@ -101,12 +107,7 @@ function renderTransportOutput(
   remoteMode: boolean,
   renderText?: SurfaceTextRenderer,
 ): string {
-  const rendered =
-    opts.quiet || picked.syncFrame !== undefined
-      ? ""
-      : renderText !== undefined
-        ? renderText(picked, effectiveTty)
-        : JSON.stringify(picked.data);
+  const rendered = opts.quiet || picked.syncFrame !== undefined ? "" : (renderText?.(picked, effectiveTty) ?? JSON.stringify(picked.data));
   if (!remoteMode && picked.stateModified) {
     return rendered;
   }

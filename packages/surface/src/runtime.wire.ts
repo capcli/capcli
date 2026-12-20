@@ -1,0 +1,20 @@
+import { readOptionalTextFileAdapter } from "./fs.adapter";
+import {
+  newTraceIdAdapter,
+  nowMsCliAdapter,
+  readEnvMapAdapter,
+  readEnvVarAdapter,
+  readHostUidAdapter,
+  registerShutdownHookAdapter,
+} from "./runtime.adapter";
+import { resolveMirrorUriCore } from "./surface-policy.core";
+
+export const resolveWorkspaceMirror = (workspaceDir: string, explicitMirror?: string): string | undefined =>
+  resolveMirrorUriCore(explicitMirror, readEnvVarAdapter("CAPCLI_MIRROR"), readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`));
+
+export const newTraceId = (): string => newTraceIdAdapter();
+export const nowMsCli = (): number => nowMsCliAdapter();
+export const readEnvMap = (): Readonly<Record<string, string | undefined>> => readEnvMapAdapter();
+export const readEnvVar = (name: string): string | undefined => readEnvVarAdapter(name);
+export const readHostUid = (): number | undefined => readHostUidAdapter();
+export const registerShutdownHook = (onSignal: () => Promise<void>): (() => void) => registerShutdownHookAdapter(onSignal);

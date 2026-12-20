@@ -7,7 +7,7 @@ import {
   type ViewQueryInput,
 } from "@capcli/protocol";
 import { sha256HexAdapter } from "./crypto.adapter";
-import { executeReadonlyViewQueryAdapter } from "./sqlite-queries.adapter";
+import { executeReadonlyViewQuery } from "./sqlite-views.wire";
 import {
   assembleViewEnvelopeCore,
   bindViewScopeParamsCore,
@@ -23,7 +23,7 @@ export function buildViewDefinition(viewId: string, sql: string, entry: Registry
 export function executeViewQuery(store: EngineStoreHandle, def: ViewDefinition, input: ViewQueryInput): ViewEnvelope {
   const bound = bindViewScopeParamsCore(input.params, input.scopeKey, def.optionalParams);
   const limit = input.limit ?? FROZEN_LIMITS.MAX_VIEW_ROWS;
-  const queried = executeReadonlyViewQueryAdapter(store, def.sql, bound, limit, input.afterKey, input.cutKey);
+  const queried = executeReadonlyViewQuery(store, def.sql, bound, limit, input.afterKey, input.cutKey);
   const paged = buildViewPaginationCore(queried.items, limit, def.keyCol);
   const resultSha = computeViewResultHashCore(paged.items, paged.pagination, def.volatileCols, sha256HexAdapter);
   return assembleViewEnvelopeCore(

@@ -1,16 +1,5 @@
-import {
-  type BuiltCellModule,
-  type RegistryCellEntry,
-  type RegistryRefEdge,
-  type SchemaNode,
-  hasOwn,
-  isPlainObject,
-} from "@capcli/protocol";
-
-export interface CellModuleDescriptor {
-  readonly manifest: BuiltCellModule["manifest"];
-  readonly fixtures: BuiltCellModule["fixtures"];
-}
+import { type RegistryCellEntry, type RegistryRefEdge, type SchemaNode, hasOwn, isPlainObject } from "@capcli/protocol";
+import type { CellModuleDescriptor } from "./verify.types";
 
 const MANIFEST_KEYS: readonly string[] = ["id", "doc", "schema_ver", "concurrency", "lifecycle", "messages", "subscribes"];
 

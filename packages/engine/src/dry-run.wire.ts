@@ -13,25 +13,24 @@ import {
   parseSignalTarget,
   resolveCellPartitionKey,
 } from "@capcli/protocol";
+import { buildAdmissionContextCore, deriveRequiredRightCore } from "./dispatch-admission.core";
 import {
-  buildAdmissionContextCore,
   buildDryRunTurnContextCore,
   buildSyntheticDryRunSignalCore,
-  buildTurnInputCore,
-  deriveRequiredRightCore,
   evaluateDryRunWouldDenyCore,
   resolveDryRunMessageMetaCore,
-} from "./dispatch.core";
-import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle, validateTurnOutputEffects } from "./dispatch.wire";
-import type { EngineRegistry } from "./driver.types";
+} from "./dispatch-dryrun.core";
+import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle, validateTurnOutputEffects } from "./dispatch-exec.wire";
+import { buildTurnInputCore } from "./dispatch-turn.core";
+import type { EngineRegistry } from "./engine-registry.types";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
 import { nowMsAdapter } from "./runtime.adapter";
 import { withEngineDb } from "./sqlite-pool.adapter";
-import { readAdmissionRowsInTxn, readTurnRowsAdapter } from "./sqlite-signals.adapter";
+import { readAdmissionRowsInTxn, readTurnRows } from "./sqlite-signals-claim.wire";
 import { deriveStateDirFromDbPathCore } from "./store.core";
 import { readActiveRegistry, readInstanceConfig } from "./store.wire";
-import { resolveVaultSecretsAdapter } from "./vault.adapter";
+import { resolveVaultSecrets } from "./vault.wire";
 import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire";
 
 const cellPartsOf = (
@@ -82,6 +81,9 @@ function simulateIoDryRun(
   };
 }
 
+const mergeSchemaViolation = (base: readonly DiagnosticCode[], invalid: boolean): readonly DiagnosticCode[] =>
+  invalid && !base.includes("E_CONTRACT_VIOLATION") ? [...base, "E_CONTRACT_VIOLATION"] : base;
+
 export async function simulateTurn(
   store: EngineStoreHandle,
   bundleDir: string,
@@ -97,7 +99,7 @@ export async function simulateTurn(
   const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
   const rawAdm = withEngineDb(store, "ro", (db) => readAdmissionRowsInTxn(db, cellId, partitionKey, input.scopeKey, input.permitId));
   const adm = buildAdmissionContextCore(readInstanceConfig(store).env, syntheticSig.target, input.payload, registry, rawAdm);
-  const rawTurn = readTurnRowsAdapter(store, syntheticSig);
+  const rawTurn = readTurnRows(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore(
     syntheticSig,
     registry,
@@ -123,10 +125,8 @@ export async function simulateTurn(
   const fenceOk =
     input.viewFence === undefined ||
     resolveFenceViewSha(store, bundleDir, input.viewFence, input.scopeKey, registry) === input.viewFence.expected_result_sha256;
-  const wouldDenyBase = evaluateDryRunWouldDenyCore(input, adm, turnCtx, rawTurn.cell, fenceOk, now);
-  const wouldDeny =
-    schemaInvalid && !wouldDenyBase.includes("E_CONTRACT_VIOLATION") ? [...wouldDenyBase, "E_CONTRACT_VIOLATION" as const] : wouldDenyBase;
-  const vaultLiterals = Object.values(resolveVaultSecretsAdapter(turnCtx.vaultRefs, deriveStateDirFromDbPathCore(store.dbPath)));
+  const wouldDeny = mergeSchemaViolation(evaluateDryRunWouldDenyCore(input, adm, turnCtx, rawTurn.cell, fenceOk, now), schemaInvalid);
+  const vaultLiterals = Object.values(resolveVaultSecrets(turnCtx.vaultRefs, deriveStateDirFromDbPathCore(store.dbPath)));
   const turnInput: TurnInputEnvelope = {
     ...buildTurnInputCore(syntheticSig, now, turnCtx, prefetched),
     state: upcasted.state,

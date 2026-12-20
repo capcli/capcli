@@ -23,37 +23,33 @@ export const jcsStr = (value: JcsValue | object): string => canonicalizeJcs(valu
 export const sortRecord = <T>(rec: Readonly<Record<string, T>>): Readonly<Record<string, T>> =>
   Object.fromEntries(Object.entries(rec).sort(([a], [b]) => cmpLex(a, b)));
 
-const schemaTs = (node: SchemaNode, reg: RegistryJson): string => {
-  switch (node.kind) {
-    case "primitive":
-      return PRIM_TS[node.primitive];
-    case "enum":
-      return node.values.length === 0 ? "never" : node.values.map((v) => JSON.stringify(v)).join(" | ");
-    case "literal":
-      return JSON.stringify(node.value);
-    case "array":
-      return `readonly (${schemaTs(node.items, reg)})[]`;
-    case "optional":
-      return `(${schemaTs(node.inner, reg)}) | undefined`;
-    case "nullable":
-      return `(${schemaTs(node.inner, reg)}) | null`;
-    case "io_reply": {
-      const res = reg.resources[node.resource]?.operations[node.op]?.res;
-      return `IoReply<${res === undefined ? "JcsValue" : schemaTs(res, reg)}>`;
-    }
-    case "object": {
-      const req = new Set(node.required);
-      const fields = Object.entries(node.properties)
-        .sort(([a], [b]) => cmpLex(a, b))
-        .map(([k, v]) => {
-          const opt = !req.has(k) || v.kind === "optional";
-          const inner = v.kind === "optional" ? v.inner : v;
-          return `readonly ${JSON.stringify(k)}${opt ? "?" : ""}: ${schemaTs(inner, reg)}${opt ? " | undefined" : ""}`;
-        });
-      return fields.length === 0 ? "Record<string, never>" : `{ ${fields.join("; ")} }`;
-    }
-  }
+const SCHEMA_TS_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, reg: RegistryJson) => string>> = {
+  primitive: (n) => (n.kind === "primitive" ? PRIM_TS[n.primitive] : "never"),
+  enum: (n) => (n.kind === "enum" && n.values.length > 0 ? n.values.map((v) => JSON.stringify(v)).join(" | ") : "never"),
+  literal: (n) => (n.kind === "literal" ? JSON.stringify(n.value) : "never"),
+  array: (n, reg) => (n.kind === "array" ? `readonly (${schemaTs(n.items, reg)})[]` : "never"),
+  optional: (n, reg) => (n.kind === "optional" ? `(${schemaTs(n.inner, reg)}) | undefined` : "never"),
+  nullable: (n, reg) => (n.kind === "nullable" ? `(${schemaTs(n.inner, reg)}) | null` : "never"),
+  io_reply: (n, reg) => {
+    if (n.kind !== "io_reply") return "never";
+    const res = reg.resources[n.resource]?.operations[n.op]?.res;
+    return `IoReply<${res === undefined ? "JcsValue" : schemaTs(res, reg)}>`;
+  },
+  object: (n, reg) => {
+    if (n.kind !== "object") return "never";
+    const req = new Set(n.required);
+    const fields = Object.entries(n.properties)
+      .sort(([a], [b]) => cmpLex(a, b))
+      .map(([k, v]) => {
+        const opt = !req.has(k) || v.kind === "optional";
+        const inner = v.kind === "optional" ? v.inner : v;
+        return `readonly ${JSON.stringify(k)}${opt ? "?" : ""}: ${schemaTs(inner, reg)}${opt ? " | undefined" : ""}`;
+      });
+    return fields.length === 0 ? "Record<string, never>" : `{ ${fields.join("; ")} }`;
+  },
 };
+
+const schemaTs = (node: SchemaNode, reg: RegistryJson): string => SCHEMA_TS_MAP[node.kind](node, reg);
 
 const ifaceBlock = (name: string, lines: readonly string[]): string =>
   lines.length === 0 ? `  interface ${name} {}` : `  interface ${name} {\n${lines.join("\n")}\n  }`;

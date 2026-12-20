@@ -13,9 +13,9 @@ import {
   encodeMirrorHeadCore,
 } from "./mirror.core";
 import { nowMsAdapter } from "./runtime.adapter";
-import { s3DeleteObjectAdapter, s3GetObjectAdapter, s3ListKeysAdapter, s3PutObjectAdapter } from "./s3.adapter";
-import { checkpointSqliteTruncateAdapter, readDbInstanceIdAdapter } from "./sqlite-backup.adapter";
-import { applyWalChunkAdapter, readWalDeltaAdapter, unlinkStaleWalSidecarsAdapter } from "./wal-file.adapter";
+import { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire";
+import { checkpointSqliteTruncate, readDbInstanceId, unlinkStaleWalSidecars } from "./sqlite-backup.wire";
+import { applyWalChunkAdapter, readWalDeltaAdapter } from "./wal-file.adapter";
 
 const MAX_DB_SNAPSHOT_BYTES = 2 ** 31;
 
@@ -27,12 +27,12 @@ export async function initMirrorSeed(
 ): Promise<MirrorLease> {
   const baseKey = buildMirrorBaseKeyCore(config.uri, 0);
   const baseBytes = compressBytesZstAdapter(readFileBytesAdapter(dbPath, MAX_DB_SNAPSHOT_BYTES));
-  const etag = await s3PutObjectAdapter(baseKey, {}, baseBytes);
+  const etag = await s3PutObject(baseKey, {}, baseBytes);
   if (etag === null || etag.length === 0) throw createCapcliError("E_MIRROR_IO", "mirror base PUT missing etag", "engine");
   const headKey = buildMirrorHeadKeyCore(config.uri);
   const head: MirrorHead = { epoch: 1, holder_id: instanceId, gen: 0, wal_bytes: 0, base_key: baseKey, heartbeat_ts: nowMs };
   const headBytes = encodeMirrorHeadCore(head);
-  const headEtag = await s3PutObjectAdapter(headKey, buildMirrorIfNoneMatchHeadersCore(), headBytes);
+  const headEtag = await s3PutObject(headKey, buildMirrorIfNoneMatchHeadersCore(), headBytes);
   if (headEtag === null || headEtag.length === 0) throw createCapcliError("E_MIRROR_IO", "mirror head PUT missing etag", "engine");
   return { head, etag: headEtag };
 }
@@ -44,20 +44,20 @@ export async function claimMirrorOnBoot(
   nowMs: number = nowMsAdapter(),
 ): Promise<MirrorLease> {
   const headUrl = buildMirrorHeadKeyCore(config.uri);
-  const headObj = await s3GetObjectAdapter(headUrl);
+  const headObj = await s3GetObject(headUrl);
   if (headObj === null) throw createCapcliError("E_MIRROR_IO", "mirror head.json not found", "engine");
   if (headObj.etag === null || headObj.etag.length === 0) throw createCapcliError("E_MIRROR_IO", "mirror head GET missing etag", "engine");
   const head = decodeMirrorHeadCore(headObj.bytes);
   const baseUrl = buildMirrorBaseKeyCore(config.uri, head.gen);
-  const baseObj = await s3GetObjectAdapter(baseUrl);
+  const baseObj = await s3GetObject(baseUrl);
   if (baseObj === null) throw createCapcliError("E_MIRROR_IO", `mirror base object ${baseUrl} not found`, "engine");
-  unlinkStaleWalSidecarsAdapter(dbPath);
+  unlinkStaleWalSidecars(dbPath);
   writeFileAtomicAdapter(dbPath, decompressZstAdapter(baseObj.bytes));
-  assertMirrorIdentityCore(readDbInstanceIdAdapter(dbPath), instanceId);
+  assertMirrorIdentityCore(readDbInstanceId(dbPath), instanceId);
   const walPrefix = buildMirrorWalPrefixCore(config.uri, head.gen);
-  const chunkKeys = await s3ListKeysAdapter(walPrefix);
+  const chunkKeys = await s3ListKeys(walPrefix);
   for (const chunkUrl of chunkKeys) {
-    const walObj = await s3GetObjectAdapter(chunkUrl);
+    const walObj = await s3GetObject(chunkUrl);
     if (walObj !== null) applyWalChunkAdapter(dbPath, decompressZstAdapter(walObj.bytes));
   }
   const acquired = await refreshMirrorHeartbeat(
@@ -81,7 +81,7 @@ export async function shipWalChunks(
   if (delta.byteLength === 0) return lease;
   const chunkUrl = buildMirrorWalChunkKeyCore(config.uri, lease.head.gen, lease.head.wal_bytes);
   const compressed = compressBytesZstAdapter(delta);
-  const etag = await s3PutObjectAdapter(chunkUrl, {}, compressed);
+  const etag = await s3PutObject(chunkUrl, {}, compressed);
   if (etag === null || etag.length === 0) throw createCapcliError("E_MIRROR_IO", "wal chunk PUT missing etag", "engine");
   return refreshMirrorHeartbeat(config, { ...lease, head: { ...lease.head, wal_bytes: lease.head.wal_bytes + delta.byteLength } }, nowMs);
 }
@@ -92,10 +92,10 @@ export async function flushMirrorCheckpoint(
   lease: MirrorLease,
   nowMs: number = nowMsAdapter(),
 ): Promise<MirrorLease> {
-  checkpointSqliteTruncateAdapter(dbPath);
+  checkpointSqliteTruncate(dbPath);
   const baseUrl = buildMirrorBaseKeyCore(config.uri, lease.head.gen + 1);
   const baseBytes = compressBytesZstAdapter(readFileBytesAdapter(dbPath, MAX_DB_SNAPSHOT_BYTES));
-  await s3PutObjectAdapter(baseUrl, {}, baseBytes);
+  await s3PutObject(baseUrl, {}, baseBytes);
   try {
     return await refreshMirrorHeartbeat(
       config,
@@ -104,7 +104,7 @@ export async function flushMirrorCheckpoint(
     );
   } catch (err) {
     if (err instanceof CapcliDomainError && err.diagnostic.code === "E_MIRROR_FENCED") {
-      await s3DeleteObjectAdapter(baseUrl);
+      await s3DeleteObject(baseUrl);
     }
     throw err;
   }
@@ -120,7 +120,7 @@ export async function refreshMirrorHeartbeat(
   const nextHead: MirrorHead = { ...lease.head, heartbeat_ts: nowMs };
   const body = encodeMirrorHeadCore(nextHead);
   const cond = buildMirrorIfMatchHeadersCore(lease.etag);
-  const nextEtag = await s3PutObjectAdapter(headUrl, cond, body);
+  const nextEtag = await s3PutObject(headUrl, cond, body);
   if (nextEtag === null || nextEtag.length === 0) {
     throw createCapcliError("E_MIRROR_FENCED", "mirror heartbeat PUT missing etag", "engine");
   }
@@ -134,12 +134,12 @@ export async function pushRestoredMirrorSnapshot(
   nowMs: number = nowMsAdapter(),
 ): Promise<MirrorLease> {
   const headUrl = buildMirrorHeadKeyCore(config.uri);
-  const headObj = await s3GetObjectAdapter(headUrl);
+  const headObj = await s3GetObject(headUrl);
   const prevHead = headObj !== null ? decodeMirrorHeadCore(headObj.bytes) : null;
   const nextGen = (prevHead?.gen ?? 0) + 1;
   const baseUrl = buildMirrorBaseKeyCore(config.uri, nextGen);
   const baseBytes = compressBytesZstAdapter(readFileBytesAdapter(dbPath, MAX_DB_SNAPSHOT_BYTES));
-  const baseEtag = await s3PutObjectAdapter(baseUrl, {}, baseBytes);
+  const baseEtag = await s3PutObject(baseUrl, {}, baseBytes);
   if (baseEtag === null || baseEtag.length === 0) throw createCapcliError("E_MIRROR_IO", "restored base PUT missing etag", "engine");
   const nextHead: MirrorHead = {
     epoch: (prevHead?.epoch ?? 0) + 1,
@@ -154,7 +154,7 @@ export async function pushRestoredMirrorSnapshot(
     headObj?.etag !== undefined && headObj.etag !== null && headObj.etag.length > 0
       ? buildMirrorIfMatchHeadersCore(headObj.etag)
       : buildMirrorIfNoneMatchHeadersCore();
-  const etag = await s3PutObjectAdapter(headUrl, cond, body);
+  const etag = await s3PutObject(headUrl, cond, body);
   if (etag === null || etag.length === 0) throw createCapcliError("E_MIRROR_IO", "restored mirror head PUT missing etag", "engine");
   return { head: nextHead, etag };
 }

@@ -42,18 +42,15 @@ export const runUpcastChain = (steps: readonly UpcastStep[], schemaVer: number, 
   return steps.reduce((curr, step) => (step.fromVer >= fromVer ? step.upcast(curr) : curr), assertStrictJcs(value));
 };
 
-export const makeUpcastFrom = (
-  steps: UpcastStep[],
-): (<TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn) => MessageUpcastStep) => {
-  const from = <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn): MessageUpcastStep => {
+export const makeUpcastFrom =
+  (prevSteps: readonly UpcastStep[] = []): (<TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn) => MessageUpcastStep) =>
+  <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn): MessageUpcastStep => {
     assertPosIntCore(fromVer, "upcast fromVer");
     if (!schema?.node || typeof fn !== "function") return fail("upcast requires SchemaDef and function");
     const upcast: UpcastStepFn = (value) => assertStrictJcs(Reflect.apply(fn, undefined, [value]));
-    steps.push({ fromVer, upcast });
-    return Object.freeze({ fromVer, schema: { node: schema.node }, upcast, from });
+    const steps = Object.freeze([...prevSteps, { fromVer, upcast }]);
+    return Object.freeze({ fromVer, schema: { node: schema.node }, upcast, steps, from: makeUpcastFrom(steps) });
   };
-  return from;
-};
 
 export const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
   const obj = reqObj(raw, "upcast input");

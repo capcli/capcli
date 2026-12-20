@@ -2,18 +2,18 @@ import { type Dirent, lstatSync, readdirSync, realpathSync, statSync } from "nod
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  decodeBase64Adapter,
-  decodeBase64TextAdapter,
-  encodeBase64Adapter,
-  encodeBase64BytesAdapter,
-  fileExistsAdapter as engineFileExistsAdapter,
-  readFileBytesAdapter as engineReadFileBytesAdapter,
-  parseRegistryJsonCore,
-  readConfinedBytesAdapter,
-  readOptionalFileTextAdapter,
-  walkSafeDirAdapter,
-  writeConfinedFileAdapter,
-  writeFileAtomicAdapter,
+  decodeBase64,
+  decodeBase64Text,
+  encodeBase64,
+  encodeBase64Bytes,
+  fileExists,
+  parseRegistryJson,
+  readConfinedBytes,
+  readFileBytes,
+  readOptionalFileText,
+  walkSafeDir,
+  writeConfinedFile,
+  writeFileAtomic,
 } from "@capcli/engine";
 import {
   ARCHIVE_LIMITS,
@@ -25,13 +25,12 @@ import {
   createCapcliError,
   extractErrCode,
 } from "@capcli/protocol";
-import { BUNDLE_ENTRY_RE } from "./archive.core";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const enc = new TextEncoder();
 const PRIVATE_PATH_RE = /(?:^|\/)private(?:\/|$)|\.(?:key|db)$/;
 
-export { decodeBase64Adapter, decodeBase64TextAdapter, encodeBase64Adapter, encodeBase64BytesAdapter };
+export { decodeBase64, decodeBase64Text, encodeBase64, encodeBase64Bytes };
 
 const modeFor = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 0o600 : 0o644);
 const dirModeFor = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 0o700 : 0o755);
@@ -52,18 +51,18 @@ const isMissing = (err: Error | null): boolean => {
 };
 
 export function fileExistsAdapter(filePath: string): boolean {
-  return engineFileExistsAdapter(filePath);
+  return fileExists(filePath);
 }
 
 export function readPayloadFileSafeAdapter(rawPath: string, worktreeDir: string): string {
-  return utf8.decode(readConfinedBytesAdapter(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES));
+  return utf8.decode(readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES));
 }
 
 export function writeBundleFilesAdapter(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {
   try {
     const entries = Object.entries(bundleFiles).sort(([a], [b]) => cmpLex(a, b));
     for (const [key, bytes] of entries) {
-      writeConfinedFileAdapter(outDir, key, bytes, { mode: modeFor(`${outDir}/${key}`) });
+      writeConfinedFile(outDir, key, bytes, { mode: modeFor(`${outDir}/${key}`) });
     }
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, outDir);
@@ -71,11 +70,11 @@ export function writeBundleFilesAdapter(outDir: string, bundleFiles: Readonly<Re
 }
 
 export function writeBinaryFileAdapter(outPath: string, bytes: Uint8Array): void {
-  writeFileAtomicAdapter(outPath, bytes, { mode: modeFor(outPath), dirMode: dirModeFor(outPath) });
+  writeFileAtomic(outPath, bytes, { mode: modeFor(outPath), dirMode: dirModeFor(outPath) });
 }
 
 export function readOptionalTextFileAdapter(filePath: string): string | null {
-  return readOptionalFileTextAdapter(filePath);
+  return readOptionalFileText(filePath);
 }
 
 export function writeTextFileAdapter(filePath: string, content: string): void {
@@ -83,7 +82,7 @@ export function writeTextFileAdapter(filePath: string, content: string): void {
 }
 
 export function readFileBytesAdapter(filePath: string): Uint8Array {
-  return engineReadFileBytesAdapter(filePath, FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES);
+  return readFileBytes(filePath, FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES);
 }
 
 const toFsPath = (raw: string): string => (raw.startsWith("file:") ? fileURLToPath(raw) : raw);
@@ -103,12 +102,12 @@ const copyTreeSafe = (srcDir: string, dstDir: string): void => {
       continue;
     }
     if (!d.isFile() || d.name === "contracts.d.ts") continue;
-    writeFileAtomicAdapter(dst, engineReadFileBytesAdapter(src), { mode: 0o644 });
+    writeFileAtomic(dst, readFileBytes(src), { mode: 0o644 });
   }
 };
 
 const packageSrcDir = (pkgRoot: string, label: string): string => {
-  const src = ["dist", "src"].map((sub) => join(pkgRoot, sub)).find((dir) => engineFileExistsAdapter(dir));
+  const src = ["dist", "src"].map((sub) => join(pkgRoot, sub)).find((dir) => fileExists(dir));
   if (src === undefined) throw createCapcliError("E_IO_UPSTREAM", `missing package contents for ${label}`, "engine");
   return src;
 };
@@ -125,13 +124,13 @@ export function materializeEmbeddedSdkAdapter(worktreeDir: string): void {
       const root = pkgRootFromEntry(entry);
       copyTreeSafe(packageSrcDir(root, `@capcli/${name}`), join(worktreeDir, name));
       const pkgJson = join(root, "package.json");
-      if (engineFileExistsAdapter(pkgJson)) {
-        writeFileAtomicAdapter(join(worktreeDir, name, "package.json"), engineReadFileBytesAdapter(pkgJson), { mode: 0o644 });
+      if (fileExists(pkgJson)) {
+        writeFileAtomic(join(worktreeDir, name, "package.json"), readFileBytes(pkgJson), { mode: 0o644 });
       }
     }
     const contractsRoot = pkgRootFromEntry(contractsEntry);
     const contractsIndex = join(packageSrcDir(contractsRoot, "@capcli/contracts"), "index.d.ts");
-    writeFileAtomicAdapter(join(worktreeDir, "contracts.d.ts"), engineReadFileBytesAdapter(contractsIndex), { mode: 0o644 });
+    writeFileAtomic(join(worktreeDir, "contracts.d.ts"), readFileBytes(contractsIndex), { mode: 0o644 });
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, worktreeDir);
   }
@@ -143,8 +142,24 @@ export function materializeWorktreeSdk(worktreeDir: string, contractsDts: string
 }
 
 export function readWorktreeBlobSafeAdapter(rawPath: string, worktreeDir: string): Uint8Array {
-  return readConfinedBytesAdapter(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES);
+  return readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES);
 }
+
+const readBundleMtime = (bundlesDir: string, dirName: string): { readonly sha: string; readonly mtime: bigint } | null => {
+  let sha: string;
+  try {
+    sha = assertBundleSha64(dirName);
+  } catch {
+    return null;
+  }
+  const regPath = join(bundlesDir, dirName, "registry.json");
+  try {
+    return lstatSync(regPath).isFile() ? { sha, mtime: statSync(regPath, { bigint: true }).mtimeNs } : null;
+  } catch (err) {
+    if (!isMissing(err instanceof Error ? err : null)) throw wrapFsErr(err instanceof Error ? err : null, regPath);
+    return null;
+  }
+};
 
 export function readLatestBundleDirAdapter(bundlesDir: string): string | null {
   let items: Dirent[];
@@ -157,23 +172,19 @@ export function readLatestBundleDirAdapter(bundlesDir: string): string | null {
   const candidates: { readonly sha: string; readonly mtime: bigint }[] = [];
   for (const d of items) {
     if (!d.isDirectory()) continue;
-    let sha: string;
-    try {
-      sha = assertBundleSha64(d.name);
-    } catch {
-      continue;
-    }
-    const regPath = join(bundlesDir, d.name, "registry.json");
-    try {
-      if (lstatSync(regPath).isFile()) candidates.push({ sha, mtime: statSync(regPath, { bigint: true }).mtimeNs });
-    } catch (err) {
-      if (!isMissing(err instanceof Error ? err : null)) throw wrapFsErr(err instanceof Error ? err : null, regPath);
-    }
+    const hit = readBundleMtime(bundlesDir, d.name);
+    if (hit !== null) candidates.push(hit);
   }
   return candidates.sort((a, b) => (b.mtime !== a.mtime ? (b.mtime > a.mtime ? 1 : -1) : cmpLex(b.sha, a.sha)))[0]?.sha ?? null;
 }
 
-const collectSubdirBytes = (rootReal: string, sub: "cells" | "views", suffix: ".js" | ".sql", out: Record<string, Uint8Array>): void => {
+const collectSubdirBytes = (
+  rootReal: string,
+  sub: "cells" | "views",
+  suffix: ".js" | ".sql",
+  isValidEntry: (name: string) => boolean,
+  out: Record<string, Uint8Array>,
+): void => {
   const abs = join(rootReal, sub);
   let items: Dirent[];
   try {
@@ -184,14 +195,14 @@ const collectSubdirBytes = (rootReal: string, sub: "cells" | "views", suffix: ".
     throw wrapFsErr(err instanceof Error ? err : null, abs);
   }
   for (const d of items) {
-    if (!d.isFile() || !BUNDLE_ENTRY_RE.test(d.name) || !d.name.endsWith(suffix)) {
+    if (!d.isFile() || !isValidEntry(d.name) || !d.name.endsWith(suffix)) {
       throw createCapcliError("E_CONTRACT_VIOLATION", `disallowed bundle entry ${sub}/${d.name}`, "caller");
     }
-    out[`${sub}/${d.name}`] = readConfinedBytesAdapter(rootReal, `${sub}/${d.name}`, ARCHIVE_LIMITS.MAX_BYTES);
+    out[`${sub}/${d.name}`] = readConfinedBytes(rootReal, `${sub}/${d.name}`, ARCHIVE_LIMITS.MAX_BYTES);
   }
 };
 
-export function readExportedBundleDirAdapter(bundleDir: string): StagedBundleArtifact {
+export function readExportedBundleDirAdapter(bundleDir: string, isValidEntry: (name: string) => boolean): StagedBundleArtifact {
   try {
     if (!lstatSync(bundleDir).isDirectory()) throw createCapcliError("E_CONTRACT_VIOLATION", `bundle dir invalid: ${bundleDir}`, "caller");
     const rootReal = resolve(bundleDir);
@@ -200,12 +211,12 @@ export function readExportedBundleDirAdapter(bundleDir: string): StagedBundleArt
         throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected bundle entry: ${d.name}`, "caller");
       }
     }
-    const registry = parseRegistryJsonCore(utf8.decode(readConfinedBytesAdapter(rootReal, "registry.json", ARCHIVE_LIMITS.MAX_BYTES)));
+    const registry = parseRegistryJson(utf8.decode(readConfinedBytes(rootReal, "registry.json", ARCHIVE_LIMITS.MAX_BYTES)));
     const bundleSha = assertBundleSha64(registry.bundle_sha256);
-    const contractsDts = utf8.decode(readConfinedBytesAdapter(rootReal, "contracts.d.ts", ARCHIVE_LIMITS.MAX_BYTES));
+    const contractsDts = utf8.decode(readConfinedBytes(rootReal, "contracts.d.ts", ARCHIVE_LIMITS.MAX_BYTES));
     const files: Record<string, Uint8Array> = {};
-    collectSubdirBytes(rootReal, "cells", ".js", files);
-    collectSubdirBytes(rootReal, "views", ".sql", files);
+    collectSubdirBytes(rootReal, "cells", ".js", isValidEntry, files);
+    collectSubdirBytes(rootReal, "views", ".sql", isValidEntry, files);
     return {
       bundle_sha256: bundleSha,
       bundle_dir: rootReal,
@@ -228,8 +239,8 @@ export function resolveCanonicalPathAdapter(filePath: string): string {
   }
 }
 
-export function walkWorktreeEntriesAdapter(worktreeDir: string): ReturnType<typeof walkSafeDirAdapter> {
-  return walkSafeDirAdapter(worktreeDir, {
+export function walkWorktreeEntriesAdapter(worktreeDir: string): ReturnType<typeof walkSafeDir> {
+  return walkSafeDir(worktreeDir, {
     skipDirs: ARCHIVE_LIMITS.SKIP_DIRS,
     maxFiles: ARCHIVE_LIMITS.MAX_FILES,
     maxBytes: ARCHIVE_LIMITS.MAX_BYTES,

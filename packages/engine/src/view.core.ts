@@ -39,6 +39,12 @@ export function bindViewScopeParamsCore(sqlParams: JcsObject, scopeKey: string, 
   return out;
 }
 
+const formatCursor = (raw: JcsObject[string] | undefined): string | null => {
+  if (typeof raw === "string") return raw;
+  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+  return null;
+};
+
 export function buildViewPaginationCore(
   rows: readonly JcsObject[],
   limit: number,
@@ -48,8 +54,7 @@ export function buildViewPaginationCore(
   const hasMore = rows.length > limit;
   const items = hasMore ? rows.slice(0, limit) : rows;
   const raw = hasMore ? items[items.length - 1]?.[keyCol] : undefined;
-  const nextCursor = typeof raw === "string" ? raw : typeof raw === "number" && Number.isFinite(raw) ? String(raw) : null;
-  return { items, pagination: { has_more: hasMore, next_cursor: nextCursor } };
+  return { items, pagination: { has_more: hasMore, next_cursor: formatCursor(raw) } };
 }
 
 export function computeViewResultHashCore(

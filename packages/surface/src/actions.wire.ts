@@ -4,7 +4,7 @@ import {
   cellWorkerPath,
   hydrateBundleArtifacts,
   narrowScopeKey,
-  parseRegistryJsonCore,
+  parseRegistryJson,
   readActiveBundle,
   replayDlqSignal,
   simulateTurn,
@@ -240,7 +240,7 @@ export async function runEmitVerb(
   if (opts.state !== undefined && !opts.dryRun) throw createCapcliError("E_BANNED_FLAG", "--state requires --dry-run");
   const { bundle: activeBundle } = readActiveBundle(store);
   if (activeBundle === null) throw createNoActiveBundleError("emit");
-  const registry = parseRegistryJsonCore(activeBundle.registry_json);
+  const registry = parseRegistryJson(activeBundle.registry_json);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rawTarget = target.length > 0 ? target : (opts.target ?? "");
   if (rawTarget.length === 0) throw createCapcliError("E_NEEDS_INPUT", "emit requires a target");

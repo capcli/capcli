@@ -5,39 +5,46 @@ import { parseTsSource, strLit } from "./ast-util.core";
 const propNameText = (name: ts.PropertyName): string | null =>
   ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : null;
 
-const extractPrefetchViewSlots = (obj: ts.ObjectLiteralExpression, add: (slot: string) => void): void => {
+const extractPrefetchViewSlots = (obj: ts.ObjectLiteralExpression): readonly string[] => {
+  const out: string[] = [];
   for (const prop of obj.properties) {
     if (!ts.isPropertyAssignment(prop) || !ts.isArrayLiteralExpression(prop.initializer)) continue;
     const slot = strLit(prop.initializer.elements[0]);
-    if (slot !== null) add(slot);
+    if (slot !== null) out.push(`view:${slot}`);
   }
+  return out;
+};
+
+const extractCallRights = (node: ts.CallExpression): readonly string[] => {
+  if (!ts.isPropertyAccessExpression(node.expression)) return [];
+  const obj = node.expression.expression;
+  const method = node.expression.name.text;
+  if (ts.isIdentifier(obj) && obj.text === "ctx" && (method === "send" || method === "awaitSend")) {
+    const tgt = strLit(node.arguments[0]);
+    return tgt !== null ? [`emit:${tgt}`] : [];
+  }
+  if (ts.isIdentifier(obj) && obj.text === "ctx" && (method === "io" || method === "awaitIo")) {
+    const res = strLit(node.arguments[0]);
+    const op = strLit(node.arguments[1]);
+    return res !== null && op !== null ? [`io:${res}.${op}`] : [];
+  }
+  const arg0 = node.arguments[0];
+  return method === "prefetch" && arg0 !== undefined && ts.isObjectLiteralExpression(arg0) ? extractPrefetchViewSlots(arg0) : [];
+};
+
+const selfRights = (node: ts.Node): readonly string[] => {
+  if (ts.isCallExpression(node)) return extractCallRights(node);
+  if (ts.isPropertyAssignment(node) && propNameText(node.name) === "prefetch" && ts.isObjectLiteralExpression(node.initializer)) {
+    return extractPrefetchViewSlots(node.initializer);
+  }
+  return [];
+};
+
+const collectRights = (sf: ts.SourceFile, node: ts.Node): readonly string[] => {
+  return [...selfRights(node), ...node.getChildren(sf).flatMap((child) => collectRights(sf, child))];
 };
 
 export function inferCellRightsCore(sourceText: string): readonly string[] {
   const sf = parseTsSource("module.ts", sourceText);
-  const rights = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const obj = node.expression.expression;
-      const method = node.expression.name.text;
-      if (ts.isIdentifier(obj) && obj.text === "ctx" && (method === "send" || method === "awaitSend")) {
-        const tgt = strLit(node.arguments[0]);
-        if (tgt !== null) rights.add(`emit:${tgt}`);
-      }
-      if (ts.isIdentifier(obj) && obj.text === "ctx" && (method === "io" || method === "awaitIo")) {
-        const res = strLit(node.arguments[0]);
-        const op = strLit(node.arguments[1]);
-        if (res !== null && op !== null) rights.add(`io:${res}.${op}`);
-      }
-      if (method === "prefetch" && node.arguments[0] !== undefined && ts.isObjectLiteralExpression(node.arguments[0])) {
-        extractPrefetchViewSlots(node.arguments[0], (slot) => rights.add(`view:${slot}`));
-      }
-    }
-    if (ts.isPropertyAssignment(node) && propNameText(node.name) === "prefetch" && ts.isObjectLiteralExpression(node.initializer)) {
-      extractPrefetchViewSlots(node.initializer, (slot) => rights.add(`view:${slot}`));
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return [...rights].sort(cmpLex);
+  return [...new Set(collectRights(sf, sf))].sort(cmpLex);
 }

@@ -189,6 +189,6 @@ describe("protocol command specs and coercion", () => {
     expect(isOutputFormat("compact")).toBe(true);
     expect(isOutputFormat("xml")).toBe(false);
     expect(isOutputFormat(undefined)).toBe(false);
-    expect(Object.keys(await import("../dist/index.js")).length).toBeGreaterThan(0);
+    expect(Object.keys(await import("../src/index.js")).length).toBeGreaterThan(0);
   });
 });

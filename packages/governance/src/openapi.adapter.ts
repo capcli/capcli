@@ -1,11 +1,11 @@
-import { fetchWithHardenedRedirectsAdapter } from "@capcli/engine";
+import { fetchWithHardenedRedirects } from "@capcli/engine";
 import { createCapcliError } from "@capcli/protocol";
 
 const MAX_OPENAPI_BYTES = 2_097_152;
 const FETCH_TIMEOUT_MS = 10_000;
 
 export async function fetchOpenApiTextAdapter(sourceUrl: string): Promise<string> {
-  const res = await fetchWithHardenedRedirectsAdapter({
+  const res = await fetchWithHardenedRedirects({
     url: sourceUrl,
     method: "GET",
     headers: { accept: "application/json" },

@@ -3,9 +3,6 @@ import type { RegistryJson, VerifyStageName, VerifyStageResult } from "@capcli/p
 import { DIAGNOSTIC_CODES } from "@capcli/protocol";
 import { assembleVerifyReportCore, assertViewTenantIsolationCore } from "../src/verify.core";
 
-// Type-level fact: this annotation only compiles when every canonical stage
-// name is a member of the VerifyStageName union. Renames or union drift break
-// the build instead of silently duplicating stages.
 const CANONICAL_STAGES: readonly VerifyStageName[] = [
   "ast_purity",
   "compile",

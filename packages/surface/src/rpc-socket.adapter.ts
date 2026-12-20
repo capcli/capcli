@@ -1,10 +1,9 @@
 import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
-import { readCappedStreamAdapter } from "@capcli/engine";
-import { CapcliDomainError, FROZEN_LIMITS, concatBytes, createCapcliError, extractErrCode, parseBindAddrCore } from "@capcli/protocol";
+import { FROZEN_LIMITS, concatBytes, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { type LineErrorFormatter, createRpcGate, drainActive } from "./rpc-http.adapter";
 import type { RpcServerHandle } from "./surface.types";
 
-type LineErrorFormatter = (msg: string, code?: string, retryable?: boolean) => string;
 type WritableSock = { readonly write: (data: Uint8Array) => number; readonly end: () => void; readonly terminate: () => void };
 
 interface SocketState {
@@ -19,42 +18,9 @@ interface SocketState {
 
 const MAX_CONCURRENT_RPCS = 16;
 const MAX_PIPELINED_PER_CONN = 16;
-const SHUTDOWN_DRAIN_MS = 5_000;
 const EMPTY = new Uint8Array();
 const encoder = new TextEncoder();
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-
-const createRpcGate = (max: number) => {
-  let active = 0;
-  return {
-    tryAcquire: (): (() => void) | null => {
-      if (active >= max) return null;
-      active += 1;
-      let released = false;
-      return () => {
-        if (!released) {
-          released = true;
-          active -= 1;
-        }
-      };
-    },
-  };
-};
-
-const drainActive = async (active: ReadonlySet<Promise<void>>): Promise<void> => {
-  if (active.size === 0) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      Promise.allSettled([...active]),
-      new Promise<void>((res) => {
-        timer = setTimeout(res, SHUTDOWN_DRAIN_MS);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-};
 
 const flushPendingWrite = (socket: WritableSock, state: SocketState): void => {
   if (state.pendingWrite.byteLength === 0) return;
@@ -86,74 +52,6 @@ const failAndClose = (
   state.closeAfterDrain = true;
   writeFramed(socket, state, formatLineError(msg, code, retryable));
 };
-
-const readBoundedBody = async (req: Request, maxBytes: number): Promise<string> => {
-  const body = await readCappedStreamAdapter(req.body, maxBytes, "rpc body");
-  return utf8.decode(body);
-};
-
-const jsonResp = (body: string, status = 200): Response => new Response(body, { status, headers: { "content-type": "application/json" } });
-
-const statusForDomainCode = (code: string): number => {
-  if (code === "E_PERMIT_INVALID" || code === "E_PERMIT_REVOKED") return 401;
-  if (code === "E_PERMISSION_DENIED" || code === "E_SCOPE_DENIED" || code === "E_TAINT_REJECTED") return 403;
-  if (code === "E_CAS_DRIFT" || code === "E_STALE_FENCE") return 409;
-  if (code === "E_EGRESS_OVERFLOW") return 413;
-  if (code === "E_IO_RATE_LIMIT" || code === "E_THRASH_COOLDOWN") return 429;
-  if (code === "E_CONTRACT_VIOLATION" || code === "E_NEEDS_INPUT" || code === "E_BANNED_FLAG") return 400;
-  return 500;
-};
-
-export function startRpcHttpServerAdapter(
-  addr: string,
-  onLine: (line: string) => Promise<string>,
-  formatLineError: LineErrorFormatter,
-): Promise<RpcServerHandle> {
-  const { hostname, port, path } = parseBindAddrCore(addr, { allowZeroPort: true });
-  const gate = createRpcGate(MAX_CONCURRENT_RPCS);
-  const active = new Set<Promise<void>>();
-  const server = Bun.serve({
-    hostname,
-    port,
-    maxRequestBodySize: FROZEN_LIMITS.MAX_RPC_BYTES,
-    idleTimeout: 30,
-    fetch: async (req): Promise<Response> => {
-      if (new URL(req.url).pathname !== path) return jsonResp(formatLineError("unknown rpc path"), 404);
-      if (req.method !== "POST") return jsonResp(formatLineError("rpc requires POST"), 405);
-      if (req.headers.has("origin")) return jsonResp(formatLineError("browser origin rejected"), 403);
-      if (req.headers.get("content-type")?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
-        return jsonResp(formatLineError("rpc requires application/json"), 415);
-      }
-      const release = gate.tryAcquire();
-      if (release === null) return jsonResp(formatLineError("rpc server saturated", "E_IO_RATE_LIMIT", true), 503);
-      const { promise: task, resolve: done } = Promise.withResolvers<void>();
-      active.add(task);
-      try {
-        const body = await readBoundedBody(req, FROZEN_LIMITS.MAX_RPC_BYTES);
-        return jsonResp(await onLine(body));
-      } catch (err) {
-        if (err instanceof CapcliDomainError)
-          return jsonResp(formatLineError(err.diagnostic.remedy, err.diagnostic.code), statusForDomainCode(err.diagnostic.code));
-        if (err instanceof RangeError) return jsonResp(formatLineError(err.message, "E_EGRESS_OVERFLOW"), 413);
-        if (err instanceof TypeError) return jsonResp(formatLineError("invalid UTF-8 rpc body"), 400);
-        return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 500);
-      } finally {
-        release();
-        active.delete(task);
-        done();
-      }
-    },
-  });
-  const hostFmt = hostname.includes(":") ? `[${hostname}]` : hostname;
-  return Promise.resolve({
-    endpoint: `http://${hostFmt}:${server.port}${path}`,
-    stop: async () => {
-      server.stop(false);
-      await drainActive(active);
-      server.stop(true);
-    },
-  });
-}
 
 async function assertSocketUnbound(rawPath: string): Promise<void> {
   try {
@@ -224,9 +122,8 @@ function enqueueLines(
     const next = state.chain.then(async () => {
       const release = gate.tryAcquire();
       let reply: string;
-      if (release === null) {
-        reply = formatLineError("rpc server saturated", "E_IO_RATE_LIMIT", true);
-      } else {
+      if (release === null) reply = formatLineError("rpc server saturated", "E_IO_RATE_LIMIT", true);
+      else {
         try {
           reply = await onLine(line);
         } catch (err) {
@@ -300,13 +197,13 @@ export async function startRpcSocketServerAdapter(
   return {
     endpoint: rawPath,
     stop: async () => {
-      listener.stop(false);
+      await listener.stop(false);
       await drainActive(active);
-      listener.stop(true);
+      await listener.stop(true);
       try {
         if (lstatSync(rawPath).isSocket()) unlinkSync(rawPath);
-      } catch {
-        /* already gone */
+      } catch (err) {
+        if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
       }
     },
   };

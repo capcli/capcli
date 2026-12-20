@@ -42,15 +42,16 @@ function redactSecretsInner(value: JcsValue, schema: SchemaNode | null): JcsValu
   return value;
 }
 
+const synthPiiScalar = (value: JcsValue, hashHex: string): JcsValue => {
+  if (typeof value === "string") return `pii_${hashHex.slice(0, 12)}`;
+  if (typeof value === "number") return Number.parseInt(hashHex.slice(0, 8), 16) % 1_000_000;
+  if (typeof value === "boolean") return (Number.parseInt(hashHex.slice(0, 2), 16) & 1) === 1;
+  return value;
+};
+
 const synthAt = (value: JcsValue, schema: SchemaNode | null, seed: string, path: string, hmac: HmacFn): JcsValue => {
   if (schema === null || value === null) return value;
-  if (schema.meta.pii) {
-    const h = hmac(seed, `${path}\0${canonicalizeJcs(value)}`);
-    if (typeof value === "string") return `pii_${h.slice(0, 12)}`;
-    if (typeof value === "number") return Number.parseInt(h.slice(0, 8), 16) % 1_000_000;
-    if (typeof value === "boolean") return (Number.parseInt(h.slice(0, 2), 16) & 1) === 1;
-    return value;
-  }
+  if (schema.meta.pii) return synthPiiScalar(value, hmac(seed, `${path}\0${canonicalizeJcs(value)}`));
   if (schema.kind === "optional" || schema.kind === "nullable") return synthAt(value, schema.inner, seed, path, hmac);
   if (schema.kind === "array" && Array.isArray(value))
     return value.map((item, i) => synthAt(item, schema.items, seed, `${path}[${i}]`, hmac));

@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { assertSafeRelativePath, concatBytes, createCapcliError } from "@capcli/protocol";
-import { writeFileAtomicAdapter } from "./fs-safe.adapter";
 
 const u32 = (n: number): Uint8Array => {
   const b = new Uint8Array(4);
@@ -24,10 +23,14 @@ export function compressBytesMapZstAdapter(files: Readonly<Record<string, Uint8A
   return compressBytesZstAdapter(concatBytes(chunks));
 }
 
-export function extractBundleZstAdapter(artifactsZst: Uint8Array, destDir: string): string {
+export function unpackBundleZstAdapter(
+  artifactsZst: Uint8Array,
+  destDir: string,
+): { readonly root: string; readonly files: readonly { readonly filePath: string; readonly bytes: Uint8Array }[] } {
   const raw = new Uint8Array(Bun.zstdDecompressSync(artifactsZst));
   const dec = new TextDecoder("utf-8", { fatal: true });
   const root = resolve(destDir);
+  const files: { readonly filePath: string; readonly bytes: Uint8Array }[] = [];
   let off = 0;
   while (off < raw.byteLength) {
     const nameLen = readU32(raw, off);
@@ -38,10 +41,10 @@ export function extractBundleZstAdapter(artifactsZst: Uint8Array, destDir: strin
     const bodyLen = readU32(raw, off);
     off += 4;
     if (off + bodyLen > raw.byteLength) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt archive entry body", "engine");
-    writeFileAtomicAdapter(`${root}/${safeName}`, raw.subarray(off, off + bodyLen), { mode: 0o600 });
+    files.push({ filePath: `${root}/${safeName}`, bytes: raw.subarray(off, off + bodyLen) });
     off += bodyLen;
   }
-  return root;
+  return { root, files };
 }
 
 export function compressBytesZstAdapter(bytes: Uint8Array): Uint8Array {
@@ -50,10 +53,4 @@ export function compressBytesZstAdapter(bytes: Uint8Array): Uint8Array {
 
 export function decompressZstAdapter(zstBytes: Uint8Array): Uint8Array {
   return new Uint8Array(Bun.zstdDecompressSync(zstBytes));
-}
-
-export function writeCompressedArchiveFileAdapter(archiveDir: string, filename: string, payloadJson: string): Uint8Array {
-  const compressed = compressBytesZstAdapter(new TextEncoder().encode(payloadJson));
-  writeFileAtomicAdapter(`${archiveDir}/${assertSafeRelativePath(filename)}`, compressed, { mode: 0o600 });
-  return compressed;
 }

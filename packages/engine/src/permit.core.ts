@@ -1,6 +1,7 @@
 import {
   AWAITING_APPROVAL_STATUS,
   type AuthenticatedPermit,
+  DIAGNOSTIC_CODE_PERMIT_INVALID,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
@@ -64,7 +65,7 @@ export function validateWebhookScopeCore(resolvedScope: string): string {
 }
 
 export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
-  if (!ctx.bearerToken) throw createCapcliError("E_PERMIT_INVALID", "missing permit token", "caller");
+  if (!ctx.bearerToken) throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, "missing permit token", "caller");
   const active = assertPermitRowActiveCore(row, "permit", nowMs);
   const parsedRights = parseRightsJsonCore(active.rights_json);
   return {
@@ -79,9 +80,10 @@ export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthCon
 }
 
 export function assertPermitRowActiveCore(row: PermitRow | null, label: string, nowMs: number): PermitRow {
-  if (row === null) throw createCapcliError("E_PERMIT_INVALID", `missing ${label}`, "caller");
+  if (row === null) throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, `missing ${label}`, "caller");
   if (row.revoked_at !== null) throw createCapcliError("E_PERMIT_REVOKED", `${label} revoked`, "caller");
-  if (row.expires_at !== null && row.expires_at <= nowMs) throw createCapcliError("E_PERMIT_INVALID", `${label} expired`, "caller");
+  if (row.expires_at !== null && row.expires_at <= nowMs)
+    throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, `${label} expired`, "caller");
   if (row.paused_until !== null && row.paused_until > nowMs) throw createCapcliError("E_THRASH_COOLDOWN", `${label} paused`, "caller");
   if (row.turn_budget <= 0) throw createCapcliError("E_BUDGET_EXHAUSTED", `${label} budget exhausted`, "caller");
   return row;
@@ -124,51 +126,60 @@ export function buildNewPermitRecordCore(
   };
 }
 
+const isApprovalGateMatch = (cell: CellRow, state: JcsObject, gateId: string): boolean =>
+  gateId === `${cell.cell_type}:${cell.partition_key}` || gateId === cell.partition_key || state["gate_id"] === gateId;
+
+interface ApprovalGateCandidate {
+  readonly target: string;
+  readonly payload: Record<string, JcsValue>;
+  readonly expectedEpoch: number;
+  readonly scopeKey: string;
+  readonly requireRight: string;
+}
+
+const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: string, note?: string): ApprovalGateCandidate | null => {
+  const entry = registry.cells[cell.cell_type];
+  if (entry === undefined) return null;
+  const msgHit = Object.entries(entry.messages).find(
+    ([name, spec]) =>
+      name === "approve" ||
+      (entry.transitions[name] ?? spec.transitions ?? []).some(([from, to]) => from === AWAITING_APPROVAL_STATUS && to === "approved"),
+  );
+  if (msgHit === undefined) return null;
+  const [msgName, msgSpec] = msgHit;
+  const partBy = entry.concurrency.mode === "partitioned" ? entry.concurrency.partition_by : null;
+  const candidates: Record<string, JcsValue> = {
+    gate_id: gateId,
+    ...(partBy !== null ? { [partBy]: cell.partition_key } : {}),
+    ...(note !== undefined ? { note } : {}),
+  };
+  const schema = msgSpec.schema;
+  const payload =
+    schema.kind === "object"
+      ? Object.fromEntries(Object.entries(candidates).filter(([k]) => Object.hasOwn(schema.properties, k)))
+      : candidates;
+  return {
+    target: `${cell.cell_type}:${cell.partition_key}.${msgName}`,
+    payload,
+    expectedEpoch: cell.state_epoch,
+    scopeKey: cell.scope_key,
+    requireRight: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
+  };
+};
+
 export function findMatchingApprovalGateCore(
   cells: readonly CellRow[],
   gateId: string,
   registry: RegistryJson | null,
   note?: string,
-): {
-  readonly target: string;
-  readonly payload: JcsObject;
-  readonly expectedEpoch: number;
-  readonly scopeKey: string;
-  readonly requireRight: string;
-} | null {
+): ApprovalGateCandidate | null {
   if (registry === null) return null;
   for (const cell of cells) {
     if (cell.deleted_at !== null || cell.status !== "active") continue;
     const state = parseJcs(cell.json_state);
-    if (!isJcsObject(state) || state["status"] !== AWAITING_APPROVAL_STATUS) continue;
-    if (gateId !== `${cell.cell_type}:${cell.partition_key}` && gateId !== cell.partition_key && state["gate_id"] !== gateId) continue;
-    const entry = registry.cells[cell.cell_type];
-    if (entry === undefined) continue;
-    const msgHit = Object.entries(entry.messages).find(
-      ([name, spec]) =>
-        name === "approve" ||
-        (entry.transitions[name] ?? spec.transitions ?? []).some(([from, to]) => from === AWAITING_APPROVAL_STATUS && to === "approved"),
-    );
-    if (msgHit === undefined) continue;
-    const [msgName, msgSpec] = msgHit;
-    const partBy = entry.concurrency.mode === "partitioned" ? entry.concurrency.partition_by : null;
-    const candidates: Record<string, JcsValue> = {
-      gate_id: gateId,
-      ...(partBy !== null ? { [partBy]: cell.partition_key } : {}),
-      ...(note !== undefined ? { note } : {}),
-    };
-    const schema = msgSpec.schema;
-    const payload =
-      schema.kind === "object"
-        ? Object.fromEntries(Object.entries(candidates).filter(([k]) => Object.hasOwn(schema.properties, k)))
-        : candidates;
-    return {
-      target: `${cell.cell_type}:${cell.partition_key}.${msgName}`,
-      payload,
-      expectedEpoch: cell.state_epoch,
-      scopeKey: cell.scope_key,
-      requireRight: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
-    };
+    if (!isJcsObject(state) || state["status"] !== AWAITING_APPROVAL_STATUS || !isApprovalGateMatch(cell, state, gateId)) continue;
+    const hit = buildGateCandidate(cell, registry, gateId, note);
+    if (hit !== null) return hit;
   }
   return null;
 }

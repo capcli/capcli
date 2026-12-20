@@ -45,6 +45,7 @@ export interface MessageUpcastStep<TPayload = JcsValue> {
   readonly fromVer: number;
   readonly schema: SchemaNodeCarrier;
   readonly upcast: UpcastStepFn;
+  readonly steps?: readonly { readonly fromVer: number; readonly upcast: UpcastStepFn }[] | undefined;
   readonly from: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TPayload) => MessageUpcastStep<TPayload>;
 }
 

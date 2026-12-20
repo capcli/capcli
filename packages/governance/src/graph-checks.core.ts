@@ -13,32 +13,27 @@ import { jcsStr } from "./contracts-dts.core";
 const SLICE_CELL_RE = /(?:^|\/)cells\/([^/]+)\.ts$/;
 const isCellEdge = (edge: string): boolean => !edge.startsWith("io.") && !edge.startsWith("topic.");
 
-export const schemaShape = (node: SchemaNode): JcsValue => {
-  switch (node.kind) {
-    case "primitive":
-      return ["p", node.primitive];
-    case "enum":
-      return ["e", [...node.values].sort((a, b) => cmpLex(String(a), String(b)))];
-    case "literal":
-      return ["l", node.value];
-    case "array":
-      return ["a", schemaShape(node.items)];
-    case "object":
-      return [
-        "o",
-        Object.entries(node.properties)
-          .sort(([a], [b]) => cmpLex(a, b))
-          .map(([k, v]) => [k, schemaShape(v)]),
-        [...node.required].sort(cmpLex),
-      ];
-    case "optional":
-      return ["?", schemaShape(node.inner)];
-    case "nullable":
-      return ["n", schemaShape(node.inner)];
-    case "io_reply":
-      return ["io", node.resource, node.op];
-  }
+const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) => JcsValue>> = {
+  primitive: (n) => (n.kind === "primitive" ? ["p", n.primitive] : null),
+  enum: (n) => (n.kind === "enum" ? ["e", [...n.values].sort((a, b) => cmpLex(String(a), String(b)))] : null),
+  literal: (n) => (n.kind === "literal" ? ["l", n.value] : null),
+  array: (n) => (n.kind === "array" ? ["a", schemaShape(n.items)] : null),
+  object: (n) =>
+    n.kind === "object"
+      ? [
+          "o",
+          Object.entries(n.properties)
+            .sort(([a], [b]) => cmpLex(a, b))
+            .map(([k, v]) => [k, schemaShape(v)]),
+          [...n.required].sort(cmpLex),
+        ]
+      : null,
+  optional: (n) => (n.kind === "optional" ? ["?", schemaShape(n.inner)] : null),
+  nullable: (n) => (n.kind === "nullable" ? ["n", schemaShape(n.inner)] : null),
+  io_reply: (n) => (n.kind === "io_reply" ? ["io", n.resource, n.op] : null),
 };
+
+export const schemaShape = (node: SchemaNode): JcsValue => SCHEMA_SHAPE_MAP[node.kind](node);
 
 export const checkRefReachabilityCore = (registry: RegistryJson): readonly Diagnostic[] => [
   ...Object.entries(registry.cells).flatMap(([cid, cell]) => [
@@ -58,21 +53,23 @@ export const checkRefReachabilityCore = (registry: RegistryJson): readonly Diagn
 
 export function detectNearDuplicateCellsCore(registry: RegistryJson): readonly Diagnostic[] {
   const seen = new Map<string, readonly [string, RegistryCellEntry]>();
-  return Object.entries(registry.cells)
+  const diags: Diagnostic[] = [];
+  const active = Object.entries(registry.cells)
     .filter(([, cell]) => !cell.retired && Object.keys(cell.messages).length > 0)
-    .sort(([a], [b]) => cmpLex(a, b))
-    .flatMap(([id, cell]) => {
-      const fp = jcsStr({
-        msgs: Object.keys(cell.messages).sort(cmpLex),
-        state: cell.state_schema === null ? null : schemaShape(cell.state_schema),
-      });
-      const prev = seen.get(fp);
-      if (prev !== undefined && prev[1].supersedes !== id && cell.supersedes !== prev[0]) {
-        return [createDiagnostic("E_VERIFY_SCENARIO", `cell ${id} duplicates ${prev[0]} without supersedes`, "cell")];
-      }
-      seen.set(fp, [id, cell]);
-      return [];
+    .sort(([a], [b]) => cmpLex(a, b));
+  for (const [id, cell] of active) {
+    const fp = jcsStr({
+      msgs: Object.keys(cell.messages).sort(cmpLex),
+      state: cell.state_schema === null ? null : schemaShape(cell.state_schema),
     });
+    const prev = seen.get(fp);
+    if (prev !== undefined && prev[1].supersedes !== id && cell.supersedes !== prev[0]) {
+      diags.push(createDiagnostic("E_VERIFY_SCENARIO", `cell ${id} duplicates ${prev[0]} without supersedes`, "cell"));
+      continue;
+    }
+    seen.set(fp, [id, cell]);
+  }
+  return diags;
 }
 
 export const checkSliceBoundaryCore = (filePaths: readonly string[], sliceCell?: string): readonly Diagnostic[] =>

@@ -1,14 +1,6 @@
 import { statSync } from "node:fs";
-import { resolve } from "node:path";
-import { type VaultRef, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
-import { readConfinedBytesAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter";
-import { nowMsAdapter } from "./runtime.adapter";
 
 const VAULT_TTL_MS = 30_000;
-const MAX_SECRET_BYTES = 65_536;
-
-const vaultRelPath = (ref: VaultRef): string => assertSafeRelativePath(ref.replace(/^vault:\/\//, ""));
-const vaultEnvKey = (rel: string): string => `CAPCLI_SECRET_${rel.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
 
 interface CachedSecret {
   readonly value: string;
@@ -22,55 +14,30 @@ export function clearVaultCacheAdapter(): void {
   CACHE.clear();
 }
 
-const readVaultFile = (stateDir: string, rel: string): string => {
-  const bytes = readConfinedBytesAdapter(resolve(stateDir, "private/vault"), rel, MAX_SECRET_BYTES);
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\r?\n$/, "");
-};
+export function deleteVaultCacheAdapter(cacheKey: string): void {
+  CACHE.delete(cacheKey);
+}
 
-const readSecretCached = (stateDir: string, ref: VaultRef, rel: string, nowMs: number): string => {
-  const cacheKey = `${stateDir}\0${ref}`;
+export function readVaultEnvAdapter(envKey: string): string | undefined {
+  const val = process.env[envKey];
+  return val !== undefined && val.length > 0 ? val : undefined;
+}
+
+export function readVaultCacheAdapter(
+  cacheKey: string,
+  filePath: string,
+  nowMs: number,
+): { readonly hit: true; readonly value: string } | { readonly hit: false; readonly mtimeMs: number } {
   const hit = CACHE.get(cacheKey);
-  if (hit !== undefined && nowMs - hit.cachedAtMs < VAULT_TTL_MS) return hit.value;
-  const file = resolve(stateDir, "private/vault", rel);
-  const mtimeMs = statSync(file).mtimeMs;
+  if (hit !== undefined && nowMs - hit.cachedAtMs < VAULT_TTL_MS) return { hit: true, value: hit.value };
+  const mtimeMs = statSync(filePath).mtimeMs;
   if (hit !== undefined && hit.mtimeMs === mtimeMs) {
     CACHE.set(cacheKey, { ...hit, cachedAtMs: nowMs });
-    return hit.value;
+    return { hit: true, value: hit.value };
   }
-  const value = readVaultFile(stateDir, rel);
+  return { hit: false, mtimeMs };
+}
+
+export function writeVaultCacheAdapter(cacheKey: string, value: string, mtimeMs: number, nowMs: number): void {
   CACHE.set(cacheKey, { value, mtimeMs, cachedAtMs: nowMs });
-  return value;
-};
-
-export function resolveVaultSecretsAdapter(
-  vaultRefs: readonly VaultRef[],
-  stateDir: string,
-  nowMs: number = nowMsAdapter(),
-): Readonly<Record<string, string>> {
-  const out: Record<string, string> = {};
-  for (const ref of vaultRefs) out[ref] = resolveSecret(stateDir, ref, nowMs);
-  return out;
-}
-
-const resolveSecret = (stateDir: string, ref: VaultRef, nowMs: number): string => {
-  const rel = vaultRelPath(ref);
-  const envVal = process.env[vaultEnvKey(rel)];
-  if (envVal !== undefined && envVal.length > 0) return envVal;
-  const value = readSecretCached(stateDir, ref, rel, nowMs);
-  if (value.length > 0) return value;
-  throw createCapcliError("E_MISSING_SECRET", `missing vault secret ${ref}`, "caller");
-};
-
-export function writeVaultSecretAdapter(stateDir: string, vaultRef: VaultRef, secretValue: string): void {
-  if (secretValue.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `empty secret for ${vaultRef}`, "caller");
-  const rel = vaultRelPath(vaultRef);
-  writeFileAtomicAdapter(resolve(stateDir, "private/vault", rel), new TextEncoder().encode(secretValue), { mode: 0o600 });
-  CACHE.delete(`${stateDir}\0${vaultRef}`);
-}
-
-export function reloadVaultCacheAdapter(vaultRefs: readonly VaultRef[], stateDir: string): number {
-  clearVaultCacheAdapter();
-  const nowMs = nowMsAdapter();
-  for (const ref of vaultRefs) resolveSecret(stateDir, ref, nowMs);
-  return vaultRefs.length;
 }

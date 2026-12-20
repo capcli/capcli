@@ -1,4 +1,4 @@
-import { createBackupSnapshot, nowMsAdapter, openEngineStore } from "@capcli/engine";
+import { createBackupSnapshot, nowMs, openEngineStore } from "@capcli/engine";
 import type {
   EngineStoreHandle,
   RegistryViewEntry,
@@ -32,15 +32,15 @@ function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Recor
 }
 
 function runResourcesStage(artifacts: ExtractedBundleArtifacts): VerifyStageResult {
-  const start = nowMsAdapter();
+  const start = nowMs();
   try {
     for (const res of Object.values(artifacts.resources)) validateResourceSpecCore(res);
-    return { stage: "resources", ok: true, duration_ms: nowMsAdapter() - start, diagnostics: [] };
+    return { stage: "resources", ok: true, duration_ms: nowMs() - start, diagnostics: [] };
   } catch (err) {
     return {
       stage: "resources",
       ok: false,
-      duration_ms: nowMsAdapter() - start,
+      duration_ms: nowMs() - start,
       diagnostics: [toStageDiagnosticCore(err instanceof Error ? err : String(err), "E_VERIFY_RESOURCE")],
     };
   }

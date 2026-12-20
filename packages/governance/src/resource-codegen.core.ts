@@ -1,34 +1,28 @@
 import { type OpenApiOpLock, assertEntityId, cmpLex } from "@capcli/protocol";
 import { assertResourceEntityIdCore } from "./openapi-parse.core";
 
-const renderSchemaDsl = (node: OpenApiOpLock["req"]): string => {
-  switch (node.kind) {
-    case "primitive":
-      return `s.${node.primitive}()`;
-    case "enum":
-      return `s.enum(${JSON.stringify(node.values)})`;
-    case "literal":
-      return `s.literal(${JSON.stringify(node.value)})`;
-    case "array":
-      return `s.array(${renderSchemaDsl(node.items)})`;
-    case "optional":
-      return `s.optional(${renderSchemaDsl(node.inner)})`;
-    case "nullable":
-      return `s.nullable(${renderSchemaDsl(node.inner)})`;
-    case "io_reply":
-      return `s.ioReply(${JSON.stringify(node.resource)}, ${JSON.stringify(node.op)})`;
-    case "object": {
-      const req = new Set(node.required);
-      const fields = Object.entries(node.properties)
-        .sort(([a], [b]) => cmpLex(a, b))
-        .map(
-          ([k, v]) =>
-            `${JSON.stringify(k)}: ${req.has(k) || v.kind === "optional" ? renderSchemaDsl(v) : `s.optional(${renderSchemaDsl(v)})`}`,
-        );
-      return `s.object({ ${fields.join(", ")} })`;
-    }
-  }
+const SCHEMA_DSL_MAP: Readonly<Record<OpenApiOpLock["req"]["kind"], (node: OpenApiOpLock["req"]) => string>> = {
+  primitive: (n) => (n.kind === "primitive" ? `s.${n.primitive}()` : ""),
+  enum: (n) => (n.kind === "enum" ? `s.enum(${JSON.stringify(n.values)})` : ""),
+  literal: (n) => (n.kind === "literal" ? `s.literal(${JSON.stringify(n.value)})` : ""),
+  array: (n) => (n.kind === "array" ? `s.array(${renderSchemaDsl(n.items)})` : ""),
+  optional: (n) => (n.kind === "optional" ? `s.optional(${renderSchemaDsl(n.inner)})` : ""),
+  nullable: (n) => (n.kind === "nullable" ? `s.nullable(${renderSchemaDsl(n.inner)})` : ""),
+  io_reply: (n) => (n.kind === "io_reply" ? `s.ioReply(${JSON.stringify(n.resource)}, ${JSON.stringify(n.op)})` : ""),
+  object: (n) => {
+    if (n.kind !== "object") return "";
+    const req = new Set(n.required);
+    const fields = Object.entries(n.properties)
+      .sort(([a], [b]) => cmpLex(a, b))
+      .map(
+        ([k, v]) =>
+          `${JSON.stringify(k)}: ${req.has(k) || v.kind === "optional" ? renderSchemaDsl(v) : `s.optional(${renderSchemaDsl(v)})`}`,
+      );
+    return `s.object({ ${fields.join(", ")} })`;
+  },
 };
+
+const renderSchemaDsl = (node: OpenApiOpLock["req"]): string => SCHEMA_DSL_MAP[node.kind](node);
 
 export function renderResourceModuleTsCore(resourceId: string, specSha256: string, ops: readonly OpenApiOpLock[]): string {
   assertResourceEntityIdCore(resourceId, "resource id");

@@ -1,10 +1,9 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { type EngineStoreHandle, FROZEN_LIMITS, createCapcliError } from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types";
-import type { SqlParams, SqlScalar } from "./sqlite-row.core";
-import { reqSqlNum, reqSqlStr } from "./sqlite-row.core";
+import type { DbSession, SqlParams, SqlScalar } from "./sqlite-row.types";
 
 interface DbPair {
   readonly rw: Database;
@@ -19,47 +18,51 @@ const getPair = (store: EngineStoreHandle): DbPair => {
   return pair;
 };
 
-export function withEngineDb<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "immediate", fn: (db: Database) => T): T {
+const toDbSession = (db: Database): DbSession => ({
+  run: (sql, params = []) => ({ changes: db.run(sql, [...params]).changes }),
+  exec: (sql) => db.exec(sql),
+  get: <T>(sql: string, params: readonly SqlParams[] = []): T | null => db.query<T, SqlParams[]>(sql).get(...params),
+  all: <T>(sql: string, params: readonly SqlParams[] = []): readonly T[] => db.query<T, SqlParams[]>(sql).all(...params),
+});
+
+export function withEngineDb<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "immediate", fn: (db: DbSession) => T): T {
   const pair = getPair(store);
-  if (mode === "ro") return fn(pair.ro);
-  if (mode === "rw") return fn(pair.rw);
-  return pair.rw.transaction(() => fn(pair.rw)).immediate();
+  if (mode === "ro") return fn(toDbSession(pair.ro));
+  if (mode === "rw") return fn(toDbSession(pair.rw));
+  return pair.rw.transaction(() => fn(toDbSession(pair.rw))).immediate();
 }
 
-export function inImmediateTxn<T>(store: EngineStoreHandle, fn: (db: Database) => T): T {
+export function inImmediateTxn<T>(store: EngineStoreHandle, fn: (db: DbSession) => T): T {
   return withEngineDb(store, "immediate", fn);
 }
 
-export function countRows(db: Database, sql: string, params: readonly SqlParams[]): number {
-  const row = db.query<{ cnt: number }, SqlParams[]>(sql).get(...params);
+export function countRows(db: DbSession, sql: string, params: readonly SqlParams[] = []): number {
+  const row = db.get<{ cnt: number }>(sql, params);
   if (row === null) throw createCapcliError("E_SCHEMA_DRIFT", `count query returned no row: ${sql}`, "engine");
   return row.cnt;
 }
 
-export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnapshot {
-  return withEngineDb(store, "rw", (db) => {
-    const journalMode = db.query<{ journal_mode: SqlScalar }, []>("PRAGMA journal_mode").get();
-    const synchronous = db.query<{ synchronous: SqlScalar }, []>("PRAGMA synchronous").get();
-    const userVersion = db.query<{ user_version: SqlScalar }, []>("PRAGMA user_version").get();
-    return {
-      journalMode: reqSqlStr(journalMode === null ? null : journalMode.journal_mode),
-      synchronous: reqSqlNum(synchronous === null ? null : synchronous.synchronous),
-      userVersion: reqSqlNum(userVersion === null ? null : userVersion.user_version),
-    };
-  });
-}
-
-export function bumpWriteSeq(db: Database): void {
+export function bumpWriteSeq(db: DbSession): void {
   db.run("UPDATE runtime_meta SET write_seq = write_seq + 1 WHERE id = 1");
 }
 
-export function activeRegistryJson(db: Database): string | null {
-  const row = db
-    .query<{ registry_json: string | null }, []>(
-      "SELECT b.registry_json FROM runtime_meta m LEFT JOIN applied_bundles b ON b.bundle_sha256 = m.active_bundle_sha WHERE m.id = 1",
-    )
-    .get();
+export function activeRegistryJson(db: DbSession): string | null {
+  const row = db.get<{ registry_json: string | null }>(
+    "SELECT b.registry_json FROM runtime_meta m LEFT JOIN applied_bundles b ON b.bundle_sha256 = m.active_bundle_sha WHERE m.id = 1",
+  );
   return row === null ? null : row.registry_json;
+}
+
+export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnapshot {
+  return withEngineDb(store, "rw", (db) => {
+    const jm = db.get<{ journal_mode: SqlScalar }>("PRAGMA journal_mode")?.journal_mode ?? null;
+    const sync = db.get<{ synchronous: SqlScalar }>("PRAGMA synchronous")?.synchronous ?? null;
+    const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version ?? null;
+    if (typeof jm !== "string" || typeof sync !== "number" || typeof ver !== "number") {
+      throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite boot pragmas", "engine");
+    }
+    return { journalMode: jm, synchronous: sync, userVersion: ver };
+  });
 }
 
 export function openEngineDbAdapter(dbPath: string): EngineStoreHandle {
@@ -82,4 +85,46 @@ export function openEngineDbAdapter(dbPath: string): EngineStoreHandle {
   };
   POOLS.set(handle, { rw, ro });
   return handle;
+}
+
+export function vacuumIntoFileAdapter(store: EngineStoreHandle, destDir: string, filePath: string): void {
+  mkdirSync(destDir, { recursive: true, mode: 0o700 });
+  withEngineDb(store, "rw", (db) => db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`));
+}
+
+export function stageVerifiedSnapshotCopyAdapter(snapshotPath: string, tmpPath: string): void {
+  if (!existsSync(snapshotPath)) throw createCapcliError("E_CONTRACT_VIOLATION", `snapshot not found ${snapshotPath}`, "caller");
+  const check = new Database(snapshotPath, { readonly: true });
+  try {
+    const row = check.query<{ integrity_check: string }, []>("PRAGMA integrity_check").get();
+    if (row === null || row.integrity_check !== "ok")
+      throw createCapcliError("E_SCHEMA_DRIFT", "snapshot failed integrity_check", "caller");
+  } finally {
+    check.close();
+  }
+  copyFileSync(snapshotPath, tmpPath);
+}
+
+export function renameSnapshotFileAdapter(tmpPath: string, dbPath: string): void {
+  renameSync(tmpPath, dbPath);
+}
+
+export function checkpointSqliteTruncateAdapter(dbPath: string): void {
+  const db = new Database(dbPath);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000; PRAGMA wal_checkpoint(TRUNCATE);");
+  } finally {
+    db.close();
+  }
+}
+
+export function readDbInstanceIdAdapter(dbPath: string): string {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const row = db.query<{ instance_id: string }, []>("SELECT instance_id FROM runtime_meta WHERE id = 1").get();
+    if (row === null) throw createCapcliError("E_SCHEMA_DRIFT", "missing runtime_meta", "engine");
+    return row.instance_id;
+  } finally {
+    db.close();
+  }
 }

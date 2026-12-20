@@ -1,4 +1,4 @@
-import { hmacSha256HexAdapter, sha256HexAdapter } from "@capcli/engine";
+import { hmacSha256Hex, sha256Hex } from "@capcli/engine";
 import {
   type DiagnosticCode,
   type RegistryViewEntry,
@@ -85,9 +85,9 @@ export function buildSyncCryptoProvider(config: SurfaceSyncDbConfig): CryptoProv
   const masterKey = readEnvVarAdapter("CAPCLI_MASTER_KEY");
   const key =
     masterKey !== undefined && masterKey.length > 0
-      ? sha256HexAdapter(buildMasterHmacInputCore(masterKey))
+      ? sha256Hex(buildMasterHmacInputCore(masterKey))
       : loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
-  return { hmac: (value: string, fieldPath?: string): string => hmacSha256HexAdapter(key, buildHmacMessageCore(value, fieldPath)) };
+  return { hmac: (value: string, fieldPath?: string): string => hmacSha256Hex(key, buildHmacMessageCore(value, fieldPath)) };
 }
 
 function buildSyncScopeMeta(

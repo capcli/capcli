@@ -48,6 +48,18 @@ const serverVarCandidates = (vars: JcsObject, name: string): readonly string[] =
   return candidates;
 };
 
+const expandServerCombos = (vars: JcsObject): readonly Readonly<Record<string, string>>[] => {
+  let combos: readonly Readonly<Record<string, string>>[] = [{}];
+  for (const name of Object.keys(vars).sort(cmpLex)) {
+    const candidates = serverVarCandidates(vars, name);
+    const expanded: Record<string, string>[] = [];
+    for (const combo of combos) for (const candidate of candidates) expanded.push({ ...combo, [name]: candidate });
+    if (expanded.length > MAX_SERVER_COMBOS) fail(`OpenAPI server variables exceed ${MAX_SERVER_COMBOS} bounded combinations`);
+    combos = expanded;
+  }
+  return combos;
+};
+
 export function assertOpenApiServersSafeCore(rawJson: string): void {
   const doc = parseJcs(rawJson);
   if (!isJcsObject(doc)) fail("OpenAPI document must be JSON object");
@@ -56,20 +68,10 @@ export function assertOpenApiServersSafeCore(rawJson: string): void {
   if (!Array.isArray(servers)) fail("OpenAPI servers must be array");
   for (const srv of servers) {
     if (!isJcsObject(srv) || typeof srv["url"] !== "string") fail("OpenAPI server entry missing url");
-    const rawUrl = srv["url"];
     const vars = isJcsObject(srv["variables"]) ? srv["variables"] : {};
-    const varNames = Object.keys(vars).sort(cmpLex);
-    let combos: readonly Readonly<Record<string, string>>[] = [{}];
-    for (const name of varNames) {
-      const candidates = serverVarCandidates(vars, name);
-      const expanded: Record<string, string>[] = [];
-      for (const combo of combos) for (const candidate of candidates) expanded.push({ ...combo, [name]: candidate });
-      if (expanded.length > MAX_SERVER_COMBOS) fail(`OpenAPI server variables exceed ${MAX_SERVER_COMBOS} bounded combinations`);
-      combos = expanded;
-    }
-    for (const combo of combos) {
+    for (const combo of expandServerCombos(vars)) {
       assertOpenApiSsrfSafeCore(
-        rawUrl.replace(/\{([^}]+)\}/g, (_m, k: string) => {
+        srv["url"].replace(/\{([^}]+)\}/g, (_m, k: string) => {
           const val = combo[k];
           if (val === undefined && !hasOwn(vars, k)) fail(`OpenAPI server URL references unknown variable {${k}}`);
           return val ?? "";
@@ -102,21 +104,33 @@ const resolveRef = (
   return resolveRef(root, cur, new Set([...seen, ref]));
 };
 
+const toEnumNode = (rawEnum: readonly JcsValue[]): SchemaNode => {
+  const values = rawEnum.filter(
+    (v): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean",
+  );
+  const [first, ...rest] = values;
+  if (first === undefined) fail("OpenAPI enum has no primitive values");
+  return { kind: "enum", values: [first, ...rest], meta: {} };
+};
+
+const toObjectNode = (root: JcsObject, obj: JcsObject, refSeen: ReadonlySet<string>): SchemaNode => {
+  const propsRaw = isJcsObject(obj["properties"]) ? obj["properties"] : {};
+  const required = Array.isArray(obj["required"]) ? obj["required"].filter((r): r is string => typeof r === "string") : [];
+  const properties = Object.fromEntries(
+    Object.entries(propsRaw)
+      .sort(([a], [b]) => cmpLex(a, b))
+      .map(([k, v]) => [k, toSchemaNode(root, v, refSeen)]),
+  );
+  return { kind: "object", properties, required, additionalProperties: false, meta: {} };
+};
+
 const toSchemaNode = (root: JcsObject, raw: JcsValue, seen: ReadonlySet<string> = new Set()): SchemaNode => {
   const { obj, seen: refSeen } = resolveRef(root, raw, seen);
   const wrapNullable = (node: SchemaNode): SchemaNode => (obj["nullable"] === true ? { kind: "nullable", inner: node, meta: {} } : node);
   for (const combinator of ["oneOf", "anyOf", "allOf", "not"]) {
     if (hasOwn(obj, combinator)) fail(`OpenAPI ${combinator} schemas are not supported; use concrete types`);
   }
-  if (Array.isArray(obj["enum"])) {
-    const values = obj["enum"].filter(
-      (v): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean",
-    );
-    if (values.length === 0) fail("OpenAPI enum has no primitive values");
-    const [first, ...rest] = values;
-    if (first === undefined) fail("OpenAPI enum has no primitive values");
-    return wrapNullable({ kind: "enum", values: [first, ...rest], meta: {} });
-  }
+  if (Array.isArray(obj["enum"])) return wrapNullable(toEnumNode(obj["enum"]));
   const t = obj["type"];
   if (t === "string" || t === "boolean" || t === "number") return wrapNullable({ kind: "primitive", primitive: t, meta: {} });
   if (t === "integer") return wrapNullable({ kind: "primitive", primitive: "int", meta: {} });
@@ -126,14 +140,7 @@ const toSchemaNode = (root: JcsObject, raw: JcsValue, seen: ReadonlySet<string> 
   }
   if (t === "object" || isJcsObject(obj["properties"])) {
     if (t !== "object" && t !== undefined) fail(`unsupported OpenAPI schema type ${String(t)}`);
-    const propsRaw = isJcsObject(obj["properties"]) ? obj["properties"] : {};
-    const required = Array.isArray(obj["required"]) ? obj["required"].filter((r): r is string => typeof r === "string") : [];
-    const properties = Object.fromEntries(
-      Object.entries(propsRaw)
-        .sort(([a], [b]) => cmpLex(a, b))
-        .map(([k, v]) => [k, toSchemaNode(root, v, refSeen)]),
-    );
-    return wrapNullable({ kind: "object", properties, required, additionalProperties: false, meta: {} });
+    return wrapNullable(toObjectNode(root, obj, refSeen));
   }
   fail("OpenAPI schema is untyped (no type/enum/properties); refusing to collapse to empty object");
 };
@@ -160,6 +167,28 @@ const mergeParams = (root: JcsObject, req: SchemaNode, rawParams: JcsValue | und
   return { kind: "object", properties: props, required: [...required].sort(cmpLex), additionalProperties: false, meta: req.meta };
 };
 
+const collectOpsForPath = (root: JcsObject, path: string, item: JcsObject, found: Map<string, OpenApiOpLock>): void => {
+  for (const method of HTTP_METHODS) {
+    const opRaw = item[method.toLowerCase()];
+    if (!isJcsObject(opRaw) || typeof opRaw["operationId"] !== "string") continue;
+    const opId = opRaw["operationId"];
+    if (found.has(opId)) fail(`duplicate OpenAPI operationId ${opId}`);
+    const resMap = isJcsObject(opRaw["responses"]) ? opRaw["responses"] : {};
+    const okRes = resMap["200"] ?? resMap["201"] ?? resMap["202"] ?? resMap["default"];
+    const params = [
+      ...(Array.isArray(item["parameters"]) ? item["parameters"] : []),
+      ...(Array.isArray(opRaw["parameters"]) ? opRaw["parameters"] : []),
+    ];
+    found.set(opId, {
+      op_id: opId,
+      method,
+      path,
+      req: mergeParams(root, pickJsonSchema(root, opRaw["requestBody"]), params),
+      res: pickJsonSchema(root, okRes),
+    });
+  }
+};
+
 export function parseOpenApiJsonCore(rawJson: string, selectedOps: readonly string[], specSha256: string): readonly OpenApiOpLock[] {
   assertSha256Hex(specSha256, "caller");
   if (selectedOps.length === 0 || selectedOps.length > FROZEN_LIMITS.MAX_OPENAPI_OPS) {
@@ -168,28 +197,7 @@ export function parseOpenApiJsonCore(rawJson: string, selectedOps: readonly stri
   const root = parseJcs(rawJson);
   if (!isJcsObject(root) || !isJcsObject(root["paths"])) fail("OpenAPI document missing paths object");
   const found = new Map<string, OpenApiOpLock>();
-  for (const [path, item] of Object.entries(root["paths"])) {
-    if (!isJcsObject(item)) continue;
-    for (const method of HTTP_METHODS) {
-      const opRaw = item[method.toLowerCase()];
-      if (!isJcsObject(opRaw) || typeof opRaw["operationId"] !== "string") continue;
-      const opId = opRaw["operationId"];
-      if (found.has(opId)) fail(`duplicate OpenAPI operationId ${opId}`);
-      const resMap = isJcsObject(opRaw["responses"]) ? opRaw["responses"] : {};
-      const okRes = resMap["200"] ?? resMap["201"] ?? resMap["202"] ?? resMap["default"];
-      const params = [
-        ...(Array.isArray(item["parameters"]) ? item["parameters"] : []),
-        ...(Array.isArray(opRaw["parameters"]) ? opRaw["parameters"] : []),
-      ];
-      found.set(opId, {
-        op_id: opId,
-        method,
-        path,
-        req: mergeParams(root, pickJsonSchema(root, opRaw["requestBody"]), params),
-        res: pickJsonSchema(root, okRes),
-      });
-    }
-  }
+  for (const [path, item] of Object.entries(root["paths"])) if (isJcsObject(item)) collectOpsForPath(root, path, item, found);
   return [...new Set(selectedOps)].sort(cmpLex).map((opId) => {
     const op = found.get(opId);
     if (op === undefined) fail(`OpenAPI operationId ${opId} not found`);

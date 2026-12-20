@@ -151,8 +151,6 @@ export function assertInspectFlagApplicabilityCore(
   if (sync !== undefined) assertSyncFlagsAllowedCore("inspect", { turns: Boolean(opts.turns) }, sync, kind);
 }
 
-export { pickJsonFieldCore } from "./jcs-payload.core";
-
 function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {
   if (tokens > tokenCeil)
     throw createCapcliError(

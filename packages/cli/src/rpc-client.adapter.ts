@@ -1,8 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { readCappedStreamAdapter } from "@capcli/engine";
+import { readCappedStream } from "@capcli/engine";
 import { FROZEN_LIMITS, assertSafeRelativePath, createCapcliError, extractErrCode } from "@capcli/protocol";
-import { writeAtomicBytesAdapter } from "./stdio.adapter";
 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
 const escapesBase = (base: string, target: string, allowEqual: boolean): boolean => {
@@ -39,7 +38,12 @@ export async function probeUnixSocketAdapter(socketPath: string): Promise<boolea
   }
 }
 
-export function writeConfinedClientFileAdapter(rawPath: string, bytes: Uint8Array, baseDir: string = process.cwd()): void {
+export function writeConfinedClientFileAdapter(
+  rawPath: string,
+  bytes: Uint8Array,
+  baseDir: string,
+  writeFile: (filePath: string, data: Uint8Array) => void,
+): void {
   const clean = assertSafeRelativePath(rawPath);
   const realBase = realpathSync(baseDir);
   const target = resolve(realBase, clean);
@@ -65,7 +69,7 @@ export function writeConfinedClientFileAdapter(rawPath: string, bytes: Uint8Arra
       probe = parent;
     }
   }
-  writeAtomicBytesAdapter(target, bytes);
+  writeFile(target, bytes);
 }
 
 async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string> {
@@ -82,7 +86,7 @@ async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string
     throw createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB");
   }
   if (res.body === null) return (await res.text()).trim();
-  return new TextDecoder().decode(await readCappedStreamAdapter(res.body, FROZEN_LIMITS.MAX_RPC_BYTES, "rpc response")).trim();
+  return new TextDecoder().decode(await readCappedStream(res.body, FROZEN_LIMITS.MAX_RPC_BYTES, "rpc response")).trim();
 }
 
 export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Promise<string> {

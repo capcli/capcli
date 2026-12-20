@@ -1,0 +1,37 @@
+import * as dyffrOptionsCore from "./dyffr-options.core";
+import * as errorMapCore from "./error-map.core";
+import * as fsAdapter from "./fs.adapter";
+import * as jcsPayloadCore from "./jcs-payload.core";
+import * as rpcCodecCore from "./rpc-codec.core";
+import * as skillCore from "./skill.core";
+import * as surfacePolicyCore from "./surface-policy.core";
+import * as syncOptionsCore from "./sync-options.core";
+
+export const assertTokenCage: typeof surfacePolicyCore.assertTokenCageCore = surfacePolicyCore.assertTokenCageCore;
+export const buildTransportCommands: typeof surfacePolicyCore.buildTransportCommandsCore = surfacePolicyCore.buildTransportCommandsCore;
+export const isAgentHarnessEnv: typeof surfacePolicyCore.isAgentHarnessEnvCore = surfacePolicyCore.isAgentHarnessEnvCore;
+export const resolveEffectiveTty: typeof surfacePolicyCore.resolveEffectiveTtyCore = surfacePolicyCore.resolveEffectiveTtyCore;
+export const resolveSessionId: typeof surfacePolicyCore.resolveSessionIdCore = surfacePolicyCore.resolveSessionIdCore;
+export const buildParsedCommandFromTransport: typeof dyffrOptionsCore.buildParsedCommandFromTransportCore =
+  dyffrOptionsCore.buildParsedCommandFromTransportCore;
+export const pickJsonField: typeof jcsPayloadCore.pickJsonFieldCore = jcsPayloadCore.pickJsonFieldCore;
+export const assertJcsObject: typeof syncOptionsCore.assertJcsObjectCore = syncOptionsCore.assertJcsObjectCore;
+export const buildSyncDbConfig: typeof syncOptionsCore.buildSyncDbConfigCore = syncOptionsCore.buildSyncDbConfigCore;
+export const decodeTransportInput: typeof syncOptionsCore.decodeTransportInputCore = syncOptionsCore.decodeTransportInputCore;
+export const enforceHeadlessBudget: typeof syncOptionsCore.enforceHeadlessBudgetCore = syncOptionsCore.enforceHeadlessBudgetCore;
+export const hasRequestedOutFile: typeof syncOptionsCore.hasRequestedOutFileCore = syncOptionsCore.hasRequestedOutFileCore;
+export const resolveStateDir: typeof syncOptionsCore.resolveStateDirCore = syncOptionsCore.resolveStateDirCore;
+export const buildWireTransportEnvelope: typeof rpcCodecCore.buildWireTransportEnvelopeCore = rpcCodecCore.buildWireTransportEnvelopeCore;
+export const decodeTransportResult: typeof rpcCodecCore.decodeTransportResultCore = rpcCodecCore.decodeTransportResultCore;
+export const mapTransportFailure: typeof errorMapCore.mapTransportFailureCore = errorMapCore.mapTransportFailureCore;
+export const renderSkillMd: typeof skillCore.renderSkillMdCore = skillCore.renderSkillMdCore;
+export const decodeBase64Surface: typeof fsAdapter.decodeBase64 = fsAdapter.decodeBase64;
+export const encodeBase64BytesSurface: typeof fsAdapter.encodeBase64Bytes = fsAdapter.encodeBase64Bytes;
+export const fileExistsSurface: typeof fsAdapter.fileExistsAdapter = fsAdapter.fileExistsAdapter;
+export const materializeEmbeddedSdk: typeof fsAdapter.materializeEmbeddedSdkAdapter = fsAdapter.materializeEmbeddedSdkAdapter;
+export const materializeWorktreeSdkSurface: typeof fsAdapter.materializeWorktreeSdk = fsAdapter.materializeWorktreeSdk;
+export const readFileBytesSurface: typeof fsAdapter.readFileBytesAdapter = fsAdapter.readFileBytesAdapter;
+export const readOptionalTextFile: typeof fsAdapter.readOptionalTextFileAdapter = fsAdapter.readOptionalTextFileAdapter;
+export const readWorktreeBlobSafe: typeof fsAdapter.readWorktreeBlobSafeAdapter = fsAdapter.readWorktreeBlobSafeAdapter;
+export const writeTextFile: typeof fsAdapter.writeTextFileAdapter = fsAdapter.writeTextFileAdapter;
+export { newTraceId, readEnvMap, readEnvVar, readHostUid, registerShutdownHook, resolveWorkspaceMirror } from "./runtime.wire";

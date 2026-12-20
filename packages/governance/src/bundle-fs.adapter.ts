@@ -1,13 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
-import {
-  newUuidAdapter,
-  parseRegistryJsonCore,
-  readFileBytesAdapter,
-  readOptionalFileTextAdapter,
-  walkSafeDirAdapter,
-  writeFileAtomicAdapter,
-} from "@capcli/engine";
+import { newUuid, parseRegistryJson, readFileBytes, readOptionalFileText, walkSafeDir, writeFileAtomic } from "@capcli/engine";
 import {
   ARCHIVE_LIMITS,
   type RegistryJson,
@@ -23,14 +16,14 @@ import {
 
 const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean => {
   try {
-    const regText = readOptionalFileTextAdapter(join(dir, "registry.json"));
-    const dtsText = readOptionalFileTextAdapter(join(dir, "contracts.d.ts"));
+    const regText = readOptionalFileText(join(dir, "registry.json"));
+    const dtsText = readOptionalFileText(join(dir, "contracts.d.ts"));
     if (regText === null || dtsText === null) return false;
-    const reg = parseRegistryJsonCore(regText);
+    const reg = parseRegistryJson(regText);
     if (reg.bundle_sha256 !== staged.bundle_sha256) return false;
     if (dtsText !== staged.contracts_dts) return false;
     for (const [rel, bytes] of Object.entries(staged.cell_js_files)) {
-      const existing = readFileBytesAdapter(join(dir, rel), bytes.byteLength + 1);
+      const existing = readFileBytes(join(dir, rel), bytes.byteLength + 1);
       if (existing.byteLength !== bytes.byteLength) return false;
       for (let i = 0; i < bytes.byteLength; i += 1) if (existing[i] !== bytes[i]) return false;
     }
@@ -48,17 +41,17 @@ export function materializeBundleDirAdapter(bundlesDir: string, staged: StagedBu
     throw createCapcliError("E_SCHEMA_DRIFT", `existing bundle dir ${staged.bundle_sha256} contents mismatch staged artifact`, "engine");
   }
   mkdirSync(bundlesDir, { recursive: true });
-  const tmpDir = join(bundlesDir, `.${staged.bundle_sha256}.tmp-${newUuidAdapter()}`);
+  const tmpDir = join(bundlesDir, `.${staged.bundle_sha256}.tmp-${newUuid()}`);
   mkdirSync(tmpDir, { recursive: true });
   try {
     const enc = new TextEncoder();
-    writeFileAtomicAdapter(join(tmpDir, "registry.json"), enc.encode(canonicalizeJcs(staged.registry)));
-    writeFileAtomicAdapter(join(tmpDir, "contracts.d.ts"), enc.encode(staged.contracts_dts));
-    writeFileAtomicAdapter(join(tmpDir, "vault_refs.json"), enc.encode(canonicalizeJcs(staged.vault_refs)));
+    writeFileAtomic(join(tmpDir, "registry.json"), enc.encode(canonicalizeJcs(staged.registry)));
+    writeFileAtomic(join(tmpDir, "contracts.d.ts"), enc.encode(staged.contracts_dts));
+    writeFileAtomic(join(tmpDir, "vault_refs.json"), enc.encode(canonicalizeJcs(staged.vault_refs)));
     for (const [rel, bytes] of Object.entries(staged.cell_js_files)) {
       const dest = join(tmpDir, rel);
       mkdirSync(dirname(dest), { recursive: true });
-      writeFileAtomicAdapter(dest, bytes);
+      writeFileAtomic(dest, bytes);
     }
     try {
       renameSync(tmpDir, finalDir);
@@ -75,20 +68,20 @@ export function materializeBundleDirAdapter(bundlesDir: string, staged: StagedBu
 export function readStagedBundleDirAdapter(bundlesDir: string, bundleSha: string): StagedBundleArtifact {
   assertBundleSha64(bundleSha, "caller");
   const dir = join(bundlesDir, bundleSha);
-  const regText = readOptionalFileTextAdapter(join(dir, "registry.json"));
-  const contractsDts = readOptionalFileTextAdapter(join(dir, "contracts.d.ts"));
+  const regText = readOptionalFileText(join(dir, "registry.json"));
+  const contractsDts = readOptionalFileText(join(dir, "contracts.d.ts"));
   if (!existsSync(dir) || regText === null || contractsDts === null) {
     throw createCapcliError("E_NEEDS_INPUT", `staged bundle ${bundleSha} incomplete or missing`, "caller");
   }
-  const registry: RegistryJson = parseRegistryJsonCore(regText);
+  const registry: RegistryJson = parseRegistryJson(regText);
   if (registry.bundle_sha256 !== bundleSha) throw createCapcliError("E_SCHEMA_DRIFT", `bundle sha mismatch for ${bundleSha}`, "engine");
-  const refsText = readOptionalFileTextAdapter(join(dir, "vault_refs.json"));
+  const refsText = readOptionalFileText(join(dir, "vault_refs.json"));
   const rawRefs = refsText !== null ? parseJcs(refsText) : [];
   const vaultRefs: VaultRef[] = Array.isArray(rawRefs)
     ? rawRefs.flatMap((x): VaultRef[] => (typeof x === "string" && isVaultRef(x) ? [x] : []))
     : [];
   const files: Record<string, Uint8Array> = {};
-  for (const entry of walkSafeDirAdapter(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+  for (const entry of walkSafeDir(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
     if ((entry.path.startsWith("cells/") && entry.path.endsWith(".js")) || (entry.path.startsWith("views/") && entry.path.endsWith(".sql")))
       files[entry.path] = entry.bytes;
   }
@@ -103,7 +96,7 @@ export function readStagedBundleDirAdapter(bundlesDir: string, bundleSha: string
 }
 
 export const writeContractsDtsAdapter = (destFile: string, contractsDts: string): void =>
-  writeFileAtomicAdapter(destFile, new TextEncoder().encode(contractsDts), { mode: 0o600 });
+  writeFileAtomic(destFile, new TextEncoder().encode(contractsDts), { mode: 0o600 });
 
 export const promotePublicSdkContractsAdapter = (bundlesDir: string, contractsDts: string): void =>
   writeContractsDtsAdapter(join(dirname(bundlesDir), "sdk", "contracts.d.ts"), contractsDts);

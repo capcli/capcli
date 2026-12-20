@@ -13,7 +13,8 @@ import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr
 import { decodeTransportArchive } from "./archive.wire";
 import { mapTransportFailureCore, toRpcErrorLine } from "./error-map.core";
 import { encodeTransportResultCore } from "./rpc-codec.core";
-import { startRpcHttpServerAdapter, startRpcSocketServerAdapter } from "./rpc-server.adapter";
+import { startRpcHttpServerAdapter } from "./rpc-http.adapter";
+import { startRpcSocketServerAdapter } from "./rpc-socket.adapter";
 import { newTraceIdAdapter } from "./runtime.adapter";
 import type { CaughtFailure } from "./surface.types";
 import type { RpcServerHandle } from "./surface.types";

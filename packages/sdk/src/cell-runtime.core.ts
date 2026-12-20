@@ -31,6 +31,12 @@ import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./schema.core.
 
 export type HandlerFnT = (input: never) => object | JcsValue | undefined;
 
+export interface TurnRuntimeSink {
+  readonly nextSeq: () => number;
+  readonly log: (message: string) => void;
+  readonly readLogs: () => readonly string[];
+}
+
 const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
 
 export const reqObj = (v: JcsValue | undefined, label: string): JcsObject => (isPlainObject(v) ? v : fail(`${label} must be plain object`));
@@ -84,12 +90,16 @@ export const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
 };
 
 export const buildHandle =
-  (manifest: CellManifest, dispatchMap: ReadonlyMap<string, HandlerFnT>, sha256: (data: string) => string) =>
+  (
+    manifest: CellManifest,
+    dispatchMap: ReadonlyMap<string, HandlerFnT>,
+    sha256: (data: string) => string,
+    createSink: () => TurnRuntimeSink,
+  ) =>
   (input: TurnInputEnvelope): TurnOutputEnvelope => {
     const fn = dispatchMap.get(input.message);
     if (fn === undefined) return fail(`unknown message ${input.message} on ${manifest.id}`);
-    const logs: string[] = [];
-    let seq = 0;
+    const sink = createSink();
     const routeSelf = (target: string): string => {
       if (manifest.concurrency.mode !== "partitioned" || input.ctx.partition_key.length === 0) return target;
       const parsed = parseSignalTarget(target);
@@ -126,10 +136,8 @@ export const buildHandle =
       corrId: input.ctx.corr_id,
       epoch: input.ctx.epoch,
       partitionKey: input.ctx.partition_key,
-      uuid: () => deriveTurnUuidCore(input.ctx.permit_id, input.ctx.signal_id, seq++, sha256),
-      log: (message: string) => {
-        logs.push(String(message));
-      },
+      uuid: () => deriveTurnUuidCore(input.ctx.permit_id, input.ctx.signal_id, sink.nextSeq(), sha256),
+      log: (message: string) => sink.log(String(message)),
       self: <TMsg extends string>(msg: TMsg): `${string}.${TMsg}` => `${manifest.id}.${msg}`,
       mutate: (nextState: JcsValue | object) =>
         manifest.concurrency.mode === "stateless"
@@ -192,7 +200,7 @@ export const buildHandle =
     const effects = flattenEffects(
       Reflect.apply(fn, undefined, [Object.freeze({ state: input.state, payload: input.payload, views, ctx })]),
     );
-    return Object.freeze({ effects, logs: Object.freeze(logs) });
+    return Object.freeze({ effects, logs: sink.readLogs() });
   };
 
 export function executeWorkerTurnCore(cellModule: BuiltCellModule, input: JcsValue): TurnOutputEnvelope {

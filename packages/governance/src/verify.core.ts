@@ -16,14 +16,11 @@ import {
   hasOwn,
 } from "@capcli/protocol";
 
-const effectTarget = (eff: Effect): string | undefined =>
-  eff.kind === "Send"
-    ? eff.target
-    : eff.kind === "Io"
-      ? `${eff.resource_id}.${eff.op}`
-      : eff.kind === "Cancel"
-        ? eff.match_value
-        : undefined;
+const effectTarget = (eff: Effect): string | undefined => {
+  if (eff.kind === "Send") return eff.target;
+  if (eff.kind === "Io") return `${eff.resource_id}.${eff.op}`;
+  return eff.kind === "Cancel" ? eff.match_value : undefined;
+};
 
 export function toStageDiagnosticCore(err: Error | string, fallbackCode: DiagnosticCode): Diagnostic {
   return err instanceof CapcliDomainError ? err.diagnostic : createDiagnostic(fallbackCode, String(err), "cell");

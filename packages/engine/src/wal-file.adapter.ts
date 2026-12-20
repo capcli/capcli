@@ -1,6 +1,5 @@
-import { appendFileSync, closeSync, existsSync, constants as fsConstants, openSync, readSync, statSync } from "node:fs";
+import { constants, appendFileSync, closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { createCapcliError } from "@capcli/protocol";
-import { unlinkFileAdapter } from "./fs-safe.adapter";
 
 export function readWalDeltaAdapter(dbPath: string, offsetBytes: number): Uint8Array {
   const walPath = `${dbPath}-wal`;
@@ -10,7 +9,7 @@ export function readWalDeltaAdapter(dbPath: string, offsetBytes: number): Uint8A
   if (size === offsetBytes) return new Uint8Array();
   const len = size - offsetBytes;
   const buf = new Uint8Array(len);
-  const fd = openSync(walPath, fsConstants.O_RDONLY);
+  const fd = openSync(walPath, constants.O_RDONLY);
   try {
     let read = 0;
     while (read < len) {
@@ -27,10 +26,4 @@ export function readWalDeltaAdapter(dbPath: string, offsetBytes: number): Uint8A
 export function applyWalChunkAdapter(dbPath: string, chunkBytes: Uint8Array): void {
   if (chunkBytes.byteLength === 0) return;
   appendFileSync(`${dbPath}-wal`, chunkBytes, { mode: 0o600 });
-}
-
-export function unlinkStaleWalSidecarsAdapter(dbPath: string): void {
-  for (const suffix of ["-wal", "-shm"]) {
-    unlinkFileAdapter(`${dbPath}${suffix}`);
-  }
 }

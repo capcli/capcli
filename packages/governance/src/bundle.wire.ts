@@ -1,8 +1,9 @@
 import { join } from "node:path";
-import { sha256BytesAdapter, sha256HexAdapter } from "@capcli/engine";
+import { sha256Bytes, sha256Hex } from "@capcli/engine";
 import {
   CapcliDomainError,
   EXIT_CODES,
+  type JcsValue,
   type RegistryCellEntry,
   type RegistryViewEntry,
   type ResourceSpec,
@@ -12,6 +13,7 @@ import {
   cmpLex,
   createCapcliError,
   createDiagnostic,
+  isPlainObject,
   normalizeArchiveEntriesCore,
 } from "@capcli/protocol";
 import { materializeBundleDirAdapter, readStagedBundleDirAdapter } from "./bundle-fs.adapter";
@@ -21,7 +23,23 @@ import { assembleStagedBundleCore, emitContractsDtsCore } from "./contracts-dts.
 import { checkSliceBoundaryCore } from "./graph-checks.core";
 import { toRegistryCell } from "./registry-mapper.core";
 import { stageSourceArchiveAdapter } from "./staging.adapter";
-import type { ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types";
+import type { CellModuleDescriptor, ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types";
+
+interface LoadedCellDescriptor extends CellModuleDescriptor {
+  readonly filePath: string;
+}
+
+const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedCellDescriptor =>
+  isPlainObject(v) && typeof v["filePath"] === "string" && isPlainObject(v["manifest"]) && Array.isArray(v["fixtures"]);
+
+const parseLoadedCells = (rawCells: Readonly<Record<string, JcsValue>>): Readonly<Record<string, LoadedCellDescriptor>> => {
+  const cells: Record<string, LoadedCellDescriptor> = {};
+  for (const [id, raw] of Object.entries(rawCells)) {
+    if (!isLoadedCellDescriptor(raw)) throw createCapcliError("E_VERIFY_COMPILE", `cell ${id}: invalid staged descriptor`, "cell");
+    cells[id] = raw;
+  }
+  return cells;
+};
 
 export function stageArchiveToDir(archive: SourceArchive): string {
   const repoPackagesDir = join(import.meta.dir, "../../..", "packages");
@@ -55,12 +73,12 @@ export async function loadAndBundleArtifacts(
   const firstError = Object.entries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined) throw createCapcliError("E_VERIFY_COMPILE", `${firstError[0]}: ${firstError[1]}`, "cell");
   const entryPaths: Record<string, string> = {};
-  for (const [id, descriptor] of Object.entries(loaded.cells)) entryPaths[id] = descriptor.filePath;
+  for (const [id, descriptor] of Object.entries(parseLoadedCells(loaded.rawCells))) entryPaths[id] = descriptor.filePath;
   const bundled = bundleCellWorkersAdapter(stagingDir, entryPaths);
   const sourceTextByPath = new Map<string, string>(Object.values(sources.cellSources).map((s) => [s.filePath, s.sourceText]));
   const cellModules: Record<string, StagedCellModuleEntry> = {};
   const registryCells: Record<string, RegistryCellEntry> = {};
-  for (const [id, descriptor] of Object.entries(loaded.cells)) {
+  for (const [id, descriptor] of Object.entries(parseLoadedCells(loaded.rawCells))) {
     cellModules[id] = {
       filePath: descriptor.filePath,
       sourceText: sourceTextByPath.get(descriptor.filePath) ?? "",
@@ -89,7 +107,7 @@ export function buildBundleMetadata(
   cellJsFiles: Readonly<Record<string, Uint8Array>>,
   vaultRefs: readonly VaultRef[],
 ): StagedBundleArtifact {
-  const bundleSha = sha256HexAdapter(buildManifestSeedJsonCore(archive, cells, views, resources, sha256BytesAdapter));
+  const bundleSha = sha256Hex(buildManifestSeedJsonCore(archive, cells, views, resources, sha256Bytes));
   const registry = emitRegistryJsonCore(bundleSha, cells, views, resources);
   return assembleStagedBundleCore(bundleSha, bundleDir, registry, emitContractsDtsCore(registry), cellJsFiles, vaultRefs);
 }

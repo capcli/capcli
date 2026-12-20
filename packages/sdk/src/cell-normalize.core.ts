@@ -1,0 +1,215 @@
+import {
+  type BuiltCellModule,
+  type CellConcurrency,
+  type CellFixtureTurn,
+  type CellLifecycle,
+  type CellLimits,
+  type CellManifest,
+  type CellMessageManifest,
+  type CellSubscribeManifest,
+  EFFECT_KINDS,
+  type ExpectedEffectSpec,
+  type JcsObject,
+  type JcsValue,
+  ON_MAX_ATTEMPTS_MODES,
+  type PrefetchBindingSpec,
+  type SchemaDef,
+  TAINT_VALUES,
+  type TransitionPair,
+  assertStrictJcs,
+  pickOneOf,
+} from "@capcli/protocol";
+import type { CellLimitsInput, CellModeOptions } from "./builder.types.js";
+import { type HandlerFnT, type TurnRuntimeSink, buildHandle, reqArrObj } from "./cell-runtime.core.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail } from "./schema.core.js";
+import { type UpcastStep, finalizeSteps, runUpcastChain } from "./upcast.core.js";
+
+export interface StateCfg {
+  readonly indexes: readonly (string | readonly string[])[];
+  readonly upcasts: readonly { readonly fromVer: number; readonly upcast: (value: JcsValue) => JcsValue }[];
+}
+
+export interface StateCfgStore {
+  readonly get: (obj: object) => StateCfg | undefined;
+  readonly set: (obj: object, cfg: StateCfg) => void;
+}
+
+export interface CellState {
+  readonly doc?: string;
+  readonly summary?: string;
+  readonly supersedes?: string;
+  readonly retired: boolean;
+  readonly limits: CellLimits;
+  readonly rights: readonly string[];
+  readonly concurrency?: CellConcurrency;
+  readonly lifecycle: CellLifecycle;
+  readonly hasState: boolean;
+  readonly stateSchema: SchemaDef["node"] | null;
+  readonly indexes: readonly (string | readonly string[])[];
+  readonly stateUpcasts: readonly UpcastStep[];
+  readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>>;
+  readonly messages?: Readonly<Record<string, CellMessageManifest>>;
+  readonly signalUpcasts: ReadonlyMap<string, readonly UpcastStep[]>;
+  readonly handlers?: ReadonlyMap<string, HandlerFnT>;
+  readonly subscribes?: Readonly<Record<string, CellSubscribeManifest>>;
+  readonly subHandlers: ReadonlyMap<string, HandlerFnT>;
+  readonly fixtures?: readonly CellFixtureTurn[];
+}
+
+const isEffectKind = (k: string): k is ExpectedEffectSpec["kind"] => pickOneOf(EFFECT_KINDS, k) !== undefined;
+const isTaintValue = (v: JcsValue | undefined): v is "clean" | "untrusted" =>
+  typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
+
+export const normalizeLifecycle = (opts?: CellModeOptions): CellLifecycle => {
+  if (opts?.lifecycle !== "ephemeral") return Object.freeze({ mode: "permanent" });
+  if (!Number.isFinite(opts.ttlMs) || opts.ttlMs <= 0) return fail("ephemeral ttlMs must be > 0");
+  return Object.freeze({ mode: "ephemeral", ttl_ms: opts.ttlMs });
+};
+
+export const normalizeLimits = (input: CellLimitsInput): CellLimits => {
+  if (input.onMaxAttempts !== undefined && !ON_MAX_ATTEMPTS_MODES.includes(input.onMaxAttempts))
+    return fail(`invalid onMaxAttempts ${input.onMaxAttempts}`);
+  return Object.freeze({
+    ...(input.turnBudget !== undefined ? { turn_budget_ceiling: assertPosIntCore(input.turnBudget, "turnBudget") } : {}),
+    ...(input.wireBytes !== undefined ? { wire_bytes_ceiling: assertPosIntCore(input.wireBytes, "wireBytes") } : {}),
+    ...(input.onMaxAttempts !== undefined ? { on_max_attempts: input.onMaxAttempts } : {}),
+  });
+};
+
+export const normalizeTransitions = (
+  pairs: readonly TransitionPair[] | undefined,
+  label: string,
+): readonly TransitionPair[] | undefined => {
+  if (pairs === undefined) return undefined;
+  if (!Array.isArray(pairs)) return fail(`${label} transitions must be array`);
+  return Object.freeze(
+    pairs.map(
+      ([from, to]): TransitionPair => [
+        assertNonEmptyCore(from, `${label} transition from`),
+        assertNonEmptyCore(to, `${label} transition to`),
+      ],
+    ),
+  );
+};
+
+export const normalizePrefetch = (views: object, label: string): Readonly<Record<string, PrefetchBindingSpec>> =>
+  Object.freeze(
+    Object.fromEntries(
+      Object.entries(views).map(([slot, entry]): readonly [string, PrefetchBindingSpec] => {
+        assertNonEmptyCore(slot, `${label} prefetch slot`);
+        if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "function")
+          return fail(`invalid prefetch binding ${label}.${slot}`);
+        return [slot, Object.freeze({ view_id: assertSafeEntityIdCore(entry[0], `${label}.${slot} view_id`) })];
+      }),
+    ),
+  );
+
+export const normalizeIndex = (fields: string | readonly string[]): string | readonly string[] => {
+  if (typeof fields === "string") return assertNonEmptyCore(fields, "index field");
+  if (!Array.isArray(fields) || fields.length === 0) return fail("compound index must be non-empty");
+  return Object.freeze(fields.map((field) => assertNonEmptyCore(field, "index field")));
+};
+
+const normalizeExpectEffects = (name: string, list: readonly ExpectedEffectSpec[]): readonly ExpectedEffectSpec[] =>
+  Object.freeze(
+    list.map((e): ExpectedEffectSpec => {
+      if (!isEffectKind(e.kind)) return fail(`fixture ${name} invalid effect kind`);
+      return Object.freeze({
+        kind: e.kind,
+        ...(e.target !== undefined ? { target: assertNonEmptyCore(e.target, `fixture ${name} target`) } : {}),
+      });
+    }),
+  );
+
+const normalizeFixturePrefetch = (
+  name: string,
+  raw: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,
+): Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined =>
+  raw === undefined
+    ? undefined
+    : Object.freeze(
+        Object.fromEntries(
+          Object.entries(raw).map(([slot, v]): readonly [string, { readonly items: readonly JcsObject[] }] => [
+            assertNonEmptyCore(slot, `fixture ${name} slot`),
+            Object.freeze({ items: Object.freeze(reqArrObj(assertStrictJcs(v.items), `fixture.${name}.${slot}.items`)) }),
+          ]),
+        ),
+      );
+
+export const normalizeFixture = (raw: CellFixtureTurn): CellFixtureTurn => {
+  assertNonEmptyCore(raw.name, "fixture name");
+  if (typeof raw.golden !== "boolean") return fail(`fixture ${raw.name} golden must be boolean`);
+  if (!Array.isArray(raw.expectEffects)) return fail(`fixture ${raw.name} expectEffects must be array`);
+  if (raw.taint !== undefined && !isTaintValue(raw.taint)) return fail(`fixture ${raw.name} invalid taint`);
+  if (raw.ts !== undefined && !Number.isFinite(raw.ts)) return fail(`fixture ${raw.name} ts must be finite`);
+  const prefetched = normalizeFixturePrefetch(raw.name, raw.prefetched);
+  return Object.freeze({
+    name: raw.name,
+    golden: raw.golden,
+    message: assertNonEmptyCore(raw.message, `fixture ${raw.name} message`),
+    state: raw.state === null ? null : assertStrictJcs(raw.state),
+    payload: assertStrictJcs(raw.payload),
+    expectEffects: normalizeExpectEffects(raw.name, raw.expectEffects),
+    ...(raw.schemaVer !== undefined ? { schemaVer: assertPosIntCore(raw.schemaVer, `fixture ${raw.name} schemaVer`) } : {}),
+    ...(prefetched !== undefined ? { prefetched } : {}),
+    ...(raw.taint !== undefined ? { taint: raw.taint } : {}),
+    ...(raw.ts !== undefined ? { ts: raw.ts } : {}),
+  });
+};
+
+const assertReady = (id: string, state: CellState): readonly CellFixtureTurn[] => {
+  if (state.doc === undefined) return fail(`cell ${id} missing .doc()`);
+  if (state.concurrency === undefined) return fail(`cell ${id} missing mode`);
+  if (!state.hasState) return fail(`cell ${id} missing .state()`);
+  if (state.fixtures === undefined) return fail(`cell ${id} missing .fixtures()`);
+  if (state.messages === undefined && state.subscribes === undefined) return fail(`cell ${id} requires .messages() or .subscribes()`);
+  if (state.messages !== undefined && state.handlers === undefined) return fail(`cell ${id} missing .handlers()`);
+  return state.fixtures;
+};
+
+export const buildCellModule = (
+  id: string,
+  state: CellState,
+  sha256: (data: string) => string,
+  createSink: () => TurnRuntimeSink,
+): BuiltCellModule => {
+  const fixtures = assertReady(id, state);
+  const knownMsgs = new Set([...Object.keys(state.messages ?? {}), ...Object.keys(state.subscribes ?? {})]);
+  const badFix = fixtures.find((fixture) => !knownMsgs.has(fixture.message));
+  if (badFix !== undefined) return fail(`fixture ${id}.${badFix.name} targets unknown message ${badFix.message}`);
+  const stateUpcasts = finalizeSteps(state.stateUpcasts, "state");
+  const allFromVers = [
+    ...stateUpcasts.map((s) => s.fromVer),
+    ...[...state.signalUpcasts.values()].flatMap((list) => list.map((s) => s.fromVer)),
+  ];
+  const schemaVer = allFromVers.length === 0 ? 1 : Math.max(...allFromVers) + 1;
+  const staleFixture = fixtures.find((fixture) => fixture.schemaVer !== undefined && fixture.schemaVer > schemaVer);
+  if (staleFixture !== undefined)
+    return fail(`fixture ${id}.${staleFixture.name} schemaVer ${staleFixture.schemaVer} exceeds cell schema_ver ${schemaVer}`);
+  const manifest: CellManifest = Object.freeze({
+    id,
+    doc: state.doc ?? "",
+    schema_ver: schemaVer,
+    concurrency: state.concurrency ?? Object.freeze({ mode: "stateless" }),
+    lifecycle: state.lifecycle,
+    retired: state.retired,
+    indexes: state.indexes,
+    state_schema: state.stateSchema,
+    required_rights: state.rights,
+    limits: state.limits,
+    messages: state.messages ?? Object.freeze({}),
+    subscribes: state.subscribes ?? Object.freeze({}),
+    ...(state.summary !== undefined ? { summary: state.summary } : {}),
+    ...(state.supersedes !== undefined ? { supersedes: state.supersedes } : {}),
+    ...(state.prefetch !== undefined ? { prefetch: state.prefetch } : {}),
+  });
+  const dispatchMap = new Map<string, HandlerFnT>([...(state.handlers ?? []), ...state.subHandlers]);
+  return Object.freeze({
+    manifest,
+    handle: buildHandle(manifest, dispatchMap, sha256, createSink),
+    fixtures,
+    upcastState: (fromVer: number, value: JcsValue) => runUpcastChain(stateUpcasts, schemaVer, fromVer, value),
+    upcastSignal: (message: string, fromVer: number, value: JcsValue) =>
+      runUpcastChain(state.signalUpcasts.get(message) ?? [], schemaVer, fromVer, value),
+  });
+};

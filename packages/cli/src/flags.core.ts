@@ -99,40 +99,52 @@ function normalizeSubcommandPositionals(verb: CapcliVerb, raw: readonly string[]
   return raw;
 }
 
+const handleRawOrHelp = (
+  argv: readonly string[],
+  idx: number,
+  verb: CapcliVerb,
+  acc: ShellAcc,
+): { readonly acc: ShellAcc; readonly step: number } | null => {
+  const token = argv[idx] ?? "";
+  if (!acc.rawOnly && token === "--") return { acc: { ...acc, rawOnly: true }, step: 1 };
+  if (acc.rawOnly) return { acc: { ...acc, positional: [...acc.positional, token] }, step: 1 };
+  if (token === "-h") return { acc: applyToken(verb, "--help", "--help", "true", acc), step: 1 };
+  if (token.startsWith("-") && !token.startsWith("--") && !/^-\d/.test(token))
+    throw createCapcliError("E_BANNED_FLAG", `unknown flag ${token}`);
+  return null;
+};
+
 function foldTokens(argv: readonly string[], verb: CapcliVerb, initial: ShellAcc): ShellAcc {
   let acc = initial;
   for (let idx = 1; idx < argv.length; ) {
     const token = argv[idx];
     if (token === undefined) break;
-    if (!acc.rawOnly && token === "--") {
-      acc = { ...acc, rawOnly: true };
-      idx += 1;
+    const handled = handleRawOrHelp(argv, idx, verb, acc);
+    if (handled !== null) {
+      acc = handled.acc;
+      idx += handled.step;
       continue;
-    }
-    if (acc.rawOnly) {
-      acc = { ...acc, positional: [...acc.positional, token] };
-      idx += 1;
-      continue;
-    }
-    if (token === "-h") {
-      acc = applyToken(verb, "--help", "--help", "true", acc);
-      idx += 1;
-      continue;
-    }
-    if (token.startsWith("-") && !token.startsWith("--") && !/^-\d/.test(token)) {
-      throw createCapcliError("E_BANNED_FLAG", `unknown flag ${token}`);
     }
     const name = flagNameOf(token);
     const spec = token.startsWith("--") ? findCliFlagSpec(verb, name) : undefined;
     if (token.startsWith("--") && spec === undefined && !ALL_DYFFR_FLAGS.includes(name))
       throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
-    const isBool = spec?.kind === "boolean";
-    const { val, step } = token.startsWith("--") ? readFlagValue(argv, idx, name, isBool) : { val: "", step: 1 };
+    const { val, step } = token.startsWith("--") ? readFlagValue(argv, idx, name, spec?.kind === "boolean") : { val: "", step: 1 };
     acc = applyToken(verb, token, name, val, acc);
     idx += step;
   }
   return acc;
 }
+
+const nextHeadersForFlag = (
+  headers: Readonly<Record<string, string>>,
+  cliFlag: string,
+  headerKey: string | undefined,
+  val: string,
+): Readonly<Record<string, string>> => {
+  if (cliFlag === "--format") return { ...headers, [TRANSPORT_HEADERS.EXPLICIT_FORMAT]: "1" };
+  return headerKey !== undefined ? { ...headers, [headerKey]: val } : headers;
+};
 
 function applyToken(verb: CapcliVerb, token: string, name: string, val: string, acc: ShellAcc): ShellAcc {
   if (!token.startsWith("--")) return { ...acc, positional: [...acc.positional, token] };
@@ -142,24 +154,14 @@ function applyToken(verb: CapcliVerb, token: string, name: string, val: string, 
     throw createCapcliError("E_BANNED_FLAG", `unknown flag ${name}`);
   }
   const wireVal = coerceCliFlagValue(spec, val) ?? val;
-  const nextWire = { ...acc.wireArgs, [spec.wireKey]: wireVal };
-  const nextPermit = spec.cliFlag === "--permit" ? val : acc.permitToken;
-  const nextFormat = spec.cliFlag === "--format" && isOutputFormat(val) ? val : acc.format;
-  const nextHeaders =
-    spec.cliFlag === "--format"
-      ? { ...acc.headers, [TRANSPORT_HEADERS.EXPLICIT_FORMAT]: "1" }
-      : spec.headerKey !== undefined
-        ? { ...acc.headers, [spec.headerKey]: val }
-        : acc.headers;
   const passthroughToken = spec.kind === "boolean" && !token.includes("=") ? `--${spec.wireKey}` : `--${spec.wireKey}=${val}`;
-  const nextPass = spec.headerKey !== undefined || spec.cliFlag === "--permit" ? acc.passthrough : [...acc.passthrough, passthroughToken];
   return {
-    passthrough: nextPass,
+    passthrough: spec.headerKey !== undefined || spec.cliFlag === "--permit" ? acc.passthrough : [...acc.passthrough, passthroughToken],
     positional: acc.positional,
-    wireArgs: nextWire,
-    format: nextFormat,
-    headers: nextHeaders,
-    permitToken: nextPermit,
+    wireArgs: { ...acc.wireArgs, [spec.wireKey]: wireVal },
+    format: spec.cliFlag === "--format" && isOutputFormat(val) ? val : acc.format,
+    headers: nextHeadersForFlag(acc.headers, spec.cliFlag, spec.headerKey, val),
+    permitToken: spec.cliFlag === "--permit" ? val : acc.permitToken,
     rawOnly: acc.rawOnly,
   };
 }

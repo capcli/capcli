@@ -1,11 +1,4 @@
-import {
-  buildViewDefinition,
-  countLiveCellsByTypeAdapter,
-  executeViewQuery,
-  nowMsAdapter,
-  parseRegistryJsonCore,
-  readActiveBundle,
-} from "@capcli/engine";
+import { buildViewDefinition, countLiveCellsByType, executeViewQuery, nowMs, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import type {
   Diagnostic,
   EngineStoreHandle,
@@ -33,7 +26,7 @@ import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetire
 import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts, StagedSourceTexts } from "./verify.types";
 
 export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions): VerifyStageResult {
-  const start = nowMsAdapter();
+  const start = nowMs();
   const diagnostics: readonly Diagnostic[] = [
     ...enforceLibCeilingsCore(sources.libFileLocs),
     ...Object.values(sources.libSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText, options.sliceCell)),
@@ -41,7 +34,7 @@ export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOpt
     ...Object.values(sources.resourceSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText)),
     ...Object.values(sources.scenarioSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText)),
   ];
-  return { stage: "ast_purity", ok: diagnostics.length === 0, duration_ms: nowMsAdapter() - start, diagnostics };
+  return { stage: "ast_purity", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics };
 }
 
 export function runCompileStage(
@@ -49,7 +42,7 @@ export function runCompileStage(
   artifacts: ExtractedBundleArtifacts,
   options: VerifyOptions,
 ): { readonly stage: VerifyStageResult; readonly inferredRights: Readonly<Record<string, readonly string[]>> } {
-  const start = nowMsAdapter();
+  const start = nowMs();
   const results = Object.entries(artifacts.cellModules).map(([cellId, cellEntry]) => {
     const complexities = computeModuleComplexitiesCore(cellEntry.sourceText);
     const ceilingDiags = enforceVerifyCeilingsCore(
@@ -69,7 +62,7 @@ export function runCompileStage(
   ];
   const inferredRights = options.inferRights ? Object.fromEntries(results.map(([id, res]) => [id, res.inferredRights])) : {};
   return {
-    stage: { stage: "compile", ok: diagnostics.length === 0, duration_ms: nowMsAdapter() - start, diagnostics },
+    stage: { stage: "compile", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics },
     inferredRights,
   };
 }
@@ -97,7 +90,7 @@ export function proveWorkspaceViews(artifacts: ExtractedBundleArtifacts): {
   readonly provenViews: Readonly<Record<string, RegistryViewEntry>>;
   readonly stage: VerifyStageResult;
 } {
-  const start = nowMsAdapter();
+  const start = nowMs();
   const stateSchemas = buildStateSchemas(artifacts);
   const provenViews: Record<string, RegistryViewEntry> = {};
   const diagnostics: Diagnostic[] = [];
@@ -110,7 +103,7 @@ export function proveWorkspaceViews(artifacts: ExtractedBundleArtifacts): {
   }
   return {
     provenViews,
-    stage: { stage: "view_proof", ok: diagnostics.length === 0, duration_ms: nowMsAdapter() - start, diagnostics },
+    stage: { stage: "view_proof", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics },
   };
 }
 
@@ -120,7 +113,7 @@ export function runViewsIsolationStage(
   viewProofStage: VerifyStageResult,
   artifacts: ExtractedBundleArtifacts,
 ): VerifyStageResult {
-  const start = nowMsAdapter();
+  const start = nowMs();
   const diagnostics = [...viewProofStage.diagnostics];
   for (const [viewId, entry] of Object.entries(provenViews)) {
     const viewSpec = artifacts.views[viewId];
@@ -138,7 +131,7 @@ export function runViewsIsolationStage(
   return {
     stage: "view_isolation",
     ok: diagnostics.length === 0,
-    duration_ms: viewProofStage.duration_ms + (nowMsAdapter() - start),
+    duration_ms: viewProofStage.duration_ms + (nowMs() - start),
     diagnostics,
   };
 }
@@ -173,15 +166,15 @@ export async function runSnapshotAndTailStages(
   staged: StagedBundleArtifact,
   artifacts: ExtractedBundleArtifacts,
 ): Promise<readonly VerifyStageResult[]> {
-  const snapStart = nowMsAdapter();
+  const snapStart = nowMs();
   const { bundle: prevBundle } = readActiveBundle(store);
-  const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJsonCore(prevBundle.registry_json) : null;
+  const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
   const snapDiags = [
     ...checkSafeRetireCore(
       prevRegistry,
       staged.registry,
       readSafeRetireMetricsAdapter(snapStore),
-      countLiveCellsByTypeAdapter(snapStore, Object.keys(staged.registry.cells)),
+      countLiveCellsByType(snapStore, Object.keys(staged.registry.cells)),
     ),
   ];
   try {
@@ -192,24 +185,24 @@ export async function runSnapshotAndTailStages(
   const snapStage: VerifyStageResult = {
     stage: "snapshot",
     ok: snapDiags.length === 0,
-    duration_ms: nowMsAdapter() - snapStart,
+    duration_ms: nowMs() - snapStart,
     diagnostics: snapDiags,
   };
-  const scenStart = nowMsAdapter();
+  const scenStart = nowMs();
   const scenRunDiags = await runBundleScenarios(stagingDir, snapPath, artifacts, snapStart);
   const scenStage: VerifyStageResult = {
     stage: "scenarios",
     ok: scenRunDiags.length === 0,
-    duration_ms: nowMsAdapter() - scenStart,
+    duration_ms: nowMs() - scenStart,
     diagnostics: scenRunDiags,
   };
-  const goldStart = nowMsAdapter();
+  const goldStart = nowMs();
   const goldDiags = checkGoldenDiffCore(prevRegistry, staged.registry);
   const goldStage: VerifyStageResult = {
     stage: "surface_golden",
     ok: true,
     requires_approval: goldDiags.length > 0,
-    duration_ms: nowMsAdapter() - goldStart,
+    duration_ms: nowMs() - goldStart,
     diagnostics: goldDiags,
   };
   return [snapStage, scenStage, goldStage];

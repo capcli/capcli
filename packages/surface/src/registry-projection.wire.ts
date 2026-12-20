@@ -3,15 +3,15 @@ import {
   inspectPermit,
   narrowScopeKey,
   readActiveRegistryJson,
-  readCellSummariesAdapter,
-  readCellSummaryByTypeAdapter,
-  readCommittedTransitionCountsAdapter,
-  readJournalByCorrScopedAdapter,
-  readJournalTurnByIdAdapter,
-  readJournalTurnsAdapter,
-  readResourceAmbiguousCountAdapter,
-  readRuntimeMetaAdapter,
-  readSessionJournalRowsAdapter,
+  readCellSummaries,
+  readCellSummaryByType,
+  readCommittedTransitionCounts,
+  readJournalByCorrScoped,
+  readJournalTurnById,
+  readJournalTurns,
+  readResourceAmbiguousCount,
+  readRuntimeMeta,
+  readSessionJournalRows,
 } from "@capcli/engine";
 import { listPendingApplies, loadStagedBundle } from "@capcli/governance";
 import {
@@ -67,10 +67,10 @@ export function buildCapsSnapshot(
   scopeKey: string,
   opts: VerbCommandOptions,
 ): { readonly caps: CapsResult; readonly writeSeq: number; readonly activeBundleSha: string } {
-  const meta = readRuntimeMetaAdapter(store);
+  const meta = readRuntimeMeta(store);
   const registry = readActiveRegistryJson(store);
-  const liveCells = readCellSummariesAdapter(store, scopeKey);
-  const ambiguousByRes = readResourceAmbiguousCountAdapter(store, null, scopeKey);
+  const liveCells = readCellSummaries(store, scopeKey);
+  const ambiguousByRes = readResourceAmbiguousCount(store, null, scopeKey);
   const pending = auth.scope_key === "*" ? listPendingApplies(store, "pending") : [];
   const caps = projectCaps(
     registry,
@@ -151,7 +151,7 @@ function dispatchCellInspect(
   if (opts.turns) {
     if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
     const query = buildTurnsQuery(opts, scopeKey, { cellType: cellId });
-    const turns = projectInspectCellTurns(cellId, readJournalTurnsAdapter(store, query));
+    const turns = projectInspectCellTurns(cellId, readJournalTurns(store, query));
     const nextCommand = turns.turns[0] ? `capcli inspect ${turns.turns[0].turn_id}` : `capcli inspect ${cellId}`;
     return {
       kind: "sync_entities",
@@ -163,8 +163,8 @@ function dispatchCellInspect(
     };
   }
   const permit = resolveForPermit(store, auth, opts.forPermit);
-  const live = readCellSummaryByTypeAdapter(store, cellId, scopeKey);
-  const observed = readCommittedTransitionCountsAdapter(store, cellId, scopeKey);
+  const live = readCellSummaryByType(store, cellId, scopeKey);
+  const observed = readCommittedTransitionCounts(store, cellId, scopeKey);
   const cellEntry = registry.cells[cellId];
   if (cellEntry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown cell ${cellId}`);
   const cov = summarizeCoverage(permit, cellId, cellEntry, authorizeRight, scopeKey);
@@ -208,7 +208,7 @@ function inspectMetaTarget(
     throw createCapcliError("E_PERMISSION_DENIED", `missing right view:resource:${resolved.resourceId}`);
   const spec = registry?.resources[resolved.resourceId];
   if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown resource ${resolved.resourceId}`);
-  const ambiguous = readResourceAmbiguousCountAdapter(store, resolved.resourceId, scopeKey)[resolved.resourceId] ?? 0;
+  const ambiguous = readResourceAmbiguousCount(store, resolved.resourceId, scopeKey)[resolved.resourceId] ?? 0;
   const res = projectInspectResource(spec, ambiguous);
   return {
     kind: "result",
@@ -231,7 +231,7 @@ function inspectPermitTarget(
 ): InspectProjectionDispatch {
   const found = authorizePermitInspect(store, auth, permitId);
   const query = opts.turns ? buildTurnsQuery(opts, scopeKey, { permitId }) : undefined;
-  const turns = query !== undefined ? projectInspectCellTurns(permitId, readJournalTurnsAdapter(store, query)) : undefined;
+  const turns = query !== undefined ? projectInspectCellTurns(permitId, readJournalTurns(store, query)) : undefined;
   if (turns !== undefined && !authorizeRight(auth.rights, "view:turns"))
     throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
   const res = projectInspectPermit(found, turns);
@@ -261,8 +261,8 @@ export function runInspectTargetProjection(
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const registry = readActiveRegistryJson(store);
   const staticHit = resolveStaticInspectTargetCore(target, registry);
-  const turnRow = staticHit === null ? readJournalTurnByIdAdapter(store, target, scopeKey) : null;
-  const corrRows = staticHit === null && turnRow === null ? readJournalByCorrScopedAdapter(store, target, scopeKey, opts.session) : [];
+  const turnRow = staticHit === null ? readJournalTurnById(store, target, scopeKey) : null;
+  const corrRows = staticHit === null && turnRow === null ? readJournalByCorrScoped(store, target, scopeKey, opts.session) : [];
   const resolved = resolveInspectTargetCore(target, registry, turnRow !== null, corrRows.length > 0, staticHit);
   assertInspectFlagApplicabilityCore(resolved.kind, opts, sync);
   switch (resolved.kind) {
@@ -278,11 +278,7 @@ export function runInspectTargetProjection(
       return inspectPermitTarget(store, auth, resolved.permitId, scopeKey, opts);
     case "session": {
       if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
-      const summary = projectSessionSummary(
-        resolved.sessionId,
-        readSessionJournalRowsAdapter(store, resolved.sessionId, scopeKey),
-        registry,
-      );
+      const summary = projectSessionSummary(resolved.sessionId, readSessionJournalRows(store, resolved.sessionId, scopeKey), registry);
       const nextCommand = summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps";
       return {
         kind: "result",

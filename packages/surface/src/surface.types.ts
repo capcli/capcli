@@ -7,8 +7,10 @@ import type {
   JcsObject,
   JournalOutcome,
   Principal,
+  ResourceSpec,
   RuntimeEnv,
   ScaffoldTargetKind,
+  SchemaNode,
   SimulateTurnResult,
   Taint,
   ViewFenceSpec,
@@ -169,3 +171,6 @@ export interface DaemonHandle {
   readonly stop: () => Promise<void>;
   readonly waitUntilStopped: () => Promise<void>;
 }
+
+export type WebhookEntry = { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean };
+export type MirrorLock = <T>(fn: () => Promise<T>) => Promise<T>;

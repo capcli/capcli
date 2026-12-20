@@ -1,124 +1,22 @@
-import {
-  assertEnvMatch,
-  claimMirrorOnBoot,
-  flushMirrorCheckpoint,
-  hydrateBundleArtifacts,
-  openEngineStore,
-  parseRegistryJsonCore,
-  readActiveBundle,
-  readInstanceConfig,
-  readRuntimeMetaAdapter,
-  reclaimExpiredLeases,
-  runDispatchTick,
-  runIoOutboxTick,
-  shipWalChunks,
-  startWebhookServer,
-} from "@capcli/engine";
+import { reclaimExpiredLeases, runDispatchTick, runIoOutboxTick, startWebhookServer } from "@capcli/engine";
 import {
   type EngineStoreHandle,
   type JcsObject,
   type MirrorLease,
-  type ResourceSpec,
-  type SchemaNode,
   type SourceArchive,
   type WebhookServerHandle,
-  createCapcliError,
-  parseRootConfigCore,
-  parseSignalTarget,
   resolveCommandSpec,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { isFatalMirrorFailure, startDaemonLoop } from "./daemon-loop.wire";
-import {
-  materializeEmbeddedSdkAdapter,
-  readOptionalTextFileAdapter,
-  resolveCanonicalPathAdapter,
-  writeTextFileAdapter,
-} from "./fs.adapter";
+import { startDaemonLoop } from "./daemon-loop.wire";
+import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntime, syncMirrorOnCommit } from "./daemon-runtime.wire";
 import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire";
-import { nowMsCliAdapter, resolveWorkspaceMirrorAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
-import type { CaughtFailure, DaemonHandle, DaemonStartOptions } from "./surface.types";
+import { nowMsCliAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
+import { resolveWorkspaceMirror } from "./runtime.wire";
+import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types";
 
-export type WebhookEntry = { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean };
-export type MirrorLock = <T>(fn: () => Promise<T>) => Promise<T>;
-
-export const createMirrorLock = (): MirrorLock => {
-  let chain: Promise<void> = Promise.resolve();
-  return <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn, fn);
-    chain = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
-  };
-};
-
-export function loadDaemonRuntime(
-  store: EngineStoreHandle,
-  stateDir: string,
-): {
-  readonly activeBundleSha: string | null;
-  readonly journalArchiveDir: string | null;
-  readonly resources: Readonly<Record<string, ResourceSpec>>;
-  readonly webhooks: readonly WebhookEntry[];
-} {
-  const bundlesDir = `${stateDir}/public/bundles`;
-  const config = readInstanceConfig(store);
-  const journalArchiveDir = config.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
-  const { meta, bundle } = readActiveBundle(store);
-  if (meta.active_bundle_sha === null || bundle === null) return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
-  hydrateBundleArtifacts(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
-  const registry = parseRegistryJsonCore(bundle.registry_json);
-  const webhooks: WebhookEntry[] = [];
-  for (const res of Object.values(registry.resources)) {
-    if (res.webhook === undefined) continue;
-    const parsed = parseSignalTarget(res.webhook.target);
-    const msgSpec = parsed.kind === "cell" ? registry.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
-    if (msgSpec !== undefined) webhooks.push({ resource: res, targetSchema: msgSpec.schema, requireClean: msgSpec.require_clean });
-  }
-  return { activeBundleSha: meta.active_bundle_sha, journalArchiveDir, resources: registry.resources, webhooks };
-}
-
-function readRootInstanceId(workspaceDir: string, store: EngineStoreHandle): string {
-  const root = parseRootConfigCore(readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`));
-  if (root !== null) return root.instance_id;
-  return readRuntimeMetaAdapter(store).instance_id;
-}
-
-async function bootDaemonStore(
-  store: EngineStoreHandle,
-  opts: DaemonStartOptions,
-): Promise<{ readonly activeStore: EngineStoreHandle; readonly mirrorLease: MirrorLease | undefined }> {
-  assertEnvMatch(store, opts.env);
-  let mirrorLease: MirrorLease | undefined;
-  let activeStore = store;
-  if (opts.mirrorUri !== undefined && opts.recovery !== true) {
-    const expectedInstanceId = readRootInstanceId(opts.workspaceDir, store);
-    store.close();
-    mirrorLease = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, store.dbPath, expectedInstanceId);
-    activeStore = openEngineStore(store.dbPath);
-  }
-  if (resolveCanonicalPathAdapter(opts.stateDir) !== resolveCanonicalPathAdapter(`${opts.workspaceDir}/.capcli`)) {
-    materializeEmbeddedSdkAdapter(`${opts.workspaceDir}/.capcli/worktree`);
-    const dts = readActiveBundle(activeStore).bundle?.contracts_dts ?? "";
-    if (dts.length > 0) writeTextFileAdapter(`${opts.workspaceDir}/.capcli/worktree/contracts.d.ts`, dts);
-  }
-  return { activeStore, mirrorLease };
-}
-
-async function syncMirrorOnCommit(
-  store: EngineStoreHandle,
-  mirrorUri: string | undefined,
-  mirrorState: { lease: MirrorLease | undefined },
-  withMirrorLock: MirrorLock,
-): Promise<void> {
-  if (mirrorUri !== undefined && mirrorState.lease !== undefined && readInstanceConfig(store).mirror_sync) {
-    await withMirrorLock(async () => {
-      if (mirrorState.lease !== undefined) mirrorState.lease = await shipWalChunks({ uri: mirrorUri }, store.dbPath, mirrorState.lease);
-    });
-  }
-}
+export { createMirrorLock, loadDaemonRuntime };
+export type { MirrorLock, WebhookEntry };
 
 export async function runUpDaemon(
   store: EngineStoreHandle,
@@ -133,29 +31,21 @@ export async function runUpDaemon(
     payload: JcsObject,
     permitToken: string | undefined,
     activeStore: EngineStoreHandle,
-  ) => Promise<{
-    readonly state_modified: boolean;
-    readonly data: JcsObject;
-  }>,
+  ) => Promise<{ readonly state_modified: boolean; readonly data: JcsObject }>,
 ): Promise<DaemonHandle> {
   const bundlesDir = `${opts.stateDir}/public/bundles`;
-  const mirrorUri = resolveWorkspaceMirrorAdapter(opts.workspaceDir, opts.mirrorUri);
+  const mirrorUri = resolveWorkspaceMirror(opts.workspaceDir, opts.mirrorUri);
   const effectiveOpts: DaemonStartOptions = { ...opts, mirrorUri };
-  const booted = await bootDaemonStore(store, effectiveOpts);
-  const activeStore = booted.activeStore;
-  const mirrorState: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined } = {
-    lease: booted.mirrorLease,
-    failure: undefined,
-  };
+  const { activeStore, mirrorLease } = await bootDaemonStore(store, effectiveOpts);
+  const mirrorState: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined } = { lease: mirrorLease, failure: undefined };
   const withMirrorLock = createMirrorLock();
   const transportCb =
     onTransport === undefined
       ? undefined
       : async (input: TransportInvocationInput, archive?: SourceArchive) => {
           const out = await onTransport(input, archive, activeStore);
-          if (out.result.outcome === "OK" && resolveCommandSpec(input.command)?.kind === "mutate") {
+          if (out.result.outcome === "OK" && resolveCommandSpec(input.command)?.kind === "mutate")
             await syncMirrorOnCommit(activeStore, mirrorUri, mirrorState, withMirrorLock);
-          }
           return out;
         };
   const controlCb =
@@ -167,35 +57,33 @@ export async function runUpDaemon(
           return out;
         };
   let rpc: Awaited<ReturnType<typeof startDaemonRpcListener>> | undefined;
-  let initialWebhook: WebhookServerHandle;
   const webhookRef: { current: WebhookServerHandle | undefined } = { current: undefined };
   let loop: ReturnType<typeof startDaemonLoop> | undefined;
-  const rpcEndpoint = resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr);
+  const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
   const activeMirror = () =>
     mirrorUri !== undefined && mirrorState.lease !== undefined ? { config: { uri: mirrorUri }, lease: mirrorState.lease } : undefined;
-  const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
-  const startHooks = (entries: readonly WebhookEntry[]): Promise<WebhookServerHandle> =>
-    startWebhookServer(activeStore, opts.webhookAddr, entries);
+  const startHooks = (entries: readonly WebhookEntry[]) => startWebhookServer(activeStore, opts.webhookAddr, entries);
   try {
     rpc =
       opts.rpcAddr !== undefined && /^https?:\/\//.test(opts.rpcAddr)
         ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb))
-        : await startDaemonRpcListener(rpcEndpoint, transportCb, controlCb);
+        : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
     const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
-    initialWebhook = await startHooks(webhooks);
-    webhookRef.current = initialWebhook;
-    // Hot-reload binds the new webhook server BEFORE closing the old one; the old server stays
-    // alive untouched when the new bind fails.
+    webhookRef.current = await startHooks(webhooks);
     const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
       const prev = webhookRef.current;
-      const next = await startHooks(entries);
-      webhookRef.current = next;
+      webhookRef.current = await startHooks(entries);
       await prev?.stop();
     };
-    if (opts.recovery !== true) reclaimExpiredLeases(activeStore);
-    const initialBundleDir = activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir;
     if (opts.recovery !== true) {
-      const firstDisp = await runDispatchTick(activeStore, initialBundleDir, nowMsCliAdapter(), undefined, activeMirror());
+      reclaimExpiredLeases(activeStore);
+      const firstDisp = await runDispatchTick(
+        activeStore,
+        activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir,
+        nowMsCliAdapter(),
+        undefined,
+        activeMirror(),
+      );
       if (firstDisp.mirror !== undefined) mirrorState.lease = firstDisp.mirror;
       const firstIo = await runIoOutboxTick(activeStore, resources, activeMirror(), nowMsCliAdapter());
       if (firstIo.mirror !== undefined) mirrorState.lease = firstIo.mirror;
@@ -209,11 +97,12 @@ export async function runUpDaemon(
       resources,
       mirrorState,
       withMirrorLock,
+      () => loadDaemonRuntime(activeStore, opts.stateDir),
       reloadWebhooks,
       () =>
-        void stopFnRef.current?.().catch((err) => {
-          writeStderrJsonLogAdapter("daemon_stop_error", { error: err instanceof Error ? err.message : String(err) });
-        }),
+        void stopFnRef
+          .current?.()
+          .catch((err) => writeStderrJsonLogAdapter("daemon_stop_error", { error: err instanceof Error ? err.message : String(err) })),
     );
   } catch (err) {
     loop?.stop();
@@ -222,49 +111,19 @@ export async function runUpDaemon(
     if (activeStore !== store) activeStore.close();
     throw err;
   }
-  let resolveStopped: (() => void) | undefined;
-  const stoppedPromise = new Promise<void>((resolve) => {
-    resolveStopped = resolve;
-  });
-  let stopped = false;
-  // Unified fatal predicate shared with the tick error path (daemon-loop.wire.ts).
-  const mirrorFault = (): boolean => isFatalMirrorFailure(mirrorState.failure);
-  const handle: DaemonHandle = {
-    rpcEndpoint: rpc.endpoint,
-    webhookAddr: initialWebhook.addr,
-    stop: async () => {
-      if (stopped) return stoppedPromise;
-      stopped = true;
-      loop.stop();
-      let tickErr: Error | undefined;
-      try {
-        await rpc.stop();
-        try {
-          await loop.waitActive();
-        } catch (err) {
-          if (err instanceof Error) tickErr = err;
-        }
-        await withMirrorLock(async () => {
-          if (mirrorUri !== undefined && mirrorState.lease !== undefined && !mirrorFault())
-            mirrorState.lease = await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, mirrorState.lease);
-        });
-      } finally {
-        await webhookRef.current?.stop();
-        if (activeStore !== store) activeStore.close();
-        resolveStopped?.();
-      }
-      if (mirrorState.failure !== undefined) {
-        const msg = mirrorState.failure.kind === "capcli" ? mirrorState.failure.diagnostic.remedy : mirrorState.failure.message;
-        throw createCapcliError(
-          mirrorState.failure.kind === "capcli" ? mirrorState.failure.diagnostic.code : "E_IO_UPSTREAM",
-          msg,
-          "engine",
-        );
-      }
-      if (tickErr !== undefined) throw tickErr;
-    },
-    waitUntilStopped: () => stoppedPromise,
-  };
+  const handle = createDaemonHandle(
+    store,
+    activeStore,
+    rpc.endpoint,
+    webhookRef.current.addr,
+    () => rpc.stop(),
+    () => loop?.stop(),
+    () => loop?.waitActive() ?? Promise.resolve(),
+    webhookRef,
+    mirrorUri,
+    mirrorState,
+    withMirrorLock,
+  );
   stopFnRef.current = handle.stop;
   return handle;
 }

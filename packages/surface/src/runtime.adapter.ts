@@ -1,8 +1,6 @@
 import { readFileSync } from "node:fs";
-import { newUuidAdapter, nowMsAdapter, stderrLogAdapter } from "@capcli/engine";
+import { newUuid, nowMs, stderrLog } from "@capcli/engine";
 import { DyffrDomainError, type DyffrErrorDetails, ViewSigError } from "@dyffr/contracts";
-import { readOptionalTextFileAdapter } from "./fs.adapter";
-import { resolveMirrorUriCore } from "./surface-policy.core";
 
 export function extractErrorInfoAdapter(error: Error): {
   readonly err: Error | null;
@@ -39,7 +37,7 @@ export function startDispatchIntervalAdapter<T>(
   const timer = setInterval(() => {
     if (inFlight) return;
     inFlight = true;
-    void tick(nowMsAdapter())
+    void tick(nowMs())
       .catch((err) => {
         const info = extractErrorInfoAdapter(err);
         onError(info.err, info.message, info.isViewSig, info.dyffrError);
@@ -52,11 +50,11 @@ export function startDispatchIntervalAdapter<T>(
 }
 
 export function newTraceIdAdapter(): string {
-  return newUuidAdapter();
+  return newUuid();
 }
 
 export function nowMsCliAdapter(): number {
-  return nowMsAdapter();
+  return nowMs();
 }
 
 export function readEnvVarAdapter(name: string): string | undefined {
@@ -94,20 +92,12 @@ export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () =
 }
 
 export function writeStderrJsonLogAdapter(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
-  stderrLogAdapter(event, { ts: nowMsAdapter(), ...fields });
-}
-
-export function resolveWorkspaceMirrorAdapter(workspaceDir: string, explicitMirror?: string): string | undefined {
-  return resolveMirrorUriCore(
-    explicitMirror,
-    readEnvVarAdapter("CAPCLI_MIRROR"),
-    readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`),
-  );
+  stderrLog(event, { ts: nowMs(), ...fields });
 }
 
 export function scheduleAfterReplyAdapter(fn: () => Promise<void> | void): void {
   setImmediate(() => {
-    Promise.resolve()
+    void Promise.resolve()
       .then(fn)
       .catch((err) => {
         process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);

@@ -1,7 +1,7 @@
 import {
+  constants,
   type Stats,
   closeSync,
-  constants as fsConstants,
   fstatSync,
   fsyncSync,
   lstatSync,
@@ -17,11 +17,10 @@ import {
 } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { ARCHIVE_LIMITS, type SourceArchiveEntry, assertSafeRelativePath, createCapcliError, extractErrCode } from "@capcli/protocol";
-import { newUuidAdapter } from "./runtime.adapter";
 
-const O_NOFOLLOW_RDONLY = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
-const O_ATOMIC_CREATE = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW;
-const O_DIR_RDONLY = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY;
+const O_NOFOLLOW_RDONLY = constants.O_RDONLY | constants.O_NOFOLLOW;
+const O_ATOMIC_CREATE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+const O_DIR_RDONLY = constants.O_RDONLY | constants.O_DIRECTORY;
 
 const isEnoent = (err: object | null | undefined): boolean => extractErrCode(err) === "ENOENT";
 
@@ -63,7 +62,7 @@ export function writeFileAtomicAdapter(
   const target = resolve(filePath);
   ensureDirSync(dirname(target), dirMode);
   assertRegularOrMissing(target);
-  const tmp = `${target}.${newUuidAdapter()}.tmp`;
+  const tmp = `${target}.${crypto.randomUUID()}.tmp`;
   const fd = openSync(tmp, O_ATOMIC_CREATE, mode);
   try {
     let written = 0;
@@ -80,8 +79,10 @@ export function writeFileAtomicAdapter(
   } catch (err) {
     try {
       unlinkSync(tmp);
-    } catch {
-      // temp cleanup is best-effort; the original failure propagates
+    } catch (cleanupErr) {
+      if (!isEnoent(cleanupErr instanceof Error ? cleanupErr : null)) {
+        process.stderr.write(`${JSON.stringify({ event: "tmp_unlink_error", path: tmp })}\n`);
+      }
     }
     throw err;
   }

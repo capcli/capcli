@@ -39,6 +39,9 @@ export const EXIT_CODES: { readonly OK: 0; readonly ERROR: 1; readonly CONFLICT:
 
 export const DIAGNOSTIC_CODE_SECRET_LEAK: DiagnosticCode = "E_SECRET_LEAK";
 
+export const DIAGNOSTIC_CODE_VERIFY_AST: DiagnosticCode = "E_VERIFY_AST";
+export const DIAGNOSTIC_CODE_PERMIT_INVALID: DiagnosticCode = "E_PERMIT_INVALID";
+
 export const DIAGNOSTIC_CODES: readonly DiagnosticCode[] = Object.freeze([
   "E_PERMIT_INVALID",
   "E_PERMIT_REVOKED",

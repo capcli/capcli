@@ -13,10 +13,25 @@ import type {
   VerifyPresentation,
 } from "@capcli/surface";
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matches the ANSI escape control char by design
-const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const GRAPHEME_SEG = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const stripAnsi = (text: string): string => text.replace(ANSI_RE, "");
+const stripAnsi = (text: string): string => {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 0x1b && text[i + 1] === "[") {
+      i += 2;
+      while (i < text.length) {
+        const c = text.charCodeAt(i);
+        i += 1;
+        if (c >= 0x40 && c <= 0x7e) break;
+      }
+      continue;
+    }
+    out += text[i] ?? "";
+    i += 1;
+  }
+  return out;
+};
 const graphemes = (text: string): readonly string[] => [...GRAPHEME_SEG.segment(stripAnsi(text))].map((s) => s.segment);
 
 function truncateToWidth(text: string, maxCols: number, measureWidth: (text: string) => number): string {
@@ -39,8 +54,6 @@ function formatTreeLines(items: readonly string[], w: (s: string) => number): re
 
 function formatEntriesTree(data: JcsObject, isTty: boolean, measureWidth: (text: string) => number): string {
   const entries = Object.entries(data);
-  // In non-TTY mode values are emitted verbatim: truncating JSON.stringify at
-  // the TTY line width corrupts tokens, SHAs, UUIDs and ids that scripts parse.
   const val = (v: JcsObject[string]): string => JSON.stringify(v);
   if (!isTty) return entries.map(([k, v]) => `${k}=${val(v)}`).join(" ");
   const valTty = (v: JcsObject[string], budget: number): string => truncateToWidth(JSON.stringify(v), budget, measureWidth);
@@ -117,7 +130,6 @@ export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) =>
 }
 
 export function formatInspectTurnCore(turn: InspectTurnResult, w: (s: string) => number): string {
-  // remedy and next_command render exactly once, on a single line.
   return [
     line(`outcome: ${turn.outcome}${turn.error_code !== null ? `  ${turn.error_code}` : ""}`, w),
     line(`signal:  ${turn.target}  (${turn.signal_id})`, w),
@@ -169,7 +181,7 @@ export function formatDriftCore(entries: readonly DriftEntry[], w: (s: string) =
 export function formatDryRunCore(res: SimulateTurnResult | FixtureDryRunResult, w: (s: string) => number, nextCommand: string): string {
   const out = [
     line(`pre-state: ${res.pre_status ?? "none"} (${res.pre_state_source}) → next: ${res.next_status ?? "unchanged"}`, w),
-    line(`effects: [${res.effects.map((e) => e.kind).join(", ")}]`, w),
+    line(`effects: [${res.effects.map((e: { readonly kind: string }) => e.kind).join(", ")}]`, w),
   ];
   if ("match" in res) {
     out.push(
@@ -203,7 +215,6 @@ export function formatVerifyCore(v: VerifyPresentation, w: (s: string) => number
 
 export const formatSurfaceResultCore = (result: VerbResult, isTty: boolean, w: (s: string) => number): string => {
   const presentation = result.presentation;
-  // Exhaustive switch on the presentation kind narrows `value` without casts.
   switch (presentation?.kind) {
     case undefined:
       return formatControlResultCore(result, isTty, w);

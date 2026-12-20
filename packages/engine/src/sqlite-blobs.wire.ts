@@ -2,10 +2,10 @@ import { type BlobRefInput, type EngineStoreHandle, FROZEN_LIMITS } from "@capcl
 import { sha256BytesAdapter } from "./crypto.adapter";
 import type { ScopedBlobRecord } from "./driver.types";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
-import type { BlobScopeSqlRow, BlobSqlRow } from "./sqlite-row.core";
 import { reqSqlBlob } from "./sqlite-row.core";
+import type { BlobScopeSqlRow, BlobSqlRow } from "./sqlite-row.types";
 
-export function putBlobAdapter(store: EngineStoreHandle, bytes: Uint8Array, mime: string, ref: BlobRefInput, nowMs: number): string {
+export function putBlobRow(store: EngineStoreHandle, bytes: Uint8Array, mime: string, ref: BlobRefInput, nowMs: number): string {
   const sha = sha256BytesAdapter(bytes);
   inImmediateTxn(store, (db) => {
     db.run("INSERT OR IGNORE INTO blobs (sha256, bytes, mime, created_at) VALUES (?, ?, ?, ?)", [sha, bytes, mime, nowMs]);
@@ -20,22 +20,16 @@ export function putBlobAdapter(store: EngineStoreHandle, bytes: Uint8Array, mime
   return sha;
 }
 
-export function getBlobAdapter(store: EngineStoreHandle, sha256: string): ScopedBlobRecord | null {
+export function getBlobRow(store: EngineStoreHandle, sha256: string): ScopedBlobRecord | null {
   return withEngineDb(store, "ro", (db) => {
-    const row = db.query<BlobSqlRow, [string]>("SELECT * FROM blobs WHERE sha256 = ?").get(sha256);
+    const row = db.get<BlobSqlRow>("SELECT * FROM blobs WHERE sha256 = ?", [sha256]);
     if (row === null) return null;
-    const scopes = db
-      .query<BlobScopeSqlRow, [string]>("SELECT DISTINCT scope_key FROM blob_refs WHERE sha256 = ?")
-      .all(sha256)
-      .map((s) => s.scope_key);
-    return {
-      blob: { sha256: row.sha256, bytes: reqSqlBlob(row.bytes), mime: row.mime, created_at: row.created_at },
-      scopes,
-    };
+    const scopes = db.all<BlobScopeSqlRow>("SELECT DISTINCT scope_key FROM blob_refs WHERE sha256 = ?", [sha256]).map((s) => s.scope_key);
+    return { blob: { sha256: row.sha256, bytes: reqSqlBlob(row.bytes), mime: row.mime, created_at: row.created_at }, scopes };
   });
 }
 
-export function attachBlobRefAdapter(store: EngineStoreHandle, sha256: string, ref: BlobRefInput): void {
+export function attachBlobRefRow(store: EngineStoreHandle, sha256: string, ref: BlobRefInput): void {
   inImmediateTxn(store, (db) => {
     db.run("INSERT OR IGNORE INTO blob_refs (sha256, scope_key, ref_kind, ref_id) VALUES (?, ?, ?, ?)", [
       sha256,
@@ -47,7 +41,7 @@ export function attachBlobRefAdapter(store: EngineStoreHandle, sha256: string, r
   });
 }
 
-export function detachBlobRefsAdapter(store: EngineStoreHandle, scopeKey: string, refKind: string, refId: string): number {
+export function detachBlobRefsRow(store: EngineStoreHandle, scopeKey: string, refKind: string, refId: string): number {
   return inImmediateTxn(store, (db) => {
     const changes = db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = ? AND ref_id = ?", [scopeKey, refKind, refId]).changes;
     if (changes > 0) bumpWriteSeq(db);
@@ -55,7 +49,7 @@ export function detachBlobRefsAdapter(store: EngineStoreHandle, scopeKey: string
   });
 }
 
-export function sweepLifecycleRowsAdapter(
+export function sweepLifecycleRows(
   store: EngineStoreHandle,
   nowMs: number,
 ): { readonly tombstonesDeleted: number; readonly blobsDeleted: number } {
