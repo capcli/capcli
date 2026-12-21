@@ -1,4 +1,5 @@
 import {
+  CapcliDomainError,
   type DiagnosticCode,
   FROZEN_LIMITS,
   type JcsObject,
@@ -20,23 +21,20 @@ import {
   buildWireTransportEnvelope,
   collectWorktreeArchive,
   decodeBase64Surface,
-  decodeTransportResult,
   encodeBase64BytesSurface,
   encodeTransportArchive,
-  hasRequestedOutFile,
   mapSurfaceFailure,
   newTraceId,
   readEnvMap,
-  readFileBytesSurface,
   readWorktreeBlobSafe,
   resolveBlobRefsAsync,
   resolveClientPayloadInput,
   resolveSessionId,
 } from "@capcli/surface";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { formatControlResultCore } from "./format.core";
+import { deliverRemoteResult, handleRemoteBlobPut, isDryRunInput, mimeFromPath, writeRequestedOutFile } from "./rpc-blob.wire";
 import { invokeRpcSocketAdapter, relativizeWorkspacePathAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
-import { stringWidthAdapter, writeAtomicBytesAdapter } from "./stdio.adapter";
+import { writeAtomicBytesAdapter } from "./stdio.adapter";
 
 export async function invokeRpcControlVerb(
   endpoint: string,
@@ -55,22 +53,6 @@ export async function invokeRpcControlVerb(
   }
   return { state_modified: record["state_modified"] === true, data: record["data"] ?? {} };
 }
-
-const MIME_BY_EXT: Readonly<Record<string, string>> = {
-  pdf: "application/pdf",
-  json: "application/json",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  txt: "text/plain",
-  csv: "text/csv",
-};
-
-const mimeFromPath = (filePath: string): string | undefined => {
-  const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
-  return MIME_BY_EXT[ext];
-};
 
 async function uploadBlobB64(
   endpoint: string,
@@ -109,46 +91,6 @@ async function syncRemoteWorktree(
   if (skillMd.length > 0) writeAtomicBytesAdapter(`${workspaceDir}/SKILL.md`, enc.encode(skillMd));
 }
 
-const isDryRunInput = (input: TransportInvocationInput): boolean =>
-  input.args["dry_run"] === true || input.headers?.[TRANSPORT_HEADERS.DRY_RUN] === "1";
-
-function writeRequestedOutFile(
-  input: TransportInvocationInput,
-  jsonText: string,
-  workspaceDir: string,
-  skipPaths?: Readonly<Record<string, string>>,
-): void {
-  if (!hasRequestedOutFile(input)) return;
-  const rawOut =
-    typeof input.args["out"] === "string" && input.args["out"].length > 0 ? input.args["out"] : input.headers?.[TRANSPORT_HEADERS.OUT];
-  if (rawOut !== undefined && rawOut.length > 0) {
-    const outFile = String(relativizeWorkspacePathAdapter(workspaceDir, rawOut));
-    if (skipPaths !== undefined && Object.hasOwn(skipPaths, outFile)) return;
-    writeConfinedClientFileAdapter(outFile, new TextEncoder().encode(jsonText), workspaceDir, writeAtomicBytesAdapter);
-  }
-}
-
-async function handleRemoteBlobPut(
-  endpoint: string,
-  reqToken: string | undefined,
-  workspaceDir: string,
-  input: TransportInvocationInput,
-  filePath: string,
-): Promise<TransportInvocationResult> {
-  const scopeKey =
-    input.headers?.[TRANSPORT_HEADERS.SCOPE] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
-  const mime = typeof input.args["mime"] === "string" && input.args["mime"].length > 0 ? input.args["mime"] : mimeFromPath(filePath);
-  const sha = await uploadBlobB64(endpoint, reqToken, scopeKey, readFileBytesSurface(filePath), mime);
-  const json = JSON.stringify({ sha256: sha });
-  writeRequestedOutFile(input, json, workspaceDir);
-  const text = formatControlResultCore(
-    { verb: "data", stateModified: true, data: { sha256: sha }, nextCommand: "capcli status" },
-    false,
-    stringWidthAdapter,
-  );
-  return { outcome: "OK", exitCode: 0, frame: { kind: "snapshot", token: null, text, json } };
-}
-
 async function handleRemoteOkResult(
   endpoint: string,
   reqToken: string | undefined,
@@ -169,24 +111,69 @@ async function handleRemoteOkResult(
   if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json, workspaceDir, clientFiles);
 }
 
+const READ_ONLY_COMMANDS: readonly string[] = ["status", "query", "inspect", "help"];
+
+const corrOfInput = (input: TransportInvocationInput): string | undefined => {
+  const fromArgs = input.args["corr"];
+  if (typeof fromArgs === "string" && fromArgs.length > 0) return fromArgs;
+  const fromHeader = input.headers?.["x-capcli-corr"];
+  return typeof fromHeader === "string" && fromHeader.length > 0 ? fromHeader : undefined;
+};
+
+function withClientCorrId(input: TransportInvocationInput): TransportInvocationInput {
+  if (input.command !== "emit" || isDryRunInput(input)) return input;
+  if (corrOfInput(input) !== undefined) return input;
+  if (input.args["replay_dlq"] !== undefined) return input;
+  const corr = `corr_${newTraceId().replaceAll("-", "")}`;
+  return { ...input, args: { ...input.args, corr } };
+}
+
+function reconcileTransportFailure(error: Error | null, input: TransportInvocationInput): Error | null {
+  if (!(error instanceof CapcliDomainError) || error.diagnostic.code !== "E_IO_AMBIGUOUS") return error;
+  if (READ_ONLY_COMMANDS.includes(input.command)) {
+    return createCapcliError("E_IO_UPSTREAM", `rpc connection lost during read-only ${input.command}; safe to retry`, "engine");
+  }
+  const corr = corrOfInput(input);
+  const dedup = typeof input.args["dedup_key"] === "string" && input.args["dedup_key"].length > 0 ? input.args["dedup_key"] : undefined;
+  const check =
+    corr !== undefined
+      ? `reconcile corr_id ${corr} with capcli inspect ${corr} before any retry${dedup !== undefined ? `; retry only with the same --dedup-key ${dedup}` : ""}`
+      : "reconcile daemon state with capcli status and capcli inspect ambiguous before any retry";
+  return createCapcliError(
+    "E_IO_AMBIGUOUS",
+    `unknown outcome: ${input.command} may have committed before the daemon connection was lost; do not retry blindly; ${check}`,
+    "engine",
+    undefined,
+    undefined,
+    corr !== undefined ? `capcli inspect ${corr}` : "capcli inspect ambiguous",
+  );
+}
+
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {
   return {
     name: "capcli",
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
     capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommands(),
-    invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
+    invoke: async (rawInput: TransportInvocationInput): Promise<TransportInvocationResult> => {
+      const input = withClientCorrId(rawInput);
       try {
         const reqToken = stripBearerPrefix(input.authHeader) ?? permitToken;
         if (input.command === "data" && input.args["sub"] === "blob-put" && typeof input.args["arg"] === "string") {
-          return await handleRemoteBlobPut(endpoint, reqToken, workspaceDir, input, input.args["arg"]);
+          return await handleRemoteBlobPut(
+            (scopeKey, bytes, mime) => uploadBlobB64(endpoint, reqToken, scopeKey, bytes, mime),
+            workspaceDir,
+            input,
+            input.args["arg"],
+          );
         }
         const line = await buildTransportRpcLine(endpoint, reqToken, workspaceDir, input);
-        const { result: res, clientFiles } = decodeTransportResult(await invokeRpcSocketAdapter(endpoint, line));
-        if (res.outcome === "OK") await handleRemoteOkResult(endpoint, reqToken, workspaceDir, input, res, clientFiles);
-        return res;
+        const raw = await invokeRpcSocketAdapter(endpoint, line);
+        return await deliverRemoteResult(input, raw, workspaceDir, READ_ONLY_COMMANDS.includes(input.command), (res, clientFiles) =>
+          handleRemoteOkResult(endpoint, reqToken, workspaceDir, input, res, clientFiles),
+        );
       } catch (error) {
-        return mapSurfaceFailure(error instanceof Error ? error : null, input.traceId || newTraceId());
+        return mapSurfaceFailure(reconcileTransportFailure(error instanceof Error ? error : null, input), input.traceId || newTraceId());
       }
     },
   };

@@ -1,4 +1,4 @@
-import { isPlainObjectCore } from "./primitives.core.js";
+import { hasForbiddenStringCharCore, isPlainObjectCore } from "./primitives.core.js";
 import type { SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 import type { JcsValue } from "./wire.types.js";
 
@@ -6,7 +6,7 @@ export type IoResSchemaResolver = (resourceId: string, op: string) => SchemaNode
 
 const IO_REPLY_KEYS: readonly string[] = Object.freeze(["ok", "data", "error_code", "http_status", "io_id"]);
 const PRIMITIVE_CHECKS: Readonly<Record<SchemaPrimitiveKind, (v: JcsValue) => boolean>> = {
-  string: (v) => typeof v === "string",
+  string: (v) => typeof v === "string" && !hasForbiddenStringCharCore(v),
   int: (v) => typeof v === "number" && Number.isSafeInteger(v) && !Object.is(v, -0),
   number: (v) => typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0),
   boolean: (v) => typeof v === "boolean",

@@ -175,7 +175,7 @@ function assertKnownArgKeys(verb: CapcliVerb, input: TransportInvocationInput): 
   const spec = resolveCommandSpec(verb);
   const allowedKeys = new Set([
     ...(spec?.positionalKeys ?? []),
-    ...CLI_FLAG_SPECS.filter((f) => f.verbs === "universal" || f.verbs.includes(verb)).map((f) => f.wireKey),
+    ...CLI_FLAG_SPECS.filter((f) => f.cliOnly !== true && (f.verbs === "universal" || f.verbs.includes(verb))).map((f) => f.wireKey),
   ]);
   for (const key of Object.keys(input.args)) {
     if (!allowedKeys.has(key))

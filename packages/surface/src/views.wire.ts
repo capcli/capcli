@@ -12,6 +12,7 @@ import {
 import { listPendingApplies } from "@capcli/governance";
 import { type EngineStoreHandle, type JcsObject, type RegistryViewEntry, type ViewEnvelope, createCapcliError } from "@capcli/protocol";
 import { assertSafeId } from "@dyffr/contracts";
+import { parseAfterCursorCore } from "./args.core";
 import { resolveRequestPermit } from "./auth.wire";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
 import { fileExistsAdapter, readOptionalTextFileAdapter } from "./fs.adapter";
@@ -75,8 +76,10 @@ export function executeWorkspaceView(
   const sql = resolveViewSql(store, stateDir, safeId, bundleSha);
   if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
   assertViewParams(viewId, params, entry, sql);
+  const cursor = parseAfterCursorCore(viewId, entry, afterKey);
+  const boundParams = cursor.priority !== undefined ? { ...params, cursor_priority: cursor.priority } : params;
   const def = buildViewDefinition(safeId, sql, entry);
-  const res = executeViewQuery(store, def, { scopeKey, params, afterKey, limit });
+  const res = executeViewQuery(store, def, { scopeKey, params: boundParams, afterKey: cursor.key, limit });
   return { items: res.items, readEpoch: res.read_epoch, envelope: res };
 }
 

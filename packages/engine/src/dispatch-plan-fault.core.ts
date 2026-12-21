@@ -58,9 +58,15 @@ const faultDispositionOf = (
   const isLeak = errorCode === DIAGNOSTIC_CODE_SECRET_LEAK;
   const isEngine = culprit === "engine";
   const terminal = isLeak || isEngine || NON_RETRYABLE_CODES.includes(errorCode) || signal.attempts >= maxAttempts;
-  const refundIds =
-    isEngine && budgetDebited ? [...new Set([signal.permit_id, ...(signal.root_id !== signal.permit_id ? [signal.root_id] : [])])] : [];
+  const continuation = signal.causation_id !== null && signal.root_id !== signal.permit_id;
+  const refundIds = refundPermitIdsCore(signal, isEngine && budgetDebited, continuation);
   return { isLeak, isEngine, isCell: culprit === "cell", terminal, refundIds };
+};
+
+const refundPermitIdsCore = (signal: SignalRow, refundable: boolean, continuation: boolean): readonly string[] => {
+  if (!refundable) return [];
+  if (continuation) return [signal.root_id];
+  return [...new Set([signal.permit_id, ...(signal.root_id !== signal.permit_id ? [signal.root_id] : [])])];
 };
 
 export function planTurnFaultCore(

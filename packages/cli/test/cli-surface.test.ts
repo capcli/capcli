@@ -3,7 +3,6 @@ import {
   CapcliDomainError,
   SYSTEM_MANIFEST_VERSION,
   TRANSPORT_HEADERS,
-  buildHelpText,
   isOutputFormat,
   isPlainObject,
   parseJcs,
@@ -11,7 +10,7 @@ import {
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
-import { type InspectTurnResult, type VerbResult, normalizeTurnsLimitCore } from "@capcli/surface";
+import { type InspectTurnResult, type VerbResult, buildCliHelpTextCore, normalizeTurnsLimitCore } from "@capcli/surface";
 import {
   extractCapcliShellArgsCore,
   parseMcpHttpAddrCore,
@@ -159,16 +158,16 @@ describe("shell flag parsing and banned flags", () => {
   });
 });
 
-describe("help text comes from protocol buildHelpText", () => {
+describe("help text comes from generated surface help", () => {
   test("verb help lists usage and real flags", () => {
-    const help = buildHelpText("status");
+    const help = buildCliHelpTextCore("status");
     expect(help).toContain("capcli status");
     expect(help).toContain("--caps");
     expect(help).not.toContain('"help":true');
     expect(help).not.toContain("TODO");
   });
   test("general help enumerates every CLI verb", () => {
-    const help = buildHelpText();
+    const help = buildCliHelpTextCore();
     expect(help).toContain("Usage: capcli <verb>");
     for (const verb of ["status", "inspect", "emit", "query", "verify", "apply", "permit", "init", "up", "down"])
       expect(help).toContain(verb);
@@ -179,12 +178,12 @@ describe("help text comes from protocol buildHelpText", () => {
     expect(fmtShell.headers[TRANSPORT_HEADERS.EXPLICIT_FORMAT]).toBe("1");
     expect(fmtShell.wireArgs["format"]).toBe("json");
   });
-  test("general help mentions --version and --wait exit semantics", () => {
-    const help = buildHelpText();
-    expect(help).toContain("--version");
+  test("general help mentions --version and emit help carries --wait exit semantics", () => {
+    expect(buildCliHelpTextCore()).toContain("--version");
+    const help = buildCliHelpTextCore("emit");
     expect(help).toContain("settled exit 0");
-    expect(help).toContain("dead-lettered/rejected typed nonzero");
-    expect(help).toContain("parked/timeout exit 6 (E_WAIT_PARKED)");
+    expect(help).toContain("dead_lettered/rejected typed nonzero");
+    expect(help).toContain("parked/timeout exit 6 E_WAIT_PARKED");
   });
 });
 

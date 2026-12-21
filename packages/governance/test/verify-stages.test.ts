@@ -1,7 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { RegistryJson, VerifyStageName, VerifyStageResult } from "@capcli/protocol";
-import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DIAGNOSTIC_CODES } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  DIAGNOSTIC_CODES,
+  parseSystemManifestCore,
+} from "@capcli/protocol";
+import { loadAndBundleArtifacts } from "../src/bundle.wire";
 import { assembleVerifyReportCore, assertViewTenantIsolationCore } from "../src/verify.core";
+import type { StagedSourceTexts } from "../src/verify.types";
 
 const CANONICAL_STAGES: readonly VerifyStageName[] = [
   "ast_purity",
@@ -68,5 +79,88 @@ describe("verify stage names", () => {
 
   test("DIAGNOSTIC_CODES lookup matches array values, not object keys", () => {
     expect(DIAGNOSTIC_CODES.some((c) => c === "E_VERIFY_SCENARIO")).toBeTrue();
+  });
+});
+
+describe("duplicate cell definitions", () => {
+  test("verify load rejects two entrypoints declaring the same cell id, naming both paths", async () => {
+    const stagingDir = mkdtempSync(join(tmpdir(), "capcli-dup-cell-"));
+    try {
+      const cellSource = 'export default { manifest: { id: "escrow_order" }, fixtures: [], handle: () => [] };\n';
+      const entryPaths = ["cells/escrow_order/index.ts", "cells/escrow_order_copy/index.ts"].map((rel) => {
+        const filePath = join(stagingDir, rel);
+        mkdirSync(dirname(filePath), { recursive: true });
+        writeFileSync(filePath, cellSource);
+        return filePath;
+      });
+      mkdirSync(join(stagingDir, "node_modules", "@capcli"), { recursive: true });
+      symlinkSync(join(import.meta.dir, "..", "..", "protocol"), join(stagingDir, "node_modules", "@capcli", "protocol"), "dir");
+      const sources: StagedSourceTexts = {
+        systemManifest: parseSystemManifestCore(null),
+        libFileLocs: [],
+        libSources: {},
+        cellSources: {
+          escrow_order: { filePath: entryPaths[0] ?? "", sourceText: cellSource },
+          escrow_order_copy: { filePath: entryPaths[1] ?? "", sourceText: cellSource },
+        },
+        cellSupportSources: [],
+        resourceSources: {},
+        scenarioSources: {},
+        views: [],
+      };
+      let caught: CapcliDomainError | undefined;
+      try {
+        await loadAndBundleArtifacts(stagingDir, sources);
+      } catch (err) {
+        if (err instanceof CapcliDomainError) caught = err;
+      }
+      expect(caught?.diagnostic.code).toBe("E_VERIFY_COMPILE");
+      expect(caught?.diagnostic.remedy).toBe(
+        "duplicate cell definition for escrow_order: cells/escrow_order/index.ts and cells/escrow_order_copy/index.ts",
+      );
+    } finally {
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("duplicate resource definitions", () => {
+  test("verify load rejects two entrypoints declaring the same resource id, naming both paths", async () => {
+    const stagingDir = mkdtempSync(join(tmpdir(), "capcli-dup-resource-"));
+    try {
+      const resourceSource =
+        'export default { id: "stripe", http: { baseUrlRef: "endpoint://stripe", auth: { kind: "bearer", vaultRef: "vault://stripe_sk" }, rateLimit: { callsPerMin: 60 } }, operations: {}, vault_refs: ["vault://stripe_sk"] };\n';
+      const entryPaths = ["resources/stripe.ts", "resources/stripe_copy.ts"].map((rel) => {
+        const filePath = join(stagingDir, rel);
+        mkdirSync(dirname(filePath), { recursive: true });
+        writeFileSync(filePath, resourceSource);
+        return filePath;
+      });
+      mkdirSync(join(stagingDir, "node_modules", "@capcli"), { recursive: true });
+      symlinkSync(join(import.meta.dir, "..", "..", "protocol"), join(stagingDir, "node_modules", "@capcli", "protocol"), "dir");
+      const sources: StagedSourceTexts = {
+        systemManifest: parseSystemManifestCore(null),
+        libFileLocs: [],
+        libSources: {},
+        cellSources: {},
+        cellSupportSources: [],
+        resourceSources: {
+          stripe: { filePath: entryPaths[0] ?? "", sourceText: resourceSource },
+          stripe_copy: { filePath: entryPaths[1] ?? "", sourceText: resourceSource },
+        },
+        scenarioSources: {},
+        views: [],
+      };
+      let caught: CapcliDomainError | undefined;
+      try {
+        await loadAndBundleArtifacts(stagingDir, sources);
+      } catch (err) {
+        if (err instanceof CapcliDomainError) caught = err;
+      }
+      expect(caught?.diagnostic.code).toBe("E_VERIFY_COMPILE");
+      expect(caught?.diagnostic.remedy).toBe("duplicate resource definition for stripe: resources/stripe.ts and resources/stripe_copy.ts");
+    } finally {
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
   });
 });

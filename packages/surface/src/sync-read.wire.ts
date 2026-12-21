@@ -130,7 +130,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
   const registry = createFieldsRegistry(existingScopeMeta?.known_fields);
   const viewOpts: ViewOptions = {
     ...input.view,
-    fields: mergeFenceFieldsCore(input.view.fields, entry.fence_cols),
+    fields: mergeFenceFieldsCore(input.view.fields, entry),
     fieldsRegistry: registry,
   };
   const since = input.sinceToken !== undefined ? parseToken(input.sinceToken) : null;

@@ -200,6 +200,11 @@ export interface CliFlagSpec {
   readonly enumValues?: readonly string[] | undefined;
   readonly integer?: true | undefined;
   readonly min?: number | undefined;
+  readonly valueHint?: string | undefined;
+  readonly valueRule?: "idempotency_key" | "mirror_uri" | undefined;
+  readonly valueRuleHint?: string | undefined;
+  readonly cliOnly?: true | undefined;
+  readonly globalValue?: true | undefined;
 }
 
 export interface CliCommandSpec {

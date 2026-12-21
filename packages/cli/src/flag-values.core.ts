@@ -7,7 +7,7 @@ import {
   isOutputFormat,
   parseBindAddrCore,
 } from "@capcli/protocol";
-import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore } from "@capcli/surface";
+import { normalizeBindAddrCore, normalizeRpcAddrCore } from "@capcli/surface";
 import type { McpHttpOptions } from "@dyffr/mcp";
 
 const contractError = (message: string, usage?: string): Error =>
@@ -27,8 +27,11 @@ const VALUE_RULES: Readonly<Record<string, { readonly re: RegExp; readonly hint:
   "--approve": { re: ID_RE, hint: "expected a pending apply id" },
   "--reject": { re: ID_RE, hint: "expected a pending apply id" },
   "--from-corr": { re: ID_RE, hint: "expected a correlation id" },
-  "--dedup-key": { re: ID_RE, hint: "expected an idempotency key" },
   "--replay-dlq": { re: ID_RE, hint: "expected a signal id" },
+};
+const SPEC_VALUE_RULES: Readonly<Record<NonNullable<CliFlagSpec["valueRule"]>, RegExp>> = {
+  idempotency_key: ID_RE,
+  mirror_uri: /^(?:none|s3:\/\/[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](?:\/[^\s?#]*)?)$/,
 };
 const INT_RANGES: Readonly<Record<string, readonly [number, number]>> = {
   "--limit": [1, 200],
@@ -40,7 +43,7 @@ const INT_RANGES: Readonly<Record<string, readonly [number, number]>> = {
 function validateTokenValue(name: string, val: string): string {
   if (name === "--have" && !/^[^:\s]+:(0|[1-9][0-9]*)$/.test(val))
     throw contractError(`invalid --have ${JSON.stringify(val)}; expected <attestation>:<cas>`);
-  if (name === "--after" && !/^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(val))
+  if (name === "--after" && !/^-?[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(val))
     throw contractError(`invalid --after cursor ${JSON.stringify(val)}; expected the next_cursor value from a prior page`);
   if (name !== "--have" && name !== "--after" && !/^[A-Za-z0-9][A-Za-z0-9._:@/,-]*~?[A-Za-z0-9._:@/,-]*$/.test(val))
     throw contractError(`invalid ${name} token ${JSON.stringify(val)}; pass the token verbatim from a prior frame`);
@@ -63,6 +66,8 @@ function assertScalarShape(verb: CapcliVerb, spec: CliFlagSpec, val: string): vo
   assertEnumAndRange(spec, val, usage);
   const rule = VALUE_RULES[name];
   if (rule !== undefined && !rule.re.test(val)) throw contractError(`invalid ${name} value ${JSON.stringify(val)}; ${rule.hint}`, usage);
+  if (spec.valueRule !== undefined && !SPEC_VALUE_RULES[spec.valueRule].test(val))
+    throw contractError(`invalid ${name} value ${JSON.stringify(val)}; ${spec.valueRuleHint ?? "invalid value"}`, usage);
   if (name === "--intent" && val.length > 120) throw contractError("--intent must be at most 120 chars", usage);
   if (name === "--within" && !/^[1-9]\d*(ms|s|m|h|d)$/.test(val))
     throw contractError(`invalid --within value ${JSON.stringify(val)}; expected <N>(ms|s|m|h|d) like 30m or 1h`, usage);
@@ -73,7 +78,6 @@ const TOKEN_FLAGS: readonly string[] = ["--since", "--have", "--if-state", "--af
 function validateScalarValue(verb: CapcliVerb, spec: CliFlagSpec, val: string): string {
   assertScalarShape(verb, spec, val);
   const normalizers: Readonly<Record<string, (value: string) => string>> = {
-    "--mirror": assertMirrorUriCore,
     "--rpc-addr": (value) => normalizeRpcAddrCore(value, verb === "init" ? "init" : "up"),
     "--webhook-addr": (value) => normalizeBindAddrCore("--webhook-addr", value),
     "--mcp-addr": (value) => normalizeBindAddrCore("--mcp-addr", value),

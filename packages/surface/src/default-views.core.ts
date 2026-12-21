@@ -1,4 +1,4 @@
-import type { DefaultViewId, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
+import type { DefaultViewId, RegistryViewColumn, RegistryViewEntry, RegistryViewParam } from "@capcli/protocol";
 import { hasOwn } from "@capcli/protocol";
 
 const DEFAULT_VIEWS_SQL: Readonly<Record<DefaultViewId, string>> = {
@@ -30,7 +30,10 @@ const viewDef = (
   optional_params: readonly string[],
   fence_cols: readonly string[],
   columns: readonly RegistryViewColumn[],
-): RegistryViewEntry => ({ key_col, optional_params, fence_cols, columns });
+  params: readonly RegistryViewParam[] = [],
+): RegistryViewEntry => ({ key_col, optional_params, fence_cols, columns, params });
+
+const param = (name: string, type: RegistryViewParam["type"], optional: boolean): RegistryViewParam => ({ name, type, optional });
 
 const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> = {
   subsequences: viewDef(
@@ -112,6 +115,7 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("created_at", "int", "volatile"),
       col("status", "string", "semantic"),
     ],
+    [param("status", "string", true)],
   ),
   cell_state: viewDef(
     "partition_key",
@@ -128,6 +132,7 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("json_state", "json", "semantic"),
       col("last_ts", "int", "volatile"),
     ],
+    [param("cell_type", "string", false), param("partition_key", "string", true)],
   ),
   turns: viewDef(
     "turn_id",
@@ -142,6 +147,13 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("cell_type", "string", "identity"),
       col("permit_id", "string", "identity"),
       col("scope_key", "string", "identity"),
+    ],
+    [
+      param("cell_type", "string", true),
+      param("permit_id", "string", true),
+      param("since_ts", "int", true),
+      param("outcome", "string", true),
+      param("session_id", "string", true),
     ],
   ),
 };

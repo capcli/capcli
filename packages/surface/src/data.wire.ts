@@ -16,8 +16,9 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import { assertSafeId } from "@dyffr/contracts";
-import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
+import { readWorkspaceBlobPolicy, readWorkspaceBlobSource, uploadWorkspaceBlob } from "./archive.wire";
 import { resolveRequestPermit } from "./auth.wire";
+import { assertBlobMimeMatchesCore } from "./blob-mime.core";
 import { encodeBase64Bytes, fileExistsAdapter, readFileBytesAdapter, sha256BytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
 import { resolveWorkspaceMirror } from "./runtime.wire";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
@@ -104,7 +105,8 @@ function runDataBlobPutVerb(
   opts: VerbCommandOptions,
 ): VerbResult {
   if (ctx.remoteMode && !opts.dryRun) throw createCapcliError("E_CONTRACT_VIOLATION", "remote blob-put must use control endpoint");
-  const bytes = readFileBytesAdapter(target);
+  const bytes = readWorkspaceBlobSource(ctx.workspaceDir, target);
+  assertBlobMimeMatchesCore(bytes, opts.mime ?? "application/octet-stream");
   if (opts.dryRun)
     return {
       verb: "data",

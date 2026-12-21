@@ -6,7 +6,7 @@
   },
   "workspaces": ["packages/*"],
   "scripts": {
-    "test": "bun test --concurrent --pass-with-no-tests",
+    "test": "bun test --concurrent --pass-with-no-tests packages examples",
     "typecheck": "tsc --noEmit -p tsconfig.base.json",
     "lint:biome": "biome check .",
     "lint:gate": "bun run scripts/gate.ts",

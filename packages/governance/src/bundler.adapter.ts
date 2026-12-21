@@ -1,7 +1,7 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { readCappedStream, writeFileAtomic } from "@capcli/engine";
-import { type JcsValue, type ResourceSpec, cmpLex, createCapcliError, isPlainObject, parseJcs } from "@capcli/protocol";
+import { type JcsValue, cmpLex, createCapcliError, isPlainObject, parseJcs } from "@capcli/protocol";
 import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types";
 
 const CELL_BOOTSTRAP = `import { parseJcs, canonicalizeJcs } from "@capcli/protocol";
@@ -18,11 +18,11 @@ const pickResource = (ns) => {
   if (Object.hasOwn(ns, "default")) return ns.default;
   return Object.values(ns).find((v) => typeof v === "object" && v !== null);
 };
-const out = { cells: {}, resources: {}, errors: {} };
+const out = { cells: [], resources: [], errors: {} };
 for (const p of request.cells) {
   try {
     const mod = pick(await import(p));
-    out.cells[mod.manifest.id] = { manifest: mod.manifest, fixtures: mod.fixtures, filePath: p };
+    out.cells.push({ manifest: mod.manifest, fixtures: mod.fixtures, filePath: p });
   } catch (e) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
@@ -30,7 +30,8 @@ for (const p of request.cells) {
 for (const p of request.resources) {
   try {
     const mod = pickResource(await import(p));
-    out.resources[mod.id] = mod;
+    if (mod === undefined || typeof mod !== "object" || mod === null) throw new Error("invalid resource descriptor");
+    out.resources.push({ spec: mod, filePath: p });
   } catch (e) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
@@ -73,13 +74,10 @@ const LOAD_TIMEOUT_MS = 60_000;
 const SCENARIO_TIMEOUT_MS = 120_000;
 
 export interface StagedLoadResult {
-  readonly rawCells: Readonly<Record<string, JcsValue>>;
-  readonly resources: Readonly<Record<string, ResourceSpec>>;
+  readonly rawCells: readonly JcsValue[];
+  readonly rawResources: readonly JcsValue[];
   readonly errors: Readonly<Record<string, string>>;
 }
-
-const isResourceSpecValue = (o: object): o is ResourceSpec =>
-  Object.hasOwn(o, "id") && Object.hasOwn(o, "http") && Object.hasOwn(o, "operations") && Object.hasOwn(o, "vault_refs");
 
 interface SpawnOutcome {
   readonly code: number;
@@ -131,16 +129,6 @@ export async function loadStagedExportsAdapter(
   return parseLoadResult(new TextDecoder().decode(outcome.stdout));
 }
 
-const parseRawResources = (raw: JcsValue | undefined, errors: Record<string, string>): Readonly<Record<string, ResourceSpec>> => {
-  const resources: Record<string, ResourceSpec> = {};
-  if (!isPlainObject(raw)) return resources;
-  for (const [id, v] of Object.entries(raw)) {
-    if (isPlainObject(v) && isResourceSpecValue(v)) resources[id] = v;
-    else errors[id] = "invalid resource descriptor";
-  }
-  return resources;
-};
-
 const parseRawErrors = (raw: JcsValue | undefined, errors: Record<string, string>): void => {
   if (!isPlainObject(raw)) return;
   for (const [path, v] of Object.entries(raw)) if (typeof v === "string") errors[path] = v;
@@ -150,10 +138,12 @@ function parseLoadResult(text: string): StagedLoadResult {
   const doc = parseJcs(text);
   const errors: Record<string, string> = {};
   if (!isPlainObject(doc)) throw createCapcliError("E_VERIFY_COMPILE", "descriptor loader output not an object", "cell");
-  const rawCells: Record<string, JcsValue> = isPlainObject(doc["cells"]) ? { ...doc["cells"] } : {};
-  const resources = parseRawResources(doc["resources"], errors);
+  if (!Array.isArray(doc["cells"])) throw createCapcliError("E_VERIFY_COMPILE", "descriptor loader cells must be an array", "cell");
+  if (!Array.isArray(doc["resources"])) throw createCapcliError("E_VERIFY_COMPILE", "descriptor loader resources must be an array", "cell");
+  const rawCells: readonly JcsValue[] = doc["cells"];
+  const rawResources: readonly JcsValue[] = doc["resources"];
   parseRawErrors(doc["errors"], errors);
-  return { rawCells, resources, errors };
+  return { rawCells, rawResources, errors };
 }
 
 export async function runScenarioBundleAdapter(

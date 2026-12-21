@@ -162,6 +162,31 @@ export async function assertWebhookSignatureCore(
   if (!ok) throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, "invalid webhook signature", "caller");
 }
 
+export function isWebhookJsonContentTypeCore(headers: Readonly<Record<string, string>>): boolean {
+  const contentType = hdr(headers, "content-type").split(";")[0]?.trim().toLowerCase() ?? "";
+  return contentType === "application/json" || contentType.endsWith("+json");
+}
+
+export function deriveWebhookDedupKeyCore(
+  resourceId: string,
+  headers: Readonly<Record<string, string>>,
+  rawBody: string,
+  signedPayload: string,
+  sha256Hex: (text: string) => string,
+): string {
+  const headerEventId = hdr(headers, "webhook-id");
+  if (headerEventId.length > 0) return `wh:${resourceId}:evt:${headerEventId}`;
+  try {
+    const parsed = parseJcs(rawBody);
+    if (isJcsObject(parsed) && typeof parsed["id"] === "string" && parsed["id"].length > 0) {
+      return `wh:${resourceId}:evt:${parsed["id"]}`;
+    }
+  } catch {
+    return `wh:${resourceId}:sig:${sha256Hex(signedPayload)}`;
+  }
+  return `wh:${resourceId}:sig:${sha256Hex(signedPayload)}`;
+}
+
 export function formatWebhookTargetCore(baseTarget: string, partitionKey?: string): string {
   if (partitionKey === undefined || partitionKey.length === 0) return baseTarget;
   const p = parseSignalTarget(baseTarget);

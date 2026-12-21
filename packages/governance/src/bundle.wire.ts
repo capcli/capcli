@@ -28,16 +28,69 @@ interface LoadedCellDescriptor extends CellModuleDescriptor {
   readonly filePath: string;
 }
 
-const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedCellDescriptor =>
-  isPlainObject(v) && typeof v["filePath"] === "string" && isPlainObject(v["manifest"]) && Array.isArray(v["fixtures"]);
+const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedCellDescriptor => {
+  if (!isPlainObject(v) || typeof v["filePath"] !== "string" || !Array.isArray(v["fixtures"])) return false;
+  const manifest = v["manifest"];
+  return isPlainObject(manifest) && typeof manifest["id"] === "string" && manifest["id"].length > 0;
+};
 
-const parseLoadedCells = (rawCells: Readonly<Record<string, JcsValue>>): Readonly<Record<string, LoadedCellDescriptor>> => {
+const relativeToStaging = (stagingDir: string, filePath: string): string =>
+  filePath.startsWith(`${stagingDir}/`) ? filePath.slice(stagingDir.length + 1) : filePath;
+
+const parseLoadedCells = (rawCells: readonly JcsValue[], stagingDir: string): Readonly<Record<string, LoadedCellDescriptor>> => {
   const cells: Record<string, LoadedCellDescriptor> = {};
-  for (const [id, raw] of Object.entries(rawCells)) {
-    if (!isLoadedCellDescriptor(raw)) throw createCapcliError("E_VERIFY_COMPILE", `cell ${id}: invalid staged descriptor`, "cell");
+  for (const raw of rawCells) {
+    if (!isLoadedCellDescriptor(raw)) throw createCapcliError("E_VERIFY_COMPILE", "invalid staged cell descriptor", "cell");
+    const id = raw.manifest.id;
+    const existing = cells[id];
+    if (existing !== undefined) {
+      throw createCapcliError(
+        "E_VERIFY_COMPILE",
+        `duplicate cell definition for ${id}: ${relativeToStaging(stagingDir, existing.filePath)} and ${relativeToStaging(stagingDir, raw.filePath)}`,
+        "cell",
+      );
+    }
     cells[id] = raw;
   }
   return cells;
+};
+
+const isResourceSpecValue = (o: object): o is ResourceSpec =>
+  Object.hasOwn(o, "id") && Object.hasOwn(o, "http") && Object.hasOwn(o, "operations") && Object.hasOwn(o, "vault_refs");
+
+interface LoadedResourceDescriptor {
+  readonly spec: ResourceSpec;
+  readonly filePath: string;
+}
+
+const isLoadedResourceDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedResourceDescriptor => {
+  if (!isPlainObject(v) || typeof v["filePath"] !== "string") return false;
+  const spec = v["spec"];
+  return isPlainObject(spec) && isResourceSpecValue(spec) && typeof spec.id === "string" && spec.id.length > 0;
+};
+
+const parseLoadedResources = (rawResources: readonly JcsValue[], stagingDir: string): Readonly<Record<string, ResourceSpec>> => {
+  const resources: Record<string, ResourceSpec> = {};
+  const pathById: Record<string, string> = {};
+  for (const raw of rawResources) {
+    if (!isLoadedResourceDescriptor(raw))
+      throw createCapcliError(
+        "E_VERIFY_COMPILE",
+        `invalid staged resource descriptor: ${isPlainObject(raw) && typeof raw["filePath"] === "string" ? relativeToStaging(stagingDir, raw["filePath"]) : "unknown path"}`,
+        "cell",
+      );
+    const existingPath = pathById[raw.spec.id];
+    if (existingPath !== undefined) {
+      throw createCapcliError(
+        "E_VERIFY_COMPILE",
+        `duplicate resource definition for ${raw.spec.id}: ${relativeToStaging(stagingDir, existingPath)} and ${relativeToStaging(stagingDir, raw.filePath)}`,
+        "cell",
+      );
+    }
+    pathById[raw.spec.id] = raw.filePath;
+    resources[raw.spec.id] = raw.spec;
+  }
+  return resources;
 };
 
 const entryPathsFor = (loadedCells: Readonly<Record<string, LoadedCellDescriptor>>, slice: string | undefined): Record<string, string> => {
@@ -92,7 +145,8 @@ export async function loadAndBundleArtifacts(
   const loaded = await loadStagedExportsAdapter(stagingDir, cellFilePaths, resourceFilePaths);
   const firstError = Object.entries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined) throw createCapcliError("E_VERIFY_COMPILE", `${firstError[0]}: ${firstError[1]}`, "cell");
-  const loadedCells = parseLoadedCells(loaded.rawCells);
+  const loadedCells = parseLoadedCells(loaded.rawCells, stagingDir);
+  const loadedResources = parseLoadedResources(loaded.rawResources, stagingDir);
   const slice = sliceCell !== undefined && sliceCell.length > 0 ? sliceCell : undefined;
   if (slice !== undefined && !Object.hasOwn(loadedCells, slice)) {
     throw new CapcliDomainError(
@@ -110,7 +164,7 @@ export async function loadAndBundleArtifacts(
     cellModules,
     registryCells,
     views: Object.fromEntries(sources.views.map((v) => [v.id, v])),
-    resources: loaded.resources,
+    resources: loadedResources,
     scenarioFiles: Object.values(sources.scenarioSources).map((s) => s.filePath),
   };
 }

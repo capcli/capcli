@@ -13,9 +13,9 @@ const DEFAULT_VIEW_RIGHTS: readonly string[] = [
   "view:drift",
 ];
 
-function knownRights(registry: RegistryJson | null): ReadonlySet<string> | null {
-  if (registry === null) return null;
-  const known = new Set<string>(["*", "verify", "apply", "blob:put", "emit:*", "io:*", "view:*", "approve:*", ...DEFAULT_VIEW_RIGHTS]);
+function knownRights(registry: RegistryJson | null): ReadonlySet<string> {
+  const known = new Set<string>(["verify", "apply", "blob:put", "emit:*", "io:*", "view:*", "approve:*", ...DEFAULT_VIEW_RIGHTS]);
+  if (registry === null) return known;
   for (const [cellId, cell] of Object.entries(registry.cells)) {
     known.add(`view:${cellId}`);
     known.add(`emit:${cellId}.*`);
@@ -51,8 +51,12 @@ export function assertGrantableRightsCore(
   const known = knownRights(registry);
   for (const right of rights) {
     assertRightGrammarCore(right);
-    if (known !== null && !known.has(right))
-      throw createCapcliError("E_CONTRACT_VIOLATION", `unknown right ${JSON.stringify(right)}; not present in active registry`, "caller");
+    if (!known.has(right))
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `unknown right ${JSON.stringify(right)}; not present in active registry or latest verified staged bundle; pre-apply, run capcli verify before granting cell/view/resource/approve rights`,
+        "caller",
+      );
     if (!authorize(authRights, right)) throw createCapcliError("E_PERMISSION_DENIED", `cannot delegate unheld right ${right}`, "caller");
   }
 }

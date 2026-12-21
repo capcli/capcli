@@ -1,5 +1,6 @@
 import type { TransportCapabilities } from "@dyffr/contracts";
 import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore, suggestionSuffixCore } from "./args.core";
+import { assertBlobMimeMatchesCore } from "./blob-mime.core";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { mapTransportFailureCore } from "./error-map.core";
 import {
@@ -11,6 +12,7 @@ import {
   readFileBytesAdapter,
   readOptionalTextFileAdapter,
   readWorktreeBlobSafeAdapter,
+  sha256BytesAdapter,
   writeTextFileAdapter,
 } from "./fs.adapter";
 import { acceptedFlagsForVerbCore, buildCliHelpTextCore } from "./help.core";
@@ -175,4 +177,12 @@ export function normalizeBindAddr(...args: Parameters<typeof normalizeBindAddrCo
 
 export function assertMirrorUri(...args: Parameters<typeof assertMirrorUriCore>): ReturnType<typeof assertMirrorUriCore> {
   return assertMirrorUriCore(...args);
+}
+
+export function assertBlobMimeMatches(...args: Parameters<typeof assertBlobMimeMatchesCore>): ReturnType<typeof assertBlobMimeMatchesCore> {
+  return assertBlobMimeMatchesCore(...args);
+}
+
+export function sha256BytesSurface(...args: Parameters<typeof sha256BytesAdapter>): ReturnType<typeof sha256BytesAdapter> {
+  return sha256BytesAdapter(...args);
 }

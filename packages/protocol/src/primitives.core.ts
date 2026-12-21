@@ -28,13 +28,22 @@ export function isPlainObjectCore(
 export function hasCtrlCharCore(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (code <= 0x1f || code === 0x7f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return true;
+  }
+  return false;
+}
+
+export function hasForbiddenStringCharCore(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0x00 || code === 0x7f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return true;
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return true;
   }
   return false;
 }
 
 export function isPartitionKeyCore(value: string): boolean {
-  return value.length >= 1 && value.length <= 128 && !hasCtrlCharCore(value) && !/\s/.test(value);
+  return value.length <= 128 && /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(value);
 }
 
 export function extractErrCodeCore(err: Error | object | string | number | boolean | null | undefined): string | undefined {

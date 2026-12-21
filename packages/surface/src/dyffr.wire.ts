@@ -89,11 +89,32 @@ export async function invokeCapcliTransportWithFiles(
     const normalized = opts.quiet && picked.syncFrame !== undefined ? { ...picked, syncFrame: { ...picked.syncFrame, text: "" } } : picked;
     const rendered = renderTransportOutput(normalized, opts, input, effectiveTty, deps.remoteMode === true, deps.renderText);
     persistClientOutputs(deps, normalized, opts);
-    return { result: buildTransportOkResultCore(normalized, rendered, traceId), clientFiles: normalized.clientFiles };
+    const delivered = receiptOutResultCore(normalized, opts, deps.remoteMode === true);
+    return {
+      result: buildTransportOkResultCore(delivered, delivered === normalized ? rendered : "", traceId),
+      clientFiles: normalized.clientFiles,
+    };
   } catch (error) {
     const info = extractErrorInfoAdapter(error instanceof Error ? error : new Error(String(error)));
     return { result: mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.dyffrError), traceId) };
   }
+}
+
+export function receiptOutResultCore(picked: VerbResult, opts: VerbCommandOptions, remoteMode: boolean): VerbResult {
+  if (remoteMode || opts.out === undefined || opts.out.length === 0 || picked.failure !== undefined) return picked;
+  const token = picked.syncFrame?.token ?? null;
+  return {
+    ...picked,
+    data: { out: opts.out },
+    entities: undefined,
+    presentation: undefined,
+    syncFrame: {
+      kind: "snapshot",
+      token,
+      text: `out=${JSON.stringify(opts.out)}`,
+      json: JSON.stringify(token === null ? { out: opts.out } : { out: opts.out, token }),
+    },
+  };
 }
 
 type TokenCageKind = "status" | "caps" | "leaf";
@@ -126,11 +147,13 @@ function assertRenderTokenCage(
   effectiveTty: boolean,
   rendered: string,
 ): void {
-  if (input.sync.format === "json" && opts.out === undefined) {
+  if (opts.quiet) return;
+  if (opts.out !== undefined && opts.out.length > 0 && picked.failure === undefined) return;
+  if (input.sync.format === "json") {
     assertTokenCageCore("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
     return;
   }
-  if (effectiveTty || opts.quiet) return;
+  if (effectiveTty) return;
   const cageKind = resolveTokenCageKind(picked, opts);
   if (cageKind !== null) assertTokenCageCore(cageKind, encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
 }

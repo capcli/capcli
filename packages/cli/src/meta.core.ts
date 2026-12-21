@@ -1,5 +1,6 @@
 import {
   CLI_COMMAND_SPECS,
+  CLI_FLAG_SPECS,
   type CapcliVerb,
   type OutputFormat,
   createCapcliError,
@@ -16,7 +17,7 @@ export type MetaAction =
 const contractError = (message: string, usage?: string): Error =>
   createCapcliError("E_CONTRACT_VIOLATION", message, "caller", undefined, undefined, usage);
 
-const GLOBAL_VALUE_FLAGS: readonly string[] = ["--format", "--state-dir"];
+const GLOBAL_VALUE_FLAGS: readonly string[] = CLI_FLAG_SPECS.filter((spec) => spec.globalValue === true).map((spec) => spec.cliFlag);
 
 interface GlobalScan {
   readonly help: boolean | undefined;

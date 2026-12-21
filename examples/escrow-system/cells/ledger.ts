@@ -41,6 +41,9 @@ export const { manifest, handle, fixtures } = cell("ledger")
   .handlers({
     reserve: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (state?.status === "reserved" && payload.amount_cents === state.amount_cents) {
+        return [ctx.send("escrow_order.ledger_reserved", { hold_id: state.hold_id ?? "", ok: true }, { partitionKey: payload.order_id })];
+      }
       if (payload.amount_cents <= 0 || (state && state.status !== "open")) {
         return [ctx.send("escrow_order.ledger_reserved", { hold_id: "", ok: false }, { partitionKey: payload.order_id })];
       }
@@ -52,16 +55,18 @@ export const { manifest, handle, fixtures } = cell("ledger")
     },
     commit: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (state?.status === "committed" && payload.settled_cents === state.amount_cents) return [];
       if (!state || state.status !== "reserved") return [ctx.fail("ledger_not_reserved")];
       return [ctx.mutate({ status: "committed", amount_cents: payload.settled_cents, hold_id: state.hold_id })];
     },
     release: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
-      if (!state || state.status === "committed" || state.status === "released") return [];
+      if (!state || state.status === "committed" || state.status === "released" || state.status === "refunded") return [];
       return [ctx.mutate({ status: "released", amount_cents: int(0), hold_id: state.hold_id })];
     },
     refund: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (state?.status === "refunded") return [];
       if (!state || state.status !== "committed") return [ctx.fail("ledger_not_committed")];
       return [ctx.mutate({ status: "refunded", amount_cents: int(0), hold_id: state.hold_id })];
     },

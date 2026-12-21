@@ -91,10 +91,15 @@ export function buildQueryFiltersCore(viewId: string, scopeKey: string, params: 
   return { view: viewId, scope_key: scopeKey, params };
 }
 
-export function mergeFenceFieldsCore(fields: readonly string[] | undefined, fenceCols: readonly string[]): readonly string[] | undefined {
-  if (fields === undefined || fenceCols.length === 0) return fields;
+export function scalarFenceColsCore(entry: RegistryViewEntry): readonly string[] {
+  const jsonCols = new Set(entry.columns.filter((col) => col.type === "json").map((col) => col.name));
+  return entry.fence_cols.filter((col) => !jsonCols.has(col));
+}
+
+export function mergeFenceFieldsCore(fields: readonly string[] | undefined, entry: RegistryViewEntry): readonly string[] | undefined {
+  if (fields === undefined) return fields;
   const merged = new Set(fields);
-  for (const col of fenceCols) merged.add(col);
+  for (const col of scalarFenceColsCore(entry)) merged.add(col);
   return [...merged];
 }
 

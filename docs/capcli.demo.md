@@ -143,6 +143,8 @@ escrow-system/
 
 ## 3. Pure Shared Library (`lib/escrow_math.ts`)
 
+Rounding law: `net_pool = floor(gross_cents * 9500 / 10000)` at the 500 bps platform fee; each non-last merchant share is `floor(net_pool * bps / 10000)`; the last merchant receives `net_pool - allocated`; `fee = gross_cents - net_pool`; `sum(share_cents) + fee == gross_cents` exactly (101c splits 95 + fee 6; 1c splits 0 + fee 1). Merchant entries are unique non-empty ids with `bps > 0` summing to `10000`.
+
 ```ts
 export interface MerchantShareInput {
   merchant_id: string;
@@ -162,13 +164,11 @@ export function computePlatformSplits(
 ): ComputedSplit[] {
   if (grossCents <= 0 || merchants.length === 0) return [];
 
+  const netPool = Math.floor((grossCents * (10_000 - platformFeeBps)) / 10_000);
   let allocated = 0;
   return merchants.map((m, idx) => {
-    const merchantNetBps = Math.max(0, m.bps - Math.floor((platformFeeBps * m.bps) / 10_000));
     const isLast = idx === merchants.length - 1;
-    const share = isLast
-      ? Math.max(0, Math.floor((grossCents * (10_000 - platformFeeBps)) / 10_000) - allocated)
-      : Math.floor((grossCents * merchantNetBps) / 10_000);
+    const share = isLast ? netPool - allocated : Math.floor((netPool * m.bps) / 10_000);
     allocated += share;
     return {
       merchant_id: m.merchant_id,
@@ -1304,6 +1304,9 @@ printf 'sk_live_xxx' | capcli permit secret set vault://stripe_sk
 export CAPCLI_VAULT_STRIPE_WHSEC="whsec_xxx"
 export CAPCLI_VAULT_SLACK_BOT_TOKEN="xoxb_xxx"
 capcli permit secret reload
+
+# 2b. Verify first: pre-apply, the staged bundle registry seeds known rights; unknown rights reject at grant
+capcli verify
 
 # 3. Grant attenuated agent Permit scoped to tenant_acme (deliberately omits approve:escrow.high_value)
 capcli permit grant \

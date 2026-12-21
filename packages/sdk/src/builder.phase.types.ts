@@ -197,6 +197,14 @@ export interface FixtureFactory<
   ) => CellFixtureTurn;
 }
 
+export type PartitionKeyIn<TShape, TKey extends string> = string extends TKey ? true : TKey extends keyof TShape ? true : false;
+
+export type PartitionKeyInMessages<TMsgs extends Readonly<Record<string, CellMessageShape>>, TKey extends string> = true extends {
+  readonly [K in keyof TMsgs]: PartitionKeyIn<InferMessagePayload<TMsgs[K]>, TKey>;
+}[keyof TMsgs]
+  ? true
+  : false;
+
 export interface CellBuildPhase {
   readonly hasDoc: boolean;
   readonly modeSet: boolean;
@@ -205,16 +213,11 @@ export interface CellBuildPhase {
   readonly hasHandlers: boolean;
   readonly hasSubscribes: boolean;
   readonly hasFixtures: boolean;
+  readonly partitionKeySatisfied: boolean;
 }
 
 export type InitialCellPhase = {
-  readonly hasDoc: false;
-  readonly modeSet: false;
-  readonly hasState: false;
-  readonly hasMessages: false;
-  readonly hasHandlers: false;
-  readonly hasSubscribes: false;
-  readonly hasFixtures: false;
+  readonly [K in keyof CellBuildPhase]: K extends "partitionKeySatisfied" ? true : false;
 };
 
 export type SetPhase<TPhase extends CellBuildPhase, TPatch extends Partial<CellBuildPhase>> = {
@@ -225,4 +228,22 @@ export type SetPhase<TPhase extends CellBuildPhase, TPatch extends Partial<CellB
   readonly hasHandlers: TPatch["hasHandlers"] extends boolean ? TPatch["hasHandlers"] : TPhase["hasHandlers"];
   readonly hasSubscribes: TPatch["hasSubscribes"] extends boolean ? TPatch["hasSubscribes"] : TPhase["hasSubscribes"];
   readonly hasFixtures: TPatch["hasFixtures"] extends boolean ? TPatch["hasFixtures"] : TPhase["hasFixtures"];
+  readonly partitionKeySatisfied: TPatch["partitionKeySatisfied"] extends boolean
+    ? TPatch["partitionKeySatisfied"]
+    : TPhase["partitionKeySatisfied"];
 };
+
+export type StateIndexPath<TState, TDepth extends readonly 0[] = []> = TState extends object
+  ? {
+      [K in keyof TState & string]: TDepth["length"] extends 3
+        ? K
+        : K | `${K}.${StateIndexPath<NonNullable<TState[K]>, [...TDepth, 0]> & string}`;
+    }[keyof TState & string]
+  : never;
+
+export interface StateConfigBuilder<TState> {
+  readonly index: (fields: StateIndexPath<TState> | readonly StateIndexPath<TState>[]) => StateConfigBuilder<TState>;
+  readonly upcast: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TState) => StateConfigBuilder<TState>;
+}
+
+export type TopicKey = `topic.${string}`;

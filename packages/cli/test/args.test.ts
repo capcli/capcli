@@ -148,3 +148,31 @@ describe("meta help/version strictness", () => {
     expect(parseMetaActionCore(["status", "--help=false"]).kind).toBe("run");
   });
 });
+
+describe("registry-aligned flag specs", () => {
+  test("state-dir is universal, cli-only in passthrough, and global before the verb", () => {
+    const shell = extractCapcliShellArgsCore(["status", "--state-dir", "/tmp/capcli-state"]);
+    expect(shell.wireArgs["state_dir"]).toBe("/tmp/capcli-state");
+    expect(shell.passthroughArgv.join(" ")).not.toContain("state_dir");
+    expect(parseMetaActionCore(["--state-dir", "/tmp/capcli-state", "status"])).toEqual({
+      kind: "run",
+      argv: ["status", "--state-dir", "/tmp/capcli-state"],
+    });
+    for (const spec of CLI_COMMAND_SPECS) expect(acceptedFlagsForVerbCore(spec.verb)).toContain("--state-dir");
+  });
+
+  test("repair takes a string prefix token, not a boolean", () => {
+    const shell = extractCapcliShellArgsCore(["query", "ledger", "--repair", "subtree_1"]);
+    expect(shell.wireArgs["repair"]).toBe("subtree_1");
+    expect(diag(["query", "ledger", "--repair"]).code).toBe("E_NEEDS_INPUT");
+    expect(buildCliHelpTextCore("query")).toContain("--repair <prefix>");
+  });
+
+  test("dedup-key and mirror validate from their registry value rules", () => {
+    expect(extractCapcliShellArgsCore(["emit", "a.b", "{}", "--dedup-key", "ck_1"]).wireArgs["dedup_key"]).toBe("ck_1");
+    expect(diag(["emit", "a.b", "{}", "--dedup-key", "bad key!"]).remedy).toContain("expected an idempotency key");
+    expect(extractCapcliShellArgsCore(["init", "--mirror", "s3://bucket/prefix"]).wireArgs["mirror"]).toBe("s3://bucket/prefix");
+    expect(extractCapcliShellArgsCore(["init", "--mirror", "none"]).wireArgs["mirror"]).toBe("none");
+    expect(diag(["init", "--mirror", "ftp://x"]).remedy).toContain("expected s3://<bucket>[/<prefix>] or none");
+  });
+});

@@ -107,13 +107,18 @@ export function assertSignalEffectsAllowedCore(
   }
 }
 
-export function assertPreTurnPermitCore(ctx: ClaimedTurnContext, signal: SignalRow, nowMs: number): void {
-  if (ctx.permitRevoked || ctx.rootRevoked) throw createCapcliError("E_PERMIT_REVOKED", "permit revoked", "caller");
-  if (ctx.permitExpiresAt !== null && ctx.permitExpiresAt <= nowMs)
+const assertPermitBudgetCore = (ctx: ClaimedTurnContext, continuation: boolean, nowMs: number): void => {
+  if (!continuation && ctx.permitExpiresAt !== null && ctx.permitExpiresAt <= nowMs)
     throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, "permit expired", "caller");
   if (ctx.permitPausedUntil !== null && ctx.permitPausedUntil > nowMs)
     throw createCapcliError("E_THRASH_COOLDOWN", "permit paused", "caller");
-  if (ctx.permitBudget <= 0 || ctx.rootBudget <= 0) throw createCapcliError("E_BUDGET_EXHAUSTED", "permit budget exhausted", "caller");
+  if ((!continuation && ctx.permitBudget <= 0) || ctx.rootBudget <= 0)
+    throw createCapcliError("E_BUDGET_EXHAUSTED", "permit budget exhausted", "caller");
+};
+
+export function assertPreTurnPermitCore(ctx: ClaimedTurnContext, signal: SignalRow, nowMs: number): void {
+  if (ctx.permitRevoked || ctx.rootRevoked) throw createCapcliError("E_PERMIT_REVOKED", "permit revoked", "caller");
+  assertPermitBudgetCore(ctx, signal.causation_id !== null && signal.permit_id !== signal.root_id, nowMs);
   narrowScopeKeyCore(ctx.permitScopeKey, signal.scope_key);
   if (ctx.inboundRequireRight !== undefined && !matchPermitRightCore(ctx.permitRights, ctx.inboundRequireRight)) {
     throw createCapcliError("E_PERMISSION_DENIED", `permit missing required right ${ctx.inboundRequireRight}`, "caller");

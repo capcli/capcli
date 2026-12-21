@@ -35,6 +35,7 @@ import {
   parseCellRef,
   parseJcs,
   parseSignalTarget,
+  parseSystemManifestCore,
   parseTargetPrefix,
   pickOneOf,
   reqStr,
@@ -153,6 +154,21 @@ describe("protocol command specs and coercion", () => {
     expect(findCliFlagSpec("status", "--format")?.headerKey).toBeUndefined();
     expect(findCliFlagSpec("emit", "--since")).toBeUndefined();
     expect(findCliFlagSpec("emit", "--if-state")?.wireKey).toBe("if_state");
+    expect(findCliFlagSpec("status", "--state-dir")).toEqual({
+      cliFlag: "--state-dir",
+      wireKey: "state_dir",
+      kind: "string",
+      verbs: "universal",
+      description: "state directory",
+      valueHint: "<path>",
+      cliOnly: true,
+      globalValue: true,
+    });
+    expect(findCliFlagSpec("query", "--repair")?.kind).toBe("string");
+    expect(findCliFlagSpec("query", "--repair")?.valueHint).toBe("<prefix>");
+    expect(findCliFlagSpec("emit", "--dedup-key")?.valueRule).toBe("idempotency_key");
+    expect(findCliFlagSpec("init", "--mirror")?.valueRule).toBe("mirror_uri");
+    expect(findCliFlagSpec("status", "--format")?.globalValue).toBe(true);
     expect(resolveCommandSpec("permit")?.requiredWireKeys).toEqual(["sub"]);
     expect(resolveCommandSpec("bogus")).toBeUndefined();
     const seenFlags = new Set<string>();
@@ -202,5 +218,36 @@ describe("protocol command specs and coercion", () => {
     if (!isJcsObject(pkg)) throw new Error("cli package.json must be an object");
     expect<string>(CAPCLI_VERSION).toBe(reqStr(pkg, "version"));
     expect(CAPCLI_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+});
+
+describe("system manifest limits", () => {
+  const manifestWithWebhookBytes = (bytes: number): string =>
+    JSON.stringify({
+      capcli_version: "1",
+      limits: { ...DEFAULT_SYSTEM_LIMITS, max_webhook_payload_bytes: bytes },
+      blobs: DEFAULT_SYSTEM_BLOBS,
+    });
+
+  test("max_webhook_payload_bytes accepts the default and the frozen ceiling", () => {
+    expect(parseSystemManifestCore(manifestWithWebhookBytes(1_048_576)).limits.max_webhook_payload_bytes).toBe(1_048_576);
+    expect(parseSystemManifestCore(manifestWithWebhookBytes(FROZEN_LIMITS.MAX_RPC_BYTES)).limits.max_webhook_payload_bytes).toBe(
+      FROZEN_LIMITS.MAX_RPC_BYTES,
+    );
+  });
+
+  test("max_webhook_payload_bytes rejects 1e18 and non-integers as E_CONTRACT_VIOLATION", () => {
+    for (const bad of [1e18, FROZEN_LIMITS.MAX_RPC_BYTES + 1, 1.5, 0, -1]) {
+      let caught: CapcliDomainError | undefined;
+      try {
+        parseSystemManifestCore(manifestWithWebhookBytes(bad));
+      } catch (err) {
+        if (err instanceof CapcliDomainError) caught = err;
+      }
+      expect(caught?.diagnostic.code).toBe("E_CONTRACT_VIOLATION");
+      expect(caught?.diagnostic.remedy ?? "").toContain(
+        `limits.max_webhook_payload_bytes must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`,
+      );
+    }
   });
 });

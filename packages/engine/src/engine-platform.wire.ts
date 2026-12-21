@@ -26,7 +26,7 @@ import { newUuidAdapter, nowMsAdapter, sleepMsAdapter, stderrLogAdapter } from "
 import { withEngineDbAdapter } from "./sqlite-pool.adapter";
 import type { DbSession } from "./sqlite-row.types";
 import { readCappedStreamAdapter } from "./stream.adapter";
-import { formatWebhookTargetCore } from "./webhook.core";
+import { deriveWebhookDedupKeyCore, extractWebhookFieldsCore, formatWebhookTargetCore } from "./webhook.core";
 
 export const sha256Hex = (data: string): string => sha256HexAdapter(data);
 export const sha256Bytes = (bytes: Uint8Array): string => sha256BytesAdapter(bytes);
@@ -60,5 +60,9 @@ export const fileExists = (filePath: string): boolean => fileExistsAdapter(fileP
 export const unlinkFile = (filePath: string): void => unlinkFileAdapter(filePath);
 export const parseRegistryJson = (rawJson: string): RegistryJson => parseRegistryJsonCore(rawJson);
 export const formatWebhookTarget = (baseTarget: string, partitionKey?: string): string => formatWebhookTargetCore(baseTarget, partitionKey);
+export const extractWebhookFields: typeof extractWebhookFieldsCore = (rawBody, scopeKey, scopeKeyFrom, partitionKeyFrom, payloadMap) =>
+  extractWebhookFieldsCore(rawBody, scopeKey, scopeKeyFrom, partitionKeyFrom, payloadMap);
+export const deriveWebhookDedupKey = (resourceId: string, rawBody: string): string =>
+  deriveWebhookDedupKeyCore(resourceId, {}, rawBody, rawBody, sha256HexAdapter);
 export const withEngineDb = <T>(store: EngineStoreHandle, mode: "ro" | "rw" | "immediate", fn: (db: DbSession) => T): T =>
   withEngineDbAdapter(store, mode, fn);

@@ -193,9 +193,10 @@ export function claimNextSignals(store: EngineStoreHandle, leaseUntil: number, l
   });
 }
 
-export function preDebitPermitBudget(store: EngineStoreHandle, permitId: string, rootId: string, units: number): void {
+export function preDebitPermitBudget(store: EngineStoreHandle, permitId: string, rootId: string, units: number, debitLeaf = true): void {
   inImmediateTxn(store, (db) => {
     if (
+      debitLeaf &&
       db.run("UPDATE permits SET turn_budget = turn_budget - ? WHERE id = ? AND turn_budget >= ?", [units, permitId, units]).changes === 0
     ) {
       throw createCapcliError("E_BUDGET_EXHAUSTED", `permit ${permitId} budget exhausted`, "caller");

@@ -17,5 +17,5 @@
       "@capcli/contracts": ["./.capcli/worktree/contracts.d.ts", "./.capcli/public/sdk/contracts.d.ts", "./contracts.d.ts"]
     }
   },
-  "include": ["lib/**/*.ts", "cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts"]
+  "include": ["lib/**/*.ts", "cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", "test/**/*.ts"]
 }

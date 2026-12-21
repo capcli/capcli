@@ -21,6 +21,8 @@ export type {
   MessagePayloadBound,
   MessageUpcastBuilder,
   MessageUpcastStep,
+  PartitionKeyIn,
+  PartitionKeyInMessages,
   PrefetchFn,
   PrefetchMap,
   PrefetchSlotAny,
@@ -37,9 +39,6 @@ export type {
   InferObjectShape,
   SchemaCompositeArg,
   SchemaDsl,
-  StateConfigBuilder,
-  StateIndexPath,
-  TopicKey,
 } from "./builder.types.js";
 export type {
   InferOpReq,

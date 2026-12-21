@@ -1,8 +1,10 @@
 export {
   decodeBase64,
   decodeBase64Text,
+  deriveWebhookDedupKey,
   encodeBase64,
   encodeBase64Bytes,
+  extractWebhookFields,
   fetchWithHardenedRedirects,
   fileExists,
   formatWebhookTarget,

@@ -21,6 +21,18 @@ const expectPosInt = (raw: JcsObject, key: string): number => {
   return value;
 };
 
+const expectBoundedBytes = (raw: JcsObject, section: string, key: string): number => {
+  const value = raw[key];
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > FROZEN_LIMITS.MAX_RPC_BYTES) {
+    throw createCapcliErrorCore(
+      "E_CONTRACT_VIOLATION",
+      `system.manifest ${section}.${key} must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`,
+      "caller",
+    );
+  }
+  return value;
+};
+
 function parseLimits(raw: JcsValue): SystemLimits {
   if (!isPlainObjectCore(raw)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest limits must be an object", "caller");
   return Object.freeze({
@@ -30,24 +42,14 @@ function parseLimits(raw: JcsValue): SystemLimits {
     max_prefetch_bytes: expectPosNum(raw, "max_prefetch_bytes"),
     max_call_egress_bytes: expectPosNum(raw, "max_call_egress_bytes"),
     max_indexes: expectPosInt(raw, "max_indexes"),
-    max_webhook_payload_bytes: expectPosNum(raw, "max_webhook_payload_bytes"),
+    max_webhook_payload_bytes: expectBoundedBytes(raw, "limits", "max_webhook_payload_bytes"),
     dedup_ttl_ms: expectPosNum(raw, "dedup_ttl_ms"),
     max_pending_applies: expectPosInt(raw, "max_pending_applies"),
     max_journal_hot_days: expectPosInt(raw, "max_journal_hot_days"),
   });
 }
 
-const parseMaxUploadBytes = (raw: JcsObject): number => {
-  const maxUpload = raw["max_upload_bytes"];
-  if (typeof maxUpload !== "number" || !Number.isSafeInteger(maxUpload) || maxUpload < 1 || maxUpload > FROZEN_LIMITS.MAX_RPC_BYTES) {
-    throw createCapcliErrorCore(
-      "E_CONTRACT_VIOLATION",
-      `system.manifest blobs.max_upload_bytes must be 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`,
-      "caller",
-    );
-  }
-  return maxUpload;
-};
+const parseMaxUploadBytes = (raw: JcsObject): number => expectBoundedBytes(raw, "blobs", "max_upload_bytes");
 
 const parseAllowedMime = (raw: JcsObject): readonly string[] => {
   const rawMime = raw["allowed_mime"];

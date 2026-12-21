@@ -1,7 +1,9 @@
 import {
   admitSignal,
   buildViewDefinition,
+  deriveWebhookDedupKey,
   executeViewQuery,
+  extractWebhookFields,
   formatWebhookTarget,
   grantPermit,
   readCellJsonState,
@@ -21,8 +23,8 @@ import {
   type SchemaNode,
   type Taint,
   type ViewDefinition,
+  canonicalizeJcs,
   createCapcliError,
-  getDotPath,
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
@@ -35,18 +37,6 @@ const failScenario: (msg: string) => never = (msg) => {
   throw createCapcliError("E_VERIFY_SCENARIO", msg, "cell");
 };
 const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
-
-const dotGetStr = (obj: JcsValue, path: string): string | undefined => {
-  const hit = getDotPath(obj, path);
-  if (!hit.found) return undefined;
-  if (typeof hit.value === "string" && hit.value.length > 0) return hit.value;
-  return typeof hit.value === "number" && Number.isFinite(hit.value) ? String(hit.value) : undefined;
-};
-
-const dotGetRaw = (obj: JcsValue, path: string): JcsValue | undefined => {
-  const hit = getDotPath(obj, path);
-  return hit.found ? hit.value : undefined;
-};
 
 export function createScenarioHarness(
   store: EngineStoreHandle,
@@ -79,7 +69,7 @@ export function createScenarioHarness(
     Object.entries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
   );
 
-  const emitTarget = (target: string, payload: JcsValue, taint: Taint, activeScope: string): void => {
+  const emitTarget = (target: string, payload: JcsValue, taint: Taint, activeScope: string, dedupKey?: string): void => {
     const parsed = parseSignalTarget(target);
     const opSpec = parsed.kind === "io" ? artifacts.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
     const msgSpec = parsed.kind === "cell" ? artifacts.registryCells[parsed.cellId]?.messages[parsed.msgName] : undefined;
@@ -106,6 +96,7 @@ export function createScenarioHarness(
       requireClean,
       scopeKey: activeScope,
       nowMs: clock,
+      ...(dedupKey !== undefined ? { dedupKey } : {}),
     });
   };
 
@@ -186,21 +177,11 @@ export function createScenarioHarness(
     injectWebhook: (resourceId, body) => {
       const hook = artifacts.resources[resourceId]?.webhook;
       if (hook === undefined) failScenario(`resource ${resourceId} has no webhook`);
-      const fromScope = hook.scopeKeyFrom !== undefined ? dotGetStr(body, hook.scopeKeyFrom) : undefined;
-      const targetScope = hook.scopeKey ?? fromScope;
-      if (targetScope === undefined) failScenario(`webhook ${resourceId} missing scope_key at ${hook.scopeKeyFrom ?? "scopeKey"}`);
-      const partKey = hook.partitionKeyFrom !== undefined ? dotGetStr(body, hook.partitionKeyFrom) : undefined;
-      const target = formatWebhookTarget(hook.target, partKey);
-      const mapped =
-        hook.payloadMap === undefined
-          ? body
-          : Object.fromEntries(
-              Object.entries(hook.payloadMap).flatMap(([k, path]) => {
-                const v = dotGetRaw(body, path);
-                return v !== undefined ? [[k, v]] : [];
-              }),
-            );
-      emitTarget(target, mapped, "untrusted", targetScope);
+      const rawBody = canonicalizeJcs(body);
+      const extracted = extractWebhookFields(rawBody, hook.scopeKey, hook.scopeKeyFrom, hook.partitionKeyFrom, hook.payloadMap);
+      if (extracted.scopeKey.length === 0) failScenario(`webhook ${resourceId} missing scope_key at ${hook.scopeKeyFrom ?? "scopeKey"}`);
+      const target = formatWebhookTarget(hook.target, extracted.partitionKey);
+      emitTarget(target, extracted.payload, "untrusted", extracted.scopeKey, deriveWebhookDedupKey(resourceId, rawBody));
     },
     assertCell: (cellId, partitionKey, pred) => {
       if (artifacts.registryCells[cellId] === undefined) failScenario(`unknown scenario cell ${cellId}`);

@@ -1,0 +1,140 @@
+import { describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import { sha256HexAdapter } from "../src/crypto.adapter";
+import { planTurnFaultCore } from "../src/dispatch-plan-fault.core";
+import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core";
+import { assertPreTurnPermitCore } from "../src/dispatch-turn.core";
+import type { SignalRow } from "../src/store.types";
+import {
+  type WebhookCryptoDeps,
+  assertWebhookSignatureCore,
+  buildWebhookSignaturePayloadCore,
+  deriveWebhookDedupKeyCore,
+  isWebhookJsonContentTypeCore,
+} from "../src/webhook.core";
+
+const signalRow = (overrides: Partial<SignalRow>): SignalRow => ({
+  id: "sig_1",
+  target: "escrow_order:ord_1.checkout_submitted",
+  target_cell: null,
+  payload_ref: "{}",
+  permit_id: "perm_leaf",
+  root_id: "perm_root",
+  scope_key: "tenant_acme",
+  corr_id: "corr_1",
+  causation_id: null,
+  cancel_key: null,
+  deliver_at: 1_000,
+  idempotency_key: "idem_1",
+  priority: "WORK",
+  schema_ver: 1,
+  precondition_json: null,
+  taint: "clean",
+  status: "leased",
+  leased_until: null,
+  attempts: 1,
+  audit_meta_json: null,
+  ...overrides,
+});
+
+describe("webhook ingress law", () => {
+  const cryptoDeps: WebhookCryptoDeps = {
+    hmacSha256Hex: (key, message) => createHmac("sha256", key).update(message).digest("hex"),
+    hmacSha256Bytes: (key, message) => new Uint8Array(createHmac("sha256", Buffer.from(key)).update(message).digest()),
+    timingSafeEqBuf: (a, b) => a.length === b.length && a.every((v, i) => v === b[i]),
+    decodeBase64: (encoded) => new Uint8Array(Buffer.from(encoded, "base64")),
+    decodeHex: (encoded) => new Uint8Array(Buffer.from(encoded, "hex")),
+    verifyEd25519: () => Promise.resolve(false),
+  };
+  const stripeHeaders = (ts: number, body: string, secret: string): Record<string, string> => ({
+    "content-type": "application/json",
+    "stripe-signature": `t=${ts},v1=${createHmac("sha256", secret).update(`${ts}.${body}`).digest("hex")}`,
+  });
+
+  test("timestamp tolerance is symmetric and inclusive at 300s", async () => {
+    const body = '{"id":"evt_1"}';
+    const nowMs = 1_700_000_300_000;
+    for (const offset of [-300, 300]) {
+      const headers = stripeHeaders(1_700_000_300 + offset, body, "whsec_x");
+      const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
+      await expect(assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, nowMs, cryptoDeps)).resolves.toBeUndefined();
+    }
+    for (const offset of [-301, 301]) {
+      const headers = stripeHeaders(1_700_000_300 + offset, body, "whsec_x");
+      const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
+      await expect(assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, nowMs, cryptoDeps)).rejects.toThrow(
+        "webhook timestamp outside tolerance",
+      );
+    }
+  });
+
+  test("dedup key is stable per event id and per signed delivery", () => {
+    const body = '{"id":"evt_42","data":{}}';
+    const first = deriveWebhookDedupKeyCore("stripe", {}, body, "100.body", sha256HexAdapter);
+    const retry = deriveWebhookDedupKeyCore("stripe", {}, body, "200.body", sha256HexAdapter);
+    expect(first).toBe("wh:stripe:evt:evt_42");
+    expect(retry).toBe(first);
+    const noEvent = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "100.body", sha256HexAdapter);
+    const noEventRetry = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "100.body", sha256HexAdapter);
+    const noEventLater = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "101.body", sha256HexAdapter);
+    expect(noEventRetry).toBe(noEvent);
+    expect(noEventLater).not.toBe(noEvent);
+    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_1" }, body, "100.body", sha256HexAdapter)).toBe("wh:stripe:evt:msg_1");
+  });
+
+  test("content type must be JSON", () => {
+    expect(isWebhookJsonContentTypeCore({ "content-type": "application/json" })).toBe(true);
+    expect(isWebhookJsonContentTypeCore({ "content-type": "application/json; charset=utf-8" })).toBe(true);
+    expect(isWebhookJsonContentTypeCore({ "content-type": "application/vnd.api+json" })).toBe(true);
+    expect(isWebhookJsonContentTypeCore({ "content-type": "text/plain" })).toBe(false);
+    expect(isWebhookJsonContentTypeCore({})).toBe(false);
+  });
+});
+
+describe("budget continuation law", () => {
+  const ctxWith = (permitBudget: number, rootBudget: number, permitExpiresAt: number | null = 500) => {
+    const base = buildClaimedTurnContextCore(
+      signalRow({}),
+      null,
+      { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: null },
+      { max_attempts: 3, max_call_egress_bytes: 65_536 },
+    );
+    return {
+      ...base,
+      permitRevoked: false,
+      rootRevoked: false,
+      permitScopeKey: "tenant_acme",
+      permitBudget,
+      rootBudget,
+      permitExpiresAt,
+    };
+  };
+
+  test("external initiation requires leaf budget and unexpired leaf", () => {
+    expect(() => assertPreTurnPermitCore(ctxWith(0, 100, null), signalRow({}), 1_000)).toThrow("permit budget exhausted");
+    expect(() => assertPreTurnPermitCore(ctxWith(5, 100), signalRow({}), 1_000)).toThrow("permit expired");
+  });
+
+  test("continuation runs on root pool despite leaf exhaustion and expiry", () => {
+    const continuation = signalRow({ causation_id: "sig_parent" });
+    expect(() => assertPreTurnPermitCore(ctxWith(0, 100), continuation, 1_000)).not.toThrow();
+    expect(() => assertPreTurnPermitCore(ctxWith(0, 0), continuation, 1_000)).toThrow("permit budget exhausted");
+  });
+
+  test("engine fault refund returns continuation debit to root only", () => {
+    const plan = planTurnFaultCore(
+      signalRow({ causation_id: "sig_parent" }),
+      "E_WORKER_CRASH",
+      "engine",
+      "boom",
+      1_000,
+      1,
+      3,
+      true,
+      sha256HexAdapter,
+    );
+    expect(plan.refundBudgetPermitIds).toEqual(["perm_root"]);
+    const externalPlan = planTurnFaultCore(signalRow({}), "E_WORKER_CRASH", "engine", "boom", 1_000, 1, 3, true, sha256HexAdapter);
+    expect(externalPlan.refundBudgetPermitIds).toEqual(["perm_leaf", "perm_root"]);
+  });
+});

@@ -60,7 +60,8 @@ export default scenario("escrow_lifecycle_full")
     t.mockIo("stripe", "create_intent", { id: "pi_wh_1", client_secret: "sk_test_wh" });
     t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
     await t.drain({ holdIo: [["stripe", "capture"]] });
-    t.injectWebhook("stripe", {
+    const webhookBody = {
+      id: "evt_wh_1",
       created: Math.floor(t.nowMs() / 1000),
       data: {
         object: {
@@ -69,7 +70,9 @@ export default scenario("escrow_lifecycle_full")
           metadata: { scope_key: "tenant_acme", order_id: "ord_wh" },
         },
       },
-    });
+    };
+    t.injectWebhook("stripe", webhookBody);
+    t.injectWebhook("stripe", webhookBody);
     await t.drain();
     t.advanceClockMs(25_000);
     await t.drain();

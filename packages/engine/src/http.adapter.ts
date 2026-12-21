@@ -120,9 +120,12 @@ export function startBunWebhookServerAdapter(
         });
         const input: WebhookIngressInput = { headers, rawBody: decodeUtf8(bytes), nowMs: deps.nowMs() };
         const out = await onWebhook(resourceId, input);
-        return Response.json(out.signalId !== undefined ? { signal_id: out.signalId } : { status: out.httpStatus }, {
-          status: out.httpStatus,
-        });
+        return Response.json(
+          out.signalId !== undefined ? { signal_id: out.signalId, deduplicated: out.deduplicated ?? false } : { status: out.httpStatus },
+          {
+            status: out.httpStatus,
+          },
+        );
       }
       return new Response("not found", { status: 404 });
     },

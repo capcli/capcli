@@ -6,6 +6,7 @@ import { extractScopeParams, resolveRegisteredViewEntry, runQueryCycle } from ".
 import type { CapcliTransportDeps, EmitPreFlightResult } from "./dyffr.types";
 import { extractFenceTargetKeyCore } from "./fence-key.core";
 import { readPayloadFileSafeAdapter } from "./fs.adapter";
+import { scalarFenceColsCore } from "./sync-cache.core";
 import { buildSyncCryptoProvider } from "./sync-cache.wire";
 import { checkEmitIfState } from "./sync-emit.wire";
 import { assertJcsObjectCore } from "./sync-options.core";
@@ -83,7 +84,7 @@ export async function checkEmitPreFlight(
     scopedParams,
     buildSyncCryptoProvider(deps.syncDb),
     targetKey,
-    viewEntry.fence_cols,
+    scalarFenceColsCore(viewEntry),
     String(meta.write_seq),
     meta.active_bundle_sha ?? "",
     syncDb,

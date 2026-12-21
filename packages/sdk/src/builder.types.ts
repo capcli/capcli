@@ -27,9 +27,13 @@ import type {
   FixtureFactory,
   InitialCellPhase,
   MessagePayloadBound,
+  PartitionKeyIn,
+  PartitionKeyInMessages,
   PrefetchMap,
   SchemaNodeCarrier,
   SetPhase,
+  StateConfigBuilder,
+  TopicKey,
   ViewRowOf,
 } from "./builder.phase.types.js";
 
@@ -78,21 +82,6 @@ export interface CellLimitsInput {
   readonly turnBudget?: number | undefined;
 }
 
-export type StateIndexPath<TState, TDepth extends readonly 0[] = []> = TState extends object
-  ? {
-      [K in keyof TState & string]: TDepth["length"] extends 3
-        ? K
-        : K | `${K}.${StateIndexPath<NonNullable<TState[K]>, [...TDepth, 0]> & string}`;
-    }[keyof TState & string]
-  : never;
-
-export interface StateConfigBuilder<TState> {
-  readonly index: (fields: StateIndexPath<TState> | readonly StateIndexPath<TState>[]) => StateConfigBuilder<TState>;
-  readonly upcast: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TState) => StateConfigBuilder<TState>;
-}
-
-export type TopicKey = `topic.${string}`;
-
 export interface CellBuilder<
   TCellId extends string,
   TMode extends CellMode,
@@ -101,17 +90,29 @@ export interface CellBuilder<
   TSubs extends Readonly<Record<string, CellSubscribeShape>> = Readonly<Record<never, never>>,
   TViews extends Readonly<Record<string, CellViewSlot>> = EmptyViews,
   TPhase extends CellBuildPhase = InitialCellPhase,
+  TPartitionBy extends string = string,
 > {
   readonly doc: TPhase["hasDoc"] extends false
-    ? (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasDoc: true }>>
+    ? (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasDoc: true }>, TPartitionBy>
     : never;
-  readonly summary: (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
-  readonly supersedes: (cellId: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
-  readonly retired: () => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
-  readonly limits: (limits: CellLimitsInput) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
-  readonly rights: (rights: readonly CellRight[]) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
+  readonly summary: (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
+  readonly supersedes: (cellId: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
+  readonly retired: () => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
+  readonly limits: (limits: CellLimitsInput) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
+  readonly rights: (rights: readonly CellRight[]) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly partitioned: TPhase["modeSet"] extends false
-    ? (partitionBy: string) => CellBuilder<TCellId, "partitioned", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>>
+    ? <const TKey extends string>(
+        partitionBy: TKey,
+      ) => CellBuilder<
+        TCellId,
+        "partitioned",
+        null,
+        TMsgs,
+        TSubs,
+        TViews,
+        SetPhase<TPhase, { readonly modeSet: true; readonly partitionKeySatisfied: false }>,
+        TKey
+      >
     : never;
   readonly stateless: TPhase["modeSet"] extends false
     ? () => CellBuilder<
@@ -121,18 +122,34 @@ export interface CellBuilder<
         TMsgs,
         TSubs,
         TViews,
-        SetPhase<TPhase, { readonly modeSet: true; readonly hasState: true }>
+        SetPhase<TPhase, { readonly modeSet: true; readonly hasState: true }>,
+        TPartitionBy
       >
     : never;
   readonly singleton: TPhase["modeSet"] extends false
-    ? () => CellBuilder<TCellId, "singleton", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>>
+    ? () => CellBuilder<TCellId, "singleton", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>, TPartitionBy>
     : never;
   readonly state: TPhase["modeSet"] extends true
     ? TPhase["hasState"] extends false
       ? <TNextState>(
           schema: SchemaDef<TNextState>,
           configure?: (st: StateConfigBuilder<TNextState>) => StateConfigBuilder<TNextState>,
-        ) => CellBuilder<TCellId, TMode, TNextState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasState: true }>>
+        ) => CellBuilder<
+          TCellId,
+          TMode,
+          TNextState,
+          TMsgs,
+          TSubs,
+          TViews,
+          SetPhase<
+            TPhase,
+            {
+              readonly hasState: true;
+              readonly partitionKeySatisfied: TMode extends "partitioned" ? PartitionKeyIn<TNextState, TPartitionBy> : true;
+            }
+          >,
+          TPartitionBy
+        >
       : never
     : never;
   readonly prefetch: TPhase["hasState"] extends true
@@ -145,21 +162,41 @@ export interface CellBuilder<
         TMsgs,
         TSubs,
         TViews & { readonly [K in keyof TNextViews]: CellViewSlot<ViewRowOf<TNextViews[K][0]>> },
-        TPhase
+        TPhase,
+        TPartitionBy
       >
     : never;
   readonly messages: TPhase["hasState"] extends true
     ? TPhase["hasMessages"] extends false
       ? <const TNextMsgs extends Readonly<Record<string, CellMessageSpec<MessagePayloadBound, TState>>>>(
           messages: TNextMsgs,
-        ) => CellBuilder<TCellId, TMode, TState, TNextMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasMessages: true }>>
+        ) => CellBuilder<
+          TCellId,
+          TMode,
+          TState,
+          TNextMsgs,
+          TSubs,
+          TViews,
+          SetPhase<
+            TPhase,
+            {
+              readonly hasMessages: true;
+              readonly partitionKeySatisfied: TMode extends "partitioned"
+                ? TPhase["partitionKeySatisfied"] extends true
+                  ? true
+                  : PartitionKeyInMessages<TNextMsgs, TPartitionBy>
+                : true;
+            }
+          >,
+          TPartitionBy
+        >
       : never
     : never;
   readonly handlers: TPhase["hasMessages"] extends true
     ? TPhase["hasHandlers"] extends false
       ? (
           handlers: CellHandlersMap<TMode, TState, TMsgs, TViews, TCellId>,
-        ) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasHandlers: true }>>
+        ) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasHandlers: true }>, TPartitionBy>
       : never
     : never;
   readonly subscribes: TPhase["hasState"] extends true
@@ -177,7 +214,8 @@ export interface CellBuilder<
           TMsgs,
           { readonly [K in keyof TSubPayloads & TopicKey]: { readonly schema: SchemaDef<TSubPayloads[K]> } },
           TViews,
-          SetPhase<TPhase, { readonly hasSubscribes: true }>
+          SetPhase<TPhase, { readonly hasSubscribes: true }>,
+          TPartitionBy
         >
       : never
     : never;
@@ -185,20 +223,22 @@ export interface CellBuilder<
     ? TPhase["hasFixtures"] extends false
       ? (
           fn: (f: FixtureFactory<TMode, TState, TMsgs, TSubs>) => readonly CellFixtureTurn[],
-        ) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasFixtures: true }>>
+        ) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasFixtures: true }>, TPartitionBy>
       : never
     : never;
-  readonly build: TPhase["hasDoc"] extends true
-    ? TPhase["modeSet"] extends true
-      ? TPhase["hasState"] extends true
-        ? TPhase["hasFixtures"] extends true
-          ? TPhase["hasMessages"] extends true
-            ? TPhase["hasHandlers"] extends true
-              ? () => BuiltCellModule
-              : never
-            : TPhase["hasSubscribes"] extends true
-              ? () => BuiltCellModule
-              : never
+  readonly build: TPhase["partitionKeySatisfied"] extends true
+    ? TPhase["hasDoc"] extends true
+      ? TPhase["modeSet"] extends true
+        ? TPhase["hasState"] extends true
+          ? TPhase["hasFixtures"] extends true
+            ? TPhase["hasMessages"] extends true
+              ? TPhase["hasHandlers"] extends true
+                ? () => BuiltCellModule
+                : never
+              : TPhase["hasSubscribes"] extends true
+                ? () => BuiltCellModule
+                : never
+            : never
           : never
         : never
       : never

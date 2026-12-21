@@ -18,7 +18,7 @@ import {
 import { dirname, relative, resolve } from "node:path";
 import { ARCHIVE_LIMITS, type SourceArchiveEntry, assertSafeRelativePath, createCapcliError, extractErrCode } from "@capcli/protocol";
 
-const O_NOFOLLOW_RDONLY = constants.O_RDONLY | constants.O_NOFOLLOW;
+const O_NOFOLLOW_RDONLY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const O_ATOMIC_CREATE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 const O_DIR_RDONLY = constants.O_RDONLY | constants.O_DIRECTORY;
 
@@ -108,7 +108,12 @@ export function readConfinedBytesAdapter(rootDir: string, rawRelPath: string, ma
   const fd = openSync(target, O_NOFOLLOW_RDONLY);
   try {
     const st = fstatSync(fd);
-    if (!st.isFile()) throw createCapcliError("E_CONTRACT_VIOLATION", `not a regular file ${rawRelPath}`, "engine");
+    if (!st.isFile())
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `not a regular file: ${rawRelPath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
+        "caller",
+      );
     if (st.size > maxBytes) {
       throw createCapcliError("E_EGRESS_OVERFLOW", `file ${rawRelPath} exceeds ${maxBytes} bytes`, "engine", st.size, maxBytes);
     }

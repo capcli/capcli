@@ -26,6 +26,8 @@ export {
   readOptionalTextFile,
   readWorktreeBlobSafe,
   writeTextFile,
+  assertBlobMimeMatches,
+  sha256BytesSurface,
 } from "./surface-exports.wire";
 export {
   newTraceId,

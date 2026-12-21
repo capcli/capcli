@@ -30,12 +30,14 @@ const toPropSchema = (spec: CliFlagSpec): JsonSchemaProperty => ({
 });
 
 export function buildTransportCommandsCore(): readonly TransportCommandSpec[] {
-  const universalProps = Object.fromEntries(CLI_FLAG_SPECS.filter((s) => s.verbs === "universal").map((s) => [s.wireKey, toPropSchema(s)]));
+  const universalProps = Object.fromEntries(
+    CLI_FLAG_SPECS.filter((s) => s.verbs === "universal" && s.cliOnly !== true).map((s) => [s.wireKey, toPropSchema(s)]),
+  );
   return CLI_COMMAND_SPECS.filter((c) => c.kind === "query" || c.kind === "mutate").map((cmd) => {
     const props: Record<string, JsonSchemaProperty> = { ...universalProps };
     for (const k of cmd.positionalKeys) props[k] = { type: "string", description: `${cmd.verb} ${k}` };
     for (const f of CLI_FLAG_SPECS) {
-      if (f.verbs !== "universal" && f.verbs.includes(cmd.verb)) props[f.wireKey] = toPropSchema(f);
+      if (f.verbs !== "universal" && f.cliOnly !== true && f.verbs.includes(cmd.verb)) props[f.wireKey] = toPropSchema(f);
     }
     const inputSchema: JsonSchemaObject = {
       type: "object",

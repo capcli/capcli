@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   decodeBase64,
@@ -80,8 +80,14 @@ export function writeTextFileAdapter(filePath: string, content: string): void {
 
 export function readFileBytesAdapter(filePath: string): Uint8Array {
   try {
-    if (lstatSync(filePath).isDirectory())
-      throw createCapcliError("E_CONTRACT_VIOLATION", `not a file: ${filePath}; pass a regular file path`, "caller");
+    const stat = lstatSync(filePath);
+    if (stat.isSymbolicLink()) throw createCapcliError("E_CONTRACT_VIOLATION", `symlink forbidden: ${filePath}`, "caller");
+    if (!stat.isFile())
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `not a regular file: ${filePath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
+        "caller",
+      );
     return readFileBytes(filePath, FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES);
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, filePath);
@@ -179,9 +185,23 @@ export function materializeWorktreeSdk(worktreeDir: string, contractsDts: string
   if (contractsDts.length > 0) writeTextFileAdapter(join(worktreeDir, "contracts.d.ts"), contractsDts);
 }
 
+export function relativizeWorkspacePathAdapter(workspaceDir: string, target: string): string {
+  if (!isAbsolute(target)) return target;
+  const rel = relative(resolve(workspaceDir), resolve(target));
+  return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel) ? rel : target;
+}
+
 export function readWorktreeBlobSafeAdapter(rawPath: string, worktreeDir: string): Uint8Array {
   try {
-    return readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES);
+    const clean = assertSafeRelativePath(rawPath);
+    if (clean === ".capcli" || clean.startsWith(".capcli/"))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `blob source ${JSON.stringify(rawPath)} is under .capcli and is rejected`, "caller");
+    const realBase = realpathSync(worktreeDir);
+    const realTarget = realpathSync(join(realBase, clean));
+    const rel = relative(realBase, realTarget);
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `blob source ${JSON.stringify(rawPath)} escapes the workspace`, "caller");
+    return readConfinedBytes(worktreeDir, clean, FROZEN_LIMITS.MAX_RPC_BYTES);
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, rawPath);
   }

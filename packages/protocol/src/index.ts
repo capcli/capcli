@@ -31,7 +31,7 @@ export {
 export { FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION, TOKEN_CAGE } from "./limits.types.js";
 export { CRLF_RE, ENTITY_ID_RE, FIELD_PATH_RE, SHA256_HEX_RE, SNAPSHOT_ID_RE } from "./patterns.types.js";
 export { assertBundleSha64, assertEntityId, assertFieldPath, assertSafeRelativePath, assertSha256Hex } from "./protocol-core.wire.js";
-export { assertSnapshotId, assertStrictJcs, buildHelpText, canonicalizeJcs, cmpLex, coerceCliFlagValue } from "./protocol-core.wire.js";
+export { assertSnapshotId, assertStrictJcs, canonicalizeJcs, cmpLex, coerceCliFlagValue } from "./protocol-core.wire.js";
 export { createCapcliError, createDiagnostic, createNoActiveBundleError, deriveTurnUuidCore } from "./protocol-core.wire.js";
 export { extractErrCode, findCliFlagSpec, findDiagnosticCode, getDiagnosticExitCode, hasCtrlChar, hasOwn } from "./protocol-core.wire.js";
 export { isDiagnosticCode, isEndpointRef, isJcsObject, isOutputFormat, isPlainObject, isValidJcsValue } from "./protocol-core.wire.js";

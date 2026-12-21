@@ -12,32 +12,40 @@ export interface ComputedSplit {
   fee_bps: Int;
 }
 
+const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+const hasCtrlChar = (value: string): boolean =>
+  [...value].some((ch) => {
+    const code = ch.charCodeAt(0);
+    return code <= 0x1f || code === 0x7f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+  });
+
+export function isValidBuyerEmail(value: string): boolean {
+  if (value.length > 254 || hasCtrlChar(value) || /\s/.test(value)) return false;
+  const parts = value.split("@");
+  return parts.length === 2 && parts[0] !== "" && parts[1] !== "";
+}
+
+export function isValidCheckoutBuyer(accountId: string, email: string, taxRef: string): boolean {
+  return ID_RE.test(accountId) && isValidBuyerEmail(email) && taxRef.length > 0 && !hasCtrlChar(taxRef);
+}
+
 export function isValidMerchantSplits(merchants: readonly MerchantShareInput[]): boolean {
-  if (merchants.length === 0) return false;
-  let total = 0;
-  for (const m of merchants) {
-    if (!Number.isSafeInteger(m.bps) || m.bps < 0) return false;
-    total += m.bps;
-  }
-  return total === 10_000;
+  return (
+    merchants.length > 0 &&
+    new Set(merchants.map((m) => m.merchant_id)).size === merchants.length &&
+    merchants.every((m) => ID_RE.test(m.merchant_id) && Number.isSafeInteger(m.bps) && m.bps > 0 && m.bps <= 10_000) &&
+    merchants.reduce((total, m) => total + m.bps, 0) === 10_000
+  );
 }
 
 export function computePlatformSplits(grossCents: number, merchants: readonly MerchantShareInput[], feeBps = 500): ComputedSplit[] {
   if (!Number.isSafeInteger(grossCents) || grossCents <= 0 || !isValidMerchantSplits(merchants)) return [];
   const netPool = Math.floor((grossCents * (10_000 - feeBps)) / 10_000);
-  const out: ComputedSplit[] = [];
   let allocated = 0;
-  for (let idx = 0; idx < merchants.length; idx++) {
-    const m = merchants[idx];
-    if (!m) continue;
-    const netBps = Math.max(0, m.bps - Math.floor((feeBps * m.bps) / 10_000));
-    const share = idx === merchants.length - 1 ? Math.max(0, netPool - allocated) : Math.floor((grossCents * netBps) / 10_000);
+  return merchants.map((m, idx) => {
+    const share = idx + 1 === merchants.length ? netPool - allocated : Math.floor((netPool * m.bps) / 10_000);
     allocated += share;
-    out.push({ merchant_id: m.merchant_id, share_cents: int(share), fee_bps: int(feeBps) });
-  }
-  return out;
-}
-
-export function isValidWebhookReplayWindow(hookTs: number, nowTs: number, maxDrift = 300_000): boolean {
-  return Math.abs(nowTs - hookTs) <= maxDrift;
+    return { merchant_id: m.merchant_id, share_cents: int(share), fee_bps: int(feeBps) };
+  });
 }

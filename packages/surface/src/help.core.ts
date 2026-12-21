@@ -11,10 +11,9 @@ import { MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET, universalFlagAllowe
 const SYNC_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after"];
 
 export function acceptedFlagsForVerbCore(verb: CapcliVerb): readonly string[] {
-  const fromRegistry = CLI_FLAG_SPECS.filter((spec) =>
+  return CLI_FLAG_SPECS.filter((spec) =>
     spec.verbs === "universal" ? universalFlagAllowedCore(spec.cliFlag, verb) : spec.verbs.includes(verb),
   ).map((spec) => spec.cliFlag);
-  return [...new Set([...fromRegistry, "--state-dir"])];
 }
 
 const FLAG_NOTES: Readonly<Record<string, string>> = {
@@ -75,7 +74,7 @@ const FLAG_NOTES: Readonly<Record<string, string>> = {
   "--principal": "one of human|agent|service (permit grant only, default agent)",
   "--taint": "one of clean|untrusted (permit grant only, default grantor taint)",
   "--rights":
-    "comma-separated rights, required for permit grant; grammar *, verify, apply, blob:put, emit:<cell>.<msg|*>, io:<resource>.<op>, view:<view>, view:resource:<id>, approve:<name>",
+    "comma-separated rights, required for permit grant; grammar *, verify, apply, blob:put, emit:<cell>.<msg|*>, io:<resource>.<op>, view:<view>, view:resource:<id>, approve:<name>; unknown rights reject at grant (pre-apply, run capcli verify first so the staged registry seeds known rights)",
   "--turn-budget": `integer 1..${MAX_TURN_BUDGET} (permit grant only, default 100)`,
   "--webhook": "webhook resource id (permit grant only)",
   "--note": "approval note (permit approve only)",
@@ -98,7 +97,7 @@ const FLAG_NOTES: Readonly<Record<string, string>> = {
 };
 
 const valueHint = (spec: CliFlagSpec): string => {
-  if (spec.cliFlag === "--repair") return " <prefix>";
+  if (spec.valueHint !== undefined) return ` ${spec.valueHint}`;
   if (spec.kind === "boolean") return " [true|false]";
   if (spec.kind === "string_list") return " <a,b>";
   if (spec.enumValues !== undefined) return ` <${spec.enumValues.join("|")}>`;
@@ -106,8 +105,6 @@ const valueHint = (spec: CliFlagSpec): string => {
 };
 
 const flagLine = (spec: CliFlagSpec): string => `  ${spec.cliFlag}${valueHint(spec)}  ${FLAG_NOTES[spec.cliFlag] ?? spec.description}`;
-
-const STATE_DIR_LINE = `  --state-dir <path>  ${FLAG_NOTES["--state-dir"]}`;
 
 function flagSections(verb: CapcliVerb): readonly string[] {
   const accepted = new Set(acceptedFlagsForVerbCore(verb));
@@ -120,7 +117,7 @@ function flagSections(verb: CapcliVerb): readonly string[] {
     inspect: "Sync flags (only for view-backed targets and --turns; rejected on static targets):",
   };
   const syncCondition = syncConditions[verb] ?? "";
-  return ["Flags:", ...plain.map(flagLine), STATE_DIR_LINE, ...(sync.length > 0 ? ["", syncCondition, ...sync.map(flagLine)] : [])];
+  return ["Flags:", ...plain.map(flagLine), ...(sync.length > 0 ? ["", syncCondition, ...sync.map(flagLine)] : [])];
 }
 
 const POSITIONAL_HELP: Readonly<Record<CapcliVerb, readonly string[]>> = {

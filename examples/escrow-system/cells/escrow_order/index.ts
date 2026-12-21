@@ -1,147 +1,117 @@
+import type { SchemaDef } from "@capcli/protocol";
 import { cell, s } from "@capcli/sdk";
-import { isValidMerchantSplits, isValidWebhookReplayWindow } from "../../lib/escrow_math";
 import { fraudRefundFixture, highValueApprovalFixture, v1CheckoutFixture } from "./fixtures/turns";
 import {
   type EscrowOrderState,
-  buildInitialEscrowState,
   captureCommitEffects,
   failAndReleaseEffects,
   fraudFlaggedEffects,
   nextTurnMeta,
-  sagaTimeoutOpts,
   upcastV1Checkout,
   upcastV1State,
 } from "./src/logic";
+import { approvalReason, captureIntentEffects, checkoutEffects, createIntentEffects } from "./src/saga";
 import {
-  checkoutSubmittedSchema,
-  checkoutSubmittedV1Schema,
-  escrowStateSchema,
-  escrowStateV1Schema,
-  ledgerReservedSchema,
-  reconcileWebhookSchema,
-  sagaTimeoutSchema,
-  stewardApprovedSchema,
-  stripeCapturedSchema,
-  stripeIntentReadySchema,
-  stripeTerminalReplySchema,
-  stripeWebhookCapturedSchema,
+  stewardApprovedSchema as approvedSchema,
+  stripeCapturedSchema as capturedSchema,
+  checkoutSubmittedSchema as checkoutSchema,
+  checkoutSubmittedV1Schema as checkoutV1Schema,
+  stripeIntentReadySchema as intentSchema,
+  reconcileWebhookSchema as reconcileSchema,
+  ledgerReservedSchema as reservedSchema,
+  escrowStateSchema as stateSchema,
+  escrowStateV1Schema as stateV1Schema,
+  stripeTerminalReplySchema as terminalSchema,
+  sagaTimeoutSchema as timeoutSchema,
+  stripeWebhookCapturedSchema as webhookSchema,
 } from "./src/schemas";
 
-const fraudSchema = s.object({ order_id: s.string(), reason: s.string() });
+const str: SchemaDef<string> = s.string();
+const fraudSchema = s.object({ order_id: str, reason: str });
 const tr = (to: string, froms: readonly string[]) => froms.map((from) => [from, to] as const);
+const pr = (from: string, tos: readonly string[]) => tos.map((to) => [from, to] as const);
+const clean = { requireClean: true } as const;
+const unclean = { requireClean: false } as const;
 
 export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("escrow_order")
   .doc("Escrow")
   .partitioned("order_id")
   .limits({ turnBudget: 14 })
-  .state(escrowStateSchema, (st) => st.index(["status", "buyer.account_id"]).upcast(1, escrowStateV1Schema, upcastV1State))
+  .state(stateSchema, (st) => st.index(["status", "buyer.account_id"]).upcast(1, stateV1Schema, upcastV1State))
   .rights([
-    "io:stripe.create_intent",
-    "io:stripe.capture",
-    "io:stripe.cancel_intent",
-    "io:stripe.refund",
-    "emit:ledger.reserve",
-    "emit:ledger.commit",
-    "emit:ledger.release",
-    "emit:ledger.refund",
+    ...(["create_intent", "capture", "cancel_intent", "refund"] as const).map((op) => `io:stripe.${op}` as const),
+    ...(["reserve", "commit", "release", "refund"] as const).map((op) => `emit:ledger.${op}` as const),
     "emit:topic.escrow_event",
     "view:*",
   ])
   .messages({
     checkout_submitted: {
-      schema: checkoutSubmittedSchema,
+      schema: checkoutSchema,
       prefetch: { risk: ["buyer_risk_profile", (p: { buyer_account_id: string }) => ({ account_id: p.buyer_account_id })] },
-      requireClean: true,
+      ...clean,
       transitions: [["null", "awaiting_payment"]],
-      upcast: (u) => u.from(1, checkoutSubmittedV1Schema, upcastV1Checkout),
+      upcast: (u) => u.from(1, checkoutV1Schema, upcastV1Checkout),
     },
     ledger_reserved: {
-      schema: ledgerReservedSchema,
-      requireClean: true,
-      transitions: [
-        ["awaiting_payment", "reserved"],
-        ["awaiting_payment", "failed"],
-      ],
+      schema: reservedSchema,
+      ...clean,
+      transitions: pr("awaiting_payment", ["reserved", "failed"]),
     },
     stripe_intent_ready: {
-      schema: stripeIntentReadySchema,
+      schema: intentSchema,
       prefetch: {
         risk: ["buyer_risk_profile", (_p: unknown, state: EscrowOrderState | null) => ({ account_id: state?.buyer.account_id ?? "*" })],
         policy: ["risk_policy_current", () => ({})],
       },
-      requireClean: false,
-      transitions: [
-        ["reserved", "awaiting_approval"],
-        ["reserved", "reserved"],
-        ["reserved", "failed"],
-      ],
+      ...unclean,
+      transitions: pr("reserved", ["awaiting_approval", "reserved", "failed"]),
     },
     steward_approved: {
-      schema: stewardApprovedSchema,
-      requireClean: true,
+      schema: approvedSchema,
+      ...clean,
       requireRight: "approve:escrow.high_value",
-      transitions: [
-        ["awaiting_approval", "reserved"],
-        ["awaiting_approval", "failed"],
-      ],
+      transitions: pr("awaiting_approval", ["reserved", "failed"]),
     },
     stripe_captured: {
-      schema: stripeCapturedSchema,
-      requireClean: false,
-      transitions: [
-        ["reserved", "captured"],
-        ["reserved", "failed"],
-        ["webhook_received", "webhook_received"],
-      ],
+      schema: capturedSchema,
+      ...unclean,
+      transitions: [...pr("reserved", ["captured", "failed"]), ["webhook_received", "webhook_received"]],
     },
     stripe_webhook_captured: {
-      schema: stripeWebhookCapturedSchema,
-      requireClean: false,
+      schema: webhookSchema,
+      ...unclean,
       transitions: [["reserved", "webhook_received"]],
     },
     reconcile_webhook: {
-      schema: reconcileWebhookSchema,
-      requireClean: true,
-      transitions: [
-        ["webhook_received", "captured"],
-        ["webhook_received", "failed"],
-      ],
+      schema: reconcileSchema,
+      ...clean,
+      transitions: pr("webhook_received", ["captured", "failed"]),
     },
-    stripe_terminal_reply: { schema: stripeTerminalReplySchema, requireClean: false, transitions: [] },
+    stripe_terminal_reply: { schema: terminalSchema, ...unclean, transitions: [] },
     saga_timeout: {
-      schema: sagaTimeoutSchema,
-      requireClean: true,
+      schema: timeoutSchema,
+      ...clean,
       transitions: tr("failed", ["awaiting_payment", "reserved", "awaiting_approval"]),
     },
     fraud_flagged: {
       schema: fraudSchema,
-      requireClean: true,
+      ...clean,
       requireRight: "approve:escrow.fraud",
       transitions: tr("disputed", ["awaiting_payment", "reserved", "awaiting_approval", "webhook_received", "captured"]),
     },
   })
   .handlers({
-    checkout_submitted: ({ state, payload, views, ctx }) => {
-      if (state !== null) return [ctx.fail("duplicate_checkout_init")];
-      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
-      if (payload.gross_cents <= 0 || !isValidMerchantSplits(payload.merchants)) return [ctx.fail("invalid_checkout_amounts")];
-      const risk = views.risk.items.find((r) => r["account_id"] === payload.buyer_account_id);
-      if (risk === undefined) return [ctx.fail("unknown_buyer_profile")];
-      if (risk["blocked"] === 1) return [ctx.fail("buyer_risk_blocked")];
-      return [
-        ctx.mutate(buildInitialEscrowState(payload, ctx.corrId)),
-        ctx.awaitSend(
-          "ledger.reserve",
-          { order_id: payload.order_id, amount_cents: payload.gross_cents },
-          {
-            ...sagaTimeoutOpts(ctx.self("ledger_reserved"), ctx.self("saga_timeout"), "reserve", 30_000),
-            precondition: { view_fence: views.risk.fence() },
-          },
-        ),
-      ];
-    },
+    checkout_submitted: ({ state, payload, views, ctx }) =>
+      checkoutEffects(
+        ctx,
+        state,
+        payload,
+        views.risk.items.find((r) => r["account_id"] === payload.buyer_account_id),
+        views.risk.fence(),
+      ),
     ledger_reserved: ({ state, payload, ctx }) => {
       if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
+      if (state.status !== "awaiting_payment") return [];
       if (!payload.ok) {
         return [
           ctx.cancelSelfCorr(state.meta.last_corr_id),
@@ -149,73 +119,54 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
           ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: "rejected" }),
         ];
       }
-      const intentOpts = sagaTimeoutOpts(ctx.self("stripe_intent_ready"), ctx.self("saga_timeout"), "intent");
       return [
         ctx.mutate({ ...state, status: "reserved", meta: nextTurnMeta(state) }),
-        ctx.awaitIo("stripe", "create_intent", { amount: state.escrow.gross_cents, currency: "USD" }, intentOpts),
+        ...createIntentEffects(ctx, state.escrow.gross_cents),
       ];
     },
     stripe_intent_ready: ({ state, payload, views, ctx }) => {
       if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
+      if (state.status !== "reserved" || state.escrow.psp_intent_id.length > 0) return [];
       const meta = nextTurnMeta(state);
       if (!payload.ok || !payload.data?.id) return failAndReleaseEffects(ctx, state);
       const escrow = { ...state.escrow, psp_intent_id: payload.data.id };
-      const policy = views.policy?.items[0];
-      const rawThreshold = policy?.["high_value_cents"];
-      const threshold = typeof rawThreshold === "number" ? rawThreshold : 100_000;
-      const highValue = escrow.gross_cents >= threshold;
-      const risk = views.risk.items.find((r) => r["account_id"] === state.buyer.account_id);
-      const flagged = risk?.["manual_review"] === 1;
-      const freeze = policy?.["freeze_captures"] === 1;
-      if (highValue || flagged || freeze) {
+      const reason = approvalReason(
+        views.policy?.items[0],
+        views.risk.items.find((r) => r["account_id"] === state.buyer.account_id),
+        escrow.gross_cents,
+      );
+      if (reason !== null) {
         const gateId = ctx.uuid();
         return [
-          ctx.mutate({
-            ...state,
-            status: "awaiting_approval",
-            escrow,
-            approval_gate: { gate_id: gateId, reason: highValue ? "high_value" : "risk_flag" },
-            meta,
-          }),
+          ctx.mutate({ ...state, status: "awaiting_approval", escrow, approval_gate: { gate_id: gateId, reason }, meta }),
           ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: "steward_approval_needed", gate_id: gateId }),
           ctx.awaitTimeout("saga", 86_400_000, ctx.self("saga_timeout"), { phase: "approval" }),
         ];
       }
-      const captureOpts = sagaTimeoutOpts(ctx.self("stripe_captured"), ctx.self("saga_timeout"), "capture");
-      return [
-        ctx.mutate({ ...state, escrow, meta }),
-        ctx.awaitIo("stripe", "capture", { id: payload.data.id, amount_to_capture: escrow.gross_cents }, captureOpts),
-      ];
+      return [ctx.mutate({ ...state, escrow, meta }), ...captureIntentEffects(ctx, escrow)];
     },
     steward_approved: ({ state, payload, ctx }) => {
       if (!state?.escrow || state.status !== "awaiting_approval" || !state.approval_gate) return [ctx.fail("invalid_approval_state")];
       if (payload.gate_id !== state.approval_gate.gate_id) return [ctx.fail("gate_id_mismatch")];
       const meta = nextTurnMeta(state);
       if (payload.decision === "reject") return failAndReleaseEffects(ctx, state, "rejected");
-      return [
-        ctx.mutate({ ...state, status: "reserved", approval_gate: null, meta }),
-        ctx.awaitIo(
-          "stripe",
-          "capture",
-          { id: state.escrow.psp_intent_id, amount_to_capture: state.escrow.gross_cents },
-          sagaTimeoutOpts(ctx.self("stripe_captured"), ctx.self("saga_timeout"), "capture"),
-        ),
-      ];
+      return [ctx.mutate({ ...state, status: "reserved", approval_gate: null, meta }), ...captureIntentEffects(ctx, state.escrow)];
     },
     stripe_captured: ({ state, payload, ctx }) => {
       if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
-      if (state.status === "webhook_received") return [];
+      if (["webhook_received", "captured", "disputed", "failed"].includes(state.status)) return [];
       if (!payload.ok || payload.data?.status !== "succeeded") return failAndReleaseEffects(ctx, state);
       return captureCommitEffects(ctx, state, state.escrow, "order_captured");
     },
     stripe_webhook_captured: ({ state, payload, ctx }) => {
       if (!state?.escrow) return [ctx.fail("orphan_webhook")];
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (["webhook_received", "captured"].includes(state.status)) return [];
       if (state.status !== "reserved") return [ctx.fail("invalid_webhook_state")];
       if (!state.escrow.psp_intent_id || payload.psp_intent_id !== state.escrow.psp_intent_id) {
         return [ctx.fail("intent_mismatch")];
       }
-      if (ctx.taint === "untrusted" && !isValidWebhookReplayWindow(payload.webhook_ts * 1000, ctx.ts)) {
+      if (ctx.taint === "untrusted" && Math.abs(ctx.ts - payload.webhook_ts * 1000) > 300_000) {
         return [ctx.fail("webhook_replay_window")];
       }
       if (payload.captured_cents !== state.escrow.gross_cents) return [ctx.fail("webhook_amount_mismatch")];
@@ -232,22 +183,15 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     },
     stripe_terminal_reply: ({ payload, ctx }) => (!payload.ok ? [ctx.fail(payload.error_code ?? "stripe_failed")] : []),
     fraud_flagged: ({ state, payload, ctx }) => fraudFlaggedEffects(ctx, state, payload.order_id),
-    saga_timeout: ({ state, payload, ctx }) => {
-      if (!state || ["captured", "failed", "disputed", "webhook_received"].includes(state.status)) return [];
-      return [
-        ctx.mutate({ ...state, status: "failed", approval_gate: null, meta: nextTurnMeta(state) }),
-        state.escrow?.psp_intent_id
-          ? ctx.io("stripe", "cancel_intent", { id: state.escrow.psp_intent_id }, ctx.self("stripe_terminal_reply"))
-          : false,
-        ctx.send("ledger.release", { order_id: ctx.partitionKey }),
-        ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: `timeout_${payload.phase}` }),
-      ];
-    },
+    saga_timeout: ({ state, payload, ctx }) =>
+      !state || ["captured", "failed", "disputed", "webhook_received"].includes(state.status)
+        ? []
+        : failAndReleaseEffects(ctx, state, `timeout_${payload.phase}`),
   })
   .subscribes({
     "topic.fraud_flagged": {
       schema: fraudSchema,
-      requireClean: true,
+      ...clean,
       handle: ({ state, payload, ctx }) => fraudFlaggedEffects(ctx, state, payload.order_id),
     },
   })

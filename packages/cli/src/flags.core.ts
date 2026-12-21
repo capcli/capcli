@@ -48,25 +48,15 @@ const EMPTY_ACC: ShellAcc = {
   seen: [],
 };
 
-const STATE_DIR_SPEC: CliFlagSpec = Object.freeze({
-  cliFlag: "--state-dir",
-  wireKey: "state_dir",
-  kind: "string",
-  verbs: "universal",
-  description: "state directory",
-});
-
 const contractError = (message: string, usage?: string): Error =>
   createCapcliError("E_CONTRACT_VIOLATION", message, "caller", undefined, undefined, usage);
 
 const flagNameOf = (token: string): string => (token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
 
 function specFor(verb: CapcliVerb, name: string): CliFlagSpec | undefined {
-  if (name === "--state-dir") return STATE_DIR_SPEC;
   const spec = findCliFlagSpec(verb, name);
   if (spec === undefined) return undefined;
-  if (!acceptedFlagsForVerbCore(verb).includes(name)) return undefined;
-  return name === "--repair" ? { ...spec, kind: "string" } : spec;
+  return acceptedFlagsForVerbCore(verb).includes(name) ? spec : undefined;
 }
 
 function throwUnknownFlag(verb: CapcliVerb, name: string): never {
@@ -121,7 +111,7 @@ function applyToken(verb: CapcliVerb, token: string, name: string, rawVal: strin
   const val = validateFlagValueCore(verb, spec, rawVal);
   const wireVal = coerceCliFlagValue(spec, val) ?? val;
   const passthrough =
-    spec.headerKey !== undefined || spec.cliFlag === "--permit" || spec.cliFlag === "--state-dir"
+    spec.headerKey !== undefined || spec.cliFlag === "--permit" || spec.cliOnly === true
       ? acc.passthrough
       : [...acc.passthrough, `--${spec.wireKey}=${val}`];
   return {

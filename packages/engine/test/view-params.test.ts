@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { normalizeIoReplyCore } from "../src/io.core";
-import { bindViewScopeParamsCore, convertViewRowTypesCore } from "../src/view.core";
+import { bindViewScopeParamsCore, buildViewPaginationCore, convertViewRowTypesCore } from "../src/view.core";
 
 const declared = [{ name: "account_id", type: "string" as const, optional: true }];
 
@@ -64,6 +64,24 @@ describe("io reply normalization", () => {
     expect(normalizeIoReplyCore(true, { id: "x" }, "E_IO_UPSTREAM")).toEqual({
       ok: true,
       data: { id: "x" },
+    });
+  });
+});
+
+describe("view pagination cursor", () => {
+  test("priority views emit composite next_cursor; plain views emit key cursor", () => {
+    const rows = [
+      { order_id: "ord_a", risk_rank: 2 },
+      { order_id: "ord_b", risk_rank: 1 },
+    ];
+    expect(buildViewPaginationCore(rows, 1, "order_id", "risk_rank").pagination).toEqual({
+      has_more: true,
+      next_cursor: "2:ord_a",
+    });
+    expect(buildViewPaginationCore(rows, 1, "order_id").pagination).toEqual({ has_more: true, next_cursor: "ord_a" });
+    expect(buildViewPaginationCore(rows, 2, "order_id", "risk_rank").pagination).toEqual({
+      has_more: false,
+      next_cursor: null,
     });
   });
 });

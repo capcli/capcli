@@ -10,11 +10,13 @@ import {
   revokePermit,
   writeVaultSecret,
 } from "@capcli/engine";
+import { loadStagedBundle } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   type EngineStoreHandle,
   type PermitGrantInput,
   type PermitSubcommand,
+  type RegistryJson,
   type VaultRef,
   createCapcliError,
   createNoActiveBundleError,
@@ -23,6 +25,7 @@ import {
 import { MAX_TURN_BUDGET } from "./args.core";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire";
 import { admitAndMaybeWait } from "./emit-admit.wire";
+import { readLatestBundleDirAdapter } from "./fs-bundle.adapter";
 import { projectInspectPermit } from "./inspect-projection.core";
 import { toJcsObjectCore } from "./jcs-payload.core";
 import { assertPermitArgShapeCore } from "./permit-args.core";
@@ -156,10 +159,23 @@ function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: VerbCommandOpti
   return turnBudget;
 }
 
-function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
+function resolveGrantRegistry(store: EngineStoreHandle, ctx: SurfaceContext): RegistryJson | null {
+  const active = readActiveRegistryJson(store);
+  if (active !== null) return active;
+  const bundlesDir = `${ctx.stateDir}/public/bundles`;
+  const latestSha = readLatestBundleDirAdapter(bundlesDir);
+  return latestSha !== null ? loadStagedBundle(bundlesDir, latestSha).registry : null;
+}
+
+function runPermitGrantVerb(
+  store: EngineStoreHandle,
+  ctx: SurfaceContext,
+  auth: AuthenticatedPermit,
+  opts: VerbCommandOptions,
+): VerbResult {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rights = opts.rights ?? [];
-  assertGrantableRightsCore(readActiveRegistryJson(store), auth.rights, rights, authorizeRight);
+  assertGrantableRightsCore(resolveGrantRegistry(store, ctx), auth.rights, rights, authorizeRight);
   const turnBudget = resolveGrantTurnBudget(auth, opts);
   const taint = opts.taint ?? auth.taint;
   if (auth.taint === "untrusted" && taint === "clean")
@@ -221,7 +237,7 @@ export async function runPermitVerb(
   const handlers: Readonly<Record<PermitSubcommand, () => Promise<VerbResult> | VerbResult>> = {
     list: () => runPermitListVerb(store, auth, opts),
     inspect: () => runPermitInspectVerb(store, auth, target),
-    grant: () => runPermitGrantVerb(store, auth, opts),
+    grant: () => runPermitGrantVerb(store, ctx, auth, opts),
     revoke: () => runPermitRevokeVerb(store, auth, target, opts),
     "secret-reload": () => runPermitSecretReloadVerb(store, auth, ctx, target),
     "secret-set": () => runPermitSecretSetVerb(auth, ctx, target),

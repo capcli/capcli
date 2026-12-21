@@ -8,17 +8,20 @@ import {
   type JcsValue,
   type SourceArchive,
   type SystemBlobConfig,
+  assertSafeRelativePath,
   createCapcliError,
   isJcsObject,
   normalizeArchiveEntriesCore,
   parseJcs,
 } from "@capcli/protocol";
 import { mapBlobRefsCore, validateBundleExportFilesCore } from "./archive.core";
+import { assertBlobMimeMatchesCore } from "./blob-mime.core";
 import {
   decodeBase64,
   encodeBase64Bytes,
   readPayloadFileSafeAdapter,
   readWorktreeBlobSafeAdapter,
+  relativizeWorkspacePathAdapter,
   walkWorktreeEntriesAdapter,
   writeBinaryFileAdapter,
   writeBundleFilesAdapter,
@@ -50,6 +53,7 @@ export function uploadWorkspaceBlob(
   bytes: Uint8Array,
   mime = "application/octet-stream",
 ): string {
+  assertBlobMimeMatchesCore(bytes, mime);
   const policy = readWorkspaceBlobPolicy(store);
   return putBlob(store, bytes, mime, policy.allowed_mime, policy.max_upload_bytes, {
     scopeKey,
@@ -110,4 +114,18 @@ export function writeBundleExportFiles(outDir: string, bundleFiles: Readonly<Rec
 
 export function writeClientOutputFile(outPath: string, bytes: Uint8Array): void {
   writeBinaryFileAdapter(outPath, bytes);
+}
+
+export function readWorkspaceBlobSource(workspaceDir: string, target: string): Uint8Array {
+  const relPath = relativizeWorkspacePathAdapter(workspaceDir, target);
+  try {
+    assertSafeRelativePath(relPath);
+  } catch {
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `blob source ${JSON.stringify(target)} must be a regular file inside the workspace; absolute paths outside the workspace and ../ paths are rejected`,
+      "caller",
+    );
+  }
+  return readWorktreeBlobSafeAdapter(relPath, workspaceDir);
 }

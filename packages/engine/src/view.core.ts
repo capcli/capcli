@@ -105,12 +105,16 @@ export function buildViewPaginationCore(
   rows: readonly JcsObject[],
   limit: number,
   keyCol: string,
+  priorityCol?: string,
 ): { readonly items: readonly JcsObject[]; readonly pagination: ViewPagination } {
   if (!Number.isInteger(limit) || limit <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", "view limit must be positive int", "caller");
   const hasMore = rows.length > limit;
   const items = hasMore ? rows.slice(0, limit) : rows;
-  const raw = hasMore ? items[items.length - 1]?.[keyCol] : undefined;
-  return { items, pagination: { has_more: hasMore, next_cursor: formatCursor(raw) } };
+  const last = hasMore ? items[items.length - 1] : undefined;
+  const key = formatCursor(last?.[keyCol]);
+  const priority = priorityCol !== undefined ? formatCursor(last?.[priorityCol]) : null;
+  const nextCursor = key === null || priority === null ? key : `${priority}:${key}`;
+  return { items, pagination: { has_more: hasMore, next_cursor: nextCursor } };
 }
 
 export function computeViewResultHashCore(

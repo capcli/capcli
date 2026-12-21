@@ -75,7 +75,7 @@ function buildDivergenceResult(
       tok.viewSig?.fieldsTag !== undefined
         ? (decodeFieldsTag(meta.policy.knownPaths, tok.viewSig.fieldsTag, fieldsRegistry) ?? undefined)
         : undefined,
-      entry.fence_cols,
+      entry,
     ),
     fieldsRegistry,
   };

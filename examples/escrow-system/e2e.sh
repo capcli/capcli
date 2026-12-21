@@ -187,6 +187,9 @@ webhook_addr() {
 webhook_post() {
   bun -e 'const crypto=require("node:crypto"); const addr=process.argv[1]; const path=process.argv[2]; const secret=process.argv[3]; const ts=Math.floor(Date.now()/1000)+Number(process.argv[4]); const body=JSON.stringify({created:ts,data:{object:{id:"pi_sim_100",amount_received:150000,metadata:{scope_key:"tenant_acme",order_id:"ord_900"}}}}); const sig=crypto.createHmac("sha256",secret).update(ts+"."+body).digest("hex"); const res=await fetch("http://"+addr+path,{method:"POST",headers:{"content-type":"application/json","stripe-signature":"t="+ts+",v1="+sig},body}); console.log(res.status);' "$WEBHOOK_ADDR" "$1" "$2" "$3"
 }
+webhook_post_full() {
+  bun -e 'const crypto=require("node:crypto"); const addr=process.argv[1]; const ts=Math.floor(Date.now()/1000)+Number(process.argv[2]); const body=JSON.stringify({id:process.argv[4],created:ts,data:{object:{id:"pi_sim_100",amount_received:150000,metadata:{scope_key:"tenant_acme",order_id:"ord_900"}}}}); const sig=crypto.createHmac("sha256","whsec_xxx").update(ts+"."+body).digest("hex"); const res=await fetch("http://"+addr+"/webhooks/stripe",{method:"POST",headers:{"content-type":process.argv[3],"stripe-signature":"t="+ts+",v1="+sig},body}); console.log(res.status+" "+(await res.text()));' "$WEBHOOK_ADDR" "$1" "$2" "$3"
+}
 poll_order_status() {
   POLL_DEADLINE=$(($(date +%s) + 30))
   while :; do
@@ -247,13 +250,21 @@ export CAPCLI_SECRET_STRIPE_WHSEC="whsec_xxx"
 export CAPCLI_SECRET_STRIPE_WHSEC_NEXT="whsec_next_xxx"
 export CAPCLI_SECRET_SLACK_BOT_TOKEN="xoxb_xxx"
 "$BIN" permit secret reload >/dev/null
+step grants_pre_apply_unknown_right
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 10 --rights "emit:nosuch.msg" --format json
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 10 --rights "emit:escrow_order.*" --format json
+step verify_before_grants
+"$BIN" verify >/dev/null
 step grants
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 10 --rights "emit:nosuch.msg" --format json
 GRANT_JSON=$("$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 500 --rights "verify,apply,blob:put,emit:escrow_order.*,emit:buyer_profile.*,emit:ledger.commit,io:stripe.create_intent,view:drift,view:resource:stripe,view:escrow_order,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:risk_policy_current,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:cell_state,view:turns" --format json)
 AGT_PERMIT=$(jget "$GRANT_JSON" permit_id)
 AGT_TOKEN=$(jget "$GRANT_JSON" token)
 "$BIN" permit grant --principal service --taint untrusted --scope-key '*' --webhook stripe --rights "emit:escrow_order.stripe_webhook_captured" --format json >/dev/null
 "$BIN" permit list --format json >/dev/null
 "$BIN" permit inspect "$AGT_PERMIT" --format json >/dev/null
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 10 --rights "*" --format json
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 10 --rights "" --format json
 step daemon_up
 "$BIN" up --env sim --webhook-addr 127.0.0.1:0 >"$DAEMON_LOG" 2>&1 &
 DAEMON_PID=$!
@@ -331,6 +342,18 @@ test "$(webhook_post /webhooks/stripe whsec_xxx 0)" = "202"
 test "$(webhook_post /webhooks/stripe whsec_wrong 0)" = "401"
 test "$(webhook_post /webhooks/stripe whsec_xxx -3600)" = "401"
 test "$(webhook_post /webhook/stripe whsec_xxx 0)" = "404"
+WH_FIRST=$(webhook_post_full 0 application/json evt_e2e_dedup)
+WH_SECOND=$(webhook_post_full 0 application/json evt_e2e_dedup)
+test "$(printf '%s' "$WH_FIRST" | cut -d' ' -f1)" = "202"
+test "$(printf '%s' "$WH_SECOND" | cut -d' ' -f1)" = "202"
+test "$(jget "$(printf '%s' "$WH_FIRST" | cut -d' ' -f2-)" signal_id)" = "$(jget "$(printf '%s' "$WH_SECOND" | cut -d' ' -f2-)" signal_id)"
+assert_field "$(printf '%s' "$WH_FIRST" | cut -d' ' -f2-)" deduplicated false
+assert_field "$(printf '%s' "$WH_SECOND" | cut -d' ' -f2-)" deduplicated true
+test "$(webhook_post_full 0 text/plain evt_e2e_ctype | cut -d' ' -f1)" = "415"
+test "$(webhook_post_full -299 application/json evt_e2e_ts_past | cut -d' ' -f1)" = "202"
+test "$(webhook_post_full 299 application/json evt_e2e_ts_future | cut -d' ' -f1)" = "202"
+test "$(webhook_post_full -301 application/json evt_e2e_ts_stale | cut -d' ' -f1)" = "401"
+test "$(webhook_post_full 301 application/json evt_e2e_ts_ahead | cut -d' ' -f1)" = "401"
 step approval_gate_poll
 GATE_DEADLINE=$(($(date +%s) + 30))
 GATE_ID=""
@@ -387,6 +410,28 @@ LEDGER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0];
 test "$LEDGER_STATUS" = "refunded"
 expect_rc 1 E_CONTRACT_VIOLATION env CAPCLI_PERMIT="$ROOT_TOKEN" "$BIN" emit topic.fraud_flagged '{"order_id":"ord_fraud_900","reason":"chargeback"}' --format json
 bun -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); if(!String(e.hint??"").toLowerCase().includes("internal")) process.exit(1);' "$TMP_OUT"
+expect_rc 1 E_CONTRACT_VIOLATION env CAPCLI_PERMIT="$ROOT_TOKEN" "$BIN" emit escrow_order:ord_ghost_404.fraud_flagged '{"order_id":"ord_ghost_404","reason":"chargeback"}' --scope-key tenant_acme --wait --format json
+assert_field "$(cat "$TMP_OUT")" wait_status dead_lettered
+assert_json_contains "$TMP_OUT" reason unknown_order
+expect_rc 1 E_CONTRACT_VIOLATION env CAPCLI_PERMIT="$ROOT_TOKEN" "$BIN" emit escrow_order:ord_fraud_900.fraud_flagged '{"order_id":"ord_fraud_900","reason":"chargeback"}' --scope-key tenant_acme --wait --format json
+assert_field "$(cat "$TMP_OUT")" wait_status dead_lettered
+assert_json_contains "$TMP_OUT" reason already_disputed
+step budget_and_input_law
+export CAPCLI_PERMIT="$ROOT_TOKEN"
+BUDGET_JSON=$("$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 1 --rights "emit:escrow_order.*" --format json)
+BUDGET_TOKEN=$(jget "$BUDGET_JSON" token)
+BUDGET_CHECKOUT_JSON=$(CAPCLI_PERMIT="$BUDGET_TOKEN" "$BIN" emit escrow_order:ord_budget_1.checkout_submitted '{"order_id":"ord_budget_1","buyer_account_id":"acct_1","buyer_email":"alice@acme.io","buyer_tax_ref":"TX-B1","gross_cents":25000,"merchants":[{"merchant_id":"m_1","bps":10000}],"invoice_pdf_blob":null}' --wait --format json)
+assert_field "$BUDGET_CHECKOUT_JSON" wait_status settled
+export CAPCLI_PERMIT="$AGT_TOKEN"
+poll_order_status ord_budget_1 captured
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" emit escrow_order:ord_bad_merchant.checkout_submitted '{"order_id":"ord_bad_merchant","buyer_account_id":"acct_1","buyer_email":"alice@acme.io","buyer_tax_ref":"TX-B2","gross_cents":25000,"merchants":[{"merchant_id":"","bps":10000}],"invoice_pdf_blob":null}' --wait --format json
+assert_json_contains "$TMP_OUT" reason invalid_checkout_amounts
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" emit escrow_order:ord_dup_merchant.checkout_submitted '{"order_id":"ord_dup_merchant","buyer_account_id":"acct_1","buyer_email":"alice@acme.io","buyer_tax_ref":"TX-B3","gross_cents":25000,"merchants":[{"merchant_id":"m_1","bps":5000},{"merchant_id":"m_1","bps":5000}],"invoice_pdf_blob":null}' --wait --format json
+assert_json_contains "$TMP_OUT" reason invalid_checkout_amounts
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" emit escrow_order:ord_zero_bps.checkout_submitted '{"order_id":"ord_zero_bps","buyer_account_id":"acct_1","buyer_email":"alice@acme.io","buyer_tax_ref":"TX-B4","gross_cents":25000,"merchants":[{"merchant_id":"m_1","bps":10000},{"merchant_id":"m_2","bps":0}],"invoice_pdf_blob":null}' --wait --format json
+assert_json_contains "$TMP_OUT" reason invalid_checkout_amounts
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" emit escrow_order:ord_nul_email.checkout_submitted '{"order_id":"ord_nul_email","buyer_account_id":"acct_1","buyer_email":"alice\u0000@acme.io","buyer_tax_ref":"TX-B5","gross_cents":25000,"merchants":[{"merchant_id":"m_1","bps":10000}],"invoice_pdf_blob":null}' --wait --format json
+expect_rc 1 E_CONTRACT_VIOLATION "$BIN" emit 'escrow_order:ord/bad.checkout_submitted' '{"order_id":"ord/bad","buyer_account_id":"acct_1","buyer_email":"alice@acme.io","buyer_tax_ref":"TX-B6","gross_cents":25000,"merchants":[{"merchant_id":"m_1","bps":10000}],"invoice_pdf_blob":null}' --wait --format json
 step query_sync_poll
 "$BIN" query escrow_queue '{"limit":10}' --format json >/dev/null
 SYNC_OK=0

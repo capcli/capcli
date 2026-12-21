@@ -120,8 +120,9 @@ export interface WebhookIngressInput {
 }
 
 export interface WebhookIngressResult {
-  readonly httpStatus: 202 | 400 | 401 | 413 | 429;
+  readonly httpStatus: 202 | 400 | 401 | 413 | 415 | 429;
   readonly signalId?: string | undefined;
+  readonly deduplicated?: boolean | undefined;
 }
 
 export interface WebhookServerHandle {

@@ -1,4 +1,4 @@
-import { buildHelpTextCore, coerceCliFlagValueCore, findCliFlagSpecCore } from "./commands.core.js";
+import { coerceCliFlagValueCore, findCliFlagSpecCore } from "./commands.core.js";
 import { isOutputFormatCore, resolveCommandSpecCore } from "./commands.core.js";
 import { optEnumCore, optNumCore, optPlainObjCore, optStrCore, reqBoolCore, reqEnumCore } from "./decode.core.js";
 import { reqNonEmptyStrCore, reqNonNegIntCore, reqNumCore, reqPlainObjCore, reqPosIntCore } from "./decode.core.js";
@@ -18,10 +18,6 @@ import { validateSchemaNodeCore } from "./schema-validate.core.js";
 import type { SchemaNode } from "./schema.types.js";
 import { stripUndefinedCore } from "./validators.core.js";
 import type { Culprit, Diagnostic, DiagnosticCode, ExitCode, JcsObject, JcsValue, SourceSpan } from "./wire.types.js";
-
-export function buildHelpText(verb?: CapcliVerb): string {
-  return buildHelpTextCore(verb);
-}
 
 export function coerceCliFlagValue(spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined {
   return coerceCliFlagValueCore(spec, raw);

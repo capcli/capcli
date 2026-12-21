@@ -15,6 +15,7 @@ import {
   decodeHexAdapter,
   hmacSha256BytesAdapter,
   hmacSha256HexAdapter,
+  sha256HexAdapter,
   timingSafeEqBufAdapter,
   verifyEd25519Adapter,
 } from "./crypto.adapter";
@@ -33,8 +34,10 @@ import {
   type WebhookCryptoDeps,
   assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
+  deriveWebhookDedupKeyCore,
   extractWebhookFieldsCore,
   formatWebhookTargetCore,
+  isWebhookJsonContentTypeCore,
 } from "./webhook.core";
 
 const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
@@ -65,6 +68,7 @@ export async function handleWebhookIngress(
 ): Promise<WebhookIngressResult> {
   if (resource.webhook === undefined) return { httpStatus: 400 };
   if (utf8ByteLengthAdapter(input.rawBody) > maxWebhookBytes) return { httpStatus: 413 };
+  if (!isWebhookJsonContentTypeCore(input.headers)) return { httpStatus: 415 };
   try {
     const permit = assertPermitRowActiveCore(readWebhookPermit(store, resource.id), "webhook permit", input.nowMs);
     const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
@@ -86,11 +90,12 @@ export async function handleWebhookIngress(
       schema: targetSchema,
       permitId: permit.id,
       signalId: newUuidAdapter(),
+      dedupKey: deriveWebhookDedupKeyCore(resource.id, input.headers, input.rawBody, signedPayload, sha256HexAdapter),
       taint: "untrusted",
       requireClean,
       scopeKey: validateWebhookScopeCore(extracted.scopeKey),
     });
-    return { httpStatus: 202, signalId: admitted.signal_id };
+    return { httpStatus: 202, signalId: admitted.signal_id, deduplicated: admitted.deduplicated };
   } catch (err) {
     return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
   }

@@ -142,13 +142,13 @@ export function assertMirrorUriCore(raw: string): string {
 }
 
 const RIGHT_RE =
-  /^(\*|verify|apply|blob:put|(emit|io):[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*|\.\*)?|(emit|io|view|approve):\*|view:([a-z][a-z0-9_]*|resource:[a-z][a-z0-9_]*)|approve:[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*)$/;
+  /^(verify|apply|blob:put|(emit|io):[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*|\.\*)?|(emit|io|view|approve):\*|view:([a-z][a-z0-9_]*|resource:[a-z][a-z0-9_]*)|approve:[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*)$/;
 
 export function assertRightGrammarCore(right: string): void {
   if (!RIGHT_RE.test(right))
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
-      `invalid right ${JSON.stringify(right)}; expected *, verify, apply, blob:put, emit:<cell>.<msg|*>, io:<resource>.<op>, view:<view>, view:resource:<id>, or approve:<name>[.<name>]`,
+      `invalid right ${JSON.stringify(right)}; expected verify, apply, blob:put, emit:<cell>.<msg|*>, io:<resource>.<op>, view:<view>, view:resource:<id>, or approve:<name>[.<name>]; bare * is root-only and not grantable`,
       "caller",
     );
 }
@@ -165,12 +165,39 @@ export function assertSyncTokenCore(flag: string, raw: string): void {
 }
 
 export function assertAfterCursorCore(raw: string): void {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(raw))
+  if (!/^-?[A-Za-z0-9][A-Za-z0-9._:@/-]*$/.test(raw))
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
       `invalid --after cursor ${JSON.stringify(raw)}; expected the next_cursor value from a prior page`,
       "caller",
     );
+}
+
+export function parseAfterCursorCore(
+  viewId: string,
+  entry: RegistryViewEntry,
+  after: string | undefined,
+): { readonly key: string | undefined; readonly priority: number | undefined } {
+  if (after === undefined) return { key: undefined, priority: undefined };
+  assertAfterCursorCore(after);
+  if (entry.priority_col !== undefined) {
+    const match = /^(-?\d+(?:\.\d+)?):(.+)$/.exec(after);
+    if (match === null)
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `invalid --after cursor ${JSON.stringify(after)} for priority view ${viewId}; expected the next_cursor value from a prior page (<${entry.priority_col}>:<${entry.key_col}>)`,
+        "caller",
+      );
+    return { key: match[2], priority: Number(match[1]) };
+  }
+  const keyCol = entry.columns.find((col) => col.name === entry.key_col);
+  if (keyCol !== undefined && (keyCol.type === "int" || keyCol.type === "number") && !/^-?\d+(?:\.\d+)?$/.test(after))
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `invalid --after cursor ${JSON.stringify(after)} for view ${viewId}; expected a numeric ${entry.key_col} next_cursor from a prior page`,
+      "caller",
+    );
+  return { key: after, priority: undefined };
 }
 
 export function assertBudgetCore(raw: number): void {

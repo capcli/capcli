@@ -17,7 +17,7 @@ import { assertFieldsKnownCore } from "./args.core";
 import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core";
 import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
 import type { CapcliTransportDeps, SyncSnapshotPayload } from "./dyffr.types";
-import { toJcsObjectCore } from "./jcs-payload.core";
+import { toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "./jcs-payload.core";
 import { buildCapsSnapshot } from "./registry-projection.wire";
 import type { VerbCommandOptions, VerbResult } from "./surface.types";
 import { extractRegistryViewEntryCore } from "./sync-cache.core";
@@ -34,18 +34,6 @@ export function extractScopeParams(scopeMeta: ScopeMetadata): JsonObject {
   const filters = scopeMeta.canonical_filters;
   return isJcsObject(filters) && isJcsObject(filters["params"]) ? filters["params"] : {};
 }
-
-const withItemsAlias = (json: string): string => {
-  try {
-    const parsed = parseJcs(json);
-    if (isJcsObject(parsed) && Array.isArray(parsed["entities"]) && parsed["items"] === undefined) {
-      return canonicalizeJcs({ ...parsed, items: parsed["entities"] });
-    }
-  } catch {
-    return json;
-  }
-  return json;
-};
 
 async function runEntitySyncCycle(
   deps: CapcliTransportDeps,
@@ -98,13 +86,21 @@ async function runEntitySyncCycle(
     syncFrame:
       cycle.frame.kind === "plan"
         ? undefined
-        : { kind: cycle.frame.kind, token: cycle.frame.token, text: cycle.frame.text, json: withItemsAlias(cycle.frame.json) },
+        : {
+            kind: cycle.frame.kind,
+            token: cycle.frame.token,
+            text: withCursorFooterCore(cycle.frame.text, cycle.pagination),
+            json: withFrameMetaCore(cycle.frame.json, cfg.viewId, cycle.pagination),
+          },
     nextCommand: cfg.nextCommand,
   };
 }
 
 const RESERVED_PARAM_REMEDIES: Readonly<Record<string, string>> = {
-  cursor: "view param cursor is reserved; paginate with --after",
+  cursor: "view param cursor is reserved; paginate with --after <next_cursor>",
+  cursor_priority: "view param cursor_priority is reserved; paginate with --after <next_cursor>",
+  offset: "view param offset is not supported; paginate with --after <next_cursor> and params.limit",
+  after: "view param after is not supported; paginate with --after <next_cursor>",
   scope_key: "view param scope_key is reserved; scope with --scope-key",
   cut_key: "view param cut_key is reserved",
 };

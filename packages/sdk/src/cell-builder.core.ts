@@ -6,8 +6,8 @@ import {
   type TransitionPair,
   assertStrictJcs,
 } from "@capcli/protocol";
-import type { CellBuildPhase, EmptyViews, InitialCellPhase, MessageUpcastStep } from "./builder.phase.types.js";
-import type { CellBuilder, CellLimitsInput, StateConfigBuilder } from "./builder.types.js";
+import type { CellBuildPhase, EmptyViews, InitialCellPhase, MessageUpcastStep, StateConfigBuilder } from "./builder.phase.types.js";
+import type { CellBuilder, CellLimitsInput } from "./builder.types.js";
 import {
   type CellState,
   type StateCfg,

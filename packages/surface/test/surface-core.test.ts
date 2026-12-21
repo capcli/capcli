@@ -17,6 +17,7 @@ import {
 import { pickJsonFieldCore } from "../src/jcs-payload.core.js";
 import { assertGrantableRightsCore } from "../src/rights.core.js";
 import { checkSkillDriftCore, renderSkillMdCore } from "../src/skill.core.js";
+import { buildTransportCommandsCore } from "../src/surface-policy.core.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
 import {
   buildSyncDbConfigCore,
@@ -309,6 +310,22 @@ describe("dyffr codes renamed into E_* registry", () => {
     const allow = (): boolean => true;
     expect(() => assertGrantableRightsCore(null, ["*"], ["bogus:right:xyz"], allow)).toThrow(/invalid right/);
     expect(() => assertGrantableRightsCore(null, ["*"], [], allow)).toThrow(/missing --rights/);
-    expect(() => assertGrantableRightsCore(null, ["*"], ["verify", "emit:a.b", "view:inbox"], allow)).not.toThrow();
+    expect(() => assertGrantableRightsCore(null, ["*"], ["verify", "apply", "blob:put", "emit:*", "view:inbox"], allow)).not.toThrow();
+    expect(() => assertGrantableRightsCore(null, ["*"], ["emit:a.b"], allow)).toThrow(/unknown right/);
+  });
+});
+
+describe("protocol flag registry alignment", () => {
+  test("transport schema excludes cli-only state_dir and types repair as string", () => {
+    const commands = buildTransportCommandsCore();
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) {
+      expect(Object.hasOwn(command.inputSchema.properties, "state_dir")).toBe(false);
+      expect(command.argKeys.includes("state_dir")).toBe(false);
+    }
+    const query = commands.find((command) => command.name === "query");
+    expect(query?.inputSchema.properties["repair"]?.type).toBe("string");
+    const emit = commands.find((command) => command.name === "emit");
+    expect(emit?.inputSchema.properties["dedup_key"]?.type).toBe("string");
   });
 });

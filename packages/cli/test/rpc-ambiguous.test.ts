@@ -1,0 +1,91 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TransportInvocationInput } from "@dyffr/contracts";
+import { invokeRpcSocketAdapter } from "../src/rpc-client.adapter.js";
+import { createRemoteTransportApp } from "../src/rpc-client.wire.js";
+
+const tmpRoots: string[] = [];
+
+const closingServer = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "capcli-rpc-amb-"));
+  tmpRoots.push(dir);
+  const socketPath = join(dir, "daemon.sock");
+  Bun.listen({
+    unix: socketPath,
+    socket: {
+      data(sock) {
+        sock.end();
+      },
+    },
+  });
+  return socketPath;
+};
+
+afterAll(() => {
+  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true });
+});
+
+const invocation = (
+  command: string,
+  args: TransportInvocationInput["args"],
+  headers: TransportInvocationInput["headers"] = {},
+): TransportInvocationInput => ({
+  command,
+  args,
+  headers,
+  traceId: "trace_amb",
+  sync: { format: "json" },
+});
+
+describe("rpc unknown outcome law", () => {
+  test("socket close after send is E_IO_AMBIGUOUS, unreachable socket is E_IO_UPSTREAM", async () => {
+    const endpoint = closingServer();
+    await expect(invokeRpcSocketAdapter(endpoint, "{}")).rejects.toThrow(/outcome unknown/);
+    const missing = join(tmpdir(), "capcli-rpc-missing-xyz", "daemon.sock");
+    await expect(invokeRpcSocketAdapter(missing, "{}")).rejects.toThrow(/request not sent/);
+  });
+
+  test("emit lost after send exits parked with corr reconciliation hint", async () => {
+    const endpoint = closingServer();
+    const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
+    const result = await app.invoke(
+      invocation("emit", { target: "escrow_order:ord_1.checkout_submitted", payload: "{}", corr: "corr_kill9", dedup_key: "ck_1" }),
+    );
+    expect(result.exitCode).toBe(6);
+    expect(result.outcome).toBe("AMBIGUOUS_COMMIT");
+    expect(result.error?.code).toBe("E_IO_AMBIGUOUS");
+    expect(result.error?.retryable).toBe(false);
+    expect(result.error?.hint).toContain("unknown outcome");
+    expect(result.error?.hint).toContain("capcli inspect corr_kill9");
+    expect(result.error?.hint).toContain("--dedup-key ck_1");
+  });
+
+  test("emit with corr header keeps the caller corr_id in the hint", async () => {
+    const endpoint = closingServer();
+    const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
+    const result = await app.invoke(
+      invocation("emit", { target: "escrow_order:ord_3.checkout_submitted", payload: "{}" }, { "x-capcli-corr": "corr_header_1" }),
+    );
+    expect(result.error?.code).toBe("E_IO_AMBIGUOUS");
+    expect(result.error?.hint).toContain("capcli inspect corr_header_1");
+  });
+
+  test("emit without corr gets a client corr_id named in the hint", async () => {
+    const endpoint = closingServer();
+    const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
+    const result = await app.invoke(invocation("emit", { target: "escrow_order:ord_2.checkout_submitted", payload: "{}" }));
+    expect(result.error?.code).toBe("E_IO_AMBIGUOUS");
+    expect(result.error?.hint).toMatch(/capcli inspect corr_[0-9a-f]{32}/);
+  });
+
+  test("read-only command lost after send stays E_IO_UPSTREAM", async () => {
+    const endpoint = closingServer();
+    const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
+    const result = await app.invoke(invocation("status", {}));
+    expect(result.exitCode).toBe(1);
+    expect(result.error?.code).toBe("E_IO_UPSTREAM");
+    expect(result.error?.hint).toContain("safe to retry");
+  });
+});

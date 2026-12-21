@@ -23,13 +23,15 @@ export const DATA_SUBCOMMANDS: readonly DataSubcommand[] = Object.freeze([
   "reconcile-io",
 ]);
 
+type FlagExtra = Omit<CliFlagSpec, "cliFlag" | "wireKey" | "kind" | "verbs" | "description">;
+
 const f = (
   cliFlag: string,
   wireKey: string,
   kind: CliFlagSpec["kind"],
   verbs: CliFlagSpec["verbs"],
   description: string,
-  extra?: { readonly headerKey?: string; readonly enumValues?: readonly string[]; readonly integer?: true; readonly min?: number },
+  extra?: FlagExtra,
 ): CliFlagSpec =>
   Object.freeze({
     cliFlag,
@@ -41,13 +43,18 @@ const f = (
     ...(extra?.enumValues !== undefined ? { enumValues: Object.freeze(extra.enumValues) } : {}),
     ...(extra?.integer !== undefined ? { integer: extra.integer } : {}),
     ...(extra?.min !== undefined ? { min: extra.min } : {}),
+    ...(extra?.valueHint !== undefined ? { valueHint: extra.valueHint } : {}),
+    ...(extra?.valueRule !== undefined ? { valueRule: extra.valueRule } : {}),
+    ...(extra?.valueRuleHint !== undefined ? { valueRuleHint: extra.valueRuleHint } : {}),
+    ...(extra?.cliOnly !== undefined ? { cliOnly: extra.cliOnly } : {}),
+    ...(extra?.globalValue !== undefined ? { globalValue: extra.globalValue } : {}),
   });
 
 export const DYFFR_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
-  f("--format", "format", "string", "universal", "output format", { enumValues: OUTPUT_FORMATS }),
+  f("--format", "format", "string", "universal", "output format", { enumValues: OUTPUT_FORMATS, globalValue: true }),
   f("--since", "since", "string", ["status", "inspect", "query"], "sync since cursor"),
   f("--have", "have", "string", ["status", "inspect", "query"], "sync have cursor"),
-  f("--repair", "repair", "boolean", ["status", "inspect", "query"], "repair sync cache"),
+  f("--repair", "repair", "string", ["status", "inspect", "query"], "sync repair subtree prefix token", { valueHint: "<prefix>" }),
   f("--fields", "fields", "string_list", ["status", "inspect", "query"], "selected fields"),
   f("--budget", "budget", "number", ["status", "inspect", "query"], "sync budget", { integer: true, min: 1 }),
   f("--after", "after", "string", ["status", "inspect", "query"], "pagination after cursor"),
@@ -78,7 +85,10 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f("--help", "help", "boolean", "universal", "show help"),
   f("--slice", "slice", "string", ["init", "status", "verify"], "cell slice"),
   f("--seed", "seed", "boolean", ["init"], "seed starter workspace"),
-  f("--mirror", "mirror", "string", ["init", "up", "down"], "s3 mirror uri"),
+  f("--mirror", "mirror", "string", ["init", "up", "down"], "s3 mirror uri", {
+    valueRule: "mirror_uri",
+    valueRuleHint: "expected s3://<bucket>[/<prefix>] or none",
+  }),
   f("--refresh-surface", "refresh_surface", "boolean", ["init"], "refresh surface files"),
   f("--from-corr", "from_corr", "string", ["init"], "scaffold from correlation id"),
   f("--to-cell", "to_cell", "boolean", ["init"], "scaffold cell"),
@@ -109,7 +119,10 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f("--limit", "limit", "number", ["inspect"], "max rows returned", { integer: true, min: 1 }),
   f("--target", "target", "string", ["emit"], "explicit target"),
   f("--expected-epoch", "expected_epoch", "number", ["emit"], "epoch guard", { integer: true, min: 0 }),
-  f("--dedup-key", "dedup_key", "string", ["emit"], "idempotency key"),
+  f("--dedup-key", "dedup_key", "string", ["emit"], "idempotency key", {
+    valueRule: "idempotency_key",
+    valueRuleHint: "expected an idempotency key",
+  }),
   f("--wait", "wait", "boolean", ["emit", "permit"], "wait for settle"),
   f("--replay-dlq", "replay_dlq", "string", ["emit"], "dlq signal id"),
   f("--fixture", "fixture", "string", ["emit"], "cell fixture name"),
@@ -129,6 +142,11 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f("--rpc-addr", "rpc_addr", "string", ["init", "up"], "rpc bind address"),
   f("--mcp-addr", "mcp_addr", "string", ["mcp"], "mcp streamable http bind address"),
   ...DYFFR_FLAG_SPECS,
+  f("--state-dir", "state_dir", "string", "universal", "state directory", {
+    valueHint: "<path>",
+    cliOnly: true,
+    globalValue: true,
+  }),
 ]);
 
 const c = (
