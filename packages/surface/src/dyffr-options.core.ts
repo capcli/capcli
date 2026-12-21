@@ -111,7 +111,6 @@ function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOpti
     openapi: r.str("openapi"),
     ops: r.list("ops"),
     fetchRemote: r.bool("fetch"),
-    inferFromProbe: r.str("infer_from_probe"),
     recovery: r.bool("recovery"),
     webhookAddr: r.str("webhook_addr"),
     rpcAddr: r.str("rpc_addr"),

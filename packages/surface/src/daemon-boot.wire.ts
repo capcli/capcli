@@ -44,8 +44,10 @@ export async function runUpDaemon(
       ? undefined
       : async (input: TransportInvocationInput, archive?: SourceArchive) => {
           const out = await onTransport(input, archive, activeStore);
-          if (out.result.outcome === "OK" && resolveCommandSpec(input.command)?.kind === "mutate")
-            await syncMirrorOnCommit(activeStore, mirrorUri, mirrorState, withMirrorLock);
+          if (out.result.outcome === "OK" && resolveCommandSpec(input.command)?.kind === "mutate") {
+            const forceFlush = input.command === "permit" && input.args["sub"] === "revoke";
+            await syncMirrorOnCommit(activeStore, mirrorUri, mirrorState, withMirrorLock, forceFlush);
+          }
           return out;
         };
   const controlCb =

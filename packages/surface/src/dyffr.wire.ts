@@ -11,8 +11,6 @@ import { assertTokenCageCore, buildTransportCommandsCore } from "./surface-polic
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
 import { TRANSPORT_CAPABILITIES, buildSyncDbConfigCore } from "./sync-options.core";
 
-export { TRANSPORT_CAPABILITIES };
-
 export function buildTransportDeps(
   store: CapcliTransportDeps["store"],
   syncDbHandle: CapcliTransportDeps["syncDbHandle"],
@@ -50,7 +48,9 @@ export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportAp
 }
 
 export function mapSurfaceFailure(error: Error | null, traceId: string): TransportInvocationResult {
-  return mapTransportFailureCore(classifyErrorInstanceCore(error, traceId, false), traceId);
+  if (error === null) return mapTransportFailureCore({ kind: "other", message: "unknown error" }, traceId);
+  const info = extractErrorInfoAdapter(error);
+  return mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.dyffrError), traceId);
 }
 
 function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opts: VerbCommandOptions): void {
@@ -90,14 +90,9 @@ export async function invokeCapcliTransportWithFiles(
     return { result: buildTransportOkResultCore(normalized, rendered), clientFiles: normalized.clientFiles };
   } catch (error) {
     const info = extractErrorInfoAdapter(error instanceof Error ? error : new Error(String(error)));
-    return { result: mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig), traceId) };
+    return { result: mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.dyffrError), traceId) };
   }
 }
-
-const _resolveRenderedText = (picked: VerbResult, opts: VerbCommandOptions, renderText?: SurfaceTextRenderer): string => {
-  if (opts.quiet || picked.syncFrame !== undefined) return "";
-  return renderText !== undefined ? renderText(picked, false) : JSON.stringify(picked.data);
-};
 
 function renderTransportOutput(
   picked: VerbResult,
@@ -111,7 +106,7 @@ function renderTransportOutput(
   if (!remoteMode && picked.stateModified) {
     return rendered;
   }
-  if (input.sync.format === "json") {
+  if (input.sync.format === "json" && opts.out === undefined) {
     assertTokenCageCore("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
   } else if (!effectiveTty && !opts.quiet) {
     if (

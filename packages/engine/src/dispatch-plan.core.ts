@@ -18,6 +18,12 @@ import { redactSecrets } from "./privacy.core";
 import type { SignalInsert, SignalRow } from "./store.types";
 
 const NON_RETRYABLE_CODES: readonly DiagnosticCode[] = Object.freeze([
+  "E_PERMIT_INVALID",
+  "E_PERMIT_REVOKED",
+  "E_BUDGET_EXHAUSTED",
+  "E_THRASH_COOLDOWN",
+  "E_STALE_FENCE",
+  "E_CAS_DRIFT",
   "E_CONTRACT_VIOLATION",
   "E_PERMISSION_DENIED",
   "E_TAINT_REJECTED",
@@ -180,6 +186,7 @@ export function planTurnCommitCore(
     return {
       signalId: signal.id,
       terminalStatus: "dlq",
+      cancelTargetPrefix: "",
       cellWrite: null,
       cancelMatches: [],
       childSignals: [],
@@ -192,6 +199,8 @@ export function planTurnCommitCore(
   const cancelMatches = output.effects.flatMap((e) =>
     e.kind === "Cancel" ? [{ matchKind: e.match_kind, matchValue: e.match_value }] : [],
   );
+  const cancelTargetPrefix =
+    ctx.cellMode === "partitioned" && ctx.partitionKey.length > 0 ? `${activeCellType}:${ctx.partitionKey}.` : `${activeCellType}.`;
   const state_diff_json =
     cellWrite !== null
       ? canonicalizeJcs({ before: redactedPreStateJson !== null ? parseJcs(redactedPreStateJson) : null, after: redactedMutateState })
@@ -199,6 +208,7 @@ export function planTurnCommitCore(
   return {
     signalId: signal.id,
     terminalStatus: "committed",
+    cancelTargetPrefix,
     cellWrite,
     cancelMatches,
     childSignals: buildChildSignals(output.effects, signal, ctx, nextTaint, nowMs, sha256),
@@ -207,9 +217,21 @@ export function planTurnCommitCore(
   };
 }
 
-const faultOutcomeOf = (isEngine: boolean, terminal: boolean): "engine_fault" | "dlq" | "cell_fault" => {
-  if (isEngine) return "engine_fault";
+const faultOutcomeOf = (
+  errorCode: DiagnosticCode,
+  culprit: Culprit,
+  terminal: boolean,
+): "engine_fault" | "cancelled_revoked" | "expired" | "dlq" | "cell_fault" => {
+  if (culprit === "engine") return "engine_fault";
+  if (errorCode === "E_PERMIT_REVOKED") return "cancelled_revoked";
+  if (errorCode === "E_STALE_FENCE" || errorCode === "E_CAS_DRIFT") return "expired";
   return terminal ? "dlq" : "cell_fault";
+};
+
+const faultSignalStatusOf = (errorCode: DiagnosticCode, terminal: boolean): TurnFaultPlan["nextSignalStatus"] => {
+  if (errorCode === "E_PERMIT_REVOKED") return "cancelled_revoked";
+  if (errorCode === "E_STALE_FENCE" || errorCode === "E_CAS_DRIFT") return "expired";
+  return terminal ? "dlq" : "queued";
 };
 
 export function planTurnFaultCore(
@@ -222,19 +244,21 @@ export function planTurnFaultCore(
   maxAttempts: number,
   budgetDebited: boolean,
   sha256: HashFn,
+  redactedInputJson: string = signal.payload_ref,
 ): TurnFaultPlan {
   const isLeak = errorCode === DIAGNOSTIC_CODE_SECRET_LEAK;
   const isEngine = culprit === "engine";
+  const isCell = culprit === "cell";
   const terminal = isLeak || isEngine || NON_RETRYABLE_CODES.includes(errorCode) || signal.attempts >= maxAttempts;
   const { cellType, partitionKey: pk } = safeParseTargetCellPartsCore(signal.target, signal.target_cell);
   const refundIds =
     isEngine && budgetDebited ? [...new Set([signal.permit_id, ...(signal.root_id !== signal.permit_id ? [signal.root_id] : [])])] : [];
   return {
     signalId: signal.id,
-    nextSignalStatus: terminal ? "dlq" : "queued",
+    nextSignalStatus: faultSignalStatusOf(errorCode, terminal),
     nextDeliverAt: terminal ? nowMs : nowMs + Math.min(60_000, 500 * 2 ** Math.max(0, signal.attempts - 1)),
     quarantineCell:
-      !isEngine && terminal && cellType.length > 0 && pk.length > 0 ? { cellType, scopeKey: signal.scope_key, partitionKey: pk } : null,
+      isCell && terminal && cellType.length > 0 && pk.length > 0 ? { cellType, scopeKey: signal.scope_key, partitionKey: pk } : null,
     revokePermitId: isLeak ? signal.permit_id : null,
     refundBudgetPermitIds: refundIds,
     pauseEngineDispatch: isEngine || isLeak,
@@ -248,14 +272,14 @@ export function planTurnFaultCore(
       scope_key: signal.scope_key,
       permit_id: signal.permit_id,
       audit_meta_json: signal.audit_meta_json ?? null,
-      input_json: signal.payload_ref,
+      input_json: redactedInputJson,
       pre_state_json: null,
       prefetched_json: null,
       ctx_ts: nowMs,
-      outcome: faultOutcomeOf(isEngine, terminal),
+      outcome: faultOutcomeOf(errorCode, culprit, terminal),
       duration_ms: durationMs,
       attempts: signal.attempts,
-      budget_spent: isEngine ? 0 : 1,
+      budget_spent: !isEngine && budgetDebited ? 1 : 0,
       error_code: errorCode,
       state_diff_json: null,
       effects_json: "[]",

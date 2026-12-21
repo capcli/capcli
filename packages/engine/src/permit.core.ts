@@ -102,7 +102,7 @@ export function buildNewPermitRecordCore(
   return {
     row: {
       id: permitId,
-      root_id: input.root_id,
+      root_id: input.root_id === "root" ? permitId : input.root_id,
       token_hash: tokenHash,
       principal: input.principal,
       taint: input.taint,
@@ -117,7 +117,7 @@ export function buildNewPermitRecordCore(
     result: {
       permit_id: permitId,
       token: rawToken,
-      root_id: input.root_id,
+      root_id: input.root_id === "root" ? permitId : input.root_id,
       principal: input.principal,
       taint: input.taint,
       scope_key: scopedKey,

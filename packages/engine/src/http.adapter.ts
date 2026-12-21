@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import {
-  DEFAULT_SYSTEM_LIMITS,
+  CapcliDomainError,
   type WebhookIngressInput,
   type WebhookIngressResult,
   type WebhookServerHandle,
@@ -90,6 +90,7 @@ export function startBunWebhookServerAdapter(
   addr: string,
   onWebhook: (resourceId: string, input: WebhookIngressInput) => Promise<WebhookIngressResult>,
   onMetrics: () => string,
+  getMaxWebhookBytes: () => number,
   deps: WebhookServerDeps,
 ): Promise<WebhookServerHandle> {
   const { hostname, port } = parseBindAddrCore(addr, { allowZeroPort: true });
@@ -104,7 +105,15 @@ export function startBunWebhookServerAdapter(
       if (req.method === "POST" && pathname.startsWith("/webhooks/")) {
         const resourceId = pathname.slice("/webhooks/".length);
         if (resourceId.length === 0 || resourceId.includes("/")) return new Response("bad resource", { status: 400 });
-        const bytes = await deps.readCappedStream(req.body, DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes, "webhook payload");
+        let bytes: Uint8Array;
+        try {
+          bytes = await deps.readCappedStream(req.body, getMaxWebhookBytes(), "webhook payload");
+        } catch (err) {
+          if (err instanceof CapcliDomainError && err.diagnostic.code === "E_EGRESS_OVERFLOW") {
+            return new Response("payload too large", { status: 413 });
+          }
+          throw err;
+        }
         const headers: Record<string, string> = {};
         req.headers.forEach((v, k) => {
           headers[k.toLowerCase()] = v;

@@ -1,4 +1,3 @@
-import type { OnMaxAttempts } from "./cell.types.js";
 import type { CellStatus } from "./cell.types.js";
 import type { IoOutboxStatus } from "./engine.types.js";
 import type { PendingApplyStatus } from "./protocol.types.js";
@@ -62,8 +61,6 @@ export const TAINT_VALUES: readonly Taint[] = Object.freeze(["clean", "untrusted
 export const PRINCIPALS: readonly Principal[] = Object.freeze(["human", "agent", "service"]);
 
 export const EFFECT_KINDS: readonly Effect["kind"][] = Object.freeze(["Mutate", "Send", "Cancel", "Io", "Fail"]);
-
-export const ON_MAX_ATTEMPTS_MODES: readonly OnMaxAttempts[] = Object.freeze(["pause", "dlq"]);
 
 export const HTTP_METHODS: readonly HttpMethod[] = Object.freeze(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 

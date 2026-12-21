@@ -1,7 +1,9 @@
 import {
   type BundleRow,
   type CellRepairResult,
+  type CellStateUpgrade,
   type EngineStoreHandle,
+  type FullCutoverCommitInput,
   type JcsObject,
   type RuntimeMetaRow,
   createCapcliError,
@@ -9,9 +11,8 @@ import {
   parseCellRef,
   parseJcs,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter";
 import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
-import type { CellStateUpgrade, FullCutoverCommitInput, PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
+import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
 import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
 import { decodeCellRow } from "./sqlite-row.core";
 import type {
@@ -23,7 +24,6 @@ import type {
   SignalIdTargetSqlRow,
   StaleSignalSqlRow,
 } from "./sqlite-row.types";
-import { buildCellIndexDdlCore } from "./store.core";
 import type { CellRow } from "./store.types";
 
 export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {
@@ -115,14 +115,16 @@ function upcastSignalsInTxn(
   }
 }
 
-function expireStaleQueuedSignalsInTxn(db: DbSession): number {
+function expireStaleQueuedSignalsInTxn(db: DbSession, targetSchemaVers?: Readonly<Record<string, number>>): number {
   const queued = db.all<StaleSignalSqlRow>("SELECT id, target, schema_ver FROM signals WHERE status = 'queued'");
   const cellVer = new Map<string, number>(
-    db
-      .all<{ cell_type: string; schema_ver: number }>(
-        "SELECT cell_type, MAX(schema_ver) AS schema_ver FROM cells WHERE deleted_at IS NULL GROUP BY cell_type",
-      )
-      .map((r) => [r.cell_type, r.schema_ver]),
+    targetSchemaVers !== undefined
+      ? Object.entries(targetSchemaVers)
+      : db
+          .all<{ cell_type: string; schema_ver: number }>(
+            "SELECT cell_type, MAX(schema_ver) AS schema_ver FROM cells WHERE deleted_at IS NULL GROUP BY cell_type",
+          )
+          .map((r): readonly [string, number] => [r.cell_type, r.schema_ver]),
   );
   let expired = 0;
   for (const sig of queued) {
@@ -133,14 +135,6 @@ function expireStaleQueuedSignalsInTxn(db: DbSession): number {
     }
   }
   return expired;
-}
-
-function reconcileIndexesInTxn(db: DbSession, cellIndexes: Readonly<Record<string, readonly (string | readonly string[])[]>>): void {
-  for (const cellId of Object.keys(cellIndexes).sort()) {
-    const specs = cellIndexes[cellId];
-    if (specs === undefined) continue;
-    for (const sql of buildCellIndexDdlCore(cellId, specs, sha256HexAdapter)) db.exec(sql);
-  }
 }
 
 export function commitCutoverFullAtomicRaw(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
@@ -155,8 +149,7 @@ export function commitCutoverFullAtomicRaw(store: EngineStoreHandle, input: Full
     );
     upcastCellsInTxn(db, input.cellUpgrades);
     upcastSignalsInTxn(db, input.signalUpgrades);
-    reconcileIndexesInTxn(db, input.cellIndexes);
-    expireStaleQueuedSignalsInTxn(db);
+    expireStaleQueuedSignalsInTxn(db, input.cellSchemaVers);
     if (input.approvePendingId !== undefined) {
       const res = db.run("UPDATE pending_applies SET status = 'approved' WHERE id = ? AND status = 'pending'", [input.approvePendingId]);
       if (res.changes !== 1)
@@ -192,14 +185,15 @@ export function repairQuarantinedCellDb(
   if (partitionKey === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `repair target missing partition key ${cellTarget}`);
   return inImmediateTxn(store, (db) => {
     const res = db.run(
-      "UPDATE cells SET status = 'active', paused_until = NULL WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND status = 'quarantined' AND deleted_at IS NULL",
-      [parsed.cellId, scopeKey, partitionKey],
+      "UPDATE cells SET status = 'active', paused_until = NULL WHERE cell_type = ? AND (? = '*' OR scope_key = ?) AND partition_key = ? AND status = 'quarantined' AND deleted_at IS NULL",
+      [parsed.cellId, scopeKey, scopeKey, partitionKey],
     );
     if (res.changes === 0)
       throw createCapcliError("E_CONTRACT_VIOLATION", `quarantined cell not found ${parsed.cellId}:${partitionKey}`, "caller");
     if (dropPoison) {
       const prefix = partitionKey === "_singleton" ? `${parsed.cellId}.` : `${parsed.cellId}:${partitionKey}.`;
-      db.run("UPDATE signals SET status = 'cancelled' WHERE scope_key = ? AND status = 'dlq' AND target >= ? AND target < ?", [
+      db.run("UPDATE signals SET status = 'cancelled' WHERE (? = '*' OR scope_key = ?) AND status = 'dlq' AND target >= ? AND target < ?", [
+        scopeKey,
         scopeKey,
         prefix,
         `${prefix}\u{10FFFF}`,

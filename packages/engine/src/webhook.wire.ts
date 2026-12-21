@@ -26,6 +26,7 @@ import { newUuidAdapter, nowMsAdapter, utf8ByteLengthAdapter } from "./runtime.a
 import { readPrometheusDbCounts } from "./sqlite-journal.wire";
 import { readWebhookPermit } from "./sqlite-permits.wire";
 import { deriveStateDirFromDbPathCore } from "./store.core";
+import { readActiveRegistryJson } from "./store.wire";
 import { readCappedStreamAdapter } from "./stream.adapter";
 import { resolveVaultSecrets } from "./vault.wire";
 import {
@@ -108,9 +109,11 @@ export function startWebhookServer(
   store: EngineStoreHandle,
   addr: string,
   entries: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[],
-  maxWebhookBytes: number = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
+  maxWebhookBytes?: number,
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
+  const getMaxBytes = () =>
+    maxWebhookBytes ?? readActiveRegistryJson(store)?.limits.max_webhook_payload_bytes ?? DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes;
   return startBunWebhookServerAdapter(
     addr,
     async (resourceId, input) => {
@@ -119,12 +122,13 @@ export function startWebhookServer(
       try {
         const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
         const secrets = Object.values(resolveVaultSecrets(refs, deriveStateDirFromDbPathCore(store.dbPath)));
-        return await handleWebhookIngress(store, found.resource, input, secrets, found.targetSchema, found.requireClean, maxWebhookBytes);
+        return await handleWebhookIngress(store, found.resource, input, secrets, found.targetSchema, found.requireClean, getMaxBytes());
       } catch (err) {
         return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
       }
     },
     () => renderPrometheusMetrics(store),
+    getMaxBytes,
     { readCappedStream: readCappedStreamAdapter, nowMs: nowMsAdapter },
   );
 }

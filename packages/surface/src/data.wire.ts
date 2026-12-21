@@ -89,13 +89,7 @@ function runDataBlobPutVerb(
   opts: VerbCommandOptions,
 ): VerbResult {
   if (ctx.remoteMode) throw createCapcliError("E_CONTRACT_VIOLATION", "remote blob-put must use control endpoint");
-  const sha256 = uploadWorkspaceBlob(
-    store,
-    ctx.workspaceDir,
-    scopeKey,
-    readFileBytesAdapter(target),
-    opts.mime ?? "application/octet-stream",
-  );
+  const sha256 = uploadWorkspaceBlob(store, scopeKey, readFileBytesAdapter(target), opts.mime ?? "application/octet-stream");
   return { verb: "data", stateModified: true, data: { sha256 }, nextCommand: "capcli status" };
 }
 
@@ -107,7 +101,7 @@ function runDataBlobGetVerb(
   opts: VerbCommandOptions,
 ): VerbResult {
   if (opts.out === undefined) throw createCapcliError("E_NEEDS_INPUT", "blob get requires --out <file>");
-  const policy = readWorkspaceBlobPolicy(ctx.workspaceDir);
+  const policy = readWorkspaceBlobPolicy(store);
   const blob = getBlob(store, scopeKey, target, policy.strict_blob_isolation);
   if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
   if (ctx.remoteMode && blob.bytes.byteLength > MAX_INLINE_RPC_BYTES) {

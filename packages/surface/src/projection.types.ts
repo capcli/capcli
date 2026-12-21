@@ -1,6 +1,5 @@
 import type {
   CellConcurrency,
-  CellLifecycle,
   Effect,
   ExpectedEffectSpec,
   JcsObject,
@@ -69,6 +68,8 @@ export interface CapsResult {
   readonly attention_only: boolean;
   readonly slice?: string | undefined;
   readonly cells: readonly CapsCellEntry[];
+  readonly cells_total: number;
+  readonly has_more: boolean;
   readonly views: readonly string[];
   readonly resources: readonly CapsResourceEntry[];
   readonly pending_applies: readonly PendingApplyRow[];
@@ -89,7 +90,6 @@ export interface InspectCellResult {
   readonly doc: string;
   readonly summary?: string | undefined;
   readonly concurrency: CellConcurrency;
-  readonly lifecycle: CellLifecycle;
   readonly retired: boolean;
   readonly indexes: RegistryCellEntry["indexes"];
   readonly refs: RegistryCellEntry["refs"];
@@ -145,21 +145,6 @@ export interface VerifyPresentation {
   readonly inferred_rights?: Readonly<Record<string, readonly string[]>> | undefined;
 }
 
-export interface InspectCellTurnsResult {
-  readonly target: string;
-  readonly total: number;
-  readonly turns: readonly {
-    readonly ingest_ts: number;
-    readonly turn_id: string;
-    readonly outcome: JournalOutcome;
-    readonly error_code: string | null;
-    readonly target: string;
-    readonly cell_type: string;
-    readonly scope_key: string;
-    readonly permit_id: string;
-  }[];
-}
-
 export interface InspectResourceResult {
   readonly resource_id: string;
   readonly static: RegistryResourceEntry;
@@ -168,7 +153,6 @@ export interface InspectResourceResult {
 
 export interface InspectPermitResult {
   readonly permit: PermitSummary;
-  readonly recent_turns?: InspectCellTurnsResult | undefined;
 }
 
 export interface InspectSessionResult {

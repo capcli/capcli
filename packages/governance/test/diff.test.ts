@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { RegistryCellEntry, RegistryJson, SchemaNode } from "@capcli/protocol";
+import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type RegistryCellEntry, type RegistryJson, type SchemaNode } from "@capcli/protocol";
 import { checkGoldenDiffCore, classifyBundleDiffCore, computeChangedCellIdsCore } from "../src/diff.core";
 
 const strSchema: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
@@ -9,7 +9,6 @@ const cellEntry = (overrides: Partial<RegistryCellEntry> = {}): RegistryCellEntr
   doc: "test cell",
   schema_ver: 1,
   concurrency: { mode: "stateless" },
-  lifecycle: { mode: "permanent" },
   required_rights: [],
   indexes: [],
   refs: [],
@@ -24,6 +23,8 @@ const cellEntry = (overrides: Partial<RegistryCellEntry> = {}): RegistryCellEntr
 
 const registry = (cells: Readonly<Record<string, RegistryCellEntry>>, sha: string): RegistryJson => ({
   bundle_sha256: sha,
+  limits: DEFAULT_SYSTEM_LIMITS,
+  blobs: DEFAULT_SYSTEM_BLOBS,
   cells,
   views: {},
   resources: {},

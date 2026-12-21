@@ -1,5 +1,7 @@
 import { type JcsValue, type SchemaNode, type SchemaPrimitiveKind, isPlainObject } from "@capcli/protocol";
 
+type IoResSchemaResolver = (resourceId: string, op: string) => SchemaNode | undefined;
+
 const IO_REPLY_KEYS: readonly string[] = Object.freeze(["ok", "data", "error_code", "http_status", "io_id"]);
 const PRIMITIVE_CHECKS: Readonly<Record<SchemaPrimitiveKind, (v: JcsValue) => boolean>> = {
   string: (v) => typeof v === "string",
@@ -8,7 +10,12 @@ const PRIMITIVE_CHECKS: Readonly<Record<SchemaPrimitiveKind, (v: JcsValue) => bo
   boolean: (v) => typeof v === "boolean",
 };
 
-const validateObject = (node: Extract<SchemaNode, { readonly kind: "object" }>, value: JcsValue, path: string): readonly string[] => {
+const validateObject = (
+  node: Extract<SchemaNode, { readonly kind: "object" }>,
+  value: JcsValue,
+  path: string,
+  resolveIoRes?: IoResSchemaResolver,
+): readonly string[] => {
   if (!isPlainObject(value)) return [`${path}: expected object`];
   if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
   const errs: string[] = [];
@@ -19,12 +26,17 @@ const validateObject = (node: Extract<SchemaNode, { readonly kind: "object" }>, 
       continue;
     }
     const prop = node.properties[k];
-    if (prop !== undefined) errs.push(...validateAt(prop, value[k] ?? null, `${path}.${k}`));
+    if (prop !== undefined) errs.push(...validateAt(prop, value[k] ?? null, `${path}.${k}`, resolveIoRes));
   }
   return errs;
 };
 
-const validateIoReply = (value: JcsValue, path: string): readonly string[] => {
+const validateIoReply = (
+  node: Extract<SchemaNode, { readonly kind: "io_reply" }>,
+  value: JcsValue,
+  path: string,
+  resolveIoRes?: IoResSchemaResolver,
+): readonly string[] => {
   if (!isPlainObject(value)) return [`${path}: expected io_reply object`];
   if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
   const errs: string[] = typeof value["ok"] === "boolean" ? [] : [`${path}.ok: expected boolean`];
@@ -34,21 +46,27 @@ const validateIoReply = (value: JcsValue, path: string): readonly string[] => {
     errs.push(`${path}.http_status: expected number`);
   }
   for (const k of Object.keys(value)) if (!IO_REPLY_KEYS.includes(k)) errs.push(`${path}.${k}: unexpected io_reply field`);
+  const resSchema = value["ok"] === true ? resolveIoRes?.(node.resource, node.op) : undefined;
+  if (resSchema !== undefined) errs.push(...validateAt(resSchema, value["data"] ?? null, `${path}.data`, resolveIoRes));
   return errs;
 };
 
-const VALIDATORS: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, value: JcsValue, path: string) => readonly string[]>> = {
+const VALIDATORS: Readonly<
+  Record<SchemaNode["kind"], (node: SchemaNode, value: JcsValue, path: string, resolveIoRes?: IoResSchemaResolver) => readonly string[]>
+> = {
   primitive: (n, v, p) => (n.kind === "primitive" && PRIMITIVE_CHECKS[n.primitive](v) ? [] : [`${p}: expected primitive`]),
   enum: (n, v, p) => (n.kind === "enum" && !Object.is(v, -0) && n.values.some((x) => Object.is(x, v)) ? [] : [`${p}: value not in enum`]),
   literal: (n, v, p) => (n.kind === "literal" && !Object.is(v, -0) && Object.is(n.value, v) ? [] : [`${p}: expected literal`]),
-  optional: (n, v, p) => (n.kind !== "optional" || v === undefined ? [] : validateAt(n.inner, v, p)),
-  nullable: (n, v, p) => (n.kind !== "nullable" || v === null ? [] : validateAt(n.inner, v, p)),
-  array: (n, v, p) =>
-    n.kind === "array" && Array.isArray(v) ? v.flatMap((item, i) => validateAt(n.items, item, `${p}[${i}]`)) : [`${p}: expected array`],
-  object: (n, v, p) => (n.kind === "object" ? validateObject(n, v, p) : []),
-  io_reply: (_n, v, p) => validateIoReply(v, p),
+  optional: (n, v, p, r) => (n.kind !== "optional" || v === undefined ? [] : validateAt(n.inner, v, p, r)),
+  nullable: (n, v, p, r) => (n.kind !== "nullable" || v === null ? [] : validateAt(n.inner, v, p, r)),
+  array: (n, v, p, r) =>
+    n.kind === "array" && Array.isArray(v) ? v.flatMap((item, i) => validateAt(n.items, item, `${p}[${i}]`, r)) : [`${p}: expected array`],
+  object: (n, v, p, r) => (n.kind === "object" ? validateObject(n, v, p, r) : []),
+  io_reply: (n, v, p, r) => (n.kind === "io_reply" ? validateIoReply(n, v, p, r) : []),
 };
 
-const validateAt = (node: SchemaNode, value: JcsValue, path: string): readonly string[] => VALIDATORS[node.kind](node, value, path);
+const validateAt = (node: SchemaNode, value: JcsValue, path: string, resolveIoRes?: IoResSchemaResolver): readonly string[] =>
+  VALIDATORS[node.kind](node, value, path, resolveIoRes);
 
-export const validateSchemaNodeCore = (node: SchemaNode, value: JcsValue): readonly string[] => validateAt(node, value, "$");
+export const validateSchemaNodeCore = (node: SchemaNode, value: JcsValue, resolveIoRes?: IoResSchemaResolver): readonly string[] =>
+  validateAt(node, value, "$", resolveIoRes);

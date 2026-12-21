@@ -50,7 +50,6 @@ export const EFFECT_KINDS: typeof enumsCore.EFFECT_KINDS = enumsCore.EFFECT_KIND
 export const HTTP_METHODS: typeof enumsCore.HTTP_METHODS = enumsCore.HTTP_METHODS;
 export const IO_OUTBOX_STATUSES: typeof enumsCore.IO_OUTBOX_STATUSES = enumsCore.IO_OUTBOX_STATUSES;
 export const JOURNAL_OUTCOMES: typeof enumsCore.JOURNAL_OUTCOMES = enumsCore.JOURNAL_OUTCOMES;
-export const ON_MAX_ATTEMPTS_MODES: typeof enumsCore.ON_MAX_ATTEMPTS_MODES = enumsCore.ON_MAX_ATTEMPTS_MODES;
 export const OUTPUT_FORMATS: typeof enumsCore.OUTPUT_FORMATS = enumsCore.OUTPUT_FORMATS;
 export const PENDING_APPLY_STATUSES: typeof enumsCore.PENDING_APPLY_STATUSES = enumsCore.PENDING_APPLY_STATUSES;
 export const PRINCIPALS: typeof enumsCore.PRINCIPALS = enumsCore.PRINCIPALS;

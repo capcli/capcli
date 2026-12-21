@@ -15,7 +15,7 @@ import {
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
-import { checkEmitPreFlight, runCapsSyncCycle, runPostEmitSyncFrame, runQueryCycle, runTurnsSyncCycle } from "./dyffr-sync.wire";
+import { checkEmitPreFlight, runCapsSyncCycle, runPostEmitSyncFrame, runQueryCycle } from "./dyffr-sync.wire";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { buildDivergenceConflictCore } from "./error-map.core";
 import { classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
@@ -94,10 +94,8 @@ async function runQueryInspectVerb(
   }
   const dispatched = runInspectTargetProjection(deps.store, auth, targetArg, parsed.options, input.sync);
   if (dispatched.kind === "result") return dispatched.result;
-  if (dispatched.kind === "sync_entities")
-    return runTurnsSyncCycle(deps, input, { ...dispatched, principal: auth.principal, scopeKey: readScope, effectiveTty });
   if (dispatched.viewId === "pending_applies") assertPendingAppliesRootScope(auth);
-  return runQueryCycle(deps, input, verb, dispatched.viewId, dispatched.params, auth.principal, readScope, effectiveTty);
+  return runQueryCycle(deps, input, verb, dispatched.viewId, dispatched.params, auth.principal, readScope, effectiveTty, dispatched.limit);
 }
 
 async function runControlVerb(
@@ -197,7 +195,6 @@ export async function executeTransportCommand(
   try {
     return await runDispatchedVerb(deps, input, cmdSpec, parsed, ctx, auth, effectiveTty, remoteArchive);
   } catch (err) {
-    // Denial recording + thrash check live here (not in transport error serialization).
     const info = extractErrorInfoAdapter(err instanceof Error ? err : new Error(String(err)));
     if (info.err instanceof CapcliDomainError && DENIAL_CODES.includes(info.err.diagnostic.code)) {
       const thrash = recordDenialForFailure(deps, auth.id, info.err.diagnostic.code, input, input.traceId);

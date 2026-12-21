@@ -1,12 +1,11 @@
 import { Database } from "bun:sqlite";
 import { constants, closeSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { createCapcliError, extractErrCode } from "@capcli/protocol";
+import { type SqlScalar, createCapcliError, extractErrCode } from "@capcli/protocol";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
 
 const SYNC_SCHEMA_VER = 1;
 
-type SqlScalar = string | number | bigint | Uint8Array | null;
 type SqlRecord = { readonly [columnName: string]: SqlScalar };
 
 const asSqlRecord = (row: SqlRecord): SqlRecord => row;

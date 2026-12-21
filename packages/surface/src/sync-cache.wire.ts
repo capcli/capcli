@@ -23,6 +23,7 @@ import {
 } from "@dyffr/contracts";
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
 import { assertScopeCompatible, assertVisible, createFieldsRegistry, decodeFieldsTag, parseToken } from "@dyffr/viewsig";
+import { isDefaultViewIdCore } from "./default-views.core";
 import type {
   CachedBaselineRecord,
   EmitPreFlightResult,
@@ -373,7 +374,7 @@ export async function checkEmitIfState(
           }
         : undefined;
     const viewFence: ViewFenceSpec | undefined =
-      snap.resultSha256 !== undefined
+      snap.resultSha256 !== undefined && !isDefaultViewIdCore(scopeMeta.command)
         ? { view_id: scopeMeta.command, params, expected_result_sha256: snap.resultSha256, ...(window !== undefined ? { window } : {}) }
         : undefined;
     return { ok: true, scopeKey, scopeMeta, ...(viewFence !== undefined ? { viewFence } : {}) };

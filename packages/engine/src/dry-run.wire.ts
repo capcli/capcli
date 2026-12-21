@@ -29,7 +29,7 @@ import { nowMsAdapter } from "./runtime.adapter";
 import { withEngineDb } from "./sqlite-pool.adapter";
 import { readAdmissionRowsInTxn, readTurnRows } from "./sqlite-signals-claim.wire";
 import { deriveStateDirFromDbPathCore } from "./store.core";
-import { readActiveRegistry, readInstanceConfig } from "./store.wire";
+import { readActiveRegistry, readActiveRegistryJson, readInstanceConfig } from "./store.wire";
 import { resolveVaultSecrets } from "./vault.wire";
 import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire";
 
@@ -88,10 +88,11 @@ export async function simulateTurn(
   store: EngineStoreHandle,
   bundleDir: string,
   input: SimulateTurnInput,
-  limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
+  limits?: SystemLimits,
 ): Promise<SimulateTurnResult> {
   const now = input.tsOverride ?? nowMsAdapter();
   const registry = readActiveRegistry(store);
+  const effectiveLimits = limits ?? readActiveRegistryJson(store)?.limits ?? DEFAULT_SYSTEM_LIMITS;
   if (input.target.startsWith("io.")) return simulateIoDryRun(store, input, registry, now);
   const meta = resolveDryRunMessageMetaCore(registry, input.target);
   const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cellSchemaVer, now);
@@ -105,7 +106,7 @@ export async function simulateTurn(
     registry,
     rawTurn,
     input.preStateOverride,
-    limits,
+    effectiveLimits,
     resolveViewDefFromBundle(bundleDir, registry),
   );
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
@@ -117,11 +118,12 @@ export async function simulateTurn(
     meta.msgName,
     rawPreState,
     input.payload,
-    limits.timeout_ms,
+    effectiveLimits.timeout_ms,
   );
-  const schemaInvalid = validateSchemaNodeCore(meta.schema, upcasted.payload).length > 0;
+  const schemaInvalid =
+    validateSchemaNodeCore(meta.schema, upcasted.payload, (rid, op) => registry?.resources[rid]?.operations[op]?.res).length > 0;
   const prefetched =
-    input.prefetchedOverride ?? executeTurnPrefetches(store, input.scopeKey, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
+    input.prefetchedOverride ?? executeTurnPrefetches(store, input.scopeKey, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes);
   const fenceOk =
     input.viewFence === undefined ||
     resolveFenceViewSha(store, bundleDir, input.viewFence, input.scopeKey, registry) === input.viewFence.expected_result_sha256;
@@ -132,8 +134,8 @@ export async function simulateTurn(
     state: upcasted.state,
     payload: upcasted.payload,
   };
-  const output = await runColdCellWorker(workerFile, turnInput, limits.timeout_ms, turnCtx.wireBytesCeiling, vaultLiterals);
-  const nextStatus = validateTurnOutputEffects(turnCtx, output, vaultLiterals);
+  const output = await runColdCellWorker(workerFile, turnInput, effectiveLimits.timeout_ms, turnCtx.wireBytesCeiling, vaultLiterals);
+  const nextStatus = validateTurnOutputEffects(turnCtx, output, vaultLiterals, registry);
   return {
     pre_state: upcasted.state,
     pre_state_source: input.preStateOverride !== undefined ? (input.preStateSource ?? "override") : "live",

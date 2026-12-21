@@ -1,6 +1,7 @@
 import {
   assertEnvMatch,
   claimMirrorOnBoot,
+  disableWalAutocheckpoint,
   flushMirrorCheckpoint,
   hydrateBundleArtifacts,
   openEngineStore,
@@ -32,12 +33,10 @@ export const createMirrorLock = (): MirrorLock => {
   let chain: Promise<void> = Promise.resolve();
   return <T>(fn: () => Promise<T>): Promise<T> => {
     const next = chain.then(fn, fn);
-    const tail = next.then(
+    chain = next.then(
       () => undefined,
       () => undefined,
     );
-    chain = tail;
-    void chain;
     return next;
   };
 };
@@ -81,6 +80,9 @@ export async function bootDaemonStore(
     store.close();
     mirrorLease = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, store.dbPath, expectedInstanceId);
     activeStore = openEngineStore(store.dbPath);
+    disableWalAutocheckpoint(activeStore);
+  } else if (opts.mirrorUri !== undefined) {
+    disableWalAutocheckpoint(activeStore);
   }
   if (resolveCanonicalPathAdapter(opts.stateDir) !== resolveCanonicalPathAdapter(`${opts.workspaceDir}/.capcli`)) {
     materializeEmbeddedSdkAdapter(`${opts.workspaceDir}/.capcli/worktree`);
@@ -95,8 +97,9 @@ export async function syncMirrorOnCommit(
   mirrorUri: string | undefined,
   mirrorState: { lease: MirrorLease | undefined },
   withMirrorLock: MirrorLock,
+  force = false,
 ): Promise<void> {
-  if (mirrorUri !== undefined && mirrorState.lease !== undefined && readInstanceConfig(store).mirror_sync) {
+  if (mirrorUri !== undefined && mirrorState.lease !== undefined && (force || readInstanceConfig(store).mirror_sync)) {
     await withMirrorLock(async () => {
       if (mirrorState.lease !== undefined) mirrorState.lease = await shipWalChunks({ uri: mirrorUri }, store.dbPath, mirrorState.lease);
     });

@@ -7,6 +7,7 @@ import {
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
+  type SchemaNode,
   type SystemLimits,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
@@ -103,10 +104,9 @@ export function resolveFenceViewSha(
   viewFence: ViewFenceSpec,
   scopeKey: string,
   registry: EngineRegistry | null,
-  resolveDefaultViewSql?: (viewId: string) => string | null,
 ): string {
   const viewId = viewFence.view_id;
-  const sql = readOptionalFileTextAdapter(`${bundleDir}/views/${viewId}.sql`) ?? resolveDefaultViewSql?.(viewId) ?? null;
+  const sql = readOptionalFileTextAdapter(`${bundleDir}/views/${viewId}.sql`) ?? null;
   if (sql === null || sql.length === 0)
     throw createCapcliError("E_CONTRACT_VIOLATION", `no sql resolvable for fence view ${viewId}`, "caller");
   const def = buildFenceViewDefCore(viewId, sql, registry);
@@ -171,11 +171,13 @@ export function validateTurnOutputEffects(
   turnCtx: ClaimedTurnContext,
   output: TurnOutputEnvelope,
   vaultLiterals: readonly string[],
+  registry: EngineRegistry | null,
 ): string | null {
   assertNoVaultLeakCore(canonicalizeJcs(output), vaultLiterals);
-  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights);
+  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
+  const resolveIoRes = (rid: string, op: string) => registry?.resources[rid]?.operations[op]?.res;
   for (const check of extractEffectOutputChecksCore(output.effects, turnCtx.stateSchema, turnCtx.outboundSchemas)) {
-    const errors = validateSchemaNodeCore(check.schema, check.value);
+    const errors = validateSchemaNodeCore(check.schema, check.value, resolveIoRes);
     if (errors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", `${check.label}: ${errors[0] ?? "schema mismatch"}`, "cell");
   }
   const nextStatus = extractMutatedStatusCore(output.effects);
@@ -194,7 +196,7 @@ export function finalizeTurnExecution(
   vaultLiterals: readonly string[],
   turnStart: number,
 ): DispatchCycleResult {
-  validateTurnOutputEffects(turnCtx, output, vaultLiterals);
+  validateTurnOutputEffects(turnCtx, output, vaultLiterals, registry);
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
   const redactedState = rawPreState !== null && turnCtx.stateSchema !== null ? redactSecrets(rawPreState, turnCtx.stateSchema) : null;
   const redactedInput = canonicalizeJcs({
@@ -240,8 +242,10 @@ export function recordTurnFailure(
   turnStart: number,
   limits: SystemLimits,
   budgetDebited: boolean,
+  inputSchema: SchemaNode | null = null,
 ): DispatchCycleResult {
   const now = nowMsAdapter();
+  const redactedInputJson = inputSchema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), inputSchema)) : sig.payload_ref;
   const plan = planTurnFaultCore(
     sig,
     fault.code,
@@ -252,6 +256,7 @@ export function recordTurnFailure(
     limits.max_attempts,
     budgetDebited,
     sha256HexAdapter,
+    redactedInputJson,
   );
   const res = commitTurnFaultPlan(store, plan);
   if (plan.pauseEngineDispatch) throw fault.domainError ?? createCapcliError(fault.code, fault.reason, fault.culprit);

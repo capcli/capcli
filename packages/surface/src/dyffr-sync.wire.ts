@@ -128,6 +128,7 @@ export async function runQueryCycle(
   principal: string,
   scopeKey: string,
   effectiveTty: boolean,
+  limit?: number,
 ): Promise<VerbResult> {
   const meta = readRuntimeMeta(deps.store);
   const registry = readActiveRegistryJson(deps.store);
@@ -159,6 +160,7 @@ export async function runQueryCycle(
         viewEntry,
         input.sync.after,
         meta.active_bundle_sha,
+        limit,
       );
       return {
         items: snap.items,
@@ -180,7 +182,7 @@ export function runCapsSyncCycle(
   opts: VerbCommandOptions,
   effectiveTty: boolean,
 ): Promise<VerbResult> {
-  const { caps, writeSeq, activeBundleSha } = buildCapsSnapshot(deps.store, auth, scopeKey, opts);
+  const { caps, writeSeq, activeBundleSha } = buildCapsSnapshot(deps.store, auth, scopeKey, opts, Number.MAX_SAFE_INTEGER);
   const params: JsonObject = {
     attention: Boolean(opts.attention),
     permit_id: auth.id,
@@ -205,42 +207,6 @@ export function runCapsSyncCycle(
       pagination: { has_more: false, next_cursor: null },
     }),
     buildData: () => toJcsObjectCore(caps),
-  });
-}
-
-export function runTurnsSyncCycle(
-  deps: CapcliTransportDeps,
-  input: TransportInvocationInput,
-  cfg: {
-    readonly params: JcsObject;
-    readonly data: JcsObject;
-    readonly items: readonly JcsObject[];
-    readonly principal: string;
-    readonly scopeKey: string;
-    readonly effectiveTty: boolean;
-    readonly nextCommand: string;
-  },
-): Promise<VerbResult> {
-  const meta = readRuntimeMeta(deps.store);
-  return runEntitySyncCycle(deps, input, {
-    verb: "inspect",
-    viewId: "turns",
-    viewEntry: getDefaultViewEntryCore("turns"),
-    params: cfg.params,
-    principal: cfg.principal,
-    scopeKey: cfg.scopeKey,
-    writeSeq: meta.write_seq,
-    effectiveTty: cfg.effectiveTty,
-    activeBundleSha: meta.active_bundle_sha ?? "",
-    maxBudgetDefault: TOKEN_CAGE.L3_LEAF_TOKENS,
-    nextCommand: cfg.nextCommand,
-    loadSnapshot: () => ({
-      items: cfg.items,
-      readEpoch: meta.write_seq,
-      viewSha256: computeSnapshotShaCore("turns", cfg.items),
-      pagination: { has_more: false, next_cursor: null },
-    }),
-    buildData: () => cfg.data,
   });
 }
 

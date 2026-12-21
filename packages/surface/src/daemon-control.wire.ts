@@ -7,13 +7,13 @@ import { scheduleAfterReplyAdapter } from "./runtime.adapter";
 import { renderSkillMdCore } from "./skill.core";
 import type { SurfaceContext } from "./surface.types";
 
-function handleDaemonBlobPut(store: EngineStoreHandle, workspaceDir: string, permitScope: string, payload: JcsObject): JcsObject {
+function handleDaemonBlobPut(store: EngineStoreHandle, permitScope: string, payload: JcsObject): JcsObject {
   const b64 = typeof payload["b64"] === "string" ? payload["b64"] : "";
   if (b64.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", "blob_put requires non-empty b64", "caller");
   const reqScope = typeof payload["scope_key"] === "string" ? payload["scope_key"] : undefined;
   const mime = typeof payload["mime"] === "string" && payload["mime"].length > 0 ? payload["mime"] : undefined;
   const scopeKey = narrowScopeKey(permitScope, reqScope);
-  return { sha256: uploadWorkspaceBlob(store, workspaceDir, scopeKey, decodeBase64(b64), mime) };
+  return { sha256: uploadWorkspaceBlob(store, scopeKey, decodeBase64(b64), mime) };
 }
 
 const handleWorktreeSync = (activeStore: EngineStoreHandle, ctx: SurfaceContext, authRights: readonly string[], payload: JcsObject) => {
@@ -47,7 +47,7 @@ export async function handleDaemonControlVerb(
       if (!authorizeRight(auth.rights, "blob:put") && !auth.rights.some((r) => r === "*")) {
         throw createCapcliError("E_PERMISSION_DENIED", "blob_put requires the blob:put right");
       }
-      return { state_modified: true, data: handleDaemonBlobPut(activeStore, ctx.workspaceDir, auth.scope_key, payload) };
+      return { state_modified: true, data: handleDaemonBlobPut(activeStore, auth.scope_key, payload) };
     },
     worktree_sync: () => handleWorktreeSync(activeStore, ctx, auth.rights, payload),
     down: () => {

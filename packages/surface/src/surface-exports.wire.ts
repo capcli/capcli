@@ -21,6 +21,7 @@ export const decodeTransportInput: typeof syncOptionsCore.decodeTransportInputCo
 export const enforceHeadlessBudget: typeof syncOptionsCore.enforceHeadlessBudgetCore = syncOptionsCore.enforceHeadlessBudgetCore;
 export const hasRequestedOutFile: typeof syncOptionsCore.hasRequestedOutFileCore = syncOptionsCore.hasRequestedOutFileCore;
 export const resolveStateDir: typeof syncOptionsCore.resolveStateDirCore = syncOptionsCore.resolveStateDirCore;
+export const TRANSPORT_CAPABILITIES: typeof syncOptionsCore.TRANSPORT_CAPABILITIES = syncOptionsCore.TRANSPORT_CAPABILITIES;
 export const buildWireTransportEnvelope: typeof rpcCodecCore.buildWireTransportEnvelopeCore = rpcCodecCore.buildWireTransportEnvelopeCore;
 export const decodeTransportResult: typeof rpcCodecCore.decodeTransportResultCore = rpcCodecCore.decodeTransportResultCore;
 export const mapTransportFailure: typeof errorMapCore.mapTransportFailureCore = errorMapCore.mapTransportFailureCore;

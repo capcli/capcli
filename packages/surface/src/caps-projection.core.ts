@@ -6,6 +6,7 @@ import {
   type RegistryCellEntry,
   type RegistryJson,
   canonicalizeJcs,
+  cmpLex,
 } from "@capcli/protocol";
 import { toJcsObjectCore } from "./jcs-payload.core";
 import type {
@@ -65,6 +66,8 @@ function inCellSlice(registry: RegistryJson, cellId: string, sliceCell: string):
   return target.refs.some((r) => r.target_cell === cellId) || target.outbound_edges.includes(cellId);
 }
 
+const DEFAULT_CAPS_LIMIT = 5;
+
 export function projectCaps(
   registry: RegistryJson | null,
   permit: CoveragePermitInput,
@@ -76,11 +79,13 @@ export function projectCaps(
     readonly sliceCell?: string | undefined;
     readonly sessionId?: string | undefined;
     readonly scopeKey?: string | undefined;
+    readonly limit?: number | undefined;
   },
   matchRight: (grantedRights: readonly string[], requiredRight: string) => boolean,
 ): CapsResult {
   const liveMap = new Map(liveCells.map((c) => [c.cell_type, c]));
-  const cells: CapsCellEntry[] = Object.entries(registry?.cells ?? {})
+  const allCells: CapsCellEntry[] = Object.entries(registry?.cells ?? {})
+    .sort(([a], [b]) => cmpLex(a, b))
     .map(([id, entry]): CapsCellEntry => {
       const live = liveMap.get(id);
       const cov = summarizeCoverage(permit, id, entry, matchRight, opts.scopeKey);
@@ -98,6 +103,8 @@ export function projectCaps(
       };
     })
     .filter((c) => !opts.attentionOnly || c.quarantined > 0 || c.dlq > 0 || (c.status_counts[AWAITING_APPROVAL_STATUS] ?? 0) > 0);
+  const maxCells = opts.limit ?? DEFAULT_CAPS_LIMIT;
+  const cells = allCells.slice(0, maxCells);
   const resources: CapsResourceEntry[] = Object.entries(registry?.resources ?? {})
     .map(([id, spec]) => ({ id, ops_count: Object.keys(spec.operations).length, ambiguous: ambiguousByResource[id] ?? 0 }))
     .filter((r) => !opts.attentionOnly || r.ambiguous > 0);
@@ -106,6 +113,8 @@ export function projectCaps(
     attention_only: opts.attentionOnly,
     ...(opts.sliceCell !== undefined ? { slice: opts.sliceCell } : {}),
     cells,
+    cells_total: allCells.length,
+    has_more: allCells.length > cells.length,
     views: Object.keys(registry?.views ?? {}),
     resources,
     pending_applies: pendingApplies,

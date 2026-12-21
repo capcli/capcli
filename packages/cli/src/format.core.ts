@@ -1,4 +1,4 @@
-import { type CellConcurrency, type CellLifecycle, FROZEN_LIMITS, type JcsObject, type SimulateTurnResult } from "@capcli/protocol";
+import { type CellConcurrency, FROZEN_LIMITS, type JcsObject, type SimulateTurnResult } from "@capcli/protocol";
 import type {
   CapsResult,
   DriftEntry,
@@ -75,7 +75,7 @@ const line = (text: string, w: (s: string) => number): string => truncateToWidth
 export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number, nextCommand: string): string {
   const out: string[] = [];
   if (caps.session !== undefined) out.push(line(`session: ${caps.session}`, w));
-  out.push(line(`cells (${caps.cells.length})`, w));
+  out.push(line(`cells (${caps.cells_total})`, w));
   for (const c of caps.cells) {
     const ver = c.schema_ver > 0 ? `v${c.schema_ver}` : "-";
     const statusTags = Object.entries(c.status_counts)
@@ -91,6 +91,7 @@ export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number,
       ),
     );
   }
+  if (caps.has_more) out.push(line(`  ... ${caps.cells.length}/${caps.cells_total}`, w));
   if (caps.views.length > 0 && !caps.attention_only) out.push(line(`views (${caps.views.length}: ${caps.views.join(", ")})`, w));
   if (caps.resources.length > 0) {
     out.push(line(`resources (${caps.resources.length}: ${caps.resources.map((r) => r.id).join(", ")})`, w));
@@ -109,13 +110,12 @@ function formatInspectHandleLine(h: InspectHandleEntry, transitionsApplicable: b
 }
 
 const formatConcurrency = (c: CellConcurrency): string => (c.mode === "partitioned" ? `partitioned:${c.partition_by}` : c.mode);
-const formatLifecycle = (l: CellLifecycle): string => (l.mode === "ephemeral" ? `ephemeral:${l.ttl_ms}ms` : l.mode);
 
 export function formatInspectCellCore(cell: InspectCellResult, w: (s: string) => number, nextCommand: string): string {
   const out: string[] = [
     line(`${cell.id} v${cell.schema_ver}  ${cell.doc}`, w),
     line(
-      `${formatConcurrency(cell.concurrency)}, ${formatLifecycle(cell.lifecycle)}  can_invoke ${cell.can_invoke.covered}/${cell.can_invoke.total}  (permit ${cell.permit_id})`,
+      `${formatConcurrency(cell.concurrency)}  can_invoke ${cell.can_invoke.covered}/${cell.can_invoke.total}  (permit ${cell.permit_id})`,
       w,
     ),
   ];

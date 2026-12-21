@@ -3,6 +3,7 @@ import {
   DEFAULT_SYSTEM_LIMITS,
   ENTITY_ID_RE,
   FIELD_PATH_RE,
+  type HashFn,
   type InstanceConfig,
   type JcsValue,
   RUNTIME_ENVS,
@@ -14,7 +15,6 @@ import {
   parseJcs,
   pickOneOf,
 } from "@capcli/protocol";
-import type { HashFn } from "./driver.types";
 
 export const CORE_SCHEMA_DDL: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS runtime_meta (id INTEGER PRIMARY KEY CHECK (id = 1), instance_id TEXT NOT NULL, write_seq INTEGER NOT NULL DEFAULT 0, active_bundle_sha TEXT, instance_config_json TEXT NOT NULL, mirror_epoch INTEGER NOT NULL DEFAULT 0, mirror_gen INTEGER NOT NULL DEFAULT 0, heartbeat_ts INTEGER NOT NULL DEFAULT 0, cutover_locked INTEGER NOT NULL DEFAULT 0)",
@@ -152,16 +152,15 @@ export function assertDiskMarginCore(freePct: number, minFreePct: number): void 
   }
 }
 
-export function buildCellIndexDdlCore(cellId: string, indexes: readonly (string | readonly string[])[], sha256: HashFn): readonly string[] {
+export function buildCellIndexDdlCore(
+  cellId: string,
+  indexes: readonly (string | readonly string[])[],
+  sha256: HashFn,
+  maxIndexes: number = DEFAULT_SYSTEM_LIMITS.max_indexes,
+): readonly string[] {
   if (!ENTITY_ID_RE.test(cellId)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid cell id ${cellId}`);
-  if (indexes.length > DEFAULT_SYSTEM_LIMITS.max_indexes) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `cell ${cellId} exceeds ${DEFAULT_SYSTEM_LIMITS.max_indexes} indexes`,
-      "cell",
-      indexes.length,
-      DEFAULT_SYSTEM_LIMITS.max_indexes,
-    );
+  if (indexes.length > maxIndexes) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `cell ${cellId} exceeds ${maxIndexes} indexes`, "cell", indexes.length, maxIndexes);
   }
   const prefix = `${cellId.replace(/[^a-zA-Z0-9_]/g, "_")}_${sha256(cellId).slice(0, 6)}`;
   return indexes.map((spec, idx) => {

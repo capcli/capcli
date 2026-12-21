@@ -43,6 +43,18 @@ export const checkRefReachabilityCore = (registry: RegistryJson): readonly Diagn
     ...cell.outbound_edges
       .filter((edge) => isCellEdge(edge) && !hasOwn(registry.cells, edge))
       .map((edge) => createDiagnostic("E_VERIFY_SCENARIO", `cell ${cid} outbound edge targets unknown cell ${edge}`, "cell")),
+    ...Object.entries(cell.prefetch ?? {})
+      .filter(([, p]) => !hasOwn(registry.views, p.view_id))
+      .map(([slot, p]) =>
+        createDiagnostic("E_VERIFY_VIEW", `cell ${cid} prefetch.${slot} references non-workspace view ${p.view_id}`, "cell"),
+      ),
+    ...Object.entries(cell.messages).flatMap(([msg, spec]) =>
+      Object.entries(spec.prefetch ?? {})
+        .filter(([, p]) => !hasOwn(registry.views, p.view_id))
+        .map(([slot, p]) =>
+          createDiagnostic("E_VERIFY_VIEW", `cell ${cid}.${msg} prefetch.${slot} references non-workspace view ${p.view_id}`, "cell"),
+        ),
+    ),
   ]),
   ...Object.entries(registry.views).flatMap(([vid, view]) =>
     view.key_cell !== undefined && !hasOwn(registry.cells, view.key_cell)

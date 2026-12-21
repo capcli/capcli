@@ -13,7 +13,6 @@ import {
 import {
   type AuthenticatedPermit,
   CapcliDomainError,
-  DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
   type JcsValue,
   type RegistryCellEntry,
@@ -84,11 +83,7 @@ function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: stri
       throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
     return assertResolvedPayloadCore(parseJcs(rawInput));
   }
-  return resolveClientPayloadInput(
-    rawInput,
-    ctx.workspaceDir,
-    upload ? (bytes) => uploadWorkspaceBlob(store, ctx.workspaceDir, scopeKey, bytes) : undefined,
-  );
+  return resolveClientPayloadInput(rawInput, ctx.workspaceDir, upload ? (bytes) => uploadWorkspaceBlob(store, scopeKey, bytes) : undefined);
 }
 
 export function resolveFixtureTarget(registry: RegistryJson, rawTarget: string, fixtureName: string): ResolvedFixtureTarget {
@@ -198,7 +193,7 @@ async function runLiveEmit(
       fixResolved.fixture.message,
       fixResolved.fixture.state,
       payload,
-      DEFAULT_SYSTEM_LIMITS.timeout_ms,
+      registry.limits.timeout_ms,
     );
     admittedPayload = upcasted.payload;
   }

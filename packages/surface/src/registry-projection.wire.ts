@@ -8,7 +8,6 @@ import {
   readCommittedTransitionCounts,
   readJournalByCorrScoped,
   readJournalTurnById,
-  readJournalTurns,
   readResourceAmbiguousCount,
   readRuntimeMeta,
   readSessionJournalRows,
@@ -25,11 +24,9 @@ import {
 import type { AxisFlags } from "@dyffr/contracts";
 import { authorizePermitInspect } from "./auth.wire";
 import { projectCaps, projectDrift, summarizeCoverage } from "./caps-projection.core";
-import { toTurnSyncEntitiesCore } from "./caps-sync.core";
 import { readLatestBundleDirAdapter } from "./fs.adapter";
 import {
   projectInspectCell,
-  projectInspectCellTurns,
   projectInspectCorr,
   projectInspectPermit,
   projectInspectResource,
@@ -66,6 +63,7 @@ export function buildCapsSnapshot(
   auth: AuthenticatedPermit,
   scopeKey: string,
   opts: VerbCommandOptions,
+  limit?: number,
 ): { readonly caps: CapsResult; readonly writeSeq: number; readonly activeBundleSha: string } {
   const meta = readRuntimeMeta(store);
   const registry = readActiveRegistryJson(store);
@@ -78,7 +76,7 @@ export function buildCapsSnapshot(
     liveCells,
     ambiguousByRes,
     pending,
-    { attentionOnly: Boolean(opts.attention), sliceCell: opts.sliceCell, sessionId: opts.session, scopeKey },
+    { attentionOnly: Boolean(opts.attention), sliceCell: opts.sliceCell, sessionId: opts.session, scopeKey, limit },
     authorizeRight,
   );
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };
@@ -114,25 +112,13 @@ export function runDriftProjection(store: EngineStoreHandle, stateDir: string, a
 
 type InspectProjectionDispatch =
   | { readonly kind: "result"; readonly result: VerbResult }
-  | { readonly kind: "view"; readonly viewId: string; readonly params: JcsObject }
-  | {
-      readonly kind: "sync_entities";
-      readonly viewId: "turns";
-      readonly params: JcsObject;
-      readonly data: JcsObject;
-      readonly items: readonly JcsObject[];
-      readonly nextCommand: string;
-    };
+  | { readonly kind: "view"; readonly viewId: string; readonly params: JcsObject; readonly limit?: number | undefined };
 
-function buildTurnsQuery(opts: VerbCommandOptions, scopeKey: string, extra: { readonly cellType?: string; readonly permitId?: string }) {
+function buildTurnsViewParams(base: JcsObject, opts: VerbCommandOptions): JcsObject {
   const sinceTs = opts.within !== undefined ? nowMsCliAdapter() - parseWithinDurationMsCore(opts.within) : undefined;
-  return { ...extra, scopeKey, sinceTs, outcome: opts.outcome, sessionId: opts.session, limit: normalizeTurnsLimitCore(opts.limit) };
-}
-
-function buildTurnsScopeParams(base: JcsObject, query: ReturnType<typeof buildTurnsQuery>, opts: VerbCommandOptions): JcsObject {
   return {
     ...base,
-    ...(query.sinceTs !== undefined ? { since_ts: query.sinceTs } : {}),
+    ...(sinceTs !== undefined ? { since_ts: sinceTs } : {}),
     ...(opts.outcome !== undefined ? { outcome: opts.outcome } : {}),
     ...(opts.session !== undefined ? { session_id: opts.session } : {}),
   };
@@ -150,16 +136,11 @@ function dispatchCellInspect(
   if (!authorizeRight(auth.rights, `view:${cellId}`)) throw createCapcliError("E_PERMISSION_DENIED", `missing right view:${cellId}`);
   if (opts.turns) {
     if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
-    const query = buildTurnsQuery(opts, scopeKey, { cellType: cellId });
-    const turns = projectInspectCellTurns(cellId, readJournalTurns(store, query));
-    const nextCommand = turns.turns[0] ? `capcli inspect ${turns.turns[0].turn_id}` : `capcli inspect ${cellId}`;
     return {
-      kind: "sync_entities",
+      kind: "view",
       viewId: "turns",
-      params: buildTurnsScopeParams({ cell_type: cellId }, query, opts),
-      data: toJcsObjectCore(turns),
-      items: toTurnSyncEntitiesCore(turns),
-      nextCommand,
+      params: buildTurnsViewParams({ cell_type: cellId }, opts),
+      limit: normalizeTurnsLimitCore(opts.limit),
     };
   }
   const permit = resolveForPermit(store, auth, opts.forPermit);
@@ -226,25 +207,19 @@ function inspectPermitTarget(
   store: EngineStoreHandle,
   auth: AuthenticatedPermit,
   permitId: string,
-  scopeKey: string,
   opts: VerbCommandOptions,
 ): InspectProjectionDispatch {
   const found = authorizePermitInspect(store, auth, permitId);
-  const query = opts.turns ? buildTurnsQuery(opts, scopeKey, { permitId }) : undefined;
-  const turns = query !== undefined ? projectInspectCellTurns(permitId, readJournalTurns(store, query)) : undefined;
-  if (turns !== undefined && !authorizeRight(auth.rights, "view:turns"))
-    throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
-  const res = projectInspectPermit(found, turns);
-  if (turns !== undefined && query !== undefined) {
+  if (opts.turns) {
+    if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
     return {
-      kind: "sync_entities",
+      kind: "view",
       viewId: "turns",
-      params: buildTurnsScopeParams({ permit_id: permitId }, query, opts),
-      data: toJcsObjectCore(res),
-      items: toTurnSyncEntitiesCore(turns),
-      nextCommand: "capcli status --caps",
+      params: buildTurnsViewParams({ permit_id: permitId }, opts),
+      limit: normalizeTurnsLimitCore(opts.limit),
     };
   }
+  const res = projectInspectPermit(found);
   return {
     kind: "result",
     result: { verb: "inspect", stateModified: false, data: toJcsObjectCore(res), nextCommand: "capcli status --caps" },
@@ -275,7 +250,7 @@ export function runInspectTargetProjection(
     case "resource_meta":
       return inspectMetaTarget(store, registry, auth, resolved, scopeKey);
     case "permit":
-      return inspectPermitTarget(store, auth, resolved.permitId, scopeKey, opts);
+      return inspectPermitTarget(store, auth, resolved.permitId, opts);
     case "session": {
       if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
       const summary = projectSessionSummary(resolved.sessionId, readSessionJournalRows(store, resolved.sessionId, scopeKey), registry);

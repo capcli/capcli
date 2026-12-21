@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RegistryJson, VerifyStageName, VerifyStageResult } from "@capcli/protocol";
-import { DIAGNOSTIC_CODES } from "@capcli/protocol";
+import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DIAGNOSTIC_CODES } from "@capcli/protocol";
 import { assembleVerifyReportCore, assertViewTenantIsolationCore } from "../src/verify.core";
 
 const CANONICAL_STAGES: readonly VerifyStageName[] = [
@@ -27,6 +27,8 @@ const staged = {
   bundle_dir: "/tmp/bundle",
   registry: {
     bundle_sha256: "ab".repeat(32),
+    limits: DEFAULT_SYSTEM_LIMITS,
+    blobs: DEFAULT_SYSTEM_BLOBS,
     cells: {},
     views: {},
     resources: {},

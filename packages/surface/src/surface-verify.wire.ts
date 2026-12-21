@@ -84,7 +84,8 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
   const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
   const caps = projectCaps(report.registry, rootPermit, [], {}, [], { attentionOnly: false }, authorizeRight);
-  if (encodeUtf8(JSON.stringify(caps)).byteLength > TOKEN_CAGE.L2_CAPS_BYTES) drift.push("status --caps exceeds L2 caps byte cage");
+  if (encodeUtf8(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
+    drift.push("status --caps exceeds JSON envelope byte cage");
   return drift;
 }
 

@@ -2,7 +2,6 @@ import {
   type BuiltCellModule,
   type CellConcurrency,
   type CellFixtureTurn,
-  type CellLifecycle,
   type CellLimits,
   type CellManifest,
   type CellMessageManifest,
@@ -11,7 +10,6 @@ import {
   type ExpectedEffectSpec,
   type JcsObject,
   type JcsValue,
-  ON_MAX_ATTEMPTS_MODES,
   type PrefetchBindingSpec,
   type SchemaDef,
   TAINT_VALUES,
@@ -19,7 +17,7 @@ import {
   assertStrictJcs,
   pickOneOf,
 } from "@capcli/protocol";
-import type { CellLimitsInput, CellModeOptions } from "./builder.types.js";
+import type { CellLimitsInput } from "./builder.types.js";
 import { type HandlerFnT, type TurnRuntimeSink, buildHandle, reqArrObj } from "./cell-runtime.core.js";
 import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail } from "./schema.core.js";
 import { type UpcastStep, finalizeSteps, runUpcastChain } from "./upcast.core.js";
@@ -42,7 +40,6 @@ export interface CellState {
   readonly limits: CellLimits;
   readonly rights: readonly string[];
   readonly concurrency?: CellConcurrency;
-  readonly lifecycle: CellLifecycle;
   readonly hasState: boolean;
   readonly stateSchema: SchemaDef["node"] | null;
   readonly indexes: readonly (string | readonly string[])[];
@@ -60,21 +57,10 @@ const isEffectKind = (k: string): k is ExpectedEffectSpec["kind"] => pickOneOf(E
 const isTaintValue = (v: JcsValue | undefined): v is "clean" | "untrusted" =>
   typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
 
-export const normalizeLifecycle = (opts?: CellModeOptions): CellLifecycle => {
-  if (opts?.lifecycle !== "ephemeral") return Object.freeze({ mode: "permanent" });
-  if (!Number.isFinite(opts.ttlMs) || opts.ttlMs <= 0) return fail("ephemeral ttlMs must be > 0");
-  return Object.freeze({ mode: "ephemeral", ttl_ms: opts.ttlMs });
-};
-
-export const normalizeLimits = (input: CellLimitsInput): CellLimits => {
-  if (input.onMaxAttempts !== undefined && !ON_MAX_ATTEMPTS_MODES.includes(input.onMaxAttempts))
-    return fail(`invalid onMaxAttempts ${input.onMaxAttempts}`);
-  return Object.freeze({
+export const normalizeLimits = (input: CellLimitsInput): CellLimits =>
+  Object.freeze({
     ...(input.turnBudget !== undefined ? { turn_budget_ceiling: assertPosIntCore(input.turnBudget, "turnBudget") } : {}),
-    ...(input.wireBytes !== undefined ? { wire_bytes_ceiling: assertPosIntCore(input.wireBytes, "wireBytes") } : {}),
-    ...(input.onMaxAttempts !== undefined ? { on_max_attempts: input.onMaxAttempts } : {}),
   });
-};
 
 export const normalizeTransitions = (
   pairs: readonly TransitionPair[] | undefined,
@@ -191,7 +177,6 @@ export const buildCellModule = (
     doc: state.doc ?? "",
     schema_ver: schemaVer,
     concurrency: state.concurrency ?? Object.freeze({ mode: "stateless" }),
-    lifecycle: state.lifecycle,
     retired: state.retired,
     indexes: state.indexes,
     state_schema: state.stateSchema,

@@ -16,20 +16,13 @@ import {
   SIGNAL_STATUSES,
   type SignalPriority,
   type SignalStatus,
+  type SqlScalar,
   TAINT_VALUES,
   type Taint,
   createCapcliError,
   pickOneOf,
 } from "@capcli/protocol";
-import type {
-  CellSqlRow,
-  IoOutboxSqlRow,
-  JournalSqlRow,
-  PendingApplySqlRow,
-  PermitSqlRow,
-  SignalSqlRow,
-  SqlScalar,
-} from "./sqlite-row.types";
+import type { CellSqlRow, IoOutboxSqlRow, JournalSqlRow, PendingApplySqlRow, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types";
 import type { CellRow, IoOutboxRow, JournalRow, PermitRow, SignalRow } from "./store.types";
 import { SIGNAL_PRIORITIES } from "./store.types";
 

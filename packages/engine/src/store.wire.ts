@@ -3,6 +3,7 @@ import {
   type CellRepairResult,
   type EngineStoreHandle,
   FROZEN_LIMITS,
+  type FullCutoverCommitInput,
   type InstanceConfig,
   type IsolationLevel,
   type RegistryJson,
@@ -12,7 +13,7 @@ import {
 } from "@capcli/protocol";
 import { compressBytesMapZstAdapter, unpackBundleZstAdapter } from "./bundle-archive.adapter";
 import { sha256HexAdapter } from "./crypto.adapter";
-import type { EngineRegistry, FullCutoverCommitInput } from "./driver.types";
+import type { EngineRegistry } from "./engine-registry.types";
 import { writeFileAtomicAdapter } from "./fs-safe.adapter";
 import { detectIsolationLevelAdapter } from "./isolation.adapter";
 import { parseEngineRegistryCore, parseRegistryJsonCore } from "./registry.core";
@@ -25,7 +26,7 @@ import {
   repairQuarantinedCellDb,
   seedRuntimeMeta,
 } from "./sqlite-meta.wire";
-import { openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter";
+import { disableWalAutocheckpointAdapter, openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter";
 import {
   assertBootPragmaCore,
   assertEnvMatchCore,
@@ -49,8 +50,9 @@ export function reconcileCellIndexes(
   store: EngineStoreHandle,
   cellId: string,
   indexes: readonly (string | readonly string[])[],
+  maxIndexes?: number,
 ): readonly string[] {
-  const statements = buildCellIndexDdlCore(cellId, indexes, sha256HexAdapter);
+  const statements = buildCellIndexDdlCore(cellId, indexes, sha256HexAdapter, maxIndexes);
   execSqliteDdl(store, statements);
   return statements;
 }
@@ -101,7 +103,19 @@ export function assertEnvMatch(store: EngineStoreHandle, requestedEnv?: RuntimeE
   return assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);
 }
 
+export function disableWalAutocheckpoint(store: EngineStoreHandle): void {
+  disableWalAutocheckpointAdapter(store);
+}
+
 export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
+  const activeSha = readRuntimeMeta(store).active_bundle_sha;
+  if (activeSha !== input.expectedBaseSha) {
+    throw createCapcliError("E_CAS_DRIFT", `cutover base ${activeSha ?? "none"} != ${input.expectedBaseSha ?? "none"}`, "caller");
+  }
+  for (const cellId of Object.keys(input.cellIndexes).sort()) {
+    const specs = input.cellIndexes[cellId];
+    if (specs !== undefined) reconcileCellIndexes(store, cellId, specs, input.maxIndexes);
+  }
   const start = nowMsAdapter();
   try {
     commitCutoverFullAtomicRaw(store, input);

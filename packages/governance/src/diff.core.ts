@@ -96,8 +96,8 @@ const diffCell = (cid: string, pCell: RegistryCellEntry | undefined, nCell: Regi
     acc = mergeDelta(acc, { tightening: true, authority: [`schema_ver_down:${cid}:${pCell.schema_ver}->${nCell.schema_ver}`] });
   if (jcsStr(pCell.concurrency) !== jcsStr(nCell.concurrency))
     acc = mergeDelta(acc, { tightening: true, authority: [`concurrency_changed:${cid}`] });
-  if (jcsStr(pCell.lifecycle) !== jcsStr(nCell.lifecycle))
-    acc = mergeDelta(acc, { tightening: true, authority: [`lifecycle_changed:${cid}`] });
+  if (pCell.turn_budget_ceiling !== nCell.turn_budget_ceiling)
+    acc = mergeDelta(acc, { tightening: true, authority: [`turn_budget_ceiling:${cid}`] });
   if (jcsStr(pCell.state_schema ?? null) !== jcsStr(nCell.state_schema ?? null)) {
     if (nCell.schema_ver === pCell.schema_ver) acc = mergeDelta(acc, { loosening: true, authority: [`state_schema_unbumped:${cid}`] });
     else {
@@ -159,8 +159,28 @@ const diffResource = (rid: string, p: ResourceSpec | undefined, n: ResourceSpec 
   return acc;
 };
 
+const diffSystemManifest = (prev: RegistryJson | null, next: RegistryJson): DeltaAcc => {
+  if (prev === null) return EMPTY_DELTA;
+  const authority: string[] = [];
+  let loosening = false;
+  let tightening = false;
+  if (jcsStr(prev.limits) !== jcsStr(next.limits)) {
+    loosening = true;
+    authority.push("system_limits_changed");
+  }
+  if (prev.blobs.strict_blob_isolation && !next.blobs.strict_blob_isolation) {
+    loosening = true;
+    authority.push("blob_isolation_disabled");
+  } else if (jcsStr(prev.blobs) !== jcsStr(next.blobs)) {
+    tightening = !prev.blobs.strict_blob_isolation && next.blobs.strict_blob_isolation;
+    loosening = !tightening;
+    authority.push("blob_policy_changed");
+  }
+  return { authority, egress: [], loosening, tightening, additiveSurface: false };
+};
+
 function analyzeDelta(prev: RegistryJson | null, next: RegistryJson): DeltaAcc {
-  let acc = diffViews(prev, next);
+  let acc = mergeDelta(diffViews(prev, next), diffSystemManifest(prev, next));
   for (const [cid, nCell] of Object.entries(next.cells).sort(([a], [b]) => cmpLex(a, b))) {
     acc = mergeDelta(acc, diffCell(cid, prev?.cells[cid], nCell));
   }

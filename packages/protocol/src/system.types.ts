@@ -1,6 +1,5 @@
 import type {
   CellConcurrency,
-  CellLifecycle,
   CellMessageManifest,
   CellSubscribeManifest,
   ExpectedEffectSpec,
@@ -106,8 +105,8 @@ export interface RegistryCellEntry {
   readonly supersedes?: string | undefined;
   readonly schema_ver: number;
   readonly concurrency: CellConcurrency;
-  readonly lifecycle: CellLifecycle;
   readonly retired?: boolean | undefined;
+  readonly turn_budget_ceiling?: number | undefined;
   readonly required_rights: readonly string[];
   readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>> | undefined;
   readonly indexes: readonly (string | readonly string[])[];
@@ -137,6 +136,8 @@ export interface RegistryViewEntry {
 
 export interface RegistryJson {
   readonly bundle_sha256: string;
+  readonly limits: SystemLimits;
+  readonly blobs: SystemBlobConfig;
   readonly cells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, RegistryViewEntry>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;

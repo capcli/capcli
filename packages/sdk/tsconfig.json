@@ -14,14 +14,11 @@
     "noUnusedParameters": true,
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
+    "isolatedDeclarations": true,
     "declaration": true,
     "outDir": "./dist",
-    "rootDirs": ["./src", "../protocol/src", "../contracts/src"],
-    "skipLibCheck": true,
-    "paths": {
-      "@capcli/protocol": ["../protocol/src/index.ts"],
-      "@capcli/contracts": ["../contracts/src/index.ts"]
-    }
+    "rootDir": "./src",
+    "skipLibCheck": true
   },
   "include": ["src/**/*.ts"]
 }

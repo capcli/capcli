@@ -1,6 +1,7 @@
 import {
   type BlobRefInput,
   type BlobRow,
+  DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
   type LifecycleSweepResult,
   type MirrorConfig,
@@ -27,6 +28,7 @@ import { s3PutObject } from "./s3.wire";
 import { deleteArchivedJournalRows, readColdJournalRows, readDbInstanceId, restoreSnapshotFile, vacuumBackup } from "./sqlite-backup.wire";
 import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow, sweepLifecycleRows } from "./sqlite-blobs.wire";
 import { buildJournalArchiveFilenameCore } from "./store.core";
+import { readActiveRegistryJson } from "./store.wire";
 
 export function putBlob(
   store: EngineStoreHandle,
@@ -77,7 +79,9 @@ export async function runLifecycleSweep(
 ): Promise<LifecycleSweepResult> {
   let archivedJournalRows = 0;
   if (journalArchiveDir !== null) {
-    const coldRows = readColdJournalRows(store, nowMs, maxJournalHotDays);
+    const hotDays =
+      maxJournalHotDays ?? readActiveRegistryJson(store)?.limits.max_journal_hot_days ?? DEFAULT_SYSTEM_LIMITS.max_journal_hot_days;
+    const coldRows = readColdJournalRows(store, nowMs, hotDays);
     if (coldRows.length > 0) {
       const seqs = coldRows.map((r) => r.seq);
       const archiveName = buildJournalArchiveFilenameCore(seqs[0] ?? 0, seqs[seqs.length - 1] ?? 0);

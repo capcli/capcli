@@ -51,11 +51,17 @@ export function startDaemonLoop(
           rt.resources = reloaded.resources;
         }
         const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
-        await runDispatchTick(activeStore, bundleDir, now);
-        await runIoOutboxTick(activeStore, rt.resources, undefined, now);
         const mirrorUri = opts.mirrorUri;
+        const activeMirror = () =>
+          mirrorUri !== undefined && mirrorState.lease !== undefined ? { config: { uri: mirrorUri }, lease: mirrorState.lease } : undefined;
+        await runDispatchTick(activeStore, bundleDir, now);
         if (mirrorUri !== undefined && mirrorState.lease !== undefined) {
           await withMirrorLock(async () => {
+            const m = activeMirror();
+            if (m !== undefined) {
+              const ioRes = await runIoOutboxTick(activeStore, rt.resources, m, now);
+              if (ioRes.mirror !== undefined) mirrorState.lease = ioRes.mirror;
+            }
             let lease = mirrorState.lease;
             if (lease === undefined) return;
             lease = await shipWalChunks({ uri: mirrorUri }, activeStore.dbPath, lease, now);
@@ -67,13 +73,17 @@ export function startDaemonLoop(
             }
             mirrorState.lease = lease;
           });
+        } else {
+          await runIoOutboxTick(activeStore, rt.resources, undefined, now);
         }
         if (now - lastSweep >= 60_000) {
-          const sweepMirror =
-            mirrorUri !== undefined && mirrorState.lease !== undefined
-              ? { config: { uri: mirrorUri }, lease: mirrorState.lease }
-              : undefined;
-          await runLifecycleSweep(activeStore, now, journalArchiveDir, sweepMirror);
+          if (mirrorUri !== undefined && mirrorState.lease !== undefined) {
+            await withMirrorLock(async () => {
+              await runLifecycleSweep(activeStore, now, journalArchiveDir, activeMirror());
+            });
+          } else {
+            await runLifecycleSweep(activeStore, now, journalArchiveDir);
+          }
           lastSweep = now;
         }
       })();

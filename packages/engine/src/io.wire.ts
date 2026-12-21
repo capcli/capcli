@@ -8,10 +8,12 @@ import {
   type ResourceSpec,
   type SimMode,
   assertStrictJcs,
+  createCapcliError,
 } from "@capcli/protocol";
 import { assertAllSettledCore, computeWorkerBatchSizeCore } from "./dispatch-admission.core";
 import { executeIoOutboxRecord } from "./io-exec.wire";
 import { normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core";
+import { validateSchemaNodeCore } from "./json-schema.core";
 import { nowMsAdapter } from "./runtime.adapter";
 import { claimPendingIoOutboxIds, readIoOutboxItem, reconcileAmbiguousIoRow } from "./sqlite-outbox.wire";
 import { readInstanceConfig } from "./store.wire";
@@ -68,6 +70,16 @@ export async function runIoOutboxTick(
     if (res.mirror !== undefined) lease = res.mirror;
   }
   return { processed: ids.length, mirror: lease };
+}
+
+export function validateResourceSimMocks(spec: ResourceSpec): void {
+  for (const [opName, op] of Object.entries(spec.operations)) {
+    if (op.simMock === undefined) continue;
+    const errors = validateSchemaNodeCore(op.res, op.simMock);
+    if (errors.length > 0) {
+      throw createCapcliError("E_VERIFY_RESOURCE", `resource ${spec.id}.${opName} simMock: ${errors[0] ?? "schema mismatch"}`, "cell");
+    }
+  }
 }
 
 export function reconcileAmbiguousIo(store: EngineStoreHandle, input: ReconcileIoInput): boolean {

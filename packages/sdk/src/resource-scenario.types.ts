@@ -69,7 +69,7 @@ export interface ResourceBuilder<TPhase extends ResourceBuildPhase = InitialReso
 }
 
 export interface ScenarioScopedBuilder {
-  readonly run: (fn: (t: ScenarioHarness) => void) => ScenarioSpec;
+  readonly run: (fn: (t: ScenarioHarness) => Promise<void> | void) => ScenarioSpec;
 }
 
 export interface ScenarioBuilder {

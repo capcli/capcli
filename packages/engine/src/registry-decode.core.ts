@@ -1,7 +1,6 @@
 import {
   AUTH_TYPES,
   type CellConcurrency,
-  type CellLifecycle,
   type CellMessageManifest,
   type CellSubscribeManifest,
   DELIVERY_MODES,
@@ -32,6 +31,7 @@ import {
   reqEnum,
   reqNonNegInt,
   reqPlainObj,
+  reqPosInt,
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
@@ -46,16 +46,6 @@ const decodeConcurrency = (rec: JcsObject): CellConcurrency => {
   if (mode === "stateless" || mode === "singleton") return { mode };
   if (mode === "partitioned") return { mode, partition_by: reqStr(raw, "partition_by") };
   throw createCapcliError("E_CONTRACT_VIOLATION", "concurrency.mode must be stateless|singleton|partitioned");
-};
-
-const decodeLifecycle = (rec: JcsObject): CellLifecycle => {
-  const raw = rec["lifecycle"];
-  if (raw === undefined || raw === null) return { mode: "permanent" };
-  if (!isPlainObject(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", "lifecycle must be a plain object");
-  const mode = reqStr(raw, "mode");
-  if (mode === "permanent") return { mode };
-  if (mode === "ephemeral") return { mode, ttl_ms: reqNonNegInt(raw, "ttl_ms") };
-  throw createCapcliError("E_CONTRACT_VIOLATION", "lifecycle.mode must be permanent|ephemeral");
 };
 
 const decodeTransitions = (value: JcsValue | undefined, label: string): readonly TransitionPair[] => {
@@ -144,15 +134,16 @@ const decodeSubscribe = (raw: JcsObject): CellSubscribeManifest => ({
 export const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
   const summary = optStr(raw, "summary");
   const supersedes = optStr(raw, "supersedes");
+  const turnBudgetCeiling = raw["turn_budget_ceiling"] !== undefined ? reqPosInt(raw, "turn_budget_ceiling") : undefined;
   const prefetchRaw = raw["prefetch"];
   return {
     doc: optStr(raw, "doc") ?? "",
     schema_ver: reqNonNegInt(raw, "schema_ver"),
     concurrency: decodeConcurrency(raw),
-    lifecycle: decodeLifecycle(raw),
     ...(summary !== undefined ? { summary } : {}),
     ...(supersedes !== undefined ? { supersedes } : {}),
     ...(raw["retired"] === true ? { retired: true } : {}),
+    ...(turnBudgetCeiling !== undefined ? { turn_budget_ceiling: turnBudgetCeiling } : {}),
     required_rights: reqStrArr(raw, "required_rights"),
     ...(isPlainObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
     indexes: decodeIndexes(raw),

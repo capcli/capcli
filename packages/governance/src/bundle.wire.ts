@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { sha256Bytes, sha256Hex } from "@capcli/engine";
 import {
   CapcliDomainError,
@@ -9,6 +8,7 @@ import {
   type ResourceSpec,
   type SourceArchive,
   type StagedBundleArtifact,
+  type SystemManifest,
   type VaultRef,
   cmpLex,
   createCapcliError,
@@ -22,7 +22,7 @@ import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.ad
 import { assembleStagedBundleCore, emitContractsDtsCore } from "./contracts-dts.core";
 import { checkSliceBoundaryCore } from "./graph-checks.core";
 import { toRegistryCell } from "./registry-mapper.core";
-import { stageSourceArchiveAdapter } from "./staging.adapter";
+import { resolveRepoPackagesDirAdapter, stageSourceArchiveAdapter } from "./staging.adapter";
 import type { CellModuleDescriptor, ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types";
 
 interface LoadedCellDescriptor extends CellModuleDescriptor {
@@ -42,8 +42,7 @@ const parseLoadedCells = (rawCells: Readonly<Record<string, JcsValue>>): Readonl
 };
 
 export function stageArchiveToDir(archive: SourceArchive): string {
-  const repoPackagesDir = join(import.meta.dir, "../../..", "packages");
-  return stageSourceArchiveAdapter(normalizeArchiveEntriesCore(archive.entries), repoPackagesDir);
+  return stageSourceArchiveAdapter(normalizeArchiveEntriesCore(archive.entries), resolveRepoPackagesDirAdapter());
 }
 
 export function loadStagedBundle(bundlesDir: string, bundleSha: string): StagedBundleArtifact {
@@ -101,13 +100,14 @@ export async function loadAndBundleArtifacts(
 export function buildBundleMetadata(
   archive: SourceArchive,
   bundleDir: string,
+  systemManifest: SystemManifest,
   cells: Readonly<Record<string, RegistryCellEntry>>,
   views: Readonly<Record<string, RegistryViewEntry>>,
   resources: Readonly<Record<string, ResourceSpec>>,
   cellJsFiles: Readonly<Record<string, Uint8Array>>,
   vaultRefs: readonly VaultRef[],
 ): StagedBundleArtifact {
-  const bundleSha = sha256Hex(buildManifestSeedJsonCore(archive, cells, views, resources, sha256Bytes));
-  const registry = emitRegistryJsonCore(bundleSha, cells, views, resources);
+  const bundleSha = sha256Hex(buildManifestSeedJsonCore(archive, systemManifest, cells, views, resources, sha256Bytes));
+  const registry = emitRegistryJsonCore(bundleSha, systemManifest, cells, views, resources);
   return assembleStagedBundleCore(bundleSha, bundleDir, registry, emitContractsDtsCore(registry), cellJsFiles, vaultRefs);
 }

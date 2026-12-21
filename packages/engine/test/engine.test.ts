@@ -2,7 +2,14 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type EngineStoreHandle, type SchemaNode, canonicalizeJcs, deriveTurnUuidCore } from "@capcli/protocol";
+import {
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  type EngineStoreHandle,
+  type SchemaNode,
+  canonicalizeJcs,
+  deriveTurnUuidCore,
+} from "@capcli/protocol";
 import { sha256HexAdapter } from "../src/crypto.adapter";
 import { createBackupSnapshot } from "../src/data-lifecycle.wire";
 import { deriveRequiredRightCore } from "../src/dispatch-admission.core";
@@ -10,9 +17,10 @@ import { planTurnCommitCore, planTurnFaultCore } from "../src/dispatch-plan.core
 import { assertSignalEffectsAllowedCore, buildClaimedTurnContextCore, buildTurnInputCore } from "../src/dispatch-turn.core";
 import { writeFileAtomicAdapter } from "../src/fs-safe.adapter";
 import { redactSecrets } from "../src/privacy.core";
+import { readJournalByCorrScoped } from "../src/sqlite-journal.wire";
 import { readIoOutboxItem } from "../src/sqlite-outbox.wire";
 import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter";
-import { claimNextSignals, readJournalByCorrRows } from "../src/sqlite-signals-claim.wire";
+import { claimNextSignals } from "../src/sqlite-signals-claim.wire";
 import { reclaimExpiredLeasesDb } from "../src/sqlite-signals-lease.wire";
 import { commitTurnFaultPlan, insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals-write.wire";
 import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-views.wire";
@@ -63,6 +71,8 @@ const sha64 = "a".repeat(64);
 const registryWithSubscriber = (): string =>
   canonicalizeJcs({
     bundle_sha256: sha64,
+    limits: DEFAULT_SYSTEM_LIMITS,
+    blobs: DEFAULT_SYSTEM_BLOBS,
     cells: {
       subscriber: {
         schema_ver: 3,
@@ -115,8 +125,8 @@ describe("topic fan-out dispatch", () => {
       { max_attempts: 3, max_call_egress_bytes: 65_536 },
     );
     expect(ctx.requireClean).toBe(true);
-    expect(ctx.cellMode).toBe("partitioned");
-    expect(ctx.partitionKey).toBe("");
+    expect(ctx.cellMode).toBe("singleton");
+    expect(ctx.partitionKey).toBe("_singleton");
     expect(ctx.inputSchema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
     expect(ctx.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
     expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
@@ -181,6 +191,8 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
     const store = makeStore("amo");
     const reg = canonicalizeJcs({
       bundle_sha256: sha64,
+      limits: DEFAULT_SYSTEM_LIMITS,
+      blobs: DEFAULT_SYSTEM_BLOBS,
       cells: {},
       views: {},
       resources: {
@@ -286,7 +298,7 @@ describe("admission deny path atomicity", () => {
   test("deny journals, inserts nothing, bumps write_seq", () => {
     const store = makeStore("deny");
     insertDeniedJournal(store, journalInsert({ turn_id: "turn_deny_1", corr_id: "corr_deny" }));
-    const rows = readJournalByCorrRows(store, "corr_deny");
+    const rows = readJournalByCorrScoped(store, "corr_deny", "s1");
     expect(rows.length).toBe(1);
     expect(rows[0]?.outcome).toBe("denied");
     expect(rows[0]?.error_code).toBe("E_PERMISSION_DENIED");
@@ -300,17 +312,32 @@ describe("cell rights enforcement", () => {
   test("empty required_rights denies Send and Io", () => {
     const sendRight = deriveRequiredRightCore("other.msg");
     expect(sendRight).toBe("emit:other.msg");
-    expect(() => assertSignalEffectsAllowedCore([{ kind: "Send", target: "other.msg", payload: 1 }], "singleton", [])).toThrow();
     expect(() =>
-      assertSignalEffectsAllowedCore([{ kind: "Send", target: "other.msg", payload: 1 }], "singleton", [sendRight]),
-    ).not.toThrow();
-    expect(() =>
-      assertSignalEffectsAllowedCore([{ kind: "Io", resource_id: "r1", op: "get", request: 1, reply_to: "topic.reply" }], "singleton", []),
+      assertSignalEffectsAllowedCore([{ kind: "Send", target: "other.msg", payload: 1 }], "singleton", [], "self", "_singleton"),
     ).toThrow();
     expect(() =>
-      assertSignalEffectsAllowedCore([{ kind: "Io", resource_id: "r1", op: "get", request: 1, reply_to: "topic.reply" }], "singleton", [
-        "io:r1.get",
-      ]),
+      assertSignalEffectsAllowedCore([{ kind: "Send", target: "other.msg", payload: 1 }], "singleton", [sendRight], "self", "_singleton"),
+    ).not.toThrow();
+    expect(() =>
+      assertSignalEffectsAllowedCore(
+        [{ kind: "Io", resource_id: "r1", op: "get", request: 1, reply_to: "topic.reply" }],
+        "singleton",
+        [],
+        "self",
+        "_singleton",
+      ),
+    ).toThrow();
+    expect(() =>
+      assertSignalEffectsAllowedCore(
+        [{ kind: "Io", resource_id: "r1", op: "get", request: 1, reply_to: "topic.reply" }],
+        "singleton",
+        ["io:r1.get"],
+        "self",
+        "_singleton",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertSignalEffectsAllowedCore([{ kind: "Send", target: "self:p1.timeout", payload: 1 }], "partitioned", [], "self", "p1"),
     ).not.toThrow();
   });
 });

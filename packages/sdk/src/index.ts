@@ -30,7 +30,6 @@ export type {
 export type {
   CellBuilder,
   CellLimitsInput,
-  CellModeOptions,
   InferObjectShape,
   SchemaCompositeArg,
   SchemaDsl,

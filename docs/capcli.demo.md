@@ -2,7 +2,7 @@
 # `capcli` — Complete End-to-End Reference Demo (`v1.0`)
 
 Single-node Escrow Settlement System built on `capcli` (`Bun` + `bun:sqlite` + pure TypeScript fluent SDK).  
-Full-coverage reference covering all 5 primitives, all 5 effects, all Cell modes/formats, upcasters, priority views, `Io`/webhooks, blobs, failure/recovery paths, all 10 CLI verbs, MCP, and all 6 exit codes under `docs/capcli.architecture.md`.
+Full-coverage reference covering all 5 primitives, all 5 effects, all Cell modes/formats, upcasters, priority views, `Io`/webhooks, blobs, failure/recovery paths, all 10 CLI verbs, MCP, and all 5 exit codes (`0, 1, 4, 5, 6`) under `docs/capcli.architecture.md`.
 
 ---
 
@@ -24,7 +24,7 @@ escrow-system/
 │   ├── ledger.ts                     # Single-file partitioned double-entry hold/commit/release Cell
 │   ├── notify.ts                     # Single-file stateless Cell (ctx.mutate absent at compile time)
 │   ├── risk_policy.ts                # Single-file singleton Cell (_singleton + ctx.delete() tombstone)
-│   ├── legacy_fee_calc.ts            # Single-file retired Cell (safe-retire verified by Stage 5)
+│   ├── legacy_fee_calc.ts            # Single-file retired Cell (safe-retire verified by the `snapshot` stage)
 │   └── escrow_order/                 # Flat Directory Cell (never nested sub-cells)
 │       ├── index.ts                  # cell('escrow_order')...build() entrypoint
 │       ├── src/
@@ -410,7 +410,7 @@ export const { manifest, handle, fixtures } = cell('ledger')
       hold_id: s.string().nullable(),
     })
   )
-  .rights(['send:escrow_order.ledger_reserved'])
+  .rights(['emit:escrow_order.ledger_reserved'])
   .messages({
     reserve: {
       schema: s.object({ order_id: s.string(), amount_cents: s.int() }),
@@ -479,7 +479,7 @@ export const { manifest, handle, fixtures } = cell('notify')
   .messages({
     slack_ack: {
       schema: s.ioReply('slack', 'post_message'),
-      requireClean: true,
+      requireClean: false,
     },
   })
   .handlers({
@@ -649,13 +649,7 @@ export const escrowMessages = {
     },
     requireClean: true,
     transitions: [['null', 'awaiting_payment']],
-    upcast: (u: {
-      from: <TOld, TNew>(
-        ver: number,
-        schema: TOld,
-        fn: (old: { order_id: string; buyer_id: string; gross_cents: number }) => TNew
-      ) => unknown;
-    }) =>
+    upcast: (u) =>
       u.from(1, s.object({ order_id: s.string(), buyer_id: s.string(), gross_cents: s.int() }), (old) => ({
         order_id: old.order_id,
         buyer_account_id: old.buyer_id,
@@ -679,7 +673,7 @@ export const escrowMessages = {
     prefetch: {
       risk: ['buyer_risk_profile', (_p: unknown, state: { buyer: { account_id: string } } | null) => ({ account_id: state?.buyer.account_id ?? '*' })],
     },
-    requireClean: true,
+    requireClean: false,
     transitions: [
       ['reserved', 'awaiting_approval'],
       ['reserved', 'reserved'],
@@ -701,7 +695,7 @@ export const escrowMessages = {
   },
   stripe_captured: {
     schema: s.ioReply('stripe', 'capture'),
-    requireClean: true,
+    requireClean: false,
     transitions: [
       ['reserved', 'captured'],
       ['reserved', 'failed'],
@@ -731,7 +725,7 @@ export const escrowMessages = {
   },
   stripe_refunded: {
     schema: s.ioReply('stripe', 'refund'),
-    requireClean: true,
+    requireClean: false,
     transitions: [],
   },
   saga_timeout: {
@@ -757,8 +751,8 @@ import { escrowMessages, escrowStateSchema, escrowStateV1Schema } from './src/sc
 export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('escrow_order')
   .doc('Durable multi-step escrow order saga with human high-value gate')
   .summary('Escrow saga: high-value gate')
-  .partitioned('order_id', { lifecycle: 'ephemeral', ttlMs: 90 * 86_400_000 })
-  .limits({ turnBudget: 14, wireBytes: 262_144, onMaxAttempts: 'pause' })
+  .partitioned('order_id')
+  .limits({ turnBudget: 14 })
   .state(escrowStateSchema, (st) =>
     st
       .index(['status', 'buyer.account_id'])
@@ -774,10 +768,10 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
     'io:stripe.create_intent',
     'io:stripe.capture',
     'io:stripe.refund',
-    'send:ledger.reserve',
-    'send:ledger.commit',
-    'send:ledger.release',
-    'send:topic.escrow_event',
+    'emit:ledger.reserve',
+    'emit:ledger.commit',
+    'emit:ledger.release',
+    'emit:topic.escrow_event',
   ])
   .messages(escrowMessages)
   .handlers({
@@ -1019,9 +1013,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
 Exercises both current `schemaVer` (`expectEffects` matching compacted `[Mutate, Send, Cancel, Send]`) and `schemaVer: 1` migration replay via `upcastState`/`upcastSignal`.
 
 ```ts
-export const escrowOrderFixtures = (f: {
-  turn: (spec: Record<string, unknown>) => unknown;
-}) => [
+export const escrowOrderFixtures = (f: { turn: (spec: never) => never }) => [
   f.turn({
     name: 'high_value_parks_at_approval_gate',
     golden: true,
@@ -1072,7 +1064,7 @@ import { scenario } from '@capcli/sdk';
 
 export default scenario('escrow_lifecycle_full')
   .scope('tenant_acme')
-  .run((t) => {
+  .run(async (t) => {
     t.emit('buyer_profile:acct_1.upsert', {
       account_id: 'acct_1',
       blocked: false,
@@ -1092,7 +1084,7 @@ export default scenario('escrow_lifecycle_full')
       merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
       invoice_pdf_blob: null,
     });
-    t.drain();
+    await t.drain();
 
     t.assertCell('escrow_order', 'ord_low', (s) => s?.status === 'captured');
     t.assertCell('ledger', 'ord_low', (s) => s?.status === 'committed' && s.amount_cents === 25_000);
@@ -1107,11 +1099,11 @@ export default scenario('escrow_lifecycle_full')
       merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
       invoice_pdf_blob: null,
     });
-    t.drain();
+    await t.drain();
 
     t.assertCell('escrow_order', 'ord_high', (s) => s?.status === 'awaiting_approval');
     t.advanceClockMs(86_400_001);
-    t.drain();
+    await t.drain();
 
     t.assertCell('escrow_order', 'ord_high', (s) => s?.status === 'failed');
     t.assertCell('ledger', 'ord_high', (s) => s?.status === 'released' && s.amount_cents === 0);
@@ -1130,10 +1122,10 @@ export default scenario('escrow_lifecycle_full')
       merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
       invoice_pdf_blob: null,
     });
-    t.drain();
+    await t.drain();
     t.assertCell('escrow_order', 'ord_429', (s) => s?.status === 'reserved');
     t.advanceClockMs(5_001);
-    t.drain();
+    await t.drain();
     t.assertCell('escrow_order', 'ord_429', (s) => s?.status === 'captured');
 
     // 4. at_most_once ambiguous Io freezes saga timer until reconciled
@@ -1147,12 +1139,12 @@ export default scenario('escrow_lifecycle_full')
       merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
       invoice_pdf_blob: null,
     });
-    t.drain();
+    await t.drain();
     t.advanceClockMs(30_000);
-    t.drain();
+    await t.drain();
     t.assertCell('escrow_order', 'ord_amb', (s) => s?.status === 'reserved');
     t.reconcileIo('stripe', 'create_intent', 'ok', { id: 'pi_amb_1', client_secret: 'sk_test_amb' });
-    t.drain();
+    await t.drain();
     t.assertCell('escrow_order', 'ord_amb', (s) => s?.status === 'captured');
 
     // 5. Untrusted webhook sets taint='untrusted'; requireClean rejects untrusted direct emit; clean reconcile resets
@@ -1166,7 +1158,7 @@ export default scenario('escrow_lifecycle_full')
       merchants: [{ merchant_id: 'm_1', bps: 10_000 }],
       invoice_pdf_blob: null,
     });
-    t.drain({ holdIo: [['stripe', 'capture']] });
+    await t.drain({ holdIo: [['stripe', 'capture']] });
     t.injectWebhook('stripe', {
       created: Math.floor(t.nowMs() / 1000),
       data: {
@@ -1177,22 +1169,22 @@ export default scenario('escrow_lifecycle_full')
         },
       },
     });
-    t.drain();
+    await t.drain();
     t.assertCell('escrow_order', 'ord_wh', (s) => s?.status === 'webhook_received');
     t.assertDenied(
       () => t.emitUntrusted('escrow_order:ord_wh.reconcile_webhook', { psp_intent_id: 'pi_wh_1', decision: 'commit' }),
       'E_TAINT_REJECTED'
     );
     t.emit('escrow_order:ord_wh.reconcile_webhook', { psp_intent_id: 'pi_wh_1', decision: 'commit' });
-    t.drain();
+    await t.drain();
     t.assertCell('escrow_order', 'ord_wh', (s) => s?.status === 'captured');
 
     // 6. Singleton lifecycle + Mutate(delete) tombstone
     t.emit('risk_policy.configure', { high_value_cents: 50_000, freeze_captures: false });
-    t.drain();
+    await t.drain();
     t.assertCell('risk_policy', '_singleton', (s) => s?.high_value_cents === 50_000);
     t.emit('risk_policy.reset', {});
-    t.drain();
+    await t.drain();
     t.assertCell('risk_policy', '_singleton', (s) => s === null);
 
     // 7. Priority view ordering + strict cross-tenant isolation
@@ -1219,18 +1211,12 @@ export default scenario('escrow_lifecycle_full')
     "escrow_order": {
       "summary": "Escrow saga: high-value gate",
       "schema_ver": 2,
-      "concurrency": "partitioned(order_id)",
-      "lifecycle": "ephemeral(7776000000)",
-      "indexes": ["$.status", "$.escrow.psp_intent_id", "$.approval_gate.gate_id", ["$.status", "$.buyer.account_id"]],
+      "concurrency": { "mode": "partitioned", "partition_by": "order_id" },
+      "turn_budget_ceiling": 14,
+      "indexes": ["status", "escrow.psp_intent_id", "approval_gate.gate_id", ["status", "buyer.account_id"]],
       "refs": [{ "path": "$.buyer.account_id", "target_cell": "buyer_profile" }],
       "outbound_edges": [
-        "io:stripe.create_intent",
-        "io:stripe.capture",
-        "io:stripe.refund",
-        "send:ledger.reserve",
-        "send:ledger.commit",
-        "send:ledger.release",
-        "send:topic.escrow_event"
+        "ledger"
       ],
       "transitions": {
         "checkout_submitted": [["null", "awaiting_payment"]],
@@ -1324,7 +1310,7 @@ capcli permit grant \
   --principal agent \
   --scope-key tenant_acme \
   --budget 500 \
-  --rights "send:escrow_order.*,send:buyer_profile.*,io:stripe.create_intent,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:pending_applies,view:cell_state,view:turns"
+  --rights "emit:escrow_order.*,emit:buyer_profile.*,io:stripe.create_intent,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:pending_applies,view:cell_state,view:turns"
 ```
 
 ```json
@@ -1346,7 +1332,7 @@ capcli permit grant \
   --taint untrusted \
   --scope-key '*' \
   --webhook stripe \
-  --rights "send:escrow_order.stripe_webhook_captured" \
+  --rights "emit:escrow_order.stripe_webhook_captured" \
   --format json
 capcli permit list --format json
 capcli permit inspect perm_agt_81f2 --format json
@@ -1380,8 +1366,8 @@ capcli status --caps
 #   ledger           v1  Double-entry escrow fund reservation  4 rows  can_invoke 0/3  0 quarantined
 #   notify            -  Stateless alert dispatcher   -  can_invoke 0/1
 #   risk_policy      v1  Per-scope singleton thresholds  1 row  can_invoke 0/2  healthy
-#   legacy_fee_calc  v1  RETIRED (safe)  -  can_invoke 0/1
-# views (3: escrow_queue, buyer_risk_profile, subsequences)
+#   ... 5/6
+# views (2: buyer_risk_profile, escrow_queue)
 # resources (2: stripe, slack)
 #   stripe  ops 3  ambiguous 1
 #   slack   ops 1  ambiguous 0
@@ -1389,7 +1375,7 @@ capcli status --caps
 # > next: inspect escrow_order
 capcli inspect escrow_order
 # escrow_order v2  Escrow saga: high-value gate
-# partitioned by order_id, ephemeral 90d  can_invoke 8/9  (permit perm_agt_81f2)
+# partitioned by order_id, turn_budget_ceiling 14  can_invoke 8/9  (permit perm_agt_81f2)
 # handles:  declared | observed
 #   stripe_intent_ready      reserved → awaiting_approval | reserved | failed   [3 | 0 | 1]   [covered]
 #   steward_approved         awaiting_approval → reserved | failed              [0 | 0]       [missing: approve:escrow.high_value]
@@ -1410,13 +1396,13 @@ capcli emit escrow_order:ord_900.steward_approved \
   '{"gate_id":"7d3c2b1a","decision":"approve"}' --dry-run
 # pre-state: live (awaiting_approval)
 # effects: [Mutate, Io stripe.capture, Send topic.escrow_event]
-# would_deny: E_CONTRACT_VIOLATION (missing approve:escrow.high_value)
+# would_deny: E_PERMISSION_DENIED
 # state_modified: false
 # (dry-run skips ingress gates; `would_deny` reports what the real path would reject)
 capcli status --drift
 # escrow_order  v1 → v2 (schema_ver +1, +5 handles, +2 fixtures)
 # ledger        unchanged
-# 2 staged (pending_applies pend_77b1)
+(removed: `status --drift` compares candidate vs active `RegistryJson` only.)
 ```
 
 ```json
@@ -1445,7 +1431,7 @@ capcli init scaffold --from-corr corr_probe_1 --to-scenario
 ### Step C — Offline Verify & Governed Cutover (`verify`, `apply`, `status --attention`)
 
 ```bash
-# 7. Contract check -> fast check -> sliced verify -> full 7-stage verify
+# 7. Contract check -> fast check -> sliced verify -> full 9-stage verify
 capcli verify --contracts-only
 capcli verify --fast --slice escrow_order
 capcli verify --slice escrow_order
@@ -1454,13 +1440,15 @@ capcli verify --bundle-out ./dist-bundle
 
 ```text
 verify  bundle=9f4c1a8d2e77
-  ├─ stage 1  tsc + AST purity + Bun.build (6 cells, 1 lib)        ok  (142ms)
-  ├─ stage 2  cold bun run double-run JCS + v1 upcast determinism   ok  (74ms)
-  ├─ stage 3  resources/stripe.ts, resources/slack.ts               ok  (12ms)
-  ├─ stage 4  SQL lexer + { readonly: true } A/B isolation          ok  (11ms)
-  ├─ stage 5  VACUUM INTO snapshot + upcasters + safe-retire        ok  (23ms)
-  ├─ stage 6  scenarios/escrow_e2e.ts + @ref reachability           ok  (118ms)
-  └─ stage 7  golden fixture diff + SKILL.md surface cage           ok  (7ms)
+  ├─ ast_purity      ok  (41ms)
+  ├─ compile         ok  (101ms)
+  ├─ determinism     ok  (74ms)
+  ├─ resources       ok  (12ms)
+  ├─ view_proof      ok  (6ms)
+  ├─ view_isolation  ok  (5ms)
+  ├─ snapshot        ok  (23ms)
+  ├─ scenarios       ok  (118ms)
+  └─ surface_golden  ok  (7ms)
 ```
 
 ```bash
@@ -1531,19 +1519,19 @@ capcli inspect resource:stripe --format json
 # }
 capcli inspect view:buyer_risk_profile --format json
 capcli inspect escrow_order --turns --within 1h --outcome denied --limit 5
-# 1733417890123  trace_88c2  denied  E_CONTRACT_VIOLATION  steward_approved  perm_agt_81f2
+# 1733417890123  trace_88c2  denied  E_PERMISSION_DENIED  steward_approved  perm_agt_81f2
 # > next: inspect trace_88c2
 
 # 12. Banned flag -> exit 1; missing approve:escrow.high_value -> exit 1 (5 repeats -> E_THRASH_COOLDOWN)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --force --format json
 # -> exit 1, stderr.code: "E_BANNED_FLAG"
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --format json
-# -> exit 1, stderr: {"code":"E_CONTRACT_VIOLATION","trace_id":"trace_88c2",
+# -> exit 1, stderr: {"code":"E_PERMISSION_DENIED","trace_id":"trace_88c2",
 #                     "hint":"inspect trace_88c2 for full trace"}
 capcli inspect trace_88c2
-# outcome: denied  E_CONTRACT_VIOLATION
+# outcome: denied  E_PERMISSION_DENIED
 # signal:  escrow_order:ord_900.steward_approved  (sig_88c2)
-# permit:  perm_agt_81f2  agent  scope=tenant_acme  budget=499/500 pre-turn
+# permit:  perm_agt_81f2  scope=tenant_acme  budget_spent=0
 #   required: approve:escrow.high_value
 #   held:     —
 # pre_state: { status: awaiting_approval, gate: 7d3c2b1a }
@@ -1627,7 +1615,7 @@ capcli up --env sim --webhook-addr 127.0.0.1:8080 --rpc-addr 127.0.0.1:8443
 capcli inspect session:sess_abc123
 # session sess_abc123
 #   47 turns  committed 41  denied 3  cancelled 2  dlq 1
-#   last error: E_CONTRACT_VIOLATION (trace_88c2)
+#   last error: E_PERMISSION_DENIED (trace_88c2)
 #   last remedy: grant approve:escrow.high_value or use a human permit
 # > next: inspect trace_88c2
 capcli permit revoke perm_agt_81f2 --dry-run

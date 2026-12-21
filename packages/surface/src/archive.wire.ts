@@ -1,6 +1,7 @@
-import { putBlob } from "@capcli/engine";
+import { putBlob, readActiveRegistryJson } from "@capcli/engine";
 import {
   ARCHIVE_LIMITS,
+  DEFAULT_SYSTEM_BLOBS,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type JcsObject,
@@ -11,13 +12,11 @@ import {
   isJcsObject,
   normalizeArchiveEntriesCore,
   parseJcs,
-  parseSystemManifestCore,
 } from "@capcli/protocol";
 import { mapBlobRefsCore, validateBundleExportFilesCore } from "./archive.core";
 import {
   decodeBase64,
   encodeBase64Bytes,
-  readOptionalTextFileAdapter,
   readPayloadFileSafeAdapter,
   readWorktreeBlobSafeAdapter,
   walkWorktreeEntriesAdapter,
@@ -41,18 +40,17 @@ export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blob
   return value;
 }
 
-export function readWorkspaceBlobPolicy(workspaceDir: string): SystemBlobConfig {
-  return parseSystemManifestCore(readOptionalTextFileAdapter(`${workspaceDir}/system.manifest`)).blobs;
+export function readWorkspaceBlobPolicy(store: EngineStoreHandle): SystemBlobConfig {
+  return readActiveRegistryJson(store)?.blobs ?? DEFAULT_SYSTEM_BLOBS;
 }
 
 export function uploadWorkspaceBlob(
   store: EngineStoreHandle,
-  workspaceDir: string,
   scopeKey: string,
   bytes: Uint8Array,
   mime = "application/octet-stream",
 ): string {
-  const policy = readWorkspaceBlobPolicy(workspaceDir);
+  const policy = readWorkspaceBlobPolicy(store);
   return putBlob(store, bytes, mime, policy.allowed_mime, policy.max_upload_bytes, {
     scopeKey,
     refKind: "workspace_upload",

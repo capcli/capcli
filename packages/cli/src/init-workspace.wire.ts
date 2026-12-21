@@ -38,7 +38,6 @@ const createTracker = () => {
 const writeInitFiles = (
   workspaceDir: string,
   stateDir: string,
-  env: NonNullable<VerbCommandOptions["env"]>,
   instanceId: string,
   instanceConfigJson: string,
   rootToken: string,
@@ -66,7 +65,6 @@ const writeInitFiles = (
     writeTextFile(track(`${workspaceDir}/scenarios/starter.ts`), renderScaffoldTargetCore("scenario", "starter"));
   }
   writeTextFile(track(`${workspaceDir}/.capcli-root`), renderRootConfigCore(instanceId, mirrorUri, rpcAddr));
-  void env;
 };
 
 export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOptions): Promise<VerbResult> {
@@ -121,7 +119,6 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCom
       writeInitFiles(
         workspaceDir,
         stateDir,
-        env,
         instanceId,
         instanceConfigJson,
         granted.token,

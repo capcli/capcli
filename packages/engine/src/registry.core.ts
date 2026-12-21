@@ -1,4 +1,15 @@
-import { type RegistryJson, assertBundleSha64, createCapcliError, isPlainObject, parseJcs, reqStr } from "@capcli/protocol";
+import {
+  type RegistryJson,
+  SYSTEM_MANIFEST_VERSION,
+  assertBundleSha64,
+  canonicalizeJcs,
+  createCapcliError,
+  isPlainObject,
+  parseJcs,
+  parseSystemManifestCore,
+  reqPlainObj,
+  reqStr,
+} from "@capcli/protocol";
 import type {
   EngineRegistry,
   EngineRegistryCell,
@@ -13,8 +24,17 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   const parsed = parseJcs(rawJson);
   if (!isPlainObject(parsed)) throw createCapcliError("E_SCHEMA_DRIFT", "registry_json must be object", "engine");
   const bundleSha = assertBundleSha64(reqStr(parsed, "bundle_sha256"), "engine");
+  const sys = parseSystemManifestCore(
+    canonicalizeJcs({
+      capcli_version: SYSTEM_MANIFEST_VERSION,
+      limits: reqPlainObj(parsed, "limits"),
+      blobs: reqPlainObj(parsed, "blobs"),
+    }),
+  );
   return {
     bundle_sha256: bundleSha,
+    limits: sys.limits,
+    blobs: sys.blobs,
     cells: Object.fromEntries(reqRecordOf(parsed, "cells").map(([id, cell]) => [id, decodeRegistryCell(cell)])),
     views: Object.fromEntries(reqRecordOf(parsed, "views").map(([id, view]) => [id, decodeRegistryView(view)])),
     resources: Object.fromEntries(reqRecordOf(parsed, "resources").map(([id, res]) => [id, decodeRegistryResource(res)])),
@@ -31,7 +51,7 @@ export function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
       stateSchema: c.state_schema,
       transitions: c.transitions,
       prefetch: c.prefetch ?? {},
-      turnBudgetCeiling: null,
+      turnBudgetCeiling: c.turn_budget_ceiling ?? null,
       messages: Object.fromEntries(
         Object.entries(c.messages).map(([m, spec]) => [
           m,

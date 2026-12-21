@@ -5,7 +5,6 @@ import type {
   Effect,
   JcsObject,
   JcsValue,
-  JournalOutcome,
   SignalPrecondition,
   SignalPriority,
   Taint,
@@ -231,16 +230,6 @@ export interface LiveCellSummary {
   readonly dlq: number;
 }
 
-export interface JournalTurnsFilter {
-  readonly cellType?: string | undefined;
-  readonly permitId?: string | undefined;
-  readonly scopeKey: string;
-  readonly sinceTs?: number | undefined;
-  readonly outcome?: JournalOutcome | undefined;
-  readonly sessionId?: string | undefined;
-  readonly limit: number;
-}
-
 export interface AttentionSnapshot {
   readonly quarantined: number;
   readonly dlq: number;
@@ -283,6 +272,8 @@ export interface FullCutoverCommitInput {
   readonly cellUpgrades: readonly CellStateUpgrade[];
   readonly signalUpgrades: readonly SignalPayloadUpgrade[];
   readonly cellIndexes: Readonly<Record<string, readonly (string | readonly string[])[]>>;
+  readonly cellSchemaVers: Readonly<Record<string, number>>;
+  readonly maxIndexes: number;
   readonly approvePendingId?: string | undefined;
   readonly nowMs: number;
 }

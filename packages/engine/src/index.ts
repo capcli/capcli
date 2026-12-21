@@ -29,6 +29,7 @@ export {
   commitCutoverFullAtomic,
   compressBundleCells,
   detectStoreIsolation,
+  disableWalAutocheckpoint,
   hydrateBundleArtifacts,
   initRuntimeMeta,
   openEngineStore,
@@ -69,7 +70,6 @@ export {
   readCommittedTransitionCounts,
   readJournalByCorrScoped,
   readJournalTurnById,
-  readJournalTurns,
   readLastJournalRow,
   readPrometheusDbCounts,
   readSessionJournalRows,
@@ -92,14 +92,12 @@ export {
 export { admitSignal } from "./admission.wire";
 export {
   cancelSignal,
-  readJournalByCorr,
   reclaimExpiredLeases,
   replayDlqSignal,
-  runDispatchBatchSync,
   runDispatchTick,
   waitCorrSettled,
 } from "./dispatch.wire";
-export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick } from "./io.wire";
+export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "./io.wire";
 export { simulateTurn } from "./dry-run.wire";
 export {
   assertAgentIntent,
@@ -140,7 +138,6 @@ export { buildViewDefinition, executeViewQuery } from "./view.wire";
 export {
   cellWorkerPath,
   runColdCellWorker,
-  runColdCellWorkerSync,
   runColdUpcastWorker,
   upcastFixtureInput,
 } from "./worker.wire";
@@ -148,7 +145,6 @@ export type {
   BootPragmaSnapshot,
   ClaimedPrefetchRequest,
   ClaimedTurnContext,
-  FullCutoverCommitInput,
   IoOutboxQuotaRecord,
   PendingCellUpcastRow,
   PendingSignalUpcastRow,
@@ -166,7 +162,7 @@ export type {
   HttpTransportResponse,
   S3GetObjectResult,
 } from "./engine-registry.types";
-export type { DbSession, SqlParams, SqlScalar } from "./sqlite-row.types";
+export type { DbSession, SqlParams } from "./sqlite-row.types";
 export type {
   BlobRefRow,
   CellRow,

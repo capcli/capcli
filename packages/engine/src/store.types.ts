@@ -24,7 +24,7 @@ export interface CellRow {
   readonly last_ts: number;
 }
 
-export interface SignalRow extends Omit<SignalRecord, "precondition" | "reply_to"> {
+export interface SignalRow extends Omit<SignalRecord, "precondition"> {
   readonly target_cell: string | null;
   readonly precondition_json: string | null;
   readonly attempts: number;

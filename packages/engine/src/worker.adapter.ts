@@ -55,39 +55,3 @@ export async function spawnBunWorkerAdapter(
     clearTimeout(timer);
   }
 }
-
-export function spawnBunWorkerSyncAdapter(
-  workerFile: string,
-  mode: "turn" | "upcast",
-  stdinJson: string,
-  timeoutMs: number,
-  maxEgressBytes: number,
-): string {
-  assertWorkerExists(workerFile);
-  const res = Bun.spawnSync(cmdOf(workerFile, mode), {
-    stdin: new TextEncoder().encode(stdinJson),
-    stdout: "pipe",
-    stderr: "pipe",
-    env: { ...WORKER_ENV },
-    timeout: timeoutMs,
-    maxBuffer: maxEgressBytes,
-    killSignal: "SIGKILL",
-  });
-  if (res.exitedDueToTimeout) throw createCapcliError("E_WORKER_TIMEOUT", `worker exceeded ${timeoutMs}ms`, "cell", timeoutMs, timeoutMs);
-  if (res.signalCode === "SIGKILL" && !res.exitedDueToTimeout) {
-    throw createCapcliError(
-      "E_EGRESS_OVERFLOW",
-      `worker stdout exceeded ${maxEgressBytes} bytes (maxBuffer kill)`,
-      "cell",
-      maxEgressBytes + 1,
-      maxEgressBytes,
-    );
-  }
-  if (res.exitCode !== 0)
-    throw createCapcliError(
-      "E_WORKER_CRASH",
-      res.stderr.toString().slice(0, MAX_STDERR_BYTES).trim() || `worker exit ${res.exitCode}`,
-      "cell",
-    );
-  return res.stdout.toString().trim();
-}

@@ -7,7 +7,7 @@ import {
   assertStrictJcs,
 } from "@capcli/protocol";
 import type { CellBuildPhase, EmptyViews, InitialCellPhase, MessageUpcastStep } from "./builder.phase.types.js";
-import type { CellBuilder, CellLimitsInput, CellModeOptions, StateConfigBuilder } from "./builder.types.js";
+import type { CellBuilder, CellLimitsInput, StateConfigBuilder } from "./builder.types.js";
 import {
   type CellState,
   type StateCfg,
@@ -15,7 +15,6 @@ import {
   buildCellModule,
   normalizeFixture,
   normalizeIndex,
-  normalizeLifecycle,
   normalizeLimits,
   normalizePrefetch,
   normalizeTransitions,
@@ -30,7 +29,6 @@ const EMPTY_CELL: CellState = {
   retired: false,
   limits: Object.freeze({}),
   rights: Object.freeze([]),
-  lifecycle: Object.freeze({ mode: "permanent" }),
   hasState: false,
   stateSchema: null,
   indexes: Object.freeze([]),
@@ -148,27 +146,23 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
     rights: immutablePropCore((rights: readonly string[]) =>
       next({ rights: Object.freeze([...new Set(rights.map((r) => assertNonEmptyCore(r, "right")))]) }),
     ),
-    partitioned: immutablePropCore((partitionBy: string, opts?: CellModeOptions) =>
+    partitioned: immutablePropCore((partitionBy: string) =>
       next({
         concurrency: once(
           state.concurrency,
           "mode",
           Object.freeze({ mode: "partitioned", partition_by: assertSafeEntityIdCore(partitionBy, "partitionBy") }),
         ),
-        lifecycle: normalizeLifecycle(opts),
       }),
     ),
     stateless: immutablePropCore(() =>
       next({
         concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "stateless" })),
-        lifecycle: Object.freeze({ mode: "permanent" }),
         hasState: true,
         stateSchema: null,
       }),
     ),
-    singleton: immutablePropCore((opts?: CellModeOptions) =>
-      next({ concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "singleton" })), lifecycle: normalizeLifecycle(opts) }),
-    ),
+    singleton: immutablePropCore(() => next({ concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "singleton" })) })),
     state: immutablePropCore((schema: SchemaDef, configure?: HandlerFnT) => {
       if (state.concurrency === undefined) return fail("call mode before .state()");
       if (state.hasState) return fail("state already configured");

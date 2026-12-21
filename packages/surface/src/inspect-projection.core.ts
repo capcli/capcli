@@ -19,7 +19,6 @@ import type {
   DerivedRemedy,
   FixtureDryRunResult,
   InspectCellResult,
-  InspectCellTurnsResult,
   InspectCorrResult,
   InspectHandleEntry,
   InspectPermitResult,
@@ -77,7 +76,6 @@ export function projectInspectCell(
     doc: entry.doc,
     ...(entry.summary !== undefined ? { summary: entry.summary } : {}),
     concurrency: entry.concurrency,
-    lifecycle: entry.lifecycle,
     retired: Boolean(entry.retired),
     indexes: entry.indexes,
     refs: entry.refs,
@@ -157,25 +155,12 @@ export function projectInspectTurn(row: JournalRow, registry: RegistryJson | nul
   };
 }
 
-export function projectInspectCellTurns(target: string, rows: readonly JournalRow[]): InspectCellTurnsResult {
-  return {
-    target,
-    total: rows.length,
-    turns: rows.map((r) => ({
-      ingest_ts: r.ingest_ts,
-      turn_id: r.turn_id,
-      outcome: r.outcome,
-      error_code: r.error_code,
-      target: r.target,
-      cell_type: r.cell_type,
-      scope_key: r.scope_key,
-      permit_id: r.permit_id,
-    })),
-  };
-}
-
 export function projectInspectCorr(corrId: string, rows: readonly JournalRow[], registry: RegistryJson | null): InspectCorrResult {
   return { corr_id: corrId, turns: rows.map((r) => projectInspectTurn(r, registry)) };
+}
+
+export function projectInspectPermit(permit: PermitSummary): InspectPermitResult {
+  return { permit };
 }
 
 export function projectInspectResource(spec: ResourceSpec, ambiguous: number): InspectResourceResult {
@@ -190,10 +175,6 @@ export function projectInspectResource(spec: ResourceSpec, ambiguous: number): I
     },
     live: { ambiguous },
   };
-}
-
-export function projectInspectPermit(permit: PermitSummary, recentTurns?: InspectCellTurnsResult): InspectPermitResult {
-  return recentTurns !== undefined ? { permit, recent_turns: recentTurns } : { permit };
 }
 
 export function projectSessionSummary(sessionId: string, rows: readonly JournalRow[], registry: RegistryJson | null): InspectSessionResult {

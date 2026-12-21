@@ -7,7 +7,6 @@ import type {
   IoReply,
   JcsObject,
   JcsValue,
-  OnMaxAttempts,
   SchemaDef,
   SchemaLiteral,
   Taint,
@@ -71,14 +70,8 @@ export interface SchemaDsl {
   readonly nullable: <TInner>(inner: SchemaDef<TInner>) => SchemaDef<TInner | null>;
 }
 
-export type CellModeOptions =
-  | { readonly lifecycle?: "permanent" | undefined }
-  | { readonly lifecycle: "ephemeral"; readonly ttlMs: number };
-
 export interface CellLimitsInput {
   readonly turnBudget?: number | undefined;
-  readonly wireBytes?: number | undefined;
-  readonly onMaxAttempts?: OnMaxAttempts | undefined;
 }
 
 export interface StateConfigBuilder<TState> {
@@ -106,10 +99,7 @@ export interface CellBuilder<
   readonly limits: (limits: CellLimitsInput) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
   readonly rights: (rights: readonly string[]) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
   readonly partitioned: TPhase["modeSet"] extends false
-    ? (
-        partitionBy: string,
-        opts?: CellModeOptions,
-      ) => CellBuilder<TCellId, "partitioned", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>>
+    ? (partitionBy: string) => CellBuilder<TCellId, "partitioned", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>>
     : never;
   readonly stateless: TPhase["modeSet"] extends false
     ? () => CellBuilder<
@@ -123,9 +113,7 @@ export interface CellBuilder<
       >
     : never;
   readonly singleton: TPhase["modeSet"] extends false
-    ? (
-        opts?: CellModeOptions,
-      ) => CellBuilder<TCellId, "singleton", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>>
+    ? () => CellBuilder<TCellId, "singleton", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>>
     : never;
   readonly state: TPhase["modeSet"] extends true
     ? TPhase["hasState"] extends false

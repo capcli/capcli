@@ -103,7 +103,6 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f("--openapi", "openapi", "string", ["init"], "openapi spec source"),
   f("--ops", "ops", "string_list", ["init"], "selected openapi ops"),
   f("--fetch", "fetch", "boolean", ["init"], "fetch remote openapi"),
-  f("--infer-from-probe", "infer_from_probe", "string", ["init"], "infer resource from probe corr"),
   f("--attention", "attention", "boolean", ["status"], "triage inbox"),
   f("--caps", "caps", "boolean", ["status"], "capabilities"),
   f("--drift", "drift", "boolean", ["status"], "bundle drift"),

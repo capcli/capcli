@@ -1,7 +1,7 @@
 import { type RegistryCellEntry, type RegistryRefEdge, type SchemaNode, hasOwn, isPlainObject } from "@capcli/protocol";
 import type { CellModuleDescriptor } from "./verify.types";
 
-const MANIFEST_KEYS: readonly string[] = ["id", "doc", "schema_ver", "concurrency", "lifecycle", "messages", "subscribes"];
+const MANIFEST_KEYS: readonly string[] = ["id", "doc", "schema_ver", "concurrency", "messages", "subscribes"];
 
 export const isCellModuleDescriptor = (o: object): o is CellModuleDescriptor => {
   if (!hasOwn(o, "manifest") || !hasOwn(o, "fixtures")) return false;
@@ -36,8 +36,8 @@ export function toRegistryCell(mod: CellModuleDescriptor): RegistryCellEntry {
     ...(m.supersedes !== undefined ? { supersedes: m.supersedes } : {}),
     schema_ver: m.schema_ver,
     concurrency: m.concurrency,
-    lifecycle: m.lifecycle,
     ...(m.retired ? { retired: true } : {}),
+    ...(m.limits.turn_budget_ceiling !== undefined ? { turn_budget_ceiling: m.limits.turn_budget_ceiling } : {}),
     required_rights: m.required_rights,
     ...(m.prefetch !== undefined ? { prefetch: m.prefetch } : {}),
     indexes: m.indexes,

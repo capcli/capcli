@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
-import { type EngineStoreHandle, FROZEN_LIMITS, createCapcliError } from "@capcli/protocol";
+import { type EngineStoreHandle, FROZEN_LIMITS, type SqlScalar, createCapcliError } from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types";
-import type { DbSession, SqlParams, SqlScalar } from "./sqlite-row.types";
+import type { DbSession, SqlParams } from "./sqlite-row.types";
 
 interface DbPair {
   readonly rw: Database;
@@ -34,6 +34,10 @@ export function withEngineDb<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "i
 
 export function inImmediateTxn<T>(store: EngineStoreHandle, fn: (db: DbSession) => T): T {
   return withEngineDb(store, "immediate", fn);
+}
+
+export function disableWalAutocheckpointAdapter(store: EngineStoreHandle): void {
+  withEngineDb(store, "rw", (db) => db.exec("PRAGMA wal_autocheckpoint = 0;"));
 }
 
 export function countRows(db: DbSession, sql: string, params: readonly SqlParams[] = []): number {

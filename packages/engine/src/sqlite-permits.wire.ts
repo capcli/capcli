@@ -75,6 +75,7 @@ export function countLiveCellsByType(store: EngineStoreHandle, cellIds: readonly
 
 export function recordDenialAndCount(store: EngineStoreHandle, permitId: string, target: string, errorCode: string, nowMs: number): number {
   return inImmediateTxn(store, (db) => {
+    db.run("DELETE FROM denial_events WHERE created_at <= ?", [nowMs - 60_000]);
     db.run("INSERT INTO denial_events (permit_id, target, error_code, created_at) VALUES (?, ?, ?, ?)", [
       permitId,
       target,
@@ -82,7 +83,11 @@ export function recordDenialAndCount(store: EngineStoreHandle, permitId: string,
       nowMs,
     ]);
     bumpWriteSeq(db);
-    return countRows(db, "SELECT COUNT(*) AS cnt FROM denial_events WHERE permit_id = ? AND created_at > ?", [permitId, nowMs - 60_000]);
+    return countRows(
+      db,
+      "SELECT COUNT(*) AS cnt FROM denial_events WHERE permit_id = ? AND target = ? AND error_code = ? AND created_at > ?",
+      [permitId, target, errorCode, nowMs - 60_000],
+    );
   });
 }
 
@@ -157,7 +162,10 @@ export function revokePermitRow(store: EngineStoreHandle, permitId: string, nowM
   return inImmediateTxn(store, (db) => {
     const res = db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [nowMs, permitId]);
     if (res.changes === 0) return false;
-    db.run("UPDATE signals SET status = 'cancelled_revoked' WHERE permit_id = ? AND status = 'queued'", [permitId]);
+    db.run("UPDATE signals SET status = 'cancelled_revoked' WHERE (permit_id = ? OR root_id = ?) AND status = 'queued'", [
+      permitId,
+      permitId,
+    ]);
     bumpWriteSeq(db);
     return true;
   });

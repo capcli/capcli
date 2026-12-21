@@ -1,5 +1,5 @@
-import { cmpLex } from "@capcli/protocol";
-import type { HashFn, S3SigningCreds } from "./driver.types";
+import { type HashFn, cmpLex } from "@capcli/protocol";
+import type { S3SigningCreds } from "./engine-registry.types";
 
 const enc3986 = (s: string): string => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 const encS3Path = (pathname: string): string => pathname.split("/").map(enc3986).join("/");

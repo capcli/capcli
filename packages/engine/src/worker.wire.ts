@@ -12,7 +12,7 @@ import {
 import { assertNoVaultLeakCore } from "./privacy.core";
 import { utf8ByteLengthAdapter } from "./runtime.adapter";
 import { readCappedStreamAdapter } from "./stream.adapter";
-import { spawnBunWorkerAdapter, spawnBunWorkerSyncAdapter } from "./worker.adapter";
+import { spawnBunWorkerAdapter } from "./worker.adapter";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core";
 
 export function cellWorkerPath(bundleDir: string, cellId: string): string {
@@ -40,18 +40,6 @@ export async function runColdCellWorker(
 ): Promise<TurnOutputEnvelope> {
   const encoded = encodeTurnWorkerInput(input, maxEgressBytes, vaultLiterals);
   const rawOut = await spawnBunWorkerAdapter(workerFile, "turn", encoded, timeoutMs, maxEgressBytes, readCappedStreamAdapter);
-  return decodeTurnWorkerOutput(rawOut, vaultLiterals);
-}
-
-export function runColdCellWorkerSync(
-  workerFile: string,
-  input: TurnInputEnvelope,
-  timeoutMs: number,
-  maxEgressBytes: number,
-  vaultLiterals: readonly string[],
-): TurnOutputEnvelope {
-  const encoded = encodeTurnWorkerInput(input, maxEgressBytes, vaultLiterals);
-  const rawOut = spawnBunWorkerSyncAdapter(workerFile, "turn", encoded, timeoutMs, maxEgressBytes);
   return decodeTurnWorkerOutput(rawOut, vaultLiterals);
 }
 

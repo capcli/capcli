@@ -31,7 +31,7 @@ export interface ScenarioHarness {
   readonly nowMs: () => number;
   readonly emit: (target: string, payload: JcsValue) => void;
   readonly emitUntrusted: (target: string, payload: JcsValue) => void;
-  readonly drain: (opts?: ScenarioDrainOptions) => void;
+  readonly drain: (opts?: ScenarioDrainOptions) => Promise<void>;
   readonly advanceClockMs: (ms: number) => void;
   readonly mockIo: (resourceId: string, op: string, body: JcsValue) => void;
   readonly mockIoSequence: (resourceId: string, op: string, steps: readonly ScenarioIoSequenceStep[]) => void;
@@ -48,5 +48,5 @@ export interface ScenarioHarness {
 export interface ScenarioSpec {
   readonly id: string;
   readonly scopeKey: string;
-  readonly run: (t: ScenarioHarness) => void;
+  readonly run: (t: ScenarioHarness) => Promise<void> | void;
 }

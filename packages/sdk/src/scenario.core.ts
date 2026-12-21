@@ -11,7 +11,7 @@ export function createScenarioBuilderCore(id: string): ScenarioBuilder {
     scope: (scopeKey: string) => {
       const safeScope = assertNonEmptyCore(scopeKey, "scenario scopeKey");
       return Object.freeze({
-        run: (fn: (t: ScenarioHarness) => void): ScenarioSpec => {
+        run: (fn: (t: ScenarioHarness) => Promise<void> | void): ScenarioSpec => {
           if (typeof fn !== "function") throw createCapcliError("E_CONTRACT_VIOLATION", "scenario run must be a function");
           return Object.freeze({ id: safeId, scopeKey: safeScope, run: fn });
         },

@@ -21,7 +21,7 @@ const FROM_CORR_RENDERERS: Readonly<Record<ScaffoldTargetKind, (name: string, pa
     cell: (name, payload, effectKinds) =>
       `import { cell, s } from "@capcli/sdk";\nconst captured = ${payload};\nexport default cell(${idLit(name)}).doc("Scaffolded from corr").partitioned("id").state(s.object({ id: s.string(), captured: s.string() })).messages({ replay: { schema: s.object({ id: s.string(), captured: s.string() }) } }).handlers({ replay: ({ ctx, payload }) => [ctx.mutate(payload)] }).fixtures((f) => [f.turn({ name: "replay", golden: true, state: null, message: "replay", payload: { id: ${idLit(name)}, captured: JSON.stringify(captured) }, expectEffects: [${effectLits(effectKinds)}] })]).build();\n`,
     scenario: (name, payload) =>
-      `import { scenario } from "@capcli/sdk";\nexport default scenario(${idLit(name)}).scope("tenant_a").run((t) => { t.emit("cell.msg", ${payload}); t.drain(); });\n`,
+      `import { scenario } from "@capcli/sdk";\nexport default scenario(${idLit(name)}).scope("tenant_a").run(async (t) => { t.emit("cell.msg", ${payload}); await t.drain(); });\n`,
   };
 
 const TARGET_RENDERERS: Readonly<Record<"cell" | "view" | "scenario", (name: string) => string>> = {

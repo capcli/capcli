@@ -1,9 +1,9 @@
-import { type EngineStoreHandle, type JcsObject, type LiveCellSummary, encodeBase64PureCore } from "@capcli/protocol";
+import { type EngineStoreHandle, type JcsObject, type LiveCellSummary, type SqlScalar, encodeBase64PureCore } from "@capcli/protocol";
 import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
 import type { ReadonlyViewRows } from "./driver.types";
 import { pushScopeClause, whereSqlOf } from "./sqlite-journal.wire";
 import { withEngineDb } from "./sqlite-pool.adapter";
-import type { SqlParams, SqlScalar } from "./sqlite-row.types";
+import type { SqlParams } from "./sqlite-row.types";
 
 function aggregateCellSummaries(store: EngineStoreHandle, scopeKey: string, cellType?: string): readonly LiveCellSummary[] {
   return withEngineDb(store, "ro", (db) => {

@@ -17,6 +17,7 @@ import {
 } from "@capcli/protocol";
 import {
   cellModeOf,
+  cellTypeOf,
   deriveRequiredRightCore,
   messageOfTarget,
   parsePrecondition,
@@ -48,8 +49,9 @@ const collectTopologyMaps = (reg: EngineRegistry | null) => {
     cellSchemaVers[cid] = entry.schemaVer;
     if (entry.concurrency.mode === "partitioned") partitionedByCell[cid] = entry.concurrency.partition_by;
     for (const [m, spec] of Object.entries(entry.messages)) outboundSchemas[`${cid}.${m}`] = spec.schema;
-    for (const topic of Object.keys(entry.subscribes)) {
+    for (const [topic, sub] of Object.entries(entry.subscribes)) {
       topicSubscribers[topic] = [...(topicSubscribers[topic] ?? []), cid];
+      outboundSchemas[topic] = outboundSchemas[topic] ?? sub.schema;
     }
   }
   for (const [rid, res] of Object.entries(reg?.resources ?? {})) {
@@ -94,13 +96,15 @@ export function buildClaimedTurnContextCore(
   const reg = resolveRegistry(registry, raw.registryJson);
   const parsed = parseSignalTarget(signal.target);
   const { cell, activeCell, msgSpec, subSpec } = resolveTurnSpecs(signal, parsed, reg);
-  const mode = cellModeOf(cell?.concurrency);
+  const mode = cellModeOf(activeCell?.concurrency);
   const preStateJson = raw.cell !== null && raw.cell.deleted_at === null ? raw.cell.json_state : null;
   const pre = parsePrecondition(signal.precondition_json);
   const maps = collectTopologyMaps(reg);
   const bindings = [...Object.entries(activeCell?.prefetch ?? {}), ...(msgSpec !== undefined ? Object.entries(msgSpec.prefetch) : [])];
   const cellTrans = parsed.kind === "cell" ? cell?.transitions[parsed.msgName] : undefined;
+  const activeCellId = parsed.kind === "topic" ? (signal.target_cell ?? "") : cellTypeOf(parsed);
   return {
+    cellType: activeCellId,
     cellMode: mode,
     partitionKey: resolveTurnPartitionKey(parsed, mode),
     requiredRights: activeCell?.requiredRights ?? [],
@@ -183,16 +187,32 @@ export function extractMutatedStatusCore(effects: readonly Effect[]): string | n
   return null;
 }
 
-const assertRightForEffect = (e: Effect, requiredRights: readonly string[]): void => {
+const isSelfTarget = (target: string, selfCellId: string, selfPartitionKey: string): boolean => {
+  if (selfCellId.length === 0) return false;
+  const p = parseSignalTarget(target);
+  if (p.kind !== "cell" || p.cellId !== selfCellId) return false;
+  const targetPk = p.partitionKey ?? (selfPartitionKey === "_singleton" ? "_singleton" : "");
+  return targetPk === selfPartitionKey;
+};
+
+const assertRightForEffect = (e: Effect, requiredRights: readonly string[], selfCellId: string, selfPartitionKey: string): void => {
   let req: string | null = null;
-  if (e.kind === "Send") req = deriveRequiredRightCore(e.target);
-  else if (e.kind === "Io") req = `io:${e.resource_id}.${e.op}`;
+  if (e.kind === "Send") {
+    if (isSelfTarget(e.target, selfCellId, selfPartitionKey)) return;
+    req = deriveRequiredRightCore(e.target);
+  } else if (e.kind === "Io") req = `io:${e.resource_id}.${e.op}`;
   if (req !== null && !matchPermitRightCore(requiredRights, req)) {
     throw createCapcliError("E_PERMISSION_DENIED", `cell missing right ${req}`, "cell");
   }
 };
 
-export function assertSignalEffectsAllowedCore(effects: readonly Effect[], cellMode: CellMode, requiredRights: readonly string[]): void {
+export function assertSignalEffectsAllowedCore(
+  effects: readonly Effect[],
+  cellMode: CellMode,
+  requiredRights: readonly string[],
+  selfCellId: string,
+  selfPartitionKey: string,
+): void {
   let mutates = 0;
   for (const e of effects) {
     if (e.kind === "Mutate") {
@@ -201,7 +221,7 @@ export function assertSignalEffectsAllowedCore(effects: readonly Effect[], cellM
       if (mutates > 1) throw createCapcliError("E_CONTRACT_VIOLATION", "at most one Mutate effect per turn", "cell");
       continue;
     }
-    assertRightForEffect(e, requiredRights);
+    assertRightForEffect(e, requiredRights, selfCellId, selfPartitionKey);
   }
 }
 

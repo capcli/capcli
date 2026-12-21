@@ -67,13 +67,14 @@ export function executeWorkspaceView(
   entry: RegistryViewEntry,
   afterKey?: string,
   activeBundleSha?: string | null,
+  limit?: number,
 ): { readonly items: readonly JcsObject[]; readonly readEpoch: number; readonly envelope: ViewEnvelope } {
   const safeId = assertSafeId(viewId, "view_id");
   const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readRuntimeMeta(store).active_bundle_sha;
   const sql = resolveViewSql(store, stateDir, safeId, bundleSha);
   if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
   const def = buildViewDefinition(safeId, sql, entry);
-  const res = executeViewQuery(store, def, { scopeKey, params, afterKey });
+  const res = executeViewQuery(store, def, { scopeKey, params, afterKey, limit });
   return { items: res.items, readEpoch: res.read_epoch, envelope: res };
 }
 

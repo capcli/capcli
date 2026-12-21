@@ -6,7 +6,7 @@ import {
   grantPermit,
   readCellJsonState,
   reconcileAmbiguousIo,
-  runDispatchBatchSync,
+  runDispatchTick,
   withEngineDb,
 } from "@capcli/engine";
 import {
@@ -131,10 +131,10 @@ export function createScenarioHarness(
     nowMs: () => clock,
     emit: (target, payload) => emitTarget(target, payload, "clean", scopeKey),
     emitUntrusted: (target, payload) => emitTarget(target, payload, "untrusted", scopeKey),
-    drain: (opts?: ScenarioDrainOptions) => {
+    drain: async (opts?: ScenarioDrainOptions) => {
       const hold = new Set((opts?.holdIo ?? []).map(([r, o]) => ioKey(r, o)));
       for (let cycle = 0; cycle < MAX_DRAIN_CYCLES; cycle += 1) {
-        const batch = runDispatchBatchSync(store, stagingDir, clock, artifacts.systemManifest.limits);
+        const batch = await runDispatchTick(store, stagingDir, clock, artifacts.systemManifest.limits);
         const ioCount = processOutbox(hold);
         if (batch.claimed === 0 && ioCount === 0) return;
       }

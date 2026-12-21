@@ -74,7 +74,6 @@ export interface VerbCommandOptions {
   readonly openapi?: string | undefined;
   readonly ops?: readonly string[] | undefined;
   readonly fetchRemote?: boolean | undefined;
-  readonly inferFromProbe?: string | undefined;
   readonly attention?: boolean | undefined;
   readonly caps?: boolean | undefined;
   readonly drift?: boolean | undefined;

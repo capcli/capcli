@@ -4,9 +4,9 @@ import type { RawTurnRows } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
 import { parseEngineRegistryCore } from "./registry.core";
 import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
-import { decodeCellRow, decodeJournalRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core";
-import type { CellSqlRow, DbSession, JournalSqlRow, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types";
-import type { JournalRow, PermitRow, SignalRow } from "./store.types";
+import { decodeCellRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core";
+import type { CellSqlRow, DbSession, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types";
+import type { PermitRow, SignalRow } from "./store.types";
 
 const QUEUE_MAX_ITEMS = 10_000;
 
@@ -161,8 +161,3 @@ export function preDebitPermitBudget(store: EngineStoreHandle, permitId: string,
     bumpWriteSeq(db);
   });
 }
-
-export const readJournalByCorrRows = (store: EngineStoreHandle, corrId: string): readonly JournalRow[] =>
-  withEngineDb(store, "ro", (db) =>
-    db.all<JournalSqlRow>("SELECT * FROM journal WHERE corr_id = ? ORDER BY seq ASC", [corrId]).map(decodeJournalRow),
-  );

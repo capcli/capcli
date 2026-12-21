@@ -34,7 +34,7 @@ import { parseDateMsAdapter } from "./runtime.adapter";
 import { markIoOutboxResult } from "./sqlite-outbox.wire";
 import { revokePermitRow } from "./sqlite-permits.wire";
 import { deriveStateDirFromDbPathCore } from "./store.core";
-import { readInstanceConfig } from "./store.wire";
+import { readActiveRegistryJson, readInstanceConfig } from "./store.wire";
 import { readCappedStreamAdapter } from "./stream.adapter";
 import { resolveVaultSecrets } from "./vault.wire";
 
@@ -154,6 +154,7 @@ async function executeIoRealCall(
   mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
 ): Promise<{ readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined }> {
   const outboxId = record.row.id;
+  const limits = readActiveRegistryJson(store)?.limits ?? DEFAULT_SYSTEM_LIMITS;
   try {
     const limited = checkRateQuota(store, outboxId, spec, record.minCount, record.monthCount, nowMs);
     if (limited !== null) return { result: limited, mirror: mirror?.lease };
@@ -180,8 +181,8 @@ async function executeIoRealCall(
           body,
           httpsOnly: false,
           egressHosts: binding.egressHosts,
-          maxBytes: DEFAULT_SYSTEM_LIMITS.max_call_egress_bytes,
-          timeoutMs: DEFAULT_SYSTEM_LIMITS.timeout_ms,
+          maxBytes: limits.max_call_egress_bytes,
+          timeoutMs: limits.timeout_ms,
         },
         HTTP_DEPS,
       );
@@ -189,7 +190,7 @@ async function executeIoRealCall(
       const fault = classifyIoTransportFaultCore(
         opSpec.delivery,
         record.row.attempts,
-        DEFAULT_SYSTEM_LIMITS.max_attempts,
+        limits.max_attempts,
         nowMs,
         outboxId,
         err instanceof Error ? err.message : String(err),

@@ -2,7 +2,6 @@ import {
   AWAITING_APPROVAL_STATUS,
   type AttentionSnapshot,
   type EngineStoreHandle,
-  type JournalTurnsFilter,
   type ObservedTransition,
   parseSignalTarget,
 } from "@capcli/protocol";
@@ -35,27 +34,6 @@ export function readCommittedCellJournalRows(store: EngineStoreHandle, cellType:
   const params: SqlParams[] = [cellType];
   pushScopeClause(clauses, params, scopeKey);
   return queryJournalRows(store, clauses, "ORDER BY seq ASC", params);
-}
-
-export function readJournalTurns(store: EngineStoreHandle, filter: JournalTurnsFilter): readonly JournalRow[] {
-  const clauses: string[] = [];
-  const params: SqlParams[] = [];
-  pushScopeClause(clauses, params, filter.scopeKey);
-  const optionalClauses: readonly [string, string | number | undefined][] = [
-    ["cell_type = ?", filter.cellType],
-    ["permit_id = ?", filter.permitId],
-    ["ingest_ts >= ?", filter.sinceTs],
-    ["outcome = ?", filter.outcome],
-    ["json_extract(audit_meta_json, '$.session_id') = ?", filter.sessionId],
-  ];
-  for (const [clause, value] of optionalClauses) {
-    if (value !== undefined) {
-      clauses.push(clause);
-      params.push(value);
-    }
-  }
-  params.push(filter.limit);
-  return queryJournalRows(store, clauses, "ORDER BY ingest_ts DESC, seq DESC LIMIT ?", params);
 }
 
 export function readJournalTurnById(store: EngineStoreHandle, turnId: string, scopeKey: string): JournalRow | null {

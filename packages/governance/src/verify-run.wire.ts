@@ -1,4 +1,4 @@
-import { createBackupSnapshot, nowMs, openEngineStore } from "@capcli/engine";
+import { createBackupSnapshot, nowMs, openEngineStore, validateResourceSimMocks } from "@capcli/engine";
 import type {
   EngineStoreHandle,
   RegistryViewEntry,
@@ -34,7 +34,10 @@ function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Recor
 function runResourcesStage(artifacts: ExtractedBundleArtifacts): VerifyStageResult {
   const start = nowMs();
   try {
-    for (const res of Object.values(artifacts.resources)) validateResourceSpecCore(res);
+    for (const res of Object.values(artifacts.resources)) {
+      validateResourceSpecCore(res);
+      validateResourceSimMocks(res);
+    }
     return { stage: "resources", ok: true, duration_ms: nowMs() - start, diagnostics: [] };
   } catch (err) {
     return {
@@ -81,7 +84,7 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
     const sources = readStagedSourceTextsAdapter(stagingDir, options.sliceCell);
     const astStage = runAstPurityStage(sources, options);
     if (!astStage.ok) {
-      const emptyStaged = buildBundleMetadata(archive, stagingDir, {}, {}, {}, {}, []);
+      const emptyStaged = buildBundleMetadata(archive, stagingDir, sources.systemManifest, {}, {}, {}, {}, []);
       return assembleVerifyReportCore(emptyStaged, [astStage]);
     }
     const artifacts = await loadAndBundleArtifacts(stagingDir, sources, options.sliceCell);
@@ -90,6 +93,7 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
     const staged = buildBundleMetadata(
       archive,
       stagingDir,
+      artifacts.systemManifest,
       artifacts.registryCells,
       provenViews,
       artifacts.resources,

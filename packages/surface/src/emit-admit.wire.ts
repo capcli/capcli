@@ -1,4 +1,4 @@
-import { admitSignal, waitCorrSettled } from "@capcli/engine";
+import { admitSignal, readActiveRegistryJson, waitCorrSettled } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   DEFAULT_SYSTEM_LIMITS,
@@ -76,7 +76,8 @@ export async function admitAndMaybeWait(
     precondition: buildPrecondition(input),
     auditMetaJson: buildAuditMetaJson(opts, ctx, input.note),
   });
-  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, DEFAULT_SYSTEM_LIMITS.timeout_ms) : undefined;
+  const timeoutMs = readActiveRegistryJson(store)?.limits.timeout_ms ?? DEFAULT_SYSTEM_LIMITS.timeout_ms;
+  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;
   return {
     signal_id: emitted.signal_id,
     corr_id: emitted.corr_id,

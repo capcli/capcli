@@ -1,5 +1,5 @@
 import type { JcsObject, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
-import type { CapsResult, InspectCellTurnsResult } from "./projection.types";
+import type { CapsResult } from "./projection.types";
 
 export const CAPS_VIEW_ENTRY: RegistryViewEntry = {
   key_col: "id",
@@ -88,17 +88,4 @@ export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
     in_slice: false,
   }));
   return [...cells, ...resources, ...views, ...applies];
-}
-
-export function toTurnSyncEntitiesCore(turns: InspectCellTurnsResult): readonly JcsObject[] {
-  return turns.turns.map((t) => ({
-    turn_id: t.turn_id,
-    ingest_ts: t.ingest_ts,
-    outcome: t.outcome,
-    error_code: t.error_code ?? "-",
-    target: t.target,
-    cell_type: t.cell_type,
-    permit_id: t.permit_id,
-    scope_key: t.scope_key,
-  }));
 }

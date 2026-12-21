@@ -1,4 +1,5 @@
-export type SqlScalar = string | number | bigint | Uint8Array | null;
+import type { SqlScalar } from "@capcli/protocol";
+
 export type SqlParams = SqlScalar;
 
 export interface DbSession {

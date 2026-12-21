@@ -5,6 +5,7 @@ import {
   type ResourceSpec,
   type SourceArchive,
   type SourceArchiveEntry,
+  type SystemManifest,
   type VaultRef,
   assertSafeRelativePath,
 } from "@capcli/protocol";
@@ -22,6 +23,7 @@ export const runtimeArchiveEntries = (archive: SourceArchive): readonly SourceAr
 
 export const buildManifestSeedJsonCore = (
   archive: SourceArchive,
+  systemManifest: SystemManifest,
   cells: Readonly<Record<string, RegistryCellEntry>>,
   views: Readonly<Record<string, RegistryViewEntry>>,
   resources: Readonly<Record<string, ResourceSpec>>,
@@ -31,6 +33,8 @@ export const buildManifestSeedJsonCore = (
     entries: runtimeArchiveEntries(archive)
       .map((e) => ({ path: assertSafeRelativePath(e.path), sha256: sha256Bytes(e.bytes) }))
       .sort((a, b) => cmpLex(a.path, b.path)),
+    limits: systemManifest.limits,
+    blobs: systemManifest.blobs,
     cells: Object.fromEntries(Object.entries(cells).sort(([a], [b]) => cmpLex(a, b))),
     views: Object.fromEntries(Object.entries(views).sort(([a], [b]) => cmpLex(a, b))),
     resources: Object.fromEntries(Object.entries(resources).sort(([a], [b]) => cmpLex(a, b))),
@@ -41,11 +45,14 @@ export const collectVaultRefsCore = (resources: Readonly<Record<string, Resource
 
 export const emitRegistryJsonCore = (
   bundleSha: string,
+  systemManifest: SystemManifest,
   cells: Readonly<Record<string, RegistryCellEntry>>,
   views: Readonly<Record<string, RegistryViewEntry>>,
   resources: Readonly<Record<string, ResourceSpec>>,
 ): RegistryJson => ({
   bundle_sha256: bundleSha,
+  limits: systemManifest.limits,
+  blobs: systemManifest.blobs,
   cells: Object.fromEntries(Object.entries(cells).sort(([a], [b]) => cmpLex(a, b))),
   views: Object.fromEntries(Object.entries(views).sort(([a], [b]) => cmpLex(a, b))),
   resources: Object.fromEntries(Object.entries(resources).sort(([a], [b]) => cmpLex(a, b))),

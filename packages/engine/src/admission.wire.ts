@@ -18,6 +18,7 @@ import {
   deriveRequiredRightCore,
 } from "./dispatch-admission.core";
 import type { AdmissionContext } from "./driver.types";
+import type { EngineRegistry } from "./engine-registry.types";
 import { evaluateAdmissionFenceCore } from "./fence.core";
 import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
 import { validateSchemaNodeCore } from "./json-schema.core";
@@ -36,7 +37,8 @@ import { resolveVaultSecrets } from "./vault.wire";
 function validateAdmissionChecks(
   input: AdmissionEmitInput,
   adm: AdmissionContext,
-  auditPayloadJson: string,
+  reg: EngineRegistry | null,
+  rawPayloadJson: string,
   preVaultSet: ReadonlySet<string>,
   preVaultLiterals: readonly string[],
 ): void {
@@ -48,7 +50,7 @@ function validateAdmissionChecks(
   if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) {
     throw createCapcliError("E_PERMISSION_DENIED", `missing right for target ${adm.resolvedTarget}`, "caller");
   }
-  const schemaErrors = validateSchemaNodeCore(input.schema, input.payload);
+  const schemaErrors = validateSchemaNodeCore(input.schema, input.payload, (rid, op) => reg?.resources[rid]?.operations[op]?.res);
   if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
   assertAdmissionQueueSpaceCore(adm.queueFull);
   assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
@@ -57,7 +59,7 @@ function validateAdmissionChecks(
     if (adm.vaultRefs.some((r) => !preVaultSet.has(r))) {
       throw createCapcliError("E_CAS_DRIFT", "active bundle vault refs changed during admission; retry", "engine");
     }
-    assertNoVaultLeakCore(auditPayloadJson, preVaultLiterals);
+    assertNoVaultLeakCore(rawPayloadJson, preVaultLiterals);
   }
 }
 
@@ -65,7 +67,7 @@ function admitInTxn(
   db: DbSession,
   env: ReturnType<typeof readInstanceConfig>["env"],
   input: AdmissionEmitInput,
-  auditPayloadJson: string,
+  rawPayloadJson: string,
   cellType: string,
   partitionKey: string,
   preVaultSet: ReadonlySet<string>,
@@ -75,7 +77,7 @@ function admitInTxn(
   const rawAdm = readAdmissionRowsInTxn(db, cellType, partitionKey, input.scopeKey, input.permitId, input.corrId);
   const reg = rawAdm.registryJson !== null ? parseEngineRegistryCore(rawAdm.registryJson) : null;
   const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm);
-  validateAdmissionChecks(input, adm, auditPayloadJson, preVaultSet, preVaultLiterals);
+  validateAdmissionChecks(input, adm, reg, rawPayloadJson, preVaultSet, preVaultLiterals);
   return insertAdmittedSignalInTxn(
     db,
     {
@@ -85,7 +87,7 @@ function admitInTxn(
       scopeKey: input.scopeKey,
       corrId: input.corrId ?? input.signalId,
       resolvedTarget: adm.resolvedTarget,
-      auditPayloadJson,
+      auditPayloadJson: rawPayloadJson,
       idempotencyKey: input.dedupKey ?? deriveTurnUuidCore(input.permitId, input.signalId, 0, sha256HexAdapter),
       priority: input.priority ?? "WORK",
       schemaVer: cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1,
@@ -116,11 +118,12 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
 
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
   const now = nowMsAdapter();
-  const auditPayload = redactSecrets(input.payload, input.schema);
+  const rawPayloadJson = canonicalizeJcs(input.payload);
   try {
-    return admitSignalInner(store, input, canonicalizeJcs(auditPayload), now);
+    return admitSignalInner(store, input, rawPayloadJson, now);
   } catch (err) {
     if (err instanceof CapcliDomainError) {
+      const auditPayloadJson = canonicalizeJcs(redactSecrets(input.payload, input.schema));
       const denied = buildDeniedJournalCore(
         input.target,
         input.scopeKey,
@@ -128,7 +131,7 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
         input.corrId ?? input.signalId,
         input.signalId,
         err.diagnostic.code,
-        canonicalizeJcs(auditPayload),
+        auditPayloadJson,
         input.auditMetaJson ?? null,
         now,
         sha256HexAdapter,

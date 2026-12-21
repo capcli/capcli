@@ -1,59 +1,15 @@
 import type {
   CellMode,
-  CellStateUpgrade,
-  ClockFn,
-  FullCutoverCommitInput,
-  HashFn,
-  HmacFn,
-  IoOutboxStatus,
   JcsObject,
-  LogFn,
-  ObservedTransition,
   RuntimeEnv,
-  SafeRetireMetrics,
   SchemaNode,
-  SignalPayloadUpgrade,
   Taint,
   TransitionPair,
-  UuidFn,
   VaultRef,
   ViewDefinition,
   ViewFenceSpec,
 } from "@capcli/protocol";
-export type {
-  EgressFetchRequest,
-  EngineRegistry,
-  EngineRegistryCell,
-  EngineRegistryMessageSpec,
-  EngineRegistryOp,
-  EngineRegistryResource,
-  EngineRegistrySubscribeSpec,
-  EngineRegistryView,
-  FaultInfo,
-  HttpTransportDeps,
-  HttpTransportResponse,
-  IoSettleStatus,
-  ReadCappedStreamFn,
-  S3AdapterDeps,
-  S3GetObjectResult,
-  S3SigningCreds,
-  WebhookServerDeps,
-} from "./engine-registry.types";
 import type { CellRow, IoOutboxInsert, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types";
-
-export type {
-  CellStateUpgrade,
-  ClockFn,
-  FullCutoverCommitInput,
-  HashFn,
-  HmacFn,
-  IoOutboxStatus,
-  LogFn,
-  ObservedTransition,
-  SafeRetireMetrics,
-  SignalPayloadUpgrade,
-  UuidFn,
-};
 
 export interface BootPragmaSnapshot {
   readonly journalMode: string;
@@ -124,6 +80,7 @@ export interface RawTurnRows {
 }
 
 export interface ClaimedTurnContext {
+  readonly cellType: string;
   readonly cellMode: CellMode;
   readonly partitionKey: string;
   readonly requiredRights: readonly string[];
@@ -176,6 +133,7 @@ export interface TurnCellWritePlan {
 export interface TurnCommitPlan {
   readonly signalId: string;
   readonly terminalStatus: "committed" | "dlq";
+  readonly cancelTargetPrefix: string;
   readonly cellWrite: TurnCellWritePlan | null;
   readonly cancelMatches: readonly { readonly matchKind: "cancel_key" | "corr_id"; readonly matchValue: string }[];
   readonly childSignals: readonly SignalInsert[];
@@ -185,7 +143,7 @@ export interface TurnCommitPlan {
 
 export interface TurnFaultPlan {
   readonly signalId: string;
-  readonly nextSignalStatus: "queued" | "dlq";
+  readonly nextSignalStatus: "queued" | "dlq" | "cancelled_revoked" | "expired";
   readonly nextDeliverAt: number;
   readonly quarantineCell: { readonly cellType: string; readonly scopeKey: string; readonly partitionKey: string } | null;
   readonly revokePermitId: string | null;

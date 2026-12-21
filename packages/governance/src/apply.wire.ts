@@ -22,7 +22,6 @@ import {
   type ApplyOptions,
   type ApplyResult,
   type ChangeClass,
-  DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
   type PendingApplyRow,
   type PendingApplyStatus,
@@ -56,8 +55,9 @@ export function listPendingApplies(store: EngineStoreHandle, status?: PendingApp
   return listPendingAppliesRows(store, status);
 }
 
-async function drainLeasedTurns(store: EngineStoreHandle): Promise<void> {
-  for (let i = 0; i < 5; i += 1) {
+async function drainLeasedTurns(store: EngineStoreHandle, timeoutMs: number): Promise<void> {
+  const maxPolls = Math.max(1, Math.ceil(timeoutMs / 50));
+  for (let i = 0; i < maxPolls; i += 1) {
     if (readLeasedTurnCount(store) === 0) return;
     await sleepMs(50);
   }
@@ -128,26 +128,41 @@ export async function applyBundleCutover(
   bundle: StagedBundleArtifact,
   prevRegistry: RegistryJson | null,
   options: ApplyOptions,
-  limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
+  limits?: SystemLimits,
 ): Promise<ApplyResult> {
   const env = assertEnvMatch(store, options.env);
   assertAgentIntent(options.principal, env, options.intent);
   assertBaseBundleCasCore(prevRegistry?.bundle_sha256 ?? null, options.baseBundleSha);
+  const effectiveLimits = limits ?? prevRegistry?.limits ?? bundle.registry.limits;
   const changeClass = classifyBundleDiffCore(prevRegistry, bundle.registry);
   const affectedCells = countAffectedCells(store, computeChangedCellIdsCore(prevRegistry, bundle.registry));
   const riskCard = buildSemanticRiskCardCore(prevRegistry, bundle.registry, affectedCells);
   const hasAuthOrEgressDelta = riskCard.authority_delta.length > 0 || riskCard.egress_delta.length > 0;
   const gate = evaluateApplyGateMatrixCore(changeClass, env, options.principal, hasAuthOrEgressDelta);
   if (options.stageOnly || (gate === "confirm" && options.approvePendingId === undefined)) {
-    return stagePendingApply(store, bundle, env, options, changeClass, riskCard, limits.max_pending_applies, limits.timeout_ms);
+    return stagePendingApply(
+      store,
+      bundle,
+      env,
+      options,
+      changeClass,
+      riskCard,
+      effectiveLimits.max_pending_applies,
+      effectiveLimits.timeout_ms,
+    );
   }
   if (bundle.vault_refs.length > 0) resolveVaultSecrets(bundle.vault_refs, options.stateDir);
   let snapshotId: string | undefined;
   const lockedAt = nowMs();
   setCutoverLocked(store, true, lockedAt);
   try {
-    await drainLeasedTurns(store);
-    const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(store, bundle.bundle_dir, bundle.registry, limits.timeout_ms);
+    await drainLeasedTurns(store, effectiveLimits.timeout_ms);
+    const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(
+      store,
+      bundle.bundle_dir,
+      bundle.registry,
+      effectiveLimits.timeout_ms,
+    );
     snapshotId = createBackupSnapshot(store, options.snapshotDir).snapshotId;
     commitCutoverFullAtomic(store, {
       bundle: {
@@ -160,6 +175,10 @@ export async function applyBundleCutover(
       cellUpgrades,
       signalUpgrades,
       cellIndexes: Object.fromEntries(Object.entries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
+      cellSchemaVers: Object.fromEntries(
+        Object.entries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver]),
+      ),
+      maxIndexes: bundle.registry.limits.max_indexes,
       ...(options.approvePendingId !== undefined ? { approvePendingId: options.approvePendingId } : {}),
       nowMs: lockedAt,
     });
@@ -180,7 +199,7 @@ export async function resolvePendingApply(
   stateDir: string,
   bundlesDir: string,
   snapshotDir: string,
-  limits: SystemLimits = DEFAULT_SYSTEM_LIMITS,
+  limits?: SystemLimits,
 ): Promise<ApplyResult> {
   if (principal !== "human") throw createCapcliError("E_SCOPE_DENIED", "pending apply resolution requires human principal");
   const existing = listPendingAppliesRows(store, "pending").find((item) => item.id === pendingId);

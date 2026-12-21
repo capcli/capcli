@@ -17,18 +17,12 @@ export type CellConcurrency =
   | { readonly mode: "singleton" }
   | { readonly mode: "partitioned"; readonly partition_by: string };
 
-export type CellLifecycle = { readonly mode: "permanent" } | { readonly mode: "ephemeral"; readonly ttl_ms: number };
-
-export type OnMaxAttempts = "pause" | "dlq";
-
 export type CellStatus = "active" | "paused" | "quarantined" | "retired" | "deleted";
 
 export type TransitionPair = readonly [string, string];
 
 export interface CellLimits {
   readonly turn_budget_ceiling?: number | undefined;
-  readonly wire_bytes_ceiling?: number | undefined;
-  readonly on_max_attempts?: OnMaxAttempts | undefined;
 }
 
 export interface PrefetchBindingSpec {
@@ -56,7 +50,6 @@ export interface CellManifest {
   readonly supersedes?: string | undefined;
   readonly schema_ver: number;
   readonly concurrency: CellConcurrency;
-  readonly lifecycle: CellLifecycle;
   readonly retired: boolean;
   readonly indexes: readonly (string | readonly string[])[];
   readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>> | undefined;

@@ -12,6 +12,7 @@ export {
   enforceHeadlessBudget,
   hasRequestedOutFile,
   resolveStateDir,
+  TRANSPORT_CAPABILITIES,
   buildWireTransportEnvelope,
   decodeTransportResult,
   mapTransportFailure,
@@ -48,7 +49,6 @@ export { handleDaemonControlVerb } from "./daemon-control.wire";
 export { isFatalMirrorFailure } from "./daemon-loop.wire";
 export type { MirrorLock, WebhookEntry } from "./daemon-boot.wire";
 export {
-  TRANSPORT_CAPABILITIES,
   buildTransportDeps,
   createCapcliTransportApp,
   invokeCapcliTransportWithFiles,
@@ -130,7 +130,6 @@ export type {
   DriftEntry,
   FixtureDryRunResult,
   InspectCellResult,
-  InspectCellTurnsResult,
   InspectCorrResult,
   InspectHandleEntry,
   InspectPermitResult,
