@@ -54,6 +54,7 @@ const DOMAIN_HTTP_STATUS: Readonly<Record<string, number>> = {
   E_CONTRACT_VIOLATION: 400,
   E_NEEDS_INPUT: 400,
   E_BANNED_FLAG: 400,
+  E_WAIT_PARKED: 202,
 };
 
 const validateHttpRpcReq = (req: Request, path: string, formatLineError: LineErrorFormatter): Response | null => {

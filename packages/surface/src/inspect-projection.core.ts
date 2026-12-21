@@ -122,6 +122,7 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
       next_command: "capcli permit secret-set <vault_ref> < secret_file",
     },
     E_APPROVAL_REQUIRED: { remedy: "pending apply requires human approval", next_command: "capcli inspect pending_applies" },
+    E_WAIT_PARKED: { remedy: `signal ${row.signal_id} parked; inspect corr before retry`, next_command: `capcli inspect ${row.corr_id}` },
   };
   const hit = row.error_code !== null ? map[row.error_code] : undefined;
   if (hit !== undefined) return hit;
@@ -159,9 +160,7 @@ export function projectInspectCorr(corrId: string, rows: readonly JournalRow[], 
   return { corr_id: corrId, turns: rows.map((r) => projectInspectTurn(r, registry)) };
 }
 
-export function projectInspectPermit(permit: PermitSummary): InspectPermitResult {
-  return { permit };
-}
+export const projectInspectPermit = (permit: PermitSummary): InspectPermitResult => ({ permit });
 
 export function projectInspectResource(spec: ResourceSpec, ambiguous: number): InspectResourceResult {
   return {

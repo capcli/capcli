@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   ALL_DYFFR_FLAGS,
   BANNED_FLAGS,
@@ -29,14 +30,18 @@ import {
   findCliFlagSpec,
   getDiagnosticExitCode,
   isBlockedIpCore,
+  isJcsObject,
   isOutputFormat,
   parseCellRef,
+  parseJcs,
   parseSignalTarget,
   parseTargetPrefix,
   pickOneOf,
+  reqStr,
   resolveCommandSpec,
   stripBearerPrefix,
 } from "../src/index.js";
+import { CAPCLI_VERSION } from "../src/limits.types.js";
 
 describe("protocol immutability and diagnostics", () => {
   test("exports are frozen and reject mutation", () => {
@@ -190,5 +195,12 @@ describe("protocol command specs and coercion", () => {
     expect(isOutputFormat("xml")).toBe(false);
     expect(isOutputFormat(undefined)).toBe(false);
     expect(Object.keys(await import("../src/index.js")).length).toBeGreaterThan(0);
+  });
+
+  test("CAPCLI_VERSION matches the cli package version", () => {
+    const pkg = parseJcs(readFileSync(new URL("../../cli/package.json", import.meta.url), "utf8"));
+    if (!isJcsObject(pkg)) throw new Error("cli package.json must be an object");
+    expect<string>(CAPCLI_VERSION).toBe(reqStr(pkg, "version"));
+    expect(CAPCLI_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 });

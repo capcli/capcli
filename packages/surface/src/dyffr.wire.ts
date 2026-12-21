@@ -88,7 +88,7 @@ export async function invokeCapcliTransportWithFiles(
     const normalized = opts.quiet && picked.syncFrame !== undefined ? { ...picked, syncFrame: { ...picked.syncFrame, text: "" } } : picked;
     const rendered = renderTransportOutput(normalized, opts, input, effectiveTty, deps.remoteMode === true, deps.renderText);
     persistClientOutputs(deps, normalized, opts);
-    return { result: buildTransportOkResultCore(normalized, rendered), clientFiles: normalized.clientFiles };
+    return { result: buildTransportOkResultCore(normalized, rendered, traceId), clientFiles: normalized.clientFiles };
   } catch (error) {
     const info = extractErrorInfoAdapter(error instanceof Error ? error : new Error(String(error)));
     return { result: mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.dyffrError), traceId) };

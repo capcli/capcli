@@ -123,11 +123,17 @@ async function runPermitApproveVerb(
   return {
     verb: "permit",
     stateModified: res.state_modified,
-    data:
-      res.wait_status !== undefined
-        ? { signal_id: res.signal_id, corr_id: res.corr_id, gate_id: gateId, wait_status: res.wait_status }
-        : { signal_id: res.signal_id, corr_id: res.corr_id, gate_id: gateId },
-    nextCommand: "capcli status",
+    data: {
+      signal_id: res.signal_id,
+      corr_id: res.corr_id,
+      gate_id: gateId,
+      deduplicated: res.deduplicated,
+      ...(res.wait_status !== undefined ? { wait_status: res.wait_status } : {}),
+      ...(res.error_code !== undefined ? { error_code: res.error_code } : {}),
+      ...(res.reason !== undefined ? { reason: res.reason } : {}),
+    },
+    ...(res.failure !== undefined ? { failure: res.failure } : {}),
+    nextCommand: res.failure?.nextCommand ?? "capcli status",
   };
 }
 

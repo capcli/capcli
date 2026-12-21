@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
-import { FROZEN_LIMITS, concatBytes, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { CapcliDomainError, FROZEN_LIMITS, concatBytes, createCapcliError, extractErrCode } from "@capcli/protocol";
 import type { LineErrorFormatter, RpcGate, RpcServerHandle, RpcSocketDeps } from "./surface.types";
 
 type WritableSock = { readonly write: (data: Uint8Array) => number; readonly end: () => void; readonly terminate: () => void };
@@ -126,7 +126,10 @@ function enqueueLines(
         try {
           reply = await onLine(line);
         } catch (err) {
-          reply = formatLineError(err instanceof Error ? err.message : String(err));
+          reply =
+            err instanceof CapcliDomainError
+              ? formatLineError(err.diagnostic.remedy, err.diagnostic.code)
+              : formatLineError(err instanceof Error ? err.message : String(err));
         } finally {
           release();
         }

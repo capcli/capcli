@@ -57,7 +57,7 @@ export const fraudRefundFixture = () => ({
     approval_gate: null,
     meta: { last_corr_id: "corr_cap_1", turn_seq: 4 },
   },
-  message: "topic.fraud_flagged" as const,
+  message: "fraud_flagged" as const,
   payload: { order_id: "ord_fraud_1", reason: "chargeback" },
   expectEffects: [
     { kind: "Cancel" as const },

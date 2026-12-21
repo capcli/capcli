@@ -57,6 +57,12 @@ export function nowMsCliAdapter(): number {
   return nowMs();
 }
 
+export function sleepMsAdapter(ms: number): Promise<void> {
+  return new Promise((resolveSleep) => {
+    setTimeout(resolveSleep, Math.max(0, ms));
+  });
+}
+
 export function readEnvVarAdapter(name: string): string | undefined {
   return process.env[name];
 }

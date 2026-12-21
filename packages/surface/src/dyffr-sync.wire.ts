@@ -2,11 +2,13 @@ import { readActiveRegistryJson, readRuntimeMeta, sha256Hex } from "@capcli/engi
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,
+  FROZEN_LIMITS,
   type JcsObject,
   type RegistryJson,
   type RegistryViewEntry,
   TOKEN_CAGE,
   canonicalizeJcs,
+  createCapcliError,
   isJcsObject,
   parseJcs,
 } from "@capcli/protocol";
@@ -100,6 +102,34 @@ async function runEntitySyncCycle(
   };
 }
 
+const RESERVED_PARAM_REMEDIES: Readonly<Record<string, string>> = {
+  cursor: "view param cursor is reserved; paginate with --after",
+  scope_key: "view param scope_key is reserved; scope with --scope-key",
+  cut_key: "view param cut_key is reserved",
+};
+
+function resolveQueryParams(
+  explicitParams: JsonObject,
+  verb: Extract<CapcliTransportVerb, "query" | "inspect">,
+  limitArg: number | undefined,
+): { readonly params: JsonObject; readonly limit: number | undefined } {
+  for (const key of Object.keys(RESERVED_PARAM_REMEDIES)) {
+    if (Object.hasOwn(explicitParams, key)) throw createCapcliError("E_CONTRACT_VIOLATION", RESERVED_PARAM_REMEDIES[key] ?? key, "caller");
+  }
+  const rawLimit = explicitParams["limit"];
+  if (rawLimit === undefined) return { params: explicitParams, limit: limitArg };
+  if (verb !== "query") throw createCapcliError("E_CONTRACT_VIOLATION", "params.limit is only valid for query; use --limit", "caller");
+  if (typeof rawLimit !== "number" || !Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > FROZEN_LIMITS.MAX_VIEW_ROWS)
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `params.limit must be an integer 1..${FROZEN_LIMITS.MAX_VIEW_ROWS}`,
+      "caller",
+      typeof rawLimit === "number" ? rawLimit : undefined,
+      FROZEN_LIMITS.MAX_VIEW_ROWS,
+    );
+  return { params: Object.fromEntries(Object.entries(explicitParams).filter(([key]) => key !== "limit")), limit: rawLimit };
+}
+
 export async function runQueryCycle(
   deps: CapcliTransportDeps,
   input: TransportInvocationInput,
@@ -111,14 +141,15 @@ export async function runQueryCycle(
   effectiveTty: boolean,
   limit?: number,
 ): Promise<VerbResult> {
-  const meta = readRuntimeMeta(deps.store);
-  const registry = readActiveRegistryJson(deps.store);
-  const viewEntry = resolveRegisteredViewEntry(registry, viewId);
   const rawParams = input.args["params"];
   let explicitParams: JsonObject = {};
   if (typeof rawParams === "string") explicitParams = assertJcsObjectCore(parseJcs(rawParams));
   else if (isJcsObject(rawParams)) explicitParams = rawParams;
-  const params: JsonObject = { ...explicitParams, ...inspectParams };
+  const resolved = resolveQueryParams(explicitParams, verb, limit);
+  const meta = readRuntimeMeta(deps.store);
+  const registry = readActiveRegistryJson(deps.store);
+  const viewEntry = resolveRegisteredViewEntry(registry, viewId);
+  const params: JsonObject = { ...resolved.params, ...inspectParams };
   return runEntitySyncCycle(deps, input, {
     verb,
     viewId,
@@ -141,7 +172,7 @@ export async function runQueryCycle(
         viewEntry,
         input.sync.after,
         meta.active_bundle_sha,
-        limit,
+        resolved.limit,
       );
       return {
         items: snap.items,

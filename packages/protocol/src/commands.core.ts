@@ -123,6 +123,9 @@ export function buildHelpTextCore(verb?: CapcliVerb): string {
     "Verbs:",
     ...verbLines,
     "",
+    '  --version  print capcli version (with --format json: {"version": ...})',
+    "  --wait     emit/permit settle wait: settled exit 0; dead-lettered/rejected typed nonzero; parked/timeout exit 6 (E_WAIT_PARKED)",
+    "",
     `Run "capcli <verb> --help" for verb-specific flags.`,
     "",
   ].join("\n");

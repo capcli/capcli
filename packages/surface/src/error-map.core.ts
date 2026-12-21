@@ -5,6 +5,8 @@ import {
   type ExitCode,
   type JcsObject,
   type JcsValue,
+  type WaitOutcome,
+  findDiagnosticCode,
   getDiagnosticExitCode,
 } from "@capcli/protocol";
 import type { DyffrErrorDetails, FramePayload, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
@@ -130,7 +132,7 @@ function mapOtherFailure(message: string, traceId: string): TransportInvocationR
 function mapCapcliFailure(failure: CapcliFailure, traceId: string): TransportInvocationResult {
   const nextCmd = failure.diagnostic.next_command;
   const isInspectNext = nextCmd !== undefined && (nextCmd.startsWith("capcli inspect ") || nextCmd.startsWith("inspect "));
-  const hint = isInspectNext ? `${nextCmd} for full trace` : failure.diagnostic.remedy;
+  const hint = isInspectNext ? `${failure.diagnostic.remedy} (${nextCmd} for full trace)` : failure.diagnostic.remedy;
   const details: DyffrErrorDetails = {
     ...(failure.diagnostic.ceiling !== undefined ? { expected: String(failure.diagnostic.ceiling) } : {}),
     ...(failure.diagnostic.measured !== undefined ? { actual: String(failure.diagnostic.measured) } : {}),
@@ -151,7 +153,20 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
   return mapCapcliFailure(failure, traceId);
 }
 
-export function buildTransportOkResultCore(result: VerbResult, renderedText: string): TransportInvocationResult {
+export function buildTransportOkResultCore(result: VerbResult, renderedText: string, traceId?: string): TransportInvocationResult {
+  if (result.failure !== undefined) {
+    const failure = result.failure;
+    const error = buildErr(failure.code, failure.remedy, traceId ?? "", failure.retryable ?? RETRYABLE_DIAGNOSTICS.includes(failure.code));
+    const errLine = formatErrLine(failure.code, failure.remedy, undefined, failure.nextCommand);
+    const text = renderedText.length > 0 ? `${renderedText}\n${errLine}` : errLine;
+    return {
+      outcome: EXIT_OUTCOME_MAP[failure.exitCode]?.(failure.code) ?? "ERROR",
+      exitCode: failure.exitCode,
+      error,
+      frame: { kind: "snapshot", token: null, text, json: JSON.stringify({ ...result.data, ...error }) },
+      renderEntities: result.entities,
+    };
+  }
   const frame: FramePayload =
     result.syncFrame !== undefined
       ? result.syncFrame
@@ -161,6 +176,44 @@ export function buildTransportOkResultCore(result: VerbResult, renderedText: str
     exitCode: EXIT_CODES.OK,
     frame,
     renderEntities: result.entities,
+  };
+}
+
+export interface WaitFailureProjection {
+  readonly failure?: VerbResult["failure"];
+  readonly error_code?: string | undefined;
+  readonly reason?: string | undefined;
+}
+
+function mapTerminalWaitFailure(outcome: WaitOutcome, signalId: string, corrId: string): WaitFailureProjection {
+  const first = outcome.failures[0];
+  const failedSignalId = first?.signal_id ?? signalId;
+  const code = first?.error_code !== undefined ? (findDiagnosticCode(first.error_code) ?? "E_CONTRACT_VIOLATION") : "E_CONTRACT_VIOLATION";
+  const extra = outcome.failures.length > 1 ? `; ${outcome.failures.length} failed signals` : "";
+  const remedy = `${first?.reason ?? `signal ${outcome.status} during emit --wait`} (signal ${failedSignalId})${extra}`;
+  const nextCommand =
+    outcome.status === "dead_lettered" ? `capcli emit --replay-dlq ${failedSignalId} --dry-run` : `capcli inspect ${corrId}`;
+  return {
+    error_code: code,
+    ...(first?.reason !== undefined ? { reason: first.reason } : {}),
+    failure: { code, exitCode: getDiagnosticExitCode(code), remedy, nextCommand },
+  };
+}
+
+export function mapWaitFailureCore(outcome: WaitOutcome, signalId: string, corrId: string): WaitFailureProjection {
+  if (outcome.status === "settled") return {};
+  if (outcome.status === "dead_lettered" || outcome.status === "rejected") return mapTerminalWaitFailure(outcome, signalId, corrId);
+  const nextDeliver = outcome.next_deliver_at !== undefined ? `; next_deliver_at=${outcome.next_deliver_at}` : "";
+  const remedy = `emit --wait ${outcome.status}; signal ${signalId} not settled${nextDeliver}; inspect corr before retry`;
+  return {
+    error_code: "E_WAIT_PARKED",
+    failure: {
+      code: "E_WAIT_PARKED",
+      exitCode: EXIT_CODES.PARKED,
+      remedy,
+      nextCommand: `capcli inspect ${corrId}`,
+      retryable: false,
+    },
   };
 }
 

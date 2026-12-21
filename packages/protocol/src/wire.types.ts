@@ -49,7 +49,8 @@ export type DiagnosticCode =
   | "E_NEEDS_INPUT"
   | "E_CAS_DRIFT"
   | "E_ENV_MISMATCH"
-  | "E_APPROVAL_REQUIRED";
+  | "E_APPROVAL_REQUIRED"
+  | "E_WAIT_PARKED";
 
 export type Culprit = "engine" | "cell" | "caller";
 

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  CapcliDomainError,
   SYSTEM_MANIFEST_VERSION,
   TRANSPORT_HEADERS,
   buildHelpText,
@@ -10,12 +11,28 @@ import {
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
-import type { InspectTurnResult, VerbResult } from "@capcli/surface";
-import { extractCapcliShellArgsCore, parseMcpHttpAddrCore, rejectBannedFlagsCore } from "../src/flags.core.js";
+import { type InspectTurnResult, type VerbResult, normalizeTurnsLimitCore } from "@capcli/surface";
+import {
+  extractCapcliShellArgsCore,
+  parseMcpHttpAddrCore,
+  rejectBannedFlagsCore,
+  scanOutputFormatCore,
+  wantsVersionCore,
+} from "../src/flags.core.js";
 import { formatControlResultCore, formatInspectTurnCore, formatSurfaceResultCore } from "../src/format.core.js";
 import { renderScaffoldFromCorrCore, renderWorkspaceManifestCore, renderWorktreeTsconfigCore } from "../src/scaffold.core.js";
 
 const noWidth = (): number => 1;
+
+const diagnosticOf = <T>(fn: () => T): CapcliDomainError["diagnostic"] => {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof CapcliDomainError) return err.diagnostic;
+    throw err;
+  }
+  throw new Error("expected throw");
+};
 
 describe("scaffold emits the flattened worktree layout", () => {
   test("tsconfig paths point at flattened sdk/protocol/contracts files", () => {
@@ -161,5 +178,68 @@ describe("help text comes from protocol buildHelpText", () => {
     const fmtShell = extractCapcliShellArgsCore(["status", "--format", "json"]);
     expect(fmtShell.headers[TRANSPORT_HEADERS.EXPLICIT_FORMAT]).toBe("1");
     expect(fmtShell.wireArgs["format"]).toBe("json");
+  });
+  test("general help mentions --version and --wait exit semantics", () => {
+    const help = buildHelpText();
+    expect(help).toContain("--version");
+    expect(help).toContain("settled exit 0");
+    expect(help).toContain("dead-lettered/rejected typed nonzero");
+    expect(help).toContain("parked/timeout exit 6 (E_WAIT_PARKED)");
+  });
+});
+
+describe("shell misuse classification and required args", () => {
+  test("unknown verb is E_CONTRACT_VIOLATION listing valid verbs", () => {
+    const diag = diagnosticOf(() => extractCapcliShellArgsCore(["bogus"]));
+    expect(diag.code).toBe("E_CONTRACT_VIOLATION");
+    expect(diag.remedy).toContain("unknown verb bogus");
+    expect(diag.remedy).toContain("query");
+    expect(diag.remedy).toContain("emit");
+    expect(diag.next_command).toBe("capcli --help");
+  });
+  test("unknown flags are E_CONTRACT_VIOLATION; banned and view-sync misuse stay E_BANNED_FLAG", () => {
+    expect(diagnosticOf(() => extractCapcliShellArgsCore(["status", "--bogus"])).code).toBe("E_CONTRACT_VIOLATION");
+    expect(diagnosticOf(() => extractCapcliShellArgsCore(["status", "-x"])).code).toBe("E_CONTRACT_VIOLATION");
+    expect(diagnosticOf(() => extractCapcliShellArgsCore(["query", "ledger", "--if-state", "tok"])).code).toBe("E_CONTRACT_VIOLATION");
+    expect(diagnosticOf(() => rejectBannedFlagsCore(["status", "--force"])).code).toBe("E_BANNED_FLAG");
+    expect(diagnosticOf(() => extractCapcliShellArgsCore(["emit", "cell.msg", "--since", "v:1"])).code).toBe("E_BANNED_FLAG");
+  });
+  test("missing required positionals are E_NEEDS_INPUT with user-facing usage", () => {
+    const cases: readonly (readonly [readonly string[], string])[] = [
+      [["query"], "capcli query <view> [params-json]"],
+      [["inspect"], "capcli inspect <target>"],
+      [["permit"], "capcli permit <subcommand>"],
+      [["data"], "capcli data <subcommand>"],
+      [["emit"], "capcli emit <target> [payload-json]"],
+    ];
+    for (const [argv, usage] of cases) {
+      const diag = diagnosticOf(() => extractCapcliShellArgsCore(argv));
+      expect(diag.code).toBe("E_NEEDS_INPUT");
+      expect(diag.remedy).toContain(usage);
+    }
+  });
+  test("emit target alternatives satisfy the emit usage check", () => {
+    expect(extractCapcliShellArgsCore(["emit", "cell.msg"]).verb).toBe("emit");
+    expect(extractCapcliShellArgsCore(["emit", "--target", "cell.msg"]).wireArgs["target"]).toBe("cell.msg");
+    expect(extractCapcliShellArgsCore(["emit", "--fixture", "seed"]).wireArgs["fixture"]).toBe("seed");
+    expect(extractCapcliShellArgsCore(["emit", "--replay-dlq", "sig-1"]).wireArgs["replay_dlq"]).toBe("sig-1");
+  });
+  test("format scan and version scan run before shell parse", () => {
+    expect(scanOutputFormatCore(["status", "--format", "json"])).toBe("json");
+    expect(scanOutputFormatCore(["status", "--format=json"])).toBe("json");
+    expect(scanOutputFormatCore(["status", "--format", "json", "--format=compact"])).toBe("compact");
+    expect(scanOutputFormatCore(["status", "--format", "xml"])).toBeUndefined();
+    expect(scanOutputFormatCore(["emit", "cell.msg", "--", "--format", "json"])).toBeUndefined();
+    expect(wantsVersionCore(["--version"])).toBe(true);
+    expect(wantsVersionCore(["-V"])).toBe(true);
+    expect(wantsVersionCore(["status", "--version"])).toBe(true);
+    expect(wantsVersionCore(["emit", "cell.msg", "--", "--version"])).toBe(false);
+    expect(wantsVersionCore(["status"])).toBe(false);
+  });
+  test("inspect turns limit rejects above the view row cap instead of clamping", () => {
+    expect(normalizeTurnsLimitCore(undefined)).toBe(20);
+    expect(normalizeTurnsLimitCore(200)).toBe(200);
+    expect(diagnosticOf(() => normalizeTurnsLimitCore(201)).code).toBe("E_CONTRACT_VIOLATION");
+    expect(diagnosticOf(() => normalizeTurnsLimitCore(0)).code).toBe("E_CONTRACT_VIOLATION");
   });
 });

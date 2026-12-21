@@ -92,6 +92,11 @@ export default scenario("escrow_lifecycle_full")
     await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st === null);
 
+    t.emit("escrow_order:ord_low.fraud_flagged", { order_id: "ord_low", reason: "chargeback" });
+    await t.drain();
+    t.assertCell("escrow_order", "ord_low", (st) => st?.status === "disputed");
+    t.assertCell("ledger", "ord_low", (st) => st?.status === "refunded" && st.amount_cents === 0);
+
     const acmeQueue = t.query("escrow_queue", { limit: 10 });
     t.assert(acmeQueue.items.length >= 4, "expected tenant_acme orders");
     t.asScope("tenant_other", (other) => {

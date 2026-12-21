@@ -4,6 +4,8 @@ const frozen = <const T extends object>(value: T): Readonly<T> => Object.freeze(
 
 export const DAY_MS = 86_400_000 as const;
 
+export const CAPCLI_VERSION = "1.0.0" as const;
+
 export const FROZEN_LIMITS: Readonly<{
   DB_SCHEMA_VERSION: 1;
   MAX_UPCAST_EGRESS_BYTES: number;

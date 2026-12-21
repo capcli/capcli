@@ -1,5 +1,14 @@
 import { detectStoreIsolation } from "@capcli/engine";
-import { EXIT_CODES, type ExitCode, TRANSPORT_HEADERS, buildHelpText, createCapcliError, resolveCommandSpec } from "@capcli/protocol";
+import {
+  CAPCLI_VERSION,
+  EXIT_CODES,
+  type ExitCode,
+  type OutputFormat,
+  TRANSPORT_HEADERS,
+  buildHelpText,
+  createCapcliError,
+  resolveCommandSpec,
+} from "@capcli/protocol";
 import {
   type SurfaceContext,
   type VerbResult,
@@ -19,7 +28,7 @@ import {
 } from "@capcli/surface";
 import { encodeUtf8 } from "@dyffr/contracts";
 import type { ExtractedShellArgs } from "./cli.types";
-import { extractCapcliShellArgsCore, rejectBannedFlagsCore } from "./flags.core";
+import { extractCapcliShellArgsCore, rejectBannedFlagsCore, scanOutputFormatCore, wantsVersionCore } from "./flags.core";
 import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
 import { dispatchVerb, runUpCommand } from "./lifecycle.wire";
 import { runCapcliMcpServer, runMcpVerb, withLocalTransportApp } from "./mcp-channel.wire";
@@ -150,6 +159,11 @@ const wantsHelp = (argv: readonly string[]): boolean => {
   return (end === -1 ? argv : argv.slice(0, end)).some((t) => t === "--help" || t === "-h");
 };
 
+function emitVersion(argv: readonly string[]): ExitCode {
+  writeStdoutFrameAdapter(scanOutputFormatCore(argv) === "json" ? JSON.stringify({ version: CAPCLI_VERSION }) : `capcli ${CAPCLI_VERSION}`);
+  return EXIT_CODES.OK;
+}
+
 function emitHelpForVerb(argv: readonly string[]): ExitCode {
   const verbArg = argv[0];
   const verbSpec =
@@ -175,8 +189,12 @@ const resolveCliHeaders = (
   };
 };
 
-function handleCliFailure(error: Error | null): ExitCode {
+function handleCliFailure(error: Error | null, format: OutputFormat | undefined): ExitCode {
   const mapped = mapSurfaceFailure(error, newTraceId());
+  if (format === "json" && mapped.frame !== undefined) {
+    writeStdoutFrameAdapter(mapped.frame.json);
+    return mapped.exitCode;
+  }
   if (mapped.frame !== undefined && mapped.frame.text.length > 0) writeStdoutFrameAdapter(mapped.frame.text);
   if (mapped.error !== undefined) writeStderrPayloadAdapter(mapped.error);
   return mapped.exitCode;
@@ -185,6 +203,7 @@ function handleCliFailure(error: Error | null): ExitCode {
 export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
   try {
     if (wantsHelp(argv)) return emitHelpForVerb(argv);
+    if (wantsVersionCore(argv)) return emitVersion(argv);
     rejectBannedFlagsCore(argv);
     const shell = extractCapcliShellArgsCore(argv);
     const env = readEnvMap();
@@ -194,7 +213,7 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     const effectiveTty = resolveEffectiveTty(ctx.isTty, "human", env);
     return await dispatchCliCommand(shell, ctx, resolveCliHeaders(shell, effectiveTty, env), effectiveTty, explicitPermit, rootKeyPermit);
   } catch (error) {
-    return handleCliFailure(error instanceof Error ? error : null);
+    return handleCliFailure(error instanceof Error ? error : null, scanOutputFormatCore(argv));
   }
 }
 

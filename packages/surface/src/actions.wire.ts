@@ -41,6 +41,9 @@ function resolveEmitTarget(
   confirm: boolean,
 ): { readonly schema: SchemaNode; readonly requireClean: boolean } {
   const parsed = parseSignalTarget(target);
+  if (parsed.kind === "topic") {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `topic targets are internal fan-out; emit a cell message instead: ${target}`);
+  }
   if (parsed.kind === "io") {
     if (env === "prod" && !confirm) throw createCapcliError("E_NEEDS_INPUT", "prod io probe requires --confirm");
     const opSpec = registry?.resources[parsed.resourceId]?.operations[parsed.op];
@@ -171,11 +174,17 @@ async function runLiveEmit(
   return {
     verb: "emit",
     stateModified: res.state_modified,
-    data:
-      res.wait_status !== undefined
-        ? { signal_id: res.signal_id, corr_id: res.corr_id, state_modified: res.state_modified, wait_status: res.wait_status }
-        : { signal_id: res.signal_id, corr_id: res.corr_id, state_modified: res.state_modified },
-    nextCommand: "capcli status --caps",
+    data: {
+      signal_id: res.signal_id,
+      corr_id: res.corr_id,
+      state_modified: res.state_modified,
+      deduplicated: res.deduplicated,
+      ...(res.wait_status !== undefined ? { wait_status: res.wait_status } : {}),
+      ...(res.error_code !== undefined ? { error_code: res.error_code } : {}),
+      ...(res.reason !== undefined ? { reason: res.reason } : {}),
+    },
+    ...(res.failure !== undefined ? { failure: res.failure } : {}),
+    nextCommand: res.failure?.nextCommand ?? "capcli status --caps",
   };
 }
 

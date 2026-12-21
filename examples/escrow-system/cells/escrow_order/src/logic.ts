@@ -104,13 +104,13 @@ export function failedEscrowState(state: EscrowOrderState): EscrowOrderState {
 export interface TerminalEffectCtx {
   readonly partitionKey: string;
   fail(reason: string): Effect;
-  cancelSelfCorr(corrId: string): Effect;
+  cancelSelfCorr(corrId?: string): Effect;
   mutate(next: EscrowOrderState): Effect;
   send(target: "ledger.release", payload: { order_id: string }): Effect;
   send(target: "topic.escrow_event", payload: { account_id: string; kind: string }): Effect;
-  io(resourceId: "stripe", op: "cancel_intent", request: { id: string }, replyTo: "escrow_order.stripe_intent_cancelled"): Effect;
-  io(resourceId: "stripe", op: "refund", request: { payment_intent: string }, replyTo: "escrow_order.stripe_refunded"): Effect;
-  self<TMsg extends "stripe_intent_cancelled" | "stripe_refunded">(msg: TMsg): `escrow_order.${TMsg}`;
+  io(resourceId: "stripe", op: "cancel_intent", request: { id: string }, replyTo: "escrow_order.stripe_terminal_reply"): Effect;
+  io(resourceId: "stripe", op: "refund", request: { payment_intent: string }, replyTo: "escrow_order.stripe_terminal_reply"): Effect;
+  self<TMsg extends "stripe_terminal_reply">(msg: TMsg): `escrow_order.${TMsg}`;
 }
 
 export type CaptureCommitCtx = TerminalEffectCtx & {
@@ -127,8 +127,8 @@ export function failAndReleaseEffects(ctx: TerminalEffectCtx, state: EscrowOrder
   const stripeEff =
     pspId.length > 0
       ? state.status === "webhook_received"
-        ? ctx.io("stripe", "refund", { payment_intent: pspId }, ctx.self("stripe_refunded"))
-        : ctx.io("stripe", "cancel_intent", { id: pspId }, ctx.self("stripe_intent_cancelled"))
+        ? ctx.io("stripe", "refund", { payment_intent: pspId }, ctx.self("stripe_terminal_reply"))
+        : ctx.io("stripe", "cancel_intent", { id: pspId }, ctx.self("stripe_terminal_reply"))
       : null;
   const base: Effect[] = [
     ctx.cancelSelfCorr(state.meta.last_corr_id),
@@ -146,8 +146,8 @@ export function fraudFlaggedEffects(ctx: FraudEffectCtx, state: EscrowOrderState
   const pspId = state.escrow.psp_intent_id;
   const stripeEff = pspId
     ? isSettled
-      ? ctx.io("stripe", "refund", { payment_intent: pspId }, ctx.self("stripe_refunded"))
-      : ctx.io("stripe", "cancel_intent", { id: pspId }, ctx.self("stripe_intent_cancelled"))
+      ? ctx.io("stripe", "refund", { payment_intent: pspId }, ctx.self("stripe_terminal_reply"))
+      : ctx.io("stripe", "cancel_intent", { id: pspId }, ctx.self("stripe_terminal_reply"))
     : null;
   const ledgerEff = isSettled
     ? ctx.send("ledger.refund", { order_id: ctx.partitionKey })
@@ -168,6 +168,7 @@ export function captureCommitEffects(
 ): readonly Effect[] {
   return [
     ctx.cancelSelfCorr(state.meta.last_corr_id),
+    ctx.cancelSelfCorr(),
     ctx.mutate(withCapturedSplits(state, escrow, ctx.ts)),
     ctx.send("ledger.commit", { order_id: ctx.partitionKey, settled_cents: escrow.gross_cents }),
     ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind }),

@@ -47,6 +47,15 @@ export interface VerbResult {
   readonly entities?: readonly JcsObject[] | undefined;
   readonly syncFrame?: FramePayload | undefined;
   readonly clientFiles?: Readonly<Record<string, string>> | undefined;
+  readonly failure?:
+    | {
+        readonly code: DiagnosticCode;
+        readonly exitCode: ExitCode;
+        readonly remedy: string;
+        readonly nextCommand?: string | undefined;
+        readonly retryable?: boolean | undefined;
+      }
+    | undefined;
   readonly nextCommand: string;
 }
 

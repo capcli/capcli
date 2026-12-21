@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -32,6 +32,9 @@ const wrapFsErr = (err: Error | null, path: string): Error => {
   const c = err !== null ? extractErrCode(err) : undefined;
   if (c === "ENOSPC") return createCapcliError("E_DISK_MARGIN", `no space: ${path}`, "engine");
   if (c === "ELOOP") return createCapcliError("E_CONTRACT_VIOLATION", `symlink forbidden: ${path}`, "caller");
+  if (c === "ENOENT" || c === "ENOTDIR")
+    return createCapcliError("E_CONTRACT_VIOLATION", `file not found: ${path}; check the path exists`, "caller");
+  if (c === "EISDIR") return createCapcliError("E_CONTRACT_VIOLATION", `not a file: ${path}; pass a regular file path`, "caller");
   return createCapcliError("E_IO_UPSTREAM", `fs error on ${path}: ${errMessage(err, path)}`, "engine");
 };
 
@@ -45,7 +48,11 @@ export function fileExistsAdapter(filePath: string): boolean {
 }
 
 export function readPayloadFileSafeAdapter(rawPath: string, worktreeDir: string): string {
-  return utf8.decode(readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES));
+  try {
+    return utf8.decode(readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES));
+  } catch (err) {
+    throw wrapFsErr(err instanceof Error ? err : null, rawPath);
+  }
 }
 
 export function writeBundleFilesAdapter(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {
@@ -72,7 +79,13 @@ export function writeTextFileAdapter(filePath: string, content: string): void {
 }
 
 export function readFileBytesAdapter(filePath: string): Uint8Array {
-  return readFileBytes(filePath, FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES);
+  try {
+    if (lstatSync(filePath).isDirectory())
+      throw createCapcliError("E_CONTRACT_VIOLATION", `not a file: ${filePath}; pass a regular file path`, "caller");
+    return readFileBytes(filePath, FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES);
+  } catch (err) {
+    throw wrapFsErr(err instanceof Error ? err : null, filePath);
+  }
 }
 
 const toFsPath = (raw: string): string => (raw.startsWith("file:") ? fileURLToPath(raw) : raw);
@@ -167,7 +180,11 @@ export function materializeWorktreeSdk(worktreeDir: string, contractsDts: string
 }
 
 export function readWorktreeBlobSafeAdapter(rawPath: string, worktreeDir: string): Uint8Array {
-  return readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES);
+  try {
+    return readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES);
+  } catch (err) {
+    throw wrapFsErr(err instanceof Error ? err : null, rawPath);
+  }
 }
 
 export function resolveCanonicalPathAdapter(filePath: string): string {

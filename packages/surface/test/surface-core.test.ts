@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import { CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
 import { isFatalMirrorFailure } from "../src/daemon-loop.wire.js";
-import { classifyErrorInstanceCore, mapTransportFailureCore, mapViewSigCodeCore } from "../src/error-map.core.js";
+import {
+  buildTransportOkResultCore,
+  classifyErrorInstanceCore,
+  mapTransportFailureCore,
+  mapViewSigCodeCore,
+  mapWaitFailureCore,
+} from "../src/error-map.core.js";
 import { pickJsonFieldCore } from "../src/jcs-payload.core.js";
 import { checkSkillDriftCore, renderSkillMdCore } from "../src/skill.core.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
@@ -149,5 +155,135 @@ describe("skill.md and CLI flags stay aligned", () => {
     expect(isFatalMirrorFailure({ kind: "capcli", diagnostic: timeoutErr.diagnostic, exitCode: timeoutErr.exitCode })).toBe(false);
     const fencedErr = createCapcliError("E_MIRROR_FENCED", "fenced", "engine");
     expect(isFatalMirrorFailure({ kind: "capcli", diagnostic: fencedErr.diagnostic, exitCode: fencedErr.exitCode })).toBe(true);
+  });
+});
+
+describe("wait failure mapping", () => {
+  const dlqFailure = { signal_id: "sig_1", target: "cell:part.msg", signal_status: "dlq", attempts: 3 };
+  test("settled maps to no failure", () => {
+    expect(mapWaitFailureCore({ status: "settled", failures: [] }, "sig_1", "corr_1")).toEqual({});
+  });
+  test("dead_lettered without valid code exits 1 as E_CONTRACT_VIOLATION with reason and replay hint", () => {
+    const res = mapWaitFailureCore(
+      { status: "dead_lettered", failures: [{ ...dlqFailure, error_code: "E_NOT_REAL", reason: "domain invalid" }] },
+      "sig_1",
+      "corr_1",
+    );
+    expect(res.error_code).toBe("E_CONTRACT_VIOLATION");
+    expect(res.reason).toBe("domain invalid");
+    expect(res.failure?.code).toBe("E_CONTRACT_VIOLATION");
+    expect(res.failure?.exitCode).toBe(EXIT_CODES.ERROR);
+    expect(res.failure?.remedy).toContain("domain invalid");
+    expect(res.failure?.remedy).toContain("sig_1");
+    expect(res.failure?.nextCommand).toBe("capcli emit --replay-dlq sig_1 --dry-run");
+  });
+  test("dead_lettered with stale-fence code exits 4", () => {
+    const res = mapWaitFailureCore(
+      { status: "dead_lettered", failures: [{ ...dlqFailure, error_code: "E_STALE_FENCE" }] },
+      "sig_1",
+      "corr_1",
+    );
+    expect(res.failure?.code).toBe("E_STALE_FENCE");
+    expect(res.failure?.exitCode).toBe(EXIT_CODES.CONFLICT);
+  });
+  test("rejected points at inspect corr", () => {
+    const res = mapWaitFailureCore({ status: "rejected", failures: [{ ...dlqFailure, signal_status: "cancelled" }] }, "sig_1", "corr_1");
+    expect(res.failure?.exitCode).toBe(EXIT_CODES.ERROR);
+    expect(res.failure?.nextCommand).toBe("capcli inspect corr_1");
+  });
+  test("parked and timeout exit 6 as E_WAIT_PARKED, not retryable", () => {
+    const parked = mapWaitFailureCore({ status: "parked_backoff", failures: [], next_deliver_at: 12345 }, "sig_1", "corr_1");
+    expect(parked.error_code).toBe("E_WAIT_PARKED");
+    expect(parked.failure?.code).toBe("E_WAIT_PARKED");
+    expect(parked.failure?.exitCode).toBe(EXIT_CODES.PARKED);
+    expect(parked.failure?.retryable).toBe(false);
+    expect(parked.failure?.remedy).toContain("parked_backoff");
+    expect(parked.failure?.remedy).toContain("next_deliver_at=12345");
+    expect(parked.failure?.nextCommand).toBe("capcli inspect corr_1");
+    const timedOut = mapWaitFailureCore({ status: "timeout", failures: [] }, "sig_1", "corr_1");
+    expect(timedOut.failure?.exitCode).toBe(EXIT_CODES.PARKED);
+    expect(timedOut.failure?.remedy).toContain("timeout");
+  });
+});
+
+describe("buildTransportOkResultCore failure results", () => {
+  const data = { signal_id: "sig_1", corr_id: "corr_1", state_modified: true, deduplicated: false, wait_status: "dead_lettered" };
+  test("failure exits nonzero with error payload and data json intact", () => {
+    const res = buildTransportOkResultCore(
+      {
+        verb: "emit",
+        stateModified: true,
+        data,
+        failure: {
+          code: "E_CONTRACT_VIOLATION",
+          exitCode: EXIT_CODES.ERROR,
+          remedy: "domain invalid",
+          nextCommand: "capcli inspect corr_1",
+        },
+        nextCommand: "capcli inspect corr_1",
+      },
+      "emit sig_1",
+      "trace-9",
+    );
+    expect(res.outcome).toBe("ERROR");
+    expect(res.exitCode).toBe(EXIT_CODES.ERROR);
+    expect(res.error?.code).toBe("E_CONTRACT_VIOLATION");
+    expect(res.error?.hint).toBe("domain invalid");
+    expect(res.error?.trace_id).toBe("trace-9");
+    expect(res.frame?.text).toContain("emit sig_1");
+    expect(res.frame?.text).toContain("err=E_CONTRACT_VIOLATION");
+    expect(JSON.parse(res.frame?.json ?? "{}")).toEqual({
+      ...data,
+      code: "E_CONTRACT_VIOLATION",
+      retryable: false,
+      trace_id: "trace-9",
+      hint: "domain invalid",
+    });
+  });
+  test("conflict and parked exits map outcomes; sync frame dropped on failure", () => {
+    const conflict = buildTransportOkResultCore(
+      {
+        verb: "emit",
+        stateModified: true,
+        data,
+        syncFrame: { kind: "delta", token: "tok_2", text: "delta", json: "{}" },
+        failure: { code: "E_STALE_FENCE", exitCode: EXIT_CODES.CONFLICT, remedy: "fence drifted" },
+        nextCommand: "capcli status --caps",
+      },
+      "",
+      "trace-10",
+    );
+    expect(conflict.outcome).toBe("CONFLICT");
+    expect(conflict.exitCode).toBe(EXIT_CODES.CONFLICT);
+    expect(conflict.error?.retryable).toBe(true);
+    expect(conflict.frame?.kind).toBe("snapshot");
+    expect(conflict.frame?.token).toBeNull();
+    expect(JSON.parse(conflict.frame?.json ?? "{}")).toEqual({
+      ...data,
+      code: "E_STALE_FENCE",
+      retryable: true,
+      trace_id: "trace-10",
+      hint: "fence drifted",
+    });
+    const parked = buildTransportOkResultCore(
+      {
+        verb: "emit",
+        stateModified: true,
+        data: { ...data, wait_status: "parked_gate" },
+        failure: { code: "E_WAIT_PARKED", exitCode: EXIT_CODES.PARKED, remedy: "parked", retryable: false },
+        nextCommand: "capcli inspect corr_1",
+      },
+      "",
+      "trace-11",
+    );
+    expect(parked.outcome).toBe("ERROR");
+    expect(parked.exitCode).toBe(EXIT_CODES.PARKED);
+    expect(parked.error?.retryable).toBe(false);
+  });
+  test("no failure stays OK exit 0", () => {
+    const res = buildTransportOkResultCore({ verb: "emit", stateModified: true, data, nextCommand: "capcli status --caps" }, "ok", "t");
+    expect(res.outcome).toBe("OK");
+    expect(res.exitCode).toBe(EXIT_CODES.OK);
+    expect(res.error).toBeUndefined();
   });
 });

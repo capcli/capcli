@@ -19,7 +19,14 @@ export type { WebhookServerHandle } from "./engine.types.js";
 export { ARCHIVE_MODES, AUTH_TYPES, CELL_STATUSES, CHANGE_CLASSES, DELIVERY_MODES, EFFECT_KINDS, HTTP_METHODS } from "./enums.types.js";
 export { IO_OUTBOX_STATUSES, JOURNAL_OUTCOMES, OUTPUT_FORMATS, PENDING_APPLY_STATUSES, PRINCIPALS, RUNTIME_ENVS } from "./enums.types.js";
 export { SIGNAL_STATUSES, SIM_MODES, TAINT_VALUES, TOPOLOGY_MODES, TRANSPORT_HEADERS, WEBHOOK_SCHEMES } from "./enums.types.js";
-export { ARCHIVE_LIMITS, AWAITING_APPROVAL_STATUS, DAY_MS, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS } from "./limits.types.js";
+export {
+  ARCHIVE_LIMITS,
+  AWAITING_APPROVAL_STATUS,
+  CAPCLI_VERSION,
+  DAY_MS,
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+} from "./limits.types.js";
 export { FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION, TOKEN_CAGE } from "./limits.types.js";
 export { CRLF_RE, ENTITY_ID_RE, FIELD_PATH_RE, SHA256_HEX_RE, SNAPSHOT_ID_RE } from "./patterns.types.js";
 export { assertBundleSha64, assertEntityId, assertFieldPath, assertSafeRelativePath, assertSha256Hex } from "./protocol-core.wire.js";
@@ -51,7 +58,7 @@ export type { InferSchema, SchemaDef, SchemaLiteral, SchemaMeta, SchemaNode, Sch
 export type { CapcliRootConfig, ChangeClass, EndpointBinding, InstanceConfig, IsolationLevel } from "./system.types.js";
 export type { JournalArchiveMode, OutputFormat, RegistryCellEntry, RegistryFixtureEntry, RegistryJson } from "./system.types.js";
 export type { RegistryRefEdge, RegistryViewColumn, RegistryViewEntry, RiskCard, RuntimeEnv, SimMode } from "./system.types.js";
-export type { SystemBlobConfig, SystemLimits, SystemManifest, TopologyMode, WaitStatus } from "./system.types.js";
+export type { SystemBlobConfig, SystemLimits, SystemManifest, TopologyMode, WaitFailure, WaitOutcome, WaitStatus } from "./system.types.js";
 export type { ClockFn, Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, Effect, ExitCode, HashFn, HmacFn } from "./wire.types.js";
 export type { JcsObject, JcsPrimitive, JcsValue, JournalOutcome, LogFn, LookupResult, ParsedSignalTarget } from "./wire.types.js";
 export type { PreconditionDecodeOpts, Principal, SignalPrecondition, SignalPriority, SignalRecord, SignalStatus } from "./wire.types.js";

@@ -3,7 +3,7 @@ import {
   type EngineStoreHandle,
   JOURNAL_OUTCOMES,
   type SchemaNode,
-  type WaitStatus,
+  type WaitOutcome,
   canonicalizeJcs,
   createCapcliError,
   deriveTurnUuidCore,
@@ -20,8 +20,7 @@ import { decodeSignalRow } from "./sqlite-row.core";
 import type { CorrIdSqlRow, DbSession, SignalSqlRow } from "./sqlite-row.types";
 import { insertJournalInTxn } from "./sqlite-signals-write.wire";
 import type { JournalInsert } from "./store.types";
-
-const TERMINAL_SIGNAL_STATUSES: readonly string[] = Object.freeze(["committed", "cancelled", "cancelled_revoked", "dlq", "expired"]);
+import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core";
 
 const reclaimSchemaOf = (
   registry: ReturnType<typeof parseEngineRegistryCore> | null,
@@ -134,28 +133,30 @@ export const cancelSignalDb = (store: EngineStoreHandle, cancelKey: string, scop
       ]).changes,
   );
 
-export async function readWaitSignalStatus(
+export async function readWaitOutcome(
   store: EngineStoreHandle,
   corrId: string,
   scopeKey: string,
   timeoutMs: number,
   clockFn: () => number,
-): Promise<WaitStatus> {
+): Promise<WaitOutcome> {
   const deadline = clockFn() + timeoutMs;
   for (;;) {
     const now = clockFn();
-    const rows = withEngineDbAdapter(store, "ro", (db) =>
-      db.all<{ status: string; deliver_at: number }>(
-        "SELECT status, deliver_at FROM signals WHERE corr_id = ? AND (? = '*' OR scope_key = ?)",
+    const snapshot = withEngineDbAdapter(store, "ro", (db) => ({
+      rows: db.all<WaitSignalRow>(
+        "SELECT s.id, s.target, s.status, s.attempts, s.deliver_at, j.error_code, j.effects_json, j.logs_json FROM signals s LEFT JOIN journal j ON s.status IN ('dlq', 'expired', 'cancelled_revoked') AND j.seq = (SELECT MAX(j2.seq) FROM journal j2 WHERE j2.signal_id = s.id) WHERE s.corr_id = ? AND (? = '*' OR s.scope_key = ?)",
         [corrId, scopeKey, scopeKey],
       ),
-    );
-    if (rows.length === 0) return "settled";
-    if (rows.some((r) => r.status === "ambiguous")) return "parked_gate";
-    if (rows.every((r) => TERMINAL_SIGNAL_STATUSES.includes(r.status))) return "settled";
-    if (!rows.some((r) => r.status === "leased") && rows.filter((r) => r.status === "queued").every((r) => r.deliver_at > now + 250))
-      return "parked_backoff";
-    if (now >= deadline) return "timeout";
+      ioStatuses: db
+        .all<{ status: string }>(
+          "SELECT status FROM io_outbox WHERE signal_id IN (SELECT id FROM signals WHERE corr_id = ? AND (? = '*' OR scope_key = ?))",
+          [corrId, scopeKey, scopeKey],
+        )
+        .map((r) => r.status),
+    }));
+    const outcome = classifyWaitOutcomeCore(snapshot.rows, snapshot.ioStatuses, now, deadline);
+    if (outcome !== null) return outcome;
     await sleepMsAdapter(25);
   }
 }

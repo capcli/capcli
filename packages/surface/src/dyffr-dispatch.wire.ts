@@ -159,7 +159,7 @@ async function runControlVerb(
   const effectiveParsed = preFlight === undefined ? parsed : { ...parsed, options: { ...parsed.options, scopeKey: preFlight.scopeKey } };
   const effectiveCtx = preFlight?.viewFence !== undefined ? { ...ctx, viewFence: preFlight.viewFence } : ctx;
   const result = await dispatchControlVerb(deps.store, effectiveCtx, effectiveParsed, remoteArchive);
-  if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined) {
+  if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined && result.failure === undefined) {
     return runPostEmitOutcome(deps, effectiveInput, parsed, auth, effectiveTty, preFlight, result);
   }
   return { kind: "ok", result, opts: parsed.options, effectiveTty };

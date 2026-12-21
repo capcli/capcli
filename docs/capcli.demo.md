@@ -1346,12 +1346,12 @@ capcli inspect escrow_order --for perm_human_01
 ### Step B — Start Daemon, Orient, Explore & Scaffold (`up`, `status`, `emit`, `query`, `init scaffold`)
 
 ```bash
-# 4. Start dispatcher, Io driver, webhook HTTP edge, /metrics, and RPC listeners
+# 4. Start dispatcher, Io driver, webhook HTTP edge (POST /webhooks/<resource_id>; 202 accepted, 401 bad signature/stale timestamp, 404 other routes), /metrics, and RPC listeners
 capcli up --env sim --webhook-addr 127.0.0.1:8080 --rpc-addr 127.0.0.1:8443
 
 # 4b. Verify env pin guard -> exit 1
 capcli status --env prod --format json
-# -> exit 1, stderr.code: "E_ENV_MISMATCH"
+# -> exit 1, stdout: {"code":"E_ENV_MISMATCH",...}, stderr empty (--format json)
 
 # 5. Agent exports endpoint + permit and runs budget-exempt orientation (L1 <=200 tokens, L2 <=150 tokens)
 export CAPCLI_ENDPOINT="https://127.0.0.1:8443"
@@ -1489,7 +1489,9 @@ capcli emit escrow_order:ord_900.checkout_submitted '{
   "gross_cents":150000,
   "merchants":[{"merchant_id":"m_1","bps":10000}],
   "invoice_pdf_blob":"@blob:./invoice_900.pdf"
-}' --dedup-key ck_ord_900_v1 --corr corr_ord_900 --wait
+}' --dedup-key ck_ord_900_v1 --corr corr_ord_900 --wait --format json
+# -> exit 6, stdout: {"code":"E_WAIT_PARKED","data":{"deduplicated":false,"wait_status":"parked_backoff",...}}
+#    (approval gate + future saga timer; stderr empty under --format json)
 
 # 10b. Duplicate dedup-key replay returns idempotent no-op exit 0, state_modified: false
 capcli emit escrow_order:ord_900.checkout_submitted '{
@@ -1501,7 +1503,7 @@ capcli emit escrow_order:ord_900.checkout_submitted '{
   "merchants":[{"merchant_id":"m_1","bps":10000}],
   "invoice_pdf_blob":"@blob:./invoice_900.pdf"
 }' --dedup-key ck_ord_900_v1 --format json
-# -> exit 0, state_modified: false
+# -> exit 0, state_modified: false, deduplicated: true
 
 # 11. Inspect causal trace (TTY human vs piped @dyffr compact) + built-in views
 capcli inspect corr_ord_900 --scope-key tenant_acme
@@ -1522,10 +1524,10 @@ capcli inspect escrow_order --turns --within 1h --outcome denied --limit 5
 
 # 12. Banned flag -> exit 1; missing approve:escrow.high_value -> exit 1 (5 repeats -> E_THRASH_COOLDOWN)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --force --format json
-# -> exit 1, stderr.code: "E_BANNED_FLAG"
+# -> exit 1, stdout: {"code":"E_BANNED_FLAG",...}, stderr empty (--format json)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --format json
-# -> exit 1, stderr: {"code":"E_PERMISSION_DENIED","trace_id":"trace_88c2",
-#                     "hint":"inspect trace_88c2 for full trace"}
+# -> exit 1, stdout: {"code":"E_PERMISSION_DENIED","trace_id":"trace_88c2",
+#                     "hint":"inspect trace_88c2 for full trace"}, stderr empty
 capcli inspect escrow_order --turns --within 1h --outcome denied --limit 5
 # 1733417890123  trace_88c2  denied  E_PERMISSION_DENIED  steward_approved  perm_agt_81f2
 # > next: inspect trace_88c2
@@ -1541,13 +1543,14 @@ capcli inspect trace_88c2
 
 # 13. Steward approves via one-action command & prints receipt (epoch 3 -> 5)
 (unset CAPCLI_PERMIT && capcli permit approve 7d3c2b1a --note "verified wire" --scope-key tenant_acme --wait)
+# -> exit 0, wait_status: settled (capture + ledger commit settle inside the correlation)
 capcli status --receipt
 
 # 14. Stale cell-epoch retry -> exit 4 (E_STALE_FENCE); stale view fence -> @dyffr divergence delta + exit 4
 QUEUE_TOK=$(capcli query escrow_queue '{"limit":10}' --scope-key tenant_acme | head -n1 | cut -c2-)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' \
   --expected-epoch 3 --scope-key tenant_acme --format json
-# -> exit 4, stderr.code: "E_STALE_FENCE"
+# -> exit 4, stdout: {"code":"E_STALE_FENCE",...}, stderr empty (--format json)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' \
   --if-state "$QUEUE_TOK" --scope-key tenant_acme | cat
 # -> @k7m2p9x1/n9d1q4z2:e5~g7bd,cord_900
@@ -1571,7 +1574,7 @@ capcli emit escrow_order:ord_999.checkout_submitted '{
   "merchants":[{"merchant_id":"m_1","bps":10000}],
   "invoice_pdf_blob":null
 }' --if-state k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1 --format json
-# -> exit 4, stderr.code: "E_HIDDEN_TARGET"
+# -> exit 4, stdout: {"code":"E_HIDDEN_TARGET",...}, stderr empty (--format json)
 
 capcli query buyer_risk_profile '{"account_id":"*"}' \
   --since k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1 --fields blocked,tier --budget 60 | cat

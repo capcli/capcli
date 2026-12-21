@@ -109,7 +109,15 @@ export function parseWithinDurationMsCore(raw: string): number {
 export function normalizeTurnsLimitCore(raw: number | undefined): number {
   if (raw === undefined) return FROZEN_LIMITS.DEFAULT_INSPECT_TURNS_LIMIT;
   if (!Number.isInteger(raw) || raw <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", "--limit must be a positive integer");
-  return Math.min(raw, FROZEN_LIMITS.MAX_VIEW_ROWS);
+  if (raw > FROZEN_LIMITS.MAX_VIEW_ROWS)
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `--limit must be <= ${FROZEN_LIMITS.MAX_VIEW_ROWS}`,
+      "caller",
+      raw,
+      FROZEN_LIMITS.MAX_VIEW_ROWS,
+    );
+  return raw;
 }
 
 const NON_TURN_INSPECT_KINDS: readonly InspectTargetResolution["kind"][] = [

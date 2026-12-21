@@ -6,11 +6,13 @@ import {
   type JcsValue,
   type SchemaNode,
   type ViewFenceSpec,
+  type WaitStatus,
   canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
+import { mapWaitFailureCore } from "./error-map.core";
 import { newTraceIdAdapter } from "./runtime.adapter";
-import type { SurfaceContext, VerbCommandOptions } from "./surface.types";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 
 export interface EmitAdmitInput {
   readonly target: string;
@@ -32,7 +34,11 @@ export interface EmitAdmitResult {
   readonly signal_id: string;
   readonly corr_id: string;
   readonly state_modified: boolean;
-  readonly wait_status?: string | undefined;
+  readonly deduplicated: boolean;
+  readonly wait_status?: WaitStatus | undefined;
+  readonly error_code?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly failure?: VerbResult["failure"];
 }
 
 const buildAuditMetaJson = (opts: VerbCommandOptions, ctx: SurfaceContext, note?: string): string | undefined => {
@@ -77,11 +83,14 @@ export async function admitAndMaybeWait(
     auditMetaJson: buildAuditMetaJson(opts, ctx, input.note),
   });
   const timeoutMs = readActiveRegistryJson(store)?.limits.timeout_ms ?? DEFAULT_SYSTEM_LIMITS.timeout_ms;
-  const waitStatus = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;
+  const outcome = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;
+  const projection = outcome !== undefined ? mapWaitFailureCore(outcome, emitted.signal_id, emitted.corr_id) : {};
   return {
     signal_id: emitted.signal_id,
     corr_id: emitted.corr_id,
     state_modified: emitted.state_modified,
-    ...(waitStatus !== undefined ? { wait_status: waitStatus } : {}),
+    deduplicated: emitted.deduplicated,
+    ...(outcome !== undefined ? { wait_status: outcome.status } : {}),
+    ...projection,
   };
 }

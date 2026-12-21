@@ -2,8 +2,17 @@ import { existsSync, realpathSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { writeFileAtomic } from "@capcli/engine";
 import { type ExitCode, type JcsObject, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/protocol";
-import { type ServeCliOptions, serveCli, writePrimaryFrame, writeStderrError } from "@dyffr/cli";
-import type { JsonObject, TransportApp, TransportErrorPayload } from "@dyffr/contracts";
+import { mapSurfaceFailure, newTraceId } from "@capcli/surface";
+import {
+  type ServeCliOptions,
+  parseCliArgs,
+  renderHumanTable,
+  resolveProgressFd,
+  writePrimaryFrame,
+  writeProgressHeartbeat,
+  writeStderrError,
+} from "@dyffr/cli";
+import type { JsonObject, TransportApp, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
 import {
   type McpHttpOptions,
   type McpHttpServerHandle,
@@ -49,16 +58,69 @@ export function stringWidthAdapter(text: string): number {
   return Bun.stringWidth(text);
 }
 
-export function writeStdoutFrameAdapter(text: string): void {
-  writePrimaryFrame(text);
+export const writeStdoutFrameAdapter = (text: string): void => writePrimaryFrame(text);
+
+export const writeStderrPayloadAdapter = (payload: TransportErrorPayload): void => writeStderrError(payload);
+
+const wantsJsonFormat = (argv: readonly string[]): boolean => {
+  const end = argv.indexOf("--");
+  const scanned = end === -1 ? argv : argv.slice(0, end);
+  return scanned.reduce((json, token, idx) => {
+    if (token === "--format") return scanned[idx + 1] === "json";
+    if (token.startsWith("--format=")) return token === "--format=json";
+    return json;
+  }, false);
+};
+
+function selectPrimaryOutput(
+  format: string | undefined,
+  result: TransportInvocationResult,
+  fields: readonly string[] | undefined,
+): string | undefined {
+  const frame = result.frame;
+  if (frame === undefined) return undefined;
+  if (format === "json") return frame.json;
+  if (format === "human" && frame.kind === "snapshot" && result.renderEntities !== undefined) {
+    const table = renderHumanTable(result.renderEntities, fields);
+    const lines = frame.text.split("\n");
+    const boundary = lines[lines.length - 1];
+    return boundary?.startsWith("... ") ? `${table}\n${boundary}` : table;
+  }
+  return frame.text;
 }
 
-export function writeStderrPayloadAdapter(payload: TransportErrorPayload): void {
-  writeStderrError(payload);
+function printTransportResult(result: TransportInvocationResult, format: string | undefined, fields?: readonly string[]): void {
+  const out = selectPrimaryOutput(format, result, fields);
+  if (out !== undefined) writePrimaryFrame(out);
+  if (result.error === undefined) return;
+  if (format === "json") {
+    if (result.frame === undefined) writePrimaryFrame(JSON.stringify(result.error));
+    return;
+  }
+  writeStderrError(result.error);
 }
 
-export function serveDyffrCliAdapter(app: TransportApp, opts: ServeCliOptions): Promise<ExitCode> {
-  return serveCli(app, opts);
+export async function serveDyffrCliAdapter(app: TransportApp, opts: ServeCliOptions): Promise<ExitCode> {
+  const argv = opts.argv ?? process.argv.slice(2);
+  const isTty = opts.isTty ?? Boolean(process.stdout.isTTY);
+  try {
+    const { command, args, sync } = parseCliArgs(app, argv, isTty);
+    const progressFd = resolveProgressFd(sync.progressFd) ?? undefined;
+    const traceParent = opts.traceParent ?? process.env["TRACEPARENT"];
+    const traceId = newTraceId();
+    if (traceParent !== undefined && traceParent.length > 0 && sync.format !== "json")
+      process.stderr.write(`${JSON.stringify({ traceparent: traceParent, trace_id: traceId, command: command.name })}\n`);
+    const result = await app.invoke(
+      { command: command.name, args, sync, traceId, authHeader: opts.authHeader, headers: opts.headers },
+      (event) => writeProgressHeartbeat(event, { progressFd, traceParent }),
+    );
+    printTransportResult(result, sync.format, sync.fields);
+    return result.exitCode;
+  } catch (error) {
+    const mapped = mapSurfaceFailure(error instanceof Error ? error : null, newTraceId());
+    printTransportResult(mapped, wantsJsonFormat(argv) ? "json" : undefined);
+    return mapped.exitCode;
+  }
 }
 
 const mcpErrorLine = (id: string | number | null, code: number, message: string): string =>

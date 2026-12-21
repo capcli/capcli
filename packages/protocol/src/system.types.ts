@@ -24,7 +24,22 @@ export type ChangeClass = "additive_test" | "additive_surface" | "tightening" | 
 
 export type IsolationLevel = "host-confined" | "cooperative";
 
-export type WaitStatus = "settled" | "parked_gate" | "parked_backoff" | "timeout";
+export type WaitStatus = "settled" | "parked_gate" | "parked_backoff" | "timeout" | "dead_lettered" | "rejected";
+
+export interface WaitFailure {
+  readonly signal_id: string;
+  readonly target: string;
+  readonly signal_status: string;
+  readonly attempts: number;
+  readonly error_code?: string | undefined;
+  readonly reason?: string | undefined;
+}
+
+export interface WaitOutcome {
+  readonly status: WaitStatus;
+  readonly failures: readonly WaitFailure[];
+  readonly next_deliver_at?: number | undefined;
+}
 
 export interface SystemLimits {
   readonly timeout_ms: number;

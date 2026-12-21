@@ -11,7 +11,7 @@ import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr
 import { startDaemonLoop } from "./daemon-loop.wire";
 import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntime, syncMirrorOnCommit } from "./daemon-runtime.wire";
 import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire";
-import { nowMsCliAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
+import { nowMsCliAdapter, sleepMsAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
 import { resolveWorkspaceMirror } from "./runtime.wire";
 import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types";
 
@@ -105,7 +105,7 @@ export async function runUpDaemon(
   const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
   const activeMirror = () =>
     mirrorUri !== undefined && mirrorState.lease !== undefined ? { config: { uri: mirrorUri }, lease: mirrorState.lease } : undefined;
-  const startHooks = (entries: readonly WebhookEntry[]) => startWebhookServer(activeStore, opts.webhookAddr, entries);
+  const startHooks = (entries: readonly WebhookEntry[], addr: string = opts.webhookAddr) => startWebhookServer(activeStore, addr, entries);
   try {
     rpc =
       opts.rpcAddr !== undefined && /^https?:\/\//.test(opts.rpcAddr)
@@ -115,8 +115,18 @@ export async function runUpDaemon(
     webhookRef.current = await startHooks(webhooks);
     const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
       const prev = webhookRef.current;
-      webhookRef.current = await startHooks(entries);
+      const addr = prev?.addr ?? opts.webhookAddr;
       await prev?.stop();
+      webhookRef.current = undefined;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          webhookRef.current = await startHooks(entries, addr);
+          return;
+        } catch (err) {
+          if (attempt >= 20) throw err;
+          await sleepMsAdapter(50);
+        }
+      }
     };
     if (opts.recovery !== true) {
       await runFirstDaemonTicks(activeStore, bundlesDir, activeBundleSha, resources, activeMirror, mirrorState);

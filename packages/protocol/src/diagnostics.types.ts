@@ -83,6 +83,7 @@ export const DIAGNOSTIC_CODES: readonly DiagnosticCode[] = Object.freeze([
   "E_CAS_DRIFT",
   "E_ENV_MISMATCH",
   "E_APPROVAL_REQUIRED",
+  "E_WAIT_PARKED",
 ]);
 
 const DIAGNOSTIC_DOMAIN_RANGES: readonly (readonly [number, DiagnosticDomain])[] = [
@@ -92,7 +93,7 @@ const DIAGNOSTIC_DOMAIN_RANGES: readonly (readonly [number, DiagnosticDomain])[]
   [31, "worker"],
   [36, "io"],
   [38, "surface"],
-  [41, "apply"],
+  [42, "apply"],
 ];
 
 const DIAGNOSTIC_EXIT_OVERRIDES: Readonly<Partial<Record<DiagnosticCode, ExitCode>>> = {
@@ -106,6 +107,7 @@ const DIAGNOSTIC_EXIT_OVERRIDES: Readonly<Partial<Record<DiagnosticCode, ExitCod
   E_IO_AMBIGUOUS: EXIT_CODES.PARKED,
   E_NEEDS_INPUT: EXIT_CODES.PARKED,
   E_APPROVAL_REQUIRED: EXIT_CODES.PARKED,
+  E_WAIT_PARKED: EXIT_CODES.PARKED,
 };
 
 const domainForIndex = (index: number): DiagnosticDomain => DIAGNOSTIC_DOMAIN_RANGES.find(([end]) => index < end)?.[1] ?? "apply";

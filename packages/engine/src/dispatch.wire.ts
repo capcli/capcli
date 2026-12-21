@@ -7,14 +7,14 @@ import {
   type MirrorLease,
   type SchemaNode,
   type SystemLimits,
-  type WaitStatus,
+  type WaitOutcome,
   parseSignalTarget,
 } from "@capcli/protocol";
 import { assertAllSettledCore, extractFaultInfoCore } from "./dispatch-admission.core";
 import { claimDispatchBatch, finalizeTurnExecution, prepareTurnExecution, recordTurnFailure } from "./dispatch-exec.wire";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
 import { nowMsAdapter } from "./runtime.adapter";
-import { cancelSignalDb, readWaitSignalStatus, reclaimExpiredLeasesDb, replayDlqSignalDb } from "./sqlite-signals-lease.wire";
+import { cancelSignalDb, readWaitOutcome, reclaimExpiredLeasesDb, replayDlqSignalDb } from "./sqlite-signals-lease.wire";
 import type { SignalRow } from "./store.types";
 import { readActiveRegistryJson, readInstanceConfig } from "./store.wire";
 import { cellWorkerPath, runColdCellWorker } from "./worker.wire";
@@ -104,8 +104,8 @@ export async function runDispatchTick(
 
 export const reclaimExpiredLeases = (store: EngineStoreHandle, nowMs?: number): number =>
   reclaimExpiredLeasesDb(store, nowMs ?? nowMsAdapter(), "E_LEASE_RECLAIMED");
-export const waitCorrSettled = (store: EngineStoreHandle, corrId: string, scopeKey: string, timeoutMs: number): Promise<WaitStatus> =>
-  readWaitSignalStatus(store, corrId, scopeKey, timeoutMs, nowMsAdapter);
+export const waitCorrSettled = (store: EngineStoreHandle, corrId: string, scopeKey: string, timeoutMs: number): Promise<WaitOutcome> =>
+  readWaitOutcome(store, corrId, scopeKey, timeoutMs, nowMsAdapter);
 export const replayDlqSignal = (store: EngineStoreHandle, signalId: string, dryRun: boolean): AdmissionEmitResult =>
   replayDlqSignalDb(store, signalId, dryRun, nowMsAdapter());
 export const cancelSignal = (store: EngineStoreHandle, cancelKey: string, scopeKey: string): number =>

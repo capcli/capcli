@@ -24,6 +24,8 @@ import {
   encodeBase64BytesSurface,
   encodeTransportArchive,
   hasRequestedOutFile,
+  mapSurfaceFailure,
+  newTraceId,
   readEnvMap,
   readFileBytesSurface,
   readWorktreeBlobSafe,
@@ -174,14 +176,18 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
     capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommands(),
     invoke: async (input: TransportInvocationInput): Promise<TransportInvocationResult> => {
-      const reqToken = stripBearerPrefix(input.authHeader) ?? permitToken;
-      if (input.command === "data" && input.args["sub"] === "blob-put" && typeof input.args["arg"] === "string") {
-        return handleRemoteBlobPut(endpoint, reqToken, workspaceDir, input, input.args["arg"]);
+      try {
+        const reqToken = stripBearerPrefix(input.authHeader) ?? permitToken;
+        if (input.command === "data" && input.args["sub"] === "blob-put" && typeof input.args["arg"] === "string") {
+          return await handleRemoteBlobPut(endpoint, reqToken, workspaceDir, input, input.args["arg"]);
+        }
+        const line = await buildTransportRpcLine(endpoint, reqToken, workspaceDir, input);
+        const { result: res, clientFiles } = decodeTransportResult(await invokeRpcSocketAdapter(endpoint, line));
+        if (res.outcome === "OK") await handleRemoteOkResult(endpoint, reqToken, workspaceDir, input, res, clientFiles);
+        return res;
+      } catch (error) {
+        return mapSurfaceFailure(error instanceof Error ? error : null, input.traceId || newTraceId());
       }
-      const line = await buildTransportRpcLine(endpoint, reqToken, workspaceDir, input);
-      const { result: res, clientFiles } = decodeTransportResult(await invokeRpcSocketAdapter(endpoint, line));
-      if (res.outcome === "OK") await handleRemoteOkResult(endpoint, reqToken, workspaceDir, input, res, clientFiles);
-      return res;
     },
   };
 }
