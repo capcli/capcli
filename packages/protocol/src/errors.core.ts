@@ -138,6 +138,7 @@ export function createDiagnostic(
   ceiling?: number,
   nextCommand?: string,
   span?: SourceSpan,
+  opId?: string,
 ): Diagnostic {
   return Object.freeze({
     code,
@@ -148,6 +149,7 @@ export function createDiagnostic(
     ...(measured !== undefined ? { measured } : {}),
     ...(ceiling !== undefined ? { ceiling } : {}),
     ...(nextCommand !== undefined ? { next_command: nextCommand } : {}),
+    ...(opId !== undefined ? { op_id: opId } : {}),
   });
 }
 
@@ -159,12 +161,13 @@ export function createCapcliError(
   ceiling?: number,
   nextCommand?: string,
   span?: SourceSpan,
+  opId?: string,
 ): CapcliDomainError {
   const [, exitCode] = DIAGNOSTIC_META[code];
   return new CapcliDomainError(
     "CapcliDomainError",
     exitCode,
-    createDiagnostic(code, remedy, culprit, measured, ceiling, nextCommand, span),
+    createDiagnostic(code, remedy, culprit, measured, ceiling, nextCommand, span, opId),
   );
 }
 

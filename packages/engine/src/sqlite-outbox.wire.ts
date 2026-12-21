@@ -141,7 +141,7 @@ export function markIoOutboxResult(store: EngineStoreHandle, outboxId: string, r
         outboxId,
       ],
     );
-    if (result.status !== "retry" && raw.reply_to.length > 0) {
+    if (result.status !== "retry" && result.status !== "ambiguous" && raw.reply_to.length > 0) {
       enqueueReplyInTxn(
         db,
         outboxId,
@@ -174,7 +174,7 @@ export function reconcileAmbiguousIoRow(
       input.ioId,
     ]);
     if (raw.reply_to.length > 0)
-      enqueueReplyInTxn(db, input.ioId, raw.scope_key, raw.reply_to, raw.signal_id, normalizedReply, "reconcile", nowMs);
+      enqueueReplyInTxn(db, input.ioId, raw.scope_key, raw.reply_to, raw.signal_id, normalizedReply, "reconcile", nowMs, "OPS");
     bumpWriteSeq(db);
     return true;
   });
@@ -182,17 +182,20 @@ export function reconcileAmbiguousIoRow(
 
 export function claimPendingScenarioOutbox(store: EngineStoreHandle, holdKeys: ReadonlySet<string>, nowMs: number): readonly IoOutboxRow[] {
   return inImmediateTxn(store, (db) => {
+    const candidates = db
+      .all<IoOutboxSqlRow>("SELECT * FROM io_outbox WHERE status = 'pending' AND deliver_at <= ? ORDER BY deliver_at ASC, id ASC", [nowMs])
+      .map(decodeIoOutboxRow);
     const claimed: IoOutboxRow[] = [];
-    for (const id of [...holdKeys].sort()) {
+    for (const row of candidates) {
+      if (holdKeys.has(`${row.resource_id}.${row.op}`)) continue;
       if (
         db.run("UPDATE io_outbox SET status = 'in_flight', attempts = attempts + 1, leased_until = ? WHERE id = ? AND status = 'pending'", [
           nowMs + IO_LEASE_MS,
-          id,
+          row.id,
         ]).changes !== 1
       )
         continue;
-      const raw = db.get<IoOutboxSqlRow>("SELECT * FROM io_outbox WHERE id = ? LIMIT 1", [id]);
-      if (raw !== null) claimed.push(decodeIoOutboxRow(raw));
+      claimed.push({ ...row, status: "in_flight", attempts: row.attempts + 1, leased_until: nowMs + IO_LEASE_MS });
     }
     if (claimed.length > 0) bumpWriteSeq(db);
     return claimed;

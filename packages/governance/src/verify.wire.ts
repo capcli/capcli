@@ -18,7 +18,7 @@ import { checkGoldenDiffCore } from "./diff.core";
 import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-checks.core";
 import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
-import { readDirectoryTsFilesAdapter } from "./staging.adapter";
+import { collectTypecheckSupportFiles, readDirectoryTsFilesAdapter } from "./staging.adapter";
 import { readTsLibFilesAdapter, resolveTsLibDirAdapter } from "./ts-lib-cache.adapter";
 import { runTypecheckFilesCore } from "./ts-typecheck.core";
 import { collectPendingUpcasts } from "./upcast.wire";
@@ -31,6 +31,7 @@ export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOpt
     ...enforceLibCeilingsCore(sources.libFileLocs),
     ...Object.values(sources.libSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText, options.sliceCell)),
     ...Object.values(sources.cellSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText, options.sliceCell)),
+    ...sources.cellSupportSources.flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText, options.sliceCell)),
     ...Object.values(sources.resourceSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText)),
     ...Object.values(sources.scenarioSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText)),
   ];
@@ -39,12 +40,14 @@ export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOpt
 
 export function runCompileStage(
   stagingDir: string,
+  sources: StagedSourceTexts,
   artifacts: ExtractedBundleArtifacts,
   options: VerifyOptions,
 ): { readonly stage: VerifyStageResult; readonly inferredRights: Readonly<Record<string, readonly string[]>> } {
   const start = nowMs();
   const results = Object.entries(artifacts.cellModules).map(([cellId, cellEntry]) => {
-    const complexities = computeModuleComplexitiesCore(cellEntry.sourceText);
+    const supportTexts = sources.cellSupportSources.filter((s) => s.cellId === cellId).map((s) => s.sourceText);
+    const complexities = [cellEntry.sourceText, ...supportTexts].flatMap(computeModuleComplexitiesCore);
     const ceilingDiags = enforceVerifyCeilingsCore(
       cellEntry.module.manifest,
       cellEntry.module.fixtures,
@@ -54,7 +57,7 @@ export function runCompileStage(
     );
     return [cellId, { diagnostics: ceilingDiags, inferredRights: inferCellRightsCore(cellEntry.sourceText) }] as const;
   });
-  const stagedFiles = readDirectoryTsFilesAdapter(stagingDir);
+  const stagedFiles = { ...readDirectoryTsFilesAdapter(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
   const effectiveLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : resolveTsLibDirAdapter();
   const diagnostics = [
     ...runTypecheckFilesCore(stagedFiles, readTsLibFilesAdapter(effectiveLib)),
@@ -165,18 +168,22 @@ export async function runSnapshotAndTailStages(
   bundleDir: string,
   staged: StagedBundleArtifact,
   artifacts: ExtractedBundleArtifacts,
+  sliceCell?: string,
 ): Promise<readonly VerifyStageResult[]> {
   const snapStart = nowMs();
   const { bundle: prevBundle } = readActiveBundle(store);
   const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
-  const snapDiags = [
-    ...checkSafeRetireCore(
-      prevRegistry,
-      staged.registry,
-      readSafeRetireMetricsAdapter(snapStore),
-      countLiveCellsByType(snapStore, Object.keys(staged.registry.cells)),
-    ),
-  ];
+  const snapDiags =
+    sliceCell !== undefined
+      ? []
+      : [
+          ...checkSafeRetireCore(
+            prevRegistry,
+            staged.registry,
+            readSafeRetireMetricsAdapter(snapStore),
+            countLiveCellsByType(snapStore, Object.keys(staged.registry.cells)),
+          ),
+        ];
   try {
     await collectPendingUpcasts(snapStore, bundleDir, staged.registry, artifacts.systemManifest.limits.timeout_ms);
   } catch (err) {
@@ -189,7 +196,7 @@ export async function runSnapshotAndTailStages(
     diagnostics: snapDiags,
   };
   const scenStart = nowMs();
-  const scenRunDiags = await runBundleScenarios(stagingDir, snapPath, artifacts, snapStart);
+  const scenRunDiags = sliceCell !== undefined ? [] : await runBundleScenarios(stagingDir, snapPath, artifacts, snapStart);
   const scenStage: VerifyStageResult = {
     stage: "scenarios",
     ok: scenRunDiags.length === 0,
@@ -197,7 +204,7 @@ export async function runSnapshotAndTailStages(
     diagnostics: scenRunDiags,
   };
   const goldStart = nowMs();
-  const goldDiags = checkGoldenDiffCore(prevRegistry, staged.registry);
+  const goldDiags = sliceCell !== undefined ? [] : checkGoldenDiffCore(prevRegistry, staged.registry);
   const goldStage: VerifyStageResult = {
     stage: "surface_golden",
     ok: true,
@@ -208,7 +215,7 @@ export async function runSnapshotAndTailStages(
   return [snapStage, scenStage, goldStage];
 }
 
-export const checkRegistryGraphDiags = (staged: StagedBundleArtifact): readonly Diagnostic[] => [
-  ...checkRefReachabilityCore(staged.registry),
+export const checkRegistryGraphDiags = (staged: StagedBundleArtifact, sliceCell?: string): readonly Diagnostic[] => [
+  ...checkRefReachabilityCore(staged.registry, sliceCell !== undefined),
   ...detectNearDuplicateCellsCore(staged.registry),
 ];

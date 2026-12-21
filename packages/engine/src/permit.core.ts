@@ -143,6 +143,7 @@ const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: strin
   const msgHit = Object.entries(entry.messages).find(
     ([name, spec]) =>
       name === "approve" ||
+      (spec.require_right?.startsWith("approve:") ?? false) ||
       (entry.transitions[name] ?? spec.transitions ?? []).some(([from, to]) => from === AWAITING_APPROVAL_STATUS && to === "approved"),
   );
   if (msgHit === undefined) return null;
@@ -150,6 +151,7 @@ const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: strin
   const partBy = entry.concurrency.mode === "partitioned" ? entry.concurrency.partition_by : null;
   const candidates: Record<string, JcsValue> = {
     gate_id: gateId,
+    decision: "approve",
     ...(partBy !== null ? { [partBy]: cell.partition_key } : {}),
     ...(note !== undefined ? { note } : {}),
   };

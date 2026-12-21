@@ -4,6 +4,7 @@ import {
   type RegistryViewEntry,
   extractPartitionKeyFromPayload,
   getDotPath,
+  parseSignalTarget,
   parseTargetPrefix,
 } from "@capcli/protocol";
 import { normalizeDotPath } from "@dyffr/contracts";
@@ -23,12 +24,24 @@ export function extractFenceTargetKeyCore(
   registry: RegistryJson | null,
 ): string {
   if (target.length === 0) return target;
-  const parsed = parseTargetPrefix(target);
+  let parsed: ReturnType<typeof parseTargetPrefix>;
+  try {
+    parsed = parseSignalTarget(target);
+  } catch {
+    parsed = parseTargetPrefix(target);
+  }
   if (parsed.kind !== "cell") return target;
   const cell = registry?.cells[parsed.cellId];
   if (viewEntry.key_cell !== undefined && viewEntry.key_cell !== parsed.cellId && cell !== undefined) {
-    const refEdge = cell.refs.find((r) => r.target_cell === viewEntry.key_cell);
-    const refKey = refEdge !== undefined ? resolvePayloadStringPath(payload, refEdge.path) : undefined;
+    const msgPrefix = parsed.msgName.length > 0 ? `$.${parsed.msgName}.` : "";
+    const refEdge =
+      (msgPrefix.length > 0 ? cell.refs.find((r) => r.target_cell === viewEntry.key_cell && r.path.startsWith(msgPrefix)) : undefined) ??
+      cell.refs.find((r) => r.target_cell === viewEntry.key_cell);
+    const cleanPath =
+      refEdge !== undefined && msgPrefix.length > 0 && refEdge.path.startsWith(msgPrefix)
+        ? refEdge.path.slice(msgPrefix.length)
+        : refEdge?.path;
+    const refKey = cleanPath !== undefined ? resolvePayloadStringPath(payload, cleanPath) : undefined;
     if (refKey !== undefined) return refKey;
   }
   if (parsed.partitionKey !== undefined) return parsed.partitionKey;

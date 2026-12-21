@@ -2,9 +2,10 @@ import { cell, s } from "@capcli/sdk";
 
 export const { manifest, handle, fixtures } = cell("notify")
   .doc("Stateless alert dispatcher routing operational notices to Slack")
+  .summary("Stateless Slack alert dispatcher")
   .stateless()
   .rights(["io:slack.post_message"])
-  .messages({ slack_ack: { schema: s.ioReply("slack", "post_message"), requireClean: true } })
+  .messages({ slack_ack: { schema: s.ioReply("slack", "post_message"), requireClean: false } })
   .handlers({
     slack_ack: ({ payload, ctx }) => (!payload.ok || !payload.data?.ok ? [ctx.fail(payload.error_code ?? "slack_post_failed")] : []),
   })

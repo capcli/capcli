@@ -3,13 +3,19 @@ import ts from "typescript";
 import { dirOfPath, joinPosix, normPath } from "./ast-util.core";
 
 const PKG_ENTRY_MAP: Readonly<Record<string, readonly string[]>> = {
-  "@capcli/sdk": [".capcli/worktree/sdk/index.d.ts", ".capcli/worktree/sdk/index.ts", "node_modules/@capcli/sdk/src/index.ts"],
+  "@capcli/sdk": [
+    ".capcli/worktree/sdk/index.d.ts",
+    "node_modules/@capcli/sdk/dist/index.d.ts",
+    ".capcli/worktree/sdk/index.ts",
+    "node_modules/@capcli/sdk/src/index.ts",
+  ],
   "@capcli/protocol": [
     ".capcli/worktree/protocol/index.d.ts",
+    "node_modules/@capcli/protocol/dist/index.d.ts",
     ".capcli/worktree/protocol/index.ts",
     "node_modules/@capcli/protocol/src/index.ts",
   ],
-  "@capcli/contracts": [".capcli/worktree/contracts.d.ts"],
+  "@capcli/contracts": [".capcli/worktree/contracts.d.ts", "node_modules/@capcli/contracts/dist/index.d.ts"],
 };
 
 const baseOf = (p: string): string => {
@@ -42,7 +48,8 @@ export function runTypecheckFilesCore(
   };
   const resolveLocal = (base: string, spec: string): string | undefined => {
     const stem = joinPosix(base, spec);
-    return [stem, `${stem}.ts`, `${stem}.d.ts`, `${stem}/index.ts`, `${stem}/index.d.ts`].find((c) => files.has(c));
+    const noJs = stem.endsWith(".js") ? stem.slice(0, -3) : stem;
+    return [stem, `${noJs}.ts`, `${noJs}.d.ts`, `${stem}/index.ts`, `${stem}/index.d.ts`].find((c) => files.has(c));
   };
   const host: ts.CompilerHost = {
     getSourceFile: (fileName, lang) => {
@@ -74,7 +81,11 @@ export function runTypecheckFilesCore(
   };
   const roots = Object.keys(stagedFiles)
     .map(normPath)
-    .filter((f) => f.endsWith(".ts") && !f.includes(".capcli/worktree/"));
+    .filter(
+      (f) =>
+        (f.endsWith(".ts") && !f.endsWith(".d.ts") && !f.includes(".capcli/worktree/") && !f.startsWith("node_modules/")) ||
+        f === ".capcli/worktree/sdk-ambient.d.ts",
+    );
   const program = ts.createProgram(roots, options, host);
   return ts.getPreEmitDiagnostics(program).map((d) => {
     const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");

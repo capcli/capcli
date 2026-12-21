@@ -4,7 +4,7 @@ import { highValueApprovalFixture, v1CheckoutFixture } from "./fixtures/turns";
 import {
   buildInitialEscrowState,
   captureCommitEffects,
-  failedEscrowState,
+  failAndReleaseEffects,
   nextTurnMeta,
   sagaTimeoutOpts,
   upcastV1Checkout,
@@ -27,17 +27,18 @@ import {
 
 export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("escrow_order")
   .doc("Durable multi-step escrow order saga with human high-value gate")
-  .partitioned("order_id", { lifecycle: "ephemeral", ttlMs: 90 * 86_400_000 })
-  .limits({ turnBudget: 14, wireBytes: 262_144, onMaxAttempts: "pause" })
+  .summary("Escrow saga: high-value gate")
+  .partitioned("order_id")
+  .limits({ turnBudget: 14 })
   .state(escrowStateSchema, (st) => st.index(["status", "buyer.account_id"]).upcast(1, escrowStateV1Schema, upcastV1State))
   .rights([
     "io:stripe.create_intent",
     "io:stripe.capture",
     "io:stripe.refund",
-    "send:ledger.reserve",
-    "send:ledger.commit",
-    "send:ledger.release",
-    "send:topic.escrow_event",
+    "emit:ledger.reserve",
+    "emit:ledger.commit",
+    "emit:ledger.release",
+    "emit:topic.escrow_event",
   ])
   .messages({
     checkout_submitted: {
@@ -58,7 +59,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     stripe_intent_ready: {
       schema: stripeIntentReadySchema,
       prefetch: { risk: ["buyer_risk_profile", (_p, state) => ({ account_id: state?.buyer.account_id ?? "*" })] },
-      requireClean: true,
+      requireClean: false,
       transitions: [
         ["reserved", "awaiting_approval"],
         ["reserved", "reserved"],
@@ -76,7 +77,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     },
     stripe_captured: {
       schema: stripeCapturedSchema,
-      requireClean: true,
+      requireClean: false,
       transitions: [
         ["reserved", "captured"],
         ["reserved", "failed"],
@@ -96,7 +97,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
         ["webhook_received", "failed"],
       ],
     },
-    stripe_refunded: { schema: stripeRefundedSchema, requireClean: true, transitions: [] },
+    stripe_refunded: { schema: stripeRefundedSchema, requireClean: false, transitions: [] },
     saga_timeout: {
       schema: sagaTimeoutSchema,
       requireClean: true,
@@ -127,6 +128,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
       if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
       if (!payload.ok) {
         return [
+          ctx.cancelSelfCorr(state.meta.last_corr_id),
           ctx.mutate({ ...state, status: "failed", meta: nextTurnMeta(state) }),
           ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: "reserve_rejected" }),
         ];
@@ -140,9 +142,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     stripe_intent_ready: ({ state, payload, views, ctx }) => {
       if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
       const meta = nextTurnMeta(state);
-      if (!payload.ok || !payload.data?.id) {
-        return [ctx.mutate({ ...state, status: "failed", meta }), ctx.send("ledger.release", { order_id: ctx.partitionKey })];
-      }
+      if (!payload.ok || !payload.data?.id) return failAndReleaseEffects(ctx, state);
       const escrow = { ...state.escrow, psp_intent_id: payload.data.id };
       const highValue = escrow.gross_cents >= 100_000;
       const flagged = views.risk.items[0]?.manual_review === 1;
@@ -170,13 +170,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
       if (!state?.escrow || state.status !== "awaiting_approval" || !state.approval_gate) return [ctx.fail("invalid_approval_state")];
       if (payload.gate_id !== state.approval_gate.gate_id) return [ctx.fail("gate_id_mismatch")];
       const meta = nextTurnMeta(state);
-      if (payload.decision === "reject") {
-        return [
-          ctx.mutate({ ...state, status: "failed", approval_gate: null, meta }),
-          ctx.send("ledger.release", { order_id: ctx.partitionKey }),
-          ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: "approval_rejected" }),
-        ];
-      }
+      if (payload.decision === "reject") return failAndReleaseEffects(ctx, state, "approval_rejected");
       return [
         ctx.mutate({ ...state, status: "reserved", approval_gate: null, meta }),
         ctx.awaitIo(
@@ -190,9 +184,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     stripe_captured: ({ state, payload, ctx }) => {
       if (!state?.escrow) return [ctx.fail("missing_escrow_state")];
       if (state.status === "webhook_received") return [];
-      if (!payload.ok || payload.data?.status !== "succeeded") {
-        return [ctx.mutate(failedEscrowState(state)), ctx.send("ledger.release", { order_id: ctx.partitionKey })];
-      }
+      if (!payload.ok || payload.data?.status !== "succeeded") return failAndReleaseEffects(ctx, state);
       return captureCommitEffects(ctx, state, state.escrow, "order_captured");
     },
     stripe_webhook_captured: ({ state, payload, ctx }) => {
@@ -205,19 +197,27 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
         return [ctx.fail("untrusted_webhook_mismatch")];
       }
       if (payload.captured_cents !== state.escrow.gross_cents) return [ctx.fail("webhook_amount_mismatch")];
-      return [ctx.mutate({ ...state, status: "webhook_received", approval_gate: null, meta: nextTurnMeta(state) })];
+      return [
+        ctx.cancelSelfCorr(state.meta.last_corr_id),
+        ctx.mutate({ ...state, status: "webhook_received", approval_gate: null, meta: nextTurnMeta(state) }),
+      ];
     },
     reconcile_webhook: ({ state, payload, ctx }) => {
       if (!state?.escrow || state.status !== "webhook_received") return [ctx.fail("invalid_reconcile_state")];
       if (payload.psp_intent_id !== state.escrow.psp_intent_id) return [ctx.fail("intent_mismatch")];
-      if (payload.decision === "release") {
-        return [ctx.mutate(failedEscrowState(state)), ctx.send("ledger.release", { order_id: ctx.partitionKey })];
-      }
+      if (payload.decision === "release") return failAndReleaseEffects(ctx, state);
       return captureCommitEffects(ctx, state, state.escrow, "webhook_captured_committed");
     },
     stripe_refunded: ({ payload, ctx }) => (!payload.ok ? [ctx.fail(payload.error_code ?? "stripe_refund_failed")] : []),
     saga_timeout: ({ state, payload, ctx }) => {
-      if (!state || state.status === "captured" || state.status === "failed") return [];
+      if (
+        !state ||
+        state.status === "captured" ||
+        state.status === "failed" ||
+        state.status === "disputed" ||
+        state.status === "webhook_received"
+      )
+        return [];
       return [
         ctx.mutate({ ...state, status: "failed", approval_gate: null, meta: nextTurnMeta(state) }),
         ctx.send("ledger.release", { order_id: ctx.partitionKey }),
@@ -229,7 +229,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     "topic.fraud_flagged": {
       schema: s.object({}),
       handle: ({ state, ctx }) => {
-        if (!state?.escrow || state.status === "failed") return [];
+        if (!state?.escrow || state.status === "failed" || state.status === "disputed") return [];
         return [
           ctx.cancelSelfCorr(state.meta.last_corr_id),
           ctx.mutate({ ...state, status: "disputed", approval_gate: null, meta: nextTurnMeta(state) }),

@@ -27,7 +27,7 @@ import {
 } from "./dispatch-admission.core";
 import type { ClaimedPrefetchRequest, ClaimedTurnContext, RawTurnRows } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
-import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
+import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore, parseRightsJsonCore } from "./permit.core";
 import { redactSecrets } from "./privacy.core";
 import type { SignalRow } from "./store.types";
 
@@ -119,6 +119,7 @@ export function buildClaimedTurnContextCore(
     signalTaint: signal.taint,
     signalScopeKey: signal.scope_key,
     permitScopeKey: raw.permit?.scope_key ?? "",
+    permitRights: raw.permit !== null ? parseRightsJsonCore(raw.permit.rights_json) : [],
     permitRevoked: raw.permit === null || raw.permit.revoked_at !== null,
     permitPausedUntil: raw.permit?.paused_until ?? null,
     permitBudget: raw.permit?.turn_budget ?? 0,
@@ -202,7 +203,7 @@ const assertRightForEffect = (e: Effect, requiredRights: readonly string[], self
     req = deriveRequiredRightCore(e.target);
   } else if (e.kind === "Io") req = `io:${e.resource_id}.${e.op}`;
   if (req !== null && !matchPermitRightCore(requiredRights, req)) {
-    throw createCapcliError("E_PERMISSION_DENIED", `cell missing right ${req}`, "cell");
+    throw createCapcliError("E_CONTRACT_VIOLATION", `cell missing declared right ${req}`, "cell");
   }
 };
 
@@ -233,6 +234,9 @@ export function assertPreTurnPermitCore(ctx: ClaimedTurnContext, signal: SignalR
     throw createCapcliError("E_THRASH_COOLDOWN", "permit paused", "caller");
   if (ctx.permitBudget <= 0 || ctx.rootBudget <= 0) throw createCapcliError("E_BUDGET_EXHAUSTED", "permit budget exhausted", "caller");
   narrowScopeKeyCore(ctx.permitScopeKey, signal.scope_key);
+  if (ctx.inboundRequireRight !== undefined && !matchPermitRightCore(ctx.permitRights, ctx.inboundRequireRight)) {
+    throw createCapcliError("E_PERMISSION_DENIED", `permit missing required right ${ctx.inboundRequireRight}`, "caller");
+  }
   if (!canSatisfyTaintCore(ctx.signalTaint, ctx.requireClean)) {
     throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${signal.target}`, "caller");
   }

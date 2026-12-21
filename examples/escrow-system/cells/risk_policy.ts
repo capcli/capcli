@@ -1,7 +1,8 @@
 import { cell, s } from "@capcli/sdk";
 
 export const { manifest, handle, fixtures } = cell("risk_policy")
-  .doc("Per-scope singleton approval threshold override with tombstone reset")
+  .doc("Per-scope singleton risk policy state with tombstone reset")
+  .summary("Per-scope singleton risk thresholds")
   .singleton()
   .rights([])
   .state(s.object({ high_value_cents: s.int(), freeze_captures: s.boolean() }))

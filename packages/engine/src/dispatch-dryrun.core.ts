@@ -93,7 +93,8 @@ const collectContextDenials = (
   const out: DiagnosticCode[] = [];
   if (adm.permitScopeKey !== "*" && adm.permitScopeKey !== input.scopeKey) out.push("E_SCOPE_DENIED");
   if (!canSatisfyTaintCore(input.taint, turnCtx.requireClean)) out.push("E_TAINT_REJECTED");
-  if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) out.push("E_PERMISSION_DENIED");
+  const reqRight = turnCtx.inboundRequireRight ?? deriveRequiredRightCore(adm.resolvedTarget);
+  if (!matchPermitRightCore(adm.permitRights, reqRight)) out.push("E_PERMISSION_DENIED");
   if (rawCell?.status === "quarantined") out.push("E_CONTRACT_VIOLATION");
   if (input.expectedEpoch !== undefined && input.expectedEpoch !== turnCtx.liveEpoch) out.push("E_STALE_FENCE");
   if (!fenceMatch) out.push("E_CAS_DRIFT");

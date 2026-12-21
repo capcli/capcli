@@ -1,11 +1,15 @@
-import { type IoOutboxRow, claimPendingScenarioOutbox, settleScenarioOutboxItem } from "@capcli/engine";
+import {
+  type IoOutboxRow,
+  claimPendingScenarioOutbox,
+  classifyIoResponse,
+  markIoOutboxResult,
+  settleScenarioOutboxItem,
+} from "@capcli/engine";
 import {
   type EngineStoreHandle,
-  type JcsObject,
   type JcsValue,
   type ScenarioIoFault,
   type ScenarioIoSequenceStep,
-  type Taint,
   createCapcliError,
 } from "@capcli/protocol";
 import type { ScenarioHarnessArtifacts } from "./verify.types";
@@ -18,24 +22,28 @@ export interface ScenarioMockState {
   readonly faults: Map<string, ScenarioIoFault>;
 }
 
-const settleFaultRow = (
-  store: EngineStoreHandle,
-  row: IoOutboxRow,
-  fault: ScenarioIoFault,
-  clock: number,
-  emitTarget: (target: string, payload: JcsValue, taint: Taint, scope: string) => void,
-): void => {
+const settleFaultRow = (store: EngineStoreHandle, row: IoOutboxRow, fault: ScenarioIoFault, clock: number): void => {
   const ambiguous = fault.kind === "timeout_post_egress" || (fault.kind === "upstream_status" && (fault.status ?? 500) >= 500);
-  settleScenarioOutboxItem(store, row.id, ambiguous ? "ambiguous" : "failed", null, clock);
-  if (!ambiguous && row.reply_to.length > 0) {
-    const reply: JcsObject = {
-      ok: false,
+  if (ambiguous) {
+    settleScenarioOutboxItem(store, row.id, "ambiguous", null, clock);
+    return;
+  }
+  markIoOutboxResult(
+    store,
+    row.id,
+    {
+      status: "failed",
       error_code: "E_IO_UPSTREAM",
       ...(fault.status !== undefined ? { http_status: fault.status } : {}),
-      io_id: row.id,
-    };
-    emitTarget(row.reply_to, reply, "untrusted", row.scope_key);
-  }
+      reply_payload: {
+        ok: false,
+        error_code: "E_IO_UPSTREAM",
+        ...(fault.status !== undefined ? { http_status: fault.status } : {}),
+        io_id: row.id,
+      },
+    },
+    clock,
+  );
 };
 
 const settleMockRow = (
@@ -44,7 +52,6 @@ const settleMockRow = (
   artifacts: ScenarioHarnessArtifacts,
   mocks: ScenarioMockState,
   clock: number,
-  emitTarget: (target: string, payload: JcsValue, taint: Taint, scope: string) => void,
 ): void => {
   const key = ioKey(row.resource_id, row.op);
   const queue = mocks.queues.get(key);
@@ -56,18 +63,21 @@ const settleMockRow = (
   }
   const status = queued?.status ?? 200;
   const body = queued?.body ?? defBody;
-  const ok = status >= 200 && status < 300;
-  settleScenarioOutboxItem(store, row.id, ok ? "done" : "failed", null, clock);
-  if (row.reply_to.length > 0) {
-    const reply: JcsObject = {
-      ok,
-      ...(body !== undefined ? { data: body } : {}),
-      ...(ok ? {} : { error_code: "E_IO_UPSTREAM" }),
-      http_status: status,
-      io_id: row.id,
-    };
-    emitTarget(row.reply_to, reply, "untrusted", row.scope_key);
-  }
+  const delivery = artifacts.resources[row.resource_id]?.operations[row.op]?.delivery ?? "idempotent";
+  const retryAfter = queued?.headers?.["retry-after"] ?? queued?.headers?.["Retry-After"] ?? null;
+  const base = classifyIoResponse(status, delivery, clock, retryAfter);
+  const ok = base.status === "done";
+  const replyPayload =
+    base.status !== "retry" && base.status !== "ambiguous"
+      ? {
+          ok,
+          ...(body !== undefined ? { data: body } : {}),
+          ...(base.error_code !== undefined ? { error_code: base.error_code } : {}),
+          http_status: status,
+          io_id: row.id,
+        }
+      : undefined;
+  markIoOutboxResult(store, row.id, { ...base, ...(replyPayload !== undefined ? { reply_payload: replyPayload } : {}) }, clock);
 };
 
 export function processScenarioOutbox(
@@ -76,7 +86,6 @@ export function processScenarioOutbox(
   artifacts: ScenarioHarnessArtifacts,
   mocks: ScenarioMockState,
   clock: number,
-  emitTarget: (target: string, payload: JcsValue, taint: Taint, scope: string) => void,
 ): number {
   let processed = 0;
   for (const row of claimPendingScenarioOutbox(store, hold, clock)) {
@@ -84,8 +93,8 @@ export function processScenarioOutbox(
     if (hold.has(key)) continue;
     processed += 1;
     const fault = mocks.faults.get(key);
-    if (fault !== undefined) settleFaultRow(store, row, fault, clock, emitTarget);
-    else settleMockRow(store, row, artifacts, mocks, clock, emitTarget);
+    if (fault !== undefined) settleFaultRow(store, row, fault, clock);
+    else settleMockRow(store, row, artifacts, mocks, clock);
   }
   return processed;
 }

@@ -28,8 +28,8 @@ escrow-system/
 │   └── escrow_order/                 # Flat Directory Cell (never nested sub-cells)
 │       ├── index.ts                  # cell('escrow_order')...build() entrypoint
 │       ├── src/
-│       │   ├── schema.ts             # Closed schema (@pii/@secret/@volatile/@noise/@ref/.index/.doc)
-│       │   └── handlers.ts           # Pure handlers, subscribes, awaitIo/awaitSend/awaitTimeout
+│       │   ├── schemas.ts            # Closed schema (@pii/@secret/@volatile/@noise/@ref/.index/.doc)
+│       │   └── logic.ts              # Pure upcasters, split/state builders, terminal effect helpers
 │       └── fixtures/
 │           └── turns.ts              # Golden fixtures (incl. schemaVer: 1 migration replay)
 ├── views/
@@ -51,7 +51,7 @@ escrow-system/
 ```json
 {
   "instance_id": "2c8d1b5a-4f9e-4c11-9c71-8e4b0a9d3120",
-  "mirror": "s3://escrow-bucket/sim"
+  "mirror": "none"
 }
 ```
 
@@ -1280,7 +1280,7 @@ export interface Views {
 
 ---
 
-## 9. Complete Operator & Agent Walkthrough (All 10 Verbs, All 6 Exit Codes, MCP)
+## 9. Complete Operator & Agent Walkthrough (All 10 Verbs, All 5 Exit Codes, MCP)
 
 ### Step A — Initialize, OpenAPI Sync, Secrets & Permits (`init`, `permit`)
 
@@ -1310,7 +1310,7 @@ capcli permit grant \
   --principal agent \
   --scope-key tenant_acme \
   --budget 500 \
-  --rights "emit:escrow_order.*,emit:buyer_profile.*,io:stripe.create_intent,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:pending_applies,view:cell_state,view:turns"
+  --rights "verify,apply,blob:put,emit:escrow_order.*,emit:buyer_profile.*,io:stripe.create_intent,view:drift,view:resource:stripe,view:escrow_order,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:cell_state,view:turns"
 ```
 
 ```json
@@ -1361,17 +1361,14 @@ capcli status --format json
 capcli status --caps
 # session: sess_abc123
 # cells (6)
-#   escrow_order     v2  Escrow saga: high-value gate   4 rows  can_invoke 8/9  2 awaiting_approval  0 quarantined  0 dlq
-#   buyer_profile    v1  Buyer risk posture & manual-review flags  12 rows  can_invoke 1/1  0 quarantined
-#   ledger           v1  Double-entry escrow fund reservation  4 rows  can_invoke 0/3  0 quarantined
-#   notify            -  Stateless alert dispatcher   -  can_invoke 0/1
-#   risk_policy      v1  Per-scope singleton thresholds  1 row  can_invoke 0/2  healthy
+#   escrow_order  v2  Escrow saga: high-value gate  4  [8/9]  2 wait
+#   buyer_profile v1  Buyer risk posture            12 [1/1]
+#   ledger        v1  Double-entry reservation      4  [0/3]
+#   notify         -  Stateless Slack alerts        -  [0/1]
+#   risk_policy   v1  Singleton thresholds          1  [0/2]
 #   ... 5/6
-# views (2: buyer_risk_profile, escrow_queue)
-# resources (2: stripe, slack)
-#   stripe  ops 3  ambiguous 1
-#   slack   ops 1  ambiguous 0
-#
+# views (2): buyer_risk_profile, escrow_queue
+# resources (2): stripe(amb=1), slack
 # > next: inspect escrow_order
 capcli inspect escrow_order
 # escrow_order v2  Escrow saga: high-value gate
@@ -1462,6 +1459,7 @@ capcli apply --env sim --intent "cutover v2 escrow saga" --format json
   "code": "E_APPROVAL_REQUIRED",
   "retryable": false,
   "trace_id": "trace_77b1",
+  "op_id": "pend_77b1",
   "hint": "Human steward must run: capcli apply --approve pend_77b1"
 }
 ```
@@ -1508,7 +1506,7 @@ capcli emit escrow_order:ord_900.checkout_submitted '{
 # 11. Inspect causal trace (TTY human vs piped @dyffr compact) + built-in views
 capcli inspect corr_ord_900 --scope-key tenant_acme
 capcli inspect corr_ord_900 --scope-key tenant_acme | cat
-capcli inspect pending_applies --format json
+(unset CAPCLI_PERMIT && capcli inspect pending_applies --format json)
 capcli inspect resource:stripe --format json
 # {
 #   "resource_id": "stripe",
@@ -1528,6 +1526,9 @@ capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decisi
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' --format json
 # -> exit 1, stderr: {"code":"E_PERMISSION_DENIED","trace_id":"trace_88c2",
 #                     "hint":"inspect trace_88c2 for full trace"}
+capcli inspect escrow_order --turns --within 1h --outcome denied --limit 5
+# 1733417890123  trace_88c2  denied  E_PERMISSION_DENIED  steward_approved  perm_agt_81f2
+# > next: inspect trace_88c2
 capcli inspect trace_88c2
 # outcome: denied  E_PERMISSION_DENIED
 # signal:  escrow_order:ord_900.steward_approved  (sig_88c2)
@@ -1543,11 +1544,12 @@ capcli inspect trace_88c2
 capcli status --receipt
 
 # 14. Stale cell-epoch retry -> exit 4 (E_STALE_FENCE); stale view fence -> @dyffr divergence delta + exit 4
+QUEUE_TOK=$(capcli query escrow_queue '{"limit":10}' --scope-key tenant_acme | head -n1 | cut -c2-)
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' \
   --expected-epoch 3 --scope-key tenant_acme --format json
 # -> exit 4, stderr.code: "E_STALE_FENCE"
 capcli emit escrow_order:ord_900.steward_approved '{"gate_id":"7d3c2b1a","decision":"approve"}' \
-  --if-state k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cord_900 --scope-key tenant_acme | cat
+  --if-state "$QUEUE_TOK" --scope-key tenant_acme | cat
 # -> @k7m2p9x1/n9d1q4z2:e5~g7bd,cord_900
 # -> ~ ord_900 status: "awaiting_approval"→"captured"
 # -> ! err=E_STALE_FENCE remedy="fenced state drifted; retry with --if-state k7m2p9x1/n9d1q4z2:e5~g7bd,cord_900"
@@ -1579,19 +1581,19 @@ capcli query buyer_risk_profile '{"account_id":"*"}' \
 #
 # tools/call → status { "caps": true, "session": "sess_abc123" }
 # result → content[0].text = "session: sess_abc123\ncells (6)\n  escrow_order v2 ... can_invoke 8/9 ..."
-#          _meta = { "exit_code": 0, "state_modified": false }
+#          _meta = { "outcome": "ok", "retryable": false, "trace_id": "trace_mcp_1" }
 #
 # tools/call → inspect { "target": "escrow_order" }
 # result → content[0].text = "escrow_order v2  Escrow saga: high-value gate\n..."
 #
 # tools/call → emit { "target": "escrow_order:ord_900", "fixture": "high_value_parks_at_approval_gate", "dry_run": true }
 # result → content[0].text = "pre-state: reserved (fixture)  →  next: awaiting_approval\neffects: [Mutate, Send topic.escrow_event, Cancel, Send]\nmatch: true  (expect_effects)\nstate_modified: false"
-#          _meta = { "exit_code": 0, "state_modified": false }
+#          _meta = { "outcome": "ok", "retryable": false, "trace_id": "trace_mcp_2" }
 #
 # tools/call → query { "view": "buyer_risk_profile", "params": {"account_id":"*"},
 #                      "_sync": {"since":"k7m2p9x1/m3b8x2v9:c8d4e1~f4ac,cacct_1","fields":["blocked","tier"],"budget":60} }
 # result → content[0].text = "=:9a3f02"
-#          _meta = { "exit_code": 0, "state_modified": false }
+#          _meta = { "outcome": "ok", "retryable": false, "trace_id": "trace_mcp_3" }
 #
 # `init`, `up`, `down` are CLI-only (not registered as MCP tools).
 

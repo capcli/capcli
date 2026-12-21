@@ -98,15 +98,29 @@ export function nextTurnMeta(state: EscrowOrderState): { last_corr_id: string; t
 }
 
 export function failedEscrowState(state: EscrowOrderState): EscrowOrderState {
-  return { ...state, status: "failed", meta: nextTurnMeta(state) };
+  return { ...state, status: "failed", approval_gate: null, meta: nextTurnMeta(state) };
 }
 
-export interface CaptureCommitCtx {
-  readonly ts: number;
+export interface TerminalEffectCtx {
   readonly partitionKey: string;
+  cancelSelfCorr(corrId: string): Effect;
   mutate(next: EscrowOrderState): Effect;
-  send(target: "ledger.commit", payload: { order_id: string; settled_cents: number }): Effect;
+  send(target: "ledger.release", payload: { order_id: string }): Effect;
   send(target: "topic.escrow_event", payload: { account_id: string; kind: string }): Effect;
+}
+
+export interface CaptureCommitCtx extends TerminalEffectCtx {
+  readonly ts: number;
+  send(target: "ledger.commit", payload: { order_id: string; settled_cents: number }): Effect;
+}
+
+export function failAndReleaseEffects(ctx: TerminalEffectCtx, state: EscrowOrderState, eventKind?: string): readonly Effect[] {
+  const base: Effect[] = [
+    ctx.cancelSelfCorr(state.meta.last_corr_id),
+    ctx.mutate(failedEscrowState(state)),
+    ctx.send("ledger.release", { order_id: ctx.partitionKey }),
+  ];
+  return eventKind ? [...base, ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: eventKind })] : base;
 }
 
 export function captureCommitEffects(
@@ -116,6 +130,7 @@ export function captureCommitEffects(
   kind: string,
 ): readonly Effect[] {
   return [
+    ctx.cancelSelfCorr(state.meta.last_corr_id),
     ctx.mutate(withCapturedSplits(state, escrow, ctx.ts)),
     ctx.send("ledger.commit", { order_id: ctx.partitionKey, settled_cents: escrow.gross_cents }),
     ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind }),

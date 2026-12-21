@@ -77,6 +77,7 @@ async function runDataRestoreVerb(
       ? `${ctx.stateDir}/private/snapshots/${assertSafeId(target, "snapshot_id")}.db`
       : target;
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+  store.close();
   await restoreFromSnapshot(store.dbPath, snapPath, mirrorUri !== undefined ? { uri: mirrorUri } : undefined);
   return { verb: "data", stateModified: true, data: { restored: target }, nextCommand: "capcli up" };
 }

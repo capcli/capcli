@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { readOptionalFileText, walkSafeDir, writeFileAtomic } from "@capcli/engine";
 import {
   ARCHIVE_LIMITS,
@@ -14,7 +14,14 @@ import type { StagedSourceTexts } from "./verify.types";
 
 const STAGE_PREFIX = `${tmpdir()}/capcli-verify-`;
 
-export const resolveRepoPackagesDirAdapter = (): string => join(import.meta.dir, "../../..", "packages");
+export const resolveRepoPackagesDirAdapter = (): string => {
+  const candidates = [
+    join(import.meta.dir, "../../..", "packages"),
+    join(dirname(process.execPath), "..", "packages"),
+    join(process.cwd(), "packages"),
+  ];
+  return candidates.find((p) => existsSync(join(p, "sdk", "package.json"))) ?? candidates[0] ?? "";
+};
 
 function countCodeLoc(text: string): number {
   let inBlock = false;
@@ -63,10 +70,19 @@ export const readDirectoryTsFilesAdapter = (dirPath: string): Readonly<Record<st
   return out;
 };
 
+const parseCellPath = (rel: string): { readonly cellId: string; readonly isEntry: boolean } => {
+  const sub = rel.slice(6);
+  const slash = sub.indexOf("/");
+  if (slash === -1) return { cellId: assertEntityId(sub.slice(0, -3), "cell id"), isEntry: true };
+  const cellId = assertEntityId(sub.slice(0, slash), "cell id");
+  return { cellId, isEntry: sub.slice(slash + 1) === "index.ts" };
+};
+
 interface StageAcc {
   readonly stagingDir: string;
   readonly sliceCell: string | undefined;
   readonly cellSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
+  readonly cellSupportSources: { readonly cellId: string; readonly filePath: string; readonly sourceText: string }[];
   readonly resourceSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
   readonly scenarioSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
   readonly views: { readonly id: string; readonly sql: string }[];
@@ -88,9 +104,15 @@ const STAGE_HANDLERS: readonly {
   {
     match: (r) => r.startsWith("cells/") && r.endsWith(".ts"),
     apply: (a, r, t) => {
-      const id = assertEntityId(r.slice(6, -3), "cell id");
-      if (a.sliceCell === undefined || a.sliceCell.length === 0 || id === a.sliceCell)
-        a.cellSources[id] = { filePath: join(a.stagingDir, r), sourceText: t };
+      const { cellId, isEntry } = parseCellPath(r);
+      if (a.sliceCell !== undefined && a.sliceCell.length > 0 && cellId !== a.sliceCell) return;
+      if (!isEntry) {
+        a.cellSupportSources.push({ cellId, filePath: join(a.stagingDir, r), sourceText: t });
+        return;
+      }
+      if (Object.hasOwn(a.cellSources, cellId))
+        throw createCapcliError("E_VERIFY_COMPILE", `duplicate entrypoint for cell ${cellId}`, "cell");
+      a.cellSources[cellId] = { filePath: join(a.stagingDir, r), sourceText: t };
     },
   },
   {
@@ -125,6 +147,7 @@ export function readStagedSourceTextsAdapter(stagingDir: string, sliceCell?: str
     views: [],
     libFileLocs: [],
     libSources: {},
+    cellSupportSources: [],
   };
   for (const entry of walkSafeDir(stagingDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
     const handler = STAGE_HANDLERS.find((h) => h.match(entry.path));
@@ -135,8 +158,32 @@ export function readStagedSourceTextsAdapter(stagingDir: string, sliceCell?: str
     libFileLocs: acc.libFileLocs,
     libSources: acc.libSources,
     cellSources: acc.cellSources,
+    cellSupportSources: acc.cellSupportSources,
     resourceSources: acc.resourceSources,
     scenarioSources: acc.scenarioSources,
     views: acc.views,
   };
+}
+
+export function collectTypecheckSupportFiles(stagingDir: string, sources: StagedSourceTexts): Readonly<Record<string, string>> {
+  const extra: Record<string, string> = {};
+  const contractsDts = readOptionalFileText(join(stagingDir, ".capcli/worktree/contracts.d.ts"));
+  if (contractsDts !== null) extra[".capcli/worktree/contracts.d.ts"] = contractsDts;
+  const pkgDir = resolveRepoPackagesDirAdapter();
+  let needsSdkAmbient = false;
+  for (const pkg of ["sdk", "protocol", "contracts"] as const) {
+    const sub = existsSync(join(pkgDir, pkg, "dist")) ? "dist" : "src";
+    if (sub === "src" && pkg === "sdk") needsSdkAmbient = true;
+    const dir = join(pkgDir, pkg, sub);
+    if (!existsSync(dir)) continue;
+    for (const entry of walkSafeDir(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+      if (entry.path.endsWith(".ts")) extra[`node_modules/@capcli/${pkg}/${sub}/${entry.path}`] = new TextDecoder().decode(entry.bytes);
+    }
+  }
+  if (needsSdkAmbient) {
+    extra[".capcli/worktree/sdk-ambient.d.ts"] =
+      'declare const Bun: { readonly stdin: { readonly text: () => Promise<string> }; readonly stdout: object; readonly write: (dest: object, data: Uint8Array) => Promise<number>; readonly CryptoHasher: new (alg: "sha256") => { update(data: string, enc: string): { digest(fmt: "hex"): string } } };\ndeclare const process: { readonly argv: readonly string[] };\n';
+  }
+  for (const sup of sources.cellSupportSources) extra[sup.filePath.slice(stagingDir.length + 1)] = sup.sourceText;
+  return extra;
 }

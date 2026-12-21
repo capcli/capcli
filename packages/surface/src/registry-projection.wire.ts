@@ -48,7 +48,7 @@ function toCoveragePermit(auth: AuthenticatedPermit): CoveragePermitInput {
 function resolveForPermit(store: EngineStoreHandle, auth: AuthenticatedPermit, forPermitId: string | undefined): CoveragePermitInput {
   if (forPermitId === undefined || forPermitId === auth.id) return toCoveragePermit(auth);
   if (auth.principal !== "human") {
-    throw createCapcliError("E_SCOPE_DENIED", `--for ${forPermitId} requires human principal`);
+    throw createCapcliError("E_PERMISSION_DENIED", `--for ${forPermitId} requires human principal`);
   }
   const row = inspectPermit(store, forPermitId);
   if (row === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${forPermitId} not found`);

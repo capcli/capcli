@@ -62,6 +62,7 @@ async function executeFullVerify(
   provenViews: Readonly<Record<string, RegistryViewEntry>>,
   viewProofStage: VerifyStageResult,
   inferredRights: Readonly<Record<string, readonly string[]>> | undefined,
+  sliceCell?: string,
 ): Promise<VerifyReport> {
   materializeBundleDirAdapter(stagingDir, staged);
   const bundleDir = `${stagingDir}/${staged.bundle_sha256}`;
@@ -71,7 +72,7 @@ async function executeFullVerify(
   const snapStore = openEngineStore(snap.filePath);
   try {
     const viewStage = runViewsIsolationStage(snapStore, provenViews, viewProofStage, artifacts);
-    const tailStages = await runSnapshotAndTailStages(store, snapStore, stagingDir, snap.filePath, bundleDir, staged, artifacts);
+    const tailStages = await runSnapshotAndTailStages(store, snapStore, stagingDir, snap.filePath, bundleDir, staged, artifacts, sliceCell);
     return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
   } finally {
     snapStore.close();
@@ -101,10 +102,10 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       vaultRefs,
     );
     writeContractsDtsAdapter(`${stagingDir}/.capcli/worktree/contracts.d.ts`, staged.contracts_dts);
-    const compiled = runCompileStage(stagingDir, artifacts, options);
+    const compiled = runCompileStage(stagingDir, sources, artifacts, options);
     const compileDiags = options.contractsOnly
       ? compiled.stage.diagnostics
-      : [...compiled.stage.diagnostics, ...checkRegistryGraphDiags(staged)];
+      : [...compiled.stage.diagnostics, ...checkRegistryGraphDiags(staged, options.sliceCell)];
     const mergedCompileStage: VerifyStageResult = {
       stage: "compile",
       ok: compileDiags.length === 0,
@@ -121,7 +122,17 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       writeWorktreeContractsDts(options, staged);
       return assembleVerifyReportCore(staged, [astStage, mergedCompileStage, viewProofStage], inferred);
     }
-    const report = await executeFullVerify(store, stagingDir, staged, artifacts, mergedCompileStage, provenViews, viewProofStage, inferred);
+    const report = await executeFullVerify(
+      store,
+      stagingDir,
+      staged,
+      artifacts,
+      mergedCompileStage,
+      provenViews,
+      viewProofStage,
+      inferred,
+      options.sliceCell,
+    );
     const fullStages = [astStage, ...report.stages];
     const fullReport = assembleVerifyReportCore(staged, fullStages, inferred);
     writeWorktreeContractsDts(options, staged);

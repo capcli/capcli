@@ -120,6 +120,13 @@ export function claimNextSignals(store: EngineStoreHandle, leaseUntil: number, l
         .all<SignalSqlRow>("SELECT * FROM signals WHERE status = 'leased'")
         .map((r) => busyKeyOf(r.scope_key, r.target, r.target_cell, registry)),
     );
+    const ambiguousCells = new Set<string>(
+      db
+        .all<{ scope_key: string; target: string; target_cell: string | null }>(
+          "SELECT i.scope_key, s.target, s.target_cell FROM io_outbox i JOIN signals s ON s.id = i.signal_id WHERE i.status = 'ambiguous'",
+        )
+        .map((r) => busyKeyOf(r.scope_key, r.target, r.target_cell, registry)),
+    );
     const candidates = db
       .all<SignalSqlRow>(
         "SELECT * FROM signals WHERE status = 'queued' AND deliver_at <= ? ORDER BY CASE priority WHEN 'CONTROL' THEN 0 WHEN 'OPS' THEN 1 ELSE 2 END ASC, deliver_at ASC, id ASC LIMIT ?",
@@ -130,7 +137,7 @@ export function claimNextSignals(store: EngineStoreHandle, leaseUntil: number, l
     for (const sig of candidates) {
       if (claimed.length >= limit) break;
       const key = busyKeyOf(sig.scope_key, sig.target, sig.target_cell, registry);
-      if (busy.has(key) || isCellStatusBlocked(db, sig, registry)) continue;
+      if (busy.has(key) || ambiguousCells.has(key) || isCellStatusBlocked(db, sig, registry)) continue;
       if (
         db.run("UPDATE signals SET status = 'leased', leased_until = ?, attempts = attempts + 1 WHERE id = ? AND status = 'queued'", [
           leaseUntil,

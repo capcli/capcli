@@ -123,8 +123,7 @@ packages/<pkg>/
 ### Critical `*.core.ts` Coding Constraints
 
 1. **Same-function mutation only (`pure-immutability`):** A `*.core.ts` helper cannot mutate an array/map passed via parameter or captured from an outer function closure (e.g., nested AST visitor `walk(node)` doing `out.push(...)` fails). Use iterative `while (stack.length > 0)` loops with local `const out = []` or pure array spreads/returns.
-2. (Removed: cohesive `*.core.ts` modules import sibling `*.core.ts` directly.)
-3. **Zero `JSON.parse()` `any` leakage:** Boundary inputs enter as `unknown` **only** on parameters inside `*.adapter.ts` or filenames containing `jcs` / `json-schema` / `jsonschema` (`isBoundaryValidatorFile`), validated into a closed `JcsValue` / typed union without `JSON.parse()` `any` inference or `as` type casts.
+2. **Zero `JSON.parse()` `any` leakage:** Boundary inputs enter as `unknown` **only** on parameters inside `*.adapter.ts` or filenames containing `jcs` / `json-schema` / `jsonschema` (`isBoundaryValidatorFile`), validated into a closed `JcsValue` / typed union without `JSON.parse()` `any` inference or `as` type casts.
 
 ---
 
@@ -147,7 +146,7 @@ packages/<pkg>/
 
 ## 5. Production Package Layout (File-by-File Map)
 
-`packages/protocol` (29 files; includes `jcs.core.ts`, `commands.core.ts`, `manifest.core.ts`, `ssrf.core.ts`, `url-shim.d.ts`, `protocol-{core,net}.wire.ts`), `packages/sdk` (16 files; `crypto.adapter.ts` + `stdio.adapter.ts`, `"types": ["bun"]`), `packages/engine` (62 files; `dispatch-{admission,dryrun,plan,turn}.core.ts`, async-only workers/dispatch), `packages/governance` (39 files; 9-stage `verify-run.wire.ts`, async `scenario-run.wire.ts`), `packages/surface` (44 files; `TransportApp`, `surface_sync.db`, default views, daemon runtime/loop), `packages/cli` (13 files; shell flags, formatters, `init`, `lifecycle`, `mcp`, RPC client). All 7 packages enable `isolatedDeclarations: true`; `engine`, `surface`, and `cli` keep `noEmit: true` with `scripts: { typecheck, test }`.
+`packages/protocol` (29 files; includes `jcs.core.ts`, `commands.core.ts`, `manifest.core.ts`, `ssrf.core.ts`, `url-shim.d.ts`, `protocol-{core,net}.wire.ts`), `packages/sdk` (16 files; `crypto.adapter.ts` + `stdio.adapter.ts`, `"types": ["bun"]`), `packages/engine` (62 files; `dispatch-{admission,dryrun,plan,turn}.core.ts`, async-only workers/dispatch), `packages/governance` (39 files; 9-stage `verify-run.wire.ts`, async `scenario-run.wire.ts`), `packages/surface` (44 files; `TransportApp`, `surface_sync.db`, default views, daemon runtime/loop), `packages/cli` (13 files; shell flags, formatters, `init`, `lifecycle`, `mcp`, RPC client). Trees below list canonical module groups, not exhaustive file counts. All 7 packages enable `isolatedDeclarations: true`; `engine`, `surface`, and `cli` keep `noEmit: true` with `scripts: { typecheck, test }`.
 
 ### 5.1 `packages/protocol` (`@capcli/protocol`)
 
@@ -171,7 +170,7 @@ packages/protocol/
 
 ### 5.2 `packages/sdk` (`@capcli/sdk`)
 
-Depends solely on `@capcli/protocol` (zero external npm dependencies). Pure core across all files except `runner.wire.ts` (which forbids `Bun`, `Date`, `crypto`, `fetch`, `fs`). Sources under `src/` are embedded verbatim into `packages/cli/assets/sdk/` and materialized into user `.capcli/public/sdk/`.
+Depends on `@capcli/protocol` and `@capcli/contracts` (zero external npm dependencies). Pure core across all `*.core.ts`; I/O leaves isolated to `crypto.adapter.ts` (`Bun.CryptoHasher` HMAC-SHA256) and `stdio.adapter.ts` (`console`-allowed). Sources under `src/` are embedded verbatim into `packages/cli/assets/sdk/` and materialized into user `.capcli/public/sdk/`.
 
 ```text
 packages/sdk/
@@ -180,13 +179,14 @@ packages/sdk/
 │   ├── index.ts                 # Exports DSL, schema, JCS, HMAC, runner, and closed types
 │   ├── builder.types.ts         # SDK-local fluent builder generics (CellBuilder<TMode, TState, TMessages>, ResourceBuilder, ScenarioBuilder); CellBuilder carries `.summary(text: string)` — chainable, emits `summary?: string` into manifest
 │   ├── jcs.core.ts              # Strict RFC 8259/8785 parser (zero JSON.parse `any`) + canonical JCS encoder (rejects undefined/NaN/Infinity/BigInt/-0)
-│   ├── hmac.core.ts             # Zero-dep pure-TS synchronous SHA-256 + HMAC(permit_id, signal_id, op_seq) for deterministic ctx.uuid()
+│   ├── crypto.adapter.ts        # Bun.CryptoHasher HMAC-SHA256 leaf for deterministic ctx.uuid()
+│   ├── stdio.adapter.ts         # [console-allowed] Cold stdin->stdout JCS JSON I/O leaf (stderr logs)
 │   ├── schema.core.ts           # Static `s.*` builder (hardcodes additionalProperties: false, s.ref, s.ioReply, modifiers)
 │   ├── cell.core.ts             # Immutable `cell()` builder, effect compactor, ctx.awaitIo/awaitSend/awaitTimeout, views.<k>.fence(), manifest extraction; `.doc(text)` modifier required at build (builder throws if absent); `.summary(text)` optional (emits `summary?: string`; build-time validated `≤ 60` chars and non-empty; fallback to first sentence of `.doc()` is a render-time rule in `format.core.ts`, not stored)
 │   ├── resource.core.ts         # Immutable `resource()` builder
 │   ├── scenario.core.ts         # Immutable `scenario()` builder
 │   ├── dsl.wire.ts              # Public facade constructors/functions composing *.core.ts for index.ts export
-│   └── runner.wire.ts           # [console-allowed] Cold stdin->stdout JCS JSON worker harness (`stderr` logs)
+│   └── runner.wire.ts           # Cold worker harness composing stdio.adapter.ts + crypto.adapter.ts (zero raw I/O)
 └── test/
     ├── jcs.test.ts
     ├── hmac.test.ts
@@ -196,7 +196,7 @@ packages/sdk/
 
 ### 5.3 `packages/engine` (`@capcli/engine`)
 
-Depends strictly on `@capcli/protocol` and `@capcli/sdk`. Owns `capcli.db`, closed JSON Schema validation, `Permit` verification, `View` RO pool, dispatcher/worker execution, `Io` HTTP driver, webhook ingress, privacy scrubbers, SQLite `blobs`, lifecycle/GC, and `WalMirror`. Holds zero UX copy, zero build tooling, zero `pending_applies` policy logic, zero `@dyffr` read-sync state.
+Depends strictly on `@capcli/protocol`. Owns `capcli.db`, closed JSON Schema validation, `Permit` verification, `View` RO pool, dispatcher/worker execution, `Io` HTTP driver, webhook ingress, privacy scrubbers, SQLite `blobs`, lifecycle/GC, and `WalMirror`. Holds zero UX copy, zero build tooling, zero `pending_applies` policy logic, zero `@dyffr` read-sync state.
 
 ```text
 packages/engine/
@@ -272,29 +272,22 @@ Depends on `@capcli/protocol`, `@capcli/engine`, `@capcli/governance`, and exter
 ```text
 packages/surface/
 ├── package.json                 # Runtime deps: `@capcli/{protocol,engine,governance}` + `@dyffr/{codec,contracts,merkle,viewsig}`
-├── assets/
-│   ├── protocol/                # [gitignored] Embedded mirror of `packages/protocol/src/` for `init`/`up` materialization
-│   └── sdk/                     # [gitignored] Embedded mirror of `packages/sdk/src/` for `init`/`up` materialization
 ├── src/
-│   ├── index.ts                 # Pure export barrel AND `bun build --compile` target (`dist/capcli`)
-│   ├── surface.types.ts         # ParsedCommand, SyncCacheState, RpcFrame, SurfaceContext, RegistryJson, RegistryCellEntry, RegistryFixtureEntry, JournalRow, CapsEntry (gains `can_invoke: { covered: number; total: number }`, `ambiguous: number`; `last_error` is v2 — no `io_outbox.error_code`), InspectCellResult (gains `observed_transitions: ObservedTransition[]`, `coverage: { covered: string[]; missing: { msg: string; missing_right: string }[] }`), InspectTurnResult, DriftEntry, ObservedTransition ({ msg, from_status: string | null, to_status: string, count: number }), InspectCellTurnsResult, InspectResourceResult ({ static: RegistryResourceEntry; ambiguous: number }; `last_error` is v2), InspectPermitResult, InspectSessionResult ({ session_id, turns, outcomes: Record<string, number>, last_error: string | null, last_remedy: string | null }), FixtureDryRunResult ({ match: true; would_deny?: string[] } | { match: false; drift: { expected: EffectKind[]; got: EffectKind[] }; would_deny?: string[] })
+│   ├── index.ts                 # Pure export barrel
+│   ├── surface.types.ts         # ParsedCommand, SyncCacheState, RpcFrame, SurfaceContext, RegistryJson, RegistryCellEntry, RegistryFixtureEntry, JournalRow, CapsEntry (gains `can_invoke: { covered: number; total: number }`, `ambiguous: number`; `last_error_at` deferred to v2 — `io_outbox.error_code` ships in v1), InspectCellResult (gains `observed_transitions: ObservedTransition[]`, `coverage: { covered: string[]; missing: { msg: string; missing_right: string }[] }`), InspectTurnResult, DriftEntry, ObservedTransition ({ msg, from_status: string | null, to_status: string, count: number }), InspectCellTurnsResult, InspectResourceResult ({ static: RegistryResourceEntry; ambiguous: number }; `last_error_at` deferred to v2), InspectPermitResult, InspectSessionResult ({ session_id, turns, outcomes: Record<string, number>, last_error: string | null, last_remedy: string | null }), FixtureDryRunResult ({ match: true; would_deny?: string[] } | { match: false; drift: { expected: EffectKind[]; got: EffectKind[] }; would_deny?: string[] })
 │   ├── flags.core.ts            # 12 universal flags, 4 banned flags (`E_BANNED_FLAG`), principal/PTY/CI/harness output routing; `CAPCLI_SESSION` env resolved into `--session <id>` fallback; `--within <N>(ms|s|m|h|d)` duration parser; fail-closed `assertSyncFlagsAllowedCore` + `assertInspectFlagApplicabilityCore` (`@dyffr` sync flags rejected with `E_BANNED_FLAG` outside `query`, `status --caps|--attention`, `inspect --turns`, and `View`-backed `inspect`; `--if-state` restricted to `emit`)
 │   ├── default-views.core.ts    # Surface-shipped SQL + `RegistryViewEntry` definitions (`subsequences`, `inbox`, `dlq`, `quarantined`, `ambiguous`, `pending_applies`, `cell_state`, `turns`) + `caps` `@dyffr` entity policy (`toCapsSyncEntitiesCore`, `toTurnSyncEntitiesCore`)
 │   ├── registry-projection.core.ts # Pure projections over (registry.json, live counts, journal rows, permit row): `summarizeCoverage(permit, cellRegistryEntry)` (message `covered` iff require_right ⊆ permit.rights (wildcard `.*`); require_clean → permit.taint === 'clean'; permit.scope_key === '*' OR === signal.scope_key; subscribes excluded) → `{ covered: string[]; missing: { msg, missing_right }[]; total }`, `projectCaps` (per-cell `can_invoke` from `summarizeCoverage`; resource line gains `ambiguous` count only — `last_error` deferred to v2), `projectInspectCell` (gains `projectObservedTransitions(committedJournalRows)` → `ObservedTransition[]`; cells with no `status` field in state schema render `transitions: not applicable`; coverage via `summarizeCoverage`; accepts optional permit override for `--for <permit_id>`), `projectInspectCellTurns(journalRows, { within_ms?, outcome?, limit = 20 }); cap 200`, `projectInspectTurn`, `projectInspectResource(registry, ioOutboxRows)` (returns `{ static, ambiguous }` — no `last_error`), `projectInspectPermit(permitRow, journalSummary)`, `projectSessionSummary(journalRows)`, `projectDryRunMatch(fixture, effects, would_deny)` → `FixtureDryRunResult`, `projectDryRunOutcome(effects, would_deny)` → `{ effects, would_deny, match? }`, `projectDrift`, `deriveRemedy` (journal row + registry → `{ remedy, next_command }`, read-time only, no stored column)
 │   ├── registry-projection.wire.ts # Fetches registry.json from `bundles` table / `<state>/public/bundles/<sha>/`; direct parameterized SQL on `{ readonly: true }` pool for live counts, `permits` (`--for`), `io_outbox`, and `journal`; dispatches `pending_applies` as a `View` and `--turns` as `sync_entities` for `@dyffr` deltaing via `dyffr-sync.wire.ts`; delegates shape to `registry-projection.core.ts`, text to `format.core.ts`
 │   ├── dyffr.types.ts           # SurfaceSyncDbConfig, CachedBaselineRecord, SyncScopeMeta, CapcliTransportDeps, DyffrHmacConfig
 │   ├── sync-cache.core.ts        # EntityPolicyConfig compilation from RegistryViewEntry.columns, ScopeMetadata, stale-baseline invalidation
-│   ├── format.core.ts           # `Bun.stringWidth()` renderers (span+caret, Unicode tree, receipt, sliced doc; zero `|`), `> next:` / `! err=` footers, `status --caps` map renderer (cell line: `<id> <v> <summary?> <rows> [covered/M] [quarantined N] [dlq N]`; resource line: `<id> [io ok/err] [ambiguous N] [last_error]`; optional `session: <id>` header), `inspect <cell>` registry drill renderer (handle line: `<msg> <from> → <to> [declared | observed N] [covered]` or `[missing: <right>]`; `--for <permit_id>` header), `inspect <cell> --turns` tabular rows, `inspect <turn_id>` journal+remedy renderer, `inspect <resource:id>` renderer (static block + live `ambiguous`/`last_error`), `inspect session:<id>` summary renderer, `status --drift` registry delta renderer, `emit --dry-run` `Effect[]` diff renderer (with `match: true` line or `drift: expected <…> got <…>` when `--fixture`), fixture dry-run `match`/`drift` line
+│   ├── format.core.ts           # `Bun.stringWidth()` renderers (span+caret, Unicode tree, receipt, sliced doc; zero `|`), `> next:` / `! err=` footers, `status --caps` map renderer (cell line: `<id> <v> <summary?> <rows> [covered/M] [quarantined N] [dlq N]`; resource line: `<id> [ambiguous N]`; optional `session: <id>` header), `inspect <cell>` registry drill renderer (handle line: `<msg> <from> → <to> [declared | observed N] [covered]` or `[missing: <right>]`; `--for <permit_id>` header), `inspect <cell> --turns` tabular rows, `inspect <turn_id>` journal+remedy renderer, `inspect <resource:id>` renderer (static block + live `ambiguous`), `inspect session:<id>` summary renderer, `status --drift` registry delta renderer, `emit --dry-run` `Effect[]` diff renderer (with `match: true` line or `drift: expected <…> got <…>` when `--fixture`), fixture dry-run `match`/`drift` line
 │   ├── scaffold.core.ts         # `init scaffold` & `--from-corr` (with `synthesizePii`) -> Cell/Scenario/Fixture/Mock, `init resource` emitter
 │   ├── skill.core.ts            # `<= 30`-line `SKILL.md` generator & drift detector
 │   ├── sync-cache.wire.ts       # `<state>/private/surface_sync.db`, `dyffr_hmac.key`, `@dyffr/{codec,viewsig,merkle}` framing, `O(1)` `read_epoch` skip, `active_bundle_sha`-only baseline invalidation, scoped View re-evaluation + divergence delta on `--if-state`
 │   ├── dyffr.wire.ts            # Exports `TransportApp` (`baseline: true, merkle: true, wal: false, gate: false`) wired to `@dyffr/cli` `serveCli`, sync flag enforcement, `status --caps`/`--turns` `@dyffr` routing, and `--wait --if-state` post-emit delta
-│   ├── mcp.wire.ts              # `@dyffr/mcp` `serveMcp` adapter (stdio + Streamable HTTP, zero console); registers 8 tools 1:1 with verb surface — `status`, `inspect`, `emit`, `query`, `verify`, `apply`, `permit`, `data` — each accepting the same flag grammar as its CLI verb via `arguments`; `init`/`up`/`down` CLI-only; token cage and `TransportErrorPayload` identical over MCP
-│   ├── archive.wire.ts          # Client `lstat`/`O_NOFOLLOW` walk (rejects symlinks/hardlinks/escapes), `@file.json`/`@blob:` resolver, `--bundle-out`/`backup` writers
-│   ├── rpc.wire.ts              # `RpcTransport` client & Daemon RPC listeners (`unix://` + `SO_PEERCRED`, `ssh://`, mTLS/bearer `https://`)
 │   ├── surface-verify.wire.ts   # `surface_golden` Surface conformance check (`SKILL.md` drift, token cage, banned flags, registry-projection completeness — every cell/view/resource present in `status --caps`, every handle with declared transitions, every fixture invocable via `emit --fixture`, every fixture carrying `expect_effects`, `.summary()` values when declared `≤ 60` chars and non-empty, `CAPCLI_SESSION` env precedence honored)
-│   ├── verbs.wire.ts            # 10-verb handlers (`status --caps|--attention|--drift|--slice` + optional `--session <id>`, `inspect <cell|turn_id|corr|cell:key|inbox|dlq|quarantined|ambiguous|pending_applies|resource:<id>|view:<id>|permit_id|session:<id>> --session [--for <permit_id>] [--turns [--within <dur>] [--outcome <o>] [--limit N]]`, `emit --fixture <name> [--dry-run] [--state @file] [--session <id>]` — `--session` falls back to `CAPCLI_SESSION`; `--dry-run --fixture` returns `FixtureDryRunResult`; `inspect <permit_id>` delegates to `permit inspect`; `inspect session:<id>` aggregates journal) + `up`/`down` daemon orchestrator + `assets/sdk/` -> `.capcli/public/sdk/` materializer
-│   └── channel.wire.ts          # [console-allowed] Stdout/stderr writer + standalone compiled binary CLI runner
+│   └── verbs.wire.ts            # 10-verb handlers (`status --caps|--attention|--drift|--slice` + optional `--session <id>`, `inspect <cell|turn_id|corr|cell:key|inbox|dlq|quarantined|ambiguous|pending_applies|resource:<id>|view:<id>|permit_id|session:<id>> --session [--for <permit_id>] [--turns [--within <dur>] [--outcome <o>] [--limit N]]`, `emit --fixture <name> [--dry-run] [--state @file] [--session <id>]` — `--session` falls back to `CAPCLI_SESSION`; `--dry-run --fixture` returns `FixtureDryRunResult`; `inspect <permit_id>` delegates to `permit inspect`; `inspect session:<id>` aggregates journal) + `up`/`down` daemon orchestrator
 └── test/
     ├── flags-cage.test.ts
     ├── sync-cache.test.ts
@@ -306,7 +299,7 @@ packages/surface/
 
 ### 5.6 `packages/cli` (`@capcli/cli`)
 
-Depends on `@capcli/protocol`, `@capcli/contracts`, `@capcli/engine`, `@capcli/governance`, `@capcli/surface`, and external `@dyffr/{cli,contracts,mcp}`. Hosts `serveCli` and `serveMcp`, shell flag parsing (`--format` is parsed in the `protocol`/`cli` shell before RPC dispatch), formatters, `init`, lifecycle commands, `mcp`, and the RPC client; owns `RpcTransport`, `lstat`/`O_NOFOLLOW` client workspace archival, and the compiled binary entrypoint (`dist/capcli`).
+Depends on `@capcli/protocol`, `@capcli/contracts`, `@capcli/engine`, `@capcli/governance`, `@capcli/surface`, and external `@dyffr/{cli,contracts,mcp}`. Owns `assets/{protocol,sdk}/` embedded mirrors, `stdio.adapter.ts` (sole CLI `console`/stdout writer), `archive.wire.ts` (`lstat`/`O_NOFOLLOW`, `@file.json`/`@blob:`, `--bundle-out`/`backup`), `rpc.wire.ts` (`RpcTransport` unix/ssh/https), `mcp.wire.ts` (`serveMcp` 8-tool adapter), `serveCli`, shell flag parsing (`--format`), and the `bun build --compile` target (`src/index.ts` → `dist/capcli`).
 
 ---
 
@@ -315,7 +308,7 @@ Depends on `@capcli/protocol`, `@capcli/contracts`, `@capcli/engine`, `@capcli/g
 ```text
 scripts/build-packages.ts
   1. Topological Bun.build (ESM, packages: "external", external sourcemaps) + tsc --emitDeclarationOnly:
-       packages/protocol -> packages/sdk -> packages/engine -> packages/governance -> packages/surface -> packages/cli
+       packages/protocol -> packages/contracts -> packages/sdk -> packages/engine -> packages/governance -> packages/surface -> packages/cli
   2. Embed static build-time assets:
        packages/protocol/src/**/*                       -> packages/cli/assets/protocol/
        packages/sdk/src/**/*                            -> packages/cli/assets/sdk/

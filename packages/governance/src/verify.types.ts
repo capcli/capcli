@@ -15,6 +15,7 @@ export interface StagedSourceTexts {
   readonly libFileLocs: readonly number[];
   readonly libSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
   readonly cellSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
+  readonly cellSupportSources: readonly { readonly cellId: string; readonly filePath: string; readonly sourceText: string }[];
   readonly resourceSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
   readonly scenarioSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
   readonly views: readonly StagedExtractedView[];

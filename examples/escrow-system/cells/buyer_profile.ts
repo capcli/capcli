@@ -2,6 +2,7 @@ import { cell, s } from "@capcli/sdk";
 
 export const { manifest, handle, fixtures } = cell("buyer_profile")
   .doc("Buyer risk posture & manual-review flags keyed by account_id")
+  .summary("Buyer risk posture and review flags")
   .partitioned("account_id")
   .state(
     s.object({

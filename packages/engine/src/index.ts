@@ -81,6 +81,8 @@ export {
   readResourceAmbiguousCount,
 } from "./sqlite-views.wire";
 export { claimPendingScenarioOutbox, settleScenarioOutboxItem } from "./sqlite-outbox.wire";
+export { markIoOutboxResult } from "./sqlite-outbox.wire";
+export { classifyIoResponse } from "./io.wire";
 export {
   checkpointSqliteTruncate,
   deleteArchivedJournalRows,

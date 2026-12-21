@@ -150,6 +150,7 @@ export function buildAdmissionContextCore(
   const reg = resolveRegistry(registry, raw.registryJson);
   const parsed = parseSignalTarget(target);
   const cell = parsed.kind === "cell" ? reg?.cells[parsed.cellId] : undefined;
+  const msgSpec = parsed.kind === "cell" ? cell?.messages[parsed.msgName] : undefined;
   const partitionKey = resolvePartitionKey(parsed, cell?.concurrency, payload);
   if (parsed.kind === "cell" && cell?.concurrency.mode === "partitioned" && partitionKey.length === 0) {
     throw createCapcliError(
@@ -169,6 +170,7 @@ export function buildAdmissionContextCore(
     targetKey: partitionKey.length > 0 ? partitionKey : resolvedTarget,
     permitScopeKey: raw.permit.scope_key,
     permitRights: parseRightsJsonCore(raw.permit.rights_json),
+    requiredRight: msgSpec?.requireRight ?? deriveRequiredRightCore(resolvedTarget),
     rootId: raw.permit.root_id,
     corrTurnCount: raw.corrTurnCount,
     turnBudgetCeiling: cell?.turnBudgetCeiling ?? null,

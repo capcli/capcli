@@ -50,8 +50,8 @@ export const renderWorktreeTsconfigCore = (): string =>
       exactOptionalPropertyTypes: true,
       skipLibCheck: true,
       paths: {
-        "@capcli/sdk": ["./.capcli/worktree/sdk/index.d.ts"],
-        "@capcli/protocol": ["./.capcli/worktree/protocol/index.d.ts"],
+        "@capcli/sdk": ["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"],
+        "@capcli/protocol": ["./.capcli/worktree/protocol/index.d.ts", "./.capcli/worktree/protocol/index.ts"],
         "@capcli/contracts": ["./.capcli/worktree/contracts.d.ts"],
       },
     },

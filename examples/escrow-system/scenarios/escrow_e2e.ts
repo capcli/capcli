@@ -12,7 +12,7 @@ const checkoutOrder = (orderId: string, grossCents: number) => ({
 
 export default scenario("escrow_lifecycle_full")
   .scope("tenant_acme")
-  .run((t) => {
+  .run(async (t) => {
     t.emit("buyer_profile:acct_1.upsert", {
       account_id: "acct_1",
       blocked: false,
@@ -23,15 +23,15 @@ export default scenario("escrow_lifecycle_full")
     t.mockIo("slack", "post_message", { ok: true, ts: "1700000000.1" });
 
     t.emit("escrow_order:ord_low.checkout_submitted", checkoutOrder("ord_low", 25_000));
-    t.drain();
+    await t.drain();
     t.assertCell("escrow_order", "ord_low", (st) => st?.status === "captured");
     t.assertCell("ledger", "ord_low", (st) => st?.status === "committed" && st.amount_cents === 25_000);
 
     t.emit("escrow_order:ord_high.checkout_submitted", checkoutOrder("ord_high", 150_000));
-    t.drain();
+    await t.drain();
     t.assertCell("escrow_order", "ord_high", (st) => st?.status === "awaiting_approval");
     t.advanceClockMs(86_400_001);
-    t.drain();
+    await t.drain();
     t.assertCell("escrow_order", "ord_high", (st) => st?.status === "failed");
     t.assertCell("ledger", "ord_high", (st) => st?.status === "released" && st.amount_cents === 0);
 
@@ -40,25 +40,25 @@ export default scenario("escrow_lifecycle_full")
       { status: 200, body: { id: "pi_sim_100", status: "succeeded" } },
     ]);
     t.emit("escrow_order:ord_429.checkout_submitted", checkoutOrder("ord_429", 18_000));
-    t.drain();
+    await t.drain();
     t.assertCell("escrow_order", "ord_429", (st) => st?.status === "reserved");
     t.advanceClockMs(5_001);
-    t.drain();
+    await t.drain();
     t.assertCell("escrow_order", "ord_429", (st) => st?.status === "captured");
 
     t.mockIoFault("stripe", "create_intent", { kind: "timeout_post_egress" });
     t.emit("escrow_order:ord_amb.checkout_submitted", checkoutOrder("ord_amb", 19_000));
-    t.drain();
+    await t.drain();
     t.advanceClockMs(30_000);
-    t.drain();
+    await t.drain();
     t.assertCell("escrow_order", "ord_amb", (st) => st?.status === "reserved");
     t.reconcileIo("stripe", "create_intent", "ok", { id: "pi_amb_1", client_secret: "sk_test_amb" });
-    t.drain();
+    await t.drain();
     t.assertCell("escrow_order", "ord_amb", (st) => st?.status === "captured");
 
     t.mockIo("stripe", "create_intent", { id: "pi_wh_1", client_secret: "sk_test_wh" });
     t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));
-    t.drain({ holdIo: [["stripe", "capture"]] });
+    await t.drain({ holdIo: [["stripe", "capture"]] });
     t.injectWebhook("stripe", {
       created: Math.floor(t.nowMs() / 1000),
       data: {
@@ -69,21 +69,23 @@ export default scenario("escrow_lifecycle_full")
         },
       },
     });
-    t.drain();
+    await t.drain();
+    t.advanceClockMs(25_000);
+    await t.drain();
     t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "webhook_received");
     t.assertDenied(
       () => t.emitUntrusted("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" }),
       "E_TAINT_REJECTED",
     );
     t.emit("escrow_order:ord_wh.reconcile_webhook", { psp_intent_id: "pi_wh_1", decision: "commit" });
-    t.drain();
+    await t.drain();
     t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "captured");
 
     t.emit("risk_policy.configure", { high_value_cents: 50_000, freeze_captures: false });
-    t.drain();
+    await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st?.high_value_cents === 50_000);
     t.emit("risk_policy.reset", {});
-    t.drain();
+    await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st === null);
 
     const acmeQueue = t.query("escrow_queue", { limit: 10 });

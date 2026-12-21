@@ -10,7 +10,7 @@ import {
 import { cmpLex, hasOwn } from "@capcli/protocol";
 import { jcsStr } from "./contracts-dts.core";
 
-const SLICE_CELL_RE = /(?:^|\/)cells\/([^/]+)\.ts$/;
+const SLICE_CELL_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const isCellEdge = (edge: string): boolean => !edge.startsWith("io.") && !edge.startsWith("topic.");
 
 const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) => JcsValue>> = {
@@ -35,14 +35,18 @@ const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) =
 
 export const schemaShape = (node: SchemaNode): JcsValue => SCHEMA_SHAPE_MAP[node.kind](node);
 
-export const checkRefReachabilityCore = (registry: RegistryJson): readonly Diagnostic[] => [
+export const checkRefReachabilityCore = (registry: RegistryJson, sliced = false): readonly Diagnostic[] => [
   ...Object.entries(registry.cells).flatMap(([cid, cell]) => [
-    ...cell.refs
-      .filter((r) => !hasOwn(registry.cells, r.target_cell))
-      .map((r) => createDiagnostic("E_VERIFY_SCENARIO", `cell ${cid} ref targets unknown cell ${r.target_cell}`, "cell")),
-    ...cell.outbound_edges
-      .filter((edge) => isCellEdge(edge) && !hasOwn(registry.cells, edge))
-      .map((edge) => createDiagnostic("E_VERIFY_SCENARIO", `cell ${cid} outbound edge targets unknown cell ${edge}`, "cell")),
+    ...(sliced
+      ? []
+      : cell.refs
+          .filter((r) => !hasOwn(registry.cells, r.target_cell))
+          .map((r) => createDiagnostic("E_VERIFY_SCENARIO", `cell ${cid} ref targets unknown cell ${r.target_cell}`, "cell"))),
+    ...(sliced
+      ? []
+      : cell.outbound_edges
+          .filter((edge) => isCellEdge(edge) && !hasOwn(registry.cells, edge))
+          .map((edge) => createDiagnostic("E_VERIFY_SCENARIO", `cell ${cid} outbound edge targets unknown cell ${edge}`, "cell"))),
     ...Object.entries(cell.prefetch ?? {})
       .filter(([, p]) => !hasOwn(registry.views, p.view_id))
       .map(([slot, p]) =>

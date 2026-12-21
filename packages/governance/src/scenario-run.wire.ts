@@ -107,7 +107,7 @@ export function createScenarioHarness(
     });
   };
 
-  const processOutbox = (hold: ReadonlySet<string>): number => processScenarioOutbox(store, hold, artifacts, mocks, clock, emitTarget);
+  const processOutbox = (hold: ReadonlySet<string>): number => processScenarioOutbox(store, hold, artifacts, mocks, clock);
 
   const queryScoped = (targetScope: string, viewId: string, params: JcsObject): ScenarioQueryResult => {
     let def = viewCache.get(viewId);
@@ -164,7 +164,7 @@ export function createScenarioHarness(
         return row === undefined || row === null ? null : row.id;
       });
       if (ioId === null) failScenario(`no ambiguous io_outbox row for ${ioKey(resourceId, op)}`);
-      reconcileAmbiguousIo(store, { ioId, resolution, ...(payload !== undefined ? { payload } : {}) });
+      reconcileAmbiguousIo(store, { ioId, resolution, ...(payload !== undefined ? { payload } : {}) }, clock);
     },
     injectWebhook: (resourceId, body) => {
       const hook = artifacts.resources[resourceId]?.webhook;

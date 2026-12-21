@@ -22,8 +22,11 @@ describe("scaffold emits the flattened worktree layout", () => {
     const root = parseJcs(renderWorktreeTsconfigCore());
     if (!isPlainObject(root)) throw new Error("expected tsconfig object");
     const paths = reqPlainObj(reqPlainObj(root, "compilerOptions"), "paths");
-    expect(reqStrArr(paths, "@capcli/sdk")).toEqual(["./.capcli/worktree/sdk/index.d.ts"]);
-    expect(reqStrArr(paths, "@capcli/protocol")).toEqual(["./.capcli/worktree/protocol/index.d.ts"]);
+    expect(reqStrArr(paths, "@capcli/sdk")).toEqual(["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"]);
+    expect(reqStrArr(paths, "@capcli/protocol")).toEqual([
+      "./.capcli/worktree/protocol/index.d.ts",
+      "./.capcli/worktree/protocol/index.ts",
+    ]);
     expect(reqStrArr(paths, "@capcli/contracts")).toEqual(["./.capcli/worktree/contracts.d.ts"]);
     expect(JSON.stringify(paths)).not.toContain("sdk/sdk");
   });

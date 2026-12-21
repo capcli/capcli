@@ -11,16 +11,18 @@ export interface ComputedSplit {
 
 export function computePlatformSplits(grossCents: number, merchants: readonly MerchantShareInput[], feeBps = 500): ComputedSplit[] {
   if (grossCents <= 0 || merchants.length === 0) return [];
+  const netPool = Math.floor((grossCents * (10_000 - feeBps)) / 10_000);
+  const out: ComputedSplit[] = [];
   let allocated = 0;
-  return merchants.map((m, idx) => {
+  for (let idx = 0; idx < merchants.length; idx++) {
+    const m = merchants[idx];
+    if (!m) continue;
     const netBps = Math.max(0, m.bps - Math.floor((feeBps * m.bps) / 10_000));
-    const isLast = idx === merchants.length - 1;
-    const share = isLast
-      ? Math.max(0, Math.floor((grossCents * (10_000 - feeBps)) / 10_000) - allocated)
-      : Math.floor((grossCents * netBps) / 10_000);
+    const share = idx === merchants.length - 1 ? Math.max(0, netPool - allocated) : Math.floor((grossCents * netBps) / 10_000);
     allocated += share;
-    return { merchant_id: m.merchant_id, share_cents: share, fee_bps: feeBps };
-  });
+    out.push({ merchant_id: m.merchant_id, share_cents: share, fee_bps: feeBps });
+  }
+  return out;
 }
 
 export function isValidWebhookReplayWindow(hookTs: number, nowTs: number, expId: string, actId: string, maxDrift = 300_000): boolean {

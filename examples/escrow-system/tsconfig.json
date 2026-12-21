@@ -8,6 +8,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "paths": {
+      "@capcli/protocol": ["./.capcli/worktree/protocol/index.ts", "./.capcli/public/protocol/index.ts"],
       "@capcli/sdk": ["./.capcli/worktree/sdk/index.ts", "./.capcli/public/sdk/index.ts"],
       "@capcli/contracts": ["./.capcli/worktree/contracts.d.ts", "./.capcli/public/sdk/contracts.d.ts"]
     }

@@ -12,6 +12,7 @@ import {
   EXIT_CODES,
   type EngineStoreHandle,
   FROZEN_LIMITS,
+  type RegistryJson,
   SHA256_HEX_RE,
   type SourceArchive,
   type StagedBundleArtifact,
@@ -53,9 +54,15 @@ function acquireVerifySlot(store: object): () => void {
   };
 }
 
-export function verifySurfaceConformance(workspaceDir: string, report: VerifyReport, actualSkillMd?: string): readonly string[] {
+export function verifySurfaceConformance(
+  workspaceDir: string,
+  report: VerifyReport,
+  actualSkillMd?: string,
+  prevRegistry?: RegistryJson | null,
+): readonly string[] {
   const baseLineCount = renderSkillMdCore().trimEnd().split("\n").length;
   const expected = renderSkillMdCore(report.registry);
+  const activeExpected = prevRegistry !== undefined ? renderSkillMdCore(prevRegistry) : null;
   if (baseLineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
@@ -66,7 +73,9 @@ export function verifySurfaceConformance(workspaceDir: string, report: VerifyRep
     );
   }
   const onDisk = actualSkillMd ?? readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "";
-  const drift = [...checkSkillDriftCore(onDisk, expected)];
+  const driftCand = checkSkillDriftCore(onDisk, expected);
+  const driftActive = activeExpected !== null ? checkSkillDriftCore(onDisk, activeExpected) : driftCand;
+  const drift = driftCand.length <= driftActive.length ? [...driftCand] : [...driftActive];
   const isBoundary = (ch: string | undefined): boolean => ch === undefined || /[\s`"'),(=]/.test(ch);
   const containsBannedFlag = (text: string, flag: string): boolean => {
     for (let from = 0; ; ) {
@@ -121,7 +130,9 @@ export async function runVerifyVerb(
   if (!opts.noSurface) {
     const remoteSkill = remoteArchive?.entries.find((e) => e.path === "SKILL.md");
     const skillText = remoteArchive !== undefined ? (remoteSkill !== undefined ? decodeUtf8(remoteSkill.bytes) : "") : undefined;
-    const drift = verifySurfaceConformance(ctx.workspaceDir, report, skillText);
+    const { bundle: activeBundle } = readActiveBundle(store);
+    const prevReg = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
+    const drift = verifySurfaceConformance(ctx.workspaceDir, report, skillText, prevReg);
     if (drift.length > 0) {
       const first = drift[0] ?? "SKILL.md drift";
       if (first.startsWith("cell ")) throw createCapcliError("E_VERIFY_COMPILE", first, "cell");
@@ -252,6 +263,8 @@ export async function runApplyVerb(
       1,
       0,
       `capcli apply --approve ${res.pending_id ?? ""}`,
+      undefined,
+      res.pending_id,
     );
   }
   if (res.outcome === "applied") {

@@ -1,6 +1,7 @@
 import {
   type EndpointBinding,
   type EngineStoreHandle,
+  type IoDeliveryMode,
   type IoExecutionResult,
   type MirrorConfig,
   type MirrorLease,
@@ -12,7 +13,7 @@ import {
 } from "@capcli/protocol";
 import { assertAllSettledCore, computeWorkerBatchSizeCore } from "./dispatch-admission.core";
 import { executeIoOutboxRecord } from "./io-exec.wire";
-import { normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core";
+import { classifyIoResponseCore, normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { nowMsAdapter } from "./runtime.adapter";
 import { claimPendingIoOutboxIds, readIoOutboxItem, reconcileAmbiguousIoRow } from "./sqlite-outbox.wire";
@@ -82,7 +83,16 @@ export function validateResourceSimMocks(spec: ResourceSpec): void {
   }
 }
 
-export function reconcileAmbiguousIo(store: EngineStoreHandle, input: ReconcileIoInput): boolean {
+export function classifyIoResponse(
+  status: number,
+  delivery: IoDeliveryMode,
+  nowMs: number,
+  retryAfterHeader: string | null,
+): IoExecutionResult {
+  return classifyIoResponseCore(status, delivery, nowMs, retryAfterHeader);
+}
+
+export function reconcileAmbiguousIo(store: EngineStoreHandle, input: ReconcileIoInput, nowMs: number = nowMsAdapter()): boolean {
   const normalizedReply = normalizeIoReplyCore(
     input.resolution === "ok",
     assertStrictJcs(input.payload ?? null),
@@ -90,5 +100,5 @@ export function reconcileAmbiguousIo(store: EngineStoreHandle, input: ReconcileI
     undefined,
     input.ioId,
   );
-  return reconcileAmbiguousIoRow(store, input, normalizedReply, nowMsAdapter());
+  return reconcileAmbiguousIoRow(store, input, normalizedReply, nowMs);
 }

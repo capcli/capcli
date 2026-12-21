@@ -64,6 +64,7 @@ export interface AdmissionContext {
   readonly targetKey: string;
   readonly permitScopeKey: string;
   readonly permitRights: readonly string[];
+  readonly requiredRight: string;
   readonly rootId: string;
   readonly corrTurnCount: number;
   readonly turnBudgetCeiling: number | null;
@@ -96,6 +97,7 @@ export interface ClaimedTurnContext {
   readonly signalTaint: Taint;
   readonly signalScopeKey: string;
   readonly permitScopeKey: string;
+  readonly permitRights: readonly string[];
   readonly permitRevoked: boolean;
   readonly permitPausedUntil: number | null;
   readonly permitBudget: number;

@@ -15,7 +15,6 @@ import {
   assertAdmissionTurnCeilingCore,
   buildAdmissionContextCore,
   buildDeniedJournalCore,
-  deriveRequiredRightCore,
 } from "./dispatch-admission.core";
 import type { AdmissionContext } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
@@ -47,8 +46,8 @@ function validateAdmissionChecks(
     throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${adm.resolvedTarget}`, "caller");
   }
   narrowScopeKeyCore(adm.permitScopeKey, input.scopeKey);
-  if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) {
-    throw createCapcliError("E_PERMISSION_DENIED", `missing right for target ${adm.resolvedTarget}`, "caller");
+  if (!matchPermitRightCore(adm.permitRights, adm.requiredRight)) {
+    throw createCapcliError("E_PERMISSION_DENIED", `missing right ${adm.requiredRight} for target ${adm.resolvedTarget}`, "caller");
   }
   const schemaErrors = validateSchemaNodeCore(input.schema, input.payload, (rid, op) => reg?.resources[rid]?.operations[op]?.res);
   if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");

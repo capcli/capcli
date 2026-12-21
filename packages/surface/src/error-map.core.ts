@@ -129,6 +129,7 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
   const details: DyffrErrorDetails = {
     ...(failure.diagnostic.ceiling !== undefined ? { expected: String(failure.diagnostic.ceiling) } : {}),
     ...(failure.diagnostic.measured !== undefined ? { actual: String(failure.diagnostic.measured) } : {}),
+    ...(failure.diagnostic.op_id !== undefined ? { opId: failure.diagnostic.op_id } : {}),
   };
   const err = buildErr(failure.diagnostic.code, hint, traceId, RETRYABLE_DIAGNOSTICS.includes(failure.diagnostic.code), details);
   const frame = failFrame(

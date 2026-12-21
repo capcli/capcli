@@ -10,7 +10,7 @@ export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceConte
 
 export function authorizePermitInspect(store: EngineStoreHandle, auth: AuthenticatedPermit, permitId: string): PermitSummary {
   if (permitId !== auth.id && auth.principal !== "human") {
-    throw createCapcliError("E_SCOPE_DENIED", `permit ${permitId} inspection requires human principal`);
+    throw createCapcliError("E_PERMISSION_DENIED", `permit ${permitId} inspection requires human principal`);
   }
   const found = inspectPermit(store, permitId);
   if (found === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${permitId} not found`);

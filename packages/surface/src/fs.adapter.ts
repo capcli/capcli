@@ -129,7 +129,8 @@ export function materializeEmbeddedSdkAdapter(worktreeDir: string): void {
       }
     }
     const contractsRoot = pkgRootFromEntry(contractsEntry);
-    const contractsIndex = join(packageSrcDir(contractsRoot, "@capcli/contracts"), "index.d.ts");
+    const contractsDir = packageSrcDir(contractsRoot, "@capcli/contracts");
+    const contractsIndex = fileExists(join(contractsDir, "index.d.ts")) ? join(contractsDir, "index.d.ts") : join(contractsDir, "index.ts");
     writeFileAtomic(join(worktreeDir, "contracts.d.ts"), readFileBytes(contractsIndex), { mode: 0o644 });
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, worktreeDir);

@@ -2,6 +2,7 @@ import { cell, s } from "@capcli/sdk";
 
 export const { manifest, handle, fixtures } = cell("ledger")
   .doc("Double-entry escrow fund reservation actor keyed by order_id")
+  .summary("Double-entry escrow fund reservation")
   .partitioned("order_id")
   .state(
     s.object({
@@ -10,7 +11,7 @@ export const { manifest, handle, fixtures } = cell("ledger")
       hold_id: s.string().nullable(),
     }),
   )
-  .rights(["send:escrow_order.ledger_reserved"])
+  .rights(["emit:escrow_order.ledger_reserved"])
   .messages({
     reserve: {
       schema: s.object({ order_id: s.string(), amount_cents: s.int() }),
