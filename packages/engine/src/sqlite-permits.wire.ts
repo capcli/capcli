@@ -8,13 +8,13 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { parseRightsJsonCore } from "./permit.core";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
+import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
 import { decodePendingApplyRow, decodePermitRow } from "./sqlite-row.core";
 import type { DbSession, PendingApplySqlRow, PermitSqlRow } from "./sqlite-row.types";
 import type { PermitRow } from "./store.types";
 
 export function countPendingAppliesForRoot(store: EngineStoreHandle, rootId: string): number {
-  return withEngineDb(store, "ro", (db) =>
+  return withEngineDbAdapter(store, "ro", (db) =>
     countRows(db, "SELECT COUNT(*) AS cnt FROM pending_applies WHERE root_id = ? AND status = 'pending'", [rootId]),
   );
 }
@@ -31,7 +31,7 @@ export function insertPendingApply(store: EngineStoreHandle, row: PendingApplyRo
 }
 
 export function listPendingAppliesRows(store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const rows =
       status === undefined
         ? db.all<PendingApplySqlRow>("SELECT * FROM pending_applies ORDER BY created_at DESC, id ASC")
@@ -53,7 +53,7 @@ export function updatePendingApplyStatus(store: EngineStoreHandle, pendingId: st
 
 export function countAffectedCells(store: EngineStoreHandle, cellIds: readonly string[]): number {
   if (cellIds.length === 0) return 0;
-  return withEngineDb(store, "ro", (db) =>
+  return withEngineDbAdapter(store, "ro", (db) =>
     countRows(
       db,
       `SELECT COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND cell_type IN (${cellIds.map(() => "?").join(", ")})`,
@@ -64,7 +64,7 @@ export function countAffectedCells(store: EngineStoreHandle, cellIds: readonly s
 
 export function countLiveCellsByType(store: EngineStoreHandle, cellIds: readonly string[]): Readonly<Record<string, number>> {
   if (cellIds.length === 0) return {};
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const rows = db.all<{ cell_type: string; cnt: number }>(
       `SELECT cell_type, COUNT(*) AS cnt FROM cells WHERE deleted_at IS NULL AND cell_type IN (${cellIds.map(() => "?").join(", ")}) GROUP BY cell_type`,
       cellIds,
@@ -103,7 +103,7 @@ export function penalizePermit(store: EngineStoreHandle, permitId: string, penal
 }
 
 export const readLeasedTurnCount = (store: EngineStoreHandle): number =>
-  withEngineDb(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
+  withEngineDbAdapter(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
 
 const insertPermitRowInTxn = (db: DbSession, row: PermitRow): void => {
   db.run(
@@ -186,7 +186,7 @@ const toPermitSummary = (row: PermitRow): PermitSummary => ({
 });
 
 export function listPermitsRows(store: EngineStoreHandle, scopeKey?: string): readonly PermitSummary[] {
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const rows =
       scopeKey !== undefined && scopeKey !== "*"
         ? db.all<PermitSqlRow>("SELECT * FROM permits WHERE scope_key = ? ORDER BY id ASC", [scopeKey])
@@ -196,17 +196,19 @@ export function listPermitsRows(store: EngineStoreHandle, scopeKey?: string): re
 }
 
 export function inspectPermitRow(store: EngineStoreHandle, permitId: string): PermitSummary | null {
-  const row = withEngineDb(store, "ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permitId]));
+  const row = withEngineDbAdapter(store, "ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permitId]));
   return row === null ? null : toPermitSummary(decodePermitRow(row));
 }
 
 export function readPermitByHash(store: EngineStoreHandle, tokenHash: string): PermitRow | null {
-  const row = withEngineDb(store, "ro", (db) => db.get<PermitSqlRow>("SELECT * FROM permits WHERE token_hash = ? LIMIT 1", [tokenHash]));
+  const row = withEngineDbAdapter(store, "ro", (db) =>
+    db.get<PermitSqlRow>("SELECT * FROM permits WHERE token_hash = ? LIMIT 1", [tokenHash]),
+  );
   return row === null ? null : decodePermitRow(row);
 }
 
 export function readWebhookPermit(store: EngineStoreHandle, resourceId: string): PermitRow | null {
-  const row = withEngineDb(store, "ro", (db) =>
+  const row = withEngineDbAdapter(store, "ro", (db) =>
     db.get<PermitSqlRow>("SELECT * FROM permits WHERE webhook_resource = ? AND revoked_at IS NULL LIMIT 1", [resourceId]),
   );
   return row === null ? null : decodePermitRow(row);

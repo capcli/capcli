@@ -1,104 +1,217 @@
-import * as commandsCore from "./commands.core.js";
-import * as decodeCore from "./decode.core.js";
-import * as enumsCore from "./enums.core.js";
-import * as errorsCore from "./errors.core.js";
-import * as jcsCore from "./jcs.core.js";
-import * as limitsCore from "./limits.core.js";
-import * as validatorsCore from "./validators.core.js";
+import { buildHelpTextCore, coerceCliFlagValueCore, findCliFlagSpecCore } from "./commands.core.js";
+import { isOutputFormatCore, resolveCommandSpecCore } from "./commands.core.js";
+import { optEnumCore, optNumCore, optPlainObjCore, optStrCore, reqBoolCore, reqEnumCore } from "./decode.core.js";
+import { reqNonEmptyStrCore, reqNonNegIntCore, reqNumCore, reqPlainObjCore, reqPosIntCore } from "./decode.core.js";
+import { reqStrArrCore, reqStrCore } from "./decode.core.js";
+import type { CapcliDomainError } from "./diagnostics.types.js";
+import { createCapcliErrorCore, createDiagnosticCore, createNoActiveBundleErrorCore } from "./errors.core.js";
+import { findDiagnosticCodeCore, getDiagnosticExitCodeCore, isDiagnosticCodeCore } from "./errors.core.js";
+import { assertStrictJcsCore, canonicalizeJcsCore, deriveTurnUuid, isJcsObjectCore } from "./jcs.core.js";
+import { isValidJcsValueCore, parseJcsCore } from "./jcs.core.js";
+import { assertBundleSha64Core, assertEntityIdCore, assertFieldPathCore, assertSafeRelativePathCore } from "./primitives.core.js";
+import { assertSha256HexCore, assertSnapshotIdCore, cmpLexCore, extractErrCodeCore, hasCtrlCharCore } from "./primitives.core.js";
+import { hasOwnCore, isEndpointRefCore, isPlainObjectCore, isVaultRefCore, pickOneOfCore } from "./primitives.core.js";
+import type { CapcliVerb, CliCommandSpec, CliFlagSpec } from "./protocol.types.js";
+import type { EndpointRef, VaultRef } from "./resource.types.js";
+import { stripUndefinedCore } from "./validators.core.js";
+import type { Culprit, Diagnostic, DiagnosticCode, ExitCode, JcsObject, JcsValue, SourceSpan } from "./wire.types.js";
 
-export const ALL_DYFFR_FLAGS: typeof commandsCore.ALL_DYFFR_FLAGS = commandsCore.ALL_DYFFR_FLAGS;
-export const BANNED_FLAGS: typeof commandsCore.BANNED_FLAGS = commandsCore.BANNED_FLAGS;
-export const CLI_COMMAND_SPECS: typeof commandsCore.CLI_COMMAND_SPECS = commandsCore.CLI_COMMAND_SPECS;
-export const CLI_FLAG_SPECS: typeof commandsCore.CLI_FLAG_SPECS = commandsCore.CLI_FLAG_SPECS;
-export const DATA_SUBCOMMANDS: typeof commandsCore.DATA_SUBCOMMANDS = commandsCore.DATA_SUBCOMMANDS;
-export const DYFFR_FLAG_SPECS: typeof commandsCore.DYFFR_FLAG_SPECS = commandsCore.DYFFR_FLAG_SPECS;
-export const LIFECYCLE_VERBS: typeof commandsCore.LIFECYCLE_VERBS = commandsCore.LIFECYCLE_VERBS;
-export const PERMIT_SUBCOMMANDS: typeof commandsCore.PERMIT_SUBCOMMANDS = commandsCore.PERMIT_SUBCOMMANDS;
-export const VIEW_SYNC_FLAGS: typeof commandsCore.VIEW_SYNC_FLAGS = commandsCore.VIEW_SYNC_FLAGS;
-export const buildHelpText: typeof commandsCore.buildHelpText = commandsCore.buildHelpText;
-export const coerceCliFlagValue: typeof commandsCore.coerceCliFlagValue = commandsCore.coerceCliFlagValue;
-export const findCliFlagSpec: typeof commandsCore.findCliFlagSpec = commandsCore.findCliFlagSpec;
-export const isOutputFormat: typeof commandsCore.isOutputFormat = commandsCore.isOutputFormat;
-export const resolveCommandSpec: typeof commandsCore.resolveCommandSpec = commandsCore.resolveCommandSpec;
-export { CapcliDomainError, UnimplementedError } from "./errors.core.js";
-export const createCapcliError: typeof errorsCore.createCapcliError = errorsCore.createCapcliError;
-export const createDiagnostic: typeof errorsCore.createDiagnostic = errorsCore.createDiagnostic;
-export const createNoActiveBundleError: typeof errorsCore.createNoActiveBundleError = errorsCore.createNoActiveBundleError;
-export const findDiagnosticCode: typeof errorsCore.findDiagnosticCode = errorsCore.findDiagnosticCode;
-export const getDiagnosticExitCode: typeof errorsCore.getDiagnosticExitCode = errorsCore.getDiagnosticExitCode;
-export const isDiagnosticCode: typeof errorsCore.isDiagnosticCode = errorsCore.isDiagnosticCode;
-export const DIAGNOSTIC_CODES: typeof errorsCore.DIAGNOSTIC_CODES = errorsCore.DIAGNOSTIC_CODES;
-export const DIAGNOSTIC_CODE_PERMIT_INVALID: typeof errorsCore.DIAGNOSTIC_CODE_PERMIT_INVALID = errorsCore.DIAGNOSTIC_CODE_PERMIT_INVALID;
-export const DIAGNOSTIC_CODE_SECRET_LEAK: typeof errorsCore.DIAGNOSTIC_CODE_SECRET_LEAK = errorsCore.DIAGNOSTIC_CODE_SECRET_LEAK;
-export const DIAGNOSTIC_CODE_VERIFY_AST: typeof errorsCore.DIAGNOSTIC_CODE_VERIFY_AST = errorsCore.DIAGNOSTIC_CODE_VERIFY_AST;
-export const DIAGNOSTIC_META: typeof errorsCore.DIAGNOSTIC_META = errorsCore.DIAGNOSTIC_META;
-export const EXIT_CODES: typeof errorsCore.EXIT_CODES = errorsCore.EXIT_CODES;
-export const ARCHIVE_LIMITS: typeof limitsCore.ARCHIVE_LIMITS = limitsCore.ARCHIVE_LIMITS;
-export const AWAITING_APPROVAL_STATUS: typeof limitsCore.AWAITING_APPROVAL_STATUS = limitsCore.AWAITING_APPROVAL_STATUS;
-export const DAY_MS: typeof limitsCore.DAY_MS = limitsCore.DAY_MS;
-export const DEFAULT_SYSTEM_BLOBS: typeof limitsCore.DEFAULT_SYSTEM_BLOBS = limitsCore.DEFAULT_SYSTEM_BLOBS;
-export const DEFAULT_SYSTEM_LIMITS: typeof limitsCore.DEFAULT_SYSTEM_LIMITS = limitsCore.DEFAULT_SYSTEM_LIMITS;
-export const FROZEN_LIMITS: typeof limitsCore.FROZEN_LIMITS = limitsCore.FROZEN_LIMITS;
-export const SYSTEM_MANIFEST_VERSION: typeof limitsCore.SYSTEM_MANIFEST_VERSION = limitsCore.SYSTEM_MANIFEST_VERSION;
-export const TOKEN_CAGE: typeof limitsCore.TOKEN_CAGE = limitsCore.TOKEN_CAGE;
-export const ARCHIVE_MODES: typeof enumsCore.ARCHIVE_MODES = enumsCore.ARCHIVE_MODES;
-export const AUTH_TYPES: typeof enumsCore.AUTH_TYPES = enumsCore.AUTH_TYPES;
-export const CELL_STATUSES: typeof enumsCore.CELL_STATUSES = enumsCore.CELL_STATUSES;
-export const CHANGE_CLASSES: typeof enumsCore.CHANGE_CLASSES = enumsCore.CHANGE_CLASSES;
-export const DELIVERY_MODES: typeof enumsCore.DELIVERY_MODES = enumsCore.DELIVERY_MODES;
-export const EFFECT_KINDS: typeof enumsCore.EFFECT_KINDS = enumsCore.EFFECT_KINDS;
-export const HTTP_METHODS: typeof enumsCore.HTTP_METHODS = enumsCore.HTTP_METHODS;
-export const IO_OUTBOX_STATUSES: typeof enumsCore.IO_OUTBOX_STATUSES = enumsCore.IO_OUTBOX_STATUSES;
-export const JOURNAL_OUTCOMES: typeof enumsCore.JOURNAL_OUTCOMES = enumsCore.JOURNAL_OUTCOMES;
-export const OUTPUT_FORMATS: typeof enumsCore.OUTPUT_FORMATS = enumsCore.OUTPUT_FORMATS;
-export const PENDING_APPLY_STATUSES: typeof enumsCore.PENDING_APPLY_STATUSES = enumsCore.PENDING_APPLY_STATUSES;
-export const PRINCIPALS: typeof enumsCore.PRINCIPALS = enumsCore.PRINCIPALS;
-export const RUNTIME_ENVS: typeof enumsCore.RUNTIME_ENVS = enumsCore.RUNTIME_ENVS;
-export const SIM_MODES: typeof enumsCore.SIM_MODES = enumsCore.SIM_MODES;
-export const SIGNAL_STATUSES: typeof enumsCore.SIGNAL_STATUSES = enumsCore.SIGNAL_STATUSES;
-export const TAINT_VALUES: typeof enumsCore.TAINT_VALUES = enumsCore.TAINT_VALUES;
-export const TOPOLOGY_MODES: typeof enumsCore.TOPOLOGY_MODES = enumsCore.TOPOLOGY_MODES;
-export const TRANSPORT_HEADERS: typeof enumsCore.TRANSPORT_HEADERS = enumsCore.TRANSPORT_HEADERS;
-export const WEBHOOK_SCHEMES: typeof enumsCore.WEBHOOK_SCHEMES = enumsCore.WEBHOOK_SCHEMES;
+export function buildHelpText(verb?: CapcliVerb): string {
+  return buildHelpTextCore(verb);
+}
 
-export const optEnum: typeof decodeCore.optEnum = decodeCore.optEnum;
-export const optNum: typeof decodeCore.optNum = decodeCore.optNum;
-export const optPlainObj: typeof decodeCore.optPlainObj = decodeCore.optPlainObj;
-export const optStr: typeof decodeCore.optStr = decodeCore.optStr;
-export const reqBool: typeof decodeCore.reqBool = decodeCore.reqBool;
-export const reqEnum: typeof decodeCore.reqEnum = decodeCore.reqEnum;
-export const reqNonEmptyStr: typeof decodeCore.reqNonEmptyStr = decodeCore.reqNonEmptyStr;
-export const reqNonNegInt: typeof decodeCore.reqNonNegInt = decodeCore.reqNonNegInt;
-export const reqNum: typeof decodeCore.reqNum = decodeCore.reqNum;
-export const reqPlainObj: typeof decodeCore.reqPlainObj = decodeCore.reqPlainObj;
-export const reqPosInt: typeof decodeCore.reqPosInt = decodeCore.reqPosInt;
-export const reqStr: typeof decodeCore.reqStr = decodeCore.reqStr;
-export const reqStrArr: typeof decodeCore.reqStrArr = decodeCore.reqStrArr;
+export function coerceCliFlagValue(spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined {
+  return coerceCliFlagValueCore(spec, raw);
+}
 
-export const CRLF_RE: typeof validatorsCore.CRLF_RE = validatorsCore.CRLF_RE;
-export const ENTITY_ID_RE: typeof validatorsCore.ENTITY_ID_RE = validatorsCore.ENTITY_ID_RE;
-export const FIELD_PATH_RE: typeof validatorsCore.FIELD_PATH_RE = validatorsCore.FIELD_PATH_RE;
-export const SHA256_HEX_RE: typeof validatorsCore.SHA256_HEX_RE = validatorsCore.SHA256_HEX_RE;
-export const SNAPSHOT_ID_RE: typeof validatorsCore.SNAPSHOT_ID_RE = validatorsCore.SNAPSHOT_ID_RE;
-export const assertBundleSha64: typeof validatorsCore.assertBundleSha64 = validatorsCore.assertBundleSha64;
-export const assertEntityId: typeof validatorsCore.assertEntityId = validatorsCore.assertEntityId;
-export const assertFieldPath: typeof validatorsCore.assertFieldPath = validatorsCore.assertFieldPath;
-export const assertSafeRelativePath: typeof validatorsCore.assertSafeRelativePath = validatorsCore.assertSafeRelativePath;
-export const assertSha256Hex: typeof validatorsCore.assertSha256Hex = validatorsCore.assertSha256Hex;
-export const assertSnapshotId: typeof validatorsCore.assertSnapshotId = validatorsCore.assertSnapshotId;
-export const cmpLex: typeof validatorsCore.cmpLex = validatorsCore.cmpLex;
-export const extractErrCode: typeof validatorsCore.extractErrCode = validatorsCore.extractErrCode;
-export const hasCtrlChar: typeof validatorsCore.hasCtrlChar = validatorsCore.hasCtrlChar;
-export const hasOwn: typeof validatorsCore.hasOwn = validatorsCore.hasOwn;
-export const isEndpointRef: typeof validatorsCore.isEndpointRef = validatorsCore.isEndpointRef;
-export const isPlainObject: typeof validatorsCore.isPlainObject = validatorsCore.isPlainObject;
-export const isVaultRef: typeof validatorsCore.isVaultRef = validatorsCore.isVaultRef;
-export const pickOneOf: typeof validatorsCore.pickOneOf = validatorsCore.pickOneOf;
+export function findCliFlagSpec(verb: CapcliVerb, flagName: string): CliFlagSpec | undefined {
+  return findCliFlagSpecCore(verb, flagName);
+}
 
-export const assertStrictJcs: typeof jcsCore.assertStrictJcs = jcsCore.assertStrictJcs;
-export const canonicalizeJcs: typeof jcsCore.canonicalizeJcs = jcsCore.canonicalizeJcs;
-export const deriveTurnUuidCore: typeof jcsCore.deriveTurnUuidCore = jcsCore.deriveTurnUuidCore;
-export const isJcsObject: typeof jcsCore.isJcsObject = jcsCore.isJcsObject;
-export const isValidJcsValue: typeof jcsCore.isValidJcsValue = jcsCore.isValidJcsValue;
-export const parseJcs: typeof jcsCore.parseJcs = jcsCore.parseJcs;
-export const stripUndefined: typeof validatorsCore.stripUndefined = validatorsCore.stripUndefined;
+export function isOutputFormat(value: JcsValue | undefined): value is "compact" | "json" | "human" {
+  return isOutputFormatCore(value);
+}
+
+export function resolveCommandSpec(verb: string | undefined): CliCommandSpec | undefined {
+  return resolveCommandSpecCore(verb);
+}
+
+export function createCapcliError(
+  code: DiagnosticCode,
+  remedy: string,
+  culprit?: Culprit,
+  measured?: number,
+  ceiling?: number,
+  nextCommand?: string,
+  span?: SourceSpan,
+  opId?: string,
+): CapcliDomainError {
+  return createCapcliErrorCore(code, remedy, culprit, measured, ceiling, nextCommand, span, opId);
+}
+
+export function createDiagnostic(
+  code: DiagnosticCode,
+  remedy: string,
+  culprit?: Culprit,
+  measured?: number,
+  ceiling?: number,
+  nextCommand?: string,
+  span?: SourceSpan,
+  opId?: string,
+): Diagnostic {
+  return createDiagnosticCore(code, remedy, culprit, measured, ceiling, nextCommand, span, opId);
+}
+
+export function createNoActiveBundleError(context: string): CapcliDomainError {
+  return createNoActiveBundleErrorCore(context);
+}
+
+export function findDiagnosticCode(raw: string): DiagnosticCode | undefined {
+  return findDiagnosticCodeCore(raw);
+}
+
+export function getDiagnosticExitCode(code: DiagnosticCode): ExitCode {
+  return getDiagnosticExitCodeCore(code);
+}
+
+export function isDiagnosticCode(raw: string): raw is DiagnosticCode {
+  return isDiagnosticCodeCore(raw);
+}
+
+export function optEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[]): T | undefined {
+  return optEnumCore(rec, key, values);
+}
+
+export function optNum(rec: JcsObject, key: string): number | undefined {
+  return optNumCore(rec, key);
+}
+
+export function optPlainObj(rec: JcsObject, key: string): JcsObject | undefined {
+  return optPlainObjCore(rec, key);
+}
+
+export function optStr(rec: JcsObject, key: string): string | undefined {
+  return optStrCore(rec, key);
+}
+
+export function reqBool(rec: JcsObject, key: string): boolean {
+  return reqBoolCore(rec, key);
+}
+
+export function reqEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[]): T {
+  return reqEnumCore(rec, key, values);
+}
+
+export function reqNonEmptyStr(rec: JcsObject, key: string): string {
+  return reqNonEmptyStrCore(rec, key);
+}
+
+export function reqNonNegInt(rec: JcsObject, key: string): number {
+  return reqNonNegIntCore(rec, key);
+}
+
+export function reqNum(rec: JcsObject, key: string): number {
+  return reqNumCore(rec, key);
+}
+
+export function reqPlainObj(rec: JcsObject, key: string): JcsObject {
+  return reqPlainObjCore(rec, key);
+}
+
+export function reqPosInt(rec: JcsObject, key: string): number {
+  return reqPosIntCore(rec, key);
+}
+
+export function reqStr(rec: JcsObject, key: string): string {
+  return reqStrCore(rec, key);
+}
+
+export function reqStrArr(rec: JcsObject, key: string): readonly string[] {
+  return reqStrArrCore(rec, key);
+}
+
+export function assertBundleSha64(digest: string, culprit?: "engine" | "cell" | "caller"): string {
+  return assertBundleSha64Core(digest, culprit);
+}
+
+export function assertEntityId(value: string, label: string): string {
+  return assertEntityIdCore(value, label);
+}
+
+export function assertFieldPath(value: string, label: string): string {
+  return assertFieldPathCore(value, label);
+}
+
+export function assertSafeRelativePath(rawPath: string): string {
+  return assertSafeRelativePathCore(rawPath);
+}
+
+export function assertSha256Hex(digest: string, culprit?: "engine" | "cell" | "caller"): string {
+  return assertSha256HexCore(digest, culprit);
+}
+
+export function assertSnapshotId(value: string): string {
+  return assertSnapshotIdCore(value);
+}
+
+export function cmpLex(a: string, b: string): number {
+  return cmpLexCore(a, b);
+}
+
+export function extractErrCode(err: Error | object | string | number | boolean | null | undefined): string | undefined {
+  return extractErrCodeCore(err);
+}
+
+export function hasCtrlChar(value: string): boolean {
+  return hasCtrlCharCore(value);
+}
+
+export function hasOwn(obj: object, key: PropertyKey): boolean {
+  return hasOwnCore(obj, key);
+}
+
+export function isEndpointRef(value: string): value is EndpointRef {
+  return isEndpointRefCore(value);
+}
+
+export function isPlainObject(
+  value: object | string | number | boolean | bigint | symbol | null | undefined,
+): value is Readonly<Record<string, JcsValue>> {
+  return isPlainObjectCore(value);
+}
+
+export function isVaultRef(value: string): value is VaultRef {
+  return isVaultRefCore(value);
+}
+
+export function pickOneOf<T extends string>(values: readonly T[], raw: string): T | undefined {
+  return pickOneOfCore(values, raw);
+}
+
+export function stripUndefined<T extends object>(obj: T): JcsObject {
+  return stripUndefinedCore(obj);
+}
+
+export function assertStrictJcs(value: JcsValue | object): JcsValue {
+  return assertStrictJcsCore(value);
+}
+
+export function canonicalizeJcs(value: JcsValue | object): string {
+  return canonicalizeJcsCore(value);
+}
+
+export function deriveTurnUuidCore(permitId: string, signalId: string, opSeq: number, sha256: (data: string) => string): string {
+  return deriveTurnUuid(permitId, signalId, opSeq, sha256);
+}
+
+export function isJcsObject(value: JcsValue | object | undefined | null): value is JcsObject {
+  return isJcsObjectCore(value);
+}
+
+export function isValidJcsValue(value: JcsValue | object | bigint | symbol, seen?: WeakSet<object>, depth?: number): value is JcsValue {
+  return isValidJcsValueCore(value, seen, depth);
+}
+
+export function parseJcs(raw: string): JcsValue {
+  return parseJcsCore(raw);
+}

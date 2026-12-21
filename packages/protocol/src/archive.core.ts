@@ -1,12 +1,21 @@
-import { createCapcliError } from "./errors.core.js";
-import { ARCHIVE_LIMITS } from "./limits.core.js";
+import { createCapcliErrorCore } from "./errors.core.js";
+import { ARCHIVE_LIMITS } from "./limits.types.js";
+import { assertEntityIdCore, assertSafeRelativePathCore, cmpLexCore } from "./primitives.core.js";
 import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
-import { assertEntityId, assertSafeRelativePath, cmpLex } from "./validators.core.js";
 
-export function normalizeArchiveEntriesCore(entries: readonly SourceArchiveEntry[], sliceCell?: string): SourceArchive {
-  const slice = sliceCell !== undefined && sliceCell.length > 0 ? assertEntityId(sliceCell, "slice cell") : undefined;
+const assertArchiveEntryPath = (entry: SourceArchiveEntry, seen: ReadonlySet<string>): string => {
+  const path = assertSafeRelativePathCore(entry.path);
+  if (path.split("/").some((seg) => ARCHIVE_LIMITS.SKIP_DIRS.has(seg))) {
+    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `forbidden archive path ${path}`, "caller");
+  }
+  if (seen.has(path)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `duplicate archive path ${path}`, "caller");
+  return path;
+};
+
+export function normalizeArchiveEntries(entries: readonly SourceArchiveEntry[], sliceCell?: string): SourceArchive {
+  const slice = sliceCell !== undefined && sliceCell.length > 0 ? assertEntityIdCore(sliceCell, "slice cell") : undefined;
   if (entries.length > ARCHIVE_LIMITS.MAX_FILES) {
-    throw createCapcliError(
+    throw createCapcliErrorCore(
       "E_EGRESS_OVERFLOW",
       `archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} files`,
       "caller",
@@ -15,17 +24,14 @@ export function normalizeArchiveEntriesCore(entries: readonly SourceArchiveEntry
     );
   }
   const seen = new Set<string>();
+  const out: SourceArchiveEntry[] = [];
   let totalBytes = 0;
-  const out: SourceArchiveEntry[] = entries.map((entry) => {
-    const path = assertSafeRelativePath(entry.path);
-    if (path.split("/").some((seg) => ARCHIVE_LIMITS.SKIP_DIRS.has(seg))) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", `forbidden archive path ${path}`, "caller");
-    }
-    if (seen.has(path)) throw createCapcliError("E_CONTRACT_VIOLATION", `duplicate archive path ${path}`, "caller");
+  for (const entry of entries) {
+    const path = assertArchiveEntryPath(entry, seen);
     seen.add(path);
     totalBytes += entry.bytes.byteLength;
     if (totalBytes > ARCHIVE_LIMITS.MAX_BYTES) {
-      throw createCapcliError(
+      throw createCapcliErrorCore(
         "E_EGRESS_OVERFLOW",
         `archive exceeds ${ARCHIVE_LIMITS.MAX_BYTES} bytes`,
         "caller",
@@ -33,8 +39,8 @@ export function normalizeArchiveEntriesCore(entries: readonly SourceArchiveEntry
         ARCHIVE_LIMITS.MAX_BYTES,
       );
     }
-    return { path, bytes: entry.bytes.slice() };
-  });
-  out.sort((a, b) => cmpLex(a.path, b.path));
+    out.push({ path, bytes: entry.bytes.slice() });
+  }
+  out.sort((a, b) => cmpLexCore(a.path, b.path));
   return { entries: out, ...(slice !== undefined ? { sliceCell: slice } : {}) };
 }

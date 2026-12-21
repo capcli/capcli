@@ -1,4 +1,5 @@
 import {
+  type CellConcurrency,
   type EngineStoreHandle,
   createCapcliError,
   extractPartitionKeyFromPayload,
@@ -10,7 +11,7 @@ import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
 import type { RawTurnRows } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
 import { parseEngineRegistryCore } from "./registry.core";
-import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
+import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
 import { decodeCellRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core";
 import type { CellSqlRow, DbSession, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types";
 import type { PermitRow, SignalRow } from "./store.types";
@@ -25,32 +26,46 @@ export interface AdmissionRowsInTxn {
   readonly registryJson: string | null;
 }
 
-const targetCellPart = (
-  target: string,
-  targetCell: string | null,
-  registry: EngineRegistry | null,
-  payloadRef?: string,
-): { readonly cellId: string; readonly partitionKey: string } | null => {
-  if (target.startsWith("io.")) return null;
-  if (targetCell !== null) {
-    const conc = registry?.cells[targetCell]?.concurrency;
-    if (conc?.mode === "singleton") return { cellId: targetCell, partitionKey: "_singleton" };
-    if (conc?.mode === "partitioned" && payloadRef !== undefined) {
-      const parsedPayload = parseJcs(payloadRef);
-      const pk = isJcsObject(parsedPayload) ? extractPartitionKeyFromPayload(conc, parsedPayload) : undefined;
-      return pk !== undefined ? { cellId: targetCell, partitionKey: pk } : null;
-    }
-    return null;
+type TargetCellPart = { readonly cellId: string; readonly partitionKey: string };
+
+const partitionedKeyFromPayload = (
+  conc: Extract<CellConcurrency, { readonly mode: "partitioned" }>,
+  payloadRef: string,
+): string | undefined => {
+  const parsedPayload = parseJcs(payloadRef);
+  return isJcsObject(parsedPayload) ? extractPartitionKeyFromPayload(conc, parsedPayload) : undefined;
+};
+
+const targetCellPartForTargetCell = (targetCell: string, registry: EngineRegistry | null, payloadRef?: string): TargetCellPart | null => {
+  const conc = registry?.cells[targetCell]?.concurrency;
+  if (conc?.mode === "singleton") return { cellId: targetCell, partitionKey: "_singleton" };
+  if (conc?.mode === "partitioned" && payloadRef !== undefined) {
+    const pk = partitionedKeyFromPayload(conc, payloadRef);
+    return pk !== undefined ? { cellId: targetCell, partitionKey: pk } : null;
   }
+  return null;
+};
+
+const targetCellPartForParsedTarget = (target: string, registry: EngineRegistry | null, payloadRef?: string): TargetCellPart | null => {
   const parsed = parseSignalTarget(target);
   if (parsed.kind !== "cell") return null;
   const conc = registry?.cells[parsed.cellId]?.concurrency;
   let pk = parsed.partitionKey ?? (conc?.mode === "singleton" ? "_singleton" : "");
   if (pk.length === 0 && conc?.mode === "partitioned" && payloadRef !== undefined) {
-    const parsedPayload = parseJcs(payloadRef);
-    pk = isJcsObject(parsedPayload) ? (extractPartitionKeyFromPayload(conc, parsedPayload) ?? "") : "";
+    pk = partitionedKeyFromPayload(conc, payloadRef) ?? "";
   }
   return pk.length > 0 ? { cellId: parsed.cellId, partitionKey: pk } : null;
+};
+
+const targetCellPart = (
+  target: string,
+  targetCell: string | null,
+  registry: EngineRegistry | null,
+  payloadRef?: string,
+): TargetCellPart | null => {
+  if (target.startsWith("io.")) return null;
+  if (targetCell !== null) return targetCellPartForTargetCell(targetCell, registry, payloadRef);
+  return targetCellPartForParsedTarget(target, registry, payloadRef);
 };
 
 export function readAdmissionRowsInTxn(
@@ -79,7 +94,7 @@ export function readAdmissionRowsInTxn(
 }
 
 export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTurnRows {
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const registryRaw = activeRegistryJson(db);
     const registry = registryRaw !== null ? parseEngineRegistryCore(registryRaw) : null;
     const part = targetCellPart(signal.target, signal.target_cell, registry, signal.payload_ref);

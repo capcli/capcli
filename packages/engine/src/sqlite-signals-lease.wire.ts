@@ -2,6 +2,7 @@ import {
   type AdmissionEmitResult,
   type EngineStoreHandle,
   JOURNAL_OUTCOMES,
+  type SchemaNode,
   type WaitStatus,
   canonicalizeJcs,
   createCapcliError,
@@ -14,13 +15,23 @@ import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
 import { redactSecrets } from "./privacy.core";
 import { parseEngineRegistryCore } from "./registry.core";
 import { sleepMsAdapter } from "./runtime.adapter";
-import { activeRegistryJson, bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
+import { activeRegistryJson, bumpWriteSeq, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
 import { decodeSignalRow } from "./sqlite-row.core";
 import type { CorrIdSqlRow, DbSession, SignalSqlRow } from "./sqlite-row.types";
 import { insertJournalInTxn } from "./sqlite-signals-write.wire";
 import type { JournalInsert } from "./store.types";
 
 const TERMINAL_SIGNAL_STATUSES: readonly string[] = Object.freeze(["committed", "cancelled", "cancelled_revoked", "dlq", "expired"]);
+
+const reclaimSchemaOf = (
+  registry: ReturnType<typeof parseEngineRegistryCore> | null,
+  sig: ReturnType<typeof decodeSignalRow>,
+): SchemaNode | null => {
+  const parsed = parseSignalTarget(sig.target);
+  if (parsed.kind === "cell") return registry?.cells[parsed.cellId]?.messages[parsed.msgName]?.schema ?? null;
+  if (parsed.kind === "topic" && sig.target_cell !== null) return registry?.cells[sig.target_cell]?.subscribes[sig.target]?.schema ?? null;
+  return null;
+};
 
 const reclaimSignalsInTxn = (
   db: DbSession,
@@ -38,13 +49,7 @@ const reclaimSignalsInTxn = (
       continue;
     reclaimed += 1;
     const { cellType, partitionKey } = safeParseTargetCellPartsCore(sig.target, sig.target_cell);
-    const parsed = parseSignalTarget(sig.target);
-    const schema =
-      parsed.kind === "cell"
-        ? (registry?.cells[parsed.cellId]?.messages[parsed.msgName]?.schema ?? null)
-        : parsed.kind === "topic" && sig.target_cell !== null
-          ? (registry?.cells[sig.target_cell]?.subscribes[sig.target]?.schema ?? null)
-          : null;
+    const schema = reclaimSchemaOf(registry, sig);
     const inputJson = schema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), schema)) : sig.payload_ref;
     insertJournalInTxn(db, {
       turn_id: deriveTurnUuidCore(sig.permit_id, sig.id, sig.attempts, sha256HexAdapter),
@@ -139,7 +144,7 @@ export async function readWaitSignalStatus(
   const deadline = clockFn() + timeoutMs;
   for (;;) {
     const now = clockFn();
-    const rows = withEngineDb(store, "ro", (db) =>
+    const rows = withEngineDbAdapter(store, "ro", (db) =>
       db.all<{ status: string; deliver_at: number }>(
         "SELECT status, deliver_at FROM signals WHERE corr_id = ? AND (? = '*' OR scope_key = ?)",
         [corrId, scopeKey, scopeKey],

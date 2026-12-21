@@ -87,7 +87,7 @@ export function startDaemonLoop(
           lastSweep = now;
         }
       })();
-      rt.activeTick = tick;
+      Object.assign(rt, { activeTick: tick });
       await tick;
     },
     FROZEN_LIMITS.DISPATCH_INTERVAL_MS,

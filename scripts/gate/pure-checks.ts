@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { resolvePackageContext } from "./boundaries";
+import { resolvePackageContext } from "./resolve";
 import { type GateIssue, MUTATING_METHODS, addNodeIssue, isProductSrc, isPureCoreTarget } from "./types";
 
 function getRootIdent(expr: ts.Expression): ts.Identifier | null {

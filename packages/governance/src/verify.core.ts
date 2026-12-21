@@ -15,6 +15,7 @@ import {
   createDiagnostic,
   hasOwn,
 } from "@capcli/protocol";
+import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-checks.core";
 
 const effectTarget = (eff: Effect): string | undefined => {
   if (eff.kind === "Send") return eff.target;
@@ -154,3 +155,8 @@ export function assertFixtureExpectEffectsCore(
       : [];
   });
 }
+
+export const checkRegistryGraphDiagsCore = (staged: StagedBundleArtifact, sliceCell?: string): readonly Diagnostic[] => [
+  ...checkRefReachabilityCore(staged.registry, sliceCell !== undefined),
+  ...detectNearDuplicateCellsCore(staged.registry),
+];

@@ -24,7 +24,8 @@ import { formatControlResultCore, formatSurfaceResultCore } from "./format.core"
 import { dispatchVerb, runUpCommand } from "./lifecycle.wire";
 import { runCapcliMcpServer, runMcpVerb, withLocalTransportApp } from "./mcp-channel.wire";
 import { probeUnixSocketAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
-import { createRemoteTransportApp, resolveRpcEndpoint } from "./rpc-client.wire";
+import { createRemoteTransportApp } from "./rpc-client.wire";
+import { resolveRpcEndpoint } from "./rpc-endpoint.wire";
 import {
   registerCliEntrypointAdapter,
   resolveWorkspaceDirAdapter,

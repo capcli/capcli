@@ -13,7 +13,7 @@ import {
 import { sha256HexAdapter } from "./crypto.adapter";
 import type { IoOutboxQuotaRecord } from "./driver.types";
 import type { IoSettleStatus } from "./engine-registry.types";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
+import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
 import { decodeIoOutboxRow } from "./sqlite-row.core";
 import type { IoOutboxSqlRow } from "./sqlite-row.types";
 import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals-write.wire";
@@ -99,7 +99,7 @@ export function claimPendingIoOutboxIds(store: EngineStoreHandle, nowMs: number,
 }
 
 export function readIoOutboxItem(store: EngineStoreHandle, outboxId: string, nowMs: number): IoOutboxQuotaRecord {
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const raw = db.get<IoOutboxSqlRow>("SELECT * FROM io_outbox WHERE id = ? LIMIT 1", [outboxId]);
     if (raw === null) throw createOutboxError(`io_outbox ${outboxId} not found`);
     const row = decodeIoOutboxRow(raw);

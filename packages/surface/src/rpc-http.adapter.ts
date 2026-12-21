@@ -1,14 +1,12 @@
 import { readCappedStream } from "@capcli/engine";
 import { CapcliDomainError, DIAGNOSTIC_CODE_PERMIT_INVALID, FROZEN_LIMITS, parseBindAddrCore } from "@capcli/protocol";
-import type { RpcServerHandle } from "./surface.types";
-
-export type LineErrorFormatter = (msg: string, code?: string, retryable?: boolean) => string;
+import type { LineErrorFormatter, RpcGate, RpcServerHandle } from "./surface.types";
 
 const MAX_CONCURRENT_RPCS = 16;
 const SHUTDOWN_DRAIN_MS = 5_000;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-export const createRpcGate = (max: number) => {
+export const createRpcGate = (max: number): RpcGate => {
   let active = 0;
   return {
     tryAcquire: (): (() => void) | null => {

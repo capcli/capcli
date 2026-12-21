@@ -72,25 +72,25 @@ export function formatControlResultCore(result: VerbResult, isTty: boolean, meas
 
 const line = (text: string, w: (s: string) => number): string => truncateToWidth(text, FROZEN_LIMITS.TTY_LINE_WIDTH, w);
 
+function formatCapsCellLine(c: CapsResult["cells"][number], w: (s: string) => number): string {
+  const ver = c.schema_ver > 0 ? `v${c.schema_ver}` : "-";
+  const statusTags = Object.entries(c.status_counts)
+    .filter(([s]) => s !== "active")
+    .map(([s, n]) => `${n} ${s}`)
+    .join(" ");
+  const sliceTag = c.in_slice === true ? " [slice]" : "";
+  const retiredTag = c.retired ? " RETIRED" : "";
+  return line(
+    `  ${c.id}  ${ver}  ${c.summary}  ${c.rows} rows  can_invoke ${c.can_invoke.covered}/${c.can_invoke.total}${retiredTag}${sliceTag}${statusTags.length > 0 ? `  ${statusTags}` : ""}  quarantined ${c.quarantined}  dlq ${c.dlq}`,
+    w,
+  );
+}
+
 export function formatCapsResultCore(caps: CapsResult, w: (s: string) => number, nextCommand: string): string {
   const out: string[] = [];
   if (caps.session !== undefined) out.push(line(`session: ${caps.session}`, w));
   out.push(line(`cells (${caps.cells_total})`, w));
-  for (const c of caps.cells) {
-    const ver = c.schema_ver > 0 ? `v${c.schema_ver}` : "-";
-    const statusTags = Object.entries(c.status_counts)
-      .filter(([s]) => s !== "active")
-      .map(([s, n]) => `${n} ${s}`)
-      .join(" ");
-    const sliceTag = c.in_slice === true ? " [slice]" : "";
-    const retiredTag = c.retired ? " RETIRED" : "";
-    out.push(
-      line(
-        `  ${c.id}  ${ver}  ${c.summary}  ${c.rows} rows  can_invoke ${c.can_invoke.covered}/${c.can_invoke.total}${retiredTag}${sliceTag}${statusTags.length > 0 ? `  ${statusTags}` : ""}  quarantined ${c.quarantined}  dlq ${c.dlq}`,
-        w,
-      ),
-    );
-  }
+  for (const c of caps.cells) out.push(formatCapsCellLine(c, w));
   if (caps.has_more) out.push(line(`  ... ${caps.cells.length}/${caps.cells_total}`, w));
   if (caps.views.length > 0 && !caps.attention_only) out.push(line(`views (${caps.views.length}: ${caps.views.join(", ")})`, w));
   if (caps.resources.length > 0) {

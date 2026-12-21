@@ -31,6 +31,16 @@ const validateObject = (
   return errs;
 };
 
+const ioReplyScalarErrs = (value: Readonly<Record<string, JcsValue>>, path: string): string[] => {
+  const errs: string[] = typeof value["ok"] === "boolean" ? [] : [`${path}.ok: expected boolean`];
+  if (value["error_code"] !== undefined && typeof value["error_code"] !== "string") errs.push(`${path}.error_code: expected string`);
+  if (value["io_id"] !== undefined && typeof value["io_id"] !== "string") errs.push(`${path}.io_id: expected string`);
+  if (value["http_status"] !== undefined && (typeof value["http_status"] !== "number" || !Number.isFinite(value["http_status"]))) {
+    errs.push(`${path}.http_status: expected number`);
+  }
+  return errs;
+};
+
 const validateIoReply = (
   node: Extract<SchemaNode, { readonly kind: "io_reply" }>,
   value: JcsValue,
@@ -39,12 +49,7 @@ const validateIoReply = (
 ): readonly string[] => {
   if (!isPlainObject(value)) return [`${path}: expected io_reply object`];
   if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
-  const errs: string[] = typeof value["ok"] === "boolean" ? [] : [`${path}.ok: expected boolean`];
-  if (value["error_code"] !== undefined && typeof value["error_code"] !== "string") errs.push(`${path}.error_code: expected string`);
-  if (value["io_id"] !== undefined && typeof value["io_id"] !== "string") errs.push(`${path}.io_id: expected string`);
-  if (value["http_status"] !== undefined && (typeof value["http_status"] !== "number" || !Number.isFinite(value["http_status"]))) {
-    errs.push(`${path}.http_status: expected number`);
-  }
+  const errs = ioReplyScalarErrs(value, path);
   for (const k of Object.keys(value)) if (!IO_REPLY_KEYS.includes(k)) errs.push(`${path}.${k}: unexpected io_reply field`);
   const resSchema = value["ok"] === true ? resolveIoRes?.(node.resource, node.op) : undefined;
   if (resSchema !== undefined) errs.push(...validateAt(resSchema, value["data"] ?? null, `${path}.data`, resolveIoRes));

@@ -13,7 +13,7 @@ import {
 } from "@capcli/protocol";
 import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
 import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter";
+import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
 import { decodeCellRow } from "./sqlite-row.core";
 import type {
   BundleSqlRow,
@@ -27,7 +27,7 @@ import type {
 import type { CellRow } from "./store.types";
 
 export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {
-  const row = withEngineDb(store, "ro", (db) => db.get<RuntimeMetaSqlRow>("SELECT * FROM runtime_meta WHERE id = 1"));
+  const row = withEngineDbAdapter(store, "ro", (db) => db.get<RuntimeMetaSqlRow>("SELECT * FROM runtime_meta WHERE id = 1"));
   if (row === null) throw createCapcliError("E_SCHEMA_DRIFT", "runtime_meta uninitialized", "engine");
   return {
     id: 1,
@@ -51,7 +51,9 @@ export function seedRuntimeMeta(store: EngineStoreHandle, instanceId: string, in
 }
 
 export function readAppliedBundle(store: EngineStoreHandle, bundleSha: string): BundleRow | null {
-  const row = withEngineDb(store, "ro", (db) => db.get<BundleSqlRow>("SELECT * FROM applied_bundles WHERE bundle_sha256 = ?", [bundleSha]));
+  const row = withEngineDbAdapter(store, "ro", (db) =>
+    db.get<BundleSqlRow>("SELECT * FROM applied_bundles WHERE bundle_sha256 = ?", [bundleSha]),
+  );
   return row === null
     ? null
     : {
@@ -64,7 +66,7 @@ export function readAppliedBundle(store: EngineStoreHandle, bundleSha: string): 
 }
 
 export function readPendingUpcastCells(store: EngineStoreHandle): readonly PendingCellUpcastRow[] {
-  return withEngineDb(store, "ro", (db) =>
+  return withEngineDbAdapter(store, "ro", (db) =>
     db.all<CellSqlRow>("SELECT * FROM cells WHERE deleted_at IS NULL").map((row) => {
       const d = decodeCellRow(row);
       return {
@@ -80,7 +82,7 @@ export function readPendingUpcastCells(store: EngineStoreHandle): readonly Pendi
 }
 
 export function readPendingUpcastSignals(store: EngineStoreHandle): readonly PendingSignalUpcastRow[] {
-  return withEngineDb(store, "ro", (db) =>
+  return withEngineDbAdapter(store, "ro", (db) =>
     db
       .all<SignalIdTargetSqlRow>("SELECT id, target, schema_ver, payload_ref FROM signals WHERE status IN ('queued','leased')")
       .map((r) => ({
@@ -204,7 +206,7 @@ export function repairQuarantinedCellDb(
 }
 
 export function readCellJsonState(store: EngineStoreHandle, cellType: string, scopeKey: string, partitionKey: string): JcsObject | null {
-  const row = withEngineDb(store, "ro", (db) =>
+  const row = withEngineDbAdapter(store, "ro", (db) =>
     db.get<Pick<CellSqlRow, "json_state">>(
       "SELECT json_state FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL LIMIT 1",
       [cellType, scopeKey, partitionKey],
@@ -216,7 +218,7 @@ export function readCellJsonState(store: EngineStoreHandle, cellType: string, sc
 }
 
 export function readActiveCells(store: EngineStoreHandle, scopeKey: string): readonly CellRow[] {
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const rows =
       scopeKey !== "*"
         ? db.all<CellSqlRow>("SELECT * FROM cells WHERE deleted_at IS NULL AND status = 'active' AND scope_key = ?", [scopeKey])
@@ -226,7 +228,7 @@ export function readActiveCells(store: EngineStoreHandle, scopeKey: string): rea
 }
 
 export function readCellIdRows(store: EngineStoreHandle, scopeKey: string): readonly IdSqlRow[] {
-  return withEngineDb(store, "ro", (db) =>
+  return withEngineDbAdapter(store, "ro", (db) =>
     db.all<IdSqlRow>("SELECT DISTINCT cell_type AS id FROM cells WHERE deleted_at IS NULL AND scope_key = ? ORDER BY cell_type ASC", [
       scopeKey,
     ]),
@@ -234,11 +236,11 @@ export function readCellIdRows(store: EngineStoreHandle, scopeKey: string): read
 }
 
 export function assertRuntimeMetaSeeded(store: EngineStoreHandle): void {
-  withEngineDb(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM runtime_meta WHERE id = 1"));
+  withEngineDbAdapter(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM runtime_meta WHERE id = 1"));
 }
 
 export function execSqliteDdl(store: EngineStoreHandle, statements: readonly string[]): void {
-  withEngineDb(store, "rw", (db) => {
+  withEngineDbAdapter(store, "rw", (db) => {
     for (const sql of statements) db.exec(sql);
   });
 }

@@ -40,6 +40,36 @@ const parseLoadedCells = (rawCells: Readonly<Record<string, JcsValue>>): Readonl
   return cells;
 };
 
+const entryPathsFor = (loadedCells: Readonly<Record<string, LoadedCellDescriptor>>, slice: string | undefined): Record<string, string> => {
+  const entryPaths: Record<string, string> = {};
+  for (const [id, descriptor] of Object.entries(loadedCells)) {
+    if (slice === undefined || id === slice) entryPaths[id] = descriptor.filePath;
+  }
+  return entryPaths;
+};
+
+const buildCellModules = (
+  loadedCells: Readonly<Record<string, LoadedCellDescriptor>>,
+  slice: string | undefined,
+  sourceTextByPath: ReadonlyMap<string, string>,
+  bundled: Readonly<Record<string, Uint8Array>>,
+): { readonly cellModules: Record<string, StagedCellModuleEntry>; readonly registryCells: Record<string, RegistryCellEntry> } => {
+  const cellModules: Record<string, StagedCellModuleEntry> = {};
+  const registryCells: Record<string, RegistryCellEntry> = {};
+  for (const [id, descriptor] of Object.entries(loadedCells)) {
+    const module = { manifest: descriptor.manifest, fixtures: descriptor.fixtures };
+    registryCells[id] = toRegistryCell(module);
+    if (slice !== undefined && id !== slice) continue;
+    cellModules[id] = {
+      filePath: descriptor.filePath,
+      sourceText: sourceTextByPath.get(descriptor.filePath) ?? "",
+      workerJsBytes: bundled[id] ?? new Uint8Array(),
+      module,
+    };
+  }
+  return { cellModules, registryCells };
+};
+
 export function stageArchiveToDir(archive: SourceArchive): string {
   return stageSourceArchiveAdapter(normalizeArchiveEntriesCore(archive.entries), resolveRepoPackagesDirAdapter());
 }
@@ -71,25 +101,9 @@ export async function loadAndBundleArtifacts(
       createDiagnostic("E_VERIFY_SCOPE", `slice ${slice} not found`, "caller"),
     );
   }
-  const entryPaths: Record<string, string> = {};
-  for (const [id, descriptor] of Object.entries(loadedCells)) {
-    if (slice === undefined || id === slice) entryPaths[id] = descriptor.filePath;
-  }
-  const bundled = bundleCellWorkersAdapter(stagingDir, entryPaths);
+  const bundled = bundleCellWorkersAdapter(stagingDir, entryPathsFor(loadedCells, slice));
   const sourceTextByPath = new Map<string, string>(Object.values(sources.cellSources).map((s) => [s.filePath, s.sourceText]));
-  const cellModules: Record<string, StagedCellModuleEntry> = {};
-  const registryCells: Record<string, RegistryCellEntry> = {};
-  for (const [id, descriptor] of Object.entries(loadedCells)) {
-    const module = { manifest: descriptor.manifest, fixtures: descriptor.fixtures };
-    registryCells[id] = toRegistryCell(module);
-    if (slice !== undefined && id !== slice) continue;
-    cellModules[id] = {
-      filePath: descriptor.filePath,
-      sourceText: sourceTextByPath.get(descriptor.filePath) ?? "",
-      workerJsBytes: bundled[id] ?? new Uint8Array(),
-      module,
-    };
-  }
+  const { cellModules, registryCells } = buildCellModules(loadedCells, slice, sourceTextByPath, bundled);
   return {
     systemManifest: sources.systemManifest,
     libFileLocs: sources.libFileLocs,

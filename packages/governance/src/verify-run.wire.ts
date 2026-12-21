@@ -13,16 +13,9 @@ import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-
 import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire";
 import { runDeterminismStage } from "./determinism.wire";
 import { cleanupStagingDirAdapter, readStagedSourceTextsAdapter } from "./staging.adapter";
-import { assembleVerifyReportCore, toStageDiagnosticCore } from "./verify.core";
+import { assembleVerifyReportCore, checkRegistryGraphDiagsCore, toStageDiagnosticCore } from "./verify.core";
 import type { ExtractedBundleArtifacts } from "./verify.types";
-import {
-  checkRegistryGraphDiags,
-  proveWorkspaceViews,
-  runAstPurityStage,
-  runCompileStage,
-  runSnapshotAndTailStages,
-  runViewsIsolationStage,
-} from "./verify.wire";
+import { proveWorkspaceViews, runAstPurityStage, runCompileStage, runSnapshotAndTailStages, runViewsIsolationStage } from "./verify.wire";
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
   const enc = new TextEncoder();
@@ -107,7 +100,7 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
     const compiled = runCompileStage(stagingDir, sources, artifacts, options);
     const compileDiags = options.contractsOnly
       ? compiled.stage.diagnostics
-      : [...compiled.stage.diagnostics, ...checkRegistryGraphDiags(staged, options.sliceCell)];
+      : [...compiled.stage.diagnostics, ...checkRegistryGraphDiagsCore(staged, options.sliceCell)];
     const mergedCompileStage: VerifyStageResult = {
       stage: "compile",
       ok: compileDiags.length === 0,

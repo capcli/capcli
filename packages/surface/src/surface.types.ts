@@ -122,6 +122,17 @@ export interface ParsedCommand {
   readonly options: VerbCommandOptions;
 }
 
+export type LineErrorFormatter = (msg: string, code?: string, retryable?: boolean) => string;
+
+export interface RpcGate {
+  readonly tryAcquire: () => (() => void) | null;
+}
+
+export interface RpcSocketDeps {
+  readonly createGate: (max: number) => RpcGate;
+  readonly drainActive: (active: ReadonlySet<Promise<void>>) => Promise<void>;
+}
+
 export interface RpcServerHandle {
   readonly endpoint: string;
   readonly stop: () => Promise<void>;
@@ -170,6 +181,10 @@ export interface DaemonHandle {
   readonly stop: () => Promise<void>;
   readonly waitUntilStopped: () => Promise<void>;
 }
+
+export type InspectProjectionDispatch =
+  | { readonly kind: "result"; readonly result: VerbResult }
+  | { readonly kind: "view"; readonly viewId: string; readonly params: JcsObject; readonly limit?: number | undefined };
 
 export type WebhookEntry = { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean };
 export type MirrorLock = <T>(fn: () => Promise<T>) => Promise<T>;

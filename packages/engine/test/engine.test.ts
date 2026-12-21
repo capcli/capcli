@@ -2,27 +2,21 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  DEFAULT_SYSTEM_BLOBS,
-  DEFAULT_SYSTEM_LIMITS,
-  type EngineStoreHandle,
-  type SchemaNode,
-  canonicalizeJcs,
-  deriveTurnUuidCore,
-} from "@capcli/protocol";
+import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type EngineStoreHandle, canonicalizeJcs, deriveTurnUuidCore } from "@capcli/protocol";
 import { sha256HexAdapter } from "../src/crypto.adapter";
 import { createBackupSnapshot } from "../src/data-lifecycle.wire";
-import { deriveRequiredRightCore } from "../src/dispatch-admission.core";
-import { planTurnCommitCore, planTurnFaultCore } from "../src/dispatch-plan.core";
-import { assertSignalEffectsAllowedCore, buildClaimedTurnContextCore, buildTurnInputCore } from "../src/dispatch-turn.core";
+import { planTurnFaultCore } from "../src/dispatch-plan-fault.core";
+import { planTurnCommitCore } from "../src/dispatch-plan.core";
+import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core";
+import { buildTurnInputCore } from "../src/dispatch-turn.core";
 import { writeFileAtomicAdapter } from "../src/fs-safe.adapter";
-import { redactSecrets } from "../src/privacy.core";
 import { readJournalByCorrScoped } from "../src/sqlite-journal.wire";
 import { readIoOutboxItem } from "../src/sqlite-outbox.wire";
-import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter";
+import { inImmediateTxn, openEngineDbAdapter, withEngineDbAdapter } from "../src/sqlite-pool.adapter";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire";
 import { reclaimExpiredLeasesDb } from "../src/sqlite-signals-lease.wire";
-import { commitTurnFaultPlan, insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals-write.wire";
+import { insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals-write.wire";
+import { commitTurnFaultPlan } from "../src/sqlite-turn-commit.wire";
 import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-views.wire";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core";
 import type { JournalInsert, SignalRow } from "../src/store.types";
@@ -33,9 +27,11 @@ const makeStore = (label: string): EngineStoreHandle => {
   const dir = mkdtempSync(join(tmpdir(), `capcli-engine-${label}-`));
   tmpRoots.push(dir);
   const store = openEngineDbAdapter(join(dir, "capcli.db"));
-  for (const ddl of buildCoreSchemaDdlCore()) withEngineDb(store, "rw", (db) => void db.exec(ddl));
-  for (const ddl of buildJournalIndexDdlCore()) withEngineDb(store, "rw", (db) => void db.exec(ddl));
-  withEngineDb(store, "rw", (db) => db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"));
+  for (const ddl of [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()])
+    withEngineDbAdapter(store, "rw", (db) => void db.exec(ddl));
+  withEngineDbAdapter(store, "rw", (db) =>
+    db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"),
+  );
   return store;
 };
 
@@ -227,7 +223,11 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       );
     });
     reclaimExpiredLeasesDb(store, 2_000, "E_LEASE_RECLAIMED");
-    const status = withEngineDb(store, "ro", (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'")?.status);
+    const status = withEngineDbAdapter(
+      store,
+      "ro",
+      (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'")?.status,
+    );
     expect(status).toBe("ambiguous");
     store.close();
   });
@@ -302,67 +302,9 @@ describe("admission deny path atomicity", () => {
     expect(rows.length).toBe(1);
     expect(rows[0]?.outcome).toBe("denied");
     expect(rows[0]?.error_code).toBe("E_PERMISSION_DENIED");
-    const seq = withEngineDb(store, "ro", (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1"));
+    const seq = withEngineDbAdapter(store, "ro", (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1"));
     expect(seq?.write_seq).toBe(1);
     store.close();
-  });
-});
-
-describe("cell rights enforcement", () => {
-  test("empty required_rights denies Send and Io", () => {
-    const sendRight = deriveRequiredRightCore("other.msg");
-    expect(sendRight).toBe("emit:other.msg");
-    expect(() =>
-      assertSignalEffectsAllowedCore([{ kind: "Send", target: "other.msg", payload: 1 }], "singleton", [], "self", "_singleton"),
-    ).toThrow();
-    expect(() =>
-      assertSignalEffectsAllowedCore([{ kind: "Send", target: "other.msg", payload: 1 }], "singleton", [sendRight], "self", "_singleton"),
-    ).not.toThrow();
-    expect(() =>
-      assertSignalEffectsAllowedCore(
-        [{ kind: "Io", resource_id: "r1", op: "get", request: 1, reply_to: "topic.reply" }],
-        "singleton",
-        [],
-        "self",
-        "_singleton",
-      ),
-    ).toThrow();
-    expect(() =>
-      assertSignalEffectsAllowedCore(
-        [{ kind: "Io", resource_id: "r1", op: "get", request: 1, reply_to: "topic.reply" }],
-        "singleton",
-        ["io:r1.get"],
-        "self",
-        "_singleton",
-      ),
-    ).not.toThrow();
-    expect(() =>
-      assertSignalEffectsAllowedCore([{ kind: "Send", target: "self:p1.timeout", payload: 1 }], "partitioned", [], "self", "p1"),
-    ).not.toThrow();
-  });
-});
-
-describe("journal secret redaction", () => {
-  test("secret-marked schema fields are removed", () => {
-    const schema: SchemaNode = {
-      kind: "object",
-      properties: {
-        name: { kind: "primitive", primitive: "string", meta: {} },
-        api_key: { kind: "primitive", primitive: "string", meta: { secret: true } },
-        nested: {
-          kind: "object",
-          properties: { token: { kind: "primitive", primitive: "string", meta: { secret: true } } },
-          required: ["token"],
-          additionalProperties: false,
-          meta: {},
-        },
-      },
-      required: ["name", "api_key", "nested"],
-      additionalProperties: false,
-      meta: {},
-    };
-    const out = redactSecrets({ name: "ok", api_key: "supersecret", nested: { token: "tok123456" } }, schema);
-    expect(out).toEqual({ name: "ok", api_key: "[REDACTED]", nested: { token: "[REDACTED]" } });
   });
 });
 

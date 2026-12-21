@@ -1,6 +1,6 @@
 import ts from "typescript";
-import { resolveLocalTarget } from "./boundaries";
 import { classifySrcRole } from "./layers";
+import { resolveLocalTarget } from "./resolve";
 import { type GateIssue, addNodeIssue, isProductSrc } from "./types";
 
 function isImportDecl(decl: ts.Declaration): boolean {

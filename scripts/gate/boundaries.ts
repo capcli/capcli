@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import ts from "typescript";
+import { resolveLocalTarget, resolvePackageContext } from "./resolve";
 import { isPropertyOrDeclName } from "./type-core";
 import {
   ALLOWED_WORKSPACE_DEPS,
@@ -8,7 +8,6 @@ import {
   FORBIDDEN_PURE_GLOBALS,
   type GateIssue,
   NATIVE_REPLACED_NODE_IMPORTS,
-  PURE_PACKAGE_DIRS,
   type PackageContext,
   addNodeIssue,
   isForbiddenPkgDep,
@@ -40,20 +39,6 @@ function isSdkStdioAdapter(relPath: string): boolean {
   return relPath === SDK_STDIO_ADAPTER_PATH;
 }
 
-export function resolvePackageContext(rootDir: string, filePath: string): PackageContext | null {
-  const rel = relative(rootDir, filePath).replaceAll("\\", "/");
-  const [group, pkgDir] = rel.split("/");
-  if (group === "packages" && pkgDir !== undefined) {
-    return {
-      key: `@capcli/${pkgDir}`,
-      dirPrefix: `packages/${pkgDir}`,
-      root: resolve(rootDir, "packages", pkgDir),
-      isPure: PURE_PACKAGE_DIRS.has(pkgDir),
-    };
-  }
-  return null;
-}
-
 function isTypeOnlyPosition(node: ts.Node): boolean {
   let curr: ts.Node | undefined = node.parent;
   while (curr !== undefined) {
@@ -61,26 +46,6 @@ function isTypeOnlyPosition(node: ts.Node): boolean {
     curr = curr.parent;
   }
   return false;
-}
-
-export function resolveLocalTarget(rootDir: string, fromFile: string, specifier: string): string | null {
-  const base = resolve(dirname(fromFile), specifier);
-  const nodeNextBase = base.endsWith(".js") ? base.slice(0, -3) : base;
-  for (const candidate of [
-    base,
-    nodeNextBase,
-    `${nodeNextBase}.ts`,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}.d.ts`,
-    `${base}.js`,
-    `${nodeNextBase}/index.ts`,
-    `${base}/index.ts`,
-    `${base}/index.tsx`,
-  ]) {
-    if (existsSync(candidate)) return relative(rootDir, candidate).replaceAll("\\", "/");
-  }
-  return null;
 }
 
 function addEdge(graph: Map<string, Set<string>>, from: string, to: string): void {

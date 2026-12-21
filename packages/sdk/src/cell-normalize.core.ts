@@ -27,11 +27,6 @@ export interface StateCfg {
   readonly upcasts: readonly { readonly fromVer: number; readonly upcast: (value: JcsValue) => JcsValue }[];
 }
 
-export interface StateCfgStore {
-  readonly get: (obj: object) => StateCfg | undefined;
-  readonly set: (obj: object, cfg: StateCfg) => void;
-}
-
 export interface CellState {
   readonly doc?: string;
   readonly summary?: string;
@@ -153,6 +148,24 @@ const assertReady = (id: string, state: CellState): readonly CellFixtureTurn[] =
   return state.fixtures;
 };
 
+const buildCellManifest = (id: string, state: CellState, schemaVer: number): CellManifest =>
+  Object.freeze({
+    id,
+    doc: state.doc ?? "",
+    schema_ver: schemaVer,
+    concurrency: state.concurrency ?? Object.freeze({ mode: "stateless" }),
+    retired: state.retired,
+    indexes: state.indexes,
+    state_schema: state.stateSchema,
+    required_rights: state.rights,
+    limits: state.limits,
+    messages: state.messages ?? Object.freeze({}),
+    subscribes: state.subscribes ?? Object.freeze({}),
+    ...(state.summary !== undefined ? { summary: state.summary } : {}),
+    ...(state.supersedes !== undefined ? { supersedes: state.supersedes } : {}),
+    ...(state.prefetch !== undefined ? { prefetch: state.prefetch } : {}),
+  });
+
 export const buildCellModule = (
   id: string,
   state: CellState,
@@ -172,22 +185,7 @@ export const buildCellModule = (
   const staleFixture = fixtures.find((fixture) => fixture.schemaVer !== undefined && fixture.schemaVer > schemaVer);
   if (staleFixture !== undefined)
     return fail(`fixture ${id}.${staleFixture.name} schemaVer ${staleFixture.schemaVer} exceeds cell schema_ver ${schemaVer}`);
-  const manifest: CellManifest = Object.freeze({
-    id,
-    doc: state.doc ?? "",
-    schema_ver: schemaVer,
-    concurrency: state.concurrency ?? Object.freeze({ mode: "stateless" }),
-    retired: state.retired,
-    indexes: state.indexes,
-    state_schema: state.stateSchema,
-    required_rights: state.rights,
-    limits: state.limits,
-    messages: state.messages ?? Object.freeze({}),
-    subscribes: state.subscribes ?? Object.freeze({}),
-    ...(state.summary !== undefined ? { summary: state.summary } : {}),
-    ...(state.supersedes !== undefined ? { supersedes: state.supersedes } : {}),
-    ...(state.prefetch !== undefined ? { prefetch: state.prefetch } : {}),
-  });
+  const manifest = buildCellManifest(id, state, schemaVer);
   const dispatchMap = new Map<string, HandlerFnT>([...(state.handlers ?? []), ...state.subHandlers]);
   return Object.freeze({
     manifest,

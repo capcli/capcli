@@ -118,7 +118,7 @@ function runProgramChecks(rootDir: string, allFiles: readonly string[], scaffold
   }
   checkExtraTsComments(rootDir, allFiles, checkedRelPaths, issues);
   checkCycles(ctx.edges, issues);
-  checkLayerArchitecture(collectProductSrcFiles(rootDir, allFiles), ctx.edges, ctx.valueEdges, issues);
+  checkLayerArchitecture(rootDir, collectProductSrcFiles(rootDir, allFiles), ctx.edges, ctx.valueEdges, issues);
   reportMultiFileUnionSwitches(ctx.unionSwitches, issues);
   return parsed.fileNames.length;
 }

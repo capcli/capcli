@@ -4,6 +4,7 @@ import {
   type DiagnosticCode,
   type EngineStoreHandle,
   type ParsedSignalTarget,
+  type SchemaNode,
   type SimulateTurnInput,
   type SimulateTurnResult,
   type SystemLimits,
@@ -20,13 +21,14 @@ import {
   evaluateDryRunWouldDenyCore,
   resolveDryRunMessageMetaCore,
 } from "./dispatch-dryrun.core";
-import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle, validateTurnOutputEffects } from "./dispatch-exec.wire";
+import { validateTurnOutputEffects } from "./dispatch-exec.wire";
+import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle } from "./dispatch-prefetch.wire";
 import { buildTurnInputCore } from "./dispatch-turn.core";
 import type { EngineRegistry } from "./engine-registry.types";
 import { validateSchemaNodeCore } from "./json-schema.core";
 import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
 import { nowMsAdapter } from "./runtime.adapter";
-import { withEngineDb } from "./sqlite-pool.adapter";
+import { withEngineDbAdapter } from "./sqlite-pool.adapter";
 import { readAdmissionRowsInTxn, readTurnRows } from "./sqlite-signals-claim.wire";
 import { deriveStateDirFromDbPathCore } from "./store.core";
 import { readActiveRegistry, readActiveRegistryJson, readInstanceConfig } from "./store.wire";
@@ -45,18 +47,14 @@ const cellPartsOf = (
   return { cellId: parsed.cellId, partitionKey };
 };
 
-function simulateIoDryRun(
-  store: EngineStoreHandle,
+const ioDryRunWouldDeny = (
+  config: ReturnType<typeof readInstanceConfig>,
+  adm: ReturnType<typeof buildAdmissionContextCore>,
+  rawAdm: ReturnType<typeof readAdmissionRowsInTxn>,
   input: SimulateTurnInput,
-  registry: EngineRegistry | null,
+  opSpec: { readonly req: SchemaNode },
   now: number,
-): SimulateTurnResult {
-  const parsed = parseSignalTarget(input.target);
-  const opSpec = parsed.kind === "io" ? registry?.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
-  if (parsed.kind !== "io" || opSpec === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown io target ${input.target}`, "caller");
-  const config = readInstanceConfig(store);
-  const rawAdm = withEngineDb(store, "ro", (db) => readAdmissionRowsInTxn(db, "", "", input.scopeKey, input.permitId));
-  const adm = buildAdmissionContextCore(config.env, input.target, input.payload, registry, rawAdm);
+): DiagnosticCode[] => {
   const wouldDeny: DiagnosticCode[] = [];
   if (config.sim.mode === "prod-only" && config.env !== "prod") wouldDeny.push("E_ENV_MISMATCH");
   if (adm.permitScopeKey !== "*" && adm.permitScopeKey !== input.scopeKey) wouldDeny.push("E_SCOPE_DENIED");
@@ -69,6 +67,22 @@ function simulateIoDryRun(
     if (err instanceof CapcliDomainError) wouldDeny.push(err.diagnostic.code);
     else throw err;
   }
+  return wouldDeny;
+};
+
+function simulateIoDryRun(
+  store: EngineStoreHandle,
+  input: SimulateTurnInput,
+  registry: EngineRegistry | null,
+  now: number,
+): SimulateTurnResult {
+  const parsed = parseSignalTarget(input.target);
+  const opSpec = parsed.kind === "io" ? registry?.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
+  if (parsed.kind !== "io" || opSpec === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown io target ${input.target}`, "caller");
+  const config = readInstanceConfig(store);
+  const rawAdm = withEngineDbAdapter(store, "ro", (db) => readAdmissionRowsInTxn(db, "", "", input.scopeKey, input.permitId));
+  const adm = buildAdmissionContextCore(config.env, input.target, input.payload, registry, rawAdm);
+  const wouldDeny = ioDryRunWouldDeny(config, adm, rawAdm, input, opSpec, now);
   return {
     pre_state: null,
     pre_state_source: "live",
@@ -98,7 +112,7 @@ export async function simulateTurn(
   const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cellSchemaVer, now);
   const parsedTarget = parseSignalTarget(syntheticSig.target);
   const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
-  const rawAdm = withEngineDb(store, "ro", (db) => readAdmissionRowsInTxn(db, cellId, partitionKey, input.scopeKey, input.permitId));
+  const rawAdm = withEngineDbAdapter(store, "ro", (db) => readAdmissionRowsInTxn(db, cellId, partitionKey, input.scopeKey, input.permitId));
   const adm = buildAdmissionContextCore(readInstanceConfig(store).env, syntheticSig.target, input.payload, registry, rawAdm);
   const rawTurn = readTurnRows(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore(

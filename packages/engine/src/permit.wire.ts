@@ -13,7 +13,7 @@ import type {
   RuntimeEnv,
   VaultRef,
 } from "@capcli/protocol";
-import { sha256HexAdapter as sha256Hex } from "./crypto.adapter";
+import { sha256HexAdapter } from "./crypto.adapter";
 import { refreshMirrorHeartbeat } from "./mirror.wire";
 import {
   assertActivePermitCore,
@@ -33,10 +33,10 @@ import {
   readPermitByHash,
   revokePermitRow,
 } from "./sqlite-permits.wire";
-import { resolveVaultSecrets as resolveVaultSecretsWire, writeVaultSecret } from "./vault.wire";
+import { writeVaultSecret } from "./vault.wire";
 
 export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthContext, nowMs: number = nowMsAdapter()): AuthenticatedPermit {
-  const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256Hex(ctx.bearerToken) : "";
+  const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256HexAdapter(ctx.bearerToken) : "";
   const row = hash.length > 0 ? readPermitByHash(store, hash) : null;
   return assertActivePermitCore(row, ctx, nowMs);
 }
@@ -52,7 +52,7 @@ function buildGrantRecord(input: PermitGrantInput): {
   const scopedKey = narrowScopeKeyCore(input.scope_key);
   const permitId = `perm_${newUuidAdapter().replaceAll("-", "").slice(0, 12)}`;
   const rawToken = `cap_${newUuidAdapter().replaceAll("-", "")}`;
-  return buildNewPermitRecordCore(input, scopedKey, permitId, rawToken, sha256Hex(rawToken));
+  return buildNewPermitRecordCore(input, scopedKey, permitId, rawToken, sha256HexAdapter(rawToken));
 }
 
 export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): PermitGrantResult {
@@ -89,10 +89,6 @@ export function authorizeRight(grantedRights: readonly string[], requiredRight: 
 
 export function assertAgentIntent(principal: Principal, env: RuntimeEnv, intent: string | undefined, requireInNonDev = true): void {
   assertAgentIntentCore(principal, env, intent, requireInNonDev);
-}
-
-export function resolveVaultSecrets(vaultRefs: readonly VaultRef[], stateDir: string): Readonly<Record<string, string>> {
-  return resolveVaultSecretsWire(vaultRefs, stateDir);
 }
 
 export function setVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string): void {

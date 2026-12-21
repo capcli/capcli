@@ -164,7 +164,7 @@ export type {
   HttpTransportResponse,
   S3GetObjectResult,
 } from "./engine-registry.types";
-export type { DbSession, SqlParams } from "./sqlite-row.types";
+export type { DbSession } from "./sqlite-row.types";
 export type {
   BlobRefRow,
   CellRow,

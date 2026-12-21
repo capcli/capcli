@@ -1,8 +1,7 @@
 import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { FROZEN_LIMITS, concatBytes, createCapcliError, extractErrCode } from "@capcli/protocol";
-import { type LineErrorFormatter, createRpcGate, drainActive } from "./rpc-http.adapter";
-import type { RpcServerHandle } from "./surface.types";
+import type { LineErrorFormatter, RpcGate, RpcServerHandle, RpcSocketDeps } from "./surface.types";
 
 type WritableSock = { readonly write: (data: Uint8Array) => number; readonly end: () => void; readonly terminate: () => void };
 
@@ -112,7 +111,7 @@ function enqueueLines(
   socket: WritableSock,
   state: SocketState,
   lines: readonly string[],
-  gate: ReturnType<typeof createRpcGate>,
+  gate: RpcGate,
   active: Set<Promise<void>>,
   onLine: (line: string) => Promise<string>,
   formatLineError: LineErrorFormatter,
@@ -135,7 +134,7 @@ function enqueueLines(
       state.inFlight -= 1;
       if (!state.closed) writeFramed(socket, state, reply);
     });
-    state.chain = next;
+    Object.assign(state, { chain: next });
     active.add(next);
     void next.finally(() => active.delete(next));
   }
@@ -145,6 +144,7 @@ export async function startRpcSocketServerAdapter(
   socketPath: string,
   onLine: (line: string) => Promise<string>,
   formatLineError: LineErrorFormatter,
+  deps: RpcSocketDeps,
 ): Promise<RpcServerHandle> {
   const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
   const sockDir = dirname(rawPath);
@@ -154,7 +154,7 @@ export async function startRpcSocketServerAdapter(
   await assertSocketUnbound(rawPath);
   const stateMap = new WeakMap<object, SocketState>();
   const active = new Set<Promise<void>>();
-  const gate = createRpcGate(MAX_CONCURRENT_RPCS);
+  const gate = deps.createGate(MAX_CONCURRENT_RPCS);
   const listener = Bun.listen({
     unix: rawPath,
     socket: {
@@ -198,7 +198,7 @@ export async function startRpcSocketServerAdapter(
     endpoint: rawPath,
     stop: async () => {
       await listener.stop(false);
-      await drainActive(active);
+      await deps.drainActive(active);
       await listener.stop(true);
       try {
         if (lstatSync(rawPath).isSocket()) unlinkSync(rawPath);

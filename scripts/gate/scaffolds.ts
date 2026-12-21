@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import ts from "typescript";
-import { resolvePackageContext } from "./boundaries";
+import { resolvePackageContext } from "./resolve";
 import { ALLOWED_WORKSPACE_DEPS, BANNED_NPM_DEPS, type GateIssue, ZERO_EXT_DEP_PKGS, isForbiddenPkgDep } from "./types";
 
 export function parseJsonObject(filePath: string): ts.ObjectLiteralExpression | null {

@@ -102,27 +102,32 @@ const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) => Tran
   [EXIT_CODES.PARKED]: (c) => (c === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "ERROR"),
 };
 
-export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
-  if (failure.kind === "dyffr") {
-    const exitCode = failure.mappedCode !== null ? getDiagnosticExitCode(failure.mappedCode) : EXIT_CODES.ERROR;
-    const hint = failure.details.hint ?? failure.message;
-    const error = buildErr(failure.code, hint, traceId, failure.retryable, failure.details);
-    return {
-      outcome: exitCode === EXIT_CODES.CONFLICT ? "CONFLICT" : "ERROR",
-      exitCode,
-      error,
-      frame: failFrame(formatErrLine(failure.code, hint), error),
-    };
-  }
-  if (failure.kind === "other") {
-    const error = buildErr("E_IO_UPSTREAM", failure.message, traceId, false);
-    return {
-      outcome: "ERROR",
-      exitCode: EXIT_CODES.ERROR,
-      error,
-      frame: failFrame(formatErrLine("E_IO_UPSTREAM", failure.message), error),
-    };
-  }
+type DyffrFailure = Extract<CaughtFailure, { readonly kind: "dyffr" }>;
+type CapcliFailure = Extract<CaughtFailure, { readonly kind: "capcli" }>;
+
+function mapDyffrFailure(failure: DyffrFailure, traceId: string): TransportInvocationResult {
+  const exitCode = failure.mappedCode !== null ? getDiagnosticExitCode(failure.mappedCode) : EXIT_CODES.ERROR;
+  const hint = failure.details.hint ?? failure.message;
+  const error = buildErr(failure.code, hint, traceId, failure.retryable, failure.details);
+  return {
+    outcome: exitCode === EXIT_CODES.CONFLICT ? "CONFLICT" : "ERROR",
+    exitCode,
+    error,
+    frame: failFrame(formatErrLine(failure.code, hint), error),
+  };
+}
+
+function mapOtherFailure(message: string, traceId: string): TransportInvocationResult {
+  const error = buildErr("E_IO_UPSTREAM", message, traceId, false);
+  return {
+    outcome: "ERROR",
+    exitCode: EXIT_CODES.ERROR,
+    error,
+    frame: failFrame(formatErrLine("E_IO_UPSTREAM", message), error),
+  };
+}
+
+function mapCapcliFailure(failure: CapcliFailure, traceId: string): TransportInvocationResult {
   const nextCmd = failure.diagnostic.next_command;
   const isInspectNext = nextCmd !== undefined && (nextCmd.startsWith("capcli inspect ") || nextCmd.startsWith("inspect "));
   const hint = isInspectNext ? `${nextCmd} for full trace` : failure.diagnostic.remedy;
@@ -138,6 +143,12 @@ export function mapTransportFailureCore(failure: CaughtFailure, traceId: string)
   );
   const outcome = EXIT_OUTCOME_MAP[failure.exitCode]?.(failure.diagnostic.code) ?? "ERROR";
   return { outcome, exitCode: failure.exitCode, error: err, frame };
+}
+
+export function mapTransportFailureCore(failure: CaughtFailure, traceId: string): TransportInvocationResult {
+  if (failure.kind === "dyffr") return mapDyffrFailure(failure, traceId);
+  if (failure.kind === "other") return mapOtherFailure(failure.message, traceId);
+  return mapCapcliFailure(failure, traceId);
 }
 
 export function buildTransportOkResultCore(result: VerbResult, renderedText: string): TransportInvocationResult {

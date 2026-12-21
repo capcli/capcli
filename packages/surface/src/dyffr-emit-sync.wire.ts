@@ -1,0 +1,128 @@
+import { readActiveRegistryJson, readRuntimeMeta } from "@capcli/engine";
+import { type JcsObject, type RegistryJson, createCapcliError, isJcsObject, parseJcs, parseSignalTarget } from "@capcli/protocol";
+import { type FramePayload, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
+import { parseToken } from "@dyffr/viewsig";
+import { extractScopeParams, resolveRegisteredViewEntry, runQueryCycle } from "./dyffr-sync.wire";
+import type { CapcliTransportDeps, EmitPreFlightResult } from "./dyffr.types";
+import { extractFenceTargetKeyCore } from "./fence-key.core";
+import { readPayloadFileSafeAdapter } from "./fs.adapter";
+import { buildSyncCryptoProvider } from "./sync-cache.wire";
+import { checkEmitIfState } from "./sync-emit.wire";
+import { assertJcsObjectCore } from "./sync-options.core";
+import { executeWorkspaceView } from "./views.wire";
+
+function resolveEmitFencePayload(
+  rawPayload: JcsObject[string] | undefined,
+  fixtureName: JcsObject[string] | undefined,
+  target: string,
+  workspaceDir: string,
+  registry: RegistryJson | null,
+  remoteMode: boolean,
+): JcsObject {
+  if (typeof rawPayload === "string" && rawPayload.length > 0) {
+    if (remoteMode && rawPayload.startsWith("@")) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", "remote emit cannot reference server @file payloads", "caller");
+    }
+    const text = rawPayload.startsWith("@") ? readPayloadFileSafeAdapter(rawPayload.slice(1), workspaceDir) : rawPayload;
+    return assertJcsObjectCore(parseJcs(text));
+  }
+  if (isJcsObject(rawPayload)) return rawPayload;
+  return resolveFixtureFencePayload(fixtureName, target, registry);
+}
+
+function resolveFixtureFencePayload(fixtureName: JcsObject[string] | undefined, target: string, registry: RegistryJson | null): JcsObject {
+  if (typeof fixtureName !== "string" || registry === null || target.length === 0) return {};
+  const parsedTarget = parseSignalTarget(target);
+  if (parsedTarget.kind !== "cell") return {};
+  const hit = registry.cells[parsedTarget.cellId]?.fixtures.find((f) => f.name === fixtureName);
+  if (hit === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown fixture ${fixtureName} on ${parsedTarget.cellId}`);
+  return isJcsObject(hit.payload) ? hit.payload : {};
+}
+
+export async function checkEmitPreFlight(
+  deps: CapcliTransportDeps,
+  input: TransportInvocationInput,
+  principal: string,
+  scopeKey: string,
+): Promise<EmitPreFlightResult> {
+  const meta = readRuntimeMeta(deps.store);
+  const registry = readActiveRegistryJson(deps.store);
+  const target = typeof input.args["target"] === "string" ? input.args["target"] : "";
+  const payloadObj = resolveEmitFencePayload(
+    input.args["payload"],
+    input.args["fixture"],
+    target,
+    deps.workspaceDir,
+    registry,
+    deps.remoteMode === true,
+  );
+  const tok = parseToken(input.sync.ifState ?? "");
+  if (tok === null) throw new ViewSigError("INVALID_TOKEN", "--if-state token is not a valid view signature token");
+  const scope = tok.scope;
+  if (scope === null || scope.length === 0) {
+    throw new ViewSigError("INVALID_TOKEN", "--if-state token missing scope");
+  }
+  const syncDb = deps.syncDbHandle;
+  const scopeMeta = syncDb.getScopeMeta(scope);
+  if (scopeMeta === null) {
+    throw new ViewSigError("SCOPE_MISMATCH", `unknown scope ${scope}`);
+  }
+  if (scopeMeta.command === "caps" || scopeMeta.command === "turns") {
+    throw new ViewSigError("SCOPE_MISMATCH", `${scopeMeta.command} token cannot be used as --if-state fence`);
+  }
+  const viewEntry = resolveRegisteredViewEntry(registry, scopeMeta.command);
+  const targetKey = extractFenceTargetKeyCore(target, payloadObj, viewEntry, registry);
+  const scopedParams = extractScopeParams(scopeMeta);
+  return checkEmitIfState(
+    deps.syncDb.protocolVer,
+    tok,
+    scopeMeta,
+    viewEntry,
+    principal,
+    scopeKey,
+    scopedParams,
+    buildSyncCryptoProvider(deps.syncDb),
+    targetKey,
+    viewEntry.fence_cols,
+    String(meta.write_seq),
+    meta.active_bundle_sha ?? "",
+    syncDb,
+    () => {
+      const snap = executeWorkspaceView(
+        deps.store,
+        deps.stateDir,
+        scopeMeta.command,
+        scopeKey,
+        scopedParams,
+        viewEntry,
+        tok.viewSig?.afterKey,
+        meta.active_bundle_sha,
+      );
+      return {
+        items: snap.items,
+        readEpoch: snap.readEpoch,
+        viewSha256: snap.envelope.view_sha256,
+        resultSha256: snap.envelope.result_sha256,
+        pagination: snap.envelope.pagination,
+      };
+    },
+  );
+}
+
+export async function runPostEmitSyncFrame(
+  deps: CapcliTransportDeps,
+  input: TransportInvocationInput,
+  scopeMeta: ScopeMetadata,
+  principal: string,
+  scopeKey: string,
+  effectiveTty: boolean,
+): Promise<{ readonly syncFrame: FramePayload | undefined; readonly entities: readonly JcsObject[] | undefined }> {
+  const viewId = scopeMeta.command;
+  const nextInput: TransportInvocationInput = {
+    ...input,
+    args: { ...(input.args["out"] !== undefined ? { out: input.args["out"] } : {}), params: extractScopeParams(scopeMeta) },
+    sync: { ...input.sync, since: input.sync.ifState, ifState: undefined },
+  };
+  const cycle = await runQueryCycle(deps, nextInput, "query", viewId, {}, principal, scopeKey, effectiveTty);
+  return { syncFrame: cycle.syncFrame, entities: cycle.entities };
+}

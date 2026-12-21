@@ -98,19 +98,26 @@ const isInTypePos = (node: ts.Node): boolean => {
   return false;
 };
 
-export const isNonRefIdent = (node: ts.Identifier): boolean => {
+const isDeclNameSlot = (node: ts.Identifier): boolean => {
   const p = node.parent;
   return (
     (ts.isPropertyAccessExpression(p) && p.name === node) ||
     (ts.isPropertyAssignment(p) && p.name === node) ||
     (ts.isBindingElement(p) && p.propertyName === node) ||
-    (ts.isMethodDeclaration(p) && p.name === node) ||
-    (ts.isPropertySignature(p) && p.name === node) ||
-    (ts.isImportSpecifier(p) && p.propertyName === node) ||
-    (ts.isExportSpecifier(p) && p.propertyName === node) ||
-    isInTypePos(node)
+    (ts.isMethodDeclaration(p) && p.name === node)
   );
 };
+
+const isSpecNameSlot = (node: ts.Identifier): boolean => {
+  const p = node.parent;
+  return (
+    (ts.isPropertySignature(p) && p.name === node) ||
+    (ts.isImportSpecifier(p) && p.propertyName === node) ||
+    (ts.isExportSpecifier(p) && p.propertyName === node)
+  );
+};
+
+export const isNonRefIdent = (node: ts.Identifier): boolean => isDeclNameSlot(node) || isSpecNameSlot(node) || isInTypePos(node);
 
 const isFreezeCallMutable = (expr: ts.CallExpression): boolean => {
   const arg = expr.arguments[0];
@@ -143,31 +150,54 @@ const resolveTargetNs = (initText: string, aliases: ReadonlyMap<string, AliasEnt
   return existing?.member === null ? existing.ns : undefined;
 };
 
+type AliasPair = readonly [string, AliasEntry];
+
+const identAliasPair = (node: ts.VariableDeclaration, targetNs: string, known: ReadonlyMap<string, AliasEntry>): AliasPair | null =>
+  ts.isIdentifier(node.name) && !known.has(node.name.text) ? [node.name.text, { ns: targetNs, member: null, node }] : null;
+
+const bindingAliasPairs = (
+  node: ts.VariableDeclaration,
+  targetNs: string,
+  known: ReadonlyMap<string, AliasEntry>,
+): readonly AliasPair[] => {
+  if (!ts.isObjectBindingPattern(node.name) || !TRACKED_NAMESPACES.includes(targetNs)) return [];
+  const members = NAMESPACE_MEMBERS[targetNs] ?? [];
+  const out: AliasPair[] = [];
+  for (const el of node.name.elements) {
+    if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name) || known.has(el.name.text)) continue;
+    const elName = el.name.text;
+    if (out.some(([name]) => name === elName)) continue;
+    const member = el.propertyName !== undefined && ts.isIdentifier(el.propertyName) ? el.propertyName.text : elName;
+    if (members.includes(member)) out.push([elName, { ns: targetNs, member, node: el }]);
+  }
+  return out;
+};
+
+const aliasPairsFor = (node: ts.VariableDeclaration, targetNs: string, known: ReadonlyMap<string, AliasEntry>): readonly AliasPair[] => {
+  const ident = identAliasPair(node, targetNs, known);
+  return ident !== null ? [ident] : bindingAliasPairs(node, targetNs, known);
+};
+
+const collectAliasPass = (decls: readonly ts.VariableDeclaration[], aliases: ReadonlyMap<string, AliasEntry>): readonly AliasPair[] => {
+  const working = new Map(aliases);
+  const added: AliasPair[] = [];
+  for (const node of decls) {
+    if (node.initializer === undefined || !ts.isIdentifier(node.initializer)) continue;
+    const targetNs = resolveTargetNs(node.initializer.text, working);
+    if (targetNs === undefined) continue;
+    for (const pair of aliasPairsFor(node, targetNs, working)) {
+      working.set(pair[0], pair[1]);
+      added.push(pair);
+    }
+  }
+  return added;
+};
+
 export const collectAliasEntries = (sf: ts.SourceFile): ReadonlyMap<string, AliasEntry> => {
   const decls = collectVarDecls(sf, sf);
   const aliases = new Map<string, AliasEntry>();
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const node of decls) {
-      if (node.initializer === undefined || !ts.isIdentifier(node.initializer)) continue;
-      const targetNs = resolveTargetNs(node.initializer.text, aliases);
-      if (targetNs === undefined) continue;
-      if (ts.isIdentifier(node.name) && !aliases.has(node.name.text)) {
-        aliases.set(node.name.text, { ns: targetNs, member: null, node });
-        changed = true;
-      } else if (ts.isObjectBindingPattern(node.name) && TRACKED_NAMESPACES.includes(targetNs)) {
-        const members = NAMESPACE_MEMBERS[targetNs] ?? [];
-        for (const el of node.name.elements) {
-          if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name) || aliases.has(el.name.text)) continue;
-          const member = el.propertyName !== undefined && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
-          if (members.includes(member)) {
-            aliases.set(el.name.text, { ns: targetNs, member, node: el });
-            changed = true;
-          }
-        }
-      }
-    }
+  for (let added = collectAliasPass(decls, aliases); added.length > 0; added = collectAliasPass(decls, aliases)) {
+    for (const [name, entry] of added) aliases.set(name, entry);
   }
   return aliases;
 };

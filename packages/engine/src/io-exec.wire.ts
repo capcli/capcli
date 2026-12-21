@@ -17,6 +17,7 @@ import { hmacSha256HexAdapter } from "./crypto.adapter";
 import type { IoOutboxQuotaRecord } from "./driver.types";
 import type { HttpTransportResponse } from "./engine-registry.types";
 import { fetchWithHardenedRedirectsAdapter } from "./http.adapter";
+import { executeIoSimCall } from "./io-sim.wire";
 import {
   assertIoRateQuotaCore,
   assertSafeIpLiteralCore,
@@ -218,20 +219,7 @@ export function executeIoOutboxRecord(
   const opSpec = spec.operations[record.row.op];
   if (opSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown io op ${spec.id}.${record.row.op}`, "engine");
   if (simMode === "dry-run" || simMode === "mock") {
-    if (simMode === "mock" && opSpec.simMock === undefined)
-      throw createCapcliError("E_CONTRACT_VIOLATION", `missing simMock for ${spec.id}.${record.row.op} in mock mode`, "cell");
-    const mockData = simMode === "mock" ? opSpec.simMock : undefined;
-    if (simMode === "mock") {
-      const errs = validateSchemaNodeCore(opSpec.res, mockData ?? null);
-      if (errs.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", errs[0] ?? "simMock schema mismatch", "cell");
-    }
-    const dryRes: IoExecutionResult = {
-      status: "done",
-      http_status: 200,
-      reply_payload: normalizeIoReplyCore(true, mockData, undefined, 200, record.row.id),
-    };
-    markIoOutboxResult(store, record.row.id, dryRes, nowMs);
-    return Promise.resolve({ result: dryRes, mirror: mirror?.lease });
+    return Promise.resolve(executeIoSimCall(store, record, spec, opSpec, simMode, nowMs, mirror));
   }
   if (simMode === "prod-only" && readInstanceConfig(store).env !== "prod") {
     throw createCapcliError("E_ENV_MISMATCH", `io ${spec.id}.${record.row.op} blocked by prod-only sim mode`, "caller");

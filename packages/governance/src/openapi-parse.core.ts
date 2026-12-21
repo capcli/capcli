@@ -124,25 +124,33 @@ const toObjectNode = (root: JcsObject, obj: JcsObject, refSeen: ReadonlySet<stri
   return { kind: "object", properties, required, additionalProperties: false, meta: {} };
 };
 
-const toSchemaNode = (root: JcsObject, raw: JcsValue, seen: ReadonlySet<string> = new Set()): SchemaNode => {
-  const { obj, seen: refSeen } = resolveRef(root, raw, seen);
-  const wrapNullable = (node: SchemaNode): SchemaNode => (obj["nullable"] === true ? { kind: "nullable", inner: node, meta: {} } : node);
+const assertNoCombinators = (obj: JcsObject): void => {
   for (const combinator of ["oneOf", "anyOf", "allOf", "not"]) {
     if (hasOwn(obj, combinator)) fail(`OpenAPI ${combinator} schemas are not supported; use concrete types`);
   }
-  if (Array.isArray(obj["enum"])) return wrapNullable(toEnumNode(obj["enum"]));
+};
+
+const toTypedNode = (root: JcsObject, obj: JcsObject, refSeen: ReadonlySet<string>): SchemaNode => {
   const t = obj["type"];
-  if (t === "string" || t === "boolean" || t === "number") return wrapNullable({ kind: "primitive", primitive: t, meta: {} });
-  if (t === "integer") return wrapNullable({ kind: "primitive", primitive: "int", meta: {} });
+  if (t === "string" || t === "boolean" || t === "number") return { kind: "primitive", primitive: t, meta: {} };
+  if (t === "integer") return { kind: "primitive", primitive: "int", meta: {} };
   if (t === "array") {
     if (obj["items"] === undefined) fail("OpenAPI array schema missing items");
-    return wrapNullable({ kind: "array", items: toSchemaNode(root, obj["items"], refSeen), meta: {} });
+    return { kind: "array", items: toSchemaNode(root, obj["items"], refSeen), meta: {} };
   }
   if (t === "object" || isJcsObject(obj["properties"])) {
     if (t !== "object" && t !== undefined) fail(`unsupported OpenAPI schema type ${String(t)}`);
-    return wrapNullable(toObjectNode(root, obj, refSeen));
+    return toObjectNode(root, obj, refSeen);
   }
-  fail("OpenAPI schema is untyped (no type/enum/properties); refusing to collapse to empty object");
+  return fail("OpenAPI schema is untyped (no type/enum/properties); refusing to collapse to empty object");
+};
+
+const toSchemaNode = (root: JcsObject, raw: JcsValue, seen: ReadonlySet<string> = new Set()): SchemaNode => {
+  const { obj, seen: refSeen } = resolveRef(root, raw, seen);
+  const wrapNullable = (node: SchemaNode): SchemaNode => (obj["nullable"] === true ? { kind: "nullable", inner: node, meta: {} } : node);
+  assertNoCombinators(obj);
+  if (Array.isArray(obj["enum"])) return wrapNullable(toEnumNode(obj["enum"]));
+  return wrapNullable(toTypedNode(root, obj, refSeen));
 };
 
 const pickJsonSchema = (root: JcsObject, container: JcsValue | undefined): SchemaNode => {
@@ -167,26 +175,44 @@ const mergeParams = (root: JcsObject, req: SchemaNode, rawParams: JcsValue | und
   return { kind: "object", properties: props, required: [...required].sort(cmpLex), additionalProperties: false, meta: req.meta };
 };
 
-const collectOpsForPath = (root: JcsObject, path: string, item: JcsObject, found: Map<string, OpenApiOpLock>): void => {
+const buildOpLock = (
+  root: JcsObject,
+  path: string,
+  method: (typeof HTTP_METHODS)[number],
+  opId: string,
+  item: JcsObject,
+  opRaw: JcsObject,
+): OpenApiOpLock => {
+  const resMap = isJcsObject(opRaw["responses"]) ? opRaw["responses"] : {};
+  const okRes = resMap["200"] ?? resMap["201"] ?? resMap["202"] ?? resMap["default"];
+  const params = [
+    ...(Array.isArray(item["parameters"]) ? item["parameters"] : []),
+    ...(Array.isArray(opRaw["parameters"]) ? opRaw["parameters"] : []),
+  ];
+  return {
+    op_id: opId,
+    method,
+    path,
+    req: mergeParams(root, pickJsonSchema(root, opRaw["requestBody"]), params),
+    res: pickJsonSchema(root, okRes),
+  };
+};
+
+const collectOpsForPath = (
+  root: JcsObject,
+  path: string,
+  item: JcsObject,
+  found: ReadonlyMap<string, OpenApiOpLock>,
+): readonly (readonly [string, OpenApiOpLock])[] => {
+  const entries: (readonly [string, OpenApiOpLock])[] = [];
   for (const method of HTTP_METHODS) {
     const opRaw = item[method.toLowerCase()];
     if (!isJcsObject(opRaw) || typeof opRaw["operationId"] !== "string") continue;
     const opId = opRaw["operationId"];
-    if (found.has(opId)) fail(`duplicate OpenAPI operationId ${opId}`);
-    const resMap = isJcsObject(opRaw["responses"]) ? opRaw["responses"] : {};
-    const okRes = resMap["200"] ?? resMap["201"] ?? resMap["202"] ?? resMap["default"];
-    const params = [
-      ...(Array.isArray(item["parameters"]) ? item["parameters"] : []),
-      ...(Array.isArray(opRaw["parameters"]) ? opRaw["parameters"] : []),
-    ];
-    found.set(opId, {
-      op_id: opId,
-      method,
-      path,
-      req: mergeParams(root, pickJsonSchema(root, opRaw["requestBody"]), params),
-      res: pickJsonSchema(root, okRes),
-    });
+    if (found.has(opId) || entries.some(([id]) => id === opId)) fail(`duplicate OpenAPI operationId ${opId}`);
+    entries.push([opId, buildOpLock(root, path, method, opId, item, opRaw)]);
   }
+  return entries;
 };
 
 export function parseOpenApiJsonCore(rawJson: string, selectedOps: readonly string[], specSha256: string): readonly OpenApiOpLock[] {
@@ -197,7 +223,10 @@ export function parseOpenApiJsonCore(rawJson: string, selectedOps: readonly stri
   const root = parseJcs(rawJson);
   if (!isJcsObject(root) || !isJcsObject(root["paths"])) fail("OpenAPI document missing paths object");
   const found = new Map<string, OpenApiOpLock>();
-  for (const [path, item] of Object.entries(root["paths"])) if (isJcsObject(item)) collectOpsForPath(root, path, item, found);
+  for (const [path, item] of Object.entries(root["paths"])) {
+    if (!isJcsObject(item)) continue;
+    for (const [opId, op] of collectOpsForPath(root, path, item, found)) found.set(opId, op);
+  }
   return [...new Set(selectedOps)].sort(cmpLex).map((opId) => {
     const op = found.get(opId);
     if (op === undefined) fail(`OpenAPI operationId ${opId} not found`);

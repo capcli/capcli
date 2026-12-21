@@ -18,13 +18,12 @@ import type {
   VerifyOptions,
   VerifyStageResult,
 } from "@capcli/protocol";
-import { canonicalizeJcs, createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
+import { DIAGNOSTIC_CODE_VERIFY_AST, canonicalizeJcs, createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core";
 import { checkCellAstPurityCore } from "./ast-purity.core";
 import { inferCellRightsCore } from "./ast-rights.core";
 import { runScenarioBundleAdapter } from "./bundler.adapter";
 import { checkGoldenDiffCore } from "./diff.core";
-import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-checks.core";
 import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
 import { collectTypecheckSupportFiles, readDirectoryTsFilesAdapter } from "./staging.adapter";
@@ -218,7 +217,7 @@ export async function runSnapshotAndTailStages(
       nowMs: snapStart,
     });
   } catch (err) {
-    snapDiags.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), "E_VERIFY_AST"));
+    snapDiags.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), DIAGNOSTIC_CODE_VERIFY_AST));
   }
   const snapStage: VerifyStageResult = {
     stage: "snapshot",
@@ -245,8 +244,3 @@ export async function runSnapshotAndTailStages(
   };
   return [snapStage, scenStage, goldStage];
 }
-
-export const checkRegistryGraphDiags = (staged: StagedBundleArtifact, sliceCell?: string): readonly Diagnostic[] => [
-  ...checkRefReachabilityCore(staged.registry, sliceCell !== undefined),
-  ...detectNearDuplicateCellsCore(staged.registry),
-];

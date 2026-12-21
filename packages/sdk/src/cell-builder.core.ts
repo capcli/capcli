@@ -11,7 +11,6 @@ import type { CellBuilder, CellLimitsInput, StateConfigBuilder } from "./builder
 import {
   type CellState,
   type StateCfg,
-  type StateCfgStore,
   buildCellModule,
   normalizeFixture,
   normalizeIndex,
@@ -38,10 +37,38 @@ const EMPTY_CELL: CellState = {
   subHandlers: new Map(),
 };
 
-const makeStateBuilder = <TState>(cfg: StateCfg, cfgStore: StateCfgStore): StateConfigBuilder<TState> => {
-  const obj: StateConfigBuilder<TState> = Object.freeze({
+const STATE_CFG_BRAND: unique symbol = Symbol("capcli.stateCfg");
+
+interface StateCfgBrand {
+  readonly owner: object;
+  readonly cfg: StateCfg;
+}
+
+interface BrandedStateBuilder<TState> extends StateConfigBuilder<TState> {
+  readonly [STATE_CFG_BRAND]: StateCfgBrand;
+}
+
+const isStateCfgBrand = (value: object, owner: object): value is { readonly [STATE_CFG_BRAND]: StateCfgBrand } => {
+  if (!(STATE_CFG_BRAND in value)) return false;
+  const brand = value[STATE_CFG_BRAND];
+  if (typeof brand !== "object" || brand === null || !("owner" in brand) || !("cfg" in brand)) return false;
+  if (brand.owner !== owner) return false;
+  const cfg = brand.cfg;
+  return (
+    typeof cfg === "object" &&
+    cfg !== null &&
+    "indexes" in cfg &&
+    Array.isArray(cfg.indexes) &&
+    "upcasts" in cfg &&
+    Array.isArray(cfg.upcasts)
+  );
+};
+
+const makeStateBuilder = <TState>(cfg: StateCfg, owner: object): BrandedStateBuilder<TState> =>
+  Object.freeze({
+    [STATE_CFG_BRAND]: Object.freeze({ owner, cfg }),
     index: (fields: string | readonly string[]) =>
-      makeStateBuilder<TState>({ ...cfg, indexes: Object.freeze([...cfg.indexes, normalizeIndex(fields)]) }, cfgStore),
+      makeStateBuilder<TState>({ ...cfg, indexes: Object.freeze([...cfg.indexes, normalizeIndex(fields)]) }, owner),
     upcast: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TState) => {
       assertPosIntCore(fromVer, "state upcast fromVer");
       if (!schema?.node || typeof fn !== "function") return fail("upcast requires SchemaDef and function");
@@ -50,13 +77,10 @@ const makeStateBuilder = <TState>(cfg: StateCfg, cfgStore: StateCfgStore): State
           ...cfg,
           upcasts: Object.freeze([...cfg.upcasts, { fromVer, upcast: (v) => assertStrictJcs(Reflect.apply(fn, undefined, [v])) }]),
         },
-        cfgStore,
+        owner,
       );
     },
   });
-  cfgStore.set(obj, cfg);
-  return obj;
-};
 
 interface MessageInput {
   readonly schema: SchemaDef;
@@ -129,10 +153,10 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
   id: string,
   state: CellState,
   sha256: (data: string) => string,
-  cfgStore: StateCfgStore,
+  cfgOwner: object,
   createSink: () => TurnRuntimeSink,
 ): CellBuilder<TId, "partitioned", null, Readonly<Record<never, never>>, Readonly<Record<never, never>>, EmptyViews, TPhase> => {
-  const next = (patch: Partial<CellState>) => makeBuilder(id, { ...state, ...patch }, sha256, cfgStore, createSink);
+  const next = (patch: Partial<CellState>) => makeBuilder(id, { ...state, ...patch }, sha256, cfgOwner, createSink);
   return Object.create(null, {
     doc: immutablePropCore((text: string) => next({ doc: once(state.doc, "doc", assertNonEmptyCore(text, "cell doc")) })),
     summary: immutablePropCore((text: string) => {
@@ -168,11 +192,11 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
       if (state.concurrency === undefined) return fail("call mode before .state()");
       if (state.hasState) return fail("state already configured");
       if (!schema?.node) return fail("state requires SchemaDef");
-      const init = makeStateBuilder({ indexes: Object.freeze([]), upcasts: Object.freeze([]) }, cfgStore);
+      const init = makeStateBuilder({ indexes: Object.freeze([]), upcasts: Object.freeze([]) }, cfgOwner);
       const returned = configure !== undefined ? Reflect.apply(configure, undefined, [init]) : init;
       if (typeof returned !== "object" || returned === null) return fail("invalid StateConfigBuilder returned");
-      const cfg = cfgStore.get(returned);
-      if (cfg === undefined) return fail("invalid StateConfigBuilder returned");
+      if (!isStateCfgBrand(returned, cfgOwner)) return fail("invalid StateConfigBuilder returned");
+      const cfg = returned[STATE_CFG_BRAND].cfg;
       return next({ hasState: true, stateSchema: schema.node, indexes: cfg.indexes, stateUpcasts: cfg.upcasts });
     }),
     prefetch: immutablePropCore((views: object) =>
@@ -214,9 +238,8 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
 export const createCellBuilderCore = <const TId extends string>(
   id: TId,
   sha256: (data: string) => string,
-  cfgStore: StateCfgStore,
   createSink: () => TurnRuntimeSink,
 ): CellBuilder<TId, "partitioned", null, Readonly<Record<never, never>>, Readonly<Record<never, never>>, EmptyViews, InitialCellPhase> =>
-  makeBuilder<TId, InitialCellPhase>(assertSafeEntityIdCore(id, "cell id"), EMPTY_CELL, sha256, cfgStore, createSink);
+  makeBuilder<TId, InitialCellPhase>(assertSafeEntityIdCore(id, "cell id"), EMPTY_CELL, sha256, Object.freeze({}), createSink);
 
 export { flattenEffects };

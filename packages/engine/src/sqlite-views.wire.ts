@@ -2,20 +2,19 @@ import { type EngineStoreHandle, type JcsObject, type LiveCellSummary, type SqlS
 import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
 import type { ReadonlyViewRows } from "./driver.types";
 import { pushScopeClause, whereSqlOf } from "./sqlite-journal.wire";
-import { withEngineDb } from "./sqlite-pool.adapter";
-import type { SqlParams } from "./sqlite-row.types";
+import { withEngineDbAdapter } from "./sqlite-pool.adapter";
 
 function aggregateCellSummaries(store: EngineStoreHandle, scopeKey: string, cellType?: string): readonly LiveCellSummary[] {
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const cellClauses = ["deleted_at IS NULL"];
-    const cellParams: SqlParams[] = [];
+    const cellParams: SqlScalar[] = [];
     if (cellType !== undefined) {
       cellClauses.push("cell_type = ?");
       cellParams.push(cellType);
     }
     pushScopeClause(cellClauses, cellParams, scopeKey);
     const dlqClauses = ["status = 'dlq'"];
-    const dlqParams: SqlParams[] = [];
+    const dlqParams: SqlScalar[] = [];
     pushScopeClause(dlqClauses, dlqParams, scopeKey);
     const cellRows = db.all<{ cell_type: string; status: string; cnt: number }>(
       `SELECT cell_type, status, COUNT(*) AS cnt FROM cells ${whereSqlOf(cellClauses)} GROUP BY cell_type, status`,
@@ -66,13 +65,13 @@ export function readResourceAmbiguousCount(
   scopeKey: string,
 ): Readonly<Record<string, number>> {
   const clauses = ["status = 'ambiguous'"];
-  const params: SqlParams[] = [];
+  const params: SqlScalar[] = [];
   if (resourceId !== null) {
     clauses.push("resource_id = ?");
     params.push(resourceId);
   }
   pushScopeClause(clauses, params, scopeKey);
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const rows = db.all<{ resource_id: string; cnt: number }>(
       `SELECT resource_id, COUNT(*) AS cnt FROM io_outbox ${whereSqlOf(clauses)} GROUP BY resource_id`,
       params,
@@ -92,7 +91,7 @@ const sanitizeRow = (row: Readonly<Record<string, SqlScalar>>): JcsObject => {
   return out;
 };
 
-const bindSqlParamValue = (name: string, params: JcsObject, limit: number, afterKey?: string, cutKey?: string): SqlParams => {
+const bindSqlParamValue = (name: string, params: JcsObject, limit: number, afterKey?: string, cutKey?: string): SqlScalar => {
   if (name === "cursor") return afterKey ?? null;
   if (name === "limit") return limit + 1;
   if (name === "cut_key") return cutKey ?? null;
@@ -108,9 +107,9 @@ export function executeReadonlyViewQuery(
   afterKey?: string,
   cutKey?: string,
 ): ReadonlyViewRows {
-  return withEngineDb(store, "ro", (db) => {
+  return withEngineDbAdapter(store, "ro", (db) => {
     const readEpoch = db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq ?? 0;
-    const binds: SqlParams[] = [];
+    const binds: SqlScalar[] = [];
     const positionalSql = sql.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, (_m, name: string) => {
       binds.push(bindSqlParamValue(name, params, limit, afterKey, cutKey));
       return "?";

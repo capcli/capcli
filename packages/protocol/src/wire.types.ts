@@ -209,3 +209,9 @@ export type LogFn = (event: string, fields: Readonly<Record<string, string | num
 export type LookupResult<T> = { readonly found: true; readonly value: T } | { readonly found: false };
 
 export type SqlScalar = string | number | bigint | Uint8Array | null;
+
+export interface PreconditionDecodeOpts {
+  readonly code?: DiagnosticCode | undefined;
+  readonly culprit?: Culprit | undefined;
+  readonly requireSha64?: boolean | undefined;
+}

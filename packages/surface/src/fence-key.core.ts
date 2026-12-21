@@ -17,6 +17,31 @@ function resolvePayloadStringPath(payload: JcsObject, pathExpr: string): string 
   return typeof hit.value === "number" && Number.isFinite(hit.value) ? String(hit.value) : undefined;
 }
 
+type CellEntry = RegistryJson["cells"][string];
+type ParsedCellTarget = Extract<ReturnType<typeof parseTargetPrefix>, { readonly kind: "cell" }>;
+
+function resolveRefEdgeKey(payload: JcsObject, cell: CellEntry, keyCell: string, msgName: string): string | undefined {
+  const msgPrefix = msgName.length > 0 ? `$.${msgName}.` : "";
+  const refEdge =
+    (msgPrefix.length > 0 ? cell.refs.find((r) => r.target_cell === keyCell && r.path.startsWith(msgPrefix)) : undefined) ??
+    cell.refs.find((r) => r.target_cell === keyCell);
+  const cleanPath =
+    refEdge !== undefined && msgPrefix.length > 0 && refEdge.path.startsWith(msgPrefix)
+      ? refEdge.path.slice(msgPrefix.length)
+      : refEdge?.path;
+  return cleanPath !== undefined ? resolvePayloadStringPath(payload, cleanPath) : undefined;
+}
+
+function resolveKeyCellRefKey(
+  payload: JcsObject,
+  parsed: ParsedCellTarget,
+  viewEntry: RegistryViewEntry,
+  cell: CellEntry | undefined,
+): string | undefined {
+  if (viewEntry.key_cell === undefined || viewEntry.key_cell === parsed.cellId || cell === undefined) return undefined;
+  return resolveRefEdgeKey(payload, cell, viewEntry.key_cell, parsed.msgName);
+}
+
 export function extractFenceTargetKeyCore(
   target: string,
   payload: JcsObject,
@@ -32,18 +57,8 @@ export function extractFenceTargetKeyCore(
   }
   if (parsed.kind !== "cell") return target;
   const cell = registry?.cells[parsed.cellId];
-  if (viewEntry.key_cell !== undefined && viewEntry.key_cell !== parsed.cellId && cell !== undefined) {
-    const msgPrefix = parsed.msgName.length > 0 ? `$.${parsed.msgName}.` : "";
-    const refEdge =
-      (msgPrefix.length > 0 ? cell.refs.find((r) => r.target_cell === viewEntry.key_cell && r.path.startsWith(msgPrefix)) : undefined) ??
-      cell.refs.find((r) => r.target_cell === viewEntry.key_cell);
-    const cleanPath =
-      refEdge !== undefined && msgPrefix.length > 0 && refEdge.path.startsWith(msgPrefix)
-        ? refEdge.path.slice(msgPrefix.length)
-        : refEdge?.path;
-    const refKey = cleanPath !== undefined ? resolvePayloadStringPath(payload, cleanPath) : undefined;
-    if (refKey !== undefined) return refKey;
-  }
+  const refKey = resolveKeyCellRefKey(payload, parsed, viewEntry, cell);
+  if (refKey !== undefined) return refKey;
   if (parsed.partitionKey !== undefined) return parsed.partitionKey;
   if (cell !== undefined) return extractPartitionKeyFromPayload(cell.concurrency, payload) ?? target;
   return target;

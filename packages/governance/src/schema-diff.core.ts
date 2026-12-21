@@ -54,19 +54,34 @@ const classifyObjectChange = (
   return verdict;
 };
 
-export function classifySchemaChangeCore(prev: SchemaNode, next: SchemaNode): ChangeDirection {
+const nullableDirection = (prev: SchemaNode, next: SchemaNode): ChangeDirection | null => {
   if (!isNullableSchema(prev) && isNullableSchema(next)) return "loosening";
   if (isNullableSchema(prev) && !isNullableSchema(next)) return "tightening";
-  const p = unwrapSchema(prev);
-  const n = unwrapSchema(next);
+  return null;
+};
+
+const classifyPrimitiveChange = (
+  p: Extract<SchemaNode, { readonly kind: "primitive" }>,
+  n: Extract<SchemaNode, { readonly kind: "primitive" }>,
+): ChangeDirection => {
+  if (p.primitive === n.primitive) return "same";
+  return p.primitive === "int" && n.primitive === "number" ? "loosening" : "tightening";
+};
+
+const classifySameKindChange = (p: SchemaNode, n: SchemaNode): ChangeDirection | null => {
   if (p.kind === "enum" && n.kind === "enum") return classifyEnumChange(p, n);
   if (p.kind === "object" && n.kind === "object") return classifyObjectChange(p, n);
   if (p.kind === "array" && n.kind === "array") return classifySchemaChangeCore(p.items, n.items);
-  if (p.kind === "primitive" && n.kind === "primitive") {
-    if (p.primitive === n.primitive) return "same";
-    return p.primitive === "int" && n.primitive === "number" ? "loosening" : "tightening";
-  }
-  return p.kind === "literal" && n.kind === "literal" && p.value === n.value ? "same" : "tightening";
+  if (p.kind === "primitive" && n.kind === "primitive") return classifyPrimitiveChange(p, n);
+  return null;
+};
+
+export function classifySchemaChangeCore(prev: SchemaNode, next: SchemaNode): ChangeDirection {
+  const nullable = nullableDirection(prev, next);
+  if (nullable !== null) return nullable;
+  const p = unwrapSchema(prev);
+  const n = unwrapSchema(next);
+  return classifySameKindChange(p, n) ?? (p.kind === "literal" && n.kind === "literal" && p.value === n.value ? "same" : "tightening");
 }
 
 export function diffTransitions(

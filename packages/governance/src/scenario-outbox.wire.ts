@@ -7,6 +7,8 @@ import {
 } from "@capcli/engine";
 import {
   type EngineStoreHandle,
+  type IoDeliveryMode,
+  type IoReply,
   type JcsValue,
   type ScenarioIoFault,
   type ScenarioIoSequenceStep,
@@ -46,6 +48,43 @@ const settleFaultRow = (store: EngineStoreHandle, row: IoOutboxRow, fault: Scena
   );
 };
 
+const resolveMockInput = (
+  row: IoOutboxRow,
+  artifacts: ScenarioHarnessArtifacts,
+  mocks: ScenarioMockState,
+): { readonly queued: ScenarioIoSequenceStep | undefined; readonly defBody: JcsValue | undefined } => {
+  const key = ioKey(row.resource_id, row.op);
+  const queue = mocks.queues.get(key);
+  const queued = queue !== undefined && queue.length > 0 ? queue.shift() : undefined;
+  const defBody = mocks.defaults.has(key) ? mocks.defaults.get(key) : artifacts.resources[row.resource_id]?.operations[row.op]?.simMock;
+  if (queued === undefined && defBody === undefined) {
+    throw createCapcliError("E_VERIFY_SCENARIO", `missing mockIo for ${key}`, "cell");
+  }
+  return { queued, defBody };
+};
+
+const mockDelivery = (row: IoOutboxRow, artifacts: ScenarioHarnessArtifacts): IoDeliveryMode =>
+  artifacts.resources[row.resource_id]?.operations[row.op]?.delivery ?? "idempotent";
+
+const mockRetryAfter = (queued: ScenarioIoSequenceStep | undefined): string | null =>
+  queued?.headers?.["retry-after"] ?? queued?.headers?.["Retry-After"] ?? null;
+
+const mockReplyPayload = (
+  base: ReturnType<typeof classifyIoResponse>,
+  body: JcsValue | undefined,
+  status: number,
+  rowId: string,
+): IoReply | undefined =>
+  base.status !== "retry" && base.status !== "ambiguous"
+    ? {
+        ok: base.status === "done",
+        ...(body !== undefined ? { data: body } : {}),
+        ...(base.error_code !== undefined ? { error_code: base.error_code } : {}),
+        http_status: status,
+        io_id: rowId,
+      }
+    : undefined;
+
 const settleMockRow = (
   store: EngineStoreHandle,
   row: IoOutboxRow,
@@ -53,30 +92,18 @@ const settleMockRow = (
   mocks: ScenarioMockState,
   clock: number,
 ): void => {
-  const key = ioKey(row.resource_id, row.op);
-  const queue = mocks.queues.get(key);
-  const queued = queue !== undefined && queue.length > 0 ? queue.shift() : undefined;
-  const defBody = mocks.defaults.has(key) ? mocks.defaults.get(key) : artifacts.resources[row.resource_id]?.operations[row.op]?.simMock;
-  if (queued === undefined && defBody === undefined) {
+  let queued: ScenarioIoSequenceStep | undefined;
+  let defBody: JcsValue | undefined;
+  try {
+    ({ queued, defBody } = resolveMockInput(row, artifacts, mocks));
+  } catch (err) {
     settleScenarioOutboxItem(store, row.id, "failed", null, clock);
-    throw createCapcliError("E_VERIFY_SCENARIO", `missing mockIo for ${key}`, "cell");
+    throw err;
   }
   const status = queued?.status ?? 200;
   const body = queued?.body ?? defBody;
-  const delivery = artifacts.resources[row.resource_id]?.operations[row.op]?.delivery ?? "idempotent";
-  const retryAfter = queued?.headers?.["retry-after"] ?? queued?.headers?.["Retry-After"] ?? null;
-  const base = classifyIoResponse(status, delivery, clock, retryAfter);
-  const ok = base.status === "done";
-  const replyPayload =
-    base.status !== "retry" && base.status !== "ambiguous"
-      ? {
-          ok,
-          ...(body !== undefined ? { data: body } : {}),
-          ...(base.error_code !== undefined ? { error_code: base.error_code } : {}),
-          http_status: status,
-          io_id: row.id,
-        }
-      : undefined;
+  const base = classifyIoResponse(status, mockDelivery(row, artifacts), clock, mockRetryAfter(queued));
+  const replyPayload = mockReplyPayload(base, body, status, row.id);
   markIoOutboxResult(store, row.id, { ...base, ...(replyPayload !== undefined ? { reply_payload: replyPayload } : {}) }, clock);
 };
 

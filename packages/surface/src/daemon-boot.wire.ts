@@ -18,46 +18,87 @@ import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, Webho
 export { createMirrorLock, loadDaemonRuntime };
 export type { MirrorLock, WebhookEntry };
 
+type TransportHandler = (
+  input: TransportInvocationInput,
+  archive?: SourceArchive,
+  activeStore?: EngineStoreHandle,
+) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>;
+type ControlHandler = (
+  verb: string,
+  payload: JcsObject,
+  permitToken: string | undefined,
+  activeStore: EngineStoreHandle,
+) => Promise<{ readonly state_modified: boolean; readonly data: JcsObject }>;
+type MirrorState = { lease: MirrorLease | undefined; failure: CaughtFailure | undefined };
+
+function buildTransportCallback(
+  onTransport: TransportHandler | undefined,
+  activeStore: EngineStoreHandle,
+  mirrorUri: string | undefined,
+  mirrorState: MirrorState,
+  withMirrorLock: MirrorLock,
+): ((input: TransportInvocationInput, archive?: SourceArchive) => ReturnType<TransportHandler>) | undefined {
+  if (onTransport === undefined) return undefined;
+  return async (input: TransportInvocationInput, archive?: SourceArchive) => {
+    const out = await onTransport(input, archive, activeStore);
+    if (out.result.outcome === "OK" && resolveCommandSpec(input.command)?.kind === "mutate") {
+      const forceFlush = input.command === "permit" && input.args["sub"] === "revoke";
+      await syncMirrorOnCommit(activeStore, mirrorUri, mirrorState, withMirrorLock, forceFlush);
+    }
+    return out;
+  };
+}
+
+function buildControlCallback(
+  onControl: ControlHandler | undefined,
+  activeStore: EngineStoreHandle,
+  mirrorUri: string | undefined,
+  mirrorState: MirrorState,
+  withMirrorLock: MirrorLock,
+): ((verb: string, payload: JcsObject, token: string | undefined) => ReturnType<ControlHandler>) | undefined {
+  if (onControl === undefined) return undefined;
+  return async (verb: string, payload: JcsObject, token: string | undefined) => {
+    const out = await onControl(verb, payload, token, activeStore);
+    if (out.state_modified) await syncMirrorOnCommit(activeStore, mirrorUri, mirrorState, withMirrorLock);
+    return out;
+  };
+}
+
+async function runFirstDaemonTicks(
+  activeStore: EngineStoreHandle,
+  bundlesDir: string,
+  activeBundleSha: string | null,
+  resources: Readonly<Record<string, ReturnType<typeof loadDaemonRuntime>["resources"][string]>>,
+  activeMirror: () => { readonly config: { readonly uri: string }; readonly lease: MirrorLease } | undefined,
+  mirrorState: MirrorState,
+): Promise<void> {
+  reclaimExpiredLeases(activeStore);
+  const firstDisp = await runDispatchTick(
+    activeStore,
+    activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir,
+    nowMsCliAdapter(),
+    undefined,
+    activeMirror(),
+  );
+  if (firstDisp.mirror !== undefined) mirrorState.lease = firstDisp.mirror;
+  const firstIo = await runIoOutboxTick(activeStore, resources, activeMirror(), nowMsCliAdapter());
+  if (firstIo.mirror !== undefined) mirrorState.lease = firstIo.mirror;
+}
+
 export async function runUpDaemon(
   store: EngineStoreHandle,
   opts: DaemonStartOptions,
-  onTransport?: (
-    input: TransportInvocationInput,
-    archive?: SourceArchive,
-    activeStore?: EngineStoreHandle,
-  ) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>,
-  onControl?: (
-    verb: string,
-    payload: JcsObject,
-    permitToken: string | undefined,
-    activeStore: EngineStoreHandle,
-  ) => Promise<{ readonly state_modified: boolean; readonly data: JcsObject }>,
+  onTransport?: TransportHandler,
+  onControl?: ControlHandler,
 ): Promise<DaemonHandle> {
   const bundlesDir = `${opts.stateDir}/public/bundles`;
   const mirrorUri = resolveWorkspaceMirror(opts.workspaceDir, opts.mirrorUri);
   const effectiveOpts: DaemonStartOptions = { ...opts, mirrorUri };
   const { activeStore, mirrorLease } = await bootDaemonStore(store, effectiveOpts);
-  const mirrorState: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined } = { lease: mirrorLease, failure: undefined };
+  const mirrorState: MirrorState = { lease: mirrorLease, failure: undefined };
   const withMirrorLock = createMirrorLock();
-  const transportCb =
-    onTransport === undefined
-      ? undefined
-      : async (input: TransportInvocationInput, archive?: SourceArchive) => {
-          const out = await onTransport(input, archive, activeStore);
-          if (out.result.outcome === "OK" && resolveCommandSpec(input.command)?.kind === "mutate") {
-            const forceFlush = input.command === "permit" && input.args["sub"] === "revoke";
-            await syncMirrorOnCommit(activeStore, mirrorUri, mirrorState, withMirrorLock, forceFlush);
-          }
-          return out;
-        };
-  const controlCb =
-    onControl === undefined
-      ? undefined
-      : async (verb: string, payload: JcsObject, token: string | undefined) => {
-          const out = await onControl(verb, payload, token, activeStore);
-          if (out.state_modified) await syncMirrorOnCommit(activeStore, mirrorUri, mirrorState, withMirrorLock);
-          return out;
-        };
+  const transportCb = buildTransportCallback(onTransport, activeStore, mirrorUri, mirrorState, withMirrorLock);
+  const controlCb = buildControlCallback(onControl, activeStore, mirrorUri, mirrorState, withMirrorLock);
   let rpc: Awaited<ReturnType<typeof startDaemonRpcListener>> | undefined;
   const webhookRef: { current: WebhookServerHandle | undefined } = { current: undefined };
   let loop: ReturnType<typeof startDaemonLoop> | undefined;
@@ -78,17 +119,7 @@ export async function runUpDaemon(
       await prev?.stop();
     };
     if (opts.recovery !== true) {
-      reclaimExpiredLeases(activeStore);
-      const firstDisp = await runDispatchTick(
-        activeStore,
-        activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir,
-        nowMsCliAdapter(),
-        undefined,
-        activeMirror(),
-      );
-      if (firstDisp.mirror !== undefined) mirrorState.lease = firstDisp.mirror;
-      const firstIo = await runIoOutboxTick(activeStore, resources, activeMirror(), nowMsCliAdapter());
-      if (firstIo.mirror !== undefined) mirrorState.lease = firstIo.mirror;
+      await runFirstDaemonTicks(activeStore, bundlesDir, activeBundleSha, resources, activeMirror, mirrorState);
     }
     loop = startDaemonLoop(
       activeStore,

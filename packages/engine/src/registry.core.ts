@@ -17,7 +17,8 @@ import type {
   EngineRegistryResource,
   EngineRegistryView,
 } from "./engine-registry.types";
-import { decodeRegistryCell, decodeRegistryResource, decodeRegistryView } from "./registry-decode.core";
+import { decodeRegistryResource } from "./registry-decode-resource.core";
+import { decodeRegistryCell, decodeRegistryView } from "./registry-decode.core";
 import { reqRecordOf } from "./registry-schema.core";
 
 export function parseRegistryJsonCore(rawJson: string): RegistryJson {

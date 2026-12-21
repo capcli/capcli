@@ -131,13 +131,14 @@ async function runPermitApproveVerb(
   };
 }
 
-function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
-  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
-  const rights = opts.rights ?? [];
+function assertGrantableRights(auth: AuthenticatedPermit, rights: readonly string[]): void {
   for (const right of rights) {
     if (!authorizeRight(auth.rights, right))
       throw createCapcliError("E_PERMISSION_DENIED", `cannot delegate unheld right ${right}`, "caller");
   }
+}
+
+function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: VerbCommandOptions): number {
   const turnBudget = opts.turnBudget ?? 100;
   if (!Number.isInteger(turnBudget) || turnBudget <= 0)
     throw createCapcliError("E_CONTRACT_VIOLATION", "--turn-budget must be a positive integer", "caller");
@@ -150,6 +151,14 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
       auth.turn_budget,
     );
   }
+  return turnBudget;
+}
+
+function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
+  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
+  const rights = opts.rights ?? [];
+  assertGrantableRights(auth, rights);
+  const turnBudget = resolveGrantTurnBudget(auth, opts);
   const taint = opts.taint ?? auth.taint;
   if (auth.taint === "untrusted" && taint === "clean")
     throw createCapcliError("E_TAINT_REJECTED", "untrusted permit cannot mint clean permit", "caller");

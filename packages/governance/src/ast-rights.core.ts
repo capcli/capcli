@@ -15,19 +15,27 @@ const extractPrefetchViewSlots = (obj: ts.ObjectLiteralExpression): readonly str
   return out;
 };
 
+const ctxSendRights = (node: ts.CallExpression, obj: ts.Expression, method: string): readonly string[] | null => {
+  if (!ts.isIdentifier(obj) || obj.text !== "ctx" || (method !== "send" && method !== "awaitSend")) return null;
+  const tgt = strLit(node.arguments[0]);
+  return tgt !== null ? [`emit:${tgt}`] : [];
+};
+
+const ctxIoRights = (node: ts.CallExpression, obj: ts.Expression, method: string): readonly string[] | null => {
+  if (!ts.isIdentifier(obj) || obj.text !== "ctx" || (method !== "io" && method !== "awaitIo")) return null;
+  const res = strLit(node.arguments[0]);
+  const op = strLit(node.arguments[1]);
+  return res !== null && op !== null ? [`io:${res}.${op}`] : [];
+};
+
 const extractCallRights = (node: ts.CallExpression): readonly string[] => {
   if (!ts.isPropertyAccessExpression(node.expression)) return [];
   const obj = node.expression.expression;
   const method = node.expression.name.text;
-  if (ts.isIdentifier(obj) && obj.text === "ctx" && (method === "send" || method === "awaitSend")) {
-    const tgt = strLit(node.arguments[0]);
-    return tgt !== null ? [`emit:${tgt}`] : [];
-  }
-  if (ts.isIdentifier(obj) && obj.text === "ctx" && (method === "io" || method === "awaitIo")) {
-    const res = strLit(node.arguments[0]);
-    const op = strLit(node.arguments[1]);
-    return res !== null && op !== null ? [`io:${res}.${op}`] : [];
-  }
+  const send = ctxSendRights(node, obj, method);
+  if (send !== null) return send;
+  const io = ctxIoRights(node, obj, method);
+  if (io !== null) return io;
   const arg0 = node.arguments[0];
   return method === "prefetch" && arg0 !== undefined && ts.isObjectLiteralExpression(arg0) ? extractPrefetchViewSlots(arg0) : [];
 };
@@ -40,9 +48,10 @@ const selfRights = (node: ts.Node): readonly string[] => {
   return [];
 };
 
-const collectRights = (sf: ts.SourceFile, node: ts.Node): readonly string[] => {
-  return [...selfRights(node), ...node.getChildren(sf).flatMap((child) => collectRights(sf, child))];
-};
+const collectRights = (sf: ts.SourceFile, node: ts.Node): readonly string[] => [
+  ...selfRights(node),
+  ...node.getChildren(sf).flatMap((child) => collectRights(sf, child)),
+];
 
 export function inferCellRightsCore(sourceText: string): readonly string[] {
   const sf = parseTsSource("module.ts", sourceText);

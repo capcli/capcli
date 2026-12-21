@@ -1,0 +1,132 @@
+import {
+  authorizeRight,
+  inspectPermit,
+  narrowScopeKey,
+  readActiveRegistryJson,
+  readJournalByCorrScoped,
+  readJournalTurnById,
+  readSessionJournalRows,
+} from "@capcli/engine";
+import { type AuthenticatedPermit, type EngineStoreHandle, type JcsObject, type RegistryJson, createCapcliError } from "@capcli/protocol";
+import type { AxisFlags } from "@dyffr/contracts";
+import {
+  projectInspectCorr,
+  projectInspectTurn,
+  projectSessionSummary,
+  resolveInspectTargetCore,
+  resolveStaticInspectTargetCore,
+} from "./inspect-projection.core";
+import { dispatchCellInspect, inspectMetaTarget, inspectPermitTarget } from "./inspect-targets.wire";
+import { toJcsObjectCore } from "./jcs-payload.core";
+import { assertInspectFlagApplicabilityCore } from "./surface-policy.core";
+import type { InspectProjectionDispatch, VerbCommandOptions } from "./surface.types";
+
+function dispatchViewInspect(auth: AuthenticatedPermit, viewId: string, params: JcsObject): InspectProjectionDispatch {
+  if (!authorizeRight(auth.rights, `view:${viewId}`)) {
+    throw createCapcliError("E_PERMISSION_DENIED", `missing right view:${viewId}`);
+  }
+  return { kind: "view", viewId, params };
+}
+
+function dispatchSessionInspect(
+  store: EngineStoreHandle,
+  registry: RegistryJson | null,
+  auth: AuthenticatedPermit,
+  sessionId: string,
+  scopeKey: string,
+): InspectProjectionDispatch {
+  if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
+  const summary = projectSessionSummary(sessionId, readSessionJournalRows(store, sessionId, scopeKey), registry);
+  const nextCommand = summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps";
+  return {
+    kind: "result",
+    result: {
+      verb: "inspect",
+      stateModified: false,
+      data: toJcsObjectCore(summary),
+      presentation: { kind: "inspect_session", value: summary },
+      nextCommand,
+    },
+  };
+}
+
+function dispatchTurnInspect(
+  store: EngineStoreHandle,
+  registry: RegistryJson | null,
+  auth: AuthenticatedPermit,
+  turnId: string,
+  turnRow: ReturnType<typeof readJournalTurnById>,
+): InspectProjectionDispatch {
+  if (turnRow === null) throw createCapcliError("E_CONTRACT_VIOLATION", `turn ${turnId} not found`);
+  if (
+    !authorizeRight(auth.rights, "view:turns") &&
+    (turnRow.cell_type.length === 0 || !authorizeRight(auth.rights, `view:${turnRow.cell_type}`))
+  ) {
+    throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
+  }
+  const targetPermit = turnRow.permit_id === auth.id || auth.scope_key === "*" ? inspectPermit(store, turnRow.permit_id) : null;
+  const res = projectInspectTurn(turnRow, registry, targetPermit);
+  return {
+    kind: "result",
+    result: {
+      verb: "inspect",
+      stateModified: false,
+      data: toJcsObjectCore(res),
+      presentation: { kind: "inspect_turn", value: res },
+      nextCommand: res.next_command,
+    },
+  };
+}
+
+function dispatchCorrInspect(
+  registry: RegistryJson | null,
+  auth: AuthenticatedPermit,
+  corrId: string,
+  corrRows: ReturnType<typeof readJournalByCorrScoped>,
+): InspectProjectionDispatch {
+  if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
+  const res = projectInspectCorr(corrId, corrRows, registry);
+  return {
+    kind: "result",
+    result: {
+      verb: "inspect",
+      stateModified: false,
+      data: toJcsObjectCore(res),
+      presentation: { kind: "inspect_corr", value: res },
+      nextCommand: "capcli status --caps",
+    },
+  };
+}
+
+export function runInspectTargetProjection(
+  store: EngineStoreHandle,
+  auth: AuthenticatedPermit,
+  target: string,
+  opts: VerbCommandOptions,
+  sync?: AxisFlags,
+): InspectProjectionDispatch {
+  const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
+  const registry = readActiveRegistryJson(store);
+  const staticHit = resolveStaticInspectTargetCore(target, registry);
+  const turnRow = staticHit === null ? readJournalTurnById(store, target, scopeKey) : null;
+  const corrRows = staticHit === null && turnRow === null ? readJournalByCorrScoped(store, target, scopeKey, opts.session) : [];
+  const resolved = resolveInspectTargetCore(target, registry, turnRow !== null, corrRows.length > 0, staticHit);
+  assertInspectFlagApplicabilityCore(resolved.kind, opts, sync);
+  switch (resolved.kind) {
+    case "view":
+      return dispatchViewInspect(auth, resolved.viewId, resolved.params);
+    case "view_meta":
+    case "resource_meta":
+      return inspectMetaTarget(store, registry, auth, resolved, scopeKey);
+    case "permit":
+      return inspectPermitTarget(store, auth, resolved.permitId, opts);
+    case "session":
+      return dispatchSessionInspect(store, registry, auth, resolved.sessionId, scopeKey);
+    case "turn":
+      return dispatchTurnInspect(store, registry, auth, resolved.turnId, turnRow);
+    case "corr":
+      return dispatchCorrInspect(registry, auth, resolved.corrId, corrRows);
+    case "cell":
+      return dispatchCellInspect(store, registry, auth, resolved.cellId, scopeKey, opts);
+  }
+}

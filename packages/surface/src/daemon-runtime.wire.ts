@@ -30,13 +30,15 @@ import {
 import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types";
 
 export const createMirrorLock = (): MirrorLock => {
-  let chain: Promise<void> = Promise.resolve();
+  const holder = { chain: Promise.resolve() };
   return <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = chain.then(fn, fn);
-    chain = next.then(
-      () => undefined,
-      () => undefined,
-    );
+    const next = holder.chain.then(fn, fn);
+    Object.assign(holder, {
+      chain: next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    });
     return next;
   };
 };

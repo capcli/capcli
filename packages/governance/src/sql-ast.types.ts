@@ -25,7 +25,7 @@ export type Expr =
   | { readonly k: "in"; readonly expr: Expr; readonly items: readonly Expr[]; readonly negated: boolean }
   | { readonly k: "call"; readonly name: string; readonly args: readonly Expr[] }
   | { readonly k: "cast"; readonly expr: Expr; readonly toType: ColType }
-  | { readonly k: "case"; readonly branches: readonly { readonly when: Expr; readonly then: Expr }[]; readonly elseExpr: Expr | null };
+  | { readonly k: "case"; readonly branches: readonly { readonly when: Expr; readonly thenExpr: Expr }[]; readonly elseExpr: Expr | null };
 
 export interface Proj {
   readonly expr: Expr;

@@ -20,7 +20,8 @@ export const { manifest, handle, fixtures } = cell("buyer_profile")
     },
   })
   .handlers({
-    upsert: ({ payload, ctx }) => (payload.account_id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
+    upsert: ({ payload, ctx }) =>
+      payload.account_id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })],
   })
   .fixtures((f) => [
     f.turn({

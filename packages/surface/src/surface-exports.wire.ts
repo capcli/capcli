@@ -1,38 +1,152 @@
-import * as dyffrOptionsCore from "./dyffr-options.core";
-import * as errorMapCore from "./error-map.core";
-import * as fsAdapter from "./fs.adapter";
-import * as jcsPayloadCore from "./jcs-payload.core";
-import * as rpcCodecCore from "./rpc-codec.core";
-import * as skillCore from "./skill.core";
-import * as surfacePolicyCore from "./surface-policy.core";
-import * as syncOptionsCore from "./sync-options.core";
+import type { TransportCapabilities } from "@dyffr/contracts";
+import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
+import { mapTransportFailureCore } from "./error-map.core";
+import {
+  decodeBase64,
+  encodeBase64Bytes,
+  fileExistsAdapter,
+  materializeEmbeddedSdkAdapter,
+  materializeWorktreeSdk,
+  readFileBytesAdapter,
+  readOptionalTextFileAdapter,
+  readWorktreeBlobSafeAdapter,
+  writeTextFileAdapter,
+} from "./fs.adapter";
+import { pickJsonFieldCore } from "./jcs-payload.core";
+import { buildWireTransportEnvelopeCore, decodeTransportResultCore } from "./rpc-codec.core";
+import { renderSkillMdCore } from "./skill.core";
+import {
+  assertTokenCageCore,
+  buildTransportCommandsCore,
+  isAgentHarnessEnvCore,
+  resolveEffectiveTtyCore,
+  resolveSessionIdCore,
+} from "./surface-policy.core";
+import {
+  assertJcsObjectCore,
+  buildSyncDbConfigCore,
+  decodeTransportInputCore,
+  enforceHeadlessBudgetCore,
+  hasRequestedOutFileCore,
+  resolveStateDirCore,
+} from "./sync-options.core";
 
-export const assertTokenCage: typeof surfacePolicyCore.assertTokenCageCore = surfacePolicyCore.assertTokenCageCore;
-export const buildTransportCommands: typeof surfacePolicyCore.buildTransportCommandsCore = surfacePolicyCore.buildTransportCommandsCore;
-export const isAgentHarnessEnv: typeof surfacePolicyCore.isAgentHarnessEnvCore = surfacePolicyCore.isAgentHarnessEnvCore;
-export const resolveEffectiveTty: typeof surfacePolicyCore.resolveEffectiveTtyCore = surfacePolicyCore.resolveEffectiveTtyCore;
-export const resolveSessionId: typeof surfacePolicyCore.resolveSessionIdCore = surfacePolicyCore.resolveSessionIdCore;
-export const buildParsedCommandFromTransport: typeof dyffrOptionsCore.buildParsedCommandFromTransportCore =
-  dyffrOptionsCore.buildParsedCommandFromTransportCore;
-export const pickJsonField: typeof jcsPayloadCore.pickJsonFieldCore = jcsPayloadCore.pickJsonFieldCore;
-export const assertJcsObject: typeof syncOptionsCore.assertJcsObjectCore = syncOptionsCore.assertJcsObjectCore;
-export const buildSyncDbConfig: typeof syncOptionsCore.buildSyncDbConfigCore = syncOptionsCore.buildSyncDbConfigCore;
-export const decodeTransportInput: typeof syncOptionsCore.decodeTransportInputCore = syncOptionsCore.decodeTransportInputCore;
-export const enforceHeadlessBudget: typeof syncOptionsCore.enforceHeadlessBudgetCore = syncOptionsCore.enforceHeadlessBudgetCore;
-export const hasRequestedOutFile: typeof syncOptionsCore.hasRequestedOutFileCore = syncOptionsCore.hasRequestedOutFileCore;
-export const resolveStateDir: typeof syncOptionsCore.resolveStateDirCore = syncOptionsCore.resolveStateDirCore;
-export const TRANSPORT_CAPABILITIES: typeof syncOptionsCore.TRANSPORT_CAPABILITIES = syncOptionsCore.TRANSPORT_CAPABILITIES;
-export const buildWireTransportEnvelope: typeof rpcCodecCore.buildWireTransportEnvelopeCore = rpcCodecCore.buildWireTransportEnvelopeCore;
-export const decodeTransportResult: typeof rpcCodecCore.decodeTransportResultCore = rpcCodecCore.decodeTransportResultCore;
-export const mapTransportFailure: typeof errorMapCore.mapTransportFailureCore = errorMapCore.mapTransportFailureCore;
-export const renderSkillMd: typeof skillCore.renderSkillMdCore = skillCore.renderSkillMdCore;
-export const decodeBase64Surface: typeof fsAdapter.decodeBase64 = fsAdapter.decodeBase64;
-export const encodeBase64BytesSurface: typeof fsAdapter.encodeBase64Bytes = fsAdapter.encodeBase64Bytes;
-export const fileExistsSurface: typeof fsAdapter.fileExistsAdapter = fsAdapter.fileExistsAdapter;
-export const materializeEmbeddedSdk: typeof fsAdapter.materializeEmbeddedSdkAdapter = fsAdapter.materializeEmbeddedSdkAdapter;
-export const materializeWorktreeSdkSurface: typeof fsAdapter.materializeWorktreeSdk = fsAdapter.materializeWorktreeSdk;
-export const readFileBytesSurface: typeof fsAdapter.readFileBytesAdapter = fsAdapter.readFileBytesAdapter;
-export const readOptionalTextFile: typeof fsAdapter.readOptionalTextFileAdapter = fsAdapter.readOptionalTextFileAdapter;
-export const readWorktreeBlobSafe: typeof fsAdapter.readWorktreeBlobSafeAdapter = fsAdapter.readWorktreeBlobSafeAdapter;
-export const writeTextFile: typeof fsAdapter.writeTextFileAdapter = fsAdapter.writeTextFileAdapter;
-export { newTraceId, readEnvMap, readEnvVar, readHostUid, registerShutdownHook, resolveWorkspaceMirror } from "./runtime.wire";
+export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
+
+export function assertTokenCage(...args: Parameters<typeof assertTokenCageCore>): ReturnType<typeof assertTokenCageCore> {
+  return assertTokenCageCore(...args);
+}
+
+export function buildTransportCommands(
+  ...args: Parameters<typeof buildTransportCommandsCore>
+): ReturnType<typeof buildTransportCommandsCore> {
+  return buildTransportCommandsCore(...args);
+}
+
+export function isAgentHarnessEnv(...args: Parameters<typeof isAgentHarnessEnvCore>): ReturnType<typeof isAgentHarnessEnvCore> {
+  return isAgentHarnessEnvCore(...args);
+}
+
+export function resolveEffectiveTty(...args: Parameters<typeof resolveEffectiveTtyCore>): ReturnType<typeof resolveEffectiveTtyCore> {
+  return resolveEffectiveTtyCore(...args);
+}
+
+export function resolveSessionId(...args: Parameters<typeof resolveSessionIdCore>): ReturnType<typeof resolveSessionIdCore> {
+  return resolveSessionIdCore(...args);
+}
+
+export function buildParsedCommandFromTransport(
+  ...args: Parameters<typeof buildParsedCommandFromTransportCore>
+): ReturnType<typeof buildParsedCommandFromTransportCore> {
+  return buildParsedCommandFromTransportCore(...args);
+}
+
+export function pickJsonField(...args: Parameters<typeof pickJsonFieldCore>): ReturnType<typeof pickJsonFieldCore> {
+  return pickJsonFieldCore(...args);
+}
+
+export function assertJcsObject(...args: Parameters<typeof assertJcsObjectCore>): ReturnType<typeof assertJcsObjectCore> {
+  return assertJcsObjectCore(...args);
+}
+
+export function buildSyncDbConfig(...args: Parameters<typeof buildSyncDbConfigCore>): ReturnType<typeof buildSyncDbConfigCore> {
+  return buildSyncDbConfigCore(...args);
+}
+
+export function decodeTransportInput(...args: Parameters<typeof decodeTransportInputCore>): ReturnType<typeof decodeTransportInputCore> {
+  return decodeTransportInputCore(...args);
+}
+
+export function enforceHeadlessBudget(...args: Parameters<typeof enforceHeadlessBudgetCore>): ReturnType<typeof enforceHeadlessBudgetCore> {
+  return enforceHeadlessBudgetCore(...args);
+}
+
+export function hasRequestedOutFile(...args: Parameters<typeof hasRequestedOutFileCore>): ReturnType<typeof hasRequestedOutFileCore> {
+  return hasRequestedOutFileCore(...args);
+}
+
+export function resolveStateDir(...args: Parameters<typeof resolveStateDirCore>): ReturnType<typeof resolveStateDirCore> {
+  return resolveStateDirCore(...args);
+}
+
+export function buildWireTransportEnvelope(
+  ...args: Parameters<typeof buildWireTransportEnvelopeCore>
+): ReturnType<typeof buildWireTransportEnvelopeCore> {
+  return buildWireTransportEnvelopeCore(...args);
+}
+
+export function decodeTransportResult(...args: Parameters<typeof decodeTransportResultCore>): ReturnType<typeof decodeTransportResultCore> {
+  return decodeTransportResultCore(...args);
+}
+
+export function mapTransportFailure(...args: Parameters<typeof mapTransportFailureCore>): ReturnType<typeof mapTransportFailureCore> {
+  return mapTransportFailureCore(...args);
+}
+
+export function renderSkillMd(...args: Parameters<typeof renderSkillMdCore>): ReturnType<typeof renderSkillMdCore> {
+  return renderSkillMdCore(...args);
+}
+
+export function decodeBase64Surface(...args: Parameters<typeof decodeBase64>): ReturnType<typeof decodeBase64> {
+  return decodeBase64(...args);
+}
+
+export function encodeBase64BytesSurface(...args: Parameters<typeof encodeBase64Bytes>): ReturnType<typeof encodeBase64Bytes> {
+  return encodeBase64Bytes(...args);
+}
+
+export function fileExistsSurface(...args: Parameters<typeof fileExistsAdapter>): ReturnType<typeof fileExistsAdapter> {
+  return fileExistsAdapter(...args);
+}
+
+export function materializeEmbeddedSdk(
+  ...args: Parameters<typeof materializeEmbeddedSdkAdapter>
+): ReturnType<typeof materializeEmbeddedSdkAdapter> {
+  return materializeEmbeddedSdkAdapter(...args);
+}
+
+export function materializeWorktreeSdkSurface(
+  ...args: Parameters<typeof materializeWorktreeSdk>
+): ReturnType<typeof materializeWorktreeSdk> {
+  return materializeWorktreeSdk(...args);
+}
+
+export function readFileBytesSurface(...args: Parameters<typeof readFileBytesAdapter>): ReturnType<typeof readFileBytesAdapter> {
+  return readFileBytesAdapter(...args);
+}
+
+export function readOptionalTextFile(
+  ...args: Parameters<typeof readOptionalTextFileAdapter>
+): ReturnType<typeof readOptionalTextFileAdapter> {
+  return readOptionalTextFileAdapter(...args);
+}
+
+export function readWorktreeBlobSafe(
+  ...args: Parameters<typeof readWorktreeBlobSafeAdapter>
+): ReturnType<typeof readWorktreeBlobSafeAdapter> {
+  return readWorktreeBlobSafeAdapter(...args);
+}
+
+export function writeTextFile(...args: Parameters<typeof writeTextFileAdapter>): ReturnType<typeof writeTextFileAdapter> {
+  return writeTextFileAdapter(...args);
+}

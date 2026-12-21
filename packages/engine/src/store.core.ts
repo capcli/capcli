@@ -100,14 +100,21 @@ const parseEndpoints = (
   return endpoints;
 };
 
+const pickModeField = <T extends string>(obj: Readonly<Record<string, JcsValue>>, key: string, modes: readonly T[]): T | undefined => {
+  const raw = obj[key];
+  return typeof raw === "string" ? pickOneOf(modes, raw) : undefined;
+};
+
+const pickSimMode = (simObj: JcsValue | undefined): (typeof SIM_MODES)[number] | undefined =>
+  isJcsObject(simObj) ? pickModeField(simObj, "mode", SIM_MODES) : undefined;
+
 export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): InstanceConfig {
   const obj = parseJcs(instanceConfigJson);
   if (!isJcsObject(obj)) throw createCapcliError("E_SCHEMA_DRIFT", "instance config must be object", "engine");
-  const env = typeof obj["env"] === "string" ? pickOneOf(RUNTIME_ENVS, obj["env"]) : undefined;
-  const topology = typeof obj["topology_mode"] === "string" ? pickOneOf(TOPOLOGY_MODES, obj["topology_mode"]) : undefined;
-  const archive = typeof obj["journal_archive_mode"] === "string" ? pickOneOf(ARCHIVE_MODES, obj["journal_archive_mode"]) : undefined;
-  const simObj = obj["sim"];
-  const simMode = isJcsObject(simObj) && typeof simObj["mode"] === "string" ? pickOneOf(SIM_MODES, simObj["mode"]) : undefined;
+  const env = pickModeField(obj, "env", RUNTIME_ENVS);
+  const topology = pickModeField(obj, "topology_mode", TOPOLOGY_MODES);
+  const archive = pickModeField(obj, "journal_archive_mode", ARCHIVE_MODES);
+  const simMode = pickSimMode(obj["sim"]);
   const vault = obj["vault"];
   const maxWorkers = obj["max_workers"];
   if (

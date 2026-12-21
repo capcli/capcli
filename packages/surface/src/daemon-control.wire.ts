@@ -16,14 +16,18 @@ function handleDaemonBlobPut(store: EngineStoreHandle, permitScope: string, payl
   return { sha256: uploadWorkspaceBlob(store, scopeKey, decodeBase64(b64), mime) };
 }
 
+function resolveWorktreeBundleSha(payload: JcsObject): string | undefined {
+  const rawSha = payload["bundle_sha"];
+  if (rawSha !== undefined && rawSha !== null && typeof rawSha !== "string")
+    throw createCapcliError("E_CONTRACT_VIOLATION", "invalid bundle_sha", "caller");
+  return typeof rawSha === "string" && rawSha.length > 0 ? assertBundleSha64(rawSha, "caller") : undefined;
+}
+
 const handleWorktreeSync = (activeStore: EngineStoreHandle, ctx: SurfaceContext, authRights: readonly string[], payload: JcsObject) => {
   if (!authorizeRight(authRights, "verify") && !authorizeRight(authRights, "apply")) {
     throw createCapcliError("E_PERMISSION_DENIED", "missing right verify or apply for worktree_sync");
   }
-  const rawSha = payload["bundle_sha"];
-  if (rawSha !== undefined && rawSha !== null && typeof rawSha !== "string")
-    throw createCapcliError("E_CONTRACT_VIOLATION", "invalid bundle_sha", "caller");
-  const bundleSha = typeof rawSha === "string" && rawSha.length > 0 ? assertBundleSha64(rawSha, "caller") : undefined;
+  const bundleSha = resolveWorktreeBundleSha(payload);
   const staged = bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha) : null;
   const activeBundle = staged === null ? readActiveBundle(activeStore).bundle : null;
   const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null);

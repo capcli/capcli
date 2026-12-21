@@ -26,13 +26,15 @@ export {
   readOptionalTextFile,
   readWorktreeBlobSafe,
   writeTextFile,
+} from "./surface-exports.wire";
+export {
   newTraceId,
   readEnvMap,
   readEnvVar,
   readHostUid,
   registerShutdownHook,
   resolveWorkspaceMirror,
-} from "./surface-exports.wire";
+} from "./runtime.wire";
 export {
   collectWorktreeArchive,
   decodeTransportArchive,
@@ -44,10 +46,17 @@ export {
   writeBundleExportFiles,
   writeClientOutputFile,
 } from "./archive.wire";
-export { createMirrorLock, loadDaemonRuntime, runUpDaemon } from "./daemon-boot.wire";
+export {
+  createMirrorLock,
+  loadDaemonRuntime,
+  runUpDaemon,
+} from "./daemon-boot.wire";
 export { handleDaemonControlVerb } from "./daemon-control.wire";
 export { isFatalMirrorFailure } from "./daemon-loop.wire";
-export type { MirrorLock, WebhookEntry } from "./daemon-boot.wire";
+export type {
+  MirrorLock,
+  WebhookEntry,
+} from "./daemon-boot.wire";
 export {
   buildTransportDeps,
   createCapcliTransportApp,
@@ -55,14 +64,19 @@ export {
   mapSurfaceFailure,
 } from "./dyffr.wire";
 export { executeTransportCommand } from "./dyffr-dispatch.wire";
-export type { CapcliTransportDeps, CachedBaselineRecord, SurfaceSyncDbConfig, SyncDbHandle } from "./dyffr.types";
+export type {
+  CapcliTransportDeps,
+  CachedBaselineRecord,
+  SurfaceSyncDbConfig,
+  SyncDbHandle,
+} from "./dyffr.types";
 export {
   buildDivergenceConflictCore,
   buildTransportOkResultCore,
   classifyErrorInstanceCore,
   mapTransportFailureCore,
   mapViewSigCodeCore,
-} from "./error-map.core";
+} from "./core-exports.wire";
 export {
   assertInspectFlagApplicabilityCore,
   assertSyncFlagsAllowedCore,
@@ -74,8 +88,11 @@ export {
   resolveEffectiveTtyCore,
   resolveMirrorUriCore,
   resolveSessionIdCore,
-} from "./surface-policy.core";
-export { pickJsonFieldCore, toJcsObjectCore } from "./jcs-payload.core";
+} from "./core-exports.wire";
+export {
+  pickJsonFieldCore,
+  toJcsObjectCore,
+} from "./core-exports.wire";
 export {
   assertJcsObjectCore,
   buildSyncDbConfigCore,
@@ -83,8 +100,8 @@ export {
   enforceHeadlessBudgetCore,
   hasRequestedOutFileCore,
   resolveStateDirCore,
-} from "./sync-options.core";
-export { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
+} from "./core-exports.wire";
+export { buildParsedCommandFromTransportCore } from "./core-exports.wire";
 export {
   decodeBase64,
   encodeBase64Bytes,
@@ -101,7 +118,7 @@ export {
   walkWorktreeEntriesAdapter,
   writeBinaryFileAdapter,
   writeTextFileAdapter,
-} from "./fs.adapter";
+} from "./adapter-exports.wire";
 export {
   newTraceIdAdapter,
   nowMsCliAdapter,
@@ -109,7 +126,7 @@ export {
   readEnvVarAdapter,
   readHostUidAdapter,
   registerShutdownHookAdapter,
-} from "./runtime.adapter";
+} from "./adapter-exports.wire";
 export {
   createDaemonRpcLineHandler,
   resolveDaemonBindSocket,
@@ -117,8 +134,11 @@ export {
   startDaemonRpcListener,
 } from "./rpc-server.wire";
 export type { RpcRemoteResult } from "./rpc-server.wire";
-export { buildWireTransportEnvelopeCore, decodeTransportResultCore } from "./rpc-codec.core";
-export { renderSkillMdCore } from "./skill.core";
+export {
+  buildWireTransportEnvelopeCore,
+  decodeTransportResultCore,
+} from "./core-exports.wire";
+export { renderSkillMdCore } from "./core-exports.wire";
 export type {
   CapsCellEntry,
   CapsCoverage,
@@ -140,7 +160,11 @@ export type {
   RegistryResourceEntry,
   VerifyPresentation,
 } from "./projection.types";
-export { runApplyVerb, runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire";
+export { runApplyVerb } from "./surface-apply.wire";
+export {
+  runVerifyVerb,
+  verifySurfaceConformance,
+} from "./surface-verify.wire";
 export type {
   CaughtFailure,
   DaemonHandle,
@@ -153,6 +177,12 @@ export type {
   VerbCommandOptions,
   VerbResult,
 } from "./surface.types";
-export { buildSyncCryptoProvider, openSyncCacheDb } from "./sync-cache.wire";
+export {
+  buildSyncCryptoProvider,
+  openSyncCacheDb,
+} from "./sync-cache.wire";
 export { dispatchControlVerb } from "./verbs.wire";
-export { executeWorkspaceView, runStatusVerb } from "./views.wire";
+export {
+  executeWorkspaceView,
+  runStatusVerb,
+} from "./views.wire";

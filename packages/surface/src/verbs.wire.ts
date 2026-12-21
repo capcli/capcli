@@ -9,7 +9,8 @@ import {
 import { runEmitVerb } from "./actions.wire";
 import { runDataVerb } from "./data.wire";
 import { runPermitVerb } from "./permit.wire";
-import { runApplyVerb, runVerifyVerb } from "./surface-verify.wire";
+import { runApplyVerb } from "./surface-apply.wire";
+import { runVerifyVerb } from "./surface-verify.wire";
 import type { ParsedCommand, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 import { runStatusVerb } from "./views.wire";
 

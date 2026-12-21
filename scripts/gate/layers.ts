@@ -1,4 +1,7 @@
-import { extname, relative } from "node:path";
+import { existsSync } from "node:fs";
+import { extname, join, relative } from "node:path";
+import ts from "typescript";
+import { getJsonProp, parseJsonObject } from "./scaffolds";
 import { CODE_EXTS, type GateIssue, isProductSrc } from "./types";
 
 type SrcRole = "index" | "types" | "wire" | "core" | "adapter";
@@ -73,16 +76,59 @@ export function collectProductSrcFiles(rootDir: string, allFiles: readonly strin
   return out;
 }
 
+function collectExportStrings(expr: ts.Expression, out: string[]): void {
+  if (ts.isStringLiteral(expr)) {
+    out.push(expr.text);
+    return;
+  }
+  if (ts.isArrayLiteralExpression(expr)) {
+    for (const item of expr.elements) collectExportStrings(item, out);
+    return;
+  }
+  if (ts.isObjectLiteralExpression(expr)) {
+    for (const prop of expr.properties) {
+      if (ts.isPropertyAssignment(prop)) collectExportStrings(prop.initializer, out);
+    }
+  }
+}
+
+function packageDirsOf(productFiles: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  for (const file of productFiles) {
+    const match = /^(packages\/[^/]+)\/src\//.exec(file);
+    if (match?.[1] !== undefined) dirs.add(match[1]);
+  }
+  return [...dirs];
+}
+
+function exportEntrySeeds(rootDir: string, productFiles: readonly string[]): string[] {
+  const known = new Set(productFiles);
+  const seeds: string[] = [];
+  for (const pkgDir of packageDirsOf(productFiles)) {
+    const pkgJsonPath = join(rootDir, pkgDir, "package.json");
+    if (!existsSync(pkgJsonPath)) continue;
+    const obj = parseJsonObject(pkgJsonPath);
+    const exportsExpr = obj === null ? null : getJsonProp(obj, "exports");
+    if (exportsExpr === null) continue;
+    const entries: string[] = [];
+    collectExportStrings(exportsExpr, entries);
+    for (const entry of entries) {
+      const rel = `${pkgDir}/${entry.replace(/^\.\//, "")}`;
+      if (known.has(rel)) seeds.push(rel);
+    }
+  }
+  return seeds;
+}
+
 export function checkLayerArchitecture(
+  rootDir: string,
   productFiles: readonly string[],
   edges: ReadonlyMap<string, ReadonlySet<string>>,
   valueEdges: ReadonlyMap<string, ReadonlySet<string>>,
   issues: GateIssue[],
 ): void {
-  const reachable = collectReachable(
-    productFiles.filter((f) => classifySrcRole(f) === "index"),
-    valueEdges,
-  );
+  const seeds = [...productFiles.filter((f) => classifySrcRole(f) === "index"), ...exportEntrySeeds(rootDir, productFiles)];
+  const reachable = collectReachable(seeds, valueEdges);
   for (const relPath of productFiles) {
     const role = classifySrcRole(relPath);
     if (role === null) {
@@ -91,7 +137,7 @@ export function checkLayerArchitecture(
     }
     checkRoleEdges(relPath, role, edges.get(relPath), issues);
     if ((role === "core" || role === "wire" || role === "adapter") && !reachable.has(relPath)) {
-      pushLayerIssue(relPath, `unused-${role}`, `unused *.${role}.ts; unreachable from src/index.ts`, issues);
+      pushLayerIssue(relPath, `unused-${role}`, `unused *.${role}.ts; unreachable from src/index.ts or package.json exports`, issues);
     }
   }
 }

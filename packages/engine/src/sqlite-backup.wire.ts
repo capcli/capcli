@@ -13,7 +13,7 @@ import {
   renameSnapshotFileAdapter,
   stageVerifiedSnapshotCopyAdapter,
   vacuumIntoFileAdapter,
-  withEngineDb,
+  withEngineDbAdapter,
 } from "./sqlite-pool.adapter";
 import { decodeJournalRow } from "./sqlite-row.core";
 import type { JournalSqlRow } from "./sqlite-row.types";
@@ -47,7 +47,7 @@ export function readColdJournalRows(
   cutoffTs: number,
   maxJournalHotDays: number = DEFAULT_SYSTEM_LIMITS.max_journal_hot_days,
 ): readonly JournalRow[] {
-  return withEngineDb(store, "ro", (db) =>
+  return withEngineDbAdapter(store, "ro", (db) =>
     db
       .all<JournalSqlRow>("SELECT * FROM journal WHERE ingest_ts < ? ORDER BY seq ASC LIMIT 1000", [cutoffTs - maxJournalHotDays * DAY_MS])
       .map(decodeJournalRow),
@@ -56,7 +56,7 @@ export function readColdJournalRows(
 
 export function deleteArchivedJournalRows(store: EngineStoreHandle, seqs: readonly number[]): number {
   if (seqs.length === 0) return 0;
-  return withEngineDb(
+  return withEngineDbAdapter(
     store,
     "immediate",
     (db) => db.run(`DELETE FROM journal WHERE seq IN (${seqs.map(() => "?").join(", ")})`, seqs).changes,

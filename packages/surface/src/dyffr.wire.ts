@@ -7,9 +7,10 @@ import { buildTransportOkResultCore, classifyErrorInstanceCore, mapTransportFail
 import { decodeBase64 } from "./fs.adapter";
 import { pickJsonFieldCore } from "./jcs-payload.core";
 import { extractErrorInfoAdapter, newTraceIdAdapter } from "./runtime.adapter";
+import { TRANSPORT_CAPABILITIES } from "./surface-exports.wire";
 import { assertTokenCageCore, buildTransportCommandsCore } from "./surface-policy.core";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
-import { TRANSPORT_CAPABILITIES, buildSyncDbConfigCore } from "./sync-options.core";
+import { buildSyncDbConfigCore } from "./sync-options.core";
 
 export function buildTransportDeps(
   store: CapcliTransportDeps["store"],
@@ -94,6 +95,45 @@ export async function invokeCapcliTransportWithFiles(
   }
 }
 
+type TokenCageKind = "status" | "caps" | "leaf";
+
+function hasSyncSurface(picked: VerbResult): boolean {
+  return picked.syncFrame !== undefined || picked.presentation !== undefined;
+}
+
+function isCapsCage(picked: VerbResult, opts: VerbCommandOptions): boolean {
+  return picked.verb === "status" && Boolean(opts.caps || opts.attention) && hasSyncSurface(picked);
+}
+
+function isLeafCage(picked: VerbResult, opts: VerbCommandOptions): boolean {
+  if (picked.verb === "query" || picked.verb === "inspect") return true;
+  const emitOrDrift = picked.verb === "emit" || (picked.verb === "status" && Boolean(opts.drift));
+  return emitOrDrift && hasSyncSurface(picked);
+}
+
+function resolveTokenCageKind(picked: VerbResult, opts: VerbCommandOptions): TokenCageKind | null {
+  if (isCapsCage(picked, opts)) return "caps";
+  if (picked.verb === "status" && !opts.drift) return "status";
+  if (isLeafCage(picked, opts)) return "leaf";
+  return null;
+}
+
+function assertRenderTokenCage(
+  picked: VerbResult,
+  opts: VerbCommandOptions,
+  input: TransportInvocationInput,
+  effectiveTty: boolean,
+  rendered: string,
+): void {
+  if (input.sync.format === "json" && opts.out === undefined) {
+    assertTokenCageCore("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
+    return;
+  }
+  if (effectiveTty || opts.quiet) return;
+  const cageKind = resolveTokenCageKind(picked, opts);
+  if (cageKind !== null) assertTokenCageCore(cageKind, encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
+}
+
 function renderTransportOutput(
   picked: VerbResult,
   opts: VerbCommandOptions,
@@ -103,28 +143,7 @@ function renderTransportOutput(
   renderText?: SurfaceTextRenderer,
 ): string {
   const rendered = opts.quiet || picked.syncFrame !== undefined ? "" : (renderText?.(picked, effectiveTty) ?? JSON.stringify(picked.data));
-  if (!remoteMode && picked.stateModified) {
-    return rendered;
-  }
-  if (input.sync.format === "json" && opts.out === undefined) {
-    assertTokenCageCore("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
-  } else if (!effectiveTty && !opts.quiet) {
-    if (
-      picked.verb === "status" &&
-      (opts.caps || opts.attention) &&
-      (picked.syncFrame !== undefined || picked.presentation !== undefined)
-    ) {
-      assertTokenCageCore("caps", encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
-    } else if (picked.verb === "status" && !opts.drift) {
-      assertTokenCageCore("status", encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
-    } else if (
-      picked.verb === "query" ||
-      picked.verb === "inspect" ||
-      ((picked.verb === "emit" || (picked.verb === "status" && opts.drift)) &&
-        (picked.syncFrame !== undefined || picked.presentation !== undefined))
-    ) {
-      assertTokenCageCore("leaf", encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
-    }
-  }
+  if (!remoteMode && picked.stateModified) return rendered;
+  assertRenderTokenCage(picked, opts, input, effectiveTty, rendered);
   return rendered;
 }

@@ -4,10 +4,9 @@ const fail = (msg: string): never => {
   throw createCapcliError("E_CONTRACT_VIOLATION", msg);
 };
 
-const isValidEffectObj = (item: EffectLike): item is Effect => {
+const isValidEffectObj = (item: Effect): boolean => {
   if (typeof item !== "object" || item === null || Array.isArray(item)) return false;
-  const eff = item as Effect;
-  return hasOwn(eff, "kind") && pickOneOf(EFFECT_KINDS, eff.kind) !== undefined;
+  return hasOwn(item, "kind") && pickOneOf(EFFECT_KINDS, item.kind) !== undefined;
 };
 
 const expandEffect = (item: EffectLike): readonly Effect[] => {
@@ -15,7 +14,8 @@ const expandEffect = (item: EffectLike): readonly Effect[] => {
   if (Array.isArray(item)) {
     return item.map((nested) => (isValidEffectObj(nested) ? nested : fail("invalid nested effect")));
   }
-  return isValidEffectObj(item) ? [item] : fail("invalid effect");
+  if ("kind" in item) return isValidEffectObj(item) ? [item] : fail("invalid effect");
+  return fail("invalid effect");
 };
 
 export function flattenEffects(raw: readonly EffectLike[] | object): readonly Effect[] {

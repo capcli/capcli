@@ -9,7 +9,6 @@ import {
   findDiagnosticCode,
   isJcsObject,
   parseJcs,
-  parseRootConfigCore,
   stripBearerPrefix,
   stripUndefined,
 } from "@capcli/protocol";
@@ -26,9 +25,7 @@ import {
   encodeTransportArchive,
   hasRequestedOutFile,
   readEnvMap,
-  readEnvVar,
   readFileBytesSurface,
-  readOptionalTextFile,
   readWorktreeBlobSafe,
   resolveBlobRefsAsync,
   resolveClientPayloadInput,
@@ -38,24 +35,6 @@ import type { TransportApp, TransportInvocationInput, TransportInvocationResult 
 import { formatControlResultCore } from "./format.core";
 import { invokeRpcSocketAdapter, relativizeWorkspacePathAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
 import { stringWidthAdapter, writeAtomicBytesAdapter } from "./stdio.adapter";
-
-function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {
-  if (workspaceDir === undefined) return undefined;
-  const cfg = parseRootConfigCore(readOptionalTextFile(`${workspaceDir}/.capcli-root`));
-  if (cfg === null) return undefined;
-  if (envName !== undefined && cfg.profiles?.[envName] !== undefined) return cfg.profiles[envName];
-  return cfg.endpoint;
-}
-
-export function resolveRpcEndpoint(stateDir: string, explicitEndpoint?: string, workspaceDir?: string, envName?: string): string {
-  const nonEmpty = (v: string | undefined): string | undefined => (v !== undefined && v.length > 0 ? v : undefined);
-  return (
-    nonEmpty(explicitEndpoint) ??
-    nonEmpty(readEnvVar("CAPCLI_ENDPOINT")) ??
-    readWorkspaceEndpoint(workspaceDir, envName) ??
-    `${stateDir}/public/capcli.sock`
-  );
-}
 
 export async function invokeRpcControlVerb(
   endpoint: string,

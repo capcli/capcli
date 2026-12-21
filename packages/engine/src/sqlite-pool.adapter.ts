@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { type EngineStoreHandle, FROZEN_LIMITS, type SqlScalar, createCapcliError } from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types";
-import type { DbSession, SqlParams } from "./sqlite-row.types";
+import type { DbSession } from "./sqlite-row.types";
 
 interface DbPair {
   readonly rw: Database;
@@ -21,11 +21,11 @@ const getPair = (store: EngineStoreHandle): DbPair => {
 const toDbSession = (db: Database): DbSession => ({
   run: (sql, params = []) => ({ changes: db.run(sql, [...params]).changes }),
   exec: (sql) => db.exec(sql),
-  get: <T>(sql: string, params: readonly SqlParams[] = []): T | null => db.query<T, SqlParams[]>(sql).get(...params),
-  all: <T>(sql: string, params: readonly SqlParams[] = []): readonly T[] => db.query<T, SqlParams[]>(sql).all(...params),
+  get: <T>(sql: string, params: readonly SqlScalar[] = []): T | null => db.query<T, SqlScalar[]>(sql).get(...params),
+  all: <T>(sql: string, params: readonly SqlScalar[] = []): readonly T[] => db.query<T, SqlScalar[]>(sql).all(...params),
 });
 
-export function withEngineDb<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "immediate", fn: (db: DbSession) => T): T {
+export function withEngineDbAdapter<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "immediate", fn: (db: DbSession) => T): T {
   const pair = getPair(store);
   if (mode === "ro") return fn(toDbSession(pair.ro));
   if (mode === "rw") return fn(toDbSession(pair.rw));
@@ -33,14 +33,14 @@ export function withEngineDb<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "i
 }
 
 export function inImmediateTxn<T>(store: EngineStoreHandle, fn: (db: DbSession) => T): T {
-  return withEngineDb(store, "immediate", fn);
+  return withEngineDbAdapter(store, "immediate", fn);
 }
 
 export function disableWalAutocheckpointAdapter(store: EngineStoreHandle): void {
-  withEngineDb(store, "rw", (db) => db.exec("PRAGMA wal_autocheckpoint = 0;"));
+  withEngineDbAdapter(store, "rw", (db) => db.exec("PRAGMA wal_autocheckpoint = 0;"));
 }
 
-export function countRows(db: DbSession, sql: string, params: readonly SqlParams[] = []): number {
+export function countRows(db: DbSession, sql: string, params: readonly SqlScalar[] = []): number {
   const row = db.get<{ cnt: number }>(sql, params);
   if (row === null) throw createCapcliError("E_SCHEMA_DRIFT", `count query returned no row: ${sql}`, "engine");
   return row.cnt;
@@ -58,7 +58,7 @@ export function activeRegistryJson(db: DbSession): string | null {
 }
 
 export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnapshot {
-  return withEngineDb(store, "rw", (db) => {
+  return withEngineDbAdapter(store, "rw", (db) => {
     const jm = db.get<{ journal_mode: SqlScalar }>("PRAGMA journal_mode")?.journal_mode ?? null;
     const sync = db.get<{ synchronous: SqlScalar }>("PRAGMA synchronous")?.synchronous ?? null;
     const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version ?? null;
@@ -93,7 +93,7 @@ export function openEngineDbAdapter(dbPath: string): EngineStoreHandle {
 
 export function vacuumIntoFileAdapter(store: EngineStoreHandle, destDir: string, filePath: string): void {
   mkdirSync(destDir, { recursive: true, mode: 0o700 });
-  withEngineDb(store, "rw", (db) => db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`));
+  withEngineDbAdapter(store, "rw", (db) => db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`));
 }
 
 export function stageVerifiedSnapshotCopyAdapter(snapshotPath: string, tmpPath: string): void {

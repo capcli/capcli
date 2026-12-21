@@ -10,7 +10,7 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { deriveRequiredRightCore, statusOfJson } from "./dispatch-admission.core";
-import { buildClaimedTurnContextCore } from "./dispatch-turn.core";
+import { buildClaimedTurnContextCore } from "./dispatch-turn-context.core";
 import type { AdmissionContext, ClaimedTurnContext, RawTurnRows } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
 import { canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";

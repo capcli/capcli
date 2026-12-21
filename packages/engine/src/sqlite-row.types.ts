@@ -1,12 +1,10 @@
 import type { SqlScalar } from "@capcli/protocol";
 
-export type SqlParams = SqlScalar;
-
 export interface DbSession {
-  readonly run: (sql: string, params?: readonly SqlParams[]) => { readonly changes: number };
+  readonly run: (sql: string, params?: readonly SqlScalar[]) => { readonly changes: number };
   readonly exec: (sql: string) => void;
-  readonly get: <T>(sql: string, params?: readonly SqlParams[]) => T | null;
-  readonly all: <T>(sql: string, params?: readonly SqlParams[]) => readonly T[];
+  readonly get: <T>(sql: string, params?: readonly SqlScalar[]) => T | null;
+  readonly all: <T>(sql: string, params?: readonly SqlScalar[]) => readonly T[];
 }
 
 export interface CountSqlRow {

@@ -110,19 +110,14 @@ async function handleMcpToolCall(
   }
 }
 
-async function handleMcpLine(app: TransportApp, options: ServeMcpOptions | undefined, line: string): Promise<string | null> {
-  let raw: ReturnType<typeof parseJcs>;
-  try {
-    raw = parseJcs(line);
-  } catch {
-    return mcpErrorLine(null, -32700, "parse error");
-  }
-  if (!isJcsObject(raw) || typeof raw["method"] !== "string") return mcpErrorLine(null, -32600, "invalid request");
-  const method = raw["method"];
-  if (raw["id"] === undefined) return null;
-  const id = typeof raw["id"] === "string" || typeof raw["id"] === "number" ? raw["id"] : null;
-  const params: JcsObject = isJcsObject(raw["params"]) ? raw["params"] : {};
-  const reply = (resultJson: string): string => `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":${resultJson}}`;
+async function dispatchMcpMethod(
+  app: TransportApp,
+  options: ServeMcpOptions | undefined,
+  method: string,
+  params: JcsObject,
+  id: string | number | null,
+  reply: (resultJson: string) => string,
+): Promise<string> {
   if (method === "initialize") {
     return reply(
       canonicalizeJcs({
@@ -136,6 +131,22 @@ async function handleMcpLine(app: TransportApp, options: ServeMcpOptions | undef
   if (method === "tools/list") return reply(JSON.stringify({ tools: buildMcpTools(app) }));
   if (method === "tools/call") return handleMcpToolCall(app, options, params, reply);
   return mcpErrorLine(id, -32601, `method not found ${method}`);
+}
+
+async function handleMcpLine(app: TransportApp, options: ServeMcpOptions | undefined, line: string): Promise<string | null> {
+  let raw: ReturnType<typeof parseJcs>;
+  try {
+    raw = parseJcs(line);
+  } catch {
+    return mcpErrorLine(null, -32700, "parse error");
+  }
+  if (!isJcsObject(raw) || typeof raw["method"] !== "string") return mcpErrorLine(null, -32600, "invalid request");
+  const method = raw["method"];
+  if (raw["id"] === undefined) return null;
+  const id = typeof raw["id"] === "string" || typeof raw["id"] === "number" ? raw["id"] : null;
+  const params: JcsObject = isJcsObject(raw["params"]) ? raw["params"] : {};
+  const reply = (resultJson: string): string => `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":${resultJson}}`;
+  return dispatchMcpMethod(app, options, method, params, id, reply);
 }
 
 export async function serveMcpAdapter(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {

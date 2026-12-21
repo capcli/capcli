@@ -23,7 +23,7 @@ import { fetchWithHardenedRedirectsAdapter } from "./http.adapter";
 import { assertSafeIpLiteralCore } from "./io.core";
 import { parseRegistryJsonCore } from "./registry.core";
 import { newUuidAdapter, nowMsAdapter, sleepMsAdapter, stderrLogAdapter } from "./runtime.adapter";
-import { withEngineDb as withEngineDbAdapter } from "./sqlite-pool.adapter";
+import { withEngineDbAdapter } from "./sqlite-pool.adapter";
 import type { DbSession } from "./sqlite-row.types";
 import { readCappedStreamAdapter } from "./stream.adapter";
 import { formatWebhookTargetCore } from "./webhook.core";

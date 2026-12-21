@@ -1,11 +1,9 @@
 import { assertEnvMatch, authenticatePermit, authorizeRight, narrowScopeKey } from "@capcli/engine";
-import { recordDenialAndCheckThrash } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
   CapcliDomainError,
   type CapcliTransportVerb,
   type CliCommandSpec,
-  type DiagnosticCode,
   type SourceArchive,
   TRANSPORT_HEADERS,
   buildHelpText,
@@ -14,13 +12,14 @@ import {
   stripBearerPrefix,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { DENIAL_CODES, recordDenialForFailure } from "./denial.wire";
+import { checkEmitPreFlight, runPostEmitSyncFrame } from "./dyffr-emit-sync.wire";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
-import { checkEmitPreFlight, runCapsSyncCycle, runPostEmitSyncFrame, runQueryCycle } from "./dyffr-sync.wire";
+import { runCapsSyncCycle, runQueryCycle } from "./dyffr-sync.wire";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { buildDivergenceConflictCore } from "./error-map.core";
-import { classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
-import { runInspectTargetProjection } from "./registry-projection.wire";
-import { extractErrorInfoAdapter, nowMsCliAdapter, readEnvMapAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
+import { runInspectTargetProjection } from "./inspect-dispatch.wire";
+import { extractErrorInfoAdapter, readEnvMapAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
 import { assertSyncFlagsAllowedCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./surface-policy.core";
 import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
 import { dispatchControlVerb } from "./verbs.wire";
@@ -98,6 +97,45 @@ async function runQueryInspectVerb(
   return runQueryCycle(deps, input, verb, dispatched.viewId, dispatched.params, auth.principal, readScope, effectiveTty, dispatched.limit);
 }
 
+type EmitPreFlight = Extract<Awaited<ReturnType<typeof checkEmitPreFlight>>, { readonly ok: true }>;
+
+function resolveIfState(input: TransportInvocationInput): string | undefined {
+  if (input.sync.ifState !== undefined) return input.sync.ifState;
+  const arg = input.args["if_state"];
+  return typeof arg === "string" && arg.length > 0 ? arg : undefined;
+}
+
+async function runPostEmitOutcome(
+  deps: CapcliTransportDeps,
+  input: TransportInvocationInput,
+  parsed: ParsedCommand,
+  auth: AuthenticatedPermit,
+  effectiveTty: boolean,
+  preFlight: EmitPreFlight,
+  result: VerbResult,
+): Promise<CommandRunOutcome> {
+  try {
+    const post = await runPostEmitSyncFrame(deps, input, preFlight.scopeMeta, auth.principal, preFlight.scopeKey, effectiveTty);
+    if (input.sync.format === "json") {
+      const tok = post.syncFrame?.token;
+      return {
+        kind: "ok",
+        result: { ...result, data: tok !== null && tok !== undefined ? { ...result.data, sync_token: tok } : result.data },
+        opts: parsed.options,
+        effectiveTty,
+      };
+    }
+    return { kind: "ok", result: { ...result, syncFrame: post.syncFrame, entities: post.entities }, opts: parsed.options, effectiveTty };
+  } catch (err) {
+    const info = extractErrorInfoAdapter(err instanceof Error ? err : new Error(String(err)));
+    writeStderrJsonLogAdapter("post_emit_sync_error", {
+      code: info.err instanceof CapcliDomainError ? info.err.diagnostic.code : "E_IO_UPSTREAM",
+      error: info.message,
+    });
+    return { kind: "ok", result: { ...result, data: { ...result.data, post_sync_omitted: true } }, opts: parsed.options, effectiveTty };
+  }
+}
+
 async function runControlVerb(
   deps: CapcliTransportDeps,
   input: TransportInvocationInput,
@@ -108,9 +146,7 @@ async function runControlVerb(
   remoteArchive?: SourceArchive,
 ): Promise<CommandRunOutcome> {
   const scopeKey = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
-  const ifState =
-    input.sync.ifState ??
-    (typeof input.args["if_state"] === "string" && input.args["if_state"].length > 0 ? input.args["if_state"] : undefined);
+  const ifState = resolveIfState(input);
   const effectiveInput: TransportInvocationInput = ifState === undefined ? input : { ...input, sync: { ...input.sync, ifState } };
   const preFlight =
     parsed.verb === "emit" && ifState !== undefined ? await checkEmitPreFlight(deps, effectiveInput, auth.principal, scopeKey) : undefined;
@@ -124,46 +160,9 @@ async function runControlVerb(
   const effectiveCtx = preFlight?.viewFence !== undefined ? { ...ctx, viewFence: preFlight.viewFence } : ctx;
   const result = await dispatchControlVerb(deps.store, effectiveCtx, effectiveParsed, remoteArchive);
   if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined) {
-    try {
-      const post = await runPostEmitSyncFrame(deps, effectiveInput, preFlight.scopeMeta, auth.principal, preFlight.scopeKey, effectiveTty);
-      if (input.sync.format === "json") {
-        const tok = post.syncFrame?.token;
-        return {
-          kind: "ok",
-          result: { ...result, data: tok !== null && tok !== undefined ? { ...result.data, sync_token: tok } : result.data },
-          opts: parsed.options,
-          effectiveTty,
-        };
-      }
-      return { kind: "ok", result: { ...result, syncFrame: post.syncFrame, entities: post.entities }, opts: parsed.options, effectiveTty };
-    } catch (err) {
-      const info = extractErrorInfoAdapter(err instanceof Error ? err : new Error(String(err)));
-      writeStderrJsonLogAdapter("post_emit_sync_error", {
-        code: info.err instanceof CapcliDomainError ? info.err.diagnostic.code : "E_IO_UPSTREAM",
-        error: info.message,
-      });
-      return { kind: "ok", result: { ...result, data: { ...result.data, post_sync_omitted: true } }, opts: parsed.options, effectiveTty };
-    }
+    return runPostEmitOutcome(deps, effectiveInput, parsed, auth, effectiveTty, preFlight, result);
   }
   return { kind: "ok", result, opts: parsed.options, effectiveTty };
-}
-
-const DENIAL_CODES: readonly DiagnosticCode[] = ["E_PERMISSION_DENIED", "E_SCOPE_DENIED", "E_TAINT_REJECTED"];
-
-function recordDenialForFailure(
-  deps: CapcliTransportDeps,
-  permitId: string,
-  code: DiagnosticCode,
-  input: TransportInvocationInput,
-  traceId: string,
-): TransportInvocationResult | undefined {
-  if (!DENIAL_CODES.includes(code)) return undefined;
-  const target = typeof input.args["target"] === "string" ? input.args["target"] : input.command;
-  const thrash = recordDenialAndCheckThrash(deps.store, permitId, target, code, nowMsCliAdapter());
-  if (!thrash.blocked) return undefined;
-  const cooldown = createCapcliError("E_THRASH_COOLDOWN", `permit ${permitId} paused after repeated denials`, "caller");
-  const info = extractErrorInfoAdapter(cooldown);
-  return mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig), traceId);
 }
 
 export async function executeTransportCommand(

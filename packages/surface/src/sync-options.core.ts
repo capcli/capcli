@@ -9,10 +9,8 @@ import {
   isOutputFormat,
 } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
-import type { TransportCapabilities, TransportInvocationInput } from "@dyffr/contracts";
+import type { TransportInvocationInput } from "@dyffr/contracts";
 import type { SurfaceSyncDbConfig } from "./dyffr.types";
-
-export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
 
 export function buildSyncDbConfigCore(stateDir: string): SurfaceSyncDbConfig {
   return {

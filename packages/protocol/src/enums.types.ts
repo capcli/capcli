@@ -1,5 +1,5 @@
 import type { CellStatus } from "./cell.types.js";
-import type { IoOutboxStatus } from "./engine.types.js";
+import type { IoOutboxStatus } from "./engine-lifecycle.types.js";
 import type { PendingApplyStatus } from "./protocol.types.js";
 import type { HttpAuthType, HttpMethod, IoDeliveryMode, WebhookScheme } from "./resource.types.js";
 import type { ChangeClass, JournalArchiveMode, OutputFormat, RuntimeEnv, SimMode, TopologyMode } from "./system.types.js";

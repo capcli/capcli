@@ -1,7 +1,6 @@
 import type { EmptyViews, InitialCellPhase } from "./builder.phase.types.js";
 import type { CellBuilder, SchemaDsl } from "./builder.types.js";
 import { createCellBuilderCore } from "./cell-builder.core.js";
-import type { StateCfg, StateCfgStore } from "./cell-normalize.core.js";
 import type { TurnRuntimeSink } from "./cell-runtime.core.js";
 import { sha256HexAdapter } from "./crypto.adapter.js";
 import type { ResourceBuilder, ScenarioBuilder } from "./resource-scenario.types.js";
@@ -24,11 +23,6 @@ export const s: SchemaDsl = {
   nullable: (inner) => createSchemaCompositeCore("nullable", inner),
 };
 
-const createStateCfgStore = (): StateCfgStore => {
-  const map = new WeakMap<object, StateCfg>();
-  return { get: (obj) => map.get(obj), set: (obj, cfg) => void map.set(obj, cfg) };
-};
-
 const createTurnSink = (): TurnRuntimeSink => {
   const logs: string[] = [];
   let seq = 0;
@@ -42,7 +36,7 @@ const createTurnSink = (): TurnRuntimeSink => {
 export function cell<const TId extends string>(
   id: TId,
 ): CellBuilder<TId, "partitioned", null, Readonly<Record<never, never>>, Readonly<Record<never, never>>, EmptyViews, InitialCellPhase> {
-  return createCellBuilderCore(id, sha256HexAdapter, createStateCfgStore(), createTurnSink);
+  return createCellBuilderCore(id, sha256HexAdapter, createTurnSink);
 }
 
 export function resource(id: string): ResourceBuilder {

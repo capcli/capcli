@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { createCapcliError, cmpLex } from "@capcli/protocol";
+import { cmpLex, createCapcliError } from "@capcli/protocol";
 
 const req = createRequire(import.meta.url);
 

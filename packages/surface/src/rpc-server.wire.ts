@@ -13,7 +13,7 @@ import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr
 import { decodeTransportArchive } from "./archive.wire";
 import { mapTransportFailureCore, toRpcErrorLine } from "./error-map.core";
 import { encodeTransportResultCore } from "./rpc-codec.core";
-import { startRpcHttpServerAdapter } from "./rpc-http.adapter";
+import { createRpcGate, drainActive, startRpcHttpServerAdapter } from "./rpc-http.adapter";
 import { startRpcSocketServerAdapter } from "./rpc-socket.adapter";
 import { newTraceIdAdapter } from "./runtime.adapter";
 import type { CaughtFailure } from "./surface.types";
@@ -71,7 +71,10 @@ export function startDaemonRpcListener(
   ) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>,
   onControl?: (verb: string, payload: JcsObject, permitToken: string | undefined) => Promise<RpcRemoteResult>,
 ): Promise<RpcServerHandle> {
-  return startRpcSocketServerAdapter(socketPath, createDaemonRpcLineHandler(onTransport, onControl), formatRpcLineError);
+  return startRpcSocketServerAdapter(socketPath, createDaemonRpcLineHandler(onTransport, onControl), formatRpcLineError, {
+    createGate: createRpcGate,
+    drainActive,
+  });
 }
 
 export function startDaemonRpcHttpListener(addr: string, onLine: (line: string) => Promise<string>): Promise<RpcServerHandle> {
