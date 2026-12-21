@@ -1,5 +1,5 @@
 import { hasOwn } from "@capcli/protocol";
-import type { Expr, OrderItem, ParseStep, Proj, ProvenSelect, SelectAst, TableSrc, Tok, TokKind } from "./sql-ast.types";
+import type { ColType, Expr, OrderItem, ParseStep, Proj, ProvenSelect, SelectAst, TableSrc, Tok, TokKind } from "./sql-ast.types";
 import { ALLOWED_FUNCS, CLAUSE_KWS, SQL_TABLES, sqlFail } from "./sql-lex.core";
 
 interface Cursor {
@@ -48,9 +48,35 @@ const parseCallArgs = (c: Cursor, fn: string): ParseStep<readonly Expr[]> => {
   return { value: args, pos: expectPunct(cur, ")").pos };
 };
 
+const CAST_TYPES: Readonly<Record<string, ColType>> = { integer: "int", int: "int", real: "number", numeric: "number", text: "string" };
+
+const parseCaseExpr = (c: Cursor): ParseStep<Expr> => {
+  let cur = c;
+  const branches: { readonly when: Expr; readonly then: Expr }[] = [];
+  while (isKw(cur, "when")) {
+    const whenStep = parseOr(adv(cur));
+    const thenStep = parseOr(expectKw({ ...cur, pos: whenStep.pos }, "then"));
+    branches.push({ when: whenStep.value, then: thenStep.value });
+    cur = { ...cur, pos: thenStep.pos };
+  }
+  if (branches.length === 0) sqlFail(c.viewId, "CASE requires at least one WHEN branch");
+  const elseStep = isKw(cur, "else") ? parseOr(adv(cur)) : null;
+  const endCur = expectKw(elseStep !== null ? { ...cur, pos: elseStep.pos } : cur, "end");
+  return { value: { k: "case", branches, elseExpr: elseStep?.value ?? null }, pos: endCur.pos };
+};
+
 const parseIdentExpr = (c: Cursor, tok: Tok): ParseStep<Expr> => {
+  if (tok.norm === "case") return parseCaseExpr(adv(c));
   const after = adv(c);
   if (isTok(after, "punct", "(")) {
+    if (tok.norm === "cast") {
+      const inner = parseOr(adv(after));
+      const afterAs = expectKw({ ...after, pos: inner.pos }, "as");
+      const typeTok = eat(afterAs);
+      const toType = typeTok.value.kind === "ident" ? CAST_TYPES[typeTok.value.norm] : undefined;
+      if (toType === undefined) sqlFail(c.viewId, `forbidden CAST target ${typeTok.value.raw}`);
+      return { value: { k: "cast", expr: inner.value, toType }, pos: expectPunct({ ...afterAs, pos: typeTok.pos }, ")").pos };
+    }
     if (!hasOwn(ALLOWED_FUNCS, tok.norm)) sqlFail(c.viewId, `forbidden function ${tok.raw}`);
     const args = parseCallArgs(after, tok.norm);
     return { value: { k: "call", name: tok.norm, args: args.value }, pos: args.pos };

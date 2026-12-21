@@ -89,5 +89,17 @@ export function checkExprType(expr: Expr, env: CheckEnv): ColType {
   }
   if (expr.k === "bin") return checkBinaryType(env.viewId, expr.op, checkExprType(expr.left, env), checkExprType(expr.right, env));
   if (expr.k === "col") return checkColType(expr, env);
+  if (expr.k === "cast") {
+    checkExprType(expr.expr, env);
+    return expr.toType;
+  }
+  if (expr.k === "case") {
+    const branchTypes = expr.branches.map((b) => {
+      checkExprType(b.when, env);
+      return checkExprType(b.then, env);
+    });
+    if (expr.elseExpr !== null) branchTypes.push(checkExprType(expr.elseExpr, env));
+    return branchTypes.includes("number") ? "number" : (branchTypes[0] ?? "json");
+  }
   return checkCallType(expr, env);
 }

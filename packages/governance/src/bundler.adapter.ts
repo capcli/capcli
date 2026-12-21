@@ -8,6 +8,14 @@ const CELL_BOOTSTRAP = `import { parseJcs, canonicalizeJcs } from "@capcli/proto
 const request = parseJcs(await Bun.file(new URL("./descriptors.request.json", import.meta.url)).text());
 const pick = (ns) => {
   if (Object.hasOwn(ns, "default")) return ns.default;
+  const found = Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures"));
+  if (found !== undefined) return found;
+  if (Object.hasOwn(ns, "manifest") && Object.hasOwn(ns, "handle") && Object.hasOwn(ns, "fixtures"))
+    return { manifest: ns.manifest, handle: ns.handle, fixtures: ns.fixtures, upcastState: ns.upcastState, upcastSignal: ns.upcastSignal };
+  return undefined;
+};
+const pickResource = (ns) => {
+  if (Object.hasOwn(ns, "default")) return ns.default;
   return Object.values(ns).find((v) => typeof v === "object" && v !== null);
 };
 const out = { cells: {}, resources: {}, errors: {} };
@@ -21,16 +29,16 @@ for (const p of request.cells) {
 }
 for (const p of request.resources) {
   try {
-    const mod = pick(await import(p));
+    const mod = pickResource(await import(p));
     out.resources[mod.id] = mod;
   } catch (e) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
 }
-await new Response(canonicalizeJcs(out)).body.pipeTo(Bun.stdout.writer());
+await Bun.write(Bun.stdout, canonicalizeJcs(out));
 `;
 
-const SCENARIO_BOOTSTRAP = `import { createScenarioHarness } from ${JSON.stringify(new URL("./scenario-run.wire.ts", import.meta.url).href)};
+const SCENARIO_BOOTSTRAP = `import { createScenarioHarness } from "@capcli/governance";
 import { openEngineStore } from "@capcli/engine";
 import { canonicalizeJcs, parseJcs } from "@capcli/protocol";
 const request = parseJcs(await Bun.file(new URL("./scenarios.request.json", import.meta.url)).text());
@@ -53,7 +61,7 @@ for (const s of request.scenarios) {
   }
 }
 store.close();
-await new Response(canonicalizeJcs({ outcomes: out })).body.pipeTo(Bun.stdout.writer());
+await Bun.write(Bun.stdout, canonicalizeJcs({ outcomes: out }));
 `;
 
 const CELL_BOOTSTRAP_PATH = ".capcli/load-bootstrap.ts";
@@ -76,6 +84,7 @@ const isResourceSpecValue = (o: object): o is ResourceSpec =>
 interface SpawnOutcome {
   readonly code: number;
   readonly stdout: Uint8Array;
+  readonly stderr: Uint8Array;
 }
 
 async function spawnIsolatedLoader(
@@ -93,12 +102,12 @@ async function spawnIsolatedLoader(
     stderr: "pipe",
     timeout: timeoutMs,
   });
-  const [outBytes, , code] = await Promise.all([
+  const [outBytes, errBytes, code] = await Promise.all([
     readCappedStream(proc.stdout, MAX_DESCRIPTOR_BYTES, "staged descriptor stdout", killOnOverflow ? () => proc.kill() : undefined),
     readCappedStream(proc.stderr, 1_048_576, "staged descriptor stderr"),
     proc.exited,
   ]);
-  return { code, stdout: outBytes };
+  return { code, stdout: outBytes, stderr: errBytes };
 }
 
 function writeBootstrapFile(stagingDir: string, relPath: string, contents: string): void {
@@ -113,7 +122,7 @@ export async function loadStagedExportsAdapter(
   writeBootstrapFile(stagingDir, CELL_BOOTSTRAP_PATH, CELL_BOOTSTRAP);
   writeBootstrapFile(stagingDir, CELL_REQUEST_PATH, JSON.stringify({ cells: cellFilePaths, resources: resourceFilePaths }));
   const outcome = await spawnIsolatedLoader(stagingDir, CELL_BOOTSTRAP_PATH, LOAD_TIMEOUT_MS, true);
-  if (outcome.code !== 0) throw createCapcliError("E_VERIFY_COMPILE", `staged module loader exited ${outcome.code}`, "cell");
+  if (outcome.code !== 0) throw createCapcliError("E_VERIFY_COMPILE", `staged module loader exited ${outcome.code}: ${new TextDecoder().decode(outcome.stderr).slice(0, 2000)}`, "cell");
   return parseLoadResult(new TextDecoder().decode(outcome.stdout));
 }
 
@@ -189,12 +198,15 @@ export function bundleCellWorkersAdapter(
     writeFileAtomic(
       wrapper,
       new TextEncoder().encode(
-        `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(`./${relativePosix(dirname(entryPath), entryPath)}`)};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures"));\nvoid runWorkerEntrypoint(mod);\n`,
+        `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(`./${relativePosix(dirname(entryPath), entryPath)}`)};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures")) ?? (Object.hasOwn(ns, "manifest") && Object.hasOwn(ns, "handle") && Object.hasOwn(ns, "fixtures") ? { manifest: ns.manifest, handle: ns.handle, fixtures: ns.fixtures, upcastState: ns.upcastState, upcastSignal: ns.upcastSignal } : undefined);\nvoid runWorkerEntrypoint(mod);\n`,
       ),
       { mode: 0o600 },
     );
     try {
-      const res = Bun.spawnSync([process.execPath, "build", "--target=bun", "--minify", "--format=esm", wrapper], { cwd: stagingDir });
+      const res = Bun.spawnSync([process.execPath, "build", "--target=bun", "--minify", "--format=esm", wrapper], {
+        cwd: stagingDir,
+        env: { ...process.env, BUN_BE_BUN: "1" },
+      });
       if (res.exitCode !== 0)
         throw createCapcliError(
           "E_VERIFY_COMPILE",

@@ -9,8 +9,18 @@ export interface ComputedSplit {
   fee_bps: number;
 }
 
+export function isValidMerchantSplits(merchants: readonly MerchantShareInput[]): boolean {
+  if (merchants.length === 0) return false;
+  let total = 0;
+  for (const m of merchants) {
+    if (!Number.isSafeInteger(m.bps) || m.bps < 0) return false;
+    total += m.bps;
+  }
+  return total === 10_000;
+}
+
 export function computePlatformSplits(grossCents: number, merchants: readonly MerchantShareInput[], feeBps = 500): ComputedSplit[] {
-  if (grossCents <= 0 || merchants.length === 0) return [];
+  if (!Number.isSafeInteger(grossCents) || grossCents <= 0 || !isValidMerchantSplits(merchants)) return [];
   const netPool = Math.floor((grossCents * (10_000 - feeBps)) / 10_000);
   const out: ComputedSplit[] = [];
   let allocated = 0;
@@ -25,7 +35,6 @@ export function computePlatformSplits(grossCents: number, merchants: readonly Me
   return out;
 }
 
-export function isValidWebhookReplayWindow(hookTs: number, nowTs: number, expId: string, actId: string, maxDrift = 300_000): boolean {
-  if (!expId || expId !== actId) return false;
+export function isValidWebhookReplayWindow(hookTs: number, nowTs: number, maxDrift = 300_000): boolean {
   return Math.abs(nowTs - hookTs) <= maxDrift;
 }

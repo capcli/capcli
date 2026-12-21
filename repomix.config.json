@@ -27,12 +27,18 @@
       "includeLogsCount": 50
     }
   },
-  "include": ["docs/"],
+  "include": [
+    //    "docs/", 
+        "examples/",
+        "packages/"
+    ],
   "ignore": {
     "useGitignore": true,
     "useDotIgnore": true,
     "useDefaultPatterns": true,
-    "customPatterns": []
+    "customPatterns": [
+        "**/**/*.test.ts"
+    ]
   },
   "security": {
     "enableSecurityCheck": true

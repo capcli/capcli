@@ -23,7 +23,9 @@ export type Expr =
   | { readonly k: "bin"; readonly op: string; readonly left: Expr; readonly right: Expr }
   | { readonly k: "is_null"; readonly expr: Expr; readonly negated: boolean }
   | { readonly k: "in"; readonly expr: Expr; readonly items: readonly Expr[]; readonly negated: boolean }
-  | { readonly k: "call"; readonly name: string; readonly args: readonly Expr[] };
+  | { readonly k: "call"; readonly name: string; readonly args: readonly Expr[] }
+  | { readonly k: "cast"; readonly expr: Expr; readonly toType: ColType }
+  | { readonly k: "case"; readonly branches: readonly { readonly when: Expr; readonly then: Expr }[]; readonly elseExpr: Expr | null };
 
 export interface Proj {
   readonly expr: Expr;
@@ -63,6 +65,7 @@ export interface ProvenSelect {
   readonly cols: readonly RegistryViewColumn[];
   readonly keyCol: string;
   readonly keyCell?: string | undefined;
+  readonly priorityCol?: string | undefined;
   readonly optionalParams: readonly string[];
   readonly distinct: boolean;
 }

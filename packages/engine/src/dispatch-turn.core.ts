@@ -1,4 +1,5 @@
 import {
+  type CellConcurrency,
   type CellMode,
   DIAGNOSTIC_CODE_PERMIT_INVALID,
   type Effect,
@@ -11,6 +12,7 @@ import {
   type TurnViewData,
   type ViewDefinition,
   createCapcliError,
+  extractPartitionKeyFromPayload,
   isJcsObject,
   parseJcs,
   parseSignalTarget,
@@ -72,9 +74,14 @@ const collectPrefetchDefs = (
   return out;
 };
 
-const resolveTurnPartitionKey = (parsed: ParsedSignalTarget, mode: CellMode): string => {
+const resolveTurnPartitionKey = (parsed: ParsedSignalTarget, concurrency: CellConcurrency | undefined, payloadRef: string): string => {
   if (parsed.kind === "cell" && parsed.partitionKey !== undefined) return parsed.partitionKey;
-  return mode === "singleton" ? "_singleton" : "";
+  if (concurrency?.mode === "singleton") return "_singleton";
+  if (parsed.kind === "topic" && concurrency?.mode === "partitioned") {
+    const p = parsePayloadRef(payloadRef);
+    return isJcsObject(p) ? (extractPartitionKeyFromPayload(concurrency, p) ?? "") : "";
+  }
+  return "";
 };
 
 const resolveTurnSpecs = (signal: SignalRow, parsed: ParsedSignalTarget, reg: EngineRegistry | null) => {
@@ -106,7 +113,7 @@ export function buildClaimedTurnContextCore(
   return {
     cellType: activeCellId,
     cellMode: mode,
-    partitionKey: resolveTurnPartitionKey(parsed, mode),
+    partitionKey: resolveTurnPartitionKey(parsed, activeCell?.concurrency, signal.payload_ref),
     requiredRights: activeCell?.requiredRights ?? [],
     requireClean: msgSpec?.requireClean ?? subSpec?.requireClean ?? false,
     inboundRequireRight: msgSpec?.requireRight,

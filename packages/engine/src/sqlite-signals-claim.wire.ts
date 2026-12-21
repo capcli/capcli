@@ -1,4 +1,11 @@
-import { type EngineStoreHandle, createCapcliError, parseSignalTarget } from "@capcli/protocol";
+import {
+  type EngineStoreHandle,
+  createCapcliError,
+  extractPartitionKeyFromPayload,
+  isJcsObject,
+  parseJcs,
+  parseSignalTarget,
+} from "@capcli/protocol";
 import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
 import type { RawTurnRows } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
@@ -22,10 +29,18 @@ const targetCellPart = (
   target: string,
   targetCell: string | null,
   registry: EngineRegistry | null,
+  payloadRef?: string,
 ): { readonly cellId: string; readonly partitionKey: string } | null => {
   if (target.startsWith("io.")) return null;
   if (targetCell !== null) {
-    return registry?.cells[targetCell]?.concurrency.mode === "singleton" ? { cellId: targetCell, partitionKey: "_singleton" } : null;
+    const conc = registry?.cells[targetCell]?.concurrency;
+    if (conc?.mode === "singleton") return { cellId: targetCell, partitionKey: "_singleton" };
+    if (conc?.mode === "partitioned" && payloadRef !== undefined) {
+      const parsedPayload = parseJcs(payloadRef);
+      const pk = isJcsObject(parsedPayload) ? extractPartitionKeyFromPayload(conc, parsedPayload) : undefined;
+      return pk !== undefined ? { cellId: targetCell, partitionKey: pk } : null;
+    }
+    return null;
   }
   const parsed = parseSignalTarget(target);
   if (parsed.kind !== "cell") return null;
@@ -62,7 +77,7 @@ export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTu
   return withEngineDb(store, "ro", (db) => {
     const registryRaw = activeRegistryJson(db);
     const registry = registryRaw !== null ? parseEngineRegistryCore(registryRaw) : null;
-    const part = targetCellPart(signal.target, signal.target_cell, registry);
+    const part = targetCellPart(signal.target, signal.target_cell, registry, signal.payload_ref);
     const cRow =
       part !== null
         ? db.get<CellSqlRow>(
@@ -84,13 +99,13 @@ export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTu
   });
 }
 
-const busyKeyOf = (scopeKey: string, target: string, targetCell: string | null, registry: EngineRegistry | null): string => {
-  const part = targetCellPart(target, targetCell, registry);
+const busyKeyOf = (scopeKey: string, target: string, targetCell: string | null, registry: EngineRegistry | null, payloadRef?: string): string => {
+  const part = targetCellPart(target, targetCell, registry, payloadRef);
   return part !== null ? `${scopeKey}\0${part.cellId}\0${part.partitionKey}` : `${scopeKey}\0${targetCell ?? ""}\0${target}`;
 };
 
 const isCellStatusBlocked = (db: DbSession, sig: SignalRow, registry: EngineRegistry | null): boolean => {
-  const part = targetCellPart(sig.target, sig.target_cell, registry);
+  const part = targetCellPart(sig.target, sig.target_cell, registry, sig.payload_ref);
   const row =
     part !== null
       ? db.get<{ status: string }>(
@@ -118,14 +133,14 @@ export function claimNextSignals(store: EngineStoreHandle, leaseUntil: number, l
     const busy = new Set<string>(
       db
         .all<SignalSqlRow>("SELECT * FROM signals WHERE status = 'leased'")
-        .map((r) => busyKeyOf(r.scope_key, r.target, r.target_cell, registry)),
+        .map((r) => busyKeyOf(r.scope_key, r.target, r.target_cell, registry, r.payload_ref)),
     );
     const ambiguousCells = new Set<string>(
       db
-        .all<{ scope_key: string; target: string; target_cell: string | null }>(
-          "SELECT i.scope_key, s.target, s.target_cell FROM io_outbox i JOIN signals s ON s.id = i.signal_id WHERE i.status = 'ambiguous'",
+        .all<{ scope_key: string; target: string; target_cell: string | null; payload_ref: string }>(
+          "SELECT i.scope_key, s.target, s.target_cell, s.payload_ref FROM io_outbox i JOIN signals s ON s.id = i.signal_id WHERE i.status = 'ambiguous'",
         )
-        .map((r) => busyKeyOf(r.scope_key, r.target, r.target_cell, registry)),
+        .map((r) => busyKeyOf(r.scope_key, r.target, r.target_cell, registry, r.payload_ref)),
     );
     const candidates = db
       .all<SignalSqlRow>(
@@ -136,7 +151,7 @@ export function claimNextSignals(store: EngineStoreHandle, leaseUntil: number, l
     const claimed: SignalRow[] = [];
     for (const sig of candidates) {
       if (claimed.length >= limit) break;
-      const key = busyKeyOf(sig.scope_key, sig.target, sig.target_cell, registry);
+      const key = busyKeyOf(sig.scope_key, sig.target, sig.target_cell, registry, sig.payload_ref);
       if (busy.has(key) || ambiguousCells.has(key) || isCellStatusBlocked(db, sig, registry)) continue;
       if (
         db.run("UPDATE signals SET status = 'leased', leased_until = ?, attempts = attempts + 1 WHERE id = ? AND status = 'queued'", [

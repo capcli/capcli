@@ -19,6 +19,7 @@ export default scenario("escrow_lifecycle_full")
       manual_review: false,
       tier: "standard",
     });
+    await t.drain();
 
     t.mockIo("slack", "post_message", { ok: true, ts: "1700000000.1" });
 
@@ -84,6 +85,9 @@ export default scenario("escrow_lifecycle_full")
     t.emit("risk_policy.configure", { high_value_cents: 50_000, freeze_captures: false });
     await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st?.high_value_cents === 50_000);
+    t.emit("escrow_order:ord_policy.checkout_submitted", checkoutOrder("ord_policy", 60_000));
+    await t.drain();
+    t.assertCell("escrow_order", "ord_policy", (st) => st?.status === "awaiting_approval");
     t.emit("risk_policy.reset", {});
     await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st === null);

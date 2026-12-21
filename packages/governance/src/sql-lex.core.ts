@@ -162,7 +162,7 @@ export const CLAUSE_KWS: readonly string[] = Object.freeze([
   "intersect",
   "except",
 ]);
-export const RESERVED_PARAMS: readonly string[] = Object.freeze(["scope_key", "cursor", "limit"]);
+export const RESERVED_PARAMS: readonly string[] = Object.freeze(["scope_key", "cursor", "cursor_priority", "limit"]);
 export const ROOT_ONLY_TABLES: readonly string[] = Object.freeze(["pending_applies"]);
 export const CMP_OPS: readonly string[] = Object.freeze(["=", "!=", "<", "<=", ">", ">=", "like", "not_like"]);
 

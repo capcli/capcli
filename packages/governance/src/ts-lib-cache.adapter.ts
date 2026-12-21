@@ -1,15 +1,35 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname } from "node:path";
-import { cmpLex } from "@capcli/protocol";
+import { dirname, join } from "node:path";
+import { createCapcliError, cmpLex } from "@capcli/protocol";
 
 const req = createRequire(import.meta.url);
 
 let cachedLibDir: string | null = null;
 const cachedLibFilesByDir = new Map<string, Readonly<Record<string, string>>>();
 
+const tryResolveTsLib = (): string | null => {
+  try {
+    return dirname(req.resolve("typescript/lib/lib.d.ts"));
+  } catch {
+    return null;
+  }
+};
+
+const fallbackTsLib = (): string | null => {
+  const candidates = [
+    join(dirname(process.execPath), "..", "node_modules", "typescript", "lib"),
+    join(process.cwd(), "node_modules", "typescript", "lib"),
+  ];
+  return candidates.find((dir) => existsSync(join(dir, "lib.d.ts"))) ?? null;
+};
+
 export const resolveTsLibDirAdapter = (): string => {
-  if (cachedLibDir === null) cachedLibDir = dirname(req.resolve("typescript/lib/lib.d.ts"));
+  if (cachedLibDir === null) {
+    const found = tryResolveTsLib() ?? fallbackTsLib();
+    if (found === null) throw createCapcliError("E_IO_UPSTREAM", "typescript lib directory not found", "engine");
+    cachedLibDir = found;
+  }
   return cachedLibDir;
 };
 

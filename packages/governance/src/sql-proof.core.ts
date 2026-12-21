@@ -31,6 +31,8 @@ const exprSig = (e: Expr): string => {
   if (u.k === "bin") return `(${exprSig(u.left)}${u.op}${exprSig(u.right)})`;
   if (u.k === "is_null") return `(${exprSig(u.expr)}is${u.negated ? "n" : ""}null)`;
   if (u.k === "in") return `(${exprSig(u.expr)}${u.negated ? "n" : ""}in[${u.items.map(exprSig).join(",")}])`;
+  if (u.k === "cast") return `cast(${exprSig(u.expr)}:${u.toType})`;
+  if (u.k === "case") return `case(${u.branches.map((b) => `${exprSig(b.when)}->${exprSig(b.then)}`).join("|")}:${u.elseExpr ? exprSig(u.elseExpr) : ""})`;
   return u.k === "call" ? `${u.name}(${u.args.map(exprSig).join(",")})` : exprSig(u.expr);
 };
 
@@ -136,31 +138,50 @@ const buildSourceEnv = (viewId: string, ast: SelectAst) => {
   return { single, srcMap, allCols };
 };
 
+const hasCursorGtKey = (e: Expr, keyCol: string, keyExprSig: string): boolean => {
+  const u = unwrap(e);
+  if (u.k === "bin" && u.op === ">") {
+    const lhs = unwrap(u.left);
+    return isParam(u.right, "cursor") && ((lhs.k === "col" && lhs.name === keyCol) || exprSig(lhs) === keyExprSig);
+  }
+  if (u.k === "bin" && (u.op === "and" || u.op === "or")) return hasCursorGtKey(u.left, keyCol, keyExprSig) || hasCursorGtKey(u.right, keyCol, keyExprSig);
+  return false;
+};
+
+const hasCursorNullCheck = (e: Expr): boolean => {
+  const u = unwrap(e);
+  if (u.k === "is_null" && !u.negated && isParam(u.expr, "cursor")) return true;
+  return u.k === "bin" && u.op === "or" && (hasCursorNullCheck(u.left) || hasCursorNullCheck(u.right));
+};
+
 const assertOuterCursor = (
   viewId: string,
   ast: SelectAst,
   projEntries: readonly { readonly proj: Proj; readonly type: ColType }[],
   whereConj: readonly Expr[],
-): string => {
-  const firstOrd = ast.orderBy[0];
-  if (firstOrd === undefined || firstOrd.dir !== "asc" || unwrap(firstOrd.expr).k !== "col")
-    sqlFail(viewId, "outer view requires ORDER BY <key_col> ASC");
-  const ordCol = unwrap(firstOrd.expr);
+): { readonly keyCol: string; readonly priorityCol?: string | undefined } => {
+  const isTwoCol = ast.orderBy.length === 2;
+  const prioOrd = isTwoCol ? ast.orderBy[0] : undefined;
+  const keyOrd = isTwoCol ? ast.orderBy[1] : ast.orderBy[0];
+  if (keyOrd === undefined || keyOrd.dir !== "asc" || unwrap(keyOrd.expr).k !== "col")
+    sqlFail(viewId, "outer view requires ORDER BY [priority_col (ASC|DESC), ]<key_col> ASC");
+  const prioExpr = prioOrd !== undefined ? unwrap(prioOrd.expr) : undefined;
+  if (prioOrd !== undefined && prioExpr?.k !== "col") sqlFail(viewId, "priority ORDER BY term must be column");
+  const priorityCol = prioExpr?.k === "col" ? prioExpr.name : undefined;
+  if (priorityCol !== undefined && !projEntries.some((e) => e.proj.alias === priorityCol))
+    sqlFail(viewId, `ORDER BY priority column ${priorityCol} must be projected`);
+  const ordCol = unwrap(keyOrd.expr);
   const keyCol = ordCol.k === "col" ? ordCol.name : "";
   const keyProj = projEntries.find((e) => e.proj.alias === keyCol);
   if (keyProj === undefined) sqlFail(viewId, `ORDER BY key column ${keyCol} must be projected`);
   if (ast.limit === null || !isParam(ast.limit, "limit")) sqlFail(viewId, "outer view requires LIMIT :limit");
   const keyExprSig = exprSig(keyProj.proj.expr);
   const hasCursor = whereConj.some((c) => {
-    if (c.k !== "bin" || c.op !== "or") return false;
-    const pair = [unwrap(c.left), unwrap(c.right)];
-    const gt = pair.find((p) => p.k === "bin" && p.op === ">" && isParam(p.right, "cursor"));
-    if (!pair.some((p) => p.k === "is_null" && !p.negated && isParam(p.expr, "cursor")) || gt?.k !== "bin") return false;
-    const lhs = unwrap(gt.left);
-    return (lhs.k === "col" && lhs.name === keyCol) || exprSig(lhs) === keyExprSig;
+    const u = unwrap(c);
+    return u.k === "bin" && u.op === "or" && hasCursorNullCheck(c) && hasCursorGtKey(c, keyCol, keyExprSig);
   });
   if (!hasCursor) sqlFail(viewId, `outer view requires (:cursor IS NULL OR ${keyCol} > :cursor)`);
-  return keyCol;
+  return { keyCol, ...(priorityCol !== undefined ? { priorityCol } : {}) };
 };
 
 const inferFieldClass = (alias: string, keyCol: string, jsonNode: SchemaNode | null): FieldClass => {
@@ -221,20 +242,22 @@ function proveSelectAt(
       }),
     ),
   ].sort(cmpLex);
-  const keyCol = isOuter ? assertOuterCursor(viewId, ast, projEntries, whereConj) : (projEntries[0]?.proj.alias ?? "");
+  const outerCursor = isOuter ? assertOuterCursor(viewId, ast, projEntries, whereConj) : { keyCol: projEntries[0]?.proj.alias ?? "" };
+  const keyCol = outerCursor.keyCol;
   const cols: RegistryViewColumn[] = projEntries.map(({ proj, type }) => {
     const u = unwrap(proj.expr);
+    const inner = u.k === "cast" ? unwrap(u.expr) : u;
     const jsonNode =
-      cellSchema !== undefined && u.k === "call" && u.name === "json_extract" && u.args[1]?.k === "str"
-        ? schemaNodeAt(cellSchema, u.args[1].val)
+      cellSchema !== undefined && inner.k === "call" && inner.name === "json_extract" && inner.args[1]?.k === "str"
+        ? schemaNodeAt(cellSchema, inner.args[1].val)
         : null;
     return {
       name: proj.alias,
-      type: jsonNode !== null ? colTypeOfSchema(jsonNode) : type,
+      type: u.k === "cast" ? type : jsonNode !== null ? colTypeOfSchema(jsonNode) : type,
       field_class: inferFieldClass(proj.alias, keyCol, jsonNode),
     };
   });
-  return { value: { cols, keyCol, keyCell, optionalParams, distinct: ast.distinct }, pos: parsed.pos };
+  return { value: { cols, keyCol, keyCell, priorityCol: outerCursor.priorityCol, optionalParams, distinct: ast.distinct }, pos: parsed.pos };
 }
 
 export function parseAndProveViewSqlDetailedCore(
@@ -252,7 +275,7 @@ export function parseAndProveViewSqlDetailedCore(
     entry: {
       key_col: proven.value.keyCol,
       ...(proven.value.keyCell !== undefined ? { key_cell: proven.value.keyCell } : {}),
-      ...(proven.value.cols.some((c) => c.name === "priority") ? { priority_col: "priority" } : {}),
+      ...(proven.value.priorityCol !== undefined ? { priority_col: proven.value.priorityCol } : proven.value.cols.some((c) => c.name === "priority") ? { priority_col: "priority" } : {}),
       optional_params: proven.value.optionalParams,
       fence_cols: fenceCols.length > 0 ? fenceCols : [proven.value.keyCol],
       columns: proven.value.cols,

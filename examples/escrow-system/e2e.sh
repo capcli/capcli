@@ -39,7 +39,7 @@ wait_up() {
     sleep 0.1
   done
 }
-(cd "$SEED_WORK" && "$BIN" init --seed >/dev/null && "$BIN" verify >/dev/null)
+(cd "$SEED_WORK" && CAPCLI_STATE_DIR="$SEED_WORK/.capcli" "$BIN" init --seed >/dev/null && CAPCLI_STATE_DIR="$SEED_WORK/.capcli" CAPCLI_PERMIT="$(cat "$SEED_WORK/.capcli/private/keys/root.key")" "$BIN" verify >/dev/null)
 cp -R "$SCRIPT_DIR/lib" "$SCRIPT_DIR/resources" "$SCRIPT_DIR/views" "$SCRIPT_DIR/cells" "$SCRIPT_DIR/scenarios" "$WORK/"
 cp "$SCRIPT_DIR/system.manifest" "$SCRIPT_DIR/tsconfig.json" "$WORK/"
 cd "$WORK"
@@ -57,7 +57,7 @@ export CAPCLI_SECRET_STRIPE_WHSEC="whsec_xxx"
 export CAPCLI_SECRET_STRIPE_WHSEC_NEXT="whsec_next_xxx"
 export CAPCLI_SECRET_SLACK_BOT_TOKEN="xoxb_xxx"
 "$BIN" permit secret reload >/dev/null
-GRANT_JSON=$("$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 500 --rights "verify,apply,blob:put,emit:escrow_order.*,emit:buyer_profile.*,emit:ledger.commit,io:stripe.create_intent,view:drift,view:resource:stripe,view:escrow_order,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:cell_state,view:turns" --format json)
+GRANT_JSON=$("$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 500 --rights "verify,apply,blob:put,emit:escrow_order.*,emit:buyer_profile.*,emit:ledger.commit,io:stripe.create_intent,view:drift,view:resource:stripe,view:escrow_order,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:risk_policy_current,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:cell_state,view:turns" --format json)
 AGT_PERMIT=$(jget "$GRANT_JSON" permit_id)
 AGT_TOKEN=$(jget "$GRANT_JSON" token)
 "$BIN" permit grant --principal service --taint untrusted --scope-key '*' --webhook stripe --rights "emit:escrow_order.stripe_webhook_captured" --format json >/dev/null

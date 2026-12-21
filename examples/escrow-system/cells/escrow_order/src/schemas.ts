@@ -52,5 +52,6 @@ export const stripeWebhookCapturedSchema = s.object({
   webhook_ts: s.int(),
 });
 export const reconcileWebhookSchema = s.object({ psp_intent_id: s.string(), decision: s.enum(["commit", "release"]) });
+export const stripeIntentCancelledSchema = s.ioReply("stripe", "cancel_intent");
 export const stripeRefundedSchema = s.ioReply("stripe", "refund");
 export const sagaTimeoutSchema = s.object({ phase: s.enum(["reserve", "intent", "approval", "capture"]) });

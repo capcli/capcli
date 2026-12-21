@@ -6,7 +6,7 @@ export const { manifest, handle, fixtures } = cell("ledger")
   .partitioned("order_id")
   .state(
     s.object({
-      status: s.enum(["open", "reserved", "committed", "released"]).index(),
+      status: s.enum(["open", "reserved", "committed", "released", "refunded"]).index(),
       amount_cents: s.int().doc("Reserved funds in USD cents"),
       hold_id: s.string().nullable(),
     }),
@@ -32,9 +32,15 @@ export const { manifest, handle, fixtures } = cell("ledger")
       requireClean: true,
       transitions: [["reserved", "released"]],
     },
+    refund: {
+      schema: s.object({ order_id: s.string() }),
+      requireClean: true,
+      transitions: [["committed", "refunded"]],
+    },
   })
   .handlers({
     reserve: ({ state, payload, ctx }) => {
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
       if (payload.amount_cents <= 0 || (state && state.status !== "open")) {
         return [ctx.send("escrow_order.ledger_reserved", { hold_id: "", ok: false }, { partitionKey: payload.order_id })];
       }
@@ -45,11 +51,20 @@ export const { manifest, handle, fixtures } = cell("ledger")
       ];
     },
     commit: ({ state, payload, ctx }) => {
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
       if (!state || state.status !== "reserved") return [ctx.fail("ledger_not_reserved")];
       return [ctx.mutate({ status: "committed", amount_cents: payload.settled_cents, hold_id: state.hold_id })];
     },
-    release: ({ state, ctx }) =>
-      !state || state.status === "committed" ? [] : [ctx.mutate({ status: "released", amount_cents: 0, hold_id: state.hold_id })],
+    release: ({ state, payload, ctx }) => {
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (!state || state.status === "committed" || state.status === "released") return [];
+      return [ctx.mutate({ status: "released", amount_cents: 0, hold_id: state.hold_id })];
+    },
+    refund: ({ state, payload, ctx }) => {
+      if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+      if (!state || state.status !== "committed") return [ctx.fail("ledger_not_committed")];
+      return [ctx.mutate({ status: "refunded", amount_cents: 0, hold_id: state.hold_id })];
+    },
   })
   .fixtures((f) => [
     f.turn({

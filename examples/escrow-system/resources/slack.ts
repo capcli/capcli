@@ -11,6 +11,7 @@ export default resource("slack")
       method: "POST",
       path: "/chat.postMessage",
       delivery: "idempotent",
+      idempotencyHeader: "Idempotency-Key",
       req: s.object({ channel: s.string(), text: s.string() }),
       res: s.object({ ok: s.boolean(), ts: s.string().optional() }),
       simMock: { ok: true, ts: "1700000000.000100" },

@@ -8,7 +8,7 @@ export default resource("stripe")
   })
   .openapiLock({
     specSha256: "7b91c4e28a10f543d98120ce47ab3f618902dc41e89204ab11f37a89c2e410d3",
-    ops: ["create_intent", "capture", "refund"],
+    ops: ["create_intent", "capture", "cancel_intent", "refund"],
   })
   .operations({
     create_intent: {
@@ -24,9 +24,19 @@ export default resource("stripe")
       method: "POST",
       path: "/payment_intents/:id/capture",
       delivery: "idempotent",
+      idempotencyHeader: "Idempotency-Key",
       req: s.object({ id: s.string(), amount_to_capture: s.int() }),
       res: s.object({ id: s.string(), status: s.string() }),
       simMock: { id: "pi_sim_100", status: "succeeded" },
+    },
+    cancel_intent: {
+      method: "POST",
+      path: "/payment_intents/:id/cancel",
+      delivery: "idempotent",
+      idempotencyHeader: "Idempotency-Key",
+      req: s.object({ id: s.string() }),
+      res: s.object({ id: s.string(), status: s.string() }),
+      simMock: { id: "pi_sim_100", status: "canceled" },
     },
     refund: {
       method: "POST",

@@ -49,7 +49,7 @@ export function stageSourceArchiveAdapter(archive: SourceArchive, repoPackagesDi
   }
   const nmDir = join(dir, "node_modules", "@capcli");
   mkdirSync(nmDir, { recursive: true });
-  for (const pkg of ["sdk", "protocol", "contracts", "engine"]) {
+  for (const pkg of ["sdk", "protocol", "contracts", "engine", "governance"]) {
     symlinkSync(join(repoPackagesDir, pkg), join(nmDir, pkg), "dir");
   }
   return dir;

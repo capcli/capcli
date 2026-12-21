@@ -103,24 +103,61 @@ export function failedEscrowState(state: EscrowOrderState): EscrowOrderState {
 
 export interface TerminalEffectCtx {
   readonly partitionKey: string;
+  fail(reason: string): Effect;
   cancelSelfCorr(corrId: string): Effect;
   mutate(next: EscrowOrderState): Effect;
   send(target: "ledger.release", payload: { order_id: string }): Effect;
   send(target: "topic.escrow_event", payload: { account_id: string; kind: string }): Effect;
+  io(resourceId: "stripe", op: "cancel_intent", request: { id: string }, replyTo: "escrow_order.stripe_intent_cancelled"): Effect;
+  io(resourceId: "stripe", op: "refund", request: { payment_intent: string }, replyTo: "escrow_order.stripe_refunded"): Effect;
+  self<TMsg extends "stripe_intent_cancelled" | "stripe_refunded">(msg: TMsg): `escrow_order.${TMsg}`;
 }
 
-export interface CaptureCommitCtx extends TerminalEffectCtx {
+export type CaptureCommitCtx = TerminalEffectCtx & {
   readonly ts: number;
   send(target: "ledger.commit", payload: { order_id: string; settled_cents: number }): Effect;
-}
+};
+
+export type FraudEffectCtx = TerminalEffectCtx & {
+  send(target: "ledger.refund", payload: { order_id: string }): Effect;
+};
 
 export function failAndReleaseEffects(ctx: TerminalEffectCtx, state: EscrowOrderState, eventKind?: string): readonly Effect[] {
+  const pspId = state.escrow?.psp_intent_id ?? "";
+  const stripeEff =
+    pspId.length > 0
+      ? state.status === "webhook_received"
+        ? ctx.io("stripe", "refund", { payment_intent: pspId }, ctx.self("stripe_refunded"))
+        : ctx.io("stripe", "cancel_intent", { id: pspId }, ctx.self("stripe_intent_cancelled"))
+      : null;
   const base: Effect[] = [
     ctx.cancelSelfCorr(state.meta.last_corr_id),
     ctx.mutate(failedEscrowState(state)),
+    ...(stripeEff !== null ? [stripeEff] : []),
     ctx.send("ledger.release", { order_id: ctx.partitionKey }),
   ];
   return eventKind ? [...base, ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind: eventKind })] : base;
+}
+
+export function fraudFlaggedEffects(ctx: FraudEffectCtx, state: EscrowOrderState | null, orderId: string): readonly Effect[] {
+  if (orderId !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
+  if (!state?.escrow || state.status === "failed" || state.status === "disputed") return [];
+  const isSettled = state.status === "captured" || state.status === "webhook_received";
+  const pspId = state.escrow.psp_intent_id;
+  const stripeEff = pspId
+    ? isSettled
+      ? ctx.io("stripe", "refund", { payment_intent: pspId }, ctx.self("stripe_refunded"))
+      : ctx.io("stripe", "cancel_intent", { id: pspId }, ctx.self("stripe_intent_cancelled"))
+    : null;
+  const ledgerEff = isSettled
+    ? ctx.send("ledger.refund", { order_id: ctx.partitionKey })
+    : ctx.send("ledger.release", { order_id: ctx.partitionKey });
+  return [
+    ctx.cancelSelfCorr(state.meta.last_corr_id),
+    ctx.mutate({ ...state, status: "disputed", approval_gate: null, meta: nextTurnMeta(state) }),
+    ...(stripeEff !== null ? [stripeEff] : []),
+    ledgerEff,
+  ];
 }
 
 export function captureCommitEffects(
