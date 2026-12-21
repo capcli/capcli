@@ -116,7 +116,7 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
 }
 
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
-  const now = nowMsAdapter();
+  const now = input.nowMs ?? nowMsAdapter();
   const rawPayloadJson = canonicalizeJcs(input.payload);
   try {
     return admitSignalInner(store, input, rawPayloadJson, now);

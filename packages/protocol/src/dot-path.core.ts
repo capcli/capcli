@@ -3,12 +3,20 @@ import type { JcsValue, LookupResult } from "./wire.types.js";
 
 const BLOCKED_SEGMENT_RE = /^(?:__proto__|constructor|prototype)$/;
 
+const stripJsonPathPrefix = (pathExpr: string): string => {
+  if (pathExpr === "$") return "";
+  if (pathExpr.startsWith("$.")) return pathExpr.slice(2);
+  return pathExpr;
+};
+
+const isValidDotPath = (path: string): boolean =>
+  path.length > 0 && !path.startsWith(".") && !path.endsWith(".") && !path.includes("..") && path.length <= 256;
+
 export function getDotPath(root: JcsValue, pathExpr: string): LookupResult<JcsValue> {
-  if (pathExpr.length === 0 || pathExpr.startsWith(".") || pathExpr.endsWith(".") || pathExpr.includes("..") || pathExpr.length > 256) {
-    return { found: false };
-  }
+  const path = stripJsonPathPrefix(pathExpr);
+  if (pathExpr !== "$" && !isValidDotPath(path)) return { found: false };
   let current: JcsValue = root;
-  for (const segment of pathExpr.split(".")) {
+  for (const segment of path.length === 0 ? [] : path.split(".")) {
     if (BLOCKED_SEGMENT_RE.test(segment)) return { found: false };
     if (!isPlainObject(current)) return { found: false };
     if (!Object.hasOwn(current, segment)) return { found: false };

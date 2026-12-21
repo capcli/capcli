@@ -242,6 +242,14 @@ export function tokenizeSql(viewId: string, sql: string): readonly Tok[] {
       i += 1;
       continue;
     }
+    if (sql[i] === ";" && sql.slice(i + 1).trim().length === 0) break;
+    if (sql.startsWith("-- @", i)) {
+      const eol = sql.indexOf("\n", i);
+      const line = sql.slice(i, eol === -1 ? sql.length : eol);
+      if (!/^-- @(cell|key|priority|optional|fence-cols) [A-Za-z0-9_,]+$/.test(line)) sqlFail(viewId, "SQL comments forbidden");
+      i = eol === -1 ? sql.length : eol + 1;
+      continue;
+    }
     const { tok, next } = readNextToken(viewId, sql, i);
     toks.push(tok);
     i = next;

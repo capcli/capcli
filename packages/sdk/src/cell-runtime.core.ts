@@ -27,7 +27,7 @@ import {
 } from "@capcli/protocol";
 import type { TurnViewData } from "@capcli/protocol";
 import { flattenEffects } from "./effects.core.js";
-import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./schema.core.js";
+import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
 
 export type HandlerFnT = (input: never) => object | JcsValue | undefined;
 
@@ -163,7 +163,10 @@ export const buildHandle =
       fail: (reason: string) => Object.freeze({ kind: "Fail", terminal_reason: assertNonEmptyCore(reason, "fail reason") }),
       awaitTimeout: (slot: string, delayMs: number, onTimeout: string, payload: JcsValue) =>
         Number.isFinite(delayMs) && delayMs >= 0
-          ? Object.freeze([makeSend(routeSelf(onTimeout), payload, { deliverAt: input.ctx.ts + delayMs, cancelKey: slot })])
+          ? Object.freeze([
+              ctx.cancel(slot),
+              makeSend(routeSelf(onTimeout), payload, { deliverAt: input.ctx.ts + delayMs, cancelKey: slot }),
+            ])
           : fail("timeout delayMs must be >= 0"),
       awaitIo: (resourceId: string, op: string, request: JcsValue | object, opts: CellAwaitIoOptions<`${string}.${string}`>) =>
         Object.freeze([

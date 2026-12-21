@@ -88,7 +88,9 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       const emptyStaged = buildBundleMetadata(archive, stagingDir, sources.systemManifest, {}, {}, {}, {}, []);
       return assembleVerifyReportCore(emptyStaged, [astStage]);
     }
-    const artifacts = await loadAndBundleArtifacts(stagingDir, sources, options.sliceCell);
+    const fullSources =
+      options.sliceCell !== undefined && options.sliceCell.length > 0 ? readStagedSourceTextsAdapter(stagingDir) : sources;
+    const artifacts = await loadAndBundleArtifacts(stagingDir, fullSources, options.sliceCell);
     const { provenViews, stage: viewProofStage } = proveWorkspaceViews(artifacts);
     const vaultRefs = Object.values(artifacts.resources).flatMap((r) => r.vault_refs);
     const staged = buildBundleMetadata(

@@ -33,15 +33,19 @@ const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
     if (!Object.hasOwn(e, "payload")) return failEffect("Send missing payload");
     const pre = e["precondition"];
     if (pre !== undefined && !isJcsObject(pre)) return failEffect("Send precondition must be object");
+    const deliverAt = cellField(optNum, e, "deliver_at");
+    const replyTo = cellField(optStr, e, "reply_to");
+    const cancelKey = cellField(optStr, e, "cancel_key");
+    const dedupKey = cellField(optStr, e, "dedup_key");
     return {
       kind: "Send",
       target: cellField(reqNonEmptyStr, e, "target"),
       payload: e["payload"] ?? null,
-      deliver_at: cellField(optNum, e, "deliver_at"),
-      reply_to: cellField(optStr, e, "reply_to"),
-      cancel_key: cellField(optStr, e, "cancel_key"),
-      dedup_key: cellField(optStr, e, "dedup_key"),
-      precondition: pre !== undefined ? decodePreconditionCore(pre, "Send.precondition", { culprit: "cell" }) : undefined,
+      ...(deliverAt !== undefined ? { deliver_at: deliverAt } : {}),
+      ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
+      ...(cancelKey !== undefined ? { cancel_key: cancelKey } : {}),
+      ...(dedupKey !== undefined ? { dedup_key: dedupKey } : {}),
+      ...(pre !== undefined ? { precondition: decodePreconditionCore(pre, "Send.precondition", { culprit: "cell" }) } : {}),
     };
   },
   Cancel: (e) => {

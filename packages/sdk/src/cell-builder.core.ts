@@ -21,8 +21,9 @@ import {
 } from "./cell-normalize.core.js";
 import type { HandlerFnT, TurnRuntimeSink } from "./cell-runtime.core.js";
 import { flattenEffects } from "./effects.core.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
 import { immutablePropCore } from "./resource.core.js";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail, once } from "./schema.core.js";
+import { once } from "./schema.core.js";
 import { type UpcastStep, finalizeSteps, makeUpcastFrom } from "./upcast.core.js";
 
 const EMPTY_CELL: CellState = {

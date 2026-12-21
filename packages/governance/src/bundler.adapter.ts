@@ -50,7 +50,7 @@ for (const s of request.scenarios) {
     const spec = Object.hasOwn(mod, "default")
       ? mod.default
       : Object.values(mod).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "run") && Object.hasOwn(v, "scopeKey"));
-    const harness = createScenarioHarness(store, request.stagingDir, request.artifacts, spec.scopeKey, request.startMs);
+    const harness = createScenarioHarness(store, request.bundleDir, request.artifacts, spec.scopeKey, request.startMs);
     await spec.run(harness);
     out.push({ id: s.id, ok: true, code: "", message: "" });
   } catch (e) {
@@ -122,7 +122,12 @@ export async function loadStagedExportsAdapter(
   writeBootstrapFile(stagingDir, CELL_BOOTSTRAP_PATH, CELL_BOOTSTRAP);
   writeBootstrapFile(stagingDir, CELL_REQUEST_PATH, JSON.stringify({ cells: cellFilePaths, resources: resourceFilePaths }));
   const outcome = await spawnIsolatedLoader(stagingDir, CELL_BOOTSTRAP_PATH, LOAD_TIMEOUT_MS, true);
-  if (outcome.code !== 0) throw createCapcliError("E_VERIFY_COMPILE", `staged module loader exited ${outcome.code}: ${new TextDecoder().decode(outcome.stderr).slice(0, 2000)}`, "cell");
+  if (outcome.code !== 0)
+    throw createCapcliError(
+      "E_VERIFY_COMPILE",
+      `staged module loader exited ${outcome.code}: ${new TextDecoder().decode(outcome.stderr).slice(0, 2000)}`,
+      "cell",
+    );
   return parseLoadResult(new TextDecoder().decode(outcome.stdout));
 }
 
@@ -153,6 +158,7 @@ function parseLoadResult(text: string): StagedLoadResult {
 
 export async function runScenarioBundleAdapter(
   stagingDir: string,
+  bundleDir: string,
   snapPath: string,
   scenarioFiles: readonly string[],
   harnessArtifacts: ScenarioHarnessArtifacts,
@@ -164,7 +170,7 @@ export async function runScenarioBundleAdapter(
     stagingDir,
     SCENARIO_REQUEST_PATH,
     JSON.stringify({
-      stagingDir,
+      bundleDir,
       snapPath,
       startMs,
       artifacts: harnessArtifacts,
@@ -203,7 +209,7 @@ export function bundleCellWorkersAdapter(
       { mode: 0o600 },
     );
     try {
-      const res = Bun.spawnSync([process.execPath, "build", "--target=bun", "--minify", "--format=esm", wrapper], {
+      const res = Bun.spawnSync([process.execPath, "build", "--target=bun", "--conditions=worker", "--minify", "--format=esm", wrapper], {
         cwd: stagingDir,
         env: { ...process.env, BUN_BE_BUN: "1" },
       });

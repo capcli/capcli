@@ -153,7 +153,10 @@ export const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
         : reqObjArr(raw, "refs").map((r): RegistryRefEdge => ({ path: reqStr(r, "path"), target_cell: reqStr(r, "target_cell") })),
     outbound_edges: raw["outbound_edges"] === undefined ? [] : reqStrArr(raw, "outbound_edges"),
     transitions: Object.fromEntries(
-      reqRecordOf(raw, "transitions").map(([msg, pairs]) => [msg, decodeTransitions(pairs["entries"] ?? pairs, `transitions.${msg}`)]),
+      Object.entries(reqPlainObj(raw, "transitions")).map(([msg, pairs]) => [
+        msg,
+        decodeTransitions(isPlainObject(pairs) ? (pairs["entries"] ?? pairs) : pairs, `transitions.${msg}`),
+      ]),
     ),
     state_schema: optSchema(raw, "state_schema"),
     messages: Object.fromEntries(reqRecordOf(raw, "messages").map(([msg, spec]) => [msg, decodeMessage(spec)])),

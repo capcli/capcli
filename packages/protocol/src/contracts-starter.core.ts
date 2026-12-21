@@ -1,9 +1,8 @@
-export const STARTER_CONTRACTS_DTS: string = `import type { IoReply, JcsObject, JcsValue } from "@capcli/protocol";
+export const STARTER_CONTRACTS_DTS: string = `export interface CellMessages {}
 
-declare module "@capcli/contracts" {
-  interface CellMessages {}
-  interface TopicMessages {}
-  interface IoOperations {}
-  interface Views {}
-}
+export interface TopicMessages {}
+
+export interface IoOperations {}
+
+export interface Views {}
 `;

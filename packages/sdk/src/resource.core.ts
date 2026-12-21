@@ -10,6 +10,7 @@ import {
   isVaultRef,
   validateResourceSpecCore,
 } from "@capcli/protocol";
+import { assertSafeEntityIdCore, fail } from "./fail.core.js";
 import type {
   InferOpReq,
   InferOpRes,
@@ -18,7 +19,7 @@ import type {
   ResourceBuilder,
   ResourceOpInput,
 } from "./resource-scenario.types.js";
-import { assertSafeEntityIdCore, fail, once } from "./schema.core.js";
+import { once } from "./schema.core.js";
 
 interface ResourceState {
   readonly http?: HttpTransportSpec;

@@ -32,7 +32,8 @@ const exprSig = (e: Expr): string => {
   if (u.k === "is_null") return `(${exprSig(u.expr)}is${u.negated ? "n" : ""}null)`;
   if (u.k === "in") return `(${exprSig(u.expr)}${u.negated ? "n" : ""}in[${u.items.map(exprSig).join(",")}])`;
   if (u.k === "cast") return `cast(${exprSig(u.expr)}:${u.toType})`;
-  if (u.k === "case") return `case(${u.branches.map((b) => `${exprSig(b.when)}->${exprSig(b.then)}`).join("|")}:${u.elseExpr ? exprSig(u.elseExpr) : ""})`;
+  if (u.k === "case")
+    return `case(${u.branches.map((b) => `${exprSig(b.when)}->${exprSig(b.then)}`).join("|")}:${u.elseExpr ? exprSig(u.elseExpr) : ""})`;
   return u.k === "call" ? `${u.name}(${u.args.map(exprSig).join(",")})` : exprSig(u.expr);
 };
 
@@ -144,7 +145,8 @@ const hasCursorGtKey = (e: Expr, keyCol: string, keyExprSig: string): boolean =>
     const lhs = unwrap(u.left);
     return isParam(u.right, "cursor") && ((lhs.k === "col" && lhs.name === keyCol) || exprSig(lhs) === keyExprSig);
   }
-  if (u.k === "bin" && (u.op === "and" || u.op === "or")) return hasCursorGtKey(u.left, keyCol, keyExprSig) || hasCursorGtKey(u.right, keyCol, keyExprSig);
+  if (u.k === "bin" && (u.op === "and" || u.op === "or"))
+    return hasCursorGtKey(u.left, keyCol, keyExprSig) || hasCursorGtKey(u.right, keyCol, keyExprSig);
   return false;
 };
 
@@ -257,8 +259,20 @@ function proveSelectAt(
       field_class: inferFieldClass(proj.alias, keyCol, jsonNode),
     };
   });
-  return { value: { cols, keyCol, keyCell, priorityCol: outerCursor.priorityCol, optionalParams, distinct: ast.distinct }, pos: parsed.pos };
+  return {
+    value: { cols, keyCol, keyCell, priorityCol: outerCursor.priorityCol, optionalParams, distinct: ast.distinct },
+    pos: parsed.pos,
+  };
 }
+
+const parseViewDirectives = (sqlText: string): Readonly<Record<string, string>> => {
+  const out: Record<string, string> = {};
+  for (const line of sqlText.split("\n")) {
+    const m = /^\s*--\s*@(cell|key|priority|optional|fence-cols)\s+([A-Za-z0-9_,]+)\s*$/.exec(line);
+    if (m?.[1] !== undefined && m[2] !== undefined) out[m[1]] = m[2];
+  }
+  return out;
+};
 
 export function parseAndProveViewSqlDetailedCore(
   viewId: string,
@@ -270,14 +284,26 @@ export function parseAndProveViewSqlDetailedCore(
   if (toks.length === 0) sqlFail(viewId, "empty SQL");
   const proven = proveSelectAt(viewId, toks, 0, true, stateSchemas);
   if (proven.pos !== toks.length) sqlFail(viewId, `unexpected trailing token '${toks[proven.pos]?.raw ?? ""}'`);
-  const fenceCols = proven.value.cols.filter((c) => c.field_class === "semantic").map((c) => c.name);
+  const directives = parseViewDirectives(sqlText);
+  const colNames = new Set(proven.value.cols.map((c) => c.name));
+  const directiveFence = (directives["fence-cols"] ?? "").split(",").filter((c) => colNames.has(c));
+  const fenceCols =
+    directiveFence.length > 0 ? directiveFence : proven.value.cols.filter((c) => c.field_class === "semantic").map((c) => c.name);
+  const keyCol = directives["key"] !== undefined && colNames.has(directives["key"]) ? directives["key"] : proven.value.keyCol;
+  const keyCell = directives["cell"] ?? proven.value.keyCell;
+  const priorityCol =
+    directives["priority"] !== undefined && colNames.has(directives["priority"]) ? directives["priority"] : proven.value.priorityCol;
+  const resolvedPriorityCol = priorityCol ?? (proven.value.cols.some((c) => c.name === "priority") ? "priority" : undefined);
+  const optionalParams = [
+    ...new Set([...proven.value.optionalParams, ...(directives["optional"] ?? "").split(",").filter((c) => c.length > 0)]),
+  ].sort(cmpLex);
   return {
     entry: {
-      key_col: proven.value.keyCol,
-      ...(proven.value.keyCell !== undefined ? { key_cell: proven.value.keyCell } : {}),
-      ...(proven.value.priorityCol !== undefined ? { priority_col: proven.value.priorityCol } : proven.value.cols.some((c) => c.name === "priority") ? { priority_col: "priority" } : {}),
-      optional_params: proven.value.optionalParams,
-      fence_cols: fenceCols.length > 0 ? fenceCols : [proven.value.keyCol],
+      key_col: keyCol,
+      ...(keyCell !== undefined ? { key_cell: keyCell } : {}),
+      ...(resolvedPriorityCol !== undefined ? { priority_col: resolvedPriorityCol } : {}),
+      optional_params: optionalParams,
+      fence_cols: fenceCols.length > 0 ? fenceCols : [keyCol],
       columns: proven.value.cols,
     },
     distinct: proven.value.distinct,

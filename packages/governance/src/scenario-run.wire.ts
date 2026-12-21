@@ -49,7 +49,7 @@ const dotGetRaw = (obj: JcsValue, path: string): JcsValue | undefined => {
 
 export function createScenarioHarness(
   store: EngineStoreHandle,
-  stagingDir: string,
+  bundleDir: string,
   artifacts: ScenarioHarnessArtifacts,
   scopeKey: string,
   startMs: number,
@@ -104,6 +104,7 @@ export function createScenarioHarness(
       taint,
       requireClean,
       scopeKey: activeScope,
+      nowMs: clock,
     });
   };
 
@@ -134,7 +135,7 @@ export function createScenarioHarness(
     drain: async (opts?: ScenarioDrainOptions) => {
       const hold = new Set((opts?.holdIo ?? []).map(([r, o]) => ioKey(r, o)));
       for (let cycle = 0; cycle < MAX_DRAIN_CYCLES; cycle += 1) {
-        const batch = await runDispatchTick(store, stagingDir, clock, artifacts.systemManifest.limits);
+        const batch = await runDispatchTick(store, bundleDir, clock, artifacts.systemManifest.limits);
         const ioCount = processOutbox(hold);
         if (batch.claimed === 0 && ioCount === 0) return;
       }

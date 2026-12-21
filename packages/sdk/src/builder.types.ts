@@ -21,8 +21,8 @@ import type {
   ContractIoMap,
   EmptyViews,
   FixtureFactory,
-  InferMessagePayload,
   InitialCellPhase,
+  MessagePayloadBound,
   PrefetchMap,
   SchemaNodeCarrier,
   SetPhase,
@@ -138,11 +138,7 @@ export interface CellBuilder<
     : never;
   readonly messages: TPhase["hasState"] extends true
     ? TPhase["hasMessages"] extends false
-      ? <
-          const TNextMsgs extends {
-            readonly [K in keyof TNextMsgs]: CellMessageSpec<NoInfer<InferMessagePayload<TNextMsgs[K]>>, TState>;
-          },
-        >(
+      ? <const TNextMsgs extends Readonly<Record<string, CellMessageSpec<MessagePayloadBound, TState>>>>(
           messages: TNextMsgs,
         ) => CellBuilder<TCellId, TMode, TState, TNextMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasMessages: true }>>
       : never

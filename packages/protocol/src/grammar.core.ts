@@ -1,5 +1,6 @@
 import type { CellConcurrency } from "./cell.types.js";
 import { createCapcliError } from "./errors.core.js";
+import { canonicalizeJcs } from "./jcs.core.js";
 import { ENTITY_ID_RE, assertEntityId, isPlainObject } from "./validators.core.js";
 import type { JcsObject, JcsValue, ParsedSignalTarget, TurnViewData } from "./wire.types.js";
 
@@ -76,13 +77,19 @@ export function resolveCellPartitionKey(concurrency: CellConcurrency, payload: J
 
 export function toPrefetchedViewsMap(
   prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,
+  sha256Hex: (text: string) => string,
 ): Readonly<Record<string, TurnViewData>> {
   if (prefetched === undefined) return Object.freeze({});
   return Object.freeze(
     Object.fromEntries(
       Object.entries(prefetched).map(([slot, data]): readonly [string, TurnViewData] => [
         assertEntityId(slot, "prefetched view slot"),
-        Object.freeze({ items: data.items, result_sha256: "", view_id: slot, params: Object.freeze({}) }),
+        Object.freeze({
+          items: data.items,
+          result_sha256: sha256Hex(canonicalizeJcs({ items: data.items, pagination: { has_more: false, next_cursor: null } })),
+          view_id: slot,
+          params: Object.freeze({}),
+        }),
       ]),
     ),
   );

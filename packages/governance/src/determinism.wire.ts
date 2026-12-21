@@ -1,4 +1,4 @@
-import { cellWorkerPath, nowMs, runColdCellWorker, upcastFixtureInput } from "@capcli/engine";
+import { cellWorkerPath, nowMs, runColdCellWorker, sha256Hex, upcastFixtureInput } from "@capcli/engine";
 import {
   type CellFixtureTurn,
   type Diagnostic,
@@ -6,6 +6,8 @@ import {
   type VerifyStageResult,
   canonicalizeJcs,
   createCapcliError,
+  extractPartitionKeyFromPayload,
+  isPlainObject,
   resolveCellPartitionKey,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
@@ -30,18 +32,25 @@ async function runFixtureDeterminism(
       fix.payload,
       limits.timeout_ms,
     );
+    const payloadKey = isPlainObject(upcasted.payload)
+      ? extractPartitionKeyFromPayload(mod.manifest.concurrency, upcasted.payload)
+      : undefined;
+    const stateKey = isPlainObject(upcasted.state) ? extractPartitionKeyFromPayload(mod.manifest.concurrency, upcasted.state) : undefined;
     const input = {
       state: upcasted.state,
       message: fix.message,
       payload: upcasted.payload,
-      prefetched_views: toPrefetchedViewsMap(fix.prefetched),
+      prefetched_views: toPrefetchedViewsMap(fix.prefetched, sha256Hex),
       ctx: {
         ts: fix.ts ?? 0,
         scope_key: "*",
         taint: fix.taint ?? "clean",
         corr_id: fix.name,
         epoch: 1,
-        partition_key: resolveCellPartitionKey(mod.manifest.concurrency, fix.payload),
+        partition_key:
+          payloadKey ??
+          stateKey ??
+          (mod.manifest.concurrency.mode === "partitioned" ? fix.name : resolveCellPartitionKey(mod.manifest.concurrency, fix.payload)),
         permit_id: "verify",
         signal_id: fix.name,
       },

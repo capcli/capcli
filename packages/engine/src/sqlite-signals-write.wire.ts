@@ -85,8 +85,8 @@ export function enqueueReplyInTxn(
   nowMs: number,
   priorityOverride?: SignalInsert["priority"],
 ): void {
-  const src = db.get<{ permit_id: string; root_id: string; corr_id: string; priority: string; schema_ver: number }>(
-    "SELECT permit_id, root_id, corr_id, priority, schema_ver FROM signals WHERE id = ? LIMIT 1",
+  const src = db.get<{ permit_id: string; root_id: string; corr_id: string; priority: string; schema_ver: number; taint: string }>(
+    "SELECT permit_id, root_id, corr_id, priority, schema_ver, taint FROM signals WHERE id = ? LIMIT 1",
     [signalId],
   );
   insertSignalInTxn(db, {
@@ -105,7 +105,7 @@ export function enqueueReplyInTxn(
     priority: priorityOverride ?? (src !== null ? reqSignalPriority(src.priority) : "WORK"),
     schema_ver: src?.schema_ver ?? 1,
     precondition_json: null,
-    taint: "untrusted",
+    taint: src?.taint === "clean" ? "clean" : "untrusted",
     status: "queued",
     audit_meta_json: null,
   });

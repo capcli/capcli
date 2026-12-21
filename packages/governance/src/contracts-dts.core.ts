@@ -52,7 +52,7 @@ const SCHEMA_TS_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, reg:
 const schemaTs = (node: SchemaNode, reg: RegistryJson): string => SCHEMA_TS_MAP[node.kind](node, reg);
 
 const ifaceBlock = (name: string, lines: readonly string[]): string =>
-  lines.length === 0 ? `  interface ${name} {}` : `  interface ${name} {\n${lines.join("\n")}\n  }`;
+  lines.length === 0 ? `export interface ${name} {}` : `export interface ${name} {\n${lines.join("\n")}\n}`;
 
 export function emitContractsDtsCore(registry: RegistryJson): string {
   const sortedCells = Object.entries(registry.cells).sort(([a], [b]) => cmpLex(a, b));
@@ -92,7 +92,7 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
           : `{ ${view.columns.map((c) => `readonly ${JSON.stringify(c.name)}: ${VIEW_COL_TS[c.type]}`).join("; ")} }`;
       return `    readonly ${JSON.stringify(vid)}: { readonly params: JcsObject; readonly row: ${row} };`;
     });
-  return `import type { IoReply, JcsObject, JcsValue } from "@capcli/protocol";\n\ndeclare module "@capcli/contracts" {\n${[ifaceBlock("CellMessages", cellLines), ifaceBlock("TopicMessages", topicLines), ifaceBlock("IoOperations", ioLines), ifaceBlock("Views", viewLines)].join("\n")}\n}\n`;
+  return `import type { IoReply, JcsObject, JcsValue } from "@capcli/protocol";\n\n${[ifaceBlock("CellMessages", cellLines), ifaceBlock("TopicMessages", topicLines), ifaceBlock("IoOperations", ioLines), ifaceBlock("Views", viewLines)].join("\n\n")}\n`;
 }
 
 export const assembleStagedBundleCore = (

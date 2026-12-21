@@ -34,6 +34,7 @@ async function executeSingleTurn(
 ): Promise<DispatchCycleResult> {
   let budgetDebited = false;
   let inputSchema: SchemaNode | null = null;
+  const realStart = nowMsAdapter();
   try {
     const prep = prepareTurnExecution(store, bundleDir, sig, turnStart, limits, () => {
       budgetDebited = true;
@@ -57,6 +58,7 @@ async function executeSingleTurn(
       output,
       prep.vaultLiterals,
       turnStart,
+      nowMsAdapter() - realStart,
     );
   } catch (err) {
     return recordTurnFailure(
@@ -67,6 +69,7 @@ async function executeSingleTurn(
       limits,
       budgetDebited,
       inputSchema,
+      nowMsAdapter() - realStart,
     );
   }
 }

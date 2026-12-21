@@ -20,7 +20,6 @@ import { materializeBundleDirAdapter, readStagedBundleDirAdapter } from "./bundl
 import { buildManifestSeedJsonCore, emitRegistryJsonCore } from "./bundle-seed.core";
 import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter";
 import { assembleStagedBundleCore, emitContractsDtsCore } from "./contracts-dts.core";
-import { checkSliceBoundaryCore } from "./graph-checks.core";
 import { toRegistryCell } from "./registry-mapper.core";
 import { resolveRepoPackagesDirAdapter, stageSourceArchiveAdapter } from "./staging.adapter";
 import type { CellModuleDescriptor, ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types";
@@ -60,31 +59,36 @@ export async function loadAndBundleArtifacts(
 ): Promise<ExtractedBundleArtifacts> {
   const cellFilePaths = Object.values(sources.cellSources).map((s) => s.filePath);
   const resourceFilePaths = Object.values(sources.resourceSources).map((s) => s.filePath);
-  const sliceDiags = checkSliceBoundaryCore([...cellFilePaths, ...resourceFilePaths], sliceCell);
-  if (sliceDiags.length > 0) {
-    throw new CapcliDomainError(
-      "VerifySliceError",
-      EXIT_CODES.ERROR,
-      sliceDiags[0] ?? createDiagnostic("E_VERIFY_SCOPE", "slice boundary violation", "caller"),
-    );
-  }
   const loaded = await loadStagedExportsAdapter(stagingDir, cellFilePaths, resourceFilePaths);
   const firstError = Object.entries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined) throw createCapcliError("E_VERIFY_COMPILE", `${firstError[0]}: ${firstError[1]}`, "cell");
+  const loadedCells = parseLoadedCells(loaded.rawCells);
+  const slice = sliceCell !== undefined && sliceCell.length > 0 ? sliceCell : undefined;
+  if (slice !== undefined && !Object.hasOwn(loadedCells, slice)) {
+    throw new CapcliDomainError(
+      "VerifySliceError",
+      EXIT_CODES.ERROR,
+      createDiagnostic("E_VERIFY_SCOPE", `slice ${slice} not found`, "caller"),
+    );
+  }
   const entryPaths: Record<string, string> = {};
-  for (const [id, descriptor] of Object.entries(parseLoadedCells(loaded.rawCells))) entryPaths[id] = descriptor.filePath;
+  for (const [id, descriptor] of Object.entries(loadedCells)) {
+    if (slice === undefined || id === slice) entryPaths[id] = descriptor.filePath;
+  }
   const bundled = bundleCellWorkersAdapter(stagingDir, entryPaths);
   const sourceTextByPath = new Map<string, string>(Object.values(sources.cellSources).map((s) => [s.filePath, s.sourceText]));
   const cellModules: Record<string, StagedCellModuleEntry> = {};
   const registryCells: Record<string, RegistryCellEntry> = {};
-  for (const [id, descriptor] of Object.entries(parseLoadedCells(loaded.rawCells))) {
+  for (const [id, descriptor] of Object.entries(loadedCells)) {
+    const module = { manifest: descriptor.manifest, fixtures: descriptor.fixtures };
+    registryCells[id] = toRegistryCell(module);
+    if (slice !== undefined && id !== slice) continue;
     cellModules[id] = {
       filePath: descriptor.filePath,
       sourceText: sourceTextByPath.get(descriptor.filePath) ?? "",
       workerJsBytes: bundled[id] ?? new Uint8Array(),
-      module: { manifest: descriptor.manifest, fixtures: descriptor.fixtures },
+      module,
     };
-    registryCells[id] = toRegistryCell(cellModules[id].module);
   }
   return {
     systemManifest: sources.systemManifest,

@@ -63,6 +63,18 @@ function extractScopeParams(scopeMeta: ScopeMetadata): JsonObject {
   return isJcsObject(filters) && isJcsObject(filters["params"]) ? filters["params"] : {};
 }
 
+const withItemsAlias = (json: string): string => {
+  try {
+    const parsed = parseJcs(json);
+    if (isJcsObject(parsed) && Array.isArray(parsed["entities"]) && parsed["items"] === undefined) {
+      return canonicalizeJcs({ ...parsed, items: parsed["entities"] });
+    }
+  } catch {
+    return json;
+  }
+  return json;
+};
+
 async function runEntitySyncCycle(
   deps: CapcliTransportDeps,
   input: TransportInvocationInput,
@@ -114,7 +126,7 @@ async function runEntitySyncCycle(
     syncFrame:
       cycle.frame.kind === "plan"
         ? undefined
-        : { kind: cycle.frame.kind, token: cycle.frame.token, text: cycle.frame.text, json: cycle.frame.json },
+        : { kind: cycle.frame.kind, token: cycle.frame.token, text: cycle.frame.text, json: withItemsAlias(cycle.frame.json) },
     nextCommand: cfg.nextCommand,
   };
 }

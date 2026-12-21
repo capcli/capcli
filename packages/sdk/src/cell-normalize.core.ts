@@ -19,7 +19,7 @@ import {
 } from "@capcli/protocol";
 import type { CellLimitsInput } from "./builder.types.js";
 import { type HandlerFnT, type TurnRuntimeSink, buildHandle, reqArrObj } from "./cell-runtime.core.js";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail } from "./schema.core.js";
+import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
 import { type UpcastStep, finalizeSteps, runUpcastChain } from "./upcast.core.js";
 
 export interface StateCfg {

@@ -10,7 +10,6 @@ import {
 import { cmpLex, hasOwn } from "@capcli/protocol";
 import { jcsStr } from "./contracts-dts.core";
 
-const SLICE_CELL_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const isCellEdge = (edge: string): boolean => !edge.startsWith("io.") && !edge.startsWith("topic.");
 
 const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) => JcsValue>> = {
@@ -87,16 +86,6 @@ export function detectNearDuplicateCellsCore(registry: RegistryJson): readonly D
   }
   return diags;
 }
-
-export const checkSliceBoundaryCore = (filePaths: readonly string[], sliceCell?: string): readonly Diagnostic[] =>
-  sliceCell === undefined || sliceCell.length === 0
-    ? []
-    : filePaths.flatMap((p) => {
-        const hit = SLICE_CELL_RE.exec(p);
-        return hit !== null && hit[1] !== sliceCell
-          ? [createDiagnostic("E_VERIFY_SCOPE", `slice ${sliceCell} excludes ${p}`, "caller")]
-          : [];
-      });
 
 export const goldenFixtureMapCore = (reg: RegistryJson): ReadonlyMap<string, RegistryFixtureEntry> =>
   new Map(

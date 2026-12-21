@@ -108,10 +108,12 @@ async function runControlVerb(
   remoteArchive?: SourceArchive,
 ): Promise<CommandRunOutcome> {
   const scopeKey = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
+  const ifState =
+    input.sync.ifState ??
+    (typeof input.args["if_state"] === "string" && input.args["if_state"].length > 0 ? input.args["if_state"] : undefined);
+  const effectiveInput: TransportInvocationInput = ifState === undefined ? input : { ...input, sync: { ...input.sync, ifState } };
   const preFlight =
-    parsed.verb === "emit" && input.sync.ifState !== undefined
-      ? await checkEmitPreFlight(deps, input, auth.principal, scopeKey)
-      : undefined;
+    parsed.verb === "emit" && ifState !== undefined ? await checkEmitPreFlight(deps, effectiveInput, auth.principal, scopeKey) : undefined;
   if (preFlight !== undefined && !preFlight.ok) {
     return {
       kind: "conflict",
@@ -123,7 +125,7 @@ async function runControlVerb(
   const result = await dispatchControlVerb(deps.store, effectiveCtx, effectiveParsed, remoteArchive);
   if (parsed.verb === "emit" && parsed.options.wait && preFlight !== undefined) {
     try {
-      const post = await runPostEmitSyncFrame(deps, input, preFlight.scopeMeta, auth.principal, preFlight.scopeKey, effectiveTty);
+      const post = await runPostEmitSyncFrame(deps, effectiveInput, preFlight.scopeMeta, auth.principal, preFlight.scopeKey, effectiveTty);
       if (input.sync.format === "json") {
         const tok = post.syncFrame?.token;
         return {

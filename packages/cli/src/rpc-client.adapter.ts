@@ -166,3 +166,15 @@ export function invokeRpcSocketAdapter(endpoint: string, lineJson: string): Prom
     });
   });
 }
+
+export function relativizeWorkspacePathAdapter(workspaceDir: string, value: string): string {
+  if (!isAbsolute(value)) return value;
+  let base = workspaceDir;
+  try {
+    base = realpathSync(workspaceDir);
+  } catch {
+    return value;
+  }
+  const rel = relative(base, value);
+  return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel) ? rel : value;
+}

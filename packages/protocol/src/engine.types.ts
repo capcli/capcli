@@ -90,6 +90,7 @@ export interface AdmissionEmitInput {
   readonly priority?: SignalPriority | undefined;
   readonly precondition?: SignalPrecondition | undefined;
   readonly auditMetaJson?: string | undefined;
+  readonly nowMs?: number | undefined;
 }
 
 export interface AdmissionEmitResult {

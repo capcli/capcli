@@ -86,49 +86,43 @@ export const DIAGNOSTIC_CODES: readonly DiagnosticCode[] = Object.freeze([
   "E_APPROVAL_REQUIRED",
 ]);
 
-export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>> = Object.freeze({
-  E_PERMIT_INVALID: meta("policy", EXIT_CODES.ERROR),
-  E_PERMIT_REVOKED: meta("policy", EXIT_CODES.ERROR),
-  E_BUDGET_EXHAUSTED: meta("policy", EXIT_CODES.ERROR),
-  E_SCOPE_DENIED: meta("policy", EXIT_CODES.CONFLICT),
-  E_PERMISSION_DENIED: meta("policy", EXIT_CODES.ERROR),
-  E_TAINT_REJECTED: meta("policy", EXIT_CODES.ERROR),
-  E_CONTRACT_VIOLATION: meta("policy", EXIT_CODES.ERROR),
-  E_THRASH_COOLDOWN: meta("policy", EXIT_CODES.ERROR),
-  E_HIDDEN_TARGET: meta("policy", EXIT_CODES.CONFLICT),
-  E_FIELD_MASKED: meta("policy", EXIT_CODES.CONFLICT),
-  E_STALE_FENCE: meta("policy", EXIT_CODES.CONFLICT),
-  E_VERIFY_COMPILE: meta("verify", EXIT_CODES.ERROR),
-  E_VERIFY_AST: meta("verify", EXIT_CODES.ERROR),
-  E_VERIFY_DETERMINISM: meta("verify", EXIT_CODES.ERROR),
-  E_VERIFY_VIEW: meta("verify", EXIT_CODES.ERROR),
-  E_VERIFY_SCENARIO: meta("verify", EXIT_CODES.ERROR),
-  E_VERIFY_RESOURCE: meta("verify", EXIT_CODES.ERROR),
-  E_VERIFY_SCOPE: meta("verify", EXIT_CODES.ERROR),
-  E_TXN_TIMEOUT: meta("store", EXIT_CODES.ERROR),
-  E_DISK_MARGIN: meta("store", EXIT_CODES.ERROR),
-  E_PREFETCH_OVERFLOW: meta("store", EXIT_CODES.ERROR),
-  E_QUEUE_FULL: meta("store", EXIT_CODES.ERROR),
-  E_SCHEMA_DRIFT: meta("store", EXIT_CODES.ERROR),
-  E_MIRROR_FENCED: meta("store", EXIT_CODES.ERROR),
-  E_MIRROR_IO: meta("store", EXIT_CODES.ERROR),
-  E_IDENTITY_MISMATCH: meta("store", EXIT_CODES.ERROR),
-  E_WORKER_CRASH: meta("worker", EXIT_CODES.ERROR),
-  E_WORKER_TIMEOUT: meta("worker", EXIT_CODES.GATE_OR_LEAK),
-  E_EGRESS_OVERFLOW: meta("worker", EXIT_CODES.ERROR),
-  E_SECRET_LEAK: meta("worker", EXIT_CODES.GATE_OR_LEAK),
-  E_LEASE_RECLAIMED: meta("worker", EXIT_CODES.ERROR),
-  E_IO_UPSTREAM: meta("io", EXIT_CODES.ERROR),
-  E_IO_SSRF: meta("io", EXIT_CODES.ERROR),
-  E_IO_RATE_LIMIT: meta("io", EXIT_CODES.ERROR),
-  E_IO_AMBIGUOUS: meta("io", EXIT_CODES.PARKED),
-  E_MISSING_SECRET: meta("io", EXIT_CODES.PARKED),
-  E_BANNED_FLAG: meta("surface", EXIT_CODES.ERROR),
-  E_NEEDS_INPUT: meta("surface", EXIT_CODES.PARKED),
-  E_CAS_DRIFT: meta("apply", EXIT_CODES.CONFLICT),
-  E_ENV_MISMATCH: meta("apply", EXIT_CODES.ERROR),
-  E_APPROVAL_REQUIRED: meta("apply", EXIT_CODES.PARKED),
-});
+const DIAGNOSTIC_DOMAIN_RANGES: readonly (readonly [number, DiagnosticDomain])[] = [
+  [11, "policy"],
+  [18, "verify"],
+  [26, "store"],
+  [31, "worker"],
+  [36, "io"],
+  [38, "surface"],
+  [41, "apply"],
+];
+
+const DIAGNOSTIC_EXIT_OVERRIDES: Readonly<Partial<Record<DiagnosticCode, ExitCode>>> = {
+  E_SCOPE_DENIED: EXIT_CODES.CONFLICT,
+  E_HIDDEN_TARGET: EXIT_CODES.CONFLICT,
+  E_FIELD_MASKED: EXIT_CODES.CONFLICT,
+  E_STALE_FENCE: EXIT_CODES.CONFLICT,
+  E_CAS_DRIFT: EXIT_CODES.CONFLICT,
+  E_WORKER_TIMEOUT: EXIT_CODES.GATE_OR_LEAK,
+  E_SECRET_LEAK: EXIT_CODES.GATE_OR_LEAK,
+  E_IO_AMBIGUOUS: EXIT_CODES.PARKED,
+  E_NEEDS_INPUT: EXIT_CODES.PARKED,
+  E_APPROVAL_REQUIRED: EXIT_CODES.PARKED,
+};
+
+const buildDiagnosticMeta = (): Readonly<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>> => {
+  const out: Partial<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>> = {};
+  DIAGNOSTIC_CODES.forEach((code, i) => {
+    const domain = DIAGNOSTIC_DOMAIN_RANGES.find(([end]) => i < end)?.[1] ?? "apply";
+    out[code] = meta(domain, DIAGNOSTIC_EXIT_OVERRIDES[code] ?? EXIT_CODES.ERROR);
+  });
+  const complete = (
+    v: Partial<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>>,
+  ): v is Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]> => DIAGNOSTIC_CODES.every((code) => v[code] !== undefined);
+  if (!complete(out)) throw new Error("incomplete diagnostic meta");
+  return Object.freeze(out);
+};
+
+export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>> = buildDiagnosticMeta();
 
 export function createDiagnostic(
   code: DiagnosticCode,

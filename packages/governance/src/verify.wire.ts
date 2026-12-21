@@ -1,4 +1,13 @@
-import { buildViewDefinition, countLiveCellsByType, executeViewQuery, nowMs, parseRegistryJson, readActiveBundle } from "@capcli/engine";
+import {
+  buildViewDefinition,
+  commitCutoverFullAtomic,
+  compressBundleCells,
+  countLiveCellsByType,
+  executeViewQuery,
+  nowMs,
+  parseRegistryJson,
+  readActiveBundle,
+} from "@capcli/engine";
 import type {
   Diagnostic,
   EngineStoreHandle,
@@ -9,7 +18,7 @@ import type {
   VerifyOptions,
   VerifyStageResult,
 } from "@capcli/protocol";
-import { createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
+import { canonicalizeJcs, createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core";
 import { checkCellAstPurityCore } from "./ast-purity.core";
 import { inferCellRightsCore } from "./ast-rights.core";
@@ -72,9 +81,7 @@ export function runCompileStage(
 
 function buildStateSchemas(artifacts: ExtractedBundleArtifacts): Record<string, SchemaNode> {
   return Object.fromEntries(
-    Object.entries(artifacts.cellModules).flatMap(([id, e]) =>
-      e.module.manifest.state_schema !== null ? ([[id, e.module.manifest.state_schema]] as const) : [],
-    ),
+    Object.entries(artifacts.registryCells).flatMap(([id, e]) => (e.state_schema !== null ? ([[id, e.state_schema]] as const) : [])),
   );
 }
 
@@ -141,12 +148,14 @@ export function runViewsIsolationStage(
 
 async function runBundleScenarios(
   stagingDir: string,
+  bundleDir: string,
   snapPath: string,
   artifacts: ExtractedBundleArtifacts,
   startMs: number,
 ): Promise<readonly Diagnostic[]> {
   const outcomes = await runScenarioBundleAdapter(
     stagingDir,
+    bundleDir,
     snapPath,
     artifacts.scenarioFiles,
     buildScenarioHarnessArtifacts(artifacts),
@@ -185,7 +194,29 @@ export async function runSnapshotAndTailStages(
           ),
         ];
   try {
-    await collectPendingUpcasts(snapStore, bundleDir, staged.registry, artifacts.systemManifest.limits.timeout_ms);
+    const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(
+      snapStore,
+      bundleDir,
+      staged.registry,
+      artifacts.systemManifest.limits.timeout_ms,
+    );
+    commitCutoverFullAtomic(snapStore, {
+      bundle: {
+        bundle_sha256: staged.bundle_sha256,
+        registry_json: canonicalizeJcs(staged.registry),
+        contracts_dts: staged.contracts_dts,
+        artifacts_zst: compressBundleCells(staged.cell_js_files),
+      },
+      expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
+      cellUpgrades,
+      signalUpgrades,
+      cellIndexes: Object.fromEntries(Object.entries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
+      cellSchemaVers: Object.fromEntries(
+        Object.entries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver]),
+      ),
+      maxIndexes: staged.registry.limits.max_indexes,
+      nowMs: snapStart,
+    });
   } catch (err) {
     snapDiags.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), "E_VERIFY_AST"));
   }
@@ -196,7 +227,7 @@ export async function runSnapshotAndTailStages(
     diagnostics: snapDiags,
   };
   const scenStart = nowMs();
-  const scenRunDiags = sliceCell !== undefined ? [] : await runBundleScenarios(stagingDir, snapPath, artifacts, snapStart);
+  const scenRunDiags = sliceCell !== undefined ? [] : await runBundleScenarios(stagingDir, bundleDir, snapPath, artifacts, snapStart);
   const scenStage: VerifyStageResult = {
     stage: "scenarios",
     ok: scenRunDiags.length === 0,

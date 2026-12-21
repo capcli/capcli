@@ -87,7 +87,7 @@ export function enforceVerifyCeilingsCore(
           ),
         ]
       : []),
-    ...(fixtures.length === 0
+    ...(fixtures.length === 0 && !manifest.retired
       ? [createDiagnostic(DIAGNOSTIC_CODE_VERIFY_AST, `cell ${manifest.id} requires at least one fixture`, "cell", 0, 1)]
       : []),
     ...duplicateFixtureDiags(manifest.id, fixtures),

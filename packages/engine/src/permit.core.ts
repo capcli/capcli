@@ -126,8 +126,15 @@ export function buildNewPermitRecordCore(
   };
 }
 
-const isApprovalGateMatch = (cell: CellRow, state: JcsObject, gateId: string): boolean =>
-  gateId === `${cell.cell_type}:${cell.partition_key}` || gateId === cell.partition_key || state["gate_id"] === gateId;
+const isApprovalGateMatch = (cell: CellRow, state: JcsObject, gateId: string): boolean => {
+  const gate = state["approval_gate"];
+  return (
+    gateId === `${cell.cell_type}:${cell.partition_key}` ||
+    gateId === cell.partition_key ||
+    state["gate_id"] === gateId ||
+    (isJcsObject(gate) && gate["gate_id"] === gateId)
+  );
+};
 
 interface ApprovalGateCandidate {
   readonly target: string;

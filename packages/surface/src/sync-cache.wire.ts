@@ -364,7 +364,8 @@ export async function checkEmitIfState(
   const currState = meta.codec.hashState(protocolVer, snap.items);
   const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, snap.items);
   const visErr = tryAssertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });
-  if (currState === tok.state && visErr === null) {
+  const targetVisible = snap.items.some((item) => String(item[entry.key_col] ?? "") === targetKey);
+  if (currState.startsWith(tok.state) && visErr === null && targetVisible) {
     const window =
       tok.viewSig?.afterKey !== undefined || tok.viewSig?.cutKey !== undefined
         ? {
@@ -379,8 +380,12 @@ export async function checkEmitIfState(
         : undefined;
     return { ok: true, scopeKey, scopeMeta, ...(viewFence !== undefined ? { viewFence } : {}) };
   }
-  const code = visErr !== null ? mapViewSigCodeCore(visErr.code) : "E_STALE_FENCE";
-  const message = visErr !== null ? visErr.message : `fenced state drifted from ${tok.cas} to ${currentCas}`;
+  const fallbackCode: DiagnosticCode = targetVisible ? "E_STALE_FENCE" : "E_HIDDEN_TARGET";
+  const fallbackMessage = targetVisible
+    ? `fenced state drifted from ${tok.cas} to ${currentCas}`
+    : `target ${targetKey} not visible in fenced view ${scopeMeta.command}`;
+  const code = visErr !== null ? mapViewSigCodeCore(visErr.code) : fallbackCode;
+  const message = visErr !== null ? visErr.message : fallbackMessage;
   return buildDivergenceResult(
     meta,
     tok,

@@ -44,7 +44,12 @@ const targetCellPart = (
   }
   const parsed = parseSignalTarget(target);
   if (parsed.kind !== "cell") return null;
-  const pk = parsed.partitionKey ?? (registry?.cells[parsed.cellId]?.concurrency.mode === "singleton" ? "_singleton" : "");
+  const conc = registry?.cells[parsed.cellId]?.concurrency;
+  let pk = parsed.partitionKey ?? (conc?.mode === "singleton" ? "_singleton" : "");
+  if (pk.length === 0 && conc?.mode === "partitioned" && payloadRef !== undefined) {
+    const parsedPayload = parseJcs(payloadRef);
+    pk = isJcsObject(parsedPayload) ? (extractPartitionKeyFromPayload(conc, parsedPayload) ?? "") : "";
+  }
   return pk.length > 0 ? { cellId: parsed.cellId, partitionKey: pk } : null;
 };
 
@@ -99,7 +104,13 @@ export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTu
   });
 }
 
-const busyKeyOf = (scopeKey: string, target: string, targetCell: string | null, registry: EngineRegistry | null, payloadRef?: string): string => {
+const busyKeyOf = (
+  scopeKey: string,
+  target: string,
+  targetCell: string | null,
+  registry: EngineRegistry | null,
+  payloadRef?: string,
+): string => {
   const part = targetCellPart(target, targetCell, registry, payloadRef);
   return part !== null ? `${scopeKey}\0${part.cellId}\0${part.partitionKey}` : `${scopeKey}\0${targetCell ?? ""}\0${target}`;
 };

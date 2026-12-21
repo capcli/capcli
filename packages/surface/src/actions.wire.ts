@@ -7,6 +7,7 @@ import {
   parseRegistryJson,
   readActiveBundle,
   replayDlqSignal,
+  sha256Hex,
   simulateTurn,
   upcastFixtureInput,
 } from "@capcli/engine";
@@ -153,7 +154,7 @@ async function runDryRunEmit(
     taint: fixResolved?.fixture.taint ?? auth.taint,
     preStateOverride,
     preStateSource,
-    prefetchedOverride: fixResolved !== null ? toPrefetchedViewsMap(fixResolved.fixture.prefetched) : undefined,
+    prefetchedOverride: fixResolved !== null ? toPrefetchedViewsMap(fixResolved.fixture.prefetched, sha256Hex) : undefined,
     sourceSchemaVer: fixResolved?.fixture.schema_ver,
     expectedEpoch: opts.expectedEpoch,
     tsOverride: fixResolved?.fixture.ts,
@@ -216,8 +217,8 @@ async function runLiveEmit(
     stateModified: res.state_modified,
     data:
       res.wait_status !== undefined
-        ? { signal_id: res.signal_id, corr_id: res.corr_id, wait_status: res.wait_status }
-        : { signal_id: res.signal_id, corr_id: res.corr_id },
+        ? { signal_id: res.signal_id, corr_id: res.corr_id, state_modified: res.state_modified, wait_status: res.wait_status }
+        : { signal_id: res.signal_id, corr_id: res.corr_id, state_modified: res.state_modified },
     nextCommand: "capcli status --caps",
   };
 }

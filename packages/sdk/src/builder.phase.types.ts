@@ -53,7 +53,11 @@ export interface MessageUpcastBuilder<TPayload> {
   readonly from: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TPayload) => MessageUpcastStep<TPayload>;
 }
 
-export type PrefetchFn<TPayload, TState, TParams extends object = JcsObject> = (payload: TPayload, state: TState | null) => TParams;
+export type MessagePayloadBound = object | string | number | boolean | bigint | symbol | null | undefined;
+
+export type PrefetchFn<TPayload, TState, TParams extends object = JcsObject> = {
+  fn(payload: TPayload, state: TState | null): TParams;
+}["fn"];
 
 export type PrefetchSlotEntry<
   TPayload,
@@ -71,13 +75,13 @@ export interface CellMessageSpecBase {
   readonly requireClean?: boolean | undefined;
   readonly requireRight?: string | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
-  readonly upcast?: ((u: MessageUpcastBuilder<never>) => MessageUpcastStep) | undefined;
+  readonly upcast?: { fn(u: MessageUpcastBuilder<never>): MessageUpcastStep }["fn"] | undefined;
 }
 
 export interface CellMessageSpec<TPayload, TState = JcsValue> extends Omit<CellMessageSpecBase, "schema" | "prefetch" | "upcast"> {
   readonly schema: SchemaDef<TPayload>;
   readonly prefetch?: Readonly<Record<string, PrefetchSlotAny<TPayload, TState>>> | undefined;
-  readonly upcast?: ((u: MessageUpcastBuilder<TPayload>) => MessageUpcastStep<TPayload>) | undefined;
+  readonly upcast?: { fn(u: MessageUpcastBuilder<TPayload>): MessageUpcastStep<TPayload> }["fn"] | undefined;
 }
 
 export type InferMessagePayload<TSpec> = TSpec extends { readonly schema: SchemaDef<infer TPayload> } ? TPayload : JcsValue;

@@ -162,6 +162,10 @@ export function materializeEmbeddedSdkAdapter(worktreeDir: string): void {
     const contractsDir = packageSrcDir(contractsRoot, "@capcli/contracts");
     const contractsIndex = fileExists(join(contractsDir, "index.d.ts")) ? join(contractsDir, "index.d.ts") : join(contractsDir, "index.ts");
     writeFileAtomic(join(worktreeDir, "contracts.d.ts"), readFileBytes(contractsIndex), { mode: 0o644 });
+    for (const sibling of ["contracts.types.d.ts", "contracts.types.ts"]) {
+      const siblingPath = join(contractsDir, sibling);
+      if (fileExists(siblingPath)) writeFileAtomic(join(worktreeDir, sibling), readFileBytes(siblingPath), { mode: 0o644 });
+    }
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, worktreeDir);
   }

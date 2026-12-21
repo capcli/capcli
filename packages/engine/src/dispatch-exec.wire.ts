@@ -195,6 +195,7 @@ export function finalizeTurnExecution(
   output: TurnOutputEnvelope,
   vaultLiterals: readonly string[],
   turnStart: number,
+  durationMs: number,
 ): DispatchCycleResult {
   validateTurnOutputEffects(turnCtx, output, vaultLiterals, registry);
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
@@ -204,7 +205,6 @@ export function finalizeTurnExecution(
     state: redactedState,
     payload: turnCtx.inputSchema !== null ? redactSecrets(turnInput.payload, turnCtx.inputSchema) : turnInput.payload,
   });
-  const now = nowMsAdapter();
   const plan = planTurnCommitCore(
     sig,
     turnCtx,
@@ -212,8 +212,8 @@ export function finalizeTurnExecution(
     redactedInput,
     redactPrefetchedViews(prefetched, registry),
     redactedState !== null ? canonicalizeJcs(redactedState) : null,
-    now,
-    now - turnStart,
+    turnStart,
+    durationMs,
     sha256HexAdapter,
   );
   const txnStart = nowMsAdapter();
@@ -243,16 +243,16 @@ export function recordTurnFailure(
   limits: SystemLimits,
   budgetDebited: boolean,
   inputSchema: SchemaNode | null = null,
+  durationMs = 0,
 ): DispatchCycleResult {
-  const now = nowMsAdapter();
   const redactedInputJson = inputSchema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), inputSchema)) : sig.payload_ref;
   const plan = planTurnFaultCore(
     sig,
     fault.code,
     fault.culprit,
     fault.reason,
-    now,
-    now - turnStart,
+    turnStart,
+    durationMs,
     limits.max_attempts,
     budgetDebited,
     sha256HexAdapter,

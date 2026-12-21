@@ -36,7 +36,7 @@ import {
 } from "@capcli/surface";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { formatControlResultCore } from "./format.core";
-import { invokeRpcSocketAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
+import { invokeRpcSocketAdapter, relativizeWorkspacePathAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
 import { stringWidthAdapter, writeAtomicBytesAdapter } from "./stdio.adapter";
 
 function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {
@@ -74,6 +74,22 @@ export async function invokeRpcControlVerb(
   }
   return { state_modified: record["state_modified"] === true, data: record["data"] ?? {} };
 }
+
+const MIME_BY_EXT: Readonly<Record<string, string>> = {
+  pdf: "application/pdf",
+  json: "application/json",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  txt: "text/plain",
+  csv: "text/csv",
+};
+
+const mimeFromPath = (filePath: string): string | undefined => {
+  const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
+  return MIME_BY_EXT[ext];
+};
 
 async function uploadBlobB64(
   endpoint: string,
@@ -115,11 +131,18 @@ async function syncRemoteWorktree(
 const isDryRunInput = (input: TransportInvocationInput): boolean =>
   input.args["dry_run"] === true || input.headers?.[TRANSPORT_HEADERS.DRY_RUN] === "1";
 
-function writeRequestedOutFile(input: TransportInvocationInput, jsonText: string, workspaceDir: string): void {
+function writeRequestedOutFile(
+  input: TransportInvocationInput,
+  jsonText: string,
+  workspaceDir: string,
+  skipPaths?: Readonly<Record<string, string>>,
+): void {
   if (!hasRequestedOutFile(input)) return;
-  const outFile =
+  const rawOut =
     typeof input.args["out"] === "string" && input.args["out"].length > 0 ? input.args["out"] : input.headers?.[TRANSPORT_HEADERS.OUT];
-  if (outFile !== undefined && outFile.length > 0) {
+  if (rawOut !== undefined && rawOut.length > 0) {
+    const outFile = String(relativizeWorkspacePathAdapter(workspaceDir, rawOut));
+    if (skipPaths !== undefined && Object.hasOwn(skipPaths, outFile)) return;
     writeConfinedClientFileAdapter(outFile, new TextEncoder().encode(jsonText), workspaceDir, writeAtomicBytesAdapter);
   }
 }
@@ -133,7 +156,7 @@ async function handleRemoteBlobPut(
 ): Promise<TransportInvocationResult> {
   const scopeKey =
     input.headers?.[TRANSPORT_HEADERS.SCOPE] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
-  const mime = typeof input.args["mime"] === "string" && input.args["mime"].length > 0 ? input.args["mime"] : undefined;
+  const mime = typeof input.args["mime"] === "string" && input.args["mime"].length > 0 ? input.args["mime"] : mimeFromPath(filePath);
   const sha = await uploadBlobB64(endpoint, reqToken, scopeKey, readFileBytesSurface(filePath), mime);
   const json = JSON.stringify({ sha256: sha });
   writeRequestedOutFile(input, json, workspaceDir);
@@ -162,7 +185,7 @@ async function handleRemoteOkResult(
   for (const [path, b64] of Object.entries(clientFiles)) {
     writeConfinedClientFileAdapter(path, decodeBase64Surface(b64), workspaceDir, writeAtomicBytesAdapter);
   }
-  if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json, workspaceDir);
+  if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json, workspaceDir, clientFiles);
 }
 
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {
@@ -193,7 +216,7 @@ async function resolveClientJsonArg(
 ): Promise<string> {
   const parsed = resolveClientPayloadInput(rawArg, workspaceDir);
   const resolved = await resolveBlobRefsAsync(parsed, (blobPath) =>
-    uploadBlobB64(endpoint, permitToken, scopeKey, readWorktreeBlobSafe(blobPath, workspaceDir)),
+    uploadBlobB64(endpoint, permitToken, scopeKey, readWorktreeBlobSafe(blobPath, workspaceDir), mimeFromPath(blobPath)),
   );
   return canonicalizeJcs(resolved);
 }
@@ -205,6 +228,10 @@ async function resolveTransportArgs(
   input: TransportInvocationInput,
 ): Promise<Record<string, JcsValue>> {
   const next: Record<string, JcsValue> = { ...stripUndefined(input.args) };
+  for (const key of ["bundle_out", "out", "arg"]) {
+    if (next[key] !== undefined)
+      next[key] = typeof next[key] === "string" ? relativizeWorkspacePathAdapter(workspaceDir, next[key]) : next[key];
+  }
   if (input.command !== "emit") return next;
   if (isDryRunInput(input)) return next;
   const scopeKey =
@@ -228,5 +255,10 @@ async function buildTransportRpcLine(
   const args = await resolveTransportArgs(endpoint, permitToken, workspaceDir, input);
   const hdrSession = input.headers?.[TRANSPORT_HEADERS.SESSION];
   const session = hdrSession !== undefined ? hdrSession : resolveSessionId(undefined, readEnvMap());
-  return canonicalizeJcs(buildWireTransportEnvelope(input, args, permitToken, session, wireArchive));
+  const hdrOut = input.headers?.[TRANSPORT_HEADERS.OUT];
+  const effectiveInput: TransportInvocationInput =
+    hdrOut !== undefined
+      ? { ...input, headers: { ...input.headers, [TRANSPORT_HEADERS.OUT]: relativizeWorkspacePathAdapter(workspaceDir, hdrOut) } }
+      : input;
+  return canonicalizeJcs(buildWireTransportEnvelope(effectiveInput, args, permitToken, session, wireArchive));
 }

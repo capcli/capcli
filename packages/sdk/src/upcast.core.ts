@@ -12,7 +12,7 @@ import {
 } from "@capcli/protocol";
 import type { MessageUpcastStep } from "./builder.phase.types.js";
 import { reqObj } from "./cell-runtime.core.js";
-import { assertPosIntCore, fail } from "./schema.core.js";
+import { assertPosIntCore, fail } from "./fail.core.js";
 
 type UpcastFn = (input: never) => JcsValue;
 

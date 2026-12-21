@@ -15,6 +15,7 @@ export type {
   InferMessagePayload,
   InferMessageViews,
   InitialCellPhase,
+  MessagePayloadBound,
   MessageUpcastBuilder,
   MessageUpcastStep,
   PrefetchFn,

@@ -3,9 +3,7 @@
   "version": "1.0.0",
   "type": "module",
   "sideEffects": false,
-  "files": [
-    "dist"
-  ],
+  "files": ["dist"],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -17,6 +15,7 @@
   },
   "exports": {
     ".": {
+      "worker": "./src/worker.wire.ts",
       "bun": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"

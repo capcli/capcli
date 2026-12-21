@@ -77,7 +77,7 @@ const collectPrefetchDefs = (
 const resolveTurnPartitionKey = (parsed: ParsedSignalTarget, concurrency: CellConcurrency | undefined, payloadRef: string): string => {
   if (parsed.kind === "cell" && parsed.partitionKey !== undefined) return parsed.partitionKey;
   if (concurrency?.mode === "singleton") return "_singleton";
-  if (parsed.kind === "topic" && concurrency?.mode === "partitioned") {
+  if (concurrency?.mode === "partitioned") {
     const p = parsePayloadRef(payloadRef);
     return isJcsObject(p) ? (extractPartitionKeyFromPayload(concurrency, p) ?? "") : "";
   }
@@ -180,7 +180,9 @@ export function validateDeclaredTransitionsCore(
   const ok = allowed.some(
     ([from, to]) =>
       to === nextStatus &&
-      (from === "*" || from === preStatus || (preStatus === null && (from === "init" || from === "none" || from === ""))),
+      (from === "*" ||
+        from === preStatus ||
+        (preStatus === null && (from === "init" || from === "none" || from === "null" || from === ""))),
   );
   if (!ok) throw createCapcliError("E_CONTRACT_VIOLATION", `illegal transition ${preStatus ?? "none"} -> ${nextStatus}`, "cell");
 }

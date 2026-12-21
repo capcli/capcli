@@ -1,30 +1,12 @@
-import {
-  ENTITY_ID_RE,
-  type SchemaDef,
-  type SchemaMeta,
-  type SchemaNode,
-  type SchemaPrimitiveKind,
-  createCapcliError,
-  hasOwn,
-} from "@capcli/protocol";
+import { type SchemaDef, type SchemaMeta, type SchemaNode, type SchemaPrimitiveKind, hasOwn } from "@capcli/protocol";
 import type { SchemaNodeCarrier } from "./builder.phase.types.js";
 import type { SchemaCompositeArg } from "./builder.types.js";
+import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
 
 const PRIMITIVES: readonly SchemaPrimitiveKind[] = ["string", "int", "number", "boolean"];
 const EMPTY_META: SchemaMeta = Object.freeze({});
-export const fail = (msg: string): never => {
-  throw createCapcliError("E_CONTRACT_VIOLATION", msg);
-};
-
 export const once = <T>(curr: T | undefined, label: string, next: T): T =>
   curr === undefined ? next : fail(`${label} already configured`);
-
-export const assertNonEmptyCore = (value: string, label: string): string =>
-  typeof value === "string" && value.trim().length > 0 ? value : fail(`${label} must be non-empty`);
-export const assertSafeEntityIdCore = (value: string, label: string): string =>
-  ENTITY_ID_RE.test(assertNonEmptyCore(value, label)) ? value : fail(`invalid ${label} ${value}`);
-export const assertPosIntCore = (n: number, label: string): number =>
-  Number.isInteger(n) && n > 0 ? n : fail(`${label} must be a positive integer`);
 
 const isValidLit = (v: string | number | boolean): boolean =>
   typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0));
