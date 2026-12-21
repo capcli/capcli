@@ -52,10 +52,8 @@ const writeInitFiles = (
   if (agentToken !== null) writeSecretFileAdapter(`${stateDir}/private/keys/agent.key`, agentToken);
   materializeEmbeddedSdk(`${stateDir}/public`);
   writeTextFile(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
-  if (stateDir !== `${workspaceDir}/.capcli`) {
-    track(`${workspaceDir}/.capcli/worktree`);
-    materializeWorktreeSdkSurface(`${workspaceDir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
-  }
+  track(`${workspaceDir}/.capcli/worktree`);
+  materializeWorktreeSdkSurface(`${workspaceDir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
   writeTextFile(track(`${workspaceDir}/system.manifest`), renderWorkspaceManifestCore());
   writeTextFile(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfigCore());
   writeTextFile(track(`${workspaceDir}/SKILL.md`), renderSkillMd());
@@ -69,12 +67,12 @@ const writeInitFiles = (
 
 export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOptions): Promise<VerbResult> {
   const { workspaceDir, stateDir } = ctx;
+  const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
   if (fileExistsSurface(ctx.storePath) || fileExistsSurface(`${workspaceDir}/.capcli-root`)) {
     throw createCapcliError("E_CONTRACT_VIOLATION", "workspace already initialized; run capcli init --refresh-surface", "caller");
   }
   const env = options.env ?? "dev";
   const instanceId = newTraceId();
-  const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
   const instanceConfigJson = renderInstanceConfigCore(env);
   const tracker = createTracker();
   for (const p of [

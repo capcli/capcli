@@ -6,11 +6,14 @@ export type {
   CellMessageSpecBase,
   CellSubscribeShape,
   CellSubscribeSpec,
+  ContractCellId,
+  ContractCellStates,
   ContractIoMap,
   ContractSendMap,
   ContractViewsMap,
   EmptyViews,
   FixtureFactory,
+  InferFixturePrefetch,
   InferHandlerTaint,
   InferMessagePayload,
   InferMessageViews,
@@ -35,6 +38,7 @@ export type {
   SchemaCompositeArg,
   SchemaDsl,
   StateConfigBuilder,
+  StateIndexPath,
   TopicKey,
 } from "./builder.types.js";
 export type {
@@ -45,7 +49,12 @@ export type {
   ResourceBuilder,
   ResourceOpInput,
   ScenarioBuilder,
+  ScenarioEmitPayload,
+  ScenarioEmitTarget,
+  ScenarioIoPair,
   ScenarioScopedBuilder,
+  TypedScenarioHarness,
+  TypedScenarioScopeView,
 } from "./resource-scenario.types.js";
-export { cell, resource, s, scenario } from "./dsl.wire.js";
+export { cell, int, resource, s, scenario } from "./dsl.wire.js";
 export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire.js";

@@ -1,0 +1,138 @@
+import type { RegistryViewParam, SchemaNode } from "@capcli/protocol";
+import { cmpLex } from "@capcli/protocol";
+import type { ColType, Expr, Proj, SelectAst } from "./sql-ast.types";
+import { sqlFail } from "./sql-lex.core";
+import { colTypeOfSchema, schemaNodeAt, unwrap } from "./sql-proof-expr.core";
+import { RESERVED_PARAMS } from "./sql-tables.core";
+
+export const childExprs = (e: Expr): readonly Expr[] => {
+  const u = unwrap(e);
+  if (u.k === "bin") return [u.left, u.right];
+  if (u.k === "not" || u.k === "neg" || u.k === "is_null" || u.k === "cast") return [u.expr];
+  if (u.k === "in") return [u.expr, ...u.items];
+  if (u.k === "call") return u.args;
+  if (u.k === "case") return [...u.branches.flatMap((b) => [b.when, b.thenExpr]), ...(u.elseExpr !== null ? [u.elseExpr] : [])];
+  return [];
+};
+
+export const exprNodes = (e: Expr): readonly Expr[] => [unwrap(e), ...childExprs(e).flatMap(exprNodes)];
+
+export const astNodes = (ast: SelectAst): readonly Expr[] => astExprs(ast).flatMap(exprNodes);
+
+export const astExprs = (ast: SelectAst): readonly Expr[] => [
+  ...ast.projs.map((p) => p.expr),
+  ...ast.onExprs,
+  ...(ast.where !== null ? [ast.where] : []),
+  ...ast.groupBy,
+  ...(ast.having !== null ? [ast.having] : []),
+  ...ast.orderBy.map((o) => o.expr),
+  ...(ast.limit !== null ? [ast.limit] : []),
+];
+
+const jsonExtractPath = (e: Expr): string | null => {
+  const u = unwrap(e);
+  if (u.k !== "call" || u.name !== "json_extract") return null;
+  const col = u.args[0] === undefined ? null : unwrap(u.args[0]);
+  const path = u.args[1];
+  if (col === null || col.k !== "col" || col.name !== "json_state" || path?.k !== "str") return null;
+  return path.val;
+};
+
+export function assertJsonExtractPathsCore(
+  viewId: string,
+  ast: SelectAst,
+  cellId: string | undefined,
+  cellSchema: SchemaNode | undefined,
+): void {
+  for (const node of astNodes(ast)) {
+    const path = jsonExtractPath(node);
+    if (path === null) continue;
+    if (cellSchema === undefined) {
+      sqlFail(viewId, `json_extract(json_state, '${path}') requires a known @cell/cell_type state schema`);
+    }
+    if (schemaNodeAt(cellSchema, path) === null) {
+      sqlFail(viewId, `json_extract path '${path}' not in state schema of cell ${cellId ?? "unknown"}`);
+    }
+  }
+}
+
+const exprHasColumn = (e: Expr): boolean => exprNodes(e).some((node) => node.k === "col" || node.k === "star");
+
+const assertProjAlias = (viewId: string, proj: Proj, keyDirective: string | undefined): void => {
+  const u = unwrap(proj.expr);
+  const inner = u.k === "cast" ? unwrap(u.expr) : u;
+  const path = jsonExtractPath(inner);
+  if (path !== null) {
+    const segments = path.replace(/^\$\./, "").split(".");
+    const last = segments[segments.length - 1] ?? "";
+    if (proj.alias !== last && proj.alias !== segments.join("_")) {
+      sqlFail(
+        viewId,
+        `projection alias ${proj.alias} does not match json_extract path '${path}' (expected ${last} or ${segments.join("_")})`,
+      );
+    }
+    return;
+  }
+  if (inner.k === "col" && proj.alias !== inner.name) {
+    const keyRename = keyDirective !== undefined && proj.alias === keyDirective;
+    const epochRename = inner.name === "state_epoch" && proj.alias === "row_epoch";
+    if (!keyRename && !epochRename) {
+      sqlFail(viewId, `projection alias ${proj.alias} renames column ${inner.name} without @key declaration`);
+    }
+  }
+};
+
+export function assertProjectionsCore(viewId: string, ast: SelectAst, keyDirective: string | undefined): void {
+  for (const proj of ast.projs) {
+    if (!exprHasColumn(proj.expr)) {
+      sqlFail(viewId, `projection ${proj.alias} is a constant with no source column; extra literal columns are forbidden`);
+    }
+    assertProjAlias(viewId, proj, keyDirective);
+  }
+}
+
+const paramSideType = (e: Expr, allCols: Readonly<Record<string, ColType>>, cellSchema: SchemaNode | undefined): ColType | null => {
+  const u = unwrap(e);
+  if (u.k === "col") return allCols[u.name] ?? null;
+  if (u.k === "cast") return u.toType;
+  const path = jsonExtractPath(u);
+  if (path !== null && cellSchema !== undefined) {
+    const node = schemaNodeAt(cellSchema, path);
+    return node === null ? null : colTypeOfSchema(node);
+  }
+  if (u.k === "str") return "string";
+  if (u.k === "num") return Number.isInteger(u.val) ? "int" : "number";
+  return null;
+};
+
+const paramTypeEntries = (
+  ast: SelectAst,
+  allCols: Readonly<Record<string, ColType>>,
+  cellSchema: SchemaNode | undefined,
+): readonly (readonly [string, ColType])[] =>
+  astNodes(ast).flatMap((node) => {
+    if (node.k !== "bin") return [];
+    const sides = [
+      [unwrap(node.left), unwrap(node.right)],
+      [unwrap(node.right), unwrap(node.left)],
+    ] as const;
+    return sides.flatMap(([paramSide, otherSide]) => {
+      if (paramSide.k !== "param") return [];
+      const t = paramSideType(otherSide, allCols, cellSchema);
+      return t !== null && t !== "json" ? [[paramSide.name, t] as const] : [];
+    });
+  });
+
+export function collectViewParamsCore(
+  ast: SelectAst,
+  optionalParams: readonly string[],
+  allCols: Readonly<Record<string, ColType>>,
+  cellSchema: SchemaNode | undefined,
+): readonly RegistryViewParam[] {
+  const names = new Set(astNodes(ast).flatMap((node) => (node.k === "param" && !RESERVED_PARAMS.includes(node.name) ? [node.name] : [])));
+  const types = new Map(paramTypeEntries(ast, allCols, cellSchema));
+  const optional = new Set(optionalParams);
+  return [...names]
+    .sort(cmpLex)
+    .map((name): RegistryViewParam => ({ name, type: types.get(name) ?? "json", optional: optional.has(name) }));
+}

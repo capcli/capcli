@@ -12,6 +12,7 @@ import {
   type SimMode,
   createCapcliError,
   parseJcs,
+  validateSchemaNode,
 } from "@capcli/protocol";
 import { hmacSha256HexAdapter } from "./crypto.adapter";
 import type { IoOutboxQuotaRecord } from "./driver.types";
@@ -28,7 +29,6 @@ import {
   parseIoReqParamsCore,
   resolveIoTargetUrlCore,
 } from "./io.core";
-import { validateSchemaNodeCore } from "./json-schema.core";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
 import { assertNoVaultLeakCore } from "./privacy.core";
 import { parseDateMsAdapter } from "./runtime.adapter";
@@ -123,7 +123,7 @@ function finalizeIoResponse(
     }
   }
   if (baseResult.status === "done") {
-    const resErrors = validateSchemaNodeCore(opSpec.res, parsedBody ?? null);
+    const resErrors = validateSchemaNode(opSpec.res, parsedBody ?? null);
     if (resErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", resErrors[0] ?? "io response schema mismatch", "engine");
   }
   const result: IoExecutionResult = {

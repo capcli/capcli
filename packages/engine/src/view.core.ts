@@ -20,23 +20,79 @@ export function buildViewDefinitionCore(viewId: string, sql: string, entry: Regi
     keyCell: entry.key_cell,
     priorityCol: entry.priority_col,
     optionalParams: entry.optional_params,
+    ...(entry.params !== undefined ? { params: entry.params } : {}),
+    columns: entry.columns,
     fenceCols: entry.fence_cols,
     volatileCols: entry.columns.filter((c) => c.field_class === "volatile").map((c) => c.name),
   };
 }
 
-export function bindViewScopeParamsCore(sqlParams: JcsObject, scopeKey: string, optionalParams: readonly string[]): JcsObject {
-  if (Object.hasOwn(sqlParams, "__proto__")) throw createCapcliError("E_CONTRACT_VIOLATION", "forbidden __proto__ view param", "caller");
-  const out: Record<string, string | number | boolean | null> = {};
-  for (const opt of optionalParams) out[opt] = null;
-  for (const [k, v] of Object.entries(sqlParams)) {
-    if (v !== null && typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") {
-      throw createCapcliError("E_CONTRACT_VIOLATION", `view param ${k} must be primitive`, "caller");
-    }
-    out[k] = v;
+const RESERVED_VIEW_PARAMS: readonly string[] = ["scope_key", "cursor", "cursor_priority", "cut_key", "limit"];
+
+const paramTypeOk = (type: string, v: string | number | boolean | null): boolean => {
+  if (v === null || type === "json") return true;
+  if (type === "string") return typeof v === "string";
+  if (type === "boolean") return typeof v === "boolean" || v === 0 || v === 1;
+  if (type === "int") return typeof v === "number" && Number.isSafeInteger(v);
+  return typeof v === "number" && Number.isFinite(v);
+};
+
+const assertViewParam = (
+  viewId: string,
+  declared: ReadonlyMap<string, NonNullable<ViewDefinition["params"]>[number]>,
+  strict: boolean,
+  key: string,
+  value: JcsObject[string],
+): void => {
+  if (value !== null && typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `view ${viewId} param ${key} must be primitive`, "caller");
   }
-  out["scope_key"] = scopeKey;
-  return out;
+  const spec = declared.get(key);
+  if (strict && spec === undefined && !RESERVED_VIEW_PARAMS.includes(key)) {
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `view ${viewId} unknown param ${key}; declared params: ${[...declared.keys()].join(",") || "none"}`,
+      "caller",
+    );
+  }
+  if (spec !== undefined && !paramTypeOk(spec.type, value)) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `view ${viewId} param ${key} must be ${spec.type}`, "caller");
+  }
+};
+
+export function bindViewScopeParamsCore(
+  sqlParams: JcsObject,
+  scopeKey: string,
+  optionalParams: readonly string[],
+  declaredParams?: ViewDefinition["params"],
+  viewId = "view",
+): JcsObject {
+  if (Object.hasOwn(sqlParams, "__proto__")) throw createCapcliError("E_CONTRACT_VIOLATION", "forbidden __proto__ view param", "caller");
+  const declared = new Map((declaredParams ?? []).map((p) => [p.name, p]));
+  for (const [k, v] of Object.entries(sqlParams)) assertViewParam(viewId, declared, declaredParams !== undefined, k, v);
+  for (const spec of declaredParams ?? []) {
+    if (!spec.optional && !Object.hasOwn(sqlParams, spec.name)) {
+      throw createCapcliError("E_CONTRACT_VIOLATION", `view ${viewId} missing required param ${spec.name}`, "caller");
+    }
+  }
+  return {
+    ...Object.fromEntries(optionalParams.map((opt) => [opt, null])),
+    ...sqlParams,
+    scope_key: scopeKey,
+  };
+}
+
+export function convertViewRowTypesCore(rows: readonly JcsObject[], columns: ViewDefinition["columns"]): readonly JcsObject[] {
+  const boolCols = (columns ?? []).filter((c) => c.type === "boolean").map((c) => c.name);
+  if (boolCols.length === 0) return rows;
+  return rows.map((row) => {
+    const out: Record<string, JcsObject[string]> = { ...row };
+    for (const col of boolCols) {
+      if (out[col] === 0) out[col] = false;
+      else if (out[col] === 1) out[col] = true;
+    }
+    return out;
+  });
 }
 
 const formatCursor = (raw: JcsObject[string] | undefined): string | null => {

@@ -1,18 +1,10 @@
 import { detectStoreIsolation } from "@capcli/engine";
-import {
-  CAPCLI_VERSION,
-  EXIT_CODES,
-  type ExitCode,
-  type OutputFormat,
-  TRANSPORT_HEADERS,
-  buildHelpText,
-  createCapcliError,
-  resolveCommandSpec,
-} from "@capcli/protocol";
+import { CAPCLI_VERSION, EXIT_CODES, type ExitCode, type OutputFormat, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import {
   type SurfaceContext,
   type VerbResult,
   assertTokenCage,
+  buildCliHelpTextCore,
   buildParsedCommandFromTransport,
   isAgentHarnessEnv,
   mapSurfaceFailure,
@@ -28,15 +20,18 @@ import {
 } from "@capcli/surface";
 import { encodeUtf8 } from "@dyffr/contracts";
 import type { ExtractedShellArgs } from "./cli.types";
-import { extractCapcliShellArgsCore, rejectBannedFlagsCore, scanOutputFormatCore, wantsVersionCore } from "./flags.core";
+import { extractCapcliShellArgsCore, rejectBannedFlagsCore, scanOutputFormatCore } from "./flags.core";
 import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
+import { resolveInlineJsonArg } from "./inline-json.wire";
 import { dispatchVerb, runUpCommand } from "./lifecycle.wire";
 import { runCapcliMcpServer, runMcpVerb, withLocalTransportApp } from "./mcp-channel.wire";
+import { parseMetaActionCore } from "./meta.core";
 import { probeUnixSocketAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
 import { createRemoteTransportApp } from "./rpc-client.wire";
 import { resolveRpcEndpoint } from "./rpc-endpoint.wire";
 import {
   registerCliEntrypointAdapter,
+  resolvePathAdapter,
   resolveWorkspaceDirAdapter,
   serveDyffrCliAdapter,
   stringWidthAdapter,
@@ -76,16 +71,20 @@ async function runLifecycleCli(
     writeConfinedClientFileAdapter(parsed.options.out, encodeUtf8(jsonText), ctx.workspaceDir, writeAtomicBytesAdapter);
   if (!parsed.options.quiet && parsed.verb !== "up") {
     const isJson = shell.format === "json";
-    if (isJson && parsed.options.out === undefined) assertTokenCage("json", encodeUtf8(jsonText).byteLength);
-    writeStdoutFrameAdapter(
-      isJson
-        ? jsonText
-        : formatControlResultCore(
-            { ...result, data: picked },
-            effectiveTty && shell.format !== "compact" && parsed.options.noColor !== true,
-            stringWidthAdapter,
-          ),
-    );
+    if (parsed.options.out !== undefined) {
+      writeStdoutFrameAdapter(isJson ? JSON.stringify({ out: parsed.options.out }) : `out=${JSON.stringify(parsed.options.out)}`);
+    } else {
+      if (isJson) assertTokenCage("json", encodeUtf8(jsonText).byteLength);
+      writeStdoutFrameAdapter(
+        isJson
+          ? jsonText
+          : formatControlResultCore(
+              { ...result, data: picked },
+              effectiveTty && shell.format !== "compact" && parsed.options.noColor !== true,
+              stringWidthAdapter,
+            ),
+      );
+    }
   }
   return EXIT_CODES.OK;
 }
@@ -126,13 +125,14 @@ async function runOfflineCli(
 }
 
 async function dispatchCliCommand(
-  shell: ExtractedShellArgs,
+  rawShell: ExtractedShellArgs,
   ctx: SurfaceContext,
   headers: Readonly<Record<string, string>>,
   effectiveTty: boolean,
   explicitPermit: string | undefined,
   rootKeyPermit: string | undefined,
 ): Promise<ExitCode> {
+  const shell = resolveInlineJsonArg(rawShell, ctx.workspaceDir);
   const localPermit = explicitPermit ?? rootKeyPermit;
   if (shell.verb === "init" || shell.verb === "up")
     return runLifecycleCli(shell, { ...ctx, permitToken: localPermit }, effectiveTty, headers);
@@ -153,23 +153,22 @@ async function dispatchCliCommand(
   return runOfflineCli(shell, ctx, headers, effectiveTty, localPermit, mcpAddr);
 }
 
-const wantsHelp = (argv: readonly string[]): boolean => {
-  if (argv.length === 0 || argv[0] === "help") return true;
-  const end = argv.indexOf("--");
-  return (end === -1 ? argv : argv.slice(0, end)).some((t) => t === "--help" || t === "-h");
-};
-
-function emitVersion(argv: readonly string[]): ExitCode {
-  writeStdoutFrameAdapter(scanOutputFormatCore(argv) === "json" ? JSON.stringify({ version: CAPCLI_VERSION }) : `capcli ${CAPCLI_VERSION}`);
+function emitVersion(format: OutputFormat | undefined): ExitCode {
+  writeStdoutFrameAdapter(format === "json" ? JSON.stringify({ version: CAPCLI_VERSION }) : `capcli ${CAPCLI_VERSION}`);
   return EXIT_CODES.OK;
 }
 
-function emitHelpForVerb(argv: readonly string[]): ExitCode {
-  const verbArg = argv[0];
-  const verbSpec =
-    verbArg !== undefined && verbArg !== "--help" && verbArg !== "-h" && verbArg !== "help" ? resolveCommandSpec(verbArg) : undefined;
-  writeStdoutFrameAdapter(buildHelpText(verbSpec?.verb));
+function emitHelp(verb: ExtractedShellArgs["verb"] | undefined, format: OutputFormat | undefined): ExitCode {
+  const text = buildCliHelpTextCore(verb);
+  writeStdoutFrameAdapter(format === "json" ? JSON.stringify({ verb: verb ?? null, help: text }) : text.trimEnd());
   return EXIT_CODES.OK;
+}
+
+function withStateDirOverride(shell: ExtractedShellArgs, ctx: SurfaceContext): SurfaceContext {
+  const raw = shell.wireArgs["state_dir"];
+  if (typeof raw !== "string") return ctx;
+  const stateDir = resolvePathAdapter(ctx.workspaceDir, raw);
+  return { ...ctx, stateDir, storePath: `${stateDir}/private/capcli.db` };
 }
 
 const resolveCliHeaders = (
@@ -202,16 +201,29 @@ function handleCliFailure(error: Error | null, format: OutputFormat | undefined)
 
 export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
   try {
-    if (wantsHelp(argv)) return emitHelpForVerb(argv);
-    if (wantsVersionCore(argv)) return emitVersion(argv);
     rejectBannedFlagsCore(argv);
-    const shell = extractCapcliShellArgsCore(argv);
+    const meta = parseMetaActionCore(argv);
+    if (meta.kind === "help") return emitHelp(meta.verb, meta.format);
+    if (meta.kind === "version") return emitVersion(meta.format);
+    const lenient = extractCapcliShellArgsCore(meta.argv, { allowMissingRequired: true });
+    if (lenient.wireArgs["help"] === true) return emitHelp(lenient.verb, lenient.format);
+    const shell = extractCapcliShellArgsCore(meta.argv);
+    const effectiveCtx = withStateDirOverride(shell, ctx);
     const env = readEnvMap();
-    const explicitPermit = shell.permitToken ?? ctx.permitToken ?? readEnvVar("CAPCLI_PERMIT");
+    const explicitPermit = shell.permitToken ?? effectiveCtx.permitToken ?? readEnvVar("CAPCLI_PERMIT");
     const rootKeyPermit =
-      explicitPermit === undefined && ctx.isTty && !isAgentHarnessEnv(env) ? readOptionalRootKey(ctx.stateDir) : undefined;
-    const effectiveTty = resolveEffectiveTty(ctx.isTty, "human", env);
-    return await dispatchCliCommand(shell, ctx, resolveCliHeaders(shell, effectiveTty, env), effectiveTty, explicitPermit, rootKeyPermit);
+      explicitPermit === undefined && effectiveCtx.isTty && !isAgentHarnessEnv(env)
+        ? readOptionalRootKey(effectiveCtx.stateDir)
+        : undefined;
+    const effectiveTty = resolveEffectiveTty(effectiveCtx.isTty, "human", env);
+    return await dispatchCliCommand(
+      shell,
+      effectiveCtx,
+      resolveCliHeaders(shell, effectiveTty, env),
+      effectiveTty,
+      explicitPermit,
+      rootKeyPermit,
+    );
   } catch (error) {
     return handleCliFailure(error instanceof Error ? error : null, scanOutputFormatCore(argv));
   }

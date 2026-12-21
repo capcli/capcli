@@ -45,6 +45,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     "emit:ledger.release",
     "emit:ledger.refund",
     "emit:topic.escrow_event",
+    "view:*",
   ])
   .messages({
     checkout_submitted: {

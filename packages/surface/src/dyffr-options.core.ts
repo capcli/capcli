@@ -15,6 +15,7 @@ import {
   resolveCommandSpec,
 } from "@capcli/protocol";
 import type { TransportInvocationInput } from "@dyffr/contracts";
+import { suggestionSuffixCore, universalFlagAllowedCore } from "./args.core";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types";
 
 const SPEC_BY_WIRE_KEY: Readonly<Record<string, (typeof CLI_FLAG_SPECS)[number]>> = Object.fromEntries(
@@ -35,6 +36,14 @@ function createOptionReader(input: TransportInvocationInput) {
     const spec = Object.hasOwn(SPEC_BY_WIRE_KEY, wireKey) ? SPEC_BY_WIRE_KEY[wireKey] : undefined;
     if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown wire key ${wireKey}`);
     const raw = a[wireKey] ?? (spec.headerKey !== undefined ? h[spec.headerKey] : undefined);
+    if (spec.enumValues !== undefined && typeof raw === "string" && raw.length > 0 && !spec.enumValues.includes(raw))
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `invalid ${spec.cliFlag} value ${JSON.stringify(raw)}; valid values: ${spec.enumValues.join("|")}`,
+        "caller",
+      );
+    if (typeof raw === "string" && raw.length === 0 && spec.kind !== "boolean")
+      throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a non-empty value`, "caller");
     return coerceCliFlagValue(spec, raw);
   };
   return {
@@ -152,4 +161,42 @@ export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: Tra
     if (v !== undefined) positional.push(v);
   }
   return { verb, positional, options: buildOptionsFromInput(input) };
+}
+
+const UNIVERSAL_OPT_FLAGS: readonly (readonly [keyof VerbCommandOptions, string])[] = [
+  ["scopeKey", "--scope-key"],
+  ["intent", "--intent"],
+  ["corrId", "--corr"],
+  ["dryRun", "--dry-run"],
+  ["confirm", "--confirm"],
+];
+
+function assertKnownArgKeys(verb: CapcliVerb, input: TransportInvocationInput): void {
+  const spec = resolveCommandSpec(verb);
+  const allowedKeys = new Set([
+    ...(spec?.positionalKeys ?? []),
+    ...CLI_FLAG_SPECS.filter((f) => f.verbs === "universal" || f.verbs.includes(verb)).map((f) => f.wireKey),
+  ]);
+  for (const key of Object.keys(input.args)) {
+    if (!allowedKeys.has(key))
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `unknown ${verb} argument ${JSON.stringify(key)}${suggestionSuffixCore(key, [...allowedKeys])}`,
+        "caller",
+      );
+  }
+}
+
+export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportInvocationInput, parsed: ParsedCommand): void {
+  assertKnownArgKeys(verb, input);
+  const opts = parsed.options;
+  if (opts.dryRun && opts.confirm) throw createCapcliError("E_CONTRACT_VIOLATION", "cannot supply both --dry-run and --confirm", "caller");
+  for (const [key, flag] of UNIVERSAL_OPT_FLAGS) {
+    const present = opts[key] !== undefined && opts[key] !== false;
+    if (present && !universalFlagAllowedCore(flag, verb))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${flag} is invalid for ${verb}`, "caller");
+  }
+  const approveFlow = opts.approveId !== undefined || opts.rejectId !== undefined;
+  if (verb === "apply" && approveFlow && (opts.stageOnly || opts.dryRun))
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--approve/--reject cannot combine with --stage/--dry-run", "caller");
 }

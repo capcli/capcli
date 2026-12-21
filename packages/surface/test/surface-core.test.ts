@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import { CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
+import { assertBudgetCore, assertFieldsKnownCore } from "../src/args.core.js";
+import { CAPS_VIEW_ENTRY } from "../src/caps-sync.core.js";
 import { isFatalMirrorFailure } from "../src/daemon-loop.wire.js";
 import {
   buildTransportOkResultCore,
@@ -13,6 +15,7 @@ import {
   mapWaitFailureCore,
 } from "../src/error-map.core.js";
 import { pickJsonFieldCore } from "../src/jcs-payload.core.js";
+import { assertGrantableRightsCore } from "../src/rights.core.js";
 import { checkSkillDriftCore, renderSkillMdCore } from "../src/skill.core.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
 import {
@@ -88,7 +91,7 @@ describe("sync-options transport parsing", () => {
     expect(input.sync.since).toBeUndefined();
   });
   test("invalid sync format and non-string headers fail closed", () => {
-    expect(() => decodeTransportInputCore({ sync: { format: "xml" } })).toThrow(/invalid sync format/);
+    expect(() => decodeTransportInputCore({ sync: { format: "xml" } })).toThrow(/compact\|json\|human/);
     expect(() => decodeTransportInputCore({ headers: { a: 5 } })).toThrow(/must be string/);
     expect(() => decodeTransportInputCore(null)).toThrow();
   });
@@ -103,8 +106,8 @@ describe("sync-options transport parsing", () => {
     expect(enforceHeadlessBudgetCore(undefined, false, false)).toBe(TOKEN_CAGE.L3_LEAF_TOKENS);
     expect(enforceHeadlessBudgetCore(undefined, true, false)).toBeUndefined();
     expect(enforceHeadlessBudgetCore(5, false, false)).toBe(5);
-    expect(() => enforceHeadlessBudgetCore(0, true, false)).toThrow(/positive integer/);
-    expect(() => enforceHeadlessBudgetCore(1.5, true, false)).toThrow(/positive integer/);
+    expect(() => enforceHeadlessBudgetCore(0, true, false)).toThrow(/1\.\.500/);
+    expect(() => enforceHeadlessBudgetCore(1.5, true, false)).toThrow(/1\.\.500/);
   });
   test("resolveStateDirCore prefers env override", () => {
     expect(resolveStateDirCore("/tmp/state", "/ws")).toBe("/tmp/state");
@@ -285,5 +288,27 @@ describe("buildTransportOkResultCore failure results", () => {
     expect(res.outcome).toBe("OK");
     expect(res.exitCode).toBe(EXIT_CODES.OK);
     expect(res.error).toBeUndefined();
+  });
+});
+
+describe("dyffr codes renamed into E_* registry", () => {
+  test("INVALID_FLAG/IO_ERROR/unknown never leak non-E_* codes", () => {
+    const classify = (code: string) => classifyErrorInstanceCore(new Error("x"), "x", false, { code, retryable: false, details: {} });
+    expect(classify("INVALID_FLAG")).toMatchObject({ code: "E_CONTRACT_VIOLATION" });
+    expect(classify("IO_ERROR")).toMatchObject({ code: "E_IO_UPSTREAM" });
+    expect(classify("WHATEVER_NEW")).toMatchObject({ code: "E_CONTRACT_VIOLATION" });
+  });
+  test("budget max 500 and fields column validation", () => {
+    expect(() => assertBudgetCore(500)).not.toThrow();
+    expect(() => assertBudgetCore(501)).toThrow(/1\.\.500/);
+    const entry = CAPS_VIEW_ENTRY;
+    expect(() => assertFieldsKnownCore("caps", ["bogus"], entry)).toThrow(/valid fields: id, kind/);
+    expect(() => assertFieldsKnownCore("caps", ["id"], entry)).not.toThrow();
+  });
+  test("grant rights grammar, unknown, empty", () => {
+    const allow = (): boolean => true;
+    expect(() => assertGrantableRightsCore(null, ["*"], ["bogus:right:xyz"], allow)).toThrow(/invalid right/);
+    expect(() => assertGrantableRightsCore(null, ["*"], [], allow)).toThrow(/missing --rights/);
+    expect(() => assertGrantableRightsCore(null, ["*"], ["verify", "emit:a.b", "view:inbox"], allow)).not.toThrow();
   });
 });

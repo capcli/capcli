@@ -18,6 +18,8 @@ import type { SignalPrecondition, TurnViewData, ViewFenceSpec, ViewFenceWindow }
 
 export const STARTER_CONTRACTS_DTS: string = `export interface CellMessages {}
 
+export interface CellStates {}
+
 export interface TopicMessages {}
 
 export interface IoOperations {}

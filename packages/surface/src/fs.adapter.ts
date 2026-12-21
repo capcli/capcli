@@ -203,3 +203,5 @@ export function walkWorktreeEntriesAdapter(worktreeDir: string): ReturnType<type
     maxBytes: ARCHIVE_LIMITS.MAX_BYTES,
   });
 }
+
+export const sha256BytesAdapter = (bytes: Uint8Array): string => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");

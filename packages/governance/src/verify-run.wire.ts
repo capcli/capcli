@@ -8,7 +8,7 @@ import type {
   VerifyReport,
   VerifyStageResult,
 } from "@capcli/protocol";
-import { validateResourceSpecCore } from "@capcli/protocol";
+import { createDiagnostic, validateResourceSpecCore } from "@capcli/protocol";
 import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter";
 import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire";
 import { runDeterminismStage } from "./determinism.wire";
@@ -44,6 +44,54 @@ function runResourcesStage(artifacts: ExtractedBundleArtifacts): VerifyStageResu
 
 function writeWorktreeContractsDts(options: VerifyOptions, staged: StagedBundleArtifact): void {
   if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, staged.contracts_dts);
+}
+
+const starterDriftDiags = (archive: SourceArchive, staged: StagedBundleArtifact) => {
+  const starter = archive.entries.find((e) => e.path === "contracts.d.ts");
+  if (starter === undefined) return [];
+  const text = new TextDecoder().decode(starter.bytes);
+  const normalize = (dts: string): string =>
+    dts
+      .replace(/import[^;]+;/, "")
+      .replace(/"([A-Za-z_$][A-Za-z0-9_$]*)"(\??:)/g, "$1$2")
+      .replace(/;/g, "")
+      .replace(/,([\]}])/g, "$1")
+      .replace(/\(\{/g, "{")
+      .replace(/\}\)/g, "}")
+      .replace(/\(([A-Za-z_$][A-Za-z0-9_$]*)\)/g, "$1")
+      .replace(/\s+/g, "");
+  return normalize(text) === normalize(staged.contracts_dts)
+    ? []
+    : [
+        createDiagnostic(
+          "E_VERIFY_COMPILE",
+          "committed contracts.d.ts starter is stale vs generated contracts; regenerate it (capcli verify writes .capcli/worktree/contracts.d.ts) and commit the result",
+          "cell",
+        ),
+      ];
+};
+
+export async function materializeContractsDtsFromArchive(archive: SourceArchive): Promise<string> {
+  const stagingDir = stageArchiveToDir(archive);
+  try {
+    const sources = readStagedSourceTextsAdapter(stagingDir);
+    const artifacts = await loadAndBundleArtifacts(stagingDir, sources);
+    const { provenViews } = proveWorkspaceViews(artifacts);
+    const vaultRefs = Object.values(artifacts.resources).flatMap((r) => r.vault_refs);
+    const staged = buildBundleMetadata(
+      archive,
+      stagingDir,
+      artifacts.systemManifest,
+      artifacts.registryCells,
+      provenViews,
+      artifacts.resources,
+      collectBundleFiles(artifacts),
+      vaultRefs,
+    );
+    return staged.contracts_dts;
+  } finally {
+    cleanupStagingDirAdapter(stagingDir);
+  }
 }
 
 async function executeFullVerify(
@@ -96,11 +144,16 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       collectBundleFiles(artifacts),
       vaultRefs,
     );
+    if (!viewProofStage.ok) return assembleVerifyReportCore(staged, [astStage, viewProofStage]);
     writeContractsDtsAdapter(`${stagingDir}/.capcli/worktree/contracts.d.ts`, staged.contracts_dts);
     const compiled = runCompileStage(stagingDir, sources, artifacts, options);
     const compileDiags = options.contractsOnly
       ? compiled.stage.diagnostics
-      : [...compiled.stage.diagnostics, ...checkRegistryGraphDiagsCore(staged, options.sliceCell)];
+      : [
+          ...compiled.stage.diagnostics,
+          ...checkRegistryGraphDiagsCore(staged, options.sliceCell, compiled.inferredRights),
+          ...starterDriftDiags(archive, staged),
+        ];
     const mergedCompileStage: VerifyStageResult = {
       stage: "compile",
       ok: compileDiags.length === 0,

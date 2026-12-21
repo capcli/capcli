@@ -63,7 +63,8 @@ export function runCompileStage(
       cellEntry.workerJsBytes.byteLength,
       artifacts.systemManifest.limits.max_indexes,
     );
-    return [cellId, { diagnostics: ceilingDiags, inferredRights: inferCellRightsCore(cellEntry.sourceText) }] as const;
+    const inferred = [...new Set([cellEntry.sourceText, ...supportTexts].flatMap(inferCellRightsCore))].sort();
+    return [cellId, { diagnostics: ceilingDiags, inferredRights: inferred }] as const;
   });
   const stagedFiles = { ...readDirectoryTsFilesAdapter(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
   const effectiveLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : resolveTsLibDirAdapter();
@@ -71,7 +72,7 @@ export function runCompileStage(
     ...runTypecheckFilesCore(stagedFiles, readTsLibFilesAdapter(effectiveLib)),
     ...results.flatMap(([, res]) => res.diagnostics),
   ];
-  const inferredRights = options.inferRights ? Object.fromEntries(results.map(([id, res]) => [id, res.inferredRights])) : {};
+  const inferredRights = Object.fromEntries(results.map(([id, res]) => [id, res.inferredRights]));
   return {
     stage: { stage: "compile", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics },
     inferredRights,

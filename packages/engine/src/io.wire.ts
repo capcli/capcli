@@ -10,11 +10,11 @@ import {
   type SimMode,
   assertStrictJcs,
   createCapcliError,
+  validateSchemaNode,
 } from "@capcli/protocol";
 import { assertAllSettledCore, computeWorkerBatchSizeCore } from "./dispatch-admission.core";
 import { executeIoOutboxRecord } from "./io-exec.wire";
 import { classifyIoResponseCore, normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core";
-import { validateSchemaNodeCore } from "./json-schema.core";
 import { nowMsAdapter } from "./runtime.adapter";
 import { claimPendingIoOutboxIds, readIoOutboxItem, reconcileAmbiguousIoRow } from "./sqlite-outbox.wire";
 import { readInstanceConfig } from "./store.wire";
@@ -76,7 +76,7 @@ export async function runIoOutboxTick(
 export function validateResourceSimMocks(spec: ResourceSpec): void {
   for (const [opName, op] of Object.entries(spec.operations)) {
     if (op.simMock === undefined) continue;
-    const errors = validateSchemaNodeCore(op.res, op.simMock);
+    const errors = validateSchemaNode(op.res, op.simMock);
     if (errors.length > 0) {
       throw createCapcliError("E_VERIFY_RESOURCE", `resource ${spec.id}.${opName} simMock: ${errors[0] ?? "schema mismatch"}`, "cell");
     }

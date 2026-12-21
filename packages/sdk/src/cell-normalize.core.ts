@@ -20,6 +20,7 @@ import {
 import type { CellLimitsInput } from "./builder.types.js";
 import { type HandlerFnT, type TurnRuntimeSink, buildHandle, reqArrObj } from "./cell-runtime.core.js";
 import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
+import { probePrefetchParamsCore } from "./prefetch-probe.core.js";
 import { type UpcastStep, finalizeSteps, runUpcastChain } from "./upcast.core.js";
 
 export interface StateCfg {
@@ -80,10 +81,29 @@ export const normalizePrefetch = (views: object, label: string): Readonly<Record
         assertNonEmptyCore(slot, `${label} prefetch slot`);
         if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "function")
           return fail(`invalid prefetch binding ${label}.${slot}`);
-        return [slot, Object.freeze({ view_id: assertSafeEntityIdCore(entry[0], `${label}.${slot} view_id`) })];
+        const viewId = assertSafeEntityIdCore(entry[0], `${label}.${slot} view_id`);
+        const params = probePrefetchParamsCore(entry[1], `${label}.${slot}`);
+        return [slot, Object.freeze({ view_id: viewId, params })];
       }),
     ),
   );
+
+const RIGHT_RE = /^(emit|io|view):[A-Za-z0-9_*-]+(\.[A-Za-z0-9_*-]+)*$/;
+const REQUIRE_RIGHT_RE = /^(approve|emit|io|view):[A-Za-z0-9_-]+(\.[A-Za-z0-9_*-]+)*$/;
+
+export const normalizeRights = (rights: readonly string[]): readonly string[] =>
+  Object.freeze([
+    ...new Set(
+      rights.map((r) =>
+        typeof r === "string" && RIGHT_RE.test(r) ? r : fail(`invalid cell right ${String(r)}; expected emit:|io:|view:<target>`),
+      ),
+    ),
+  ]);
+
+export const normalizeRequireRight = (right: string, label: string): string =>
+  typeof right === "string" && REQUIRE_RIGHT_RE.test(right)
+    ? right
+    : fail(`invalid requireRight ${label}: ${String(right)}; expected approve:|emit:|io:|view:<target>`);
 
 export const normalizeIndex = (fields: string | readonly string[]): string | readonly string[] => {
   if (typeof fields === "string") return assertNonEmptyCore(fields, "index field");

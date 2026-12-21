@@ -140,11 +140,18 @@ export interface RegistryViewColumn {
   readonly field_class: "key" | "identity" | "semantic" | "volatile" | "secret" | "noise";
 }
 
+export interface RegistryViewParam {
+  readonly name: string;
+  readonly type: "string" | "int" | "number" | "boolean" | "json";
+  readonly optional: boolean;
+}
+
 export interface RegistryViewEntry {
   readonly key_col: string;
   readonly key_cell?: string | undefined;
   readonly priority_col?: string | undefined;
   readonly optional_params: readonly string[];
+  readonly params?: readonly RegistryViewParam[] | undefined;
   readonly fence_cols: readonly string[];
   readonly columns: readonly RegistryViewColumn[];
 }

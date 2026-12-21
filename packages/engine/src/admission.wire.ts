@@ -8,6 +8,7 @@ import {
   createCapcliError,
   deriveTurnUuidCore,
   parseSignalTarget,
+  validateSchemaNode,
 } from "@capcli/protocol";
 import { sha256HexAdapter } from "./crypto.adapter";
 import {
@@ -20,7 +21,6 @@ import type { AdmissionContext } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
 import { evaluateAdmissionFenceCore } from "./fence.core";
 import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
-import { validateSchemaNodeCore } from "./json-schema.core";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
 import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core";
 import { parseEngineRegistryCore } from "./registry.core";
@@ -49,7 +49,7 @@ function validateAdmissionChecks(
   if (!matchPermitRightCore(adm.permitRights, adm.requiredRight)) {
     throw createCapcliError("E_PERMISSION_DENIED", `missing right ${adm.requiredRight} for target ${adm.resolvedTarget}`, "caller");
   }
-  const schemaErrors = validateSchemaNodeCore(input.schema, input.payload, (rid, op) => reg?.resources[rid]?.operations[op]?.res);
+  const schemaErrors = validateSchemaNode(input.schema, input.payload, (rid, op) => reg?.resources[rid]?.operations[op]?.res);
   if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
   assertAdmissionQueueSpaceCore(adm.queueFull);
   assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);

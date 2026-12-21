@@ -69,10 +69,18 @@ export interface ResourceSpec {
   readonly vault_refs: readonly VaultRef[];
 }
 
-export interface IoReply<TData = JcsValue> {
-  readonly ok: boolean;
-  readonly data?: TData | undefined;
-  readonly error_code?: string | undefined;
-  readonly http_status?: number | undefined;
-  readonly io_id?: string | undefined;
-}
+export type IoReply<TData = JcsValue> =
+  | {
+      readonly ok: true;
+      readonly data?: TData | undefined;
+      readonly error_code?: undefined;
+      readonly http_status?: number | undefined;
+      readonly io_id?: string | undefined;
+    }
+  | {
+      readonly ok: false;
+      readonly data?: undefined;
+      readonly error_code?: string | undefined;
+      readonly http_status?: number | undefined;
+      readonly io_id?: string | undefined;
+    };

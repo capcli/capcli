@@ -1,9 +1,9 @@
 import type { DiagnosticCode, JcsObject, JcsValue } from "./wire.types.js";
 
-export interface ScenarioIoSequenceStep {
+export interface ScenarioIoSequenceStep<TBody = JcsValue> {
   readonly status: number;
   readonly headers?: Readonly<Record<string, string>> | undefined;
-  readonly body?: JcsValue | undefined;
+  readonly body?: TBody | undefined;
 }
 
 export interface ScenarioIoFault {
@@ -11,8 +11,8 @@ export interface ScenarioIoFault {
   readonly status?: number | undefined;
 }
 
-export interface ScenarioQueryResult {
-  readonly items: readonly JcsObject[];
+export interface ScenarioQueryResult<TRow extends object = JcsObject> {
+  readonly items: readonly TRow[];
   readonly pagination: { readonly has_more: boolean; readonly next_cursor: string | null };
   readonly view_sha256: string;
   readonly result_sha256: string;
@@ -45,8 +45,8 @@ export interface ScenarioHarness {
   readonly asScope: (scopeKey: string, fn: (scope: ScenarioScopeView) => void) => void;
 }
 
-export interface ScenarioSpec {
+export interface ScenarioSpec<THarness = ScenarioHarness> {
   readonly id: string;
   readonly scopeKey: string;
-  readonly run: (t: ScenarioHarness) => Promise<void> | void;
+  readonly run: (t: THarness) => Promise<void> | void;
 }

@@ -19,6 +19,14 @@ const VIEWSIG_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
   SCOPE_MISMATCH: "E_SCOPE_DENIED",
 };
 
+const DYFFR_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
+  INVALID_FLAG: "E_CONTRACT_VIOLATION",
+  UNKNOWN_FLAG: "E_CONTRACT_VIOLATION",
+  UNKNOWN_COMMAND: "E_CONTRACT_VIOLATION",
+  CAPABILITY_DISABLED: "E_CONTRACT_VIOLATION",
+  IO_ERROR: "E_IO_UPSTREAM",
+};
+
 export const mapViewSigCodeCore = (code: string): DiagnosticCode => VIEWSIG_DIAG_MAP[code] ?? "E_CONTRACT_VIOLATION";
 
 const RETRYABLE_DIAGNOSTICS: readonly DiagnosticCode[] = ["E_STALE_FENCE", "E_CAS_DRIFT", "E_IO_RATE_LIMIT", "E_TXN_TIMEOUT"];
@@ -31,11 +39,11 @@ export function classifyErrorInstanceCore(
 ): CaughtFailure {
   if (err instanceof CapcliDomainError) return { kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode };
   if (dyffrError !== undefined) {
-    const mappedCode = isViewSig ? mapViewSigCodeCore(dyffrError.code) : null;
+    const mappedCode = isViewSig ? mapViewSigCodeCore(dyffrError.code) : (DYFFR_DIAG_MAP[dyffrError.code] ?? null);
     return {
       kind: "dyffr",
       mappedCode,
-      code: mappedCode ?? dyffrError.code,
+      code: mappedCode ?? findDiagnosticCode(dyffrError.code) ?? "E_CONTRACT_VIOLATION",
       retryable: dyffrError.retryable,
       message: fallbackMessage,
       details: dyffrError.details,

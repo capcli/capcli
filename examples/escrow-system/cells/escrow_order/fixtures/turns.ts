@@ -15,7 +15,7 @@ export const highValueApprovalFixture = () => ({
     meta: { last_corr_id: "corr_1", turn_seq: 2 },
   },
   message: "stripe_intent_ready" as const,
-  payload: { ok: true, data: { id: "pi_999", client_secret: "sk_test_999" } },
+  payload: { ok: true as const, data: { id: "pi_999", client_secret: "sk_test_999" } },
   prefetched: { risk: { items: [] }, policy: { items: [] } },
   expectEffects: [
     { kind: "Mutate" as const },

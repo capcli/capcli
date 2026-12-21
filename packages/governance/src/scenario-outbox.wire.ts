@@ -74,16 +74,18 @@ const mockReplyPayload = (
   body: JcsValue | undefined,
   status: number,
   rowId: string,
-): IoReply | undefined =>
-  base.status !== "retry" && base.status !== "ambiguous"
-    ? {
-        ok: base.status === "done",
-        ...(body !== undefined ? { data: body } : {}),
-        ...(base.error_code !== undefined ? { error_code: base.error_code } : {}),
-        http_status: status,
-        io_id: rowId,
-      }
-    : undefined;
+): IoReply | undefined => {
+  if (base.status === "done") {
+    return { ok: true, ...(body !== undefined ? { data: body } : {}), http_status: status, io_id: rowId };
+  }
+  if (base.status === "retry" || base.status === "ambiguous") return undefined;
+  return {
+    ok: false,
+    ...(base.error_code !== undefined ? { error_code: base.error_code } : {}),
+    http_status: status,
+    io_id: rowId,
+  };
+};
 
 const settleMockRow = (
   store: EngineStoreHandle,

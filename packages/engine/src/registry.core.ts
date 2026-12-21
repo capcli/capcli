@@ -84,6 +84,8 @@ export function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
       keyCell: v.key_cell,
       priorityCol: v.priority_col,
       optionalParams: v.optional_params,
+      ...(v.params !== undefined ? { params: v.params } : {}),
+      columns: v.columns,
       fenceCols: v.fence_cols,
       volatileCols: v.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
       secretCols: v.columns.filter((col) => col.field_class === "secret").map((col) => col.name),

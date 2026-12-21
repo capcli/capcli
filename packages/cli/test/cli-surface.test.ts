@@ -192,17 +192,17 @@ describe("shell misuse classification and required args", () => {
   test("unknown verb is E_CONTRACT_VIOLATION listing valid verbs", () => {
     const diag = diagnosticOf(() => extractCapcliShellArgsCore(["bogus"]));
     expect(diag.code).toBe("E_CONTRACT_VIOLATION");
-    expect(diag.remedy).toContain("unknown verb bogus");
+    expect(diag.remedy).toContain("unknown verb");
     expect(diag.remedy).toContain("query");
     expect(diag.remedy).toContain("emit");
     expect(diag.next_command).toBe("capcli --help");
   });
-  test("unknown flags are E_CONTRACT_VIOLATION; banned and view-sync misuse stay E_BANNED_FLAG", () => {
+  test("unknown/wrong-verb flags are E_CONTRACT_VIOLATION; only genuinely banned stay E_BANNED_FLAG", () => {
     expect(diagnosticOf(() => extractCapcliShellArgsCore(["status", "--bogus"])).code).toBe("E_CONTRACT_VIOLATION");
     expect(diagnosticOf(() => extractCapcliShellArgsCore(["status", "-x"])).code).toBe("E_CONTRACT_VIOLATION");
     expect(diagnosticOf(() => extractCapcliShellArgsCore(["query", "ledger", "--if-state", "tok"])).code).toBe("E_CONTRACT_VIOLATION");
     expect(diagnosticOf(() => rejectBannedFlagsCore(["status", "--force"])).code).toBe("E_BANNED_FLAG");
-    expect(diagnosticOf(() => extractCapcliShellArgsCore(["emit", "cell.msg", "--since", "v:1"])).code).toBe("E_BANNED_FLAG");
+    expect(diagnosticOf(() => extractCapcliShellArgsCore(["emit", "cell.msg", "--since", "v:1"])).code).toBe("E_CONTRACT_VIOLATION");
   });
   test("missing required positionals are E_NEEDS_INPUT with user-facing usage", () => {
     const cases: readonly (readonly [readonly string[], string])[] = [

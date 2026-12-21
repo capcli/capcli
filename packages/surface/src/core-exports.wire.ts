@@ -11,8 +11,11 @@ import {
   toJcsObject,
 } from "./bare-exports.wire";
 import {
+  acceptedFlagsForVerb,
   assertJcsObject,
+  assertMirrorUri,
   assertTokenCage,
+  buildCliHelpText,
   buildParsedCommandFromTransport,
   buildSyncDbConfig,
   buildTransportCommands,
@@ -23,11 +26,14 @@ import {
   hasRequestedOutFile,
   isAgentHarnessEnv,
   mapTransportFailure,
+  normalizeBindAddr,
+  normalizeRpcAddr,
   pickJsonField,
   renderSkillMd,
   resolveEffectiveTty,
   resolveSessionId,
   resolveStateDir,
+  suggestionSuffix,
 } from "./surface-exports.wire";
 
 export function buildDivergenceConflictCore(
@@ -144,4 +150,28 @@ export function decodeTransportResultCore(...args: Parameters<typeof decodeTrans
 
 export function renderSkillMdCore(...args: Parameters<typeof renderSkillMd>): ReturnType<typeof renderSkillMd> {
   return renderSkillMd(...args);
+}
+
+export function buildCliHelpTextCore(...args: Parameters<typeof buildCliHelpText>): ReturnType<typeof buildCliHelpText> {
+  return buildCliHelpText(...args);
+}
+
+export function acceptedFlagsForVerbCore(...args: Parameters<typeof acceptedFlagsForVerb>): ReturnType<typeof acceptedFlagsForVerb> {
+  return acceptedFlagsForVerb(...args);
+}
+
+export function suggestionSuffixCore(...args: Parameters<typeof suggestionSuffix>): ReturnType<typeof suggestionSuffix> {
+  return suggestionSuffix(...args);
+}
+
+export function normalizeRpcAddrCore(...args: Parameters<typeof normalizeRpcAddr>): ReturnType<typeof normalizeRpcAddr> {
+  return normalizeRpcAddr(...args);
+}
+
+export function normalizeBindAddrCore(...args: Parameters<typeof normalizeBindAddr>): ReturnType<typeof normalizeBindAddr> {
+  return normalizeBindAddr(...args);
+}
+
+export function assertMirrorUriCore(...args: Parameters<typeof assertMirrorUri>): ReturnType<typeof assertMirrorUri> {
+  return assertMirrorUri(...args);
 }

@@ -2,6 +2,10 @@ import type { JcsValue } from "./wire.types.js";
 
 export type SchemaPrimitiveKind = "string" | "int" | "number" | "boolean";
 
+declare const INT_BRAND: unique symbol;
+
+export type Int = number & { readonly [INT_BRAND]: "int" };
+
 export type SchemaLiteral = string | number | boolean;
 
 export interface SchemaMeta {

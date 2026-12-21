@@ -161,7 +161,7 @@ export const buildHandle =
           reply_to: routeSelf(replyTo),
         }),
       fail: (reason: string) => Object.freeze({ kind: "Fail", terminal_reason: assertNonEmptyCore(reason, "fail reason") }),
-      awaitTimeout: (slot: string, delayMs: number, onTimeout: string, payload: JcsValue) =>
+      awaitTimeout: (slot: string, delayMs: number, onTimeout: string, payload: JcsValue | object) =>
         Number.isFinite(delayMs) && delayMs >= 0
           ? Object.freeze([
               ctx.cancel(slot),

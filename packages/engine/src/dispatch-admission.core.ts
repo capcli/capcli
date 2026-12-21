@@ -228,6 +228,8 @@ export function buildFenceViewDefCore(viewId: string, sql: string, registry: Eng
     keyCell: entry.keyCell,
     priorityCol: entry.priorityCol,
     optionalParams: entry.optionalParams,
+    ...(entry.params !== undefined ? { params: entry.params } : {}),
+    ...(entry.columns !== undefined ? { columns: entry.columns } : {}),
     fenceCols: entry.fenceCols,
     volatileCols: entry.volatileCols,
   };

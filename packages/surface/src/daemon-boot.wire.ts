@@ -8,6 +8,7 @@ import {
   resolveCommandSpec,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore } from "./args.core";
 import { startDaemonLoop } from "./daemon-loop.wire";
 import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntime, syncMirrorOnCommit } from "./daemon-runtime.wire";
 import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire";
@@ -85,6 +86,13 @@ async function runFirstDaemonTicks(
   if (firstIo.mirror !== undefined) mirrorState.lease = firstIo.mirror;
 }
 
+function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
+  normalizeBindAddrCore("--webhook-addr", opts.webhookAddr);
+  if (opts.rpcAddr !== undefined) normalizeRpcAddrCore(opts.rpcAddr, "up");
+  if (opts.mirrorUri !== undefined) assertMirrorUriCore(opts.mirrorUri);
+  return resolveWorkspaceMirror(opts.workspaceDir, opts.mirrorUri);
+}
+
 export async function runUpDaemon(
   store: EngineStoreHandle,
   opts: DaemonStartOptions,
@@ -92,7 +100,7 @@ export async function runUpDaemon(
   onControl?: ControlHandler,
 ): Promise<DaemonHandle> {
   const bundlesDir = `${opts.stateDir}/public/bundles`;
-  const mirrorUri = resolveWorkspaceMirror(opts.workspaceDir, opts.mirrorUri);
+  const mirrorUri = validateDaemonBootAddrs(opts);
   const effectiveOpts: DaemonStartOptions = { ...opts, mirrorUri };
   const { activeStore, mirrorLease } = await bootDaemonStore(store, effectiveOpts);
   const mirrorState: MirrorState = { lease: mirrorLease, failure: undefined };

@@ -15,16 +15,16 @@ async function resolvePendingApplyVerb(
   stateDir: string,
   bundlesDir: string,
   snapshotDir: string,
+  workspaceDir: string,
 ): Promise<VerbResult | undefined> {
   if (opts.approveId !== undefined) {
-    return {
-      verb: "apply",
-      stateModified: true,
-      data: {
-        outcome: (await resolvePendingApply(store, opts.approveId, "approve", principal, stateDir, bundlesDir, snapshotDir)).outcome,
-      },
-      nextCommand: "capcli status",
-    };
+    const resolved = await resolvePendingApply(store, opts.approveId, "approve", principal, stateDir, bundlesDir, snapshotDir);
+    if (resolved.outcome === "applied") {
+      const { bundle: activeBundle } = readActiveBundle(store);
+      const registry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
+      writeTextFileAdapter(`${workspaceDir}/SKILL.md`, renderSkillMdCore(registry));
+    }
+    return { verb: "apply", stateModified: true, data: { outcome: resolved.outcome }, nextCommand: "capcli status" };
   }
   if (opts.rejectId !== undefined) {
     return {
@@ -61,7 +61,7 @@ export async function runApplyVerb(
   assertPendingApplyFlags(opts, auth.scope_key);
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
-  const pending = await resolvePendingApplyVerb(store, opts, auth.principal, ctx.stateDir, bundlesDir, snapshotDir);
+  const pending = await resolvePendingApplyVerb(store, opts, auth.principal, ctx.stateDir, bundlesDir, snapshotDir, ctx.workspaceDir);
   if (pending !== undefined) return pending;
   const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.remoteMode === true);
   const { bundle: activeBundle } = readActiveBundle(store);
@@ -74,7 +74,7 @@ export async function runApplyVerb(
     proposedBy: auth.id,
     intent: opts.intent,
     baseBundleSha: prevRegistry?.bundle_sha256 ?? null,
-    stageOnly: opts.stageOnly,
+    stageOnly: opts.stageOnly === true || opts.dryRun === true,
     stateDir: ctx.stateDir,
     bundlesDir,
     snapshotDir,
@@ -88,8 +88,10 @@ export async function runApplyVerb(
 }
 
 function assertPendingApplyFlags(opts: VerbCommandOptions, scopeKey: string): void {
+  if ((opts.approveId !== undefined || opts.rejectId !== undefined) && (opts.stageOnly || opts.dryRun))
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--approve/--reject cannot combine with --stage/--dry-run");
   if (opts.approveId !== undefined && opts.rejectId !== undefined)
-    throw createCapcliError("E_BANNED_FLAG", "cannot supply both --approve and --reject");
+    throw createCapcliError("E_CONTRACT_VIOLATION", "cannot supply both --approve and --reject");
   if ((opts.approveId !== undefined || opts.rejectId !== undefined) && scopeKey !== "*")
     throw createCapcliError("E_SCOPE_DENIED", "pending apply approval/rejection requires root scope");
 }

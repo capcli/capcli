@@ -1,0 +1,86 @@
+import { openEngineStore, parseRegistryJson, readActiveBundle } from "@capcli/engine";
+import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
+import { type SurfaceContext, type VerbCommandOptions, type VerbResult, resolveWorkspaceMirror } from "@capcli/surface";
+import { listDirAdapter, pathExistsAdapter } from "./stdio.adapter";
+
+export function activeContracts(ctx: SurfaceContext): {
+  readonly dts: string;
+  readonly registry: ReturnType<typeof parseRegistryJson> | null;
+} {
+  if (!pathExistsAdapter(ctx.storePath)) return { dts: STARTER_CONTRACTS_DTS, registry: null };
+  const store = openEngineStore(ctx.storePath);
+  try {
+    return readActiveContracts(store);
+  } catch {
+    return { dts: STARTER_CONTRACTS_DTS, registry: null };
+  } finally {
+    store.close();
+  }
+}
+
+function readActiveContracts(store: ReturnType<typeof openEngineStore>): ReturnType<typeof activeContracts> {
+  const { bundle } = readActiveBundle(store);
+  if (bundle === null) return { dts: STARTER_CONTRACTS_DTS, registry: null };
+  const dts = bundle.contracts_dts.length > 0 ? bundle.contracts_dts : STARTER_CONTRACTS_DTS;
+  return { dts, registry: parseRegistryJson(bundle.registry_json) };
+}
+
+function knownCellIds(ctx: SurfaceContext): ReadonlySet<string> {
+  const known = new Set<string>();
+  for (const entry of listDirAdapter(`${ctx.workspaceDir}/cells`)) known.add(entry.replace(/\.ts$/, ""));
+  const { registry } = activeContracts(ctx);
+  for (const cellId of Object.keys(registry?.cells ?? {})) known.add(cellId);
+  return known;
+}
+
+export function assertKnownSlice(ctx: SurfaceContext, sliceCell: string): void {
+  if (sliceCell.length === 0) return;
+  const known = knownCellIds(ctx);
+  if (!known.has(sliceCell))
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `unknown --slice cell ${JSON.stringify(sliceCell)}; known cells: ${[...known].sort().join(", ") || "(none)"}`,
+      "caller",
+    );
+}
+
+function initModeOf(head: string | undefined, options: VerbCommandOptions): string {
+  if (head === "scaffold" || options.fromCorr !== undefined) return "scaffold";
+  if (head === "resource" || options.openapi !== undefined) return "resource";
+  if (head === "worktree" || options.sliceCell !== undefined) return "worktree";
+  return options.refreshSurface ? "refresh-surface" : "workspace";
+}
+
+export function dryRunPlan(ctx: SurfaceContext, options: VerbCommandOptions, positional: readonly string[]): VerbResult {
+  const head = positional[0];
+  const mode = initModeOf(head, options);
+  if (options.sliceCell !== undefined) assertKnownSlice(ctx, options.sliceCell);
+  const mirror = mode === "workspace" ? resolveWorkspaceMirror(ctx.workspaceDir, options.mirror) : undefined;
+  const wouldWrite: Record<string, readonly string[]> = {
+    workspace: [
+      ".capcli-root",
+      "system.manifest",
+      "tsconfig.json",
+      "SKILL.md",
+      ".capcli/worktree/contracts.d.ts",
+      `${ctx.stateDir}/private/capcli.db`,
+    ],
+    scaffold: ["<scaffold file>"],
+    resource: [`resources/${positional[1] ?? "api"}.ts`],
+    worktree: [".capcli/worktree/sdk", ".capcli/worktree/contracts.d.ts"],
+    "refresh-surface": [".capcli/worktree/contracts.d.ts", "tsconfig.json", "SKILL.md"],
+  };
+  return {
+    verb: "init",
+    stateModified: false,
+    data: {
+      dry_run: true,
+      mode,
+      env: options.env ?? "dev",
+      ...(mirror !== undefined ? { mirror } : {}),
+      ...(options.sliceCell !== undefined ? { slice: options.sliceCell } : {}),
+      would_write: wouldWrite[mode] ?? [],
+    },
+    nextCommand: "capcli init",
+  };
+}

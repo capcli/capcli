@@ -1,3 +1,4 @@
+import { assertMirrorUriCore } from "./args.core";
 import { readOptionalTextFileAdapter } from "./fs.adapter";
 import {
   newTraceIdAdapter,
@@ -9,8 +10,14 @@ import {
 } from "./runtime.adapter";
 import { resolveMirrorUriCore } from "./surface-policy.core";
 
-export const resolveWorkspaceMirror = (workspaceDir: string, explicitMirror?: string): string | undefined =>
-  resolveMirrorUriCore(explicitMirror, readEnvVarAdapter("CAPCLI_MIRROR"), readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`));
+export function resolveWorkspaceMirror(workspaceDir: string, explicitMirror?: string): string | undefined {
+  const chosen = resolveMirrorUriCore(
+    explicitMirror,
+    readEnvVarAdapter("CAPCLI_MIRROR"),
+    readOptionalTextFileAdapter(`${workspaceDir}/.capcli-root`),
+  );
+  return chosen === undefined ? undefined : assertMirrorUriCore(chosen);
+}
 
 export const newTraceId = (): string => newTraceIdAdapter();
 export const nowMsCli = (): number => nowMsCliAdapter();

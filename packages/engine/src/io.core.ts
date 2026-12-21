@@ -63,13 +63,13 @@ export function normalizeIoReplyCore(
   httpStatus?: number,
   ioId?: string,
 ): IoReply {
-  return {
-    ok,
-    ...(data !== undefined ? { data } : {}),
-    ...(errorCode !== undefined ? { error_code: errorCode } : {}),
+  const meta = {
     ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
     ...(ioId !== undefined ? { io_id: ioId } : {}),
   };
+  return ok
+    ? { ok: true, ...(data !== undefined ? { data } : {}), ...meta }
+    : { ok: false, ...(errorCode !== undefined ? { error_code: errorCode } : {}), ...meta };
 }
 
 export function parseIoReqParamsCore(reqJson: string): JcsObject {

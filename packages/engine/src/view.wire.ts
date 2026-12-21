@@ -14,6 +14,7 @@ import {
   buildViewDefinitionCore,
   buildViewPaginationCore,
   computeViewResultHashCore,
+  convertViewRowTypesCore,
 } from "./view.core";
 
 export function buildViewDefinition(viewId: string, sql: string, entry: RegistryViewEntry): ViewDefinition {
@@ -21,10 +22,10 @@ export function buildViewDefinition(viewId: string, sql: string, entry: Registry
 }
 
 export function executeViewQuery(store: EngineStoreHandle, def: ViewDefinition, input: ViewQueryInput): ViewEnvelope {
-  const bound = bindViewScopeParamsCore(input.params, input.scopeKey, def.optionalParams);
+  const bound = bindViewScopeParamsCore(input.params, input.scopeKey, def.optionalParams, def.params, def.id);
   const limit = input.limit ?? FROZEN_LIMITS.MAX_VIEW_ROWS;
   const queried = executeReadonlyViewQuery(store, def.sql, bound, limit, input.afterKey, input.cutKey);
-  const paged = buildViewPaginationCore(queried.items, limit, def.keyCol);
+  const paged = buildViewPaginationCore(convertViewRowTypesCore(queried.items, def.columns), limit, def.keyCol);
   const resultSha = computeViewResultHashCore(paged.items, paged.pagination, def.volatileCols, sha256HexAdapter);
   return assembleViewEnvelopeCore(
     def,

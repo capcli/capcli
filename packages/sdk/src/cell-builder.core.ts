@@ -16,6 +16,8 @@ import {
   normalizeIndex,
   normalizeLimits,
   normalizePrefetch,
+  normalizeRequireRight,
+  normalizeRights,
   normalizeTransitions,
 } from "./cell-normalize.core.js";
 import type { HandlerFnT, TurnRuntimeSink } from "./cell-runtime.core.js";
@@ -112,7 +114,7 @@ const buildMessages = (id: string, msgs: Readonly<Record<string, MessageInput>>)
         schema: spec.schema.node,
         require_clean: spec.requireClean === true,
         ...(spec.prefetch !== undefined ? { prefetch: normalizePrefetch(spec.prefetch, `${id}.${name}`) } : {}),
-        ...(spec.requireRight !== undefined ? { require_right: assertNonEmptyCore(spec.requireRight, `${id}.${name}.requireRight`) } : {}),
+        ...(spec.requireRight !== undefined ? { require_right: normalizeRequireRight(spec.requireRight, `${id}.${name}`) } : {}),
         ...(transitions !== undefined ? { transitions } : {}),
       }),
     ]);
@@ -168,9 +170,7 @@ const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
     supersedes: immutablePropCore((cellId: string) => next({ supersedes: assertSafeEntityIdCore(cellId, "supersedes cellId") })),
     retired: immutablePropCore(() => next({ retired: true })),
     limits: immutablePropCore((limits: CellLimitsInput) => next({ limits: normalizeLimits(limits) })),
-    rights: immutablePropCore((rights: readonly string[]) =>
-      next({ rights: Object.freeze([...new Set(rights.map((r) => assertNonEmptyCore(r, "right")))]) }),
-    ),
+    rights: immutablePropCore((rights: readonly string[]) => next({ rights: normalizeRights(rights) })),
     partitioned: immutablePropCore((partitionBy: string) =>
       next({
         concurrency: once(

@@ -78,10 +78,16 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 jget() {
-  bun -e 'const root=JSON.parse(process.argv[1]); const path=process.argv[2].split("."); const dig=(o)=>path.reduce((x,k)=>x?.[k],o); let v=dig(root); if(v===undefined&&root?.data) v=dig(root.data); if(v===undefined&&root?.error) v=dig(root.error); if(v===undefined) process.exit(1); console.log(v);' "$1" "$2"
+  bun -e 'const root=JSON.parse(process.argv[1]); const v=process.argv[2].split(".").reduce((x,k)=>x?.[k],root); if(v===undefined) process.exit(1); console.log(v);' "$1" "$2"
+}
+assert_json_contains() {
+  bun -e 'const root=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const v=String(root[process.argv[2]]??""); if(!v.includes(process.argv[3])){console.error(process.argv[2]+" missing "+process.argv[3]+": "+v); process.exit(1);}' "$1" "$2" "$3"
+}
+file_bytes() {
+  bun -e 'console.log(require("node:fs").statSync(process.argv[1]).size);' "$1"
 }
 error_code_of() {
-  bun -e 'try{const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(e.code??e.error?.code??e.data?.error_code??e.data?.code??"");}catch{console.log("");}' "$1"
+  bun -e 'try{const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); console.log(typeof e.code==="string"?e.code:"");}catch{console.log("");}' "$1"
 }
 expect_rc() {
   WANT_RC=$1
@@ -90,7 +96,7 @@ expect_rc() {
   JSON_MODE=0
   PREV_ARG=""
   for ARG in "$@"; do
-    if [ "$PREV_ARG" = "--format" ] && [ "$ARG" = "json" ]; then
+    if { [ "$PREV_ARG" = "--format" ] && [ "$ARG" = "json" ]; } || [ "$ARG" = "--format=json" ]; then
       JSON_MODE=1
     fi
     PREV_ARG=$ARG
@@ -138,7 +144,7 @@ assert_field() {
   fi
 }
 assert_parked() {
-  bun -e 'const root=JSON.parse(process.argv[1]); const ws=root.wait_status??root.data?.wait_status??root.error?.wait_status??""; if(!String(ws).startsWith("parked_")&&ws!=="timeout"){console.error("wait_status not parked: "+ws+" payload="+process.argv[1]); process.exit(1);}' "$1"
+  bun -e 'const root=JSON.parse(process.argv[1]); const ws=root.wait_status??""; if(!String(ws).startsWith("parked_")&&ws!=="timeout"){console.error("wait_status not parked: "+ws+" payload="+process.argv[1]); process.exit(1);}' "$1"
 }
 wait_up() {
   UP_DEADLINE=$(($(date +%s) + 30))
@@ -149,7 +155,7 @@ wait_up() {
       dump_file "$DAEMON2_LOG"
       return 1
     fi
-    if "$BIN" status --format json >"$TMP_OUT" 2>"$TMP_ERR" && [ "$(jget "$(cat "$TMP_OUT")" can_invoke_now 2>/dev/null || printf 'false')" = "true" ]; then
+    if "$BIN" status --format json >"$TMP_OUT" 2>"$TMP_ERR" && [ "$(jget "$(cat "$TMP_OUT")" can_invoke_now)" = "true" ]; then
       return 0
     fi
     if [ "$(date +%s)" -ge "$UP_DEADLINE" ]; then
@@ -166,7 +172,7 @@ wait_up() {
 webhook_addr() {
   ADDR_DEADLINE=$(($(date +%s) + 30))
   while :; do
-    if WEBHOOK_ADDR=$(bun -e 'const fs=require("node:fs"); const s=fs.readFileSync(process.argv[1],"utf8"); const m=s.match(/webhook[=: ]+"?([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)/)??s.match(/([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+)/); if(!m) process.exit(1); console.log(m[1]);' "$DAEMON_LOG" 2>/dev/null); then
+    if WEBHOOK_ADDR=$(bun -e 'const s=require("node:fs").readFileSync(process.argv[1],"utf8"); const m=s.match(/^rpc="[^"]+" webhook="127\.0\.0\.1:([0-9]+)"$/m); if(!m||Number(m[1])<1||Number(m[1])>65535) process.exit(1); console.log("127.0.0.1:"+m[1]);' "$DAEMON_LOG"); then
       printf '%s\n' "$WEBHOOK_ADDR"
       return 0
     fi
@@ -185,7 +191,7 @@ poll_order_status() {
   POLL_DEADLINE=$(($(date +%s) + 30))
   while :; do
     if ORDER_JSON=$("$BIN" inspect "escrow_order:$1" --format json 2>"$TMP_ERR"); then
-      ORDER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=(d.items??d.data?.items??d.entities??[])[0]; if(!r) process.exit(1); console.log(JSON.parse(r.json_state).status);' "$ORDER_JSON" 2>/dev/null || printf '')
+      ORDER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; if(!r) process.exit(1); console.log(JSON.parse(r.json_state).status);' "$ORDER_JSON")
       if [ "$ORDER_STATUS" = "$2" ]; then
         return 0
       fi
@@ -216,7 +222,10 @@ export CAPCLI_PERMIT="$ROOT_TOKEN"
 "$BIN" init worktree --slice escrow_order >/dev/null
 step cli_surface
 VERSION_OUT=$("$BIN" --version)
-test -n "$VERSION_OUT"
+case "$VERSION_OUT" in
+  "capcli "[0-9]*.[0-9]*.[0-9]*) ;;
+  *) printf '%s\n' "bad --version output: $VERSION_OUT" >&2; exit 1 ;;
+esac
 expect_rc 1 E_CONTRACT_VIOLATION "$BIN" frobnicate --format json
 expect_rc 1 E_CONTRACT_VIOLATION "$BIN" status --frobnicate --format json
 expect_rc 6 E_NEEDS_INPUT "$BIN" emit --format json
@@ -225,11 +234,15 @@ set +e
 HUMAN_RC=$?
 set -e
 test "$HUMAN_RC" -eq 1
-grep -q '! *err' "$TMP_OUT"
+case "$(head -n 1 "$TMP_OUT")" in
+  "! err=E_CONTRACT_VIOLATION"*) ;;
+  *) printf '%s\n' "human error first line mismatch" >&2; dump_file "$TMP_OUT"; exit 1 ;;
+esac
 test "$(error_code_of "$TMP_ERR")" = "E_CONTRACT_VIOLATION"
 step secrets
 expect_rc 6 E_NEEDS_INPUT "$BIN" permit secret set vault://stripe_sk --format json
-printf 'sk_live_xxx' | "$BIN" permit secret set vault://stripe_sk >/dev/null
+printf 'sk_live_xxx' >"$WORK/.secret.in"
+"$BIN" permit secret set vault://stripe_sk <"$WORK/.secret.in" >/dev/null
 export CAPCLI_SECRET_STRIPE_WHSEC="whsec_xxx"
 export CAPCLI_SECRET_STRIPE_WHSEC_NEXT="whsec_next_xxx"
 export CAPCLI_SECRET_SLACK_BOT_TOKEN="xoxb_xxx"
@@ -249,9 +262,13 @@ WEBHOOK_ADDR=$(webhook_addr)
 expect_rc 1 E_ENV_MISMATCH "$BIN" status --env prod --format json
 export CAPCLI_PERMIT="$AGT_TOKEN"
 step status_checks
-"$BIN" status --format json | bun -e 'const b=await Bun.stdin.bytes(); if(b.byteLength>16384) process.exit(1); const e=JSON.parse(new TextDecoder().decode(b)); if(!(e.can_invoke_now??e.data?.can_invoke_now)) process.exit(1);'
-test "$("$BIN" status | wc -c)" -le 800
-test "$("$BIN" status --caps | wc -c)" -le 600
+"$BIN" status --format json >"$TMP_OUT"
+test "$(file_bytes "$TMP_OUT")" -le 16384
+test "$(jget "$(cat "$TMP_OUT")" can_invoke_now)" = "true"
+"$BIN" status >"$TMP_OUT"
+test "$(file_bytes "$TMP_OUT")" -le 800
+"$BIN" status --caps >"$TMP_OUT"
+test "$(file_bytes "$TMP_OUT")" -le 600
 "$BIN" status --drift --format json >/dev/null
 "$BIN" query subsequences --format json >/dev/null
 step limit_validation
@@ -302,7 +319,7 @@ assert_field "$DEDUP_JSON" deduplicated true
 step ledger_dlq_wait_dead_lettered
 expect_rc 1 E_CONTRACT_VIOLATION "$BIN" emit ledger:ord_dlq.commit '{"order_id":"ord_dlq","settled_cents":100}' --wait --format json
 assert_field "$(cat "$TMP_OUT")" wait_status dead_lettered
-grep -q 'ledger_not_reserved' "$TMP_OUT"
+assert_json_contains "$TMP_OUT" reason ledger_not_reserved
 DLQ_SIG=$(jget "$("$BIN" inspect dlq --format json)" items.0.id)
 export CAPCLI_PERMIT="$ROOT_TOKEN"
 step dlq_replay
@@ -319,7 +336,7 @@ GATE_DEADLINE=$(($(date +%s) + 30))
 GATE_ID=""
 while [ -z "$GATE_ID" ]; do
   ORDER_JSON=$("$BIN" inspect escrow_order:ord_900 --format json)
-  GATE_ID=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=(d.items??d.data?.items??d.entities??[])[0]; const gate=r?JSON.parse(r.json_state).approval_gate:null; console.log(gate?.gate_id??"");' "$ORDER_JSON")
+  GATE_ID=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; const gate=r?JSON.parse(r.json_state).approval_gate:null; console.log(gate?.gate_id??"");' "$ORDER_JSON")
   if [ -z "$GATE_ID" ]; then
     if [ "$(date +%s)" -ge "$GATE_DEADLINE" ]; then
       printf '%s\n' "approval_gate never appeared for ord_900" >&2
@@ -328,7 +345,7 @@ while [ -z "$GATE_ID" ]; do
     sleep 0.2
   fi
 done
-EPOCH_PRE=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=(d.items??d.data?.items??d.entities)[0]; console.log(r.state_epoch);' "$ORDER_JSON")
+EPOCH_PRE=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; console.log(r.state_epoch);' "$ORDER_JSON")
 step approve_wait_settled
 set +e
 APPROVE_JSON=$(CAPCLI_PERMIT="$ROOT_TOKEN" "$BIN" permit approve "$GATE_ID" --note "verified wire" --scope-key tenant_acme --wait --format json)
@@ -347,7 +364,7 @@ POLICY_AGENT_TOKEN=$(jget "$POLICY_AGENT_JSON" token)
 STEWARD_JSON=$("$BIN" permit grant --principal human --scope-key tenant_acme --turn-budget 50 --rights "approve:escrow.policy,view:risk_policy_current" --format json)
 STEWARD_TOKEN=$(jget "$STEWARD_JSON" token)
 expect_rc 1 E_PERMISSION_DENIED env CAPCLI_PERMIT="$POLICY_AGENT_TOKEN" "$BIN" emit risk_policy.configure '{"high_value_cents":50000,"freeze_captures":false}' --format json
-grep -q 'approve:escrow.policy' "$TMP_OUT"
+assert_json_contains "$TMP_OUT" hint approve:escrow.policy
 POLICY_JSON=$(CAPCLI_PERMIT="$STEWARD_TOKEN" "$BIN" emit risk_policy.configure '{"high_value_cents":50000,"freeze_captures":false}' --wait --format json)
 assert_field "$POLICY_JSON" wait_status settled
 POLICY_VIEW=$(CAPCLI_PERMIT="$STEWARD_TOKEN" "$BIN" query risk_policy_current '{"limit":10}' --format json)
@@ -356,7 +373,7 @@ assert_field "$POLICY_VIEW" items.0.freeze_captures 0
 POLICY_RESET_JSON=$(CAPCLI_PERMIT="$STEWARD_TOKEN" "$BIN" emit risk_policy.reset '{}' --wait --format json)
 assert_field "$POLICY_RESET_JSON" wait_status settled
 POLICY_VIEW=$(CAPCLI_PERMIT="$STEWARD_TOKEN" "$BIN" query risk_policy_current '{"limit":10}' --format json)
-bun -e 'const d=JSON.parse(process.argv[1]); const items=d.items??d.data?.items??[]; if(items.length!==0){console.error("risk_policy_current not empty after reset: "+process.argv[1]); process.exit(1);}' "$POLICY_VIEW"
+bun -e 'const d=JSON.parse(process.argv[1]); const items=d.items; if(items.length!==0){console.error("risk_policy_current not empty after reset: "+process.argv[1]); process.exit(1);}' "$POLICY_VIEW"
 step fraud_direct_message
 export CAPCLI_PERMIT="$AGT_TOKEN"
 FRAUD_CHECKOUT_JSON=$("$BIN" emit escrow_order:ord_fraud_900.checkout_submitted '{"order_id":"ord_fraud_900","buyer_account_id":"acct_1","buyer_email":"alice@acme.io","buyer_tax_ref":"TX-901","gross_cents":25000,"merchants":[{"merchant_id":"m_1","bps":10000}],"invoice_pdf_blob":null}' --dedup-key ck_fraud_900 --corr corr_fraud_900 --wait --format json)
@@ -366,10 +383,10 @@ FRAUD_JSON=$(CAPCLI_PERMIT="$ROOT_TOKEN" "$BIN" emit escrow_order:ord_fraud_900.
 assert_field "$FRAUD_JSON" wait_status settled
 poll_order_status ord_fraud_900 disputed
 LEDGER_JSON=$("$BIN" inspect ledger:ord_fraud_900 --format json)
-LEDGER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=(d.items??d.data?.items??d.entities??[])[0]; console.log(r?JSON.parse(r.json_state).status:"");' "$LEDGER_JSON")
+LEDGER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; console.log(r?JSON.parse(r.json_state).status:"");' "$LEDGER_JSON")
 test "$LEDGER_STATUS" = "refunded"
 expect_rc 1 E_CONTRACT_VIOLATION env CAPCLI_PERMIT="$ROOT_TOKEN" "$BIN" emit topic.fraud_flagged '{"order_id":"ord_fraud_900","reason":"chargeback"}' --format json
-grep -qi 'internal' "$TMP_OUT"
+bun -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); if(!String(e.hint??"").toLowerCase().includes("internal")) process.exit(1);' "$TMP_OUT"
 step query_sync_poll
 "$BIN" query escrow_queue '{"limit":10}' --format json >/dev/null
 SYNC_OK=0
@@ -379,7 +396,7 @@ while [ "$SYNC_TRY" -lt 5 ]; do
   SYNC_TRY=$((SYNC_TRY + 1))
   if COMPACT_VIEW=$("$BIN" query buyer_risk_profile '{"account_id":"*"}' --fields blocked,tier --budget 60 2>"$TMP_ERR"); then
     SYNC_TOKEN=$(bun -e 'console.log(process.argv[1].split("\n")[0].slice(1))' "$COMPACT_VIEW")
-    if POLL_OUT=$("$BIN" query buyer_risk_profile '{"account_id":"*"}' --since "$SYNC_TOKEN" --fields blocked,tier --budget 60 2>"$TMP_ERR") && printf '%s\n' "$POLL_OUT" | grep -q '^='; then
+    if POLL_OUT=$("$BIN" query buyer_risk_profile '{"account_id":"*"}' --since "$SYNC_TOKEN" --fields blocked,tier --budget 60 2>"$TMP_ERR") && case "$POLL_OUT" in "="*) true ;; *) false ;; esac; then
       SYNC_OK=1
       break
     fi
@@ -389,7 +406,9 @@ done
 test "$SYNC_OK" -eq 1
 expect_rc 4 E_HIDDEN_TARGET "$BIN" emit escrow_order:ord_999.checkout_submitted '{"order_id":"ord_999","buyer_account_id":"acct_9","buyer_email":"nine@acme.io","buyer_tax_ref":"TX-909","gross_cents":5000,"merchants":[{"merchant_id":"m_1","bps":10000}],"invoice_pdf_blob":null}' --if-state "$SYNC_TOKEN" --format json
 expect_rc 4 E_SCOPE_DENIED "$BIN" query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_other --format json
-printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"view":"buyer_risk_profile","params":{"account_id":"*"},"_sync":{"since":"%s","fields":["blocked","tier"],"budget":60}}}}\n' "$SYNC_TOKEN" | "$BIN" mcp | bun -e 'const line=(await Bun.stdin.text()).trim().split("\n").pop(); const r=JSON.parse(line); if(r.error||String(r.result?._meta?.outcome??"").toLowerCase()!=="ok") process.exit(1);'
+printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"view":"buyer_risk_profile","params":{"account_id":"*"},"_sync":{"since":"%s","fields":["blocked","tier"],"budget":60}}}}\n' "$SYNC_TOKEN" >"$WORK/.mcp.in"
+"$BIN" mcp <"$WORK/.mcp.in" >"$TMP_OUT"
+bun -e 'const line=require("node:fs").readFileSync(process.argv[1],"utf8").trim().split("\n").pop(); const r=JSON.parse(line); if(r.error||String(r.result?._meta?.outcome??"").toLowerCase()!=="ok") process.exit(1);' "$TMP_OUT"
 step thrash_cooldown
 expect_rc 1 E_BANNED_FLAG "$BIN" emit escrow_order:ord_900.steward_approved '{"gate_id":"x","decision":"approve"}' --force --format json
 export CAPCLI_PERMIT="$ROOT_TOKEN"
@@ -411,13 +430,13 @@ step backup_restore
 export CAPCLI_PERMIT="$ROOT_TOKEN"
 "$BIN" data blob get "$BLOB_SHA" --out "$WORK/restored.pdf" >/dev/null
 cmp -s "$WORK/invoice_900.pdf" "$WORK/restored.pdf"
-"$BIN" data backup "$WORK/backups" >/dev/null
+BACKUP_JSON=$("$BIN" data backup "$WORK/backups" --format json)
+SNAP_ID=$(jget "$BACKUP_JSON" snapshot_id)
+BACKUP_PATH=$(jget "$BACKUP_JSON" file_path)
 "$BIN" down >/dev/null
 wait_down
-BACKUP_FILE=$(bun -e 'const fs=require("node:fs"); const files=fs.readdirSync(process.argv[1]).filter(f=>f.endsWith(".db")).sort(); if(!files[0]) process.exit(1); console.log(files[0]);' "$WORK/backups")
-cp "$WORK/backups/$BACKUP_FILE" "$STATE_DIR/private/snapshots/$BACKUP_FILE"
-SNAP_ID=${BACKUP_FILE%.db}
-"$BIN" data restore "$SNAP_ID" >/dev/null
+cp "$BACKUP_PATH" "$STATE_DIR/private/snapshots/$SNAP_ID.db"
+"$BIN" data restore "$SNAP_ID" --confirm >/dev/null
 step daemon_reup_revoke
 "$BIN" up --env sim --webhook-addr 127.0.0.1:0 >"$DAEMON2_LOG" 2>&1 &
 DAEMON_PID=$!

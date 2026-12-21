@@ -73,30 +73,34 @@ export const isScopeGuard = (e: Expr, alias: string | null, single: boolean): bo
   );
 };
 
-const pickNullParamSide = (
-  l: Expr,
-  r: Expr,
-): { readonly nullSide: Extract<Expr, { readonly k: "is_null" }>; readonly other: Expr } | null => {
-  if (l.k === "is_null" && !l.negated && l.expr.k === "param") return { nullSide: l, other: r };
-  if (r.k === "is_null" && !r.negated && r.expr.k === "param") return { nullSide: r, other: l };
-  return null;
+const isParamSide = (e: Expr, paramName: string): boolean => e.k === "param" && e.name === paramName;
+const isColSide = (e: Expr): boolean => e.k === "col" || (e.k === "call" && e.name === "json_extract");
+
+const optOtherMatches = (other: Expr, paramName: string): boolean => {
+  const u = unwrap(other);
+  if (u.k !== "bin") return false;
+  if (u.op === "or") return optOtherMatches(u.left, paramName) || optOtherMatches(u.right, paramName);
+  if (["and", "||", "like", "not_like"].includes(u.op)) return false;
+  const lu = unwrap(u.left);
+  const ru = unwrap(u.right);
+  return (isParamSide(lu, paramName) || isParamSide(ru, paramName)) && (isColSide(lu) || isColSide(ru));
 };
 
-const optOtherMatches = (other: Extract<Expr, { readonly k: "bin" }>, paramName: string): boolean => {
-  const lu = unwrap(other.left);
-  const ru = unwrap(other.right);
-  const paramSide = (lu.k === "param" && lu.name === paramName) || (ru.k === "param" && ru.name === paramName);
-  return paramSide && (lu.k === "col" || ru.k === "col");
+const orLeaves = (e: Expr): readonly Expr[] => {
+  const u = unwrap(e);
+  return u.k === "bin" && u.op === "or" ? [...orLeaves(u.left), ...orLeaves(u.right)] : [u];
 };
 
 export const isOptNullParam = (e: Expr): string | null => {
   const u = unwrap(e);
   if (u.k !== "bin" || u.op !== "or") return null;
-  const picked = pickNullParamSide(unwrap(u.left), unwrap(u.right));
-  if (picked === null || picked.other.k !== "bin" || ["and", "or", "||", "like", "not_like"].includes(picked.other.op)) return null;
-  const paramName = picked.nullSide.expr.k === "param" ? picked.nullSide.expr.name : null;
-  if (paramName === null) return null;
-  return optOtherMatches(picked.other, paramName) ? paramName : null;
+  const leaves = orLeaves(u);
+  const nullLeaf = leaves.find((leaf) => leaf.k === "is_null" && !leaf.negated && unwrap(leaf.expr).k === "param");
+  if (nullLeaf === undefined || nullLeaf.k !== "is_null") return null;
+  const paramExpr = unwrap(nullLeaf.expr);
+  if (paramExpr.k !== "param") return null;
+  const others = leaves.filter((leaf) => leaf !== nullLeaf);
+  return others.some((leaf) => optOtherMatches(leaf, paramExpr.name)) ? paramExpr.name : null;
 };
 
 export const schemaNodeAt = (root: SchemaNode, path: string): SchemaNode | null => {

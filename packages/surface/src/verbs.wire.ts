@@ -7,6 +7,7 @@ import {
   pickOneOf,
 } from "@capcli/protocol";
 import { runEmitVerb } from "./actions.wire";
+import { suggestionSuffixCore } from "./args.core";
 import { runDataVerb } from "./data.wire";
 import { runPermitVerb } from "./permit.wire";
 import { runApplyVerb } from "./surface-apply.wire";
@@ -34,12 +35,20 @@ function localVerbRoutes(
     apply: () => runApplyVerb(store, ctx, opts, target),
     permit: () => {
       const sub = pickOneOf(PERMIT_SUBCOMMANDS, target);
-      if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown permit subcommand ${target}`);
+      if (sub === undefined)
+        throw createCapcliError(
+          "E_CONTRACT_VIOLATION",
+          `unknown permit subcommand ${JSON.stringify(target)}${suggestionSuffixCore(target, PERMIT_SUBCOMMANDS)}; valid subcommands: ${PERMIT_SUBCOMMANDS.join(", ")}`,
+        );
       return runPermitVerb(store, ctx, sub, arg2, opts);
     },
     data: () => {
       const sub = pickOneOf(DATA_SUBCOMMANDS, target);
-      if (sub === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown data subcommand ${target}`);
+      if (sub === undefined)
+        throw createCapcliError(
+          "E_CONTRACT_VIOLATION",
+          `unknown data subcommand ${JSON.stringify(target)}${suggestionSuffixCore(target, DATA_SUBCOMMANDS)}; valid subcommands: ${DATA_SUBCOMMANDS.join(", ")}`,
+        );
       return runDataVerb(store, ctx, sub, arg2, opts);
     },
   };
@@ -62,5 +71,13 @@ export function dispatchControlVerb(
   ) {
     throw createCapcliError("E_CONTRACT_VIOLATION", `${routeVerb} is not a control verb`);
   }
+  const maxByVerb: Readonly<Record<string, number>> = { status: 0, permit: 2, data: 2, emit: 2 };
+  const maxPositional = maxByVerb[routeVerb] ?? 1;
+  if (parsed.positional.length > maxPositional)
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `unexpected positional argument ${JSON.stringify(parsed.positional[maxPositional])} for ${routeVerb}`,
+      "caller",
+    );
   return localVerbRoutes(store, ctx, parsed.options, parsed.positional, remoteArchive)[routeVerb]();
 }

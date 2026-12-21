@@ -11,27 +11,46 @@ import {
   dispatchControlVerb,
   handleDaemonControlVerb,
   invokeCapcliTransportWithFiles,
+  normalizeBindAddrCore,
+  normalizeRpcAddrCore,
   openSyncCacheDb,
+  pickJsonField,
   registerShutdownHook,
   resolveDaemonBindSocket,
   resolveWorkspaceMirror,
   runUpDaemon,
 } from "@capcli/surface";
+import { encodeUtf8 } from "@dyffr/contracts";
 import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
 import { runInitVerb } from "./init.wire";
+import { writeConfinedClientFileAdapter } from "./rpc-client.adapter";
 import { invokeRpcControlVerb } from "./rpc-client.wire";
-import { stringWidthAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+import { stringWidthAdapter, writeAtomicBytesAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+
+function readyLine(
+  ready: VerbResult,
+  readyData: VerbResult["data"],
+  opts: VerbCommandOptions,
+  format: OutputFormat | undefined,
+  isTty: boolean,
+): string {
+  if (opts.out !== undefined) return format === "json" ? JSON.stringify({ out: opts.out }) : `out=${JSON.stringify(opts.out)}`;
+  if (format === "json") return JSON.stringify(readyData);
+  return formatControlResultCore({ ...ready, data: readyData }, isTty && opts.noColor !== true, stringWidthAdapter);
+}
 
 export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions, format?: OutputFormat): Promise<VerbResult> {
-  const store = openEngineStore(ctx.storePath);
+  const webhookAddr = normalizeBindAddrCore("--webhook-addr", opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR);
+  const rpcAddr = opts.rpcAddr !== undefined ? normalizeRpcAddrCore(opts.rpcAddr, "up") : undefined;
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+  const store = openEngineStore(ctx.storePath);
   let syncDbHandle: SyncDbHandle | undefined;
   let storeOwned = true;
   try {
     syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     const handle = syncDbHandle;
     const env = assertEnvMatch(store, opts.env);
-    const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, opts.rpcAddr);
+    const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, rpcAddr);
     const renderText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
     const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
     const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
@@ -43,8 +62,8 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
         workspaceDir: ctx.workspaceDir,
         stateDir: ctx.stateDir,
         mirrorUri,
-        webhookAddr: opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
-        rpcAddr: opts.rpcAddr,
+        webhookAddr,
+        rpcAddr,
         recovery: opts.recovery,
       },
       (input, archive, activeStore) =>
@@ -63,13 +82,10 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
       data: { rpc: d.rpcEndpoint, webhook: d.webhookAddr },
       nextCommand: "capcli status",
     };
-    if (!opts.quiet) {
-      writeStdoutFrameAdapter(
-        format === "json"
-          ? JSON.stringify(ready.data)
-          : formatControlResultCore(ready, ctx.isTty && opts.noColor !== true, stringWidthAdapter),
-      );
-    }
+    const readyData = opts.pick !== undefined ? { picked: pickJsonField(ready.data, opts.pick) } : ready.data;
+    if (opts.out !== undefined)
+      writeConfinedClientFileAdapter(opts.out, encodeUtf8(JSON.stringify(readyData)), ctx.workspaceDir, writeAtomicBytesAdapter);
+    if (!opts.quiet) writeStdoutFrameAdapter(readyLine(ready, readyData, opts, format, ctx.isTty));
     try {
       await d.waitUntilStopped();
     } finally {

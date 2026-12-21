@@ -1,4 +1,5 @@
 import type { TransportCapabilities } from "@dyffr/contracts";
+import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore, suggestionSuffixCore } from "./args.core";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { mapTransportFailureCore } from "./error-map.core";
 import {
@@ -12,6 +13,7 @@ import {
   readWorktreeBlobSafeAdapter,
   writeTextFileAdapter,
 } from "./fs.adapter";
+import { acceptedFlagsForVerbCore, buildCliHelpTextCore } from "./help.core";
 import { pickJsonFieldCore } from "./jcs-payload.core";
 import { buildWireTransportEnvelopeCore, decodeTransportResultCore } from "./rpc-codec.core";
 import { renderSkillMdCore } from "./skill.core";
@@ -149,4 +151,28 @@ export function readWorktreeBlobSafe(
 
 export function writeTextFile(...args: Parameters<typeof writeTextFileAdapter>): ReturnType<typeof writeTextFileAdapter> {
   return writeTextFileAdapter(...args);
+}
+
+export function buildCliHelpText(...args: Parameters<typeof buildCliHelpTextCore>): ReturnType<typeof buildCliHelpTextCore> {
+  return buildCliHelpTextCore(...args);
+}
+
+export function acceptedFlagsForVerb(...args: Parameters<typeof acceptedFlagsForVerbCore>): ReturnType<typeof acceptedFlagsForVerbCore> {
+  return acceptedFlagsForVerbCore(...args);
+}
+
+export function suggestionSuffix(...args: Parameters<typeof suggestionSuffixCore>): ReturnType<typeof suggestionSuffixCore> {
+  return suggestionSuffixCore(...args);
+}
+
+export function normalizeRpcAddr(...args: Parameters<typeof normalizeRpcAddrCore>): ReturnType<typeof normalizeRpcAddrCore> {
+  return normalizeRpcAddrCore(...args);
+}
+
+export function normalizeBindAddr(...args: Parameters<typeof normalizeBindAddrCore>): ReturnType<typeof normalizeBindAddrCore> {
+  return normalizeBindAddrCore(...args);
+}
+
+export function assertMirrorUri(...args: Parameters<typeof assertMirrorUriCore>): ReturnType<typeof assertMirrorUriCore> {
+  return assertMirrorUriCore(...args);
 }

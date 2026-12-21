@@ -1,17 +1,18 @@
-import type { Effect } from "@capcli/protocol";
+import type { Effect, Int } from "@capcli/protocol";
+import { int } from "@capcli/sdk";
 import { computePlatformSplits } from "../../../lib/escrow_math";
 
 export interface SplitEntry {
   merchant_id: string;
-  share_cents: number;
-  fee_bps: number;
-  settled_at?: number | undefined;
+  share_cents: Int;
+  fee_bps: Int;
+  settled_at?: Int | undefined;
 }
 
 export interface EscrowDetails {
   psp_intent_id: string;
   currency: "USD";
-  gross_cents: number;
+  gross_cents: Int;
   splits: readonly SplitEntry[];
   receipt_blob: string | null;
 }
@@ -21,7 +22,7 @@ export interface EscrowOrderState {
   buyer: { account_id: string; email: string; tax_ref: string };
   escrow: EscrowDetails | null;
   approval_gate: { gate_id: string; reason: "high_value" | "risk_flag" } | null;
-  meta: { last_corr_id: string; turn_seq: number };
+  meta: { last_corr_id: string; turn_seq: Int };
 }
 
 export function upcastV1State(old: {
@@ -34,17 +35,17 @@ export function upcastV1State(old: {
     buyer: { account_id: old.buyer_id, email: old.buyer_email, tax_ref: "LEGACY" },
     escrow: null,
     approval_gate: null,
-    meta: { last_corr_id: "migrated_v1", turn_seq: 0 },
+    meta: { last_corr_id: "migrated_v1", turn_seq: int(0) },
   };
 }
 
-export function upcastV1Checkout(old: { order_id: string; buyer_id: string; gross_cents: number }): {
+export function upcastV1Checkout(old: { order_id: string; buyer_id: string; gross_cents: Int }): {
   order_id: string;
   buyer_account_id: string;
   buyer_email: string;
   buyer_tax_ref: string;
-  gross_cents: number;
-  merchants: { merchant_id: string; bps: number }[];
+  gross_cents: Int;
+  merchants: { merchant_id: string; bps: Int }[];
   invoice_pdf_blob: null;
 } {
   return {
@@ -53,7 +54,7 @@ export function upcastV1Checkout(old: { order_id: string; buyer_id: string; gros
     buyer_email: "legacy@invalid",
     buyer_tax_ref: "LEGACY",
     gross_cents: old.gross_cents,
-    merchants: [{ merchant_id: "default", bps: 10_000 }],
+    merchants: [{ merchant_id: "default", bps: int(10_000) }],
     invoice_pdf_blob: null,
   };
 }
@@ -63,8 +64,8 @@ export function buildInitialEscrowState(
     buyer_account_id: string;
     buyer_email: string;
     buyer_tax_ref: string;
-    gross_cents: number;
-    merchants: readonly { merchant_id: string; bps: number }[];
+    gross_cents: Int;
+    merchants: readonly { merchant_id: string; bps: Int }[];
     invoice_pdf_blob: string | null;
   },
   corrId: string,
@@ -80,21 +81,21 @@ export function buildInitialEscrowState(
       receipt_blob: p.invoice_pdf_blob,
     },
     approval_gate: null,
-    meta: { last_corr_id: corrId, turn_seq: 1 },
+    meta: { last_corr_id: corrId, turn_seq: int(1) },
   };
 }
 
-export function withCapturedSplits(state: EscrowOrderState, escrow: EscrowDetails, settledAt: number): EscrowOrderState {
+export function withCapturedSplits(state: EscrowOrderState, escrow: EscrowDetails, settledAt: Int): EscrowOrderState {
   return {
     ...state,
     status: "captured",
     escrow: { ...escrow, splits: escrow.splits.map((sp) => ({ ...sp, settled_at: settledAt })) },
-    meta: { ...state.meta, turn_seq: state.meta.turn_seq + 1 },
+    meta: nextTurnMeta(state),
   };
 }
 
-export function nextTurnMeta(state: EscrowOrderState): { last_corr_id: string; turn_seq: number } {
-  return { ...state.meta, turn_seq: state.meta.turn_seq + 1 };
+export function nextTurnMeta(state: EscrowOrderState): { last_corr_id: string; turn_seq: Int } {
+  return { ...state.meta, turn_seq: int(state.meta.turn_seq + 1) };
 }
 
 export function failedEscrowState(state: EscrowOrderState): EscrowOrderState {
@@ -115,7 +116,7 @@ export interface TerminalEffectCtx {
 
 export type CaptureCommitCtx = TerminalEffectCtx & {
   readonly ts: number;
-  send(target: "ledger.commit", payload: { order_id: string; settled_cents: number }): Effect;
+  send(target: "ledger.commit", payload: { order_id: string; settled_cents: Int }): Effect;
 };
 
 export type FraudEffectCtx = TerminalEffectCtx & {
@@ -169,7 +170,7 @@ export function captureCommitEffects(
   return [
     ctx.cancelSelfCorr(state.meta.last_corr_id),
     ctx.cancelSelfCorr(),
-    ctx.mutate(withCapturedSplits(state, escrow, ctx.ts)),
+    ctx.mutate(withCapturedSplits(state, escrow, int(ctx.ts))),
     ctx.send("ledger.commit", { order_id: ctx.partitionKey, settled_cents: escrow.gross_cents }),
     ctx.send("topic.escrow_event", { account_id: state.buyer.account_id, kind }),
   ];

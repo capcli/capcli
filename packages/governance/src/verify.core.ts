@@ -16,6 +16,8 @@ import {
   hasOwn,
 } from "@capcli/protocol";
 import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-checks.core";
+import { checkFixturesCore, checkPartitionAndIndexesCore } from "./graph-fixtures.core";
+import { checkInternalSendersCore, checkPrefetchParamsCore, checkRightsVsSendsCore } from "./graph-verify.core";
 
 const effectTarget = (eff: Effect): string | undefined => {
   if (eff.kind === "Send") return eff.target;
@@ -156,7 +158,16 @@ export function assertFixtureExpectEffectsCore(
   });
 }
 
-export const checkRegistryGraphDiagsCore = (staged: StagedBundleArtifact, sliceCell?: string): readonly Diagnostic[] => [
+export const checkRegistryGraphDiagsCore = (
+  staged: StagedBundleArtifact,
+  sliceCell?: string,
+  inferredRights: Readonly<Record<string, readonly string[]>> = {},
+): readonly Diagnostic[] => [
   ...checkRefReachabilityCore(staged.registry, sliceCell !== undefined),
   ...detectNearDuplicateCellsCore(staged.registry),
+  ...checkInternalSendersCore(staged.registry),
+  ...checkPrefetchParamsCore(staged.registry),
+  ...checkRightsVsSendsCore(staged.registry, inferredRights),
+  ...checkFixturesCore(staged.registry),
+  ...checkPartitionAndIndexesCore(staged.registry),
 ];

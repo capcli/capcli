@@ -1,5 +1,6 @@
 import type { IoReply } from "./resource.types.js";
 import type { SchemaNode } from "./schema.types.js";
+import type { RegistryViewColumn, RegistryViewParam } from "./system.types.js";
 import type { DiagnosticCode, JcsObject, JcsValue, SignalPrecondition, SignalPriority, Taint } from "./wire.types.js";
 
 export interface EngineStoreHandle {
@@ -40,6 +41,8 @@ export interface ViewDefinition {
   readonly keyCell?: string | undefined;
   readonly priorityCol?: string | undefined;
   readonly optionalParams: readonly string[];
+  readonly params?: readonly RegistryViewParam[] | undefined;
+  readonly columns?: readonly RegistryViewColumn[] | undefined;
   readonly fenceCols: readonly string[];
   readonly volatileCols: readonly string[];
 }

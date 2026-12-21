@@ -1,0 +1,58 @@
+import { type RegistryJson, createCapcliError } from "@capcli/protocol";
+import { assertRightGrammarCore } from "./args.core";
+
+const DEFAULT_VIEW_RIGHTS: readonly string[] = [
+  "view:inbox",
+  "view:dlq",
+  "view:quarantined",
+  "view:ambiguous",
+  "view:pending_applies",
+  "view:cell_state",
+  "view:turns",
+  "view:subsequences",
+  "view:drift",
+];
+
+function knownRights(registry: RegistryJson | null): ReadonlySet<string> | null {
+  if (registry === null) return null;
+  const known = new Set<string>(["*", "verify", "apply", "blob:put", "emit:*", "io:*", "view:*", "approve:*", ...DEFAULT_VIEW_RIGHTS]);
+  for (const [cellId, cell] of Object.entries(registry.cells)) {
+    known.add(`view:${cellId}`);
+    known.add(`emit:${cellId}.*`);
+    for (const right of cell.required_rights) known.add(right);
+    for (const [msg, spec] of Object.entries(cell.messages)) {
+      known.add(`emit:${cellId}.${msg}`);
+      if (spec.require_right !== undefined) known.add(spec.require_right);
+    }
+  }
+  for (const viewId of Object.keys(registry.views)) known.add(`view:${viewId}`);
+  for (const [resourceId, resource] of Object.entries(registry.resources)) {
+    known.add(`view:resource:${resourceId}`);
+    for (const op of Object.keys(resource.operations)) known.add(`io:${resourceId}.${op}`);
+  }
+  return known;
+}
+
+export function assertGrantableRightsCore(
+  registry: RegistryJson | null,
+  authRights: readonly string[],
+  rights: readonly string[],
+  authorize: (granted: readonly string[], required: string) => boolean,
+): void {
+  if (rights.length === 0)
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      "missing --rights for permit grant (defaults: --principal agent, --taint grantor taint, --scope-key grantor scope, --turn-budget 100); usage: capcli permit grant --rights <a,b>",
+      "caller",
+      undefined,
+      undefined,
+      "capcli permit grant --rights <a,b>",
+    );
+  const known = knownRights(registry);
+  for (const right of rights) {
+    assertRightGrammarCore(right);
+    if (known !== null && !known.has(right))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `unknown right ${JSON.stringify(right)}; not present in active registry`, "caller");
+    if (!authorize(authRights, right)) throw createCapcliError("E_PERMISSION_DENIED", `cannot delegate unheld right ${right}`, "caller");
+  }
+}

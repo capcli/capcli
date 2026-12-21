@@ -61,7 +61,8 @@ function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opt
       writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(relPath), decodeBase64(b64));
     }
   }
-  if (opts.out !== undefined && opts.out.length > 0) {
+  const outIsClientFile = opts.out !== undefined && (picked.clientFiles?.[opts.out] !== undefined || picked.data["out"] === opts.out);
+  if (opts.out !== undefined && opts.out.length > 0 && !outIsClientFile) {
     const outJson =
       picked.syncFrame?.json ??
       (picked.entities !== undefined ? JSON.stringify({ ...picked.data, items: picked.entities }) : JSON.stringify(picked.data));

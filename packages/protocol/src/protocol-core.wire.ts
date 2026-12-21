@@ -7,12 +7,15 @@ import type { CapcliDomainError } from "./diagnostics.types.js";
 import { createCapcliErrorCore, createDiagnosticCore, createNoActiveBundleErrorCore } from "./errors.core.js";
 import { findDiagnosticCodeCore, getDiagnosticExitCodeCore, isDiagnosticCodeCore } from "./errors.core.js";
 import { assertStrictJcsCore, canonicalizeJcsCore, deriveTurnUuid, isJcsObjectCore } from "./jcs.core.js";
-import { isValidJcsValueCore, parseJcsCore } from "./jcs.core.js";
+import { isValidJcsValueCore, parseJcsCore, parseJcsTrustedCore } from "./jcs.core.js";
 import { assertBundleSha64Core, assertEntityIdCore, assertFieldPathCore, assertSafeRelativePathCore } from "./primitives.core.js";
 import { assertSha256HexCore, assertSnapshotIdCore, cmpLexCore, extractErrCodeCore, hasCtrlCharCore } from "./primitives.core.js";
 import { hasOwnCore, isEndpointRefCore, isPlainObjectCore, isVaultRefCore, pickOneOfCore } from "./primitives.core.js";
 import type { CapcliVerb, CliCommandSpec, CliFlagSpec } from "./protocol.types.js";
 import type { EndpointRef, VaultRef } from "./resource.types.js";
+import type { IoResSchemaResolver } from "./schema-validate.core.js";
+import { validateSchemaNodeCore } from "./schema-validate.core.js";
+import type { SchemaNode } from "./schema.types.js";
 import { stripUndefinedCore } from "./validators.core.js";
 import type { Culprit, Diagnostic, DiagnosticCode, ExitCode, JcsObject, JcsValue, SourceSpan } from "./wire.types.js";
 
@@ -214,4 +217,12 @@ export function isValidJcsValue(value: JcsValue | object | bigint | symbol, seen
 
 export function parseJcs(raw: string): JcsValue {
   return parseJcsCore(raw);
+}
+
+export function parseJcsTrusted(raw: string): JcsValue {
+  return parseJcsTrustedCore(raw);
+}
+
+export function validateSchemaNode(node: SchemaNode, value: JcsValue, resolveIoRes?: IoResSchemaResolver): readonly string[] {
+  return validateSchemaNodeCore(node, value, resolveIoRes);
 }

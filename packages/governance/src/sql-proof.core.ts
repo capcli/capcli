@@ -1,7 +1,16 @@
-import { type RegistryViewColumn, type RegistryViewEntry, type SchemaNode, assertEntityId, cmpLex, hasOwn } from "@capcli/protocol";
+import {
+  type RegistryViewColumn,
+  type RegistryViewEntry,
+  type RegistryViewParam,
+  type SchemaNode,
+  assertEntityId,
+  cmpLex,
+  hasOwn,
+} from "@capcli/protocol";
 import type { ColType, Expr, ParseStep, Proj, ProvenSelect, SelectAst, Tok } from "./sql-ast.types";
 import { type CheckEnv, checkExprType } from "./sql-check.core";
 import { sqlFail, tokenizeSql } from "./sql-lex.core";
+import { assertJsonExtractPathsCore, assertProjectionsCore, collectViewParamsCore } from "./sql-params.core";
 import { parseSelectAst } from "./sql-parse.core";
 import { assertOuterCursor, buildSourceEnv } from "./sql-proof-cursor.core";
 import { colTypeOfSchema, conjuncts, inferFieldClass, isOptNullParam, isScopeGuard, schemaNodeAt, unwrap } from "./sql-proof-expr.core";
@@ -92,6 +101,7 @@ function proveSelectAt(
   startPos: number,
   isOuter: boolean,
   stateSchemas: Readonly<Record<string, SchemaNode>>,
+  directives: Readonly<Record<string, string>> = {},
 ): ParseStep<ProvenSelect> {
   const parsed = parseSelectAst(viewId, toks, startPos, (pos) => proveSelectAt(viewId, toks, pos, false, stateSchemas));
   const ast = parsed.value;
@@ -102,20 +112,24 @@ function proveSelectAt(
   const whereConj = ast.where === null ? [] : conjuncts(ast.where);
   assertScopeGuards(viewId, ast, env, whereConj);
   assertRestTypes(ast, env, aliasEnv);
-  const cellTypeVal = cellTypeOf(whereConj);
+  const cellTypeVal = cellTypeOf(whereConj) ?? directives["cell"];
   const keyCell = cellTypeVal !== undefined && hasOwn(stateSchemas, cellTypeVal) ? cellTypeVal : undefined;
   const cellSchema = keyCell !== undefined ? stateSchemas[keyCell] : undefined;
+  assertJsonExtractPathsCore(viewId, ast, keyCell, cellSchema);
+  assertProjectionsCore(viewId, ast, isOuter ? directives["key"] : undefined);
   const outerCursor = isOuter
     ? assertOuterCursor(viewId, ast, projEntries, whereConj)
     : { keyCol: projEntries[0]?.proj.alias ?? "", priorityCol: undefined };
   const cols = buildCols(projEntries, outerCursor.keyCol, cellSchema);
+  const optionalParams = optionalParamsOf(whereConj);
   return {
     value: {
       cols,
       keyCol: outerCursor.keyCol,
       keyCell,
       priorityCol: outerCursor.priorityCol,
-      optionalParams: optionalParamsOf(whereConj),
+      optionalParams,
+      params: collectViewParamsCore(ast, optionalParams, env.allCols, cellSchema),
       distinct: ast.distinct,
     },
     pos: parsed.pos,
@@ -137,23 +151,32 @@ interface ResolvedDirectives {
   readonly keyCell: string | undefined;
   readonly priorityCol: string | undefined;
   readonly optionalParams: readonly string[];
+  readonly params: readonly RegistryViewParam[];
 }
 
-const resolveDirectives = (proven: ProvenSelect, directives: Readonly<Record<string, string>>): ResolvedDirectives => {
+const splitDirective = (value: string | undefined): readonly string[] => (value ?? "").split(",").filter((c) => c.length > 0);
+
+const resolveDirectives = (viewId: string, proven: ProvenSelect, directives: Readonly<Record<string, string>>): ResolvedDirectives => {
   const colNames = new Set(proven.cols.map((c) => c.name));
-  const directiveFence = (directives["fence-cols"] ?? "").split(",").filter((c) => colNames.has(c));
+  const assertCol = (directive: string, col: string): string =>
+    colNames.has(col) ? col : sqlFail(viewId, `@${directive} column ${col} is not a view column (${[...colNames].join(",")})`);
+  const directiveFence = splitDirective(directives["fence-cols"]).map((c) => assertCol("fence-cols", c));
   const fenceCols = directiveFence.length > 0 ? directiveFence : proven.cols.filter((c) => c.field_class === "semantic").map((c) => c.name);
-  const keyCol = directives["key"] !== undefined && colNames.has(directives["key"]) ? directives["key"] : proven.keyCol;
-  const priorityCol =
-    directives["priority"] !== undefined && colNames.has(directives["priority"]) ? directives["priority"] : proven.priorityCol;
+  const keyCol = directives["key"] !== undefined ? assertCol("key", directives["key"]) : proven.keyCol;
+  const priorityCol = directives["priority"] !== undefined ? assertCol("priority", directives["priority"]) : proven.priorityCol;
+  const paramNames = new Set(proven.params.map((p) => p.name));
+  const directiveOptional = splitDirective(directives["optional"]).map((p) =>
+    paramNames.has(p) ? p : sqlFail(viewId, `@optional param ${p} is not a view param (${[...paramNames].join(",") || "none"})`),
+  );
+  const optionalParams = [...new Set([...proven.optionalParams, ...directiveOptional])].sort(cmpLex);
+  const optionalSet = new Set(optionalParams);
   return {
     fenceCols,
     keyCol,
     keyCell: directives["cell"] ?? proven.keyCell,
     priorityCol: priorityCol ?? (proven.cols.some((c) => c.name === "priority") ? "priority" : undefined),
-    optionalParams: [...new Set([...proven.optionalParams, ...(directives["optional"] ?? "").split(",").filter((c) => c.length > 0)])].sort(
-      cmpLex,
-    ),
+    optionalParams,
+    params: proven.params.map((p) => ({ ...p, optional: optionalSet.has(p.name) })),
   };
 };
 
@@ -165,15 +188,17 @@ export function parseAndProveViewSqlDetailedCore(
   assertEntityId(viewId, "view id");
   const toks = tokenizeSql(viewId, sqlText);
   if (toks.length === 0) sqlFail(viewId, "empty SQL");
-  const proven = proveSelectAt(viewId, toks, 0, true, stateSchemas);
+  const directives = parseViewDirectives(sqlText);
+  const proven = proveSelectAt(viewId, toks, 0, true, stateSchemas, directives);
   if (proven.pos !== toks.length) sqlFail(viewId, `unexpected trailing token '${toks[proven.pos]?.raw ?? ""}'`);
-  const resolved = resolveDirectives(proven.value, parseViewDirectives(sqlText));
+  const resolved = resolveDirectives(viewId, proven.value, directives);
   return {
     entry: {
       key_col: resolved.keyCol,
       ...(resolved.keyCell !== undefined ? { key_cell: resolved.keyCell } : {}),
       ...(resolved.priorityCol !== undefined ? { priority_col: resolved.priorityCol } : {}),
       optional_params: resolved.optionalParams,
+      params: resolved.params,
       fence_cols: resolved.fenceCols.length > 0 ? resolved.fenceCols : [resolved.keyCol],
       columns: proven.value.cols,
     },

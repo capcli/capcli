@@ -5,7 +5,7 @@ import {
   type JcsValue,
   assertStrictJcs,
   canonicalizeJcs,
-  parseJcs,
+  parseJcsTrusted,
 } from "@capcli/protocol";
 import { type HandlerFnT, buildHandle, executeWorkerTurnCore } from "./cell-runtime.core.js";
 import { sha256HexAdapter } from "./crypto.adapter.js";
@@ -198,6 +198,8 @@ const makeBuilder = (id: string, state: WorkerCellState): WorkerBuilder => {
   });
 };
 
+export const int = (value: number): number => value;
+
 export const cell = (id: string): WorkerBuilder => makeBuilder(id, EMPTY_STATE);
 
 export const resource = (id: string): never => fail(`resource ${id} not available in worker bundle`);
@@ -205,7 +207,7 @@ export const resource = (id: string): never => fail(`resource ${id} not availabl
 export const scenario = (id: string): never => fail(`scenario ${id} not available in worker bundle`);
 
 export function runSerializedTurn(cellModule: BuiltCellModule, mode: "turn" | "upcast", rawInput: string): string {
-  const parsed = parseJcs(rawInput);
+  const parsed = parseJcsTrusted(rawInput);
   const result = mode === "upcast" ? executeWorkerUpcastCore(cellModule, parsed) : executeWorkerTurnCore(cellModule, parsed);
   return canonicalizeJcs(result);
 }

@@ -1,7 +1,8 @@
 export type { BuiltCellModule, CellAwaitIoOptions, CellAwaitSendOptions, CellConcurrency, CellContext } from "./cell.types.js";
 export type { CellFixtureTurn, CellIoOperationShape, CellLimits, CellManifest, CellMessageManifest, CellMode } from "./cell.types.js";
 export type { CellNoTimeoutSpec, CellSendOptions, CellStatus, CellSubscribeManifest, CellTimeoutSpec } from "./cell.types.js";
-export type { CellTurnHandlerArgs, CellViewSlot, EffectLike, ExpectedEffectSpec, PrefetchBindingSpec } from "./cell.types.js";
+export type { CellRight, CellTurnHandlerArgs, CellViewSlot, EffectLike, ExpectedEffectSpec } from "./cell.types.js";
+export type { PrefetchBindingSpec, PrefetchParamBinding } from "./cell.types.js";
 export type { TransitionPair, UpcastStepFn } from "./cell.types.js";
 export { ALL_DYFFR_FLAGS, BANNED_FLAGS, CLI_COMMAND_SPECS, CLI_FLAG_SPECS, DATA_SUBCOMMANDS } from "./commands.types.js";
 export { DYFFR_FLAG_SPECS, LIFECYCLE_VERBS, PERMIT_SUBCOMMANDS, VIEW_SYNC_FLAGS } from "./commands.types.js";
@@ -34,8 +35,20 @@ export { assertSnapshotId, assertStrictJcs, buildHelpText, canonicalizeJcs, cmpL
 export { createCapcliError, createDiagnostic, createNoActiveBundleError, deriveTurnUuidCore } from "./protocol-core.wire.js";
 export { extractErrCode, findCliFlagSpec, findDiagnosticCode, getDiagnosticExitCode, hasCtrlChar, hasOwn } from "./protocol-core.wire.js";
 export { isDiagnosticCode, isEndpointRef, isJcsObject, isOutputFormat, isPlainObject, isValidJcsValue } from "./protocol-core.wire.js";
-export { isVaultRef, optEnum, optNum, optPlainObj, optStr, parseJcs, pickOneOf, reqBool, reqEnum } from "./protocol-core.wire.js";
+export {
+  isVaultRef,
+  optEnum,
+  optNum,
+  optPlainObj,
+  optStr,
+  parseJcs,
+  parseJcsTrusted,
+  pickOneOf,
+  reqBool,
+  reqEnum,
+} from "./protocol-core.wire.js";
 export { reqNonEmptyStr, reqNonNegInt, reqNum, reqPlainObj, reqPosInt, reqStr, reqStrArr } from "./protocol-core.wire.js";
+export { validateSchemaNode } from "./protocol-core.wire.js";
 export { resolveCommandSpec, stripUndefined } from "./protocol-core.wire.js";
 export { STARTER_CONTRACTS_DTS, assertSafeEgressUrlCore, concatBytes, decodePreconditionCore } from "./protocol-net.wire.js";
 export { decodeViewFenceCore, decodeViewFenceWindowCore, encodeBase64PureCore } from "./protocol-net.wire.js";
@@ -54,10 +67,12 @@ export type { IoReply, OpenApiLockSpec, RateLimitSpec, ResourceOpSpec, ResourceS
 export type { WebhookScopeSelector, WebhookSpec, WebhookSpecBase } from "./resource.types.js";
 export type { ScenarioDrainOptions, ScenarioHarness, ScenarioIoFault, ScenarioIoSequenceStep } from "./scenario.types.js";
 export type { ScenarioQueryResult, ScenarioScopeView, ScenarioSpec } from "./scenario.types.js";
-export type { InferSchema, SchemaDef, SchemaLiteral, SchemaMeta, SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
+export type { InferSchema, Int, SchemaDef, SchemaLiteral, SchemaMeta, SchemaNode } from "./schema.types.js";
+export type { SchemaPrimitiveKind } from "./schema.types.js";
 export type { CapcliRootConfig, ChangeClass, EndpointBinding, InstanceConfig, IsolationLevel } from "./system.types.js";
 export type { JournalArchiveMode, OutputFormat, RegistryCellEntry, RegistryFixtureEntry, RegistryJson } from "./system.types.js";
-export type { RegistryRefEdge, RegistryViewColumn, RegistryViewEntry, RiskCard, RuntimeEnv, SimMode } from "./system.types.js";
+export type { RegistryRefEdge, RegistryViewColumn, RegistryViewEntry, RegistryViewParam } from "./system.types.js";
+export type { RiskCard, RuntimeEnv, SimMode } from "./system.types.js";
 export type { SystemBlobConfig, SystemLimits, SystemManifest, TopologyMode, WaitFailure, WaitOutcome, WaitStatus } from "./system.types.js";
 export type { ClockFn, Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, Effect, ExitCode, HashFn, HmacFn } from "./wire.types.js";
 export type { JcsObject, JcsPrimitive, JcsValue, JournalOutcome, LogFn, LookupResult, ParsedSignalTarget } from "./wire.types.js";

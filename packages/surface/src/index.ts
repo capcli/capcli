@@ -138,7 +138,15 @@ export {
   buildWireTransportEnvelopeCore,
   decodeTransportResultCore,
 } from "./core-exports.wire";
-export { renderSkillMdCore } from "./core-exports.wire";
+export {
+  acceptedFlagsForVerbCore,
+  assertMirrorUriCore,
+  buildCliHelpTextCore,
+  normalizeBindAddrCore,
+  normalizeRpcAddrCore,
+  renderSkillMdCore,
+  suggestionSuffixCore,
+} from "./core-exports.wire";
 export type {
   CapsCellEntry,
   CapsCoverage,

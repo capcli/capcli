@@ -25,9 +25,16 @@ export interface CellLimits {
   readonly turn_budget_ceiling?: number | undefined;
 }
 
+export type PrefetchParamBinding =
+  | { readonly source: "payload" | "state"; readonly path: string; readonly fallback?: string | number | boolean | null | undefined }
+  | { readonly source: "const"; readonly value: string | number | boolean | null };
+
 export interface PrefetchBindingSpec {
   readonly view_id: string;
+  readonly params?: Readonly<Record<string, PrefetchParamBinding>> | undefined;
 }
+
+export type CellRight = `emit:${string}` | `io:${string}` | `view:${string}`;
 
 export interface CellMessageManifest {
   readonly schema: SchemaNode;
@@ -76,11 +83,11 @@ export interface CellSendOptions {
   readonly partitionKey?: string | undefined;
 }
 
-export interface CellTimeoutSpec<TSelfTarget extends string = string> {
+export interface CellTimeoutSpec<TSelfTarget extends string = string, TTimeoutPayload = JcsValue | object> {
   readonly timeoutSlot: string;
   readonly timeoutMs: number;
   readonly onTimeout: TSelfTarget;
-  readonly timeoutPayload?: JcsValue | undefined;
+  readonly timeoutPayload?: TTimeoutPayload | undefined;
 }
 
 export interface CellNoTimeoutSpec {
@@ -90,14 +97,21 @@ export interface CellNoTimeoutSpec {
   readonly timeoutPayload?: undefined;
 }
 
-export type CellAwaitIoOptions<TSelfTarget extends string = string> = { readonly replyTo: TSelfTarget } & (
-  | CellTimeoutSpec<TSelfTarget>
-  | CellNoTimeoutSpec
-);
+export type CellAwaitIoOptions<
+  TReplyTarget extends string = string,
+  TTimeoutTarget extends string = TReplyTarget,
+  TTimeoutPayload = JcsValue | object,
+> = {
+  readonly replyTo: TReplyTarget;
+} & (CellTimeoutSpec<TTimeoutTarget, TTimeoutPayload> | CellNoTimeoutSpec);
 
-export type CellAwaitSendOptions<TSelfTarget extends string = string> = Omit<CellSendOptions, "replyTo"> & {
-  readonly replyTo: TSelfTarget;
-} & (CellTimeoutSpec<TSelfTarget> | CellNoTimeoutSpec);
+export type CellAwaitSendOptions<
+  TReplyTarget extends string = string,
+  TTimeoutTarget extends string = TReplyTarget,
+  TTimeoutPayload = JcsValue | object,
+> = Omit<CellSendOptions, "replyTo"> & {
+  readonly replyTo: TReplyTarget;
+} & (CellTimeoutSpec<TTimeoutTarget, TTimeoutPayload> | CellNoTimeoutSpec);
 
 export interface CellIoOperationShape {
   readonly req: JcsValue | object;
@@ -137,18 +151,27 @@ export interface CellContext<
     replyTo: `${TCellId}.${TSelfMsg}`,
   ) => Effect;
   readonly fail: (reason: string) => Effect;
-  readonly awaitIo: <TResource extends keyof TIoMap & string, TOp extends keyof TIoMap[TResource] & string>(
+  readonly awaitIo: <
+    TResource extends keyof TIoMap & string,
+    TOp extends keyof TIoMap[TResource] & string,
+    TTimeoutMsg extends TSelfMsg = TSelfMsg,
+  >(
     resourceId: TResource,
     op: TOp,
     request: TIoMap[TResource][TOp]["req"],
-    opts: CellAwaitIoOptions<`${TCellId}.${TSelfMsg}`>,
+    opts: CellAwaitIoOptions<`${TCellId}.${TSelfMsg}`, `${TCellId}.${TTimeoutMsg}`, TSendMap[`${TCellId}.${TTimeoutMsg}`]>,
   ) => readonly Effect[];
-  readonly awaitSend: <TTarget extends keyof TSendMap & string>(
+  readonly awaitSend: <TTarget extends keyof TSendMap & string, TTimeoutMsg extends TSelfMsg = TSelfMsg>(
     target: TTarget,
     payload: TSendMap[TTarget],
-    opts: CellAwaitSendOptions<`${TCellId}.${TSelfMsg}`>,
+    opts: CellAwaitSendOptions<`${TCellId}.${TSelfMsg}`, `${TCellId}.${TTimeoutMsg}`, TSendMap[`${TCellId}.${TTimeoutMsg}`]>,
   ) => readonly Effect[];
-  readonly awaitTimeout: (slot: string, delayMs: number, onTimeout: `${TCellId}.${TSelfMsg}`, payload: JcsValue) => readonly Effect[];
+  readonly awaitTimeout: <TTimeoutMsg extends TSelfMsg>(
+    slot: string,
+    delayMs: number,
+    onTimeout: `${TCellId}.${TTimeoutMsg}`,
+    payload: TSendMap[`${TCellId}.${TTimeoutMsg}`],
+  ) => readonly Effect[];
 }
 
 export interface ExpectedEffectSpec {
@@ -160,7 +183,7 @@ export interface CellFixtureTurn<
   TState = JcsValue,
   TMessage extends string = string,
   TPayload = JcsValue,
-  TPrefetch extends Readonly<Record<string, { readonly items: readonly JcsObject[] }>> = Readonly<
+  TPrefetch extends Readonly<Record<string, { readonly items: readonly object[] }>> = Readonly<
     Record<string, { readonly items: readonly JcsObject[] }>
   >,
 > {

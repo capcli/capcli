@@ -2,6 +2,10 @@ export interface CellMessages {
   readonly _unaugmented?: true | undefined;
 }
 
+export interface CellStates {
+  readonly _unaugmented?: true | undefined;
+}
+
 export interface TopicMessages {
   readonly _unaugmented?: true | undefined;
 }

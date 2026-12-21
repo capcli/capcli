@@ -1,0 +1,239 @@
+import {
+  CLI_COMMAND_SPECS,
+  CLI_FLAG_SPECS,
+  type CapcliVerb,
+  type CliFlagSpec,
+  DATA_SUBCOMMANDS,
+  PERMIT_SUBCOMMANDS,
+} from "@capcli/protocol";
+import { MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET, universalFlagAllowedCore } from "./args.core";
+
+const SYNC_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after"];
+
+export function acceptedFlagsForVerbCore(verb: CapcliVerb): readonly string[] {
+  const fromRegistry = CLI_FLAG_SPECS.filter((spec) =>
+    spec.verbs === "universal" ? universalFlagAllowedCore(spec.cliFlag, verb) : spec.verbs.includes(verb),
+  ).map((spec) => spec.cliFlag);
+  return [...new Set([...fromRegistry, "--state-dir"])];
+}
+
+const FLAG_NOTES: Readonly<Record<string, string>> = {
+  "--permit": "permit token (default: CAPCLI_PERMIT, then local root.key on a human TTY)",
+  "--scope-key": "narrow scope key (default: permit scope)",
+  "--intent": "audit intent, required for agent emit/apply outside dev, max 120 chars (emit/apply only)",
+  "--corr": "correlation id for the emitted signal (emit only)",
+  "--pick": "print only this JSON field path of the result",
+  "--out": "write result JSON to this workspace-relative file; stdout prints only an out= receipt",
+  "--dry-run": "preview without committing (init/emit/apply/permit/data; subcommand rules below)",
+  "--confirm": "confirm a gated mutation (emit prod io probe, permit revoke, data restore/repair/reconcile-io)",
+  "--env": "one of dev|sim|prod (init default dev; other verbs must match stored env)",
+  "--quiet": "suppress stdout on success in every format, including json; errors still print",
+  "--no-color": "disable ANSI color",
+  "--format":
+    "one of compact|json|human (default compact headless, human on a human TTY); json errors are one JSON object on stdout, stderr empty",
+  "--help": "show help and exit 0; must be the only action flag besides --format",
+  "--state-dir": "state directory (default CAPCLI_STATE_DIR or <workspace>/.capcli)",
+  "--slice": "cell id slice; must name a known cell",
+  "--seed": "seed starter cell/view/scenario (init workspace mode only)",
+  "--mirror": "s3://<bucket>[/<prefix>] mirror uri, or none to disable (validated before any secret check)",
+  "--refresh-surface": "rewrite sdk/contracts.d.ts/tsconfig/SKILL.md surface files (init only, no other mode flags)",
+  "--from-corr": "scaffold from a journal correlation id (init only; combine with one --to-* kind, default fixture)",
+  "--to-cell": "scaffold kind cell (init --from-corr only)",
+  "--to-scenario": "scaffold kind scenario (init --from-corr only)",
+  "--to-fixture": "scaffold kind fixture (init --from-corr only)",
+  "--to-mock": "scaffold kind mock (init --from-corr only)",
+  "--openapi": "openapi spec file in workspace, or URL with --fetch (init resource mode only)",
+  "--ops": "comma-separated openapi operation ids (init resource mode only)",
+  "--fetch": "fetch remote openapi spec (init resource mode only, requires --openapi)",
+  "--attention": "triage inbox projection (sync flags allowed)",
+  "--caps": "capabilities projection (sync flags allowed)",
+  "--drift": "bundle drift projection",
+  "--receipt": "include last journal receipt",
+  "--watch": "live refresh, interactive human TTY only",
+  "--fast": "fast verify stages only",
+  "--contracts-only": "verify contracts only",
+  "--infer-rights": "infer and report required rights",
+  "--no-surface": "skip SKILL.md surface conformance check",
+  "--bundle-out": "export staged bundle to this directory",
+  "--stage": "stage the bundle without applying (same as --dry-run)",
+  "--approve": "approve pending apply id (mutually exclusive with --reject, --stage, positional)",
+  "--reject": "reject pending apply id (mutually exclusive with --approve, --stage, positional)",
+  "--session": "session audit label, max 64 chars (default CAPCLI_SESSION)",
+  "--for": "permit id for coverage (inspect <cell> only, not with --turns)",
+  "--turns": "list journal turns (inspect <cell> or <permit_id> only)",
+  "--within": "journal lookback duration <N>(ms|s|m|h|d), e.g. 30m, 1h, 7d (requires --turns)",
+  "--outcome":
+    "filter turns by outcome: committed|denied|cell_fault|engine_fault|cancelled|cancelled_revoked|dlq|expired|ambiguous (requires --turns)",
+  "--limit": `max rows, integer 1..${MAX_LIMIT_ROWS}, default 20 (requires --turns; query uses params.limit 1..${MAX_LIMIT_ROWS})`,
+  "--target": "explicit emit target (alternative to positional; supplying both is an error)",
+  "--expected-epoch": "cell state epoch CAS guard, integer >= 0",
+  "--dedup-key": "idempotency key",
+  "--wait": "wait for settle: settled exit 0; dead_lettered/rejected typed nonzero with reason; parked/timeout exit 6 E_WAIT_PARKED",
+  "--replay-dlq": "dead-lettered signal id to replay (requires --dry-run or --confirm)",
+  "--fixture": "cell fixture name; payload comes from the fixture (not with explicit payload)",
+  "--state": "dry-run pre-state JSON or @file (requires --dry-run)",
+  "--principal": "one of human|agent|service (permit grant only, default agent)",
+  "--taint": "one of clean|untrusted (permit grant only, default grantor taint)",
+  "--rights":
+    "comma-separated rights, required for permit grant; grammar *, verify, apply, blob:put, emit:<cell>.<msg|*>, io:<resource>.<op>, view:<view>, view:resource:<id>, approve:<name>",
+  "--turn-budget": `integer 1..${MAX_TURN_BUDGET} (permit grant only, default 100)`,
+  "--webhook": "webhook resource id (permit grant only)",
+  "--note": "approval note (permit approve only)",
+  "--mime": "blob mime type (data blob-put only, default application/octet-stream)",
+  "--drop-poison": "drop poisoned signal (data repair only)",
+  "--resolution": "one of ok|fail (data reconcile-io only, default ok)",
+  "--payload": "reconcile payload JSON (data reconcile-io only)",
+  "--recovery": "recovery read-only mode (up only)",
+  "--webhook-addr": "webhook bind host:port, port 0..65535, 0 = ephemeral (default 127.0.0.1:8080)",
+  "--rpc-addr":
+    "rpc bind host:port, http://host:port, unix://<path>, or <dir>/<name>.sock (default <state>/public/capcli.sock; init also accepts https:// endpoint to record)",
+  "--mcp-addr": "serve MCP over streamable HTTP at host:port, port 1..65535 (default stdio)",
+  "--since": "sync delta token verbatim from a prior frame",
+  "--have": "sync attestation <id>:<cas>",
+  "--repair": "sync repair subtree prefix token from a !big frame",
+  "--fields": "comma-separated projection fields; each must be a column of the view",
+  "--budget": `sync frame token budget, integer 1..${MAX_BUDGET_TOKENS}`,
+  "--after": "pagination cursor: next_cursor value from a prior page",
+  "--if-state": "scoped view fence token from a prior frame (emit only; drift exits 4)",
+};
+
+const valueHint = (spec: CliFlagSpec): string => {
+  if (spec.cliFlag === "--repair") return " <prefix>";
+  if (spec.kind === "boolean") return " [true|false]";
+  if (spec.kind === "string_list") return " <a,b>";
+  if (spec.enumValues !== undefined) return ` <${spec.enumValues.join("|")}>`;
+  return " <value>";
+};
+
+const flagLine = (spec: CliFlagSpec): string => `  ${spec.cliFlag}${valueHint(spec)}  ${FLAG_NOTES[spec.cliFlag] ?? spec.description}`;
+
+const STATE_DIR_LINE = `  --state-dir <path>  ${FLAG_NOTES["--state-dir"]}`;
+
+function flagSections(verb: CapcliVerb): readonly string[] {
+  const accepted = new Set(acceptedFlagsForVerbCore(verb));
+  const specs = CLI_FLAG_SPECS.filter((spec) => accepted.has(spec.cliFlag));
+  const plain = specs.filter((spec) => !SYNC_FLAGS.includes(spec.cliFlag));
+  const sync = specs.filter((spec) => SYNC_FLAGS.includes(spec.cliFlag));
+  const syncConditions: Readonly<Record<string, string>> = {
+    query: "Sync flags (always allowed on query):",
+    status: "Sync flags (only with --caps or --attention; rejected on bare status):",
+    inspect: "Sync flags (only for view-backed targets and --turns; rejected on static targets):",
+  };
+  const syncCondition = syncConditions[verb] ?? "";
+  return ["Flags:", ...plain.map(flagLine), STATE_DIR_LINE, ...(sync.length > 0 ? ["", syncCondition, ...sync.map(flagLine)] : [])];
+}
+
+const POSITIONAL_HELP: Readonly<Record<CapcliVerb, readonly string[]>> = {
+  init: [
+    "Usage: capcli init [flags]                       initialize workspace (no positional)",
+    "       capcli init scaffold [<cell|view|scenario>] [<name>]   scaffold a file (name default draft)",
+    "       capcli init scaffold --from-corr <corr> [--to-cell|--to-scenario|--to-fixture|--to-mock]",
+    "       capcli init resource <id> --openapi <file|url> [--ops <a,b>] [--fetch]",
+    "       capcli init worktree [--slice <cell>]     sync sdk + contracts.d.ts into .capcli/worktree",
+    "       capcli init --refresh-surface             rewrite surface files",
+    "Unknown positionals are rejected. --dry-run prints the plan and writes nothing.",
+  ],
+  up: ["Usage: capcli up [flags]", "Starts the daemon in the foreground. No positional."],
+  down: ["Usage: capcli down [flags]", "Stops the daemon. No positional."],
+  mcp: ["Usage: capcli mcp [--mcp-addr <host:port>]", "Serves MCP over stdio, or streamable HTTP with --mcp-addr. No positional."],
+  query: [
+    "Usage: capcli query <view> [params-json]",
+    "<view> is required. [params-json] is a JSON object, @file, or - for stdin; unknown param keys are rejected;",
+    `params.limit is an integer 1..${MAX_LIMIT_ROWS}. Reserved params cursor/scope_key/cut_key are rejected.`,
+  ],
+  inspect: [
+    "Usage: capcli inspect <target>",
+    "<target> is required, exactly one: <cell>, <cell>:<key>, <turn_id>, <corr_id>, <permit_id>, session:<id>,",
+    "resource:<id>, view:<id>, inbox|dlq|quarantined|ambiguous|pending_applies.",
+  ],
+  emit: [
+    "Usage: capcli emit <target> [payload-json]",
+    "<target> is <cell>.<msg>, <cell>:<key>.<msg>, or io.<resource>.<op>; or use --target, --fixture, --replay-dlq.",
+    "[payload-json] is a JSON object, @file, or - for stdin (default {}). Positional target plus --target is an error.",
+  ],
+  status: ["Usage: capcli status [flags]", "No positional. --caps/--attention/--drift/--receipt/--watch select projections."],
+  verify: [
+    "Usage: capcli verify [<cell>] [flags]",
+    "Optional positional is a cell slice, same as --slice (supplying both with different values is an error).",
+  ],
+  apply: [
+    "Usage: capcli apply [<bundle-sha>|<bundle-dir>] [flags]",
+    "Optional positional selects the staged bundle (default latest staged). --stage/--dry-run stages only;",
+    "--approve <id> / --reject <id> resolve a pending apply and take no positional.",
+  ],
+  permit: [
+    "Usage: capcli permit <subcommand> [arg] [flags]",
+    `Subcommands: ${PERMIT_SUBCOMMANDS.join(", ")} (secret set/reload also accepted as two words).`,
+    "  list                  no arg",
+    "  inspect <permit_id>   arg required",
+    "  grant                 no arg; --rights is required, other grant flags have documented defaults; --dry-run previews",
+    "  revoke <permit_id>    arg required; requires --dry-run or --confirm",
+    "  secret-set <vault_ref>  arg required; secret is read from stdin, never argv",
+    "  secret-reload [<name>]  optional vault name; default reloads all registry refs",
+    "  approve <gate_id>     arg required; --note/--wait apply here only",
+  ],
+  data: [
+    "Usage: capcli data <subcommand> [arg] [flags]",
+    `Subcommands: ${DATA_SUBCOMMANDS.join(", ")} (blob put/get also accepted as two words).`,
+    "  backup [<out-dir>]    snapshot the store (default <state>/private/snapshots); --dry-run previews",
+    "  restore <snapshot-id|path>  arg required; daemon must be down; --dry-run validates only",
+    "  blob-put <file>       arg required; --mime applies here only; --dry-run hashes only",
+    "  blob-get <sha256>     arg required; --out <file> required unless --dry-run",
+    "  repair <cell>:<key>   arg required; --drop-poison applies here only",
+    "  reconcile-io <io_id>  arg required; unknown io id is an error; --resolution/--payload apply here only",
+  ],
+};
+
+const ENV_LINES: readonly string[] = [
+  "Environment:",
+  "  CAPCLI_STATE_DIR  state directory (same as --state-dir; flag wins)",
+  "  CAPCLI_ENDPOINT   daemon endpoint http(s)://host:port or unix socket path",
+  "  CAPCLI_PERMIT     permit token (same as --permit; flag wins)",
+  "  CAPCLI_SESSION    session audit label (same as --session; flag wins)",
+  "  CAPCLI_MIRROR     s3:// mirror uri (same as --mirror; flag wins)",
+  "  CAPCLI_MASTER_KEY master key for sync-cache HMAC derivation; never printed",
+];
+
+const EXIT_LINES: readonly string[] = [
+  "Exit codes: 0 ok; 1 contract/usage-value error; 4 conflict/scope/fence; 5 gate/leak;",
+  "6 needs-input/approval/parked-wait — branch on the error code field:",
+  "  E_NEEDS_INPUT (missing arg/value or runtime input), E_APPROVAL_REQUIRED, E_WAIT_PARKED, E_IO_AMBIGUOUS.",
+  "Bool flags: --flag, --flag=true|false, or --flag true|false. Repeated flags are rejected.",
+  "Tokens after -- are positional. Unknown verbs/flags/subcommands/positionals are rejected with a did-you-mean hint when close.",
+];
+
+export function buildCliHelpTextCore(verb?: CapcliVerb): string {
+  if (verb !== undefined) {
+    const spec = CLI_COMMAND_SPECS.find((cmd) => cmd.verb === verb);
+    return [
+      `capcli ${verb} — ${spec?.description ?? verb}`,
+      "",
+      ...POSITIONAL_HELP[verb],
+      "",
+      ...flagSections(verb),
+      "",
+      ...EXIT_LINES,
+      "",
+    ].join("\n");
+  }
+  const verbLines = CLI_COMMAND_SPECS.map((spec) => `  ${spec.verb.padEnd(8)} ${spec.description}`);
+  return [
+    "capcli — deterministic signal ledger",
+    "",
+    "Usage: capcli <verb> [args] [flags]",
+    "       capcli help [<verb>]        show global or verb help",
+    "       capcli <verb> --help        show verb help",
+    "       capcli --version [--format json]   print version (no other flags)",
+    "",
+    "Verbs:",
+    ...verbLines,
+    "",
+    "Universal flags apply only where listed in verb help; --dry-run/--confirm/--intent/--corr are rejected on reads.",
+    "Banned flags: --force, --override-budget, --force-prod, --verbose (E_BANNED_FLAG).",
+    "",
+    ...ENV_LINES,
+    "",
+    ...EXIT_LINES,
+    "",
+  ].join("\n");
+}

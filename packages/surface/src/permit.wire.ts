@@ -20,10 +20,13 @@ import {
   createNoActiveBundleError,
   parseSignalTarget,
 } from "@capcli/protocol";
+import { MAX_TURN_BUDGET } from "./args.core";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire";
 import { admitAndMaybeWait } from "./emit-admit.wire";
 import { projectInspectPermit } from "./inspect-projection.core";
 import { toJcsObjectCore } from "./jcs-payload.core";
+import { assertPermitArgShapeCore } from "./permit-args.core";
+import { assertGrantableRightsCore } from "./rights.core";
 import { readPipedStdinSyncAdapter } from "./runtime.adapter";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 
@@ -137,17 +140,10 @@ async function runPermitApproveVerb(
   };
 }
 
-function assertGrantableRights(auth: AuthenticatedPermit, rights: readonly string[]): void {
-  for (const right of rights) {
-    if (!authorizeRight(auth.rights, right))
-      throw createCapcliError("E_PERMISSION_DENIED", `cannot delegate unheld right ${right}`, "caller");
-  }
-}
-
 function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: VerbCommandOptions): number {
   const turnBudget = opts.turnBudget ?? 100;
-  if (!Number.isInteger(turnBudget) || turnBudget <= 0)
-    throw createCapcliError("E_CONTRACT_VIOLATION", "--turn-budget must be a positive integer", "caller");
+  if (!Number.isInteger(turnBudget) || turnBudget < 1 || turnBudget > MAX_TURN_BUDGET)
+    throw createCapcliError("E_CONTRACT_VIOLATION", `--turn-budget must be an integer 1..${MAX_TURN_BUDGET}`, "caller");
   if (auth.scope_key !== "*" && turnBudget > auth.turn_budget) {
     throw createCapcliError(
       "E_SCOPE_DENIED",
@@ -163,7 +159,7 @@ function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: VerbCommandOpti
 function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rights = opts.rights ?? [];
-  assertGrantableRights(auth, rights);
+  assertGrantableRightsCore(readActiveRegistryJson(store), auth.rights, rights, authorizeRight);
   const turnBudget = resolveGrantTurnBudget(auth, opts);
   const taint = opts.taint ?? auth.taint;
   if (auth.taint === "untrusted" && taint === "clean")
@@ -177,6 +173,22 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
     turn_budget: turnBudget,
     webhook_resource: opts.webhook,
   };
+  if (opts.dryRun) {
+    return {
+      verb: "permit",
+      stateModified: false,
+      data: {
+        dry_run: true,
+        principal: grantSpec.principal,
+        taint: grantSpec.taint,
+        scope_key: grantSpec.scope_key,
+        rights: [...rights],
+        turn_budget: grantSpec.turn_budget,
+        ...(grantSpec.webhook_resource !== undefined ? { webhook_resource: grantSpec.webhook_resource } : {}),
+      },
+      nextCommand: "capcli permit grant --rights <a,b>",
+    };
+  }
   const granted = auth.scope_key === "*" ? grantPermit(store, grantSpec) : grantPermitFromGrantor(store, auth.id, grantSpec);
   return {
     verb: "permit",
@@ -189,6 +201,7 @@ function runPermitGrantVerb(store: EngineStoreHandle, auth: AuthenticatedPermit,
       taint: granted.taint,
       scope_key: granted.scope_key,
       turn_budget: granted.turn_budget,
+      rights: [...rights],
     },
     nextCommand: "capcli status",
   };
@@ -201,6 +214,7 @@ export async function runPermitVerb(
   target: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
+  assertPermitArgShapeCore(sub, target, opts);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, auth, target);
   if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", `permit ${sub} requires human principal`);

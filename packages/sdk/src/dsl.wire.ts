@@ -6,7 +6,7 @@ import { sha256HexAdapter } from "./crypto.adapter.js";
 import type { ResourceBuilder, ScenarioBuilder } from "./resource-scenario.types.js";
 import { createResourceBuilderCore } from "./resource.core.js";
 import { createScenarioBuilderCore } from "./scenario.core.js";
-import { createSchemaCompositeCore, createSchemaNodeCore } from "./schema.core.js";
+import { createIntCore, createSchemaCompositeCore, createSchemaNodeCore } from "./schema.core.js";
 
 export const s: SchemaDsl = {
   string: () => createSchemaNodeCore("string"),
@@ -32,6 +32,10 @@ const createTurnSink = (): TurnRuntimeSink => {
     readLogs: () => Object.freeze([...logs]),
   };
 };
+
+export function int(value: number): ReturnType<typeof createIntCore> {
+  return createIntCore(value);
+}
 
 export function cell<const TId extends string>(
   id: TId,

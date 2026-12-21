@@ -1,12 +1,12 @@
-import { scenario } from "@capcli/sdk";
+import { int, scenario } from "@capcli/sdk";
 
 const checkoutOrder = (orderId: string, grossCents: number) => ({
   order_id: orderId,
   buyer_account_id: "acct_1",
   buyer_email: "buyer@acme.test",
   buyer_tax_ref: "TAX-99",
-  gross_cents: grossCents,
-  merchants: [{ merchant_id: "m_1", bps: 10_000 }],
+  gross_cents: int(grossCents),
+  merchants: [{ merchant_id: "m_1", bps: int(10_000) }],
   invoice_pdf_blob: null,
 });
 
@@ -82,7 +82,7 @@ export default scenario("escrow_lifecycle_full")
     await t.drain();
     t.assertCell("escrow_order", "ord_wh", (st) => st?.status === "captured");
 
-    t.emit("risk_policy.configure", { high_value_cents: 50_000, freeze_captures: false });
+    t.emit("risk_policy.configure", { high_value_cents: int(50_000), freeze_captures: false });
     await t.drain();
     t.assertCell("risk_policy", "_singleton", (st) => st?.high_value_cents === 50_000);
     t.emit("escrow_order:ord_policy.checkout_submitted", checkoutOrder("ord_policy", 60_000));

@@ -1,4 +1,4 @@
-import { type SchemaDef, type SchemaMeta, type SchemaNode, type SchemaPrimitiveKind, hasOwn } from "@capcli/protocol";
+import { type Int, type SchemaDef, type SchemaMeta, type SchemaNode, type SchemaPrimitiveKind, hasOwn } from "@capcli/protocol";
 import type { SchemaNodeCarrier } from "./builder.phase.types.js";
 import type { SchemaCompositeArg } from "./builder.types.js";
 import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
@@ -100,6 +100,9 @@ export const createSchemaNodeCore = <TOutput>(primitive: SchemaPrimitiveKind): S
   PRIMITIVES.includes(primitive)
     ? wrap<TOutput>({ kind: "primitive", primitive, meta: EMPTY_META })
     : fail(`invalid primitive ${primitive}`);
+const isIntValue = (value: number): value is Int => Number.isSafeInteger(value) && !Object.is(value, -0);
+export const createIntCore = (value: number): Int => (isIntValue(value) ? value : fail(`int() requires a safe integer, got ${value}`));
+
 export function createSchemaCompositeCore<TOutput>(kind: string, arg: SchemaCompositeArg): SchemaDef<TOutput> {
   if (!hasOwn(COMPOSITES, kind)) return fail(`unknown schema kind ${kind}`);
   const build = COMPOSITES[kind];

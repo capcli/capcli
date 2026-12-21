@@ -1,4 +1,4 @@
-import type { RegistryViewColumn } from "@capcli/protocol";
+import type { RegistryViewColumn, RegistryViewParam } from "@capcli/protocol";
 
 export type ColType = RegistryViewColumn["type"];
 export type FieldClass = RegistryViewColumn["field_class"];
@@ -67,5 +67,6 @@ export interface ProvenSelect {
   readonly keyCell?: string | undefined;
   readonly priorityCol?: string | undefined;
   readonly optionalParams: readonly string[];
+  readonly params: readonly RegistryViewParam[];
   readonly distinct: boolean;
 }

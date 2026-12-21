@@ -198,10 +198,18 @@ function resolveEmitRequest(
   opts: VerbCommandOptions,
 ): { readonly fixResolved: ResolvedFixtureTarget | null; readonly effectiveTarget: string; readonly payload: JcsValue } {
   const rawTarget = target.length > 0 ? target : (opts.target ?? "");
-  if (rawTarget.length === 0) throw createCapcliError("E_NEEDS_INPUT", "emit requires a target");
+  if (rawTarget.length === 0)
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      "missing <target>; usage: capcli emit <target> [payload-json]",
+      "caller",
+      undefined,
+      undefined,
+      "capcli emit <target> [payload-json]",
+    );
   const fixResolved = opts.fixture !== undefined ? resolveFixtureTarget(registry, rawTarget, opts.fixture) : null;
   if (fixResolved !== null && rawPayload.length > 0) {
-    throw createCapcliError("E_BANNED_FLAG", "cannot supply both explicit payload and --fixture");
+    throw createCapcliError("E_CONTRACT_VIOLATION", "cannot supply both explicit payload and --fixture");
   }
   const effectiveTarget = fixResolved !== null ? fixResolved.effectiveTarget : rawTarget;
   const payload =
@@ -220,8 +228,11 @@ export async function runEmitVerb(
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
   const env = assertEnvMatch(store, opts.env);
+  if (opts.wait && opts.dryRun) throw createCapcliError("E_CONTRACT_VIOLATION", "--wait is invalid with --dry-run", "caller");
+  if (opts.replayDlq !== undefined && (opts.fixture !== undefined || opts.state !== undefined || opts.wait))
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--replay-dlq cannot combine with --fixture/--state/--wait", "caller");
   if (opts.replayDlq !== undefined) return runReplayDlq(store, auth, opts);
-  if (opts.state !== undefined && !opts.dryRun) throw createCapcliError("E_BANNED_FLAG", "--state requires --dry-run");
+  if (opts.state !== undefined && !opts.dryRun) throw createCapcliError("E_CONTRACT_VIOLATION", "--state requires --dry-run");
   const { bundle: activeBundle } = readActiveBundle(store);
   if (activeBundle === null) throw createNoActiveBundleError("emit");
   const registry = parseRegistryJson(activeBundle.registry_json);

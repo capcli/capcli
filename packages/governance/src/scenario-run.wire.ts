@@ -24,6 +24,7 @@ import {
   createCapcliError,
   getDotPath,
   parseSignalTarget,
+  validateSchemaNode,
 } from "@capcli/protocol";
 import { type ScenarioMockState, processScenarioOutbox } from "./scenario-outbox.wire";
 import { parseAndProveViewSqlCore } from "./sql-proof.core";
@@ -108,6 +109,15 @@ export function createScenarioHarness(
     });
   };
 
+  const assertIoOp = (resourceId: string, op: string, body?: JcsValue): void => {
+    const spec = artifacts.resources[resourceId]?.operations[op];
+    if (spec === undefined) failScenario(`unknown scenario io op ${resourceId}.${op}`);
+    if (body !== undefined) {
+      const errs = validateSchemaNode(spec.res, body, (rid, o) => artifacts.resources[rid]?.operations[o]?.res);
+      if (errs.length > 0) failScenario(`mock body for ${resourceId}.${op} invalid: ${errs.join("; ")}`);
+    }
+  };
+
   const processOutbox = (hold: ReadonlySet<string>): number => processScenarioOutbox(store, hold, artifacts, mocks, clock);
 
   const queryScoped = (targetScope: string, viewId: string, params: JcsObject): ScenarioQueryResult => {
@@ -133,6 +143,7 @@ export function createScenarioHarness(
     emit: (target, payload) => emitTarget(target, payload, "clean", scopeKey),
     emitUntrusted: (target, payload) => emitTarget(target, payload, "untrusted", scopeKey),
     drain: async (opts?: ScenarioDrainOptions) => {
+      for (const [r, o] of opts?.holdIo ?? []) assertIoOp(r, o);
       const hold = new Set((opts?.holdIo ?? []).map(([r, o]) => ioKey(r, o)));
       for (let cycle = 0; cycle < MAX_DRAIN_CYCLES; cycle += 1) {
         const batch = await runDispatchTick(store, bundleDir, clock, artifacts.systemManifest.limits);
@@ -145,18 +156,23 @@ export function createScenarioHarness(
       clock += ms;
     },
     mockIo: (resourceId, op, body) => {
+      assertIoOp(resourceId, op, body);
       mocks.faults.delete(ioKey(resourceId, op));
       mocks.queues.delete(ioKey(resourceId, op));
       mocks.defaults.set(ioKey(resourceId, op), body);
     },
     mockIoSequence: (resourceId, op, steps) => {
+      assertIoOp(resourceId, op);
+      for (const step of steps) if (step.body !== undefined) assertIoOp(resourceId, op, step.body);
       mocks.faults.delete(ioKey(resourceId, op));
       mocks.queues.set(ioKey(resourceId, op), [...steps]);
     },
     mockIoFault: (resourceId, op, fault) => {
+      assertIoOp(resourceId, op);
       mocks.faults.set(ioKey(resourceId, op), fault);
     },
     reconcileIo: (resourceId, op, resolution, payload) => {
+      assertIoOp(resourceId, op, payload);
       const ioId = withEngineDb(store, "ro", (db) => {
         const row = db.get<{ readonly id: string }>(
           "SELECT id FROM io_outbox WHERE resource_id = ? AND op = ? AND status = 'ambiguous' ORDER BY deliver_at ASC, id ASC LIMIT 1",
@@ -187,6 +203,7 @@ export function createScenarioHarness(
       emitTarget(target, mapped, "untrusted", targetScope);
     },
     assertCell: (cellId, partitionKey, pred) => {
+      if (artifacts.registryCells[cellId] === undefined) failScenario(`unknown scenario cell ${cellId}`);
       const state = readCellJsonState(store, cellId, scopeKey, partitionKey);
       if (!pred(state)) failScenario(`assertCell failed for ${cellId}:${partitionKey}`);
     },

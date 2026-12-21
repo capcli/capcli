@@ -10,6 +10,7 @@ import {
 } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
 import type { TransportInvocationInput } from "@dyffr/contracts";
+import { assertBudgetCore } from "./args.core";
 import type { SurfaceSyncDbConfig } from "./dyffr.types";
 
 export function buildSyncDbConfigCore(stateDir: string): SurfaceSyncDbConfig {
@@ -27,9 +28,7 @@ export function enforceHeadlessBudgetCore(
   hasOut: boolean,
   maxDefault: number = TOKEN_CAGE.L3_LEAF_TOKENS,
 ): number | undefined {
-  if (budget !== undefined && (!Number.isInteger(budget) || budget <= 0)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "--budget must be a positive integer");
-  }
+  if (budget !== undefined) assertBudgetCore(budget);
   if (isTty || hasOut) return budget;
   return budget === undefined ? maxDefault : Math.min(budget, maxDefault);
 }
@@ -94,7 +93,10 @@ function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
   let format: TransportInvocationInput["sync"]["format"];
   if (formatRaw !== undefined && formatRaw !== null) {
     if (typeof formatRaw !== "string" || !isOutputFormat(formatRaw)) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", `invalid sync format ${String(formatRaw)}`);
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `invalid --format value ${JSON.stringify(String(formatRaw))}; valid values: compact|json|human`,
+      );
     }
     format = formatRaw;
   }

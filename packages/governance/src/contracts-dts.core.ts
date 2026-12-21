@@ -9,10 +9,10 @@ import type {
 } from "@capcli/protocol";
 import { canonicalizeJcs, cmpLex } from "@capcli/protocol";
 
-const PRIM_TS: Readonly<Record<SchemaPrimitiveKind, string>> = { string: "string", int: "number", number: "number", boolean: "boolean" };
+const PRIM_TS: Readonly<Record<SchemaPrimitiveKind, string>> = { string: "string", int: "Int", number: "number", boolean: "boolean" };
 const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
   string: "string",
-  int: "number",
+  int: "Int",
   number: "number",
   boolean: "boolean",
   json: "JcsValue",
@@ -83,6 +83,9 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
         );
       return `    readonly ${JSON.stringify(rid)}: ${ops.length === 0 ? "Record<string, never>" : `{ ${ops.join("; ")} }`};`;
     });
+  const stateLines = sortedCells.map(
+    ([cid, cell]) => `    readonly ${JSON.stringify(cid)}: ${cell.state_schema === null ? "null" : schemaTs(cell.state_schema, registry)};`,
+  );
   const viewLines = Object.entries(registry.views)
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([vid, view]) => {
@@ -90,9 +93,20 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
         view.columns.length === 0
           ? "Record<string, never>"
           : `{ ${view.columns.map((c) => `readonly ${JSON.stringify(c.name)}: ${VIEW_COL_TS[c.type]}`).join("; ")} }`;
-      return `    readonly ${JSON.stringify(vid)}: { readonly params: JcsObject; readonly row: ${row} };`;
+      const declared = view.params ?? view.optional_params.map((name) => ({ name, type: "json" as const, optional: true }));
+      const params =
+        declared.length === 0
+          ? "Record<string, never>"
+          : `{ ${declared
+              .map((p) =>
+                p.optional
+                  ? `readonly ${JSON.stringify(p.name)}?: ${VIEW_COL_TS[p.type]} | null | undefined`
+                  : `readonly ${JSON.stringify(p.name)}: ${VIEW_COL_TS[p.type]}`,
+              )
+              .join("; ")} }`;
+      return `    readonly ${JSON.stringify(vid)}: { readonly params: ${params}; readonly row: ${row} };`;
     });
-  return `import type { IoReply, JcsObject, JcsValue } from "@capcli/protocol";\n\n${[ifaceBlock("CellMessages", cellLines), ifaceBlock("TopicMessages", topicLines), ifaceBlock("IoOperations", ioLines), ifaceBlock("Views", viewLines)].join("\n\n")}\n`;
+  return `import type { Int, IoReply, JcsValue } from "@capcli/protocol";\n\n${[ifaceBlock("CellMessages", cellLines), ifaceBlock("CellStates", stateLines), ifaceBlock("TopicMessages", topicLines), ifaceBlock("IoOperations", ioLines), ifaceBlock("Views", viewLines)].join("\n\n")}\n`;
 }
 
 export const assembleStagedBundleCore = (

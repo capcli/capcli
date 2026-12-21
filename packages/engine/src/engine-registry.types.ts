@@ -6,6 +6,8 @@ import type {
   DiagnosticCode,
   JcsValue,
   PrefetchBindingSpec,
+  RegistryViewColumn,
+  RegistryViewParam,
   SchemaNode,
   TransitionPair,
   VaultRef,
@@ -53,6 +55,8 @@ export interface EngineRegistryView {
   readonly keyCell?: string | undefined;
   readonly priorityCol?: string | undefined;
   readonly optionalParams: readonly string[];
+  readonly params?: readonly RegistryViewParam[] | undefined;
+  readonly columns?: readonly RegistryViewColumn[] | undefined;
   readonly fenceCols: readonly string[];
   readonly volatileCols: readonly string[];
   readonly secretCols: readonly string[];

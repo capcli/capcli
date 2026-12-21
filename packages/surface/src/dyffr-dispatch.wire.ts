@@ -6,7 +6,6 @@ import {
   type CliCommandSpec,
   type SourceArchive,
   TRANSPORT_HEADERS,
-  buildHelpText,
   createCapcliError,
   resolveCommandSpec,
   stripBearerPrefix,
@@ -14,10 +13,11 @@ import {
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { DENIAL_CODES, recordDenialForFailure } from "./denial.wire";
 import { checkEmitPreFlight, runPostEmitSyncFrame } from "./dyffr-emit-sync.wire";
-import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
+import { assertTransportArgShapeCore, buildParsedCommandFromTransportCore } from "./dyffr-options.core";
 import { runCapsSyncCycle, runQueryCycle } from "./dyffr-sync.wire";
 import type { CapcliTransportDeps } from "./dyffr.types";
 import { buildDivergenceConflictCore } from "./error-map.core";
+import { buildCliHelpTextCore } from "./help.core";
 import { runInspectTargetProjection } from "./inspect-dispatch.wire";
 import { extractErrorInfoAdapter, readEnvMapAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
 import { assertSyncFlagsAllowedCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./surface-policy.core";
@@ -30,11 +30,17 @@ type CommandRunOutcome =
 
 function resolveTransportCommandSpec(input: TransportInvocationInput): CliCommandSpec {
   const cmdSpec = resolveCommandSpec(input.command);
-  if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate")) {
+  if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate"))
     throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported transport command ${input.command}`);
-  }
   return cmdSpec;
 }
+
+const okOutcome = (result: VerbResult, parsed: ParsedCommand, effectiveTty: boolean): CommandRunOutcome => ({
+  kind: "ok",
+  result,
+  opts: parsed.options,
+  effectiveTty,
+});
 
 function buildTransportContext(
   deps: CapcliTransportDeps,
@@ -83,7 +89,15 @@ async function runQueryInspectVerb(
   targetArg: string,
   effectiveTty: boolean,
 ): Promise<VerbResult> {
-  if (targetArg.length === 0) throw createCapcliError("E_NEEDS_INPUT", `${verb} requires a target`);
+  if (targetArg.length === 0)
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      `missing <target>; usage: capcli ${verb} <target>`,
+      "caller",
+      undefined,
+      undefined,
+      `capcli ${verb} <target>`,
+    );
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   if (verb === "query") {
     if (targetArg === "pending_applies") assertPendingAppliesRootScope(auth);
@@ -173,10 +187,11 @@ export async function executeTransportCommand(
 ): Promise<CommandRunOutcome> {
   const cmdSpec = resolveTransportCommandSpec(input);
   const parsedBase = buildParsedCommandFromTransportCore(cmdSpec.verb, input);
+  assertTransportArgShapeCore(cmdSpec.verb, input, parsedBase);
   const session = resolveSessionIdCore(parsedBase.options.session, deps.remoteMode ? {} : readEnvMapAdapter());
   const parsed = session !== parsedBase.options.session ? { ...parsedBase, options: { ...parsedBase.options, session } } : parsedBase;
   if (parsed.options.help) {
-    const helpText = buildHelpText(cmdSpec.verb);
+    const helpText = buildCliHelpTextCore(cmdSpec.verb);
     return {
       kind: "ok",
       result: {
@@ -220,27 +235,13 @@ async function runDispatchedVerb(
       ? { ...input, sync: { ...input.sync, format: "compact" as const } }
       : input;
   if (cmdSpec.verb === "query" || cmdSpec.verb === "inspect") {
-    return {
-      kind: "ok",
-      result: await runQueryInspectVerb(deps, syncInput, cmdSpec.verb, parsed, auth, parsed.positional[0] ?? "", effectiveTty),
-      opts: parsed.options,
-      effectiveTty,
-    };
+    const result = await runQueryInspectVerb(deps, syncInput, cmdSpec.verb, parsed, auth, parsed.positional[0] ?? "", effectiveTty);
+    return okOutcome(result, parsed, effectiveTty);
   }
   if (cmdSpec.verb === "status" && (parsed.options.caps || parsed.options.attention)) {
-    return {
-      kind: "ok",
-      result: await runCapsSyncCycle(
-        deps,
-        syncInput,
-        auth,
-        narrowScopeKey(auth.scope_key, parsed.options.scopeKey),
-        parsed.options,
-        effectiveTty,
-      ),
-      opts: parsed.options,
-      effectiveTty,
-    };
+    const scope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
+    const result = await runCapsSyncCycle(deps, syncInput, auth, scope, parsed.options, effectiveTty);
+    return okOutcome(result, parsed, effectiveTty);
   }
   return runControlVerb(deps, syncInput, ctx, parsed, auth, effectiveTty, remoteArchive);
 }

@@ -18,7 +18,7 @@ import {
 import { assertSafeId } from "@dyffr/contracts";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire";
 import { resolveRequestPermit } from "./auth.wire";
-import { encodeBase64Bytes, fileExistsAdapter, readFileBytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
+import { encodeBase64Bytes, fileExistsAdapter, readFileBytesAdapter, sha256BytesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
 import { resolveWorkspaceMirror } from "./runtime.wire";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
 
@@ -44,8 +44,11 @@ const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly re
   }
 };
 
-function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target: string): VerbResult {
-  const safeOutDir = ctx.remoteMode ? assertSafeRelativePath(target) : target;
+function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target: string, opts: VerbCommandOptions): VerbResult {
+  const outDir = target.length > 0 ? target : `${ctx.stateDir}/private/snapshots`;
+  const safeOutDir = ctx.remoteMode ? assertSafeRelativePath(outDir) : outDir;
+  if (opts.dryRun)
+    return { verb: "data", stateModified: false, data: { dry_run: true, out_dir: safeOutDir }, nextCommand: "capcli data backup" };
   const snap = createBackupSnapshot(store, ctx.remoteMode ? `${ctx.stateDir}/private/snapshots` : safeOutDir);
   if (ctx.remoteMode) {
     const { relOut, b64 } = backupTempSnap(snap, safeOutDir);
@@ -77,6 +80,17 @@ async function runDataRestoreVerb(
       ? `${ctx.stateDir}/private/snapshots/${assertSafeId(target, "snapshot_id")}.db`
       : target;
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+  if (opts.dryRun) {
+    if (!fileExistsAdapter(snapPath))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `snapshot ${target} not found at ${snapPath}`, "caller");
+    return {
+      verb: "data",
+      stateModified: false,
+      data: { dry_run: true, snapshot: target, snapshot_path: snapPath },
+      nextCommand: `capcli data restore ${target} --confirm`,
+    };
+  }
+  if (!opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data restore requires --dry-run or --confirm");
   store.close();
   await restoreFromSnapshot(store.dbPath, snapPath, mirrorUri !== undefined ? { uri: mirrorUri } : undefined);
   return { verb: "data", stateModified: true, data: { restored: target }, nextCommand: "capcli up" };
@@ -89,8 +103,16 @@ function runDataBlobPutVerb(
   target: string,
   opts: VerbCommandOptions,
 ): VerbResult {
-  if (ctx.remoteMode) throw createCapcliError("E_CONTRACT_VIOLATION", "remote blob-put must use control endpoint");
-  const sha256 = uploadWorkspaceBlob(store, scopeKey, readFileBytesAdapter(target), opts.mime ?? "application/octet-stream");
+  if (ctx.remoteMode && !opts.dryRun) throw createCapcliError("E_CONTRACT_VIOLATION", "remote blob-put must use control endpoint");
+  const bytes = readFileBytesAdapter(target);
+  if (opts.dryRun)
+    return {
+      verb: "data",
+      stateModified: false,
+      data: { dry_run: true, sha256: sha256BytesAdapter(bytes), bytes: bytes.byteLength },
+      nextCommand: "capcli data blob-put <file>",
+    };
+  const sha256 = uploadWorkspaceBlob(store, scopeKey, bytes, opts.mime ?? "application/octet-stream");
   return { verb: "data", stateModified: true, data: { sha256 }, nextCommand: "capcli status" };
 }
 
@@ -101,10 +123,25 @@ function runDataBlobGetVerb(
   target: string,
   opts: VerbCommandOptions,
 ): VerbResult {
-  if (opts.out === undefined) throw createCapcliError("E_NEEDS_INPUT", "blob get requires --out <file>");
+  if (opts.out === undefined && !opts.dryRun)
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      "missing --out <file> for data blob-get; usage: capcli data blob-get <sha256> --out <file>",
+      "caller",
+      undefined,
+      undefined,
+      "capcli data blob-get <sha256> --out <file>",
+    );
   const policy = readWorkspaceBlobPolicy(store);
   const blob = getBlob(store, scopeKey, target, policy.strict_blob_isolation);
   if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
+  if (opts.dryRun)
+    return {
+      verb: "data",
+      stateModified: false,
+      data: { dry_run: true, sha256: blob.sha256, bytes: blob.bytes.byteLength },
+      nextCommand: "capcli data blob-get <sha256> --out <file>",
+    };
   if (ctx.remoteMode && blob.bytes.byteLength > MAX_INLINE_RPC_BYTES) {
     throw createCapcliError(
       "E_EGRESS_OVERFLOW",
@@ -114,13 +151,14 @@ function runDataBlobGetVerb(
       MAX_INLINE_RPC_BYTES,
     );
   }
-  const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out) : opts.out;
+  const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out ?? "") : (opts.out ?? "");
   const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Bytes(blob.bytes) } : undefined;
   if (!ctx.remoteMode) writeBinaryFileAdapter(outPath, blob.bytes);
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };
 }
 
 function runDataRepairVerb(store: EngineStoreHandle, scopeKey: string, target: string, opts: VerbCommandOptions): VerbResult {
+  if (!opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data repair requires --confirm");
   const repaired = repairQuarantinedCell(store, scopeKey, target, Boolean(opts.dropPoison));
   return {
     verb: "data",
@@ -137,6 +175,7 @@ export async function runDataVerb(
   target: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
+  assertDataArgShape(sub, target, opts);
   const auth = resolveRequestPermit(store, ctx, opts);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   if (sub === "blob-put") return runDataBlobPutVerb(store, ctx, scopeKey, target, opts);
@@ -145,7 +184,7 @@ export async function runDataVerb(
   const handlers: Readonly<Record<Exclude<DataSubcommand, "blob-put" | "blob-get">, () => Promise<VerbResult> | VerbResult>> = {
     backup: () => {
       if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data backup requires root scope");
-      return runDataBackupVerb(store, ctx, target);
+      return runDataBackupVerb(store, ctx, target, opts);
     },
     restore: () => {
       if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data restore requires root scope");
@@ -154,10 +193,42 @@ export async function runDataVerb(
     repair: () => runDataRepairVerb(store, scopeKey, target, opts),
     "reconcile-io": () => {
       if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "reconcile-io requires root scope");
+      if (!opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data reconcile-io requires --confirm");
       const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
       const reconciled = reconcileAmbiguousIo(store, { ioId: target, resolution: opts.resolution ?? "ok", payload });
-      return { verb: "data", stateModified: reconciled, data: { io_id: target, reconciled }, nextCommand: "capcli status" };
+      if (!reconciled)
+        throw createCapcliError(
+          "E_CONTRACT_VIOLATION",
+          `ambiguous io ${JSON.stringify(target)} not found; run capcli inspect ambiguous`,
+          "caller",
+          undefined,
+          undefined,
+          "capcli inspect ambiguous",
+        );
+      return { verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
     },
   };
   return handlers[sub]();
+}
+
+function assertDataArgShape(sub: DataSubcommand, target: string, opts: VerbCommandOptions): void {
+  if (sub !== "backup" && target.length === 0)
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      `missing <arg> for data ${sub}; usage: capcli data ${sub} <arg>`,
+      "caller",
+      undefined,
+      undefined,
+      `capcli data ${sub} <arg>`,
+    );
+  const rules: readonly (readonly [readonly string[], boolean, string])[] = [
+    [["blob-put"], opts.mime !== undefined, `--mime is invalid for data ${sub}; valid on data blob-put`],
+    [["repair"], opts.dropPoison === true, `--drop-poison is invalid for data ${sub}; valid on data repair`],
+    [["reconcile-io"], opts.resolution !== undefined || opts.payload !== undefined, `--resolution/--payload are invalid for data ${sub}`],
+    [["backup", "restore", "blob-put", "blob-get"], opts.dryRun === true, `--dry-run is invalid for data ${sub}; use --confirm`],
+    [["restore", "repair", "reconcile-io"], opts.confirm === true, `--confirm is invalid for data ${sub}`],
+  ];
+  for (const [allowed, present, message] of rules) {
+    if (present && !allowed.includes(sub)) throw createCapcliError("E_CONTRACT_VIOLATION", message, "caller");
+  }
 }

@@ -13,6 +13,7 @@ import {
   parseJcs,
   parseSignalTarget,
   resolveCellPartitionKey,
+  validateSchemaNode,
 } from "@capcli/protocol";
 import { buildAdmissionContextCore, deriveRequiredRightCore } from "./dispatch-admission.core";
 import {
@@ -25,7 +26,6 @@ import { validateTurnOutputEffects } from "./dispatch-exec.wire";
 import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle } from "./dispatch-prefetch.wire";
 import { buildTurnInputCore } from "./dispatch-turn.core";
 import type { EngineRegistry } from "./engine-registry.types";
-import { validateSchemaNodeCore } from "./json-schema.core";
 import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
 import { nowMsAdapter } from "./runtime.adapter";
 import { withEngineDbAdapter } from "./sqlite-pool.adapter";
@@ -60,7 +60,7 @@ const ioDryRunWouldDeny = (
   if (adm.permitScopeKey !== "*" && adm.permitScopeKey !== input.scopeKey) wouldDeny.push("E_SCOPE_DENIED");
   if (!canSatisfyTaintCore(input.taint, true)) wouldDeny.push("E_TAINT_REJECTED");
   if (!matchPermitRightCore(adm.permitRights, deriveRequiredRightCore(adm.resolvedTarget))) wouldDeny.push("E_PERMISSION_DENIED");
-  if (validateSchemaNodeCore(opSpec.req, input.payload).length > 0) wouldDeny.push("E_CONTRACT_VIOLATION");
+  if (validateSchemaNode(opSpec.req, input.payload).length > 0) wouldDeny.push("E_CONTRACT_VIOLATION");
   try {
     assertPermitRowActiveCore(rawAdm.permit, "permit", now);
   } catch (err) {
@@ -135,7 +135,7 @@ export async function simulateTurn(
     effectiveLimits.timeout_ms,
   );
   const schemaInvalid =
-    validateSchemaNodeCore(meta.schema, upcasted.payload, (rid, op) => registry?.resources[rid]?.operations[op]?.res).length > 0;
+    validateSchemaNode(meta.schema, upcasted.payload, (rid, op) => registry?.resources[rid]?.operations[op]?.res).length > 0;
   const prefetched =
     input.prefetchedOverride ?? executeTurnPrefetches(store, input.scopeKey, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes);
   const fenceOk =

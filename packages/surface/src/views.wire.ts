@@ -4,6 +4,7 @@ import {
   executeViewQuery,
   hydrateBundleArtifacts,
   narrowScopeKey,
+  readActiveRegistryJson,
   readAttentionSnapshot,
   readLastJournalRow,
   readRuntimeMeta,
@@ -73,6 +74,7 @@ export function executeWorkspaceView(
   const bundleSha = activeBundleSha !== undefined ? activeBundleSha : readRuntimeMeta(store).active_bundle_sha;
   const sql = resolveViewSql(store, stateDir, safeId, bundleSha);
   if (sql === null || sql.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `view ${safeId}.sql not found`);
+  assertViewParams(viewId, params, entry, sql);
   const def = buildViewDefinition(safeId, sql, entry);
   const res = executeViewQuery(store, def, { scopeKey, params, afterKey, limit });
   return { items: res.items, readEpoch: res.read_epoch, envelope: res };
@@ -85,8 +87,17 @@ function statusBlockingReasons(turnBudget: number, endpoint: string | undefined)
   return blockingReasons;
 }
 
+function assertKnownStatusSlice(store: EngineStoreHandle, sliceCell: string): void {
+  const registry = readActiveRegistryJson(store);
+  if (registry !== null && registry.cells[sliceCell] !== undefined) return;
+  const known = registry === null ? "; no active bundle" : `; known cells: ${Object.keys(registry.cells).join(", ")}`;
+  throw createCapcliError("E_CONTRACT_VIOLATION", `unknown --slice cell ${JSON.stringify(sliceCell)}${known}`, "caller");
+}
+
 export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
-  if (opts.watch && !ctx.isTty) throw createCapcliError("E_BANNED_FLAG", "--watch requires interactive TTY");
+  if (opts.watch && !ctx.isTty) throw createCapcliError("E_CONTRACT_VIOLATION", "--watch requires interactive TTY");
+  assertStatusCombos(opts);
+  if (opts.sliceCell !== undefined) assertKnownStatusSlice(store, opts.sliceCell);
   const auth = resolveRequestPermit(store, ctx, opts);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const session = opts.session;
@@ -152,4 +163,56 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
     }
   }
   return buildResult();
+}
+
+function assertStatusCombos(opts: VerbCommandOptions): void {
+  const selected = [opts.caps, opts.attention, opts.drift, opts.receipt, opts.watch].filter((flag) => flag === true);
+  const combos: readonly (readonly [boolean, string])[] = [
+    [opts.drift === true && selected.length > 1, "--drift cannot combine with --caps/--attention/--receipt/--watch"],
+    [opts.watch === true && selected.length > 1, "--watch cannot combine with other status projections"],
+    [opts.receipt === true && (opts.caps === true || opts.attention === true), "--receipt cannot combine with --caps/--attention"],
+  ];
+  for (const [bad, message] of combos) {
+    if (bad) throw createCapcliError("E_CONTRACT_VIOLATION", message);
+  }
+}
+
+const RESERVED_SQL_PARAMS: readonly string[] = ["scope_key", "cursor", "limit"];
+
+function viewParamSets(
+  entry: RegistryViewEntry,
+  sql: string,
+): { readonly allowed: ReadonlySet<string>; readonly required: readonly string[] } {
+  const declared = entry.params;
+  if (declared !== undefined && declared.length > 0) {
+    return {
+      allowed: new Set(declared.map((param) => param.name)),
+      required: declared.filter((param) => !param.optional).map((param) => param.name),
+    };
+  }
+  const allowed = [...entry.optional_params, ...sqlParamNames(sql)];
+  return { allowed: new Set(allowed), required: allowed.filter((name) => !entry.optional_params.includes(name)) };
+}
+
+function assertViewParams(viewId: string, params: JcsObject, entry: RegistryViewEntry, sql: string): void {
+  const { allowed, required } = viewParamSets(entry, sql);
+  for (const key of Object.keys(params)) {
+    if (!allowed.has(key))
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `unknown params key ${JSON.stringify(key)} for view ${viewId}; valid params: ${[...allowed].sort().join(", ") || "(none)"}, limit`,
+        "caller",
+      );
+  }
+  const missing = required.filter((name) => params[name] === undefined);
+  if (missing.length > 0) throw createCapcliError("E_NEEDS_INPUT", `missing params for view ${viewId}: ${missing.join(", ")}`, "caller");
+}
+
+function sqlParamNames(sql: string): readonly string[] {
+  const names = new Set<string>();
+  for (const match of sql.matchAll(/:([a-z_][a-z0-9_]*)/g)) {
+    const name = match[1];
+    if (name !== undefined && !RESERVED_SQL_PARAMS.includes(name)) names.add(name);
+  }
+  return [...names];
 }

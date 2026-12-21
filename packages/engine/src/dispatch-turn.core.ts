@@ -127,6 +127,7 @@ export function extractEffectOutputChecksCore(
   effects: readonly Effect[],
   stateSchema: SchemaNode | null,
   outboundSchemas: Readonly<Record<string, SchemaNode>>,
+  ioRequestSchemas: Readonly<Record<string, SchemaNode>> = {},
 ): readonly { readonly schema: SchemaNode; readonly value: JcsValue; readonly label: string }[] {
   return effects.flatMap((e) => {
     if (e.kind === "Mutate" && e.mode === "set" && stateSchema !== null)
@@ -135,6 +136,12 @@ export function extractEffectOutputChecksCore(
       const p = parseSignalTarget(e.target);
       const schema = outboundSchemas[e.target] ?? (p.kind === "cell" ? outboundSchemas[`${p.cellId}.${p.msgName}`] : undefined);
       if (schema !== undefined) return [{ schema, value: e.payload, label: `send.${e.target}` }];
+    }
+    if (e.kind === "Io") {
+      const schema = ioRequestSchemas[`${e.resource_id}.${e.op}`];
+      if (schema === undefined)
+        throw createCapcliError("E_CONTRACT_VIOLATION", `io.${e.resource_id}.${e.op}: unknown io operation`, "cell");
+      return [{ schema, value: e.request, label: `io.${e.resource_id}.${e.op}` }];
     }
     return [];
   });

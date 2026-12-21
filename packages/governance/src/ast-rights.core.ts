@@ -15,17 +15,21 @@ const extractPrefetchViewSlots = (obj: ts.ObjectLiteralExpression): readonly str
   return out;
 };
 
+const isSelfCall = (expr: ts.Expression | undefined): boolean =>
+  expr !== undefined && ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === "self";
+
 const ctxSendRights = (node: ts.CallExpression, obj: ts.Expression, method: string): readonly string[] | null => {
   if (!ts.isIdentifier(obj) || obj.text !== "ctx" || (method !== "send" && method !== "awaitSend")) return null;
   const tgt = strLit(node.arguments[0]);
-  return tgt !== null ? [`emit:${tgt}`] : [];
+  if (tgt !== null) return [`emit:${tgt}`];
+  return isSelfCall(node.arguments[0]) ? [] : ["emit:*"];
 };
 
 const ctxIoRights = (node: ts.CallExpression, obj: ts.Expression, method: string): readonly string[] | null => {
   if (!ts.isIdentifier(obj) || obj.text !== "ctx" || (method !== "io" && method !== "awaitIo")) return null;
   const res = strLit(node.arguments[0]);
   const op = strLit(node.arguments[1]);
-  return res !== null && op !== null ? [`io:${res}.${op}`] : [];
+  return res !== null && op !== null ? [`io:${res}.${op}`] : ["io:*"];
 };
 
 const extractCallRights = (node: ts.CallExpression): readonly string[] => {

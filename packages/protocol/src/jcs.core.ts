@@ -77,15 +77,105 @@ export const canonicalizeJcsCore = (value: JcsValue | object): string => encodeN
 
 export const assertStrictJcsCore = (value: JcsValue | object): JcsValue => normalizeNode(value, [], 0);
 
-export function parseJcsCore(raw: string): JcsValue {
+interface JsonFrame {
+  readonly keys: Set<string> | null;
+  expectKey: boolean;
+}
+
+const scanStringEnd = (raw: string, pos: number): number => {
+  if (pos >= raw.length) return jcsFail(`invalid JSON at ${pos}: unterminated string`);
+  const ch = raw[pos] ?? "";
+  if (ch === '"') return pos + 1;
+  if (ch === "\\") return scanStringEnd(raw, pos + 2);
+  if (ch < " ") return jcsFail(`invalid JSON at ${pos}: control character in string`);
+  return scanStringEnd(raw, pos + 1);
+};
+
+interface JsonScanState {
+  readonly raw: string;
+  readonly stack: readonly JsonFrame[];
+  readonly path: readonly string[];
+}
+
+interface JsonScanStep {
+  readonly st: JsonScanState;
+  readonly pos: number;
+}
+
+const topFrame = (st: JsonScanState): JsonFrame | undefined => st.stack[st.stack.length - 1];
+
+const scanStringToken = (st: JsonScanState, pos: number): JsonScanStep => {
+  const end = scanStringEnd(st.raw, pos + 1);
+  const top = topFrame(st);
+  if (top === undefined || top.keys === null || !top.expectKey) return { st, pos: end };
+  const key: string = JSON.parse(st.raw.slice(pos, end));
+  if (top.keys.has(key)) jcsFail(`duplicate JSON key $.${[...st.path, key].join(".")}`);
+  top.keys.add(key);
+  return { st: { ...st, path: [...st.path, key] }, pos: end };
+};
+
+const scanOpen = (st: JsonScanState, ch: string, pos: number): JsonScanStep => {
+  if (st.stack.length >= MAX_JCS_DEPTH) jcsFail(`invalid JSON: depth exceeds ${MAX_JCS_DEPTH}`);
+  const frame: JsonFrame = { keys: ch === "{" ? new Set<string>() : null, expectKey: ch === "{" };
+  return { st: { ...st, stack: [...st.stack, frame] }, pos: pos + 1 };
+};
+
+const scanClose = (st: JsonScanState, _ch: string, pos: number): JsonScanStep => {
+  const stack = st.stack.slice(0, -1);
+  return { st: { ...st, stack, path: st.path.length > stack.length ? st.path.slice(0, -1) : st.path }, pos: pos + 1 };
+};
+
+const scanSep = (st: JsonScanState, ch: string, pos: number): JsonScanStep => {
+  const top = topFrame(st);
+  if (top !== undefined && top.keys !== null) top.expectKey = ch === ",";
+  const path = ch === "," && st.path.length > st.stack.length ? st.path.slice(0, -1) : st.path;
+  return { st: { ...st, path }, pos: pos + 1 };
+};
+
+const SCAN_HANDLERS: Readonly<Record<string, (st: JsonScanState, ch: string, pos: number) => JsonScanStep>> = {
+  '"': (st, _ch, pos) => scanStringToken(st, pos),
+  "{": scanOpen,
+  "[": scanOpen,
+  "}": scanClose,
+  "]": scanClose,
+  ",": scanSep,
+  ":": scanSep,
+};
+
+const assertNoDuplicateKeys = (raw: string): void => {
+  let st: JsonScanState = { raw, stack: [], path: [] };
+  let pos = 0;
+  while (pos < raw.length) {
+    const ch = raw[pos] ?? "";
+    const handler = SCAN_HANDLERS[ch];
+    if (handler === undefined) {
+      pos += 1;
+    } else {
+      const step = handler(st, ch, pos);
+      st = step.st;
+      pos = step.pos;
+    }
+  }
+};
+
+const parseJsonNormalized = (raw: string): JcsValue => {
   if (typeof raw !== "string") return jcsFail("expected JSON string");
   let parsed: JcsValue;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
-    return jcsFail(err instanceof Error ? err.message : "invalid JSON");
+  } catch {
+    return jcsFail("invalid JSON");
   }
   return normalizeNode(parsed, [], 0);
+};
+
+export function parseJcsCore(raw: string): JcsValue {
+  if (typeof raw === "string") assertNoDuplicateKeys(raw);
+  return parseJsonNormalized(raw);
+}
+
+export function parseJcsTrustedCore(raw: string): JcsValue {
+  return parseJsonNormalized(raw);
 }
 
 export const deriveTurnUuid = (permitId: string, signalId: string, opSeq: number, sha256: (data: string) => string): string => {

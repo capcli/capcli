@@ -13,6 +13,7 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import type { JsonObject, ScopeMetadata, TransportInvocationInput } from "@dyffr/contracts";
+import { assertFieldsKnownCore } from "./args.core";
 import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core";
 import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
 import type { CapcliTransportDeps, SyncSnapshotPayload } from "./dyffr.types";
@@ -143,12 +144,24 @@ export async function runQueryCycle(
 ): Promise<VerbResult> {
   const rawParams = input.args["params"];
   let explicitParams: JsonObject = {};
-  if (typeof rawParams === "string") explicitParams = assertJcsObjectCore(parseJcs(rawParams));
-  else if (isJcsObject(rawParams)) explicitParams = rawParams;
+  if (typeof rawParams === "string") {
+    try {
+      explicitParams = assertJcsObjectCore(parseJcs(rawParams));
+    } catch {
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `invalid params-json for ${verb} ${viewId}; expected a JSON object, @file, or - for stdin`,
+        "caller",
+      );
+    }
+  } else if (isJcsObject(rawParams)) explicitParams = rawParams;
+  else if (rawParams !== undefined)
+    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid params for ${verb} ${viewId}; expected a JSON object`, "caller");
   const resolved = resolveQueryParams(explicitParams, verb, limit);
   const meta = readRuntimeMeta(deps.store);
   const registry = readActiveRegistryJson(deps.store);
   const viewEntry = resolveRegisteredViewEntry(registry, viewId);
+  assertFieldsKnownCore(viewId, input.sync.fields, viewEntry);
   const params: JsonObject = { ...resolved.params, ...inspectParams };
   return runEntitySyncCycle(deps, input, {
     verb,
@@ -195,6 +208,7 @@ export function runCapsSyncCycle(
   effectiveTty: boolean,
 ): Promise<VerbResult> {
   const { caps, writeSeq, activeBundleSha } = buildCapsSnapshot(deps.store, auth, scopeKey, opts, Number.MAX_SAFE_INTEGER);
+  assertFieldsKnownCore("caps", input.sync.fields, CAPS_VIEW_ENTRY);
   const params: JsonObject = {
     attention: Boolean(opts.attention),
     permit_id: auth.id,

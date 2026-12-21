@@ -7,11 +7,13 @@ import {
   type JcsObject,
   type JcsValue,
   type PrefetchBindingSpec,
+  type PrefetchParamBinding,
   type RegistryCellEntry,
   type RegistryFixtureEntry,
   type RegistryRefEdge,
   type RegistryViewColumn,
   type RegistryViewEntry,
+  type RegistryViewParam,
   TAINT_VALUES,
   type TransitionPair,
   createCapcliError,
@@ -50,11 +52,37 @@ const decodeTransitions = (value: JcsValue | undefined, label: string): readonly
   });
 };
 
+const isScalarValue = (v: JcsValue | undefined): v is string | number | boolean | null =>
+  v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+
+const decodePrefetchParam = (slot: string, key: string, raw: JcsValue): PrefetchParamBinding => {
+  if (!isPlainObject(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `prefetch.${slot}.params.${key} must be object`);
+  const source = reqStr(raw, "source");
+  if (source === "const") {
+    const value = raw["value"];
+    if (!isScalarValue(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `prefetch.${slot}.params.${key}.value must be scalar`);
+    return { source, value };
+  }
+  if (source === "payload" || source === "state") {
+    const fallback = raw["fallback"];
+    return {
+      source,
+      path: reqStr(raw, "path"),
+      ...(isScalarValue(fallback) ? { fallback } : {}),
+    };
+  }
+  throw createCapcliError("E_CONTRACT_VIOLATION", `prefetch.${slot}.params.${key}.source invalid`);
+};
+
 const decodePrefetch = (raw: JcsObject): Readonly<Record<string, PrefetchBindingSpec>> =>
   Object.fromEntries(
     Object.entries(raw).map(([k, v]) => {
       if (!isPlainObject(v)) throw createCapcliError("E_CONTRACT_VIOLATION", `prefetch.${k} must be object`);
-      return [k, { view_id: reqStr(v, "view_id") }];
+      const paramsRaw = v["params"];
+      const params = isPlainObject(paramsRaw)
+        ? Object.fromEntries(Object.entries(paramsRaw).map(([pk, pv]) => [pk, decodePrefetchParam(k, pk, pv)]))
+        : undefined;
+      return [k, { view_id: reqStr(v, "view_id"), ...(params !== undefined ? { params } : {}) }];
     }),
   );
 
@@ -165,6 +193,17 @@ export const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
     ...(keyCell !== undefined ? { key_cell: keyCell } : {}),
     ...(priorityCol !== undefined ? { priority_col: priorityCol } : {}),
     optional_params: reqStrArr(raw, "optional_params"),
+    ...(raw["params"] !== undefined
+      ? {
+          params: reqObjArr(raw, "params").map(
+            (p): RegistryViewParam => ({
+              name: reqStr(p, "name"),
+              type: reqEnum(p, "type", VIEW_COLUMN_TYPES),
+              optional: reqBool(p, "optional"),
+            }),
+          ),
+        }
+      : {}),
     fence_cols: reqStrArr(raw, "fence_cols"),
     columns: reqObjArr(raw, "columns").map(
       (c): RegistryViewColumn => ({

@@ -1,11 +1,15 @@
 import {
   type CellConcurrency,
+  type JcsObject,
   type JcsValue,
   type ParsedSignalTarget,
   type PrefetchBindingSpec,
+  type PrefetchParamBinding,
   type SchemaNode,
   type ViewDefinition,
+  createCapcliError,
   extractPartitionKeyFromPayload,
+  getDotPath,
   isJcsObject,
   parseJcs,
   parseSignalTarget,
@@ -45,14 +49,42 @@ const collectTopologyMaps = (reg: EngineRegistry | null) => {
   return { outboundSchemas, ioRequestSchemas, topicSubscribers, partitionedByCell, cellSchemaVers };
 };
 
+const resolvePrefetchParam = (
+  slot: string,
+  key: string,
+  binding: PrefetchParamBinding,
+  payload: JcsValue,
+  state: JcsValue | null,
+): string | number | boolean | null => {
+  if (binding.source === "const") return binding.value;
+  const root = binding.source === "payload" ? payload : state;
+  const hit = root === null ? { found: false as const } : getDotPath(root, binding.path);
+  const value = hit.found ? hit.value : binding.fallback;
+  if (value === undefined || (value !== null && typeof value === "object")) {
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `prefetch ${slot} param ${key} unbound: ${binding.source}.${binding.path} did not resolve to a scalar`,
+      "cell",
+    );
+  }
+  return value;
+};
+
+export const resolvePrefetchParamsCore = (slot: string, spec: PrefetchBindingSpec, payload: JcsValue, state: JcsValue | null): JcsObject =>
+  Object.fromEntries(
+    Object.entries(spec.params ?? {}).map(([key, binding]) => [key, resolvePrefetchParam(slot, key, binding, payload, state)]),
+  );
+
 const collectPrefetchDefs = (
   bindings: readonly (readonly [string, PrefetchBindingSpec])[],
   resolveViewDef: (viewId: string) => ViewDefinition | null,
+  payload: JcsValue,
+  state: JcsValue | null,
 ): readonly ClaimedPrefetchRequest[] => {
   const out: ClaimedPrefetchRequest[] = [];
   for (const [slot, spec] of bindings) {
     const def = resolveViewDef(spec.view_id);
-    if (def !== null) out.push({ slot, def, params: {} });
+    if (def !== null) out.push({ slot, def, params: resolvePrefetchParamsCore(slot, spec, payload, state) });
   }
   return out;
 };
@@ -109,6 +141,7 @@ const turnRoutingFields = (
   pre: ReturnType<typeof parsePrecondition>,
   reg: EngineRegistry | null,
   resolveViewDef: (viewId: string) => ViewDefinition | null,
+  preStateJson: string | null,
 ) => {
   const bindings = [
     ...Object.entries(specs.activeCell?.prefetch ?? {}),
@@ -121,7 +154,12 @@ const turnRoutingFields = (
     fence: pre?.view_fence ?? null,
     expectedEpoch: pre?.expected_epoch,
     allowedTransitions: cellTrans ?? specs.msgSpec?.transitions ?? specs.subSpec?.transitions ?? [],
-    prefetchDefs: collectPrefetchDefs(bindings, resolveViewDef),
+    prefetchDefs: collectPrefetchDefs(
+      bindings,
+      resolveViewDef,
+      parseSignalPayloadRefCore(signal.payload_ref),
+      preStateJson !== null ? parseJcs(preStateJson) : null,
+    ),
     vaultRefs: resourceVaultRefsOf(reg, signal.target),
   };
 };
@@ -148,6 +186,6 @@ export function buildClaimedTurnContextCore(
     maxAttempts: limits.max_attempts,
     wireBytesCeiling: limits.max_call_egress_bytes,
     preStateStatus: statusOfJson(preStateJson),
-    ...turnRoutingFields(signal, parsed, specs, parsePrecondition(signal.precondition_json), reg, resolveViewDef),
+    ...turnRoutingFields(signal, parsed, specs, parsePrecondition(signal.precondition_json), reg, resolveViewDef, preStateJson),
   };
 }

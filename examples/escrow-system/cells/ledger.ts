@@ -1,4 +1,4 @@
-import { cell, s } from "@capcli/sdk";
+import { cell, int, s } from "@capcli/sdk";
 
 export const { manifest, handle, fixtures } = cell("ledger")
   .doc("Double-entry escrow fund reservation actor keyed by order_id")
@@ -58,12 +58,12 @@ export const { manifest, handle, fixtures } = cell("ledger")
     release: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
       if (!state || state.status === "committed" || state.status === "released") return [];
-      return [ctx.mutate({ status: "released", amount_cents: 0, hold_id: state.hold_id })];
+      return [ctx.mutate({ status: "released", amount_cents: int(0), hold_id: state.hold_id })];
     },
     refund: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
       if (!state || state.status !== "committed") return [ctx.fail("ledger_not_committed")];
-      return [ctx.mutate({ status: "refunded", amount_cents: 0, hold_id: state.hold_id })];
+      return [ctx.mutate({ status: "refunded", amount_cents: int(0), hold_id: state.hold_id })];
     },
   })
   .fixtures((f) => [

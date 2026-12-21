@@ -2,8 +2,10 @@ import type {
   BuiltCellModule,
   CellFixtureTurn,
   CellMode,
+  CellRight,
   CellViewSlot,
   InferSchema,
+  Int,
   IoReply,
   JcsObject,
   JcsValue,
@@ -18,7 +20,9 @@ import type {
   CellMessageSpec,
   CellSubscribeShape,
   CellSubscribeSpec,
+  ContractCellId,
   ContractIoMap,
+  ContractIoRes,
   EmptyViews,
   FixtureFactory,
   InitialCellPhase,
@@ -50,18 +54,18 @@ export type InferObjectShape<TShape extends Readonly<Record<string, SchemaNodeCa
 
 export interface SchemaDsl {
   readonly string: () => SchemaDef<string>;
-  readonly int: () => SchemaDef<number>;
+  readonly int: () => SchemaDef<Int>;
   readonly number: () => SchemaDef<number>;
   readonly boolean: () => SchemaDef<boolean>;
   readonly enum: <const TValues extends readonly [SchemaLiteral, ...SchemaLiteral[]]>(values: TValues) => SchemaDef<TValues[number]>;
   readonly literal: <const TValue extends SchemaLiteral>(value: TValue) => SchemaDef<TValue>;
   readonly array: <TItem>(items: SchemaDef<TItem>) => SchemaDef<readonly TItem[]>;
   readonly object: <TShape extends Readonly<Record<string, SchemaNodeCarrier>>>(shape: TShape) => SchemaDef<InferObjectShape<TShape>>;
-  readonly ref: (cellId: string) => SchemaDef<string>;
+  readonly ref: (cellId: ContractCellId) => SchemaDef<string>;
   readonly ioReply: <
     TResource extends keyof ContractIoMap & string,
     TOp extends keyof ContractIoMap[TResource] & string,
-    TData = JcsValue extends ContractIoMap[TResource][TOp]["res"] ? JcsObject : ContractIoMap[TResource][TOp]["res"],
+    TData = JcsValue extends ContractIoRes<TResource, TOp> ? JcsObject : ContractIoRes<TResource, TOp>,
   >(
     resourceId: TResource,
     op: TOp,
@@ -74,8 +78,16 @@ export interface CellLimitsInput {
   readonly turnBudget?: number | undefined;
 }
 
+export type StateIndexPath<TState, TDepth extends readonly 0[] = []> = TState extends object
+  ? {
+      [K in keyof TState & string]: TDepth["length"] extends 3
+        ? K
+        : K | `${K}.${StateIndexPath<NonNullable<TState[K]>, [...TDepth, 0]> & string}`;
+    }[keyof TState & string]
+  : never;
+
 export interface StateConfigBuilder<TState> {
-  readonly index: (fields: string | readonly string[]) => StateConfigBuilder<TState>;
+  readonly index: (fields: StateIndexPath<TState> | readonly StateIndexPath<TState>[]) => StateConfigBuilder<TState>;
   readonly upcast: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TState) => StateConfigBuilder<TState>;
 }
 
@@ -97,7 +109,7 @@ export interface CellBuilder<
   readonly supersedes: (cellId: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
   readonly retired: () => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
   readonly limits: (limits: CellLimitsInput) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
-  readonly rights: (rights: readonly string[]) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
+  readonly rights: (rights: readonly CellRight[]) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase>;
   readonly partitioned: TPhase["modeSet"] extends false
     ? (partitionBy: string) => CellBuilder<TCellId, "partitioned", null, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly modeSet: true }>>
     : never;

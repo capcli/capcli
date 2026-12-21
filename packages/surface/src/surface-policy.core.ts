@@ -11,6 +11,7 @@ import {
   parseRootConfigCore,
 } from "@capcli/protocol";
 import type { AxisFlags, JsonObject, JsonSchemaObject, JsonSchemaProperty, TransportCommandSpec } from "@dyffr/contracts";
+import { assertAfterCursorCore, assertBudgetCore, assertSyncTokenCore } from "./args.core";
 import type { InspectTargetResolution } from "./projection.types";
 import type { VerbCommandOptions } from "./surface.types";
 
@@ -108,11 +109,10 @@ export function parseWithinDurationMsCore(raw: string): number {
 
 export function normalizeTurnsLimitCore(raw: number | undefined): number {
   if (raw === undefined) return FROZEN_LIMITS.DEFAULT_INSPECT_TURNS_LIMIT;
-  if (!Number.isInteger(raw) || raw <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", "--limit must be a positive integer");
-  if (raw > FROZEN_LIMITS.MAX_VIEW_ROWS)
+  if (!Number.isInteger(raw) || raw < 1 || raw > FROZEN_LIMITS.MAX_VIEW_ROWS)
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
-      `--limit must be <= ${FROZEN_LIMITS.MAX_VIEW_ROWS}`,
+      `--limit must be an integer 1..${FROZEN_LIMITS.MAX_VIEW_ROWS}`,
       "caller",
       raw,
       FROZEN_LIMITS.MAX_VIEW_ROWS,
@@ -135,13 +135,35 @@ export function assertSyncFlagsAllowedCore(
   sync: AxisFlags,
   inspectKind?: InspectTargetResolution["kind"],
 ): void {
-  if (sync.ifState !== undefined && verb !== "emit") throw createCapcliError("E_BANNED_FLAG", `--if-state is invalid for ${verb}`);
+  if (sync.ifState !== undefined) {
+    assertSyncTokenCore("--if-state", sync.ifState);
+    if (verb !== "emit") throw createCapcliError("E_CONTRACT_VIOLATION", `--if-state is invalid for ${verb}; valid on: emit`);
+  }
+  assertSyncValues(sync);
   const hasViewSync = [sync.since, sync.have, sync.repair, sync.fields, sync.budget, sync.after].some((v) => v !== undefined);
   if (!hasViewSync) return;
   if (verb === "query") return;
   if (verb === "status" && (wireArgs["caps"] === true || wireArgs["attention"] === true)) return;
   if (verb === "inspect" && (inspectKind === undefined || inspectKind === "view" || wireArgs["turns"] === true)) return;
-  throw createCapcliError("E_BANNED_FLAG", `sync flags are invalid for ${verb}`);
+  throw createCapcliError(
+    "E_CONTRACT_VIOLATION",
+    `sync flags are invalid for ${verb}; valid on query, status --caps/--attention, view-backed inspect, inspect --turns`,
+  );
+}
+
+function assertSyncValues(sync: AxisFlags): void {
+  if (sync.since !== undefined) assertSyncTokenCore("--since", sync.since);
+  if (sync.have !== undefined) assertSyncTokenCore("--have", sync.have);
+  if (sync.repair !== undefined) assertSyncTokenCore("--repair", sync.repair);
+  if (sync.after !== undefined) assertAfterCursorCore(sync.after);
+  if (sync.budget !== undefined) assertBudgetCore(sync.budget);
+  if (sync.fields !== undefined) {
+    if (sync.fields.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", "--fields requires at least one field");
+    for (const field of sync.fields) {
+      if (!/^[a-z_][a-z0-9_]*$/.test(field))
+        throw createCapcliError("E_CONTRACT_VIOLATION", `invalid --fields item ${JSON.stringify(field)}; expected column names`);
+    }
+  }
 }
 
 export function assertInspectFlagApplicabilityCore(
@@ -149,12 +171,15 @@ export function assertInspectFlagApplicabilityCore(
   opts: VerbCommandOptions,
   sync?: AxisFlags,
 ): void {
-  if (opts.forPermit !== undefined && kind !== "cell") throw createCapcliError("E_BANNED_FLAG", "--for is only valid on inspect <cell>");
+  if (opts.forPermit !== undefined && kind !== "cell")
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--for is only valid on inspect <cell>");
+  if (opts.forPermit !== undefined && opts.turns)
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--for is invalid with --turns; --for applies to inspect <cell>");
   if (opts.turns && NON_TURN_INSPECT_KINDS.includes(kind)) {
-    throw createCapcliError("E_BANNED_FLAG", `--turns is invalid for inspect ${kind} target`);
+    throw createCapcliError("E_CONTRACT_VIOLATION", `--turns is invalid for inspect ${kind} target`);
   }
   if (!opts.turns && (opts.within !== undefined || opts.outcome !== undefined || opts.limit !== undefined)) {
-    throw createCapcliError("E_BANNED_FLAG", "--within, --outcome, and --limit require --turns");
+    throw createCapcliError("E_CONTRACT_VIOLATION", "--within, --outcome, and --limit require --turns");
   }
   if (sync !== undefined) assertSyncFlagsAllowedCore("inspect", { turns: Boolean(opts.turns) }, sync, kind);
 }

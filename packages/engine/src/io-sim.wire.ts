@@ -7,10 +7,10 @@ import {
   type ResourceSpec,
   type SimMode,
   createCapcliError,
+  validateSchemaNode,
 } from "@capcli/protocol";
 import type { IoOutboxQuotaRecord } from "./driver.types";
 import { normalizeIoReplyCore } from "./io.core";
-import { validateSchemaNodeCore } from "./json-schema.core";
 import { markIoOutboxResult } from "./sqlite-outbox.wire";
 
 export function executeIoSimCall(
@@ -26,7 +26,7 @@ export function executeIoSimCall(
     throw createCapcliError("E_CONTRACT_VIOLATION", `missing simMock for ${spec.id}.${record.row.op} in mock mode`, "cell");
   const mockData = simMode === "mock" ? opSpec.simMock : undefined;
   if (simMode === "mock") {
-    const errs = validateSchemaNodeCore(opSpec.res, mockData ?? null);
+    const errs = validateSchemaNode(opSpec.res, mockData ?? null);
     if (errs.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", errs[0] ?? "simMock schema mismatch", "cell");
   }
   const dryRes: IoExecutionResult = {

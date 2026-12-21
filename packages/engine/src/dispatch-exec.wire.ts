@@ -13,6 +13,7 @@ import {
   canonicalizeJcs,
   createCapcliError,
   parseJcs,
+  validateSchemaNode,
 } from "@capcli/protocol";
 import { sha256HexAdapter } from "./crypto.adapter";
 import {
@@ -37,7 +38,6 @@ import type { ClaimedTurnContext } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
 import { evaluatePreTurnFenceCore } from "./fence.core";
 import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
-import { validateSchemaNodeCore } from "./json-schema.core";
 import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core";
 import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter";
 import { stageIoProbeOutbox } from "./sqlite-outbox.wire";
@@ -107,8 +107,13 @@ export function validateTurnOutputEffects(
   assertNoVaultLeakCore(canonicalizeJcs(output), vaultLiterals);
   assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
   const resolveIoRes = (rid: string, op: string) => registry?.resources[rid]?.operations[op]?.res;
-  for (const check of extractEffectOutputChecksCore(output.effects, turnCtx.stateSchema, turnCtx.outboundSchemas)) {
-    const errors = validateSchemaNodeCore(check.schema, check.value, resolveIoRes);
+  for (const check of extractEffectOutputChecksCore(
+    output.effects,
+    turnCtx.stateSchema,
+    turnCtx.outboundSchemas,
+    turnCtx.ioRequestSchemas,
+  )) {
+    const errors = validateSchemaNode(check.schema, check.value, resolveIoRes);
     if (errors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", `${check.label}: ${errors[0] ?? "schema mismatch"}`, "cell");
   }
   const nextStatus = extractMutatedStatusCore(output.effects);

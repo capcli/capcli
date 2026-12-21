@@ -1,12 +1,15 @@
+import type { Int } from "@capcli/protocol";
+import { int } from "@capcli/sdk";
+
 export interface MerchantShareInput {
   merchant_id: string;
-  bps: number;
+  bps: Int;
 }
 
 export interface ComputedSplit {
   merchant_id: string;
-  share_cents: number;
-  fee_bps: number;
+  share_cents: Int;
+  fee_bps: Int;
 }
 
 export function isValidMerchantSplits(merchants: readonly MerchantShareInput[]): boolean {
@@ -30,7 +33,7 @@ export function computePlatformSplits(grossCents: number, merchants: readonly Me
     const netBps = Math.max(0, m.bps - Math.floor((feeBps * m.bps) / 10_000));
     const share = idx === merchants.length - 1 ? Math.max(0, netPool - allocated) : Math.floor((grossCents * netBps) / 10_000);
     allocated += share;
-    out.push({ merchant_id: m.merchant_id, share_cents: share, fee_bps: feeBps });
+    out.push({ merchant_id: m.merchant_id, share_cents: int(share), fee_bps: int(feeBps) });
   }
   return out;
 }

@@ -12,7 +12,6 @@ import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/govern
 import {
   FROZEN_LIMITS,
   type JcsValue,
-  STARTER_CONTRACTS_DTS,
   type SchemaNode,
   createCapcliError,
   isJcsObject,
@@ -30,6 +29,7 @@ import {
   writeTextFile,
 } from "@capcli/surface";
 import { assertSafeId } from "@dyffr/contracts";
+import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire";
 import { runInitWorkspaceVerb } from "./init-workspace.wire";
 import { invokeRpcControlVerb } from "./rpc-client.wire";
 import { renderScaffoldFromCorrCore, renderScaffoldTargetCore, renderWorktreeTsconfigCore } from "./scaffold.core";
@@ -108,14 +108,21 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
 }
 
 async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string): Promise<VerbResult> {
+  assertKnownSlice(ctx, sliceCell);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
-  materializeEmbeddedSdk(worktreeDir);
+  const local = activeContracts(ctx);
+  materializeWorktreeSdkSurface(worktreeDir, local.dts);
   if (ctx.endpoint !== undefined) {
     const res = await invokeRpcControlVerb(ctx.endpoint, "worktree_sync", { slice: sliceCell }, ctx.permitToken);
     const dts = isJcsObject(res.data) && typeof res.data["contracts_dts"] === "string" ? res.data["contracts_dts"] : "";
     if (dts.length > 0) writeTextFile(`${worktreeDir}/contracts.d.ts`, dts);
   }
-  return { verb: "init", stateModified: true, data: { worktree: worktreeDir, slice: sliceCell }, nextCommand: "capcli verify --fast" };
+  return {
+    verb: "init",
+    stateModified: true,
+    data: { worktree: worktreeDir, slice: sliceCell.length > 0 ? sliceCell : null, contracts_dts: `${worktreeDir}/contracts.d.ts` },
+    nextCommand: "capcli verify --fast",
+  };
 }
 
 function initScaffoldKind(positional: readonly string[], opts: VerbCommandOptions): "cell" | "view" | "scenario" {
@@ -127,12 +134,13 @@ function initScaffoldKind(positional: readonly string[], opts: VerbCommandOption
 
 function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
-  materializeWorktreeSdkSurface(worktreeDir, STARTER_CONTRACTS_DTS);
+  const active = activeContracts(ctx);
+  materializeWorktreeSdkSurface(worktreeDir, active.dts);
   materializeEmbeddedSdk(`${ctx.stateDir}/public`);
-  writeTextFile(`${ctx.stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
+  writeTextFile(`${ctx.stateDir}/public/contracts.d.ts`, active.dts);
   const tsconfig = renderWorktreeTsconfigCore();
   writeTextFile(`${ctx.workspaceDir}/tsconfig.json`, tsconfig);
-  writeTextFile(`${ctx.workspaceDir}/SKILL.md`, renderSkillMd());
+  writeTextFile(`${ctx.workspaceDir}/SKILL.md`, renderSkillMd(active.registry));
   return { verb: "init", stateModified: true, data: { tsconfig, worktree: worktreeDir, slice: null }, nextCommand: "capcli status" };
 }
 
@@ -156,6 +164,7 @@ export async function runInitVerb(
   options: VerbCommandOptions,
   positional: readonly string[] = [],
 ): Promise<VerbResult> {
+  if (options.dryRun) return dryRunPlan(ctx, options, positional);
   const scaffold = routeScaffoldSubVerb(ctx.workspaceDir, options, positional);
   if (scaffold !== undefined) return scaffold;
   if (options.openapi !== undefined)

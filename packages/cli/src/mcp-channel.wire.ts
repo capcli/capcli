@@ -13,8 +13,9 @@ import type { TransportApp } from "@dyffr/contracts";
 import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
 import { parseMcpHttpAddrCore } from "./flags.core";
 import { formatSurfaceResultCore } from "./format.core";
+import { serveMcpAdapter, serveMcpHttpAdapter } from "./mcp-stdio.wire";
 import { createRemoteTransportApp } from "./rpc-client.wire";
-import { serveMcpAdapter, serveMcpHttpAdapter, stringWidthAdapter } from "./stdio.adapter";
+import { stringWidthAdapter } from "./stdio.adapter";
 
 const renderCliText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
 
@@ -70,6 +71,7 @@ export async function runMcpVerb(
   permitToken: string | undefined,
   mcpAddr?: string,
 ): Promise<ExitCode> {
+  if (mcpAddr !== undefined) parseMcpHttpAddrCore(mcpAddr);
   const serve = (app: TransportApp): Promise<McpHttpServerHandle | undefined> =>
     mcpAddr !== undefined ? serveMcpHttpUntilStopped(app, mcpAddr).then(() => undefined) : runCapcliMcpServer(app, { transport: "stdio" });
   if (endpoint !== undefined) await serve(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir));

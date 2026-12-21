@@ -12,4 +12,4 @@ export type {
   StagedExtractedView,
   ThrashCheckResult,
 } from "./verify.types";
-export { verifySystemArchive } from "./verify-run.wire";
+export { materializeContractsDtsFromArchive, verifySystemArchive } from "./verify-run.wire";
