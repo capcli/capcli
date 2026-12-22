@@ -31,6 +31,7 @@ export function normalizeArchiveEntries(entries: readonly SourceArchiveEntry[], 
   let totalBytes = 0;
   for (const entry of entries) {
     const path = assertArchiveEntryPath(entry, seen);
+    if (path === ".capcli-root" || path === "instance.json") continue;
     seen.add(path);
     totalBytes += entry.bytes.byteLength;
     if (totalBytes > ARCHIVE_LIMITS.MAX_BYTES) {

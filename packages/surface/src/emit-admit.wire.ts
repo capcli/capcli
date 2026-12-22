@@ -38,6 +38,10 @@ export interface EmitAdmitResult {
   readonly wait_status?: WaitStatus | undefined;
   readonly error_code?: string | undefined;
   readonly reason?: string | undefined;
+  readonly wait_reason?: string | undefined;
+  readonly retry_after_ms?: number | undefined;
+  readonly lease_expires_at?: number | undefined;
+  readonly next_deliver_at?: number | undefined;
   readonly failure?: VerbResult["failure"];
 }
 
@@ -58,6 +62,14 @@ const buildPrecondition = (input: EmitAdmitInput) =>
         ...(input.viewFence !== undefined ? { view_fence: input.viewFence } : {}),
       }
     : undefined;
+
+export const waitFieldsOf = (res: EmitAdmitResult): Record<string, string | number> => ({
+  ...(res.wait_status !== undefined ? { wait_status: res.wait_status } : {}),
+  ...(res.wait_reason !== undefined ? { wait_reason: res.wait_reason } : {}),
+  ...(res.retry_after_ms !== undefined ? { retry_after_ms: res.retry_after_ms } : {}),
+  ...(res.lease_expires_at !== undefined ? { lease_expires_at: res.lease_expires_at } : {}),
+  ...(res.next_deliver_at !== undefined ? { next_deliver_at: res.next_deliver_at } : {}),
+});
 
 export async function admitAndMaybeWait(
   store: EngineStoreHandle,
@@ -91,6 +103,10 @@ export async function admitAndMaybeWait(
     state_modified: emitted.state_modified,
     deduplicated: emitted.deduplicated,
     ...(outcome !== undefined ? { wait_status: outcome.status } : {}),
+    ...(outcome?.reason !== undefined ? { wait_reason: outcome.reason } : {}),
+    ...(outcome?.retry_after_ms !== undefined ? { retry_after_ms: outcome.retry_after_ms } : {}),
+    ...(outcome?.lease_expires_at !== undefined ? { lease_expires_at: outcome.lease_expires_at } : {}),
+    ...(outcome?.next_deliver_at !== undefined ? { next_deliver_at: outcome.next_deliver_at } : {}),
     ...projection,
   };
 }

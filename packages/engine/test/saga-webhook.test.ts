@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import { createConnection } from "node:net";
 import { sha256HexAdapter } from "../src/crypto.adapter.js";
 import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core.js";
@@ -68,6 +69,29 @@ describe("webhook ingress law", () => {
       await expect(assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, nowMs, cryptoDeps)).rejects.toThrow(
         "webhook timestamp outside tolerance",
       );
+    }
+  });
+
+  test("floored client timestamps keep near-boundary offsets on their side of tolerance under sub-second delay", async () => {
+    const body = '{"id":"evt_1"}';
+    for (const fracMs of [0, 250, 500, 750, 999]) {
+      const clientMs = 1_700_000_300_000 + fracMs;
+      for (const delayMs of [0, 100, 500, 999]) {
+        for (const offset of [-298, 299]) {
+          const headers = stripeHeaders(Math.floor(clientMs / 1_000) + offset, body, "whsec_x");
+          const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
+          await expect(
+            assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, clientMs + delayMs, cryptoDeps),
+          ).resolves.toBeUndefined();
+        }
+        for (const offset of [-301, 302]) {
+          const headers = stripeHeaders(Math.floor(clientMs / 1_000) + offset, body, "whsec_x");
+          const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
+          await expect(
+            assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, clientMs + delayMs, cryptoDeps),
+          ).rejects.toThrow("webhook timestamp outside tolerance");
+        }
+      }
     }
   });
 
@@ -217,5 +241,66 @@ describe("io httpsOnly and registry root_only", () => {
     expect(decodeRegistryView(raw).root_only).toBe(true);
     expect(decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [] }).root_only).toBeUndefined();
     expect(() => decodeRegistryView({ ...raw, root_only: "yes" })).toThrow("root_only must be boolean");
+  });
+});
+
+describe("webhook and metrics host, origin, and bearer grammar", () => {
+  const deps = {
+    readCappedStream: async (stream: ReadableStream<Uint8Array> | null) => new Uint8Array(await new Response(stream).arrayBuffer()),
+    nowMs: () => 1_000,
+  };
+  const rawStatus = (port: number, request: string): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const socket = createConnection(port, "127.0.0.1", () => socket.write(request));
+      let data = "";
+      socket.on("data", (chunk) => {
+        data += chunk.toString();
+      });
+      socket.on("end", () => resolve(Number(/HTTP\/1\.1 (\d+)/.exec(data)?.[1] ?? 0)));
+      socket.on("error", reject);
+    });
+  test("evil Host and Origin are 403, legit webhook sender passes, metrics token is strict", async () => {
+    const seen: string[] = [];
+    const server = await startBunWebhookServerAdapter(
+      "127.0.0.1:0",
+      async (resourceId) => {
+        seen.push(resourceId);
+        return { httpStatus: 202 as const };
+      },
+      () => "metric 1\n",
+      () => 1024,
+      deps,
+      { metricsBearerToken: "metrics-secret" },
+    );
+    try {
+      const port = Number(server.addr.split(":").pop());
+      const legit = await fetch(`http://127.0.0.1:${port}/webhooks/res1`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(legit.status).toBe(202);
+      expect(seen).toEqual(["res1"]);
+      const origin = await fetch(`http://127.0.0.1:${port}/webhooks/res1`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://evil.example" },
+        body: "{}",
+      });
+      expect(origin.status).toBe(403);
+      const body = "{}";
+      expect(
+        await rawStatus(
+          port,
+          `POST /webhooks/res1 HTTP/1.1\r\nHost: evil.example:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+        ),
+      ).toBe(403);
+      expect(await rawStatus(port, "GET /metrics HTTP/1.1\r\nHost: bad host!!\r\nConnection: close\r\n\r\n")).toBe(403);
+      expect((await fetch(`http://127.0.0.1:${port}/metrics`)).status).toBe(401);
+      expect((await fetch(`http://127.0.0.1:${port}/metrics`, { headers: { authorization: "metrics-secret" } })).status).toBe(401);
+      expect((await fetch(`http://127.0.0.1:${port}/metrics`, { headers: { authorization: "Bearer  metrics-secret" } })).status).toBe(401);
+      expect((await fetch(`http://127.0.0.1:${port}/metrics`, { headers: { authorization: "Bearer metrics-secret" } })).status).toBe(200);
+    } finally {
+      await server.stop();
+    }
   });
 });

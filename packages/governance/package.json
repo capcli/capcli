@@ -15,18 +15,14 @@
   },
   "files": ["dist", "src", "assets"],
   "scripts": {
-    "build": "bun run ../../scripts/build-packages.ts governance",
-    "clean": "rm -rf dist assets",
-    "prepack": "bun run clean && bun run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test"
+    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts governance; fi"
   },
   "dependencies": {
-    "@capcli/protocol": "workspace:*",
-    "@capcli/engine": "workspace:*",
-    "@capcli/sdk": "workspace:*",
+    "@capcli/protocol": "1.0.0",
+    "@capcli/engine": "1.0.0",
+    "@capcli/sdk": "1.0.0",
     "typescript": "5.9.3",
-    "@capcli/contracts": "workspace:*"
+    "@capcli/contracts": "1.0.0"
   },
   "exports": {
     ".": {

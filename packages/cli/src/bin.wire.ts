@@ -1,10 +1,4 @@
 #!/usr/bin/env bun
-import { readHostUid, resolveStateDir } from "@capcli/client";
-import { runCliMain } from "./channel.wire.js";
-import { registerCliEntrypointAdapter, resolveWorkspaceDirAdapter } from "./stdio.adapter.js";
+import { startCapcliBinAdapter } from "./bin-main.wire.js";
 
-registerCliEntrypointAdapter((argv, env, isTty) => {
-  const workspaceDir = resolveWorkspaceDirAdapter();
-  const stateDir = resolveStateDir(env["CAPCLI_STATE_DIR"], workspaceDir);
-  return runCliMain(argv, { workspaceDir, stateDir, storePath: `${stateDir}/private/capcli.db`, isTty, hostUid: readHostUid() });
-}, true);
+startCapcliBinAdapter(import.meta.main);

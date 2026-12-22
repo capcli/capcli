@@ -22,7 +22,9 @@ export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".
 
 export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set([
   "packages/cli/src/stdio.adapter.ts",
+  "packages/cli/src/bin-io.adapter.ts",
   "packages/client/src/stdio.adapter.ts",
+  "packages/client/src/bin-io.adapter.ts",
   "packages/sdk/src/stdio.adapter.ts",
   "packages/dyffr-cli/src/cli.adapter.ts",
 ]);

@@ -15,23 +15,19 @@
   },
   "files": ["dist", "src", "assets"],
   "scripts": {
-    "build": "bun run ../../scripts/build-packages.ts surface",
-    "clean": "rm -rf dist assets",
-    "prepack": "bun run clean && bun run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test"
+    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts surface; fi"
   },
   "dependencies": {
-    "@capcli/client": "workspace:*",
-    "@capcli/protocol": "workspace:*",
-    "@capcli/engine": "workspace:*",
-    "@capcli/governance": "workspace:*",
+    "@capcli/client": "1.0.0",
+    "@capcli/protocol": "1.0.0",
+    "@capcli/engine": "1.0.0",
+    "@capcli/governance": "1.0.0",
     "@dyffr/codec": "1.0.0",
     "@dyffr/contracts": "1.0.0",
     "@dyffr/merkle": "1.0.0",
     "@dyffr/viewsig": "1.0.0",
-    "@capcli/sdk": "workspace:*",
-    "@capcli/contracts": "workspace:*"
+    "@capcli/sdk": "1.0.0",
+    "@capcli/contracts": "1.0.0"
   },
   "exports": {
     ".": {

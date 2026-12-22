@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { createCapcliError } from "@capcli/protocol";
 
 const VAULT_MAGIC = new TextEncoder().encode("CAPVLT01");
@@ -31,6 +31,7 @@ interface CachedSecret {
 }
 
 const CACHE = new Map<string, CachedSecret>();
+const ENV_SOURCE_LOGGED = new Set<string>();
 
 export function clearVaultCacheAdapter(): void {
   CACHE.clear();
@@ -45,19 +46,40 @@ export function readVaultEnvAdapter(envKey: string): string | undefined {
   return val !== undefined && val.length > 0 ? val : undefined;
 }
 
+export function readVaultEnvStrictAdapter(envKey: string, remedy: string): string | undefined {
+  const val = process.env[envKey];
+  if (val === undefined) return undefined;
+  if (val.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `${envKey} is set but empty; ${remedy}`, "caller");
+  return val;
+}
+
+export function readVaultEnvRawAdapter(envKey: string): string | undefined {
+  return process.env[envKey];
+}
+
 export function listVaultEnvKeysAdapter(prefix: string): readonly string[] {
   return Object.keys(process.env).filter((name) => name.startsWith(prefix));
 }
 
-export function vaultBackendFromEnvAdapter(): "env_or_host_store" | "aes256gcm" | null {
-  const raw = process.env["CAPCLI_VAULT_BACKEND"];
-  if (raw === undefined || raw.length === 0) return null;
-  if (raw === "env_or_host_store" || raw === "aes256gcm") return raw;
-  throw createCapcliError("E_CONTRACT_VIOLATION", `invalid CAPCLI_VAULT_BACKEND ${JSON.stringify(raw)}`, "caller");
+export type NormalizedVaultBackend = "plaintext" | "aes256gcm";
+
+export function normalizeVaultBackendAdapter(raw: string, source: string): NormalizedVaultBackend {
+  if (raw === "aes256gcm") return "aes256gcm";
+  if (raw === "plaintext" || raw === "env_or_host_store") return "plaintext";
+  throw createCapcliError(
+    "E_CONTRACT_VIOLATION",
+    `invalid vault backend in ${source}: ${JSON.stringify(raw)}; valid backends: aes256gcm, plaintext (legacy alias env_or_host_store)`,
+    "caller",
+  );
+}
+
+export function vaultBackendFromEnvAdapter(): NormalizedVaultBackend | null {
+  const raw = readVaultEnvStrictAdapter("CAPCLI_VAULT_BACKEND", "set it to aes256gcm or plaintext, or unset it");
+  return raw === undefined ? null : normalizeVaultBackendAdapter(raw, "CAPCLI_VAULT_BACKEND");
 }
 
 export function fingerprintVaultFileAdapter(filePath: string, bytes: Uint8Array): VaultFileFingerprint {
-  const stat = statSync(filePath, { bigint: true });
+  const stat = lstatSync(filePath, { bigint: true });
   return {
     ino: Number(stat.ino),
     size: Number(stat.size),
@@ -78,52 +100,18 @@ export function writeVaultCacheAdapter(cacheKey: string, value: string, fingerpr
   CACHE.set(cacheKey, { value, fingerprint });
 }
 
-const decodeBase64Key = (raw: string, label: string): Uint8Array => {
-  const trimmed = raw.trim();
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) || trimmed.length % 4 !== 0) {
-    throw createCapcliError("E_MISSING_SECRET", `${label} must be base64-encoded 32 bytes`, "caller");
-  }
-  const bin = atob(trimmed);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-  if (out.byteLength !== 32 || btoa(bin) !== trimmed) {
-    throw createCapcliError("E_MISSING_SECRET", `${label} must be base64-encoded 32 bytes`, "caller");
-  }
-  return out;
-};
+export function logEnvSecretSourceOnceAdapter(ref: string, backend: string): boolean {
+  const key = `${ref}\0${backend}`;
+  if (ENV_SOURCE_LOGGED.has(key)) return false;
+  ENV_SOURCE_LOGGED.add(key);
+  process.stderr.write(`${JSON.stringify({ event: "vault_secret_source", vault_ref: ref, source: "env", backend })}\n`);
+  return true;
+}
 
-const keyMaterial = (key: Uint8Array): VaultKeyMaterial => ({
+export const vaultKeyMaterialAdapter = (key: Uint8Array): VaultKeyMaterial => ({
   id: createHash("sha256").update(key).digest("hex").slice(0, KEY_ID_BYTES),
   key,
 });
-
-const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
-  const keyPath = `${stateDir}/private/keys/vault.key`;
-  let stat: ReturnType<typeof lstatSync>;
-  try {
-    stat = lstatSync(keyPath);
-  } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "ENOENT") return null;
-    throw err;
-  }
-  const uid = typeof process.getuid === "function" ? process.getuid() : stat.uid;
-  if (!stat.isFile() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0 || stat.uid !== uid) {
-    throw createCapcliError("E_MISSING_SECRET", "vault key file must be a regular 0600 file owned by the current user", "caller");
-  }
-  const bytes = new Uint8Array(readFileSync(keyPath));
-  if (bytes.byteLength === 32) return bytes;
-  return decodeBase64Key(new TextDecoder("utf-8", { fatal: true }).decode(bytes), "vault key file");
-};
-
-export function loadVaultKeysAdapter(stateDir: string): VaultKeys | null {
-  const envKey = readVaultEnvAdapter("CAPCLI_VAULT_KEY");
-  const currentBytes = envKey !== undefined ? decodeBase64Key(envKey, "CAPCLI_VAULT_KEY") : readVaultKeyFile(stateDir);
-  if (currentBytes === null) return null;
-  const previousRaw = readVaultEnvAdapter("CAPCLI_VAULT_KEY_PREVIOUS");
-  const previous = previousRaw !== undefined ? keyMaterial(decodeBase64Key(previousRaw, "CAPCLI_VAULT_KEY_PREVIOUS")) : undefined;
-  const current = keyMaterial(currentBytes);
-  return { current, ...(previous !== undefined && previous.id !== current.id ? { previous } : {}) };
-}
 
 export function isEncryptedVaultBytesAdapter(bytes: Uint8Array): boolean {
   return bytes.byteLength >= VAULT_MAGIC.byteLength && VAULT_MAGIC.every((byte, i) => bytes[i] === byte);
@@ -147,17 +135,36 @@ export function encryptVaultSecretAdapter(plaintext: string, relPath: string, ke
   return out;
 }
 
-export function decryptVaultSecretAdapter(bytes: Uint8Array, relPath: string, keys: VaultKeys | null): string {
-  if (keys === null)
-    throw createCapcliError("E_MISSING_SECRET", "encrypted vault secret requires CAPCLI_VAULT_KEY or vault key file", "caller");
+export interface DecryptedVaultSecret {
+  readonly value: string;
+  readonly usedPreviousKey: boolean;
+}
+
+export function decryptVaultSecretAdapter(bytes: Uint8Array, relPath: string, keys: VaultKeys | null): DecryptedVaultSecret {
+  if (keys === null) {
+    throw createCapcliError(
+      "E_MISSING_SECRET",
+      "encrypted vault secret requires CAPCLI_VAULT_KEY or <state>/private/keys/vault.key",
+      "caller",
+    );
+  }
   if (bytes.byteLength < HEADER_BYTES || !isEncryptedVaultBytesAdapter(bytes)) {
     throw createCapcliError("E_SCHEMA_DRIFT", "corrupt encrypted vault secret", "engine");
   }
-  const keyId = new TextDecoder("utf-8", { fatal: true }).decode(
-    bytes.subarray(VAULT_MAGIC.byteLength, VAULT_MAGIC.byteLength + KEY_ID_BYTES),
-  );
+  let keyId: string;
+  try {
+    keyId = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(VAULT_MAGIC.byteLength, VAULT_MAGIC.byteLength + KEY_ID_BYTES));
+  } catch {
+    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt encrypted vault secret", "engine");
+  }
   const material = [keys.current, keys.previous].find((entry) => entry !== undefined && entry.id === keyId);
-  if (material === undefined) throw createCapcliError("E_MISSING_SECRET", `vault key ${keyId} is not available`, "caller");
+  if (material === undefined) {
+    throw createCapcliError(
+      "E_MISSING_SECRET",
+      "vault secret was encrypted with a different vault key; set CAPCLI_VAULT_KEY to the original key, or set CAPCLI_VAULT_KEY to the new key plus CAPCLI_VAULT_KEY_PREVIOUS to the original key and run capcli permit secret-reload to re-encrypt",
+      "caller",
+    );
+  }
   const nonce = bytes.subarray(VAULT_MAGIC.byteLength + KEY_ID_BYTES, VAULT_MAGIC.byteLength + KEY_ID_BYTES + NONCE_BYTES);
   const tag = bytes.subarray(VAULT_MAGIC.byteLength + KEY_ID_BYTES + NONCE_BYTES, HEADER_BYTES);
   try {
@@ -168,7 +175,10 @@ export function decryptVaultSecretAdapter(bytes: Uint8Array, relPath: string, ke
     const plain = new Uint8Array(plainParts.reduce((sum, part) => sum + part.byteLength, 0));
     plain.set(plainParts[0] ?? new Uint8Array(), 0);
     plain.set(plainParts[1] ?? new Uint8Array(), plainParts[0]?.byteLength ?? 0);
-    return new TextDecoder("utf-8", { fatal: true }).decode(plain);
+    return {
+      value: new TextDecoder("utf-8", { fatal: true }).decode(plain),
+      usedPreviousKey: keys.previous !== undefined && material.id === keys.previous.id,
+    };
   } catch {
     throw createCapcliError("E_SCHEMA_DRIFT", "vault secret decryption failed (tampered, swapped, or wrong key)", "engine");
   }

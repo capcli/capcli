@@ -30,7 +30,7 @@ export async function withLocalTransportApp<T>(
   isTty: boolean,
   fn: (app: TransportApp) => Promise<T>,
 ): Promise<T> {
-  const store = openEngineStore(ctx.storePath);
+  const store = openEngineStore(ctx.storePath, { lazy: true, mustExist: true });
   try {
     const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     try {
@@ -45,8 +45,8 @@ export async function withLocalTransportApp<T>(
   }
 }
 
-async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string): Promise<void> {
-  const handle = await serveMcpHttpAdapter(app, parseMcpHttpAddrCore(mcpAddr));
+async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string, permitToken: string | undefined): Promise<void> {
+  const handle = await serveMcpHttpAdapter(app, { ...parseMcpHttpAddrCore(mcpAddr), permitToken });
   let resolveStopped: () => void = () => undefined;
   const stopped = new Promise<void>((resolve) => {
     resolveStopped = resolve;
@@ -73,7 +73,9 @@ export async function runMcpVerb(
 ): Promise<ExitCode> {
   if (mcpAddr !== undefined) parseMcpHttpAddrCore(mcpAddr);
   const serve = (app: TransportApp): Promise<McpHttpServerHandle | undefined> =>
-    mcpAddr !== undefined ? serveMcpHttpUntilStopped(app, mcpAddr).then(() => undefined) : runCapcliMcpServer(app, { transport: "stdio" });
+    mcpAddr !== undefined
+      ? serveMcpHttpUntilStopped(app, mcpAddr, permitToken).then(() => undefined)
+      : runCapcliMcpServer(app, { transport: "stdio" });
   if (endpoint !== undefined) await serve(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir));
   else
     await withLocalTransportApp({ ...ctx, endpoint }, permitToken, {}, false, async (local) => {

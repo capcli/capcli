@@ -18,7 +18,7 @@ capcli/
 │   └── CODEOWNERS                 # Mandatory @maintainers review on configs, packages, scripts, .github, docs
 ├── docs/
 │   ├── capcli.architecture.md     # Canonical v1.0 runtime & primitive spec
-│   ├── capcli.demo.md             # Reference E2E escrow workspace & 10-verb walkthrough
+│   ├── capcli.demo.md             # Reference E2E escrow workspace & 12-verb walkthrough
 │   └── capcli.project-structure.md # This document
 ├── packages/                      # Workspaces (build order: protocol -> contracts -> sdk -> client -> engine -> governance -> surface -> cli)
 │   ├── protocol/                  # @capcli/protocol (Node >=18 + Bun >=1.2.15)
@@ -297,7 +297,7 @@ packages/surface/
 │   ├── sync-cache.wire.ts       # `<state>/private/surface_sync.db`, `dyffr_hmac.key`, `@dyffr/{codec,viewsig,merkle}` framing, `O(1)` `read_epoch` skip, `active_bundle_sha`-only baseline invalidation, scoped View re-evaluation + divergence delta on `--if-state`
 │   ├── dyffr.wire.ts            # Exports `TransportApp` (`baseline: true, merkle: true, wal: false, gate: false`) wired to `@dyffr/cli` `serveCli`, sync flag enforcement, `status --caps`/`--turns` `@dyffr` routing, and `--wait --if-state` post-emit delta
 │   ├── surface-verify.wire.ts   # `surface_golden` Surface conformance check (`SKILL.md` drift, token cage, banned flags, registry-projection completeness — every cell/view/resource present in `status --caps`, every handle with declared transitions, every fixture invocable via `emit --fixture`, every fixture carrying `expect_effects`, `.summary()` values when declared `≤ 60` chars and non-empty, `CAPCLI_SESSION` env precedence honored)
-│   └── verbs.wire.ts            # 10-verb handlers (`status --caps|--attention|--drift|--slice` + optional `--session <id>`, `inspect <cell|turn_id|corr|cell:key|inbox|dlq|quarantined|ambiguous|pending_applies|resource:<id>|view:<id>|permit_id|session:<id>> --session [--for <permit_id>] [--turns [--within <dur>] [--outcome <o>] [--limit N]]`, `emit --fixture <name> [--dry-run] [--state @file] [--session <id>]` — `--session` falls back to `CAPCLI_SESSION`; `--dry-run --fixture` returns `FixtureDryRunResult`; `inspect <permit_id>` delegates to `permit inspect`; `inspect session:<id>` aggregates journal) + `up`/`down` daemon orchestrator
+│   └── verbs.wire.ts            # transport verb handlers (`status --caps|--attention|--drift|--slice` + optional `--session <id>`, `inspect <cell|turn_id|corr|cell:key|inbox|dlq|quarantined|ambiguous|pending_applies|resource:<id>|view:<id>|permit_id|session:<id>> --session [--for <permit_id>] [--turns [--within <dur>] [--outcome <o>] [--limit N]]`, `emit --fixture <name> [--dry-run] [--state @file] [--session <id>]` — `--session` falls back to `CAPCLI_SESSION`; `--dry-run --fixture` returns `FixtureDryRunResult`; `inspect <permit_id>` delegates to `permit inspect`; `inspect session:<id>` aggregates journal) + `up`/`down` daemon orchestrator
 └── test/
     ├── flags-cage.test.ts
     ├── sync-cache.test.ts
@@ -313,7 +313,7 @@ Depends on `@capcli/client`, `@capcli/protocol`, `@capcli/engine`, `@capcli/gove
 
 ### 5.7 `packages/client` (`@capcli/client`)
 
-Depends on `@capcli/protocol` and external `@dyffr/{cli,contracts,mcp}` only. Thin bin `capcli-remote`: remote verbs require `--rpc-addr`/`CAPCLI_ENDPOINT`/`.capcli-root` endpoint or profile; `init`/`up` rejected. Owns shell flag parsing (`--format compact|json|human`; no `--json`), RPC client (unix/ssh/https), MCP stdio/HTTP adapter, workspace archival (`lstat`/`O_NOFOLLOW`), and formatters. Install graph contains no engine/governance/surface/sdk/typescript/`bun:sqlite` (asserted by `verify:pack`).
+Depends on `@capcli/protocol` and external `@dyffr/{cli,contracts,mcp}` only. Thin bin `capcli-remote`: remote verbs require `--rpc-addr`/`CAPCLI_ENDPOINT`/`.capcli-root` endpoint or profile; `init`/`up` rejected. Owns shell flag parsing (`--format compact|json|human`; no `--json`), RPC client (unix/http/https; ssh unsupported), MCP stdio/HTTP adapter, workspace archival (`lstat`/`O_NOFOLLOW`), and formatters. Install graph contains no engine/governance/surface/sdk/typescript/`bun:sqlite` (asserted by `verify:pack`).
 
 ---
 

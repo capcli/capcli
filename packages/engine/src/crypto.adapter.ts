@@ -36,11 +36,43 @@ export function encodeBase64BytesAdapter(bytes: Uint8Array): string {
 }
 
 export function decodeBase64Adapter(encoded: string): Uint8Array {
-  const bin = atob(encoded);
+  let bin: string;
+  try {
+    bin = atob(encoded);
+  } catch {
+    throw createCapcliError("E_CONTRACT_VIOLATION", "value is not valid base64", "caller");
+  }
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
   return out;
 }
+
+const malformedSigningKey = (): never => {
+  throw createCapcliError(
+    "E_CONTRACT_VIOLATION",
+    "bundle signing key is malformed; expected an Ed25519 private key in PKCS8 PEM form (CAPCLI_BUNDLE_SIGNING_KEY or <state>/private/keys/bundle-signing.key)",
+    "caller",
+  );
+};
+
+const malformedPublicKey = (): never => {
+  throw createCapcliError(
+    "E_CONTRACT_VIOLATION",
+    "bundle public key is malformed; expected an Ed25519 public key as base64 SPKI DER or PEM (CAPCLI_BUNDLE_PUBKEY)",
+    "caller",
+  );
+};
+
+const privateKeyObject = (privateKeyPem: string): ReturnType<typeof createPrivateKey> => {
+  try {
+    const key = createPrivateKey(privateKeyPem);
+    if (key.asymmetricKeyType !== "ed25519") return malformedSigningKey();
+    return key;
+  } catch (err) {
+    if (err instanceof Error && err.name === "CapcliDomainError") throw err;
+    return malformedSigningKey();
+  }
+};
 
 export function decodeBase64TextAdapter(encoded: string): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(decodeBase64Adapter(encoded));
@@ -66,21 +98,33 @@ export async function verifyEd25519Adapter(publicKey: string, signedPayload: str
 const pemToBase64Der = (pem: string): string => pem.replace(PEM_EDGE_RE, "");
 
 export function signEd25519SyncAdapter(privateKeyPem: string, payload: string): string {
-  const key = createPrivateKey(privateKeyPem);
-  if (key.asymmetricKeyType !== "ed25519") throw createCapcliError("E_CONTRACT_VIOLATION", "bundle signing key is not Ed25519", "caller");
+  const key = privateKeyObject(privateKeyPem);
   return encodeBase64BytesAdapter(new Uint8Array(sign(null, new TextEncoder().encode(payload), key)));
 }
 
 const publicKeyObject = (publicKey: string): ReturnType<typeof createPublicKey> => {
   const trimmed = publicKey.trim();
-  if (trimmed.includes("BEGIN PUBLIC KEY")) return createPublicKey(trimmed);
-  return createPublicKey({ key: decodeBase64Adapter(trimmed), format: "der", type: "spki" });
+  try {
+    const key = trimmed.includes("BEGIN PUBLIC KEY")
+      ? createPublicKey(trimmed)
+      : createPublicKey({ key: decodeBase64Adapter(trimmed.replace(/\s+/g, "")), format: "der", type: "spki" });
+    if (key.asymmetricKeyType !== "ed25519") return malformedPublicKey();
+    return key;
+  } catch (err) {
+    if (err instanceof Error && err.name === "CapcliDomainError") {
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        "bundle public key is malformed; expected an Ed25519 public key as base64 SPKI DER or PEM (CAPCLI_BUNDLE_PUBKEY)",
+        "caller",
+      );
+    }
+    return malformedPublicKey();
+  }
 };
 
 export function verifyEd25519SyncAdapter(publicKey: string, payload: string, signatureBase64: string): boolean {
+  const key = publicKeyObject(publicKey);
   try {
-    const key = publicKeyObject(publicKey);
-    if (key.asymmetricKeyType !== "ed25519") return false;
     return verify(null, new TextEncoder().encode(payload), key, decodeBase64Adapter(signatureBase64));
   } catch {
     return false;
@@ -102,15 +146,12 @@ export function deriveEd25519PublicKeyAdapter(privateKeyPem: string): {
   readonly publicKeyPem: string;
   readonly publicKeyBase64: string;
 } {
-  const key = createPrivateKey(privateKeyPem);
-  if (key.asymmetricKeyType !== "ed25519") throw createCapcliError("E_CONTRACT_VIOLATION", "bundle signing key is not Ed25519", "caller");
+  const key = privateKeyObject(privateKeyPem);
   const publicKeyPem = createPublicKey(key).export({ format: "pem", type: "spki" }).toString();
   return { publicKeyPem, publicKeyBase64: pemToBase64Der(publicKeyPem) };
 }
 
 export function normalizeEd25519PublicKeyAdapter(publicKey: string): string {
   const key = publicKeyObject(publicKey);
-  if (key.asymmetricKeyType !== "ed25519")
-    throw createCapcliError("E_CONTRACT_VIOLATION", "pinned bundle public key is not Ed25519", "caller");
   return pemToBase64Der(key.export({ format: "pem", type: "spki" }).toString());
 }

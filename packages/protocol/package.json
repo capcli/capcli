@@ -17,14 +17,7 @@
   },
   "files": ["dist", "src"],
   "scripts": {
-    "build": "bun run ../../scripts/build-packages.ts protocol",
-    "clean": "rm -rf dist",
-    "prepack": "bun run clean && bun run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test"
-  },
-  "devDependencies": {
-    "typescript": "5.9.3"
+    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts protocol; fi"
   },
   "exports": {
     ".": {

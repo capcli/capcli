@@ -18,14 +18,10 @@
     "capcli-remote": "./dist/bin.wire.js"
   },
   "scripts": {
-    "build": "bun run ../../scripts/build-packages.ts client",
-    "clean": "rm -rf dist",
-    "prepack": "bun run clean && bun run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test"
+    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts client; fi"
   },
   "dependencies": {
-    "@capcli/protocol": "workspace:*",
+    "@capcli/protocol": "1.0.0",
     "@dyffr/cli": "1.0.0",
     "@dyffr/contracts": "1.0.0",
     "@dyffr/mcp": "1.0.0"
@@ -35,10 +31,6 @@
       "bun": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./bin": {
-      "types": "./dist/bin.wire.d.ts",
-      "default": "./dist/bin.wire.js"
     }
   }
 }

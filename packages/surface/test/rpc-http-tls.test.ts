@@ -5,6 +5,7 @@ import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startRpcHttpServerAdapter } from "../src/rpc-http.adapter.js";
+import { resolveTransportAuthTokenCore as resolveTransportAuthToken } from "../src/surface-policy.core.js";
 
 const formatError = (msg: string, code?: string): string => JSON.stringify({ error: msg, code: code ?? null });
 
@@ -186,5 +187,126 @@ describe("rpc https with mTLS and bearer", () => {
       await server.stop();
       rmSync(certs.dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("rpc bearer binding and host hardening", () => {
+  test("bearer must equal frame permit, strict grammar, malformed host is 403 typed", async () => {
+    const seen: string[] = [];
+    const server = await startRpcHttpServerAdapter(
+      "http://0.0.0.0:0/rpc",
+      async (line) => {
+        seen.push(line);
+        return line;
+      },
+      formatError,
+      { allowPlaintextNonLoopback: true },
+    );
+    try {
+      const port = Number(new URL(server.endpoint).port);
+      const url = `http://127.0.0.1:${port}/rpc`;
+      const mismatch = await postJson(
+        url,
+        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, authHeader: "permit-a" } }),
+        { authorization: "Bearer permit-b" },
+      );
+      expect(mismatch.status).toBe(401);
+      expect(await mismatch.text()).toContain("does not match frame permit");
+      const controlMismatch = await postJson(
+        url,
+        JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: "permit-a" }),
+        {
+          authorization: "Bearer permit-b",
+        },
+      );
+      expect(controlMismatch.status).toBe(401);
+      const match = await postJson(
+        url,
+        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, authHeader: "Bearer permit-a" } }),
+        { authorization: "Bearer permit-a" },
+      );
+      expect(match.status).toBe(200);
+      const argPermit = await postJson(
+        url,
+        JSON.stringify({ kind: "transport", input: { command: "status", args: { permit: "permit-a" }, sync: {} } }),
+        { authorization: "Bearer permit-b" },
+      );
+      expect(argPermit.status).toBe(401);
+      for (const bad of ["permit-a", "Bearer  permit-a", "Bearer permit-a extra", "Basic permit-a"]) {
+        const res = await postJson(url, "{}", { authorization: bad });
+        expect(res.status).toBe(401);
+      }
+      const body = "{}";
+      const malformed = await rawHttpStatus(
+        port,
+        `POST /rpc HTTP/1.1\r\nHost: bad host!!\r\nContent-Type: application/json\r\nAuthorization: Bearer permit-a\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(malformed).toBe(403);
+      const absent = await rawHttpStatus(
+        port,
+        `POST /rpc HTTP/1.0\r\nContent-Type: application/json\r\nAuthorization: Bearer permit-a\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(absent).toBe(403);
+      expect(seen.length).toBeGreaterThan(0);
+    } finally {
+      await server.stop();
+    }
+  });
+});
+
+describe("rpc absolute-uri target", () => {
+  test("absolute-uri target is rejected even with a valid Host header", async () => {
+    const server = await startRpcHttpServerAdapter("http://127.0.0.1:0/rpc", async (line) => line, formatError);
+    try {
+      const port = Number(new URL(server.endpoint).port);
+      const body = "{}";
+      const evilHost = await rawHttpStatus(
+        port,
+        `POST http://127.0.0.1:${port}/rpc HTTP/1.1\r\nHost: evil.example:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(evilHost).toBe(403);
+      const normalized = await rawHttpStatus(
+        port,
+        `POST http://evil.example/rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(normalized).toBe(403);
+      const sameHost = await rawHttpStatus(
+        port,
+        `POST http://127.0.0.1:${port}/rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(sameHost).toBe(403);
+      const absentHost = await rawHttpStatus(
+        port,
+        `POST /rpc HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(absentHost).toBe(403);
+      const duplicateHost = await rawHttpStatus(
+        port,
+        `POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+      );
+      expect(duplicateHost).toBe(403);
+      const chunked = await rawHttpStatus(
+        port,
+        `POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\n{}\r\n0\r\n\r\n`,
+      );
+      expect(chunked).toBe(200);
+      const smuggled = await rawHttpStatus(
+        port,
+        `POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{}`,
+      );
+      expect(smuggled).toBe(400);
+    } finally {
+      await server.stop();
+    }
+  });
+});
+
+describe("daemon ambient permit", () => {
+  test("remote mode never falls back to daemon permit token", () => {
+    expect(resolveTransportAuthToken(true, undefined, undefined, "root-token")).toBeUndefined();
+    expect(resolveTransportAuthToken(true, "", undefined, "root-token")).toBeUndefined();
+    expect(resolveTransportAuthToken(true, "Bearer agent-token", undefined, "root-token")).toBe("agent-token");
+    expect(resolveTransportAuthToken(true, undefined, "arg-token", "root-token")).toBe("arg-token");
+    expect(resolveTransportAuthToken(false, undefined, undefined, "local-token")).toBe("local-token");
   });
 });

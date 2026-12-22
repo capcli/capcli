@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, type VaultRef } from "@capcli/protocol";
 import { sha256HexAdapter } from "../src/crypto.adapter.js";
 import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
-import { assertNoVaultLeakCore, findVaultLeakCore, redactVaultLiteralsCore } from "../src/privacy.core.js";
+import { assertNoVaultLeakCore, findVaultLeakCore, redactVaultLiteralsCore } from "../src/privacy-leak.core.js";
 import type { SignalRow } from "../src/store.types.js";
 import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
 
@@ -84,6 +84,12 @@ describe("vault encryption at rest", () => {
     const stateDir = makeStateDir();
     mkdirSync(join(stateDir, "private/vault"), { recursive: true });
     writeFileSync(join(stateDir, "private/vault/legacy"), "legacy-plaintext-secret\n", { mode: 0o600 });
+    withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(resolveVaultSecrets([ref("legacy")], stateDir, Date.now(), { backend: "plaintext" })["vault://legacy"]).toBe(
+        "legacy-plaintext-secret",
+      );
+      expect(existsSync(join(stateDir, "private/vault/.legacy-plaintext"))).toBe(true);
+    });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(5), CAPCLI_VAULT_BACKEND: undefined }, () => {
       const first = resolveVaultSecrets([ref("legacy")], stateDir, Date.now(), { backend: "aes256gcm" });
       expect(first["vault://legacy"]).toBe("legacy-plaintext-secret");
@@ -91,6 +97,7 @@ describe("vault encryption at rest", () => {
       expect(raw.includes("legacy-plaintext-secret")).toBe(false);
       expect(raw.startsWith("CAPVLT01")).toBe(true);
       expect(resolveVaultSecrets([ref("legacy")], stateDir)["vault://legacy"]).toBe("legacy-plaintext-secret");
+      expect(existsSync(join(stateDir, "private/vault/.legacy-plaintext"))).toBe(false);
     });
   });
 
@@ -115,7 +122,7 @@ describe("vault encryption at rest", () => {
     writeFileSync(keyPath, keyB64(11), { mode: 0o644 });
     chmodSync(keyPath, 0o644);
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: "aes256gcm" }, () => {
-      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value"))).toBe("E_MISSING_SECRET");
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value"))).toBe("E_PERMISSION_DENIED");
       chmodSync(keyPath, 0o600);
       writeVaultSecret(stateDir, ref("k"), "key-file-secret-value");
       expect(resolveVaultSecrets([ref("k")], stateDir)["vault://k"]).toBe("key-file-secret-value");

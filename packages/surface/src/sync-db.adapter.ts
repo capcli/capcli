@@ -8,14 +8,15 @@ import {
   openSync,
   readFileSync,
   readSync,
+  readdirSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { type SqlScalar, createCapcliError, extractErrCode } from "@capcli/protocol";
-import type { CachedBaselineRecord, RawSyncDbHandle, SyncRebuildOutcome } from "./dyffr.types.js";
+import type { RawSyncCacheConnection, SyncRebuildOutcome } from "./dyffr.types.js";
 const SYNC_SCHEMA_VER = 1;
 type SqlRecord = { readonly [columnName: string]: SqlScalar };
 const reqSqlStr = (rec: SqlRecord, key: string): string => {
@@ -29,30 +30,8 @@ const reqSqlNum = (rec: SqlRecord, key: string): number => {
     throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sqlite numeric column ${key}`, "engine");
   return v;
 };
-const HMAC_KEY_CACHE_MAX = 8;
-const hmacKeyCache = new Map<string, { readonly ino: bigint; readonly mtimeNs: bigint; readonly key: string }>();
-function cacheHmacKey(hmacKeyPath: string, entry: { readonly ino: bigint; readonly mtimeNs: bigint; readonly key: string }): void {
-  hmacKeyCache.delete(hmacKeyPath);
-  hmacKeyCache.set(hmacKeyPath, entry);
-  for (const oldest of hmacKeyCache.keys()) if (hmacKeyCache.size > HMAC_KEY_CACHE_MAX) hmacKeyCache.delete(oldest);
-}
-const prefixUpper = (prefix: string): string => `${prefix}\u{10FFFF}`;
 const isCorruptDbErr = (err: Error | null): boolean =>
   err !== null && /(?:SQLITE_CORRUPT|SQLITE_NOTADB|not a database|malformed)/i.test(err.message);
-let quarantineSeq = 0;
-const quarantineDbFiles = (dbPath: string): string => {
-  quarantineSeq += 1;
-  let quarantinePath = `${dbPath}.corrupt-${Date.now()}-${quarantineSeq}`;
-  while (existsSync(quarantinePath)) quarantinePath = `${quarantinePath}-x`;
-  for (const suffix of ["", "-wal", "-shm"]) {
-    try {
-      renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
-    } catch (err) {
-      if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
-    }
-  }
-  return quarantinePath;
-};
 const sleepSyncMs = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const LOCK_STALE_MS = 10_000;
 const removeRebuildLock = (lockPath: string): void => {
@@ -87,52 +66,6 @@ const withRebuildLock = <T>(dbPath: string, fn: () => T): T => {
   }
   throw createCapcliError("E_TXN_TIMEOUT", `timed out acquiring cache rebuild lock ${lockPath}`, "engine");
 };
-function readBaselineCandidates(db: Database, scope: string, state: string): ReturnType<RawSyncDbHandle["findBaselineCandidates"]> {
-  if (scope.length === 0 || state.length === 0) return [];
-  return db
-    .query<SqlRecord, string[]>(
-      "SELECT scope, state_digest, cas, read_epoch, bundle_sha FROM baselines WHERE scope >= ? AND scope < ? AND state_digest >= ? AND state_digest < ?",
-    )
-    .all(scope, prefixUpper(scope), state, prefixUpper(state))
-    .map((r) => ({
-      scope: reqSqlStr(r, "scope"),
-      stateDigest: reqSqlStr(r, "state_digest"),
-      cas: reqSqlStr(r, "cas"),
-      readEpoch: reqSqlNum(r, "read_epoch"),
-      bundleSha: reqSqlStr(r, "bundle_sha"),
-    }));
-}
-function readBaselineEntities(db: Database, scope: string, stateDigest: string): string | null {
-  const row = db
-    .query<SqlRecord, string[]>("SELECT entities_json FROM baselines WHERE scope = ? AND state_digest = ?")
-    .get(scope, stateDigest);
-  if (row === null || row === undefined) return null;
-  return reqSqlStr(row, "entities_json");
-}
-function readScopeMetaCandidates(db: Database, scope: string): ReturnType<RawSyncDbHandle["findScopeMetaCandidates"]> {
-  if (scope.length === 0) return [];
-  return db
-    .query<SqlRecord, string[]>("SELECT scope, meta_json FROM scope_meta WHERE scope >= ? AND scope < ?")
-    .all(scope, prefixUpper(scope))
-    .map((r) => ({ scope: reqSqlStr(r, "scope"), metaJson: reqSqlStr(r, "meta_json") }));
-}
-function writeStateAtomic(db: Database, scope: string, meta: string, record: CachedBaselineRecord, entities: string, maxPer: number): void {
-  db.transaction(() => {
-    db.run("INSERT OR REPLACE INTO scope_meta (scope, meta_json) VALUES (?, ?)", [scope, meta]);
-    db.run("INSERT OR REPLACE INTO baselines (scope, state_digest, cas, read_epoch, bundle_sha, entities_json) VALUES (?, ?, ?, ?, ?, ?)", [
-      record.scope,
-      record.stateDigest,
-      record.cas,
-      record.readEpoch,
-      record.bundleSha,
-      entities,
-    ]);
-    db.run(
-      "DELETE FROM baselines WHERE rowid IN (SELECT rowid FROM baselines WHERE scope = ? ORDER BY read_epoch DESC, rowid DESC LIMIT -1 OFFSET ?)",
-      [record.scope, maxPer],
-    );
-  })();
-}
 function openOrCreateDb(dbPath: string): Database {
   try {
     return new Database(dbPath);
@@ -160,8 +93,41 @@ function hasSqliteMagic(dbPath: string): boolean {
     throw err;
   }
 }
+function cacheIntegrityReason(db: Database, ddl: string): string | null {
+  const quick = db.query<SqlRecord, string[]>("PRAGMA quick_check").all();
+  if (quick.length !== 1 || quick[0]?.["quick_check"] !== "ok")
+    return `corrupt: quick_check ${quick.map((r) => String(r["quick_check"])).join("; ")}`;
+  db.exec(ddl);
+  for (const [table, cols] of [
+    ["baselines", ["scope", "state_digest", "cas", "read_epoch", "bundle_sha", "entities_json"]],
+    ["scope_meta", ["scope", "meta_json"]],
+  ] as const) {
+    const actual = db
+      .query<SqlRecord, string[]>(`PRAGMA table_info(${table})`)
+      .all()
+      .map((r) => reqSqlStr(r, "name"));
+    if (actual.join(",") !== cols.join(",")) return `corrupt: ${table} columns ${actual.join(",")}`;
+  }
+  return null;
+}
+function openAttemptFailure(err: Error | null, dbPath: string): OpenAttempt {
+  if (isCorruptDbErr(err)) return { db: null, reason: `corrupt: ${err?.message ?? "unknown"}` };
+  const msg = err?.message ?? "unknown";
+  if (/SQLITE_BUSY|SQLITE_LOCKED|database is locked/i.test(msg))
+    throw createCapcliError("E_TXN_TIMEOUT", `sync cache database locked at ${dbPath}; retry`, "engine");
+  if (/SQLITE_READONLY|readonly database/i.test(msg))
+    throw createCapcliError("E_SCHEMA_DRIFT", `sync cache database at ${dbPath} is read-only; fix permissions`, "engine");
+  throw err ?? createCapcliError("E_SCHEMA_DRIFT", `sync cache open failed at ${dbPath}`, "engine");
+}
+function cachePrecheckReason(dbPath: string): string | null {
+  if (!existsSync(dbPath) && existsSync(`${dbPath}-wal`) && statSync(`${dbPath}-wal`).size > 0)
+    return "corrupt: orphan WAL without database";
+  if (!hasSqliteMagic(dbPath)) return "corrupt: bad sqlite header";
+  return null;
+}
 function attemptOpenCacheDb(dbPath: string, ddl: string): OpenAttempt {
-  if (!hasSqliteMagic(dbPath)) return { db: null, reason: "corrupt: bad sqlite header" };
+  const precheck = cachePrecheckReason(dbPath);
+  if (precheck !== null) return { db: null, reason: precheck };
   const db = openOrCreateDb(dbPath);
   try {
     const verRow = db.query<SqlRecord, string[]>("PRAGMA user_version").get();
@@ -171,7 +137,11 @@ function attemptOpenCacheDb(dbPath: string, ddl: string): OpenAttempt {
       return { db: null, reason: `schema_version_${ver}` };
     }
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
-    db.exec(ddl);
+    const corruptReason = cacheIntegrityReason(db, ddl);
+    if (corruptReason !== null) {
+      db.close();
+      return { db: null, reason: corruptReason };
+    }
     if (ver === 0) db.exec(`PRAGMA user_version = ${SYNC_SCHEMA_VER};`);
     return { db, reason: null };
   } catch (err) {
@@ -180,10 +150,7 @@ function attemptOpenCacheDb(dbPath: string, ddl: string): OpenAttempt {
     } catch {
       void 0;
     }
-    if (isCorruptDbErr(err instanceof Error ? err : null)) {
-      return { db: null, reason: `corrupt: ${err instanceof Error ? err.message : String(err)}` };
-    }
-    throw err;
+    return openAttemptFailure(err instanceof Error ? err : null, dbPath);
   }
 }
 type OpenCacheResult = { readonly db: Database; readonly rebuiltFromCorruption: SyncRebuildOutcome | null };
@@ -194,23 +161,61 @@ function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): OpenCa
   return withRebuildLock(dbPath, () => {
     const retry = attemptOpenCacheDb(dbPath, ddl);
     if (retry.db !== null) return { db: retry.db, rebuiltFromCorruption: null };
-    const quarantinePath = quarantineDbFiles(dbPath);
+    const quarantinePath = quarantineDbFilesAdapter(dbPath);
     const fresh = attemptOpenCacheDb(dbPath, ddl);
     if (fresh.db === null) throw createCapcliError("E_SCHEMA_DRIFT", `sync cache rebuild failed (${fresh.reason})`, "engine");
     return { db: fresh.db, rebuiltFromCorruption: { quarantinePath, reason: retry.reason } };
   });
 }
-export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string, allowRebuild = true): RawSyncDbHandle {
+export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string, allowRebuild = true): RawSyncCacheConnection {
   mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const { db, rebuiltFromCorruption } = openCacheDb(dbPath, ddl, allowRebuild);
-  return {
-    rebuiltFromCorruption,
-    findBaselineCandidates: (scope: string, state: string) => readBaselineCandidates(db, scope, state),
-    readEntitiesJson: (scope: string, stateDigest: string) => readBaselineEntities(db, scope, stateDigest),
-    findScopeMetaCandidates: (scope: string) => readScopeMetaCandidates(db, scope),
-    putState: (scope, meta, record, entities, maxPer) => writeStateAtomic(db, scope, meta, record, entities, maxPer),
-    close: () => db.close(),
-  };
+  return { connection: db, rebuiltFromCorruption, close: () => db.close() };
+}
+
+let quarantineSeq = 0;
+
+const quarantineDbFilesAdapter = (dbPath: string): string => {
+  quarantineSeq += 1;
+  let quarantinePath = `${dbPath}.corrupt-${Date.now()}-${quarantineSeq}`;
+  while (existsSync(quarantinePath)) quarantinePath = `${quarantinePath}-x`;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try {
+      renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
+    } catch (err) {
+      if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+    }
+  }
+  pruneQuarantines(dbPath);
+  return quarantinePath;
+};
+const pruneQuarantines = (dbPath: string): void => {
+  const dir = dirname(dbPath);
+  const prefix = `${basename(dbPath)}.corrupt-`;
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter((n) => n.startsWith(prefix) && !n.endsWith("-wal") && !n.endsWith("-shm"));
+  } catch {
+    return;
+  }
+  const sorted = names.map((n) => ({ name: n, mtime: statSync(`${dir}/${n}`).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
+  for (const old of sorted.slice(3)) {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try {
+        unlinkSync(`${dir}/${old.name}${suffix}`);
+      } catch (err) {
+        if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+      }
+    }
+  }
+};
+
+const HMAC_KEY_CACHE_MAX = 8;
+const hmacKeyCache = new Map<string, { readonly ino: bigint; readonly mtimeNs: bigint; readonly key: string }>();
+function cacheHmacKey(hmacKeyPath: string, entry: { readonly ino: bigint; readonly mtimeNs: bigint; readonly key: string }): void {
+  hmacKeyCache.delete(hmacKeyPath);
+  hmacKeyCache.set(hmacKeyPath, entry);
+  for (const oldest of hmacKeyCache.keys()) if (hmacKeyCache.size > HMAC_KEY_CACHE_MAX) hmacKeyCache.delete(oldest);
 }
 const readValidatedHmacKey = (hmacKeyPath: string): string => {
   const st = lstatSync(hmacKeyPath, { bigint: true });

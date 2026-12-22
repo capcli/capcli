@@ -38,7 +38,9 @@ import type { ClaimedTurnContext } from "./driver.types.js";
 import type { EngineRegistry } from "./engine-registry.types.js";
 import { evaluatePreTurnFenceCore } from "./fence.core.js";
 import { readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
-import { type SecretLeakConfidence, assertNoVaultLeakCore, redactSecrets } from "./privacy.core.js";
+import { readInstanceConfig } from "./instance-sync.wire.js";
+import { type SecretLeakConfidence, assertNoVaultLeakCore } from "./privacy-leak.core.js";
+import { redactSecrets } from "./privacy.core.js";
 import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter.js";
 import { stageIoProbeOutbox } from "./sqlite-outbox.wire.js";
 import { claimNextSignals, preDebitPermitBudget, readTurnRows } from "./sqlite-signals-claim.wire.js";
@@ -46,7 +48,7 @@ import { reclaimExpiredLeasesDb } from "./sqlite-signals-lease.wire.js";
 import { commitTurnFaultPlan, commitTurnPlan } from "./sqlite-turn-commit.wire.js";
 import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core.js";
 import type { SignalRow } from "./store.types.js";
-import { readActiveRegistry, readInstanceConfig } from "./store.wire.js";
+import { readActiveRegistry } from "./store.wire.js";
 import { resolveVaultSecrets } from "./vault.wire.js";
 
 export type PreparedTurn =

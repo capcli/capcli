@@ -6,6 +6,7 @@ import {
   readJournalByCorrScoped,
   readJournalTurnById,
   readSessionJournalRows,
+  readSignalsByCorrScoped,
 } from "@capcli/engine";
 import { type AuthenticatedPermit, type EngineStoreHandle, type JcsObject, type RegistryJson, createCapcliError } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
@@ -78,9 +79,10 @@ function dispatchCorrInspect(
   auth: AuthenticatedPermit,
   corrId: string,
   corrRows: ReturnType<typeof readJournalByCorrScoped>,
+  corrSignals: ReturnType<typeof readSignalsByCorrScoped>,
 ): InspectProjectionDispatch {
   if (!authorizeRight(auth.rights, "view:turns")) throw createCapcliError("E_PERMISSION_DENIED", "missing right view:turns");
-  const res = projectInspectCorr(corrId, corrRows, registry);
+  const res = projectInspectCorr(corrId, corrRows, registry, corrSignals);
   return {
     kind: "result",
     result: {
@@ -90,6 +92,26 @@ function dispatchCorrInspect(
       presentation: { kind: "inspect_corr", value: res },
       nextCommand: "capcli status --caps",
     },
+  };
+}
+
+function readInspectRows(
+  store: EngineStoreHandle,
+  target: string,
+  scopeKey: string,
+  session: string | undefined,
+  hasStaticHit: boolean,
+): {
+  readonly turnRow: ReturnType<typeof readJournalTurnById>;
+  readonly corrRows: ReturnType<typeof readJournalByCorrScoped>;
+  readonly corrSignals: ReturnType<typeof readSignalsByCorrScoped>;
+} {
+  const turnRow = hasStaticHit ? null : readJournalTurnById(store, target, scopeKey);
+  const isCorr = !hasStaticHit && turnRow === null;
+  return {
+    turnRow,
+    corrRows: isCorr ? readJournalByCorrScoped(store, target, scopeKey, session) : [],
+    corrSignals: isCorr ? readSignalsByCorrScoped(store, target, scopeKey) : [],
   };
 }
 
@@ -103,9 +125,8 @@ export function runInspectTargetProjection(
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const registry = readActiveRegistryJson(store);
   const staticHit = resolveStaticInspectTargetCore(target, registry);
-  const turnRow = staticHit === null ? readJournalTurnById(store, target, scopeKey) : null;
-  const corrRows = staticHit === null && turnRow === null ? readJournalByCorrScoped(store, target, scopeKey, opts.session) : [];
-  const resolved = resolveInspectTargetCore(target, registry, turnRow !== null, corrRows.length > 0, staticHit);
+  const { turnRow, corrRows, corrSignals } = readInspectRows(store, target, scopeKey, opts.session, staticHit !== null);
+  const resolved = resolveInspectTargetCore(target, registry, turnRow !== null, corrRows.length > 0 || corrSignals.length > 0, staticHit);
   assertInspectFlagApplicabilityCore(resolved.kind, opts, sync);
   switch (resolved.kind) {
     case "view":
@@ -120,7 +141,7 @@ export function runInspectTargetProjection(
     case "turn":
       return dispatchTurnInspect(store, registry, auth, resolved.turnId, turnRow);
     case "corr":
-      return dispatchCorrInspect(registry, auth, resolved.corrId, corrRows);
+      return dispatchCorrInspect(registry, auth, resolved.corrId, corrRows, corrSignals);
     case "cell":
       return dispatchCellInspect(store, registry, auth, resolved.cellId, scopeKey, opts);
   }

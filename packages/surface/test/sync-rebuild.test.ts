@@ -44,6 +44,7 @@ describe("sync cache corruption rebuild", () => {
     writeFileSync(config.dbPath, garbage);
     writeFileSync(`${config.dbPath}-wal`, "wal-sidecar-bytes");
     const db = openSyncCacheDb(config);
+    expect(db.getScopeMeta("sc1")).toBe(null);
     expect(db.rebuiltFromCorruption?.reason.startsWith("corrupt:")).toBe(true);
     const quarantinePath = db.rebuiltFromCorruption?.quarantinePath ?? "";
     expect(quarantinePath.includes(".corrupt-")).toBe(true);
@@ -52,6 +53,7 @@ describe("sync cache corruption rebuild", () => {
     putAndRead(db);
     db.close();
     const reopened = openSyncCacheDb(config);
+    expect(reopened.getScopeMeta("sc1")).not.toBe(null);
     expect(reopened.rebuiltFromCorruption).toBe(null);
     expect(reopened.getBaseline("sc1", "st1")?.entities).toEqual([{ id: "row1" }]);
     reopened.close();
@@ -65,6 +67,7 @@ describe("sync cache corruption rebuild", () => {
     seed.exec("CREATE TABLE baselines (x TEXT); PRAGMA user_version = 99;");
     seed.close();
     const db = openSyncCacheDb(config);
+    expect(db.getScopeMeta("sc1")).toBe(null);
     expect(db.rebuiltFromCorruption?.reason).toBe("schema_version_99");
     expect(existsSync(db.rebuiltFromCorruption?.quarantinePath ?? "")).toBe(true);
     putAndRead(db);
@@ -77,7 +80,7 @@ describe("sync cache corruption rebuild", () => {
     mkdirSync(dirname(config.dbPath), { recursive: true });
     const garbage = new Uint8Array(256).fill(0xcd);
     writeFileSync(config.dbPath, garbage);
-    expect(errorCodeOf(() => openSyncCacheDb(config, { allowRebuild: false }))).toBe("E_SCHEMA_DRIFT");
+    expect(errorCodeOf(() => openSyncCacheDb(config, { allowRebuild: false }).getScopeMeta("sc1"))).toBe("E_SCHEMA_DRIFT");
     expect(readFileSync(config.dbPath)).toEqual(Buffer.from(garbage));
     const dir2 = makeDir("refuse99");
     const config2 = { ...buildSyncDbConfigCore(dir2), allowRebuild: false };
@@ -86,7 +89,7 @@ describe("sync cache corruption rebuild", () => {
     seed.exec("CREATE TABLE baselines (x TEXT); PRAGMA user_version = 99;");
     seed.close();
     const before = readFileSync(config2.dbPath);
-    expect(errorCodeOf(() => openSyncCacheDb(config2))).toBe("E_SCHEMA_DRIFT");
+    expect(errorCodeOf(() => openSyncCacheDb(config2).getScopeMeta("sc1"))).toBe("E_SCHEMA_DRIFT");
     expect(readFileSync(config2.dbPath)).toEqual(before);
   });
 });

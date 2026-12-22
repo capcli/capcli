@@ -12,11 +12,18 @@ import {
 } from "@capcli/protocol";
 import { assertAllSettledCore, extractFaultInfoCore } from "./dispatch-admission.core.js";
 import { claimDispatchBatch, finalizeTurnExecution, prepareTurnExecution, recordTurnFailure } from "./dispatch-exec.wire.js";
+import { readInstanceConfig } from "./instance-sync.wire.js";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
 import { nowMsAdapter } from "./runtime.adapter.js";
-import { cancelSignalDb, readWaitOutcome, reclaimExpiredLeasesDb, replayDlqSignalDb } from "./sqlite-signals-lease.wire.js";
+import {
+  cancelSignalDb,
+  readWaitOutcome,
+  reclaimDeadEpochLeasesDb,
+  reclaimExpiredLeasesDb,
+  replayDlqSignalDb,
+} from "./sqlite-signals-lease.wire.js";
 import type { SignalRow } from "./store.types.js";
-import { readActiveRegistryJson, readInstanceConfig } from "./store.wire.js";
+import { readActiveRegistryJson } from "./store.wire.js";
 import { cellWorkerPath, runColdCellWorker } from "./worker.wire.js";
 
 const targetCellIdOf = (sig: SignalRow): string => {
@@ -105,6 +112,9 @@ export async function runDispatchTick(
 
 export const reclaimExpiredLeases = (store: EngineStoreHandle, nowMs?: number): number =>
   reclaimExpiredLeasesDb(store, nowMs ?? nowMsAdapter(), "E_LEASE_RECLAIMED");
+
+export const reclaimDeadEpochLeases = (store: EngineStoreHandle, prevHeartbeatTs: number, nowMs?: number): number =>
+  reclaimDeadEpochLeasesDb(store, nowMs ?? nowMsAdapter(), prevHeartbeatTs);
 export const waitCorrSettled = (store: EngineStoreHandle, corrId: string, scopeKey: string, timeoutMs: number): Promise<WaitOutcome> =>
   readWaitOutcome(store, corrId, scopeKey, timeoutMs, nowMsAdapter);
 export const replayDlqSignal = (store: EngineStoreHandle, signalId: string, dryRun: boolean): AdmissionEmitResult =>

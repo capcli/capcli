@@ -164,9 +164,21 @@ export interface InspectSessionResult {
   readonly last_turn_id: string | null;
 }
 
+export interface InspectCorrSignal {
+  readonly signal_id: string;
+  readonly target: string;
+  readonly status: string;
+  readonly attempts: number;
+  readonly deliver_at: number;
+  readonly leased_until: number | null;
+  readonly created_at: number;
+}
+
 export interface InspectCorrResult {
   readonly corr_id: string;
   readonly turns: readonly InspectTurnResult[];
+  readonly signals: readonly InspectCorrSignal[];
+  readonly pending_signals: readonly InspectCorrSignal[];
 }
 
 export interface DriftEntry {

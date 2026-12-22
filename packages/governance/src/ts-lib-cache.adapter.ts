@@ -45,15 +45,18 @@ export const readTsLibFilesAdapter = (tsLibDir: string): Readonly<Record<string,
 export interface TsLibBundleAdapter {
   readonly files: Readonly<Record<string, string>>;
   readonly manifestText: string | null;
+  readonly manifestSha256: string | null;
   readonly fileHashes: Readonly<Record<string, string>>;
 }
 
 export const readTsLibBundleAdapter = (tsLibDir: string): TsLibBundleAdapter => {
   const files = readTsLibFilesAdapter(tsLibDir);
   const manifestPath = join(tsLibDir, "manifest.json");
+  const manifestText = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : null;
   return {
     files,
-    manifestText: existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : null,
+    manifestText,
+    manifestSha256: manifestText === null ? null : new Bun.CryptoHasher("sha256").update(manifestText, "utf8").digest("hex"),
     fileHashes: Object.fromEntries(
       Object.entries(files).map(([name, text]) => [name, new Bun.CryptoHasher("sha256").update(text, "utf8").digest("hex")]),
     ),

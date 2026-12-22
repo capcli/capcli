@@ -18,14 +18,14 @@ import { assertFieldsKnownCore } from "./args.core.js";
 import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core.js";
 import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core.js";
 import type { CapcliTransportDeps, SyncSnapshotPayload } from "./dyffr.types.js";
-import { toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "./jcs-payload.core.js";
+import { mergeBoundaryPaginationCore, toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "./jcs-payload.core.js";
 import { buildCapsSnapshot } from "./registry-projection.wire.js";
 import type { VerbCommandOptions, VerbResult } from "./surface.types.js";
 import { extractRegistryViewEntryCore } from "./sync-cache.core.js";
 import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
 import { assertJcsObjectCore, buildSyncViewOptionsCore, enforceHeadlessBudgetCore, hasRequestedOutFileCore } from "./sync-options.core.js";
 import { runSyncReadCycle } from "./sync-read.wire.js";
-import { executeWorkspaceView } from "./views.wire.js";
+import { assertKnownStatusSlice, executeWorkspaceView } from "./views.wire.js";
 
 export function resolveRegisteredViewEntry(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
   return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(registry, viewId);
@@ -78,7 +78,8 @@ async function runEntitySyncCycle(
     },
     cfg.viewEntry,
   );
-  const data = cfg.buildData ? cfg.buildData(cycle.viewSha256, cycle.pagination) : { view: cfg.viewId };
+  const pagination = mergeBoundaryPaginationCore(cycle.frame.json, cycle.pagination, cfg.viewEntry.priority_col, cfg.viewEntry.key_col);
+  const data = cfg.buildData ? cfg.buildData(cycle.viewSha256, pagination) : { view: cfg.viewId };
   return {
     verb: cfg.verb,
     stateModified: false,
@@ -90,8 +91,8 @@ async function runEntitySyncCycle(
         : {
             kind: cycle.frame.kind,
             token: cycle.frame.token,
-            text: withCursorFooterCore(cycle.frame.text, cycle.pagination),
-            json: withFrameMetaCore(cycle.frame.json, cfg.viewId, cycle.pagination),
+            text: withCursorFooterCore(cycle.frame.text, pagination),
+            json: withFrameMetaCore(cycle.frame.json, cfg.viewId, pagination),
           },
     nextCommand: cfg.nextCommand,
   };
@@ -159,8 +160,7 @@ export async function runQueryCycle(
         "caller",
       );
     }
-  } else if (isJcsObject(rawParams)) explicitParams = rawParams;
-  else if (rawParams !== undefined)
+  } else if (rawParams !== undefined)
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid params for ${verb} ${viewId}; expected a JSON object`, "caller");
   const resolved = resolveQueryParams(explicitParams, verb, limit);
   const meta = readRuntimeMeta(deps.store);
@@ -212,6 +212,7 @@ export function runCapsSyncCycle(
   opts: VerbCommandOptions,
   effectiveTty: boolean,
 ): Promise<VerbResult> {
+  if (opts.sliceCell !== undefined) assertKnownStatusSlice(deps.store, opts.sliceCell);
   const { caps, writeSeq, activeBundleSha } = buildCapsSnapshot(deps.store, auth, scopeKey, opts, Number.MAX_SAFE_INTEGER);
   assertFieldsKnownCore("caps", input.sync.fields, CAPS_VIEW_ENTRY);
   const params: JsonObject = {

@@ -29,7 +29,7 @@ const u32 = (bytes: Uint8Array, offset: number): number =>
 
 const hex32 = (n: number): string => n.toString(16).padStart(8, "0");
 
-export const walSaltOfCore = (salt1: number, salt2: number): string => `${hex32(salt1)}-${hex32(salt2)}`;
+const walSaltOfCore = (salt1: number, salt2: number): string => `${hex32(salt1)}-${hex32(salt2)}`;
 
 const wordAt = (bytes: Uint8Array, offset: number, bigEndian: boolean): number => {
   const a = bytes[offset] ?? 0;

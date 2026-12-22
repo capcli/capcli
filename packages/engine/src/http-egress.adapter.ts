@@ -3,22 +3,13 @@ import http from "node:http";
 import https from "node:https";
 import { isIP } from "node:net";
 import { CapcliDomainError, assertSafeEgressUrlCore, createCapcliError } from "@capcli/protocol";
-import type { EgressFetchRequest, HttpTransportDeps, HttpTransportResponse } from "./engine-registry.types.js";
+import type { HttpTransportDeps, PinnedHttpRequest, PinnedHttpResponse, PinnedTransportOptions } from "./engine-registry.types.js";
 
 const FETCH_TIMEOUT_MS = 15_000;
-const MAX_REDIRECTS = 3;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const CROSS_ORIGIN_STRIPPED_HEADERS: ReadonlySet<string> = new Set("authorization cookie x-signature x-api-key idempotency-key".split(" "));
 const FORBIDDEN_REQUEST_HEADERS: ReadonlySet<string> = new Set(
   "host content-length connection proxy-authorization proxy-connection transfer-encoding te trailer upgrade".split(" "),
 );
 const CONNECT_RETRY_CODES: ReadonlySet<string> = new Set("ECONNREFUSED ETIMEDOUT EHOSTUNREACH ENETUNREACH EAI_AGAIN".split(" "));
-export type PinnedHttpRequest = Omit<EgressFetchRequest, "body" | "maxRedirects"> & { readonly body?: Uint8Array | undefined };
-export type PinnedHttpResponse = { readonly status: number; readonly headers: Readonly<Record<string, string>>; readonly body: Uint8Array };
-export type PinnedTransportOptions = {
-  readonly allowLoopback?: boolean | undefined;
-  readonly lookupFn?: ((hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>) | undefined;
-};
 const isLoopbackAddress = (address: string): boolean => address === "::1" || address.startsWith("127.");
 const isLoopbackHost = (hostname: string): boolean =>
   hostname === "localhost" || hostname.endsWith(".localhost") || isLoopbackAddress(hostname.replace(/^\[|\]$/g, ""));
@@ -174,66 +165,4 @@ export async function pinnedHttpRequestAdapter(
     }
   }
   throw lastError ?? createCapcliError("E_IO_UPSTREAM", `egress connect failed for ${url.hostname}`, "engine");
-}
-const decodeUtf8 = (bytes: Uint8Array): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-export const assertRedirectAllowedAdapter = (
-  parsed: URL,
-  next: URL,
-  status: number,
-  headers: Readonly<Record<string, string>>,
-  body: string | undefined,
-): Record<string, string> => {
-  if (parsed.protocol === "https:" && next.protocol === "http:") {
-    throw createCapcliError("E_IO_SSRF", "https to http redirect downgrade refused", "caller");
-  }
-  if (next.origin === parsed.origin) return { ...headers };
-  const carriesAuth = Object.entries(headers).some(
-    ([name, value]) => CROSS_ORIGIN_STRIPPED_HEADERS.has(name.toLowerCase()) && value.length > 0,
-  );
-  if (carriesAuth || (status !== 303 && body !== undefined && body.length > 0)) {
-    throw createCapcliError("E_IO_SSRF", "cross-origin redirect carrying body or auth headers refused", "caller");
-  }
-  return Object.fromEntries(Object.entries(headers).filter(([name]) => !CROSS_ORIGIN_STRIPPED_HEADERS.has(name.toLowerCase())));
-};
-export async function fetchWithHardenedRedirectsAdapter(
-  req: EgressFetchRequest,
-  deps: HttpTransportDeps,
-  opts: PinnedTransportOptions = {},
-): Promise<HttpTransportResponse> {
-  let currUrl = req.url;
-  let currMethod = req.method.toUpperCase();
-  let currHeaders: Record<string, string> = { ...req.headers };
-  let currBody = req.body;
-  const maxRedirects = Math.min(Math.max(req.maxRedirects ?? MAX_REDIRECTS, 0), 10);
-  for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const parsed = new URL(currUrl);
-    const sendBody =
-      currBody !== undefined && currMethod !== "GET" && currMethod !== "HEAD" ? new TextEncoder().encode(currBody) : undefined;
-    const res = await pinnedHttpRequestAdapter(
-      {
-        url: currUrl,
-        method: currMethod,
-        headers: currHeaders,
-        body: sendBody,
-        httpsOnly: req.httpsOnly,
-        egressHosts: req.egressHosts,
-        maxBytes: req.maxBytes,
-        timeoutMs: req.timeoutMs,
-      },
-      deps,
-      opts,
-    );
-    if (!REDIRECT_STATUSES.has(res.status)) return { status: res.status, headers: res.headers, body: decodeUtf8(res.body) };
-    const loc = res.headers["location"];
-    if (loc === undefined || loc.length === 0) throw createCapcliError("E_IO_SSRF", "redirect without location", "caller");
-    if (hop === maxRedirects) throw createCapcliError("E_IO_SSRF", "redirect limit exceeded", "caller");
-    const next = new URL(loc, parsed.toString());
-    currHeaders = assertRedirectAllowedAdapter(parsed, next, res.status, currHeaders, sendBody === undefined ? undefined : currBody);
-    if (res.status === 303) {
-      currMethod = "GET";
-      currBody = undefined;
-    }
-    currUrl = next.toString();
-  }
-  throw createCapcliError("E_IO_SSRF", "redirect limit exceeded", "caller");
 }

@@ -42,7 +42,7 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   };
 }
 
-export function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
+function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
   const cells: Record<string, EngineRegistryCell> = {};
   for (const [cid, c] of Object.entries(reg.cells)) {
     cells[cid] = {

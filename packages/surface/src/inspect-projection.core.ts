@@ -1,4 +1,4 @@
-import type { JournalRow } from "@capcli/engine";
+import type { CorrSignalRow, JournalRow } from "@capcli/engine";
 import {
   CapcliDomainError,
   type Effect,
@@ -156,8 +156,14 @@ export function projectInspectTurn(row: JournalRow, registry: RegistryJson | nul
   };
 }
 
-export function projectInspectCorr(corrId: string, rows: readonly JournalRow[], registry: RegistryJson | null): InspectCorrResult {
-  return { corr_id: corrId, turns: rows.map((r) => projectInspectTurn(r, registry)) };
+export function projectInspectCorr(
+  corrId: string,
+  rows: readonly JournalRow[],
+  registry: RegistryJson | null,
+  signals: readonly CorrSignalRow[] = [],
+): InspectCorrResult {
+  const pending = signals.filter((s) => s.status === "queued" || s.status === "leased");
+  return { corr_id: corrId, turns: rows.map((r) => projectInspectTurn(r, registry)), signals, pending_signals: pending };
 }
 
 export const projectInspectPermit = (permit: PermitSummary): InspectPermitResult => ({ permit });

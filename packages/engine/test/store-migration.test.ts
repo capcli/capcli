@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, canonicalizeJcs } from "@capcli/protocol";
 import { restoreFromSnapshot } from "../src/data-lifecycle.wire.js";
 import { deleteArchivedJournalRows } from "../src/sqlite-backup.wire.js";
-import { applyMigrationStepAdapter, openEngineDbAdapter, withEngineDbAdapter } from "../src/sqlite-pool.adapter.js";
+import { openEngineDbAdapter, withEngineDbAdapter } from "../src/sqlite-pool.adapter.js";
+import { applyMigrationStepAdapter } from "../src/sqlite-schema.wire.js";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core.js";
 import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
@@ -136,11 +137,11 @@ describe("schema migrations", () => {
     ]);
     expect(db.query<{ instance_id: string }, []>("SELECT instance_id FROM runtime_meta WHERE id = 1").get()?.instance_id).toBe("inst_v1");
     db.close();
-    const backups = readdirSync(dir).filter((f) => f.startsWith("pre-migration-v1-to-v2-"));
+    const backups = readdirSync(join(dir, "private")).filter((f) => f === "pre-migration-v1-to-v2.db");
     expect(backups.length).toBe(1);
     const again = openEngineStore(dbPath);
     again.close();
-    expect(readdirSync(dir).filter((f) => f.startsWith("pre-migration-")).length).toBe(1);
+    expect(readdirSync(join(dir, "private")).filter((f) => f.startsWith("pre-migration-")).length).toBe(1);
   });
 
   test("downgrade from future version refuses and leaves file untouched", () => {
@@ -192,7 +193,7 @@ describe("schema migrations", () => {
         statements: ["ALTER TABLE signals ADD COLUMN partition_key TEXT", "INSERT INTO missing_table VALUES (1)"],
       }),
     );
-    expect(code.includes("missing_table")).toBe(true);
+    expect(code).toBe("E_SCHEMA_DRIFT");
     handle.close();
     const db = new Database(dbPath, { readonly: true });
     expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(1);

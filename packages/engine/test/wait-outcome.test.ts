@@ -123,8 +123,15 @@ describe("wait outcome classification", () => {
   });
 
   test("unfinished work at the deadline times out", () => {
-    expect(classify([row("a", "leased")], [], 5_000, 5_000)).toEqual({ status: "timeout", failures: [] });
-    expect(classify([row("a", "committed")], ["pending"], 6_000, 5_000)).toEqual({ status: "timeout", failures: [] });
+    const leased = classify([row("a", "leased")], [], 5_000, 5_000);
+    expect(leased?.status).toBe("timeout");
+    expect(leased?.reason).toBe("leased_stranded");
+    expect(leased?.failures[0]?.signal_id).toBe("a");
+    expect(classify([row("a", "committed")], ["pending"], 6_000, 5_000)).toEqual({
+      status: "timeout",
+      failures: [],
+      reason: "io_pending",
+    });
   });
 
   test("dlq wins over ambiguous and deadline", () => {

@@ -22,9 +22,13 @@ async function runBin(
   cwd: string,
   env: Readonly<Record<string, string>>,
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
+  const baseEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && key !== "CAPCLI_ENDPOINT" && key !== "CAPCLI_PERMIT") baseEnv[key] = value;
+  }
   const proc = Bun.spawn([process.execPath, binPath, ...args], {
     cwd,
-    env: { ...process.env, CAPCLI_ENDPOINT: "", CAPCLI_PERMIT: "", ...env },
+    env: { ...baseEnv, ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -37,7 +41,13 @@ describe("capcli-remote bin", () => {
     const cwd = makeTmp();
     const help = await runBin(["--help"], cwd, {});
     expect(help.exitCode).toBe(0);
-    expect(help.stdout).toContain("Usage: capcli <verb> [args] [flags]");
+    expect(help.stdout).toContain("Usage: capcli-remote [--format <compact|json|human>] [--state-dir <path>] <verb> [args] [flags]");
+    expect(help.stdout).not.toContain("\n  init ");
+    expect(help.stdout).not.toContain("\n  up ");
+    expect(help.stdout).toContain("init and up are unavailable in capcli-remote");
+    const initHelp = await runBin(["help", "init"], cwd, {});
+    expect(initHelp.exitCode).toBe(0);
+    expect(initHelp.stdout).toContain("capcli-remote init — unavailable");
     const version = await runBin(["--version"], cwd, {});
     expect(version.exitCode).toBe(0);
     expect(version.stdout).toContain("capcli 1.0.0");
@@ -50,6 +60,8 @@ describe("capcli-remote bin", () => {
     expect(`${result.stdout}\n${result.stderr}`).toContain("requires a daemon endpoint");
     expect(`${result.stdout}\n${result.stderr}`).toContain("--rpc-addr");
     expect(`${result.stdout}\n${result.stderr}`).toContain("CAPCLI_ENDPOINT");
+    expect(`${result.stdout}\n${result.stderr}`).toContain(".capcli-root");
+    expect(`${result.stdout}\n${result.stderr}`).toContain("--env <profile>");
   });
 
   test("remote verb runs against a stub HTTP endpoint", async () => {

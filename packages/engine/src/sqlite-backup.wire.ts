@@ -13,10 +13,10 @@ import {
   renameSnapshotFileAdapter,
   stageVerifiedSnapshotCopyAdapter,
   vacuumDbFileIntoAdapter,
-  vacuumIntoFileAdapter,
   verifyDbFileAdapter,
-  withEngineDbAdapter,
-} from "./sqlite-pool.adapter.js";
+} from "./sqlite-file.adapter.js";
+import { withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { vacuumIntoFileAdapter } from "./sqlite-pool.adapter.js";
 import { decodeJournalRow } from "./sqlite-row.core.js";
 import type { JournalSqlRow } from "./sqlite-row.types.js";
 import type { JournalRow } from "./store.types.js";

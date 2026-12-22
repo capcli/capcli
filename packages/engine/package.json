@@ -15,15 +15,11 @@
   },
   "files": ["dist", "src"],
   "scripts": {
-    "build": "bun run ../../scripts/build-packages.ts engine",
-    "clean": "rm -rf dist",
-    "prepack": "bun run clean && bun run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test"
+    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts engine; fi"
   },
   "dependencies": {
-    "@capcli/client": "workspace:*",
-    "@capcli/protocol": "workspace:*"
+    "@capcli/client": "1.0.0",
+    "@capcli/protocol": "1.0.0"
   },
   "exports": {
     ".": {

@@ -10,12 +10,17 @@ import {
   canonicalizeJcs,
   parseJcs,
 } from "@capcli/protocol";
-import { prepareWorkerSpawnAdapter, resolveWorkerSandboxModeAdapter } from "./isolation.adapter.js";
-import { assertNoVaultLeakCore, redactVaultLiteralsCore } from "./privacy.core.js";
-import { utf8ByteLengthAdapter } from "./runtime.adapter.js";
+import { prepareWorkerSpawnAdapter } from "./isolation.adapter.js";
+
+import { assertNoVaultLeakCore, redactVaultLiteralsCore } from "./privacy-leak.core.js";
+import { assertRuntimeEnvConfigAdapter, resolveWorkerSandboxModeAdapter, utf8ByteLengthAdapter } from "./runtime.adapter.js";
 import { readCappedStreamAdapter } from "./stream.adapter.js";
 import { spawnBunWorkerAdapter } from "./worker.adapter.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
+
+export function assertRuntimeEnvConfig(): void {
+  assertRuntimeEnvConfigAdapter();
+}
 
 export interface WorkerRunOptions {
   readonly sandbox?: "required" | "cooperative" | undefined;

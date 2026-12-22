@@ -26,12 +26,13 @@ import { validateTurnOutputEffects } from "./dispatch-exec.wire.js";
 import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle } from "./dispatch-prefetch.wire.js";
 import { buildTurnInputCore } from "./dispatch-turn.core.js";
 import type { EngineRegistry } from "./engine-registry.types.js";
+import { readInstanceConfig } from "./instance-sync.wire.js";
 import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core.js";
 import { nowMsAdapter } from "./runtime.adapter.js";
 import { withEngineDbAdapter } from "./sqlite-pool.adapter.js";
 import { readAdmissionRowsInTxn, readTurnRows } from "./sqlite-signals-claim.wire.js";
 import { deriveStateDirFromDbPathCore } from "./store.core.js";
-import { readActiveRegistry, readActiveRegistryJson, readInstanceConfig } from "./store.wire.js";
+import { readActiveRegistry, readActiveRegistryJson } from "./store.wire.js";
 import { resolveVaultSecrets } from "./vault.wire.js";
 import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire.js";
 

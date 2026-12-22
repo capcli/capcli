@@ -6,9 +6,7 @@ import {
   listPermits,
   narrowScopeKey,
   readActiveRegistryJson,
-  reloadVaultCache,
   revokePermit,
-  writeVaultSecret,
 } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
 import {
@@ -17,20 +15,19 @@ import {
   type PermitGrantInput,
   type PermitSubcommand,
   type RegistryJson,
-  type VaultRef,
   createCapcliError,
   createNoActiveBundleError,
   parseSignalTarget,
 } from "@capcli/protocol";
 import { MAX_TURN_BUDGET } from "./args.core.js";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
-import { admitAndMaybeWait } from "./emit-admit.wire.js";
+import { admitAndMaybeWait, waitFieldsOf } from "./emit-admit.wire.js";
 import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 import { projectInspectPermit } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { assertPermitArgShapeCore } from "./permit-args.core.js";
+import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
 import { assertGrantableRightsCore } from "./rights.core.js";
-import { readPipedStdinSyncAdapter } from "./runtime.adapter.js";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
@@ -75,27 +72,6 @@ async function runPermitRevokeVerb(
   return { verb: "permit", stateModified: revoked, data: { permit_id: target, revoked }, nextCommand: "capcli permit list" };
 }
 
-function runPermitSecretReloadVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
-  if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "secret reload requires root scope");
-  const registry = readActiveRegistryJson(store);
-  const refs: readonly VaultRef[] =
-    target.length > 0 ? [`vault://${target}`] : Object.values(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
-  const reloaded = reloadVaultCache(refs, ctx.stateDir);
-  return { verb: "permit", stateModified: false, data: { reloaded_count: reloaded }, nextCommand: "capcli status" };
-}
-
-function runPermitSecretSetVerb(auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
-  if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "secret set requires root scope");
-  if (ctx.remoteMode)
-    throw createCapcliError("E_CONTRACT_VIOLATION", "permit secret set cannot read daemon stdin over remote RPC; run locally", "caller");
-  if (target.length === 0) throw createCapcliError("E_NEEDS_INPUT", "vault_ref required");
-  const secretValue = readPipedStdinSyncAdapter();
-  if (secretValue === null) throw createCapcliError("E_NEEDS_INPUT", `pipe secret via stdin for ${target}`);
-  const ref: VaultRef = target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`;
-  writeVaultSecret(ctx.stateDir, ref, secretValue);
-  return { verb: "permit", stateModified: true, data: { vault_ref: ref, set: true }, nextCommand: "capcli status" };
-}
-
 async function runPermitApproveVerb(
   store: EngineStoreHandle,
   ctx: SurfaceContext,
@@ -107,7 +83,7 @@ async function runPermitApproveVerb(
   const reg = readActiveRegistryJson(store);
   if (reg === null) throw createNoActiveBundleError("permit approve");
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
-  if (match === null) throw createCapcliError("E_CONTRACT_VIOLATION", `approval gate ${gateId} not found`);
+  if (match === null) throw createCapcliError("E_HIDDEN_TARGET", `approval gate ${gateId} not found or already decided`);
   if (!authorizeRight(auth.rights, match.requireRight))
     throw createCapcliError("E_PERMISSION_DENIED", `missing right ${match.requireRight}`);
   const parsedTarget = parseSignalTarget(match.target);
@@ -134,7 +110,7 @@ async function runPermitApproveVerb(
       corr_id: res.corr_id,
       gate_id: gateId,
       deduplicated: res.deduplicated,
-      ...(res.wait_status !== undefined ? { wait_status: res.wait_status } : {}),
+      ...waitFieldsOf(res),
       ...(res.error_code !== undefined ? { error_code: res.error_code } : {}),
       ...(res.reason !== undefined ? { reason: res.reason } : {}),
     },
@@ -240,7 +216,7 @@ export async function runPermitVerb(
     grant: () => runPermitGrantVerb(store, ctx, auth, opts),
     revoke: () => runPermitRevokeVerb(store, auth, target, opts),
     "secret-reload": () => runPermitSecretReloadVerb(store, auth, ctx, target),
-    "secret-set": () => runPermitSecretSetVerb(auth, ctx, target),
+    "secret-set": () => runPermitSecretSetVerb(store, auth, ctx, target),
     approve: () => runPermitApproveVerb(store, ctx, auth, narrowScopeKey(auth.scope_key, opts.scopeKey), target, opts),
   };
   return handlers[sub]();

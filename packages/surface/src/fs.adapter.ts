@@ -1,5 +1,5 @@
 import { readdirSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   decodeBase64Surface,
@@ -21,7 +21,6 @@ import {
 import { fileExists, readFileBytes, writeConfinedFile, writeFileAtomic } from "@capcli/engine";
 import { cmpLex, createCapcliError, extractErrCode } from "@capcli/protocol";
 
-const enc = new TextEncoder();
 const PRIVATE_PATH_RE = /(?:^|\/)private(?:\/|$)|\.(?:key|db)$/;
 
 export const decodeBase64 = (...args: Parameters<typeof decodeBase64Surface>): ReturnType<typeof decodeBase64Surface> =>
@@ -37,7 +36,7 @@ const modeFor = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 
 
 const errMessage = (err: Error | null, path: string): string => err?.message ?? `fs error on ${path}`;
 
-const wrapFsErr = (err: Error | null, path: string): Error => {
+export const wrapFsErr = (err: Error | null, path: string): Error => {
   if (err !== null && err.name === "CapcliDomainError") return err;
   const c = err !== null ? extractErrCode(err) : undefined;
   if (c === "ENOSPC") return createCapcliError("E_DISK_MARGIN", `no space: ${path}`, "engine");
@@ -78,13 +77,21 @@ export const readFileBytesAdapter = (...args: Parameters<typeof readFileBytesSur
   readFileBytesSurface(...args);
 
 const toFsPath = (raw: string): string => (raw.startsWith("file:") ? fileURLToPath(raw) : raw);
-const pkgRootFromEntry = (entryPath: string): string => {
-  const dir = dirname(entryPath);
-  const b = basename(dir);
-  return b === "src" || b === "dist" ? dirname(dir) : dir;
+const pkgRootFromEntry = (entryPath: string, pkgName: string): string | null => {
+  let dir = dirname(entryPath);
+  for (;;) {
+    const manifestPath = join(dir, "package.json");
+    if (fileExists(manifestPath)) {
+      const match = /"name"\s*:\s*"([^"]+)"/.exec(new TextDecoder().decode(readFileBytes(manifestPath)));
+      if (match?.[1] === pkgName) return dir;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
 };
 
-const copyTreeSafe = (srcDir: string, dstDir: string): void => {
+export const copyTreeSafe = (srcDir: string, dstDir: string): void => {
   for (const d of readdirSync(srcDir, { withFileTypes: true })) {
     if (d.isSymbolicLink()) throw createCapcliError("E_CONTRACT_VIOLATION", `symlink in embedded sdk: ${d.name}`, "engine");
     const src = join(srcDir, d.name);
@@ -98,13 +105,13 @@ const copyTreeSafe = (srcDir: string, dstDir: string): void => {
   }
 };
 
-const packageSrcDir = (pkgRoot: string, label: string): string => {
+export const packageSrcDir = (pkgRoot: string, label: string): string => {
   const src = ["dist", "src"].map((sub) => join(pkgRoot, sub)).find((dir) => fileExists(dir));
   if (src === undefined) throw createCapcliError("E_IO_UPSTREAM", `missing package contents for ${label}`, "engine");
   return src;
 };
 
-const resolveEntryPath = (pkgName: string): string | null => {
+export const resolveEntryPath = (pkgName: string): string | null => {
   try {
     return toFsPath(import.meta.resolve(pkgName));
   } catch {
@@ -112,19 +119,12 @@ const resolveEntryPath = (pkgName: string): string | null => {
   }
 };
 
-const embeddedAssetsDir = (name: string): string | null => {
-  const moduleDir = join(import.meta.dir, "..", "assets", name);
-  if (fileExists(moduleDir)) return moduleDir;
-  const exeDir = join(dirname(process.execPath), "assets", name);
-  return import.meta.dir.includes("$bunfs") && fileExists(exeDir) ? exeDir : null;
-};
-
-const resolvePkgRoot = (resolvedEntry: string | null): string | null => {
-  if (resolvedEntry !== null && !resolvedEntry.includes("$bunfs")) return pkgRootFromEntry(resolvedEntry);
+export const resolvePkgRoot = (resolvedEntry: string | null, pkgName: string): string | null => {
+  if (resolvedEntry !== null && !resolvedEntry.includes("$bunfs")) return pkgRootFromEntry(resolvedEntry, pkgName);
   return null;
 };
 
-const flattenedPkgJson = (name: string, hasJs: boolean): string =>
+export const flattenedPkgJson = (name: string, hasJs: boolean): string =>
   `${JSON.stringify(
     {
       name: `@capcli/${name}`,
@@ -140,47 +140,6 @@ const flattenedPkgJson = (name: string, hasJs: boolean): string =>
     null,
     2,
   )}\n`;
-
-const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol"): void => {
-  const assets = embeddedAssetsDir(name);
-  const root = assets === null ? resolvePkgRoot(resolveEntryPath(`@capcli/${name}`)) : null;
-  const srcDir = assets ?? (root === null ? null : packageSrcDir(root, `@capcli/${name}`));
-  if (srcDir === null)
-    throw createCapcliError("E_IO_UPSTREAM", `missing embedded assets and installed package for @capcli/${name}`, "engine");
-  copyTreeSafe(srcDir, join(worktreeDir, name));
-  writeFileAtomic(join(worktreeDir, name, "package.json"), enc.encode(flattenedPkgJson(name, fileExists(join(srcDir, "index.js")))), {
-    mode: 0o644,
-  });
-};
-
-const materializeContracts = (worktreeDir: string): void => {
-  const assets = embeddedAssetsDir("contracts");
-  const root = assets === null ? resolvePkgRoot(resolveEntryPath("@capcli/contracts")) : null;
-  const dir = assets ?? (root === null ? null : packageSrcDir(root, "@capcli/contracts"));
-  if (dir === null)
-    throw createCapcliError("E_IO_UPSTREAM", "missing embedded assets and installed package for @capcli/contracts", "engine");
-  const index = fileExists(join(dir, "index.d.ts")) ? join(dir, "index.d.ts") : join(dir, "index.ts");
-  writeFileAtomic(join(worktreeDir, "contracts.d.ts"), readFileBytes(index), { mode: 0o644 });
-  for (const sibling of ["contracts.types.d.ts", "contracts.types.ts"]) {
-    const siblingPath = join(dir, sibling);
-    if (fileExists(siblingPath)) writeFileAtomic(join(worktreeDir, sibling), readFileBytes(siblingPath), { mode: 0o644 });
-  }
-};
-
-export function materializeEmbeddedSdkAdapter(worktreeDir: string): void {
-  try {
-    materializeOneEmbedded(worktreeDir, "sdk");
-    materializeOneEmbedded(worktreeDir, "protocol");
-    materializeContracts(worktreeDir);
-  } catch (err) {
-    throw wrapFsErr(err instanceof Error ? err : null, worktreeDir);
-  }
-}
-
-export function materializeWorktreeSdk(worktreeDir: string, contractsDts: string): void {
-  materializeEmbeddedSdkAdapter(worktreeDir);
-  if (contractsDts.length > 0) writeTextFileAdapter(join(worktreeDir, "contracts.d.ts"), contractsDts);
-}
 
 export const relativizeWorkspacePathAdapter = (
   ...args: Parameters<typeof relativizeWorkspacePathSurface>

@@ -102,7 +102,7 @@ escrow-system/
     }
   },
   "vault": {
-    "backend": "env_or_host_store"
+    "backend": "aes256gcm"
   },
   "max_workers": 8
 }
@@ -1622,7 +1622,7 @@ capcli data repair escrow_order:ord_bad --drop-poison
 capcli data blob get sha256_900 --out ./restored_invoice.pdf
 capcli data backup ./backups
 capcli down
-capcli data restore snap_apply_1733417820_9f4c1a8d
+capcli data restore snap_apply_1733417820_9f4c1a8d --confirm
 capcli up --env sim --webhook-addr 127.0.0.1:8080 --rpc-addr 127.0.0.1:8443
 capcli inspect session:sess_abc123
 # session sess_abc123

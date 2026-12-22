@@ -1,13 +1,4 @@
-import {
-  buildViewDefinition,
-  commitCutoverFullAtomic,
-  compressBundleCells,
-  countLiveCellsByType,
-  executeViewQuery,
-  nowMs,
-  parseRegistryJson,
-  readActiveBundle,
-} from "@capcli/engine";
+import { buildViewDefinition, countLiveCellsByType, executeViewQuery, nowMs, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import type {
   Diagnostic,
   EngineStoreHandle,
@@ -18,22 +9,23 @@ import type {
   VerifyOptions,
   VerifyStageResult,
 } from "@capcli/protocol";
-import { DIAGNOSTIC_CODE_VERIFY_AST, canonicalizeJcs, createCapcliError, createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
+import { DIAGNOSTIC_CODE_VERIFY_AST, createCapcliError } from "@capcli/protocol";
 import ts from "typescript";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core.js";
 import { checkCellAstPurityCore } from "./ast-purity.core.js";
 import { inferCellRightsCore } from "./ast-rights.core.js";
-import { runScenarioBundleAdapter } from "./bundler.adapter.js";
 import { checkGoldenDiffCore } from "./diff.core.js";
 import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter.js";
+import { buildScenarioStorePath, commitStagedBundleCutover, runBundleScenarios } from "./scenario-store.wire.js";
 import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
 import { collectTypecheckSupportFiles, readDirectoryTsFilesAdapter } from "./staging.adapter.js";
+import { TS_LIB_MANIFEST_SHA256 } from "./ts-lib-anchor.types.js";
 import { readTsLibBundleAdapter, resolveTsLibDirAdapter } from "./ts-lib-cache.adapter.js";
-import { assertTsLibManifestCore, parseTsLibManifestCore } from "./ts-lib.core.js";
+import { assertTsLibManifestAnchorCore, assertTsLibManifestCore, parseTsLibManifestCore } from "./ts-lib.core.js";
 import { runTypecheckFilesCore } from "./ts-typecheck.core.js";
 import { collectPendingUpcasts } from "./upcast.wire.js";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore, toStageDiagnosticCore } from "./verify.core.js";
-import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts, StagedSourceTexts } from "./verify.types.js";
+import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types.js";
 export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions): VerifyStageResult {
   const start = nowMs();
   const diagnostics: readonly Diagnostic[] = [
@@ -69,8 +61,10 @@ export function runCompileStage(
   const stagedFiles = { ...readDirectoryTsFilesAdapter(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
   const explicitLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : null;
   const bundle = readTsLibBundleAdapter(explicitLib ?? resolveTsLibDirAdapter());
-  if (bundle.manifestText !== null) assertTsLibManifestCore(parseTsLibManifestCore(bundle.manifestText), bundle.fileHashes, ts.version);
-  else if (explicitLib !== null) throw createCapcliError("E_SCHEMA_DRIFT", `ts-lib dir ${explicitLib} has no manifest.json`, "engine");
+  if (bundle.manifestText === null || bundle.manifestSha256 === null)
+    throw createCapcliError("E_SCHEMA_DRIFT", "ts-lib dir has no manifest.json", "engine");
+  if (explicitLib === null) assertTsLibManifestAnchorCore(bundle.manifestSha256, TS_LIB_MANIFEST_SHA256);
+  assertTsLibManifestCore(parseTsLibManifestCore(bundle.manifestText), bundle.fileHashes, ts.version);
   const diagnostics = [...runTypecheckFilesCore(stagedFiles, bundle.files), ...results.flatMap(([, res]) => res.diagnostics)];
   const inferredRights = Object.fromEntries(results.map(([id, res]) => [id, res.inferredRights]));
   return {
@@ -82,17 +76,6 @@ function buildStateSchemas(artifacts: ExtractedBundleArtifacts): Record<string, 
   return Object.fromEntries(
     Object.entries(artifacts.registryCells).flatMap(([id, e]) => (e.state_schema !== null ? ([[id, e.state_schema]] as const) : [])),
   );
-}
-
-export function buildScenarioHarnessArtifacts(artifacts: ExtractedBundleArtifacts): ScenarioHarnessArtifacts {
-  const cellManifests = Object.fromEntries(Object.entries(artifacts.cellModules).map(([id, e]) => [id, e.module.manifest]));
-  return {
-    systemManifest: artifacts.systemManifest,
-    registryCells: artifacts.registryCells,
-    views: artifacts.views,
-    resources: artifacts.resources,
-    cellManifests,
-  };
 }
 
 export function proveWorkspaceViews(artifacts: ExtractedBundleArtifacts): {
@@ -147,29 +130,6 @@ export function runViewsIsolationStage(
   };
 }
 
-async function runBundleScenarios(
-  stagingDir: string,
-  bundleDir: string,
-  snapPath: string,
-  artifacts: ExtractedBundleArtifacts,
-  startMs: number,
-): Promise<readonly Diagnostic[]> {
-  const outcomes = await runScenarioBundleAdapter(
-    stagingDir,
-    bundleDir,
-    snapPath,
-    artifacts.scenarioFiles,
-    buildScenarioHarnessArtifacts(artifacts),
-    startMs,
-  );
-  return outcomes
-    .filter((o) => !o.ok)
-    .map((o) => {
-      const label = o.id.split("/").pop() ?? o.id;
-      return createDiagnostic(findDiagnosticCode(o.code) ?? "E_VERIFY_SCENARIO", `scenario ${label}: ${o.message}`, "cell");
-    });
-}
-
 export async function runSnapshotAndTailStages(
   store: EngineStoreHandle,
   snapStore: EngineStoreHandle,
@@ -201,23 +161,7 @@ export async function runSnapshotAndTailStages(
       staged.registry,
       artifacts.systemManifest.limits.timeout_ms,
     );
-    commitCutoverFullAtomic(snapStore, {
-      bundle: {
-        bundle_sha256: staged.bundle_sha256,
-        registry_json: canonicalizeJcs(staged.registry),
-        contracts_dts: staged.contracts_dts,
-        artifacts_zst: compressBundleCells(staged.cell_js_files),
-      },
-      expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
-      cellUpgrades,
-      signalUpgrades,
-      cellIndexes: Object.fromEntries(Object.entries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
-      cellSchemaVers: Object.fromEntries(
-        Object.entries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver]),
-      ),
-      maxIndexes: staged.registry.limits.max_indexes,
-      nowMs: snapStart,
-    });
+    commitStagedBundleCutover(snapStore, staged, prevRegistry?.bundle_sha256 ?? null, cellUpgrades, signalUpgrades, snapStart);
   } catch (err) {
     snapDiags.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), DIAGNOSTIC_CODE_VERIFY_AST));
   }
@@ -228,7 +172,8 @@ export async function runSnapshotAndTailStages(
     diagnostics: snapDiags,
   };
   const scenStart = nowMs();
-  const scenRunDiags = sliceCell !== undefined ? [] : await runBundleScenarios(stagingDir, bundleDir, snapPath, artifacts, snapStart);
+  const scenPath = sliceCell === undefined ? buildScenarioStorePath(stagingDir, snapStore, staged, snapStart) : snapPath;
+  const scenRunDiags = sliceCell !== undefined ? [] : await runBundleScenarios(stagingDir, bundleDir, scenPath, artifacts, snapStart);
   const scenStage: VerifyStageResult = {
     stage: "scenarios",
     ok: scenRunDiags.length === 0,

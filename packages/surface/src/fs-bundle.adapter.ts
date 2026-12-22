@@ -6,14 +6,15 @@ import { ARCHIVE_LIMITS, type StagedBundleArtifact, assertBundleSha64, cmpLex, c
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-const errMessage = (err: Error | null, path: string): string => err?.message ?? `fs error on ${path}`;
-
 const wrapFsErr = (err: Error | null, path: string): Error => {
   if (err !== null && err.name === "CapcliDomainError") return err;
   const c = err !== null ? extractErrCode(err) : undefined;
   if (c === "ENOSPC") return createCapcliError("E_DISK_MARGIN", `no space: ${path}`, "engine");
   if (c === "ELOOP") return createCapcliError("E_CONTRACT_VIOLATION", `symlink forbidden: ${path}`, "caller");
-  return createCapcliError("E_IO_UPSTREAM", `fs error on ${path}: ${errMessage(err, path)}`, "engine");
+  if (c === "ENOENT" || c === "ENOTDIR") {
+    return createCapcliError("E_NEEDS_INPUT", `bundle file missing: ${path}`, "caller");
+  }
+  return createCapcliError("E_IO_UPSTREAM", `fs error on ${path}${c !== undefined ? ` (${c})` : ""}`, "engine");
 };
 
 const isMissing = (err: Error | null): boolean => {
@@ -96,6 +97,17 @@ const readOptionalBundleFile = (rootReal: string, name: string): Uint8Array | nu
   }
 };
 
+const readRequiredBundleFile = (rootReal: string, name: string): Uint8Array => {
+  try {
+    return readConfinedBytes(rootReal, name, ARCHIVE_LIMITS.MAX_BYTES);
+  } catch (err) {
+    if (isMissing(err instanceof Error ? err : null)) {
+      throw createCapcliError("E_NEEDS_INPUT", `bundle missing ${name} in ${rootReal}`, "caller");
+    }
+    throw err;
+  }
+};
+
 export function readExportedBundleDirAdapter(
   bundleDir: string,
   isValidEntry: (name: string) => boolean,
@@ -109,11 +121,11 @@ export function readExportedBundleDirAdapter(
         throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected bundle entry: ${d.name}`, "caller");
       }
     }
-    const registryBytes = readConfinedBytes(rootReal, "registry.json", ARCHIVE_LIMITS.MAX_BYTES);
+    const registryBytes = readRequiredBundleFile(rootReal, "registry.json");
     const registryText = utf8.decode(registryBytes);
     const registry = parseRegistryJson(registryText);
     const bundleSha = assertBundleSha64(registry.bundle_sha256);
-    const contractsBytes = readConfinedBytes(rootReal, "contracts.d.ts", ARCHIVE_LIMITS.MAX_BYTES);
+    const contractsBytes = readRequiredBundleFile(rootReal, "contracts.d.ts");
     const contractsDts = utf8.decode(contractsBytes);
     const files: Record<string, Uint8Array> = {};
     collectSubdirBytes(rootReal, "cells", ".js", isValidEntry, files);

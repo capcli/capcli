@@ -58,26 +58,26 @@ function assertValueRule(spec: CliFlagSpec, raw: string, verb: CapcliVerb | unde
   throw contractError(message, verb);
 }
 
-function validateBoolean(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined): boolean {
+function validateBoolean(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): boolean {
   if (typeof raw === "boolean") return raw;
-  if (raw === "true" || raw === "false") return raw === "true";
+  if (!strict && (raw === "true" || raw === "false")) return raw === "true";
   throw contractError(`invalid ${spec.cliFlag} value ${JSON.stringify(raw)}; valid values: true|false`, verb);
 }
 
-function parseIntegerRaw(raw: JcsValue): number {
+function parseIntegerRaw(raw: JcsValue, strict: boolean): number {
   if (typeof raw === "number") return raw;
-  if (typeof raw === "string" && /^-?\d+$/.test(raw)) return Number(raw);
+  if (!strict && typeof raw === "string" && /^-?\d+$/.test(raw)) return Number(raw);
   return Number.NaN;
 }
 
-function parseDecimalRaw(raw: JcsValue): number {
+function parseDecimalRaw(raw: JcsValue, strict: boolean): number {
   if (typeof raw === "number") return raw;
-  if (typeof raw === "string" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(raw.trim())) return Number(raw.trim());
+  if (!strict && typeof raw === "string" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(raw.trim())) return Number(raw.trim());
   return Number.NaN;
 }
 
-function validateRangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined): number {
-  const parsed = parseIntegerRaw(raw);
+function validateRangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): number {
+  const parsed = parseIntegerRaw(raw, strict);
   const min = spec.min ?? 0;
   const max = spec.max ?? 0;
   if (!Number.isInteger(parsed) || parsed < min || parsed > max)
@@ -85,8 +85,8 @@ function validateRangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb
   return parsed;
 }
 
-function validateUnrangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined): number {
-  const parsed = parseDecimalRaw(raw);
+function validateUnrangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): number {
+  const parsed = parseDecimalRaw(raw, strict);
   if (!Number.isFinite(parsed) || Object.is(parsed, -0)) throw contractError(`flag ${spec.cliFlag} requires a finite JCS number`, verb);
   if (spec.integer === true && !Number.isSafeInteger(parsed)) throw contractError(`flag ${spec.cliFlag} requires a safe integer`, verb);
   if (spec.min !== undefined && parsed < spec.min) throw contractError(`flag ${spec.cliFlag} must be >= ${spec.min}`, verb);
@@ -94,22 +94,24 @@ function validateUnrangedNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVe
   return parsed;
 }
 
-function validateNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined): number {
+function validateNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): number {
   if (typeof raw === "string" && raw.length === 0) throw contractError(`flag ${spec.cliFlag} requires a non-empty value`, verb);
-  return spec.min !== undefined && spec.max !== undefined ? validateRangedNumber(spec, raw, verb) : validateUnrangedNumber(spec, raw, verb);
+  return spec.min !== undefined && spec.max !== undefined
+    ? validateRangedNumber(spec, raw, verb, strict)
+    : validateUnrangedNumber(spec, raw, verb, strict);
 }
 
-function listItems(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined): readonly string[] {
-  if (typeof raw === "string") return raw.split(",").map((item) => item.trim());
-  if (!Array.isArray(raw)) throw contractError(`flag ${spec.cliFlag} requires string list`, verb);
+function listItems(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): readonly string[] {
+  if (typeof raw === "string" && !strict) return raw.split(",").map((item) => item.trim());
+  if (!Array.isArray(raw)) throw contractError(`flag ${spec.cliFlag} requires string[]`, verb);
   return raw.map((item) => {
     if (typeof item !== "string") throw contractError(`flag ${spec.cliFlag} requires string[]`, verb);
-    return item.trim();
+    return strict ? item : item.trim();
   });
 }
 
-function validateList(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined): readonly string[] {
-  const items = listItems(spec, raw, verb);
+function validateList(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): readonly string[] {
+  const items = listItems(spec, raw, verb, strict);
   if (items.length === 0 || items.some((item) => item.length === 0))
     throw contractError(`flag ${spec.cliFlag} requires a non-empty comma-separated list without empty items`, verb);
   if (new Set(items).size !== items.length) throw contractError(`flag ${spec.cliFlag} has duplicate items`, verb);
@@ -136,9 +138,16 @@ function validateString(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | und
   return raw;
 }
 
-export function validateCliFlagValueCore(spec: CliFlagSpec, raw: JcsValue, verb?: CapcliVerb): JcsValue {
-  if (spec.kind === "boolean") return validateBoolean(spec, raw, verb);
-  if (spec.kind === "number") return validateNumber(spec, raw, verb);
-  if (spec.kind === "string_list") return validateList(spec, raw, verb);
+export function validateCliFlagValueCore(
+  spec: CliFlagSpec,
+  raw: JcsValue,
+  verb?: CapcliVerb,
+  opts?: { readonly strict?: boolean | undefined },
+): JcsValue {
+  const strict = opts?.strict === true;
+  if (raw === null) throw contractError(`flag ${spec.cliFlag} must not be null; omit it instead`, verb);
+  if (spec.kind === "boolean") return validateBoolean(spec, raw, verb, strict);
+  if (spec.kind === "number") return validateNumber(spec, raw, verb, strict);
+  if (spec.kind === "string_list") return validateList(spec, raw, verb, strict);
   return validateString(spec, raw, verb);
 }

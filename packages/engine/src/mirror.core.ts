@@ -49,7 +49,7 @@ const mirrorField = <T>(fn: (o: JcsObject, k: string) => T, o: JcsObject, k: str
 
 export const encodeMirrorHeadCore = (head: MirrorHead): Uint8Array => new TextEncoder().encode(canonicalizeJcs(head));
 
-export function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
+function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
   let parsed: ReturnType<typeof parseJcs>;
   try {
     parsed = parseJcs(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -117,6 +117,9 @@ const optWalChunks = (o: JcsObject): readonly MirrorWalChunkCore[] => {
   if (!Array.isArray(v)) return mirrorIo("corrupt mirror head wal_chunks");
   return v.map((entry) => {
     if (!isJcsObject(entry)) return mirrorIo("corrupt mirror head wal_chunks entry");
+    for (const key of Object.keys(entry)) {
+      if (!["offset", "bytes", "sha256"].includes(key)) return mirrorIo(`corrupt mirror head wal_chunks unknown key ${key}`);
+    }
     const offset = mirrorField(reqNonNegInt, entry, "offset");
     const bytes = mirrorField(reqNonNegInt, entry, "bytes");
     const sha256 = mirrorField(reqNonEmptyStr, entry, "sha256");
@@ -125,10 +128,33 @@ const optWalChunks = (o: JcsObject): readonly MirrorWalChunkCore[] => {
   });
 };
 
+const MIRROR_HEAD_KEYS: readonly string[] = [
+  "epoch",
+  "holder_id",
+  "gen",
+  "wal_bytes",
+  "base_key",
+  "heartbeat_ts",
+  "wal_salt",
+  "wal_cksum",
+  "wal_page_size",
+  "wal_big_endian",
+  "wal_chunks",
+];
+
+export function assertMirrorHeadBaseKeyCore(head: MirrorHead, prefix: string): void {
+  const expected = buildMirrorBaseKeyCore(prefix, head.gen);
+  if (head.base_key !== expected) mirrorIo(`mirror head base_key ${head.base_key} does not match expected ${expected} for gen ${head.gen}`);
+  if (head.epoch === 0) mirrorIo("mirror head epoch must be >= 1");
+}
+
 export function decodeMirrorHeadExtCore(bytes: Uint8Array): MirrorHeadExtCore {
   const base = decodeMirrorHeadCore(bytes);
   const parsed = parseJcs(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   if (!isJcsObject(parsed)) return mirrorIo("mirror head must be object");
+  for (const key of Object.keys(parsed)) {
+    if (!MIRROR_HEAD_KEYS.includes(key)) return mirrorIo(`corrupt mirror head unknown key ${key}`);
+  }
   const obj = parsed;
   const pageSize = obj["wal_page_size"];
   return {
@@ -152,7 +178,7 @@ export const freshMirrorHeadCore = (head: MirrorHead): MirrorHeadExtCore => ({
   wal_chunks: [],
 });
 
-export function parseMirrorWalChunkOffsetCore(key: string): number | null {
+function parseMirrorWalChunkOffsetCore(key: string): number | null {
   const name = key.split("/").pop() ?? "";
   const match = /^(\d{16})\.wal\.zst$/.exec(name);
   return match?.[1] === undefined ? null : Number.parseInt(match[1], 10);

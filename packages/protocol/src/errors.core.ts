@@ -10,6 +10,7 @@ export function createDiagnosticCore(
   nextCommand?: string,
   span?: SourceSpan,
   opId?: string,
+  retryable?: boolean,
 ): Diagnostic {
   return Object.freeze({
     code,
@@ -21,6 +22,7 @@ export function createDiagnosticCore(
     ...(ceiling !== undefined ? { ceiling } : {}),
     ...(nextCommand !== undefined ? { next_command: nextCommand } : {}),
     ...(opId !== undefined ? { op_id: opId } : {}),
+    ...(retryable !== undefined ? { retryable } : {}),
   });
 }
 
@@ -33,12 +35,13 @@ export function createCapcliErrorCore(
   nextCommand?: string,
   span?: SourceSpan,
   opId?: string,
+  retryable?: boolean,
 ): CapcliDomainError {
   const [, exitCode] = DIAGNOSTIC_META[code];
   return new CapcliDomainError(
     "CapcliDomainError",
     exitCode,
-    createDiagnosticCore(code, remedy, culprit, measured, ceiling, nextCommand, span, opId),
+    createDiagnosticCore(code, remedy, culprit, measured, ceiling, nextCommand, span, opId, retryable),
   );
 }
 

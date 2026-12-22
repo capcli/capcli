@@ -4,6 +4,7 @@ import { sha256BytesAdapter } from "./crypto.adapter.js";
 import { fileExistsAdapter, readFileBytesAdapter, unlinkFileAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter.js";
 import {
   type MirrorHeadExtCore,
+  assertMirrorHeadBaseKeyCore,
   assertMirrorIdentityCore,
   assertMirrorWalAssemblyCore,
   buildMirrorBaseKeyCore,
@@ -155,7 +156,6 @@ async function fetchClaimChunkRaw(
   }
   return raw;
 }
-
 async function assembleClaimWal(cfg: MirrorConfig, head: MirrorHeadExtCore): Promise<Uint8Array> {
   const listed = await s3ListKeys(buildMirrorWalPrefixCore(cfg.uri, head.gen));
   const plan = planMirrorWalClaimCore(head, listed);
@@ -185,12 +185,12 @@ async function assembleClaimWal(cfg: MirrorConfig, head: MirrorHeadExtCore): Pro
   }
   return assembled.subarray(0, scan.committedBytes);
 }
-
 export async function claimMirrorOnBoot(cfg: MirrorConfig, db: string, id: string, now: number = nowMsAdapter()): Promise<MirrorLease> {
   const headObj = await s3GetObject(buildMirrorHeadKeyCore(cfg.uri));
   if (headObj === null) throw createCapcliError("E_MIRROR_IO", "mirror head.json not found", "engine");
   if (headObj.etag === null || headObj.etag.length === 0) throw createCapcliError("E_MIRROR_IO", "mirror head GET missing etag", "engine");
   const head = decodeMirrorHeadExtCore(headObj.bytes);
+  assertMirrorHeadBaseKeyCore(head, cfg.uri);
   const baseObj = await s3GetObject(buildMirrorBaseKeyCore(cfg.uri, head.gen));
   if (baseObj === null) throw createCapcliError("E_MIRROR_IO", `mirror base object gen ${head.gen} not found`, "engine");
   const walBytes = await assembleClaimWal(cfg, head);
@@ -226,6 +226,7 @@ export async function pushRestoredMirrorSnapshot(
 ): Promise<MirrorLease> {
   const headObj = await s3GetObject(buildMirrorHeadKeyCore(cfg.uri));
   const prevHead = headObj !== null ? decodeMirrorHeadExtCore(headObj.bytes) : null;
+  if (prevHead !== null) assertMirrorHeadBaseKeyCore(prevHead, cfg.uri);
   const nextGen = (prevHead?.gen ?? 0) + 1;
   const baseUrl = buildMirrorBaseKeyCore(cfg.uri, nextGen);
   await putImmutableObject(baseUrl, vacuumSnapshotBytes(db));

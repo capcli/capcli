@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { newUuid, parseRegistryJson, readFileBytes, readOptionalFileText, walkSafeDir, writeFileAtomic } from "@capcli/engine";
 import {
@@ -13,7 +13,6 @@ import {
   isVaultRef,
   parseJcs,
 } from "@capcli/protocol";
-
 const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean => {
   try {
     const regText = readOptionalFileText(join(dir, "registry.json"));
@@ -43,10 +42,7 @@ const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean =>
 export function materializeBundleDirAdapter(bundlesDir: string, staged: StagedBundleArtifact): void {
   assertBundleSha64(staged.bundle_sha256, "engine");
   const finalDir = join(bundlesDir, staged.bundle_sha256);
-  if (existsSync(finalDir)) {
-    if (bundleDirMatches(finalDir, staged)) return;
-    throw createCapcliError("E_SCHEMA_DRIFT", `existing bundle dir ${staged.bundle_sha256} contents mismatch staged artifact`, "engine");
-  }
+  if (existsSync(finalDir) && bundleDirMatches(finalDir, staged)) return;
   mkdirSync(bundlesDir, { recursive: true });
   const tmpDir = join(bundlesDir, `.${staged.bundle_sha256}.tmp-${newUuid()}`);
   mkdirSync(tmpDir, { recursive: true });
@@ -60,11 +56,18 @@ export function materializeBundleDirAdapter(bundlesDir: string, staged: StagedBu
       mkdirSync(dirname(dest), { recursive: true });
       writeFileAtomic(dest, bytes);
     }
-    try {
+    if (existsSync(finalDir)) {
+      const staleDir = join(bundlesDir, `.${staged.bundle_sha256}.stale-${newUuid()}`);
+      renameSync(finalDir, staleDir);
+      try {
+        renameSync(tmpDir, finalDir);
+      } catch (err) {
+        renameSync(staleDir, finalDir);
+        throw err;
+      }
+      rmSync(staleDir, { recursive: true, force: true });
+    } else {
       renameSync(tmpDir, finalDir);
-    } catch {
-      if (!existsSync(finalDir)) throw createCapcliError("E_IO_UPSTREAM", `failed publishing bundle ${staged.bundle_sha256}`, "engine");
-      rmSync(tmpDir, { recursive: true, force: true });
     }
   } catch (err) {
     rmSync(tmpDir, { recursive: true, force: true });
@@ -77,8 +80,18 @@ export function readStagedBundleDirAdapter(bundlesDir: string, bundleSha: string
   const dir = join(bundlesDir, bundleSha);
   const regText = readOptionalFileText(join(dir, "registry.json"));
   const contractsDts = readOptionalFileText(join(dir, "contracts.d.ts"));
-  if (!existsSync(dir) || regText === null || contractsDts === null) {
-    throw createCapcliError("E_NEEDS_INPUT", `staged bundle ${bundleSha} incomplete or missing`, "caller");
+  if (!existsSync(dir)) {
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      `staged bundle ${bundleSha} missing: ${dir} does not exist; run capcli verify first`,
+      "caller",
+    );
+  }
+  if (regText === null) {
+    throw createCapcliError("E_NEEDS_INPUT", `staged bundle ${bundleSha} missing registry.json in ${dir}; re-run capcli verify`, "caller");
+  }
+  if (contractsDts === null) {
+    throw createCapcliError("E_NEEDS_INPUT", `staged bundle ${bundleSha} missing contracts.d.ts in ${dir}; re-run capcli verify`, "caller");
   }
   const registry: RegistryJson = parseRegistryJson(regText);
   if (registry.bundle_sha256 !== bundleSha) throw createCapcliError("E_SCHEMA_DRIFT", `bundle sha mismatch for ${bundleSha}`, "engine");
@@ -131,14 +144,55 @@ export interface BundleTrustEnv {
   readonly allowUnsigned: boolean;
 }
 
+const strictBundleEnv = (name: string, remedy: string): string | undefined => {
+  const raw = process.env[name];
+  if (raw === undefined) return undefined;
+  if (raw.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `${name} is set but empty; ${remedy}`, "caller");
+  return raw;
+};
+
 export function readBundleTrustEnvAdapter(): BundleTrustEnv {
-  const pinned = process.env["CAPCLI_BUNDLE_PUBKEY"];
-  const signingKeyPath = process.env["CAPCLI_BUNDLE_SIGNING_KEY"];
+  const pinned = strictBundleEnv("CAPCLI_BUNDLE_PUBKEY", "set it to the pinned Ed25519 public key (base64 SPKI DER or PEM) or unset it");
+  const signingKeyPath = strictBundleEnv(
+    "CAPCLI_BUNDLE_SIGNING_KEY",
+    "set it to the bundle signing key path or unset it to use <state>/private/keys/bundle-signing.key",
+  );
+  const allowUnsignedRaw = strictBundleEnv(
+    "CAPCLI_ALLOW_UNSIGNED_BUNDLE",
+    "set it to 1 to accept unsigned bundles outside prod, 0 to reject them, or unset it",
+  );
+  if (allowUnsignedRaw !== undefined && allowUnsignedRaw !== "0" && allowUnsignedRaw !== "1") {
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `CAPCLI_ALLOW_UNSIGNED_BUNDLE must be 0 or 1 (found ${JSON.stringify(allowUnsignedRaw)})`,
+      "caller",
+    );
+  }
   return {
-    pinnedPublicKey: pinned !== undefined && pinned.length > 0 ? pinned : undefined,
-    signingKeyPath: signingKeyPath !== undefined && signingKeyPath.length > 0 ? signingKeyPath : undefined,
-    allowUnsigned: process.env["CAPCLI_ALLOW_UNSIGNED_BUNDLE"] === "1",
+    pinnedPublicKey: pinned,
+    signingKeyPath,
+    allowUnsigned: allowUnsignedRaw === "1",
   };
+}
+
+export function readInstanceEnvAdapter(stateDir: string | null): string | undefined {
+  if (stateDir === null) return undefined;
+  const text = readOptionalFileText(join(stateDir, "private", "instance.json"));
+  if (text === null) return undefined;
+  try {
+    const raw = parseJcs(text);
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      const env = Object.getOwnPropertyDescriptor(raw, "env")?.value;
+      return typeof env === "string" ? env : undefined;
+    }
+    return undefined;
+  } catch {
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `instance.json is not valid JSON: ${join(stateDir, "private", "instance.json")}`,
+      "caller",
+    );
+  }
 }
 
 export const localBundleSigningKeyPathAdapter = (stateDir: string): string => join(stateDir, "private", "keys", "bundle-signing.key");
@@ -156,9 +210,27 @@ export function writeBundleSigningKeyAdapter(keyPath: string, privateKeyPem: str
 }
 
 export function assertBundleSigningKeyModeAdapter(keyPath: string): void {
-  const mode = statSync(keyPath).mode & 0o777;
-  if (mode !== 0o600) {
-    throw createCapcliError("E_PERMISSION_DENIED", `bundle signing key ${keyPath} must be mode 0600 (found ${mode.toString(8)})`, "engine");
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(keyPath);
+  } catch {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `bundle signing key not found: ${keyPath}`, "caller");
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : stat.uid;
+  const mode = stat.mode & 0o777;
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== uid) {
+    throw createCapcliError(
+      "E_PERMISSION_DENIED",
+      `bundle signing key must be a regular file owned by the current user: ${keyPath}`,
+      "caller",
+    );
+  }
+  if ((mode & 0o077) !== 0) {
+    throw createCapcliError(
+      "E_PERMISSION_DENIED",
+      `bundle signing key ${keyPath} must be mode 0600 or stricter (found 0${mode.toString(8)}); run: chmod 600 ${keyPath}`,
+      "caller",
+    );
   }
 }
 

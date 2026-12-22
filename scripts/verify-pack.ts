@@ -1,6 +1,16 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { packPackage } from "./pack-packages.js";
+import {
+  checkBinImportFootgun,
+  checkInstalledSeedVerify,
+  checkNpmPackManifests,
+  checkPackedManifest,
+  fail,
+  run,
+  tarballText,
+} from "./verify-pack-checks.js";
 
 const rootDir = resolve(import.meta.dir, "..");
 const packagesRoot = join(rootDir, "packages");
@@ -37,18 +47,10 @@ interface PkgJson {
   readonly name: string;
   readonly version: string;
   readonly dependencies?: Readonly<Record<string, string>>;
+  readonly devDependencies?: Readonly<Record<string, string>>;
+  readonly scripts?: Readonly<Record<string, string>>;
   readonly exports?: JsonValue;
   readonly bin?: Readonly<Record<string, string>>;
-}
-
-function fail(message: string): never {
-  console.error(`verify-pack: FAIL ${message}`);
-  process.exit(1);
-}
-
-function run(cmd: readonly string[], cwd: string): { readonly code: number; readonly out: string } {
-  const proc = Bun.spawnSync([...cmd], { cwd, stdout: "pipe", stderr: "pipe" });
-  return { code: proc.exitCode, out: `${proc.stdout.toString()}${proc.stderr.toString()}` };
 }
 
 function collectStrings(value: JsonValue | undefined, out: string[]): void {
@@ -78,12 +80,6 @@ function tarballFiles(tgz: string): string[] {
   return out.split("\n").filter((l) => l.length > 0);
 }
 
-function tarballText(tgz: string, path: string): string {
-  const { code, out } = run(["tar", "-xzOf", tgz, path], rootDir);
-  if (code !== 0) fail(`tar read ${path} in ${tgz}: ${out}`);
-  return out;
-}
-
 function specRoot(spec: string): string {
   return spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : (spec.split("/")[0] ?? spec);
 }
@@ -110,13 +106,29 @@ function checkBareImports(pkg: string, tgz: string, files: readonly string[], de
 function packAll(destDir: string): Map<string, string> {
   const tarballs = new Map<string, string>();
   for (const pkg of packageDirs()) {
-    const { code, out } = run(["bun", "pm", "pack", "--destination", destDir], join(packagesRoot, pkg));
-    if (code !== 0) fail(`pack ${pkg}: ${out}`);
-    const tgz = readdirSync(destDir).find((f) => f.startsWith(`capcli-${pkg}-`) && f.endsWith(".tgz"));
-    if (tgz === undefined) fail(`pack ${pkg}: no tarball produced`);
-    tarballs.set(pkg, join(destDir, tgz));
+    try {
+      tarballs.set(pkg, packPackage(rootDir, pkg, destDir));
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
   }
   return tarballs;
+}
+
+function checkTarballModes(pkg: string, tgz: string): void {
+  const { code, out } = run(["tar", "-tvzf", tgz], rootDir);
+  if (code !== 0) fail(`tar modes ${tgz}: ${out}`);
+  for (const line of out.split("\n").filter((l) => l.length > 0)) {
+    const mode = line.slice(0, 10);
+    const path = line.split(/\s+/).at(-1) ?? "";
+    if (mode.startsWith("d")) {
+      if (mode !== "drwxr-xr-x") fail(`${pkg} tarball dir ${path} mode ${mode} != drwxr-xr-x`);
+    } else if (path.endsWith("/dist/bin.wire.js") || path.endsWith("/src/bin.wire.ts")) {
+      if (mode !== "-rwxr-xr-x") fail(`${pkg} tarball bin ${path} mode ${mode} != -rwxr-xr-x`);
+    } else if (mode !== "-rw-r--r--") {
+      fail(`${pkg} tarball file ${path} mode ${mode} != -rw-r--r--`);
+    }
+  }
 }
 
 function checkTarball(pkg: string, tgz: string): PkgJson {
@@ -130,26 +142,16 @@ function checkTarball(pkg: string, tgz: string): PkgJson {
     const path = `package/${target.replace(/^\.\//, "")}`;
     if (!fileSet.has(path)) fail(`${pkg} exports/bin target ${target} missing from tarball`);
   }
-  for (const [dep, range] of Object.entries(pkgJson.dependencies ?? {})) {
-    if (range.includes("workspace:")) fail(`${pkg} packed dependency ${dep} still ${range}`);
-  }
+  checkPackedManifest(pkg, pkgJson);
+  checkTarballModes(pkg, tgz);
   checkBareImports(pkg, tgz, files, new Set(Object.keys(pkgJson.dependencies ?? {})));
   console.log(`verify-pack: ${pkgJson.name}@${pkgJson.version} tarball ok (${files.length} files)`);
   return pkgJson;
 }
 
-function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-pack-smoke-"));
-  const deps: Record<string, string> = {};
-  for (const [pkg, tgz] of tarballs) deps[`@capcli/${pkg}`] = `file:${tgz}`;
-  writeFileSync(
-    join(dir, "package.json"),
-    `${JSON.stringify({ name: "pack-smoke", private: true, type: "module", dependencies: deps, overrides: deps, resolutions: deps }, null, 2)}\n`,
-  );
-  const install = run(["bun", "install"], dir);
-  if (install.code !== 0) fail(`smoke install: ${install.out}`);
-  const names = [...tarballs.keys()].map((p) => `@capcli/${p}`);
-  const importScript = names
+function checkInstalledImports(dir: string, tarballs: ReadonlyMap<string, string>): void {
+  const importScript = [...tarballs.keys()]
+    .map((p) => `@capcli/${p}`)
     .map(
       (n) =>
         `const m_${n.replace(/[^a-z]/g, "_")} = await import("${n}"); console.log("${n}", Object.keys(m_${n.replace(/[^a-z]/g, "_")}).length);`,
@@ -166,6 +168,19 @@ function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
   const nodeImported = run(["node", "import-node.mjs"], dir);
   if (nodeImported.code !== 0) fail(`node import protocol/contracts: ${nodeImported.out}`);
   console.log(nodeImported.out.trim());
+}
+
+function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
+  const dir = mkdtempSync(join(tmpdir(), "capcli-pack-smoke-"));
+  const deps: Record<string, string> = {};
+  for (const [pkg, tgz] of tarballs) deps[`@capcli/${pkg}`] = `file:${tgz}`;
+  writeFileSync(
+    join(dir, "package.json"),
+    `${JSON.stringify({ name: "pack-smoke", private: true, type: "module", dependencies: deps, overrides: deps, resolutions: deps }, null, 2)}\n`,
+  );
+  const install = run(["bun", "install"], dir);
+  if (install.code !== 0) fail(`smoke install: ${install.out}`);
+  checkInstalledImports(dir, tarballs);
   const bin = join(dir, "node_modules", ".bin", "capcli");
   if (!existsSync(bin)) fail("installed capcli bin missing");
   const version = run([bin, "--version"], dir);
@@ -174,8 +189,21 @@ function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
   const help = run([bin, "--help"], dir);
   if (help.code !== 0 || !help.out.includes("Usage: capcli")) fail(`installed bin --help: ${help.out}`);
   console.log("verify-pack: installed bin --help ok");
+  checkInstalledSeedVerify(dir, bin);
+  checkBinImportFootgun(dir);
   if (tarballs.has("client")) checkClientGraph(tarballs);
   rmSync(dir, { recursive: true, force: true });
+}
+
+function checkRemoteHelp(dir: string, bin: string): void {
+  const help = run([bin, "--help"], dir);
+  if (help.code !== 0) fail(`capcli-remote --help: ${help.out}`);
+  if (!help.out.includes("Usage: capcli-remote")) fail(`capcli-remote --help missing remote usage: ${help.out}`);
+  if (/^ {2}(init|up)\s/m.test(help.out)) fail(`capcli-remote --help lists init/up: ${help.out}`);
+  if (!help.out.includes("init and up are unavailable in capcli-remote"))
+    fail(`capcli-remote --help missing unavailable note: ${help.out}`);
+  const initHelp = run([bin, "help", "init"], dir);
+  if (initHelp.code !== 0 || !initHelp.out.includes("unavailable")) fail(`capcli-remote help init: ${initHelp.out}`);
 }
 
 function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
@@ -198,15 +226,17 @@ function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
   if (existsSync(join(dir, "node_modules", "typescript"))) fail("client install graph contains typescript");
   const bin = join(dir, "node_modules", ".bin", "capcli-remote");
   if (!existsSync(bin)) fail("installed capcli-remote bin missing");
-  const help = run([bin, "--help"], dir);
-  if (help.code !== 0) fail(`capcli-remote --help: ${help.out}`);
+  checkRemoteHelp(dir, bin);
   console.log(`verify-pack: client graph ok (installed @capcli: ${installed.join(", ")}; no engine/governance/surface/typescript)`);
   rmSync(dir, { recursive: true, force: true });
 }
 
 function main(): void {
+  const build = run(["bun", "run", "scripts/build-packages.ts"], rootDir);
+  if (build.code !== 0) fail(`build before pack: ${build.out}`);
   const destDir = mkdtempSync(join(tmpdir(), "capcli-pack-"));
   mkdirSync(destDir, { recursive: true });
+  checkNpmPackManifests(destDir);
   const tarballs = packAll(destDir);
   for (const [pkg, tgz] of tarballs) checkTarball(pkg, tgz);
   smokeInstall(tarballs);

@@ -14,6 +14,7 @@ import {
   stripUndefined,
 } from "@capcli/protocol";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { normalizeRpcAddr } from "./addr.core.js";
 import { collectWorktreeArchive, encodeTransportArchive, resolveBlobRefsAsync, resolveClientPayloadInput } from "./archive.wire.js";
 import { decodeBase64Value, encodeBase64BytesValue } from "./crypto.adapter.js";
 import { mapSurfaceFailure } from "./failure.wire.js";
@@ -21,9 +22,17 @@ import { readWorktreeBlobSafeValue, writeAtomicBytes } from "./fs.adapter.js";
 import { TRANSPORT_CAPABILITIES_CORE, assertJcsObject, buildTransportCommands, resolveSessionId } from "./policy.core.js";
 import type { RpcRemoteResult } from "./presentation.types.js";
 import { deliverRemoteResult, handleRemoteBlobPut, isDryRunInput, mimeFromPath, writeRequestedOutFile } from "./rpc-blob.wire.js";
-import { invokeRpcSocket, relativizeWorkspacePath, writeConfinedClientFile } from "./rpc-client.adapter.js";
+import { invokeRpcUnixSocket, relativizeWorkspacePath, writeConfinedClientFile } from "./rpc-client.adapter.js";
 import { buildWireTransportEnvelope } from "./rpc-codec.core.js";
+import { invokeHttpRpc } from "./rpc-http-client.adapter.js";
 import { createTraceId, readEnvMapValue } from "./runtime.adapter.js";
+
+export async function invokeRpcSocket(endpoint: string, lineJson: string): Promise<string> {
+  const normalized = normalizeRpcAddr(endpoint, "init");
+  return normalized.startsWith("https://") || normalized.startsWith("http://")
+    ? invokeHttpRpc(normalized, lineJson)
+    : invokeRpcUnixSocket(normalized, lineJson);
+}
 
 export async function invokeRpcControlVerb(
   endpoint: string,
@@ -32,15 +41,27 @@ export async function invokeRpcControlVerb(
   permitToken?: string,
 ): Promise<RpcRemoteResult> {
   const encoded = canonicalizeJcs({ kind: "control", verb, payload, permit_token: permitToken ?? null });
-  const record = assertJcsObject(parseJcs(await invokeRpcSocket(endpoint, encoded)));
-  if (typeof record["outcome"] === "string" && record["outcome"] !== "OK") {
+  const raw = await invokeRpcSocket(endpoint, encoded);
+  let record: ReturnType<typeof assertJcsObject>;
+  try {
+    record = assertJcsObject(parseJcs(raw));
+  } catch {
+    throw createCapcliError("E_IO_UPSTREAM", "invalid RPC control response: response is not a JSON object", "engine");
+  }
+  if (record["outcome"] !== undefined) {
+    if (record["outcome"] === "OK") {
+      throw createCapcliError("E_IO_UPSTREAM", "invalid RPC control response: OK outcome without control payload", "engine");
+    }
     const errObj = isJcsObject(record["error"]) ? record["error"] : {};
     const rawCode = typeof errObj["code"] === "string" ? errObj["code"] : "";
     const code: DiagnosticCode = findDiagnosticCode(rawCode) ?? "E_IO_UPSTREAM";
     const hint = typeof errObj["hint"] === "string" ? errObj["hint"] : "remote control error";
     throw createCapcliError(code, hint, "engine");
   }
-  return { state_modified: record["state_modified"] === true, data: record["data"] ?? {} };
+  if (typeof record["state_modified"] !== "boolean" || !isJcsObject(record["data"])) {
+    throw createCapcliError("E_IO_UPSTREAM", "invalid RPC control response: missing state_modified/data", "engine");
+  }
+  return { state_modified: record["state_modified"], data: record["data"] };
 }
 
 async function uploadBlobB64(
@@ -120,7 +141,13 @@ function withClientCorrId(input: TransportInvocationInput): TransportInvocationI
 function reconcileTransportFailure(error: Error | null, input: TransportInvocationInput): Error | null {
   if (!(error instanceof CapcliDomainError) || error.diagnostic.code !== "E_IO_AMBIGUOUS") return error;
   if (READ_ONLY_COMMANDS.includes(input.command)) {
-    return createCapcliError("E_IO_UPSTREAM", `rpc connection lost during read-only ${input.command}; safe to retry`, "engine");
+    const retryable = [undefined, undefined, undefined, undefined, undefined, true] as const;
+    return createCapcliError(
+      "E_IO_UPSTREAM",
+      `rpc connection lost during read-only ${input.command}; safe to retry`,
+      "engine",
+      ...retryable,
+    );
   }
   const corr = corrOfInput(input);
   const dedup = typeof input.args["dedup_key"] === "string" && input.args["dedup_key"].length > 0 ? input.args["dedup_key"] : undefined;
@@ -128,14 +155,9 @@ function reconcileTransportFailure(error: Error | null, input: TransportInvocati
     corr !== undefined
       ? `reconcile corr_id ${corr} with capcli inspect ${corr} before any retry${dedup !== undefined ? `; retry only with the same --dedup-key ${dedup}` : ""}`
       : "reconcile daemon state with capcli status and capcli inspect ambiguous before any retry";
-  return createCapcliError(
-    "E_IO_AMBIGUOUS",
-    `unknown outcome: ${input.command} may have committed before the daemon connection was lost; do not retry blindly; ${check}`,
-    "engine",
-    undefined,
-    undefined,
-    corr !== undefined ? `capcli inspect ${corr}` : "capcli inspect ambiguous",
-  );
+  const next = corr !== undefined ? `capcli inspect ${corr}` : "capcli inspect ambiguous";
+  const remedy = `unknown outcome: ${input.command} may have committed before the daemon connection was lost; do not retry blindly; ${check}`;
+  return createCapcliError("E_IO_AMBIGUOUS", remedy, "engine", undefined, undefined, next);
 }
 
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {

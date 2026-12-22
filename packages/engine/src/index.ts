@@ -28,6 +28,14 @@ export {
 } from "./engine-platform.wire.js";
 export {
   assertEnvMatch,
+  assertWorkspaceSystemManifest,
+  readInstanceConfig,
+  readInstanceFileConfig,
+  syncInstanceConfigForStore,
+  syncInstanceConfigFromFile,
+  syncVaultBackendFromInstanceFile,
+} from "./instance-sync.wire.js";
+export {
   commitCutoverFullAtomic,
   compressBundleCells,
   detectStoreIsolation,
@@ -39,7 +47,6 @@ export {
   readActiveRegistry,
   readActiveRegistryJson,
   readActiveState,
-  readInstanceConfig,
   reconcileCellIndexes,
   repairQuarantinedCell,
 } from "./store.wire.js";
@@ -71,6 +78,7 @@ export {
   readCommittedCellJournalRows,
   readCommittedTransitionCounts,
   readJournalByCorrScoped,
+  readSignalsByCorrScoped,
   readJournalTurnById,
   readLastJournalRow,
   readPrometheusDbCounts,
@@ -96,6 +104,7 @@ export {
 export { admitSignal } from "./admission.wire.js";
 export {
   cancelSignal,
+  reclaimDeadEpochLeases,
   reclaimExpiredLeases,
   replayDlqSignal,
   runDispatchTick,
@@ -115,7 +124,17 @@ export {
   narrowScopeKey,
   revokePermit,
 } from "./permit.wire.js";
-export { reloadVaultCache, resolveVaultSecrets, writeVaultSecret } from "./vault.wire.js";
+export { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "./vault.wire.js";
+export type { ResolvedVaultSecrets, VaultSecretSource } from "./vault.wire.js";
+export {
+  assertVaultBackendReady,
+  ensureVaultKeyFile,
+  reloadVaultCache,
+  reloadVaultCacheDetailed,
+  rotateAllVaultSecrets,
+  rotateVaultSecrets,
+} from "./vault-rotation.wire.js";
+export type { ReloadVaultResult } from "./vault-rotation.wire.js";
 export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire.js";
 export {
   claimMirrorOnBoot,
@@ -149,6 +168,7 @@ export {
   viewSqlIsRootOnly,
 } from "./view.wire.js";
 export {
+  assertRuntimeEnvConfig,
   cellWorkerPath,
   runColdCellWorker,
   runColdUpcastWorker,
@@ -176,6 +196,7 @@ export type {
   S3GetObjectResult,
 } from "./engine-registry.types.js";
 export type { DbSession } from "./sqlite-row.types.js";
+export type { CorrSignalRow } from "./sqlite-journal.wire.js";
 export type {
   BlobRefRow,
   CellRow,
@@ -189,3 +210,4 @@ export type {
 } from "./store.types.js";
 export type { VaultOptions } from "./vault.wire.js";
 export type { WorkerRunOptions } from "./worker.wire.js";
+export { touchHeartbeat } from "./sqlite-schema.wire.js";

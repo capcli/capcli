@@ -2,7 +2,7 @@ import { DEFAULT_SYSTEM_LIMITS, ENTITY_ID_RE, FIELD_PATH_RE, type HashFn, type R
 import type { MigrationPlanCore, MigrationStepCore, SchemaStateCore } from "./store.types.js";
 const SIGNALS_PARTITION_INDEX_SQL =
   "CREATE INDEX IF NOT EXISTS idx_signals_partition ON signals(status, target_cell, partition_key) WHERE partition_key IS NOT NULL";
-export const CORE_SCHEMA_DDL: readonly string[] = [
+const CORE_SCHEMA_DDL: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS runtime_meta (id INTEGER PRIMARY KEY CHECK (id = 1), instance_id TEXT NOT NULL, write_seq INTEGER NOT NULL DEFAULT 0, active_bundle_sha TEXT, instance_config_json TEXT NOT NULL, mirror_epoch INTEGER NOT NULL DEFAULT 0, mirror_gen INTEGER NOT NULL DEFAULT 0, heartbeat_ts INTEGER NOT NULL DEFAULT 0, cutover_locked INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS applied_bundles (bundle_sha256 TEXT PRIMARY KEY, registry_json TEXT NOT NULL, contracts_dts TEXT NOT NULL, artifacts_zst BLOB NOT NULL, created_at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS cells (cell_type TEXT NOT NULL, scope_key TEXT NOT NULL, partition_key TEXT NOT NULL, schema_ver INTEGER NOT NULL, state_epoch INTEGER NOT NULL DEFAULT 1, taint TEXT NOT NULL CHECK (taint IN ('clean','untrusted')), json_state TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('active','paused','quarantined','retired','deleted')), paused_until INTEGER, retired_at INTEGER, deleted_at INTEGER, last_ts INTEGER NOT NULL, PRIMARY KEY (cell_type, scope_key, partition_key))",
@@ -120,7 +120,7 @@ export function buildJournalArchiveFilenameCore(fromSeq: number, toSeq: number):
   return `journal-${String(fromSeq).padStart(16, "0")}-${String(toSeq).padStart(16, "0")}.json.zst`;
 }
 
-export const MIGRATION_STEPS_CORE: readonly MigrationStepCore[] = [
+const MIGRATION_STEPS_CORE: readonly MigrationStepCore[] = [
   { fromVersion: 1, toVersion: 2, statements: ["ALTER TABLE signals ADD COLUMN partition_key TEXT", SIGNALS_PARTITION_INDEX_SQL] },
 ];
 
@@ -146,7 +146,7 @@ export function planMigrationCore(state: SchemaStateCore, targetVersion: number)
   return { kind: "migrate", fromVersion: userVersion, toVersion: targetVersion, steps };
 }
 
-export const normalizeSchemaSqlCore = (sql: string): string =>
+const normalizeSchemaSqlCore = (sql: string): string =>
   sql
     .replace(/\bIF NOT EXISTS\b/gi, "")
     .replace(/\s+/g, " ")
@@ -155,10 +155,10 @@ export const normalizeSchemaSqlCore = (sql: string): string =>
     .replace(/;$/, "")
     .toLowerCase();
 
-export const schemaFingerprintCore = (schemaSql: readonly string[], sha256: HashFn): string =>
+const schemaFingerprintCore = (schemaSql: readonly string[], sha256: HashFn): string =>
   sha256([...schemaSql].map(normalizeSchemaSqlCore).sort().join("\n"));
 
-export const expectedSchemaFingerprintCore = (sha256: HashFn): string =>
+const expectedSchemaFingerprintCore = (sha256: HashFn): string =>
   schemaFingerprintCore([...CORE_SCHEMA_DDL, ...buildJournalIndexDdlCore()], sha256);
 
 export function assertSchemaFingerprintCore(schemaSql: readonly string[], sha256: HashFn): void {

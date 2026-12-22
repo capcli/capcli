@@ -1,0 +1,284 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CapcliDomainError, type VaultBackend, type VaultRef } from "@capcli/protocol";
+import { assertNoVaultLeakCore, findVaultLeakCore, redactVaultLiteralsCore } from "../src/privacy-leak.core.js";
+import { assertVaultBackendReady, reloadVaultCache, reloadVaultCacheDetailed, rotateVaultSecrets } from "../src/vault-rotation.wire.js";
+import { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "../src/vault.wire.js";
+
+const roots: string[] = [];
+const ref = (path: string): VaultRef => `vault://${path}`;
+const makeStateDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "capcli-vault-backend-"));
+  roots.push(dir);
+  return dir;
+};
+const keyB64 = (fill: number): string => Buffer.from(new Uint8Array(32).fill(fill)).toString("base64");
+
+const withEnv = (values: Readonly<Record<string, string | undefined>>, fn: () => void): void => {
+  const previous = new Map(Object.keys(values).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    fn();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+};
+
+const syncErrorCode = <T>(fn: () => T): string => {
+  try {
+    fn();
+    return "NO_ERROR";
+  } catch (err) {
+    return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
+  }
+};
+
+afterAll(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+
+describe("vault backend enforcement", () => {
+  test("aes256gcm with no key or empty key never stores plaintext", () => {
+    const stateDir = makeStateDir();
+    withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("api/key"), "probe-secret-value", { backend: "aes256gcm" }))).toBe(
+        "E_MISSING_SECRET",
+      );
+      expect(existsSync(join(stateDir, "private/vault/api/key"))).toBe(false);
+      expect(syncErrorCode(() => assertVaultBackendReady(stateDir, "aes256gcm"))).toBe("E_MISSING_SECRET");
+      expect(syncErrorCode(() => reloadVaultCache([ref("api/key")], stateDir, { backend: "aes256gcm" }))).toBe("E_MISSING_SECRET");
+    });
+    withEnv({ CAPCLI_VAULT_KEY: "", CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("api/key"), "probe-secret-value", { backend: "aes256gcm" }))).toBe(
+        "E_CONTRACT_VIOLATION",
+      );
+      expect(existsSync(join(stateDir, "private/vault/api/key"))).toBe(false);
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(7), CAPCLI_VAULT_KEY_PREVIOUS: "", CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("api/key"), "probe-secret-value", { backend: "aes256gcm" }))).toBe(
+        "E_CONTRACT_VIOLATION",
+      );
+    });
+  });
+
+  test("unknown backend is rejected typed with and without a key", () => {
+    const stateDir = makeStateDir();
+    const bogus: VaultBackend = JSON.parse('"bogus-backend"');
+    withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "probe-secret-value", { backend: bogus }))).toBe(
+        "E_CONTRACT_VIOLATION",
+      );
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(7), CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "probe-secret-value", { backend: bogus }))).toBe(
+        "E_CONTRACT_VIOLATION",
+      );
+      expect(existsSync(join(stateDir, "private/vault/k"))).toBe(false);
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(7), CAPCLI_VAULT_BACKEND: "bogus" }, () => {
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "probe-secret-value", { backend: "aes256gcm" }))).toBe(
+        "E_CONTRACT_VIOLATION",
+      );
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(7), CAPCLI_VAULT_BACKEND: "plaintext" }, () => {
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "probe-secret-value", { backend: "aes256gcm" }))).toBe(
+        "E_CONTRACT_VIOLATION",
+      );
+    });
+    withEnv({ CAPCLI_VAULT_BACKEND: "" }, () => {
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "probe-secret-value", { backend: "plaintext" }))).toBe(
+        "E_CONTRACT_VIOLATION",
+      );
+    });
+  });
+
+  test("explicit plaintext backend stores plaintext and legacy alias still works", () => {
+    const stateDir = makeStateDir();
+    withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      writeVaultSecret(stateDir, ref("plain"), "plaintext-secret-value", { backend: "plaintext" });
+      expect(readFileSync(join(stateDir, "private/vault/plain"), "utf8")).toBe("plaintext-secret-value");
+      writeVaultSecret(stateDir, ref("alias"), "alias-secret-value", { backend: "env_or_host_store" });
+      expect(readFileSync(join(stateDir, "private/vault/alias"), "utf8")).toBe("alias-secret-value");
+    });
+  });
+
+  test("rotation reload re-encrypts under current key, then current key alone works", () => {
+    const stateDir = makeStateDir();
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(1), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      writeVaultSecret(stateDir, ref("rot"), "rotation-secret-value", { backend: "aes256gcm" });
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: keyB64(1), CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(reloadVaultCache([ref("rot")], stateDir, { backend: "aes256gcm" })).toBe(1);
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(resolveVaultSecrets([ref("rot")], stateDir, Date.now(), { backend: "aes256gcm" })["vault://rot"]).toBe(
+        "rotation-secret-value",
+      );
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(1), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("rot")], stateDir, Date.now(), { backend: "aes256gcm" }))).toBe(
+        "E_MISSING_SECRET",
+      );
+    });
+  });
+
+  test("rotateVaultSecrets re-encrypts previous-key files and skips missing refs", () => {
+    const stateDir = makeStateDir();
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(1), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      writeVaultSecret(stateDir, ref("rot"), "rotation-secret-value", { backend: "aes256gcm" });
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: keyB64(1), CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(rotateVaultSecrets([ref("rot"), ref("missing")], stateDir, { backend: "aes256gcm" }).rotatedCount).toBe(1);
+      expect(rotateVaultSecrets([ref("rot")], stateDir, { backend: "aes256gcm" }).rotatedCount).toBe(0);
+    });
+    withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(syncErrorCode(() => rotateVaultSecrets([], stateDir, { backend: "aes256gcm" }))).toBe("E_MISSING_SECRET");
+    });
+  });
+
+  test("plaintext substitution under aes256gcm without legacy marker is an integrity error", () => {
+    const stateDir = makeStateDir();
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(3), CAPCLI_VAULT_BACKEND: undefined }, () => {
+      writeVaultSecret(stateDir, ref("tok"), "real-encrypted-secret", { backend: "aes256gcm" });
+      writeFileSync(join(stateDir, "private/vault/tok"), "attacker-plaintext-value");
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("tok")], stateDir, Date.now(), { backend: "aes256gcm" }))).toBe("E_SCHEMA_DRIFT");
+      expect(readFileSync(join(stateDir, "private/vault/tok"), "utf8")).toBe("attacker-plaintext-value");
+    });
+  });
+
+  test("env secret under aes256gcm requires a vault key and reports source=env", () => {
+    const stateDir = makeStateDir();
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(4), CAPCLI_VAULT_BACKEND: undefined, CAPCLI_SECRET_TOK: undefined }, () => {
+      writeVaultSecret(stateDir, ref("tok"), "vault-secret-value-1", { backend: "aes256gcm" });
+    });
+    withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined, CAPCLI_SECRET_TOK: "env-override-value" }, () => {
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("tok")], stateDir, Date.now(), { backend: "aes256gcm" }))).toBe(
+        "E_MISSING_SECRET",
+      );
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(4), CAPCLI_VAULT_BACKEND: undefined, CAPCLI_SECRET_TOK: "env-override-value" }, () => {
+      const resolved = resolveVaultSecretsWithSources([ref("tok")], stateDir, { backend: "aes256gcm" });
+      expect(resolved.values["vault://tok"]).toBe("env-override-value");
+      expect(resolved.sources["vault://tok"]).toBe("env");
+      const reloaded = reloadVaultCacheDetailed([ref("tok")], stateDir, { backend: "aes256gcm" });
+      expect(reloaded.envSourcedRefs).toEqual(["vault://tok"]);
+      expect(reloaded.backend).toBe("aes256gcm");
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(4), CAPCLI_VAULT_BACKEND: undefined, CAPCLI_SECRET_TOK: "" }, () => {
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("tok")], stateDir, Date.now(), { backend: "aes256gcm" }))).toBe(
+        "E_MISSING_SECRET",
+      );
+    });
+  });
+
+  test("missing vault secret is E_MISSING_SECRET exit 6 naming the ref", () => {
+    const stateDir = makeStateDir();
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(4), CAPCLI_VAULT_BACKEND: undefined }, () => {
+      let code = "NO_ERROR";
+      let exitCode = 0;
+      let remedy = "";
+      try {
+        resolveVaultSecrets([ref("nope/missing")], stateDir, Date.now(), { backend: "aes256gcm" });
+      } catch (err) {
+        if (err instanceof CapcliDomainError) {
+          code = err.diagnostic.code;
+          exitCode = err.exitCode;
+          remedy = err.diagnostic.remedy;
+        }
+      }
+      expect(code).toBe("E_MISSING_SECRET");
+      expect(exitCode).toBe(6);
+      expect(remedy.includes("vault://nope/missing")).toBe(true);
+      expect(remedy.includes("ENOENT")).toBe(false);
+    });
+  });
+
+  test("vault key file formats: base64 and base64+newline at 0400 accepted, hex and raw32 rejected", () => {
+    const cases: readonly (readonly [string, string | Uint8Array, number, boolean])[] = [
+      ["base64", keyB64(11), 0o600, true],
+      ["base64 newline", `${keyB64(11)}\n`, 0o400, true],
+      ["hex", Buffer.from(new Uint8Array(32).fill(11)).toString("hex"), 0o600, false],
+      ["raw32", new Uint8Array(32).fill(11), 0o600, false],
+      ["base64 0644", keyB64(11), 0o644, false],
+      ["base64 0666", keyB64(11), 0o666, false],
+    ];
+    for (const [label, content, mode, ok] of cases) {
+      const stateDir = makeStateDir();
+      mkdirSync(join(stateDir, "private/keys"), { recursive: true });
+      const keyPath = join(stateDir, "private/keys/vault.key");
+      writeFileSync(keyPath, content);
+      chmodSync(keyPath, mode);
+      withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: "aes256gcm" }, () => {
+        const code = syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value"));
+        expect(`${label}:${code === "NO_ERROR"}`).toBe(`${label}:${ok}`);
+      });
+    }
+  });
+
+  test("wrong-key remedy carries no key fingerprint", () => {
+    const stateDir = makeStateDir();
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(3), CAPCLI_VAULT_BACKEND: undefined }, () => {
+      writeVaultSecret(stateDir, ref("tok"), "encrypted-token-value", { backend: "aes256gcm" });
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(9), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      let remedy = "";
+      try {
+        resolveVaultSecrets([ref("tok")], stateDir, Date.now(), { backend: "aes256gcm" });
+      } catch (err) {
+        remedy = err instanceof CapcliDomainError ? err.diagnostic.remedy : String(err);
+      }
+      expect(remedy.includes("CAPCLI_VAULT_KEY_PREVIOUS")).toBe(true);
+      expect(/[0-9a-f]{16}/.test(remedy)).toBe(false);
+    });
+  });
+});
+
+describe("privacy leak split and reversed forms", () => {
+  const secret = "s3cr3t+/= value&<>\"'éXYZ-9876-long";
+  const forms: readonly (readonly [string, string])[] = [
+    ["reversed", [...secret].reverse().join("")],
+    ["split space", `${secret.slice(0, 10)} ${secret.slice(10)}`],
+    ["split json array", JSON.stringify([secret.slice(0, 12), secret.slice(12)])],
+    ["zero width", [...secret].join("​")],
+    ["dotted", [...secret].join(".")],
+    [
+      "wrapped base64",
+      Buffer.from(new TextEncoder().encode(secret))
+        .toString("base64")
+        .replace(/(.{8})/g, "$1\n"),
+    ],
+    ["error message", `Error: upstream rejected token ${secret} at step 3`],
+  ];
+
+  test("reversed, split, wrapped, and error-message forms are high-confidence and revoke", () => {
+    for (const [label, form] of forms) {
+      const match = findVaultLeakCore(`prefix ${form} suffix`, [secret]);
+      expect(`${label}:${match?.confidence ?? "none"}`).toBe(`${label}:high`);
+      expect(syncErrorCode(() => assertNoVaultLeakCore(`prefix ${form} suffix`, [secret]))).toBe("E_SECRET_LEAK");
+    }
+  });
+
+  test("benign substrings and partial secrets do not match", () => {
+    expect(findVaultLeakCore("the value of things is s3cr3t-ish but not the secret", [secret])).toBe(null);
+    expect(findVaultLeakCore(`partial ${secret.slice(0, 16)} only`, [secret])).toBe(null);
+    expect(findVaultLeakCore("password1234 is a common choice", ["hunter2passphrase"])).toBe(null);
+    expect(findVaultLeakCore("stripe secret key rotation is scheduled", ["stripe-secret-key-123456"])).toBe(null);
+  });
+
+  test("redaction removes reversed and split forms", () => {
+    const reversed = [...secret].reverse().join("");
+    const split = `${secret.slice(0, 10)} ${secret.slice(10)}`;
+    const redacted = redactVaultLiteralsCore(`a ${reversed} b ${split} c`, [secret]);
+    expect(redacted.text.includes(reversed)).toBe(false);
+    expect(redacted.text.includes(secret.slice(10))).toBe(false);
+    expect(redacted.match?.confidence).toBe("high");
+  });
+});

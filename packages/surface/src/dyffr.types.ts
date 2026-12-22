@@ -1,7 +1,16 @@
+import type { Database } from "bun:sqlite";
 import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
-import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
-import type { SurfaceTextRenderer, VerbResult } from "./surface.types.js";
+import type {
+  CompiledEntityPolicy,
+  CryptoProvider,
+  EntityRecord,
+  JsonObject,
+  ProtocolVersion,
+  ScopeMetadata,
+  TransportInvocationResult,
+} from "@dyffr/contracts";
+import type { ParsedCommand, SurfaceTextRenderer, VerbResult } from "./surface.types.js";
 
 export interface SyncRebuildOutcome {
   readonly quarantinePath: string;
@@ -122,3 +131,13 @@ export type EmitPreFlightResult =
       readonly divergenceText: string;
       readonly nextToken: string | null;
     };
+
+export type CommandRunOutcome =
+  | { readonly kind: "ok"; readonly result: VerbResult; readonly opts: ParsedCommand["options"]; readonly effectiveTty: boolean }
+  | { readonly kind: "conflict"; readonly result: TransportInvocationResult };
+
+export interface RawSyncCacheConnection {
+  readonly connection: Database;
+  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
+  readonly close: () => void;
+}

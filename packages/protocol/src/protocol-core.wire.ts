@@ -29,7 +29,7 @@ import { validateSchemaNodeCore } from "./schema-validate.core.js";
 import type { SchemaNode } from "./schema.types.js";
 import { stripUndefinedCore } from "./validators.core.js";
 import { validateVerbArgsCore } from "./verb-args.core.js";
-import type { Culprit, Diagnostic, DiagnosticCode, ExitCode, JcsObject, JcsValue, SourceSpan } from "./wire.types.js";
+import type { Diagnostic, DiagnosticCode, ExitCode, JcsObject, JcsValue } from "./wire.types.js";
 
 export function coerceCliFlagValue(spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined {
   return coerceCliFlagValueCore(spec, raw);
@@ -43,8 +43,12 @@ export function isOutputFormat(value: JcsValue | undefined): value is "compact" 
 export function resolveCommandSpec(verb: string | undefined): CliCommandSpec | undefined {
   return resolveCommandSpecCore(verb);
 }
-export const validateCliFlagValue = (spec: CliFlagSpec, raw: JcsValue, verb?: CapcliVerb): JcsValue =>
-  validateCliFlagValueCore(spec, raw, verb);
+export const validateCliFlagValue = (
+  spec: CliFlagSpec,
+  raw: JcsValue,
+  verb?: CapcliVerb,
+  opts?: { readonly strict?: boolean | undefined },
+): JcsValue => validateCliFlagValueCore(spec, raw, verb, opts);
 export const validateVerbArgs = (
   verb: CapcliVerb,
   positional: readonly string[],
@@ -59,30 +63,8 @@ export const universalFlagAllowed = (flag: string, verb: CapcliVerb): boolean =>
 export const acceptedFlagsForVerb = (verb: CapcliVerb): readonly string[] => acceptedFlagsForVerbCore(verb);
 export const didYouMean = (input: string, candidates: readonly string[]): string | undefined => didYouMeanCore(input, candidates);
 export const suggestionSuffix = (input: string, candidates: readonly string[]): string => suggestionSuffixCore(input, candidates);
-export function createCapcliError(
-  code: DiagnosticCode,
-  remedy: string,
-  culprit?: Culprit,
-  measured?: number,
-  ceiling?: number,
-  nextCommand?: string,
-  span?: SourceSpan,
-  opId?: string,
-): CapcliDomainError {
-  return createCapcliErrorCore(code, remedy, culprit, measured, ceiling, nextCommand, span, opId);
-}
-export function createDiagnostic(
-  code: DiagnosticCode,
-  remedy: string,
-  culprit?: Culprit,
-  measured?: number,
-  ceiling?: number,
-  nextCommand?: string,
-  span?: SourceSpan,
-  opId?: string,
-): Diagnostic {
-  return createDiagnosticCore(code, remedy, culprit, measured, ceiling, nextCommand, span, opId);
-}
+export const createCapcliError = (...args: Parameters<typeof createCapcliErrorCore>): CapcliDomainError => createCapcliErrorCore(...args);
+export const createDiagnostic = (...args: Parameters<typeof createDiagnosticCore>): Diagnostic => createDiagnosticCore(...args);
 
 export function createNoActiveBundleError(context: string): CapcliDomainError {
   return createNoActiveBundleErrorCore(context);

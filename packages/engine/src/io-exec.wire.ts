@@ -17,7 +17,8 @@ import {
 import { hmacSha256HexAdapter } from "./crypto.adapter.js";
 import type { IoOutboxQuotaRecord } from "./driver.types.js";
 import type { HttpTransportResponse } from "./engine-registry.types.js";
-import { fetchWithHardenedRedirectsAdapter } from "./http-egress.adapter.js";
+import { fetchWithHardenedRedirectsAdapter } from "./http-egress.wire.js";
+import { readInstanceConfig } from "./instance-sync.wire.js";
 import { executeIoSimCall } from "./io-sim.wire.js";
 import {
   assertIoRateQuotaCore,
@@ -30,12 +31,12 @@ import {
   resolveIoTargetUrlCore,
 } from "./io.core.js";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
-import { assertNoVaultLeakCore, findVaultLeakCore } from "./privacy.core.js";
+import { assertNoVaultLeakCore, findVaultLeakCore } from "./privacy-leak.core.js";
 import { parseDateMsAdapter } from "./runtime.adapter.js";
 import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
 import { revokePermitRow } from "./sqlite-permits.wire.js";
 import { deriveStateDirFromDbPathCore } from "./store.core.js";
-import { readActiveRegistryJson, readInstanceConfig } from "./store.wire.js";
+import { readActiveRegistryJson } from "./store.wire.js";
 import { readCappedStreamAdapter } from "./stream.adapter.js";
 import { resolveVaultSecrets } from "./vault.wire.js";
 

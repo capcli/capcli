@@ -108,7 +108,7 @@ describe("init/permit/data/addr validation", () => {
       expect(diag(argv).code).toBe("E_CONTRACT_VIOLATION");
     expect(extractCapcliShellArgsCore(["up", "--rpc-addr", "127.0.0.1:8443"]).wireArgs["rpc_addr"]).toBe("http://127.0.0.1:8443");
     expect(extractCapcliShellArgsCore(["up", "--webhook-addr", "127.0.0.1:0"]).wireArgs["webhook_addr"]).toBe("127.0.0.1:0");
-    expect(diag(["mcp", "--mcp-addr", "127.0.0.1:0"]).code).toBe("E_CONTRACT_VIOLATION");
+    expect(extractCapcliShellArgsCore(["mcp", "--mcp-addr", "127.0.0.1:0"]).wireArgs["mcp_addr"]).toBe("127.0.0.1:0");
   });
   test("empty list values consistent; grant rights grammar at shell via surface", () => {
     expect(diag(["permit", "grant", "--rights", ""]).code).toBe("E_CONTRACT_VIOLATION");

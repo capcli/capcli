@@ -1,4 +1,10 @@
-import { openEngineStore, parseRegistryJson, readActiveBundle } from "@capcli/engine";
+import {
+  assertWorkspaceSystemManifest,
+  openEngineStore,
+  parseRegistryJson,
+  readActiveBundle,
+  syncInstanceConfigForStore,
+} from "@capcli/engine";
 import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
 import { type SurfaceContext, type VerbCommandOptions, type VerbResult, resolveWorkspaceMirror } from "@capcli/surface";
 import { listDirAdapter, pathExistsAdapter } from "./stdio.adapter.js";
@@ -10,9 +16,9 @@ export function activeContracts(ctx: SurfaceContext): {
   if (!pathExistsAdapter(ctx.storePath)) return { dts: STARTER_CONTRACTS_DTS, registry: null };
   const store = openEngineStore(ctx.storePath);
   try {
+    syncInstanceConfigForStore(store);
+    assertWorkspaceSystemManifest(ctx.workspaceDir);
     return readActiveContracts(store);
-  } catch {
-    return { dts: STARTER_CONTRACTS_DTS, registry: null };
   } finally {
     store.close();
   }

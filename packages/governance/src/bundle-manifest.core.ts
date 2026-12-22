@@ -1,4 +1,5 @@
 import { type JcsObject, type JcsValue, canonicalizeJcs, cmpLex, createCapcliError, isPlainObject, parseJcs } from "@capcli/protocol";
+import type { BundleFilesInput, BundleTrustDeps } from "./bundle-manifest.types.js";
 
 export interface BundleManifestFile {
   readonly path: string;
@@ -21,7 +22,7 @@ export interface BundleSigFile {
   readonly public_key: string;
 }
 
-export const BUNDLE_SIG_FILENAME = "bundle.sig.json";
+const BUNDLE_SIG_FILENAME = "bundle.sig.json";
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -29,6 +30,17 @@ const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 function sigFail(msg: string): never {
   throw createCapcliError("E_SCHEMA_DRIFT", `bundle signature: ${msg}`, "engine");
 }
+
+function sigContractFail(msg: string): never {
+  throw createCapcliError("E_CONTRACT_VIOLATION", `bundle signature: ${msg}`, "caller");
+}
+
+const assertClosedKeys = (obj: JcsObject, allowed: readonly string[], label: string): void => {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key))
+      sigContractFail(`${label} has unknown field ${JSON.stringify(key)}; closed schema allows only: ${allowed.join(", ")}`);
+  }
+};
 
 export function buildBundleManifestCore(
   bundleSha256: string,
@@ -58,25 +70,27 @@ export function encodeBundleSigFileCore(sig: BundleSigFile): string {
 
 const reqStr = (obj: JcsObject, key: string): string => {
   const v = obj[key];
-  return typeof v === "string" && v.length > 0 ? v : sigFail(`missing ${key}`);
+  return typeof v === "string" && v.length > 0 ? v : sigContractFail(`missing ${key}`);
 };
 
 const parseManifestFile = (raw: JcsValue | undefined): BundleManifestFile => {
-  if (!isPlainObject(raw)) return sigFail("manifest file entry must be object");
+  if (!isPlainObject(raw)) return sigContractFail("manifest file entry must be object");
+  assertClosedKeys(raw, ["path", "sha256", "size"], "bundle.sig.json manifest file entry");
   const path = reqStr(raw, "path");
   const sha256 = reqStr(raw, "sha256");
   const size = raw["size"];
-  if (!SHA256_RE.test(sha256)) sigFail(`manifest file ${path} sha256 invalid`);
-  if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) sigFail(`manifest file ${path} size invalid`);
+  if (!SHA256_RE.test(sha256)) sigContractFail(`manifest file ${path} sha256 invalid`);
+  if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) sigContractFail(`manifest file ${path} size invalid`);
   if (path.startsWith("/") || path.split("/").includes("..") || path.includes("\\") || path === BUNDLE_SIG_FILENAME) {
-    sigFail(`manifest file path invalid: ${path}`);
+    sigContractFail(`manifest file path invalid: ${path}`);
   }
   return { path, sha256, size };
 };
 
 const parseManifest = (raw: JcsValue | undefined): BundleManifestV2 => {
-  if (!isPlainObject(raw)) return sigFail("manifest must be object");
-  if (raw["version"] !== 2) sigFail("manifest version must be 2");
+  if (!isPlainObject(raw)) return sigContractFail("manifest must be object");
+  assertClosedKeys(raw, ["version", "bundle_sha256", "registry_sha256", "contracts_sha256", "files"], "bundle.sig.json manifest");
+  if (raw["version"] !== 2) sigContractFail("manifest version must be 2");
   const bundleSha = reqStr(raw, "bundle_sha256");
   const registrySha = reqStr(raw, "registry_sha256");
   const contractsSha = reqStr(raw, "contracts_sha256");
@@ -85,15 +99,15 @@ const parseManifest = (raw: JcsValue | undefined): BundleManifestV2 => {
     ["registry_sha256", registrySha],
     ["contracts_sha256", contractsSha],
   ] as const) {
-    if (!SHA256_RE.test(sha)) sigFail(`manifest ${label} invalid`);
+    if (!SHA256_RE.test(sha)) sigContractFail(`manifest ${label} invalid`);
   }
   const rawFiles = raw["files"];
-  if (!Array.isArray(rawFiles)) return sigFail("manifest files must be array");
+  if (!Array.isArray(rawFiles)) return sigContractFail("manifest files must be array");
   const files = rawFiles.map(parseManifestFile);
   const paths = files.map((f) => f.path);
-  if (new Set(paths).size !== paths.length) sigFail("manifest files contain duplicate paths");
+  if (new Set(paths).size !== paths.length) sigContractFail("manifest files contain duplicate paths");
   const sorted = [...paths].sort(cmpLex);
-  if (paths.some((path, i) => path !== sorted[i])) sigFail("manifest files must be sorted by path");
+  if (paths.some((path, i) => path !== sorted[i])) sigContractFail("manifest files must be sorted by path");
   return { version: 2, bundle_sha256: bundleSha, registry_sha256: registrySha, contracts_sha256: contractsSha, files };
 };
 
@@ -102,13 +116,14 @@ export function parseBundleSigFileCore(text: string): BundleSigFile {
   try {
     raw = parseJcs(text);
   } catch {
-    return sigFail("bundle.sig.json is not valid JSON");
+    return sigContractFail("bundle.sig.json is not valid JSON");
   }
-  if (!isPlainObject(raw)) return sigFail("bundle.sig.json must be object");
-  if (raw["version"] !== 2) sigFail("bundle.sig.json version must be 2; unsigned or v1 bundles are rejected");
+  if (!isPlainObject(raw)) return sigContractFail("bundle.sig.json must be object");
+  assertClosedKeys(raw, ["version", "manifest", "signature", "public_key"], "bundle.sig.json");
+  if (raw["version"] !== 2) sigContractFail("bundle.sig.json version must be 2; unsigned or v1 bundles are rejected");
   const signature = reqStr(raw, "signature");
   const publicKey = reqStr(raw, "public_key");
-  if (!BASE64_RE.test(signature) || !BASE64_RE.test(publicKey)) sigFail("signature/public_key must be base64");
+  if (!BASE64_RE.test(signature) || !BASE64_RE.test(publicKey)) sigContractFail("signature/public_key must be base64");
   return { version: 2, manifest: parseManifest(raw["manifest"]), signature, public_key: publicKey };
 }
 
@@ -130,42 +145,26 @@ export function assertBundleManifestMatchesCore(expected: BundleManifestV2, actu
   sigFail("manifest mismatch");
 }
 
-export interface BundleTrustDeps {
-  readonly sha256Bytes: (bytes: Uint8Array) => string;
-  readonly sign: (privateKeyPem: string, payload: string) => string;
-  readonly verify: (publicKey: string, payload: string, signatureBase64: string) => boolean;
-  readonly derivePublicKey: (privateKeyPem: string) => string;
-  readonly normalizePublicKey: (publicKey: string) => string;
-  readonly generateKeyPair: () => { readonly privateKeyPem: string; readonly publicKeyBase64: string };
-  readonly readKey: (keyPath: string) => string | null;
-  readonly writeKey: (keyPath: string, privateKeyPem: string) => void;
-  readonly assertKeyMode: (keyPath: string) => void;
-  readonly audit: (event: string, bundleSha256: string) => void;
-  readonly pinnedPublicKey: string | undefined;
-  readonly signingKeyPath: string | undefined;
-  readonly allowUnsigned: boolean;
-}
-
-export interface BundleFilesInput {
-  readonly bundleSha256: string;
-  readonly files: Readonly<Record<string, Uint8Array>>;
-  readonly localKeyPath: string | null;
-}
-
 const manifestFromFiles = (input: BundleFilesInput, deps: BundleTrustDeps): BundleManifestV2 => {
   const registry = input.files["registry.json"];
   const contracts = input.files["contracts.d.ts"];
-  if (registry === undefined || contracts === undefined) sigFail("bundle missing registry.json or contracts.d.ts");
+  if (registry === undefined) sigContractFail("bundle missing registry.json");
+  if (contracts === undefined) sigContractFail("bundle missing contracts.d.ts");
   return buildBundleManifestCore(input.bundleSha256, registry, contracts, input.files, deps.sha256Bytes);
 };
 
 const loadOrCreateSigningKey = (input: BundleFilesInput, deps: BundleTrustDeps): string => {
   const keyPath = deps.signingKeyPath ?? input.localKeyPath;
-  if (keyPath === null) sigFail("no bundle signing key path configured");
+  if (keyPath === null) sigContractFail("no bundle signing key path configured");
   const existing = deps.readKey(keyPath);
   if (existing !== null) {
     deps.assertKeyMode(keyPath);
     return existing;
+  }
+  if (deps.signingKeyPath !== undefined) {
+    sigContractFail(
+      `bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path ${keyPath}; create it or unset CAPCLI_BUNDLE_SIGNING_KEY`,
+    );
   }
   const pair = deps.generateKeyPair();
   deps.writeKey(keyPath, pair.privateKeyPem);
@@ -178,7 +177,7 @@ export function signBundleFilesCore(input: BundleFilesInput, deps: BundleTrustDe
   const privateKeyPem = loadOrCreateSigningKey(input, deps);
   const publicKey = deps.derivePublicKey(privateKeyPem);
   if (deps.pinnedPublicKey !== undefined && deps.normalizePublicKey(deps.pinnedPublicKey) !== publicKey) {
-    sigFail("local signing key does not match CAPCLI_BUNDLE_PUBKEY pin");
+    sigContractFail("local signing key does not match CAPCLI_BUNDLE_PUBKEY pin");
   }
   const sig: BundleSigFile = {
     version: 2,
@@ -194,7 +193,16 @@ const trustAnchor = (input: BundleFilesInput, deps: BundleTrustDeps): string | n
   const keyPath = deps.signingKeyPath ?? input.localKeyPath;
   if (keyPath === null) return null;
   const privateKeyPem = deps.readKey(keyPath);
-  return privateKeyPem === null ? null : deps.derivePublicKey(privateKeyPem);
+  if (privateKeyPem === null) {
+    if (deps.signingKeyPath !== undefined) {
+      sigContractFail(
+        `bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path ${keyPath}; create it, unset CAPCLI_BUNDLE_SIGNING_KEY, or pin CAPCLI_BUNDLE_PUBKEY`,
+      );
+    }
+    return null;
+  }
+  deps.assertKeyMode(keyPath);
+  return deps.derivePublicKey(privateKeyPem);
 };
 
 export function verifyBundleFilesCore(
@@ -202,8 +210,11 @@ export function verifyBundleFilesCore(
   deps: BundleTrustDeps,
 ): { readonly unsigned: boolean } {
   if (input.sigText === null) {
+    if (deps.runtimeEnv === "prod") {
+      sigContractFail("unsigned bundle rejected in prod; CAPCLI_ALLOW_UNSIGNED_BUNDLE is not honored in prod");
+    }
     if (!deps.allowUnsigned) {
-      sigFail("unsigned bundle rejected; set CAPCLI_ALLOW_UNSIGNED_BUNDLE=1 to accept and re-sign on apply");
+      sigContractFail("unsigned bundle rejected; set CAPCLI_ALLOW_UNSIGNED_BUNDLE=1 to accept and re-sign on apply");
     }
     deps.audit("bundle_unsigned_accepted", input.bundleSha256);
     return { unsigned: true };
@@ -211,10 +222,12 @@ export function verifyBundleFilesCore(
   const sig = parseBundleSigFileCore(input.sigText);
   const anchor = trustAnchor(input, deps);
   if (anchor === null) {
-    sigFail("no pinned bundle public key (CAPCLI_BUNDLE_PUBKEY, CAPCLI_BUNDLE_SIGNING_KEY, or local private/keys/bundle-signing.key)");
+    sigContractFail(
+      "no pinned bundle public key (CAPCLI_BUNDLE_PUBKEY, CAPCLI_BUNDLE_SIGNING_KEY, or local private/keys/bundle-signing.key)",
+    );
   }
-  if (deps.normalizePublicKey(sig.public_key) !== anchor) sigFail("bundle signed by unpinned key");
-  if (!deps.verify(anchor, bundleManifestJcsCore(sig.manifest), sig.signature)) sigFail("Ed25519 signature invalid");
+  if (deps.normalizePublicKey(sig.public_key) !== anchor) sigContractFail("bundle signed by unpinned key");
+  if (!deps.verify(anchor, bundleManifestJcsCore(sig.manifest), sig.signature)) sigContractFail("Ed25519 signature invalid");
   assertBundleManifestMatchesCore(sig.manifest, manifestFromFiles(input, deps));
   return { unsigned: false };
 }

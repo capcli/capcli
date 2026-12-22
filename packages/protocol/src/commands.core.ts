@@ -43,17 +43,24 @@ const editDistance = (a: string, b: string): number => {
 };
 
 export function didYouMeanCore(input: string, candidates: readonly string[]): string | undefined {
-  const clean = input.replace(/^--/, "");
+  const clean = input.replace(/^--/, "").toLowerCase();
+  if (clean.length < 3) return undefined;
   let best: string | undefined;
   let bestDist = Number.MAX_SAFE_INTEGER;
+  let prefix: string | undefined;
   for (const cand of candidates) {
-    const dist = editDistance(clean, cand.replace(/^--/, ""));
+    const bare = cand.replace(/^--/, "").toLowerCase();
+    if (bare === clean) return cand;
+    if (bare.startsWith(clean) && (prefix === undefined || cand.length < prefix.length)) prefix = cand;
+    if (bare[0] !== clean[0]) continue;
+    const dist = editDistance(clean, bare);
     if (dist < bestDist) {
       bestDist = dist;
       best = cand;
     }
   }
-  return bestDist <= Math.max(2, Math.floor(clean.length / 3)) ? best : undefined;
+  if (bestDist <= Math.max(2, Math.floor(clean.length / 3))) return best;
+  return prefix;
 }
 
 export const suggestionSuffixCore = (input: string, candidates: readonly string[]): string => {

@@ -10,6 +10,7 @@ import {
   specAppliesToVerb,
 } from "@capcli/protocol";
 import { MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./addr.core.js";
+import { HELP_ENV_LINES } from "./help-env.core.js";
 
 export function acceptedFlagsForVerb(verb: CapcliVerb): readonly string[] {
   return acceptedFlagsForVerbCore(verb);
@@ -25,10 +26,10 @@ const FLAG_NOTES: Readonly<Record<string, string>> = {
   "--dry-run": "preview without committing (init/emit/apply/permit/data; subcommand rules below)",
   "--confirm": "confirm a gated mutation (emit prod io probe, permit revoke, data restore/repair/reconcile-io)",
   "--env": "one of dev|sim|prod (init default dev; other verbs must match stored env)",
-  "--quiet": "suppress stdout on success in every format, including json; errors still print",
-  "--no-color": "disable ANSI color",
+  "--quiet": "suppress stdout on success in every format, including json; errors still print (mcp: accepted, protocol stream unchanged)",
+  "--no-color": "disable ANSI color (mcp: accepted, protocol stream unchanged)",
   "--format":
-    "one of compact|json|human (default compact headless, human on a human TTY); json errors are one JSON object on stdout, stderr empty",
+    "one of compact|json|human (default compact headless, human on a human TTY); json errors are one JSON object on stdout, stderr empty (mcp: accepted, protocol stream unchanged)",
   "--help": "show help and exit 0; must be the only action flag besides --format",
   "--state-dir": "state directory (default CAPCLI_STATE_DIR or <workspace>/.capcli)",
   "--slice": "cell id slice; must name a known cell",
@@ -82,14 +83,15 @@ const FLAG_NOTES: Readonly<Record<string, string>> = {
   "--resolution": "one of ok|fail (data reconcile-io only, default ok)",
   "--payload": "reconcile payload JSON (data reconcile-io only)",
   "--recovery": "recovery read-only mode (up only)",
-  "--webhook-addr": "webhook bind host:port, port 0..65535, 0 = ephemeral (default 127.0.0.1:8080)",
+  "--webhook-addr": "webhook bind host:port only, port 0..65535, 0 = ephemeral (default 127.0.0.1:8080; no scheme/path/query/fragment)",
   "--rpc-addr":
-    "rpc bind host:port, http://host:port, unix://<path>, or <dir>/<name>.sock (default <state>/public/capcli.sock; init also accepts https:// endpoint to record)",
+    "rpc bind host:port[/path], http://host:port[/path], unix://<socket-path>, or <dir>/<name>.sock, port 1..65535, no query/fragment/credentials (default <state>/public/capcli.sock; init also accepts https://host:port[/path] endpoint to record; ssh:// unsupported)",
   "--rpc-tls-cert": "rpc TLS certificate file or PEM (up only; requires --rpc-tls-key and --rpc-addr http(s)://host:port)",
   "--rpc-tls-key": "rpc TLS private key file or PEM (up only; requires --rpc-tls-cert)",
   "--rpc-tls-ca": "rpc TLS client CA file or PEM for mTLS (up only; requires --rpc-tls-cert/--rpc-tls-key)",
   "--rpc-allow-plaintext-nonloopback": "allow plaintext non-loopback rpc/webhook bind (up only)",
-  "--mcp-addr": "serve MCP over streamable HTTP at host:port, port 1..65535 (default stdio)",
+  "--mcp-addr":
+    "serve MCP over streamable HTTP at host:port only, port 0..65535, 0 = ephemeral (default stdio, HTTP path /mcp; no scheme/path/query/fragment; non-loopback requires TLS via CAPCLI_MCP_TLS_CERT/CAPCLI_MCP_TLS_KEY or CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK=1, plus bearer auth)",
   "--since": "sync delta token verbatim from a prior frame",
   "--have": "sync attestation <id>:<cas>",
   "--repair": "sync repair subtree prefix token from a !big frame",
@@ -110,7 +112,7 @@ const valueHint = (spec: CliFlagSpec): string => {
 const flagLine = (spec: CliFlagSpec, verb: CapcliVerb): string => {
   const rpcNote =
     spec.cliFlag === "--rpc-addr" && verb !== "init" && verb !== "up"
-      ? "daemon rpc endpoint host:port, http(s)://host:port, unix://<path>, or <dir>/<name>.sock (default CAPCLI_ENDPOINT or <state>/public/capcli.sock)"
+      ? "daemon rpc endpoint host:port[/path], http(s)://host:port[/path], unix://<socket-path>, or <dir>/<name>.sock, port 1..65535, no query/fragment/credentials; ssh:// unsupported (default CAPCLI_ENDPOINT, .capcli-root endpoint/profile, or <state>/public/capcli.sock)"
       : undefined;
   return `  ${spec.cliFlag}${valueHint(spec)}  ${rpcNote ?? FLAG_NOTES[spec.cliFlag] ?? spec.description}`;
 };
@@ -144,11 +146,15 @@ const POSITIONAL_HELP: Readonly<Record<CapcliVerb, readonly string[]>> = {
   ],
   up: ["Usage: capcli up [flags]", "Starts the daemon in the foreground. No positional."],
   down: ["Usage: capcli down [flags]", "Stops the daemon. No positional."],
-  mcp: ["Usage: capcli mcp [--mcp-addr <host:port>]", "Serves MCP over stdio, or streamable HTTP with --mcp-addr. No positional."],
+  mcp: [
+    "Usage: capcli mcp [--mcp-addr <host:port>] [--format <compact|json|human>] [--quiet] [--no-color]",
+    "Serves MCP over stdio, or streamable HTTP at /mcp with --mcp-addr (port 0 = ephemeral). No positional.",
+    "--format/--quiet/--no-color are accepted on mcp and do not alter the MCP protocol stream.",
+  ],
   query: [
     "Usage: capcli query <view> [params-json]",
     "<view> is required. [params-json] is a JSON object, @file, or - for stdin; unknown param keys are rejected;",
-    `params.limit is an integer 1..${MAX_LIMIT_ROWS}. Reserved params cursor/scope_key/cut_key are rejected.`,
+    `params.limit is an integer 1..${MAX_LIMIT_ROWS}. Reserved params cursor/cursor_priority/offset/after/scope_key/cut_key are rejected; paginate with --after.`,
   ],
   inspect: [
     "Usage: capcli inspect <target>",
@@ -193,21 +199,11 @@ const POSITIONAL_HELP: Readonly<Record<CapcliVerb, readonly string[]>> = {
   ],
 };
 
-const ENV_LINES: readonly string[] = [
-  "Environment:",
-  "  CAPCLI_STATE_DIR  state directory (same as --state-dir; flag wins)",
-  "  CAPCLI_ENDPOINT   daemon endpoint http(s)://host:port or unix socket path",
-  "  CAPCLI_PERMIT     permit token (same as --permit; flag wins)",
-  "  CAPCLI_SESSION    session audit label (same as --session; flag wins)",
-  "  CAPCLI_MIRROR     s3:// mirror uri (same as --mirror; flag wins)",
-  "  CAPCLI_MASTER_KEY master key for sync-cache HMAC derivation; never printed",
-];
-
 const EXIT_LINES: readonly string[] = [
   "Exit codes: 0 ok; 1 contract/usage-value error; 4 conflict/scope/fence; 5 gate/leak;",
-  "6 needs-input/approval/parked-wait — branch on the error code field:",
-  "  E_NEEDS_INPUT (missing arg/value or runtime input), E_APPROVAL_REQUIRED, E_WAIT_PARKED, E_IO_AMBIGUOUS.",
-  "Bool flags: --flag, --flag=true|false, or --flag true|false. Repeated flags are rejected.",
+  "6 needs-input/approval/parked-wait/missing-secret — branch on the error code field:",
+  "  E_NEEDS_INPUT (missing arg/value or runtime input), E_MISSING_SECRET, E_APPROVAL_REQUIRED, E_WAIT_PARKED, E_IO_AMBIGUOUS.",
+  "Bool flags: --flag, --flag=true|false, or --flag true|false. Repeated flags are rejected, including --format.",
   "Tokens after -- are positional. Unknown verbs/flags/subcommands/positionals are rejected with a did-you-mean hint when close.",
 ];
 
@@ -229,10 +225,11 @@ export function buildCliHelpText(verb?: CapcliVerb): string {
   return [
     "capcli — deterministic signal ledger",
     "",
-    "Usage: capcli <verb> [args] [flags]",
-    "       capcli help [<verb>]        show global or verb help",
-    "       capcli <verb> --help        show verb help",
-    "       capcli --version [--format json]   print version (no other flags)",
+    "Usage: capcli [--format <compact|json|human>] [--state-dir <path>] <verb> [args] [flags]",
+    "       capcli help [<verb>] [--format <compact|json|human>]   show global or verb help",
+    "       capcli <verb> --help [--format <compact|json|human>]   show verb help (only action flag besides --format)",
+    "       capcli --version [--format <compact|json|human>]   print version (no verb or other flags)",
+    "Only --format and --state-dir may precede the verb; every other flag follows the verb.",
     "",
     "Verbs:",
     ...verbLines,
@@ -240,7 +237,7 @@ export function buildCliHelpText(verb?: CapcliVerb): string {
     "Universal flags apply only where listed in verb help; --dry-run/--confirm/--intent/--corr are rejected on reads.",
     "Banned flags: --force, --override-budget, --force-prod, --verbose (E_BANNED_FLAG).",
     "",
-    ...ENV_LINES,
+    ...HELP_ENV_LINES,
     "",
     ...EXIT_LINES,
     "",

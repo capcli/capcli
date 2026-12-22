@@ -94,3 +94,54 @@ describe("exported bundle signature verification", () => {
     }
   });
 });
+
+describe("exported bundle missing files", () => {
+  test("deleted contracts.d.ts and registry.json name the missing file with a typed code", () => {
+    for (const name of ["contracts.d.ts", "registry.json"]) {
+      const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-export-missing-"));
+      const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported-missing-"));
+      try {
+        const bundlesDir = join(stateDir, "public", "bundles");
+        const staged = buildBundleMetadata(
+          { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
+          bundlesDir,
+          parseSystemManifestCore(null),
+          {},
+          {
+            v_signals: {
+              key_col: "id",
+              optional_params: [],
+              fence_cols: ["id"],
+              columns: [{ name: "id", type: "string", field_class: "key" }],
+              params: [],
+            },
+          },
+          {},
+          { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+          [],
+        );
+        materializeStagedBundle(bundlesDir, staged);
+        const stagedDir = join(bundlesDir, staged.bundle_sha256);
+        for (const entry of ["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json", "cells", "views"]) {
+          cpSync(join(stagedDir, entry), join(exportDir, entry), { recursive: true });
+        }
+        unlinkSync(join(exportDir, name));
+        let code = "NO_ERROR";
+        let remedy = "";
+        try {
+          readExportedBundleDirAdapter(exportDir, () => true, { stateDir });
+        } catch (err) {
+          const diagnostic = err instanceof Error ? Object.getOwnPropertyDescriptor(err, "diagnostic")?.value : undefined;
+          code = String(Object.getOwnPropertyDescriptor(diagnostic ?? {}, "code")?.value ?? "RAW");
+          remedy = String(Object.getOwnPropertyDescriptor(diagnostic ?? {}, "remedy")?.value ?? "");
+        }
+        expect(code).toBe("E_NEEDS_INPUT");
+        expect(remedy.includes(name)).toBe(true);
+        expect(remedy.includes("ENOENT")).toBe(false);
+      } finally {
+        rmSync(stateDir, { recursive: true, force: true });
+        rmSync(exportDir, { recursive: true, force: true });
+      }
+    }
+  });
+});

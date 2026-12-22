@@ -5,8 +5,10 @@ import {
   TOKEN_CAGE,
   TRANSPORT_HEADERS,
   createCapcliError,
+  findCliFlagSpec,
   isJcsObject,
-  isOutputFormat,
+  suggestionSuffix,
+  validateCliFlagValue,
 } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
 import type { TransportInvocationInput } from "@dyffr/contracts";
@@ -54,74 +56,78 @@ export function hasRequestedOutFileCore(input: TransportInvocationInput): boolea
   return (typeof outArg === "string" && outArg.length > 0) || (headerOut?.length ?? 0) > 0;
 }
 
-const optStrField = (rec: JcsObject, key: string): string | undefined => {
-  const raw = rec[key];
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be string`);
-  return raw;
-};
+const contractError = (message: string): Error => createCapcliError("E_CONTRACT_VIOLATION", message, "caller");
 
-const optNumField = (rec: JcsObject, key: string): number | undefined => {
-  const raw = rec[key];
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "number" || !Number.isFinite(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be finite number`);
-  return raw;
-};
-
-const strListField = (rec: JcsObject, key: string): readonly string[] | undefined => {
-  const raw = rec[key];
-  if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string")) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be string[]`);
+const assertKnownKeys = (rec: JcsObject, allowed: readonly string[], label: string): void => {
+  for (const key of Object.keys(rec)) {
+    if (!allowed.includes(key)) throw contractError(`unknown ${label} key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`);
   }
+};
+
+const optStrField = (rec: JcsObject, key: string, nullable = false): string | undefined => {
+  const raw = rec[key];
+  if (raw === undefined || (nullable && raw === null)) return undefined;
+  if (raw === null) throw contractError(`${key} must not be null; omit it instead`);
+  if (typeof raw !== "string") throw contractError(`${key} must be string`);
   return raw;
+};
+
+const optObjectField = (rec: JcsObject, key: string): JcsObject => {
+  const raw = rec[key];
+  if (raw === undefined) return {};
+  if (raw === null) throw contractError(`${key} must not be null; omit it instead`);
+  return assertJcsObjectCore(raw);
 };
 
 function toStringRecord(value: JcsValue | undefined): Readonly<Record<string, string>> {
   if (value === undefined) return {};
+  if (value === null) throw contractError("headers must not be null; omit it instead");
   const rec = assertJcsObjectCore(value);
+  assertKnownKeys(rec, Object.values(TRANSPORT_HEADERS), "header");
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(rec)) {
-    if (typeof v !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `header ${k} must be string`);
+    if (v === null) throw contractError(`header ${k} must not be null; omit it instead`);
+    if (typeof v !== "string") throw contractError(`header ${k} must be string`);
     out[k] = v;
   }
   return out;
 }
 
+const SYNC_DECODE_SPECS: Readonly<Record<string, readonly ["query" | "emit", string]>> = {
+  format: ["query", "--format"],
+  fields: ["query", "--fields"],
+  since: ["query", "--since"],
+  have: ["query", "--have"],
+  repair: ["query", "--repair"],
+  budget: ["query", "--budget"],
+  after: ["query", "--after"],
+  ifState: ["emit", "--if-state"],
+};
+
 function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
-  const formatRaw = syncObj["format"];
-  let format: TransportInvocationInput["sync"]["format"];
-  if (formatRaw !== undefined && formatRaw !== null) {
-    if (typeof formatRaw !== "string" || !isOutputFormat(formatRaw)) {
-      throw createCapcliError(
-        "E_CONTRACT_VIOLATION",
-        `invalid --format value ${JSON.stringify(String(formatRaw))}; valid values: compact|json|human`,
-      );
-    }
-    format = formatRaw;
+  assertKnownKeys(syncObj, Object.keys(SYNC_DECODE_SPECS), "sync");
+  const sync: Record<string, JcsValue> = {};
+  for (const [key, raw] of Object.entries(syncObj)) {
+    if (raw === null) throw contractError(`sync.${key} must not be null; omit it instead`);
+    const [verb, flag] = SYNC_DECODE_SPECS[key] ?? ["query", "--format"];
+    const spec = findCliFlagSpec(verb, flag);
+    if (spec === undefined) throw contractError(`unknown sync key ${JSON.stringify(key)}`);
+    sync[key] = validateCliFlagValue(spec, raw, verb, { strict: true });
   }
-  return {
-    format,
-    fields: strListField(syncObj, "fields"),
-    since: optStrField(syncObj, "since"),
-    have: optStrField(syncObj, "have"),
-    repair: optStrField(syncObj, "repair"),
-    budget: optNumField(syncObj, "budget"),
-    after: optStrField(syncObj, "after"),
-    ifState: optStrField(syncObj, "ifState"),
-  };
+  return sync;
 }
 
 export function decodeTransportInputCore(value: JcsValue | undefined): TransportInvocationInput {
   const obj = assertJcsObjectCore(value ?? null);
-  const syncObj = assertJcsObjectCore(obj["sync"] ?? {});
-  const argsObj = assertJcsObjectCore(obj["args"] ?? {});
+  assertKnownKeys(obj, ["command", "args", "headers", "traceId", "authHeader", "sync"], "transport input");
+  const command = optStrField(obj, "command");
+  if (command === undefined || command.length === 0) throw contractError("command must be a non-empty string");
   return {
-    command: optStrField(obj, "command") ?? "",
-    args: argsObj,
+    command,
+    args: optObjectField(obj, "args"),
     headers: toStringRecord(obj["headers"]),
     traceId: optStrField(obj, "traceId") ?? "",
-    authHeader: optStrField(obj, "authHeader"),
-    sync: decodeSyncInput(syncObj),
+    authHeader: optStrField(obj, "authHeader", true),
+    sync: decodeSyncInput(optObjectField(obj, "sync")),
   };
 }

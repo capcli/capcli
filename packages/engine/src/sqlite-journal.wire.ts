@@ -60,6 +60,23 @@ export function readJournalByCorrScoped(
   return queryJournalRows(store, clauses, "ORDER BY seq ASC", params);
 }
 
+export interface CorrSignalRow {
+  readonly signal_id: string;
+  readonly target: string;
+  readonly status: string;
+  readonly attempts: number;
+  readonly deliver_at: number;
+  readonly leased_until: number | null;
+  readonly created_at: number;
+}
+
+export function readSignalsByCorrScoped(store: EngineStoreHandle, corrId: string, scopeKey: string): readonly CorrSignalRow[] {
+  const scoped = scopeKey !== "*";
+  const sql = `SELECT id AS signal_id, target, status, attempts, deliver_at, leased_until, deliver_at AS created_at FROM signals WHERE corr_id = ?${scoped ? " AND scope_key = ?" : ""} ORDER BY deliver_at ASC, id ASC`;
+  const params: SqlScalar[] = scoped ? [corrId, scopeKey] : [corrId];
+  return withEngineDbAdapter(store, "ro", (db) => db.all<CorrSignalRow>(sql, params));
+}
+
 export function readSessionJournalRows(store: EngineStoreHandle, sessionId: string, scopeKey: string): readonly JournalRow[] {
   const clauses = ["json_extract(audit_meta_json, '$.session_id') = ?"];
   const params: SqlScalar[] = [sessionId];

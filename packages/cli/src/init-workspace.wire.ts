@@ -1,4 +1,11 @@
-import { generateEd25519KeyPairSync, grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import {
+  ensureVaultKeyFile,
+  generateEd25519KeyPairSync,
+  grantPermit,
+  initMirrorSeed,
+  initRuntimeMeta,
+  openEngineStore,
+} from "@capcli/engine";
 import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
 import {
   type SurfaceContext,
@@ -56,6 +63,7 @@ const writeInitFiles = (
   writeSecretFileAdapter(`${stateDir}/private/instance.json`, instanceConfigJson);
   writeSecretFileAdapter(`${stateDir}/private/keys/root.key`, rootToken);
   ensureBundleSigningKey(stateDir);
+  ensureVaultKeyFile(stateDir);
   if (agentToken !== null) writeSecretFileAdapter(`${stateDir}/private/keys/agent.key`, agentToken);
   materializeEmbeddedSdk(`${stateDir}/public`);
   writeTextFile(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
@@ -143,6 +151,8 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCom
           root_permit_id: granted.permit_id,
           root_key_path: `${stateDir}/private/keys/root.key`,
           bundle_signing_key_path: `${stateDir}/private/keys/bundle-signing.key`,
+          vault_key_path: `${stateDir}/private/keys/vault.key`,
+          vault_backend: "aes256gcm",
         },
         nextCommand: "capcli status",
       };

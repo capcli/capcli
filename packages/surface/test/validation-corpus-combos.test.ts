@@ -63,7 +63,7 @@ const CASES: readonly CorpusCase[] = [
     ["status", "--intent", "x"],
     null,
     CONTRACT,
-    "flag --intent is invalid for status; valid on: other verbs (not this context)",
+    "flag --intent is invalid for status; valid on: emit, apply",
   ],
   [
     "flip transport dry-run plus confirm",

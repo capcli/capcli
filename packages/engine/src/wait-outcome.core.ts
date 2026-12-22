@@ -6,6 +6,7 @@ export interface WaitSignalRow {
   readonly status: string;
   readonly attempts: number;
   readonly deliver_at: number;
+  readonly leased_until?: number | null;
   readonly error_code: string | null;
   readonly effects_json: string | null;
   readonly logs_json: string | null;
@@ -60,6 +61,40 @@ const backoffOutcomeOf = (rows: readonly WaitSignalRow[], ioBlocking: boolean, n
   return { status: "parked_backoff", failures: [], next_deliver_at: Math.min(...queued.map((r) => r.deliver_at)) };
 };
 
+const timeoutOutcomeOf = (
+  rows: readonly WaitSignalRow[],
+  ioStatuses: readonly string[],
+  ioBlocking: boolean,
+  nowMs: number,
+): WaitOutcome => {
+  const leased = rows.filter((r) => r.status === "leased");
+  const leaseExpiry = leased.reduce<number | null>(
+    (acc, r) => (typeof r.leased_until === "number" ? Math.max(acc ?? 0, r.leased_until) : acc),
+    null,
+  );
+  if (leased.length > 0 || ioStatuses.includes("in_flight")) {
+    return {
+      status: "timeout",
+      failures: leased.map(failureOf),
+      reason: "leased_stranded",
+      ...(leaseExpiry !== null ? { lease_expires_at: leaseExpiry, retry_after_ms: Math.max(0, leaseExpiry - nowMs) } : {}),
+    };
+  }
+  const queued = rows.filter((r) => r.status === "queued");
+  if (queued.length > 0) {
+    const nextDeliver = Math.min(...queued.map((r) => r.deliver_at));
+    return {
+      status: "timeout",
+      failures: [],
+      reason: nextDeliver > nowMs ? "queued_backoff" : "queued_no_dispatcher",
+      next_deliver_at: nextDeliver,
+      retry_after_ms: Math.max(0, nextDeliver - nowMs),
+    };
+  }
+  if (ioBlocking) return { status: "timeout", failures: [], reason: "io_pending" };
+  return { status: "timeout", failures: [], reason: "unsettled" };
+};
+
 export function classifyWaitOutcomeCore(
   rows: readonly WaitSignalRow[],
   ioStatuses: readonly string[],
@@ -80,6 +115,6 @@ export function classifyWaitOutcomeCore(
   if (!ioBlocking && rows.every((r) => r.status === "committed" || r.status === "cancelled")) return { status: "settled", failures: [] };
   const backoff = backoffOutcomeOf(rows, ioBlocking, nowMs);
   if (backoff !== null) return backoff;
-  if (nowMs >= deadlineMs) return { status: "timeout", failures: [] };
+  if (nowMs >= deadlineMs) return timeoutOutcomeOf(rows, ioStatuses, ioBlocking, nowMs);
   return null;
 }

@@ -13,11 +13,12 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import { assertAllSettledCore, computeWorkerBatchSizeCore } from "./dispatch-admission.core.js";
+import { readInstanceConfig } from "./instance-sync.wire.js";
 import { executeIoOutboxRecord } from "./io-exec.wire.js";
 import { classifyIoResponseCore, normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core.js";
 import { nowMsAdapter } from "./runtime.adapter.js";
 import { claimPendingIoOutboxIds, readIoOutboxItem, reconcileAmbiguousIoRow } from "./sqlite-outbox.wire.js";
-import { readInstanceConfig } from "./store.wire.js";
+import {} from "./store.wire.js";
 
 export async function executeIoOutboxItem(
   store: EngineStoreHandle,

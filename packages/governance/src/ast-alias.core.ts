@@ -18,8 +18,8 @@ export const FORBIDDEN_OBJ_METHODS: readonly string[] = Object.freeze([
   "defineProperties",
   "assign",
 ]);
-export const TRACKED_NAMESPACES: readonly string[] = Object.freeze(["Math", "Object", "Reflect"]);
-export const NAMESPACE_MEMBERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+const TRACKED_NAMESPACES: readonly string[] = Object.freeze(["Math", "Object", "Reflect"]);
+const NAMESPACE_MEMBERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   Math: Object.freeze(["random"]),
   Object: FORBIDDEN_OBJ_METHODS,
   Reflect: FORBIDDEN_OBJ_METHODS,
@@ -67,7 +67,7 @@ export interface AliasEntry {
   readonly node: ts.Node;
 }
 
-export const spanOf = (sf: ts.SourceFile, node: ts.Node): SourceSpan => {
+const spanOf = (sf: ts.SourceFile, node: ts.Node): SourceSpan => {
   const pos = sf.getLineAndCharacterOfPosition(node.getStart(sf));
   return { file: sf.fileName, line: pos.line + 1, col: pos.character + 1 };
 };

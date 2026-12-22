@@ -1,17 +1,21 @@
 import { assertTokenCage, buildTransportCommands, isAgentHarnessEnv, resolveEffectiveTty, resolveSessionId } from "@capcli/client";
 import {
   type CapcliVerb,
+  type CliCommandSpec,
   DAY_MS,
   FROZEN_LIMITS,
   createCapcliError,
   findCliFlagSpec,
   parseRootConfigCore,
+  resolveCommandSpec,
+  stripBearerPrefix,
   validateCliFlagValue,
 } from "@capcli/protocol";
 import type { AxisFlags, JsonObject } from "@dyffr/contracts";
 import { assertAfterCursorCore, assertBudgetCore, assertLimitCore, assertSyncTokenCore } from "./args.core.js";
+import type { CommandRunOutcome } from "./dyffr.types.js";
 import type { InspectTargetResolution } from "./projection.types.js";
-import type { VerbCommandOptions } from "./surface.types.js";
+import type { ParsedCommand, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 export const buildTransportCommandsCore = (...args: Parameters<typeof buildTransportCommands>): ReturnType<typeof buildTransportCommands> =>
   buildTransportCommands(...args);
@@ -109,8 +113,34 @@ export function resolveMirrorUriCore(
   rootConfigJson: string | null,
 ): string | undefined {
   const fromFlag = explicitMirror !== undefined && explicitMirror.length > 0 ? explicitMirror : undefined;
+  if (fromFlag === undefined && envMirror !== undefined && envMirror.length === 0)
+    throw createCapcliError("E_CONTRACT_VIOLATION", "CAPCLI_MIRROR is empty; set s3://<bucket>[/<prefix>], none, or unset it", "caller");
   const fromEnv = envMirror !== undefined && envMirror.length > 0 ? envMirror : undefined;
   const fromRoot = parseRootConfigCore(rootConfigJson)?.mirror;
   const chosen = fromFlag ?? fromEnv ?? fromRoot;
   return chosen === "none" ? undefined : chosen;
 }
+
+export function resolveTransportAuthTokenCore(
+  remoteMode: boolean | undefined,
+  authHeader: string | undefined,
+  optionsPermit: string | undefined,
+  depsPermitToken: string | undefined,
+): string | undefined {
+  return stripBearerPrefix(authHeader) ?? optionsPermit ?? (remoteMode === true ? undefined : depsPermitToken);
+}
+
+export function resolveTransportCommandSpecCore(command: string): CliCommandSpec {
+  const cmdSpec = resolveCommandSpec(command);
+  if (cmdSpec === undefined || (cmdSpec.kind !== "query" && cmdSpec.kind !== "mutate")) {
+    throw createCapcliError("E_CONTRACT_VIOLATION", `unsupported transport command ${command}`);
+  }
+  return cmdSpec;
+}
+
+export const okTransportOutcomeCore = (result: VerbResult, parsed: ParsedCommand, effectiveTty: boolean): CommandRunOutcome => ({
+  kind: "ok",
+  result,
+  opts: parsed.options,
+  effectiveTty,
+});

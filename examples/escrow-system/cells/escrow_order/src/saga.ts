@@ -1,6 +1,6 @@
 import type { CellMessages, IoOperations } from "@capcli/contracts";
 import type { Effect, Int, SignalPrecondition } from "@capcli/protocol";
-import { isValidCheckoutBuyer, isValidMerchantSplits } from "../../../lib/escrow_math.js";
+import { computePlatformSplits, isValidCheckoutBuyer, isValidMerchantSplits } from "../../../lib/escrow_math.js";
 import {
   type BuyerRiskRow,
   type CheckoutPayload,
@@ -85,11 +85,28 @@ const redriveCheckoutEffects = (ctx: SagaCtx, state: EscrowOrderState, payload: 
     : captureIntentEffects(ctx, state.escrow);
 };
 
+const sameSplitsOf = (state: EscrowOrderState, payload: CheckoutPayload): boolean => {
+  const splits = computePlatformSplits(payload.gross_cents, payload.merchants);
+  const escrow = state.escrow;
+  if (escrow === null || escrow.splits.length !== splits.length) return false;
+  return escrow.splits.every((sp, i) => sp.merchant_id === splits.at(i)?.merchant_id && sp.share_cents === splits.at(i)?.share_cents);
+};
+
+const sameCheckoutTerms = (state: EscrowOrderState, payload: CheckoutPayload): boolean => {
+  const escrow = state.escrow;
+  if (escrow === null) return false;
+  const sameSplits = sameSplitsOf(state, payload);
+  const sameBuyer =
+    state.buyer.account_id === payload.buyer_account_id &&
+    state.buyer.email === payload.buyer_email &&
+    state.buyer.tax_ref === payload.buyer_tax_ref;
+  return sameBuyer && escrow.gross_cents === payload.gross_cents && escrow.receipt_blob === payload.invoice_pdf_blob && sameSplits;
+};
+
 const resumeCheckoutEffects = (ctx: SagaCtx, state: EscrowOrderState, payload: CheckoutPayload): readonly Effect[] => {
-  const sameOrder = state.buyer.account_id === payload.buyer_account_id && state.escrow?.gross_cents === payload.gross_cents;
-  if (!sameOrder || state.escrow === null || state.status === "failed" || state.status === "disputed") {
-    return [ctx.fail("duplicate_checkout_init")];
-  }
+  const terminal = state.status === "failed" || state.status === "disputed";
+  if (state.escrow === null || terminal) return [ctx.fail("duplicate_checkout_init")];
+  if (!sameCheckoutTerms(state, payload)) return [ctx.fail("checkout_terms_changed")];
   if (state.status === "captured")
     return [ctx.send("ledger.commit", { order_id: ctx.partitionKey, settled_cents: state.escrow.gross_cents })];
   if (isParkedStatus(state.status)) return [];

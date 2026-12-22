@@ -33,6 +33,8 @@ function assertBindProtocolAndCredentials(url: URL, allowHttps: boolean): void {
     throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `unsupported rpc protocol ${url.protocol}; terminate TLS externally`, "caller");
   if (url.username.length > 0 || url.password.length > 0)
     throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "bind address must not contain credentials", "caller");
+  if (url.search.length > 0 || url.hash.length > 0)
+    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "bind address must not contain a query or fragment", "caller");
 }
 
 const parseBindPort = (url: URL, rawAddr: string, allowZeroPort: boolean): number => {

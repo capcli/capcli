@@ -6,6 +6,8 @@ import {
   runIoOutboxTick,
   runLifecycleSweep,
   shipWalChunks,
+  syncInstanceConfigForStore,
+  touchHeartbeat,
 } from "@capcli/engine";
 import { type EngineStoreHandle, FROZEN_LIMITS, type MirrorLease, type ResourceSpec } from "@capcli/protocol";
 import { classifyErrorInstanceCore } from "./error-map.core.js";
@@ -38,11 +40,27 @@ export function startDaemonLoop(
     return { stop: () => undefined, waitActive: () => Promise.resolve() };
   }
   let lastHeartbeat = 0;
+  let lastLocalHeartbeat = 0;
+  let lastConfigSync = 0;
   let lastSweep = 0;
   const rt = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
   const stopTimer = startDispatchIntervalAdapter(
     async (now) => {
       const tick = (async () => {
+        if (now - lastLocalHeartbeat >= 1000) {
+          touchHeartbeat(activeStore, now);
+          lastLocalHeartbeat = now;
+        }
+        if (now - lastConfigSync >= 5000) {
+          lastConfigSync = now;
+          try {
+            syncInstanceConfigForStore(activeStore);
+          } catch (err) {
+            writeStderrJsonLogAdapter("instance_config_sync_error", {
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
         const currSha = readRuntimeMeta(activeStore).active_bundle_sha;
         if (currSha !== rt.bundleSha) {
           const reloaded = reloadRuntime();

@@ -169,3 +169,5 @@ export interface PendingSignalUpcastRow {
   readonly schemaVer: number;
   readonly payloadRef: string;
 }
+
+export type WorkerSandboxModeAdapter = "required" | "cooperative";

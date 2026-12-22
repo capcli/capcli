@@ -141,3 +141,17 @@ export interface S3AdapterDeps {
   readonly sha256Bytes: (bytes: Uint8Array) => string;
   readonly nowMs: ClockFn;
 }
+
+export interface RedirectState {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Record<string, string>;
+  readonly body: string | undefined;
+}
+
+export type PinnedHttpRequest = Omit<EgressFetchRequest, "body" | "maxRedirects"> & { readonly body?: Uint8Array | undefined };
+export type PinnedHttpResponse = { readonly status: number; readonly headers: Readonly<Record<string, string>>; readonly body: Uint8Array };
+export type PinnedTransportOptions = {
+  readonly allowLoopback?: boolean | undefined;
+  readonly lookupFn?: ((hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>) | undefined;
+};

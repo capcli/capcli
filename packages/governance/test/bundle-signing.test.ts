@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateEd25519KeyPairSync } from "@capcli/engine";
-import { type StagedBundleArtifact, parseSystemManifestCore } from "@capcli/protocol";
-import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle } from "../src/bundle.wire.js";
+import { type JcsObject, type StagedBundleArtifact, isPlainObject, parseJcs, parseSystemManifestCore } from "@capcli/protocol";
+import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, signStagedBundle } from "../src/bundle.wire.js";
 import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();
@@ -51,6 +51,22 @@ const withEnv = (key: string, value: string, fn: () => void): void => {
   } finally {
     if (prev === undefined) delete process.env[key];
     else process.env[key] = prev;
+  }
+};
+
+const errorInfo = <T>(fn: () => T): { readonly code: string; readonly remedy: string } => {
+  try {
+    fn();
+    return { code: "NO_ERROR", remedy: "" };
+  } catch (err) {
+    const diagnostic: object | undefined = err instanceof Error ? Object.getOwnPropertyDescriptor(err, "diagnostic")?.value : undefined;
+    if (typeof diagnostic === "object" && diagnostic !== null) {
+      return {
+        code: String(Object.getOwnPropertyDescriptor(diagnostic, "code")?.value ?? "UNKNOWN"),
+        remedy: String(Object.getOwnPropertyDescriptor(diagnostic, "remedy")?.value ?? ""),
+      };
+    }
+    return { code: "RAW", remedy: err instanceof Error ? err.message : String(err) };
   }
 };
 
@@ -172,6 +188,146 @@ describe("bundle signing", () => {
       });
     } finally {
       rmSync(fx.stateDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("bundle signing key custody and closed schema", () => {
+  test("signing key mode 0600 or stricter is enforced on sign and verify, local and env-pointed", () => {
+    for (const mode of [0o644, 0o666, 0o640]) {
+      const fx = makeFixture("export const order = 4;\n");
+      try {
+        const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
+        chmodSync(keyPath, mode);
+        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe("E_PERMISSION_DENIED");
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe("E_PERMISSION_DENIED");
+        chmodSync(keyPath, 0o400);
+        expect(loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
+        expect(signStagedBundle(fx.stateDir, fx.staged).length).toBeGreaterThan(0);
+      } finally {
+        rmSync(fx.stateDir, { recursive: true, force: true });
+      }
+    }
+    const fx = makeFixture("export const order = 5;\n");
+    try {
+      const alt = join(fx.stateDir, "alt-signing.key");
+      writeFileSync(alt, readFileSync(join(fx.stateDir, "private", "keys", "bundle-signing.key")));
+      chmodSync(alt, 0o666);
+      withEnv("CAPCLI_BUNDLE_SIGNING_KEY", alt, () => {
+        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe("E_PERMISSION_DENIED");
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe("E_PERMISSION_DENIED");
+      });
+    } finally {
+      rmSync(fx.stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("unknown fields in bundle.sig.json, manifest, and file entries are rejected", () => {
+    const mutateSig = (label: string, sig: JcsObject): JcsObject => {
+      if (label === "top") return { ...sig, evil: 1 };
+      const manifest = sig["manifest"];
+      if (!isPlainObject(manifest)) return sig;
+      if (label === "manifest") return { ...sig, manifest: { ...manifest, evil: 1 } };
+      const files = manifest["files"];
+      if (!Array.isArray(files)) return sig;
+      return {
+        ...sig,
+        manifest: {
+          ...manifest,
+          files: files.map((f, i) => (i === 0 && isPlainObject(f) ? { ...f, evil: 1 } : f)),
+        },
+      };
+    };
+    for (const label of ["top", "manifest", "file entry"]) {
+      const fx = makeFixture("export const order = 6;\n");
+      try {
+        const path = join(fx.bundleDir, "bundle.sig.json");
+        const sig = parseJcs(readFileSync(path, "utf8"));
+        if (!isPlainObject(sig)) throw new Error("sig fixture must be object");
+        writeFileSync(path, JSON.stringify(mutateSig(label, sig)));
+        const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        expect(`${label}:${info.code}`).toBe(`${label}:E_CONTRACT_VIOLATION`);
+        expect(info.remedy.includes("unknown field")).toBe(true);
+      } finally {
+        rmSync(fx.stateDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  test("empty bundle env vars are typed errors, never unset", () => {
+    const fx = makeFixture("export const order = 7;\n");
+    try {
+      for (const name of ["CAPCLI_BUNDLE_PUBKEY", "CAPCLI_BUNDLE_SIGNING_KEY", "CAPCLI_ALLOW_UNSIGNED_BUNDLE"]) {
+        withEnv(name, "", () => {
+          const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+          expect(`${name}:${info.code}`).toBe(`${name}:E_CONTRACT_VIOLATION`);
+          expect(info.remedy.includes(name)).toBe(true);
+        });
+      }
+      withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "yes", () => {
+        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe("E_CONTRACT_VIOLATION");
+      });
+    } finally {
+      rmSync(fx.stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("malformed pinned pubkey and corrupt or missing signing key are typed without library internals", () => {
+    const fx = makeFixture("export const order = 8;\n");
+    try {
+      withEnv("CAPCLI_BUNDLE_PUBKEY", "!!!not-a-key!!!", () => {
+        const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        expect(info.code).toBe("E_CONTRACT_VIOLATION");
+        expect(info.remedy.includes("CAPCLI_BUNDLE_PUBKEY")).toBe(true);
+        expect(info.remedy.includes("OPENSSL")).toBe(false);
+      });
+      const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
+      writeFileSync(keyPath, "garbage pem\n");
+      chmodSync(keyPath, 0o600);
+      const corrupt = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+      expect(corrupt.code).toBe("E_CONTRACT_VIOLATION");
+      expect(corrupt.remedy.includes("OPENSSL")).toBe(false);
+      expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe("E_CONTRACT_VIOLATION");
+      unlinkSync(keyPath);
+      expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe("E_CONTRACT_VIOLATION");
+      withEnv("CAPCLI_BUNDLE_SIGNING_KEY", join(fx.stateDir, "missing.key"), () => {
+        const missing = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        expect(missing.code).toBe("E_CONTRACT_VIOLATION");
+        expect(missing.remedy.includes("missing.key")).toBe(true);
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe("E_CONTRACT_VIOLATION");
+      });
+    } finally {
+      rmSync(fx.stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("unsigned bundle is refused in prod even with CAPCLI_ALLOW_UNSIGNED_BUNDLE=1", () => {
+    const fx = makeFixture("export const order = 9;\n");
+    try {
+      mkdirSync(join(fx.stateDir, "private"), { recursive: true });
+      writeFileSync(join(fx.stateDir, "private", "instance.json"), JSON.stringify({ env: "prod" }));
+      unlinkSync(join(fx.bundleDir, "bundle.sig.json"));
+      withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "1", () => {
+        const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        expect(info.code).toBe("E_CONTRACT_VIOLATION");
+        expect(info.remedy.includes("prod")).toBe(true);
+      });
+    } finally {
+      rmSync(fx.stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("deleted staged contracts.d.ts and registry.json name the missing file", () => {
+    for (const name of ["contracts.d.ts", "registry.json"]) {
+      const fx = makeFixture("export const order = 10;\n");
+      try {
+        unlinkSync(join(fx.bundleDir, name));
+        const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
+        expect(info.code).toBe("E_NEEDS_INPUT");
+        expect(info.remedy.includes(name)).toBe(true);
+      } finally {
+        rmSync(fx.stateDir, { recursive: true, force: true });
+      }
     }
   });
 });

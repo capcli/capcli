@@ -118,7 +118,7 @@ const SCHEMA_DECODERS: Readonly<Record<string, (v: JcsObject) => SchemaNode>> = 
   },
 };
 
-export function decodeSchemaNode(v: JcsValue): SchemaNode {
+function decodeSchemaNode(v: JcsValue): SchemaNode {
   if (!isJcsObject(v)) throw createCapcliError("E_SCHEMA_DRIFT", "schema node must be object", "engine");
   const kind = v["kind"];
   const decoder = typeof kind === "string" && Object.hasOwn(SCHEMA_DECODERS, kind) ? SCHEMA_DECODERS[kind] : undefined;

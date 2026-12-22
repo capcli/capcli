@@ -3,15 +3,17 @@ import {
   type EngineStoreHandle,
   type IoReply,
   canonicalizeJcs,
+  createCapcliError,
   extractPartitionKeyFromPayload,
   isJcsObject,
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
 import { parseEngineRegistryCore } from "./registry.core.js";
-import { bumpWriteSeq, cachedEngineRegistryAdapter, inImmediateTxn } from "./sqlite-pool.adapter.js";
+import { bumpWriteSeq, inImmediateTxn } from "./sqlite-pool.adapter.js";
+import { cachedEngineRegistryAdapter } from "./sqlite-pool.adapter.js";
 import { reqSignalPriority } from "./sqlite-row.core.js";
-import type { CorrIdSqlRow, DbSession } from "./sqlite-row.types.js";
+import type { DbSession } from "./sqlite-row.types.js";
 import type { JournalInsert, SignalInsert } from "./store.types.js";
 
 const BLOB_REF_RE = /"blob:\/\/([0-9a-f]{64})"/g;
@@ -179,12 +181,19 @@ export function insertAdmittedSignalInTxn(
   },
   nowMs: number,
 ): AdmissionEmitResult {
-  const dup = db.get<CorrIdSqlRow>("SELECT id, corr_id FROM signals WHERE scope_key = ? AND target = ? AND idempotency_key = ? LIMIT 1", [
-    input.scopeKey,
-    input.resolvedTarget,
-    input.idempotencyKey,
-  ]);
-  if (dup !== null) return { signal_id: dup.id, corr_id: dup.corr_id, state_modified: false, deduplicated: true };
+  const dup = db.get<{ id: string; corr_id: string; payload_ref: string }>(
+    "SELECT id, corr_id, payload_ref FROM signals WHERE scope_key = ? AND target = ? AND idempotency_key = ? LIMIT 1",
+    [input.scopeKey, input.resolvedTarget, input.idempotencyKey],
+  );
+  if (dup !== null) {
+    if (canonicalizeJcs(parseJcs(dup.payload_ref)) !== canonicalizeJcs(parseJcs(input.auditPayloadJson)))
+      throw createCapcliError(
+        "E_CAS_DRIFT",
+        `dedup key reused with a different payload for ${input.resolvedTarget}; original signal ${dup.id} stands, use a new --dedup-key for changed terms`,
+        "caller",
+      );
+    return { signal_id: dup.id, corr_id: dup.corr_id, state_modified: false, deduplicated: true };
+  }
   insertSignalInTxn(db, {
     id: input.signalId,
     target: input.resolvedTarget,

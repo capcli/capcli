@@ -9,7 +9,10 @@ import {
   readActiveBundle,
   readInstanceConfig,
   readRuntimeMeta,
+  rotateAllVaultSecrets,
   shipWalChunks,
+  syncInstanceConfigForStore,
+  syncVaultBackendFromInstanceFile,
 } from "@capcli/engine";
 import {
   type EngineStoreHandle,
@@ -21,12 +24,8 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { isFatalMirrorFailure } from "./daemon-loop.wire.js";
-import {
-  materializeEmbeddedSdkAdapter,
-  readOptionalTextFileAdapter,
-  resolveCanonicalPathAdapter,
-  writeTextFileAdapter,
-} from "./fs.adapter.js";
+import { readOptionalTextFileAdapter, resolveCanonicalPathAdapter, writeTextFileAdapter } from "./fs.adapter.js";
+import { materializeEmbeddedSdkAdapter } from "./materialize.wire.js";
 import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
 export const createMirrorLock = (): MirrorLock => {
@@ -53,12 +52,16 @@ export function loadDaemonRuntime(
   readonly webhooks: readonly WebhookEntry[];
 } {
   const bundlesDir = `${stateDir}/public/bundles`;
-  const config = readInstanceConfig(store);
+  const config = syncVaultBackendFromInstanceFile(store, stateDir);
   const journalArchiveDir = config.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
   const { meta, bundle } = readActiveBundle(store);
-  if (meta.active_bundle_sha === null || bundle === null) return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
+  if (meta.active_bundle_sha === null || bundle === null) {
+    rotateAllVaultSecrets(stateDir, { backend: config.vault.backend });
+    return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
+  }
   hydrateBundleArtifacts(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
   const registry = parseRegistryJson(bundle.registry_json);
+  rotateAllVaultSecrets(stateDir, { backend: config.vault.backend });
   const webhooks: WebhookEntry[] = [];
   for (const res of Object.values(registry.resources)) {
     if (res.webhook === undefined) continue;
@@ -163,4 +166,14 @@ export function createDaemonHandle(
     },
     waitUntilStopped: () => stoppedPromise,
   };
+}
+
+export function prepareDaemonBoot(
+  store: EngineStoreHandle,
+  opts: DaemonStartOptions,
+  mirrorUri: string | undefined,
+): { readonly prevHeartbeatTs: number; readonly mirrorUri: string | undefined; readonly effectiveOpts: DaemonStartOptions } {
+  const prevHeartbeatTs = readRuntimeMeta(store).heartbeat_ts;
+  syncInstanceConfigForStore(store);
+  return { prevHeartbeatTs, mirrorUri, effectiveOpts: { ...opts, mirrorUri } };
 }

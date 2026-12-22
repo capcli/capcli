@@ -1,14 +1,20 @@
 import { readFileSync } from "node:fs";
-import { readCappedStream } from "@capcli/engine";
+import {
+  type RawHttpRequest,
+  type RawHttpResponse,
+  bindBearerToFrame,
+  hostHeaderOk,
+  startRawHttpServer,
+  strictBearerToken,
+} from "@capcli/client";
 import {
   CapcliDomainError,
   DIAGNOSTIC_CODE_PERMIT_INVALID,
   DIAGNOSTIC_CODE_VERIFY_AST,
   FROZEN_LIMITS,
   createCapcliError,
-  isPlainObject,
+  isLoopbackHost,
   parseBindAddrCore,
-  parseJcs,
 } from "@capcli/protocol";
 import type { DaemonTlsOptions, LineErrorFormatter, RpcGate, RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
 
@@ -48,7 +54,7 @@ export const drainActive = async (active: ReadonlySet<Promise<void>>): Promise<v
   }
 };
 
-const jsonResp = (body: string, status = 200): Response => new Response(body, { status, headers: { "content-type": "application/json" } });
+const jsonResp = (body: string, status = 200): RawHttpResponse => ({ status, headers: { "content-type": "application/json" }, body });
 
 const DOMAIN_HTTP_STATUS: Readonly<Record<string, number>> = {
   [DIAGNOSTIC_CODE_PERMIT_INVALID]: 401,
@@ -85,95 +91,39 @@ const DOMAIN_HTTP_STATUS: Readonly<Record<string, number>> = {
   E_WAIT_PARKED: 202,
 };
 
-const isLoopbackHostname = (raw: string): boolean => {
-  const host = raw
-    .trim()
-    .toLowerCase()
-    .replace(/^\[(.*)\]$/, "$1")
-    .replace(/\.$/, "");
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return host.split(".").every((part) => Number(part) <= 255);
-  const mapped = /^::ffff:(127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(host);
-  if (mapped?.[1] !== undefined) return isLoopbackHostname(mapped[1]);
-  const groups = host.split(":");
-  return groups.length >= 3 && groups[groups.length - 1] === "1" && groups.slice(0, -1).every((g) => g === "" || /^0+$/.test(g));
-};
-
-export const rpcBindIsLoopbackAdapter = (hostname: string): boolean => isLoopbackHostname(hostname);
-
-const hostHeaderOk = (req: Request, bindHostname: string, serverPort: number): boolean => {
-  const hostHeader = req.headers.get("host");
-  if (hostHeader === null || hostHeader.length === 0) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(`http://${hostHeader}`);
-  } catch {
-    return false;
-  }
-  if (parsed.port.length > 0 && Number(parsed.port) !== serverPort) return false;
-  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
-  if (isLoopbackHostname(bindHostname)) return isLoopbackHostname(host);
-  if (bindHostname === "0.0.0.0" || bindHostname === "::") return true;
-  return host === bindHostname.toLowerCase();
-};
-
-const bearerTokenOf = (req: Request): string | null => {
-  const header = req.headers.get("authorization");
-  if (header === null) return null;
-  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
-  return match?.[1] ?? null;
-};
+export const rpcBindIsLoopbackAdapter = (hostname: string): boolean => isLoopbackHost(hostname);
 
 interface RpcReqPolicy {
   readonly path: string;
   readonly bindHostname: string;
-  readonly serverPort: () => number;
   readonly requireBearer: boolean;
 }
 
-const validateHttpRpcReq = (req: Request, policy: RpcReqPolicy, formatLineError: LineErrorFormatter): Response | null => {
-  if (new URL(req.url).pathname !== policy.path) return jsonResp(formatLineError("unknown rpc path"), 404);
+function validateHttpRpcReq(
+  req: RawHttpRequest,
+  serverPort: number,
+  policy: RpcReqPolicy,
+  formatLineError: LineErrorFormatter,
+): RawHttpResponse | null {
+  if (!hostHeaderOk(req.headers["host"], policy.bindHostname, serverPort)) {
+    return jsonResp(formatLineError("host header rejected"), 403);
+  }
+  if (req.path !== policy.path) return jsonResp(formatLineError("unknown rpc path"), 404);
   if (req.method !== "POST") return jsonResp(formatLineError("rpc requires POST"), 405);
-  if (req.headers.has("origin")) return jsonResp(formatLineError("browser origin rejected"), 403);
-  if (!hostHeaderOk(req, policy.bindHostname, policy.serverPort())) return jsonResp(formatLineError("host header rejected"), 403);
-  if (policy.requireBearer && bearerTokenOf(req) === null) {
+  if (req.headers["origin"] !== undefined) return jsonResp(formatLineError("browser origin rejected"), 403);
+  if (req.headers["authorization"] !== undefined && strictBearerToken(req.headers) === null) {
+    return jsonResp(formatLineError("Authorization header must be Bearer <permit-token>", DIAGNOSTIC_CODE_PERMIT_INVALID), 401);
+  }
+  if (policy.requireBearer && strictBearerToken(req.headers) === null) {
     return jsonResp(formatLineError("Authorization Bearer permit token required", DIAGNOSTIC_CODE_PERMIT_INVALID), 401);
   }
-  if (req.headers.get("content-type")?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
+  if (req.headers["content-type"]?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
     return jsonResp(formatLineError("rpc requires application/json"), 415);
   }
   return null;
-};
-
-const injectTransportBearer = (frame: Record<string, string | number | boolean | null | object>, token: string): void => {
-  const rawInput = frame["input"];
-  if (!isPlainObject(rawInput)) return;
-  const input = Object.fromEntries(Object.entries(rawInput));
-  if (typeof input["authHeader"] !== "string" || input["authHeader"].length === 0) input["authHeader"] = `Bearer ${token}`;
-  frame["input"] = input;
-};
-
-const injectBearerToken = (body: string, token: string | null): string => {
-  if (token === null) return body;
-  try {
-    const parsed = parseJcs(body);
-    if (!isPlainObject(parsed)) return body;
-    const frame = Object.fromEntries(Object.entries(parsed));
-    if (frame["kind"] === "control" && typeof frame["permit_token"] !== "string") frame["permit_token"] = token;
-    if (frame["kind"] === "transport") injectTransportBearer(frame, token);
-    return JSON.stringify(frame);
-  } catch {
-    return body;
-  }
-};
+}
 
 const tlsMaterial = (value: string): string => (value.includes("-----BEGIN") ? value : readFileSync(value, "utf8"));
-
-const bunTlsOptions = (tls: DaemonTlsOptions): Bun.TLSOptions => ({
-  cert: tlsMaterial(tls.cert),
-  key: tlsMaterial(tls.key),
-  ...(tls.ca !== undefined ? { ca: tlsMaterial(tls.ca), requestCert: true, rejectUnauthorized: true } : {}),
-});
 
 export function assertRpcBindPolicyAdapter(addr: string, opts?: RpcHttpOptions): { readonly hostname: string; readonly https: boolean } {
   const https = addr.startsWith("https://");
@@ -181,7 +131,7 @@ export function assertRpcBindPolicyAdapter(addr: string, opts?: RpcHttpOptions):
   if (https && opts?.tls === undefined) {
     throw createCapcliError("E_CONTRACT_VIOLATION", "https rpc bind requires TLS cert/key options", "caller");
   }
-  if (!isLoopbackHostname(hostname) && opts?.tls === undefined && opts?.allowPlaintextNonLoopback !== true) {
+  if (!isLoopbackHost(hostname) && opts?.tls === undefined && opts?.allowPlaintextNonLoopback !== true) {
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
       `refusing plaintext non-loopback rpc bind ${hostname}; configure TLS or explicit allow-plaintext`,
@@ -189,6 +139,21 @@ export function assertRpcBindPolicyAdapter(addr: string, opts?: RpcHttpOptions):
     );
   }
   return { hostname, https };
+}
+
+const rpcTls = (tls: DaemonTlsOptions) => ({
+  cert: tlsMaterial(tls.cert),
+  key: tlsMaterial(tls.key),
+  ...(tls.ca !== undefined ? { ca: tlsMaterial(tls.ca), requestCert: true } : {}),
+});
+
+function mapRpcError(err: unknown, formatLineError: LineErrorFormatter): RawHttpResponse {
+  if (err instanceof CapcliDomainError) {
+    return jsonResp(formatLineError(err.diagnostic.remedy, err.diagnostic.code), DOMAIN_HTTP_STATUS[err.diagnostic.code] ?? 500);
+  }
+  if (err instanceof RangeError) return jsonResp(formatLineError(err.message, "E_EGRESS_OVERFLOW"), 413);
+  if (err instanceof TypeError) return jsonResp(formatLineError("invalid UTF-8 rpc body"), 400);
+  return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 500);
 }
 
 export function startRpcHttpServerAdapter(
@@ -200,48 +165,41 @@ export function startRpcHttpServerAdapter(
   const { https } = assertRpcBindPolicyAdapter(addr, opts);
   const { hostname, port, path } = parseBindAddrCore(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
   const gate = createRpcGate(MAX_CONCURRENT_RPCS);
-  const active = new Set<Promise<void>>();
-  const requireBearer = opts?.tls !== undefined || !isLoopbackHostname(hostname);
-  const server = Bun.serve({
-    hostname,
-    port,
-    ...(opts?.tls !== undefined ? { tls: bunTlsOptions(opts.tls) } : {}),
-    maxRequestBodySize: FROZEN_LIMITS.MAX_RPC_BYTES,
-    idleTimeout: 30,
-    fetch: async (req): Promise<Response> => {
-      const rejected = validateHttpRpcReq(
-        req,
-        { path, bindHostname: hostname, serverPort: () => server.port ?? port, requireBearer },
-        formatLineError,
-      );
+  const requireBearer = opts?.tls !== undefined || !isLoopbackHost(hostname);
+  const server = startRawHttpServer(
+    {
+      hostname,
+      port,
+      maxBodyBytes: FROZEN_LIMITS.MAX_RPC_BYTES,
+      maxConnections: 32,
+      ...(opts?.tls !== undefined ? { tls: rpcTls(opts.tls) } : {}),
+    },
+    async (req, serverPort) => {
+      const rejected = validateHttpRpcReq(req, serverPort, { path, bindHostname: hostname, requireBearer }, formatLineError);
       if (rejected !== null) return rejected;
       const release = gate.tryAcquire();
       if (release === null) return jsonResp(formatLineError("rpc server saturated", "E_IO_RATE_LIMIT", true), 503);
-      const { promise: task, resolve: done } = Promise.withResolvers<void>();
-      active.add(task);
       try {
-        const body = utf8.decode(await readCappedStream(req.body, FROZEN_LIMITS.MAX_RPC_BYTES, "rpc body"));
-        return jsonResp(await onLine(injectBearerToken(body, bearerTokenOf(req))));
+        const body = utf8.decode(req.body);
+        const bound = bindBearerToFrame(body, strictBearerToken(req.headers));
+        if (bound === null) {
+          return jsonResp(
+            formatLineError("Authorization Bearer token does not match frame permit token", DIAGNOSTIC_CODE_PERMIT_INVALID),
+            401,
+          );
+        }
+        return jsonResp(await onLine(bound));
       } catch (err) {
-        if (err instanceof CapcliDomainError)
-          return jsonResp(formatLineError(err.diagnostic.remedy, err.diagnostic.code), DOMAIN_HTTP_STATUS[err.diagnostic.code] ?? 500);
-        if (err instanceof RangeError) return jsonResp(formatLineError(err.message, "E_EGRESS_OVERFLOW"), 413);
-        if (err instanceof TypeError) return jsonResp(formatLineError("invalid UTF-8 rpc body"), 400);
-        return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 500);
+        return mapRpcError(err, formatLineError);
       } finally {
         release();
-        active.delete(task);
-        done();
       }
     },
-  });
+    (status, message) => jsonResp(formatLineError(message, status === 413 ? "E_EGRESS_OVERFLOW" : undefined), status),
+  );
   const hostFmt = hostname.includes(":") ? `[${hostname}]` : hostname;
   return Promise.resolve({
     endpoint: `${opts?.tls !== undefined ? "https" : "http"}://${hostFmt}:${server.port}${path}`,
-    stop: async () => {
-      await server.stop(false);
-      await drainActive(active);
-      await server.stop(true);
-    },
+    stop: () => server.stop(),
   });
 }

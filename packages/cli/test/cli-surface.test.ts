@@ -152,9 +152,10 @@ describe("shell flag parsing and banned flags", () => {
   });
   test("parseMcpHttpAddrCore accepts host:port forms and rejects bad protocols", () => {
     expect(parseMcpHttpAddrCore(":9876")).toEqual({ hostname: "127.0.0.1", port: 9876 });
-    expect(parseMcpHttpAddrCore("localhost:9000/api")).toEqual({ hostname: "localhost", port: 9000, path: "/api" });
+    expect(parseMcpHttpAddrCore("localhost:9000")).toEqual({ hostname: "localhost", port: 9000 });
+    expect(parseMcpHttpAddrCore(":0")).toEqual({ hostname: "127.0.0.1", port: 0 });
+    expect(() => parseMcpHttpAddrCore("localhost:9000/api")).toThrow(/--mcp-addr/);
     expect(() => parseMcpHttpAddrCore("https://x:1")).toThrow(/--mcp-addr/);
-    expect(() => parseMcpHttpAddrCore(":0")).toThrow(/--mcp-addr/);
   });
 });
 
@@ -168,8 +169,8 @@ describe("help text comes from generated surface help", () => {
   });
   test("general help enumerates every CLI verb", () => {
     const help = buildCliHelpTextCore();
-    expect(help).toContain("Usage: capcli <verb>");
-    for (const verb of ["status", "inspect", "emit", "query", "verify", "apply", "permit", "init", "up", "down"])
+    expect(help).toContain("Usage: capcli [--format <compact|json|human>] [--state-dir <path>] <verb> [args] [flags]");
+    for (const verb of ["status", "inspect", "emit", "query", "verify", "apply", "permit", "init", "up", "down", "mcp", "data"])
       expect(help).toContain(verb);
   });
   test("bare help shell no longer fabricates a {help:true} stub", () => {
@@ -226,7 +227,8 @@ describe("shell misuse classification and required args", () => {
   test("format scan and version scan run before shell parse", () => {
     expect(scanOutputFormatCore(["status", "--format", "json"])).toBe("json");
     expect(scanOutputFormatCore(["status", "--format=json"])).toBe("json");
-    expect(scanOutputFormatCore(["status", "--format", "json", "--format=compact"])).toBe("compact");
+    expect(scanOutputFormatCore(["status", "--format", "json", "--format=compact"])).toBe("json");
+    expect(scanOutputFormatCore(["status", "--format", "compact", "--format=json"])).toBe("json");
     expect(scanOutputFormatCore(["status", "--format", "xml"])).toBeUndefined();
     expect(scanOutputFormatCore(["emit", "cell.msg", "--", "--format", "json"])).toBeUndefined();
     expect(wantsVersionCore(["--version"])).toBe(true);

@@ -76,6 +76,6 @@ export const renderInstanceConfig = (env: RuntimeEnv): string =>
     journal_archive_mode: "disabled",
     sim: { mode: env === "prod" ? "prod-only" : "mock" },
     endpoints: {},
-    vault: { backend: "env_or_host_store" },
+    vault: { backend: "aes256gcm" },
     max_workers: FROZEN_LIMITS.DEFAULT_WORKERS,
   });

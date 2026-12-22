@@ -92,13 +92,21 @@ describe("sync-options transport parsing", () => {
     expect(input.sync.since).toBeUndefined();
   });
   test("invalid sync format and non-string headers fail closed", () => {
-    expect(() => decodeTransportInputCore({ sync: { format: "xml" } })).toThrow(/compact\|json\|human/);
-    expect(() => decodeTransportInputCore({ headers: { a: 5 } })).toThrow(/must be string/);
+    expect(() => decodeTransportInputCore({ command: "status", sync: { format: "xml" } })).toThrow(/compact\|json\|human/);
+    expect(() => decodeTransportInputCore({ command: "status", headers: { "x-capcli-scope": 5 } })).toThrow(/must be string/);
+    expect(() => decodeTransportInputCore({ command: "status", headers: { bogus: "x" } })).toThrow(/unknown header/);
     expect(() => decodeTransportInputCore(null)).toThrow();
   });
-  test("defaults are applied for missing fields", () => {
-    const input = decodeTransportInputCore({});
-    expect(input.command).toBe("");
+  test("unknown keys, nulls, and loose sync types reject; absent optional blocks default", () => {
+    expect(() => decodeTransportInputCore({})).toThrow(/command must be a non-empty string/);
+    expect(() => decodeTransportInputCore({ command: "status", bogus: 1 })).toThrow(/unknown transport input key/);
+    expect(() => decodeTransportInputCore({ command: "status", sync: { bogus: 1 } })).toThrow(/unknown sync key/);
+    expect(() => decodeTransportInputCore({ command: "status", sync: { budget: null } })).toThrow(/must not be null/);
+    expect(() => decodeTransportInputCore({ command: "status", sync: { budget: "10" } })).toThrow(/integer 1\.\.500/);
+    expect(() => decodeTransportInputCore({ command: "status", sync: { fields: "a" } })).toThrow(/string\[\]/);
+    expect(() => decodeTransportInputCore({ command: "status", args: null })).toThrow(/must not be null/);
+    const input = decodeTransportInputCore({ command: "status" });
+    expect(input.command).toBe("status");
     expect(input.traceId).toBe("");
     expect(input.headers).toEqual({});
     expect(input.sync.ifState).toBeUndefined();

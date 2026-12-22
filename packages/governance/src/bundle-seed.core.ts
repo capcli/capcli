@@ -15,13 +15,14 @@ import {
   isPlainObject,
 } from "@capcli/protocol";
 import { cmpLex } from "@capcli/protocol";
-import { jcsStr } from "./contracts-dts.core.js";
+import { jcsStr, sortRecord } from "./contracts-dts.core.js";
 
 const NON_RUNTIME_FILE_RE = /(?:^|\/)SKILL\.md$/;
 const NON_RUNTIME_DIR_RE = /(?:^|\/)scenarios\//;
+const INSTANCE_CONFIG_RE = /(?:^|\/)(?:\.capcli-root|instance\.json)$/;
 
 export const isRuntimeArchiveEntry = (entryPath: string): boolean =>
-  !NON_RUNTIME_FILE_RE.test(entryPath) && !NON_RUNTIME_DIR_RE.test(entryPath);
+  !NON_RUNTIME_FILE_RE.test(entryPath) && !NON_RUNTIME_DIR_RE.test(entryPath) && !INSTANCE_CONFIG_RE.test(entryPath);
 
 export const runtimeArchiveEntries = (archive: SourceArchive): readonly SourceArchiveEntry[] =>
   archive.entries.filter((e) => isRuntimeArchiveEntry(e.path));
@@ -40,9 +41,9 @@ export const buildManifestSeedJsonCore = (
       .sort((a, b) => cmpLex(a.path, b.path)),
     limits: systemManifest.limits,
     blobs: systemManifest.blobs,
-    cells: Object.fromEntries(Object.entries(cells).sort(([a], [b]) => cmpLex(a, b))),
+    cells: sortRecord(cells),
     views: registryViewsCore(views),
-    resources: Object.fromEntries(Object.entries(resources).sort(([a], [b]) => cmpLex(a, b))),
+    resources: sortRecord(resources),
   });
 
 const registryViewEntry = (entry: RegistryViewEntry): RegistryViewEntry => {
@@ -60,7 +61,7 @@ const registryViewEntry = (entry: RegistryViewEntry): RegistryViewEntry => {
   return out;
 };
 
-export const registryViewsCore = (views: Readonly<Record<string, RegistryViewEntry>>): Readonly<Record<string, RegistryViewEntry>> =>
+const registryViewsCore = (views: Readonly<Record<string, RegistryViewEntry>>): Readonly<Record<string, RegistryViewEntry>> =>
   Object.fromEntries(
     Object.entries(views)
       .sort(([a], [b]) => cmpLex(a, b))
@@ -80,9 +81,9 @@ export const emitRegistryJsonCore = (
   bundle_sha256: bundleSha,
   limits: systemManifest.limits,
   blobs: systemManifest.blobs,
-  cells: Object.fromEntries(Object.entries(cells).sort(([a], [b]) => cmpLex(a, b))),
+  cells: sortRecord(cells),
   views: registryViewsCore(views),
-  resources: Object.fromEntries(Object.entries(resources).sort(([a], [b]) => cmpLex(a, b))),
+  resources: sortRecord(resources),
 });
 
 import { toRegistryCell } from "./registry-mapper.core.js";

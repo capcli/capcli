@@ -1,11 +1,48 @@
 import { authenticatePermit, authorizeRight, narrowScopeKey, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
-import { type EngineStoreHandle, type JcsObject, assertBundleSha64, createCapcliError, stripBearerPrefix } from "@capcli/protocol";
+import {
+  type EngineStoreHandle,
+  type JcsObject,
+  assertBundleSha64,
+  createCapcliError,
+  stripBearerPrefix,
+  suggestionSuffix,
+} from "@capcli/protocol";
 import { uploadWorkspaceBlob } from "./archive.wire.js";
 import { decodeBase64 } from "./fs.adapter.js";
 import { scheduleAfterReplyAdapter } from "./runtime.adapter.js";
 import { renderSkillMdCore } from "./skill.core.js";
 import type { SurfaceContext } from "./surface.types.js";
+
+const CONTROL_PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
+  blob_put: ["b64", "scope_key", "mime"],
+  worktree_sync: ["bundle_sha"],
+  down: ["mirror"],
+};
+
+function assertControlPayload(verb: string, payload: JcsObject): void {
+  const allowed = CONTROL_PAYLOAD_KEYS[verb];
+  if (allowed === undefined)
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `unsupported control verb ${JSON.stringify(verb)}; valid verbs: blob_put|worktree_sync|down`,
+      "caller",
+    );
+  for (const [key, value] of Object.entries(payload)) {
+    if (!allowed.includes(key))
+      throw createCapcliError(
+        "E_CONTRACT_VIOLATION",
+        `unknown ${verb} payload key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`,
+        "caller",
+      );
+    if (value === null && !(verb === "down" && key === "mirror"))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `${verb} payload ${key} must not be null; omit it instead`, "caller");
+    if (value !== null && (typeof value !== "string" || value.length === 0))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `${verb} payload ${key} must be a non-empty string`, "caller");
+  }
+  if (verb === "blob_put" && typeof payload["b64"] !== "string")
+    throw createCapcliError("E_CONTRACT_VIOLATION", "blob_put requires non-empty b64", "caller");
+}
 
 function handleDaemonBlobPut(store: EngineStoreHandle, permitScope: string, payload: JcsObject): JcsObject {
   const b64 = typeof payload["b64"] === "string" ? payload["b64"] : "";
@@ -46,6 +83,7 @@ export async function handleDaemonControlVerb(
   stopFn: (() => Promise<void>) | undefined,
 ): Promise<{ readonly state_modified: boolean; readonly data: JcsObject }> {
   const auth = authenticatePermit(activeStore, { bearerToken: stripBearerPrefix(token), hostUid: ctx.hostUid });
+  assertControlPayload(verb, payload);
   const handlers: Readonly<Record<string, () => { readonly state_modified: boolean; readonly data: JcsObject }>> = {
     blob_put: () => {
       if (!authorizeRight(auth.rights, "blob:put") && !auth.rights.some((r) => r === "*")) {

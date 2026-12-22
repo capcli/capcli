@@ -38,14 +38,22 @@ export function encodeTransportArchive(archive: SourceArchive): JcsObject {
   };
 }
 
-export function decodeTransportArchive(rawArchive: JcsValue | undefined): SourceArchive | undefined {
-  if (rawArchive === undefined) return undefined;
-  if (!isJcsObject(rawArchive) || !Array.isArray(rawArchive["entries"])) {
+function assertArchiveShape(rawArchive: JcsValue): asserts rawArchive is JcsObject & { readonly entries: readonly JcsValue[] } {
+  if (!isJcsObject(rawArchive) || !Array.isArray(rawArchive["entries"]))
     throw createCapcliError("E_CONTRACT_VIOLATION", "invalid transport archive", "caller");
-  }
+  for (const key of Object.keys(rawArchive))
+    if (key !== "sliceCell" && key !== "entries")
+      throw createCapcliError("E_CONTRACT_VIOLATION", `unknown archive key ${JSON.stringify(key)}`, "caller");
   const rawSlice = rawArchive["sliceCell"];
   if (rawSlice !== undefined && rawSlice !== null && typeof rawSlice !== "string")
     throw createCapcliError("E_CONTRACT_VIOLATION", "invalid transport archive sliceCell", "caller");
+}
+
+export function decodeTransportArchive(rawArchive: JcsValue | undefined): SourceArchive | undefined {
+  if (rawArchive === undefined) return undefined;
+  if (rawArchive === null) throw createCapcliError("E_CONTRACT_VIOLATION", "archive must not be null; omit it instead", "caller");
+  assertArchiveShape(rawArchive);
+  const rawSlice = rawArchive["sliceCell"];
   if (rawArchive["entries"].length > ARCHIVE_LIMITS.MAX_FILES) {
     throw createCapcliError(
       "E_EGRESS_OVERFLOW",
@@ -57,9 +65,12 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
   }
   let totalB64 = 0;
   const entries = rawArchive["entries"].map((e) => {
-    if (!isJcsObject(e) || typeof e["path"] !== "string" || typeof e["b64"] !== "string") {
+    if (!isJcsObject(e) || typeof e["path"] !== "string" || e["path"].length === 0 || typeof e["b64"] !== "string") {
       throw createCapcliError("E_CONTRACT_VIOLATION", "corrupt transport archive entry", "caller");
     }
+    for (const key of Object.keys(e))
+      if (key !== "path" && key !== "b64")
+        throw createCapcliError("E_CONTRACT_VIOLATION", `unknown archive entry key ${JSON.stringify(key)}`, "caller");
     totalB64 += e["b64"].length;
     if (totalB64 > FROZEN_LIMITS.MAX_RPC_BYTES)
       throw createCapcliError("E_EGRESS_OVERFLOW", "archive exceeds RPC ceiling", "caller", totalB64, FROZEN_LIMITS.MAX_RPC_BYTES);

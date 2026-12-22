@@ -1,4 +1,12 @@
-import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/engine";
+import {
+  assertRuntimeEnvConfig,
+  assertWorkspaceSystemManifest,
+  authorizeRight,
+  parseRegistryJson,
+  readActiveBundle,
+  readActiveRegistryJson,
+  syncInstanceConfigForStore,
+} from "@capcli/engine";
 import { materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
 import {
   BANNED_FLAGS,
@@ -19,6 +27,7 @@ import {
 } from "@capcli/protocol";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
 import { collectWorktreeArchive } from "./archive.wire.js";
+import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { encodeBase64Bytes, readOptionalTextFileAdapter, writeBundleFilesAdapter } from "./fs.adapter.js";
@@ -151,6 +160,9 @@ export async function runVerifyVerb(
   opts: VerbCommandOptions,
   remoteArchive?: SourceArchive,
 ): Promise<VerbResult> {
+  assertRuntimeEnvConfig();
+  syncInstanceConfigForStore(store);
+  if (remoteArchive === undefined) assertWorkspaceSystemManifest(ctx.workspaceDir);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (!authorizeRight(auth.rights, "verify")) {
     throw createCapcliError("E_PERMISSION_DENIED", "missing right verify");
@@ -171,6 +183,21 @@ export async function runVerifyVerb(
   return buildVerifyVerbResult(report, clientFiles);
 }
 
+function assertKnownVerifySlice(store: EngineStoreHandle, archive: SourceArchive, sliceCell: string | undefined): void {
+  if (sliceCell === undefined || sliceCell.length === 0) return;
+  const known = new Set<string>(Object.keys(readActiveRegistryJson(store)?.cells ?? {}));
+  for (const entry of archive.entries) {
+    const match = /^cells\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(entry.path);
+    if (match?.[1] !== undefined) known.add(match[1]);
+  }
+  if (!known.has(sliceCell))
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `unknown --slice cell ${JSON.stringify(sliceCell)}; known cells: ${[...known].sort().join(", ") || "(none)"}`,
+      "caller",
+    );
+}
+
 async function executeVerifyArchive(
   store: EngineStoreHandle,
   ctx: SurfaceContext,
@@ -179,7 +206,9 @@ async function executeVerifyArchive(
 ): Promise<VerifyReport> {
   const release = acquireVerifySlot(store);
   try {
+    assertSurfaceAssetsIntegrityAdapter();
     const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
+    assertKnownVerifySlice(store, archive, opts.sliceCell);
     return await verifySystemArchive(store, archive, {
       fast: opts.fast,
       contractsOnly: opts.contractsOnly,

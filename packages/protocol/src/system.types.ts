@@ -24,7 +24,7 @@ export type ChangeClass = "additive_test" | "additive_surface" | "tightening" | 
 
 export type IsolationLevel = "host-confined" | "cooperative";
 
-export type VaultBackend = "env_or_host_store" | "aes256gcm";
+export type VaultBackend = "plaintext" | "env_or_host_store" | "aes256gcm";
 
 export type WorkerSandboxMode = "required" | "cooperative";
 
@@ -51,6 +51,9 @@ export interface WaitOutcome {
   readonly status: WaitStatus;
   readonly failures: readonly WaitFailure[];
   readonly next_deliver_at?: number | undefined;
+  readonly reason?: string | undefined;
+  readonly retry_after_ms?: number | undefined;
+  readonly lease_expires_at?: number | undefined;
 }
 
 export interface SystemLimits {

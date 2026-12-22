@@ -7,89 +7,14 @@ import {
   rejectFlagsForContextCore,
   requireArgCore,
   specAppliesToVerbCore,
-  suggestionSuffixCore,
-  usageErrorCore,
   validateUpTlsCore,
 } from "./commands.core.js";
-import { CLI_FLAG_SPECS, DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS } from "./commands.types.js";
+import { CLI_FLAG_SPECS } from "./commands.types.js";
 import { createCapcliErrorCore } from "./errors.core.js";
 import { validateInitCore } from "./init-args.core.js";
 import type { CapcliVerb } from "./protocol.types.js";
+import { validateDataCore, validatePermitCore } from "./verb-subcommands.core.js";
 import type { JcsObject } from "./wire.types.js";
-
-type ContextRule = readonly [readonly string[], readonly string[]];
-
-interface SubcommandConfig {
-  readonly subs: readonly string[];
-  readonly noArg: readonly string[];
-  readonly optionalArg: readonly string[];
-  readonly context: readonly ContextRule[];
-}
-
-const SUBCOMMANDS: Readonly<Record<"permit" | "data", SubcommandConfig>> = {
-  permit: {
-    subs: PERMIT_SUBCOMMANDS,
-    noArg: ["list", "grant"],
-    optionalArg: ["secret-reload"],
-    context: [
-      [["grant"], ["principal", "taint", "rights", "turn_budget", "webhook"]],
-      [["approve"], ["note", "wait"]],
-      [["grant", "revoke"], ["dry_run"]],
-      [["revoke"], ["confirm"]],
-    ],
-  },
-  data: {
-    subs: DATA_SUBCOMMANDS,
-    noArg: [],
-    optionalArg: ["backup"],
-    context: [
-      [["blob-put"], ["mime"]],
-      [["repair"], ["drop_poison"]],
-      [["reconcile-io"], ["resolution", "payload"]],
-      [["backup", "restore", "blob-put", "blob-get"], ["dry_run"]],
-      [["restore", "repair", "reconcile-io"], ["confirm"]],
-    ],
-  },
-};
-
-function validateSubcommand(verb: "permit" | "data", positional: readonly string[], wire: JcsObject, lenient: boolean): string | undefined {
-  const config = SUBCOMMANDS[verb];
-  const usage = `capcli ${verb} <subcommand> [arg]`;
-  const sub = positional[0];
-  if (sub === undefined) {
-    if (lenient) return undefined;
-    throw usageErrorCore("missing <subcommand>", usage);
-  }
-  if (!config.subs.some((known) => known === sub))
-    throw contractErrorCore(
-      `unknown ${verb} subcommand ${JSON.stringify(sub)}${suggestionSuffixCore(sub, config.subs)}; valid subcommands: ${config.subs.join(", ")}`,
-      usage,
-    );
-  assertNoExtraPositionalCore(verb, positional, 2, usage);
-  if (config.noArg.includes(sub) && positional[1] !== undefined)
-    throw contractErrorCore(`unexpected positional argument ${JSON.stringify(positional[1])} for ${verb} ${sub}`, usage);
-  if (!config.noArg.includes(sub) && !config.optionalArg.includes(sub))
-    requireArgCore(`${verb} ${sub}`, positional[1], "<arg>", `capcli ${verb} ${sub} <arg>`, lenient);
-  for (const [allowed, keys] of config.context) {
-    if (!allowed.includes(sub)) rejectFlagsForContextCore(`${verb} ${sub}`, wire, keys, usage);
-  }
-  return sub;
-}
-
-function validatePermit(positional: readonly string[], wire: JcsObject, lenient: boolean): void {
-  const sub = validateSubcommand("permit", positional, wire, lenient);
-  if (sub === "grant" && !hasWireKeyCore(wire, "rights") && !lenient)
-    throw usageErrorCore(
-      "missing --rights for permit grant (defaults: --principal agent, --taint grantor taint, --scope-key grantor scope, --turn-budget 100)",
-      "capcli permit grant --rights <a,b>",
-    );
-}
-
-function validateData(positional: readonly string[], wire: JcsObject, lenient: boolean): void {
-  const sub = validateSubcommand("data", positional, wire, lenient);
-  if (sub === "blob-get" && !hasWireKeyCore(wire, "out") && !hasWireKeyCore(wire, "dry_run") && !lenient)
-    throw usageErrorCore("missing --out <file> for data blob-get", "capcli data blob-get <sha256> --out <file>");
-}
 
 const SYNC_KEYS: readonly string[] = ["since", "have", "repair", "fields", "budget", "after"];
 
@@ -169,6 +94,8 @@ function assertEmitPositionalCore(positional: readonly string[], wire: JcsObject
     throw contractErrorCore(`unexpected positional argument ${JSON.stringify(positional[1])} for emit`, usage);
 }
 
+const looksLikeEmitPayload = (value: string): boolean => value.startsWith("{") || value.startsWith("@") || value === "-";
+
 function validateEmit(positional: readonly string[], wire: JcsObject, lenient: boolean): void {
   const combos: readonly (readonly [boolean, string, string])[] = [
     [
@@ -180,6 +107,11 @@ function validateEmit(positional: readonly string[], wire: JcsObject, lenient: b
       hasWireKeyCore(wire, "replay_dlq") && ["fixture", "state", "wait"].some((key) => hasWireKeyCore(wire, key)),
       "--replay-dlq cannot combine with --fixture/--state/--wait",
       "capcli emit --replay-dlq <signal_id>",
+    ],
+    [
+      hasWireKeyCore(wire, "fixture") && (positional.length > 1 || (positional[0] !== undefined && looksLikeEmitPayload(positional[0]))),
+      "cannot supply both explicit payload and --fixture; payload comes from the fixture",
+      "capcli emit <target> --fixture <name>",
     ],
     [
       hasWireKeyCore(wire, "state") && !hasWireKeyCore(wire, "dry_run"),
@@ -196,6 +128,18 @@ function validateEmit(positional: readonly string[], wire: JcsObject, lenient: b
     throw createCapcliErrorCore("E_NEEDS_INPUT", `missing <target>; usage: ${usage}`, "caller", undefined, undefined, usage);
 }
 
+function assertHelpOnlyCore(verb: CapcliVerb, positional: readonly string[], wire: JcsObject): void {
+  if (wire["help"] !== true) return;
+  const extra = Object.keys(wire).filter((key) => key !== "help" && key !== "format" && hasWireKeyCore(wire, key));
+  if (positional.length > 0 || extra.length > 0) {
+    const offender = extra[0] !== undefined ? flagNameForWireKeyCore(extra[0]) : JSON.stringify(positional[0]);
+    throw contractErrorCore(
+      `--help must be the only action flag besides --format for ${verb}; remove ${offender}`,
+      `capcli ${verb} --help`,
+    );
+  }
+}
+
 function assertUniversalApplicability(verb: CapcliVerb, wire: JcsObject): void {
   for (const spec of CLI_FLAG_SPECS) {
     if (spec.verbs !== "universal" || !hasWireKeyCore(wire, spec.wireKey)) continue;
@@ -210,12 +154,14 @@ export function validateVerbArgsCore(
   opts?: { readonly allowMissingRequired?: boolean | undefined },
 ): void {
   const lenient = opts?.allowMissingRequired === true;
+  assertHelpOnlyCore(verb, positional, wire);
+  if (wire["help"] === true) return;
   if (hasWireKeyCore(wire, "dry_run") && hasWireKeyCore(wire, "confirm"))
     throw contractErrorCore("cannot supply both --dry-run and --confirm", `capcli ${verb} --help`);
   assertUniversalApplicability(verb, wire);
   const validators: Readonly<Record<string, () => void>> = {
-    permit: () => validatePermit(positional, wire, lenient),
-    data: () => validateData(positional, wire, lenient),
+    permit: () => validatePermitCore(positional, wire, lenient),
+    data: () => validateDataCore(positional, wire, lenient),
     init: () => validateInitCore(positional, wire, lenient),
     inspect: () => validateInspect(positional, wire, lenient),
     apply: () => validateApply(positional, wire),

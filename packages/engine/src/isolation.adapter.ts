@@ -2,8 +2,7 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type IsolationLevel, createCapcliError, extractErrCode } from "@capcli/protocol";
-
-export type WorkerSandboxModeAdapter = "required" | "cooperative";
+import type { WorkerSandboxModeAdapter } from "./driver.types.js";
 
 export interface WorkerSpawnPlan {
   readonly cmd: readonly string[];
@@ -30,21 +29,6 @@ export function detectIsolationLevelAdapter(dbPath: string): IsolationLevel {
 
 const sandboxUnavailable = (reason: string): Error =>
   createCapcliError("E_WORKER_CRASH", `E_SANDBOX_UNAVAILABLE: worker sandbox required but unavailable (${reason})`, "engine");
-
-export function resolveWorkerSandboxModeAdapter(
-  configured: WorkerSandboxModeAdapter | undefined,
-  env: "dev" | "sim" | "prod" | undefined,
-): WorkerSandboxModeAdapter {
-  const envOverride = process.env["CAPCLI_ENV"];
-  const runtimeEnv = env ?? (envOverride === "prod" || envOverride === "sim" ? envOverride : "dev");
-  const base = configured ?? (runtimeEnv === "prod" ? "required" : "cooperative");
-  const override = process.env["CAPCLI_WORKER_SANDBOX"];
-  if (override === "required") return "required";
-  if (override !== undefined && override.length > 0 && override !== "cooperative") {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid CAPCLI_WORKER_SANDBOX ${JSON.stringify(override)}`, "caller");
-  }
-  return base;
-}
 
 const makeTempCwd = (): string => {
   const cwd = mkdtempSync(join(tmpdir(), "capcli-worker-"));

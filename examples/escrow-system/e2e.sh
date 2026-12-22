@@ -338,22 +338,28 @@ step dlq_replay
 "$BIN" emit --replay-dlq "$DLQ_SIG" --confirm >/dev/null
 export CAPCLI_PERMIT="$AGT_TOKEN"
 step webhook_ingress
-test "$(webhook_post /webhooks/stripe whsec_xxx 0)" = "202"
-test "$(webhook_post /webhooks/stripe whsec_wrong 0)" = "401"
-test "$(webhook_post /webhooks/stripe whsec_xxx -3600)" = "401"
-test "$(webhook_post /webhook/stripe whsec_xxx 0)" = "404"
+expect_webhook_status() {
+  if [ "$1" != "$2" ]; then
+    printf '%s\n' "webhook_ingress $3: want status $2 got $1" >&2
+    return 1
+  fi
+}
+expect_webhook_status "$(webhook_post /webhooks/stripe whsec_xxx 0)" 202 valid
+expect_webhook_status "$(webhook_post /webhooks/stripe whsec_wrong 0)" 401 wrong_secret
+expect_webhook_status "$(webhook_post /webhooks/stripe whsec_xxx -3600)" 401 stale_hour
+expect_webhook_status "$(webhook_post /webhook/stripe whsec_xxx 0)" 404 wrong_path
 WH_FIRST=$(webhook_post_full 0 application/json evt_e2e_dedup)
 WH_SECOND=$(webhook_post_full 0 application/json evt_e2e_dedup)
-test "$(printf '%s' "$WH_FIRST" | cut -d' ' -f1)" = "202"
-test "$(printf '%s' "$WH_SECOND" | cut -d' ' -f1)" = "202"
+expect_webhook_status "$(printf '%s' "$WH_FIRST" | cut -d' ' -f1)" 202 dedup_first
+expect_webhook_status "$(printf '%s' "$WH_SECOND" | cut -d' ' -f1)" 202 dedup_second
 test "$(jget "$(printf '%s' "$WH_FIRST" | cut -d' ' -f2-)" signal_id)" = "$(jget "$(printf '%s' "$WH_SECOND" | cut -d' ' -f2-)" signal_id)"
 assert_field "$(printf '%s' "$WH_FIRST" | cut -d' ' -f2-)" deduplicated false
 assert_field "$(printf '%s' "$WH_SECOND" | cut -d' ' -f2-)" deduplicated true
-test "$(webhook_post_full 0 text/plain evt_e2e_ctype | cut -d' ' -f1)" = "415"
-test "$(webhook_post_full -299 application/json evt_e2e_ts_past | cut -d' ' -f1)" = "202"
-test "$(webhook_post_full 299 application/json evt_e2e_ts_future | cut -d' ' -f1)" = "202"
-test "$(webhook_post_full -301 application/json evt_e2e_ts_stale | cut -d' ' -f1)" = "401"
-test "$(webhook_post_full 301 application/json evt_e2e_ts_ahead | cut -d' ' -f1)" = "401"
+expect_webhook_status "$(webhook_post_full 0 text/plain evt_e2e_ctype | cut -d' ' -f1)" 415 content_type
+expect_webhook_status "$(webhook_post_full -298 application/json evt_e2e_ts_past | cut -d' ' -f1)" 202 ts_past_inside_tolerance
+expect_webhook_status "$(webhook_post_full 299 application/json evt_e2e_ts_future | cut -d' ' -f1)" 202 ts_future_inside_tolerance
+expect_webhook_status "$(webhook_post_full -301 application/json evt_e2e_ts_stale | cut -d' ' -f1)" 401 ts_past_outside_tolerance
+expect_webhook_status "$(webhook_post_full 302 application/json evt_e2e_ts_ahead | cut -d' ' -f1)" 401 ts_future_outside_tolerance
 step approval_gate_poll
 GATE_DEADLINE=$(($(date +%s) + 30))
 GATE_ID=""
@@ -451,7 +457,7 @@ done
 test "$SYNC_OK" -eq 1
 expect_rc 4 E_HIDDEN_TARGET "$BIN" emit escrow_order:ord_999.checkout_submitted '{"order_id":"ord_999","buyer_account_id":"acct_9","buyer_email":"nine@acme.io","buyer_tax_ref":"TX-909","gross_cents":5000,"merchants":[{"merchant_id":"m_1","bps":10000}],"invoice_pdf_blob":null}' --if-state "$SYNC_TOKEN" --format json
 expect_rc 4 E_SCOPE_DENIED "$BIN" query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_other --format json
-printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"view":"buyer_risk_profile","params":{"account_id":"*"},"_sync":{"since":"%s","fields":["blocked","tier"],"budget":60}}}}\n' "$SYNC_TOKEN" >"$WORK/.mcp.in"
+printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"view":"buyer_risk_profile","params":"{\"account_id\":\"*\"}","_sync":{"since":"%s","fields":["blocked","tier"],"budget":60}}}}\n' "$SYNC_TOKEN" >"$WORK/.mcp.in"
 "$BIN" mcp <"$WORK/.mcp.in" >"$TMP_OUT"
 bun -e 'const line=require("node:fs").readFileSync(process.argv[1],"utf8").trim().split("\n").pop(); const r=JSON.parse(line); if(r.error||String(r.result?._meta?.outcome??"").toLowerCase()!=="ok") process.exit(1);' "$TMP_OUT"
 step thrash_cooldown

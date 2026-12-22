@@ -1,4 +1,14 @@
-import { readActiveBundle, reclaimExpiredLeases, runDispatchTick, runIoOutboxTick, startWebhookServer } from "@capcli/engine";
+import {
+  assertRuntimeEnvConfig,
+  assertWorkspaceSystemManifest,
+  readActiveBundle,
+  reclaimDeadEpochLeases,
+  reclaimExpiredLeases,
+  runDispatchTick,
+  runIoOutboxTick,
+  startWebhookServer,
+  touchHeartbeat,
+} from "@capcli/engine";
 import { verifyHydratedBundleDir } from "@capcli/governance";
 import {
   type EngineStoreHandle,
@@ -13,8 +23,16 @@ import {
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore } from "./args.core.js";
+import { removeDaemonDiscoveryAdapter, writeDaemonDiscoveryAdapter } from "./daemon-discovery.adapter.js";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
-import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntime, syncMirrorOnCommit } from "./daemon-runtime.wire.js";
+import {
+  bootDaemonStore,
+  createDaemonHandle,
+  createMirrorLock,
+  loadDaemonRuntime,
+  prepareDaemonBoot,
+  syncMirrorOnCommit,
+} from "./daemon-runtime.wire.js";
 import {
   assertDaemonHttpBindPolicy,
   createDaemonRpcLineHandler,
@@ -82,7 +100,9 @@ async function runFirstDaemonTicks(
   resources: Readonly<Record<string, ReturnType<typeof loadDaemonRuntime>["resources"][string]>>,
   activeMirror: () => { readonly config: { readonly uri: string }; readonly lease: MirrorLease } | undefined,
   mirrorState: MirrorState,
+  prevHeartbeatTs: number,
 ): Promise<void> {
+  reclaimDeadEpochLeases(activeStore, prevHeartbeatTs);
   reclaimExpiredLeases(activeStore);
   const firstDisp = await runDispatchTick(
     activeStore,
@@ -97,12 +117,14 @@ async function runFirstDaemonTicks(
 }
 
 function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
+  assertRuntimeEnvConfig();
+  assertWorkspaceSystemManifest(opts.workspaceDir);
   const webhook = normalizeBindAddrCore("--webhook-addr", opts.webhookAddr);
   const webhookHost = parseBindAddrCore(webhook, { allowZeroPort: true }).hostname;
   if (!isLoopbackHost(webhookHost) && opts.tls === undefined && opts.allowPlaintextNonLoopback !== true) {
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
-      `refusing plaintext non-loopback webhook bind ${webhookHost}; configure TLS or explicit allow-plaintext`,
+      `refusing plaintext non-loopback webhook bind ${webhookHost}; configure TLS or explicit allow-plaintext; CAPCLI_METRICS_TOKEN authenticates /metrics only and does not authorize a non-loopback webhook bind`,
       "caller",
     );
   }
@@ -133,8 +155,7 @@ export async function runUpDaemon(
   onControl?: ControlHandler,
 ): Promise<DaemonHandle> {
   const bundlesDir = `${opts.stateDir}/public/bundles`;
-  const mirrorUri = validateDaemonBootAddrs(opts);
-  const effectiveOpts: DaemonStartOptions = { ...opts, mirrorUri };
+  const { prevHeartbeatTs, mirrorUri, effectiveOpts } = prepareDaemonBoot(store, opts, validateDaemonBootAddrs(opts));
   const { activeStore, mirrorLease } = await bootDaemonStore(store, effectiveOpts);
   const mirrorState: MirrorState = { lease: mirrorLease, failure: undefined };
   const withMirrorLock = createMirrorLock();
@@ -163,6 +184,8 @@ export async function runUpDaemon(
           })
         : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
     webhookRef.current = await startHooks(webhooks);
+    writeDaemonDiscoveryAdapter(opts.stateDir, rpc.endpoint);
+    touchHeartbeat(activeStore, nowMsCliAdapter());
     const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
       const prev = webhookRef.current;
       const addr = prev?.addr ?? opts.webhookAddr;
@@ -179,7 +202,7 @@ export async function runUpDaemon(
       }
     };
     if (opts.recovery !== true) {
-      await runFirstDaemonTicks(activeStore, bundlesDir, activeBundleSha, resources, activeMirror, mirrorState);
+      await runFirstDaemonTicks(activeStore, bundlesDir, activeBundleSha, resources, activeMirror, mirrorState, prevHeartbeatTs);
     }
     loop = startDaemonLoop(
       activeStore,
@@ -209,7 +232,10 @@ export async function runUpDaemon(
     activeStore,
     rpc.endpoint,
     webhookRef.current.addr,
-    () => rpc.stop(),
+    async () => {
+      removeDaemonDiscoveryAdapter(opts.stateDir);
+      await rpc.stop();
+    },
     () => loop?.stop(),
     () => loop?.waitActive() ?? Promise.resolve(),
     webhookRef,

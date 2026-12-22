@@ -99,50 +99,110 @@ function scanGlobalTokens(argv: readonly string[]): GlobalScan {
   return { help, version, format, rest };
 }
 
+const validVerbs = (): readonly string[] => CLI_COMMAND_SPECS.map((cmd) => cmd.verb);
+
+const unknownVerbError = (verbToken: string, usage: string): Error =>
+  contractError(
+    `unknown verb ${JSON.stringify(verbToken)}${suggestionSuffix(verbToken, validVerbs())}; valid verbs: ${validVerbs().join(", ")}`,
+    usage,
+  );
+
+const shortFlagHint = (name: string): string => {
+  if (name === "-v") return "; did you mean -V (--version)?";
+  if (name === "-H") return "; did you mean -h (--help)?";
+  return "";
+};
+
+const unknownGlobalFlagError = (token: string): Error => {
+  const name = token.includes("=") ? token.slice(0, token.indexOf("=")) : token;
+  return contractError(
+    `unknown flag ${name}${shortFlagHint(name) || suggestionSuffix(name, ["--help", "--version", "--format", "--state-dir"])}`,
+    "capcli --help",
+  );
+};
+
 function parseHelpVerb(argv: readonly string[]): MetaAction {
   const scan = scanGlobalTokens(argv.slice(1));
   if (scan.version) throw contractError("--version cannot combine with help", "capcli --version");
+  const extraFlag = scan.rest.find((token) => token.startsWith("-"));
+  if (extraFlag !== undefined)
+    throw contractError(
+      `--help must be the only action flag besides --format; remove ${extraFlag}`,
+      "capcli help [<verb>] [--format <compact|json|human>]",
+    );
   if (scan.rest.length > 1)
     throw contractError(`unexpected positional argument ${JSON.stringify(scan.rest[1])} for help`, "capcli help [<verb>]");
   const verbToken = scan.rest[0];
   if (verbToken === undefined) return { kind: "help", format: scan.format };
   const spec = resolveCommandSpec(verbToken);
-  if (spec === undefined) {
-    const valid = CLI_COMMAND_SPECS.map((cmd) => cmd.verb);
-    throw contractError(
-      `unknown verb ${JSON.stringify(verbToken)}${suggestionSuffix(verbToken, valid)}; valid verbs: ${valid.join(", ")}`,
-      "capcli help [<verb>]",
-    );
-  }
+  if (spec === undefined) throw unknownVerbError(verbToken, "capcli help [<verb>]");
   return { kind: "help", verb: spec.verb, format: scan.format };
+}
+
+function parseVerbFirstMeta(argv: readonly string[]): MetaAction | undefined {
+  if (resolveCommandSpec(argv[0]) === undefined) return undefined;
+  const end = argv.indexOf("--");
+  const scanned = end === -1 ? argv : argv.slice(0, end);
+  if (scanned.some((token) => token === "--version" || token === "-V"))
+    throw contractError("--version takes no verb; usage: capcli --version [--format <compact|json|human>]", "capcli --version");
+  return { kind: "run", argv };
+}
+
+function parseHelpScan(argv: readonly string[], scan: GlobalScan): MetaAction {
+  const firstRest = scan.rest[0] ?? "";
+  if (!firstRest.startsWith("-") && resolveCommandSpec(firstRest) === undefined) return { kind: "run", argv };
+  if (!firstRest.startsWith("-") && scan.rest.length === 1)
+    return { kind: "help", verb: resolveCommandSpec(firstRest)?.verb, format: scan.format };
+  throw contractError(
+    `--help must be the only action flag besides --format; remove ${firstRest}`,
+    "capcli --help [--format <compact|json|human>]",
+  );
+}
+
+function parseRestMeta(scan: GlobalScan): MetaAction {
+  const first = scan.rest[0];
+  if (first === undefined || first.length === 0)
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      "missing <verb>; usage: capcli <verb> [args] [flags]",
+      "caller",
+      undefined,
+      undefined,
+      "capcli --help",
+    );
+  if (!first.startsWith("-")) throw unknownVerbError(first, "capcli --help");
+  const laterVerb = scan.rest.find((token) => resolveCommandSpec(token) !== undefined);
+  const flagName = first.includes("=") ? first.slice(0, first.indexOf("=")) : first;
+  const knownFlag = CLI_FLAG_SPECS.some((spec) => spec.cliFlag === flagName);
+  if (laterVerb !== undefined && knownFlag)
+    throw contractError(
+      `flag ${first} must come after the verb; only --format and --state-dir may precede it; usage: capcli ${laterVerb} ${first}`,
+      `capcli ${laterVerb} --help`,
+    );
+  throw unknownGlobalFlagError(first);
+}
+
+function parseScannedMeta(argv: readonly string[], scan: GlobalScan): MetaAction {
+  if (scan.help === true && scan.version) throw contractError("cannot supply both --help and --version", "capcli --help");
+  if (scan.version && scan.rest.length > 0)
+    throw contractError(
+      `--version takes no verb or other flags besides --format; remove ${scan.rest[0]}`,
+      "capcli --version [--format <compact|json|human>]",
+    );
+  if (scan.help === true && scan.rest.length > 0) return parseHelpScan(argv, scan);
+  if (scan.help === true) return { kind: "help", format: scan.format };
+  if (scan.version) return { kind: "version", format: scan.format };
+  return parseRestMeta(scan);
 }
 
 export function parseMetaAction(argv: readonly string[]): MetaAction {
   if (argv.length === 0) return { kind: "help" };
   if (argv[0] === "help") return parseHelpVerb(argv);
-  const verbSpec = resolveCommandSpec(argv[0]);
-  if (verbSpec !== undefined) {
-    const end = argv.indexOf("--");
-    const scanned = end === -1 ? argv : argv.slice(0, end);
-    if (scanned.some((token) => token === "--version" || token === "-V"))
-      throw contractError("--version takes no verb; usage: capcli --version [--format json]", "capcli --version");
-    return { kind: "run", argv };
-  }
+  const verbFirst = parseVerbFirstMeta(argv);
+  if (verbFirst !== undefined) return verbFirst;
   const normalized = normalizeGlobalPrefix(argv);
   if (normalized !== undefined) return { kind: "run", argv: normalized };
-  const scan = scanGlobalTokens(argv);
-  if (scan.rest.length > 0) return { kind: "run", argv };
-  if (scan.help === true && scan.version) throw contractError("cannot supply both --help and --version", "capcli --help");
-  if (scan.help === true) return { kind: "help", format: scan.format };
-  if (scan.version) return { kind: "version", format: scan.format };
-  throw createCapcliError(
-    "E_NEEDS_INPUT",
-    "missing <verb>; usage: capcli <verb> [args] [flags]",
-    "caller",
-    undefined,
-    undefined,
-    "capcli --help",
-  );
+  return parseScannedMeta(argv, scanGlobalTokens(argv));
 }
 
 function globalPrefixStep(argv: readonly string[], idx: number): number {

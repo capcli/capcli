@@ -36,6 +36,17 @@ const viewDef = (
 
 const param = (name: string, type: RegistryViewParam["type"], optional: boolean): RegistryViewParam => ({ name, type, optional });
 
+const signalCols = (withStatus: boolean): readonly RegistryViewColumn[] => [
+  col("id", "string", "key"),
+  col("target", "string", "semantic"),
+  col("scope_key", "string", "identity"),
+  col("corr_id", "string", "identity"),
+  col("priority", "string", "semantic"),
+  ...(withStatus ? [col("status", "string", "semantic")] : []),
+  col("attempts", "int", "semantic"),
+  col("deliver_at", "int", "volatile"),
+];
+
 const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> = {
   subsequences: viewDef(
     "seq_sig",
@@ -43,35 +54,8 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
     ["seq_sig", "runs"],
     [col("seq_sig", "string", "key"), col("runs", "int", "semantic"), col("last_ts", "int", "volatile")],
   ),
-  inbox: viewDef(
-    "id",
-    [],
-    ["target", "status"],
-    [
-      col("id", "string", "key"),
-      col("target", "string", "semantic"),
-      col("scope_key", "string", "identity"),
-      col("corr_id", "string", "identity"),
-      col("priority", "string", "semantic"),
-      col("status", "string", "semantic"),
-      col("attempts", "int", "semantic"),
-      col("deliver_at", "int", "volatile"),
-    ],
-  ),
-  dlq: viewDef(
-    "id",
-    [],
-    ["target", "attempts"],
-    [
-      col("id", "string", "key"),
-      col("target", "string", "semantic"),
-      col("scope_key", "string", "identity"),
-      col("corr_id", "string", "identity"),
-      col("priority", "string", "semantic"),
-      col("attempts", "int", "semantic"),
-      col("deliver_at", "int", "volatile"),
-    ],
-  ),
+  inbox: viewDef("id", [], ["target", "status"], signalCols(true)),
+  dlq: viewDef("id", [], ["target", "attempts"], signalCols(false)),
   quarantined: viewDef(
     "cell_key",
     [],

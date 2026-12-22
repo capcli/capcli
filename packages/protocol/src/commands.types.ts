@@ -52,7 +52,6 @@ export const DYFFR_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f("--format", "format", "string", "universal", "output format", {
     enumValues: OUTPUT_FORMATS,
     globalValue: true,
-    universalVerbs: NO_MCP,
   }),
   f("--since", "since", "string", ["status", "inspect", "query"], "sync since cursor", { valueRule: "sync_token" }),
   f("--have", "have", "string", ["status", "inspect", "query"], "sync have cursor", { valueRule: "sync_have" }),
@@ -111,10 +110,9 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
     headerKey: TRANSPORT_HEADERS.ENV,
     enumValues: ["dev", "sim", "prod"],
   }),
-  f("--quiet", "quiet", "boolean", "universal", "suppress output", { headerKey: TRANSPORT_HEADERS.QUIET, universalVerbs: NO_MCP }),
+  f("--quiet", "quiet", "boolean", "universal", "suppress output", { headerKey: TRANSPORT_HEADERS.QUIET }),
   f("--no-color", "no_color", "boolean", "universal", "disable ANSI color", {
     headerKey: TRANSPORT_HEADERS.NO_COLOR,
-    universalVerbs: NO_MCP,
   }),
   f("--help", "help", "boolean", "universal", "show help"),
   f("--slice", "slice", "string", ["init", "status", "verify"], "cell slice", {

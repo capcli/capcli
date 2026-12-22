@@ -54,6 +54,12 @@ const EMPTY_ACC: ShellAcc = {
 const contractError = (message: string, usage?: string): Error =>
   createCapcliError("E_CONTRACT_VIOLATION", message, "caller", undefined, undefined, usage);
 
+const shortFlagHint = (token: string): string => {
+  if (token === "-v") return "; did you mean -V (--version)?";
+  if (token === "-H") return "; did you mean -h (--help)?";
+  return "";
+};
+
 const flagNameOf = (token: string): string => (token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
 
 const specFor = (verb: CapcliVerb, name: string): CliFlagSpec | undefined => findCliFlagSpec(verb, name);
@@ -62,10 +68,10 @@ function throwUnknownFlag(verb: CapcliVerb, name: string): never {
   const usage = `capcli ${verb} --help`;
   const elsewhere = CLI_FLAG_SPECS.find((spec) => spec.cliFlag === name);
   if (elsewhere !== undefined) {
-    const validOn = elsewhere.verbs === "universal" ? "other verbs (not this context)" : elsewhere.verbs.join(", ");
+    const validOn = elsewhere.verbs === "universal" ? (elsewhere.universalVerbs?.join(", ") ?? "all verbs") : elsewhere.verbs.join(", ");
     throw contractError(`flag ${name} is invalid for ${verb}; valid on: ${validOn}`, usage);
   }
-  throw contractError(`unknown flag ${name}${suggestionSuffix(name, acceptedFlagsForVerb(verb))}`, usage);
+  throw contractError(`unknown flag ${name}${suggestionSuffix(name, [...acceptedFlagsForVerb(verb), "--version"])}`, usage);
 }
 
 function readFlagValue(
@@ -125,6 +131,24 @@ function applyToken(verb: CapcliVerb, token: string, name: string, rawVal: strin
   };
 }
 
+const isPositionalToken = (acc: ShellAcc, token: string): boolean =>
+  acc.rawOnly || token === "-" || !token.startsWith("-") || /^-\d/.test(token);
+
+function foldFlagToken(argv: readonly string[], idx: number, verb: CapcliVerb, acc: ShellAcc): readonly [ShellAcc, number] {
+  const token = argv[idx] ?? "";
+  if (token === "-h") return [applyToken(verb, "--help", "--help", "true", acc), 1];
+  if (!token.startsWith("--"))
+    throw contractError(
+      `unknown flag ${token}${shortFlagHint(token) || suggestionSuffix(token, ["--help", "--version"])}`,
+      `capcli ${verb} --help`,
+    );
+  const name = flagNameOf(token);
+  const spec = specFor(verb, name);
+  if (spec === undefined) throwUnknownFlag(verb, name);
+  const { val, step } = readFlagValue(argv, idx, name, spec.kind);
+  return [applyToken(verb, token, name, val, acc), step];
+}
+
 function foldTokens(argv: readonly string[], verb: CapcliVerb): ShellAcc {
   let acc = EMPTY_ACC;
   for (let idx = 1; idx < argv.length; ) {
@@ -133,26 +157,14 @@ function foldTokens(argv: readonly string[], verb: CapcliVerb): ShellAcc {
     if (!acc.rawOnly && token === "--") {
       acc = { ...acc, rawOnly: true };
       idx += 1;
-      continue;
-    }
-    if (acc.rawOnly || token === "-" || !token.startsWith("-") || /^-\d/.test(token)) {
+    } else if (isPositionalToken(acc, token)) {
       acc = { ...acc, positional: [...acc.positional, token] };
       idx += 1;
-      continue;
+    } else {
+      const [nextAcc, step] = foldFlagToken(argv, idx, verb, acc);
+      acc = nextAcc;
+      idx += step;
     }
-    if (token === "-h") {
-      acc = applyToken(verb, "--help", "--help", "true", acc);
-      idx += 1;
-      continue;
-    }
-    if (!token.startsWith("--"))
-      throw contractError(`unknown flag ${token}${suggestionSuffix(token, ["-h", "--help", "--version"])}`, `capcli ${verb} --help`);
-    const name = flagNameOf(token);
-    const spec = specFor(verb, name);
-    if (spec === undefined) throwUnknownFlag(verb, name);
-    const { val, step } = readFlagValue(argv, idx, name, spec.kind);
-    acc = applyToken(verb, token, name, val, acc);
-    idx += step;
   }
   return acc;
 }
@@ -164,17 +176,33 @@ function normalizeSubcommandPositionals(verb: CapcliVerb, raw: readonly string[]
   return raw;
 }
 
-export function extractCapcliShellArgs(argv: readonly string[], opts?: { readonly allowMissingRequired?: boolean }): ExtractedShellArgs {
-  rejectBannedFlags(argv);
-  const verbToken = argv[0];
+function resolveShellVerb(verbToken: string | undefined) {
   const cmdSpec = resolveCommandSpec(verbToken);
-  if (cmdSpec === undefined) {
-    const valid = CLI_COMMAND_SPECS.map((spec) => spec.verb);
-    throw contractError(
-      `unknown verb ${JSON.stringify(verbToken ?? "")}${suggestionSuffix(verbToken ?? "", valid)}; valid verbs: ${valid.join(", ")}`,
+  if (cmdSpec !== undefined) return cmdSpec;
+  const valid = CLI_COMMAND_SPECS.map((spec) => spec.verb);
+  if (verbToken === undefined || verbToken.length === 0)
+    throw createCapcliError(
+      "E_NEEDS_INPUT",
+      `missing <verb>; usage: capcli <verb> [args] [flags]; valid verbs: ${valid.join(", ")}`,
+      "caller",
+      undefined,
+      undefined,
       "capcli --help",
     );
-  }
+  if (verbToken.startsWith("-"))
+    throw contractError(
+      `unknown flag ${verbToken}${shortFlagHint(verbToken) || suggestionSuffix(verbToken, ["--help", "--version", "--format", "--state-dir"])}`,
+      "capcli --help",
+    );
+  throw contractError(
+    `unknown verb ${JSON.stringify(verbToken)}${suggestionSuffix(verbToken, valid)}; valid verbs: ${valid.join(", ")}`,
+    "capcli --help",
+  );
+}
+
+export function extractCapcliShellArgs(argv: readonly string[], opts?: { readonly allowMissingRequired?: boolean }): ExtractedShellArgs {
+  rejectBannedFlags(argv);
+  const cmdSpec = resolveShellVerb(argv[0]);
   const acc = foldTokens(argv, cmdSpec.verb);
   if (cmdSpec.verb === "up") validateUpTls(acc.wireArgs);
   const positional = resolveEmitPositionals(normalizeSubcommandPositionals(cmdSpec.verb, acc.positional), acc.wireArgs);

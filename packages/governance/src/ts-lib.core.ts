@@ -35,6 +35,10 @@ export function parseTsLibManifestCore(text: string): TsLibManifestCore {
   return { version, files: fileHashes };
 }
 
+export function assertTsLibManifestAnchorCore(manifestSha256: string, expectedSha256: string): void {
+  if (manifestSha256 !== expectedSha256) drift("ts-lib manifest sha256 mismatch with embedded anchor");
+}
+
 export function assertTsLibManifestCore(
   manifest: TsLibManifestCore,
   fileHashes: Readonly<Record<string, string>>,

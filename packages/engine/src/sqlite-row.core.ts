@@ -46,19 +46,8 @@ export const reqSqlStr = (v: SqlScalar): string => {
   return v;
 };
 
-export const optSqlStr = (v: SqlScalar): string | null => {
-  if (v !== null && typeof v !== "string") throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite text column", "engine");
-  return v;
-};
-
 export const reqSqlNum = (v: SqlScalar): number => {
   if (typeof v !== "number" || !Number.isFinite(v)) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite numeric column", "engine");
-  return v;
-};
-
-export const optSqlNum = (v: SqlScalar): number | null => {
-  if (v !== null && (typeof v !== "number" || !Number.isFinite(v)))
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite numeric column", "engine");
   return v;
 };
 

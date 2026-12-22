@@ -108,10 +108,12 @@ function exportEntrySeeds(rootDir: string, productFiles: readonly string[]): str
     const pkgJsonPath = join(rootDir, pkgDir, "package.json");
     if (!existsSync(pkgJsonPath)) continue;
     const obj = parseJsonObject(pkgJsonPath);
-    const exportsExpr = obj === null ? null : getJsonProp(obj, "exports");
-    if (exportsExpr === null) continue;
+    if (obj === null) continue;
     const entries: string[] = [];
-    collectExportStrings(exportsExpr, entries);
+    const exportsExpr = getJsonProp(obj, "exports");
+    if (exportsExpr !== null) collectExportStrings(exportsExpr, entries);
+    const binExpr = getJsonProp(obj, "bin");
+    if (binExpr !== null) collectExportStrings(binExpr, entries);
     for (const entry of entries) {
       const rel = `${pkgDir}/${entry.replace(/^\.\//, "")}`;
       if (known.has(rel)) seeds.push(rel);
@@ -139,7 +141,12 @@ export function checkLayerArchitecture(
     }
     checkRoleEdges(relPath, role, edges.get(relPath), issues);
     if ((role === "core" || role === "wire" || role === "adapter") && !reachable.has(relPath)) {
-      pushLayerIssue(relPath, `unused-${role}`, `unused *.${role}.ts; unreachable from src/index.ts or package.json exports`, issues);
+      pushLayerIssue(
+        relPath,
+        `unused-${role}`,
+        `unused *.${role}.ts; unreachable from src/index.ts, package.json exports, or package.json bin`,
+        issues,
+      );
     }
   }
 }

@@ -33,12 +33,14 @@ import {
   readBundleSigTextAdapter,
   readBundleSigningKeyAdapter,
   readBundleTrustEnvAdapter,
+  readInstanceEnvAdapter,
   readStagedBundleDirAdapter,
   stateDirFromBundlesDirAdapter,
   writeBundleSigAdapter,
   writeBundleSigningKeyAdapter,
 } from "./bundle-fs.adapter.js";
-import { type BundleTrustDeps, signBundleFilesCore, verifyBundleFilesCore } from "./bundle-manifest.core.js";
+import { signBundleFilesCore, verifyBundleFilesCore } from "./bundle-manifest.core.js";
+import type { BundleTrustDeps } from "./bundle-manifest.types.js";
 import {
   buildCellModulesCore,
   buildManifestSeedJsonCore,
@@ -57,7 +59,7 @@ export function stageArchiveToDir(archive: SourceArchive): string {
   return stageSourceArchiveAdapter(normalizeArchiveEntriesCore(archive.entries), resolveRepoPackagesDirAdapter());
 }
 
-const bundleTrustDeps = (): BundleTrustDeps => {
+const bundleTrustDeps = (stateDir?: string): BundleTrustDeps => {
   const env = readBundleTrustEnvAdapter();
   return {
     sha256Bytes,
@@ -73,6 +75,7 @@ const bundleTrustDeps = (): BundleTrustDeps => {
     pinnedPublicKey: env.pinnedPublicKey,
     signingKeyPath: env.signingKeyPath,
     allowUnsigned: env.allowUnsigned,
+    runtimeEnv: readInstanceEnvAdapter(stateDir ?? null),
   };
 };
 
@@ -103,7 +106,7 @@ export function signStagedBundle(stateDir: string, staged: StagedBundleArtifact)
       files: stagedBundleFiles(staged, false),
       localKeyPath: localBundleSigningKeyPathAdapter(stateDir),
     },
-    bundleTrustDeps(),
+    bundleTrustDeps(stateDir),
   );
   Object.assign(staged, { bundle_sig_json: sigText, bundle_unsigned: false });
   return sigText;
@@ -119,7 +122,7 @@ export function verifyStagedBundleSignature(staged: StagedBundleArtifact, stateD
       localKeyPath: stateDir !== undefined ? localBundleSigningKeyPathAdapter(stateDir) : null,
       sigText,
     },
-    bundleTrustDeps(),
+    bundleTrustDeps(stateDir),
   );
   Object.assign(staged, { bundle_sig_json: sigText, bundle_unsigned: result.unsigned });
 }
@@ -142,7 +145,7 @@ export function verifyHydratedBundleDir(bundlesDir: string, bundleSha: string, r
       localKeyPath: localBundleSigningKeyPathAdapter(stateDirFromBundlesDirAdapter(bundlesDir)),
       sigText: readBundleSigTextAdapter(dir),
     },
-    bundleTrustDeps(),
+    bundleTrustDeps(stateDirFromBundlesDirAdapter(bundlesDir)),
   );
 }
 

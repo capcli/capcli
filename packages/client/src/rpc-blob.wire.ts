@@ -30,7 +30,7 @@ export const isDryRunInput = (input: TransportInvocationInput): boolean =>
   input.headers?.[TRANSPORT_HEADERS.DRY_RUN] === "1" ||
   input.headers?.[TRANSPORT_HEADERS.DRY_RUN] === "true";
 
-export function requestedOutFile(input: TransportInvocationInput, workspaceDir: string): string | undefined {
+function requestedOutFile(input: TransportInvocationInput, workspaceDir: string): string | undefined {
   if (!hasRequestedOutFile(input)) return undefined;
   const rawOut =
     typeof input.args["out"] === "string" && input.args["out"].length > 0 ? input.args["out"] : input.headers?.[TRANSPORT_HEADERS.OUT];
@@ -49,7 +49,7 @@ export function writeRequestedOutFile(
   writeConfinedClientFile(outFile, new TextEncoder().encode(jsonText), workspaceDir, writeAtomicBytes);
 }
 
-export function receiptOutFrame(res: TransportInvocationResult, outFile: string): TransportInvocationResult {
+function receiptOutFrame(res: TransportInvocationResult, outFile: string): TransportInvocationResult {
   const token = res.frame?.token ?? null;
   return {
     ...res,

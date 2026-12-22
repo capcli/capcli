@@ -1,4 +1,6 @@
 import {
+  assertRuntimeEnvConfig,
+  assertWorkspaceSystemManifest,
   buildViewDefinition,
   detectStoreIsolation,
   executeViewQuery,
@@ -8,6 +10,7 @@ import {
   readAttentionSnapshot,
   readLastJournalRow,
   readRuntimeMeta,
+  syncInstanceConfigForStore,
 } from "@capcli/engine";
 import { listPendingApplies } from "@capcli/governance";
 import {
@@ -24,7 +27,7 @@ import { resolveRequestPermit } from "./auth.wire.js";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
 import { readOptionalTextFileAdapter } from "./fs.adapter.js";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire.js";
-import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter.js";
+import { nowMsCliAdapter, registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter.js";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 const WATCH_INTERVAL_MS = 1_000;
@@ -87,14 +90,15 @@ export function executeWorkspaceView(
   return { items: res.items, readEpoch: res.read_epoch, envelope: res };
 }
 
-function statusBlockingReasons(turnBudget: number, endpoint: string | undefined): readonly string[] {
+function statusBlockingReasons(turnBudget: number, endpoint: string | undefined, heartbeatTs = 0): readonly string[] {
   const blockingReasons: string[] = [];
   if (turnBudget <= 0) blockingReasons.push("turn_budget_exhausted");
-  if (endpoint === undefined) blockingReasons.push("dispatcher_offline");
+  const heartbeatFresh = heartbeatTs > 0 && nowMsCliAdapter() - heartbeatTs < 15_000;
+  if (endpoint === undefined && !heartbeatFresh) blockingReasons.push("dispatcher_offline");
   return blockingReasons;
 }
 
-function assertKnownStatusSlice(store: EngineStoreHandle, sliceCell: string): void {
+export function assertKnownStatusSlice(store: EngineStoreHandle, sliceCell: string): void {
   const registry = readActiveRegistryJson(store);
   if (registry !== null && registry.cells[sliceCell] !== undefined) return;
   const known = registry === null ? "; no active bundle" : `; known cells: ${Object.keys(registry.cells).join(", ")}`;
@@ -104,6 +108,9 @@ function assertKnownStatusSlice(store: EngineStoreHandle, sliceCell: string): vo
 export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
   if (opts.watch && !ctx.isTty) throw createCapcliError("E_CONTRACT_VIOLATION", "--watch requires interactive TTY");
   assertStatusCombos(opts);
+  assertRuntimeEnvConfig();
+  syncInstanceConfigForStore(store);
+  assertWorkspaceSystemManifest(ctx.workspaceDir);
   if (opts.sliceCell !== undefined) assertKnownStatusSlice(store, opts.sliceCell);
   const auth = resolveRequestPermit(store, ctx, opts);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
@@ -117,7 +124,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   const meta = readRuntimeMeta(store);
   const snapshot = readAttentionSnapshot(store, scopeKey);
   const pending = auth.scope_key === "*" ? listPendingApplies(store, "pending") : [];
-  const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint);
+  const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint, meta.heartbeat_ts);
   const lastRow = opts.receipt === true ? readLastJournalRow(store, scopeKey) : null;
   const nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli status --caps";
   const buildView = () => ({

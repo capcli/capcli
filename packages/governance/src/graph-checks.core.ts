@@ -32,7 +32,7 @@ const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) =
   io_reply: (n) => (n.kind === "io_reply" ? ["io", n.resource, n.op] : null),
 };
 
-export const schemaShape = (node: SchemaNode): JcsValue => SCHEMA_SHAPE_MAP[node.kind](node);
+const schemaShape = (node: SchemaNode): JcsValue => SCHEMA_SHAPE_MAP[node.kind](node);
 
 export const checkRefReachabilityCore = (registry: RegistryJson, sliced = false): readonly Diagnostic[] => [
   ...Object.entries(registry.cells).flatMap(([cid, cell]) => [

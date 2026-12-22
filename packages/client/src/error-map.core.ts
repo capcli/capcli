@@ -146,7 +146,13 @@ function mapCapcliFailure(failure: CapcliFailure, traceId: string): TransportInv
     ...(failure.diagnostic.measured !== undefined ? { actual: String(failure.diagnostic.measured) } : {}),
     ...(failure.diagnostic.op_id !== undefined ? { opId: failure.diagnostic.op_id } : {}),
   };
-  const err = buildErr(failure.diagnostic.code, hint, traceId, RETRYABLE_DIAGNOSTICS.includes(failure.diagnostic.code), details);
+  const err = buildErr(
+    failure.diagnostic.code,
+    hint,
+    traceId,
+    failure.diagnostic.retryable ?? RETRYABLE_DIAGNOSTICS.includes(failure.diagnostic.code),
+    details,
+  );
   const frame = failFrame(
     formatErrLine(failure.diagnostic.code, failure.diagnostic.remedy, failure.diagnostic.span, failure.diagnostic.next_command),
     err,
@@ -212,7 +218,10 @@ export function mapWaitFailure(outcome: WaitOutcome, signalId: string, corrId: s
   if (outcome.status === "settled") return {};
   if (outcome.status === "dead_lettered" || outcome.status === "rejected") return mapTerminalWaitFailure(outcome, signalId, corrId);
   const nextDeliver = outcome.next_deliver_at !== undefined ? `; next_deliver_at=${outcome.next_deliver_at}` : "";
-  const remedy = `emit --wait ${outcome.status}; signal ${signalId} not settled${nextDeliver}; inspect corr before retry`;
+  const reasonPart = outcome.reason !== undefined ? `; reason=${outcome.reason}` : "";
+  const retryPart = outcome.retry_after_ms !== undefined ? `; retry_after_ms=${outcome.retry_after_ms}` : "";
+  const leasePart = outcome.lease_expires_at !== undefined ? `; lease_expires_at=${outcome.lease_expires_at}` : "";
+  const remedy = `emit --wait ${outcome.status}; signal ${signalId} not settled${reasonPart}${retryPart}${leasePart}${nextDeliver}; inspect corr before retry`;
   return {
     error_code: "E_WAIT_PARKED",
     failure: {

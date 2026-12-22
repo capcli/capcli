@@ -4,7 +4,7 @@ Single-node durable state-transition engine: pure TypeScript `Cell` reducers, ex
 
 ## Packages
 
-Eight workspace packages, all `1.0.0`, `publishConfig.access: public`, `repository: capcli/capcli`, `files: dist + src` (plus `assets` for governance and surface), `prepack` = clean + build. No `LICENSE` file exists and no package carries a `license` field; licensing is an owner decision.
+Eight workspace packages, all `1.0.0`, `publishConfig.access: public`, `repository: capcli/capcli`, `files: dist + src` (plus `assets` for governance and surface). Internal `@capcli/*` dependencies are exact-pinned `1.0.0`; Bun links the workspace copies in the monorepo and packed manifests resolve from the registry. The only published script is `prepack`, which rebuilds the package inside the monorepo and is a no-op in an installed tree. No `LICENSE` file exists and no package carries a `license` field; licensing is an owner decision.
 
 | Package | Runtime | Role |
 |---|---|---|
@@ -19,13 +19,17 @@ Eight workspace packages, all `1.0.0`, `publishConfig.access: public`, `reposito
 
 Node support is exactly `@capcli/protocol` and `@capcli/contracts`. Every other package is Bun-only.
 
-Exports per package: `bun` condition → `src/index.ts`; `default` → bundled ESM `dist/index.js`; `types` → `dist/index.d.ts` with NodeNext (`.js`) relative specifiers. `@capcli/sdk` adds a `worker` condition → `dist/worker.wire.js` (slim worker entry). `@capcli/cli` and `@capcli/client` add `./bin`.
+Exports per package: `bun` condition → `src/index.ts`; `default` → bundled ESM `dist/index.js`; `types` → `dist/index.d.ts` with NodeNext (`.js`) relative specifiers. `@capcli/sdk` adds a `worker` condition → `dist/worker.wire.js` (slim worker entry). Bins are not library exports; importing a bin file is inert and execution requires the file to be the main module.
 
-Surface materializes `protocol`/`sdk`/`contracts` sources from its shipped `assets/` into the workspace. Governance ships `assets/ts-lib/` (`lib.*.d.ts` from the exact-pinned `typescript@5.9.3`, with a sha256 `manifest.json`).
+Surface materializes `protocol`/`sdk`/`contracts` sources from its shipped `assets/` into the workspace. The assets carry a sha256 `manifest.json`; the manifest hash is embedded in surface code at build time and verified before materialization and at `verify`, with `E_SCHEMA_DRIFT` on any mismatch. Governance ships `assets/ts-lib/` (`lib.*.d.ts` from the exact-pinned `typescript@5.9.3`, with a sha256 `manifest.json` whose hash is likewise embedded in governance code and verified at `verify`). Accidental corruption of assets, manifest, or both fails typed. A local attacker with write access to both the assets and the code carrying the embedded hash is out of scope. `@capcli/governance` declares `@capcli/contracts` and `@capcli/surface` declares `@capcli/sdk` + `@capcli/contracts` because verify staging and surface materialization resolve those installed packages at runtime; the declarations are load-bearing, not import-graph edges.
 
 `@dyffr/*` dependencies are exact-pinned `1.0.0` from the external `@dyffr` scope. `@capcli/contracts` (augmentable app contracts) and `@dyffr/contracts` (transport/codec contracts) are distinct packages. Scope unification requires an upstream republish.
 
-`bun run verify:pack` packs every package, checks tarball exports/bin targets, declared bare imports, and absence of `workspace:` ranges, then smoke-installs the tarballs outside the monorepo: Bun imports all packages, Node imports `@capcli/protocol` + `@capcli/contracts`, `capcli --version`/`--help` run, and a client-only install proves `capcli-remote` pulls in no engine/governance/surface/typescript.
+`bun run verify:pack` builds, packs every package, checks tarball exports/bin targets, declared bare imports, absence of `workspace:` ranges and `devDependencies`, published scripts, and tarball file modes (`644` files, `755` dirs and bins), and checks `npm pack` manifests carry no `workspace:` ranges. It then smoke-installs the tarballs outside the monorepo: Bun imports all packages, Node imports `@capcli/protocol` + `@capcli/contracts`, `capcli --version`/`--help` run, installed `init --seed` + `verify` pass, tampered surface assets and co-tampered ts-lib file+manifest fail `E_SCHEMA_DRIFT`, `--version`/`--help` work with `typescript` removed while `verify` fails typed `E_IO_UPSTREAM` naming the missing dependency, and a client-only install proves `capcli-remote` pulls in no engine/governance/surface/typescript and its help lists remote verbs only.
+
+## Publishing
+
+`bun run pack:packages` builds every package and writes mode-normalized tarballs to `dist/tarballs/` (staging copies are chmodded `644`/`755` before packing, so tarball modes do not depend on the packer's umask). Publish the tarballs, in dependency order (`protocol`, `contracts`, `sdk`, `client`, `engine`, `governance`, `surface`, `cli`): `bun publish dist/tarballs/capcli-<pkg>-1.0.0.tgz`. The tarballs are also safe under `npm publish <tarball>` and `npm pack`: packed manifests carry exact `1.0.0` internal dependencies, no `workspace:` ranges, and no dead scripts. `bun run verify:pack` is the pre-publish gate.
 
 `bun run compile` emits `dist/capcli` plus `dist/assets/` (surface sdk/protocol/contracts sources, governance `ts-lib`, staged package trees for verify). The compiled binary and its `assets/` directory ship together.
 
@@ -34,7 +38,7 @@ Surface materializes `protocol`/`sdk`/`contracts` sources from its shipped `asse
 - `capcli` (fat): local lifecycle (`init`, `up`, `down`) plus every remote verb.
 - `capcli-remote` (thin): dependencies are `@capcli/protocol` + `@dyffr/{cli,contracts,mcp}` only — no engine, governance, surface, sdk, typescript, or `bun:sqlite` in its install graph. Remote verbs require an endpoint: `--rpc-addr <endpoint>`, `CAPCLI_ENDPOINT`, or a `.capcli-root` endpoint/profile (`--env <name>` selects `profiles.<name>`). `init` and `up` are rejected; use `capcli`.
 
-Output format is `--format compact|json|human`. There is no `--json` flag.
+Output format is `--format compact|json|human` on all 12 verbs, including `mcp` (where `--format`/`--quiet`/`--no-color` do not alter the MCP protocol stream). There is no `--json` flag. MCP tool `format`/`_sync.format` is honored, and MCP `help: true` pages with `_sync.after`/`_sync.budget`. RPC endpoints are `host:port[/path]`, `http://host:port[/path]`, `https://host:port[/path]`, `unix://<socket-path>`, or `<dir>/<name>.sock`; `ssh://` is unsupported.
 
 ## Worker sandbox
 
@@ -53,13 +57,23 @@ Engine `Io` and S3 share one pinned transport: DNS resolves and validates once p
 
 ## Vault
 
-Backends: `env_or_host_store` and `aes256gcm` (AES-256-GCM at rest). Key material: `CAPCLI_VAULT_KEY` (base64, 32 bytes) or `<state>/private/keys/vault.key` (`0600`, owner-checked). `CAPCLI_VAULT_KEY_PREVIOUS` enables previous-key rotation reads. Plaintext vault files migrate to encrypted form on first read under `aes256gcm`. An encrypted secret without its key is a hard error (`E_MISSING_SECRET`). No external KMS integration exists.
+Backends: `aes256gcm` (AES-256-GCM at rest; the seed config from `capcli init`, which also generates `<state>/private/keys/vault.key`) and `plaintext` (secret files stored as plaintext; legacy alias `env_or_host_store`). Plaintext storage happens only under an explicitly configured `plaintext` backend. `vault.backend` in `<state>/private/instance.json` is validated on `permit secret-set`, `permit secret-reload`, daemon boot, and `apply`, and synced into the stored instance config; an unknown backend is a typed `E_CONTRACT_VIOLATION`, never a plaintext fallback. `CAPCLI_VAULT_BACKEND`, when set, must match the configured backend.
 
-Leak scan covers raw and encoded secret forms (hex, base64/base64url including offset forms, URL/form encoding, HTML entities, UTF-16LE forms). Permit revocation fires on high-confidence matches only.
+Key material: `CAPCLI_VAULT_KEY` (base64-encoded 32 bytes) or `<state>/private/keys/vault.key` (base64-encoded 32 bytes, 44 base64 chars with optional trailing newline, mode `0600` or stricter, owner-checked; hex and raw bytes are rejected). Under `aes256gcm`, a missing or empty key is a hard `E_MISSING_SECRET` (exit 6) on secret-set, secret-reload, resolve, and daemon boot; an empty `CAPCLI_VAULT_KEY`, `CAPCLI_VAULT_KEY_PREVIOUS`, or `CAPCLI_VAULT_BACKEND` is an error, never treated as unset. No external KMS integration exists.
+
+Rotation: set `CAPCLI_VAULT_KEY` to the new key and `CAPCLI_VAULT_KEY_PREVIOUS` to the old key, then run `capcli permit secret-reload` (daemon boot does the same for registry refs). Secrets still encrypted under the previous key are re-encrypted under the current key during that reload; rotation is complete when reload succeeds, after which `CAPCLI_VAULT_KEY_PREVIOUS` is removed and the new key alone resolves every secret.
+
+Legacy plaintext migration: a plaintext vault file under `aes256gcm` migrates to encrypted form only when the legacy marker `<state>/private/vault/.legacy-plaintext` exists. The marker is created when a `plaintext` backend is in effect. A plaintext file under `aes256gcm` without the marker is an `E_SCHEMA_DRIFT` integrity error (possible plaintext substitution). Genuine legacy path: set `vault.backend` to `plaintext`, run `capcli permit secret-reload`, set `vault.backend` to `aes256gcm`, run `capcli permit secret-reload` again; the marker is removed once no plaintext vault files remain.
+
+Env secrets: `CAPCLI_SECRET_V2_<hex of vault path>` (preferred) or legacy `CAPCLI_SECRET_<NAME>` takes precedence over the vault file. Under `aes256gcm` an env secret still requires a valid vault key to be present. Env-sourced secrets are audited: a `vault_secret_source` log record with `source: "env"` is emitted once per ref per process, and `permit secret-reload` reports `env_sourced_refs` plus a per-ref `sources` map. An empty env secret value is `E_MISSING_SECRET`.
+
+Leak scan covers raw, reversed, separator-split, and encoded secret forms (hex, base64/base64url including offset and whitespace-wrapped forms, URL/form encoding, HTML entities, unicode escapes, UTF-16LE forms) at journal insert, worker stdout/stderr, cell output, and upstream `Io` response ingress. Permit revocation fires on high-confidence matches only; short raw echoes are low-confidence and fail without revoking.
 
 ## Bundles
 
-Bundles carry an Ed25519-signed manifest (`bundle.sig.json`, version 2) over cells, views, contracts, registry, and `vault_refs`, with per-file sha256/size. Unsigned bundles are rejected by default; `CAPCLI_ALLOW_UNSIGNED_BUNDLE=1` accepts them with an audit record and re-signs on apply. Trust anchor: `CAPCLI_BUNDLE_PUBKEY` pin, else the key at `CAPCLI_BUNDLE_SIGNING_KEY` or `<state>/private/keys/bundle-signing.key`. No PKI or key-custody service exists; key custody is the operator's.
+Bundles carry an Ed25519-signed manifest (`bundle.sig.json`, version 2) over cells, views, contracts, registry, and `vault_refs`, with per-file sha256/size. `bundle.sig.json`, its manifest, and each manifest file entry are closed schemas: unknown fields are rejected with `E_CONTRACT_VIOLATION`. Unsigned bundles are rejected by default; `CAPCLI_ALLOW_UNSIGNED_BUNDLE=1` accepts them outside `prod` with an audit record and re-signs on apply, and is refused in `prod`. Any other value, and an empty `CAPCLI_BUNDLE_PUBKEY` or `CAPCLI_BUNDLE_SIGNING_KEY`, is a typed error, never treated as unset.
+
+Trust anchor: `CAPCLI_BUNDLE_PUBKEY` pin (Ed25519 public key, base64 SPKI DER or PEM), else the key at `CAPCLI_BUNDLE_SIGNING_KEY` or `<state>/private/keys/bundle-signing.key` (Ed25519 private key, PKCS8 PEM, mode `0600` or stricter, owner-checked on both sign and verify paths). A missing explicitly-configured signing key, a malformed key, an unpinned signer, and an invalid signature are `E_CONTRACT_VIOLATION` with a remedy naming the key source; signed-file content mismatch against the manifest is `E_SCHEMA_DRIFT`. No PKI or key-custody service exists; key custody is the operator's.
 
 Archive format v2 enforces entry/total/decompressed caps. Legacy v1 archives remain readable at the archive layer; an unsigned bundle inside one is still rejected at the signing layer.
 
@@ -69,7 +83,11 @@ View SQL is parsed and proven at `verify`; the registry stores canonical SQL emi
 
 ## RPC
 
-Loopback and unix-socket RPC are plaintext by default. Non-loopback binds require TLS (`--rpc-tls-cert` + `--rpc-tls-key`; `--rpc-tls-ca` adds mTLS client-cert verification) plus a bearer token, or the explicit `--rpc-allow-plaintext-nonloopback` opt-in. Requests with an `Origin` header are rejected; `Host` is validated against the bind. Webhook and `/metrics` binds follow the same rule: loopback, or bearer-authenticated (`CAPCLI_METRICS_TOKEN` for `/metrics`).
+Loopback and unix-socket RPC are plaintext by default. Every RPC frame must present its own permit token; a permit in the daemon process environment is never ambient auth for unauthenticated frames. Non-loopback RPC binds require TLS (`--rpc-tls-cert` + `--rpc-tls-key`; `--rpc-tls-ca` adds mTLS client-cert verification) or the explicit `--rpc-allow-plaintext-nonloopback` opt-in, and in both cases an `Authorization: Bearer <permit-token>` header equal to the frame permit token. The shipped client sends that header from `--permit`/`CAPCLI_PERMIT`; for a self-signed daemon certificate it reads the CA from `CAPCLI_RPC_CA` (PEM file), with `CAPCLI_RPC_CERT`/`CAPCLI_RPC_KEY` as the mTLS client identity. Requests with an `Origin` header are rejected; `Host` is validated against the bind, a malformed, absent, or duplicate `Host` is a typed `403`, and absolute-URI request targets are rejected with a typed `403` on RPC, MCP, and webhook/metrics binds.
+
+MCP streamable HTTP (`capcli mcp --mcp-addr`) follows the same bind policy: loopback is plaintext with `Host`/`Origin` validation; non-loopback requires TLS (`CAPCLI_MCP_TLS_CERT` + `CAPCLI_MCP_TLS_KEY`, optional `CAPCLI_MCP_TLS_CA` for mTLS) or the explicit `CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK=1` opt-in, and always `Authorization: Bearer <permit-token>` equal to the configured permit (`--permit`/`CAPCLI_PERMIT`).
+
+The webhook bind is loopback, TLS, or explicit `--rpc-allow-plaintext-nonloopback`; webhook ingress is authenticated by resource signature, with `Host` validated against the bind and `Origin` rejected. `CAPCLI_METRICS_TOKEN` authenticates `/metrics` only — when set, `/metrics` requires `Authorization: Bearer <token>` on any bind; the token does not authorize a non-loopback webhook bind.
 
 ## Database, mirror, sync cache
 

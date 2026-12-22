@@ -28,12 +28,11 @@ import {
 import { assertResolvedPayloadCore } from "./archive.core.js";
 import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
-import { admitAndMaybeWait } from "./emit-admit.wire.js";
+import { admitAndMaybeWait, waitFieldsOf } from "./emit-admit.wire.js";
 import { type ResolvedFixtureTarget, fixtureViewIds, resolveFixtureTarget } from "./emit-fixture.wire.js";
 import { projectDryRunMatch } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
-
 function resolveEmitTarget(
   registry: RegistryJson | null,
   target: string,
@@ -182,7 +181,7 @@ async function runLiveEmit(
       corr_id: res.corr_id,
       state_modified: res.state_modified,
       deduplicated: res.deduplicated,
-      ...(res.wait_status !== undefined ? { wait_status: res.wait_status } : {}),
+      ...waitFieldsOf(res),
       ...(res.error_code !== undefined ? { error_code: res.error_code } : {}),
       ...(res.reason !== undefined ? { reason: res.reason } : {}),
     },
@@ -201,6 +200,12 @@ function resolveEmitRequest(
   opts: VerbCommandOptions,
 ): { readonly fixResolved: ResolvedFixtureTarget | null; readonly effectiveTarget: string; readonly payload: JcsValue } {
   const rawTarget = target.length > 0 ? target : (opts.target ?? "");
+  if (opts.fixture !== undefined && rawPayload.length > 0)
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      "cannot supply both explicit payload and --fixture; payload comes from the fixture",
+      "caller",
+    );
   if (rawTarget.length === 0)
     throw createCapcliError(
       "E_NEEDS_INPUT",
@@ -211,9 +216,6 @@ function resolveEmitRequest(
       "capcli emit <target> [payload-json]",
     );
   const fixResolved = opts.fixture !== undefined ? resolveFixtureTarget(registry, rawTarget, opts.fixture) : null;
-  if (fixResolved !== null && rawPayload.length > 0) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "cannot supply both explicit payload and --fixture");
-  }
   const effectiveTarget = fixResolved !== null ? fixResolved.effectiveTarget : rawTarget;
   const payload =
     fixResolved !== null
@@ -241,8 +243,7 @@ export async function runEmitVerb(
   const registry = parseRegistryJson(activeBundle.registry_json);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const { fixResolved, effectiveTarget, payload } = resolveEmitRequest(store, ctx, registry, target, rawPayload, scopeKey, opts);
-  if (opts.dryRun) {
+  if (opts.dryRun)
     return runDryRunEmit(store, ctx, auth, activeBundle.bundle_sha256, scopeKey, effectiveTarget, payload, fixResolved, opts);
-  }
   return runLiveEmit(store, ctx, auth, env, registry, activeBundle.bundle_sha256, scopeKey, effectiveTarget, payload, fixResolved, opts);
 }

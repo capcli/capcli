@@ -37,12 +37,13 @@ const reclaimSignalsInTxn = (
   nowMs: number,
   leaseReclaimCode: string,
   registry: ReturnType<typeof parseEngineRegistryCore> | null,
+  deadEpoch = false,
 ): number => {
   let reclaimed = 0;
-  for (const raw of db.all<SignalSqlRow>(
-    "SELECT * FROM signals WHERE status = 'leased' AND leased_until IS NOT NULL AND leased_until <= ?",
-    [nowMs],
-  )) {
+  const sql = deadEpoch
+    ? "SELECT * FROM signals WHERE status = 'leased'"
+    : "SELECT * FROM signals WHERE status = 'leased' AND leased_until IS NOT NULL AND leased_until <= ?";
+  for (const raw of db.all<SignalSqlRow>(sql, deadEpoch ? [] : [nowMs])) {
     const sig = decodeSignalRow(raw);
     if (db.run("UPDATE signals SET status = 'queued', leased_until = NULL WHERE id = ? AND status = 'leased'", [sig.id]).changes !== 1)
       continue;
@@ -93,6 +94,17 @@ const reclaimStuckIoInTxn = (db: DbSession, nowMs: number, registry: ReturnType<
   }
   return reclaimed;
 };
+
+export function reclaimDeadEpochLeasesDb(store: EngineStoreHandle, nowMs: number, prevHeartbeatTs: number): number {
+  if (prevHeartbeatTs <= 0 || nowMs - prevHeartbeatTs < 3_000) return 0;
+  return inImmediateTxn(store, (db) => {
+    const regRaw = activeRegistryJson(db);
+    const registry = regRaw !== null ? parseEngineRegistryCore(regRaw) : null;
+    const reclaimed = reclaimSignalsInTxn(db, nowMs, "E_LEASE_RECLAIMED", registry, true);
+    if (reclaimed > 0) bumpWriteSeq(db);
+    return reclaimed;
+  });
+}
 
 export function reclaimExpiredLeasesDb(store: EngineStoreHandle, nowMs: number, leaseReclaimCode: string): number {
   return inImmediateTxn(store, (db) => {
@@ -145,7 +157,7 @@ export async function readWaitOutcome(
     const now = clockFn();
     const snapshot = withEngineDbAdapter(store, "ro", (db) => ({
       rows: db.all<WaitSignalRow>(
-        "SELECT s.id, s.target, s.status, s.attempts, s.deliver_at, j.error_code, j.effects_json, j.logs_json FROM signals s LEFT JOIN journal j ON s.status IN ('dlq', 'expired', 'cancelled_revoked') AND j.seq = (SELECT MAX(j2.seq) FROM journal j2 WHERE j2.signal_id = s.id) WHERE s.corr_id = ? AND (? = '*' OR s.scope_key = ?)",
+        "SELECT s.id, s.target, s.status, s.attempts, s.deliver_at, s.leased_until, j.error_code, j.effects_json, j.logs_json FROM signals s LEFT JOIN journal j ON s.status IN ('dlq', 'expired', 'cancelled_revoked') AND j.seq = (SELECT MAX(j2.seq) FROM journal j2 WHERE j2.signal_id = s.id) WHERE s.corr_id = ? AND (? = '*' OR s.scope_key = ?)",
         [corrId, scopeKey, scopeKey],
       ),
       ioStatuses: db

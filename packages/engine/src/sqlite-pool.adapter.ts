@@ -1,11 +1,9 @@
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { type EngineStoreHandle, type SqlScalar, createCapcliError } from "@capcli/protocol";
-import type { BootPragmaSnapshot } from "./driver.types.js";
+import { CapcliDomainError, type EngineStoreHandle, type SqlScalar, createCapcliError } from "@capcli/protocol";
 import type { EngineRegistry } from "./engine-registry.types.js";
 import type { DbSession } from "./sqlite-row.types.js";
-import type { MigrationStepCore, SchemaStateCore } from "./store.types.js";
 
 interface DbPair {
   readonly rw: Database;
@@ -13,25 +11,124 @@ interface DbPair {
 }
 
 const POOLS = new WeakMap<EngineStoreHandle, DbPair>();
+const LAZY = new WeakMap<EngineStoreHandle, () => void>();
+
+const mapSqliteErrorAdapter = (err: Error | null, dbPath: string): Error => {
+  if (err === null) return createCapcliError("E_SCHEMA_DRIFT", `unreadable database ${dbPath}`, "engine");
+  if (err instanceof CapcliDomainError) return err;
+  const msg = err.message;
+  if (/SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked/i.test(msg))
+    return createCapcliError("E_TXN_TIMEOUT", `database locked at ${dbPath}; retry after the writer finishes`, "engine");
+  if (/SQLITE_READONLY|readonly database|attempt to write a readonly/i.test(msg))
+    return createCapcliError(
+      "E_SCHEMA_DRIFT",
+      `database at ${dbPath} is read-only; fix file permissions or restore a writable copy`,
+      "engine",
+    );
+  if (/SQLITE_CORRUPT|SQLITE_NOTADB|not a database|malformed|file is encrypted/i.test(msg))
+    return createCapcliError("E_SCHEMA_DRIFT", `corrupt database at ${dbPath}: ${msg}; restore from backup or mirror`, "engine");
+  if (/duplicate column|already exists|no such table|no such column/i.test(msg))
+    return createCapcliError("E_SCHEMA_DRIFT", `schema drift in database at ${dbPath}: ${msg}`, "engine");
+  if (/SQLITE_CANTOPEN|unable to open database/i.test(msg))
+    return createCapcliError("E_SCHEMA_DRIFT", `cannot open database at ${dbPath}: ${msg}`, "engine");
+  return err;
+};
+
+const guardSqliteAdapter = <T>(dbPath: string, fn: () => T): T => {
+  try {
+    return fn();
+  } catch (err) {
+    throw mapSqliteErrorAdapter(err instanceof Error ? err : null, dbPath);
+  }
+};
+
+const SQLITE_MAGIC = "SQLite format 3\0";
+
+const assertDbFileShapeAdapter = (dbPath: string, mustExist: boolean): void => {
+  const exists = existsSync(dbPath);
+  if (!exists) {
+    const wal = `${dbPath}-wal`;
+    if (existsSync(wal) && statSync(wal).size > 0) {
+      const quarantine = `${dbPath}.orphan-wal-${Date.now()}`;
+      renameSync(wal, quarantine);
+      if (existsSync(`${dbPath}-shm`)) renameSync(`${dbPath}-shm`, `${quarantine}-shm`);
+      throw createCapcliError(
+        "E_SCHEMA_DRIFT",
+        `orphan WAL without database at ${dbPath}; quarantined to ${quarantine}; restore the database file or run capcli init in a fresh workspace`,
+        "engine",
+      );
+    }
+    if (mustExist)
+      throw createCapcliError(
+        "E_NEEDS_INPUT",
+        `workspace not initialized: no database at ${dbPath}; run capcli init`,
+        "caller",
+        undefined,
+        undefined,
+        "capcli init",
+      );
+    return;
+  }
+  const size = statSync(dbPath).size;
+  if (size === 0) {
+    if (mustExist)
+      throw createCapcliError(
+        "E_NEEDS_INPUT",
+        `workspace not initialized: empty database at ${dbPath}; run capcli init`,
+        "caller",
+        undefined,
+        undefined,
+        "capcli init",
+      );
+    return;
+  }
+  const fd = openSync(dbPath, "r");
+  try {
+    const buf = new Uint8Array(16);
+    const read = readSync(fd, buf, 0, 16, 0);
+    if (read !== 16 || new TextDecoder().decode(buf) !== SQLITE_MAGIC)
+      throw createCapcliError(
+        "E_SCHEMA_DRIFT",
+        `corrupt database at ${dbPath}: bad sqlite header; restore from backup or mirror`,
+        "engine",
+      );
+  } finally {
+    closeSync(fd);
+  }
+};
 
 const getPair = (store: EngineStoreHandle): DbPair => {
   const pair = POOLS.get(store);
-  if (pair === undefined) throw createCapcliError("E_SCHEMA_DRIFT", "unregistered or closed store handle", "engine");
-  return pair;
+  if (pair !== undefined) return pair;
+  const materialize = LAZY.get(store);
+  if (materialize !== undefined) {
+    LAZY.delete(store);
+    try {
+      materialize();
+    } catch (err) {
+      LAZY.set(store, materialize);
+      throw err;
+    }
+    const opened = POOLS.get(store);
+    if (opened !== undefined) return opened;
+  }
+  throw createCapcliError("E_SCHEMA_DRIFT", "unregistered or closed store handle", "engine");
 };
 
-const toDbSession = (db: Database): DbSession => ({
-  run: (sql, params = []) => ({ changes: db.run(sql, [...params]).changes }),
-  exec: (sql) => db.exec(sql),
-  get: <T>(sql: string, params: readonly SqlScalar[] = []): T | null => db.query<T, SqlScalar[]>(sql).get(...params),
-  all: <T>(sql: string, params: readonly SqlScalar[] = []): readonly T[] => db.query<T, SqlScalar[]>(sql).all(...params),
+const toDbSession = (db: Database, dbPath: string): DbSession => ({
+  run: (sql, params = []) => guardSqliteAdapter(dbPath, () => ({ changes: db.run(sql, [...params]).changes })),
+  exec: (sql) => guardSqliteAdapter(dbPath, () => db.exec(sql)),
+  get: <T>(sql: string, params: readonly SqlScalar[] = []): T | null =>
+    guardSqliteAdapter(dbPath, () => db.query<T, SqlScalar[]>(sql).get(...params)),
+  all: <T>(sql: string, params: readonly SqlScalar[] = []): readonly T[] =>
+    guardSqliteAdapter(dbPath, () => db.query<T, SqlScalar[]>(sql).all(...params)),
 });
 
 export function withEngineDbAdapter<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "immediate", fn: (db: DbSession) => T): T {
   const pair = getPair(store);
-  if (mode === "ro") return fn(toDbSession(pair.ro));
-  if (mode === "rw") return fn(toDbSession(pair.rw));
-  return pair.rw.transaction(() => fn(toDbSession(pair.rw))).immediate();
+  if (mode === "ro") return fn(toDbSession(pair.ro, store.dbPath));
+  if (mode === "rw") return fn(toDbSession(pair.rw, store.dbPath));
+  return guardSqliteAdapter(store.dbPath, () => pair.rw.transaction(() => fn(toDbSession(pair.rw, store.dbPath))).immediate());
 }
 
 export function inImmediateTxn<T>(store: EngineStoreHandle, fn: (db: DbSession) => T): T {
@@ -59,173 +156,74 @@ export function activeRegistryJson(db: DbSession): string | null {
   return row === null ? null : row.registry_json;
 }
 
-export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnapshot {
-  return withEngineDbAdapter(store, "rw", (db) => {
-    const jm = db.get<{ journal_mode: SqlScalar }>("PRAGMA journal_mode")?.journal_mode ?? null;
-    const sync = db.get<{ synchronous: SqlScalar }>("PRAGMA synchronous")?.synchronous ?? null;
-    const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version ?? null;
-    if (typeof jm !== "string" || typeof sync !== "number" || typeof ver !== "number") {
-      throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite boot pragmas", "engine");
+const makeHandle = (dbPath: string): EngineStoreHandle => ({
+  dbPath,
+  close() {
+    closeHandle(this);
+  },
+});
+
+const closeHandle = (handle: EngineStoreHandle): void => {
+  LAZY.delete(handle);
+  const pair = POOLS.get(handle);
+  if (pair === undefined) return;
+  POOLS.delete(handle);
+  pair.ro.close();
+  pair.rw.close();
+};
+
+export function attachEngineDbAdapter(handle: EngineStoreHandle, mustExist: boolean): void {
+  const dbPath = handle.dbPath;
+  assertDbFileShapeAdapter(dbPath, mustExist);
+  if (!mustExist) mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  let rw: Database | undefined;
+  try {
+    rw = guardSqliteAdapter(dbPath, () => new Database(dbPath, { create: !mustExist }));
+    guardSqliteAdapter(dbPath, () => rw?.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"));
+    const ro = guardSqliteAdapter(dbPath, () => new Database(dbPath, { readonly: true }));
+    guardSqliteAdapter(dbPath, () => ro.exec("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;"));
+    POOLS.set(handle, { rw, ro });
+  } catch (err) {
+    try {
+      rw?.close();
+    } catch {
+      void 0;
     }
-    return { journalMode: jm, synchronous: sync, userVersion: ver };
-  });
+    throw err;
+  }
 }
 
-export function openEngineDbAdapter(dbPath: string): EngineStoreHandle {
-  mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
-  const rw = new Database(dbPath, { create: true });
-  rw.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-  const ro = new Database(dbPath, { readonly: true });
-  ro.exec("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;");
-  const handle: EngineStoreHandle = {
-    dbPath,
-    close: () => {
-      const pair = POOLS.get(handle);
-      if (pair === undefined) return;
-      POOLS.delete(handle);
-      pair.ro.close();
-      pair.rw.close();
-    },
-  };
-  POOLS.set(handle, { rw, ro });
+export function openEngineDbAdapter(dbPath: string, mustExist = false): EngineStoreHandle {
+  const handle = makeHandle(dbPath);
+  attachEngineDbAdapter(handle, mustExist);
   return handle;
+}
+
+export function materializeLazyDbAdapter(handle: EngineStoreHandle): void {
+  getPair(handle);
+}
+
+export function lazyEngineDbHandleAdapter(dbPath: string, materialize: (handle: EngineStoreHandle) => void): EngineStoreHandle {
+  const handle = makeHandle(dbPath);
+  LAZY.set(handle, () => materialize(handle));
+  return handle;
+}
+
+export function assertDbIntegrityAdapter(store: EngineStoreHandle): void {
+  withEngineDbAdapter(store, "rw", (db) => {
+    const rows = db.all<{ quick_check: string }>("PRAGMA quick_check");
+    if (rows.length !== 1 || rows[0]?.quick_check !== "ok")
+      throw createCapcliError(
+        "E_SCHEMA_DRIFT",
+        `corrupt database at ${store.dbPath}: quick_check ${rows.map((r) => r.quick_check).join("; ")}; restore from backup or mirror`,
+        "engine",
+      );
+  });
 }
 
 export function vacuumIntoFileAdapter(store: EngineStoreHandle, destDir: string, filePath: string): void {
   mkdirSync(destDir, { recursive: true, mode: 0o700 });
   withEngineDbAdapter(store, "rw", (db) => db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`));
-}
-
-export function stageVerifiedSnapshotCopyAdapter(snapshotPath: string, tmpPath: string): void {
-  if (!existsSync(snapshotPath)) throw createCapcliError("E_CONTRACT_VIOLATION", `snapshot not found ${snapshotPath}`, "caller");
-  const check = new Database(snapshotPath, { readonly: true });
-  try {
-    const row = check.query<{ integrity_check: string }, []>("PRAGMA integrity_check").get();
-    if (row === null || row.integrity_check !== "ok")
-      throw createCapcliError("E_SCHEMA_DRIFT", "snapshot failed integrity_check", "caller");
-  } finally {
-    check.close();
-  }
-  copyFileSync(snapshotPath, tmpPath);
-}
-
-export function renameSnapshotFileAdapter(tmpPath: string, dbPath: string): void {
-  renameSync(tmpPath, dbPath);
-}
-
-interface CheckpointRow {
-  readonly busy: number;
-  readonly log: number;
-  readonly checkpointed: number;
-}
-
-const assertCheckpointDone = (row: CheckpointRow | null, mode: string): void => {
-  if (row === null) throw createCapcliError("E_MIRROR_IO", `wal_checkpoint(${mode}) returned no row`, "engine");
-  if (row.busy !== 0) throw createCapcliError("E_MIRROR_IO", `wal_checkpoint(${mode}) busy`, "engine");
-  if (row.log >= 0 && row.log !== row.checkpointed) {
-    throw createCapcliError("E_MIRROR_IO", `wal_checkpoint(${mode}) checkpointed ${row.checkpointed} of ${row.log} frames`, "engine");
-  }
-};
-
-export function checkpointSqliteTruncateAdapter(dbPath: string): void {
-  const db = new Database(dbPath);
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    assertCheckpointDone(db.query<CheckpointRow, []>("PRAGMA wal_checkpoint(FULL)").get(), "FULL");
-    assertCheckpointDone(db.query<CheckpointRow, []>("PRAGMA wal_checkpoint(TRUNCATE)").get(), "TRUNCATE");
-  } finally {
-    db.close();
-  }
-}
-
-export function readSchemaStateAdapter(store: EngineStoreHandle): SchemaStateCore {
-  return withEngineDbAdapter(store, "rw", (db) => {
-    try {
-      const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version;
-      if (typeof ver !== "number") throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite user_version", "engine");
-      const tables = db.all<{ sql: string | null }>(
-        "SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND name != 'sqlite_sequence' AND name NOT LIKE 'idx\\_cell\\_%' ESCAPE '\\'",
-      );
-      const tableCount = db.get<{ cnt: number }>(
-        "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name != 'sqlite_sequence'",
-      );
-      return {
-        userVersion: ver,
-        tableCount: tableCount?.cnt ?? 0,
-        schemaSql: tables.flatMap((r) => (r.sql === null ? [] : [r.sql])),
-      };
-    } catch (err) {
-      if (err instanceof Error && err.name === "CapcliDomainError") throw err;
-      throw createCapcliError(
-        "E_SCHEMA_DRIFT",
-        `unreadable database schema: ${err instanceof Error ? err.message : String(err)}`,
-        "engine",
-      );
-    }
-  });
-}
-
-export function applyBootPragmasAdapter(store: EngineStoreHandle): void {
-  withEngineDbAdapter(store, "rw", (db) => db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;"));
-}
-
-export function applyMigrationStepAdapter(store: EngineStoreHandle, step: MigrationStepCore): void {
-  const pair = getPair(store);
-  pair.rw
-    .transaction(() => {
-      for (const stmt of step.statements) pair.rw.exec(stmt);
-      for (const update of step.updates ?? []) pair.rw.run(update.sql, [...update.params]);
-      pair.rw.exec(`PRAGMA user_version = ${step.toVersion};`);
-    })
-    .immediate();
-}
-
-export function applyFreshSchemaAdapter(store: EngineStoreHandle, statements: readonly string[], version: number): void {
-  const pair = getPair(store);
-  pair.rw
-    .transaction(() => {
-      for (const stmt of statements) pair.rw.exec(stmt);
-      pair.rw.exec(`PRAGMA user_version = ${version};`);
-    })
-    .immediate();
-}
-
-export function vacuumDbFileIntoAdapter(dbPath: string, destPath: string): void {
-  mkdirSync(dirname(destPath), { recursive: true, mode: 0o700 });
-  const db = new Database(dbPath);
-  try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    db.exec(`VACUUM INTO '${destPath.replace(/'/g, "''")}'`);
-  } finally {
-    db.close();
-  }
-}
-
-export function verifyDbFileAdapter(dbPath: string): void {
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    const rows = db.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
-    if (rows.length !== 1 || rows[0]?.integrity_check !== "ok") {
-      throw createCapcliError(
-        "E_SCHEMA_DRIFT",
-        `database failed integrity_check: ${rows.map((r) => r.integrity_check).join("; ")}`,
-        "engine",
-      );
-    }
-  } finally {
-    db.close();
-  }
-}
-
-export function readDbInstanceIdAdapter(dbPath: string): string {
-  const db = new Database(dbPath, { readonly: true });
-  try {
-    const row = db.query<{ instance_id: string }, []>("SELECT instance_id FROM runtime_meta WHERE id = 1").get();
-    if (row === null) throw createCapcliError("E_SCHEMA_DRIFT", "missing runtime_meta", "engine");
-    return row.instance_id;
-  } finally {
-    db.close();
-  }
 }
 
 const REGISTRY_CACHE_MAX = 4;

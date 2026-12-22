@@ -9,7 +9,7 @@ import {
 } from "@capcli/protocol";
 import { safeParseTargetCellPartsCore } from "./dispatch-admission.core.js";
 import type { TurnFaultPlan } from "./driver.types.js";
-import { type SecretLeakConfidence, secretLeakConfidenceOfReasonCore } from "./privacy.core.js";
+import { type SecretLeakConfidence, secretLeakConfidenceOfReasonCore } from "./privacy-leak.core.js";
 import type { SignalRow } from "./store.types.js";
 
 const NON_RETRYABLE_CODES: readonly DiagnosticCode[] = Object.freeze([

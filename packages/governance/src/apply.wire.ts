@@ -12,11 +12,11 @@ import {
   openEngineStore,
   parseRegistryJson,
   readActiveBundle,
-  readInstanceConfig,
   readLeasedTurnCount,
   resolveVaultSecrets,
   setCutoverLocked,
   sleepMs,
+  syncVaultBackendFromInstanceFile,
   updatePendingApplyStatus,
 } from "@capcli/engine";
 import {
@@ -32,12 +32,11 @@ import {
   type RuntimeEnv,
   type StagedBundleArtifact,
   type SystemLimits,
-  canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import { promotePublicSdkContractsAdapter, readBundleSigTextAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter.js";
-import { reproveBundleViewsCore } from "./bundle-seed.core.js";
-import { loadStagedBundle, materializeStagedBundle, signStagedBundle, verifyStagedBundleSignature } from "./bundle.wire.js";
+import { bundleArtifactsWithSig, verifyReproveAndSignBundle } from "./apply-sign.wire.js";
+import { promotePublicSdkContractsAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter.js";
+import { loadStagedBundle, materializeStagedBundle } from "./bundle.wire.js";
 import {
   assertBaseBundleCasCore,
   assertPendingApplyQuotaCore,
@@ -104,34 +103,6 @@ async function stagePendingApply(
   return buildApplyDecisionCore(bundle.bundle_sha256, changeClass, outcome, riskCard, pending.id, stageSnap.snapshotId);
 }
 
-function verifyReproveAndSignBundle(bundle: StagedBundleArtifact, options: ApplyOptions): void {
-  const sigProp = Object.getOwnPropertyDescriptor(bundle, "bundle_sig_json")?.value;
-  const signed = typeof sigProp === "string" || readBundleSigTextAdapter(bundle.bundle_dir) !== null;
-  if (signed) verifyStagedBundleSignature(bundle, options.stateDir);
-  if (reproveBundleViewsCore(bundle) && signed) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "signed bundle view SQL is not in canonical proven form", "engine");
-  }
-  if (!signed) signStagedBundle(options.stateDir, bundle);
-}
-const bundleArtifactsWithSig = (bundle: StagedBundleArtifact): Readonly<Record<string, Uint8Array>> => {
-  const enc = new TextEncoder();
-  const sigText = Object.getOwnPropertyDescriptor(bundle, "bundle_sig_json")?.value;
-  const registryText = Object.getOwnPropertyDescriptor(bundle, "bundle_registry_text")?.value;
-  const dirFiles = Object.getOwnPropertyDescriptor(bundle, "bundle_dir_files")?.value;
-  const dirFile = (name: string): Uint8Array | undefined => {
-    const value = typeof dirFiles === "object" && dirFiles !== null ? Object.getOwnPropertyDescriptor(dirFiles, name)?.value : undefined;
-    return value instanceof Uint8Array ? value : undefined;
-  };
-  return {
-    ...bundle.cell_js_files,
-    "registry.json":
-      dirFile("registry.json") ?? enc.encode(typeof registryText === "string" ? registryText : canonicalizeJcs(bundle.registry)),
-    "contracts.d.ts": dirFile("contracts.dts") ?? enc.encode(bundle.contracts_dts),
-    "vault_refs.json": dirFile("vault_refs.json") ?? enc.encode(canonicalizeJcs(bundle.vault_refs)),
-    ...(typeof sigText === "string" ? { "bundle.sig.json": enc.encode(sigText) } : {}),
-  };
-};
-
 export async function applyBundleCutover(
   store: EngineStoreHandle,
   bundle: StagedBundleArtifact,
@@ -139,8 +110,8 @@ export async function applyBundleCutover(
   options: ApplyOptions,
   limits?: SystemLimits,
 ): Promise<ApplyResult> {
-  verifyReproveAndSignBundle(bundle, options);
   const env = assertEnvMatch(store, options.env);
+  verifyReproveAndSignBundle(bundle, options, env);
   assertAgentIntent(options.principal, env, options.intent);
   assertBaseBundleCasCore(prevRegistry?.bundle_sha256 ?? null, options.baseBundleSha);
   const effectiveLimits = limits ?? prevRegistry?.limits ?? bundle.registry.limits;
@@ -161,8 +132,10 @@ export async function applyBundleCutover(
       effectiveLimits.timeout_ms,
     );
   }
-  if (bundle.vault_refs.length > 0)
-    resolveVaultSecrets(bundle.vault_refs, options.stateDir, nowMs(), { backend: readInstanceConfig(store).vault.backend });
+  if (bundle.vault_refs.length > 0) {
+    const config = syncVaultBackendFromInstanceFile(store, options.stateDir);
+    resolveVaultSecrets(bundle.vault_refs, options.stateDir, nowMs(), { backend: config.vault.backend });
+  }
   let snapshotId: string | undefined;
   const lockedAt = nowMs();
   setCutoverLocked(store, true, lockedAt);

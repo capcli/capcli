@@ -39,8 +39,8 @@ import {
 import type { TransportCapabilities } from "@dyffr/contracts";
 import { buildParsedCommandFromTransportCore } from "./dyffr-options.core.js";
 import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
-import { materializeEmbeddedSdkAdapter, materializeWorktreeSdk } from "./fs.adapter.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
+import { materializeEmbeddedSdkAdapter, materializeWorktreeSdk } from "./materialize.wire.js";
 import { renderSkillMdCore } from "./skill.core.js";
 import {
   assertInspectFlagApplicabilityCore,

@@ -1,6 +1,6 @@
 import { createCapcliErrorCore } from "./errors.core.js";
 import { parseJcsCore } from "./jcs.core.js";
-import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.types.js";
+import { CAPCLI_VERSION, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.types.js";
 import { assertEntityIdCore, isPlainObjectCore } from "./primitives.core.js";
 import type { CapcliRootConfig, SystemBlobConfig, SystemLimits, SystemManifest } from "./system.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
@@ -33,8 +33,30 @@ const expectBoundedBytes = (raw: JcsObject, section: string, key: string): numbe
   return value;
 };
 
+const LIMIT_KEYS: readonly string[] = [
+  "timeout_ms",
+  "lease_ttl_ms",
+  "max_attempts",
+  "max_prefetch_bytes",
+  "max_call_egress_bytes",
+  "max_indexes",
+  "max_webhook_payload_bytes",
+  "dedup_ttl_ms",
+  "max_pending_applies",
+  "max_journal_hot_days",
+];
+const BLOB_KEYS: readonly string[] = ["max_upload_bytes", "allowed_mime", "strict_blob_isolation"];
+
+const assertManifestKeys = (raw: JcsObject, allowed: readonly string[], label: string): void => {
+  for (const key of Object.keys(raw)) {
+    if (!allowed.includes(key))
+      throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `system.manifest unknown ${label} key ${JSON.stringify(key)}`, "caller");
+  }
+};
+
 function parseLimits(raw: JcsValue): SystemLimits {
   if (!isPlainObjectCore(raw)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest limits must be an object", "caller");
+  assertManifestKeys(raw, LIMIT_KEYS, "limits");
   return Object.freeze({
     timeout_ms: expectPosNum(raw, "timeout_ms"),
     lease_ttl_ms: expectPosNum(raw, "lease_ttl_ms"),
@@ -65,6 +87,7 @@ const parseAllowedMime = (raw: JcsObject): readonly string[] => {
 
 function parseBlobs(raw: JcsValue): SystemBlobConfig {
   if (!isPlainObjectCore(raw)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest blobs must be an object", "caller");
+  assertManifestKeys(raw, BLOB_KEYS, "blobs");
   const maxUpload = parseMaxUploadBytes(raw);
   const allowedMime = parseAllowedMime(raw);
   const strictIsolation = raw["strict_blob_isolation"];
@@ -89,9 +112,16 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
     throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `system.manifest must be 1..${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`, "caller");
   const doc = parseJcsCore(rawJson);
   if (!isPlainObjectCore(doc)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest must be a JSON object", "caller");
+  assertManifestKeys(doc, ["capcli_version", "limits", "blobs"], "top-level");
   const version = doc["capcli_version"];
   if (typeof version !== "string" || version.length === 0)
     throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest capcli_version must be a non-empty string", "caller");
+  if (version !== SYSTEM_MANIFEST_VERSION && version !== CAPCLI_VERSION)
+    throw createCapcliErrorCore(
+      "E_CONTRACT_VIOLATION",
+      `system.manifest capcli_version ${JSON.stringify(version)} does not match supported ${CAPCLI_VERSION} (manifest v${SYSTEM_MANIFEST_VERSION})`,
+      "caller",
+    );
   const limitsRaw = doc["limits"];
   const blobsRaw = doc["blobs"];
   if (limitsRaw === undefined || blobsRaw === undefined)

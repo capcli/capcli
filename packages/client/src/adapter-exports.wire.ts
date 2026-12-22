@@ -20,7 +20,8 @@ import {
   writeSecretFile,
   writeTextFileValue,
 } from "./fs.adapter.js";
-import { invokeRpcSocket, probeUnixSocket, relativizeWorkspacePath, writeConfinedClientFile } from "./rpc-client.adapter.js";
+import { probeUnixSocket, relativizeWorkspacePath, writeConfinedClientFile } from "./rpc-client.adapter.js";
+import { invokeRpcSocket } from "./rpc-client.wire.js";
 import {
   createTraceId,
   extractErrorInfo,

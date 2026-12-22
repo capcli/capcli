@@ -221,7 +221,9 @@ export {
 export { serveDyffrCli } from "./cli-serve.wire.js";
 export { mapSurfaceFailure } from "./failure.wire.js";
 export { resolveInlineJsonArg } from "./inline-json.wire.js";
-export { serveMcpAdapter, serveMcpHttpAdapter } from "./mcp-stdio.wire.js";
+export { bindBearerToFrame, hostHeaderOk, startRawHttpServer, strictBearerToken, timingSafeTokenEq } from "./http-server.wire.js";
+export type { RawHttpRequest, RawHttpResponse, RawHttpServerHandle } from "./http-server.wire.js";
+export { type McpHttpServeOptions, serveMcpAdapter, serveMcpHttpAdapter } from "./mcp-stdio.wire.js";
 export { runRemoteMain, runRemoteMcpServer } from "./remote-main.wire.js";
 export { createRemoteTransportApp, invokeRpcControlVerb } from "./rpc-client.wire.js";
 export { resolveRemoteEndpoint, resolveRpcEndpoint } from "./rpc-endpoint.wire.js";

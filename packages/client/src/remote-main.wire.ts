@@ -2,12 +2,12 @@ import { CAPCLI_VERSION, EXIT_CODES, type ExitCode, type OutputFormat, TRANSPORT
 import { encodeUtf8 } from "@dyffr/contracts";
 import type { TransportApp } from "@dyffr/contracts";
 import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
+import { buildRemoteCliHelpText } from "./bin-meta.core.js";
 import { serveDyffrCli } from "./cli-serve.wire.js";
 import { mapSurfaceFailure } from "./failure.wire.js";
 import { extractCapcliShellArgs, parseMcpHttpAddr, rejectBannedFlags, scanOutputFormat } from "./flags.core.js";
 import { formatControlResult } from "./format.core.js";
 import { writeAtomicBytes } from "./fs.adapter.js";
-import { buildCliHelpText } from "./help.core.js";
 import { resolveInlineJsonArg } from "./inline-json.wire.js";
 import { serveMcpAdapter, serveMcpHttpAdapter } from "./mcp-stdio.wire.js";
 import { parseMetaAction } from "./meta.core.js";
@@ -30,7 +30,7 @@ function emitVersion(format: OutputFormat | undefined): ExitCode {
 }
 
 function emitHelp(verb: ExtractedShellArgs["verb"] | undefined, format: OutputFormat | undefined): ExitCode {
-  const text = buildCliHelpText(verb);
+  const text = buildRemoteCliHelpText(verb);
   writeStdoutFrame(format === "json" ? JSON.stringify({ verb: verb ?? null, help: text }) : text.trimEnd());
   return EXIT_CODES.OK;
 }
@@ -50,11 +50,14 @@ const wireStr = (shell: ExtractedShellArgs, key: string): string | undefined =>
   typeof shell.wireArgs[key] === "string" && shell.wireArgs[key].length > 0 ? shell.wireArgs[key] : undefined;
 
 function requireEndpoint(shell: ExtractedShellArgs, ctx: RemoteClientContext): string {
-  const endpoint = ctx.endpoint ?? resolveRemoteEndpoint(wireStr(shell, "rpc_addr"), ctx.workspaceDir, wireStr(shell, "env"), ctx.env);
+  const endpoint =
+    ctx.endpoint !== undefined && ctx.endpoint.length > 0
+      ? resolveRemoteEndpoint(ctx.endpoint, ctx.workspaceDir, wireStr(shell, "env"), ctx.env)
+      : resolveRemoteEndpoint(wireStr(shell, "rpc_addr"), ctx.workspaceDir, wireStr(shell, "env"), ctx.env);
   if (endpoint === undefined || endpoint.length === 0) {
     throw createCapcliError(
       "E_NEEDS_INPUT",
-      `capcli-remote ${shell.verb} requires a daemon endpoint; pass --rpc-addr <endpoint> or set CAPCLI_ENDPOINT`,
+      `capcli-remote ${shell.verb} requires a daemon endpoint; pass --rpc-addr <endpoint>, set CAPCLI_ENDPOINT, set .capcli-root endpoint, or set .capcli-root profiles and pass --env <profile>`,
       "caller",
       undefined,
       undefined,
@@ -119,8 +122,8 @@ async function runRemoteDown(
   return EXIT_CODES.OK;
 }
 
-async function serveRemoteMcpHttp(app: TransportApp, mcpAddr: string): Promise<void> {
-  const handle = await serveMcpHttpAdapter(app, parseMcpHttpAddr(mcpAddr));
+async function serveRemoteMcpHttp(app: TransportApp, mcpAddr: string, permitToken: string | undefined): Promise<void> {
+  const handle = await serveMcpHttpAdapter(app, { ...parseMcpHttpAddr(mcpAddr), permitToken });
   let resolveStopped: () => void = () => undefined;
   const stopped = new Promise<void>((resolve) => {
     resolveStopped = resolve;
@@ -147,7 +150,7 @@ async function runRemoteMcp(
 ): Promise<ExitCode> {
   const mcpAddr = wireStr(shell, "mcp_addr");
   const app = createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir);
-  if (mcpAddr !== undefined) await serveRemoteMcpHttp(app, mcpAddr);
+  if (mcpAddr !== undefined) await serveRemoteMcpHttp(app, mcpAddr, permitToken);
   else await runRemoteMcpServer(app, { transport: "stdio" });
   return EXIT_CODES.OK;
 }
@@ -179,9 +182,9 @@ export async function runRemoteMain(argv: readonly string[], ctx: RemoteClientCo
     const permitToken = shell.permitToken ?? ctx.permitToken ?? env["CAPCLI_PERMIT"];
     const effectiveTty = resolveEffectiveTty(ctx.isTty, "human", env);
     const endpoint = requireEndpoint(shell, ctx);
-    if (shell.verb === "down") return runRemoteDown(shell, ctx, endpoint, permitToken, effectiveTty);
-    if (shell.verb === "mcp") return runRemoteMcp(shell, ctx, endpoint, permitToken);
-    return serveDyffrCli(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), {
+    if (shell.verb === "down") return await runRemoteDown(shell, ctx, endpoint, permitToken, effectiveTty);
+    if (shell.verb === "mcp") return await runRemoteMcp(shell, ctx, endpoint, permitToken);
+    return await serveDyffrCli(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), {
       argv: shell.passthroughArgv,
       isTty: effectiveTty,
       authHeader: permitToken,

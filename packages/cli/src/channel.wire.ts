@@ -4,6 +4,7 @@ import {
   isAgentHarnessEnv,
   mapSurfaceFailure,
   newTraceId,
+  normalizeRpcAddrCore,
   pickJsonField,
   readEnvMap,
   readEnvVar,
@@ -15,8 +16,9 @@ import {
   resolveStateDir,
   rpcTlsOptionsFromWireCore,
 } from "@capcli/client";
-import { detectStoreIsolation } from "@capcli/engine";
+import { assertRuntimeEnvConfig, detectStoreIsolation } from "@capcli/engine";
 import { CAPCLI_VERSION, EXIT_CODES, type ExitCode, type OutputFormat, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
+import { resolveWorkspaceMirror } from "@capcli/surface";
 import { type SurfaceContext, type VerbResult, buildParsedCommandFromTransport } from "@capcli/surface";
 import { encodeUtf8 } from "@dyffr/contracts";
 import type { ExtractedShellArgs } from "./cli.types.js";
@@ -89,8 +91,8 @@ async function runLifecycleCli(
 }
 
 async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string, explicitEndpoint?: string): Promise<string | undefined> {
-  if (explicitEndpoint !== undefined && explicitEndpoint.length > 0) return explicitEndpoint;
-  if (ctx.endpoint !== undefined) return ctx.endpoint;
+  if (explicitEndpoint !== undefined && explicitEndpoint.length > 0) return normalizeRpcAddrCore(explicitEndpoint, "init");
+  if (ctx.endpoint !== undefined) return normalizeRpcAddrCore(ctx.endpoint, "init");
   const configured = resolveRpcEndpoint(ctx.stateDir, undefined, ctx.workspaceDir, envName);
   if (configured.startsWith("http://") || configured.startsWith("https://")) return configured;
   return (await probeUnixSocketAdapter(configured)) ? configured : undefined;
@@ -135,6 +137,8 @@ async function dispatchCliCommand(
   explicitPermit: string | undefined,
   rootKeyPermit: string | undefined,
 ): Promise<ExitCode> {
+  assertRuntimeEnvConfig();
+  resolveWorkspaceMirror(ctx.workspaceDir, wireString(rawShell, "mirror"));
   const shell = resolveInlineJsonArg(rawShell, ctx.workspaceDir);
   const localPermit = explicitPermit ?? rootKeyPermit;
   if (shell.verb === "init" || shell.verb === "up")

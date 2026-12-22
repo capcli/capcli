@@ -1,11 +1,14 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError } from "@capcli/protocol";
 import ts from "typescript";
+import { resolveInstalledPkgRootAdapter } from "../src/staging.adapter.js";
+import { TS_LIB_MANIFEST_SHA256 } from "../src/ts-lib-anchor.types.js";
 import { bundledTsLibDirAdapter, readTsLibBundleAdapter, resolveTsLibDirAdapter } from "../src/ts-lib-cache.adapter.js";
-import { assertTsLibManifestCore, parseTsLibManifestCore } from "../src/ts-lib.core.js";
+import { assertTsLibManifestAnchorCore, assertTsLibManifestCore, parseTsLibManifestCore } from "../src/ts-lib.core.js";
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {
@@ -73,5 +76,33 @@ describe("ts-lib resolution and manifest verification", () => {
     const bundle = readTsLibBundleAdapter(dir);
     const planted = parseTsLibManifestCore(bundle.manifestText ?? "");
     expect(errorCodeOf(() => assertTsLibManifestCore(planted, bundle.fileHashes, ts.version))).toBe("E_SCHEMA_DRIFT");
+  });
+
+  test("installed package root resolution lands on package.json, not lib/", () => {
+    const tsRoot = resolveInstalledPkgRootAdapter("typescript");
+    expect(tsRoot === null).toBe(false);
+    expect(existsSync(join(tsRoot ?? "", "package.json"))).toBe(true);
+    expect(existsSync(join(tsRoot ?? "", "lib", "typescript.js"))).toBe(true);
+    expect((tsRoot ?? "").endsWith("/lib")).toBe(false);
+    const sdkRoot = resolveInstalledPkgRootAdapter("@capcli/sdk");
+    expect(existsSync(join(sdkRoot ?? "", "package.json"))).toBe(true);
+  });
+
+  test("co-tampered file and manifest fail the embedded anchor", () => {
+    const dir = copyBundled("co-tamper");
+    const libPath = join(dir, "lib.d.ts");
+    const tampered = `${readFileSync(libPath, "utf8")}\ndeclare const tampered: true;\n`;
+    writeFileSync(libPath, tampered);
+    const manifest = parseTsLibManifestCore(readFileSync(join(dir, "manifest.json"), "utf8"));
+    const files = { ...manifest.files, "lib.d.ts": createHash("sha256").update(tampered).digest("hex") };
+    writeFileSync(join(dir, "manifest.json"), `${JSON.stringify({ version: manifest.version, files }, null, 2)}\n`);
+    const bundle = readTsLibBundleAdapter(dir);
+    assertTsLibManifestCore(parseTsLibManifestCore(bundle.manifestText ?? ""), bundle.fileHashes, ts.version);
+    expect(errorCodeOf(() => assertTsLibManifestAnchorCore(bundle.manifestSha256 ?? "", TS_LIB_MANIFEST_SHA256))).toBe("E_SCHEMA_DRIFT");
+  });
+
+  test("bundled manifest matches the embedded anchor", () => {
+    const bundle = readTsLibBundleAdapter(bundledTsLibDirAdapter());
+    expect(bundle.manifestSha256).toBe(TS_LIB_MANIFEST_SHA256);
   });
 });

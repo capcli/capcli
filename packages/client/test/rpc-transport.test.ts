@@ -1,0 +1,206 @@
+import { describe, expect, test } from "bun:test";
+import { createConnection } from "node:net";
+import { join } from "node:path";
+import { serveMcpHttpAdapter } from "../src/mcp-stdio.wire.js";
+import { TRANSPORT_CAPABILITIES_CORE } from "../src/policy.core.js";
+import { deliverRemoteResult } from "../src/rpc-blob.wire.js";
+import { invokeRpcSocket } from "../src/rpc-client.wire.js";
+import { decodeTransportResult } from "../src/rpc-codec.core.js";
+
+const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
+const error = { code: "E_IO_UPSTREAM", retryable: false, trace_id: "t", hint: "boom" };
+
+const rawHttpStatus = (port: number, request: string): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const socket = createConnection(port, "127.0.0.1", () => socket.write(request));
+    let data = "";
+    socket.on("data", (chunk) => {
+      data += chunk.toString();
+    });
+    socket.on("end", () => resolve(Number(/HTTP\/1\.1 (\d+)/.exec(data)?.[1] ?? 0)));
+    socket.on("error", reject);
+  });
+
+describe("rpc transport response validation", () => {
+  test("malformed and skewed success responses are rejected", () => {
+    expect(() => decodeTransportResult("garbage")).toThrow("invalid RPC transport response");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0 }))).toThrow("invalid RPC transport response");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0, frame: { ...frame, json: "notjson" } }))).toThrow(
+      "frame.json is not valid JSON",
+    );
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "ERROR", exitCode: 0, error, frame }))).toThrow("inconsistent");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 1, frame }))).toThrow("inconsistent");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0, error, frame }))).toThrow("carries an error");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "ERROR", exitCode: 1, frame }))).toThrow("carries no error");
+    expect(() => decodeTransportResult(JSON.stringify({ outcome: "CONFLICT", exitCode: 1, error, frame }))).toThrow("inconsistent");
+    const ok = decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0, frame }));
+    expect(ok.result.outcome).toBe("OK");
+    const err = decodeTransportResult(JSON.stringify({ outcome: "ERROR", exitCode: 6, error }));
+    expect(err.result.exitCode).toBe(6);
+  });
+
+  test("garbage emit response is ambiguous, garbage read is upstream", async () => {
+    const emitInput = { command: "emit", args: {}, sync: { format: "json" as const }, traceId: "t" };
+    await expect(deliverRemoteResult(emitInput, "garbage", "/tmp", false, async () => undefined)).rejects.toThrow("outcome unknown");
+    const statusInput = { command: "status", args: {}, sync: { format: "json" as const }, traceId: "t" };
+    await expect(
+      deliverRemoteResult(
+        statusInput,
+        JSON.stringify({ outcome: "OK", exitCode: 0, frame: { ...frame, json: "notjson" } }),
+        "/tmp",
+        true,
+        async () => undefined,
+      ),
+    ).rejects.toThrow("invalid RPC transport response");
+  });
+
+  test("http rpc sends Authorization Bearer permit and surfaces typed error body", async () => {
+    const seen: (string | null)[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (req) => {
+        seen.push(req.headers.get("authorization"));
+        const bodyText = await req.text();
+        if (bodyText.includes('"permit_token":"bad"')) {
+          return Response.json({ outcome: "ERROR", exitCode: 1, error: { ...error, code: "E_PERMIT_INVALID" } }, { status: 401 });
+        }
+        return Response.json({ state_modified: false, data: {} });
+      },
+    });
+    try {
+      const url = `http://127.0.0.1:${server.port}/rpc`;
+      await invokeRpcSocket(url, JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: "permit-a" }));
+      expect(seen[0]).toBe("Bearer permit-a");
+      const typed = await invokeRpcSocket(url, JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: "bad" }));
+      expect(typed).toContain("E_PERMIT_INVALID");
+      await invokeRpcSocket(
+        url,
+        JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, authHeader: "permit-b" } }),
+      );
+      expect(seen[seen.length - 1]).toBe("Bearer permit-b");
+    } finally {
+      await server.stop(true);
+    }
+  });
+});
+
+describe("mcp http bind and auth policy", () => {
+  const app = {
+    name: "capcli",
+    version: 1 as const,
+    capabilities: TRANSPORT_CAPABILITIES_CORE,
+    commands: [],
+    invoke: async () => ({
+      outcome: "OK" as const,
+      exitCode: 0 as const,
+      frame: { kind: "snapshot" as const, token: null, text: "ok", json: "{}" },
+    }),
+  };
+  const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });
+
+  test("non-loopback plaintext bind is refused without opt-in", async () => {
+    await expect(serveMcpHttpAdapter(app, { hostname: "0.0.0.0", port: 0, permitToken: "permit-a" })).rejects.toThrow(
+      "refusing plaintext non-loopback mcp bind",
+    );
+    await expect(serveMcpHttpAdapter(app, { hostname: "0.0.0.0", port: 0, allowPlaintextNonLoopback: true })).rejects.toThrow(
+      "requires a permit token",
+    );
+  });
+
+  test("loopback rejects evil Host and Origin, accepts legit initialize", async () => {
+    const handle = await serveMcpHttpAdapter(app, { hostname: "127.0.0.1", port: 0 });
+    try {
+      const ok = await fetch(handle.url, { method: "POST", headers: { "content-type": "application/json" }, body: initialize });
+      expect(ok.status).toBe(200);
+      const origin = await fetch(handle.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://evil.example" },
+        body: initialize,
+      });
+      expect(origin.status).toBe(403);
+      const evilHost = await rawHttpStatus(
+        handle.port,
+        `POST /mcp HTTP/1.1\r\nHost: evil.example:${handle.port}\r\nContent-Type: application/json\r\nContent-Length: ${initialize.length}\r\nConnection: close\r\n\r\n${initialize}`,
+      );
+      expect(evilHost).toBe(403);
+      const malformedHost = await rawHttpStatus(
+        handle.port,
+        `POST /mcp HTTP/1.1\r\nHost: bad host!!\r\nContent-Type: application/json\r\nContent-Length: ${initialize.length}\r\nConnection: close\r\n\r\n${initialize}`,
+      );
+      expect(malformedHost).toBe(403);
+      const absentHost = await rawHttpStatus(
+        handle.port,
+        `POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${initialize.length}\r\nConnection: close\r\n\r\n${initialize}`,
+      );
+      expect(absentHost).toBe(403);
+      const absoluteUri = await rawHttpStatus(
+        handle.port,
+        `POST http://evil.example/mcp HTTP/1.1\r\nHost: 127.0.0.1:${handle.port}\r\nContent-Type: application/json\r\nContent-Length: ${initialize.length}\r\nConnection: close\r\n\r\n${initialize}`,
+      );
+      expect(absoluteUri).toBe(403);
+    } finally {
+      await handle.stop();
+    }
+  });
+
+  test("non-loopback opt-in requires bearer equal to permit", async () => {
+    const handle = await serveMcpHttpAdapter(app, {
+      hostname: "0.0.0.0",
+      port: 0,
+      permitToken: "permit-a",
+      allowPlaintextNonLoopback: true,
+    });
+    try {
+      const url = `http://127.0.0.1:${handle.port}/mcp`;
+      const post = (headers: Readonly<Record<string, string>>) =>
+        fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: initialize });
+      expect((await post({})).status).toBe(401);
+      expect((await post({ authorization: "Bearer x" })).status).toBe(401);
+      expect((await post({ authorization: "permit-a" })).status).toBe(401);
+      expect((await post({ authorization: "Bearer  permit-a" })).status).toBe(401);
+      const ok = await post({ authorization: "Bearer permit-a" });
+      expect(ok.status).toBe(200);
+      expect(await ok.text()).toContain("serverInfo");
+    } finally {
+      await handle.stop();
+    }
+  });
+});
+
+describe("capcli-remote down failure shape", () => {
+  test("down without permit emits typed JSON on stdout, no stack trace", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        Response.json(
+          {
+            outcome: "ERROR",
+            exitCode: 1,
+            error: { code: "E_PERMIT_INVALID", retryable: false, trace_id: "t", hint: "missing permit token" },
+          },
+          { status: 401 },
+        ),
+    });
+    try {
+      const binPath = join(import.meta.dir, "..", "src", "bin.wire.ts");
+      const proc = Bun.spawn([process.execPath, binPath, "down", "--rpc-addr", `http://127.0.0.1:${server.port}/rpc`, "--format", "json"], {
+        cwd: "/tmp",
+        env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CAPCLI_ENDPOINT" && k !== "CAPCLI_PERMIT")),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      expect(exitCode).not.toBe(0);
+      expect(JSON.parse(stdout.trim()).code).toBe("E_PERMIT_INVALID");
+      expect(stderr).not.toContain("at ");
+    } finally {
+      await server.stop(true);
+    }
+  });
+});

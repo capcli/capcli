@@ -21,8 +21,10 @@ import type { AdmissionContext } from "./driver.types.js";
 import type { EngineRegistry } from "./engine-registry.types.js";
 import { evaluateAdmissionFenceCore } from "./fence.core.js";
 import { readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
+import { readInstanceConfig } from "./instance-sync.wire.js";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core.js";
-import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core.js";
+import { assertNoVaultLeakCore } from "./privacy-leak.core.js";
+import { redactSecrets } from "./privacy.core.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
 import { nowMsAdapter } from "./runtime.adapter.js";
 import { inImmediateTxn } from "./sqlite-pool.adapter.js";
@@ -30,7 +32,7 @@ import type { DbSession } from "./sqlite-row.types.js";
 import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire.js";
 import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals-write.wire.js";
 import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core.js";
-import { readActiveRegistry, readInstanceConfig } from "./store.wire.js";
+import { readActiveRegistry } from "./store.wire.js";
 import { resolveVaultSecrets } from "./vault.wire.js";
 
 function validateAdmissionChecks(

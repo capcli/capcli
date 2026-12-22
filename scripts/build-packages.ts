@@ -25,16 +25,40 @@ function copyDir(srcDir: string, destDir: string): void {
   }
 }
 
+function sha256Hex(data: Buffer | string): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function collectFiles(dir: string, prefix: string, out: string[]): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) collectFiles(join(dir, entry.name), rel, out);
+    else if (entry.isFile()) out.push(rel);
+  }
+}
+
+function writeAnchor(anchorPath: string, exportName: string, manifestText: string): void {
+  writeFileSync(anchorPath, `export const ${exportName} = "${sha256Hex(manifestText)}" as const;\n`);
+  chmodSync(anchorPath, 0o644);
+}
+
 function emitSurfaceAssets(rootDir: string): void {
   const packagesRoot = resolve(rootDir, "packages");
+  const assetsRoot = join(packagesRoot, "surface", "assets");
+  rmSync(assetsRoot, { recursive: true, force: true });
   for (const pkg of ["protocol", "sdk", "contracts"]) {
     const srcDir = join(packagesRoot, pkg, "src");
-    const assetsDir = join(packagesRoot, "surface", "assets", pkg);
-    if (existsSync(srcDir)) {
-      rmSync(assetsDir, { recursive: true, force: true });
-      copyDir(srcDir, assetsDir);
-    }
+    if (!existsSync(srcDir)) throw new Error(`build-packages: missing ${srcDir} for surface assets`);
+    copyDir(srcDir, join(assetsRoot, pkg));
   }
+  const relFiles: string[] = [];
+  collectFiles(assetsRoot, "", relFiles);
+  relFiles.sort();
+  const files: Record<string, string> = {};
+  for (const rel of relFiles) files[rel] = sha256Hex(readFileSync(join(assetsRoot, rel)));
+  const manifestText = `${JSON.stringify({ version: 1, files }, null, 2)}\n`;
+  writeFileSync(join(assetsRoot, "manifest.json"), manifestText);
+  writeAnchor(join(packagesRoot, "surface", "src", "assets-anchor.types.ts"), "SURFACE_ASSETS_MANIFEST_SHA256", manifestText);
 }
 
 function emitGovernanceAssets(rootDir: string): void {
@@ -44,14 +68,17 @@ function emitGovernanceAssets(rootDir: string): void {
   rmSync(tsLibAssets, { recursive: true, force: true });
   mkdirSync(tsLibAssets, { recursive: true });
   const files: Record<string, string> = {};
-  for (const entry of readdirSync(tsLibDir, { withFileTypes: true })) {
-    if (!entry.isFile() || !/^lib.*\.d\.ts$/.test(entry.name)) continue;
-    copyFileSync(join(tsLibDir, entry.name), join(tsLibAssets, entry.name));
-    files[entry.name] = createHash("sha256")
-      .update(readFileSync(join(tsLibDir, entry.name)))
-      .digest("hex");
+  const names = readdirSync(tsLibDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /^lib.*\.d\.ts$/.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  for (const name of names) {
+    copyFileSync(join(tsLibDir, name), join(tsLibAssets, name));
+    files[name] = sha256Hex(readFileSync(join(tsLibDir, name)));
   }
-  writeFileSync(join(tsLibAssets, "manifest.json"), `${JSON.stringify({ version: ts.version, files }, null, 2)}\n`);
+  const manifestText = `${JSON.stringify({ version: ts.version, files }, null, 2)}\n`;
+  writeFileSync(join(tsLibAssets, "manifest.json"), manifestText);
+  writeAnchor(join(packagesRoot, "governance", "src", "ts-lib-anchor.types.ts"), "TS_LIB_MANIFEST_SHA256", manifestText);
 }
 
 function collectTsSources(dir: string, out: string[]): void {
@@ -101,10 +128,22 @@ function discoverPackageDirs(packagesRoot: string, only: readonly string[]): str
   return ordered;
 }
 
+function normalizeModes(dir: string): void {
+  if (!existsSync(dir)) return;
+  chmodSync(dir, 0o755);
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) normalizeModes(fullPath);
+    else if (entry.isFile()) chmodSync(fullPath, entry.name === "bin.wire.js" || entry.name === "bin.wire.ts" ? 0o755 : 0o644);
+  }
+}
+
 async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.CompilerOptions): Promise<boolean> {
   const pkgName = basename(pkgDir);
   const srcDir = join(pkgDir, "src");
   const distDir = join(pkgDir, "dist");
+  if (pkgName === "surface") emitSurfaceAssets(rootDir);
+  if (pkgName === "governance") emitGovernanceAssets(rootDir);
   const entrypoints = [join(srcDir, "index.ts"), ...(EXTRA_ENTRYPOINTS[pkgName] ?? []).map((name) => join(srcDir, name))];
 
   rmSync(distDir, { recursive: true, force: true });
@@ -115,7 +154,7 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
     root: srcDir,
     target: "bun",
     format: "esm",
-    splitting: false,
+    splitting: pkgName === "cli" || pkgName === "client",
     sourcemap: "external",
     packages: "external",
   });
@@ -155,10 +194,10 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
     return false;
   }
 
-  if (pkgName === "cli" || pkgName === "client")
-    chmodSync(join(distDir, pkgName === "cli" || pkgName === "client" ? "bin.wire.js" : "index.js"), 0o755);
-  if (pkgName === "surface") emitSurfaceAssets(rootDir);
-  if (pkgName === "governance") emitGovernanceAssets(rootDir);
+  normalizeModes(distDir);
+  normalizeModes(srcDir);
+  normalizeModes(join(pkgDir, "assets"));
+  chmodSync(join(pkgDir, "package.json"), 0o644);
   return true;
 }
 

@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import { FROZEN_LIMITS, assertSafeRelativePath, concatBytes, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { FROZEN_LIMITS, assertSafeRelativePath, createCapcliError, extractErrCode } from "@capcli/protocol";
 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
 const escapesBase = (base: string, target: string, allowEqual: boolean): boolean => {
@@ -21,7 +21,19 @@ export async function probeUnixSocket(socketPath: string): Promise<boolean> {
             (s) => s.terminate(),
             () => undefined,
           );
-          rej(createCapcliError("E_IO_UPSTREAM", `rpc probe timed out: ${rawPath}`));
+          rej(
+            createCapcliError(
+              "E_IO_UPSTREAM",
+              `rpc probe timed out: ${rawPath}; safe to retry`,
+              "engine",
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              true,
+            ),
+          );
         }, PROBE_TIMEOUT_MS);
       }),
     ]);
@@ -71,67 +83,7 @@ export function writeConfinedClientFile(
   writeFile(target, bytes);
 }
 
-const causeErrCode = (err: Error): string | undefined => {
-  const direct = extractErrCode(err);
-  if (direct !== undefined) return direct;
-  return err.cause instanceof Error ? extractErrCode(err.cause) : undefined;
-};
-
-const mapHttpFetchError = (endpoint: string, err: unknown): Error => {
-  const code = err instanceof Error ? causeErrCode(err) : undefined;
-  if (code === "ECONNREFUSED" || code === "ENOTFOUND" || code === "EAI_AGAIN") {
-    return createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} unreachable; request not sent`);
-  }
-  return createCapcliError(
-    "E_IO_AMBIGUOUS",
-    `rpc connection to ${endpoint} lost after request was sent; outcome unknown: ${err instanceof Error ? err.message : String(err)}`,
-    "engine",
-  );
-};
-
-async function readHttpRpcBody(res: Response): Promise<string> {
-  const declaredLen = Number(res.headers.get("content-length"));
-  if (Number.isFinite(declaredLen) && declaredLen > FROZEN_LIMITS.MAX_RPC_BYTES) {
-    throw createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB");
-  }
-  if (res.body === null) return (await res.text()).trim();
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > FROZEN_LIMITS.MAX_RPC_BYTES) throw createCapcliError("E_EGRESS_OVERFLOW", "rpc response exceeds 16MB");
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-  return new TextDecoder().decode(concatBytes(chunks)).trim();
-}
-
-async function invokeHttpRpc(endpoint: string, lineJson: string): Promise<string> {
-  let res: Response;
-  try {
-    res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: lineJson,
-      redirect: "error",
-      signal: AbortSignal.timeout(FROZEN_LIMITS.RPC_TIMEOUT_MS),
-    });
-  } catch (err) {
-    throw mapHttpFetchError(endpoint, err);
-  }
-  if (!res.ok) throw createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} returned HTTP ${res.status}`);
-  return readHttpRpcBody(res);
-}
-
-export function invokeRpcSocket(endpoint: string, lineJson: string): Promise<string> {
-  if (endpoint.startsWith("https://") || endpoint.startsWith("http://")) return invokeHttpRpc(endpoint, lineJson);
+export function invokeRpcUnixSocket(endpoint: string, lineJson: string): Promise<string> {
   const socketPath = endpoint.startsWith("unix://") ? endpoint.slice(7) : endpoint;
   return new Promise((resolve, reject) => {
     const decoder = new TextDecoder();
@@ -143,6 +95,18 @@ export function invokeRpcSocket(endpoint: string, lineJson: string): Promise<str
     let activeSock: { readonly terminate: () => void } | undefined;
     const ambiguous = (detail: string) =>
       createCapcliError("E_IO_AMBIGUOUS", `rpc connection to ${endpoint} ${detail} after request was sent; outcome unknown`, "engine");
+    const upstreamRetryable = (message: string): Error =>
+      createCapcliError("E_IO_UPSTREAM", message, "engine", undefined, undefined, undefined, undefined, undefined, true);
+    const connectTimer = setTimeout(() => {
+      if (settled || opened) return;
+      settled = true;
+      activeSock?.terminate();
+      reject(
+        upstreamRetryable(
+          `rpc endpoint ${endpoint} connect timed out after ${FROZEN_LIMITS.RPC_CONNECT_TIMEOUT_MS}ms; request not sent; safe to retry`,
+        ),
+      );
+    }, FROZEN_LIMITS.RPC_CONNECT_TIMEOUT_MS);
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
@@ -150,13 +114,14 @@ export function invokeRpcSocket(endpoint: string, lineJson: string): Promise<str
       reject(
         opened
           ? ambiguous("timed out")
-          : createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} timed out before connect; request not sent`),
+          : upstreamRetryable(`rpc endpoint ${endpoint} timed out before connect; request not sent; safe to retry`),
       );
     }, FROZEN_LIMITS.RPC_TIMEOUT_MS);
     const settle = (fn: () => void): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(connectTimer);
       fn();
     };
     const flushWrite = (sock: { readonly write: (data: Uint8Array) => number }): void => {
@@ -203,7 +168,7 @@ export function invokeRpcSocket(endpoint: string, lineJson: string): Promise<str
             reject(
               opened
                 ? ambiguous(`errored: ${err.message}`)
-                : createCapcliError("E_IO_UPSTREAM", `rpc endpoint ${endpoint} unreachable; request not sent: ${err.message}`),
+                : upstreamRetryable(`rpc endpoint ${endpoint} unreachable; request not sent; safe to retry: ${err.message}`),
             ),
           );
         },
@@ -217,9 +182,8 @@ export function invokeRpcSocket(endpoint: string, lineJson: string): Promise<str
         reject(
           opened
             ? ambiguous(`failed: ${err instanceof Error ? err.message : String(err)}`)
-            : createCapcliError(
-                "E_IO_UPSTREAM",
-                `rpc endpoint ${endpoint} unreachable; request not sent: ${err instanceof Error ? err.message : String(err)}`,
+            : upstreamRetryable(
+                `rpc endpoint ${endpoint} unreachable; request not sent; safe to retry: ${err instanceof Error ? err.message : String(err)}`,
               ),
         ),
       );

@@ -71,6 +71,7 @@ export interface Diagnostic {
   readonly measured?: number | undefined;
   readonly ceiling?: number | undefined;
   readonly op_id?: string | undefined;
+  readonly retryable?: boolean | undefined;
 }
 
 export type Taint = "clean" | "untrusted";

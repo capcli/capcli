@@ -45,27 +45,51 @@ export function resolveDaemonBindSocket(stateDir: string, rpcAddr?: string): str
   return rpcAddr ?? `${stateDir}/public/capcli.sock`;
 }
 
-export function createDaemonRpcLineHandler(
-  onTransport?: (
-    input: TransportInvocationInput,
-    archive?: SourceArchive,
-  ) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>,
-  onControl?: (verb: string, payload: JcsObject, permitToken: string | undefined) => Promise<RpcRemoteResult>,
-): (line: string) => Promise<string> {
+type TransportHandler = (
+  input: TransportInvocationInput,
+  archive?: SourceArchive,
+) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>;
+type ControlHandler = (verb: string, payload: JcsObject, permitToken: string | undefined) => Promise<RpcRemoteResult>;
+
+function assertRpcFrameKeys(raw: JcsObject, allowed: readonly string[]): void {
+  for (const key of Object.keys(raw))
+    if (!allowed.includes(key))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `unknown RPC ${String(raw["kind"])} frame key ${JSON.stringify(key)}`, "caller");
+}
+
+async function handleTransportFrame(raw: JcsObject, onTransport: TransportHandler): Promise<string> {
+  assertRpcFrameKeys(raw, ["kind", "input", "archive"]);
+  if (raw["input"] === undefined || raw["input"] === null)
+    throw createCapcliError("E_CONTRACT_VIOLATION", "transport input must be an object", "caller");
+  const out = await onTransport(decodeTransportInputCore(raw["input"]), decodeTransportArchive(raw["archive"]));
+  return canonicalizeJcs(encodeTransportResultCore(out.result, out.clientFiles));
+}
+
+async function handleControlFrame(raw: JcsObject, onControl: ControlHandler): Promise<string> {
+  assertRpcFrameKeys(raw, ["kind", "verb", "payload", "permit_token"]);
+  const verb = raw["verb"];
+  if (typeof verb !== "string" || verb.length === 0)
+    throw createCapcliError("E_CONTRACT_VIOLATION", "control verb must be a non-empty string", "caller");
+  if (raw["payload"] === null)
+    throw createCapcliError("E_CONTRACT_VIOLATION", "control payload must not be null; omit it instead", "caller");
+  const payload = assertJcsObjectCore(raw["payload"] ?? {});
+  const permitRaw = raw["permit_token"];
+  if (permitRaw !== undefined && permitRaw !== null && typeof permitRaw !== "string")
+    throw createCapcliError("E_CONTRACT_VIOLATION", "permit_token must be a string or null", "caller");
+  const result = await onControl(verb, payload, typeof permitRaw === "string" ? permitRaw : undefined);
+  return canonicalizeJcs({ state_modified: result.state_modified, data: result.data });
+}
+
+export function createDaemonRpcLineHandler(onTransport?: TransportHandler, onControl?: ControlHandler): (line: string) => Promise<string> {
   return async (line) => {
     const raw = assertJcsObjectCore(parseJcs(line));
-    if (raw["kind"] === "transport" && onTransport !== undefined) {
-      const out = await onTransport(decodeTransportInputCore(raw["input"]), decodeTransportArchive(raw["archive"]));
-      return canonicalizeJcs(encodeTransportResultCore(out.result, out.clientFiles));
-    }
-    if (raw["kind"] === "control" && onControl !== undefined) {
-      const verb = typeof raw["verb"] === "string" ? raw["verb"] : "";
-      const payload = assertJcsObjectCore(raw["payload"] ?? {});
-      const permitToken = typeof raw["permit_token"] === "string" ? raw["permit_token"] : undefined;
-      const result = await onControl(verb, payload, permitToken);
-      return canonicalizeJcs({ state_modified: result.state_modified, data: result.data });
-    }
-    throw createCapcliError("E_CONTRACT_VIOLATION", "unknown RPC frame kind");
+    if (raw["kind"] === "transport" && onTransport !== undefined) return handleTransportFrame(raw, onTransport);
+    if (raw["kind"] === "control" && onControl !== undefined) return handleControlFrame(raw, onControl);
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `unknown RPC frame kind ${JSON.stringify(raw["kind"])}; valid kinds: transport|control`,
+      "caller",
+    );
   };
 }
 

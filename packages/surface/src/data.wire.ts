@@ -76,7 +76,7 @@ async function runDataRestoreVerb(
   target: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  if (ctx.endpoint !== undefined) throw createCapcliError("E_CONTRACT_VIOLATION", "stop daemon with capcli down before restore");
+  if (!opts.dryRun && !opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data restore requires --dry-run or --confirm");
   const snapPath =
     !fileExistsAdapter(target) && !target.includes("/") && !target.endsWith(".db")
       ? `${ctx.stateDir}/private/snapshots/${assertSafeId(target, "snapshot_id")}.db`
@@ -92,7 +92,7 @@ async function runDataRestoreVerb(
       nextCommand: `capcli data restore ${target} --confirm`,
     };
   }
-  if (!opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data restore requires --dry-run or --confirm");
+  if (ctx.endpoint !== undefined) throw createCapcliError("E_CONTRACT_VIOLATION", "stop daemon with capcli down before restore");
   store.close();
   await restoreFromSnapshot(store.dbPath, snapPath, mirrorUri !== undefined ? { uri: mirrorUri } : undefined);
   return { verb: "data", stateModified: true, data: { restored: target }, nextCommand: "capcli up" };

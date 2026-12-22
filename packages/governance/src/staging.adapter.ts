@@ -1,6 +1,6 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readOptionalFileText, walkSafeDir, writeFileAtomic } from "@capcli/engine";
 import {
@@ -15,25 +15,33 @@ import type { StagedSourceTexts } from "./verify.types.js";
 
 const STAGE_PREFIX = `${tmpdir()}/capcli-verify-`;
 
-const pkgRootFromEntry = (entryPath: string): string => {
-  const dir = dirname(entryPath);
-  const b = basename(dir);
-  return b === "src" || b === "dist" ? dirname(dir) : dir;
+const pkgRootFromEntry = (entryPath: string, pkgName: string): string | null => {
+  let dir = dirname(entryPath);
+  for (;;) {
+    const manifestPath = join(dir, "package.json");
+    if (existsSync(manifestPath)) {
+      const match = /"name"\s*:\s*"([^"]+)"/.exec(readFileSync(manifestPath, "utf8"));
+      if (match?.[1] === pkgName) return dir;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
 };
 
-const resolveInstalledPkgRoot = (pkgName: string): string | null => {
+export const resolveInstalledPkgRootAdapter = (pkgName: string): string | null => {
   try {
     const resolved = import.meta.resolve(pkgName);
     const entry = resolved.startsWith("file:") ? fileURLToPath(resolved) : resolved;
     if (entry.includes("$bunfs")) return null;
-    return pkgRootFromEntry(entry);
+    return pkgRootFromEntry(entry, pkgName);
   } catch {
     return null;
   }
 };
 
 export const resolveRepoPackagesDirAdapter = (): string => {
-  const sdkRoot = resolveInstalledPkgRoot("@capcli/sdk");
+  const sdkRoot = resolveInstalledPkgRootAdapter("@capcli/sdk");
   if (sdkRoot !== null) return dirname(sdkRoot);
   if (import.meta.dir.includes("$bunfs")) return join(dirname(process.execPath), "assets", "packages");
   return join(import.meta.dir, "..", "..");
@@ -56,6 +64,14 @@ function countCodeLoc(text: string): number {
   }).length;
 }
 
+const copyPackageParts = (srcRoot: string, destRoot: string): void => {
+  mkdirSync(destRoot, { recursive: true });
+  for (const part of ["package.json", "dist", "src"]) {
+    const partSrc = join(srcRoot, part);
+    if (existsSync(partSrc)) cpSync(partSrc, join(destRoot, part), { recursive: true, dereference: true });
+  }
+};
+
 export function stageSourceArchiveAdapter(archive: SourceArchive, repoPackagesDir: string): string {
   const dir = mkdtempSync(STAGE_PREFIX);
   for (const entry of archive.entries) {
@@ -67,14 +83,10 @@ export function stageSourceArchiveAdapter(archive: SourceArchive, repoPackagesDi
   mkdirSync(nmDir, { recursive: true });
   for (const pkg of ["sdk", "protocol", "contracts", "client", "engine", "governance"]) {
     const scoped = join(repoPackagesDir, pkg);
-    const srcRoot = existsSync(join(scoped, "package.json")) ? scoped : resolveInstalledPkgRoot(`@capcli/${pkg}`);
-    if (srcRoot === null) throw createCapcliError("E_IO_UPSTREAM", `cannot resolve installed @capcli/${pkg} for staging`, "engine");
-    const destRoot = join(nmDir, pkg);
-    mkdirSync(destRoot, { recursive: true });
-    for (const part of ["package.json", "dist", "src"]) {
-      const partSrc = join(srcRoot, part);
-      if (existsSync(partSrc)) cpSync(partSrc, join(destRoot, part), { recursive: true, dereference: true });
-    }
+    const srcRoot = existsSync(join(scoped, "package.json")) ? scoped : resolveInstalledPkgRootAdapter(`@capcli/${pkg}`);
+    if (srcRoot === null || !existsSync(join(srcRoot, "package.json")))
+      throw createCapcliError("E_IO_UPSTREAM", `cannot resolve installed @capcli/${pkg} for staging`, "engine");
+    copyPackageParts(srcRoot, join(nmDir, pkg));
   }
   stageTypescript(dir);
   for (const pkg of ["cli", "contracts", "mcp"]) stageDyffr(dir, pkg);
@@ -83,8 +95,9 @@ export function stageSourceArchiveAdapter(archive: SourceArchive, repoPackagesDi
 
 const stageTypescript = (stagingDir: string): void => {
   const exeRoot = join(dirname(process.execPath), "assets", "packages", "typescript");
-  const srcRoot = resolveInstalledPkgRoot("typescript") ?? (existsSync(join(exeRoot, "package.json")) ? exeRoot : null);
-  if (srcRoot === null) throw createCapcliError("E_IO_UPSTREAM", "cannot resolve installed typescript for staging", "engine");
+  const srcRoot = resolveInstalledPkgRootAdapter("typescript") ?? (existsSync(join(exeRoot, "package.json")) ? exeRoot : null);
+  if (srcRoot === null || !existsSync(join(srcRoot, "package.json")) || !existsSync(join(srcRoot, "lib", "typescript.js")))
+    throw createCapcliError("E_IO_UPSTREAM", "cannot resolve installed typescript for staging", "engine");
   const destRoot = join(stagingDir, "node_modules", "typescript");
   mkdirSync(join(destRoot, "lib"), { recursive: true });
   cpSync(join(srcRoot, "package.json"), join(destRoot, "package.json"), { dereference: true });
@@ -93,14 +106,10 @@ const stageTypescript = (stagingDir: string): void => {
 
 const stageDyffr = (stagingDir: string, pkg: string): void => {
   const exeRoot = join(dirname(process.execPath), "assets", "packages", `dyffr-${pkg}`);
-  const srcRoot = resolveInstalledPkgRoot(`@dyffr/${pkg}`) ?? (existsSync(join(exeRoot, "package.json")) ? exeRoot : null);
-  if (srcRoot === null) throw createCapcliError("E_IO_UPSTREAM", `cannot resolve installed @dyffr/${pkg} for staging`, "engine");
-  const destRoot = join(stagingDir, "node_modules", "@dyffr", pkg);
-  mkdirSync(destRoot, { recursive: true });
-  for (const part of ["package.json", "dist", "src"]) {
-    const partSrc = join(srcRoot, part);
-    if (existsSync(partSrc)) cpSync(partSrc, join(destRoot, part), { recursive: true, dereference: true });
-  }
+  const srcRoot = resolveInstalledPkgRootAdapter(`@dyffr/${pkg}`) ?? (existsSync(join(exeRoot, "package.json")) ? exeRoot : null);
+  if (srcRoot === null || !existsSync(join(srcRoot, "package.json")))
+    throw createCapcliError("E_IO_UPSTREAM", `cannot resolve installed @dyffr/${pkg} for staging`, "engine");
+  copyPackageParts(srcRoot, join(stagingDir, "node_modules", "@dyffr", pkg));
 };
 
 export function cleanupStagingDirAdapter(stagingDir: string): void {

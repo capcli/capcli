@@ -34,16 +34,17 @@ const beforeDashDash = (argv: readonly string[]): readonly string[] => {
 };
 
 export function scanOutputFormat(argv: readonly string[]): OutputFormat | undefined {
-  let format: OutputFormat | undefined;
+  const formats: OutputFormat[] = [];
   const scanned = beforeDashDash(argv);
   for (let idx = 0; idx < scanned.length; idx++) {
     const token = scanned[idx] ?? "";
     let raw: string | undefined;
     if (token === "--format") raw = scanned[idx + 1];
     else if (token.startsWith("--format=")) raw = token.slice("--format=".length);
-    if (raw !== undefined) format = isOutputFormat(raw) ? raw : undefined;
+    if (raw !== undefined && isOutputFormat(raw)) formats.push(raw);
   }
-  return format;
+  if (formats.length > 1 && formats.includes("json")) return "json";
+  return formats[0];
 }
 
 export const wantsVersion = (argv: readonly string[]): boolean =>
@@ -57,8 +58,8 @@ export function rejectBannedFlags(argv: readonly string[]): void {
 
 export function parseMcpHttpAddr(rawAddr: string): McpHttpOptions {
   const normalized = normalizeBindAddr("--mcp-addr", rawAddr);
-  const parsed = parseBindAddrCore(normalized);
-  return { hostname: parsed.hostname, port: parsed.port, ...(parsed.path !== "/" ? { path: parsed.path } : {}) };
+  const parsed = parseBindAddrCore(normalized, { allowZeroPort: true });
+  return { hostname: parsed.hostname, port: parsed.port };
 }
 
 const wireStr = (wire: JsonObject, key: string): string | undefined =>

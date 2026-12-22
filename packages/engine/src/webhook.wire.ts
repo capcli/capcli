@@ -21,13 +21,14 @@ import {
 } from "./crypto.adapter.js";
 import { readFileSizeAdapter, readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
 import { type WebhookServerOptions, startBunWebhookServerAdapter } from "./http.adapter.js";
+import { readInstanceConfig } from "./instance-sync.wire.js";
 import { formatMetricsPrometheusCore } from "./metrics.core.js";
 import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core.js";
 import { newUuidAdapter, nowMsAdapter, utf8ByteLengthAdapter } from "./runtime.adapter.js";
 import { readPrometheusDbCounts } from "./sqlite-journal.wire.js";
 import { readWebhookPermit } from "./sqlite-permits.wire.js";
 import { deriveStateDirFromDbPathCore } from "./store.core.js";
-import { readActiveRegistryJson, readInstanceConfig } from "./store.wire.js";
+import { readActiveRegistryJson } from "./store.wire.js";
 import { readCappedStreamAdapter } from "./stream.adapter.js";
 import { resolveVaultSecrets } from "./vault.wire.js";
 import {

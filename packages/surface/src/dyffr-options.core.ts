@@ -7,27 +7,25 @@ import {
   RUNTIME_ENVS,
   type ScaffoldTargetKind,
   TAINT_VALUES,
-  canonicalizeJcs,
   createCapcliError,
   pickOneOf,
   resolveCommandSpec,
   specAppliesToVerb,
   validateCliFlagValue,
-  validateVerbArgs,
 } from "@capcli/protocol";
-import type { TransportInvocationInput } from "@dyffr/contracts";
-import { suggestionSuffixCore } from "./args.core.js";
+import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types.js";
+import { assertTransportShapeCore } from "./transport-args.core.js";
 
 const specForWireKey = (verb: CapcliVerb, wireKey: string): (typeof CLI_FLAG_SPECS)[number] | undefined =>
-  CLI_FLAG_SPECS.find((spec) => spec.wireKey === wireKey && specAppliesToVerb(spec, verb)) ??
-  CLI_FLAG_SPECS.find((spec) => spec.wireKey === wireKey);
+  CLI_FLAG_SPECS.find((spec) => spec.wireKey === wireKey && specAppliesToVerb(spec, verb));
 const RESOLUTIONS: readonly ("ok" | "fail")[] = Object.freeze(["ok", "fail"]);
 
-const posStrOpt = (val: JcsValue | undefined): string | undefined => {
+const posStrOpt = (key: string, val: JcsValue | undefined): string | undefined => {
   if (val === undefined) return undefined;
-  if (typeof val === "string") return val.length > 0 ? val : undefined;
-  return canonicalizeJcs(val);
+  if (typeof val !== "string" || val.length === 0)
+    throw createCapcliError("E_CONTRACT_VIOLATION", `argument ${JSON.stringify(key)} must be a non-empty string`, "caller");
+  return val;
 };
 
 function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput) {
@@ -35,9 +33,11 @@ function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput) {
   const h = input.headers ?? {};
   const read = (wireKey: string): JcsValue | undefined => {
     const spec = specForWireKey(verb, wireKey);
-    if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown wire key ${wireKey}`);
-    const raw = a[wireKey] ?? (spec.headerKey !== undefined ? h[spec.headerKey] : undefined);
-    return raw === undefined ? undefined : validateCliFlagValue(spec, raw, verb);
+    if (spec === undefined) return undefined;
+    const argRaw = a[wireKey];
+    if (argRaw !== undefined) return validateCliFlagValue(spec, argRaw, verb, { strict: true });
+    const headerRaw = spec.headerKey !== undefined ? h[spec.headerKey] : undefined;
+    return headerRaw === undefined ? undefined : validateCliFlagValue(spec, headerRaw, verb);
   };
   return {
     str: (k: string): string | undefined => {
@@ -142,7 +142,7 @@ function buildOptionsFromInput(verb: CapcliVerb, input: TransportInvocationInput
     mime: r.str("mime"),
     dropPoison: r.bool("drop_poison"),
     resolution: r.strIn("resolution", RESOLUTIONS),
-    payload: posStrOpt(input.args["payload"]),
+    payload: r.str("payload"),
   };
 }
 
@@ -150,60 +150,12 @@ export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: Tra
   const posKeys = resolveCommandSpec(verb)?.positionalKeys ?? [];
   const positional: string[] = [];
   for (const key of posKeys) {
-    const v = posStrOpt(input.args[key]);
+    const v = posStrOpt(key, input.args[key]);
     if (v !== undefined) positional.push(v);
   }
   return { verb, positional, options: buildOptionsFromInput(verb, input) };
 }
 
-function assertKnownArgKeys(verb: CapcliVerb, input: TransportInvocationInput): void {
-  const spec = resolveCommandSpec(verb);
-  const positionalKeys = (spec?.positionalKeys ?? []).filter(
-    (key) => key !== "arg" || verb === "permit" || verb === "data" || verb === "init",
-  );
-  const allowedKeys = new Set([
-    ...positionalKeys,
-    ...CLI_FLAG_SPECS.filter((f) => f.cliOnly !== true && (f.verbs === "universal" || f.verbs.includes(verb))).map((f) => f.wireKey),
-  ]);
-  for (const key of Object.keys(input.args)) {
-    if (!allowedKeys.has(key))
-      throw createCapcliError(
-        "E_CONTRACT_VIOLATION",
-        `unknown ${verb} argument ${JSON.stringify(key)}${suggestionSuffixCore(key, [...allowedKeys])}`,
-        "caller",
-      );
-  }
-}
-
-function effectiveWire(verb: CapcliVerb, input: TransportInvocationInput): Record<string, JcsValue> {
-  const positionalKeys = new Set(resolveCommandSpec(verb)?.positionalKeys ?? []);
-  const wire: Record<string, JcsValue> = {};
-  for (const spec of CLI_FLAG_SPECS) {
-    if (spec.headerKey === undefined) continue;
-    const raw = input.headers?.[spec.headerKey];
-    if (raw !== undefined && input.args[spec.wireKey] === undefined) wire[spec.wireKey] = validateCliFlagValue(spec, raw, verb);
-  }
-  for (const [key, raw] of Object.entries(input.args)) {
-    if (raw === undefined || raw === null) continue;
-    const spec = positionalKeys.has(key) ? undefined : specForWireKey(verb, key);
-    wire[key] = spec === undefined ? raw : validateCliFlagValue(spec, raw, verb);
-  }
-  return wire;
-}
-
-function transportPositional(verb: CapcliVerb, input: TransportInvocationInput): readonly string[] {
-  const positional: string[] = [];
-  for (const key of resolveCommandSpec(verb)?.positionalKeys ?? []) {
-    const value = posStrOpt(input.args[key]);
-    if (value === undefined) break;
-    positional.push(value);
-  }
-  return positional;
-}
-
-export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportInvocationInput, parsed: ParsedCommand): void {
-  assertKnownArgKeys(verb, input);
-  validateVerbArgs(verb, transportPositional(verb, input), effectiveWire(verb, input), {
-    allowMissingRequired: parsed.options.help === true,
-  });
+export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportInvocationInput, _parsed: ParsedCommand): AxisFlags {
+  return assertTransportShapeCore(verb, input);
 }

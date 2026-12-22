@@ -125,7 +125,7 @@ const skipSqlComment = (sql: string, start: number): number | null => {
   return null;
 };
 
-export function positionalizeViewSql(
+function positionalizeViewSql(
   sql: string,
   params: JcsObject,
   limit: number,

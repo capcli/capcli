@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { CapcliDomainError, isBlockedIpCore } from "@capcli/protocol";
-import { assertRedirectAllowedAdapter, fetchWithHardenedRedirectsAdapter } from "../src/http-egress.adapter.js";
+import { assertRedirectAllowedAdapter, fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
 import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { s3GetObject, s3PutObject } from "../src/s3.wire.js";
 import { readCappedStreamAdapter } from "../src/stream.adapter.js";

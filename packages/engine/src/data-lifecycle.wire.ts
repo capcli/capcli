@@ -16,13 +16,8 @@ import { hmacSha256HexAdapter } from "./crypto.adapter.js";
 import { writeFileAtomicAdapter } from "./fs-safe.adapter.js";
 import { buildMirrorArchiveKeyCore } from "./mirror.core.js";
 import { pushRestoredMirrorSnapshot } from "./mirror.wire.js";
-import {
-  assertBlobScopeAccessCore,
-  assertBlobUploadPolicyCore,
-  assertNoVaultLeakCore,
-  redactSecrets,
-  synthesizePiiCore,
-} from "./privacy.core.js";
+import { assertNoVaultLeakCore } from "./privacy-leak.core.js";
+import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore, redactSecrets, synthesizePiiCore } from "./privacy.core.js";
 import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter.js";
 import { s3PutObject } from "./s3.wire.js";
 import {
