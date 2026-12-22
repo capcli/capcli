@@ -1,0 +1,57 @@
+import { describe, expect, test } from "bun:test";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildBundleMetadata, materializeStagedBundle } from "@capcli/governance";
+import { parseSystemManifestCore } from "@capcli/protocol";
+import { readExportedBundleDirAdapter } from "../src/fs-bundle.adapter.js";
+
+const enc = new TextEncoder();
+const VIEW_SQL =
+  "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
+
+describe("exported bundle signature verification", () => {
+  test("signed export verifies, tampered or unsigned export is rejected", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-export-"));
+    const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported-"));
+    try {
+      const bundlesDir = join(stateDir, "public", "bundles");
+      const staged = buildBundleMetadata(
+        { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
+        bundlesDir,
+        parseSystemManifestCore(null),
+        {},
+        {
+          v_signals: {
+            key_col: "id",
+            optional_params: [],
+            fence_cols: ["id"],
+            columns: [{ name: "id", type: "string", field_class: "key" }],
+            params: [],
+          },
+        },
+        {},
+        { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+        [],
+      );
+      materializeStagedBundle(bundlesDir, staged);
+      const stagedDir = join(bundlesDir, staged.bundle_sha256);
+      for (const name of ["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json", "cells", "views"]) {
+        cpSync(join(stagedDir, name), join(exportDir, name), { recursive: true });
+      }
+      const loaded = readExportedBundleDirAdapter(exportDir, (name) => /^[A-Za-z0-9_-]+\.(?:js|sql)$/.test(name), { stateDir });
+      expect(loaded.bundle_sha256).toBe(staged.bundle_sha256);
+      const cellPath = join(exportDir, "cells", "order.js");
+      const original = readFileSync(cellPath, "utf8");
+      writeFileSync(cellPath, original.replace("= 1", "= 2"));
+      expect(() => readExportedBundleDirAdapter(exportDir, () => true, { stateDir })).toThrow("bundle signature");
+      writeFileSync(cellPath, original);
+      unlinkSync(join(exportDir, "bundle.sig.json"));
+      expect(existsSync(join(exportDir, "bundle.sig.json"))).toBe(false);
+      expect(() => readExportedBundleDirAdapter(exportDir, () => true, { stateDir })).toThrow("unsigned bundle rejected");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(exportDir, { recursive: true, force: true });
+    }
+  });
+});

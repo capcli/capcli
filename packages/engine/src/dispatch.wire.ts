@@ -47,6 +47,7 @@ async function executeSingleTurn(
       limits.timeout_ms,
       prep.turnCtx.wireBytesCeiling,
       prep.vaultLiterals,
+      prep.workerOpts,
     );
     return finalizeTurnExecution(
       store,

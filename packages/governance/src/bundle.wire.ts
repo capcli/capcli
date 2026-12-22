@@ -1,8 +1,17 @@
-import { sha256Bytes, sha256Hex } from "@capcli/engine";
+import {
+  deriveEd25519PublicKeySync,
+  generateEd25519KeyPairSync,
+  normalizeEd25519PublicKeySync,
+  parseRegistryJson,
+  sha256Bytes,
+  sha256Hex,
+  signEd25519Sync,
+  stderrLog,
+  verifyEd25519Sync,
+} from "@capcli/engine";
 import {
   CapcliDomainError,
   EXIT_CODES,
-  type JcsValue,
   type RegistryCellEntry,
   type RegistryViewEntry,
   type ResourceSpec,
@@ -10,129 +19,149 @@ import {
   type StagedBundleArtifact,
   type SystemManifest,
   type VaultRef,
+  canonicalizeJcs,
   cmpLex,
   createCapcliError,
   createDiagnostic,
-  isPlainObject,
   normalizeArchiveEntriesCore,
 } from "@capcli/protocol";
-import { materializeBundleDirAdapter, readStagedBundleDirAdapter } from "./bundle-fs.adapter.js";
-import { buildManifestSeedJsonCore, emitRegistryJsonCore } from "./bundle-seed.core.js";
+import {
+  assertBundleSigningKeyModeAdapter,
+  localBundleSigningKeyPathAdapter,
+  materializeBundleDirAdapter,
+  readBundleDirFilesAdapter,
+  readBundleSigTextAdapter,
+  readBundleSigningKeyAdapter,
+  readBundleTrustEnvAdapter,
+  readStagedBundleDirAdapter,
+  stateDirFromBundlesDirAdapter,
+  writeBundleSigAdapter,
+  writeBundleSigningKeyAdapter,
+} from "./bundle-fs.adapter.js";
+import { type BundleTrustDeps, signBundleFilesCore, verifyBundleFilesCore } from "./bundle-manifest.core.js";
+import {
+  buildCellModulesCore,
+  buildManifestSeedJsonCore,
+  collectVaultRefsCore,
+  emitRegistryJsonCore,
+  entryPathsForCore,
+  parseLoadedCellsCore,
+  parseLoadedResourcesCore,
+} from "./bundle-seed.core.js";
 import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter.js";
 import { assembleStagedBundleCore, emitContractsDtsCore } from "./contracts-dts.core.js";
-import { toRegistryCell } from "./registry-mapper.core.js";
 import { resolveRepoPackagesDirAdapter, stageSourceArchiveAdapter } from "./staging.adapter.js";
-import type { CellModuleDescriptor, ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types.js";
-
-interface LoadedCellDescriptor extends CellModuleDescriptor {
-  readonly filePath: string;
-}
-
-const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedCellDescriptor => {
-  if (!isPlainObject(v) || typeof v["filePath"] !== "string" || !Array.isArray(v["fixtures"])) return false;
-  const manifest = v["manifest"];
-  return isPlainObject(manifest) && typeof manifest["id"] === "string" && manifest["id"].length > 0;
-};
-
-const relativeToStaging = (stagingDir: string, filePath: string): string =>
-  filePath.startsWith(`${stagingDir}/`) ? filePath.slice(stagingDir.length + 1) : filePath;
-
-const parseLoadedCells = (rawCells: readonly JcsValue[], stagingDir: string): Readonly<Record<string, LoadedCellDescriptor>> => {
-  const cells: Record<string, LoadedCellDescriptor> = {};
-  for (const raw of rawCells) {
-    if (!isLoadedCellDescriptor(raw)) throw createCapcliError("E_VERIFY_COMPILE", "invalid staged cell descriptor", "cell");
-    const id = raw.manifest.id;
-    const existing = cells[id];
-    if (existing !== undefined) {
-      throw createCapcliError(
-        "E_VERIFY_COMPILE",
-        `duplicate cell definition for ${id}: ${relativeToStaging(stagingDir, existing.filePath)} and ${relativeToStaging(stagingDir, raw.filePath)}`,
-        "cell",
-      );
-    }
-    cells[id] = raw;
-  }
-  return cells;
-};
-
-const isResourceSpecValue = (o: object): o is ResourceSpec =>
-  Object.hasOwn(o, "id") && Object.hasOwn(o, "http") && Object.hasOwn(o, "operations") && Object.hasOwn(o, "vault_refs");
-
-interface LoadedResourceDescriptor {
-  readonly spec: ResourceSpec;
-  readonly filePath: string;
-}
-
-const isLoadedResourceDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedResourceDescriptor => {
-  if (!isPlainObject(v) || typeof v["filePath"] !== "string") return false;
-  const spec = v["spec"];
-  return isPlainObject(spec) && isResourceSpecValue(spec) && typeof spec.id === "string" && spec.id.length > 0;
-};
-
-const parseLoadedResources = (rawResources: readonly JcsValue[], stagingDir: string): Readonly<Record<string, ResourceSpec>> => {
-  const resources: Record<string, ResourceSpec> = {};
-  const pathById: Record<string, string> = {};
-  for (const raw of rawResources) {
-    if (!isLoadedResourceDescriptor(raw))
-      throw createCapcliError(
-        "E_VERIFY_COMPILE",
-        `invalid staged resource descriptor: ${isPlainObject(raw) && typeof raw["filePath"] === "string" ? relativeToStaging(stagingDir, raw["filePath"]) : "unknown path"}`,
-        "cell",
-      );
-    const existingPath = pathById[raw.spec.id];
-    if (existingPath !== undefined) {
-      throw createCapcliError(
-        "E_VERIFY_COMPILE",
-        `duplicate resource definition for ${raw.spec.id}: ${relativeToStaging(stagingDir, existingPath)} and ${relativeToStaging(stagingDir, raw.filePath)}`,
-        "cell",
-      );
-    }
-    pathById[raw.spec.id] = raw.filePath;
-    resources[raw.spec.id] = raw.spec;
-  }
-  return resources;
-};
-
-const entryPathsFor = (loadedCells: Readonly<Record<string, LoadedCellDescriptor>>, slice: string | undefined): Record<string, string> => {
-  const entryPaths: Record<string, string> = {};
-  for (const [id, descriptor] of Object.entries(loadedCells)) {
-    if (slice === undefined || id === slice) entryPaths[id] = descriptor.filePath;
-  }
-  return entryPaths;
-};
-
-const buildCellModules = (
-  loadedCells: Readonly<Record<string, LoadedCellDescriptor>>,
-  slice: string | undefined,
-  sourceTextByPath: ReadonlyMap<string, string>,
-  bundled: Readonly<Record<string, Uint8Array>>,
-): { readonly cellModules: Record<string, StagedCellModuleEntry>; readonly registryCells: Record<string, RegistryCellEntry> } => {
-  const cellModules: Record<string, StagedCellModuleEntry> = {};
-  const registryCells: Record<string, RegistryCellEntry> = {};
-  for (const [id, descriptor] of Object.entries(loadedCells)) {
-    const module = { manifest: descriptor.manifest, fixtures: descriptor.fixtures };
-    registryCells[id] = toRegistryCell(module);
-    if (slice !== undefined && id !== slice) continue;
-    cellModules[id] = {
-      filePath: descriptor.filePath,
-      sourceText: sourceTextByPath.get(descriptor.filePath) ?? "",
-      workerJsBytes: bundled[id] ?? new Uint8Array(),
-      module,
-    };
-  }
-  return { cellModules, registryCells };
-};
+import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types.js";
 
 export function stageArchiveToDir(archive: SourceArchive): string {
   return stageSourceArchiveAdapter(normalizeArchiveEntriesCore(archive.entries), resolveRepoPackagesDirAdapter());
 }
 
+const bundleTrustDeps = (): BundleTrustDeps => {
+  const env = readBundleTrustEnvAdapter();
+  return {
+    sha256Bytes,
+    sign: signEd25519Sync,
+    verify: verifyEd25519Sync,
+    derivePublicKey: (pem) => deriveEd25519PublicKeySync(pem).publicKeyBase64,
+    normalizePublicKey: normalizeEd25519PublicKeySync,
+    generateKeyPair: generateEd25519KeyPairSync,
+    readKey: readBundleSigningKeyAdapter,
+    writeKey: writeBundleSigningKeyAdapter,
+    assertKeyMode: assertBundleSigningKeyModeAdapter,
+    audit: (event, bundleSha256) => stderrLog(event, { bundle_sha256: bundleSha256 }),
+    pinnedPublicKey: env.pinnedPublicKey,
+    signingKeyPath: env.signingKeyPath,
+    allowUnsigned: env.allowUnsigned,
+  };
+};
+
+const artifactProp = (staged: StagedBundleArtifact, key: string): string | object | null => {
+  const value: string | object | null | undefined = Object.getOwnPropertyDescriptor(staged, key)?.value;
+  return value ?? null;
+};
+
+const stagedBundleFiles = (staged: StagedBundleArtifact, preferDirFiles: boolean): Readonly<Record<string, Uint8Array>> => {
+  const dirFiles = preferDirFiles ? artifactProp(staged, "bundle_dir_files") : null;
+  if (typeof dirFiles === "object" && dirFiles !== null) {
+    return Object.fromEntries(Object.entries(dirFiles).filter((entry): entry is [string, Uint8Array] => entry[1] instanceof Uint8Array));
+  }
+  const enc = new TextEncoder();
+  const registryText = artifactProp(staged, "bundle_registry_text");
+  return {
+    "registry.json": enc.encode(typeof registryText === "string" ? registryText : canonicalizeJcs(staged.registry)),
+    "contracts.d.ts": enc.encode(staged.contracts_dts),
+    "vault_refs.json": enc.encode(canonicalizeJcs(staged.vault_refs)),
+    ...staged.cell_js_files,
+  };
+};
+
+export function signStagedBundle(stateDir: string, staged: StagedBundleArtifact): string {
+  const sigText = signBundleFilesCore(
+    {
+      bundleSha256: staged.bundle_sha256,
+      files: stagedBundleFiles(staged, false),
+      localKeyPath: localBundleSigningKeyPathAdapter(stateDir),
+    },
+    bundleTrustDeps(),
+  );
+  Object.assign(staged, { bundle_sig_json: sigText, bundle_unsigned: false });
+  return sigText;
+}
+
+export function verifyStagedBundleSignature(staged: StagedBundleArtifact, stateDir?: string, preferDirFiles = true): void {
+  const sigProp = artifactProp(staged, "bundle_sig_json");
+  const sigText = typeof sigProp === "string" ? sigProp : readBundleSigTextAdapter(staged.bundle_dir);
+  const result = verifyBundleFilesCore(
+    {
+      bundleSha256: staged.bundle_sha256,
+      files: stagedBundleFiles(staged, preferDirFiles),
+      localKeyPath: stateDir !== undefined ? localBundleSigningKeyPathAdapter(stateDir) : null,
+      sigText,
+    },
+    bundleTrustDeps(),
+  );
+  Object.assign(staged, { bundle_sig_json: sigText, bundle_unsigned: result.unsigned });
+}
+
+export function verifyHydratedBundleDir(bundlesDir: string, bundleSha: string, registryText: string, contractsDts: string): void {
+  const dir = `${bundlesDir}/${bundleSha}`;
+  const enc = new TextEncoder();
+  const dirFiles = readBundleDirFilesAdapter(dir);
+  const vaultRefs = collectVaultRefsCore(parseRegistryJson(registryText).resources);
+  const files = {
+    "registry.json": enc.encode(registryText),
+    "contracts.d.ts": enc.encode(contractsDts),
+    ...(dirFiles["vault_refs.json"] === undefined ? { "vault_refs.json": enc.encode(canonicalizeJcs(vaultRefs)) } : {}),
+    ...dirFiles,
+  };
+  verifyBundleFilesCore(
+    {
+      bundleSha256: bundleSha,
+      files,
+      localKeyPath: localBundleSigningKeyPathAdapter(stateDirFromBundlesDirAdapter(bundlesDir)),
+      sigText: readBundleSigTextAdapter(dir),
+    },
+    bundleTrustDeps(),
+  );
+}
+
 export function loadStagedBundle(bundlesDir: string, bundleSha: string): StagedBundleArtifact {
-  return readStagedBundleDirAdapter(bundlesDir, bundleSha);
+  const staged = readStagedBundleDirAdapter(bundlesDir, bundleSha);
+  verifyStagedBundleSignature(staged, stateDirFromBundlesDirAdapter(bundlesDir));
+  return staged;
 }
 
 export function materializeStagedBundle(bundlesDir: string, staged: StagedBundleArtifact): void {
   materializeBundleDirAdapter(bundlesDir, staged);
+  const stateDir = stateDirFromBundlesDirAdapter(bundlesDir);
+  const existingSig = artifactProp(staged, "bundle_sig_json");
+  if (typeof existingSig === "string") {
+    verifyStagedBundleSignature(staged, stateDir, false);
+    writeBundleSigAdapter(`${bundlesDir}/${staged.bundle_sha256}`, existingSig);
+    return;
+  }
+  writeBundleSigAdapter(`${bundlesDir}/${staged.bundle_sha256}`, signStagedBundle(stateDir, staged));
 }
 
 export async function loadAndBundleArtifacts(
@@ -145,8 +174,8 @@ export async function loadAndBundleArtifacts(
   const loaded = await loadStagedExportsAdapter(stagingDir, cellFilePaths, resourceFilePaths);
   const firstError = Object.entries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined) throw createCapcliError("E_VERIFY_COMPILE", `${firstError[0]}: ${firstError[1]}`, "cell");
-  const loadedCells = parseLoadedCells(loaded.rawCells, stagingDir);
-  const loadedResources = parseLoadedResources(loaded.rawResources, stagingDir);
+  const loadedCells = parseLoadedCellsCore(loaded.rawCells, stagingDir);
+  const loadedResources = parseLoadedResourcesCore(loaded.rawResources, stagingDir);
   const slice = sliceCell !== undefined && sliceCell.length > 0 ? sliceCell : undefined;
   if (slice !== undefined && !Object.hasOwn(loadedCells, slice)) {
     throw new CapcliDomainError(
@@ -155,9 +184,9 @@ export async function loadAndBundleArtifacts(
       createDiagnostic("E_VERIFY_SCOPE", `slice ${slice} not found`, "caller"),
     );
   }
-  const bundled = bundleCellWorkersAdapter(stagingDir, entryPathsFor(loadedCells, slice));
+  const bundled = bundleCellWorkersAdapter(stagingDir, entryPathsForCore(loadedCells, slice));
   const sourceTextByPath = new Map<string, string>(Object.values(sources.cellSources).map((s) => [s.filePath, s.sourceText]));
-  const { cellModules, registryCells } = buildCellModules(loadedCells, slice, sourceTextByPath, bundled);
+  const { cellModules, registryCells } = buildCellModulesCore(loadedCells, slice, sourceTextByPath, bundled);
   return {
     systemManifest: sources.systemManifest,
     libFileLocs: sources.libFileLocs,
@@ -181,5 +210,11 @@ export function buildBundleMetadata(
 ): StagedBundleArtifact {
   const bundleSha = sha256Hex(buildManifestSeedJsonCore(archive, systemManifest, cells, views, resources, sha256Bytes));
   const registry = emitRegistryJsonCore(bundleSha, systemManifest, cells, views, resources);
-  return assembleStagedBundleCore(bundleSha, bundleDir, registry, emitContractsDtsCore(registry), cellJsFiles, vaultRefs);
+  const enc = new TextEncoder();
+  const canonicalFiles: Record<string, Uint8Array> = { ...cellJsFiles };
+  for (const [viewId, entry] of Object.entries(views)) {
+    const canonicalSql = Object.getOwnPropertyDescriptor(entry, "canonical_sql")?.value;
+    if (typeof canonicalSql === "string") canonicalFiles[`views/${viewId}.sql`] = enc.encode(canonicalSql);
+  }
+  return assembleStagedBundleCore(bundleSha, bundleDir, registry, emitContractsDtsCore(registry), canonicalFiles, vaultRefs);
 }

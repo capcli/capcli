@@ -25,10 +25,16 @@ import {
 } from "./privacy.core.js";
 import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter.js";
 import { s3PutObject } from "./s3.wire.js";
-import { deleteArchivedJournalRows, readColdJournalRows, readDbInstanceId, restoreSnapshotFile, vacuumBackup } from "./sqlite-backup.wire.js";
+import {
+  deleteArchivedJournalRows,
+  readColdJournalRows,
+  readDbInstanceId,
+  restoreSnapshotFile,
+  vacuumBackup,
+} from "./sqlite-backup.wire.js";
 import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow, sweepLifecycleRows } from "./sqlite-blobs.wire.js";
 import { buildJournalArchiveFilenameCore } from "./store.core.js";
-import { readActiveRegistryJson } from "./store.wire.js";
+import { openEngineStore, readActiveRegistryJson } from "./store.wire.js";
 
 export function putBlob(
   store: EngineStoreHandle,
@@ -107,6 +113,7 @@ export function createBackupSnapshot(store: EngineStoreHandle, destDir: string):
 
 export async function restoreFromSnapshot(dbPath: string, snapshotPath: string, mirrorConfig?: MirrorConfig): Promise<void> {
   restoreSnapshotFile(dbPath, snapshotPath);
+  openEngineStore(dbPath).close();
   if (mirrorConfig !== undefined) {
     await pushRestoredMirrorSnapshot(mirrorConfig, dbPath, readDbInstanceId(dbPath));
   }

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { newUuid, parseRegistryJson, readFileBytes, readOptionalFileText, walkSafeDir, writeFileAtomic } from "@capcli/engine";
 import {
@@ -81,11 +81,13 @@ export function readStagedBundleDirAdapter(bundlesDir: string, bundleSha: string
     ? rawRefs.flatMap((x): VaultRef[] => (typeof x === "string" && isVaultRef(x) ? [x] : []))
     : [];
   const files: Record<string, Uint8Array> = {};
+  const dirFiles: Record<string, Uint8Array> = {};
   for (const entry of walkSafeDir(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+    dirFiles[entry.path] = entry.bytes;
     if ((entry.path.startsWith("cells/") && entry.path.endsWith(".js")) || (entry.path.startsWith("views/") && entry.path.endsWith(".sql")))
       files[entry.path] = entry.bytes;
   }
-  return {
+  const artifact: StagedBundleArtifact = {
     bundle_sha256: registry.bundle_sha256,
     bundle_dir: dir,
     registry,
@@ -93,6 +95,12 @@ export function readStagedBundleDirAdapter(bundlesDir: string, bundleSha: string
     cell_js_files: files,
     vault_refs: vaultRefs,
   };
+  Object.assign(artifact, {
+    bundle_sig_json: readOptionalFileText(join(dir, "bundle.sig.json")),
+    bundle_dir_files: dirFiles,
+    bundle_registry_text: regText,
+  });
+  return artifact;
 }
 
 export const writeContractsDtsAdapter = (destFile: string, contractsDts: string): void =>
@@ -108,4 +116,55 @@ export function cloneSnapshotFileAdapter(srcPath: string, destDir: string, label
   for (const suffix of ["", "-wal", "-shm"]) if (existsSync(`${dest}${suffix}`)) unlinkSync(`${dest}${suffix}`);
   copyFileSync(srcPath, dest);
   return dest;
+}
+
+export interface BundleTrustEnv {
+  readonly pinnedPublicKey: string | undefined;
+  readonly signingKeyPath: string | undefined;
+  readonly allowUnsigned: boolean;
+}
+
+export function readBundleTrustEnvAdapter(): BundleTrustEnv {
+  const pinned = process.env["CAPCLI_BUNDLE_PUBKEY"];
+  const signingKeyPath = process.env["CAPCLI_BUNDLE_SIGNING_KEY"];
+  return {
+    pinnedPublicKey: pinned !== undefined && pinned.length > 0 ? pinned : undefined,
+    signingKeyPath: signingKeyPath !== undefined && signingKeyPath.length > 0 ? signingKeyPath : undefined,
+    allowUnsigned: process.env["CAPCLI_ALLOW_UNSIGNED_BUNDLE"] === "1",
+  };
+}
+
+export const localBundleSigningKeyPathAdapter = (stateDir: string): string => join(stateDir, "private", "keys", "bundle-signing.key");
+
+export const stateDirFromBundlesDirAdapter = (bundlesDir: string): string => dirname(dirname(bundlesDir));
+
+export function readBundleSigningKeyAdapter(keyPath: string): string | null {
+  return readOptionalFileText(keyPath);
+}
+
+export function writeBundleSigningKeyAdapter(keyPath: string, privateKeyPem: string): void {
+  mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
+  writeFileSync(keyPath, privateKeyPem, { mode: 0o600, flag: "wx" });
+  chmodSync(keyPath, 0o600);
+}
+
+export function assertBundleSigningKeyModeAdapter(keyPath: string): void {
+  const mode = statSync(keyPath).mode & 0o777;
+  if (mode !== 0o600) {
+    throw createCapcliError("E_PERMISSION_DENIED", `bundle signing key ${keyPath} must be mode 0600 (found ${mode.toString(8)})`, "engine");
+  }
+}
+
+export function writeBundleSigAdapter(bundleDir: string, sigJson: string): void {
+  writeFileAtomic(join(bundleDir, "bundle.sig.json"), new TextEncoder().encode(sigJson));
+}
+
+export function readBundleSigTextAdapter(bundleDir: string): string | null {
+  return readOptionalFileText(join(bundleDir, "bundle.sig.json"));
+}
+
+export function readBundleDirFilesAdapter(bundleDir: string): Readonly<Record<string, Uint8Array>> {
+  const out: Record<string, Uint8Array> = {};
+  for (const entry of walkSafeDir(bundleDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) out[entry.path] = entry.bytes;
+  return out;
 }

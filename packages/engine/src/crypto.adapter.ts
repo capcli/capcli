@@ -1,4 +1,5 @@
-import { encodeBase64PureCore } from "@capcli/protocol";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
+import { createCapcliError, encodeBase64PureCore } from "@capcli/protocol";
 
 const PEM_EDGE_RE = /-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\s+/g;
 const HEX_RE = /^[0-9a-fA-F]*$/;
@@ -60,4 +61,56 @@ export async function verifyEd25519Adapter(publicKey: string, signedPayload: str
   } catch {
     return false;
   }
+}
+
+const pemToBase64Der = (pem: string): string => pem.replace(PEM_EDGE_RE, "");
+
+export function signEd25519SyncAdapter(privateKeyPem: string, payload: string): string {
+  const key = createPrivateKey(privateKeyPem);
+  if (key.asymmetricKeyType !== "ed25519") throw createCapcliError("E_CONTRACT_VIOLATION", "bundle signing key is not Ed25519", "caller");
+  return encodeBase64BytesAdapter(new Uint8Array(sign(null, new TextEncoder().encode(payload), key)));
+}
+
+const publicKeyObject = (publicKey: string): ReturnType<typeof createPublicKey> => {
+  const trimmed = publicKey.trim();
+  if (trimmed.includes("BEGIN PUBLIC KEY")) return createPublicKey(trimmed);
+  return createPublicKey({ key: decodeBase64Adapter(trimmed), format: "der", type: "spki" });
+};
+
+export function verifyEd25519SyncAdapter(publicKey: string, payload: string, signatureBase64: string): boolean {
+  try {
+    const key = publicKeyObject(publicKey);
+    if (key.asymmetricKeyType !== "ed25519") return false;
+    return verify(null, new TextEncoder().encode(payload), key, decodeBase64Adapter(signatureBase64));
+  } catch {
+    return false;
+  }
+}
+
+export function generateEd25519KeyPairAdapter(): {
+  readonly privateKeyPem: string;
+  readonly publicKeyPem: string;
+  readonly publicKeyBase64: string;
+} {
+  const pair = generateKeyPairSync("ed25519");
+  const privateKeyPem = pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+  const publicKeyPem = pair.publicKey.export({ format: "pem", type: "spki" }).toString();
+  return { privateKeyPem, publicKeyPem, publicKeyBase64: pemToBase64Der(publicKeyPem) };
+}
+
+export function deriveEd25519PublicKeyAdapter(privateKeyPem: string): {
+  readonly publicKeyPem: string;
+  readonly publicKeyBase64: string;
+} {
+  const key = createPrivateKey(privateKeyPem);
+  if (key.asymmetricKeyType !== "ed25519") throw createCapcliError("E_CONTRACT_VIOLATION", "bundle signing key is not Ed25519", "caller");
+  const publicKeyPem = createPublicKey(key).export({ format: "pem", type: "spki" }).toString();
+  return { publicKeyPem, publicKeyBase64: pemToBase64Der(publicKeyPem) };
+}
+
+export function normalizeEd25519PublicKeyAdapter(publicKey: string): string {
+  const key = publicKeyObject(publicKey);
+  if (key.asymmetricKeyType !== "ed25519")
+    throw createCapcliError("E_CONTRACT_VIOLATION", "pinned bundle public key is not Ed25519", "caller");
+  return pemToBase64Der(key.export({ format: "pem", type: "spki" }).toString());
 }

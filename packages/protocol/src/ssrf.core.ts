@@ -34,6 +34,10 @@ const BLOCKED_V4_PREFIXES: readonly (readonly [number, number, number])[] = [
   [127, -1, -1],
   [169, 254, -1],
   [192, 168, -1],
+  [192, 31, 196],
+  [192, 52, 193],
+  [192, 88, 99],
+  [192, 175, 48],
   [198, 51, 100],
   [203, 0, 113],
 ];
@@ -115,12 +119,23 @@ const mappedV4Blocked = (groups: readonly number[]): boolean | null => {
 };
 
 const hasBlockedV6Prefix = (first: number): boolean =>
-  (first & 0xfe00) === 0xfc00 || (first >= 0xfe80 && first <= 0xfebf) || first >> 8 === 0xff;
+  (first & 0xfe00) === 0xfc00 || (first >= 0xfe80 && first <= 0xfeff) || first >> 8 === 0xff;
+
+const isNat64V6 = (groups: readonly number[]): boolean =>
+  (groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((group) => group === 0)) ||
+  (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001);
+
+const isSpecialPurposeV6 = (groups: readonly number[]): boolean =>
+  isNat64V6(groups) ||
+  (groups[0] === 0x2001 && groups[1] === 0x0db8) ||
+  (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0);
 
 function isBlockedIpv6(ip: string): boolean {
+  if (ip.includes("%")) return true;
   const groups = parseIpv6(ip);
   if (groups === null || groups.length !== 8) return true;
   if (isUnspecifiedOrLoopbackV6(groups)) return true;
+  if (isSpecialPurposeV6(groups)) return true;
   const mapped = mappedV4Blocked(groups);
   if (mapped !== null) return mapped;
   return hasBlockedV6Prefix(groups[0] ?? 0);
@@ -134,6 +149,7 @@ const isNumericHostForm = (ip: string): boolean =>
 export function isBlockedIp(rawIp: string): boolean {
   const ip = normalizeHostname(rawIp);
   if (ip.length === 0) return false;
+  if (ip.includes("%")) return true;
   if (ip.includes(":")) return isBlockedIpv6(ip);
   if (STRICT_V4_RE.test(ip)) {
     const groups = parseIpv4Groups(ip);

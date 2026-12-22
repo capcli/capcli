@@ -163,3 +163,12 @@ export const CLAUSE_KWS: readonly string[] = Object.freeze([
 ]);
 export const ROOT_ONLY_TABLES: readonly string[] = Object.freeze(["pending_applies"]);
 export const CMP_OPS: readonly string[] = Object.freeze(["=", "!=", "<", "<=", ">", ">=", "like", "not_like"]);
+export const WHOLE_JSON_COLS: readonly string[] = Object.freeze([
+  "json_state",
+  "payload_ref",
+  "req_json",
+  "input_json",
+  "pre_state_json",
+  "audit_meta_json",
+  "precondition_json",
+]);

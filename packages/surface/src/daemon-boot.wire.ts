@@ -1,17 +1,27 @@
-import { reclaimExpiredLeases, runDispatchTick, runIoOutboxTick, startWebhookServer } from "@capcli/engine";
+import { readActiveBundle, reclaimExpiredLeases, runDispatchTick, runIoOutboxTick, startWebhookServer } from "@capcli/engine";
+import { verifyHydratedBundleDir } from "@capcli/governance";
 import {
   type EngineStoreHandle,
   type JcsObject,
   type MirrorLease,
   type SourceArchive,
   type WebhookServerHandle,
+  createCapcliError,
+  parseBindAddrCore,
   resolveCommandSpec,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore } from "./args.core.js";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
 import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntime, syncMirrorOnCommit } from "./daemon-runtime.wire.js";
-import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire.js";
+import {
+  assertDaemonHttpBindPolicy,
+  createDaemonRpcLineHandler,
+  daemonBindHostnameIsLoopback,
+  resolveDaemonBindSocket,
+  startDaemonRpcHttpListener,
+  startDaemonRpcListener,
+} from "./rpc-server.wire.js";
 import { nowMsCliAdapter, sleepMsAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter.js";
 import { resolveWorkspaceMirror } from "./runtime.wire.js";
 import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
@@ -87,10 +97,33 @@ async function runFirstDaemonTicks(
 }
 
 function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
-  normalizeBindAddrCore("--webhook-addr", opts.webhookAddr);
-  if (opts.rpcAddr !== undefined) normalizeRpcAddrCore(opts.rpcAddr, "up");
+  const webhook = normalizeBindAddrCore("--webhook-addr", opts.webhookAddr);
+  const webhookHost = parseBindAddrCore(webhook, { allowZeroPort: true }).hostname;
+  if (!daemonBindHostnameIsLoopback(webhookHost) && opts.allowPlaintextNonLoopback !== true) {
+    throw createCapcliError(
+      "E_CONTRACT_VIOLATION",
+      `refusing plaintext non-loopback webhook bind ${webhookHost}; webhook TLS is not threaded to the engine HTTP server, use loopback or explicit allow-plaintext`,
+      "caller",
+    );
+  }
+  const rpcAddr = opts.rpcAddr;
+  if (rpcAddr?.startsWith("https://")) {
+    assertDaemonHttpBindPolicy(rpcAddr, { tls: opts.tls, allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback });
+  } else if (rpcAddr !== undefined) {
+    const normalized = normalizeRpcAddrCore(rpcAddr, "up");
+    if (normalized.startsWith("http://")) {
+      assertDaemonHttpBindPolicy(normalized, { tls: opts.tls, allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback });
+    }
+  }
   if (opts.mirrorUri !== undefined) assertMirrorUriCore(opts.mirrorUri);
   return resolveWorkspaceMirror(opts.workspaceDir, opts.mirrorUri);
+}
+
+function verifyActiveBundleSignature(store: EngineStoreHandle, bundlesDir: string, activeBundleSha: string | null): void {
+  if (activeBundleSha === null) return;
+  const { bundle } = readActiveBundle(store);
+  if (bundle === null) throw createCapcliError("E_SCHEMA_DRIFT", `active bundle ${activeBundleSha} missing`, "engine");
+  verifyHydratedBundleDir(bundlesDir, activeBundleSha, bundle.registry_json, bundle.contracts_dts);
 }
 
 export async function runUpDaemon(
@@ -115,11 +148,15 @@ export async function runUpDaemon(
     mirrorUri !== undefined && mirrorState.lease !== undefined ? { config: { uri: mirrorUri }, lease: mirrorState.lease } : undefined;
   const startHooks = (entries: readonly WebhookEntry[], addr: string = opts.webhookAddr) => startWebhookServer(activeStore, addr, entries);
   try {
+    const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
+    verifyActiveBundleSignature(activeStore, bundlesDir, activeBundleSha);
     rpc =
       opts.rpcAddr !== undefined && /^https?:\/\//.test(opts.rpcAddr)
-        ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb))
+        ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb), {
+            tls: opts.tls,
+            allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+          })
         : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
-    const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
     webhookRef.current = await startHooks(webhooks);
     const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
       const prev = webhookRef.current;

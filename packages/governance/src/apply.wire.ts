@@ -34,12 +34,9 @@ import {
   canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import {
-  materializeBundleDirAdapter,
-  promotePublicSdkContractsAdapter,
-  readStagedBundleDirAdapter,
-  writeContractsDtsAdapter,
-} from "./bundle-fs.adapter.js";
+import { promotePublicSdkContractsAdapter, readBundleSigTextAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter.js";
+import { reproveBundleViewsCore } from "./bundle-seed.core.js";
+import { loadStagedBundle, materializeStagedBundle, signStagedBundle, verifyStagedBundleSignature } from "./bundle.wire.js";
 import {
   assertBaseBundleCasCore,
   assertPendingApplyQuotaCore,
@@ -50,10 +47,8 @@ import {
   evaluateApplyGateMatrixCore,
 } from "./diff.core.js";
 import { collectPendingUpcasts } from "./upcast.wire.js";
-
-export function listPendingApplies(store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
-  return listPendingAppliesRows(store, status);
-}
+export const listPendingApplies = (store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] =>
+  listPendingAppliesRows(store, status);
 
 async function drainLeasedTurns(store: EngineStoreHandle, timeoutMs: number): Promise<void> {
   const maxPolls = Math.max(1, Math.ceil(timeoutMs / 50));
@@ -77,19 +72,12 @@ async function stagePendingApply(
   const existing = listPendingAppliesRows(store, "pending").find(
     (item) => item.bundle_sha256 === bundle.bundle_sha256 && item.root_id === options.rootId && item.env === env,
   );
-  if (existing !== undefined) {
-    return buildApplyDecisionCore(
-      bundle.bundle_sha256,
-      changeClass,
-      options.stageOnly ? "staged" : "pending_approval",
-      riskCard,
-      existing.id,
-    );
-  }
+  const outcome = options.stageOnly ? "staged" : "pending_approval";
+  if (existing !== undefined) return buildApplyDecisionCore(bundle.bundle_sha256, changeClass, outcome, riskCard, existing.id);
   assertPendingApplyQuotaCore(countPendingAppliesForRoot(store, options.rootId), maxPendingApplies);
   const createdAt = nowMs();
   const stageSnap = createBackupSnapshot(store, options.snapshotDir);
-  materializeBundleDirAdapter(options.bundlesDir, bundle);
+  materializeStagedBundle(options.bundlesDir, bundle);
   if (options.stageOnly) {
     const snapStore = openEngineStore(stageSnap.filePath);
     try {
@@ -113,15 +101,37 @@ async function stagePendingApply(
     },
     createdAt,
   );
-  return buildApplyDecisionCore(
-    bundle.bundle_sha256,
-    changeClass,
-    options.stageOnly ? "staged" : "pending_approval",
-    riskCard,
-    pending.id,
-    stageSnap.snapshotId,
-  );
+  return buildApplyDecisionCore(bundle.bundle_sha256, changeClass, outcome, riskCard, pending.id, stageSnap.snapshotId);
 }
+
+function verifyReproveAndSignBundle(bundle: StagedBundleArtifact, options: ApplyOptions): void {
+  const sigProp = Object.getOwnPropertyDescriptor(bundle, "bundle_sig_json")?.value;
+  const signed = typeof sigProp === "string" || readBundleSigTextAdapter(bundle.bundle_dir) !== null;
+  if (signed) verifyStagedBundleSignature(bundle, options.stateDir);
+  if (reproveBundleViewsCore(bundle) && signed) {
+    throw createCapcliError("E_SCHEMA_DRIFT", "signed bundle view SQL is not in canonical proven form", "engine");
+  }
+  if (!signed) signStagedBundle(options.stateDir, bundle);
+}
+
+const bundleArtifactsWithSig = (bundle: StagedBundleArtifact): Readonly<Record<string, Uint8Array>> => {
+  const enc = new TextEncoder();
+  const sigText = Object.getOwnPropertyDescriptor(bundle, "bundle_sig_json")?.value;
+  const registryText = Object.getOwnPropertyDescriptor(bundle, "bundle_registry_text")?.value;
+  const dirFiles = Object.getOwnPropertyDescriptor(bundle, "bundle_dir_files")?.value;
+  const dirFile = (name: string): Uint8Array | undefined => {
+    const value = typeof dirFiles === "object" && dirFiles !== null ? Object.getOwnPropertyDescriptor(dirFiles, name)?.value : undefined;
+    return value instanceof Uint8Array ? value : undefined;
+  };
+  return {
+    ...bundle.cell_js_files,
+    "registry.json":
+      dirFile("registry.json") ?? enc.encode(typeof registryText === "string" ? registryText : canonicalizeJcs(bundle.registry)),
+    "contracts.d.ts": dirFile("contracts.dts") ?? enc.encode(bundle.contracts_dts),
+    "vault_refs.json": dirFile("vault_refs.json") ?? enc.encode(canonicalizeJcs(bundle.vault_refs)),
+    ...(typeof sigText === "string" ? { "bundle.sig.json": enc.encode(sigText) } : {}),
+  };
+};
 
 export async function applyBundleCutover(
   store: EngineStoreHandle,
@@ -130,6 +140,7 @@ export async function applyBundleCutover(
   options: ApplyOptions,
   limits?: SystemLimits,
 ): Promise<ApplyResult> {
+  verifyReproveAndSignBundle(bundle, options);
   const env = assertEnvMatch(store, options.env);
   assertAgentIntent(options.principal, env, options.intent);
   assertBaseBundleCasCore(prevRegistry?.bundle_sha256 ?? null, options.baseBundleSha);
@@ -169,7 +180,7 @@ export async function applyBundleCutover(
         bundle_sha256: bundle.bundle_sha256,
         registry_json: canonicalizeJcs(bundle.registry),
         contracts_dts: bundle.contracts_dts,
-        artifacts_zst: compressBundleCells(bundle.cell_js_files),
+        artifacts_zst: compressBundleCells(bundleArtifactsWithSig(bundle)),
       },
       expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
       cellUpgrades,
@@ -185,7 +196,7 @@ export async function applyBundleCutover(
   } finally {
     setCutoverLocked(store, false, nowMs());
   }
-  materializeBundleDirAdapter(options.bundlesDir, bundle);
+  materializeStagedBundle(options.bundlesDir, bundle);
   promotePublicSdkContractsAdapter(options.bundlesDir, bundle.contracts_dts);
   if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, bundle.contracts_dts);
   return buildApplyDecisionCore(bundle.bundle_sha256, changeClass, "applied", riskCard, options.approvePendingId, snapshotId);
@@ -207,17 +218,17 @@ export async function resolvePendingApply(
   assertEnvMatch(store, existing.env);
   const { bundle: prevBundle } = readActiveBundle(store);
   const prevRegistry = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
-  const staged = readStagedBundleDirAdapter(bundlesDir, existing.bundle_sha256);
   if (action === "reject") {
     const rejected = updatePendingApplyStatus(store, pendingId, "rejected");
     return buildApplyDecisionCore(
       rejected.bundle_sha256,
       rejected.change_class,
       "rejected",
-      buildSemanticRiskCardCore(prevRegistry, staged.registry, 0),
+      { authority_delta: [], egress_delta: [], golden_changed: [], affected_cells: 0 },
       rejected.id,
     );
   }
+  const staged = loadStagedBundle(bundlesDir, existing.bundle_sha256);
   return applyBundleCutover(
     store,
     staged,

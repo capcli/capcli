@@ -1,4 +1,4 @@
-import { assertEnvMatch, authenticatePermit, authorizeRight, narrowScopeKey } from "@capcli/engine";
+import { assertEnvMatch, authenticatePermit, authorizeRight, narrowScopeKey, readActiveRegistryJson } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   CapcliDomainError,
@@ -76,8 +76,10 @@ function buildTransportContext(
   };
 }
 
-function assertPendingAppliesRootScope(auth: AuthenticatedPermit): void {
-  if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "pending_applies requires root scope");
+function assertRootOnlyViewScope(deps: CapcliTransportDeps, viewId: string, auth: AuthenticatedPermit): void {
+  const entry = auth.scope_key === "*" ? undefined : readActiveRegistryJson(deps.store)?.views[viewId];
+  const rootOnly = viewId === "pending_applies" || Object.getOwnPropertyDescriptor(entry ?? {}, "root_only")?.value === true;
+  if (auth.scope_key !== "*" && rootOnly) throw createCapcliError("E_SCOPE_DENIED", `view ${viewId} is root-only and requires root scope`);
 }
 
 async function runQueryInspectVerb(
@@ -100,14 +102,14 @@ async function runQueryInspectVerb(
     );
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   if (verb === "query") {
-    if (targetArg === "pending_applies") assertPendingAppliesRootScope(auth);
+    assertRootOnlyViewScope(deps, targetArg, auth);
     if (!authorizeRight(auth.rights, `view:${targetArg}`))
       throw createCapcliError("E_PERMISSION_DENIED", `missing right view:${targetArg}`);
     return runQueryCycle(deps, input, verb, targetArg, {}, auth.principal, readScope, effectiveTty);
   }
   const dispatched = runInspectTargetProjection(deps.store, auth, targetArg, parsed.options, input.sync);
   if (dispatched.kind === "result") return dispatched.result;
-  if (dispatched.viewId === "pending_applies") assertPendingAppliesRootScope(auth);
+  assertRootOnlyViewScope(deps, dispatched.viewId, auth);
   return runQueryCycle(deps, input, verb, dispatched.viewId, dispatched.params, auth.principal, readScope, effectiveTty, dispatched.limit);
 }
 

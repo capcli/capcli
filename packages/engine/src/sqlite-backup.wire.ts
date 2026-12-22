@@ -12,7 +12,9 @@ import {
   readDbInstanceIdAdapter,
   renameSnapshotFileAdapter,
   stageVerifiedSnapshotCopyAdapter,
+  vacuumDbFileIntoAdapter,
   vacuumIntoFileAdapter,
+  verifyDbFileAdapter,
   withEngineDbAdapter,
 } from "./sqlite-pool.adapter.js";
 import { decodeJournalRow } from "./sqlite-row.core.js";
@@ -41,6 +43,9 @@ export function restoreSnapshotFile(dbPath: string, snapshotPath: string): void 
 
 export const checkpointSqliteTruncate = (dbPath: string): void => checkpointSqliteTruncateAdapter(dbPath);
 export const readDbInstanceId = (dbPath: string): string => readDbInstanceIdAdapter(dbPath);
+export const verifyDbFile = (dbPath: string): void => verifyDbFileAdapter(dbPath);
+export const vacuumDbFileInto = (dbPath: string, destPath: string): void => vacuumDbFileIntoAdapter(dbPath, destPath);
+export const renameDbFile = (tmpPath: string, dbPath: string): void => renameSnapshotFileAdapter(tmpPath, dbPath);
 
 export function readColdJournalRows(
   store: EngineStoreHandle,
@@ -56,9 +61,12 @@ export function readColdJournalRows(
 
 export function deleteArchivedJournalRows(store: EngineStoreHandle, seqs: readonly number[]): number {
   if (seqs.length === 0) return 0;
-  return withEngineDbAdapter(
-    store,
-    "immediate",
-    (db) => db.run(`DELETE FROM journal WHERE seq IN (${seqs.map(() => "?").join(", ")})`, seqs).changes,
-  );
+  return withEngineDbAdapter(store, "immediate", (db) => {
+    let total = 0;
+    for (let i = 0; i < seqs.length; i += 500) {
+      const chunk = seqs.slice(i, i + 500);
+      total += db.run(`DELETE FROM journal WHERE seq IN (${chunk.map(() => "?").join(", ")})`, chunk).changes;
+    }
+    return total;
+  });
 }

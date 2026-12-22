@@ -37,6 +37,7 @@ export interface TableSrc {
   readonly table: string | null;
   readonly cols: Readonly<Record<string, ColType>>;
   readonly subProven: boolean;
+  readonly sub?: ProvenSelect | undefined;
 }
 
 export interface OrderItem {
@@ -69,4 +70,7 @@ export interface ProvenSelect {
   readonly optionalParams: readonly string[];
   readonly params: readonly RegistryViewParam[];
   readonly distinct: boolean;
+  readonly rootOnly: boolean;
+  readonly ast: SelectAst;
+  readonly ctes: Readonly<Record<string, ProvenSelect>>;
 }

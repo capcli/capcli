@@ -1,20 +1,22 @@
-import { type BuiltCellModule, canonicalizeJcs, parseJcs } from "@capcli/protocol";
-import { executeWorkerTurnCore } from "./cell-runtime.core.js";
+import { type BuiltCellModule, parseJcs } from "@capcli/protocol";
 import { readStdinTextAdapter, readWorkerModeArgAdapter, writeStdoutLineAdapter } from "./stdio.adapter.js";
-import { executeWorkerUpcastCore } from "./upcast.core.js";
+import { createWorkerRunnerCore } from "./turn-runner.core.js";
+
+const [runSerializedTurnCore, runWorkerProcessCore, runWorkerEntrypointCore] = createWorkerRunnerCore({
+  parse: parseJcs,
+  readStdin: readStdinTextAdapter,
+  readMode: readWorkerModeArgAdapter,
+  writeLine: writeStdoutLineAdapter,
+});
 
 export function runSerializedTurn(cellModule: BuiltCellModule, mode: "turn" | "upcast", rawInput: string): string {
-  const parsed = parseJcs(rawInput);
-  const result = mode === "upcast" ? executeWorkerUpcastCore(cellModule, parsed) : executeWorkerTurnCore(cellModule, parsed);
-  return canonicalizeJcs(result);
+  return runSerializedTurnCore(cellModule, mode, rawInput);
 }
 
 export async function runWorkerProcess(cellModule: BuiltCellModule, mode: "turn" | "upcast", rawStdin: string): Promise<number> {
-  await writeStdoutLineAdapter(runSerializedTurn(cellModule, mode, rawStdin));
-  return 0;
+  return runWorkerProcessCore(cellModule, mode, rawStdin);
 }
 
 export async function runWorkerEntrypoint(cellModule: BuiltCellModule): Promise<number> {
-  const rawStdin = await readStdinTextAdapter();
-  return runWorkerProcess(cellModule, readWorkerModeArgAdapter(), rawStdin);
+  return runWorkerEntrypointCore(cellModule);
 }

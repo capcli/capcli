@@ -17,7 +17,7 @@ import {
 import { hmacSha256HexAdapter } from "./crypto.adapter.js";
 import type { IoOutboxQuotaRecord } from "./driver.types.js";
 import type { HttpTransportResponse } from "./engine-registry.types.js";
-import { fetchWithHardenedRedirectsAdapter } from "./http.adapter.js";
+import { fetchWithHardenedRedirectsAdapter } from "./http-egress.adapter.js";
 import { executeIoSimCall } from "./io-sim.wire.js";
 import {
   assertIoRateQuotaCore,
@@ -30,7 +30,7 @@ import {
   resolveIoTargetUrlCore,
 } from "./io.core.js";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
-import { assertNoVaultLeakCore } from "./privacy.core.js";
+import { assertNoVaultLeakCore, findVaultLeakCore } from "./privacy.core.js";
 import { parseDateMsAdapter } from "./runtime.adapter.js";
 import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
 import { revokePermitRow } from "./sqlite-permits.wire.js";
@@ -62,18 +62,14 @@ function checkUpstreamEchoLeak(
   store: EngineStoreHandle,
   outboxId: string,
   permitId: string,
-  body: string,
+  response: HttpTransportResponse,
   secretValues: readonly string[],
   nowMs: number,
 ): IoExecutionResult | null {
-  try {
-    assertNoVaultLeakCore(body, secretValues);
-    return null;
-  } catch (err) {
-    if (!(err instanceof CapcliDomainError) || err.diagnostic.code !== DIAGNOSTIC_CODE_SECRET_LEAK) throw err;
-    revokePermitRow(store, permitId, nowMs);
-    return failOutbox(store, outboxId, DIAGNOSTIC_CODE_SECRET_LEAK, nowMs);
-  }
+  const match = findVaultLeakCore(response.body, secretValues) ?? findVaultLeakCore(JSON.stringify(response.headers), secretValues);
+  if (match === null) return null;
+  if (match.confidence === "high") revokePermitRow(store, permitId, nowMs);
+  return failOutbox(store, outboxId, DIAGNOSTIC_CODE_SECRET_LEAK, nowMs);
 }
 
 function checkRateQuota(
@@ -161,7 +157,9 @@ async function executeIoRealCall(
   try {
     const limited = checkRateQuota(store, outboxId, spec, record.minCount, record.monthCount, nowMs);
     if (limited !== null) return { result: limited, mirror: mirror?.lease };
-    const secrets = resolveVaultSecrets(spec.vault_refs, deriveStateDirFromDbPathCore(store.dbPath));
+    const secrets = resolveVaultSecrets(spec.vault_refs, deriveStateDirFromDbPathCore(store.dbPath), nowMs, {
+      backend: readInstanceConfig(store).vault.backend,
+    });
     const secretValues = Object.values(secrets);
     const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egressHosts);
     assertNoVaultLeakCore(record.row.req_json, secretValues);
@@ -182,7 +180,7 @@ async function executeIoRealCall(
           method: opSpec.method,
           headers,
           body,
-          httpsOnly: false,
+          httpsOnly: binding.allowHttp !== true,
           egressHosts: binding.egressHosts,
           maxBytes: limits.max_call_egress_bytes,
           timeoutMs: limits.timeout_ms,
@@ -201,7 +199,7 @@ async function executeIoRealCall(
       markIoOutboxResult(store, outboxId, fault, nowMs);
       return { result: fault, mirror: nextLease };
     }
-    const leaked = checkUpstreamEchoLeak(store, outboxId, record.permitId, response.body, secretValues, nowMs);
+    const leaked = checkUpstreamEchoLeak(store, outboxId, record.permitId, response, secretValues, nowMs);
     return { result: leaked ?? finalizeIoResponse(store, outboxId, opSpec, response, nowMs), mirror: nextLease };
   } catch (err) {
     failOutbox(store, outboxId, err instanceof CapcliDomainError ? err.diagnostic.code : "E_IO_UPSTREAM", nowMs);

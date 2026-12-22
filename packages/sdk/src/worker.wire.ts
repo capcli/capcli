@@ -4,14 +4,14 @@ import {
   type CellManifest,
   type JcsValue,
   assertStrictJcs,
-  canonicalizeJcs,
   parseJcsTrusted,
 } from "@capcli/protocol";
-import { type HandlerFnT, buildHandle, executeWorkerTurnCore } from "./cell-runtime.core.js";
+import { type HandlerFnT, buildHandle } from "./cell-runtime.core.js";
 import { sha256HexAdapter } from "./crypto.adapter.js";
 import { fail } from "./fail.core.js";
 import { readStdinTextAdapter, readWorkerModeArgAdapter, writeStdoutLineAdapter } from "./stdio.adapter.js";
-import { type UpcastStep, executeWorkerUpcastCore, finalizeSteps, makeUpcastFrom, runUpcastChain } from "./upcast.core.js";
+import { createWorkerRunnerCore } from "./turn-runner.core.js";
+import { type UpcastStep, finalizeSteps, makeUpcastFrom, runUpcastChain } from "./upcast.core.js";
 
 interface WorkerSchema {
   readonly node: { readonly kind: "primitive"; readonly primitive: "string"; readonly meta: Readonly<Record<string, never>> };
@@ -206,18 +206,21 @@ export const resource = (id: string): never => fail(`resource ${id} not availabl
 
 export const scenario = (id: string): never => fail(`scenario ${id} not available in worker bundle`);
 
+const [runSerializedTurnCore, runWorkerProcessCore, runWorkerEntrypointCore] = createWorkerRunnerCore({
+  parse: parseJcsTrusted,
+  readStdin: readStdinTextAdapter,
+  readMode: readWorkerModeArgAdapter,
+  writeLine: writeStdoutLineAdapter,
+});
+
 export function runSerializedTurn(cellModule: BuiltCellModule, mode: "turn" | "upcast", rawInput: string): string {
-  const parsed = parseJcsTrusted(rawInput);
-  const result = mode === "upcast" ? executeWorkerUpcastCore(cellModule, parsed) : executeWorkerTurnCore(cellModule, parsed);
-  return canonicalizeJcs(result);
+  return runSerializedTurnCore(cellModule, mode, rawInput);
 }
 
 export async function runWorkerProcess(cellModule: BuiltCellModule, mode: "turn" | "upcast", rawStdin: string): Promise<number> {
-  await writeStdoutLineAdapter(runSerializedTurn(cellModule, mode, rawStdin));
-  return 0;
+  return runWorkerProcessCore(cellModule, mode, rawStdin);
 }
 
 export async function runWorkerEntrypoint(cellModule: BuiltCellModule): Promise<number> {
-  const rawStdin = await readStdinTextAdapter();
-  return runWorkerProcess(cellModule, readWorkerModeArgAdapter(), rawStdin);
+  return runWorkerEntrypointCore(cellModule);
 }

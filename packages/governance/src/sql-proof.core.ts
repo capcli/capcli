@@ -1,16 +1,17 @@
-import {
-  type RegistryViewColumn,
-  type RegistryViewEntry,
-  type RegistryViewParam,
-  type SchemaNode,
-  assertEntityId,
-  cmpLex,
-  hasOwn,
-} from "@capcli/protocol";
+import { type RegistryViewColumn, type RegistryViewEntry, type SchemaNode, assertEntityId, cmpLex, hasOwn } from "@capcli/protocol";
 import type { ColType, Expr, ParseStep, Proj, ProvenSelect, SelectAst, Tok } from "./sql-ast.types.js";
 import { type CheckEnv, checkExprType } from "./sql-check.core.js";
+import { emitProvenSelectCore } from "./sql-emit.core.js";
 import { sqlFail, tokenizeSql } from "./sql-lex.core.js";
-import { assertJsonExtractPathsCore, assertProjectionsCore, collectViewParamsCore, optionalParamsOf } from "./sql-params.core.js";
+import {
+  assertJsonExtractPathsCore,
+  assertNoWholeJsonColsCore,
+  assertProjectionsCore,
+  collectViewParamsCore,
+  optionalParamsOf,
+  parseViewDirectivesCore,
+  resolveDirectivesCore,
+} from "./sql-params.core.js";
 import { type CteMap, parseSelectAst } from "./sql-parse.core.js";
 import { assertOuterCursor, buildSourceEnv } from "./sql-proof-cursor.core.js";
 import {
@@ -142,6 +143,7 @@ function proveSelectAt(
   const cellTypeVal = cellTypeOf(whereConj) ?? cteList.find((c) => c.keyCell !== undefined)?.keyCell ?? directives["cell"];
   const keyCell = cellTypeVal !== undefined && hasOwn(stateSchemas, cellTypeVal) ? cellTypeVal : undefined;
   const cellSchema = keyCell !== undefined ? stateSchemas[keyCell] : undefined;
+  assertNoWholeJsonColsCore(viewId, ast);
   assertJsonExtractPathsCore(viewId, ast, keyCell, cellSchema);
   assertProjectionsCore(viewId, ast, directives["key"]);
   const outerCursor = isOuter
@@ -152,6 +154,12 @@ function proveSelectAt(
   const paramMap = new Map(
     [...cteList.flatMap((c) => c.params), ...collectViewParamsCore(ast, optionalParams, env.allCols, cellSchema)].map((p) => [p.name, p]),
   );
+  const rootOnly =
+    ast.sources.some(
+      (src) => (!src.subProven && src.table !== null && ROOT_ONLY_TABLES.includes(src.table)) || src.sub?.rootOnly === true,
+    ) ||
+    Object.values(parsed.ownCtes).some((c) => c.rootOnly) ||
+    cteList.some((c) => c.rootOnly);
   return {
     value: {
       cols,
@@ -161,79 +169,47 @@ function proveSelectAt(
       optionalParams,
       params: [...paramMap.values()].sort((a, b) => cmpLex(a.name, b.name)),
       distinct: ast.distinct,
+      rootOnly,
+      ast,
+      ctes: parsed.ownCtes,
     },
     pos: parsed.pos,
   };
 }
 
-const parseViewDirectives = (sqlText: string): Readonly<Record<string, string>> => {
-  const out: Record<string, string> = {};
-  for (const line of sqlText.split("\n")) {
-    const m = /^\s*--\s*@(cell|key|priority|optional|fence-cols)\s+([A-Za-z0-9_,]+)\s*$/.exec(line);
-    if (m?.[1] !== undefined && m[2] !== undefined) out[m[1]] = m[2];
-  }
-  return out;
-};
-
-interface ResolvedDirectives {
-  readonly fenceCols: readonly string[];
-  readonly keyCol: string;
-  readonly keyCell: string | undefined;
-  readonly priorityCol: string | undefined;
-  readonly optionalParams: readonly string[];
-  readonly params: readonly RegistryViewParam[];
-}
-
-const splitDirective = (value: string | undefined): readonly string[] => (value ?? "").split(",").filter((c) => c.length > 0);
-
-const resolveDirectives = (viewId: string, proven: ProvenSelect, directives: Readonly<Record<string, string>>): ResolvedDirectives => {
-  const colNames = new Set(proven.cols.map((c) => c.name));
-  const assertCol = (directive: string, col: string): string =>
-    colNames.has(col) ? col : sqlFail(viewId, `@${directive} column ${col} is not a view column (${[...colNames].join(",")})`);
-  const directiveFence = splitDirective(directives["fence-cols"]).map((c) => assertCol("fence-cols", c));
-  const fenceCols = directiveFence.length > 0 ? directiveFence : proven.cols.filter((c) => c.field_class === "semantic").map((c) => c.name);
-  const keyCol = directives["key"] !== undefined ? assertCol("key", directives["key"]) : proven.keyCol;
-  const priorityCol = directives["priority"] !== undefined ? assertCol("priority", directives["priority"]) : proven.priorityCol;
-  const paramNames = new Set(proven.params.map((p) => p.name));
-  const directiveOptional = splitDirective(directives["optional"]).map((p) =>
-    paramNames.has(p) ? p : sqlFail(viewId, `@optional param ${p} is not a view param (${[...paramNames].join(",") || "none"})`),
-  );
-  const optionalParams = [...new Set([...proven.optionalParams, ...directiveOptional])].sort(cmpLex);
-  const optionalSet = new Set(optionalParams);
-  return {
-    fenceCols,
-    keyCol,
-    keyCell: directives["cell"] ?? proven.keyCell,
-    priorityCol: priorityCol ?? (proven.cols.some((c) => c.name === "priority") ? "priority" : undefined),
-    optionalParams,
-    params: proven.params.map((p) => ({ ...p, optional: optionalSet.has(p.name) })),
-  };
-};
-
 export function parseAndProveViewSqlDetailedCore(
   viewId: string,
   sqlText: string,
   stateSchemas: Readonly<Record<string, SchemaNode>>,
-): { readonly entry: RegistryViewEntry; readonly distinct: boolean } {
+): {
+  readonly entry: RegistryViewEntry;
+  readonly distinct: boolean;
+  readonly rootOnly: boolean;
+  readonly canonicalSql: string;
+} {
   assertEntityId(viewId, "view id");
   const toks = tokenizeSql(viewId, sqlText);
   if (toks.length === 0) sqlFail(viewId, "empty SQL");
-  const directives = parseViewDirectives(sqlText);
+  const directives = parseViewDirectivesCore(sqlText);
   const proven = proveSelectAt(viewId, toks, 0, true, stateSchemas, directives);
   if (proven.pos !== toks.length) sqlFail(viewId, `unexpected trailing token '${toks[proven.pos]?.raw ?? ""}'`);
-  const resolved = resolveDirectives(viewId, proven.value, directives);
-  return {
-    entry: {
-      key_col: resolved.keyCol,
-      ...(resolved.keyCell !== undefined ? { key_cell: resolved.keyCell } : {}),
-      ...(resolved.priorityCol !== undefined ? { priority_col: resolved.priorityCol } : {}),
-      optional_params: resolved.optionalParams,
-      params: resolved.params,
-      fence_cols: resolved.fenceCols.length > 0 ? resolved.fenceCols : [resolved.keyCol],
-      columns: proven.value.cols,
-    },
-    distinct: proven.value.distinct,
+  const resolved = resolveDirectivesCore(viewId, proven.value, directives);
+  const directivePrefix = ["cell", "key", "priority", "optional", "fence-cols"]
+    .flatMap((name) => (directives[name] !== undefined ? [`-- @${name} ${directives[name]}`] : []))
+    .join("\n");
+  const canonicalSql =
+    directivePrefix.length > 0 ? `${directivePrefix}\n${emitProvenSelectCore(proven.value)}` : emitProvenSelectCore(proven.value);
+  const entry: RegistryViewEntry = {
+    key_col: resolved.keyCol,
+    ...(resolved.keyCell !== undefined ? { key_cell: resolved.keyCell } : {}),
+    ...(resolved.priorityCol !== undefined ? { priority_col: resolved.priorityCol } : {}),
+    optional_params: resolved.optionalParams,
+    params: resolved.params,
+    fence_cols: resolved.fenceCols.length > 0 ? resolved.fenceCols : [resolved.keyCol],
+    columns: proven.value.cols,
   };
+  Object.assign(entry, { root_only: proven.value.rootOnly, canonical_sql: canonicalSql });
+  return { entry, distinct: proven.value.distinct, rootOnly: proven.value.rootOnly, canonicalSql };
 }
 
 export const parseAndProveViewSqlCore = (

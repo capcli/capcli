@@ -28,8 +28,8 @@ const parseBindUrl = (rawAddr: string): URL => {
   }
 };
 
-function assertBindProtocolAndCredentials(url: URL): void {
-  if (url.protocol !== "http:")
+function assertBindProtocolAndCredentials(url: URL, allowHttps: boolean): void {
+  if (url.protocol !== "http:" && !(allowHttps && url.protocol === "https:"))
     throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `unsupported rpc protocol ${url.protocol}; terminate TLS externally`, "caller");
   if (url.username.length > 0 || url.password.length > 0)
     throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "bind address must not contain credentials", "caller");
@@ -46,14 +46,27 @@ const parseBindPort = (url: URL, rawAddr: string, allowZeroPort: boolean): numbe
 
 export function parseBindAddr(
   rawAddr: string,
-  opts?: { readonly allowZeroPort?: boolean },
-): { readonly hostname: string; readonly port: number; readonly path: string } {
+  opts?: { readonly allowZeroPort?: boolean; readonly allowHttps?: boolean },
+): { readonly hostname: string; readonly port: number; readonly path: string; readonly protocol: "http" | "https" } {
   if (rawAddr.length === 0 || /[\s\0\r\n]/.test(rawAddr))
     throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `invalid bind address ${JSON.stringify(rawAddr)}`, "caller");
   const url = parseBindUrl(rawAddr);
-  assertBindProtocolAndCredentials(url);
+  assertBindProtocolAndCredentials(url, opts?.allowHttps === true);
   const port = parseBindPort(url, rawAddr, opts?.allowZeroPort === true);
   const hostname = normalizeHostname(url.hostname);
   if (hostname.length === 0) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `empty hostname in ${rawAddr}`, "caller");
-  return { hostname, port, path: url.pathname.length > 0 ? url.pathname : "/" };
+  return { hostname, port, path: url.pathname.length > 0 ? url.pathname : "/", protocol: url.protocol === "https:" ? "https" : "http" };
+}
+
+const IPV4_LOOPBACK_RE = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+export function isLoopbackHost(rawHostname: string): boolean {
+  const host = normalizeHostname(rawHostname);
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (IPV4_LOOPBACK_RE.test(host)) return host.split(".").every((part) => Number(part) <= 255);
+  const expanded = host.replace(/^::ffff:(127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/, "$1");
+  if (expanded !== host) return isLoopbackHost(expanded);
+  const groups = host.split(":");
+  if (groups.length < 3 || groups[groups.length - 1] !== "1") return false;
+  return groups.slice(0, -1).every((group) => group === "" || /^0+$/.test(group));
 }

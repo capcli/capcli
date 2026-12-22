@@ -174,6 +174,17 @@ export type CaughtFailure =
     }
   | { readonly kind: "other"; readonly message: string };
 
+export interface DaemonTlsOptions {
+  readonly cert: string;
+  readonly key: string;
+  readonly ca?: string | undefined;
+}
+
+export interface RpcHttpOptions {
+  readonly tls?: DaemonTlsOptions | undefined;
+  readonly allowPlaintextNonLoopback?: boolean | undefined;
+}
+
 export interface DaemonStartOptions {
   readonly env: RuntimeEnv;
   readonly workspaceDir: string;
@@ -182,6 +193,8 @@ export interface DaemonStartOptions {
   readonly webhookAddr: string;
   readonly rpcAddr?: string | undefined;
   readonly recovery?: boolean | undefined;
+  readonly tls?: DaemonTlsOptions | undefined;
+  readonly allowPlaintextNonLoopback?: boolean | undefined;
 }
 
 export interface DaemonHandle {

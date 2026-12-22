@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
-import { type EngineStoreHandle, FROZEN_LIMITS, type SqlScalar, createCapcliError } from "@capcli/protocol";
+import { type EngineStoreHandle, type SqlScalar, createCapcliError } from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
 import type { DbSession } from "./sqlite-row.types.js";
+import type { MigrationStepCore, SchemaStateCore } from "./store.types.js";
 
 interface DbPair {
   readonly rw: Database;
@@ -72,9 +74,7 @@ export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnap
 export function openEngineDbAdapter(dbPath: string): EngineStoreHandle {
   mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const rw = new Database(dbPath, { create: true });
-  rw.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-  const ver = rw.query<{ user_version: SqlScalar }, []>("PRAGMA user_version").get();
-  if (ver !== null && ver.user_version === 0) rw.exec(`PRAGMA user_version = ${FROZEN_LIMITS.DB_SCHEMA_VERSION};`);
+  rw.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
   const ro = new Database(dbPath, { readonly: true });
   ro.exec("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;");
   const handle: EngineStoreHandle = {
@@ -113,10 +113,105 @@ export function renameSnapshotFileAdapter(tmpPath: string, dbPath: string): void
   renameSync(tmpPath, dbPath);
 }
 
+interface CheckpointRow {
+  readonly busy: number;
+  readonly log: number;
+  readonly checkpointed: number;
+}
+
+const assertCheckpointDone = (row: CheckpointRow | null, mode: string): void => {
+  if (row === null) throw createCapcliError("E_MIRROR_IO", `wal_checkpoint(${mode}) returned no row`, "engine");
+  if (row.busy !== 0) throw createCapcliError("E_MIRROR_IO", `wal_checkpoint(${mode}) busy`, "engine");
+  if (row.log >= 0 && row.log !== row.checkpointed) {
+    throw createCapcliError("E_MIRROR_IO", `wal_checkpoint(${mode}) checkpointed ${row.checkpointed} of ${row.log} frames`, "engine");
+  }
+};
+
 export function checkpointSqliteTruncateAdapter(dbPath: string): void {
   const db = new Database(dbPath);
   try {
-    db.exec("PRAGMA busy_timeout = 5000; PRAGMA wal_checkpoint(TRUNCATE);");
+    db.exec("PRAGMA busy_timeout = 5000;");
+    assertCheckpointDone(db.query<CheckpointRow, []>("PRAGMA wal_checkpoint(FULL)").get(), "FULL");
+    assertCheckpointDone(db.query<CheckpointRow, []>("PRAGMA wal_checkpoint(TRUNCATE)").get(), "TRUNCATE");
+  } finally {
+    db.close();
+  }
+}
+
+export function readSchemaStateAdapter(store: EngineStoreHandle): SchemaStateCore {
+  return withEngineDbAdapter(store, "rw", (db) => {
+    try {
+      const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version;
+      if (typeof ver !== "number") throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite user_version", "engine");
+      const tables = db.all<{ sql: string | null }>(
+        "SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND name != 'sqlite_sequence' AND name NOT LIKE 'idx\\_cell\\_%' ESCAPE '\\'",
+      );
+      const tableCount = db.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name != 'sqlite_sequence'",
+      );
+      return {
+        userVersion: ver,
+        tableCount: tableCount?.cnt ?? 0,
+        schemaSql: tables.flatMap((r) => (r.sql === null ? [] : [r.sql])),
+      };
+    } catch (err) {
+      if (err instanceof Error && err.name === "CapcliDomainError") throw err;
+      throw createCapcliError(
+        "E_SCHEMA_DRIFT",
+        `unreadable database schema: ${err instanceof Error ? err.message : String(err)}`,
+        "engine",
+      );
+    }
+  });
+}
+
+export function applyBootPragmasAdapter(store: EngineStoreHandle): void {
+  withEngineDbAdapter(store, "rw", (db) => db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;"));
+}
+
+export function applyMigrationStepAdapter(store: EngineStoreHandle, step: MigrationStepCore): void {
+  const pair = getPair(store);
+  pair.rw
+    .transaction(() => {
+      for (const stmt of step.statements) pair.rw.exec(stmt);
+      for (const update of step.updates ?? []) pair.rw.run(update.sql, [...update.params]);
+      pair.rw.exec(`PRAGMA user_version = ${step.toVersion};`);
+    })
+    .immediate();
+}
+
+export function applyFreshSchemaAdapter(store: EngineStoreHandle, statements: readonly string[], version: number): void {
+  const pair = getPair(store);
+  pair.rw
+    .transaction(() => {
+      for (const stmt of statements) pair.rw.exec(stmt);
+      pair.rw.exec(`PRAGMA user_version = ${version};`);
+    })
+    .immediate();
+}
+
+export function vacuumDbFileIntoAdapter(dbPath: string, destPath: string): void {
+  mkdirSync(dirname(destPath), { recursive: true, mode: 0o700 });
+  const db = new Database(dbPath);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    db.exec(`VACUUM INTO '${destPath.replace(/'/g, "''")}'`);
+  } finally {
+    db.close();
+  }
+}
+
+export function verifyDbFileAdapter(dbPath: string): void {
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const rows = db.query<{ integrity_check: string }, []>("PRAGMA integrity_check").all();
+    if (rows.length !== 1 || rows[0]?.integrity_check !== "ok") {
+      throw createCapcliError(
+        "E_SCHEMA_DRIFT",
+        `database failed integrity_check: ${rows.map((r) => r.integrity_check).join("; ")}`,
+        "engine",
+      );
+    }
   } finally {
     db.close();
   }
@@ -131,4 +226,16 @@ export function readDbInstanceIdAdapter(dbPath: string): string {
   } finally {
     db.close();
   }
+}
+
+const REGISTRY_CACHE_MAX = 4;
+const registryCache = new Map<string, EngineRegistry>();
+
+export function cachedEngineRegistryAdapter(bundleSha: string, load: () => EngineRegistry): EngineRegistry {
+  const hit = registryCache.get(bundleSha);
+  if (hit !== undefined) return hit;
+  const parsed = load();
+  registryCache.set(bundleSha, parsed);
+  for (const oldest of registryCache.keys()) if (registryCache.size > REGISTRY_CACHE_MAX) registryCache.delete(oldest);
+  return parsed;
 }

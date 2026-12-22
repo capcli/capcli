@@ -101,6 +101,68 @@ const bindSqlParamValue = (name: string, params: JcsObject, limit: number, after
   return typeof v === "string" || typeof v === "number" ? v : null;
 };
 
+const PARAM_AT_RE = /^:([a-zA-Z_][a-zA-Z0-9_]*)/;
+
+const skipQuotedLiteral = (sql: string, start: number): number => {
+  let i = start + 1;
+  while (i < sql.length) {
+    if (sql[i] === "'" && sql[i + 1] === "'") i += 2;
+    else if (sql[i] === "'") return i + 1;
+    if (sql[i] !== "'") i += 1;
+  }
+  return sql.length;
+};
+
+const skipSqlComment = (sql: string, start: number): number | null => {
+  if (sql[start] === "-" && sql[start + 1] === "-") {
+    const eol = sql.indexOf("\n", start);
+    return eol === -1 ? sql.length : eol;
+  }
+  if (sql[start] === "/" && sql[start + 1] === "*") {
+    const end = sql.indexOf("*/", start + 2);
+    return end === -1 ? sql.length : end + 2;
+  }
+  return null;
+};
+
+export function positionalizeViewSql(
+  sql: string,
+  params: JcsObject,
+  limit: number,
+  afterKey?: string,
+  cutKey?: string,
+): { readonly sql: string; readonly binds: readonly SqlScalar[] } {
+  const binds: SqlScalar[] = [];
+  let out = "";
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i] ?? "";
+    const commentEnd = skipSqlComment(sql, i);
+    if (ch === "'") {
+      const end = skipQuotedLiteral(sql, i);
+      out += sql.slice(i, end);
+      i = end;
+    } else if (commentEnd !== null) {
+      out += sql.slice(i, commentEnd);
+      i = commentEnd;
+    } else if (ch === ":") {
+      const match = PARAM_AT_RE.exec(sql.slice(i));
+      if (match === null || match[1] === undefined) {
+        out += ch;
+        i += 1;
+        continue;
+      }
+      binds.push(bindSqlParamValue(match[1].toLowerCase(), params, limit, afterKey, cutKey));
+      out += "?";
+      i += match[0].length;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return { sql: out, binds };
+}
+
 export function executeReadonlyViewQuery(
   store: EngineStoreHandle,
   sql: string,
@@ -111,12 +173,8 @@ export function executeReadonlyViewQuery(
 ): ReadonlyViewRows {
   return withEngineDbAdapter(store, "ro", (db) => {
     const readEpoch = db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1")?.write_seq ?? 0;
-    const binds: SqlScalar[] = [];
-    const positionalSql = sql.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, (_m, name: string) => {
-      binds.push(bindSqlParamValue(name, params, limit, afterKey, cutKey));
-      return "?";
-    });
-    const items = db.all<Record<string, SqlScalar>>(positionalSql, binds).map(sanitizeRow);
+    const positional = positionalizeViewSql(sql, params, limit, afterKey, cutKey);
+    const items = db.all<Record<string, SqlScalar>>(positional.sql, [...positional.binds]).map(sanitizeRow);
     return { items, readEpoch, staleSnapshot: false };
   });
 }

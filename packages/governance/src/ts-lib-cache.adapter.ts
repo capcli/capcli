@@ -1,12 +1,19 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cmpLex, createCapcliError } from "@capcli/protocol";
 
 const req = createRequire(import.meta.url);
 
 let cachedLibDir: string | null = null;
-const cachedLibFilesByDir = new Map<string, Readonly<Record<string, string>>>();
+
+export const bundledTsLibDirAdapter = (): string => fileURLToPath(new URL("../assets/ts-lib", import.meta.url));
+
+const tryBundledTsLib = (): string | null => {
+  const dir = bundledTsLibDirAdapter();
+  return existsSync(join(dir, "manifest.json")) && existsSync(join(dir, "lib.d.ts")) ? dir : null;
+};
 
 const tryResolveTsLib = (): string | null => {
   try {
@@ -16,32 +23,37 @@ const tryResolveTsLib = (): string | null => {
   }
 };
 
-const fallbackTsLib = (): string | null => {
-  const candidates = [
-    join(dirname(process.execPath), "..", "node_modules", "typescript", "lib"),
-    join(process.cwd(), "node_modules", "typescript", "lib"),
-  ];
-  return candidates.find((dir) => existsSync(join(dir, "lib.d.ts"))) ?? null;
-};
-
 export const resolveTsLibDirAdapter = (): string => {
   if (cachedLibDir === null) {
-    const found = tryResolveTsLib() ?? fallbackTsLib();
+    const found = tryBundledTsLib() ?? tryResolveTsLib();
     if (found === null) throw createCapcliError("E_IO_UPSTREAM", "typescript lib directory not found", "engine");
     cachedLibDir = found;
   }
   return cachedLibDir;
 };
 
-export const readTsLibFilesAdapter = (tsLibDir: string): Readonly<Record<string, string>> => {
-  const hit = cachedLibFilesByDir.get(tsLibDir);
-  if (hit !== undefined) return hit;
-  const files = Object.fromEntries(
+export const readTsLibFilesAdapter = (tsLibDir: string): Readonly<Record<string, string>> =>
+  Object.fromEntries(
     readdirSync(tsLibDir)
       .filter((f) => f.startsWith("lib") && f.endsWith(".d.ts"))
       .sort(cmpLex)
       .map((f) => [f, readFileSync(`${tsLibDir}/${f}`, "utf8")]),
   );
-  cachedLibFilesByDir.set(tsLibDir, files);
-  return files;
+
+export interface TsLibBundleAdapter {
+  readonly files: Readonly<Record<string, string>>;
+  readonly manifestText: string | null;
+  readonly fileHashes: Readonly<Record<string, string>>;
+}
+
+export const readTsLibBundleAdapter = (tsLibDir: string): TsLibBundleAdapter => {
+  const files = readTsLibFilesAdapter(tsLibDir);
+  const manifestPath = join(tsLibDir, "manifest.json");
+  return {
+    files,
+    manifestText: existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : null,
+    fileHashes: Object.fromEntries(
+      Object.entries(files).map(([name, text]) => [name, new Bun.CryptoHasher("sha256").update(text, "utf8").digest("hex")]),
+    ),
+  };
 };

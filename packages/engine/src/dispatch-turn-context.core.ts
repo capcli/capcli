@@ -14,7 +14,14 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { cellModeOf, cellTypeOf, parsePrecondition, resolveRegistry, resourceVaultRefsOf, statusOfJson } from "./dispatch-admission.core.js";
+import {
+  cellModeOf,
+  cellTypeOf,
+  parsePrecondition,
+  resolveRegistry,
+  resourceVaultRefsOf,
+  statusOfJson,
+} from "./dispatch-admission.core.js";
 import type { ClaimedPrefetchRequest, ClaimedTurnContext, RawTurnRows } from "./driver.types.js";
 import type { EngineRegistry } from "./engine-registry.types.js";
 import { parseRightsJsonCore } from "./permit.core.js";

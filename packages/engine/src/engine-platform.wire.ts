@@ -19,7 +19,7 @@ import {
   writeConfinedFileAdapter,
   writeFileAtomicAdapter,
 } from "./fs-safe.adapter.js";
-import { fetchWithHardenedRedirectsAdapter } from "./http.adapter.js";
+import { fetchWithHardenedRedirectsAdapter } from "./http-egress.adapter.js";
 import { assertSafeIpLiteralCore } from "./io.core.js";
 import { parseRegistryJsonCore } from "./registry.core.js";
 import { newUuidAdapter, nowMsAdapter, sleepMsAdapter, stderrLogAdapter } from "./runtime.adapter.js";

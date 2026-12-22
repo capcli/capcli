@@ -24,6 +24,18 @@ export type ChangeClass = "additive_test" | "additive_surface" | "tightening" | 
 
 export type IsolationLevel = "host-confined" | "cooperative";
 
+export type VaultBackend = "env_or_host_store" | "aes256gcm";
+
+export type WorkerSandboxMode = "required" | "cooperative";
+
+export interface VaultConfig {
+  readonly backend: VaultBackend;
+}
+
+export interface WorkerConfig {
+  readonly sandbox: WorkerSandboxMode;
+}
+
 export type WaitStatus = "settled" | "parked_gate" | "parked_backoff" | "timeout" | "dead_lettered" | "rejected";
 
 export interface WaitFailure {
@@ -76,6 +88,7 @@ export interface CapcliRootConfig {
 export interface EndpointBinding {
   readonly baseUrl: string;
   readonly egressHosts: readonly string[];
+  readonly allowHttp?: boolean | undefined;
 }
 
 export interface InstanceConfig {
@@ -85,7 +98,8 @@ export interface InstanceConfig {
   readonly journal_archive_mode: JournalArchiveMode;
   readonly sim: { readonly mode: SimMode };
   readonly endpoints: Readonly<Record<string, EndpointBinding>>;
-  readonly vault: { readonly backend: string };
+  readonly vault: VaultConfig;
+  readonly worker?: WorkerConfig | undefined;
   readonly max_workers: number;
 }
 

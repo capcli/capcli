@@ -1,32 +1,19 @@
-import {
-  ARCHIVE_MODES,
-  DEFAULT_SYSTEM_LIMITS,
-  ENTITY_ID_RE,
-  FIELD_PATH_RE,
-  type HashFn,
-  type InstanceConfig,
-  type JcsValue,
-  RUNTIME_ENVS,
-  type RuntimeEnv,
-  SIM_MODES,
-  TOPOLOGY_MODES,
-  createCapcliError,
-  isJcsObject,
-  parseJcs,
-  pickOneOf,
-} from "@capcli/protocol";
-
+import { DEFAULT_SYSTEM_LIMITS, ENTITY_ID_RE, FIELD_PATH_RE, type HashFn, type RuntimeEnv, createCapcliError } from "@capcli/protocol";
+import type { MigrationPlanCore, MigrationStepCore, SchemaStateCore } from "./store.types.js";
+const SIGNALS_PARTITION_INDEX_SQL =
+  "CREATE INDEX IF NOT EXISTS idx_signals_partition ON signals(status, target_cell, partition_key) WHERE partition_key IS NOT NULL";
 export const CORE_SCHEMA_DDL: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS runtime_meta (id INTEGER PRIMARY KEY CHECK (id = 1), instance_id TEXT NOT NULL, write_seq INTEGER NOT NULL DEFAULT 0, active_bundle_sha TEXT, instance_config_json TEXT NOT NULL, mirror_epoch INTEGER NOT NULL DEFAULT 0, mirror_gen INTEGER NOT NULL DEFAULT 0, heartbeat_ts INTEGER NOT NULL DEFAULT 0, cutover_locked INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS applied_bundles (bundle_sha256 TEXT PRIMARY KEY, registry_json TEXT NOT NULL, contracts_dts TEXT NOT NULL, artifacts_zst BLOB NOT NULL, created_at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS cells (cell_type TEXT NOT NULL, scope_key TEXT NOT NULL, partition_key TEXT NOT NULL, schema_ver INTEGER NOT NULL, state_epoch INTEGER NOT NULL DEFAULT 1, taint TEXT NOT NULL CHECK (taint IN ('clean','untrusted')), json_state TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('active','paused','quarantined','retired','deleted')), paused_until INTEGER, retired_at INTEGER, deleted_at INTEGER, last_ts INTEGER NOT NULL, PRIMARY KEY (cell_type, scope_key, partition_key))",
   "CREATE INDEX IF NOT EXISTS idx_cells_status ON cells(status, cell_type, scope_key) WHERE deleted_at IS NULL",
-  "CREATE TABLE IF NOT EXISTS signals (id TEXT PRIMARY KEY, target TEXT NOT NULL, target_cell TEXT, payload_ref TEXT NOT NULL, permit_id TEXT NOT NULL, root_id TEXT NOT NULL, scope_key TEXT NOT NULL, corr_id TEXT NOT NULL, causation_id TEXT, cancel_key TEXT, deliver_at INTEGER NOT NULL, idempotency_key TEXT NOT NULL, priority TEXT NOT NULL CHECK (priority IN ('CONTROL','OPS','WORK')), schema_ver INTEGER NOT NULL, precondition_json TEXT, taint TEXT NOT NULL CHECK (taint IN ('clean','untrusted')), attempts INTEGER NOT NULL DEFAULT 0, leased_until INTEGER, status TEXT NOT NULL CHECK (status IN ('queued','leased','committed','cancelled','cancelled_revoked','expired','dlq','ambiguous')), audit_meta_json TEXT)",
+  "CREATE TABLE IF NOT EXISTS signals (id TEXT PRIMARY KEY, target TEXT NOT NULL, target_cell TEXT, payload_ref TEXT NOT NULL, permit_id TEXT NOT NULL, root_id TEXT NOT NULL, scope_key TEXT NOT NULL, corr_id TEXT NOT NULL, causation_id TEXT, cancel_key TEXT, deliver_at INTEGER NOT NULL, idempotency_key TEXT NOT NULL, priority TEXT NOT NULL CHECK (priority IN ('CONTROL','OPS','WORK')), schema_ver INTEGER NOT NULL, precondition_json TEXT, taint TEXT NOT NULL CHECK (taint IN ('clean','untrusted')), attempts INTEGER NOT NULL DEFAULT 0, leased_until INTEGER, status TEXT NOT NULL CHECK (status IN ('queued','leased','committed','cancelled','cancelled_revoked','expired','dlq','ambiguous')), audit_meta_json TEXT, partition_key TEXT)",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_signals_dedup ON signals(scope_key, target, idempotency_key)",
   "CREATE INDEX IF NOT EXISTS idx_signals_claim ON signals(status, deliver_at, priority, id)",
   "CREATE INDEX IF NOT EXISTS idx_signals_corr ON signals(corr_id)",
   "CREATE INDEX IF NOT EXISTS idx_signals_target_cell ON signals(target_cell) WHERE target_cell IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_signals_cancel ON signals(scope_key, cancel_key) WHERE cancel_key IS NOT NULL",
+  SIGNALS_PARTITION_INDEX_SQL,
   "CREATE TABLE IF NOT EXISTS io_outbox (id TEXT PRIMARY KEY, signal_id TEXT NOT NULL, permit_id TEXT NOT NULL DEFAULT '', resource_id TEXT NOT NULL, op TEXT NOT NULL, scope_key TEXT NOT NULL, req_json TEXT NOT NULL, reply_to TEXT NOT NULL, idempotency_key TEXT NOT NULL, deliver_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL CHECK (status IN ('pending','in_flight','done','ambiguous','failed')), leased_until INTEGER, http_status INTEGER, error_code TEXT, created_at INTEGER NOT NULL)",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_dedup ON io_outbox(signal_id, resource_id, op, idempotency_key)",
   "CREATE INDEX IF NOT EXISTS idx_outbox_claim ON io_outbox(status, deliver_at, id)",
@@ -42,11 +29,9 @@ export const CORE_SCHEMA_DDL: readonly string[] = [
   "CREATE TABLE IF NOT EXISTS denial_events (id INTEGER PRIMARY KEY AUTOINCREMENT, permit_id TEXT NOT NULL, target TEXT NOT NULL, error_code TEXT NOT NULL, created_at INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS idx_denials_permit_ts ON denial_events(permit_id, created_at)",
 ];
-
 export function buildCoreSchemaDdlCore(): readonly string[] {
   return CORE_SCHEMA_DDL;
 }
-
 export function buildJournalIndexDdlCore(): readonly string[] {
   return [
     "CREATE INDEX IF NOT EXISTS idx_journal_cell_ingest ON journal(cell_type, ingest_ts)",
@@ -78,67 +63,6 @@ export function assertBootPragmaCore(journalMode: string, synchronous: number, u
       expectedVersion,
     );
   }
-}
-
-const isValidMaxWorkers = (value: JcsValue | undefined): value is number =>
-  typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 64;
-
-const parseEndpoints = (
-  raw: JcsValue | undefined,
-): Readonly<Record<string, { readonly baseUrl: string; readonly egressHosts: readonly string[] }>> => {
-  if (!isJcsObject(raw)) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt instance_config_json", "engine");
-  const endpoints: Record<string, { readonly baseUrl: string; readonly egressHosts: readonly string[] }> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (!isJcsObject(v) || typeof v["baseUrl"] !== "string" || !Array.isArray(v["egressHosts"])) {
-      throw createCapcliError("E_SCHEMA_DRIFT", `corrupt endpoint binding ${k}`, "engine");
-    }
-    if (!v["egressHosts"].every((h): h is string => typeof h === "string")) {
-      throw createCapcliError("E_SCHEMA_DRIFT", `corrupt endpoint binding ${k}`, "engine");
-    }
-    endpoints[k] = { baseUrl: v["baseUrl"], egressHosts: v["egressHosts"] };
-  }
-  return endpoints;
-};
-
-const pickModeField = <T extends string>(obj: Readonly<Record<string, JcsValue>>, key: string, modes: readonly T[]): T | undefined => {
-  const raw = obj[key];
-  return typeof raw === "string" ? pickOneOf(modes, raw) : undefined;
-};
-
-const pickSimMode = (simObj: JcsValue | undefined): (typeof SIM_MODES)[number] | undefined =>
-  isJcsObject(simObj) ? pickModeField(simObj, "mode", SIM_MODES) : undefined;
-
-export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): InstanceConfig {
-  const obj = parseJcs(instanceConfigJson);
-  if (!isJcsObject(obj)) throw createCapcliError("E_SCHEMA_DRIFT", "instance config must be object", "engine");
-  const env = pickModeField(obj, "env", RUNTIME_ENVS);
-  const topology = pickModeField(obj, "topology_mode", TOPOLOGY_MODES);
-  const archive = pickModeField(obj, "journal_archive_mode", ARCHIVE_MODES);
-  const simMode = pickSimMode(obj["sim"]);
-  const vault = obj["vault"];
-  const maxWorkers = obj["max_workers"];
-  if (
-    env === undefined ||
-    topology === undefined ||
-    archive === undefined ||
-    simMode === undefined ||
-    typeof obj["mirror_sync"] !== "boolean"
-  ) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt instance_config_json", "engine");
-  }
-  if (!isJcsObject(vault) || typeof vault["backend"] !== "string" || !isValidMaxWorkers(maxWorkers)) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt instance_config_json", "engine");
-  }
-  return {
-    env,
-    mirror_sync: obj["mirror_sync"],
-    topology_mode: topology,
-    journal_archive_mode: archive,
-    sim: { mode: simMode },
-    endpoints: parseEndpoints(obj["endpoints"]),
-    vault: { backend: vault["backend"] },
-    max_workers: maxWorkers,
-  };
 }
 
 export function assertEnvMatchCore(actualEnv: RuntimeEnv, requestedEnv?: RuntimeEnv): RuntimeEnv {
@@ -194,4 +118,51 @@ export function buildJournalArchiveFilenameCore(fromSeq: number, toSeq: number):
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid archive seq range ${fromSeq}..${toSeq}`, "engine");
   }
   return `journal-${String(fromSeq).padStart(16, "0")}-${String(toSeq).padStart(16, "0")}.json.zst`;
+}
+
+export const MIGRATION_STEPS_CORE: readonly MigrationStepCore[] = [
+  { fromVersion: 1, toVersion: 2, statements: ["ALTER TABLE signals ADD COLUMN partition_key TEXT", SIGNALS_PARTITION_INDEX_SQL] },
+];
+
+const schemaDrift = (msg: string): never => {
+  throw createCapcliError("E_SCHEMA_DRIFT", msg, "engine");
+};
+
+export function planMigrationCore(state: SchemaStateCore, targetVersion: number): MigrationPlanCore {
+  const { userVersion, tableCount } = state;
+  if (!Number.isInteger(userVersion) || userVersion < 0 || tableCount < 0)
+    schemaDrift(`invalid schema state v${userVersion} tables=${tableCount}`);
+  if (tableCount === 0 && userVersion === 0) return { kind: "fresh", fromVersion: 0, toVersion: targetVersion, steps: [] };
+  if (userVersion === 0) schemaDrift("foreign database: user_version 0 with existing tables");
+  if (tableCount === 0) schemaDrift(`schema v${userVersion} with no tables`);
+  if (userVersion > targetVersion) schemaDrift(`schema v${userVersion} newer than supported v${targetVersion}; downgrade refused`);
+  if (userVersion === targetVersion) return { kind: "current", fromVersion: userVersion, toVersion: targetVersion, steps: [] };
+  const steps: MigrationStepCore[] = [];
+  for (let v = userVersion; v < targetVersion; v += 1) {
+    const step = MIGRATION_STEPS_CORE.find((s) => s.fromVersion === v && s.toVersion === v + 1);
+    if (step === undefined) schemaDrift(`no migration step from schema v${v}`);
+    else steps.push(step);
+  }
+  return { kind: "migrate", fromVersion: userVersion, toVersion: targetVersion, steps };
+}
+
+export const normalizeSchemaSqlCore = (sql: string): string =>
+  sql
+    .replace(/\bIF NOT EXISTS\b/gi, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([(),;=])\s*/g, "$1")
+    .trim()
+    .replace(/;$/, "")
+    .toLowerCase();
+
+export const schemaFingerprintCore = (schemaSql: readonly string[], sha256: HashFn): string =>
+  sha256([...schemaSql].map(normalizeSchemaSqlCore).sort().join("\n"));
+
+export const expectedSchemaFingerprintCore = (sha256: HashFn): string =>
+  schemaFingerprintCore([...CORE_SCHEMA_DDL, ...buildJournalIndexDdlCore()], sha256);
+
+export function assertSchemaFingerprintCore(schemaSql: readonly string[], sha256: HashFn): void {
+  const actual = schemaFingerprintCore(schemaSql, sha256);
+  const expected = expectedSchemaFingerprintCore(sha256);
+  if (actual !== expected) throw createCapcliError("E_SCHEMA_DRIFT", `schema fingerprint ${actual} != expected ${expected}`, "engine");
 }

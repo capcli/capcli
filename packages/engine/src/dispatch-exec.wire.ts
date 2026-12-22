@@ -38,7 +38,7 @@ import type { ClaimedTurnContext } from "./driver.types.js";
 import type { EngineRegistry } from "./engine-registry.types.js";
 import { evaluatePreTurnFenceCore } from "./fence.core.js";
 import { readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
-import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core.js";
+import { type SecretLeakConfidence, assertNoVaultLeakCore, redactSecrets } from "./privacy.core.js";
 import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter.js";
 import { stageIoProbeOutbox } from "./sqlite-outbox.wire.js";
 import { claimNextSignals, preDebitPermitBudget, readTurnRows } from "./sqlite-signals-claim.wire.js";
@@ -58,6 +58,7 @@ export type PreparedTurn =
       readonly prefetched: Readonly<Record<string, TurnViewData>>;
       readonly registry: EngineRegistry | null;
       readonly vaultLiterals: readonly string[];
+      readonly workerOpts: { readonly sandbox?: "required" | "cooperative" | undefined; readonly env: "dev" | "sim" | "prod" };
     };
 
 export function prepareTurnExecution(
@@ -87,7 +88,10 @@ export function prepareTurnExecution(
   markDebited();
   if (sig.target.startsWith("io.")) return { kind: "staged", result: stageIoProbeOutbox(store, sig, turnStart) };
   const prefetched = executeTurnPrefetches(store, sig.scope_key, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
-  const vaultLiterals = Object.values(resolveVaultSecrets(turnCtx.vaultRefs, deriveStateDirFromDbPathCore(store.dbPath)));
+  const config = readInstanceConfig(store);
+  const vaultLiterals = Object.values(
+    resolveVaultSecrets(turnCtx.vaultRefs, deriveStateDirFromDbPathCore(store.dbPath), turnStart, { backend: config.vault.backend }),
+  );
   return {
     kind: "worker",
     turnCtx,
@@ -95,6 +99,7 @@ export function prepareTurnExecution(
     prefetched,
     registry,
     vaultLiterals,
+    workerOpts: { sandbox: config.worker?.sandbox, env: config.env },
   };
 }
 
@@ -174,6 +179,7 @@ export function recordTurnFailure(
     readonly culprit: Culprit;
     readonly reason: string;
     readonly domainError: CapcliDomainError | null;
+    readonly leakConfidence?: SecretLeakConfidence | null | undefined;
   },
   turnStart: number,
   limits: SystemLimits,
@@ -193,6 +199,7 @@ export function recordTurnFailure(
     budgetDebited,
     sha256HexAdapter,
     redactedInputJson,
+    fault.leakConfidence ?? undefined,
   );
   const res = commitTurnFaultPlan(store, plan);
   if (plan.pauseEngineDispatch) throw fault.domainError ?? createCapcliError(fault.code, fault.reason, fault.culprit);

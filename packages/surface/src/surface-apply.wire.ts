@@ -37,10 +37,10 @@ async function resolvePendingApplyVerb(
   return undefined;
 }
 
-function resolveApplyTargetBundle(target: string, bundlesDir: string, remoteMode: boolean): StagedBundleArtifact {
+function resolveApplyTargetBundle(target: string, bundlesDir: string, remoteMode: boolean, stateDir: string): StagedBundleArtifact {
   if (target.length > 0 && !SHA256_HEX_RE.test(target)) {
     if (!remoteMode && fileExistsAdapter(`${target}/registry.json`))
-      return readExportedBundleDirAdapter(target, (name) => BUNDLE_ENTRY_RE.test(name));
+      return readExportedBundleDirAdapter(target, (name) => BUNDLE_ENTRY_RE.test(name), { stateDir });
     throw createCapcliError("E_CONTRACT_VIOLATION", `invalid bundle sha or missing bundle_dir ${target}`);
   }
   const bundleSha = target.length > 0 ? target : readLatestBundleDirAdapter(bundlesDir);
@@ -63,7 +63,7 @@ export async function runApplyVerb(
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
   const pending = await resolvePendingApplyVerb(store, opts, auth.principal, ctx.stateDir, bundlesDir, snapshotDir, ctx.workspaceDir);
   if (pending !== undefined) return pending;
-  const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.remoteMode === true);
+  const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.remoteMode === true, ctx.stateDir);
   const { bundle: activeBundle } = readActiveBundle(store);
   const prevRegistry = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;

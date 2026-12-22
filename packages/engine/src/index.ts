@@ -138,7 +138,16 @@ export {
   runLifecycleSweep,
   synthesizePii,
 } from "./data-lifecycle.wire.js";
-export { buildViewDefinition, executeViewQuery } from "./view.wire.js";
+export {
+  buildViewDefinition,
+  deriveEd25519PublicKeySync,
+  executeViewQuery,
+  generateEd25519KeyPairSync,
+  normalizeEd25519PublicKeySync,
+  signEd25519Sync,
+  verifyEd25519Sync,
+  viewSqlIsRootOnly,
+} from "./view.wire.js";
 export {
   cellWorkerPath,
   runColdCellWorker,
@@ -178,3 +187,5 @@ export type {
   SignalInsert,
   SignalRow,
 } from "./store.types.js";
+export type { VaultOptions } from "./vault.wire.js";
+export type { WorkerRunOptions } from "./worker.wire.js";

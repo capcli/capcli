@@ -7,7 +7,7 @@ export const DAY_MS = 86_400_000 as const;
 export const CAPCLI_VERSION = "1.0.0" as const;
 
 export const FROZEN_LIMITS: Readonly<{
-  DB_SCHEMA_VERSION: 1;
+  DB_SCHEMA_VERSION: 2;
   MAX_UPCAST_EGRESS_BYTES: number;
   MAX_RPC_BYTES: number;
   RPC_TIMEOUT_MS: number;
@@ -42,7 +42,7 @@ export const FROZEN_LIMITS: Readonly<{
   DEFAULT_INSPECT_TURNS_LIMIT: number;
   MAX_RELATIVE_PATH_CHARS: number;
 }> = frozen({
-  DB_SCHEMA_VERSION: 1,
+  DB_SCHEMA_VERSION: 2,
   MAX_UPCAST_EGRESS_BYTES: 1_048_576,
   MAX_RPC_BYTES: 16_777_216,
   RPC_TIMEOUT_MS: 30_000,

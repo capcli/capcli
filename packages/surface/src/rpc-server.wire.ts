@@ -13,10 +13,16 @@ import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr
 import { decodeTransportArchive } from "./archive.wire.js";
 import { mapTransportFailureCore, toRpcErrorLine } from "./error-map.core.js";
 import { encodeTransportResultCore } from "./rpc-codec.core.js";
-import { createRpcGate, drainActive, startRpcHttpServerAdapter } from "./rpc-http.adapter.js";
+import {
+  assertRpcBindPolicyAdapter,
+  createRpcGate,
+  drainActive,
+  rpcBindIsLoopbackAdapter,
+  startRpcHttpServerAdapter,
+} from "./rpc-http.adapter.js";
 import { startRpcSocketServerAdapter } from "./rpc-socket.adapter.js";
 import { newTraceIdAdapter } from "./runtime.adapter.js";
-import type { CaughtFailure } from "./surface.types.js";
+import type { CaughtFailure, RpcHttpOptions } from "./surface.types.js";
 import type { RpcServerHandle } from "./surface.types.js";
 import { decodeTransportInputCore } from "./sync-options.core.js";
 import { assertJcsObjectCore } from "./sync-options.core.js";
@@ -77,6 +83,18 @@ export function startDaemonRpcListener(
   });
 }
 
-export function startDaemonRpcHttpListener(addr: string, onLine: (line: string) => Promise<string>): Promise<RpcServerHandle> {
-  return startRpcHttpServerAdapter(addr, onLine, formatRpcLineError);
+export function startDaemonRpcHttpListener(
+  addr: string,
+  onLine: (line: string) => Promise<string>,
+  opts?: RpcHttpOptions,
+): Promise<RpcServerHandle> {
+  return startRpcHttpServerAdapter(addr, onLine, formatRpcLineError, opts);
+}
+
+export function assertDaemonHttpBindPolicy(addr: string, opts?: RpcHttpOptions): void {
+  assertRpcBindPolicyAdapter(addr, opts);
+}
+
+export function daemonBindHostnameIsLoopback(hostname: string): boolean {
+  return rpcBindIsLoopbackAdapter(hostname);
 }

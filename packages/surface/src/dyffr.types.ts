@@ -3,7 +3,13 @@ import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
 import type { SurfaceTextRenderer, VerbResult } from "./surface.types.js";
 
+export interface SyncRebuildOutcome {
+  readonly quarantinePath: string;
+  readonly reason: string;
+}
+
 export interface RawSyncDbHandle {
+  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
   readonly findBaselineCandidates: (
     scope: string,
     stateDigest: string,
@@ -27,6 +33,7 @@ export interface RawSyncDbHandle {
 }
 
 export interface SyncDbHandle {
+  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
   readonly getBaseline: (scope: string, stateDigest: string) => CachedBaselineRecord | null;
   readonly getScopeMeta: (scopeOrPrefix: string) => ScopeMetadata | null;
   readonly putState: (meta: ScopeMetadata, record: CachedBaselineRecord) => void;
@@ -34,6 +41,7 @@ export interface SyncDbHandle {
 }
 
 export interface SurfaceSyncDbConfig {
+  readonly allowRebuild?: boolean | undefined;
   readonly dbPath: string;
   readonly hmacKeyPath: string;
   readonly protocolVer: ProtocolVersion;

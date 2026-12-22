@@ -75,7 +75,17 @@ export type { ScenarioDrainOptions, ScenarioHarness, ScenarioIoFault, ScenarioIo
 export type { ScenarioQueryResult, ScenarioScopeView, ScenarioSpec } from "./scenario.types.js";
 export type { InferSchema, Int, SchemaDef, SchemaLiteral, SchemaMeta, SchemaNode } from "./schema.types.js";
 export type { SchemaPrimitiveKind } from "./schema.types.js";
-export type { CapcliRootConfig, ChangeClass, EndpointBinding, InstanceConfig, IsolationLevel } from "./system.types.js";
+export type {
+  CapcliRootConfig,
+  ChangeClass,
+  EndpointBinding,
+  InstanceConfig,
+  IsolationLevel,
+  VaultBackend,
+  VaultConfig,
+  WorkerConfig,
+  WorkerSandboxMode,
+} from "./system.types.js";
 export type { JournalArchiveMode, OutputFormat, RegistryCellEntry, RegistryFixtureEntry, RegistryJson } from "./system.types.js";
 export type { RegistryRefEdge, RegistryViewColumn, RegistryViewEntry, RegistryViewParam } from "./system.types.js";
 export type { RiskCard, RuntimeEnv, SimMode } from "./system.types.js";

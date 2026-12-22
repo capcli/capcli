@@ -1,6 +1,14 @@
 import { suggestionSuffixCore } from "@capcli/surface";
 import type { JsonObject } from "@dyffr/contracts";
-import { assertNoExtraPositional, contractError, flagName, has, rejectFlagsForContext, requireArg, usageError } from "./arg-helpers.core.js";
+import {
+  assertNoExtraPositional,
+  contractError,
+  flagName,
+  has,
+  rejectFlagsForContext,
+  requireArg,
+  usageError,
+} from "./arg-helpers.core.js";
 
 const INIT_MODE_KEYS: readonly string[] = [
   "seed",

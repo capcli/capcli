@@ -78,7 +78,7 @@ export {
   classifyErrorInstanceCore,
   mapTransportFailureCore,
   mapViewSigCodeCore,
-} from "./core-exports.wire.js";
+} from "./adapter-exports.wire.js";
 export {
   assertInspectFlagApplicabilityCore,
   assertSyncFlagsAllowedCore,
@@ -90,11 +90,11 @@ export {
   resolveEffectiveTtyCore,
   resolveMirrorUriCore,
   resolveSessionIdCore,
-} from "./core-exports.wire.js";
+} from "./adapter-exports.wire.js";
 export {
   pickJsonFieldCore,
   toJcsObjectCore,
-} from "./core-exports.wire.js";
+} from "./adapter-exports.wire.js";
 export {
   assertJcsObjectCore,
   buildSyncDbConfigCore,
@@ -102,8 +102,8 @@ export {
   enforceHeadlessBudgetCore,
   hasRequestedOutFileCore,
   resolveStateDirCore,
-} from "./core-exports.wire.js";
-export { buildParsedCommandFromTransportCore } from "./core-exports.wire.js";
+} from "./adapter-exports.wire.js";
+export { buildParsedCommandFromTransportCore } from "./adapter-exports.wire.js";
 export {
   decodeBase64,
   encodeBase64Bytes,
@@ -139,7 +139,7 @@ export type { RpcRemoteResult } from "./rpc-server.wire.js";
 export {
   buildWireTransportEnvelopeCore,
   decodeTransportResultCore,
-} from "./core-exports.wire.js";
+} from "./adapter-exports.wire.js";
 export {
   acceptedFlagsForVerbCore,
   assertMirrorUriCore,
@@ -148,7 +148,7 @@ export {
   normalizeRpcAddrCore,
   renderSkillMdCore,
   suggestionSuffixCore,
-} from "./core-exports.wire.js";
+} from "./adapter-exports.wire.js";
 export type {
   CapsCellEntry,
   CapsCoverage,
@@ -196,3 +196,4 @@ export {
   executeWorkspaceView,
   runStatusVerb,
 } from "./views.wire.js";
+export type { SyncRebuildOutcome } from "./dyffr.types.js";

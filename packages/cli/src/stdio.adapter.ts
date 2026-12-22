@@ -133,7 +133,7 @@ export async function serveDyffrCliAdapter(app: TransportApp, opts: ServeCliOpti
 
 export function registerCliEntrypointAdapter(
   runner: (argv: readonly string[], env: Readonly<Record<string, string | undefined>>, isTty: boolean) => Promise<ExitCode>,
-  force: boolean = false,
+  force = false,
 ): void {
   if ((force || import.meta.path.includes("$bunfs")) && process.env["BUN_BE_BUN"] !== "1") {
     void runner(process.argv.slice(2), process.env, Boolean(process.stdout.isTTY)).then((code) => process.exit(code));

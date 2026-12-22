@@ -9,6 +9,7 @@ import {
 } from "@capcli/protocol";
 import { safeParseTargetCellPartsCore } from "./dispatch-admission.core.js";
 import type { TurnFaultPlan } from "./driver.types.js";
+import { type SecretLeakConfidence, secretLeakConfidenceOfReasonCore } from "./privacy.core.js";
 import type { SignalRow } from "./store.types.js";
 
 const NON_RETRYABLE_CODES: readonly DiagnosticCode[] = Object.freeze([
@@ -48,8 +49,10 @@ const faultDispositionOf = (
   culprit: Culprit,
   maxAttempts: number,
   budgetDebited: boolean,
+  leakConfidence: SecretLeakConfidence | null,
 ): {
   readonly isLeak: boolean;
+  readonly isHighConfidenceLeak: boolean;
   readonly isEngine: boolean;
   readonly isCell: boolean;
   readonly terminal: boolean;
@@ -60,7 +63,7 @@ const faultDispositionOf = (
   const terminal = isLeak || isEngine || NON_RETRYABLE_CODES.includes(errorCode) || signal.attempts >= maxAttempts;
   const continuation = signal.causation_id !== null && signal.root_id !== signal.permit_id;
   const refundIds = refundPermitIdsCore(signal, isEngine && budgetDebited, continuation);
-  return { isLeak, isEngine, isCell: culprit === "cell", terminal, refundIds };
+  return { isLeak, isHighConfidenceLeak: isLeak && leakConfidence !== "low", isEngine, isCell: culprit === "cell", terminal, refundIds };
 };
 
 const refundPermitIdsCore = (signal: SignalRow, refundable: boolean, continuation: boolean): readonly string[] => {
@@ -80,8 +83,16 @@ export function planTurnFaultCore(
   budgetDebited: boolean,
   sha256: HashFn,
   redactedInputJson: string = signal.payload_ref,
+  leakConfidence: SecretLeakConfidence | null = secretLeakConfidenceOfReasonCore(reason),
 ): TurnFaultPlan {
-  const { isLeak, isEngine, isCell, terminal, refundIds } = faultDispositionOf(signal, errorCode, culprit, maxAttempts, budgetDebited);
+  const { isHighConfidenceLeak, isEngine, isCell, terminal, refundIds } = faultDispositionOf(
+    signal,
+    errorCode,
+    culprit,
+    maxAttempts,
+    budgetDebited,
+    leakConfidence,
+  );
   const { cellType, partitionKey: pk } = safeParseTargetCellPartsCore(signal.target, signal.target_cell);
   return {
     signalId: signal.id,
@@ -89,9 +100,9 @@ export function planTurnFaultCore(
     nextDeliverAt: terminal ? nowMs : nowMs + Math.min(60_000, 500 * 2 ** Math.max(0, signal.attempts - 1)),
     quarantineCell:
       isCell && terminal && cellType.length > 0 && pk.length > 0 ? { cellType, scopeKey: signal.scope_key, partitionKey: pk } : null,
-    revokePermitId: isLeak ? signal.permit_id : null,
+    revokePermitId: isHighConfidenceLeak ? signal.permit_id : null,
     refundBudgetPermitIds: refundIds,
-    pauseEngineDispatch: isEngine || isLeak,
+    pauseEngineDispatch: isEngine || isHighConfidenceLeak,
     journalRow: {
       turn_id: deriveTurnUuidCore(signal.permit_id, signal.id, signal.attempts, sha256),
       signal_id: signal.id,

@@ -1,5 +1,13 @@
 export { applyBundleCutover, listPendingApplies, resolvePendingApply } from "./apply.wire.js";
-export { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, stageArchiveToDir } from "./bundle.wire.js";
+export {
+  buildBundleMetadata,
+  loadStagedBundle,
+  materializeStagedBundle,
+  signStagedBundle,
+  stageArchiveToDir,
+  verifyHydratedBundleDir,
+  verifyStagedBundleSignature,
+} from "./bundle.wire.js";
 export { fetchAndSyncOpenApiResource, syncOpenApiResource } from "./openapi.wire.js";
 export { recordDenialAndCheckThrash } from "./thrash.wire.js";
 export { createScenarioHarness } from "./scenario-run.wire.js";

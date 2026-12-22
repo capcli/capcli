@@ -18,7 +18,8 @@ import type {
   VerifyOptions,
   VerifyStageResult,
 } from "@capcli/protocol";
-import { DIAGNOSTIC_CODE_VERIFY_AST, canonicalizeJcs, createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
+import { DIAGNOSTIC_CODE_VERIFY_AST, canonicalizeJcs, createCapcliError, createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
+import ts from "typescript";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core.js";
 import { checkCellAstPurityCore } from "./ast-purity.core.js";
 import { inferCellRightsCore } from "./ast-rights.core.js";
@@ -27,12 +28,12 @@ import { checkGoldenDiffCore } from "./diff.core.js";
 import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter.js";
 import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
 import { collectTypecheckSupportFiles, readDirectoryTsFilesAdapter } from "./staging.adapter.js";
-import { readTsLibFilesAdapter, resolveTsLibDirAdapter } from "./ts-lib-cache.adapter.js";
+import { readTsLibBundleAdapter, resolveTsLibDirAdapter } from "./ts-lib-cache.adapter.js";
+import { assertTsLibManifestCore, parseTsLibManifestCore } from "./ts-lib.core.js";
 import { runTypecheckFilesCore } from "./ts-typecheck.core.js";
 import { collectPendingUpcasts } from "./upcast.wire.js";
 import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore, toStageDiagnosticCore } from "./verify.core.js";
 import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts, StagedSourceTexts } from "./verify.types.js";
-
 export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions): VerifyStageResult {
   const start = nowMs();
   const diagnostics: readonly Diagnostic[] = [
@@ -45,7 +46,6 @@ export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOpt
   ];
   return { stage: "ast_purity", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics };
 }
-
 export function runCompileStage(
   stagingDir: string,
   sources: StagedSourceTexts,
@@ -67,18 +67,17 @@ export function runCompileStage(
     return [cellId, { diagnostics: ceilingDiags, inferredRights: inferred }] as const;
   });
   const stagedFiles = { ...readDirectoryTsFilesAdapter(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
-  const effectiveLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : resolveTsLibDirAdapter();
-  const diagnostics = [
-    ...runTypecheckFilesCore(stagedFiles, readTsLibFilesAdapter(effectiveLib)),
-    ...results.flatMap(([, res]) => res.diagnostics),
-  ];
+  const explicitLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : null;
+  const bundle = readTsLibBundleAdapter(explicitLib ?? resolveTsLibDirAdapter());
+  if (bundle.manifestText !== null) assertTsLibManifestCore(parseTsLibManifestCore(bundle.manifestText), bundle.fileHashes, ts.version);
+  else if (explicitLib !== null) throw createCapcliError("E_SCHEMA_DRIFT", `ts-lib dir ${explicitLib} has no manifest.json`, "engine");
+  const diagnostics = [...runTypecheckFilesCore(stagedFiles, bundle.files), ...results.flatMap(([, res]) => res.diagnostics)];
   const inferredRights = Object.fromEntries(results.map(([id, res]) => [id, res.inferredRights]));
   return {
     stage: { stage: "compile", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics },
     inferredRights,
   };
 }
-
 function buildStateSchemas(artifacts: ExtractedBundleArtifacts): Record<string, SchemaNode> {
   return Object.fromEntries(
     Object.entries(artifacts.registryCells).flatMap(([id, e]) => (e.state_schema !== null ? ([[id, e.state_schema]] as const) : [])),
@@ -129,10 +128,12 @@ export function runViewsIsolationStage(
     const viewSpec = artifacts.views[viewId];
     if (viewSpec === undefined) continue;
     try {
-      const def = buildViewDefinition(viewId, viewSpec.sql, entry);
+      const canonicalSql = Object.getOwnPropertyDescriptor(entry, "canonical_sql")?.value;
+      const def = buildViewDefinition(viewId, typeof canonicalSql === "string" ? canonicalSql : viewSpec.sql, entry);
       const params = buildViewTestParamsCore(entry);
-      const resA = executeViewQuery(snapStore, def, { scopeKey: "tenant_a", params });
-      const resB = executeViewQuery(snapStore, def, { scopeKey: "tenant_b", params });
+      const rootOnly = Object.getOwnPropertyDescriptor(entry, "root_only")?.value === true;
+      const resA = executeViewQuery(snapStore, def, { scopeKey: rootOnly ? "*" : "tenant_a", params });
+      const resB = executeViewQuery(snapStore, def, { scopeKey: rootOnly ? "*" : "tenant_b", params });
       diagnostics.push(...assertViewTenantIsolationCore(viewId, resA.items, resB.items));
     } catch (err) {
       diagnostics.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), "E_VERIFY_VIEW"));

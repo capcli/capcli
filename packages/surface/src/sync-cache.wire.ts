@@ -2,7 +2,7 @@ import { hmacSha256Hex, sha256Hex } from "@capcli/engine";
 import { canonicalizeJcs, createCapcliError, isJcsObject, parseJcs, stripUndefined } from "@capcli/protocol";
 import type { CryptoProvider, ScopeMetadata } from "@dyffr/contracts";
 import type { CachedBaselineRecord, SurfaceSyncDbConfig, SyncDbHandle } from "./dyffr.types.js";
-import { readEnvVarAdapter } from "./runtime.adapter.js";
+import { readEnvVarAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter.js";
 import {
   buildHmacMessageCore,
   buildMasterHmacInputCore,
@@ -13,9 +13,16 @@ import {
 } from "./sync-cache.core.js";
 import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter } from "./sync-db.adapter.js";
 
-export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
-  const raw = openRawSyncCacheDbAdapter(config.dbPath, buildSyncCacheDdlCore());
+export function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonly allowRebuild?: boolean }): SyncDbHandle {
+  const raw = openRawSyncCacheDbAdapter(config.dbPath, buildSyncCacheDdlCore(), options?.allowRebuild ?? config.allowRebuild ?? true);
+  if (raw.rebuiltFromCorruption !== null) {
+    writeStderrJsonLogAdapter("sync_cache_rebuilt_from_corruption", {
+      quarantine_path: raw.rebuiltFromCorruption.quarantinePath,
+      reason: raw.rebuiltFromCorruption.reason,
+    });
+  }
   return {
+    rebuiltFromCorruption: raw.rebuiltFromCorruption,
     getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
       const row = resolveBaselinePrefixHitCore(raw.findBaselineCandidates(scope, stateDigest), scope, stateDigest);
       if (row === null) return null;

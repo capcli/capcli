@@ -31,6 +31,7 @@ export interface SignalRow extends Omit<SignalRecord, "precondition"> {
   readonly leased_until: number | null;
   readonly status: SignalStatus;
   readonly audit_meta_json: string | null;
+  readonly partition_key?: string | null | undefined;
 }
 
 export interface SignalInsert extends Omit<SignalRow, "attempts" | "leased_until"> {
@@ -112,3 +113,23 @@ export interface JournalRow {
 export type JournalInsert = Omit<JournalRow, "seq">;
 
 export const SIGNAL_PRIORITIES: readonly SignalPriority[] = ["CONTROL", "OPS", "WORK"];
+
+export interface SchemaStateCore {
+  readonly userVersion: number;
+  readonly tableCount: number;
+  readonly schemaSql: readonly string[];
+}
+
+export interface MigrationStepCore {
+  readonly fromVersion: number;
+  readonly toVersion: number;
+  readonly statements: readonly string[];
+  readonly updates?: readonly { readonly sql: string; readonly params: readonly (string | number | null)[] }[] | undefined;
+}
+
+export interface MigrationPlanCore {
+  readonly kind: "fresh" | "current" | "migrate";
+  readonly fromVersion: number;
+  readonly toVersion: number;
+  readonly steps: readonly MigrationStepCore[];
+}

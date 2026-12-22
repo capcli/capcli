@@ -1,6 +1,7 @@
 import { type Dirent, lstatSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseRegistryJson, readConfinedBytes } from "@capcli/engine";
+import { verifyStagedBundleSignature } from "@capcli/governance";
 import { ARCHIVE_LIMITS, type StagedBundleArtifact, assertBundleSha64, cmpLex, createCapcliError, extractErrCode } from "@capcli/protocol";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -77,22 +78,49 @@ const collectSubdirBytes = (
   }
 };
 
-export function readExportedBundleDirAdapter(bundleDir: string, isValidEntry: (name: string) => boolean): StagedBundleArtifact {
+const EXPORTED_BUNDLE_ENTRIES: ReadonlySet<string> = new Set([
+  "registry.json",
+  "contracts.d.ts",
+  "bundle.sig.json",
+  "vault_refs.json",
+  "cells",
+  "views",
+]);
+
+const readOptionalBundleFile = (rootReal: string, name: string): Uint8Array | null => {
+  try {
+    return readConfinedBytes(rootReal, name, ARCHIVE_LIMITS.MAX_BYTES);
+  } catch (err) {
+    if (isMissing(err instanceof Error ? err : null)) return null;
+    throw err;
+  }
+};
+
+export function readExportedBundleDirAdapter(
+  bundleDir: string,
+  isValidEntry: (name: string) => boolean,
+  opts?: { readonly stateDir?: string | undefined },
+): StagedBundleArtifact {
   try {
     if (!lstatSync(bundleDir).isDirectory()) throw createCapcliError("E_CONTRACT_VIOLATION", `bundle dir invalid: ${bundleDir}`, "caller");
     const rootReal = resolve(bundleDir);
     for (const d of readdirSync(rootReal, { withFileTypes: true })) {
-      if (d.name !== "registry.json" && d.name !== "contracts.d.ts" && d.name !== "cells" && d.name !== "views") {
+      if (!EXPORTED_BUNDLE_ENTRIES.has(d.name)) {
         throw createCapcliError("E_CONTRACT_VIOLATION", `unexpected bundle entry: ${d.name}`, "caller");
       }
     }
-    const registry = parseRegistryJson(utf8.decode(readConfinedBytes(rootReal, "registry.json", ARCHIVE_LIMITS.MAX_BYTES)));
+    const registryBytes = readConfinedBytes(rootReal, "registry.json", ARCHIVE_LIMITS.MAX_BYTES);
+    const registryText = utf8.decode(registryBytes);
+    const registry = parseRegistryJson(registryText);
     const bundleSha = assertBundleSha64(registry.bundle_sha256);
-    const contractsDts = utf8.decode(readConfinedBytes(rootReal, "contracts.d.ts", ARCHIVE_LIMITS.MAX_BYTES));
+    const contractsBytes = readConfinedBytes(rootReal, "contracts.d.ts", ARCHIVE_LIMITS.MAX_BYTES);
+    const contractsDts = utf8.decode(contractsBytes);
     const files: Record<string, Uint8Array> = {};
     collectSubdirBytes(rootReal, "cells", ".js", isValidEntry, files);
     collectSubdirBytes(rootReal, "views", ".sql", isValidEntry, files);
-    return {
+    const sigBytes = readOptionalBundleFile(rootReal, "bundle.sig.json");
+    const vaultRefsBytes = readOptionalBundleFile(rootReal, "vault_refs.json");
+    const artifact: StagedBundleArtifact = {
       bundle_sha256: bundleSha,
       bundle_dir: rootReal,
       registry,
@@ -100,6 +128,18 @@ export function readExportedBundleDirAdapter(bundleDir: string, isValidEntry: (n
       cell_js_files: files,
       vault_refs: [...new Set(Object.values(registry.resources).flatMap((r) => r.vault_refs))],
     };
+    Object.assign(artifact, {
+      bundle_sig_json: sigBytes === null ? null : utf8.decode(sigBytes),
+      bundle_registry_text: registryText,
+      bundle_dir_files: {
+        "registry.json": registryBytes,
+        "contracts.d.ts": contractsBytes,
+        ...(vaultRefsBytes !== null ? { "vault_refs.json": vaultRefsBytes } : {}),
+        ...files,
+      },
+    });
+    verifyStagedBundleSignature(artifact, opts?.stateDir);
+    return artifact;
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, bundleDir);
   }

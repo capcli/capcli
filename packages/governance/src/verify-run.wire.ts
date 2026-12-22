@@ -15,7 +15,13 @@ import { runDeterminismStage } from "./determinism.wire.js";
 import { cleanupStagingDirAdapter, readStagedSourceTextsAdapter } from "./staging.adapter.js";
 import { assembleVerifyReportCore, checkRegistryGraphDiagsCore, toStageDiagnosticCore } from "./verify.core.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
-import { proveWorkspaceViews, runAstPurityStage, runCompileStage, runSnapshotAndTailStages, runViewsIsolationStage } from "./verify.wire.js";
+import {
+  proveWorkspaceViews,
+  runAstPurityStage,
+  runCompileStage,
+  runSnapshotAndTailStages,
+  runViewsIsolationStage,
+} from "./verify.wire.js";
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
   const enc = new TextEncoder();

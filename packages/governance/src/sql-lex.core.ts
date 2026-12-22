@@ -4,6 +4,7 @@ import type { Tok } from "./sql-ast.types.js";
 const TWO_OPS: readonly string[] = Object.freeze(["<=", ">=", "!=", "<>", "||"]);
 const ONE_OPS: readonly string[] = Object.freeze(["=", "<", ">", "+", "-", "*", "/"]);
 const PUNCTS: readonly string[] = Object.freeze(["(", ")", ",", "."]);
+const UNICODE_SPACE_RE = /[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/;
 const FORBIDDEN_CHARS: readonly string[] = Object.freeze([";", "\0", "`", "[", '"', "?", "@", "$"]);
 
 export function sqlFail(viewId: string, msg: string): never {
@@ -80,6 +81,7 @@ export function tokenizeSql(viewId: string, sql: string): readonly Tok[] {
   const toks: Tok[] = [];
   let i = 0;
   while (i < sql.length) {
+    if (UNICODE_SPACE_RE.test(sql[i] ?? "")) sqlFail(viewId, "unicode whitespace forbidden in view SQL");
     if (/\s/.test(sql[i] ?? "")) {
       i += 1;
       continue;

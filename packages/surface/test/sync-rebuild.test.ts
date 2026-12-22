@@ -1,0 +1,92 @@
+import { Database } from "bun:sqlite";
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { CapcliDomainError } from "@capcli/protocol";
+import { openSyncCacheDb } from "../src/sync-cache.wire.js";
+import { buildSyncDbConfigCore } from "../src/sync-options.core.js";
+
+const tmpRoots: string[] = [];
+const makeDir = (label: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), `capcli-sync-${label}-`));
+  tmpRoots.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true });
+});
+
+const errorCodeOf = (fn: () => void): string => {
+  try {
+    fn();
+  } catch (err) {
+    if (err instanceof CapcliDomainError) return err.diagnostic.code;
+    return err instanceof Error ? err.message : "non-error throw";
+  }
+  return "no-throw";
+};
+
+const putAndRead = (db: ReturnType<typeof openSyncCacheDb>): void => {
+  db.putState(
+    { scope: "sc1", command: "inbox", canonical_filters: {}, authz_identity: "human:*", schema_hash: "h1" },
+    { scope: "sc1", stateDigest: "st1", cas: "1", entities: [{ id: "row1" }], readEpoch: 1, bundleSha: "b1" },
+  );
+  expect(db.getBaseline("sc1", "st1")?.entities).toEqual([{ id: "row1" }]);
+};
+
+describe("sync cache corruption rebuild", () => {
+  test("garbage file is quarantined with bytes intact and fresh cache works", () => {
+    const dir = makeDir("garbage");
+    const config = buildSyncDbConfigCore(dir);
+    mkdirSync(dirname(config.dbPath), { recursive: true });
+    const garbage = new Uint8Array(512).fill(0xab);
+    writeFileSync(config.dbPath, garbage);
+    writeFileSync(`${config.dbPath}-wal`, "wal-sidecar-bytes");
+    const db = openSyncCacheDb(config);
+    expect(db.rebuiltFromCorruption?.reason.startsWith("corrupt:")).toBe(true);
+    const quarantinePath = db.rebuiltFromCorruption?.quarantinePath ?? "";
+    expect(quarantinePath.includes(".corrupt-")).toBe(true);
+    expect(readFileSync(quarantinePath)).toEqual(Buffer.from(garbage));
+    expect(readFileSync(`${quarantinePath}-wal`, "utf8")).toBe("wal-sidecar-bytes");
+    putAndRead(db);
+    db.close();
+    const reopened = openSyncCacheDb(config);
+    expect(reopened.rebuiltFromCorruption).toBe(null);
+    expect(reopened.getBaseline("sc1", "st1")?.entities).toEqual([{ id: "row1" }]);
+    reopened.close();
+  });
+
+  test("future schema version 99 is quarantined and rebuilt", () => {
+    const dir = makeDir("v99");
+    const config = buildSyncDbConfigCore(dir);
+    mkdirSync(dirname(config.dbPath), { recursive: true });
+    const seed = new Database(config.dbPath, { create: true });
+    seed.exec("CREATE TABLE baselines (x TEXT); PRAGMA user_version = 99;");
+    seed.close();
+    const db = openSyncCacheDb(config);
+    expect(db.rebuiltFromCorruption?.reason).toBe("schema_version_99");
+    expect(existsSync(db.rebuiltFromCorruption?.quarantinePath ?? "")).toBe(true);
+    putAndRead(db);
+    db.close();
+  });
+
+  test("allowRebuild=false refuses with E_SCHEMA_DRIFT and leaves file untouched", () => {
+    const dir = makeDir("refuse");
+    const config = buildSyncDbConfigCore(dir);
+    mkdirSync(dirname(config.dbPath), { recursive: true });
+    const garbage = new Uint8Array(256).fill(0xcd);
+    writeFileSync(config.dbPath, garbage);
+    expect(errorCodeOf(() => openSyncCacheDb(config, { allowRebuild: false }))).toBe("E_SCHEMA_DRIFT");
+    expect(readFileSync(config.dbPath)).toEqual(Buffer.from(garbage));
+    const dir2 = makeDir("refuse99");
+    const config2 = { ...buildSyncDbConfigCore(dir2), allowRebuild: false };
+    mkdirSync(dirname(config2.dbPath), { recursive: true });
+    const seed = new Database(config2.dbPath, { create: true });
+    seed.exec("CREATE TABLE baselines (x TEXT); PRAGMA user_version = 99;");
+    seed.close();
+    const before = readFileSync(config2.dbPath);
+    expect(errorCodeOf(() => openSyncCacheDb(config2))).toBe("E_SCHEMA_DRIFT");
+    expect(readFileSync(config2.dbPath)).toEqual(before);
+  });
+});

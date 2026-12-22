@@ -117,6 +117,22 @@ function checkPkgExternalRule(ctx: BoundaryCtx, pkgKey: string, specNode: ts.Nod
   return false;
 }
 
+const PINNED_TRANSPORT_OR_CRYPTO_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
+  "packages/engine/src/http-egress.adapter.ts": ["node:http", "node:https"],
+  "packages/engine/src/vault.adapter.ts": ["node:crypto"],
+  "packages/engine/src/crypto.adapter.ts": ["node:crypto"],
+};
+
+function isPinnedTransportOrCryptoAdapter(relPath: string, specifier: string): boolean {
+  return (PINNED_TRANSPORT_OR_CRYPTO_ADAPTERS[relPath] ?? []).includes(specifier);
+}
+
+function checkNativeFirst(ctx: BoundaryCtx, specNode: ts.Node, specifier: string): void {
+  if (!ctx.inSrc || !NATIVE_REPLACED_NODE_IMPORTS.has(specifier)) return;
+  if (isPinnedTransportOrCryptoAdapter(ctx.relPath, specifier)) return;
+  addNodeIssue(ctx.sf, ctx.relPath, specNode, "native-first", `use native Bun/Web API instead of '${specifier}'`, ctx.issues);
+}
+
 function validatePackageImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: string): void {
   if (ctx.pkg !== null && checkPkgExternalRule(ctx, ctx.pkg.key, specNode, specifier)) return;
   if (isNoIoProductTarget(ctx.pkg, ctx.relPath)) {
@@ -129,9 +145,7 @@ function validatePackageImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: s
   if (isSdkStdioAdapter(ctx.relPath) && SDK_ADAPTER_FORBIDDEN_IMPORTS.has(specifier)) {
     addNodeIssue(ctx.sf, ctx.relPath, specNode, "pure-core-zero-io", `forbidden import '${specifier}' in sdk stdio adapter`, ctx.issues);
   }
-  if (ctx.inSrc && NATIVE_REPLACED_NODE_IMPORTS.has(specifier)) {
-    addNodeIssue(ctx.sf, ctx.relPath, specNode, "native-first", `use native Bun/Web API instead of '${specifier}'`, ctx.issues);
-  }
+  checkNativeFirst(ctx, specNode, specifier);
 }
 
 function validateSpecifier(ctx: BoundaryCtx, specNode: ts.Node, specifier: string, typeOnly: boolean): void {

@@ -57,6 +57,7 @@ const parseSource = (viewId: string, c: Cursor, ctes: CteMap, proveSubquery: Pro
         table: null,
         cols: Object.fromEntries(sub.value.cols.map((col) => [col.name, col.type])),
         subProven: true,
+        sub: sub.value,
       },
       pos: alias.pos,
     };
@@ -132,11 +133,12 @@ const parseWithCtes = (
   startPos: number,
   initialCtes: CteMap,
   proveSubquery: ProveSubquery,
-): { readonly ctes: CteMap; readonly pos: number } => {
+): { readonly ctes: CteMap; readonly ownCtes: CteMap; readonly pos: number } => {
   let cur: Cursor = { viewId, toks, pos: startPos };
-  if (!isKw(cur, "with")) return { ctes: initialCtes, pos: cur.pos };
+  if (!isKw(cur, "with")) return { ctes: initialCtes, ownCtes: {}, pos: cur.pos };
   cur = adv(cur);
   const ctes: Record<string, ProvenSelect> = { ...initialCtes };
+  const ownCtes: Record<string, ProvenSelect> = {};
   for (;;) {
     const nameTok = eat(cur);
     if (nameTok.value.kind !== "ident") sqlFail(viewId, "expected CTE name");
@@ -144,11 +146,12 @@ const parseWithCtes = (
     const afterAs = expectPunct(expectKw({ ...cur, pos: nameTok.pos }, "as"), "(");
     const sub = proveSubquery(afterAs.pos, ctes);
     ctes[nameTok.value.norm] = sub.value;
+    ownCtes[nameTok.value.norm] = sub.value;
     cur = expectPunct({ ...cur, pos: sub.pos }, ")");
     if (!isTok(cur, "punct", ",")) break;
     cur = adv(cur);
   }
-  return { ctes, pos: cur.pos };
+  return { ctes, ownCtes, pos: cur.pos };
 };
 
 export function parseSelectAst(
@@ -157,7 +160,7 @@ export function parseSelectAst(
   startPos: number,
   proveSubquery: ProveSubquery,
   initialCtes: CteMap = {},
-): ParseStep<SelectAst> & { readonly ctes: CteMap } {
+): ParseStep<SelectAst> & { readonly ctes: CteMap; readonly ownCtes: CteMap } {
   const withClause = parseWithCtes(viewId, toks, startPos, initialCtes, proveSubquery);
   let cur = expectKw({ viewId, toks, pos: withClause.pos }, "select");
   const distinct = optKw(cur, "distinct");
@@ -191,5 +194,6 @@ export function parseSelectAst(
     },
     pos: cur.pos,
     ctes: withClause.ctes,
+    ownCtes: withClause.ownCtes,
   };
 }
