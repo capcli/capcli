@@ -30,7 +30,7 @@ import {
 } from "@capcli/surface";
 import { assertSafeId } from "@dyffr/contracts";
 import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";
-import { runInitWorkspaceVerb } from "./init-workspace.wire.js";
+import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
 import { invokeRpcControlVerb } from "./rpc-client.wire.js";
 import { renderScaffoldFromCorrCore, renderScaffoldTargetCore, renderWorktreeTsconfigCore } from "./scaffold.core.js";
 import { isPathInsideDirAdapter, relativePathAdapter } from "./stdio.adapter.js";
@@ -133,6 +133,7 @@ function initScaffoldKind(positional: readonly string[], opts: VerbCommandOption
 }
 
 function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
+  ensureBundleSigningKey(ctx.stateDir);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const active = activeContracts(ctx);
   materializeWorktreeSdkSurface(worktreeDir, active.dts);

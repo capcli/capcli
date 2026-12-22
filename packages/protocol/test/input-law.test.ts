@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseSignalTarget, validateSchemaNode } from "../src/index.js";
+import { BUNDLE_FILE_RE, isLoopbackHost, parseBindAddrCore, parseSignalTarget, validateSchemaNode } from "../src/index.js";
 import type { SchemaNode } from "../src/index.js";
 
 describe("partition key grammar", () => {
@@ -44,5 +44,25 @@ describe("schema string control characters", () => {
   test("ordinary strings and tab/newline text still validate", () => {
     expect(validateSchemaNode(schema, { buyer_email: "alice@acme.io" })).toEqual([]);
     expect(validateSchemaNode(schema, { buyer_email: "line one\nline\ttwo" })).toEqual([]);
+  });
+});
+
+describe("bind address and loopback", () => {
+  test("isLoopbackHost covers v4, v6, mapped, and localhost forms only", () => {
+    for (const host of ["127.0.0.1", "127.5.0.9", "::1", "[::1]", "::ffff:127.0.0.1", "localhost", "api.localhost"])
+      expect(isLoopbackHost(host), host).toBe(true);
+    for (const host of ["0.0.0.0", "192.168.1.1", "example.com", "localhost.evil.com", "::", "127.999.0.1"])
+      expect(isLoopbackHost(host), host).toBe(false);
+  });
+  test("parseBindAddrCore reports protocol and gates https on allowHttps", () => {
+    expect(parseBindAddrCore("127.0.0.1:8080")).toEqual({ hostname: "127.0.0.1", port: 8080, path: "/", protocol: "http" });
+    expect(parseBindAddrCore("https://example.com:8443/hooks", { allowHttps: true }).protocol).toBe("https");
+    expect(() => parseBindAddrCore("https://example.com:8443")).toThrow("unsupported rpc protocol");
+  });
+  test("BUNDLE_FILE_RE allows signature and vault refs, rejects other files", () => {
+    for (const name of ["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json", "cells/order.js", "views/v1.sql"])
+      expect(BUNDLE_FILE_RE.test(name), name).toBe(true);
+    for (const name of ["../bundle.sig.json", "cells/order.ts", "secrets.json", "views/v1.js"])
+      expect(BUNDLE_FILE_RE.test(name), name).toBe(false);
   });
 });

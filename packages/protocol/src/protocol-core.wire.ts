@@ -1,4 +1,14 @@
-import { coerceCliFlagValueCore, findCliFlagSpecCore } from "./commands.core.js";
+import {
+  acceptedFlagsForVerbCore,
+  coerceCliFlagValueCore,
+  didYouMeanCore,
+  findCliFlagSpecCore,
+  resolveEmitPositionalsCore,
+  specAppliesToVerbCore,
+  suggestionSuffixCore,
+  universalFlagAllowedCore,
+  validateUpTlsCore,
+} from "./commands.core.js";
 import { isOutputFormatCore, resolveCommandSpecCore } from "./commands.core.js";
 import { optEnumCore, optNumCore, optPlainObjCore, optStrCore, reqBoolCore, reqEnumCore } from "./decode.core.js";
 import { reqNonEmptyStrCore, reqNonNegIntCore, reqNumCore, reqPlainObjCore, reqPosIntCore } from "./decode.core.js";
@@ -6,6 +16,7 @@ import { reqStrArrCore, reqStrCore } from "./decode.core.js";
 import type { CapcliDomainError } from "./diagnostics.types.js";
 import { createCapcliErrorCore, createDiagnosticCore, createNoActiveBundleErrorCore } from "./errors.core.js";
 import { findDiagnosticCodeCore, getDiagnosticExitCodeCore, isDiagnosticCodeCore } from "./errors.core.js";
+import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import { assertStrictJcsCore, canonicalizeJcsCore, deriveTurnUuid, isJcsObjectCore } from "./jcs.core.js";
 import { isValidJcsValueCore, parseJcsCore, parseJcsTrustedCore } from "./jcs.core.js";
 import { assertBundleSha64Core, assertEntityIdCore, assertFieldPathCore, assertSafeRelativePathCore } from "./primitives.core.js";
@@ -17,24 +28,37 @@ import type { IoResSchemaResolver } from "./schema-validate.core.js";
 import { validateSchemaNodeCore } from "./schema-validate.core.js";
 import type { SchemaNode } from "./schema.types.js";
 import { stripUndefinedCore } from "./validators.core.js";
+import { validateVerbArgsCore } from "./verb-args.core.js";
 import type { Culprit, Diagnostic, DiagnosticCode, ExitCode, JcsObject, JcsValue, SourceSpan } from "./wire.types.js";
 
 export function coerceCliFlagValue(spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined {
   return coerceCliFlagValueCore(spec, raw);
 }
-
 export function findCliFlagSpec(verb: CapcliVerb, flagName: string): CliFlagSpec | undefined {
   return findCliFlagSpecCore(verb, flagName);
 }
-
 export function isOutputFormat(value: JcsValue | undefined): value is "compact" | "json" | "human" {
   return isOutputFormatCore(value);
 }
-
 export function resolveCommandSpec(verb: string | undefined): CliCommandSpec | undefined {
   return resolveCommandSpecCore(verb);
 }
-
+export const validateCliFlagValue = (spec: CliFlagSpec, raw: JcsValue, verb?: CapcliVerb): JcsValue =>
+  validateCliFlagValueCore(spec, raw, verb);
+export const validateVerbArgs = (
+  verb: CapcliVerb,
+  positional: readonly string[],
+  wire: JcsObject,
+  opts?: { readonly allowMissingRequired?: boolean | undefined },
+): void => validateVerbArgsCore(verb, positional, wire, opts);
+export const validateUpTls = (wire: JcsObject): void => validateUpTlsCore(wire);
+export const resolveEmitPositionals = (positional: readonly string[], wire: JcsObject): readonly string[] =>
+  resolveEmitPositionalsCore(positional, wire);
+export const specAppliesToVerb = (spec: CliFlagSpec, verb: CapcliVerb): boolean => specAppliesToVerbCore(spec, verb);
+export const universalFlagAllowed = (flag: string, verb: CapcliVerb): boolean => universalFlagAllowedCore(flag, verb);
+export const acceptedFlagsForVerb = (verb: CapcliVerb): readonly string[] => acceptedFlagsForVerbCore(verb);
+export const didYouMean = (input: string, candidates: readonly string[]): string | undefined => didYouMeanCore(input, candidates);
+export const suggestionSuffix = (input: string, candidates: readonly string[]): string => suggestionSuffixCore(input, candidates);
 export function createCapcliError(
   code: DiagnosticCode,
   remedy: string,
@@ -47,7 +71,6 @@ export function createCapcliError(
 ): CapcliDomainError {
   return createCapcliErrorCore(code, remedy, culprit, measured, ceiling, nextCommand, span, opId);
 }
-
 export function createDiagnostic(
   code: DiagnosticCode,
   remedy: string,

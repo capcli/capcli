@@ -22,6 +22,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@capcli/client": "workspace:*",
     "@capcli/protocol": "workspace:*"
   },
   "exports": {

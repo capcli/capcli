@@ -1,11 +1,6 @@
-import { detectStoreIsolation } from "@capcli/engine";
-import { CAPCLI_VERSION, EXIT_CODES, type ExitCode, type OutputFormat, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import {
-  type SurfaceContext,
-  type VerbResult,
   assertTokenCage,
   buildCliHelpTextCore,
-  buildParsedCommandFromTransport,
   isAgentHarnessEnv,
   mapSurfaceFailure,
   newTraceId,
@@ -15,14 +10,18 @@ import {
   readHostUid,
   readOptionalTextFile,
   resolveEffectiveTty,
+  resolveInlineJsonArg,
   resolveSessionId,
   resolveStateDir,
-} from "@capcli/surface";
+  rpcTlsOptionsFromWireCore,
+} from "@capcli/client";
+import { detectStoreIsolation } from "@capcli/engine";
+import { CAPCLI_VERSION, EXIT_CODES, type ExitCode, type OutputFormat, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
+import { type SurfaceContext, type VerbResult, buildParsedCommandFromTransport } from "@capcli/surface";
 import { encodeUtf8 } from "@dyffr/contracts";
 import type { ExtractedShellArgs } from "./cli.types.js";
 import { extractCapcliShellArgsCore, rejectBannedFlagsCore, scanOutputFormatCore } from "./flags.core.js";
 import { formatControlResultCore, formatSurfaceResultCore } from "./format.core.js";
-import { resolveInlineJsonArg } from "./inline-json.wire.js";
 import { dispatchVerb, runUpCommand } from "./lifecycle.wire.js";
 import { runCapcliMcpServer, runMcpVerb, withLocalTransportApp } from "./mcp-channel.wire.js";
 import { parseMetaActionCore } from "./meta.core.js";
@@ -63,7 +62,7 @@ async function runLifecycleCli(
   });
   const result =
     parsed.verb === "up"
-      ? await runUpCommand({ ...ctx, isTty: effectiveTty }, parsed.options, shell.format)
+      ? await runUpCommand({ ...ctx, isTty: effectiveTty }, parsed.options, shell.format, rpcTlsOptionsFromWireCore(shell.wireArgs))
       : await dispatchVerb(ctx, parsed);
   const picked = parsed.options.pick !== undefined ? { picked: pickJsonField(result.data, parsed.options.pick) } : result.data;
   const jsonText = JSON.stringify(picked);
@@ -89,7 +88,8 @@ async function runLifecycleCli(
   return EXIT_CODES.OK;
 }
 
-async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string): Promise<string | undefined> {
+async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string, explicitEndpoint?: string): Promise<string | undefined> {
+  if (explicitEndpoint !== undefined && explicitEndpoint.length > 0) return explicitEndpoint;
   if (ctx.endpoint !== undefined) return ctx.endpoint;
   const configured = resolveRpcEndpoint(ctx.stateDir, undefined, ctx.workspaceDir, envName);
   if (configured.startsWith("http://") || configured.startsWith("https://")) return configured;
@@ -124,6 +124,9 @@ async function runOfflineCli(
   );
 }
 
+const wireString = (shell: ExtractedShellArgs, key: string): string | undefined =>
+  typeof shell.wireArgs[key] === "string" ? shell.wireArgs[key] : undefined;
+
 async function dispatchCliCommand(
   rawShell: ExtractedShellArgs,
   ctx: SurfaceContext,
@@ -136,9 +139,9 @@ async function dispatchCliCommand(
   const localPermit = explicitPermit ?? rootKeyPermit;
   if (shell.verb === "init" || shell.verb === "up")
     return runLifecycleCli(shell, { ...ctx, permitToken: localPermit }, effectiveTty, headers);
-  const envName = typeof shell.wireArgs["env"] === "string" ? shell.wireArgs["env"] : undefined;
-  const endpoint = await resolveActiveEndpoint(ctx, envName);
-  const mcpAddr = typeof shell.wireArgs["mcp_addr"] === "string" ? shell.wireArgs["mcp_addr"] : undefined;
+  const envName = wireString(shell, "env");
+  const endpoint = await resolveActiveEndpoint(ctx, envName, wireString(shell, "rpc_addr"));
+  const mcpAddr = wireString(shell, "mcp_addr");
   const permitForEndpoint = endpoint !== undefined && endpoint !== `${ctx.stateDir}/public/capcli.sock` ? explicitPermit : localPermit;
   if (shell.verb === "down") return runLifecycleCli(shell, { ...ctx, endpoint, permitToken: permitForEndpoint }, effectiveTty, headers);
   if (shell.verb === "mcp" && endpoint !== undefined) return runMcpVerb(ctx, endpoint, permitForEndpoint, mcpAddr);

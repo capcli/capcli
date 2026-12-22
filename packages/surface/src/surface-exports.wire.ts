@@ -1,57 +1,57 @@
-import type { TransportCapabilities } from "@dyffr/contracts";
-import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore, suggestionSuffixCore } from "./args.core.js";
-import { assertBlobMimeMatchesCore } from "./blob-mime.core.js";
-import { buildParsedCommandFromTransportCore } from "./dyffr-options.core.js";
 import {
+  TRANSPORT_CAPABILITIES_CORE,
+  acceptedFlagsForVerbCore,
+  assertBlobMimeMatchesCore,
+  assertJcsObjectCore,
+  assertMirrorUriCore,
+  assertTokenCageCore,
+  buildCliHelpTextCore,
   buildDivergenceConflictCore,
+  buildTransportCommandsCore,
   buildTransportOkResultCore,
+  buildWireTransportEnvelopeCore,
   classifyErrorInstanceCore,
-  mapTransportFailureCore,
-  mapViewSigCodeCore,
-} from "./error-map.core.js";
-import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
-import {
   decodeBase64,
+  decodeTransportResultCore,
   encodeBase64Bytes,
   fileExistsAdapter,
-  materializeEmbeddedSdkAdapter,
-  materializeWorktreeSdk,
+  hasRequestedOutFileCore,
+  isAgentHarnessEnvCore,
+  mapTransportFailureCore,
+  mapViewSigCodeCore,
+  normalizeBindAddrCore,
+  normalizeRpcAddrCore,
+  pickJsonFieldCore,
   readFileBytesAdapter,
   readOptionalTextFileAdapter,
   readPayloadFileSafeAdapter,
   readWorktreeBlobSafeAdapter,
   resolveCanonicalPathAdapter,
+  resolveEffectiveTtyCore,
+  resolveSessionIdCore,
+  resolveStateDirCore,
   sha256BytesAdapter,
+  suggestionSuffixCore,
   walkWorktreeEntriesAdapter,
   writeBinaryFileAdapter,
   writeTextFileAdapter,
-} from "./fs.adapter.js";
-import { acceptedFlagsForVerbCore, buildCliHelpTextCore } from "./help.core.js";
-import { pickJsonFieldCore, toJcsObjectCore } from "./jcs-payload.core.js";
-import { buildWireTransportEnvelopeCore, decodeTransportResultCore } from "./rpc-codec.core.js";
+} from "@capcli/client";
+import type { TransportCapabilities } from "@dyffr/contracts";
+import { buildParsedCommandFromTransportCore } from "./dyffr-options.core.js";
+import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
+import { materializeEmbeddedSdkAdapter, materializeWorktreeSdk } from "./fs.adapter.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { renderSkillMdCore } from "./skill.core.js";
 import {
   assertInspectFlagApplicabilityCore,
   assertSyncFlagsAllowedCore,
-  assertTokenCageCore,
-  buildTransportCommandsCore,
-  isAgentHarnessEnvCore,
   normalizeTurnsLimitCore,
   parseWithinDurationMsCore,
-  resolveEffectiveTtyCore,
   resolveMirrorUriCore,
-  resolveSessionIdCore,
 } from "./surface-policy.core.js";
-import {
-  assertJcsObjectCore,
-  buildSyncDbConfigCore,
-  decodeTransportInputCore,
-  enforceHeadlessBudgetCore,
-  hasRequestedOutFileCore,
-  resolveStateDirCore,
-} from "./sync-options.core.js";
+import { buildSyncDbConfigCore, decodeTransportInputCore, enforceHeadlessBudgetCore } from "./sync-options.core.js";
 
-export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
+export const TRANSPORT_CAPABILITIES: TransportCapabilities = { ...TRANSPORT_CAPABILITIES_CORE };
 
 export function assertTokenCage(...args: Parameters<typeof assertTokenCageCore>): ReturnType<typeof assertTokenCageCore> {
   return assertTokenCageCore(...args);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { readHostUid, resolveStateDir } from "@capcli/surface";
+import { readHostUid, resolveStateDir } from "@capcli/client";
 import { runCliMain } from "./channel.wire.js";
 import { registerCliEntrypointAdapter, resolveWorkspaceDirAdapter } from "./stdio.adapter.js";
 

@@ -1,5 +1,15 @@
-import { type AdmissionEmitResult, type EngineStoreHandle, type IoReply, canonicalizeJcs } from "@capcli/protocol";
-import { bumpWriteSeq, inImmediateTxn } from "./sqlite-pool.adapter.js";
+import {
+  type AdmissionEmitResult,
+  type EngineStoreHandle,
+  type IoReply,
+  canonicalizeJcs,
+  extractPartitionKeyFromPayload,
+  isJcsObject,
+  parseJcs,
+  parseSignalTarget,
+} from "@capcli/protocol";
+import { parseEngineRegistryCore } from "./registry.core.js";
+import { bumpWriteSeq, cachedEngineRegistryAdapter, inImmediateTxn } from "./sqlite-pool.adapter.js";
 import { reqSignalPriority } from "./sqlite-row.core.js";
 import type { CorrIdSqlRow, DbSession } from "./sqlite-row.types.js";
 import type { JournalInsert, SignalInsert } from "./store.types.js";
@@ -15,13 +25,52 @@ export const detachSignalBlobs = (db: DbSession, scopeKey: string, signalId: str
   db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = 'signal' AND ref_id = ?", [scopeKey, signalId]);
 };
 
+const registryConcurrency = (db: DbSession, cellId: string) => {
+  const row = db.get<{ active_bundle_sha: string | null; registry_json: string | null }>(
+    "SELECT m.active_bundle_sha AS active_bundle_sha, b.registry_json AS registry_json FROM runtime_meta m LEFT JOIN applied_bundles b ON b.bundle_sha256 = m.active_bundle_sha WHERE m.id = 1",
+  );
+  if (row === null || row.registry_json === null) return undefined;
+  const registry =
+    row.active_bundle_sha === null
+      ? parseEngineRegistryCore(row.registry_json)
+      : cachedEngineRegistryAdapter(row.active_bundle_sha, () => parseEngineRegistryCore(row.registry_json ?? ""));
+  return registry.cells[cellId]?.concurrency;
+};
+const registryPartitionKey = (db: DbSession, targetCell: string, payloadRef: string): string | null => {
+  try {
+    const conc = registryConcurrency(db, targetCell);
+    if (conc === undefined) return null;
+    if (conc.mode === "singleton" || conc.mode === "stateless") return `_${conc.mode}`;
+    const payload = parseJcs(payloadRef);
+    return isJcsObject(payload) ? (extractPartitionKeyFromPayload(conc, payload) ?? null) : null;
+  } catch {
+    return null;
+  }
+};
+const deriveInsertPartition = (
+  db: DbSession,
+  s: SignalInsert,
+): { readonly targetCell: string | null; readonly partitionKey: string | null } => {
+  let parsed: ReturnType<typeof parseSignalTarget> | null = null;
+  try {
+    parsed = parseSignalTarget(s.target);
+  } catch {
+    parsed = null;
+  }
+  const targetCell = s.target_cell ?? (parsed?.kind === "cell" ? parsed.cellId : null);
+  if (s.partition_key !== undefined && s.partition_key !== null) return { targetCell, partitionKey: s.partition_key };
+  if (parsed?.kind === "cell" && parsed.partitionKey !== undefined) return { targetCell, partitionKey: parsed.partitionKey };
+  return { targetCell, partitionKey: targetCell === null ? null : registryPartitionKey(db, targetCell, s.payload_ref) };
+};
+
 export function insertSignalInTxn(db: DbSession, s: SignalInsert): void {
+  const derived = deriveInsertPartition(db, s);
   db.run(
-    "INSERT OR IGNORE INTO signals (id, target, target_cell, payload_ref, permit_id, root_id, scope_key, corr_id, causation_id, cancel_key, deliver_at, idempotency_key, priority, schema_ver, precondition_json, taint, attempts, leased_until, status, audit_meta_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT OR IGNORE INTO signals (id, target, target_cell, payload_ref, permit_id, root_id, scope_key, corr_id, causation_id, cancel_key, deliver_at, idempotency_key, priority, schema_ver, precondition_json, taint, attempts, leased_until, status, audit_meta_json, partition_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
       s.id,
       s.target,
-      s.target_cell,
+      derived.targetCell,
       s.payload_ref,
       s.permit_id,
       s.root_id,
@@ -39,6 +88,7 @@ export function insertSignalInTxn(db: DbSession, s: SignalInsert): void {
       s.leased_until ?? null,
       s.status,
       s.audit_meta_json ?? null,
+      derived.partitionKey,
     ],
   );
 }

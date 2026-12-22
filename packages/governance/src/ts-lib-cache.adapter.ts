@@ -12,7 +12,9 @@ export const bundledTsLibDirAdapter = (): string => fileURLToPath(new URL("../as
 
 const tryBundledTsLib = (): string | null => {
   const dir = bundledTsLibDirAdapter();
-  return existsSync(join(dir, "manifest.json")) && existsSync(join(dir, "lib.d.ts")) ? dir : null;
+  if (existsSync(join(dir, "manifest.json")) && existsSync(join(dir, "lib.d.ts"))) return dir;
+  const exeDir = join(dirname(process.execPath), "assets", "ts-lib");
+  return import.meta.dir.includes("$bunfs") && existsSync(join(exeDir, "manifest.json")) ? exeDir : null;
 };
 
 const tryResolveTsLib = (): string | null => {

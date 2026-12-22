@@ -1,4 +1,4 @@
-import { grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { generateEd25519KeyPairSync, grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
 import {
   type SurfaceContext,
@@ -20,6 +20,12 @@ import {
   renderWorktreeTsconfigCore,
 } from "./scaffold.core.js";
 import { removePathAdapter, writeSecretFileAdapter } from "./stdio.adapter.js";
+
+export function ensureBundleSigningKey(stateDir: string): string {
+  const keyPath = `${stateDir}/private/keys/bundle-signing.key`;
+  if (!fileExistsSurface(keyPath)) writeSecretFileAdapter(keyPath, generateEd25519KeyPairSync().privateKeyPem);
+  return keyPath;
+}
 
 const createTracker = () => {
   const createdPaths: string[] = [];
@@ -49,6 +55,7 @@ const writeInitFiles = (
 ): void => {
   writeSecretFileAdapter(`${stateDir}/private/instance.json`, instanceConfigJson);
   writeSecretFileAdapter(`${stateDir}/private/keys/root.key`, rootToken);
+  ensureBundleSigningKey(stateDir);
   if (agentToken !== null) writeSecretFileAdapter(`${stateDir}/private/keys/agent.key`, agentToken);
   materializeEmbeddedSdk(`${stateDir}/public`);
   writeTextFile(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
@@ -86,6 +93,7 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCom
     `${stateDir}/private/instance.json`,
     `${stateDir}/private/keys/root.key`,
     `${stateDir}/private/keys/agent.key`,
+    `${stateDir}/private/keys/bundle-signing.key`,
     `${stateDir}/public/contracts.d.ts`,
   ])
     tracker.track(p);
@@ -134,6 +142,7 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCom
           instance_id: instanceId,
           root_permit_id: granted.permit_id,
           root_key_path: `${stateDir}/private/keys/root.key`,
+          bundle_signing_key_path: `${stateDir}/private/keys/bundle-signing.key`,
         },
         nextCommand: "capcli status",
       };

@@ -4,6 +4,9 @@ import { sha256HexAdapter } from "../src/crypto.adapter.js";
 import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core.js";
 import { assertPreTurnPermitCore } from "../src/dispatch-turn.core.js";
+import { startBunWebhookServerAdapter } from "../src/http.adapter.js";
+import { resolveIoTargetUrlCore } from "../src/io.core.js";
+import { decodeRegistryView } from "../src/registry-decode.core.js";
 import type { SignalRow } from "../src/store.types.js";
 import {
   type WebhookCryptoDeps,
@@ -136,5 +139,83 @@ describe("budget continuation law", () => {
     expect(plan.refundBudgetPermitIds).toEqual(["perm_root"]);
     const externalPlan = planTurnFaultCore(signalRow({}), "E_WORKER_CRASH", "engine", "boom", 1_000, 1, 3, true, sha256HexAdapter);
     expect(externalPlan.refundBudgetPermitIds).toEqual(["perm_leaf", "perm_root"]);
+  });
+});
+
+describe("webhook server metrics and bind policy", () => {
+  const deps = {
+    readCappedStream: async (stream: ReadableStream<Uint8Array> | null) => new Uint8Array(await new Response(stream).arrayBuffer()),
+    nowMs: () => 1_000,
+  };
+  const onWebhook = () => Promise.resolve({ httpStatus: 202 as const });
+  test("non-loopback metrics require bearer; loopback metrics are open", async () => {
+    const server = await startBunWebhookServerAdapter(
+      "0.0.0.0:0",
+      onWebhook,
+      () => "metric 1\n",
+      () => 1024,
+      deps,
+      {
+        allowPlaintextNonLoopback: true,
+        metricsBearerToken: "metrics-secret",
+      },
+    );
+    try {
+      const port = server.addr.split(":").pop();
+      expect((await fetch(`http://127.0.0.1:${port}/metrics`)).status).toBe(401);
+      const ok = await fetch(`http://127.0.0.1:${port}/metrics`, { headers: { authorization: "Bearer metrics-secret" } });
+      expect(ok.status).toBe(200);
+      expect(await ok.text()).toContain("metric 1");
+    } finally {
+      await server.stop();
+    }
+    const loopback = await startBunWebhookServerAdapter(
+      "127.0.0.1:0",
+      onWebhook,
+      () => "metric 2\n",
+      () => 1024,
+      deps,
+    );
+    try {
+      expect((await fetch(`http://${loopback.addr}/metrics`)).status).toBe(200);
+    } finally {
+      await loopback.stop();
+    }
+  });
+  test("plaintext non-loopback and https without TLS are refused", async () => {
+    await expect(
+      startBunWebhookServerAdapter(
+        "0.0.0.0:0",
+        onWebhook,
+        () => "",
+        () => 1024,
+        deps,
+      ),
+    ).rejects.toThrow("refusing plaintext non-loopback webhook bind");
+    await expect(
+      startBunWebhookServerAdapter(
+        "https://127.0.0.1:0",
+        onWebhook,
+        () => "",
+        () => 1024,
+        deps,
+      ),
+    ).rejects.toThrow("requires TLS");
+  });
+});
+
+describe("io httpsOnly and registry root_only", () => {
+  test("resolveIoTargetUrlCore enforces httpsOnly when derived from binding", () => {
+    expect(resolveIoTargetUrlCore("https://api.example.com/v1", "/charge", {}, ["api.example.com"], { httpsOnly: true })).toContain(
+      "https://api.example.com/v1/charge",
+    );
+    expect(() => resolveIoTargetUrlCore("http://api.example.com/v1", "/charge", {}, ["api.example.com"], { httpsOnly: true })).toThrow();
+    expect(resolveIoTargetUrlCore("http://api.example.com/v1", "/charge", {}, ["api.example.com"])).toContain("http://");
+  });
+  test("decodeRegistryView passes root_only through and rejects non-boolean", () => {
+    const raw = { key_col: "id", optional_params: [], fence_cols: ["id"], columns: [], root_only: true };
+    expect(decodeRegistryView(raw).root_only).toBe(true);
+    expect(decodeRegistryView({ key_col: "id", optional_params: [], fence_cols: [], columns: [] }).root_only).toBeUndefined();
+    expect(() => decodeRegistryView({ ...raw, root_only: "yes" })).toThrow("root_only must be boolean");
   });
 });

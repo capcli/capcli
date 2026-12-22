@@ -1,74 +1,38 @@
-import {
-  type BundleRow,
-  type CellRepairResult,
-  type EngineStoreHandle,
-  FROZEN_LIMITS,
-  type FullCutoverCommitInput,
-  type InstanceConfig,
-  type IsolationLevel,
-  type RegistryJson,
-  type RuntimeEnv,
-  type RuntimeMetaRow,
-  createCapcliError,
-  extractPartitionKeyFromPayload,
-  isJcsObject,
-  parseJcs,
-  parseSignalTarget,
-} from "@capcli/protocol";
+import { type BundleRow, type CellRepairResult, type EngineStoreHandle, FROZEN_LIMITS } from "@capcli/protocol";
+import type { FullCutoverCommitInput, InstanceConfig, IsolationLevel, RegistryJson } from "@capcli/protocol";
+import { type JcsObject, type RuntimeEnv, type RuntimeMetaRow, canonicalizeJcs, createCapcliError } from "@capcli/protocol";
+import { extractPartitionKeyFromPayload, isJcsObject, isPlainObject, parseJcs, parseSignalTarget } from "@capcli/protocol";
 import { compressBytesMapZstAdapter, unpackBundleZstAdapter } from "./bundle-archive.adapter.js";
-import { sha256HexAdapter } from "./crypto.adapter.js";
+import { deriveEd25519PublicKeyAdapter, normalizeEd25519PublicKeyAdapter, sha256BytesAdapter } from "./crypto.adapter.js";
+import { sha256HexAdapter, verifyEd25519SyncAdapter } from "./crypto.adapter.js";
 import type { EngineRegistry } from "./engine-registry.types.js";
-import { writeFileAtomicAdapter } from "./fs-safe.adapter.js";
+import { readOptionalFileTextAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter.js";
 import { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
 import { detectIsolationLevelAdapter } from "./isolation.adapter.js";
 import { parseEngineRegistryCore, parseRegistryJsonCore } from "./registry.core.js";
 import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter.js";
-import {
-  commitCutoverFullAtomicRaw,
-  execSqliteDdl,
-  readAppliedBundle,
-  readRuntimeMeta,
-  repairQuarantinedCellDb,
-  seedRuntimeMeta,
-} from "./sqlite-meta.wire.js";
-import {
-  applyBootPragmasAdapter,
-  applyFreshSchemaAdapter,
-  applyMigrationStepAdapter,
-  disableWalAutocheckpointAdapter,
-  openEngineDbAdapter,
-  readBootPragmasAdapter,
-  readSchemaStateAdapter,
-  vacuumIntoFileAdapter,
-  withEngineDbAdapter,
-} from "./sqlite-pool.adapter.js";
-import {
-  assertBootPragmaCore,
-  assertEnvMatchCore,
-  assertSafeDbPathCore,
-  assertSchemaFingerprintCore,
-  buildCellIndexDdlCore,
-  buildCoreSchemaDdlCore,
-  buildJournalIndexDdlCore,
-  deriveStateDirFromDbPathCore,
-  planMigrationCore,
-} from "./store.core.js";
+import { commitCutoverFullAtomicRaw, execSqliteDdl, readAppliedBundle, readRuntimeMeta } from "./sqlite-meta.wire.js";
+import { repairQuarantinedCellDb, seedRuntimeMeta } from "./sqlite-meta.wire.js";
+import { applyBootPragmasAdapter, applyFreshSchemaAdapter, applyMigrationStepAdapter } from "./sqlite-pool.adapter.js";
+import { disableWalAutocheckpointAdapter, openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter.js";
+import { readSchemaStateAdapter, vacuumIntoFileAdapter, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { assertBootPragmaCore, assertEnvMatchCore, assertSafeDbPathCore, assertSchemaFingerprintCore } from "./store.core.js";
+import { buildCellIndexDdlCore, buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "./store.core.js";
+import { deriveStateDirFromDbPathCore, planMigrationCore } from "./store.core.js";
 import type { MigrationStepCore } from "./store.types.js";
-
+import { readVaultEnvAdapter } from "./vault.adapter.js";
 interface BackfillSignalRow {
   readonly id: string;
   readonly target: string;
   readonly target_cell: string | null;
   readonly payload_ref: string;
 }
-
 const backfillPartitionKey = (row: BackfillSignalRow, registry: EngineRegistry | null): string | null => {
   const parsed = parseSignalTarget(row.target);
   const cellId = row.target_cell ?? (parsed.kind === "cell" ? parsed.cellId : null);
   if (cellId === null) return null;
   const conc = registry?.cells[cellId]?.concurrency;
-  if (conc?.mode === "singleton") return "_singleton";
-  if (conc?.mode === "stateless") return "_stateless";
+  if (conc?.mode === "singleton" || conc?.mode === "stateless") return `_${conc.mode}`;
   if (parsed.kind === "cell" && parsed.partitionKey !== undefined) return parsed.partitionKey;
   if (conc?.mode !== "partitioned") return null;
   try {
@@ -78,7 +42,6 @@ const backfillPartitionKey = (row: BackfillSignalRow, registry: EngineRegistry |
     return null;
   }
 };
-
 const withPartitionBackfill = (handle: EngineStoreHandle, step: MigrationStepCore): MigrationStepCore => {
   if (step.fromVersion !== 1) return step;
   let registry: EngineRegistry | null = null;
@@ -98,7 +61,6 @@ const withPartitionBackfill = (handle: EngineStoreHandle, step: MigrationStepCor
   });
   return { ...step, updates };
 };
-
 export function openEngineStore(dbPath: string): EngineStoreHandle {
   const safePath = assertSafeDbPathCore(dbPath);
   const handle = openEngineDbAdapter(safePath);
@@ -121,7 +83,6 @@ export function openEngineStore(dbPath: string): EngineStoreHandle {
     throw err;
   }
 }
-
 export function reconcileCellIndexes(
   store: EngineStoreHandle,
   cellId: string,
@@ -143,19 +104,18 @@ export function repairQuarantinedCell(
   return repairQuarantinedCellDb(store, scopeKey, cellTarget, dropPoison, (cellId: string) => registry?.cells[cellId]?.concurrency.mode);
 }
 
-export function readActiveRegistry(store: EngineStoreHandle): EngineRegistry | null {
+export const readActiveRegistry = (store: EngineStoreHandle): EngineRegistry | null => {
   const { bundle } = readActiveBundle(store);
   return bundle !== null ? parseEngineRegistryCore(bundle.registry_json) : null;
-}
+};
 
-export function readActiveRegistryJson(store: EngineStoreHandle): RegistryJson | null {
+export const readActiveRegistryJson = (store: EngineStoreHandle): RegistryJson | null => {
   const { bundle } = readActiveBundle(store);
   return bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
-}
+};
 
-export function initRuntimeMeta(store: EngineStoreHandle, instanceId: string, instanceConfigJson: string): void {
+export const initRuntimeMeta = (store: EngineStoreHandle, instanceId: string, instanceConfigJson: string): void =>
   seedRuntimeMeta(store, instanceId, instanceConfigJson, nowMsAdapter());
-}
 
 export function readActiveBundle(store: EngineStoreHandle): { readonly meta: RuntimeMetaRow; readonly bundle: BundleRow | null } {
   const meta = readRuntimeMeta(store);
@@ -171,17 +131,13 @@ export function readActiveState(store: EngineStoreHandle): {
   return { meta, bundle, registry: bundle !== null ? parseEngineRegistryCore(bundle.registry_json) : null };
 }
 
-export function readInstanceConfig(store: EngineStoreHandle): InstanceConfig {
-  return parseRuntimeInstanceConfigCore(readRuntimeMeta(store).instance_config_json);
-}
+export const readInstanceConfig = (store: EngineStoreHandle): InstanceConfig =>
+  parseRuntimeInstanceConfigCore(readRuntimeMeta(store).instance_config_json);
 
-export function assertEnvMatch(store: EngineStoreHandle, requestedEnv?: RuntimeEnv): RuntimeEnv {
-  return assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);
-}
+export const assertEnvMatch = (store: EngineStoreHandle, requestedEnv?: RuntimeEnv): RuntimeEnv =>
+  assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);
 
-export function disableWalAutocheckpoint(store: EngineStoreHandle): void {
-  disableWalAutocheckpointAdapter(store);
-}
+export const disableWalAutocheckpoint = (store: EngineStoreHandle): void => disableWalAutocheckpointAdapter(store);
 
 export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
   const activeSha = readRuntimeMeta(store).active_bundle_sha;
@@ -202,19 +158,90 @@ export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCut
     }
   }
 }
+const sigFail = (msg: string): never => {
+  throw createCapcliError("E_SCHEMA_DRIFT", `bundle signature: ${msg}`, "engine");
+};
+const sigStr = (obj: JcsObject, key: string): string =>
+  typeof obj[key] === "string" && obj[key].length > 0 ? obj[key] : sigFail(`missing ${key}`);
+function bundleTrustAnchor(store: EngineStoreHandle): string {
+  const pinned = readVaultEnvAdapter("CAPCLI_BUNDLE_PUBKEY");
+  if (pinned !== undefined && pinned.length > 0) return normalizeEd25519PublicKeyAdapter(pinned);
+  const keyPath =
+    readVaultEnvAdapter("CAPCLI_BUNDLE_SIGNING_KEY") ?? `${deriveStateDirFromDbPathCore(store.dbPath)}/private/keys/bundle-signing.key`;
+  const pem = readOptionalFileTextAdapter(keyPath);
+  return pem === null
+    ? sigFail("no pinned bundle public key for hydrate verification")
+    : deriveEd25519PublicKeyAdapter(pem).publicKeyBase64;
+}
+function signedFileMap(manifest: JcsObject): ReadonlyMap<string, { readonly sha256: string; readonly size: number }> {
+  const entries = manifest["files"];
+  if (!Array.isArray(entries)) throw sigFail("manifest files must be array");
+  const signed = new Map<string, { readonly sha256: string; readonly size: number }>();
+  for (const entry of entries) {
+    if (!isPlainObject(entry)) sigFail("manifest file entry must be object");
+    const path = sigStr(entry, "path");
+    const size = entry["size"];
+    if (path === "bundle.sig.json" || signed.has(path) || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)
+      sigFail(`manifest file path/size invalid: ${path}`);
+    signed.set(path, { sha256: sigStr(entry, "sha256"), size });
+  }
+  return signed;
+}
+function assertSignedFiles(manifest: JcsObject, files: ReadonlyMap<string, Uint8Array>): void {
+  const signed = signedFileMap(manifest);
+  for (const required of ["registry.json", "contracts.d.ts", "vault_refs.json"])
+    if (!signed.has(required)) sigFail(`signed file missing from manifest: ${required}`);
+  if (signed.size !== files.size - 1) sigFail("manifest file set does not match hydrated artifacts");
+  for (const [path, meta] of signed) {
+    const bytes = files.get(path);
+    if (bytes === undefined || bytes.byteLength !== meta.size || sha256BytesAdapter(bytes) !== meta.sha256)
+      sigFail(`signed file content mismatch: ${path}`);
+  }
+}
+function parseBundleSig(sigBytes: Uint8Array): JcsObject {
+  let raw: ReturnType<typeof parseJcs>;
+  try {
+    raw = parseJcs(new TextDecoder("utf-8", { fatal: true }).decode(sigBytes));
+  } catch {
+    return sigFail("bundle.sig.json is not valid JSON");
+  }
+  if (!isPlainObject(raw) || raw["version"] !== 2) return sigFail("bundle.sig.json version must be 2");
+  return raw;
+}
+function verifyHydratedArtifacts(store: EngineStoreHandle, bundle: BundleRow, files: ReadonlyMap<string, Uint8Array>): void {
+  const sigBytes = files.get("bundle.sig.json");
+  if (sigBytes === undefined) {
+    if (readVaultEnvAdapter("CAPCLI_ALLOW_UNSIGNED_BUNDLE") !== "1")
+      sigFail("unsigned bundle rejected on hydrate; set CAPCLI_ALLOW_UNSIGNED_BUNDLE=1 to accept legacy unsigned artifacts");
+    stderrLogAdapter("bundle_unsigned_accepted", { bundle_sha256: bundle.bundle_sha256 });
+    return;
+  }
+  const raw = parseBundleSig(sigBytes);
+  const manifest = raw["manifest"];
+  if (!isPlainObject(manifest)) throw sigFail("bundle.sig.json manifest must be object");
+  const anchor = bundleTrustAnchor(store);
+  if (normalizeEd25519PublicKeyAdapter(sigStr(raw, "public_key")) !== anchor) sigFail("bundle signed by unpinned key");
+  if (!verifyEd25519SyncAdapter(anchor, canonicalizeJcs(manifest), sigStr(raw, "signature"))) sigFail("Ed25519 signature invalid");
+  const enc = new TextEncoder();
+  const hashes: readonly (readonly [string, string])[] = [
+    ["bundle_sha256", bundle.bundle_sha256],
+    ["registry_sha256", sha256BytesAdapter(enc.encode(bundle.registry_json))],
+    ["contracts_sha256", sha256BytesAdapter(enc.encode(bundle.contracts_dts))],
+  ];
+  for (const [key, expected] of hashes) if (sigStr(manifest, key) !== expected) sigFail(`${key} mismatch`);
+  assertSignedFiles(manifest, files);
+}
 
 export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: string, destDir: string): string {
   const bundle = readAppliedBundle(store, bundleSha);
   if (bundle === null) throw createCapcliError("E_SCHEMA_DRIFT", `bundle ${bundleSha} not found in capcli.db`, "engine");
   const unpacked = unpackBundleZstAdapter(bundle.artifacts_zst, destDir);
+  verifyHydratedArtifacts(store, bundle, new Map(unpacked.files.map((f) => [f.filePath.slice(unpacked.root.length + 1), f.bytes])));
   for (const file of unpacked.files) writeFileAtomicAdapter(file.filePath, file.bytes, { mode: 0o600 });
   return unpacked.root;
 }
 
-export function detectStoreIsolation(dbPath: string): IsolationLevel {
-  return detectIsolationLevelAdapter(dbPath);
-}
+export const detectStoreIsolation = (dbPath: string): IsolationLevel => detectIsolationLevelAdapter(dbPath);
 
-export function compressBundleCells(cellJsFiles: Readonly<Record<string, Uint8Array>>): Uint8Array {
-  return compressBytesMapZstAdapter(cellJsFiles);
-}
+export const compressBundleCells = (cellJsFiles: Readonly<Record<string, Uint8Array>>): Uint8Array =>
+  compressBytesMapZstAdapter(cellJsFiles);

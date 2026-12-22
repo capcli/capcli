@@ -1,3 +1,5 @@
+import { registerShutdownHook } from "@capcli/client";
+import { serveMcpAdapter, serveMcpHttpAdapter } from "@capcli/client";
 import { openEngineStore } from "@capcli/engine";
 import { EXIT_CODES, type ExitCode } from "@capcli/protocol";
 import {
@@ -7,13 +9,11 @@ import {
   buildTransportDeps,
   createCapcliTransportApp,
   openSyncCacheDb,
-  registerShutdownHook,
 } from "@capcli/surface";
 import type { TransportApp } from "@dyffr/contracts";
 import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
 import { parseMcpHttpAddrCore } from "./flags.core.js";
 import { formatSurfaceResultCore } from "./format.core.js";
-import { serveMcpAdapter, serveMcpHttpAdapter } from "./mcp-stdio.wire.js";
 import { createRemoteTransportApp } from "./rpc-client.wire.js";
 import { stringWidthAdapter } from "./stdio.adapter.js";
 

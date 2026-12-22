@@ -75,7 +75,7 @@ console.log("extracted", OWNED.size, "files");
 8. **`.github/workflows/ci.yml`:**
    - `gate`: remove `spec/v1/...` JSON check; update `git diff` export guard path filter to `'packages/*/src/**/*.ts'`.
    - `test`: run on `strategy.matrix.os: [ubuntu-latest, macos-latest]` (removes `core/Cargo.toml` step; tests Linux `SO_PEERCRED` + macOS parity).
-   - `build`: check reproducibility hash over `packages/*/dist/**/*` + `dist/capcli`; verify `< 160MB`; run invalid-flag JSON check (`./dist/capcli --__capcli_invalid_flag__ --json` exits `3` with `diagnostic.code`); add **no-bun standalone `$bunfs` smoke gate** (`PATH="/usr/bin:/bin"` in temp dir running `dist/capcli init --seed`, `dist/capcli verify`, `dist/capcli status --json`).
+   - `build`: check reproducibility hash over `packages/*/dist/**/*` + `dist/capcli`; verify `< 160MB`; run invalid-flag JSON check (`./dist/capcli --__capcli_invalid_flag__` exits `1` with JSON diagnostic `code` on stderr; `--format compact|json|human` is the output flag, no `--json`); add **no-bun standalone `$bunfs` smoke gate** (`PATH="/usr/bin:/bin"` in temp dir running `dist/capcli init --seed`, `dist/capcli verify`, `dist/capcli status`).
 
 ---
 
@@ -87,7 +87,7 @@ console.log("extracted", OWNED.size, "files");
 **Targeted Edits:**
 1. **`scripts/build-packages.ts`:**
    - `BUILD_ORDER = ["sdk", "engine", "governance", "cli"]`.
-   - Add `emitEmbeddedAssets(rootDir)`: copy `@capcli/sdk/src` sources to `packages/cli/assets/sdk/` and TypeScript `lib.es*.d.ts` + `lib.decorators*.d.ts` from `node_modules/typescript/lib` to `packages/governance/assets/ts-lib/` so `$bunfs` embedding works deterministically with zero tracked `git` noise.
+   - Add `emitEmbeddedAssets(rootDir)`: copy `packages/{protocol,sdk,contracts}/src` sources to `packages/surface/assets/{protocol,sdk,contracts}/` and TypeScript `lib.*.d.ts` from `node_modules/typescript/lib` to `packages/governance/assets/ts-lib/` with sha256 manifest so `$bunfs` embedding works deterministically with zero tracked `git` noise.
 2. **`scripts/test-invariants.ts` & `scripts/test-preload.ts`:**
    - Rename `dyffr-test-` prefix to `capcli-test-`.
 3. **`scripts/gate.ts`:**

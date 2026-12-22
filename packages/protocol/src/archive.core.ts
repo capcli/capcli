@@ -3,6 +3,9 @@ import { ARCHIVE_LIMITS } from "./limits.types.js";
 import { assertEntityIdCore, assertSafeRelativePathCore, cmpLexCore } from "./primitives.core.js";
 import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
 
+export const BUNDLE_FILE_RE: RegExp =
+  /^(?:registry\.json|contracts\.d\.ts|bundle\.sig\.json|vault_refs\.json|cells\/[A-Za-z0-9_-]+\.js|views\/[A-Za-z0-9_-]+\.sql)$/;
+
 const assertArchiveEntryPath = (entry: SourceArchiveEntry, seen: ReadonlySet<string>): string => {
   const path = assertSafeRelativePathCore(entry.path);
   if (path.split("/").some((seg) => ARCHIVE_LIMITS.SKIP_DIRS.has(seg))) {

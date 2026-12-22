@@ -22,7 +22,7 @@ import { assertSafeId } from "@dyffr/contracts";
 import { parseAfterCursorCore } from "./args.core.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
-import { fileExistsAdapter, readOptionalTextFileAdapter } from "./fs.adapter.js";
+import { readOptionalTextFileAdapter } from "./fs.adapter.js";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire.js";
 import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter.js";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
@@ -47,11 +47,8 @@ function resolveViewSql(store: EngineStoreHandle, stateDir: string, safeId: stri
     if (hit !== undefined) return hit;
     const bundleDir = `${stateDir}/public/bundles/${activeBundleSha}`;
     const sqlPath = `${bundleDir}/views/${safeId}.sql`;
-    let overrideSql = readOptionalTextFileAdapter(sqlPath);
-    if (overrideSql === null && !fileExistsAdapter(`${bundleDir}/cells`)) {
-      hydrateBundleArtifacts(store, activeBundleSha, bundleDir);
-      overrideSql = readOptionalTextFileAdapter(sqlPath);
-    }
+    hydrateBundleArtifacts(store, activeBundleSha, bundleDir);
+    const overrideSql = readOptionalTextFileAdapter(sqlPath);
     if (overrideSql !== null && overrideSql.length > 0) {
       if (isDefaultViewIdCore(safeId)) {
         throw createCapcliError("E_CONTRACT_VIOLATION", `workspace view ${safeId}.sql shadows built-in default view`);
@@ -85,7 +82,7 @@ export function executeWorkspaceView(
   assertViewParams(viewId, params, entry, sql);
   const cursor = parseAfterCursorCore(viewId, entry, afterKey);
   const boundParams = cursor.priority !== undefined ? { ...params, cursor_priority: cursor.priority } : params;
-  const def = buildViewDefinition(safeId, sql, entry);
+  const def = buildViewDefinition(safeId, sql, safeId === "pending_applies" ? { ...entry, root_only: true } : entry);
   const res = executeViewQuery(store, def, { scopeKey, params: boundParams, afterKey: cursor.key, limit });
   return { items: res.items, readEpoch: res.read_epoch, envelope: res };
 }

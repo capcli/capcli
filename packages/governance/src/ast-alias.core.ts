@@ -1,53 +1,22 @@
 import { DIAGNOSTIC_CODE_VERIFY_AST, type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
-import { strLit } from "./ast-util.core.js";
 
 export const ALLOWED_IMPORTS: readonly string[] = Object.freeze(["@capcli/sdk", "@capcli/protocol", "@capcli/contracts"]);
-export const FORBIDDEN_GLOBALS: readonly string[] = Object.freeze([
-  "eval",
-  "Function",
-  "globalThis",
-  "global",
-  "window",
-  "self",
-  "process",
-  "Bun",
-  "Deno",
-  "Node",
-  "fetch",
-  "Request",
-  "Response",
-  "WebSocket",
-  "XMLHttpRequest",
-  "EventSource",
-  "Reflect",
-  "Proxy",
-  "SharedArrayBuffer",
-  "Atomics",
-  "WebAssembly",
-  "Buffer",
-  "setTimeout",
-  "setInterval",
-  "setImmediate",
-  "clearTimeout",
-  "clearInterval",
-  "queueMicrotask",
-  "Date",
-  "performance",
-  "crypto",
-  "require",
-  "module",
-  "exports",
-  "__dirname",
-  "__filename",
-  "Intl",
-]);
+export const FORBIDDEN_GLOBALS: readonly string[] = Object.freeze(
+  (
+    "eval,Function,globalThis,global,window,self,process,Bun,Deno,Node,fetch,Request,Response,WebSocket," +
+    "XMLHttpRequest,EventSource,Reflect,Proxy,SharedArrayBuffer,Atomics,WebAssembly,Buffer,setTimeout,setInterval," +
+    "setImmediate,clearTimeout,clearInterval,queueMicrotask,Date,performance,crypto,require,module,exports," +
+    "__dirname,__filename,Intl"
+  ).split(","),
+);
 export const FORBIDDEN_PROPS: readonly string[] = Object.freeze(["constructor", "__proto__", "prototype"]);
 export const FORBIDDEN_OBJ_METHODS: readonly string[] = Object.freeze([
   "setPrototypeOf",
   "getPrototypeOf",
   "defineProperty",
   "defineProperties",
+  "assign",
 ]);
 export const TRACKED_NAMESPACES: readonly string[] = Object.freeze(["Math", "Object", "Reflect"]);
 export const NAMESPACE_MEMBERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -68,6 +37,29 @@ const MUTABLE_CTOR_NAMES: readonly string[] = Object.freeze([
   "Float32Array",
   "Float64Array",
 ]);
+
+const foldTemplate = (expr: ts.TemplateExpression): string | null => {
+  let out = expr.head.text;
+  for (const span of expr.templateSpans) {
+    const part = foldStaticString(span.expression);
+    if (part === null) return null;
+    out += part + span.literal.text;
+  }
+  return out;
+};
+const foldBinary = (expr: ts.BinaryExpression): string | null => {
+  if (expr.operatorToken.kind !== ts.SyntaxKind.PlusToken) return null;
+  const left = foldStaticString(expr.left);
+  const right = foldStaticString(expr.right);
+  return left !== null && right !== null ? left + right : null;
+};
+export const foldStaticString = (raw: ts.Expression): string | null => {
+  const expr = ts.isParenthesizedExpression(raw) || ts.isAsExpression(raw) || ts.isSatisfiesExpression(raw) ? raw.expression : raw;
+  if (expr !== raw) return foldStaticString(expr);
+  if (ts.isStringLiteralLike(expr) || ts.isNumericLiteral(expr)) return expr.text;
+  if (ts.isTemplateExpression(expr)) return foldTemplate(expr);
+  return ts.isBinaryExpression(expr) ? foldBinary(expr) : null;
+};
 
 export interface AliasEntry {
   readonly ns: string;
@@ -227,7 +219,7 @@ export const memberOfAliasedCall = (expr: ts.Expression, aliases: ReadonlyMap<st
   }
   if (ts.isElementAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
     const ns = effectiveNamespace(expr.expression, aliases);
-    const lit = strLit(expr.argumentExpression);
+    const lit = foldStaticString(expr.argumentExpression);
     return ns !== null && lit !== null ? { ns, member: lit, node: expr } : null;
   }
   return null;

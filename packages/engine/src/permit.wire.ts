@@ -11,6 +11,7 @@ import type {
   Principal,
   RegistryJson,
   RuntimeEnv,
+  VaultBackend,
   VaultRef,
 } from "@capcli/protocol";
 import { sha256HexAdapter } from "./crypto.adapter.js";
@@ -91,8 +92,8 @@ export function assertAgentIntent(principal: Principal, env: RuntimeEnv, intent:
   assertAgentIntentCore(principal, env, intent, requireInNonDev);
 }
 
-export function setVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string): void {
-  writeVaultSecret(stateDir, vaultRef, secretValue);
+export function setVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string, backend?: VaultBackend): void {
+  writeVaultSecret(stateDir, vaultRef, secretValue, { backend });
 }
 
 export function findApprovalGate(

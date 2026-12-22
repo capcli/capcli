@@ -1,4 +1,4 @@
-import { cellWorkerPath, nowMs, runColdCellWorker, sha256Hex, upcastFixtureInput } from "@capcli/engine";
+import { type WorkerRunOptions, cellWorkerPath, nowMs, runColdCellWorker, sha256Hex, upcastFixtureInput } from "@capcli/engine";
 import {
   type CellFixtureTurn,
   type Diagnostic,
@@ -31,11 +31,14 @@ const fixturePartitionKey = (
   );
 };
 
+const envWorkerOpts = (opts?: WorkerRunOptions): WorkerRunOptions => opts ?? {};
+
 async function runFixtureDeterminism(
   stagingDir: string,
   mod: StagedCellModuleEntry["module"],
   fix: CellFixtureTurn,
   limits: SystemLimits,
+  workerOpts: WorkerRunOptions,
 ): Promise<readonly Diagnostic[]> {
   const ver = fix.schemaVer ?? mod.manifest.schema_ver;
   try {
@@ -48,6 +51,7 @@ async function runFixtureDeterminism(
       fix.state,
       fix.payload,
       limits.timeout_ms,
+      workerOpts,
     );
     const prefetchBindings = { ...(mod.manifest.prefetch ?? {}), ...(mod.manifest.messages[fix.message]?.prefetch ?? {}) };
     const viewIds = Object.fromEntries(Object.entries(prefetchBindings).map(([slot, binding]) => [slot, binding.view_id]));
@@ -67,8 +71,8 @@ async function runFixtureDeterminism(
         signal_id: fix.name,
       },
     };
-    const runA = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
-    const runB = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
+    const runA = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, [], workerOpts);
+    const runB = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, [], workerOpts);
     if (canonicalizeJcs(runA) !== canonicalizeJcs(runB)) {
       return [createCapcliError("E_VERIFY_DETERMINISM", `non-deterministic fixture ${mod.manifest.id}.${fix.name}`, "cell").diagnostic];
     }
@@ -78,12 +82,18 @@ async function runFixtureDeterminism(
   }
 }
 
-export async function runDeterminismStage(stagingDir: string, artifacts: ExtractedBundleArtifacts): Promise<VerifyStageResult> {
+export async function runDeterminismStage(
+  stagingDir: string,
+  artifacts: ExtractedBundleArtifacts,
+  opts?: WorkerRunOptions,
+): Promise<VerifyStageResult> {
   const start = nowMs();
   const diagnostics: Diagnostic[] = [];
   for (const cellEntry of Object.values(artifacts.cellModules)) {
     for (const fix of cellEntry.module.fixtures) {
-      diagnostics.push(...(await runFixtureDeterminism(stagingDir, cellEntry.module, fix, artifacts.systemManifest.limits)));
+      diagnostics.push(
+        ...(await runFixtureDeterminism(stagingDir, cellEntry.module, fix, artifacts.systemManifest.limits, envWorkerOpts(opts))),
+      );
     }
   }
   return { stage: "determinism", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics };

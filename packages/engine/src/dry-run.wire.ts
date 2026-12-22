@@ -105,6 +105,8 @@ export async function simulateTurn(
   limits?: SystemLimits,
 ): Promise<SimulateTurnResult> {
   const now = input.tsOverride ?? nowMsAdapter();
+  const config = readInstanceConfig(store);
+  const workerOpts = { sandbox: config.worker?.sandbox, env: config.env };
   const registry = readActiveRegistry(store);
   const effectiveLimits = limits ?? readActiveRegistryJson(store)?.limits ?? DEFAULT_SYSTEM_LIMITS;
   if (input.target.startsWith("io.")) return simulateIoDryRun(store, input, registry, now);
@@ -113,7 +115,7 @@ export async function simulateTurn(
   const parsedTarget = parseSignalTarget(syntheticSig.target);
   const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
   const rawAdm = withEngineDbAdapter(store, "ro", (db) => readAdmissionRowsInTxn(db, cellId, partitionKey, input.scopeKey, input.permitId));
-  const adm = buildAdmissionContextCore(readInstanceConfig(store).env, syntheticSig.target, input.payload, registry, rawAdm);
+  const adm = buildAdmissionContextCore(config.env, syntheticSig.target, input.payload, registry, rawAdm);
   const rawTurn = readTurnRows(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore(
     syntheticSig,
@@ -133,6 +135,7 @@ export async function simulateTurn(
     rawPreState,
     input.payload,
     effectiveLimits.timeout_ms,
+    workerOpts,
   );
   const schemaInvalid =
     validateSchemaNode(meta.schema, upcasted.payload, (rid, op) => registry?.resources[rid]?.operations[op]?.res).length > 0;
@@ -142,13 +145,22 @@ export async function simulateTurn(
     input.viewFence === undefined ||
     resolveFenceViewSha(store, bundleDir, input.viewFence, input.scopeKey, registry) === input.viewFence.expected_result_sha256;
   const wouldDeny = mergeSchemaViolation(evaluateDryRunWouldDenyCore(input, adm, turnCtx, rawTurn.cell, fenceOk, now), schemaInvalid);
-  const vaultLiterals = Object.values(resolveVaultSecrets(turnCtx.vaultRefs, deriveStateDirFromDbPathCore(store.dbPath)));
+  const vaultLiterals = Object.values(
+    resolveVaultSecrets(turnCtx.vaultRefs, deriveStateDirFromDbPathCore(store.dbPath), now, { backend: config.vault.backend }),
+  );
   const turnInput: TurnInputEnvelope = {
     ...buildTurnInputCore(syntheticSig, now, turnCtx, prefetched),
     state: upcasted.state,
     payload: upcasted.payload,
   };
-  const output = await runColdCellWorker(workerFile, turnInput, effectiveLimits.timeout_ms, turnCtx.wireBytesCeiling, vaultLiterals);
+  const output = await runColdCellWorker(
+    workerFile,
+    turnInput,
+    effectiveLimits.timeout_ms,
+    turnCtx.wireBytesCeiling,
+    vaultLiterals,
+    workerOpts,
+  );
   const nextStatus = validateTurnOutputEffects(turnCtx, output, vaultLiterals, registry);
   return {
     pre_state: upcasted.state,

@@ -1,4 +1,11 @@
-import { cellWorkerPath, readPendingUpcastCells, readPendingUpcastSignals, runColdUpcastWorker } from "@capcli/engine";
+import {
+  type WorkerRunOptions,
+  cellWorkerPath,
+  readInstanceConfig,
+  readPendingUpcastCells,
+  readPendingUpcastSignals,
+  runColdUpcastWorker,
+} from "@capcli/engine";
 import {
   type CellStateUpgrade,
   type EngineStoreHandle,
@@ -27,12 +34,22 @@ async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T
   return out;
 }
 
+const storeWorkerOpts = (store: EngineStoreHandle): WorkerRunOptions => {
+  try {
+    const config = readInstanceConfig(store);
+    return { sandbox: config.worker?.sandbox, env: config.env };
+  } catch {
+    return {};
+  }
+};
+
 export async function collectPendingUpcasts(
   store: EngineStoreHandle,
   bundleDir: string,
   registry: RegistryJson,
   timeoutMs: number,
 ): Promise<{ readonly cellUpgrades: readonly CellStateUpgrade[]; readonly signalUpgrades: readonly SignalPayloadUpgrade[] }> {
+  const workerOpts = storeWorkerOpts(store);
   const cellRows = readPendingUpcastCells(store).flatMap((row) => {
     const targetCell = registry.cells[row.cellType];
     if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];
@@ -62,6 +79,7 @@ export async function collectPendingUpcasts(
       cellWorkerPath(bundleDir, row.cellType),
       { kind: "state", from_ver: row.schemaVer, to_ver: toVer, value: parseJcs(row.jsonState) },
       timeoutMs,
+      workerOpts,
     );
     return {
       cellType: row.cellType,
@@ -80,6 +98,7 @@ export async function collectPendingUpcasts(
         cellWorkerPath(bundleDir, cellId),
         { kind: "signal", from_ver: sig.schemaVer, to_ver: toVer, message: msgName, value: parseJcs(sig.payloadRef) },
         timeoutMs,
+        workerOpts,
       );
       return { signalId: sig.signalId, toSchemaVer: toVer, nextPayloadRef: canonicalizeJcs(res.value) };
     },

@@ -185,6 +185,8 @@ export const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
 export const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
   const keyCell = optStr(raw, "key_cell");
   const priorityCol = optStr(raw, "priority_col");
+  if (raw["root_only"] !== undefined && typeof raw["root_only"] !== "boolean")
+    throw createCapcliError("E_CONTRACT_VIOLATION", "view root_only must be boolean");
   return {
     key_col: reqStr(raw, "key_col"),
     ...(keyCell !== undefined ? { key_cell: keyCell } : {}),
@@ -202,6 +204,7 @@ export const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
         }
       : {}),
     fence_cols: reqStrArr(raw, "fence_cols"),
+    ...(typeof raw["root_only"] === "boolean" ? { root_only: raw["root_only"] } : {}),
     columns: reqObjArr(raw, "columns").map(
       (c): RegistryViewColumn => ({
         name: reqStr(c, "name"),

@@ -1,10 +1,15 @@
+import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, type TurnInputEnvelope } from "@capcli/protocol";
+import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type TurnInputEnvelope, canonicalizeJcs } from "@capcli/protocol";
 import { compressBytesMapZstAdapter, unpackBundleZstAdapter } from "../src/bundle-archive.adapter.js";
+import { generateEd25519KeyPairAdapter, sha256BytesAdapter, signEd25519SyncAdapter } from "../src/crypto.adapter.js";
 import { probeWorkerSandboxAdapter, resolveWorkerSandboxModeAdapter } from "../src/isolation.adapter.js";
+import { inImmediateTxn } from "../src/sqlite-pool.adapter.js";
+import { insertSignalInTxn } from "../src/sqlite-signals-write.wire.js";
+import { compressBundleCells, hydrateBundleArtifacts, openEngineStore } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
 const roots: string[] = [];
@@ -239,5 +244,144 @@ describe("bundle archive hardening", () => {
     expect(bomb.byteLength < 1_000_000).toBe(true);
     expect(syncErrorCode(() => unpackBundleZstAdapter(bomb, "/tmp/bundle-out"))).toBe("E_EGRESS_OVERFLOW");
     expect(syncErrorCode(() => compressBytesMapZstAdapter({ "a.js": new Uint8Array(33_554_433) }))).toBe("E_EGRESS_OVERFLOW");
+  });
+});
+
+describe("hydrate bundle signature verification", () => {
+  test("signed artifacts hydrate, tampered and unsigned artifacts are rejected before writing", () => {
+    const stateDir = makeDir();
+    mkdirSync(join(stateDir, "private", "keys"), { recursive: true });
+    const pair = generateEd25519KeyPairAdapter();
+    writeFileSync(join(stateDir, "private", "keys", "bundle-signing.key"), pair.privateKeyPem, { mode: 0o600 });
+    const store = openEngineStore(join(stateDir, "private", "capcli.db"));
+    const enc = new TextEncoder();
+    const sha = "a".repeat(64);
+    const registry = canonicalizeJcs({ bundle_sha256: sha });
+    const contracts = "export interface Views {}\n";
+    const files: Record<string, Uint8Array> = {
+      "cells/order.js": enc.encode("export const order = 1;\n"),
+      "contracts.d.ts": enc.encode(contracts),
+      "registry.json": enc.encode(registry),
+      "vault_refs.json": enc.encode("[]"),
+    };
+    const manifest = {
+      version: 2,
+      bundle_sha256: sha,
+      registry_sha256: sha256BytesAdapter(enc.encode(registry)),
+      contracts_sha256: sha256BytesAdapter(enc.encode(contracts)),
+      files: Object.entries(files)
+        .map(([path, bytes]) => ({ path, sha256: sha256BytesAdapter(bytes), size: bytes.byteLength }))
+        .sort((a, b) => (a.path < b.path ? -1 : 1)),
+    };
+    const sig = canonicalizeJcs({
+      version: 2,
+      manifest,
+      signature: signEd25519SyncAdapter(pair.privateKeyPem, canonicalizeJcs(manifest)),
+      public_key: pair.publicKeyBase64,
+    });
+    const insertBundle = (bundleSha: string, artifacts: Record<string, Uint8Array>): void => {
+      const db = new Database(store.dbPath);
+      try {
+        db.run(
+          "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, 1)",
+          [bundleSha, registry, contracts, compressBundleCells(artifacts)],
+        );
+      } finally {
+        db.close();
+      }
+    };
+    try {
+      insertBundle(sha, { ...files, "bundle.sig.json": enc.encode(sig) });
+      const dest = join(stateDir, "public", "bundles", sha);
+      hydrateBundleArtifacts(store, sha, dest);
+      expect(readFileSync(join(dest, "cells", "order.js"), "utf8")).toContain("order = 1");
+      const tamperedSha = "b".repeat(64);
+      insertBundle(tamperedSha, {
+        ...files,
+        "cells/order.js": enc.encode("export const order = 2;\n"),
+        "bundle.sig.json": enc.encode(sig),
+      });
+      const tamperedDest = join(stateDir, "public", "bundles", tamperedSha);
+      expect(() => hydrateBundleArtifacts(store, tamperedSha, tamperedDest)).toThrow("bundle signature");
+      expect(existsSync(join(tamperedDest, "cells", "order.js"))).toBe(false);
+      const unsignedSha = "c".repeat(64);
+      insertBundle(unsignedSha, files);
+      withEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: undefined }, () => {
+        expect(() => hydrateBundleArtifacts(store, unsignedSha, join(stateDir, "unsigned"))).toThrow("unsigned bundle rejected");
+      });
+      withEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: "1" }, () => {
+        hydrateBundleArtifacts(store, unsignedSha, join(stateDir, "unsigned"));
+      });
+      expect(existsSync(join(stateDir, "unsigned", "cells", "order.js"))).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("signal insert partition_key", () => {
+  test("embedded, payload-derived, and singleton partition keys are written at insert", () => {
+    const stateDir = makeDir();
+    mkdirSync(join(stateDir, "private"), { recursive: true });
+    const store = openEngineStore(join(stateDir, "private", "capcli.db"));
+    const sha = "d".repeat(64);
+    const cell = (concurrency: object) => ({
+      schema_ver: 1,
+      concurrency,
+      required_rights: [],
+      state_schema: null,
+      transitions: {},
+      messages: {},
+      subscribes: {},
+      prefetch: {},
+    });
+    const registry = canonicalizeJcs({
+      bundle_sha256: sha,
+      limits: DEFAULT_SYSTEM_LIMITS,
+      blobs: DEFAULT_SYSTEM_BLOBS,
+      cells: { order: cell({ mode: "partitioned", partition_by: "order_id" }), solo: cell({ mode: "singleton" }) },
+      views: {},
+      resources: {},
+    });
+    const base = {
+      target_cell: null,
+      permit_id: "p1",
+      root_id: "p1",
+      scope_key: "s1",
+      corr_id: "c1",
+      causation_id: null,
+      cancel_key: null,
+      deliver_at: 1,
+      priority: "WORK" as const,
+      schema_ver: 1,
+      precondition_json: null,
+      taint: "clean" as const,
+      status: "queued" as const,
+      audit_meta_json: null,
+    };
+    try {
+      const db = new Database(store.dbPath);
+      db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json, active_bundle_sha) VALUES (1, 'i1', '{}', ?)", [sha]);
+      db.run(
+        "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', x'', 1)",
+        [sha, registry],
+      );
+      db.close();
+      inImmediateTxn(store, (txn) => {
+        insertSignalInTxn(txn, { ...base, id: "s_embedded", target: "order:9.go", payload_ref: "{}", idempotency_key: "k1" });
+        insertSignalInTxn(txn, { ...base, id: "s_payload", target: "order.go", payload_ref: '{"order_id":"42"}', idempotency_key: "k2" });
+        insertSignalInTxn(txn, { ...base, id: "s_solo", target: "solo.go", payload_ref: "{}", idempotency_key: "k3" });
+      });
+      const read = new Database(store.dbPath, { readonly: true });
+      const rows = read.query("SELECT id, target_cell, partition_key FROM signals ORDER BY id").all();
+      read.close();
+      expect(rows).toEqual([
+        { id: "s_embedded", target_cell: "order", partition_key: "9" },
+        { id: "s_payload", target_cell: "order", partition_key: "42" },
+        { id: "s_solo", target_cell: "solo", partition_key: "_singleton" },
+      ]);
+    } finally {
+      store.close();
+    }
   });
 });

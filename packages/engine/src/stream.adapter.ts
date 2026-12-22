@@ -1,29 +1,10 @@
-import { concatBytes, createCapcliError } from "@capcli/protocol";
+import { readCappedStream } from "@capcli/client";
 
-export async function readCappedStreamAdapter(
+export function readCappedStreamAdapter(
   stream: ReadableStream<Uint8Array> | null,
   maxBytes: number,
   label: string,
   onOverflow?: () => void,
 ): Promise<Uint8Array> {
-  if (stream === null) return new Uint8Array();
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        onOverflow?.();
-        throw createCapcliError("E_EGRESS_OVERFLOW", `${label} exceeded ${maxBytes} bytes`, "engine", total, maxBytes);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-  return concatBytes(chunks);
+  return readCappedStream(stream, maxBytes, label, onOverflow);
 }

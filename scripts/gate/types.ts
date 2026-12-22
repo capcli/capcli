@@ -22,6 +22,7 @@ export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".
 
 export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set([
   "packages/cli/src/stdio.adapter.ts",
+  "packages/client/src/stdio.adapter.ts",
   "packages/sdk/src/stdio.adapter.ts",
   "packages/dyffr-cli/src/cli.adapter.ts",
 ]);
@@ -146,9 +147,11 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   "@capcli/protocol": [],
   "@capcli/contracts": [],
   "@capcli/sdk": ["@capcli/protocol", "@capcli/contracts"],
-  "@capcli/engine": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk"],
+  "@capcli/client": ["@capcli/protocol", "@dyffr/contracts", "@dyffr/cli", "@dyffr/mcp"],
+  "@capcli/engine": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/client"],
   "@capcli/governance": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/engine"],
   "@capcli/surface": [
+    "@capcli/client",
     "@capcli/protocol",
     "@capcli/contracts",
     "@capcli/sdk",
@@ -160,6 +163,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@dyffr/merkle",
   ],
   "@capcli/cli": [
+    "@capcli/client",
     "@capcli/protocol",
     "@capcli/contracts",
     "@capcli/sdk",

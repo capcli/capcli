@@ -274,26 +274,20 @@ describe("s3 pinned transport", () => {
         ? new Response("missing", { status: 404 })
         : new Response(Buffer.from(bytes), { headers: { etag: '"abc"' } });
     });
-    await withEnv(
-      { AWS_ACCESS_KEY_ID: "test-access", AWS_SECRET_ACCESS_KEY: "test-secret" },
-      async () => {
-        const etag = await s3PutObject(`${base}/bucket/key.bin`, {}, new TextEncoder().encode("payload-bytes"));
-        expect(etag).toBe('"abc"');
-        const got = await s3GetObject(`${base}/bucket/key.bin`);
-        expect(new TextDecoder().decode(got?.bytes ?? new Uint8Array())).toBe("payload-bytes");
-        expect(sawAuth.startsWith("AWS4-HMAC-SHA256")).toBe(true);
-      },
-    );
+    await withEnv({ AWS_ACCESS_KEY_ID: "test-access", AWS_SECRET_ACCESS_KEY: "test-secret" }, async () => {
+      const etag = await s3PutObject(`${base}/bucket/key.bin`, {}, new TextEncoder().encode("payload-bytes"));
+      expect(etag).toBe('"abc"');
+      const got = await s3GetObject(`${base}/bucket/key.bin`);
+      expect(new TextDecoder().decode(got?.bytes ?? new Uint8Array())).toBe("payload-bytes");
+      expect(sawAuth.startsWith("AWS4-HMAC-SHA256")).toBe(true);
+    });
   });
 
   test("s3 redirect responses and public http endpoints are refused", async () => {
     const base = serve(() => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } }));
-    await withEnv(
-      { AWS_ACCESS_KEY_ID: "test-access", AWS_SECRET_ACCESS_KEY: "test-secret" },
-      async () => {
-        expect(await errorCode(s3GetObject(`${base}/bucket/key.bin`))).toBe("E_IO_SSRF");
-      },
-    );
+    await withEnv({ AWS_ACCESS_KEY_ID: "test-access", AWS_SECRET_ACCESS_KEY: "test-secret" }, async () => {
+      expect(await errorCode(s3GetObject(`${base}/bucket/key.bin`))).toBe("E_IO_SSRF");
+    });
     await withEnv(
       {
         AWS_ACCESS_KEY_ID: "test-access",

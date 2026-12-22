@@ -190,18 +190,36 @@ export type DataSubcommand = "backup" | "restore" | "blob-put" | "blob-get" | "r
 
 export type CliFlagValueKind = "string" | "boolean" | "number" | "string_list";
 
+export type CliFlagValueRule =
+  | "scope_key"
+  | "corr_id"
+  | "pick_path"
+  | "session_label"
+  | "cell_id"
+  | "mime_type"
+  | "within_duration"
+  | "mirror_uri"
+  | "idempotency_key"
+  | "id_token"
+  | "sync_token"
+  | "sync_have"
+  | "after_cursor"
+  | "fields_list";
+
 export interface CliFlagSpec {
   readonly cliFlag: string;
   readonly wireKey: string;
   readonly kind: CliFlagValueKind;
   readonly description: string;
   readonly verbs: readonly CapcliVerb[] | "universal";
+  readonly universalVerbs?: readonly CapcliVerb[] | undefined;
   readonly headerKey?: string | undefined;
   readonly enumValues?: readonly string[] | undefined;
   readonly integer?: true | undefined;
   readonly min?: number | undefined;
+  readonly max?: number | undefined;
   readonly valueHint?: string | undefined;
-  readonly valueRule?: "idempotency_key" | "mirror_uri" | undefined;
+  readonly valueRule?: CliFlagValueRule | undefined;
   readonly valueRuleHint?: string | undefined;
   readonly cliOnly?: true | undefined;
   readonly globalValue?: true | undefined;

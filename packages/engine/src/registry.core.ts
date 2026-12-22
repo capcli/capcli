@@ -90,6 +90,7 @@ export function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
       volatileCols: v.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
       secretCols: v.columns.filter((col) => col.field_class === "secret").map((col) => col.name),
     };
+    Object.assign(views[vid], { rootOnly: v.root_only === true });
   }
   const resources: Record<string, EngineRegistryResource> = {};
   for (const [rid, r] of Object.entries(reg.resources)) {

@@ -1,3 +1,11 @@
+import {
+  type RpcTlsFlagOptions,
+  normalizeBindAddrCore,
+  normalizeRpcAddrCore,
+  pickJsonField,
+  registerShutdownHook,
+  validateUpTlsCore,
+} from "@capcli/client";
 import { assertEnvMatch, authenticatePermit, openEngineStore } from "@capcli/engine";
 import { type EngineStoreHandle, FROZEN_LIMITS, type OutputFormat, createCapcliError } from "@capcli/protocol";
 import {
@@ -11,11 +19,7 @@ import {
   dispatchControlVerb,
   handleDaemonControlVerb,
   invokeCapcliTransportWithFiles,
-  normalizeBindAddrCore,
-  normalizeRpcAddrCore,
   openSyncCacheDb,
-  pickJsonField,
-  registerShutdownHook,
   resolveDaemonBindSocket,
   resolveWorkspaceMirror,
   runUpDaemon,
@@ -39,9 +43,40 @@ function readyLine(
   return formatControlResultCore({ ...ready, data: readyData }, isTty && opts.noColor !== true, stringWidthAdapter);
 }
 
-export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions, format?: OutputFormat): Promise<VerbResult> {
+const resolveUpRpc = (
+  opts: VerbCommandOptions,
+  tlsOpts: RpcTlsFlagOptions | undefined,
+): {
+  readonly rpcAddr: string | undefined;
+  readonly tls: { readonly cert: string; readonly key: string; readonly ca: string | undefined } | undefined;
+  readonly allowPlaintextNonLoopback: boolean | undefined;
+} => {
+  const rpcAddr =
+    opts.rpcAddr !== undefined
+      ? normalizeRpcAddrCore(opts.rpcAddr, opts.rpcAddr.startsWith("https://") && tlsOpts?.cert !== undefined ? "init" : "up")
+      : undefined;
+  validateUpTlsCore({
+    ...(rpcAddr !== undefined ? { rpc_addr: rpcAddr } : {}),
+    ...(tlsOpts?.cert !== undefined ? { rpc_tls_cert: tlsOpts.cert } : {}),
+    ...(tlsOpts?.key !== undefined ? { rpc_tls_key: tlsOpts.key } : {}),
+    ...(tlsOpts?.ca !== undefined ? { rpc_tls_ca: tlsOpts.ca } : {}),
+    ...(tlsOpts?.allowPlaintextNonLoopback !== undefined ? { rpc_allow_plaintext_nonloopback: tlsOpts.allowPlaintextNonLoopback } : {}),
+  });
+  return {
+    rpcAddr,
+    tls: tlsOpts?.cert !== undefined && tlsOpts.key !== undefined ? { cert: tlsOpts.cert, key: tlsOpts.key, ca: tlsOpts.ca } : undefined,
+    allowPlaintextNonLoopback: tlsOpts?.allowPlaintextNonLoopback,
+  };
+};
+
+export async function runUpCommand(
+  ctx: SurfaceContext,
+  opts: VerbCommandOptions,
+  format?: OutputFormat,
+  tlsOpts?: RpcTlsFlagOptions,
+): Promise<VerbResult> {
   const webhookAddr = normalizeBindAddrCore("--webhook-addr", opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR);
-  const rpcAddr = opts.rpcAddr !== undefined ? normalizeRpcAddrCore(opts.rpcAddr, "up") : undefined;
+  const { rpcAddr, tls, allowPlaintextNonLoopback } = resolveUpRpc(opts, tlsOpts);
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
   const store = openEngineStore(ctx.storePath);
   let syncDbHandle: SyncDbHandle | undefined;
@@ -65,6 +100,8 @@ export async function runUpCommand(ctx: SurfaceContext, opts: VerbCommandOptions
         webhookAddr,
         rpcAddr,
         recovery: opts.recovery,
+        tls,
+        allowPlaintextNonLoopback,
       },
       (input, archive, activeStore) =>
         invokeCapcliTransportWithFiles(

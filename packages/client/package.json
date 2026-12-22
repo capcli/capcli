@@ -1,0 +1,44 @@
+{
+  "name": "@capcli/client",
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "bun": ">=1.2.15"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/capcli/capcli.git",
+    "directory": "packages/client"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": ["dist", "src"],
+  "bin": {
+    "capcli-remote": "./dist/bin.wire.js"
+  },
+  "scripts": {
+    "build": "bun run ../../scripts/build-packages.ts client",
+    "clean": "rm -rf dist",
+    "prepack": "bun run clean && bun run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@capcli/protocol": "workspace:*",
+    "@dyffr/cli": "1.0.0",
+    "@dyffr/contracts": "1.0.0",
+    "@dyffr/mcp": "1.0.0"
+  },
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./bin": {
+      "types": "./dist/bin.wire.d.ts",
+      "default": "./dist/bin.wire.js"
+    }
+  }
+}

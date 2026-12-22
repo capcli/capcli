@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -55,6 +55,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-bun
       - run: bun run build
+      - run: bun run verify:pack
       - run: bun run compile
       - run: |
           H1=$(bun -e 'import { Glob } from "bun"; const h = new Bun.CryptoHasher("sha256"); for (const p of [...new Glob("packages/*/dist/**/*").scanSync({ cwd: ".", onlyFiles: true })].toSorted().concat(["dist/capcli"])) { h.update(p); h.update(await Bun.file(p).bytes()); } console.log(h.digest("hex"));')
@@ -66,12 +67,12 @@ jobs:
           test -x dist/capcli
           SIZE=$(bun -e "console.log(Bun.file('dist/capcli').size)")
           test "$SIZE" -lt 167772160
-          OUT=$(./dist/capcli --__capcli_invalid_flag__ --json 2>/tmp/capcli.err || echo "EXIT:$?")
-          echo "$OUT" | grep -q "^EXIT:3$"
+          OUT=$(./dist/capcli --__capcli_invalid_flag__ 2>/tmp/capcli.err || echo "EXIT:$?")
+          echo "$OUT" | grep -q "^EXIT:1$"
           test -z "$(echo "$OUT" | sed '/^EXIT:/d')"
           bun -e "const e = JSON.parse(await Bun.file('/tmp/capcli.err').text()); if (!e.code) process.exit(1);"
           BIN="$PWD/dist/capcli"
-          for verb in "init --seed" "verify" "status --json"; do
+          for verb in "init --seed" "verify" "status"; do
             OUT=$(cd "$(mktemp -d)" && PATH="/usr/bin:/bin" "$BIN" $verb 2>/tmp/smoke.err || echo "EXIT:$?")
             echo "$OUT" | grep -q "^EXIT:"
             test -z "$(echo "$OUT" | sed '/^EXIT:/d')"

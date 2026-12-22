@@ -7,6 +7,7 @@ import {
   type SourceArchive,
   type WebhookServerHandle,
   createCapcliError,
+  isLoopbackHost,
   parseBindAddrCore,
   resolveCommandSpec,
 } from "@capcli/protocol";
@@ -17,12 +18,11 @@ import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntim
 import {
   assertDaemonHttpBindPolicy,
   createDaemonRpcLineHandler,
-  daemonBindHostnameIsLoopback,
   resolveDaemonBindSocket,
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
-import { nowMsCliAdapter, sleepMsAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter.js";
+import { nowMsCliAdapter, readEnvVarAdapter, sleepMsAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter.js";
 import { resolveWorkspaceMirror } from "./runtime.wire.js";
 import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
@@ -99,10 +99,10 @@ async function runFirstDaemonTicks(
 function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
   const webhook = normalizeBindAddrCore("--webhook-addr", opts.webhookAddr);
   const webhookHost = parseBindAddrCore(webhook, { allowZeroPort: true }).hostname;
-  if (!daemonBindHostnameIsLoopback(webhookHost) && opts.allowPlaintextNonLoopback !== true) {
+  if (!isLoopbackHost(webhookHost) && opts.tls === undefined && opts.allowPlaintextNonLoopback !== true) {
     throw createCapcliError(
       "E_CONTRACT_VIOLATION",
-      `refusing plaintext non-loopback webhook bind ${webhookHost}; webhook TLS is not threaded to the engine HTTP server, use loopback or explicit allow-plaintext`,
+      `refusing plaintext non-loopback webhook bind ${webhookHost}; configure TLS or explicit allow-plaintext`,
       "caller",
     );
   }
@@ -146,7 +146,12 @@ export async function runUpDaemon(
   const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
   const activeMirror = () =>
     mirrorUri !== undefined && mirrorState.lease !== undefined ? { config: { uri: mirrorUri }, lease: mirrorState.lease } : undefined;
-  const startHooks = (entries: readonly WebhookEntry[], addr: string = opts.webhookAddr) => startWebhookServer(activeStore, addr, entries);
+  const startHooks = (entries: readonly WebhookEntry[], addr: string = opts.webhookAddr) =>
+    startWebhookServer(activeStore, addr, entries, undefined, {
+      tls: opts.tls,
+      allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+      metricsBearerToken: readEnvVarAdapter("CAPCLI_METRICS_TOKEN"),
+    });
   try {
     const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
     verifyActiveBundleSignature(activeStore, bundlesDir, activeBundleSha);

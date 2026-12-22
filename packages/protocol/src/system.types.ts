@@ -99,6 +99,7 @@ export interface InstanceConfig {
   readonly sim: { readonly mode: SimMode };
   readonly endpoints: Readonly<Record<string, EndpointBinding>>;
   readonly vault: VaultConfig;
+  readonly bundle?: { readonly public_key?: string | undefined; readonly require_signature?: boolean | undefined } | undefined;
   readonly worker?: WorkerConfig | undefined;
   readonly max_workers: number;
 }
@@ -169,6 +170,7 @@ export interface RegistryViewEntry {
   readonly optional_params: readonly string[];
   readonly params?: readonly RegistryViewParam[] | undefined;
   readonly fence_cols: readonly string[];
+  readonly root_only?: boolean | undefined;
   readonly columns: readonly RegistryViewColumn[];
 }
 

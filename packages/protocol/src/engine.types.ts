@@ -45,6 +45,7 @@ export interface ViewDefinition {
   readonly columns?: readonly RegistryViewColumn[] | undefined;
   readonly fenceCols: readonly string[];
   readonly volatileCols: readonly string[];
+  readonly rootOnly?: boolean | undefined;
 }
 
 export interface ViewQueryInput {

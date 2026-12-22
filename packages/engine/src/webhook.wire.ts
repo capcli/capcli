@@ -20,14 +20,14 @@ import {
   verifyEd25519Adapter,
 } from "./crypto.adapter.js";
 import { readFileSizeAdapter, readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
-import { startBunWebhookServerAdapter } from "./http.adapter.js";
+import { type WebhookServerOptions, startBunWebhookServerAdapter } from "./http.adapter.js";
 import { formatMetricsPrometheusCore } from "./metrics.core.js";
 import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core.js";
 import { newUuidAdapter, nowMsAdapter, utf8ByteLengthAdapter } from "./runtime.adapter.js";
 import { readPrometheusDbCounts } from "./sqlite-journal.wire.js";
 import { readWebhookPermit } from "./sqlite-permits.wire.js";
 import { deriveStateDirFromDbPathCore } from "./store.core.js";
-import { readActiveRegistryJson } from "./store.wire.js";
+import { readActiveRegistryJson, readInstanceConfig } from "./store.wire.js";
 import { readCappedStreamAdapter } from "./stream.adapter.js";
 import { resolveVaultSecrets } from "./vault.wire.js";
 import {
@@ -115,6 +115,7 @@ export function startWebhookServer(
   addr: string,
   entries: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[],
   maxWebhookBytes?: number,
+  opts: WebhookServerOptions = {},
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
   const getMaxBytes = () =>
@@ -126,7 +127,11 @@ export function startWebhookServer(
       if (found?.resource.webhook === undefined) return { httpStatus: 400 };
       try {
         const refs = Array.isArray(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
-        const secrets = Object.values(resolveVaultSecrets(refs, deriveStateDirFromDbPathCore(store.dbPath)));
+        const secrets = Object.values(
+          resolveVaultSecrets(refs, deriveStateDirFromDbPathCore(store.dbPath), nowMsAdapter(), {
+            backend: readInstanceConfig(store).vault.backend,
+          }),
+        );
         return await handleWebhookIngress(store, found.resource, input, secrets, found.targetSchema, found.requireClean, getMaxBytes());
       } catch (err) {
         return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
@@ -135,5 +140,6 @@ export function startWebhookServer(
     () => renderPrometheusMetrics(store),
     getMaxBytes,
     { readCappedStream: readCappedStreamAdapter, nowMs: nowMsAdapter },
+    opts,
   );
 }

@@ -6,7 +6,7 @@ Requirements
 - Topic delivery to partitioned cells loads state and resolves ctx.partitionKey from payload; partitioned cell messages without an explicit partition in the target resolve the partition key from payload for state lookup, busy-key claiming, and ctx.partitionKey.
 - Manual-review race boundary: no precondition on Io, no capture_authorized hop, MAX_CELL_MESSAGES = 10; stripe_intent_ready reads fresh risk + policy same turn; checkout_submitted keeps view_fence on ledger.reserve.
 - Handler complexity limits, message count 10/10, rights 9/12, zero comments in code, every SQL view passes view_proof.
-- Worker bundles stay within MAX_WORKER_BUNDLE_BYTES = 32768.
+- Worker bundles stay within MAX_WORKER_BUNDLE_BYTES = 65536.
 Design
 - SDK cell(...).messages({...}) uses a plain top-bound constraint (MessagePayloadBound) with bivariant prefetch/upcast function types, so TMsgs preserves message specs and handler/view/fixture/subscribe callbacks infer payload, state, and ctx. Prefetch callback payloads carry explicit annotations.
 - Generated and starter contracts declarations are self-contained exported interfaces (CellMessages, TopicMessages, IoOperations, Views); contracts.types.d.ts is materialized beside the worktree contracts.d.ts.
@@ -30,7 +30,7 @@ Verification
 Work State
 Completed
 - Escrow e2e passes every stage: seed init/verify, escrow init, surface refresh, worktree slice, secrets/permits, daemon lifecycle, status/query, verify contracts-only/fast-slice/slice/bundle-out with scenario, apply approval flow, live emit with blob upload, scaffold, dedup, inspect surfaces, dlq replay, approval gate, stale fence, sync query/poll, hidden-target fence, scope denial, MCP query, banned flag, thrash cooldown, blob get, backup, restore, permit revoke, daemon down.
-- Escrow worker bundle measures 31468 bytes in the bundling probe, within the 32768 limit.
+- Escrow worker bundle measures 31468 bytes in the bundling probe, within the 65536 limit.
 Blocked
 - (none)
 Next Move

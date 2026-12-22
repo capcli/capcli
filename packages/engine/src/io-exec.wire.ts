@@ -161,7 +161,9 @@ async function executeIoRealCall(
       backend: readInstanceConfig(store).vault.backend,
     });
     const secretValues = Object.values(secrets);
-    const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egressHosts);
+    const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egressHosts, {
+      httpsOnly: binding.allowHttp !== true,
+    });
     assertNoVaultLeakCore(record.row.req_json, secretValues);
     const headers = buildIoRequestHeadersCore(
       spec.http.auth,

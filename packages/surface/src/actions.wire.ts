@@ -6,6 +6,7 @@ import {
   narrowScopeKey,
   parseRegistryJson,
   readActiveBundle,
+  readInstanceConfig,
   replayDlqSignal,
   sha256Hex,
   simulateTurn,
@@ -29,7 +30,6 @@ import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire.j
 import { resolveRequestPermit } from "./auth.wire.js";
 import { admitAndMaybeWait } from "./emit-admit.wire.js";
 import { type ResolvedFixtureTarget, fixtureViewIds, resolveFixtureTarget } from "./emit-fixture.wire.js";
-import { fileExistsAdapter } from "./fs.adapter.js";
 import { projectDryRunMatch } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
@@ -80,7 +80,7 @@ function resolveInputValue(rawInput: string, ctx: SurfaceContext, scopeKey: stri
 
 function ensureActiveBundleDir(store: EngineStoreHandle, stateDir: string, bundleSha: string): string {
   const bundleDir = `${stateDir}/public/bundles/${bundleSha}`;
-  if (!fileExistsAdapter(`${bundleDir}/cells`)) hydrateBundleArtifacts(store, bundleSha, bundleDir);
+  hydrateBundleArtifacts(store, bundleSha, bundleDir);
   return bundleDir;
 }
 
@@ -147,6 +147,7 @@ async function runLiveEmit(
   let admittedPayload = payload;
   if (fixResolved?.fixture.schema_ver !== undefined && fixResolved.fixture.schema_ver < fixResolved.cellEntry.schema_ver) {
     const bundleDir = ensureActiveBundleDir(store, ctx.stateDir, bundleSha);
+    const config = readInstanceConfig(store);
     const upcasted = await upcastFixtureInput(
       cellWorkerPath(bundleDir, fixResolved.cellId),
       fixResolved.fixture.schema_ver,
@@ -155,6 +156,7 @@ async function runLiveEmit(
       fixResolved.fixture.state,
       payload,
       registry.limits.timeout_ms,
+      { sandbox: config.worker?.sandbox, env: config.env },
     );
     admittedPayload = upcasted.payload;
   }

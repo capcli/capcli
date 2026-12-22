@@ -12,6 +12,7 @@ import {
   openEngineStore,
   parseRegistryJson,
   readActiveBundle,
+  readInstanceConfig,
   readLeasedTurnCount,
   resolveVaultSecrets,
   setCutoverLocked,
@@ -49,7 +50,6 @@ import {
 import { collectPendingUpcasts } from "./upcast.wire.js";
 export const listPendingApplies = (store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] =>
   listPendingAppliesRows(store, status);
-
 async function drainLeasedTurns(store: EngineStoreHandle, timeoutMs: number): Promise<void> {
   const maxPolls = Math.max(1, Math.ceil(timeoutMs / 50));
   for (let i = 0; i < maxPolls; i += 1) {
@@ -113,7 +113,6 @@ function verifyReproveAndSignBundle(bundle: StagedBundleArtifact, options: Apply
   }
   if (!signed) signStagedBundle(options.stateDir, bundle);
 }
-
 const bundleArtifactsWithSig = (bundle: StagedBundleArtifact): Readonly<Record<string, Uint8Array>> => {
   const enc = new TextEncoder();
   const sigText = Object.getOwnPropertyDescriptor(bundle, "bundle_sig_json")?.value;
@@ -162,7 +161,8 @@ export async function applyBundleCutover(
       effectiveLimits.timeout_ms,
     );
   }
-  if (bundle.vault_refs.length > 0) resolveVaultSecrets(bundle.vault_refs, options.stateDir);
+  if (bundle.vault_refs.length > 0)
+    resolveVaultSecrets(bundle.vault_refs, options.stateDir, nowMs(), { backend: readInstanceConfig(store).vault.backend });
   let snapshotId: string | undefined;
   const lockedAt = nowMs();
   setCutoverLocked(store, true, lockedAt);
@@ -178,7 +178,7 @@ export async function applyBundleCutover(
     commitCutoverFullAtomic(store, {
       bundle: {
         bundle_sha256: bundle.bundle_sha256,
-        registry_json: canonicalizeJcs(bundle.registry),
+        registry_json: new TextDecoder().decode(bundleArtifactsWithSig(bundle)["registry.json"]),
         contracts_dts: bundle.contracts_dts,
         artifacts_zst: compressBundleCells(bundleArtifactsWithSig(bundle)),
       },

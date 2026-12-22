@@ -200,9 +200,11 @@ describe("protocol command specs and coercion", () => {
     expect(coerceCliFlagValue(limit, "20")).toBe(20);
     for (const bad of ["", "   ", "-0", -0, "0x10", "1e5", "1.5", "0", "-1", "999999999999999999999999999", Number.POSITIVE_INFINITY])
       expect(() => coerceCliFlagValue(limit, bad)).toThrow();
-    const parsedRights = coerceCliFlagValue(rights, " view:a , emit:b , ");
+    const parsedRights = coerceCliFlagValue(rights, " view:a , emit:b ");
     expect(parsedRights).toEqual(["view:a", "emit:b"]);
     expect(typeof parsedRights === "object" && parsedRights !== null && Object.isFrozen(parsedRights)).toBe(true);
+    expect(() => coerceCliFlagValue(rights, "view:a,emit:b,")).toThrow(/without empty items/);
+    expect(() => coerceCliFlagValue(rights, ["ok", "ok"])).toThrow(/duplicate items/);
     expect(() => coerceCliFlagValue(rights, ["ok", 1])).toThrow();
     expect(coerceCliFlagValue(dryRun, "true")).toBe(true);
     expect(() => coerceCliFlagValue(dryRun, "yes")).toThrow();

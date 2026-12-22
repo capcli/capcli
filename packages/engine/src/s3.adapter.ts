@@ -63,6 +63,12 @@ const assertS3HttpUrlAllowed = (httpUrl: string): URL => {
   throw createCapcliError("E_IO_SSRF", "s3 endpoint must be https or loopback http", "caller");
 };
 
+const assertValidS3BucketKey = (bucket: string, key: string): void => {
+  if (bucket.length === 0 || /[\s\\]/.test(bucket) || bucket.includes("..") || /[\0\r\n]/.test(key)) {
+    throw createCapcliError("E_IO_SSRF", "invalid s3 bucket or key", "caller");
+  }
+};
+
 const resolveS3Url = (
   rawUrl: string,
   region: string,
@@ -79,9 +85,7 @@ const resolveS3Url = (
   const slash = rest.indexOf("/");
   const bucket = slash === -1 ? rest : rest.slice(0, slash);
   const key = slash === -1 ? "" : rest.slice(slash + 1);
-  if (bucket.length === 0 || /[\s\\]/.test(bucket) || bucket.includes("..") || /[\0\r\n]/.test(key)) {
-    throw createCapcliError("E_IO_SSRF", "invalid s3 bucket or key", "caller");
-  }
+  assertValidS3BucketKey(bucket, key);
   const custom = (process.env["AWS_ENDPOINT_URL_S3"] ?? process.env["S3_ENDPOINT"])?.replace(/\/+$/, "");
   const httpUrl =
     custom !== undefined && custom.length > 0 ? `${custom}/${bucket}/${key}` : `https://${bucket}.s3.${region}.amazonaws.com/${key}`;

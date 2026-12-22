@@ -2,6 +2,7 @@ import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/eng
 import { materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
 import {
   BANNED_FLAGS,
+  BUNDLE_FILE_RE,
   CapcliDomainError,
   EXIT_CODES,
   type EngineStoreHandle,
@@ -17,10 +18,10 @@ import {
   createDiagnostic,
 } from "@capcli/protocol";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
-import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire.js";
+import { collectWorktreeArchive } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
-import { encodeBase64Bytes, readOptionalTextFileAdapter } from "./fs.adapter.js";
+import { encodeBase64Bytes, readOptionalTextFileAdapter, writeBundleFilesAdapter } from "./fs.adapter.js";
 import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core.js";
 import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
@@ -117,17 +118,30 @@ function assertNoSurfaceDrift(
   throw createCapcliError("E_VERIFY_SCOPE", first, "caller", drift.length, 0, "capcli init --refresh-surface");
 }
 
-function exportVerifyClientFiles(bundle: StagedBundleArtifact, bundleOut: string, remoteMode: boolean): Record<string, string> | undefined {
+export function exportVerifyClientFiles(
+  bundle: StagedBundleArtifact,
+  bundleOut: string,
+  remoteMode: boolean,
+): Record<string, string> | undefined {
+  const sigText = Object.getOwnPropertyDescriptor(bundle, "bundle_sig_json")?.value;
+  if (typeof sigText !== "string" || sigText.length === 0)
+    throw createCapcliError("E_SCHEMA_DRIFT", "bundle signature missing; refusing unsigned bundle export", "engine");
   const exportFiles = {
     ...bundle.cell_js_files,
     "registry.json": encodeUtf8(canonicalizeJcs(bundle.registry)),
     "contracts.d.ts": encodeUtf8(bundle.contracts_dts),
+    "vault_refs.json": encodeUtf8(canonicalizeJcs(bundle.vault_refs)),
+    "bundle.sig.json": encodeUtf8(sigText),
   };
+  for (const key of Object.keys(exportFiles)) {
+    if (assertSafeRelativePath(key) !== key || !BUNDLE_FILE_RE.test(key))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `disallowed bundle file ${key}`, "caller");
+  }
   if (remoteMode) {
     const safeOut = assertSafeRelativePath(bundleOut);
     return Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Bytes(v)]));
   }
-  writeBundleExportFiles(bundleOut, exportFiles);
+  writeBundleFilesAdapter(bundleOut, exportFiles);
   return undefined;
 }
 
@@ -147,7 +161,7 @@ export async function runVerifyVerb(
     throw new CapcliDomainError("VerifyError", EXIT_CODES.ERROR, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
   }
   if (!opts.noSurface) assertNoSurfaceDrift(store, ctx, report, remoteArchive);
-  if (report.staged_bundle !== undefined) {
+  if (report.staged_bundle !== undefined && (opts.sliceCell === undefined || opts.sliceCell.length === 0)) {
     materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle);
   }
   const clientFiles =

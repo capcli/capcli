@@ -96,8 +96,10 @@ function checkBareImports(pkg: string, tgz: string, files: readonly string[], de
   for (const file of files) {
     if (!file.endsWith(".js") || !file.includes("/dist/")) continue;
     const text = tarballText(tgz, file);
-    for (const match of text.matchAll(/(?:from\s*|import\s*\(\s*)"([^"]+)"/g)) {
-      const spec = match[1] ?? "";
+    for (const match of text.matchAll(
+      /(?:^|\n)\s*(?:import|export)[^\n]*?from\s*"([A-Za-z0-9@][A-Za-z0-9@._/-]*)"|(?:^|\n)\s*import\s*"([A-Za-z0-9@][A-Za-z0-9@._/-]*)"|import\s*\(\s*"([A-Za-z0-9@][A-Za-z0-9@._/-]*)"\s*\)/g,
+    )) {
+      const spec = match[1] ?? match[2] ?? match[3] ?? "";
       if (isRelativeOrBuiltinSpec(spec)) continue;
       const root = specRoot(spec);
       if (!BUILTINS.has(spec) && !BUILTINS.has(root) && !deps.has(root)) fail(`${pkg} dist imports undeclared ${spec} in ${file}`);
@@ -142,7 +144,7 @@ function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
   for (const [pkg, tgz] of tarballs) deps[`@capcli/${pkg}`] = `file:${tgz}`;
   writeFileSync(
     join(dir, "package.json"),
-    `${JSON.stringify({ name: "pack-smoke", private: true, type: "module", dependencies: deps }, null, 2)}\n`,
+    `${JSON.stringify({ name: "pack-smoke", private: true, type: "module", dependencies: deps, overrides: deps, resolutions: deps }, null, 2)}\n`,
   );
   const install = run(["bun", "install"], dir);
   if (install.code !== 0) fail(`smoke install: ${install.out}`);
@@ -185,7 +187,7 @@ function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
   }
   writeFileSync(
     join(dir, "package.json"),
-    `${JSON.stringify({ name: "client-smoke", private: true, type: "module", dependencies: deps }, null, 2)}\n`,
+    `${JSON.stringify({ name: "client-smoke", private: true, type: "module", dependencies: deps, overrides: deps, resolutions: deps }, null, 2)}\n`,
   );
   const install = run(["bun", "install"], dir);
   if (install.code !== 0) fail(`client smoke install: ${install.out}`);

@@ -1,4 +1,11 @@
-import { createBackupSnapshot, nowMs, openEngineStore, validateResourceSimMocks } from "@capcli/engine";
+import {
+  type WorkerRunOptions,
+  createBackupSnapshot,
+  nowMs,
+  openEngineStore,
+  readInstanceConfig,
+  validateResourceSimMocks,
+} from "@capcli/engine";
 import type {
   EngineStoreHandle,
   RegistryViewEntry,
@@ -22,6 +29,15 @@ import {
   runSnapshotAndTailStages,
   runViewsIsolationStage,
 } from "./verify.wire.js";
+
+const storeWorkerOpts = (store: EngineStoreHandle): WorkerRunOptions => {
+  try {
+    const config = readInstanceConfig(store);
+    return { sandbox: config.worker?.sandbox, env: config.env };
+  } catch {
+    return {};
+  }
+};
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
   const enc = new TextEncoder();
@@ -113,7 +129,7 @@ async function executeFullVerify(
 ): Promise<VerifyReport> {
   materializeBundleDirAdapter(stagingDir, staged);
   const bundleDir = `${stagingDir}/${staged.bundle_sha256}`;
-  const detStage = await runDeterminismStage(bundleDir, artifacts);
+  const detStage = await runDeterminismStage(bundleDir, artifacts, storeWorkerOpts(store));
   const resStage = runResourcesStage(artifacts);
   const snap = createBackupSnapshot(store, stagingDir);
   const snapStore = openEngineStore(snap.filePath);

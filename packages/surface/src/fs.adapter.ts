@@ -1,29 +1,39 @@
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { readdirSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  decodeBase64,
-  decodeBase64Text,
-  encodeBase64,
-  encodeBase64Bytes,
-  fileExists,
-  readConfinedBytes,
-  readFileBytes,
-  readOptionalFileText,
-  walkSafeDir,
-  writeConfinedFile,
-  writeFileAtomic,
-} from "@capcli/engine";
-import { ARCHIVE_LIMITS, FROZEN_LIMITS, assertSafeRelativePath, cmpLex, createCapcliError, extractErrCode } from "@capcli/protocol";
+  decodeBase64Surface,
+  decodeBase64TextSurface,
+  encodeBase64BytesSurface,
+  encodeBase64Surface,
+  fileExistsSurface,
+  readFileBytesSurface,
+  readOptionalTextFile,
+  readPayloadFileSafeSurface,
+  readWorktreeBlobSafe,
+  relativizeWorkspacePathSurface,
+  resolveCanonicalPathSurface,
+  sha256BytesSurface,
+  walkWorktreeEntriesSurface,
+  writeBinaryFileSurface,
+  writeTextFile,
+} from "@capcli/client";
+import { fileExists, readFileBytes, writeConfinedFile, writeFileAtomic } from "@capcli/engine";
+import { cmpLex, createCapcliError, extractErrCode } from "@capcli/protocol";
 
-const utf8 = new TextDecoder("utf-8", { fatal: true });
 const enc = new TextEncoder();
 const PRIVATE_PATH_RE = /(?:^|\/)private(?:\/|$)|\.(?:key|db)$/;
 
-export { decodeBase64, decodeBase64Text, encodeBase64, encodeBase64Bytes };
+export const decodeBase64 = (...args: Parameters<typeof decodeBase64Surface>): ReturnType<typeof decodeBase64Surface> =>
+  decodeBase64Surface(...args);
+export const decodeBase64Text = (...args: Parameters<typeof decodeBase64TextSurface>): ReturnType<typeof decodeBase64TextSurface> =>
+  decodeBase64TextSurface(...args);
+export const encodeBase64 = (...args: Parameters<typeof encodeBase64Surface>): ReturnType<typeof encodeBase64Surface> =>
+  encodeBase64Surface(...args);
+export const encodeBase64Bytes = (...args: Parameters<typeof encodeBase64BytesSurface>): ReturnType<typeof encodeBase64BytesSurface> =>
+  encodeBase64BytesSurface(...args);
 
 const modeFor = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 0o600 : 0o644);
-const dirModeFor = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 0o700 : 0o755);
 
 const errMessage = (err: Error | null, path: string): string => err?.message ?? `fs error on ${path}`;
 
@@ -38,22 +48,12 @@ const wrapFsErr = (err: Error | null, path: string): Error => {
   return createCapcliError("E_IO_UPSTREAM", `fs error on ${path}: ${errMessage(err, path)}`, "engine");
 };
 
-const isMissing = (err: Error | null): boolean => {
-  const c = err !== null ? extractErrCode(err) : undefined;
-  return c === "ENOENT" || c === "ENOTDIR";
-};
+export const fileExistsAdapter = (...args: Parameters<typeof fileExistsSurface>): ReturnType<typeof fileExistsSurface> =>
+  fileExistsSurface(...args);
 
-export function fileExistsAdapter(filePath: string): boolean {
-  return fileExists(filePath);
-}
-
-export function readPayloadFileSafeAdapter(rawPath: string, worktreeDir: string): string {
-  try {
-    return utf8.decode(readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES));
-  } catch (err) {
-    throw wrapFsErr(err instanceof Error ? err : null, rawPath);
-  }
-}
+export const readPayloadFileSafeAdapter = (
+  ...args: Parameters<typeof readPayloadFileSafeSurface>
+): ReturnType<typeof readPayloadFileSafeSurface> => readPayloadFileSafeSurface(...args);
 
 export function writeBundleFilesAdapter(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {
   try {
@@ -66,33 +66,16 @@ export function writeBundleFilesAdapter(outDir: string, bundleFiles: Readonly<Re
   }
 }
 
-export function writeBinaryFileAdapter(outPath: string, bytes: Uint8Array): void {
-  writeFileAtomic(outPath, bytes, { mode: modeFor(outPath), dirMode: dirModeFor(outPath) });
-}
+export const writeBinaryFileAdapter = (...args: Parameters<typeof writeBinaryFileSurface>): ReturnType<typeof writeBinaryFileSurface> =>
+  writeBinaryFileSurface(...args);
 
-export function readOptionalTextFileAdapter(filePath: string): string | null {
-  return readOptionalFileText(filePath);
-}
+export const readOptionalTextFileAdapter = (...args: Parameters<typeof readOptionalTextFile>): ReturnType<typeof readOptionalTextFile> =>
+  readOptionalTextFile(...args);
 
-export function writeTextFileAdapter(filePath: string, content: string): void {
-  writeBinaryFileAdapter(filePath, enc.encode(content));
-}
+export const writeTextFileAdapter = (...args: Parameters<typeof writeTextFile>): ReturnType<typeof writeTextFile> => writeTextFile(...args);
 
-export function readFileBytesAdapter(filePath: string): Uint8Array {
-  try {
-    const stat = lstatSync(filePath);
-    if (stat.isSymbolicLink()) throw createCapcliError("E_CONTRACT_VIOLATION", `symlink forbidden: ${filePath}`, "caller");
-    if (!stat.isFile())
-      throw createCapcliError(
-        "E_CONTRACT_VIOLATION",
-        `not a regular file: ${filePath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
-        "caller",
-      );
-    return readFileBytes(filePath, FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES);
-  } catch (err) {
-    throw wrapFsErr(err instanceof Error ? err : null, filePath);
-  }
-}
+export const readFileBytesAdapter = (...args: Parameters<typeof readFileBytesSurface>): ReturnType<typeof readFileBytesSurface> =>
+  readFileBytesSurface(...args);
 
 const toFsPath = (raw: string): string => (raw.startsWith("file:") ? fileURLToPath(raw) : raw);
 const pkgRootFromEntry = (entryPath: string): string => {
@@ -130,8 +113,10 @@ const resolveEntryPath = (pkgName: string): string | null => {
 };
 
 const embeddedAssetsDir = (name: string): string | null => {
-  const dir = join(import.meta.dir, "..", "assets", name);
-  return fileExists(dir) ? dir : null;
+  const moduleDir = join(import.meta.dir, "..", "assets", name);
+  if (fileExists(moduleDir)) return moduleDir;
+  const exeDir = join(dirname(process.execPath), "assets", name);
+  return import.meta.dir.includes("$bunfs") && fileExists(exeDir) ? exeDir : null;
 };
 
 const resolvePkgRoot = (resolvedEntry: string | null): string | null => {
@@ -197,43 +182,20 @@ export function materializeWorktreeSdk(worktreeDir: string, contractsDts: string
   if (contractsDts.length > 0) writeTextFileAdapter(join(worktreeDir, "contracts.d.ts"), contractsDts);
 }
 
-export function relativizeWorkspacePathAdapter(workspaceDir: string, target: string): string {
-  if (!isAbsolute(target)) return target;
-  const rel = relative(resolve(workspaceDir), resolve(target));
-  return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel) ? rel : target;
-}
+export const relativizeWorkspacePathAdapter = (
+  ...args: Parameters<typeof relativizeWorkspacePathSurface>
+): ReturnType<typeof relativizeWorkspacePathSurface> => relativizeWorkspacePathSurface(...args);
 
-export function readWorktreeBlobSafeAdapter(rawPath: string, worktreeDir: string): Uint8Array {
-  try {
-    const clean = assertSafeRelativePath(rawPath);
-    if (clean === ".capcli" || clean.startsWith(".capcli/"))
-      throw createCapcliError("E_CONTRACT_VIOLATION", `blob source ${JSON.stringify(rawPath)} is under .capcli and is rejected`, "caller");
-    const realBase = realpathSync(worktreeDir);
-    const realTarget = realpathSync(join(realBase, clean));
-    const rel = relative(realBase, realTarget);
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel))
-      throw createCapcliError("E_CONTRACT_VIOLATION", `blob source ${JSON.stringify(rawPath)} escapes the workspace`, "caller");
-    return readConfinedBytes(worktreeDir, clean, FROZEN_LIMITS.MAX_RPC_BYTES);
-  } catch (err) {
-    throw wrapFsErr(err instanceof Error ? err : null, rawPath);
-  }
-}
+export const readWorktreeBlobSafeAdapter = (...args: Parameters<typeof readWorktreeBlobSafe>): ReturnType<typeof readWorktreeBlobSafe> =>
+  readWorktreeBlobSafe(...args);
 
-export function resolveCanonicalPathAdapter(filePath: string): string {
-  try {
-    return realpathSync(filePath);
-  } catch (err) {
-    if (isMissing(err instanceof Error ? err : null)) return resolve(filePath);
-    throw wrapFsErr(err instanceof Error ? err : null, filePath);
-  }
-}
+export const resolveCanonicalPathAdapter = (
+  ...args: Parameters<typeof resolveCanonicalPathSurface>
+): ReturnType<typeof resolveCanonicalPathSurface> => resolveCanonicalPathSurface(...args);
 
-export function walkWorktreeEntriesAdapter(worktreeDir: string): ReturnType<typeof walkSafeDir> {
-  return walkSafeDir(worktreeDir, {
-    skipDirs: ARCHIVE_LIMITS.SKIP_DIRS,
-    maxFiles: ARCHIVE_LIMITS.MAX_FILES,
-    maxBytes: ARCHIVE_LIMITS.MAX_BYTES,
-  });
-}
+export const walkWorktreeEntriesAdapter = (
+  ...args: Parameters<typeof walkWorktreeEntriesSurface>
+): ReturnType<typeof walkWorktreeEntriesSurface> => walkWorktreeEntriesSurface(...args);
 
-export const sha256BytesAdapter = (bytes: Uint8Array): string => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+export const sha256BytesAdapter = (...args: Parameters<typeof sha256BytesSurface>): ReturnType<typeof sha256BytesSurface> =>
+  sha256BytesSurface(...args);

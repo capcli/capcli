@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { buildBundleMetadata, materializeStagedBundle } from "@capcli/governance";
 import { parseSystemManifestCore } from "@capcli/protocol";
 import { readExportedBundleDirAdapter } from "../src/fs-bundle.adapter.js";
+import { exportVerifyClientFiles } from "../src/surface-verify.wire.js";
 
 const enc = new TextEncoder();
 const VIEW_SQL =
@@ -49,6 +50,44 @@ describe("exported bundle signature verification", () => {
       unlinkSync(join(exportDir, "bundle.sig.json"));
       expect(existsSync(join(exportDir, "bundle.sig.json"))).toBe(false);
       expect(() => readExportedBundleDirAdapter(exportDir, () => true, { stateDir })).toThrow("unsigned bundle rejected");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(exportDir, { recursive: true, force: true });
+    }
+  });
+
+  test("signed export writes sig and vault_refs and readExported verifies roundtrip", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-export2-"));
+    const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported2-"));
+    try {
+      const bundlesDir = join(stateDir, "public", "bundles");
+      const staged = buildBundleMetadata(
+        { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
+        bundlesDir,
+        parseSystemManifestCore(null),
+        {},
+        {
+          v_signals: {
+            key_col: "id",
+            optional_params: [],
+            fence_cols: ["id"],
+            columns: [{ name: "id", type: "string", field_class: "key" }],
+            params: [],
+          },
+        },
+        {},
+        { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+        [],
+      );
+      materializeStagedBundle(bundlesDir, staged);
+      exportVerifyClientFiles(staged, exportDir, false);
+      expect(existsSync(join(exportDir, "bundle.sig.json"))).toBe(true);
+      expect(existsSync(join(exportDir, "vault_refs.json"))).toBe(true);
+      const loaded = readExportedBundleDirAdapter(exportDir, (name) => /^[A-Za-z0-9_-]+\.(?:js|sql)$/.test(name), { stateDir });
+      expect(loaded.bundle_sha256).toBe(staged.bundle_sha256);
+      const remote = exportVerifyClientFiles(staged, "out", true);
+      expect(Object.keys(remote ?? {}).sort()).toContain("out/bundle.sig.json");
+      expect(Object.keys(remote ?? {}).sort()).toContain("out/vault_refs.json");
     } finally {
       rmSync(stateDir, { recursive: true, force: true });
       rmSync(exportDir, { recursive: true, force: true });

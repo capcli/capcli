@@ -1,4 +1,4 @@
-import { normalizeArchiveEntries } from "./archive.core.js";
+import { BUNDLE_FILE_RE, normalizeArchiveEntries } from "./archive.core.js";
 import { stripBearerPrefixCore } from "./auth-header.core.js";
 import { concatBytesCore, encodeBase64Pure } from "./bytes.core.js";
 import type { CellConcurrency } from "./cell.types.js";
@@ -12,11 +12,12 @@ import {
   toPrefetchedViewsMapCore,
 } from "./grammar.core.js";
 import { parseRootConfig, parseSystemManifest } from "./manifest.core.js";
-import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
+import { acceptedFlagsForVerb, didYouMean, suggestionSuffix, universalFlagAllowed, validateUpTls } from "./protocol-core.wire.js";
+import type { CapcliVerb, SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
 import type { ResourceSpec } from "./resource.types.js";
 import { assertSafeEgressUrl, isBlockedIp } from "./ssrf.core.js";
 import type { CapcliRootConfig, SystemManifest } from "./system.types.js";
-import { parseBindAddr } from "./url.core.js";
+import { isLoopbackHostCore, parseBindAddr } from "./url.core.js";
 import { validateResourceSpec } from "./validators.core.js";
 import { decodePrecondition, decodeViewFence, decodeViewFenceWindow } from "./wire-decode.core.js";
 import type { JcsObject, JcsValue, LookupResult, ParsedSignalTarget, PreconditionDecodeOpts } from "./wire.types.js";
@@ -62,10 +63,15 @@ export function isBlockedIpCore(rawIp: string): boolean {
 
 export function parseBindAddrCore(
   rawAddr: string,
-  opts?: { readonly allowZeroPort?: boolean },
-): { readonly hostname: string; readonly port: number; readonly path: string } {
+  opts?: { readonly allowZeroPort?: boolean; readonly allowHttps?: boolean },
+): { readonly hostname: string; readonly port: number; readonly path: string; readonly protocol: "http" | "https" } {
   return parseBindAddr(rawAddr, opts);
 }
+
+export function isLoopbackHost(rawHostname: string): boolean {
+  return isLoopbackHostCore(rawHostname);
+}
+export { BUNDLE_FILE_RE };
 
 export function extractPartitionKeyFromPayload(concurrency: CellConcurrency, payload: JcsObject): string | undefined {
   return extractPartitionKeyFromPayloadCore(concurrency, payload);
@@ -126,3 +132,9 @@ export function encodeBase64PureCore(bytes: Uint8Array): string {
 export function validateResourceSpecCore(resource: ResourceSpec): void {
   validateResourceSpec(resource);
 }
+
+export const didYouMeanCore = (input: string, candidates: readonly string[]): string | undefined => didYouMean(input, candidates);
+export const suggestionSuffixCore = (input: string, candidates: readonly string[]): string => suggestionSuffix(input, candidates);
+export const universalFlagAllowedCore = (flag: string, verb: CapcliVerb): boolean => universalFlagAllowed(flag, verb);
+export const validateUpTlsCore = (wire: JcsObject): void => validateUpTls(wire);
+export const acceptedFlagsForVerbCore = (verb: CapcliVerb): readonly string[] => acceptedFlagsForVerb(verb);

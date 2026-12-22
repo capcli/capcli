@@ -78,3 +78,37 @@ describe("ast purity: top-level mutable containers", () => {
     expect(diags.length).toBe(0);
   });
 });
+
+describe("ast purity: computed member access escapes", () => {
+  const flagged = (src: string): boolean => checkCellAstPurityCore("cells/order.ts", src).length > 0;
+  test("string-concat constructor chain is flagged", () => {
+    expect(flagged('const f = ({})["con" + "structor"]["con" + "structor"]("return process")();\nexport default f;\n')).toBeTrue();
+  });
+  test("template constructor chain is flagged", () => {
+    expect(flagged('const f = ({})[`con${"structor"}`][`construct${"or"}`]("return process")();\nexport default f;\n')).toBeTrue();
+  });
+  test("dynamic computed access is flagged on any object", () => {
+    expect(flagged("const f = (o: Record<string, unknown>, k: string) => o[k];\nexport default f;\n")).toBeTrue();
+    expect(flagged('const k = "con" + "structor";\nconst f = (o: object) => o[k as never];\nexport default f;\n')).toBeTrue();
+  });
+  test("folded __proto__ and prototype access are flagged", () => {
+    expect(flagged('const f = (o: object) => o["__pro" + "to__" as never];\nexport default f;\n')).toBeTrue();
+    expect(flagged('const f = (o: object) => o[`proto${"type"}` as never];\nexport default f;\n')).toBeTrue();
+  });
+  test("destructured constructor and dynamic destructuring are flagged", () => {
+    expect(flagged("const f = (o: object) => { const { constructor: c } = o as never; return c; };\nexport default f;\n")).toBeTrue();
+    expect(flagged("const f = (o: object, k: string) => { const { [k]: v } = o as never; return v; };\nexport default f;\n")).toBeTrue();
+  });
+  test("Object.assign proto pollution pattern is flagged", () => {
+    expect(flagged("const f = (p: object) => Object.assign({}, p);\nexport default f;\n")).toBeTrue();
+    expect(flagged('const f = (p: object) => Object["ass" + "ign"]({}, p);\nexport default f;\n')).toBeTrue();
+    expect(flagged("const { assign } = Object;\nconst f = (p: object) => assign({}, p);\nexport default f;\n")).toBeTrue();
+  });
+  test("computed forbidden object-literal key is flagged", () => {
+    expect(flagged('const o = { ["__pro" + "to__"]: 1 };\nexport default o;\n')).toBeTrue();
+  });
+  test("literal string and numeric index access pass", () => {
+    const src = 'const f = (row: Record<string, unknown>, items: readonly number[]) => [row["account_id"], items[0]];\nexport default f;\n';
+    expect(checkCellAstPurityCore("cells/order.ts", src).length).toBe(0);
+  });
+});

@@ -1,15 +1,13 @@
 import { type JcsObject, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
-import {
-  assertBlobMimeMatches,
-  decodeTransportResult,
-  hasRequestedOutFile,
-  readWorktreeBlobSafe,
-  sha256BytesSurface,
-} from "@capcli/surface";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { formatControlResultCore } from "./format.core.js";
-import { relativizeWorkspacePathAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter.js";
-import { stringWidthAdapter, writeAtomicBytesAdapter } from "./stdio.adapter.js";
+import { assertBlobMimeMatches } from "./blob-mime.core.js";
+import { sha256BytesValue } from "./crypto.adapter.js";
+import { formatControlResult } from "./format.core.js";
+import { readWorktreeBlobSafeValue, writeAtomicBytes } from "./fs.adapter.js";
+import { hasRequestedOutFile } from "./policy.core.js";
+import { relativizeWorkspacePath, writeConfinedClientFile } from "./rpc-client.adapter.js";
+import { decodeTransportResult } from "./rpc-codec.core.js";
+import { stringWidth } from "./stdio.adapter.js";
 
 const MIME_BY_EXT: Readonly<Record<string, string>> = {
   pdf: "application/pdf",
@@ -36,7 +34,7 @@ export function requestedOutFile(input: TransportInvocationInput, workspaceDir: 
   if (!hasRequestedOutFile(input)) return undefined;
   const rawOut =
     typeof input.args["out"] === "string" && input.args["out"].length > 0 ? input.args["out"] : input.headers?.[TRANSPORT_HEADERS.OUT];
-  return rawOut !== undefined && rawOut.length > 0 ? String(relativizeWorkspacePathAdapter(workspaceDir, rawOut)) : undefined;
+  return rawOut !== undefined && rawOut.length > 0 ? String(relativizeWorkspacePath(workspaceDir, rawOut)) : undefined;
 }
 
 export function writeRequestedOutFile(
@@ -48,7 +46,7 @@ export function writeRequestedOutFile(
   const outFile = requestedOutFile(input, workspaceDir);
   if (outFile === undefined) return;
   if (skipPaths !== undefined && Object.hasOwn(skipPaths, outFile)) return;
-  writeConfinedClientFileAdapter(outFile, new TextEncoder().encode(jsonText), workspaceDir, writeAtomicBytesAdapter);
+  writeConfinedClientFile(outFile, new TextEncoder().encode(jsonText), workspaceDir, writeAtomicBytes);
 }
 
 export function receiptOutFrame(res: TransportInvocationResult, outFile: string): TransportInvocationResult {
@@ -67,7 +65,7 @@ export function receiptOutFrame(res: TransportInvocationResult, outFile: string)
 
 function readBlobSourceClientBytes(relPath: string, workspaceDir: string): Uint8Array {
   try {
-    return readWorktreeBlobSafe(relPath, workspaceDir);
+    return readWorktreeBlobSafeValue(relPath, workspaceDir);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (message.includes("relative path"))
@@ -91,18 +89,18 @@ export async function handleRemoteBlobPut(
   const scopeKey =
     input.headers?.[TRANSPORT_HEADERS.SCOPE] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
   const mime = typeof input.args["mime"] === "string" && input.args["mime"].length > 0 ? input.args["mime"] : mimeFromPath(filePath);
-  const relPath = String(relativizeWorkspacePathAdapter(workspaceDir, filePath));
+  const relPath = String(relativizeWorkspacePath(workspaceDir, filePath));
   const bytes = readBlobSourceClientBytes(relPath, workspaceDir);
   assertBlobMimeMatches(bytes, mime ?? "application/octet-stream");
   const dryRun = isDryRunInput(input);
-  const sha = dryRun ? sha256BytesSurface(bytes) : await upload(scopeKey, bytes, mime);
+  const sha = dryRun ? sha256BytesValue(bytes) : await upload(scopeKey, bytes, mime);
   const data: JcsObject = dryRun ? { dry_run: true, sha256: sha, bytes: bytes.byteLength } : { sha256: sha };
   const json = JSON.stringify(data);
   writeRequestedOutFile(input, json, workspaceDir);
-  const text = formatControlResultCore(
+  const text = formatControlResult(
     { verb: "data", stateModified: !dryRun, data, nextCommand: dryRun ? "capcli data blob-put <file>" : "capcli status" },
     false,
-    stringWidthAdapter,
+    stringWidth,
   );
   const result: TransportInvocationResult = { outcome: "OK", exitCode: 0, frame: { kind: "snapshot", token: null, text, json } };
   const outFile = requestedOutFile(input, workspaceDir);

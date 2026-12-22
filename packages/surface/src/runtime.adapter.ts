@@ -1,27 +1,10 @@
 import { readFileSync } from "node:fs";
-import { newUuid, nowMs, stderrLog } from "@capcli/engine";
-import { DyffrDomainError, type DyffrErrorDetails, ViewSigError } from "@dyffr/contracts";
+import { extractErrorInfoSurface, newTraceId, readEnvMap, readEnvVar, readHostUid, registerShutdownHook } from "@capcli/client";
+import { nowMs, stderrLog } from "@capcli/engine";
+import type { DyffrErrorDetails } from "@dyffr/contracts";
 
-export function extractErrorInfoAdapter(error: Error): {
-  readonly err: Error | null;
-  readonly message: string;
-  readonly isViewSig: boolean;
-  readonly dyffrError?:
-    | {
-        readonly code: string;
-        readonly retryable: boolean;
-        readonly details: DyffrErrorDetails;
-      }
-    | undefined;
-} {
-  const message = error.message;
-  return {
-    err: error,
-    message,
-    isViewSig: error instanceof ViewSigError,
-    dyffrError: error instanceof DyffrDomainError ? { code: error.code, retryable: error.retryable, details: error.details } : undefined,
-  };
-}
+export const extractErrorInfoAdapter = (...args: Parameters<typeof extractErrorInfoSurface>): ReturnType<typeof extractErrorInfoSurface> =>
+  extractErrorInfoSurface(...args);
 
 export function startDispatchIntervalAdapter<T>(
   tick: (nowMs: number) => Promise<T>,
@@ -49,9 +32,7 @@ export function startDispatchIntervalAdapter<T>(
   return () => clearInterval(timer);
 }
 
-export function newTraceIdAdapter(): string {
-  return newUuid();
-}
+export const newTraceIdAdapter = (...args: Parameters<typeof newTraceId>): ReturnType<typeof newTraceId> => newTraceId(...args);
 
 export function nowMsCliAdapter(): number {
   return nowMs();
@@ -63,39 +44,19 @@ export function sleepMsAdapter(ms: number): Promise<void> {
   });
 }
 
-export function readEnvVarAdapter(name: string): string | undefined {
-  return process.env[name];
-}
+export const readEnvVarAdapter = (...args: Parameters<typeof readEnvVar>): ReturnType<typeof readEnvVar> => readEnvVar(...args);
 
-export function readEnvMapAdapter(): Readonly<Record<string, string | undefined>> {
-  return process.env;
-}
+export const readEnvMapAdapter = (...args: Parameters<typeof readEnvMap>): ReturnType<typeof readEnvMap> => readEnvMap(...args);
 
-export function readHostUidAdapter(): number | undefined {
-  return typeof process.getuid === "function" ? process.getuid() : undefined;
-}
+export const readHostUidAdapter = (...args: Parameters<typeof readHostUid>): ReturnType<typeof readHostUid> => readHostUid(...args);
 
 export function readPipedStdinSyncAdapter(): string | null {
   if (process.stdin.isTTY) return null;
   return readFileSync(0, "utf8").trimEnd() || null;
 }
 
-export function registerShutdownHookAdapter(onSignal: () => Promise<void>): () => void {
-  let fired = false;
-  const handler = (): void => {
-    if (fired) return;
-    fired = true;
-    void onSignal().catch((err) => {
-      writeStderrJsonLogAdapter("shutdown_error", { error: err instanceof Error ? err.message : String(err) });
-    });
-  };
-  process.on("SIGINT", handler);
-  process.on("SIGTERM", handler);
-  return () => {
-    process.off("SIGINT", handler);
-    process.off("SIGTERM", handler);
-  };
-}
+export const registerShutdownHookAdapter = (...args: Parameters<typeof registerShutdownHook>): ReturnType<typeof registerShutdownHook> =>
+  registerShutdownHook(...args);
 
 export function writeStderrJsonLogAdapter(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
   stderrLog(event, { ts: nowMs(), ...fields });

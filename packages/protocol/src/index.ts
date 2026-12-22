@@ -31,7 +31,16 @@ export {
 export { FROZEN_LIMITS, RESERVED_VIEW_PARAMS, SYSTEM_MANIFEST_VERSION, TOKEN_CAGE } from "./limits.types.js";
 export { CRLF_RE, ENTITY_ID_RE, FIELD_PATH_RE, SHA256_HEX_RE, SNAPSHOT_ID_RE } from "./patterns.types.js";
 export { assertBundleSha64, assertEntityId, assertFieldPath, assertSafeRelativePath, assertSha256Hex } from "./protocol-core.wire.js";
-export { assertSnapshotId, assertStrictJcs, canonicalizeJcs, cmpLex, coerceCliFlagValue } from "./protocol-core.wire.js";
+export {
+  acceptedFlagsForVerb,
+  assertSnapshotId,
+  assertStrictJcs,
+  canonicalizeJcs,
+  cmpLex,
+  coerceCliFlagValue,
+} from "./protocol-core.wire.js";
+export { didYouMean, resolveEmitPositionals, specAppliesToVerb, suggestionSuffix, universalFlagAllowed } from "./protocol-core.wire.js";
+export { validateCliFlagValue, validateUpTls, validateVerbArgs } from "./protocol-core.wire.js";
 export { createCapcliError, createDiagnostic, createNoActiveBundleError, deriveTurnUuidCore } from "./protocol-core.wire.js";
 export { extractErrCode, findCliFlagSpec, findDiagnosticCode, getDiagnosticExitCode, hasCtrlChar, hasOwn } from "./protocol-core.wire.js";
 export { isDiagnosticCode, isEndpointRef, isJcsObject, isOutputFormat, isPlainObject, isValidJcsValue } from "./protocol-core.wire.js";
@@ -53,7 +62,9 @@ export { resolveCommandSpec, stripUndefined } from "./protocol-core.wire.js";
 export { STARTER_CONTRACTS_DTS, assertSafeEgressUrlCore, concatBytes, decodePreconditionCore } from "./protocol-net.wire.js";
 export { decodeViewFenceCore, decodeViewFenceWindowCore, encodeBase64PureCore } from "./protocol-net.wire.js";
 export { extractPartitionKeyFromPayload, getDotPath, isBlockedIpCore, normalizeArchiveEntriesCore } from "./protocol-net.wire.js";
-export { parseBindAddrCore, parseCellRef, parseRootConfigCore, parseSignalTarget, parseSystemManifestCore } from "./protocol-net.wire.js";
+export { isLoopbackHost, parseBindAddrCore, parseCellRef, parseRootConfigCore } from "./protocol-net.wire.js";
+export { parseSignalTarget, parseSystemManifestCore } from "./protocol-net.wire.js";
+export { BUNDLE_FILE_RE } from "./protocol-net.wire.js";
 export {
   parseTargetPrefix,
   rankApprovalGateMessage,
@@ -61,9 +72,24 @@ export {
   stripBearerPrefix,
   toPrefetchedViewsMap,
 } from "./protocol-net.wire.js";
+export {
+  acceptedFlagsForVerbCore,
+  didYouMeanCore,
+  suggestionSuffixCore,
+  universalFlagAllowedCore,
+  validateUpTlsCore,
+} from "./protocol-net.wire.js";
 export { validateResourceSpecCore } from "./protocol-net.wire.js";
 export type { ApplyDecisionOutcome, ApplyOptions, ApplyResult, AuthenticatedPermit, CapcliLifecycleVerb } from "./protocol.types.js";
-export type { CapcliTransportVerb, CapcliVerb, CliCommandSpec, CliFlagSpec, CliFlagValueKind, DataSubcommand } from "./protocol.types.js";
+export type {
+  CapcliTransportVerb,
+  CapcliVerb,
+  CliCommandSpec,
+  CliFlagSpec,
+  CliFlagValueKind,
+  CliFlagValueRule,
+  DataSubcommand,
+} from "./protocol.types.js";
 export type { DefaultViewId, OpenApiOpLock, OpenApiSyncInput, OpenApiSyncResult, PendingApplyRow } from "./protocol.types.js";
 export type { PendingApplyStatus, PermitAuthContext, PermitGrantInput, PermitGrantResult, PermitSubcommand } from "./protocol.types.js";
 export type { PermitSummary, ScaffoldTargetKind, SourceArchive, SourceArchiveEntry, StagedBundleArtifact } from "./protocol.types.js";

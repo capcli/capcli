@@ -10,7 +10,7 @@ import {
   serveMcp,
   serveMcpHttp,
 } from "@dyffr/mcp";
-import { readStdinLinesAdapter, writeStdoutFrameAdapter } from "./stdio.adapter.js";
+import { readStdinLines, writeStdoutFrame } from "./stdio.adapter.js";
 
 const mcpErrorLine = (id: string | number | null, code: number, message: string): string =>
   canonicalizeJcs({ jsonrpc: "2.0", id, error: { code, message } });
@@ -102,9 +102,9 @@ async function handleMcpLine(app: TransportApp, options: ServeMcpOptions | undef
 
 export async function serveMcpAdapter(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
   if (options?.transport === "http") return serveMcp(app, options);
-  for await (const line of readStdinLinesAdapter()) {
+  for await (const line of readStdinLines()) {
     const out = await handleMcpLine(app, options, line);
-    if (out !== null) writeStdoutFrameAdapter(out);
+    if (out !== null) writeStdoutFrame(out);
   }
   return undefined;
 }

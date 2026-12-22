@@ -9,34 +9,51 @@
         "@types/bun": "latest",
         "jscpd": "^4.0.5",
         "knip": "^5.46.0",
-        "typescript": "^5.7.0",
+        "typescript": "5.9.3",
       },
     },
     "packages/cli": {
       "name": "@capcli/cli",
       "version": "1.0.0",
+      "bin": {
+        "capcli": "./dist/bin.wire.js",
+      },
       "dependencies": {
-        "@capcli/contracts": "workspace:*",
+        "@capcli/client": "workspace:*",
         "@capcli/engine": "workspace:*",
         "@capcli/governance": "workspace:*",
         "@capcli/protocol": "workspace:*",
         "@capcli/surface": "workspace:*",
-        "@dyffr/cli": "^1.0.0",
-        "@dyffr/contracts": "^1.0.0",
-        "@dyffr/mcp": "^1.0.0",
+        "@dyffr/cli": "1.0.0",
+        "@dyffr/contracts": "1.0.0",
+        "@dyffr/mcp": "1.0.0",
+      },
+    },
+    "packages/client": {
+      "name": "@capcli/client",
+      "version": "1.0.0",
+      "bin": {
+        "capcli-remote": "./dist/bin.wire.js",
+      },
+      "dependencies": {
+        "@capcli/protocol": "workspace:*",
+        "@dyffr/cli": "1.0.0",
+        "@dyffr/contracts": "1.0.0",
+        "@dyffr/mcp": "1.0.0",
       },
     },
     "packages/contracts": {
       "name": "@capcli/contracts",
       "version": "1.0.0",
       "devDependencies": {
-        "typescript": "^5.7.0",
+        "typescript": "5.9.3",
       },
     },
     "packages/engine": {
       "name": "@capcli/engine",
       "version": "1.0.0",
       "dependencies": {
+        "@capcli/client": "workspace:*",
         "@capcli/protocol": "workspace:*",
       },
     },
@@ -44,17 +61,18 @@
       "name": "@capcli/governance",
       "version": "1.0.0",
       "dependencies": {
+        "@capcli/contracts": "workspace:*",
         "@capcli/engine": "workspace:*",
         "@capcli/protocol": "workspace:*",
         "@capcli/sdk": "workspace:*",
-        "typescript": "^5.7.0",
+        "typescript": "5.9.3",
       },
     },
     "packages/protocol": {
       "name": "@capcli/protocol",
       "version": "1.0.0",
       "devDependencies": {
-        "typescript": "^5.7.0",
+        "typescript": "5.9.3",
       },
     },
     "packages/sdk": {
@@ -69,13 +87,16 @@
       "name": "@capcli/surface",
       "version": "1.0.0",
       "dependencies": {
+        "@capcli/client": "workspace:*",
+        "@capcli/contracts": "workspace:*",
         "@capcli/engine": "workspace:*",
         "@capcli/governance": "workspace:*",
         "@capcli/protocol": "workspace:*",
-        "@dyffr/codec": "^1.0.0",
-        "@dyffr/contracts": "^1.0.0",
-        "@dyffr/merkle": "^1.0.0",
-        "@dyffr/viewsig": "^1.0.0",
+        "@capcli/sdk": "workspace:*",
+        "@dyffr/codec": "1.0.0",
+        "@dyffr/contracts": "1.0.0",
+        "@dyffr/merkle": "1.0.0",
+        "@dyffr/viewsig": "1.0.0",
       },
     },
   },
@@ -107,6 +128,8 @@
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@1.9.4", "", { "os": "win32", "cpu": "x64" }, "sha512-8Y5wMhVIPaWe6jw2H+KlEm4wP/f7EW3810ZLmDlrEEy5KvBsb9ECEfu/kMWD484ijfQ8+nIi0giMgu9g1UAuuA=="],
 
     "@capcli/cli": ["@capcli/cli@workspace:packages/cli"],
+
+    "@capcli/client": ["@capcli/client@workspace:packages/client"],
 
     "@capcli/contracts": ["@capcli/contracts@workspace:packages/contracts"],
 

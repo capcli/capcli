@@ -37,8 +37,14 @@ const parseRetryAfterMs = (header: string | null, nowMs: number, parseHttpDate: 
   return Number.isFinite(raw) ? Math.max(1_000, Math.min(300_000, Math.round(raw))) : 5_000;
 };
 
-export function resolveIoTargetUrlCore(baseUrl: string, pathTemplate: string, params: JcsObject, egressHosts: readonly string[]): string {
-  const base = assertSafeEgressUrlCore(baseUrl, { httpsOnly: false });
+export function resolveIoTargetUrlCore(
+  baseUrl: string,
+  pathTemplate: string,
+  params: JcsObject,
+  egressHosts: readonly string[],
+  opts: { readonly httpsOnly?: boolean | undefined } = {},
+): string {
+  const base = assertSafeEgressUrlCore(baseUrl, { httpsOnly: opts.httpsOnly ?? false });
   if (!hostMatchesAllowlist(base.hostname.toLowerCase(), egressHosts)) {
     throw createCapcliError("E_IO_SSRF", `host ${base.hostname} not in egressHosts`, "caller");
   }

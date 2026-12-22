@@ -9,13 +9,14 @@ import {
   astDiagAt,
   collectAliasEntries,
   diagAt,
+  foldStaticString,
   hasAsyncMod,
   hasMutableContainer,
   isNonRefIdent,
   memberBlocked,
   memberOfAliasedCall,
 } from "./ast-alias.core.js";
-import { dirOfPath, isFuncLike, joinPosix, normPath, parseTsSource, strLit } from "./ast-util.core.js";
+import { dirOfPath, isFuncLike, joinPosix, normPath, parseTsSource } from "./ast-util.core.js";
 
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;
@@ -95,7 +96,7 @@ const propNsCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diag
 const elementNsCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
   if (!ctx.isCell || !ts.isElementAccessExpression(node.expression) || !ts.isIdentifier(node.expression.expression)) return [];
   const ns = node.expression.expression.text;
-  const lit = strLit(node.expression.argumentExpression);
+  const lit = foldStaticString(node.expression.argumentExpression);
   const out: Diagnostic[] = [];
   if (ns === "Math" && lit === "random") out.push(astDiagAt(ctx.sf, node, 'Math["random"] forbidden in cell'));
   if ((ns === "Object" || ns === "Reflect") && lit !== null && FORBIDDEN_OBJ_METHODS.includes(lit))
@@ -134,12 +135,10 @@ const checkProtoKey = (sf: ts.SourceFile, node: ts.ObjectLiteralExpression): rea
     if (!ts.isPropertyAssignment(prop)) continue;
     const name = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : null;
     if (name === "__proto__") out.push(astDiagAt(sf, prop, "__proto__ key forbidden in object literal"));
-    if (
-      ts.isComputedPropertyName(prop.name) &&
-      (ts.isStringLiteral(prop.name.expression) || ts.isNoSubstitutionTemplateLiteral(prop.name.expression)) &&
-      prop.name.expression.text === "__proto__"
-    ) {
-      out.push(astDiagAt(sf, prop, '["__proto__"] key forbidden in object literal'));
+    if (ts.isComputedPropertyName(prop.name)) {
+      const folded = foldStaticString(prop.name.expression);
+      if (folded !== null && FORBIDDEN_PROPS.includes(folded))
+        out.push(astDiagAt(sf, prop, `["${folded}"] key forbidden in object literal`));
     }
   }
   return out;
@@ -181,14 +180,32 @@ const importExportDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[]
   return out;
 };
 
+const isNumericIndex = (expr: ts.Expression): boolean =>
+  ts.isNumericLiteral(expr) ||
+  (ts.isPrefixUnaryExpression(expr) &&
+    (expr.operator === ts.SyntaxKind.MinusToken || expr.operator === ts.SyntaxKind.PlusToken) &&
+    ts.isNumericLiteral(expr.operand));
+
+const computedKeyDiags = (ctx: PurityCtx, node: ts.Node, expr: ts.Expression): readonly Diagnostic[] => {
+  const folded = foldStaticString(expr);
+  if (folded !== null) return FORBIDDEN_PROPS.includes(folded) ? [astDiagAt(ctx.sf, node, `forbidden property ['${folded}']`)] : [];
+  if (!ctx.isCell || isNumericIndex(expr)) return [];
+  return [astDiagAt(ctx.sf, node, "computed member access with non-literal property forbidden in cell")];
+};
+
+const bindingDiags = (ctx: PurityCtx, node: ts.BindingElement): readonly Diagnostic[] => {
+  const name = node.propertyName;
+  if (name === undefined) return [];
+  if (ts.isComputedPropertyName(name)) return computedKeyDiags(ctx, node, name.expression);
+  return FORBIDDEN_PROPS.includes(name.text) ? [astDiagAt(ctx.sf, node, `forbidden property .${name.text}`)] : [];
+};
+
 const forbiddenPropDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
   const out: Diagnostic[] = [];
   if (ts.isPropertyAccessExpression(node) && FORBIDDEN_PROPS.includes(node.name.text))
     out.push(astDiagAt(ctx.sf, node, `forbidden property .${node.name.text}`));
-  if (ts.isElementAccessExpression(node)) {
-    const lit = strLit(node.argumentExpression);
-    if (lit !== null && FORBIDDEN_PROPS.includes(lit)) out.push(astDiagAt(ctx.sf, node, `forbidden property ['${lit}']`));
-  }
+  if (ts.isElementAccessExpression(node)) out.push(...computedKeyDiags(ctx, node, node.argumentExpression));
+  if (ts.isBindingElement(node)) out.push(...bindingDiags(ctx, node));
   return out;
 };
 

@@ -31,7 +31,8 @@ const viewDef = (
   fence_cols: readonly string[],
   columns: readonly RegistryViewColumn[],
   params: readonly RegistryViewParam[] = [],
-): RegistryViewEntry => ({ key_col, optional_params, fence_cols, columns, params });
+  root_only = false,
+): RegistryViewEntry => ({ key_col, optional_params, fence_cols, columns, params, ...(root_only ? { root_only: true } : {}) });
 
 const param = (name: string, type: RegistryViewParam["type"], optional: boolean): RegistryViewParam => ({ name, type, optional });
 
@@ -116,6 +117,7 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("status", "string", "semantic"),
     ],
     [param("status", "string", true)],
+    true,
   ),
   cell_state: viewDef(
     "partition_key",

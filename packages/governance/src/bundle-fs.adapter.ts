@@ -27,7 +27,14 @@ const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean =>
       if (existing.byteLength !== bytes.byteLength) return false;
       for (let i = 0; i < bytes.byteLength; i += 1) if (existing[i] !== bytes[i]) return false;
     }
-    return true;
+    const expected = new Set([
+      "registry.json",
+      "contracts.d.ts",
+      "vault_refs.json",
+      "bundle.sig.json",
+      ...Object.keys(staged.cell_js_files),
+    ]);
+    return walkSafeDir(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS }).every((entry) => expected.has(entry.path));
   } catch {
     return false;
   }

@@ -60,12 +60,12 @@ export function parseBindAddr(
 
 const IPV4_LOOPBACK_RE = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
-export function isLoopbackHost(rawHostname: string): boolean {
+export function isLoopbackHostCore(rawHostname: string): boolean {
   const host = normalizeHostname(rawHostname);
   if (host === "localhost" || host.endsWith(".localhost")) return true;
   if (IPV4_LOOPBACK_RE.test(host)) return host.split(".").every((part) => Number(part) <= 255);
   const expanded = host.replace(/^::ffff:(127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/, "$1");
-  if (expanded !== host) return isLoopbackHost(expanded);
+  if (expanded !== host) return isLoopbackHostCore(expanded);
   const groups = host.split(":");
   if (groups.length < 3 || groups[groups.length - 1] !== "1") return false;
   return groups.slice(0, -1).every((group) => group === "" || /^0+$/.test(group));

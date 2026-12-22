@@ -109,7 +109,9 @@ function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, a
   const partitionKey = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
   const preVaultRefs = parsed.kind === "io" ? (readActiveRegistry(store)?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
   const preVaultLiterals =
-    preVaultRefs.length > 0 ? Object.values(resolveVaultSecrets(preVaultRefs, deriveStateDirFromDbPathCore(store.dbPath))) : [];
+    preVaultRefs.length > 0
+      ? Object.values(resolveVaultSecrets(preVaultRefs, deriveStateDirFromDbPathCore(store.dbPath), now, { backend: config.vault.backend }))
+      : [];
   return inImmediateTxn(store, (db) =>
     admitInTxn(db, config.env, input, auditPayloadJson, cellType, partitionKey, new Set(preVaultRefs), preVaultLiterals, now),
   );

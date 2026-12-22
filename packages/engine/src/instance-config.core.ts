@@ -53,6 +53,21 @@ const parseVaultBackend = (vault: JcsValue | undefined): "env_or_host_store" | "
   return backend;
 };
 
+const parseBundleConfig = (
+  bundle: JcsValue | undefined,
+): { readonly public_key?: string; readonly require_signature?: boolean } | undefined => {
+  if (bundle === undefined) return undefined;
+  if (!isJcsObject(bundle)) return corruptConfig();
+  const publicKey = bundle["public_key"];
+  const requireSignature = bundle["require_signature"];
+  if (publicKey !== undefined && (typeof publicKey !== "string" || publicKey.trim().length === 0)) return corruptConfig();
+  if (requireSignature !== undefined && typeof requireSignature !== "boolean") return corruptConfig();
+  return {
+    ...(typeof publicKey === "string" ? { public_key: publicKey.trim() } : {}),
+    ...(typeof requireSignature === "boolean" ? { require_signature: requireSignature } : {}),
+  };
+};
+
 const parseWorkerSandbox = (worker: JcsValue | undefined): "required" | "cooperative" | undefined => {
   if (worker === undefined) return undefined;
   if (!isJcsObject(worker)) return corruptConfig();
@@ -72,6 +87,7 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): Inst
   if (env === undefined || topology === undefined || archive === undefined || simMode === undefined) return corruptConfig();
   if (typeof obj["mirror_sync"] !== "boolean" || !isValidMaxWorkers(maxWorkers)) return corruptConfig();
   const sandbox = parseWorkerSandbox(obj["worker"]);
+  const bundle = parseBundleConfig(obj["bundle"]);
   return {
     env,
     mirror_sync: obj["mirror_sync"],
@@ -80,6 +96,7 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string): Inst
     sim: { mode: simMode },
     endpoints: parseEndpoints(obj["endpoints"]),
     vault: { backend: parseVaultBackend(obj["vault"]) },
+    ...(bundle === undefined ? {} : { bundle }),
     ...(sandbox === undefined ? {} : { worker: { sandbox } }),
     max_workers: maxWorkers,
   };

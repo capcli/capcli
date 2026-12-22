@@ -25,6 +25,7 @@ export function buildViewDefinitionCore(viewId: string, sql: string, entry: Regi
     columns: entry.columns,
     fenceCols: entry.fence_cols,
     volatileCols: entry.columns.filter((c) => c.field_class === "volatile").map((c) => c.name),
+    ...(entry.root_only !== undefined ? { rootOnly: entry.root_only } : {}),
   };
 }
 

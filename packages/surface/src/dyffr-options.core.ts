@@ -8,18 +8,20 @@ import {
   type ScaffoldTargetKind,
   TAINT_VALUES,
   canonicalizeJcs,
-  coerceCliFlagValue,
   createCapcliError,
   pickOneOf,
   resolveCommandSpec,
+  specAppliesToVerb,
+  validateCliFlagValue,
+  validateVerbArgs,
 } from "@capcli/protocol";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import { suggestionSuffixCore, universalFlagAllowedCore } from "./args.core.js";
+import { suggestionSuffixCore } from "./args.core.js";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types.js";
 
-const SPEC_BY_WIRE_KEY: Readonly<Record<string, (typeof CLI_FLAG_SPECS)[number]>> = Object.fromEntries(
-  CLI_FLAG_SPECS.map((spec) => [spec.wireKey, spec]),
-);
+const specForWireKey = (verb: CapcliVerb, wireKey: string): (typeof CLI_FLAG_SPECS)[number] | undefined =>
+  CLI_FLAG_SPECS.find((spec) => spec.wireKey === wireKey && specAppliesToVerb(spec, verb)) ??
+  CLI_FLAG_SPECS.find((spec) => spec.wireKey === wireKey);
 const RESOLUTIONS: readonly ("ok" | "fail")[] = Object.freeze(["ok", "fail"]);
 
 const posStrOpt = (val: JcsValue | undefined): string | undefined => {
@@ -28,22 +30,14 @@ const posStrOpt = (val: JcsValue | undefined): string | undefined => {
   return canonicalizeJcs(val);
 };
 
-function createOptionReader(input: TransportInvocationInput) {
+function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput) {
   const a = input.args;
   const h = input.headers ?? {};
   const read = (wireKey: string): JcsValue | undefined => {
-    const spec = Object.hasOwn(SPEC_BY_WIRE_KEY, wireKey) ? SPEC_BY_WIRE_KEY[wireKey] : undefined;
+    const spec = specForWireKey(verb, wireKey);
     if (spec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown wire key ${wireKey}`);
     const raw = a[wireKey] ?? (spec.headerKey !== undefined ? h[spec.headerKey] : undefined);
-    if (spec.enumValues !== undefined && typeof raw === "string" && raw.length > 0 && !spec.enumValues.includes(raw))
-      throw createCapcliError(
-        "E_CONTRACT_VIOLATION",
-        `invalid ${spec.cliFlag} value ${JSON.stringify(raw)}; valid values: ${spec.enumValues.join("|")}`,
-        "caller",
-      );
-    if (typeof raw === "string" && raw.length === 0 && spec.kind !== "boolean")
-      throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${spec.cliFlag} requires a non-empty value`, "caller");
-    return coerceCliFlagValue(spec, raw);
+    return raw === undefined ? undefined : validateCliFlagValue(spec, raw, verb);
   };
   return {
     str: (k: string): string | undefined => {
@@ -85,8 +79,8 @@ function parseScaffoldKind(r: ReturnType<typeof createOptionReader>): ScaffoldTa
   return undefined;
 }
 
-function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOptions {
-  const r = createOptionReader(input);
+function buildOptionsFromInput(verb: CapcliVerb, input: TransportInvocationInput): VerbCommandOptions {
+  const r = createOptionReader(verb, input);
   return {
     env: r.strIn("env", RUNTIME_ENVS),
     permit: r.str("permit"),
@@ -159,21 +153,16 @@ export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: Tra
     const v = posStrOpt(input.args[key]);
     if (v !== undefined) positional.push(v);
   }
-  return { verb, positional, options: buildOptionsFromInput(input) };
+  return { verb, positional, options: buildOptionsFromInput(verb, input) };
 }
-
-const UNIVERSAL_OPT_FLAGS: readonly (readonly [keyof VerbCommandOptions, string])[] = [
-  ["scopeKey", "--scope-key"],
-  ["intent", "--intent"],
-  ["corrId", "--corr"],
-  ["dryRun", "--dry-run"],
-  ["confirm", "--confirm"],
-];
 
 function assertKnownArgKeys(verb: CapcliVerb, input: TransportInvocationInput): void {
   const spec = resolveCommandSpec(verb);
+  const positionalKeys = (spec?.positionalKeys ?? []).filter(
+    (key) => key !== "arg" || verb === "permit" || verb === "data" || verb === "init",
+  );
   const allowedKeys = new Set([
-    ...(spec?.positionalKeys ?? []),
+    ...positionalKeys,
     ...CLI_FLAG_SPECS.filter((f) => f.cliOnly !== true && (f.verbs === "universal" || f.verbs.includes(verb))).map((f) => f.wireKey),
   ]);
   for (const key of Object.keys(input.args)) {
@@ -186,16 +175,35 @@ function assertKnownArgKeys(verb: CapcliVerb, input: TransportInvocationInput): 
   }
 }
 
+function effectiveWire(verb: CapcliVerb, input: TransportInvocationInput): Record<string, JcsValue> {
+  const positionalKeys = new Set(resolveCommandSpec(verb)?.positionalKeys ?? []);
+  const wire: Record<string, JcsValue> = {};
+  for (const spec of CLI_FLAG_SPECS) {
+    if (spec.headerKey === undefined) continue;
+    const raw = input.headers?.[spec.headerKey];
+    if (raw !== undefined && input.args[spec.wireKey] === undefined) wire[spec.wireKey] = validateCliFlagValue(spec, raw, verb);
+  }
+  for (const [key, raw] of Object.entries(input.args)) {
+    if (raw === undefined || raw === null) continue;
+    const spec = positionalKeys.has(key) ? undefined : specForWireKey(verb, key);
+    wire[key] = spec === undefined ? raw : validateCliFlagValue(spec, raw, verb);
+  }
+  return wire;
+}
+
+function transportPositional(verb: CapcliVerb, input: TransportInvocationInput): readonly string[] {
+  const positional: string[] = [];
+  for (const key of resolveCommandSpec(verb)?.positionalKeys ?? []) {
+    const value = posStrOpt(input.args[key]);
+    if (value === undefined) break;
+    positional.push(value);
+  }
+  return positional;
+}
+
 export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportInvocationInput, parsed: ParsedCommand): void {
   assertKnownArgKeys(verb, input);
-  const opts = parsed.options;
-  if (opts.dryRun && opts.confirm) throw createCapcliError("E_CONTRACT_VIOLATION", "cannot supply both --dry-run and --confirm", "caller");
-  for (const [key, flag] of UNIVERSAL_OPT_FLAGS) {
-    const present = opts[key] !== undefined && opts[key] !== false;
-    if (present && !universalFlagAllowedCore(flag, verb))
-      throw createCapcliError("E_CONTRACT_VIOLATION", `flag ${flag} is invalid for ${verb}`, "caller");
-  }
-  const approveFlow = opts.approveId !== undefined || opts.rejectId !== undefined;
-  if (verb === "apply" && approveFlow && (opts.stageOnly || opts.dryRun))
-    throw createCapcliError("E_CONTRACT_VIOLATION", "--approve/--reject cannot combine with --stage/--dry-run", "caller");
+  validateVerbArgs(verb, transportPositional(verb, input), effectiveWire(verb, input), {
+    allowMissingRequired: parsed.options.help === true,
+  });
 }

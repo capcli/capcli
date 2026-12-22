@@ -4,11 +4,12 @@ import { basename, extname, join, resolve } from "node:path";
 import ts from "typescript";
 import { loadBaseTsConfig } from "./shared.js";
 
-const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "engine", "governance", "surface", "client", "cli"];
+const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "client", "engine", "governance", "surface", "cli"];
 
 const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
   sdk: ["worker.wire.ts"],
   cli: ["bin.wire.ts"],
+  client: ["bin.wire.ts"],
 };
 
 function copyDir(srcDir: string, destDir: string): void {
@@ -154,7 +155,8 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
     return false;
   }
 
-  if (pkgName === "cli" || pkgName === "client") chmodSync(join(distDir, pkgName === "cli" ? "bin.wire.js" : "index.js"), 0o755);
+  if (pkgName === "cli" || pkgName === "client")
+    chmodSync(join(distDir, pkgName === "cli" || pkgName === "client" ? "bin.wire.js" : "index.js"), 0o755);
   if (pkgName === "surface") emitSurfaceAssets(rootDir);
   if (pkgName === "governance") emitGovernanceAssets(rootDir);
   return true;
