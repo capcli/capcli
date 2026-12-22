@@ -148,7 +148,8 @@ export function markIoOutboxResult(store: EngineStoreHandle, outboxId: string, r
         raw.scope_key,
         raw.reply_to,
         raw.signal_id,
-        result.reply_payload ?? { ok: result.status === "done" },
+        result.reply_payload ??
+          (result.status === "done" ? { ok: true, data: null } : { ok: false, error_code: result.error_code ?? "E_IO_UPSTREAM" }),
         "ioreply",
         nowMs,
       );

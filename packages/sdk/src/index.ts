@@ -18,7 +18,6 @@ export type {
   InferMessagePayload,
   InferMessageViews,
   InitialCellPhase,
-  MessagePayloadBound,
   MessageUpcastBuilder,
   MessageUpcastStep,
   PartitionKeyIn,
@@ -30,6 +29,7 @@ export type {
   ResolveAugmentedMap,
   SchemaNodeCarrier,
   SetPhase,
+  TypedCellRight,
   ViewParamsOf,
   ViewRowOf,
 } from "./builder.phase.types.js";

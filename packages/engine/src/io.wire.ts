@@ -93,12 +93,9 @@ export function classifyIoResponse(
 }
 
 export function reconcileAmbiguousIo(store: EngineStoreHandle, input: ReconcileIoInput, nowMs: number = nowMsAdapter()): boolean {
-  const normalizedReply = normalizeIoReplyCore(
-    input.resolution === "ok",
-    assertStrictJcs(input.payload ?? null),
-    undefined,
-    undefined,
-    input.ioId,
-  );
+  const normalizedReply =
+    input.resolution === "ok"
+      ? normalizeIoReplyCore(true, assertStrictJcs(input.payload ?? null), undefined, undefined, input.ioId)
+      : normalizeIoReplyCore(false, undefined, input.errorCode ?? "E_IO_UPSTREAM", undefined, input.ioId);
   return reconcileAmbiguousIoRow(store, input, normalizedReply, nowMs);
 }

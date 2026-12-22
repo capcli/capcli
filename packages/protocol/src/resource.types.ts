@@ -72,7 +72,7 @@ export interface ResourceSpec {
 export type IoReply<TData = JcsValue> =
   | {
       readonly ok: true;
-      readonly data?: TData | undefined;
+      readonly data: TData;
       readonly error_code?: undefined;
       readonly http_status?: number | undefined;
       readonly io_id?: string | undefined;
@@ -80,7 +80,7 @@ export type IoReply<TData = JcsValue> =
   | {
       readonly ok: false;
       readonly data?: undefined;
-      readonly error_code?: string | undefined;
+      readonly error_code: string;
       readonly http_status?: number | undefined;
       readonly io_id?: string | undefined;
     };

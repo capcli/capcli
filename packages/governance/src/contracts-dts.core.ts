@@ -23,6 +23,14 @@ export const jcsStr = (value: JcsValue | object): string => canonicalizeJcs(valu
 export const sortRecord = <T>(rec: Readonly<Record<string, T>>): Readonly<Record<string, T>> =>
   Object.fromEntries(Object.entries(rec).sort(([a], [b]) => cmpLex(a, b)));
 
+const unwrapOptional = (node: SchemaNode): SchemaNode => (node.kind === "optional" ? unwrapOptional(node.inner) : node);
+
+const viewColTs = (col: RegistryViewColumn): string => {
+  const base =
+    col.values !== undefined && col.values.length > 0 ? col.values.map((v) => JSON.stringify(v)).join(" | ") : VIEW_COL_TS[col.type];
+  return col.nullable ? `(${base}) | null` : base;
+};
+
 const SCHEMA_TS_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, reg: RegistryJson) => string>> = {
   primitive: (n) => (n.kind === "primitive" ? PRIM_TS[n.primitive] : "never"),
   enum: (n) => (n.kind === "enum" && n.values.length > 0 ? n.values.map((v) => JSON.stringify(v)).join(" | ") : "never"),
@@ -92,7 +100,7 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
       const row =
         view.columns.length === 0
           ? "Record<string, never>"
-          : `{ ${view.columns.map((c) => `readonly ${JSON.stringify(c.name)}: ${VIEW_COL_TS[c.type]}`).join("; ")} }`;
+          : `{ ${view.columns.map((c) => `readonly ${JSON.stringify(c.name)}: ${viewColTs(c)}`).join("; ")} }`;
       const declared = view.params ?? view.optional_params.map((name) => ({ name, type: "json" as const, optional: true }));
       const params =
         declared.length === 0

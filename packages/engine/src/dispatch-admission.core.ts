@@ -14,11 +14,11 @@ import {
   createCapcliError,
   decodePreconditionCore,
   deriveTurnUuidCore,
-  extractPartitionKeyFromPayload,
   isJcsObject,
   parseJcs,
   parseSignalTarget,
   parseTargetPrefix,
+  resolveCellPartitionKey,
 } from "@capcli/protocol";
 import type { AdmissionContext, RawAdmissionRows } from "./driver.types";
 import type { EngineRegistry, FaultInfo } from "./engine-registry.types";
@@ -115,10 +115,8 @@ export const computeWorkerBatchSizeCore = (maxWorkers: number): number => Math.m
 
 const resolvePartitionKey = (parsed: ParsedSignalTarget, concurrency: CellConcurrency | undefined, payload: JcsValue): string => {
   if (parsed.kind !== "cell") return "";
-  if (parsed.partitionKey !== undefined) return parsed.partitionKey;
-  if (concurrency?.mode === "singleton") return "_singleton";
-  if (concurrency !== undefined && isJcsObject(payload)) return extractPartitionKeyFromPayload(concurrency, payload) ?? "";
-  return "";
+  if (concurrency === undefined) return parsed.partitionKey ?? "";
+  return concurrency.mode === "stateless" ? "" : resolveCellPartitionKey(concurrency, payload, parsed.partitionKey);
 };
 
 const collectCellFenceCols = (reg: EngineRegistry | null, parsed: ParsedSignalTarget): readonly string[] => {

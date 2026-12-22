@@ -8,7 +8,6 @@ const SYNC_SCHEMA_VER = 1;
 
 type SqlRecord = { readonly [columnName: string]: SqlScalar };
 
-const asSqlRecord = (row: SqlRecord): SqlRecord => row;
 const reqSqlStr = (rec: SqlRecord, key: string): string => {
   const v = rec[key];
   if (typeof v !== "string") throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sqlite text column ${key}`, "engine");
@@ -85,16 +84,13 @@ function readBaselineCandidates(
       "SELECT scope, state_digest, cas, read_epoch, bundle_sha FROM baselines WHERE scope >= ? AND scope < ? AND state_digest >= ? AND state_digest < ?",
     )
     .all(scopeOrPrefix, prefixUpper(scopeOrPrefix), stateOrPrefix, prefixUpper(stateOrPrefix))
-    .map((row) => {
-      const r = asSqlRecord(row);
-      return {
-        scope: reqSqlStr(r, "scope"),
-        stateDigest: reqSqlStr(r, "state_digest"),
-        cas: reqSqlStr(r, "cas"),
-        readEpoch: reqSqlNum(r, "read_epoch"),
-        bundleSha: reqSqlStr(r, "bundle_sha"),
-      };
-    });
+    .map((r) => ({
+      scope: reqSqlStr(r, "scope"),
+      stateDigest: reqSqlStr(r, "state_digest"),
+      cas: reqSqlStr(r, "cas"),
+      readEpoch: reqSqlNum(r, "read_epoch"),
+      bundleSha: reqSqlStr(r, "bundle_sha"),
+    }));
 }
 
 function readBaselineEntities(db: Database, scope: string, stateDigest: string): string | null {
@@ -102,7 +98,7 @@ function readBaselineEntities(db: Database, scope: string, stateDigest: string):
     .query<SqlRecord, string[]>("SELECT entities_json FROM baselines WHERE scope = ? AND state_digest = ?")
     .get(scope, stateDigest);
   if (row === null || row === undefined) return null;
-  return reqSqlStr(asSqlRecord(row), "entities_json");
+  return reqSqlStr(row, "entities_json");
 }
 
 function readScopeMetaCandidates(db: Database, scopeOrPrefix: string): ReturnType<RawSyncDbHandle["findScopeMetaCandidates"]> {
@@ -110,10 +106,7 @@ function readScopeMetaCandidates(db: Database, scopeOrPrefix: string): ReturnTyp
   return db
     .query<SqlRecord, string[]>("SELECT scope, meta_json FROM scope_meta WHERE scope >= ? AND scope < ?")
     .all(scopeOrPrefix, prefixUpper(scopeOrPrefix))
-    .map((row) => {
-      const r = asSqlRecord(row);
-      return { scope: reqSqlStr(r, "scope"), metaJson: reqSqlStr(r, "meta_json") };
-    });
+    .map((r) => ({ scope: reqSqlStr(r, "scope"), metaJson: reqSqlStr(r, "meta_json") }));
 }
 
 function writeStateAtomic(
@@ -156,7 +149,7 @@ function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): Databa
   try {
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
     const verRow = db.query<SqlRecord, string[]>("PRAGMA user_version").get();
-    const ver = verRow !== null && verRow !== undefined ? reqSqlNum(asSqlRecord(verRow), "user_version") : 0;
+    const ver = verRow !== null && verRow !== undefined ? reqSqlNum(verRow, "user_version") : 0;
     if (ver !== 0 && ver !== SYNC_SCHEMA_VER) {
       if (!allowRebuild) throw createCapcliError("E_SCHEMA_DRIFT", `sync cache schema version ${ver} != ${SYNC_SCHEMA_VER}`, "engine");
       db.close();

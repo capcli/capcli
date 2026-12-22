@@ -9,13 +9,8 @@ import {
 } from "@capcli/engine";
 import { type AuthenticatedPermit, type EngineStoreHandle, type JcsObject, type RegistryJson, createCapcliError } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
-import {
-  projectInspectCorr,
-  projectInspectTurn,
-  projectSessionSummary,
-  resolveInspectTargetCore,
-  resolveStaticInspectTargetCore,
-} from "./inspect-projection.core";
+import { projectInspectCorr, projectInspectTurn, projectSessionSummary } from "./inspect-projection.core";
+import { resolveInspectTargetCore, resolveStaticInspectTargetCore } from "./inspect-target.core";
 import { dispatchCellInspect, inspectMetaTarget, inspectPermitTarget } from "./inspect-targets.wire";
 import { toJcsObjectCore } from "./jcs-payload.core";
 import { assertInspectFlagApplicabilityCore } from "./surface-policy.core";

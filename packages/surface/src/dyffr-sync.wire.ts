@@ -4,6 +4,7 @@ import {
   type CapcliTransportVerb,
   FROZEN_LIMITS,
   type JcsObject,
+  RESERVED_VIEW_PARAMS,
   type RegistryJson,
   type RegistryViewEntry,
   TOKEN_CAGE,
@@ -105,14 +106,22 @@ const RESERVED_PARAM_REMEDIES: Readonly<Record<string, string>> = {
   cut_key: "view param cut_key is reserved",
 };
 
+function assertUnreservedViewParams(explicitParams: JsonObject): void {
+  for (const key of Object.keys(RESERVED_PARAM_REMEDIES)) {
+    if (Object.hasOwn(explicitParams, key)) throw createCapcliError("E_CONTRACT_VIOLATION", RESERVED_PARAM_REMEDIES[key] ?? key, "caller");
+  }
+  for (const key of RESERVED_VIEW_PARAMS) {
+    if (key !== "limit" && Object.hasOwn(explicitParams, key))
+      throw createCapcliError("E_CONTRACT_VIOLATION", `view param ${key} is reserved`, "caller");
+  }
+}
+
 function resolveQueryParams(
   explicitParams: JsonObject,
   verb: Extract<CapcliTransportVerb, "query" | "inspect">,
   limitArg: number | undefined,
 ): { readonly params: JsonObject; readonly limit: number | undefined } {
-  for (const key of Object.keys(RESERVED_PARAM_REMEDIES)) {
-    if (Object.hasOwn(explicitParams, key)) throw createCapcliError("E_CONTRACT_VIOLATION", RESERVED_PARAM_REMEDIES[key] ?? key, "caller");
-  }
+  assertUnreservedViewParams(explicitParams);
   const rawLimit = explicitParams["limit"];
   if (rawLimit === undefined) return { params: explicitParams, limit: limitArg };
   if (verb !== "query") throw createCapcliError("E_CONTRACT_VIOLATION", "params.limit is only valid for query; use --limit", "caller");

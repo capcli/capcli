@@ -1,8 +1,9 @@
-import type { CellConcurrency } from "./cell.types.js";
+import type { CellConcurrency, CellMessageManifest, TransitionPair } from "./cell.types.js";
 import { createCapcliErrorCore } from "./errors.core.js";
 import { canonicalizeJcsCore } from "./jcs.core.js";
+import { AWAITING_APPROVAL_STATUS } from "./limits.types.js";
 import { ENTITY_ID_RE, TOPIC_RE } from "./patterns.types.js";
-import { assertEntityIdCore, isPartitionKeyCore, isPlainObjectCore } from "./primitives.core.js";
+import { assertEntityIdCore, hasOwnCore, isPartitionKeyCore, isPlainObjectCore } from "./primitives.core.js";
 import type { JcsObject, JcsValue, ParsedSignalTarget, TurnViewData } from "./wire.types.js";
 
 export function parseCellRefCore(cellRef: string): { readonly cellId: string; readonly partitionKey?: string | undefined } {
@@ -61,9 +62,16 @@ export function extractPartitionKeyFromPayloadCore(concurrency: CellConcurrency,
 export function resolveCellPartitionKeyCore(concurrency: CellConcurrency, payload: JcsValue, explicitKey?: string): string {
   if (concurrency.mode === "stateless") return "_stateless";
   if (concurrency.mode === "singleton") return "_singleton";
+  const rawPayloadKey =
+    isPlainObjectCore(payload) && hasOwnCore(payload, concurrency.partition_by) ? payload[concurrency.partition_by] : undefined;
   if (explicitKey !== undefined) {
     if (!isPartitionKeyCore(explicitKey))
       throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `invalid partition key ${JSON.stringify(explicitKey)}`);
+    if ((typeof rawPayloadKey === "string" || typeof rawPayloadKey === "number") && String(rawPayloadKey) !== explicitKey)
+      throw createCapcliErrorCore(
+        "E_CONTRACT_VIOLATION",
+        `partition_key_mismatch: target key ${JSON.stringify(explicitKey)} != payload.${concurrency.partition_by}`,
+      );
     return explicitKey;
   }
   const key = isPlainObjectCore(payload) ? extractPartitionKeyFromPayloadCore(concurrency, payload) : undefined;
@@ -72,9 +80,20 @@ export function resolveCellPartitionKeyCore(concurrency: CellConcurrency, payloa
   return key;
 }
 
+export function rankApprovalGateMessageCore(name: string, spec: CellMessageManifest, transitions: readonly TransitionPair[]): number {
+  const hasGateId = spec.schema.kind === "object" && hasOwnCore(spec.schema.properties, "gate_id");
+  const fromGate = transitions.some(([from]) => from === AWAITING_APPROVAL_STATUS);
+  if (name === "approve") return 4;
+  if (hasGateId && fromGate) return 3;
+  if (hasGateId) return 2;
+  if (fromGate) return 1;
+  return spec.require_right?.startsWith("approve:") ? 0 : -1;
+}
+
 export function toPrefetchedViewsMapCore(
   prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,
   sha256Hex: (text: string) => string,
+  viewIds?: Readonly<Record<string, string>>,
 ): Readonly<Record<string, TurnViewData>> {
   if (prefetched === undefined) return Object.freeze({});
   return Object.freeze(
@@ -84,7 +103,7 @@ export function toPrefetchedViewsMapCore(
         Object.freeze({
           items: data.items,
           result_sha256: sha256Hex(canonicalizeJcsCore({ items: data.items, pagination: { has_more: false, next_cursor: null } })),
-          view_id: slot,
+          view_id: viewIds?.[slot] ?? slot,
           params: Object.freeze({}),
         }),
       ]),

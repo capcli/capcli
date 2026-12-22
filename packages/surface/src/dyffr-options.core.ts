@@ -5,7 +5,6 @@ import {
   type JcsValue,
   PRINCIPALS,
   RUNTIME_ENVS,
-  type RuntimeEnv,
   type ScaffoldTargetKind,
   TAINT_VALUES,
   canonicalizeJcs,
@@ -89,7 +88,7 @@ function parseScaffoldKind(r: ReturnType<typeof createOptionReader>): ScaffoldTa
 function buildOptionsFromInput(input: TransportInvocationInput): VerbCommandOptions {
   const r = createOptionReader(input);
   return {
-    env: r.strIn("env", RUNTIME_ENVS) satisfies RuntimeEnv | undefined,
+    env: r.strIn("env", RUNTIME_ENVS),
     permit: r.str("permit"),
     scopeKey: r.str("scope_key"),
     intent: r.str("intent"),

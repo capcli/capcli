@@ -44,11 +44,12 @@ const parseOrderItem = (c: Cursor): ParseStep<OrderItem> => {
 const FORBIDDEN_JOINS: readonly string[] = Object.freeze(["left", "right", "full", "cross", "natural"]);
 const SET_OPS: readonly string[] = Object.freeze(["union", "intersect", "except"]);
 
-type ProveSubquery = (pos: number) => ParseStep<ProvenSelect>;
+export type CteMap = Readonly<Record<string, ProvenSelect>>;
+type ProveSubquery = (pos: number, ctes: CteMap) => ParseStep<ProvenSelect>;
 
-const parseSource = (viewId: string, c: Cursor, proveSubquery: ProveSubquery): ParseStep<TableSrc> => {
+const parseSource = (viewId: string, c: Cursor, ctes: CteMap, proveSubquery: ProveSubquery): ParseStep<TableSrc> => {
   if (isTok(c, "punct", "(")) {
-    const sub = proveSubquery(adv(c).pos);
+    const sub = proveSubquery(adv(c).pos, ctes);
     const alias = parseAlias(expectPunct({ ...c, pos: sub.pos }, ")"));
     return {
       value: {
@@ -62,6 +63,19 @@ const parseSource = (viewId: string, c: Cursor, proveSubquery: ProveSubquery): P
   }
   const tbl = eat(c);
   if (tbl.value.kind !== "ident") sqlFail(viewId, "expected table name");
+  const cte = ctes[tbl.value.norm];
+  if (cte !== undefined) {
+    const alias = parseAlias({ ...c, pos: tbl.pos });
+    return {
+      value: {
+        alias: alias.value,
+        table: tbl.value.norm,
+        cols: Object.fromEntries(cte.cols.map((col) => [col.name, col.type])),
+        subProven: true,
+      },
+      pos: alias.pos,
+    };
+  }
   const cols = SQL_TABLES[tbl.value.norm];
   if (cols === undefined) sqlFail(viewId, `forbidden or unknown table ${tbl.value.raw}`);
   const alias = parseAlias({ ...c, pos: tbl.pos });
@@ -72,13 +86,14 @@ const parseJoins = (
   viewId: string,
   first: TableSrc,
   start: Cursor,
+  ctes: CteMap,
   proveSubquery: ProveSubquery,
 ): { readonly sources: readonly TableSrc[]; readonly onExprs: readonly Expr[]; readonly cur: Cursor } => {
   const sources: TableSrc[] = [first];
   const onExprs: Expr[] = [];
   let cur = start;
   while (isKw(cur, "inner") || isKw(cur, "join")) {
-    const nextSrc = parseSource(viewId, expectKw({ ...cur, pos: optKw(cur, "inner").pos }, "join"), proveSubquery);
+    const nextSrc = parseSource(viewId, expectKw({ ...cur, pos: optKw(cur, "inner").pos }, "join"), ctes, proveSubquery);
     sources.push(nextSrc.value);
     const on = parseOr(expectKw({ ...cur, pos: nextSrc.pos }, "on"));
     onExprs.push(on.value);
@@ -111,13 +126,45 @@ const parseLimit = (cur: Cursor): { readonly value: Expr | null; readonly pos: n
   return { value: step?.value ?? null, pos: step?.pos ?? cur.pos };
 };
 
-export function parseSelectAst(viewId: string, toks: readonly Tok[], startPos: number, proveSubquery: ProveSubquery): ParseStep<SelectAst> {
-  let cur = expectKw({ viewId, toks, pos: startPos }, "select");
+const parseWithCtes = (
+  viewId: string,
+  toks: readonly Tok[],
+  startPos: number,
+  initialCtes: CteMap,
+  proveSubquery: ProveSubquery,
+): { readonly ctes: CteMap; readonly pos: number } => {
+  let cur: Cursor = { viewId, toks, pos: startPos };
+  if (!isKw(cur, "with")) return { ctes: initialCtes, pos: cur.pos };
+  cur = adv(cur);
+  const ctes: Record<string, ProvenSelect> = { ...initialCtes };
+  for (;;) {
+    const nameTok = eat(cur);
+    if (nameTok.value.kind !== "ident") sqlFail(viewId, "expected CTE name");
+    if (Object.hasOwn(ctes, nameTok.value.norm)) sqlFail(viewId, `duplicate CTE ${nameTok.value.raw}`);
+    const afterAs = expectPunct(expectKw({ ...cur, pos: nameTok.pos }, "as"), "(");
+    const sub = proveSubquery(afterAs.pos, ctes);
+    ctes[nameTok.value.norm] = sub.value;
+    cur = expectPunct({ ...cur, pos: sub.pos }, ")");
+    if (!isTok(cur, "punct", ",")) break;
+    cur = adv(cur);
+  }
+  return { ctes, pos: cur.pos };
+};
+
+export function parseSelectAst(
+  viewId: string,
+  toks: readonly Tok[],
+  startPos: number,
+  proveSubquery: ProveSubquery,
+  initialCtes: CteMap = {},
+): ParseStep<SelectAst> & { readonly ctes: CteMap } {
+  const withClause = parseWithCtes(viewId, toks, startPos, initialCtes, proveSubquery);
+  let cur = expectKw({ viewId, toks, pos: withClause.pos }, "select");
   const distinct = optKw(cur, "distinct");
   const projs = parseList({ ...cur, pos: distinct.pos }, parseProjection);
   cur = expectKw({ ...cur, pos: projs.pos }, "from");
-  const src0 = parseSource(viewId, cur, proveSubquery);
-  const joined = parseJoins(viewId, src0.value, { ...cur, pos: src0.pos }, proveSubquery);
+  const src0 = parseSource(viewId, cur, withClause.ctes, proveSubquery);
+  const joined = parseJoins(viewId, src0.value, { ...cur, pos: src0.pos }, withClause.ctes, proveSubquery);
   cur = joined.cur;
   const where = parseOptionalExpr(cur, "where");
   cur = { ...cur, pos: where.pos };
@@ -143,5 +190,6 @@ export function parseSelectAst(viewId: string, toks: readonly Tok[], startPos: n
       limit: limit.value,
     },
     pos: cur.pos,
+    ctes: withClause.ctes,
   };
 }

@@ -172,14 +172,14 @@ export const buildHandle =
         Object.freeze([
           ctx.io(resourceId, op, request, opts.replyTo),
           ...(opts.timeoutSlot !== undefined
-            ? ctx.awaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload ?? null)
+            ? ctx.awaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload)
             : []),
         ]),
       awaitSend: (target: string, payload: JcsValue | object, opts: CellAwaitSendOptions<`${string}.${string}`>) =>
         Object.freeze([
           makeSend(target, payload, opts),
           ...(opts.timeoutSlot !== undefined
-            ? ctx.awaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload ?? null)
+            ? ctx.awaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload)
             : []),
         ]),
     });
@@ -189,6 +189,7 @@ export const buildHandle =
           slot,
           Object.freeze({
             items: Object.freeze(data.items),
+            one: () => data.items[0],
             fence: (): ViewFenceSpec =>
               Object.freeze({
                 view_id: data.view_id,

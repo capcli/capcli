@@ -107,7 +107,13 @@ export const classifyViewChangeCore = (
   const pMap = new Map(prevCols.map((c) => [c.name, c]));
   return nextCols.some((col) => {
     const p = pMap.get(col.name);
-    return p !== undefined && (p.type !== col.type || p.field_class !== col.field_class);
+    return (
+      p !== undefined &&
+      (p.type !== col.type ||
+        p.field_class !== col.field_class ||
+        Boolean(p.nullable) !== Boolean(col.nullable) ||
+        JSON.stringify(p.values ?? null) !== JSON.stringify(col.values ?? null))
+    );
   })
     ? "tightening"
     : "same";

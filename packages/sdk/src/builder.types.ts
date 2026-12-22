@@ -2,7 +2,6 @@ import type {
   BuiltCellModule,
   CellFixtureTurn,
   CellMode,
-  CellRight,
   CellViewSlot,
   InferSchema,
   Int,
@@ -34,6 +33,7 @@ import type {
   SetPhase,
   StateConfigBuilder,
   TopicKey,
+  TypedCellRight,
   ViewRowOf,
 } from "./builder.phase.types.js";
 
@@ -99,7 +99,7 @@ export interface CellBuilder<
   readonly supersedes: (cellId: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly retired: () => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly limits: (limits: CellLimitsInput) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
-  readonly rights: (rights: readonly CellRight[]) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
+  readonly rights: (rights: readonly TypedCellRight[]) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly partitioned: TPhase["modeSet"] extends false
     ? <const TKey extends string>(
         partitionBy: TKey,

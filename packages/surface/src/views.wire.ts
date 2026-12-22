@@ -10,7 +10,14 @@ import {
   readRuntimeMeta,
 } from "@capcli/engine";
 import { listPendingApplies } from "@capcli/governance";
-import { type EngineStoreHandle, type JcsObject, type RegistryViewEntry, type ViewEnvelope, createCapcliError } from "@capcli/protocol";
+import {
+  type EngineStoreHandle,
+  type JcsObject,
+  RESERVED_VIEW_PARAMS,
+  type RegistryViewEntry,
+  type ViewEnvelope,
+  createCapcliError,
+} from "@capcli/protocol";
 import { assertSafeId } from "@dyffr/contracts";
 import { parseAfterCursorCore } from "./args.core";
 import { resolveRequestPermit } from "./auth.wire";
@@ -180,8 +187,6 @@ function assertStatusCombos(opts: VerbCommandOptions): void {
   }
 }
 
-const RESERVED_SQL_PARAMS: readonly string[] = ["scope_key", "cursor", "limit"];
-
 function viewParamSets(
   entry: RegistryViewEntry,
   sql: string,
@@ -215,7 +220,7 @@ function sqlParamNames(sql: string): readonly string[] {
   const names = new Set<string>();
   for (const match of sql.matchAll(/:([a-z_][a-z0-9_]*)/g)) {
     const name = match[1];
-    if (name !== undefined && !RESERVED_SQL_PARAMS.includes(name)) names.add(name);
+    if (name !== undefined && !RESERVED_VIEW_PARAMS.includes(name)) names.add(name);
   }
   return [...names];
 }

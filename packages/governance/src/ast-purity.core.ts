@@ -103,10 +103,29 @@ const elementNsCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly D
   return out;
 };
 
+const DYNAMIC_RIGHTS_METHODS: readonly string[] = Object.freeze(["map", "filter", "flatMap", "reduce"]);
+
+const rightsBuilderDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
+  if (!ctx.isCell || !ts.isPropertyAccessExpression(node.expression) || node.expression.name.text !== "rights") return [];
+  const arg0 = node.arguments[0];
+  if (arg0 === undefined || !ts.isArrayLiteralExpression(arg0)) return [astDiagAt(ctx.sf, node, ".rights() requires static array literal")];
+  const dynamic = arg0.elements.find(
+    (el) =>
+      ts.isSpreadElement(el) ||
+      (ts.isCallExpression(el) && ts.isPropertyAccessExpression(el.expression) && DYNAMIC_RIGHTS_METHODS.includes(el.expression.name.text)),
+  );
+  return dynamic !== undefined ? [astDiagAt(ctx.sf, dynamic, ".rights() entries must be static string literals")] : [];
+};
+
 const checkCallNode = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
   const aliased = aliasedCallDiags(ctx, node);
-  if (aliased.length > 0) return [...forbiddenCallDiags(ctx, node), ...aliased];
-  return [...forbiddenCallDiags(ctx, node), ...propNsCallDiags(ctx, node), ...elementNsCallDiags(ctx, node)];
+  if (aliased.length > 0) return [...forbiddenCallDiags(ctx, node), ...aliased, ...rightsBuilderDiags(ctx, node)];
+  return [
+    ...forbiddenCallDiags(ctx, node),
+    ...propNsCallDiags(ctx, node),
+    ...elementNsCallDiags(ctx, node),
+    ...rightsBuilderDiags(ctx, node),
+  ];
 };
 
 const checkProtoKey = (sf: ts.SourceFile, node: ts.ObjectLiteralExpression): readonly Diagnostic[] => {

@@ -138,6 +138,8 @@ export interface RegistryViewColumn {
   readonly name: string;
   readonly type: "string" | "int" | "number" | "boolean" | "json";
   readonly field_class: "key" | "identity" | "semantic" | "volatile" | "secret" | "noise";
+  readonly nullable?: boolean | undefined;
+  readonly values?: readonly (string | number | boolean)[] | undefined;
 }
 
 export interface RegistryViewParam {

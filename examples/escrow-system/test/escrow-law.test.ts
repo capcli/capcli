@@ -1,17 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import type { Effect, Int } from "@capcli/protocol";
 import { int } from "@capcli/sdk";
-import { type EscrowOrderState, type FraudEffectCtx, fraudFlaggedEffects } from "../cells/escrow_order/src/logic";
+import { type EscrowBaseCtx, type EscrowOrderState, type EscrowSelfMsg, fraudFlaggedEffects } from "../cells/escrow_order/src/logic";
 import { computePlatformSplits, isValidBuyerEmail, isValidMerchantSplits } from "../lib/escrow_math";
 
-const fraudCtx = (partitionKey: string): FraudEffectCtx => ({
+const fraudCtx = (partitionKey: string): EscrowBaseCtx => ({
   partitionKey,
+  corrId: "corr_law_test",
+  ts: 0,
   fail: (reason: string): Effect => ({ kind: "Fail", terminal_reason: reason }),
   cancelSelfCorr: (corrId?: string): Effect => ({ kind: "Cancel", match_kind: "corr_id", match_value: corrId ?? "" }),
   mutate: (next: EscrowOrderState): Effect => ({ kind: "Mutate", mode: "set", next_state: { status: next.status } }),
+  self: <TMsg extends EscrowSelfMsg>(msg: TMsg): `escrow_order.${TMsg}` => `escrow_order.${msg}`,
   send: (
-    target: "ledger.release" | "ledger.refund" | "topic.escrow_event",
-    payload: { order_id: string } | { account_id: string; kind: string },
+    target: "ledger.commit" | "ledger.release" | "ledger.refund" | "topic.escrow_event",
+    payload: { readonly order_id: string; readonly settled_cents?: Int } | { readonly account_id: string; readonly kind: string },
   ): Effect => ({
     kind: "Send",
     target,
@@ -29,7 +32,6 @@ const fraudCtx = (partitionKey: string): FraudEffectCtx => ({
     request: { ...request },
     reply_to: replyTo,
   }),
-  self: <TMsg extends "stripe_terminal_reply">(msg: TMsg): `escrow_order.${TMsg}` => `escrow_order.${msg}`,
 });
 
 const orderState = (status: EscrowOrderState["status"]): EscrowOrderState => ({
@@ -114,7 +116,7 @@ describe("merchant splits and rounding law", () => {
     ];
     for (const gross of [1, 2, 3, 99, 100, 101, 10_001, 25_000, 150_000, 999_999]) {
       for (const merchants of shapes) {
-        const splits = computePlatformSplits(gross, merchants);
+        const splits = computePlatformSplits(int(gross), merchants);
         const shareSum = splits.reduce((sum, s) => sum + s.share_cents, 0);
         const fee = gross - shareSum;
         expect(shareSum).toBe(Math.floor((gross * 9_500) / 10_000));
@@ -123,7 +125,7 @@ describe("merchant splits and rounding law", () => {
         for (const split of splits) expect(split.share_cents).toBeGreaterThanOrEqual(0);
       }
     }
-    expect(computePlatformSplits(101, [{ merchant_id: "m_1", bps: int(10_000) }])[0]?.share_cents).toBe(int(95));
-    expect(computePlatformSplits(1, [{ merchant_id: "m_1", bps: int(10_000) }])[0]?.share_cents).toBe(int(0));
+    expect(computePlatformSplits(int(101), [{ merchant_id: "m_1", bps: int(10_000) }])[0]?.share_cents).toBe(int(95));
+    expect(computePlatformSplits(int(1), [{ merchant_id: "m_1", bps: int(10_000) }])[0]?.share_cents).toBe(int(0));
   });
 });

@@ -1,14 +1,16 @@
-import { cell, s } from "@capcli/sdk";
+import { cell, int, s } from "@capcli/sdk";
+
+const riskPolicySchema = s.object({ high_value_cents: s.int(), freeze_captures: s.boolean() });
 
 export const { manifest, handle, fixtures } = cell("risk_policy")
   .doc("Per-scope singleton risk policy state with tombstone reset")
   .summary("Per-scope singleton risk thresholds")
   .singleton()
   .rights([])
-  .state(s.object({ high_value_cents: s.int(), freeze_captures: s.boolean() }))
+  .state(riskPolicySchema)
   .messages({
     configure: {
-      schema: s.object({ high_value_cents: s.int(), freeze_captures: s.boolean() }),
+      schema: riskPolicySchema,
       requireClean: true,
       requireRight: "approve:escrow.policy",
     },
@@ -20,9 +22,17 @@ export const { manifest, handle, fixtures } = cell("risk_policy")
   })
   .fixtures((f) => [
     f.turn({
-      name: "singleton_configure_and_delete",
+      name: "singleton_configure",
       golden: false,
-      state: { high_value_cents: 50_000, freeze_captures: true },
+      state: null,
+      message: "configure",
+      payload: { high_value_cents: int(50_000), freeze_captures: true },
+      expectEffects: [{ kind: "Mutate" }],
+    }),
+    f.turn({
+      name: "singleton_reset_deletes",
+      golden: false,
+      state: { high_value_cents: int(50_000), freeze_captures: true },
       message: "reset",
       payload: {},
       expectEffects: [{ kind: "Mutate" }],

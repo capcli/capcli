@@ -87,6 +87,30 @@ const registryWithSubscriber = (): string =>
     resources: {},
   });
 
+const registryWithSingletonCells = (cellIds: readonly string[]): string =>
+  canonicalizeJcs({
+    bundle_sha256: sha64,
+    limits: DEFAULT_SYSTEM_LIMITS,
+    blobs: DEFAULT_SYSTEM_BLOBS,
+    cells: Object.fromEntries(
+      cellIds.map((cellId) => [
+        cellId,
+        {
+          schema_ver: 1,
+          concurrency: { mode: "singleton" },
+          required_rights: [],
+          state_schema: null,
+          transitions: {},
+          messages: {},
+          subscribes: {},
+          prefetch: {},
+        },
+      ]),
+    ),
+    views: {},
+    resources: {},
+  });
+
 const journalInsert = (overrides: Partial<JournalInsert> & { readonly turn_id: string; readonly corr_id: string }): JournalInsert => ({
   signal_id: "sig_1",
   target: "order.create",
@@ -266,6 +290,12 @@ describe("claim filters unhealthy cells", () => {
         );
         insertSignalInTxn(db, syntheticSignal({ id: `sig_${type}`, target: `${type}.go` }));
       }
+      const reg = registryWithSingletonCells(["c_ok", "c_quar", "c_pause", "c_ret"]);
+      db.run(
+        "INSERT INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, '', X'', 1000)",
+        [sha64, reg],
+      );
+      db.run("UPDATE runtime_meta SET active_bundle_sha = ? WHERE id = 1", [sha64]);
     });
     const claimed = claimNextSignals(store, 2_000, 10, 1_500);
     const ids = claimed.map((s) => s.id).sort();

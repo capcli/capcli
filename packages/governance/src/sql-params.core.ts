@@ -1,9 +1,17 @@
-import type { RegistryViewParam, SchemaNode } from "@capcli/protocol";
-import { cmpLex } from "@capcli/protocol";
+import { RESERVED_VIEW_PARAMS, type RegistryViewParam, type SchemaNode, cmpLex } from "@capcli/protocol";
 import type { ColType, Expr, Proj, SelectAst } from "./sql-ast.types";
 import { sqlFail } from "./sql-lex.core";
-import { colTypeOfSchema, schemaNodeAt, unwrap } from "./sql-proof-expr.core";
-import { RESERVED_PARAMS } from "./sql-tables.core";
+import { colTypeOfSchema, isOptNullParam, schemaLookupAt, unwrap } from "./sql-proof-expr.core";
+
+export const optionalParamsOf = (whereConj: readonly Expr[]): readonly string[] =>
+  [
+    ...new Set(
+      whereConj.flatMap((c) => {
+        const p = isOptNullParam(c);
+        return p !== null && !RESERVED_VIEW_PARAMS.includes(p) ? [p] : [];
+      }),
+    ),
+  ].sort(cmpLex);
 
 export const childExprs = (e: Expr): readonly Expr[] => {
   const u = unwrap(e);
@@ -50,7 +58,7 @@ export function assertJsonExtractPathsCore(
     if (cellSchema === undefined) {
       sqlFail(viewId, `json_extract(json_state, '${path}') requires a known @cell/cell_type state schema`);
     }
-    if (schemaNodeAt(cellSchema, path) === null) {
+    if (schemaLookupAt(cellSchema, path) === null) {
       sqlFail(viewId, `json_extract path '${path}' not in state schema of cell ${cellId ?? "unknown"}`);
     }
   }
@@ -97,8 +105,8 @@ const paramSideType = (e: Expr, allCols: Readonly<Record<string, ColType>>, cell
   if (u.k === "cast") return u.toType;
   const path = jsonExtractPath(u);
   if (path !== null && cellSchema !== undefined) {
-    const node = schemaNodeAt(cellSchema, path);
-    return node === null ? null : colTypeOfSchema(node);
+    const hit = schemaLookupAt(cellSchema, path);
+    return hit === null ? null : colTypeOfSchema(hit.node);
   }
   if (u.k === "str") return "string";
   if (u.k === "num") return Number.isInteger(u.val) ? "int" : "number";
@@ -129,7 +137,9 @@ export function collectViewParamsCore(
   allCols: Readonly<Record<string, ColType>>,
   cellSchema: SchemaNode | undefined,
 ): readonly RegistryViewParam[] {
-  const names = new Set(astNodes(ast).flatMap((node) => (node.k === "param" && !RESERVED_PARAMS.includes(node.name) ? [node.name] : [])));
+  const names = new Set(
+    astNodes(ast).flatMap((node) => (node.k === "param" && !RESERVED_VIEW_PARAMS.includes(node.name) ? [node.name] : [])),
+  );
   const types = new Map(paramTypeEntries(ast, allCols, cellSchema));
   const optional = new Set(optionalParams);
   return [...names]

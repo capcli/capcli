@@ -1,5 +1,7 @@
 import { cell, int, s } from "@capcli/sdk";
 
+const ZERO_CENTS = int(0);
+
 export const { manifest, handle, fixtures } = cell("ledger")
   .doc("Double-entry escrow fund reservation actor keyed by order_id")
   .summary("Double-entry escrow fund reservation")
@@ -42,7 +44,8 @@ export const { manifest, handle, fixtures } = cell("ledger")
     reserve: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
       if (state?.status === "reserved" && payload.amount_cents === state.amount_cents) {
-        return [ctx.send("escrow_order.ledger_reserved", { hold_id: state.hold_id ?? "", ok: true }, { partitionKey: payload.order_id })];
+        if (state.hold_id === null) return [ctx.fail("missing_hold_id")];
+        return [ctx.send("escrow_order.ledger_reserved", { hold_id: state.hold_id, ok: true }, { partitionKey: payload.order_id })];
       }
       if (payload.amount_cents <= 0 || (state && state.status !== "open")) {
         return [ctx.send("escrow_order.ledger_reserved", { hold_id: "", ok: false }, { partitionKey: payload.order_id })];
@@ -62,13 +65,13 @@ export const { manifest, handle, fixtures } = cell("ledger")
     release: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
       if (!state || state.status === "committed" || state.status === "released" || state.status === "refunded") return [];
-      return [ctx.mutate({ status: "released", amount_cents: int(0), hold_id: state.hold_id })];
+      return [ctx.mutate({ status: "released", amount_cents: ZERO_CENTS, hold_id: state.hold_id })];
     },
     refund: ({ state, payload, ctx }) => {
       if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
       if (state?.status === "refunded") return [];
       if (!state || state.status !== "committed") return [ctx.fail("ledger_not_committed")];
-      return [ctx.mutate({ status: "refunded", amount_cents: int(0), hold_id: state.hold_id })];
+      return [ctx.mutate({ status: "refunded", amount_cents: ZERO_CENTS, hold_id: state.hold_id })];
     },
   })
   .fixtures((f) => [
@@ -77,7 +80,7 @@ export const { manifest, handle, fixtures } = cell("ledger")
       golden: true,
       state: null,
       message: "reserve",
-      payload: { order_id: "ord_1", amount_cents: 5000 },
+      payload: { order_id: "ord_1", amount_cents: int(5000) },
       expectEffects: [{ kind: "Mutate" }, { kind: "Send", target: "escrow_order:ord_1.ledger_reserved" }],
     }),
   ])

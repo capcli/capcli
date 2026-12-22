@@ -118,12 +118,20 @@ export interface TypedScenarioHarness {
     op: O,
     fault: ScenarioIoFault,
   ) => void;
-  readonly reconcileIo: <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
-    resourceId: R,
-    op: O,
-    resolution: "ok" | "fail",
-    payload?: ContractIoRes<R, O>,
-  ) => void;
+  readonly reconcileIo: {
+    <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
+      resourceId: R,
+      op: O,
+      resolution: "ok",
+      payload?: ContractIoRes<R, O>,
+    ): void;
+    <R extends keyof ContractIoMap & string, O extends keyof ContractIoMap[R] & string>(
+      resourceId: R,
+      op: O,
+      resolution: "fail",
+      errorCode?: DiagnosticCode,
+    ): void;
+  };
   readonly injectWebhook: (resourceId: keyof ContractIoMap & string, body: JcsValue) => void;
   readonly assertCell: <C extends keyof ContractCellStates & string>(
     cellId: C,

@@ -112,7 +112,7 @@ export interface Views {
       readonly account_id: string;
       readonly blocked: Int;
       readonly manual_review: Int;
-      readonly tier: string;
+      readonly tier: "standard" | "vip";
       readonly row_epoch: Int;
     };
   };
@@ -121,9 +121,9 @@ export interface Views {
     readonly row: {
       readonly order_id: string;
       readonly risk_rank: Int;
-      readonly status: string;
+      readonly status: "awaiting_payment" | "reserved" | "awaiting_approval" | "webhook_received" | "captured" | "disputed" | "failed";
       readonly buyer_account_id: string;
-      readonly gross_cents: Int;
+      readonly gross_cents: Int | null;
       readonly row_epoch: Int;
     };
   };

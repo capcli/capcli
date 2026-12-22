@@ -118,6 +118,7 @@ escrow-system/
     "moduleResolution": "bundler",
     "strict": true,
     "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
     "noEmit": true,
     "skipLibCheck": true,
     "paths": {
@@ -162,7 +163,7 @@ export function computePlatformSplits(
   merchants: readonly MerchantShareInput[],
   platformFeeBps = 500
 ): ComputedSplit[] {
-  if (grossCents <= 0 || merchants.length === 0) return [];
+  if (!Number.isSafeInteger(grossCents) || grossCents <= 0 || !Number.isSafeInteger(platformFeeBps) || platformFeeBps < 0 || platformFeeBps > 10_000 || merchants.length === 0) return [];
 
   const netPool = Math.floor((grossCents * (10_000 - platformFeeBps)) / 10_000);
   let allocated = 0;
@@ -315,28 +316,29 @@ Exercises composite `-- @priority` keyset pagination (`:cursor_priority`, `:curs
 -- @key order_id
 -- @priority risk_rank
 -- @optional status_filter
-SELECT
-  partition_key AS order_id,
-  CASE WHEN json_extract(json_state, '$.approval_gate') IS NOT NULL THEN 2 ELSE 1 END AS risk_rank,
-  json_extract(json_state, '$.status') AS status,
-  json_extract(json_state, '$.buyer.account_id') AS buyer_account_id,
-  CAST(json_extract(json_state, '$.escrow.gross_cents') AS INTEGER) AS gross_cents,
-  state_epoch AS row_epoch
-FROM cells
-WHERE cell_type = 'escrow_order'
-  AND deleted_at IS NULL
-  AND (:scope_key = '*' OR scope_key = :scope_key)
-  AND (:status_filter IS NULL OR json_extract(json_state, '$.status') = :status_filter)
-  AND (
-    :cursor_priority IS NULL
-    OR :cursor IS NULL
-    OR (CASE WHEN json_extract(json_state, '$.approval_gate') IS NOT NULL THEN 2 ELSE 1 END) < :cursor_priority
-    OR (
-      (CASE WHEN json_extract(json_state, '$.approval_gate') IS NOT NULL THEN 2 ELSE 1 END) = :cursor_priority
-      AND partition_key > :cursor
-    )
-  )
-ORDER BY risk_rank DESC, partition_key ASC
+WITH ranked AS (
+  SELECT
+    partition_key AS order_id,
+    CASE WHEN json_extract(json_state, '$.approval_gate') IS NOT NULL THEN 2 ELSE 1 END AS risk_rank,
+    json_extract(json_state, '$.status') AS status,
+    json_extract(json_state, '$.buyer.account_id') AS buyer_account_id,
+    CAST(json_extract(json_state, '$.escrow.gross_cents') AS INTEGER) AS gross_cents,
+    state_epoch AS row_epoch
+  FROM cells
+  WHERE cell_type = 'escrow_order'
+    AND deleted_at IS NULL
+    AND (:scope_key = '*' OR scope_key = :scope_key)
+    AND (:status_filter IS NULL OR json_extract(json_state, '$.status') = :status_filter)
+)
+SELECT order_id, risk_rank, status, buyer_account_id, gross_cents, row_epoch
+FROM ranked
+WHERE (
+  :cursor_priority IS NULL
+  OR :cursor IS NULL
+  OR risk_rank < :cursor_priority
+  OR (risk_rank = :cursor_priority AND order_id > :cursor)
+)
+ORDER BY risk_rank DESC, order_id ASC
 LIMIT :limit;
 ```
 
@@ -671,7 +673,10 @@ export const escrowMessages = {
   stripe_intent_ready: {
     schema: s.ioReply('stripe', 'create_intent'),
     prefetch: {
-      risk: ['buyer_risk_profile', (_p: unknown, state: { buyer: { account_id: string } } | null) => ({ account_id: state?.buyer.account_id ?? '*' })],
+      risk: [
+        'buyer_risk_profile',
+        (_p: CellMessages['escrow_order.stripe_intent_ready'], state: CellStates['escrow_order'] | null) => ({ account_id: state?.buyer.account_id ?? '' }),
+      ],
     },
     requireClean: false,
     transitions: [
@@ -1004,7 +1009,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
       },
     },
   })
-  .fixtures(escrowOrderFixtures)
+  .fixtures((f) => [f.turn(highValueApprovalFixture()), f.turn(v1CheckoutFixture())])
   .build();
 ```
 
@@ -1301,8 +1306,8 @@ capcli init worktree --slice escrow_order
 capcli permit secret set vault://stripe_sk
 # -> exit 6, stderr.code: "E_NEEDS_INPUT"
 printf 'sk_live_xxx' | capcli permit secret set vault://stripe_sk
-export CAPCLI_VAULT_STRIPE_WHSEC="whsec_xxx"
-export CAPCLI_VAULT_SLACK_BOT_TOKEN="xoxb_xxx"
+export CAPCLI_SECRET_STRIPE_WHSEC="whsec_xxx"
+export CAPCLI_SECRET_SLACK_BOT_TOKEN="xoxb_xxx"
 capcli permit secret reload
 
 # 2b. Verify first: pre-apply, the staged bundle registry seeds known rights; unknown rights reject at grant
@@ -1312,7 +1317,7 @@ capcli verify
 capcli permit grant \
   --principal agent \
   --scope-key tenant_acme \
-  --budget 500 \
+  --turn-budget 500 \
   --rights "verify,apply,blob:put,emit:escrow_order.*,emit:buyer_profile.*,io:stripe.create_intent,view:drift,view:resource:stripe,view:escrow_order,view:subsequences,view:buyer_risk_profile,view:escrow_queue,view:inbox,view:dlq,view:quarantined,view:ambiguous,view:cell_state,view:turns"
 ```
 
@@ -1402,7 +1407,6 @@ capcli emit escrow_order:ord_900.steward_approved \
 capcli status --drift
 # escrow_order  v1 → v2 (schema_ver +1, +5 handles, +2 fixtures)
 # ledger        unchanged
-(removed: `status --drift` compares candidate vs active `RegistryJson` only.)
 ```
 
 ```json

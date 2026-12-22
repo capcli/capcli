@@ -1,5 +1,11 @@
 import { readCappedStream } from "@capcli/engine";
-import { CapcliDomainError, DIAGNOSTIC_CODE_PERMIT_INVALID, FROZEN_LIMITS, parseBindAddrCore } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  DIAGNOSTIC_CODE_PERMIT_INVALID,
+  DIAGNOSTIC_CODE_VERIFY_AST,
+  FROZEN_LIMITS,
+  parseBindAddrCore,
+} from "@capcli/protocol";
 import type { LineErrorFormatter, RpcGate, RpcServerHandle } from "./surface.types";
 
 const MAX_CONCURRENT_RPCS = 16;
@@ -48,12 +54,30 @@ const DOMAIN_HTTP_STATUS: Readonly<Record<string, number>> = {
   E_TAINT_REJECTED: 403,
   E_CAS_DRIFT: 409,
   E_STALE_FENCE: 409,
+  E_SCHEMA_DRIFT: 409,
+  E_HIDDEN_TARGET: 409,
+  E_FIELD_MASKED: 409,
+  E_ENV_MISMATCH: 409,
+  E_MIRROR_FENCED: 409,
   E_EGRESS_OVERFLOW: 413,
+  E_PREFETCH_OVERFLOW: 413,
   E_IO_RATE_LIMIT: 429,
   E_THRASH_COOLDOWN: 429,
+  E_QUEUE_FULL: 429,
+  E_BUDGET_EXHAUSTED: 429,
   E_CONTRACT_VIOLATION: 400,
   E_NEEDS_INPUT: 400,
   E_BANNED_FLAG: 400,
+  E_VERIFY_COMPILE: 400,
+  [DIAGNOSTIC_CODE_VERIFY_AST]: 400,
+  E_VERIFY_DETERMINISM: 400,
+  E_VERIFY_VIEW: 400,
+  E_VERIFY_SCENARIO: 400,
+  E_VERIFY_RESOURCE: 400,
+  E_VERIFY_SCOPE: 400,
+  E_MISSING_SECRET: 503,
+  E_APPROVAL_REQUIRED: 202,
+  E_IO_AMBIGUOUS: 202,
   E_WAIT_PARKED: 202,
 };
 

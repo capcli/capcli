@@ -1,57 +1,66 @@
-import type { Effect, Int, JcsValue, SignalPrecondition } from "@capcli/protocol";
+import type { CellMessages, IoOperations } from "@capcli/contracts";
+import type { Effect, Int, SignalPrecondition } from "@capcli/protocol";
 import { isValidCheckoutBuyer, isValidMerchantSplits } from "../../../lib/escrow_math";
-import { type EscrowDetails, type EscrowOrderState, buildInitialEscrowState } from "./logic";
+import {
+  type BuyerRiskRow,
+  type CheckoutPayload,
+  type EscrowBaseCtx,
+  type EscrowDetails,
+  type EscrowOrderState,
+  type RiskPolicyRow,
+  type SagaPhase,
+  buildInitialEscrowState,
+  isParkedStatus,
+  nextTurnMeta,
+} from "./logic";
 
-export function sagaTimeoutOpts<TReply, TTimeout>(
-  replyTo: TReply,
-  onTimeout: TTimeout,
-  phase: "reserve" | "intent" | "approval" | "capture",
-  timeoutMs = 20_000,
-): {
+export interface SagaOpts<TReply extends string> {
   replyTo: TReply;
   timeoutSlot: "saga";
   timeoutMs: number;
-  onTimeout: TTimeout;
-  timeoutPayload: { phase: "reserve" | "intent" | "approval" | "capture" };
-} {
-  return { replyTo, timeoutSlot: "saga", timeoutMs, onTimeout, timeoutPayload: { phase } };
+  onTimeout: "escrow_order.saga_timeout";
+  timeoutPayload: CellMessages["escrow_order.saga_timeout"];
 }
 
-type SagaOpts<TReply extends string> = ReturnType<typeof sagaTimeoutOpts<`escrow_order.${TReply}`, "escrow_order.saga_timeout">>;
+export const sagaTimeoutOpts = <TReply extends `escrow_order.${string}`>(
+  replyTo: TReply,
+  onTimeout: "escrow_order.saga_timeout",
+  phase: SagaPhase,
+  timeoutMs = 20_000,
+): SagaOpts<TReply> => ({ replyTo, timeoutSlot: "saga", timeoutMs, onTimeout, timeoutPayload: { phase } });
 
-export interface SagaIoCtx {
+export interface SagaCtx extends EscrowBaseCtx {
   awaitIo(
     resourceId: "stripe",
     op: "create_intent",
-    request: { amount: Int; currency: "USD" },
-    opts: SagaOpts<"stripe_intent_ready">,
+    request: IoOperations["stripe"]["create_intent"]["req"],
+    opts: SagaOpts<"escrow_order.stripe_intent_ready">,
   ): readonly Effect[];
   awaitIo(
     resourceId: "stripe",
     op: "capture",
-    request: { id: string; amount_to_capture: Int },
-    opts: SagaOpts<"stripe_captured">,
+    request: IoOperations["stripe"]["capture"]["req"],
+    opts: SagaOpts<"escrow_order.stripe_captured">,
   ): readonly Effect[];
   awaitSend(
     target: "ledger.reserve",
-    payload: { order_id: string; amount_cents: Int },
-    opts: SagaOpts<"ledger_reserved"> & { precondition?: SignalPrecondition },
+    payload: CellMessages["ledger.reserve"],
+    opts: SagaOpts<"escrow_order.ledger_reserved"> & { precondition?: SignalPrecondition | undefined },
   ): readonly Effect[];
-  self<TMsg extends "ledger_reserved" | "stripe_intent_ready" | "stripe_captured" | "saga_timeout">(msg: TMsg): `escrow_order.${TMsg}`;
 }
 
-export function reserveLedgerEffects(ctx: SagaIoCtx, orderId: string, gross: Int, precondition?: SignalPrecondition): readonly Effect[] {
+export function reserveLedgerEffects(ctx: SagaCtx, orderId: string, gross: Int, precondition?: SignalPrecondition): readonly Effect[] {
   return ctx.awaitSend(
     "ledger.reserve",
     { order_id: orderId, amount_cents: gross },
     {
       ...sagaTimeoutOpts(ctx.self("ledger_reserved"), ctx.self("saga_timeout"), "reserve", 30_000),
-      ...(precondition !== undefined ? { precondition } : {}),
+      precondition,
     },
   );
 }
 
-export function createIntentEffects(ctx: SagaIoCtx, gross: Int): readonly Effect[] {
+export function createIntentEffects(ctx: SagaCtx, gross: Int): readonly Effect[] {
   return ctx.awaitIo(
     "stripe",
     "create_intent",
@@ -60,7 +69,7 @@ export function createIntentEffects(ctx: SagaIoCtx, gross: Int): readonly Effect
   );
 }
 
-export function captureIntentEffects(ctx: SagaIoCtx, escrow: EscrowDetails): readonly Effect[] {
+export function captureIntentEffects(ctx: SagaCtx, escrow: EscrowDetails): readonly Effect[] {
   return ctx.awaitIo(
     "stripe",
     "capture",
@@ -69,48 +78,33 @@ export function captureIntentEffects(ctx: SagaIoCtx, escrow: EscrowDetails): rea
   );
 }
 
-export interface CheckoutPayload {
-  order_id: string;
-  buyer_account_id: string;
-  buyer_email: string;
-  buyer_tax_ref: string;
-  gross_cents: Int;
-  merchants: readonly { merchant_id: string; bps: Int }[];
-  invoice_pdf_blob: string | null;
-}
-
-export interface CheckoutCtx extends SagaIoCtx {
-  readonly partitionKey: string;
-  readonly corrId: string;
-  fail(reason: string): Effect;
-  mutate(next: EscrowOrderState): Effect;
-  cancelSelfCorr(corrId?: string): Effect;
-  send(target: "ledger.commit", payload: { order_id: string; settled_cents: Int }): Effect;
-}
-
-const redriveCheckoutEffects = (ctx: CheckoutCtx, state: EscrowOrderState, payload: CheckoutPayload): readonly Effect[] => {
+const redriveCheckoutEffects = (ctx: SagaCtx, state: EscrowOrderState, payload: CheckoutPayload): readonly Effect[] => {
   if (state.escrow === null || state.status === "awaiting_payment") return reserveLedgerEffects(ctx, payload.order_id, payload.gross_cents);
   return state.escrow.psp_intent_id.length === 0
     ? createIntentEffects(ctx, state.escrow.gross_cents)
     : captureIntentEffects(ctx, state.escrow);
 };
 
-const resumeCheckoutEffects = (ctx: CheckoutCtx, state: EscrowOrderState, payload: CheckoutPayload): readonly Effect[] => {
+const resumeCheckoutEffects = (ctx: SagaCtx, state: EscrowOrderState, payload: CheckoutPayload): readonly Effect[] => {
   const sameOrder = state.buyer.account_id === payload.buyer_account_id && state.escrow?.gross_cents === payload.gross_cents;
-  if (!sameOrder || state.escrow === null || ["failed", "disputed"].includes(state.status)) {
+  if (!sameOrder || state.escrow === null || state.status === "failed" || state.status === "disputed") {
     return [ctx.fail("duplicate_checkout_init")];
   }
   if (state.status === "captured")
     return [ctx.send("ledger.commit", { order_id: ctx.partitionKey, settled_cents: state.escrow.gross_cents })];
-  if (["awaiting_approval", "webhook_received"].includes(state.status)) return [];
-  return [ctx.cancelSelfCorr(state.meta.last_corr_id), ...redriveCheckoutEffects(ctx, state, payload)];
+  if (isParkedStatus(state.status)) return [];
+  return [
+    ctx.cancelSelfCorr(state.meta.last_corr_id),
+    ctx.mutate({ ...state, meta: nextTurnMeta(state, ctx.corrId) }),
+    ...redriveCheckoutEffects(ctx, state, payload),
+  ];
 };
 
 export function checkoutEffects(
-  ctx: CheckoutCtx,
+  ctx: SagaCtx,
   state: EscrowOrderState | null,
   payload: CheckoutPayload,
-  risk: { readonly [key: string]: JcsValue } | undefined,
+  risk: BuyerRiskRow | undefined,
   fence: SignalPrecondition["view_fence"],
 ): readonly Effect[] {
   if (payload.order_id !== ctx.partitionKey) return [ctx.fail("partition_key_mismatch")];
@@ -119,7 +113,7 @@ export function checkoutEffects(
     return [ctx.fail("invalid_checkout_input")];
   if (state !== null) return resumeCheckoutEffects(ctx, state, payload);
   if (risk === undefined) return [ctx.fail("unknown_buyer_profile")];
-  if (risk["blocked"] === 1) return [ctx.fail("buyer_risk_blocked")];
+  if (risk.blocked) return [ctx.fail("buyer_risk_blocked")];
   return [
     ctx.mutate(buildInitialEscrowState(payload, ctx.corrId)),
     ...reserveLedgerEffects(ctx, payload.order_id, payload.gross_cents, { view_fence: fence }),
@@ -127,11 +121,10 @@ export function checkoutEffects(
 }
 
 export function approvalReason(
-  policy: { readonly [key: string]: JcsValue } | undefined,
-  risk: { readonly [key: string]: JcsValue } | undefined,
+  policy: RiskPolicyRow | undefined,
+  risk: BuyerRiskRow | undefined,
   grossCents: Int,
 ): "high_value" | "risk_flag" | null {
-  const threshold = policy?.["high_value_cents"];
-  if (grossCents >= (typeof threshold === "number" ? threshold : 100_000)) return "high_value";
-  return risk?.["manual_review"] === 1 || policy?.["freeze_captures"] === 1 ? "risk_flag" : null;
+  if (grossCents >= (policy?.high_value_cents ?? 100_000)) return "high_value";
+  return risk?.manual_review || policy?.freeze_captures ? "risk_flag" : null;
 }

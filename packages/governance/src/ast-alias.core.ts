@@ -128,7 +128,11 @@ const isFreezeCallMutable = (expr: ts.CallExpression): boolean => {
   return hasMutableContainer(arg);
 };
 
-export const hasMutableContainer = (expr: ts.Expression): boolean => {
+const unwrapExpr = (expr: ts.Expression): ts.Expression =>
+  ts.isAsExpression(expr) || ts.isParenthesizedExpression(expr) || ts.isSatisfiesExpression(expr) ? unwrapExpr(expr.expression) : expr;
+
+export const hasMutableContainer = (raw: ts.Expression): boolean => {
+  const expr = unwrapExpr(raw);
   if (ts.isObjectLiteralExpression(expr) || ts.isArrayLiteralExpression(expr)) return true;
   if (ts.isNewExpression(expr) && ts.isIdentifier(expr.expression) && MUTABLE_CTOR_NAMES.includes(expr.expression.text)) return true;
   if (!ts.isCallExpression(expr) || !ts.isPropertyAccessExpression(expr.expression) || !ts.isIdentifier(expr.expression.expression))

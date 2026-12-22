@@ -1,6 +1,7 @@
 import {
   type HashFn,
   type JcsObject,
+  RESERVED_VIEW_PARAMS,
   type RegistryViewEntry,
   type ViewDefinition,
   type ViewEnvelope,
@@ -26,8 +27,6 @@ export function buildViewDefinitionCore(viewId: string, sql: string, entry: Regi
     volatileCols: entry.columns.filter((c) => c.field_class === "volatile").map((c) => c.name),
   };
 }
-
-const RESERVED_VIEW_PARAMS: readonly string[] = ["scope_key", "cursor", "cursor_priority", "cut_key", "limit"];
 
 const paramTypeOk = (type: string, v: string | number | boolean | null): boolean => {
   if (v === null || type === "json") return true;

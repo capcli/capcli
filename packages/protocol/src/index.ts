@@ -28,7 +28,7 @@ export {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
 } from "./limits.types.js";
-export { FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION, TOKEN_CAGE } from "./limits.types.js";
+export { FROZEN_LIMITS, RESERVED_VIEW_PARAMS, SYSTEM_MANIFEST_VERSION, TOKEN_CAGE } from "./limits.types.js";
 export { CRLF_RE, ENTITY_ID_RE, FIELD_PATH_RE, SHA256_HEX_RE, SNAPSHOT_ID_RE } from "./patterns.types.js";
 export { assertBundleSha64, assertEntityId, assertFieldPath, assertSafeRelativePath, assertSha256Hex } from "./protocol-core.wire.js";
 export { assertSnapshotId, assertStrictJcs, canonicalizeJcs, cmpLex, coerceCliFlagValue } from "./protocol-core.wire.js";
@@ -54,7 +54,13 @@ export { STARTER_CONTRACTS_DTS, assertSafeEgressUrlCore, concatBytes, decodePrec
 export { decodeViewFenceCore, decodeViewFenceWindowCore, encodeBase64PureCore } from "./protocol-net.wire.js";
 export { extractPartitionKeyFromPayload, getDotPath, isBlockedIpCore, normalizeArchiveEntriesCore } from "./protocol-net.wire.js";
 export { parseBindAddrCore, parseCellRef, parseRootConfigCore, parseSignalTarget, parseSystemManifestCore } from "./protocol-net.wire.js";
-export { parseTargetPrefix, resolveCellPartitionKey, stripBearerPrefix, toPrefetchedViewsMap } from "./protocol-net.wire.js";
+export {
+  parseTargetPrefix,
+  rankApprovalGateMessage,
+  resolveCellPartitionKey,
+  stripBearerPrefix,
+  toPrefetchedViewsMap,
+} from "./protocol-net.wire.js";
 export { validateResourceSpecCore } from "./protocol-net.wire.js";
 export type { ApplyDecisionOutcome, ApplyOptions, ApplyResult, AuthenticatedPermit, CapcliLifecycleVerb } from "./protocol.types.js";
 export type { CapcliTransportVerb, CapcliVerb, CliCommandSpec, CliFlagSpec, CliFlagValueKind, DataSubcommand } from "./protocol.types.js";

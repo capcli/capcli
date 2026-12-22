@@ -71,6 +71,7 @@ export type EffectLike = Effect | readonly Effect[] | false | null | undefined;
 
 export interface CellViewSlot<TRow extends object = JcsObject> {
   readonly items: readonly TRow[];
+  readonly one: () => TRow | undefined;
   readonly fence: () => ViewFenceSpec;
 }
 
@@ -87,7 +88,7 @@ export interface CellTimeoutSpec<TSelfTarget extends string = string, TTimeoutPa
   readonly timeoutSlot: string;
   readonly timeoutMs: number;
   readonly onTimeout: TSelfTarget;
-  readonly timeoutPayload?: TTimeoutPayload | undefined;
+  readonly timeoutPayload: TTimeoutPayload;
 }
 
 export interface CellNoTimeoutSpec {

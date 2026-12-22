@@ -6,6 +6,7 @@ import {
   type SchemaNode,
   createDiagnostic,
   hasOwn,
+  rankApprovalGateMessage,
 } from "@capcli/protocol";
 
 const diag = (code: "E_VERIFY_COMPILE" | "E_VERIFY_VIEW", msg: string): Diagnostic => createDiagnostic(code, msg, "cell");
@@ -36,18 +37,6 @@ const isStringSchema = (node: SchemaNode): boolean => {
   return u.kind === "enum" && u.values.every((v) => typeof v === "string");
 };
 
-const gateRank = (cell: RegistryCellEntry, name: string): number => {
-  const spec = cell.messages[name];
-  if (spec === undefined) return -1;
-  const hasGateId = spec.schema.kind === "object" && hasOwn(spec.schema.properties, "gate_id");
-  const fromGate = (cell.transitions[name] ?? spec.transitions ?? []).some(([from]) => from === AWAITING_APPROVAL_STATUS);
-  if (name === "approve") return 4;
-  if (hasGateId && fromGate) return 3;
-  if (hasGateId) return 2;
-  if (fromGate) return 1;
-  return spec.require_right?.startsWith("approve:") ? 0 : -1;
-};
-
 const canParkAtGate = (cell: RegistryCellEntry): boolean => {
   const status = objectFields(cell.state_schema)["status"];
   if (status === undefined) return false;
@@ -68,7 +57,13 @@ const approvalFieldOk = (fieldSchema: SchemaNode, kind: string): boolean => {
 const checkApprovalSender = (cid: string, cell: RegistryCellEntry): readonly Diagnostic[] => {
   if (!canParkAtGate(cell)) return [];
   const hit = Object.keys(cell.messages)
-    .map((name) => ({ name, rank: gateRank(cell, name) }))
+    .map((name) => {
+      const spec = cell.messages[name];
+      return {
+        name,
+        rank: spec === undefined ? -1 : rankApprovalGateMessage(name, spec, cell.transitions[name] ?? spec.transitions ?? []),
+      };
+    })
     .filter((e) => e.rank >= 0)
     .sort((a, b) => b.rank - a.rank)[0];
   if (hit === undefined) return [];
@@ -200,5 +195,8 @@ export const checkRightsVsSendsCore = (
       ...declared
         .filter((d) => !literal.some((r) => rightCovered([d], r)) && !dynamicPrefixes.some((p) => d.startsWith(p)))
         .map((d) => diag("E_VERIFY_COMPILE", `cell ${cid} declares unused right ${d}; remove it from .rights([...])`)),
+      ...(declared.includes("view:*") && !dynamicPrefixes.includes("view:")
+        ? [diag("E_VERIFY_COMPILE", `cell ${cid} declares wildcard view:*; declare explicit view:<id> rights`)]
+        : []),
     ];
   });

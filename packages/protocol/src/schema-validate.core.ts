@@ -43,6 +43,30 @@ const ioReplyScalarErrs = (value: Readonly<Record<string, JcsValue>>, path: stri
   return errs;
 };
 
+const ioReplyOkErrs = (
+  node: Extract<SchemaNode, { readonly kind: "io_reply" }>,
+  value: Readonly<Record<string, JcsValue>>,
+  path: string,
+  resolveIoRes: IoResSchemaResolver | undefined,
+): readonly string[] => {
+  const errs: string[] = [];
+  if (!Object.hasOwn(value, "data")) errs.push(`${path}.data: io_reply ok:true requires data`);
+  if (value["error_code"] !== undefined) errs.push(`${path}.error_code: io_reply ok:true must not carry error_code`);
+  const resSchema = resolveIoRes?.(node.resource, node.op);
+  if (resSchema !== undefined && Object.hasOwn(value, "data")) {
+    errs.push(...validateAt(resSchema, value["data"] ?? null, `${path}.data`, resolveIoRes));
+  }
+  return errs;
+};
+
+const ioReplyFailErrs = (value: Readonly<Record<string, JcsValue>>, path: string): readonly string[] => {
+  const errs: string[] = [];
+  if (value["data"] !== undefined) errs.push(`${path}.data: io_reply ok:false must not carry data`);
+  if (typeof value["error_code"] !== "string" || value["error_code"].length === 0)
+    errs.push(`${path}.error_code: io_reply ok:false requires non-empty error_code`);
+  return errs;
+};
+
 const validateIoReply = (
   node: Extract<SchemaNode, { readonly kind: "io_reply" }>,
   value: JcsValue,
@@ -53,11 +77,8 @@ const validateIoReply = (
   if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
   const errs = ioReplyScalarErrs(value, path);
   for (const k of Object.keys(value)) if (!IO_REPLY_KEYS.includes(k)) errs.push(`${path}.${k}: unexpected io_reply field`);
-  if (value["ok"] === false && value["data"] !== undefined) errs.push(`${path}.data: io_reply ok:false must not carry data`);
-  if (value["ok"] === true && value["error_code"] !== undefined)
-    errs.push(`${path}.error_code: io_reply ok:true must not carry error_code`);
-  const resSchema = value["ok"] === true ? resolveIoRes?.(node.resource, node.op) : undefined;
-  if (resSchema !== undefined) errs.push(...validateAt(resSchema, value["data"] ?? null, `${path}.data`, resolveIoRes));
+  if (value["ok"] === true) errs.push(...ioReplyOkErrs(node, value, path, resolveIoRes));
+  else if (value["ok"] === false) errs.push(...ioReplyFailErrs(value, path));
   return errs;
 };
 

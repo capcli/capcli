@@ -7,7 +7,10 @@ export const { manifest, handle, fixtures } = cell("notify")
   .rights(["io:slack.post_message"])
   .messages({ slack_ack: { schema: s.ioReply("slack", "post_message"), requireClean: false } })
   .handlers({
-    slack_ack: ({ payload, ctx }) => (!payload.ok || !payload.data?.ok ? [ctx.fail(payload.error_code ?? "slack_post_failed")] : []),
+    slack_ack: ({ payload, ctx }) => {
+      if (!payload.ok) return [ctx.fail(payload.error_code)];
+      return payload.data.ok ? [] : [ctx.fail("slack_post_failed")];
+    },
   })
   .subscribes({
     "topic.escrow_event": {

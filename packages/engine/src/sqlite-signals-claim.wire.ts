@@ -7,7 +7,6 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
 import type { RawTurnRows } from "./driver.types";
 import type { EngineRegistry } from "./engine-registry.types";
 import { parseEngineRegistryCore } from "./registry.core";
@@ -132,21 +131,11 @@ const busyKeyOf = (
 
 const isCellStatusBlocked = (db: DbSession, sig: SignalRow, registry: EngineRegistry | null): boolean => {
   const part = targetCellPart(sig.target, sig.target_cell, registry, sig.payload_ref);
-  const row =
-    part !== null
-      ? db.get<{ status: string }>(
-          "SELECT status FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL LIMIT 1",
-          [part.cellId, sig.scope_key, part.partitionKey],
-        )
-      : (() => {
-          const { cellType } = safeParseTargetCellPartsCore(sig.target);
-          return cellType.length === 0
-            ? null
-            : db.get<{ status: string }>(
-                "SELECT status FROM cells WHERE cell_type = ? AND scope_key = ? AND deleted_at IS NULL ORDER BY state_epoch DESC LIMIT 1",
-                [cellType, sig.scope_key],
-              );
-        })();
+  if (part === null) return false;
+  const row = db.get<{ status: string }>(
+    "SELECT status FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL LIMIT 1",
+    [part.cellId, sig.scope_key, part.partitionKey],
+  );
   return row !== null && (row.status === "quarantined" || row.status === "paused" || row.status === "retired");
 };
 

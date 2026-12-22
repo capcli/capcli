@@ -107,11 +107,9 @@ export interface IoExecutionResult {
   readonly reply_payload?: IoReply | undefined;
 }
 
-export interface ReconcileIoInput {
-  readonly ioId: string;
-  readonly resolution: "ok" | "fail";
-  readonly payload?: JcsValue | undefined;
-}
+export type ReconcileIoInput =
+  | { readonly ioId: string; readonly resolution: "ok"; readonly payload?: JcsValue | undefined }
+  | { readonly ioId: string; readonly resolution: "fail"; readonly errorCode?: DiagnosticCode | undefined };
 
 export interface WebhookIngressInput {
   readonly headers: Readonly<Record<string, string>>;

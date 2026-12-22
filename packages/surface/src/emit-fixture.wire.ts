@@ -48,3 +48,11 @@ export function resolveFixtureTarget(registry: RegistryJson, rawTarget: string, 
       : `${cellId}:${partitionKey}.${fixture.message}`;
   return { effectiveTarget, cellId, cellEntry, fixture };
 }
+
+export function fixtureViewIds(fixResolved: ResolvedFixtureTarget): Readonly<Record<string, string>> {
+  const bindings = {
+    ...(fixResolved.cellEntry.prefetch ?? {}),
+    ...(fixResolved.cellEntry.messages[fixResolved.fixture.message]?.prefetch ?? {}),
+  };
+  return Object.fromEntries(Object.entries(bindings).map(([slot, binding]) => [slot, binding.view_id]));
+}

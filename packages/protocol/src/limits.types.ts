@@ -54,7 +54,7 @@ export const FROZEN_LIMITS: Readonly<{
   DLQ_MAX_AGE_MS: 30 * DAY_MS,
   MAX_CELL_MESSAGES: 10,
   MAX_HANDLER_COMPLEXITY: 10,
-  MAX_WORKER_BUNDLE_BYTES: 32_768,
+  MAX_WORKER_BUNDLE_BYTES: 65_536,
   MAX_LIB_FILE_LOC: 300,
   MAX_LIB_TOTAL_LOC: 1_500,
   MAX_CELL_RIGHTS: 12,
@@ -120,6 +120,8 @@ export const DEFAULT_SYSTEM_BLOBS: SystemBlobConfig = Object.freeze({
 export const SYSTEM_MANIFEST_VERSION = "1" as const;
 
 export const AWAITING_APPROVAL_STATUS = "awaiting_approval";
+
+export const RESERVED_VIEW_PARAMS: readonly string[] = Object.freeze(["scope_key", "cursor", "cursor_priority", "cut_key", "limit"]);
 
 export const ARCHIVE_LIMITS: Readonly<{
   readonly MAX_FILES: 1_024;

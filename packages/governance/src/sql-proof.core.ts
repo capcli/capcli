@@ -10,11 +10,19 @@ import {
 import type { ColType, Expr, ParseStep, Proj, ProvenSelect, SelectAst, Tok } from "./sql-ast.types";
 import { type CheckEnv, checkExprType } from "./sql-check.core";
 import { sqlFail, tokenizeSql } from "./sql-lex.core";
-import { assertJsonExtractPathsCore, assertProjectionsCore, collectViewParamsCore } from "./sql-params.core";
-import { parseSelectAst } from "./sql-parse.core";
+import { assertJsonExtractPathsCore, assertProjectionsCore, collectViewParamsCore, optionalParamsOf } from "./sql-params.core";
+import { type CteMap, parseSelectAst } from "./sql-parse.core";
 import { assertOuterCursor, buildSourceEnv } from "./sql-proof-cursor.core";
-import { colTypeOfSchema, conjuncts, inferFieldClass, isOptNullParam, isScopeGuard, schemaNodeAt, unwrap } from "./sql-proof-expr.core";
-import { RESERVED_PARAMS, ROOT_ONLY_TABLES, SQL_TABLES } from "./sql-tables.core";
+import {
+  type SchemaPathLookup,
+  colTypeOfSchema,
+  conjuncts,
+  inferFieldClass,
+  isScopeGuard,
+  schemaLookupAt,
+  unwrap,
+} from "./sql-proof-expr.core";
+import { ROOT_ONLY_TABLES, SQL_TABLES } from "./sql-tables.core";
 
 interface ProjEntry {
   readonly proj: Proj;
@@ -62,36 +70,44 @@ const cellTypeOf = (whereConj: readonly Expr[]): string | undefined =>
     return l.k === "col" && l.name === "cell_type" && r.k === "str" ? r.val : undefined;
   }, undefined);
 
-const optionalParamsOf = (whereConj: readonly Expr[]): readonly string[] =>
-  [
-    ...new Set(
-      whereConj.flatMap((c) => {
-        const p = isOptNullParam(c);
-        return p !== null && !RESERVED_PARAMS.includes(p) ? [p] : [];
-      }),
-    ),
-  ].sort(cmpLex);
-
-const jsonNodeFor = (proj: Proj, cellSchema: SchemaNode | undefined): SchemaNode | null => {
+const jsonLookupFor = (proj: Proj, cellSchema: SchemaNode | undefined): SchemaPathLookup | null => {
   const u = unwrap(proj.expr);
   const inner = u.k === "cast" ? unwrap(u.expr) : u;
   if (cellSchema === undefined || inner.k !== "call" || inner.name !== "json_extract") return null;
   const pathArg = inner.args[1];
-  return pathArg?.k === "str" ? schemaNodeAt(cellSchema, pathArg.val) : null;
+  return pathArg?.k === "str" ? schemaLookupAt(cellSchema, pathArg.val) : null;
 };
 
-const projColType = (proj: Proj, type: ColType, jsonNode: SchemaNode | null): ColType => {
+const projColType = (proj: Proj, type: ColType, lookup: SchemaPathLookup | null): ColType => {
   if (unwrap(proj.expr).k === "cast") return type;
-  return jsonNode !== null ? colTypeOfSchema(jsonNode) : type;
+  return lookup !== null ? colTypeOfSchema(lookup.node) : type;
 };
 
-const buildCols = (projEntries: readonly ProjEntry[], keyCol: string, cellSchema: SchemaNode | undefined): readonly RegistryViewColumn[] =>
+const projColValues = (proj: Proj, lookup: SchemaPathLookup | null): readonly (string | number | boolean)[] | undefined => {
+  if (lookup === null || unwrap(proj.expr).k === "cast") return undefined;
+  if (lookup.node.kind === "enum") return lookup.node.values;
+  return lookup.node.kind === "literal" ? [lookup.node.value] : undefined;
+};
+
+const buildCols = (
+  projEntries: readonly ProjEntry[],
+  keyCol: string,
+  cellSchema: SchemaNode | undefined,
+  cteCols: ReadonlyMap<string, RegistryViewColumn>,
+): readonly RegistryViewColumn[] =>
   projEntries.map(({ proj, type }) => {
-    const jsonNode = jsonNodeFor(proj, cellSchema);
+    const lookup = jsonLookupFor(proj, cellSchema);
+    const expr = unwrap(proj.expr);
+    const inherited = expr.k === "col" ? cteCols.get(expr.name) : undefined;
+    if (inherited !== undefined)
+      return { ...inherited, name: proj.alias, field_class: proj.alias === keyCol ? "key" : inherited.field_class };
+    const values = projColValues(proj, lookup);
     return {
       name: proj.alias,
-      type: projColType(proj, type, jsonNode),
-      field_class: inferFieldClass(proj.alias, keyCol, jsonNode),
+      type: projColType(proj, type, lookup),
+      field_class: inferFieldClass(proj.alias, keyCol, lookup?.node ?? null),
+      ...(lookup?.nullable ? { nullable: true } : {}),
+      ...(values !== undefined ? { values } : {}),
     };
   });
 
@@ -102,8 +118,15 @@ function proveSelectAt(
   isOuter: boolean,
   stateSchemas: Readonly<Record<string, SchemaNode>>,
   directives: Readonly<Record<string, string>> = {},
+  initialCtes: CteMap = {},
 ): ParseStep<ProvenSelect> {
-  const parsed = parseSelectAst(viewId, toks, startPos, (pos) => proveSelectAt(viewId, toks, pos, false, stateSchemas));
+  const parsed = parseSelectAst(
+    viewId,
+    toks,
+    startPos,
+    (pos, ctes) => proveSelectAt(viewId, toks, pos, false, stateSchemas, directives, ctes),
+    initialCtes,
+  );
   const ast = parsed.value;
   const env: CheckEnv = { viewId, ...buildSourceEnv(viewId, ast) };
   const projEntries = buildProjEntries(viewId, ast, env);
@@ -112,16 +135,23 @@ function proveSelectAt(
   const whereConj = ast.where === null ? [] : conjuncts(ast.where);
   assertScopeGuards(viewId, ast, env, whereConj);
   assertRestTypes(ast, env, aliasEnv);
-  const cellTypeVal = cellTypeOf(whereConj) ?? directives["cell"];
+  const cteList = ast.sources
+    .flatMap((s) => (s.table !== null && hasOwn(parsed.ctes, s.table) ? [parsed.ctes[s.table]] : []))
+    .filter((c): c is ProvenSelect => c !== undefined);
+  const cteCols = new Map(cteList.flatMap((c) => c.cols.map((col): readonly [string, RegistryViewColumn] => [col.name, col])));
+  const cellTypeVal = cellTypeOf(whereConj) ?? cteList.find((c) => c.keyCell !== undefined)?.keyCell ?? directives["cell"];
   const keyCell = cellTypeVal !== undefined && hasOwn(stateSchemas, cellTypeVal) ? cellTypeVal : undefined;
   const cellSchema = keyCell !== undefined ? stateSchemas[keyCell] : undefined;
   assertJsonExtractPathsCore(viewId, ast, keyCell, cellSchema);
-  assertProjectionsCore(viewId, ast, isOuter ? directives["key"] : undefined);
+  assertProjectionsCore(viewId, ast, directives["key"]);
   const outerCursor = isOuter
     ? assertOuterCursor(viewId, ast, projEntries, whereConj)
     : { keyCol: projEntries[0]?.proj.alias ?? "", priorityCol: undefined };
-  const cols = buildCols(projEntries, outerCursor.keyCol, cellSchema);
-  const optionalParams = optionalParamsOf(whereConj);
+  const cols = buildCols(projEntries, outerCursor.keyCol, cellSchema, cteCols);
+  const optionalParams = [...new Set([...optionalParamsOf(whereConj), ...cteList.flatMap((c) => c.optionalParams)])].sort(cmpLex);
+  const paramMap = new Map(
+    [...cteList.flatMap((c) => c.params), ...collectViewParamsCore(ast, optionalParams, env.allCols, cellSchema)].map((p) => [p.name, p]),
+  );
   return {
     value: {
       cols,
@@ -129,7 +159,7 @@ function proveSelectAt(
       keyCell,
       priorityCol: outerCursor.priorityCol,
       optionalParams,
-      params: collectViewParamsCore(ast, optionalParams, env.allCols, cellSchema),
+      params: [...paramMap.values()].sort((a, b) => cmpLex(a.name, b.name)),
       distinct: ast.distinct,
     },
     pos: parsed.pos,

@@ -68,8 +68,8 @@ export function normalizeIoReplyCore(
     ...(ioId !== undefined ? { io_id: ioId } : {}),
   };
   return ok
-    ? { ok: true, ...(data !== undefined ? { data } : {}), ...meta }
-    : { ok: false, ...(errorCode !== undefined ? { error_code: errorCode } : {}), ...meta };
+    ? { ok: true, data: data === undefined ? null : data, ...meta }
+    : { ok: false, error_code: errorCode ?? "E_IO_UPSTREAM", ...meta };
 }
 
 export function parseIoReqParamsCore(reqJson: string): JcsObject {

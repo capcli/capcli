@@ -76,12 +76,12 @@ const mockReplyPayload = (
   rowId: string,
 ): IoReply | undefined => {
   if (base.status === "done") {
-    return { ok: true, ...(body !== undefined ? { data: body } : {}), http_status: status, io_id: rowId };
+    return { ok: true, data: body === undefined ? null : body, http_status: status, io_id: rowId };
   }
   if (base.status === "retry" || base.status === "ambiguous") return undefined;
   return {
     ok: false,
-    ...(base.error_code !== undefined ? { error_code: base.error_code } : {}),
+    error_code: base.error_code ?? "E_IO_UPSTREAM",
     http_status: status,
     io_id: rowId,
   };

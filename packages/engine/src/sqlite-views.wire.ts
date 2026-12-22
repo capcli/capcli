@@ -85,7 +85,8 @@ const sanitizeRow = (row: Readonly<Record<string, SqlScalar>>): JcsObject => {
   for (const [k, v] of Object.entries(row)) {
     if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) out[k] = v;
     else if (v instanceof Uint8Array) out[k] = encodeBase64PureCore(v);
-    else if (typeof v === "bigint") out[k] = v.toString();
+    else if (typeof v === "bigint")
+      out[k] = v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v.toString();
     else out[k] = null;
   }
   return out;
@@ -96,6 +97,7 @@ const bindSqlParamValue = (name: string, params: JcsObject, limit: number, after
   if (name === "limit") return limit + 1;
   if (name === "cut_key") return cutKey ?? null;
   const v = params[name];
+  if (typeof v === "boolean") return v ? 1 : 0;
   return typeof v === "string" || typeof v === "number" ? v : null;
 };
 

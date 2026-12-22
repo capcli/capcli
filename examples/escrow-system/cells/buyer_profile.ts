@@ -1,21 +1,27 @@
 import { cell, s } from "@capcli/sdk";
 
+const buyerFields = () => ({
+  account_id: s.string(),
+  blocked: s.boolean(),
+  manual_review: s.boolean(),
+  tier: s.enum(["standard", "vip"]),
+});
+
 export const { manifest, handle, fixtures } = cell("buyer_profile")
   .doc("Buyer risk posture & manual-review flags keyed by account_id")
   .summary("Buyer risk posture and review flags")
   .partitioned("account_id")
   .state(
     s.object({
-      account_id: s.string(),
+      ...buyerFields(),
       blocked: s.boolean().index().doc("Hard block prevents new escrow creation"),
       manual_review: s.boolean().index().doc("Forces steward approval before capture"),
-      tier: s.enum(["standard", "vip"]),
     }),
   )
   .rights([])
   .messages({
     upsert: {
-      schema: s.object({ account_id: s.string(), blocked: s.boolean(), manual_review: s.boolean(), tier: s.enum(["standard", "vip"]) }),
+      schema: s.object(buyerFields()),
       requireClean: true,
     },
   })

@@ -2,9 +2,15 @@ import { normalizeArchiveEntries } from "./archive.core.js";
 import { stripBearerPrefixCore } from "./auth-header.core.js";
 import { concatBytesCore, encodeBase64Pure } from "./bytes.core.js";
 import type { CellConcurrency } from "./cell.types.js";
+import type { CellMessageManifest, TransitionPair } from "./cell.types.js";
 import { getDotPathCore } from "./dot-path.core.js";
 import { extractPartitionKeyFromPayloadCore, parseCellRefCore, parseSignalTargetCore } from "./grammar.core.js";
-import { parseTargetPrefixCore, resolveCellPartitionKeyCore, toPrefetchedViewsMapCore } from "./grammar.core.js";
+import {
+  parseTargetPrefixCore,
+  rankApprovalGateMessageCore,
+  resolveCellPartitionKeyCore,
+  toPrefetchedViewsMapCore,
+} from "./grammar.core.js";
 import { parseRootConfig, parseSystemManifest } from "./manifest.core.js";
 import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
 import type { ResourceSpec } from "./resource.types.js";
@@ -81,11 +87,16 @@ export function resolveCellPartitionKey(concurrency: CellConcurrency, payload: J
   return resolveCellPartitionKeyCore(concurrency, payload, explicitKey);
 }
 
+export function rankApprovalGateMessage(name: string, spec: CellMessageManifest, transitions: readonly TransitionPair[]): number {
+  return rankApprovalGateMessageCore(name, spec, transitions);
+}
+
 export function toPrefetchedViewsMap(
   prefetched: Readonly<Record<string, { readonly items: readonly JcsObject[] }>> | undefined,
   sha256Hex: (text: string) => string,
+  viewIds?: Readonly<Record<string, string>>,
 ): Readonly<Record<string, TurnViewData>> {
-  return toPrefetchedViewsMapCore(prefetched, sha256Hex);
+  return toPrefetchedViewsMapCore(prefetched, sha256Hex, viewIds);
 }
 
 export function stripBearerPrefix(header: string | undefined): string | undefined {

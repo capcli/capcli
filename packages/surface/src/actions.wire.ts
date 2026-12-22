@@ -28,7 +28,7 @@ import { assertResolvedPayloadCore } from "./archive.core";
 import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire";
 import { resolveRequestPermit } from "./auth.wire";
 import { admitAndMaybeWait } from "./emit-admit.wire";
-import { type ResolvedFixtureTarget, resolveFixtureTarget } from "./emit-fixture.wire";
+import { type ResolvedFixtureTarget, fixtureViewIds, resolveFixtureTarget } from "./emit-fixture.wire";
 import { fileExistsAdapter } from "./fs.adapter";
 import { projectDryRunMatch } from "./inspect-projection.core";
 import { toJcsObjectCore } from "./jcs-payload.core";
@@ -113,7 +113,8 @@ async function runDryRunEmit(
     taint: fixResolved?.fixture.taint ?? auth.taint,
     preStateOverride,
     preStateSource,
-    prefetchedOverride: fixResolved !== null ? toPrefetchedViewsMap(fixResolved.fixture.prefetched, sha256Hex) : undefined,
+    prefetchedOverride:
+      fixResolved !== null ? toPrefetchedViewsMap(fixResolved.fixture.prefetched, sha256Hex, fixtureViewIds(fixResolved)) : undefined,
     sourceSchemaVer: fixResolved?.fixture.schema_ver,
     expectedEpoch: opts.expectedEpoch,
     tsOverride: fixResolved?.fixture.ts,

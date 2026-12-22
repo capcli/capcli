@@ -103,17 +103,29 @@ export const isOptNullParam = (e: Expr): string | null => {
   return others.some((leaf) => optOtherMatches(leaf, paramExpr.name)) ? paramExpr.name : null;
 };
 
-export const schemaNodeAt = (root: SchemaNode, path: string): SchemaNode | null => {
+export interface SchemaPathLookup {
+  readonly node: SchemaNode;
+  readonly nullable: boolean;
+}
+
+export const schemaLookupAt = (root: SchemaNode, path: string): SchemaPathLookup | null => {
   let cur: SchemaNode = root;
+  let nullable = false;
   for (const seg of path.replace(/^\$\./, "").split(".")) {
-    while (cur.kind === "optional" || cur.kind === "nullable") cur = cur.inner;
+    while (cur.kind === "optional" || cur.kind === "nullable") {
+      nullable = true;
+      cur = cur.inner;
+    }
     if (cur.kind !== "object") return null;
     const next = cur.properties[seg];
     if (next === undefined) return null;
     cur = next;
   }
-  while (cur.kind === "optional" || cur.kind === "nullable") cur = cur.inner;
-  return cur;
+  while (cur.kind === "optional" || cur.kind === "nullable") {
+    nullable = true;
+    cur = cur.inner;
+  }
+  return { node: cur, nullable };
 };
 
 const metaFieldClass = (meta: SchemaMeta): FieldClass | null => {
@@ -125,7 +137,7 @@ const metaFieldClass = (meta: SchemaMeta): FieldClass | null => {
 
 const litColType = (v: string | number | boolean): ColType => {
   if (typeof v === "boolean") return "boolean";
-  return typeof v === "number" ? "number" : "string";
+  return typeof v === "number" ? (Number.isSafeInteger(v) ? "int" : "number") : "string";
 };
 
 export const colTypeOfSchema = (node: SchemaNode): ColType => {

@@ -16,6 +16,7 @@ import {
   createCapcliError,
   isJcsObject,
   parseJcs,
+  rankApprovalGateMessage,
 } from "@capcli/protocol";
 import type { CellRow, PermitRow } from "./store.types";
 
@@ -147,19 +148,11 @@ interface ApprovalGateCandidate {
 const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: string, note?: string): ApprovalGateCandidate | null => {
   const entry = registry.cells[cell.cell_type];
   if (entry === undefined) return null;
-  const gateRank = ([name, spec]: (typeof entry.messages)[string] extends never
-    ? never
-    : [string, (typeof entry.messages)[string]]): number => {
-    const hasGateId = spec.schema.kind === "object" && Object.hasOwn(spec.schema.properties, "gate_id");
-    const fromGate = (entry.transitions[name] ?? spec.transitions ?? []).some(([from]) => from === AWAITING_APPROVAL_STATUS);
-    if (name === "approve") return 4;
-    if (hasGateId && fromGate) return 3;
-    if (hasGateId) return 2;
-    if (fromGate) return 1;
-    return spec.require_right?.startsWith("approve:") ? 0 : -1;
-  };
   const msgHit = Object.entries(entry.messages)
-    .map((entryPair) => ({ entryPair, rank: gateRank(entryPair) }))
+    .map((entryPair) => ({
+      entryPair,
+      rank: rankApprovalGateMessage(entryPair[0], entryPair[1], entry.transitions[entryPair[0]] ?? entryPair[1].transitions ?? []),
+    }))
     .filter(({ rank }) => rank >= 0)
     .sort((a, b) => b.rank - a.rank)[0]?.entryPair;
   if (msgHit === undefined) return null;

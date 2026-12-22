@@ -6,7 +6,6 @@ import type {
   CellTurnHandlerArgs,
   CellViewSlot,
   EffectLike,
-  Int,
   JcsObject,
   JcsValue,
   SchemaDef,
@@ -41,6 +40,11 @@ export type ContractCellStates = ResolveAugmentedMap<CellStates, Readonly<Record
 export type ContractCellId = Exclude<keyof CellStates, "_unaugmented"> extends never
   ? string
   : Exclude<keyof CellStates, "_unaugmented"> & string;
+
+export type TypedCellRight =
+  | `emit:${keyof ContractSendMap & string}`
+  | { readonly [R in keyof ContractIoMap & string]: `io:${R}.${keyof ContractIoMap[R] & string}` }[keyof ContractIoMap & string]
+  | `view:${keyof ContractViewsMap & string}`;
 
 export type EmptyViews = Readonly<Record<never, CellViewSlot>>;
 
@@ -88,13 +92,13 @@ export interface CellMessageSpecBase {
   readonly requireClean?: boolean | undefined;
   readonly requireRight?: string | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
-  readonly upcast?: { fn(u: MessageUpcastBuilder<never>): MessageUpcastStep }["fn"] | undefined;
+  readonly upcast?: ((u: MessageUpcastBuilder<never>) => MessageUpcastStep) | undefined;
 }
 
 export interface CellMessageSpec<TPayload, TState = JcsValue> extends Omit<CellMessageSpecBase, "schema" | "prefetch" | "upcast"> {
   readonly schema: SchemaDef<TPayload>;
   readonly prefetch?: Readonly<Record<string, PrefetchSlotAny<TPayload, TState>>> | undefined;
-  readonly upcast?: { fn(u: MessageUpcastBuilder<TPayload>): MessageUpcastStep<TPayload> }["fn"] | undefined;
+  readonly upcast?: ((u: MessageUpcastBuilder<TPayload>) => MessageUpcastStep<TPayload>) | undefined;
 }
 
 export type InferMessagePayload<TSpec> = TSpec extends { readonly schema: SchemaDef<infer TPayload> } ? TPayload : JcsValue;
@@ -162,14 +166,6 @@ export type InferFixturePrefetch<TSpec> = TSpec extends {
   ? { readonly [K in keyof TPrefetch]?: { readonly items: readonly ViewRowOf<TPrefetch[K][0]>[] } }
   : Readonly<Record<string, { readonly items: readonly JcsObject[] }>>;
 
-export type IntToNumber<T> = T extends Int
-  ? number
-  : T extends readonly (infer U)[]
-    ? readonly IntToNumber<U>[]
-    : T extends object
-      ? { readonly [K in keyof T]: IntToNumber<T[K]> }
-      : T;
-
 export interface FixtureFactory<
   TMode extends CellMode,
   TState,
@@ -181,18 +177,16 @@ export interface FixtureFactory<
     const TSchemaVer extends number | undefined = undefined,
   >(
     spec: CellFixtureTurn<
-      TSchemaVer extends number ? JcsValue : TMode extends "stateless" ? null : IntToNumber<TState>,
+      TSchemaVer extends number ? JcsValue : TMode extends "stateless" ? null : TState,
       TMsg,
       TSchemaVer extends number
         ? JcsValue
         : TMsg extends keyof TMsgs
-          ? IntToNumber<InferMessagePayload<TMsgs[TMsg]>>
+          ? InferMessagePayload<TMsgs[TMsg]>
           : TMsg extends keyof TSubs
-            ? IntToNumber<InferMessagePayload<TSubs[TMsg]>>
+            ? InferMessagePayload<TSubs[TMsg]>
             : never,
-      TMsg extends keyof TMsgs
-        ? IntToNumber<InferFixturePrefetch<TMsgs[TMsg]>>
-        : Readonly<Record<string, { readonly items: readonly JcsObject[] }>>
+      TMsg extends keyof TMsgs ? InferFixturePrefetch<TMsgs[TMsg]> : Readonly<Record<string, { readonly items: readonly JcsObject[] }>>
     > & { readonly schemaVer?: TSchemaVer | undefined },
   ) => CellFixtureTurn;
 }

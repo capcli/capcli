@@ -12,7 +12,7 @@ import {
   writeProgressHeartbeat,
   writeStderrError,
 } from "@dyffr/cli";
-import type { TransportApp, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
+import type { JsonObject, TransportApp, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
 
 export function writeAtomicBytesAdapter(filePath: string, bytes: Uint8Array, fileMode = 0o644, dirMode = 0o755): void {
   writeFileAtomic(filePath, bytes, { mode: fileMode, dirMode });
@@ -100,10 +100,7 @@ function printTransportResult(
   writeStderrError(result.error);
 }
 
-function transportPrintOpts(
-  opts: ServeCliOptions,
-  args: Readonly<Record<string, unknown>>,
-): { readonly quiet: boolean; readonly outFile: string | undefined } {
+function transportPrintOpts(opts: ServeCliOptions, args: JsonObject): { readonly quiet: boolean; readonly outFile: string | undefined } {
   const outArg = args["out"];
   return {
     quiet: opts.headers?.[TRANSPORT_HEADERS.QUIET] === "true" || args["quiet"] === true,

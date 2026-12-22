@@ -13,6 +13,7 @@ import {
   FROZEN_LIMITS,
   assertSafeRelativePath,
   createCapcliError,
+  findDiagnosticCode,
   parseJcs,
 } from "@capcli/protocol";
 import { assertSafeId } from "@dyffr/contracts";
@@ -197,7 +198,15 @@ export async function runDataVerb(
       if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "reconcile-io requires root scope");
       if (!opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data reconcile-io requires --confirm");
       const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
-      const reconciled = reconcileAmbiguousIo(store, { ioId: target, resolution: opts.resolution ?? "ok", payload });
+      const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
+      const reconciled =
+        (opts.resolution ?? "ok") === "ok"
+          ? reconcileAmbiguousIo(store, { ioId: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) })
+          : reconcileAmbiguousIo(store, {
+              ioId: target,
+              resolution: "fail",
+              ...(errCode !== undefined ? { errorCode: errCode } : {}),
+            });
       if (!reconciled)
         throw createCapcliError(
           "E_CONTRACT_VIOLATION",

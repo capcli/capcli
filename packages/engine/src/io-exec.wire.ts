@@ -124,7 +124,9 @@ function finalizeIoResponse(
   }
   if (baseResult.status === "done") {
     const resErrors = validateSchemaNode(opSpec.res, parsedBody ?? null);
-    if (resErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", resErrors[0] ?? "io response schema mismatch", "engine");
+    if (resErrors.length > 0) {
+      return failOutbox(store, outboxId, "E_CONTRACT_VIOLATION", nowMs, response.status);
+    }
   }
   const result: IoExecutionResult = {
     ...baseResult,

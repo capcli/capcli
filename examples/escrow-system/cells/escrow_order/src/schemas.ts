@@ -58,3 +58,4 @@ export const stripeWebhookCapturedSchema = s.object({
 export const reconcileWebhookSchema = s.object({ psp_intent_id: str, decision: s.enum(["commit", "release"]) });
 export const stripeTerminalReplySchema = s.ioReply("stripe", "refund");
 export const sagaTimeoutSchema = s.object({ phase: s.enum(["reserve", "intent", "approval", "capture"]) });
+export const fraudFlaggedSchema = s.object({ order_id: str, reason: str });

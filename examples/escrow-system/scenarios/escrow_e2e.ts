@@ -1,5 +1,8 @@
 import { int, scenario } from "@capcli/sdk";
 
+const STRIPE_CAPTURE_OK = { id: "pi_sim_100", status: "succeeded" };
+const STRIPE_INTENT_OK = { id: "pi_sim_100", client_secret: "sk_test_sim_secret" };
+
 const checkoutOrder = (orderId: string, grossCents: number) => ({
   order_id: orderId,
   buyer_account_id: "acct_1",
@@ -38,7 +41,7 @@ export default scenario("escrow_lifecycle_full")
 
     t.mockIoSequence("stripe", "capture", [
       { status: 429, headers: { "retry-after": "5" } },
-      { status: 200, body: { id: "pi_sim_100", status: "succeeded" } },
+      { status: 200, body: STRIPE_CAPTURE_OK },
     ]);
     t.emit("escrow_order:ord_429.checkout_submitted", checkoutOrder("ord_429", 18_000));
     await t.drain();
@@ -46,6 +49,7 @@ export default scenario("escrow_lifecycle_full")
     t.advanceClockMs(5_001);
     await t.drain();
     t.assertCell("escrow_order", "ord_429", (st) => st?.status === "captured");
+    t.mockIo("stripe", "capture", STRIPE_CAPTURE_OK);
 
     t.mockIoFault("stripe", "create_intent", { kind: "timeout_post_egress" });
     t.emit("escrow_order:ord_amb.checkout_submitted", checkoutOrder("ord_amb", 19_000));
@@ -56,6 +60,7 @@ export default scenario("escrow_lifecycle_full")
     t.reconcileIo("stripe", "create_intent", "ok", { id: "pi_amb_1", client_secret: "sk_test_amb" });
     await t.drain();
     t.assertCell("escrow_order", "ord_amb", (st) => st?.status === "captured");
+    t.mockIo("stripe", "create_intent", STRIPE_INTENT_OK);
 
     t.mockIo("stripe", "create_intent", { id: "pi_wh_1", client_secret: "sk_test_wh" });
     t.emit("escrow_order:ord_wh.checkout_submitted", checkoutOrder("ord_wh", 12_000));

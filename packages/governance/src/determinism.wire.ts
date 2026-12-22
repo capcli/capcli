@@ -2,6 +2,7 @@ import { cellWorkerPath, nowMs, runColdCellWorker, sha256Hex, upcastFixtureInput
 import {
   type CellFixtureTurn,
   type Diagnostic,
+  type JcsValue,
   type SystemLimits,
   type VerifyStageResult,
   canonicalizeJcs,
@@ -13,6 +14,22 @@ import {
 } from "@capcli/protocol";
 import { assertFixtureExpectEffectsCore, toStageDiagnosticCore } from "./verify.core";
 import type { ExtractedBundleArtifacts, StagedCellModuleEntry } from "./verify.types";
+
+const fixturePartitionKey = (
+  mod: StagedCellModuleEntry["module"],
+  fix: CellFixtureTurn,
+  upcasted: { readonly payload: JcsValue; readonly state: JcsValue },
+): string => {
+  const payloadKey = isPlainObject(upcasted.payload)
+    ? extractPartitionKeyFromPayload(mod.manifest.concurrency, upcasted.payload)
+    : undefined;
+  const stateKey = isPlainObject(upcasted.state) ? extractPartitionKeyFromPayload(mod.manifest.concurrency, upcasted.state) : undefined;
+  return (
+    payloadKey ??
+    stateKey ??
+    (mod.manifest.concurrency.mode === "partitioned" ? fix.name : resolveCellPartitionKey(mod.manifest.concurrency, fix.payload))
+  );
+};
 
 async function runFixtureDeterminism(
   stagingDir: string,
@@ -32,29 +49,24 @@ async function runFixtureDeterminism(
       fix.payload,
       limits.timeout_ms,
     );
-    const payloadKey = isPlainObject(upcasted.payload)
-      ? extractPartitionKeyFromPayload(mod.manifest.concurrency, upcasted.payload)
-      : undefined;
-    const stateKey = isPlainObject(upcasted.state) ? extractPartitionKeyFromPayload(mod.manifest.concurrency, upcasted.state) : undefined;
+    const prefetchBindings = { ...(mod.manifest.prefetch ?? {}), ...(mod.manifest.messages[fix.message]?.prefetch ?? {}) };
+    const viewIds = Object.fromEntries(Object.entries(prefetchBindings).map(([slot, binding]) => [slot, binding.view_id]));
     const input = {
       state: upcasted.state,
       message: fix.message,
       payload: upcasted.payload,
-      prefetched_views: toPrefetchedViewsMap(fix.prefetched, sha256Hex),
+      prefetched_views: toPrefetchedViewsMap(fix.prefetched, sha256Hex, viewIds),
       ctx: {
         ts: fix.ts ?? 0,
         scope_key: "*",
         taint: fix.taint ?? "clean",
         corr_id: fix.name,
         epoch: 1,
-        partition_key:
-          payloadKey ??
-          stateKey ??
-          (mod.manifest.concurrency.mode === "partitioned" ? fix.name : resolveCellPartitionKey(mod.manifest.concurrency, fix.payload)),
+        partition_key: fixturePartitionKey(mod, fix, upcasted),
         permit_id: "verify",
         signal_id: fix.name,
       },
-    } as const;
+    };
     const runA = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
     const runB = await runColdCellWorker(workerFile, input, limits.timeout_ms, limits.max_call_egress_bytes, []);
     if (canonicalizeJcs(runA) !== canonicalizeJcs(runB)) {

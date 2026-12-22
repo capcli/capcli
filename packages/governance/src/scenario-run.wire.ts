@@ -15,6 +15,7 @@ import {
   CapcliDomainError,
   type DiagnosticCode,
   type EngineStoreHandle,
+  FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
   type ScenarioDrainOptions,
@@ -25,6 +26,7 @@ import {
   type ViewDefinition,
   canonicalizeJcs,
   createCapcliError,
+  findDiagnosticCode,
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
@@ -37,6 +39,37 @@ const failScenario: (msg: string) => never = (msg) => {
   throw createCapcliError("E_VERIFY_SCENARIO", msg, "cell");
 };
 const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
+
+const parseScenarioViewLimit = (rawLimit: JcsValue | undefined, viewId: string): number | undefined => {
+  if (rawLimit === undefined) return undefined;
+  if (typeof rawLimit !== "number" || !Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > FROZEN_LIMITS.MAX_VIEW_ROWS)
+    failScenario(`view ${viewId} limit must be integer 1..${FROZEN_LIMITS.MAX_VIEW_ROWS}`);
+  return rawLimit;
+};
+
+const parsePriorityCursorParams = (afterKey: string, queryParams: JcsObject, viewId: string): JcsObject => {
+  const match = /^(-?\d+(?:\.\d+)?):(.+)$/.exec(afterKey);
+  if (match === null || match[1] === undefined || match[2] === undefined)
+    failScenario(`invalid priority cursor ${JSON.stringify(afterKey)} for view ${viewId}`);
+  return { ...queryParams, cursor_priority: Number(match[1]) };
+};
+
+const parseScenarioQueryOpts = (
+  params: JcsObject,
+  viewId: string,
+  hasPriorityCol: boolean,
+): { readonly params: JcsObject; readonly limit?: number; readonly afterKey?: string } => {
+  const limit = parseScenarioViewLimit(params["limit"], viewId);
+  const rawCursor = params["cursor"];
+  const afterKey = typeof rawCursor === "string" && rawCursor.length > 0 ? rawCursor : undefined;
+  const queryParams = Object.fromEntries(Object.entries(params).filter(([k]) => k !== "limit" && k !== "cursor"));
+  const boundParams = afterKey !== undefined && hasPriorityCol ? parsePriorityCursorParams(afterKey, queryParams, viewId) : queryParams;
+  return {
+    params: boundParams,
+    ...(limit !== undefined ? { limit } : {}),
+    ...(afterKey !== undefined ? { afterKey } : {}),
+  };
+};
 
 export function createScenarioHarness(
   store: EngineStoreHandle,
@@ -119,7 +152,8 @@ export function createScenarioHarness(
       def = buildViewDefinition(viewId, view.sql, parseAndProveViewSqlCore(viewId, view.sql, stateSchemas));
       viewCache.set(viewId, def);
     }
-    const env = executeViewQuery(store, def, { scopeKey: targetScope, params });
+    const parsed = parseScenarioQueryOpts(params, viewId, def.priorityCol !== undefined);
+    const env = executeViewQuery(store, def, { scopeKey: targetScope, ...parsed });
     return {
       items: env.items,
       pagination: env.pagination,
@@ -163,7 +197,7 @@ export function createScenarioHarness(
       mocks.faults.set(ioKey(resourceId, op), fault);
     },
     reconcileIo: (resourceId, op, resolution, payload) => {
-      assertIoOp(resourceId, op, payload);
+      if (resolution === "ok") assertIoOp(resourceId, op, payload);
       const ioId = withEngineDb(store, "ro", (db) => {
         const row = db.get<{ readonly id: string }>(
           "SELECT id FROM io_outbox WHERE resource_id = ? AND op = ? AND status = 'ambiguous' ORDER BY deliver_at ASC, id ASC LIMIT 1",
@@ -172,7 +206,14 @@ export function createScenarioHarness(
         return row === undefined || row === null ? null : row.id;
       });
       if (ioId === null) failScenario(`no ambiguous io_outbox row for ${ioKey(resourceId, op)}`);
-      reconcileAmbiguousIo(store, { ioId, resolution, ...(payload !== undefined ? { payload } : {}) }, clock);
+      const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
+      reconcileAmbiguousIo(
+        store,
+        resolution === "ok"
+          ? { ioId, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }
+          : { ioId, resolution: "fail", ...(errCode !== undefined ? { errorCode: errCode } : {}) },
+        clock,
+      );
     },
     injectWebhook: (resourceId, body) => {
       const hook = artifacts.resources[resourceId]?.webhook;
