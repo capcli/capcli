@@ -2,16 +2,28 @@
   "name": "@capcli/contracts",
   "version": "1.0.0",
   "type": "module",
-  "files": ["dist"],
+  "engines": {
+    "bun": ">=1.2.15",
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/capcli/capcli.git",
+    "directory": "packages/contracts"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": ["dist", "src"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test",
+    "build": "bun run ../../scripts/build-packages.ts contracts",
+    "clean": "rm -rf dist",
     "prepack": "bun run clean && bun run build",
-    "clean": "rm -rf dist"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test"
   },
   "devDependencies": {
-    "typescript": "^5.7.0"
+    "typescript": "5.9.3"
   },
   "exports": {
     ".": {

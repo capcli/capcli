@@ -2,7 +2,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { readCappedStream, writeFileAtomic } from "@capcli/engine";
 import { type JcsValue, cmpLex, createCapcliError, isPlainObject, parseJcs } from "@capcli/protocol";
-import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types";
+import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types.js";
 
 const CELL_BOOTSTRAP = `import { parseJcs, canonicalizeJcs } from "@capcli/protocol";
 const request = parseJcs(await Bun.file(new URL("./descriptors.request.json", import.meta.url)).text());

@@ -11,13 +11,13 @@ import {
   type RuntimeMetaRow,
   createCapcliError,
 } from "@capcli/protocol";
-import { compressBytesMapZstAdapter, unpackBundleZstAdapter } from "./bundle-archive.adapter";
-import { sha256HexAdapter } from "./crypto.adapter";
-import type { EngineRegistry } from "./engine-registry.types";
-import { writeFileAtomicAdapter } from "./fs-safe.adapter";
-import { detectIsolationLevelAdapter } from "./isolation.adapter";
-import { parseEngineRegistryCore, parseRegistryJsonCore } from "./registry.core";
-import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter";
+import { compressBytesMapZstAdapter, unpackBundleZstAdapter } from "./bundle-archive.adapter.js";
+import { sha256HexAdapter } from "./crypto.adapter.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
+import { writeFileAtomicAdapter } from "./fs-safe.adapter.js";
+import { detectIsolationLevelAdapter } from "./isolation.adapter.js";
+import { parseEngineRegistryCore, parseRegistryJsonCore } from "./registry.core.js";
+import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter.js";
 import {
   commitCutoverFullAtomicRaw,
   execSqliteDdl,
@@ -25,8 +25,8 @@ import {
   readRuntimeMeta,
   repairQuarantinedCellDb,
   seedRuntimeMeta,
-} from "./sqlite-meta.wire";
-import { disableWalAutocheckpointAdapter, openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter";
+} from "./sqlite-meta.wire.js";
+import { disableWalAutocheckpointAdapter, openEngineDbAdapter, readBootPragmasAdapter } from "./sqlite-pool.adapter.js";
 import {
   assertBootPragmaCore,
   assertEnvMatchCore,
@@ -35,7 +35,7 @@ import {
   buildCoreSchemaDdlCore,
   buildJournalIndexDdlCore,
   parseRuntimeInstanceConfigCore,
-} from "./store.core";
+} from "./store.core.js";
 
 export function openEngineStore(dbPath: string): EngineStoreHandle {
   const safePath = assertSafeDbPathCore(dbPath);

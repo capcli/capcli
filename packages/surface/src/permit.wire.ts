@@ -22,16 +22,16 @@ import {
   createNoActiveBundleError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { MAX_TURN_BUDGET } from "./args.core";
-import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire";
-import { admitAndMaybeWait } from "./emit-admit.wire";
-import { readLatestBundleDirAdapter } from "./fs-bundle.adapter";
-import { projectInspectPermit } from "./inspect-projection.core";
-import { toJcsObjectCore } from "./jcs-payload.core";
-import { assertPermitArgShapeCore } from "./permit-args.core";
-import { assertGrantableRightsCore } from "./rights.core";
-import { readPipedStdinSyncAdapter } from "./runtime.adapter";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { MAX_TURN_BUDGET } from "./args.core.js";
+import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
+import { admitAndMaybeWait } from "./emit-admit.wire.js";
+import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
+import { projectInspectPermit } from "./inspect-projection.core.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
+import { assertPermitArgShapeCore } from "./permit-args.core.js";
+import { assertGrantableRightsCore } from "./rights.core.js";
+import { readPipedStdinSyncAdapter } from "./runtime.adapter.js";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
   let scoped: string | undefined = auth.scope_key;

@@ -1,7 +1,7 @@
 import { hasOwn } from "@capcli/protocol";
-import type { ColType, Expr, ParseStep, Tok, TokKind } from "./sql-ast.types";
-import { sqlFail } from "./sql-lex.core";
-import { ALLOWED_FUNCS, CLAUSE_KWS } from "./sql-tables.core";
+import type { ColType, Expr, ParseStep, Tok, TokKind } from "./sql-ast.types.js";
+import { sqlFail } from "./sql-lex.core.js";
+import { ALLOWED_FUNCS, CLAUSE_KWS } from "./sql-tables.core.js";
 
 export interface Cursor {
   readonly viewId: string;

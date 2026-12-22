@@ -9,7 +9,7 @@ import {
   parseWithinDurationMs,
   resolveMirrorUri,
   toJcsObject,
-} from "./bare-exports.wire";
+} from "./bare-exports.wire.js";
 import {
   acceptedFlagsForVerb,
   assertJcsObject,
@@ -34,7 +34,7 @@ import {
   resolveSessionId,
   resolveStateDir,
   suggestionSuffix,
-} from "./surface-exports.wire";
+} from "./surface-exports.wire.js";
 
 export function buildDivergenceConflictCore(
   ...args: Parameters<typeof buildDivergenceConflict>

@@ -3,10 +3,23 @@
   "version": "1.0.0",
   "type": "module",
   "sideEffects": false,
-  "files": ["dist"],
+  "engines": {
+    "bun": ">=1.2.15"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/capcli/capcli.git",
+    "directory": "packages/sdk"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": ["dist", "src"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "bun run ../../scripts/build-packages.ts sdk",
+    "clean": "rm -rf dist",
+    "prepack": "bun run clean && bun run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test"
   },
   "dependencies": {
@@ -15,7 +28,10 @@
   },
   "exports": {
     ".": {
-      "worker": "./src/worker.wire.ts",
+      "worker": {
+        "types": "./dist/worker.wire.d.ts",
+        "default": "./dist/worker.wire.js"
+      },
       "bun": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"

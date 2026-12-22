@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { createCapcliError } from "@capcli/protocol";
-import type { ReadCappedStreamFn } from "./engine-registry.types";
+import type { ReadCappedStreamFn } from "./engine-registry.types.js";
 
 const MAX_STDERR_BYTES = 8_192;
 const WORKER_ENV: Readonly<Record<string, string>> = { BUN_BE_BUN: "1" };

@@ -1,16 +1,16 @@
 import { writeConfinedFile } from "@capcli/engine";
 import { FROZEN_LIMITS, type SourceArchive, assertSafeRelativePath } from "@capcli/protocol";
 import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
-import { executeTransportCommand } from "./dyffr-dispatch.wire";
-import type { CapcliTransportDeps } from "./dyffr.types";
-import { buildTransportOkResultCore, classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
-import { decodeBase64 } from "./fs.adapter";
-import { pickJsonFieldCore } from "./jcs-payload.core";
-import { extractErrorInfoAdapter, newTraceIdAdapter } from "./runtime.adapter";
-import { TRANSPORT_CAPABILITIES } from "./surface-exports.wire";
-import { assertTokenCageCore, buildTransportCommandsCore } from "./surface-policy.core";
-import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types";
-import { buildSyncDbConfigCore } from "./sync-options.core";
+import { executeTransportCommand } from "./dyffr-dispatch.wire.js";
+import type { CapcliTransportDeps } from "./dyffr.types.js";
+import { buildTransportOkResultCore, classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core.js";
+import { decodeBase64 } from "./fs.adapter.js";
+import { pickJsonFieldCore } from "./jcs-payload.core.js";
+import { extractErrorInfoAdapter, newTraceIdAdapter } from "./runtime.adapter.js";
+import { TRANSPORT_CAPABILITIES } from "./surface-exports.wire.js";
+import { assertTokenCageCore, buildTransportCommandsCore } from "./surface-policy.core.js";
+import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types.js";
+import { buildSyncDbConfigCore } from "./sync-options.core.js";
 
 export function buildTransportDeps(
   store: CapcliTransportDeps["store"],

@@ -18,7 +18,7 @@ import {
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
-import { reqEndpointRef, reqRecordOf, reqSchema, toVaultRef } from "./registry-schema.core";
+import { reqEndpointRef, reqRecordOf, reqSchema, toVaultRef } from "./registry-schema.core.js";
 
 const decodeWebhookVaultRef = (raw: JcsValue | undefined): VaultRef | readonly VaultRef[] => {
   if (typeof raw === "string") return toVaultRef(raw, "vaultRef");

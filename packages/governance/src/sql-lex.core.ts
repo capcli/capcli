@@ -1,5 +1,5 @@
 import { createCapcliError } from "@capcli/protocol";
-import type { Tok } from "./sql-ast.types";
+import type { Tok } from "./sql-ast.types.js";
 
 const TWO_OPS: readonly string[] = Object.freeze(["<=", ">=", "!=", "<>", "||"]);
 const ONE_OPS: readonly string[] = Object.freeze(["=", "<", ">", "+", "-", "*", "/"]);

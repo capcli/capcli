@@ -11,18 +11,18 @@ import {
   stripBearerPrefix,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { DENIAL_CODES, recordDenialForFailure } from "./denial.wire";
-import { checkEmitPreFlight, runPostEmitSyncFrame } from "./dyffr-emit-sync.wire";
-import { assertTransportArgShapeCore, buildParsedCommandFromTransportCore } from "./dyffr-options.core";
-import { runCapsSyncCycle, runQueryCycle } from "./dyffr-sync.wire";
-import type { CapcliTransportDeps } from "./dyffr.types";
-import { buildDivergenceConflictCore } from "./error-map.core";
-import { buildCliHelpTextCore } from "./help.core";
-import { runInspectTargetProjection } from "./inspect-dispatch.wire";
-import { extractErrorInfoAdapter, readEnvMapAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
-import { assertSyncFlagsAllowedCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./surface-policy.core";
-import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types";
-import { dispatchControlVerb } from "./verbs.wire";
+import { DENIAL_CODES, recordDenialForFailure } from "./denial.wire.js";
+import { checkEmitPreFlight, runPostEmitSyncFrame } from "./dyffr-emit-sync.wire.js";
+import { assertTransportArgShapeCore, buildParsedCommandFromTransportCore } from "./dyffr-options.core.js";
+import { runCapsSyncCycle, runQueryCycle } from "./dyffr-sync.wire.js";
+import type { CapcliTransportDeps } from "./dyffr.types.js";
+import { buildDivergenceConflictCore } from "./error-map.core.js";
+import { buildCliHelpTextCore } from "./help.core.js";
+import { runInspectTargetProjection } from "./inspect-dispatch.wire.js";
+import { extractErrorInfoAdapter, readEnvMapAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter.js";
+import { assertSyncFlagsAllowedCore, resolveEffectiveTtyCore, resolveSessionIdCore } from "./surface-policy.core.js";
+import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types.js";
+import { dispatchControlVerb } from "./verbs.wire.js";
 
 type CommandRunOutcome =
   | { readonly kind: "ok"; readonly result: VerbResult; readonly opts: ParsedCommand["options"]; readonly effectiveTty: boolean }

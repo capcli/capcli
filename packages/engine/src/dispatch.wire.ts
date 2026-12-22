@@ -10,14 +10,14 @@ import {
   type WaitOutcome,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { assertAllSettledCore, extractFaultInfoCore } from "./dispatch-admission.core";
-import { claimDispatchBatch, finalizeTurnExecution, prepareTurnExecution, recordTurnFailure } from "./dispatch-exec.wire";
-import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
-import { nowMsAdapter } from "./runtime.adapter";
-import { cancelSignalDb, readWaitOutcome, reclaimExpiredLeasesDb, replayDlqSignalDb } from "./sqlite-signals-lease.wire";
-import type { SignalRow } from "./store.types";
-import { readActiveRegistryJson, readInstanceConfig } from "./store.wire";
-import { cellWorkerPath, runColdCellWorker } from "./worker.wire";
+import { assertAllSettledCore, extractFaultInfoCore } from "./dispatch-admission.core.js";
+import { claimDispatchBatch, finalizeTurnExecution, prepareTurnExecution, recordTurnFailure } from "./dispatch-exec.wire.js";
+import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
+import { nowMsAdapter } from "./runtime.adapter.js";
+import { cancelSignalDb, readWaitOutcome, reclaimExpiredLeasesDb, replayDlqSignalDb } from "./sqlite-signals-lease.wire.js";
+import type { SignalRow } from "./store.types.js";
+import { readActiveRegistryJson, readInstanceConfig } from "./store.wire.js";
+import { cellWorkerPath, runColdCellWorker } from "./worker.wire.js";
 
 const targetCellIdOf = (sig: SignalRow): string => {
   if (sig.target_cell !== null && sig.target_cell.length > 0) return sig.target_cell;

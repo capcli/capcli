@@ -32,9 +32,9 @@ import {
   resolveSessionId,
 } from "@capcli/surface";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { deliverRemoteResult, handleRemoteBlobPut, isDryRunInput, mimeFromPath, writeRequestedOutFile } from "./rpc-blob.wire";
-import { invokeRpcSocketAdapter, relativizeWorkspacePathAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
-import { writeAtomicBytesAdapter } from "./stdio.adapter";
+import { deliverRemoteResult, handleRemoteBlobPut, isDryRunInput, mimeFromPath, writeRequestedOutFile } from "./rpc-blob.wire.js";
+import { invokeRpcSocketAdapter, relativizeWorkspacePathAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter.js";
+import { writeAtomicBytesAdapter } from "./stdio.adapter.js";
 
 export async function invokeRpcControlVerb(
   endpoint: string,

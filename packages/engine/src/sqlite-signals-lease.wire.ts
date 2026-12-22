@@ -10,17 +10,17 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter";
-import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
-import { redactSecrets } from "./privacy.core";
-import { parseEngineRegistryCore } from "./registry.core";
-import { sleepMsAdapter } from "./runtime.adapter";
-import { activeRegistryJson, bumpWriteSeq, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
-import { decodeSignalRow } from "./sqlite-row.core";
-import type { CorrIdSqlRow, DbSession, SignalSqlRow } from "./sqlite-row.types";
-import { insertJournalInTxn } from "./sqlite-signals-write.wire";
-import type { JournalInsert } from "./store.types";
-import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core";
+import { sha256HexAdapter } from "./crypto.adapter.js";
+import { safeParseTargetCellPartsCore } from "./dispatch-admission.core.js";
+import { redactSecrets } from "./privacy.core.js";
+import { parseEngineRegistryCore } from "./registry.core.js";
+import { sleepMsAdapter } from "./runtime.adapter.js";
+import { activeRegistryJson, bumpWriteSeq, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { decodeSignalRow } from "./sqlite-row.core.js";
+import type { CorrIdSqlRow, DbSession, SignalSqlRow } from "./sqlite-row.types.js";
+import { insertJournalInTxn } from "./sqlite-signals-write.wire.js";
+import type { JournalInsert } from "./store.types.js";
+import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core.js";
 
 const reclaimSchemaOf = (
   registry: ReturnType<typeof parseEngineRegistryCore> | null,

@@ -1,6 +1,6 @@
 import { DIAGNOSTIC_CODE_VERIFY_AST, type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
-import { strLit } from "./ast-util.core";
+import { strLit } from "./ast-util.core.js";
 
 export const ALLOWED_IMPORTS: readonly string[] = Object.freeze(["@capcli/sdk", "@capcli/protocol", "@capcli/contracts"]);
 export const FORBIDDEN_GLOBALS: readonly string[] = Object.freeze([

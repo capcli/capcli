@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { SchemaNode } from "@capcli/protocol";
-import { SQL_PROOF_TABLES, parseAndProveViewSqlCore, parseAndProveViewSqlDetailedCore } from "../src/sql-proof.core";
+import { SQL_PROOF_TABLES, parseAndProveViewSqlCore, parseAndProveViewSqlDetailedCore } from "../src/sql-proof.core.js";
 
 const BASE_SQL =
   "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit";

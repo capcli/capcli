@@ -9,13 +9,13 @@ import type {
   VerifyStageResult,
 } from "@capcli/protocol";
 import { createDiagnostic, validateResourceSpecCore } from "@capcli/protocol";
-import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter";
-import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire";
-import { runDeterminismStage } from "./determinism.wire";
-import { cleanupStagingDirAdapter, readStagedSourceTextsAdapter } from "./staging.adapter";
-import { assembleVerifyReportCore, checkRegistryGraphDiagsCore, toStageDiagnosticCore } from "./verify.core";
-import type { ExtractedBundleArtifacts } from "./verify.types";
-import { proveWorkspaceViews, runAstPurityStage, runCompileStage, runSnapshotAndTailStages, runViewsIsolationStage } from "./verify.wire";
+import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter.js";
+import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire.js";
+import { runDeterminismStage } from "./determinism.wire.js";
+import { cleanupStagingDirAdapter, readStagedSourceTextsAdapter } from "./staging.adapter.js";
+import { assembleVerifyReportCore, checkRegistryGraphDiagsCore, toStageDiagnosticCore } from "./verify.core.js";
+import type { ExtractedBundleArtifacts } from "./verify.types.js";
+import { proveWorkspaceViews, runAstPurityStage, runCompileStage, runSnapshotAndTailStages, runViewsIsolationStage } from "./verify.wire.js";
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
   const enc = new TextEncoder();

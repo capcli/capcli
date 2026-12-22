@@ -12,12 +12,12 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { deriveRequiredRightCore, messageOfTarget } from "./dispatch-admission.core";
-import { parseSignalPayloadRefCore } from "./dispatch-turn-context.core";
-import type { ClaimedTurnContext } from "./driver.types";
-import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
-import { redactSecrets } from "./privacy.core";
-import type { SignalRow } from "./store.types";
+import { deriveRequiredRightCore, messageOfTarget } from "./dispatch-admission.core.js";
+import { parseSignalPayloadRefCore } from "./dispatch-turn-context.core.js";
+import type { ClaimedTurnContext } from "./driver.types.js";
+import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core.js";
+import { redactSecrets } from "./privacy.core.js";
+import type { SignalRow } from "./store.types.js";
 
 export function buildTurnInputCore(
   signal: SignalRow,

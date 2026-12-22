@@ -2,15 +2,35 @@
   "name": "@capcli/surface",
   "version": "1.0.0",
   "type": "module",
-  "files": ["dist"],
+  "engines": {
+    "bun": ">=1.2.15"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/capcli/capcli.git",
+    "directory": "packages/surface"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": ["dist", "src", "assets"],
+  "scripts": {
+    "build": "bun run ../../scripts/build-packages.ts surface",
+    "clean": "rm -rf dist assets",
+    "prepack": "bun run clean && bun run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test"
+  },
   "dependencies": {
     "@capcli/protocol": "workspace:*",
     "@capcli/engine": "workspace:*",
     "@capcli/governance": "workspace:*",
-    "@dyffr/codec": "^1.0.0",
-    "@dyffr/contracts": "^1.0.0",
-    "@dyffr/merkle": "^1.0.0",
-    "@dyffr/viewsig": "^1.0.0"
+    "@dyffr/codec": "1.0.0",
+    "@dyffr/contracts": "1.0.0",
+    "@dyffr/merkle": "1.0.0",
+    "@dyffr/viewsig": "1.0.0",
+    "@capcli/sdk": "workspace:*",
+    "@capcli/contracts": "workspace:*"
   },
   "exports": {
     ".": {
@@ -18,9 +38,5 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
-  },
-  "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test"
   }
 }

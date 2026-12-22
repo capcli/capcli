@@ -21,11 +21,11 @@ import {
   runUpDaemon,
 } from "@capcli/surface";
 import { encodeUtf8 } from "@dyffr/contracts";
-import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
-import { runInitVerb } from "./init.wire";
-import { writeConfinedClientFileAdapter } from "./rpc-client.adapter";
-import { invokeRpcControlVerb } from "./rpc-client.wire";
-import { stringWidthAdapter, writeAtomicBytesAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+import { formatControlResultCore, formatSurfaceResultCore } from "./format.core.js";
+import { runInitVerb } from "./init.wire.js";
+import { writeConfinedClientFileAdapter } from "./rpc-client.adapter.js";
+import { invokeRpcControlVerb } from "./rpc-client.wire.js";
+import { stringWidthAdapter, writeAtomicBytesAdapter, writeStdoutFrameAdapter } from "./stdio.adapter.js";
 
 function readyLine(
   ready: VerbResult,

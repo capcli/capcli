@@ -7,9 +7,9 @@ import {
   canonicalizeJcs,
   deriveTurnUuidCore,
 } from "@capcli/protocol";
-import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
-import type { TurnFaultPlan } from "./driver.types";
-import type { SignalRow } from "./store.types";
+import { safeParseTargetCellPartsCore } from "./dispatch-admission.core.js";
+import type { TurnFaultPlan } from "./driver.types.js";
+import type { SignalRow } from "./store.types.js";
 
 const NON_RETRYABLE_CODES: readonly DiagnosticCode[] = Object.freeze([
   DIAGNOSTIC_CODE_PERMIT_INVALID,

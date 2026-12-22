@@ -1,6 +1,6 @@
-import type { ColType, Expr, Proj, SelectAst } from "./sql-ast.types";
-import { sqlFail } from "./sql-lex.core";
-import { exprSig, isParam, unwrap } from "./sql-proof-expr.core";
+import type { ColType, Expr, Proj, SelectAst } from "./sql-ast.types.js";
+import { sqlFail } from "./sql-lex.core.js";
+import { exprSig, isParam, unwrap } from "./sql-proof-expr.core.js";
 
 export interface SourceEnv {
   readonly single: boolean;

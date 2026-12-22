@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { normalizeRights } from "../src/cell-normalize.core";
-import { int } from "../src/dsl.wire";
-import { probePrefetchParamsCore } from "../src/prefetch-probe.core";
+import { normalizeRights } from "../src/cell-normalize.core.js";
+import { int } from "../src/dsl.wire.js";
+import { probePrefetchParamsCore } from "../src/prefetch-probe.core.js";
 
 describe("prefetch param probe (11e)", () => {
   test("payload path binding captured", () => {

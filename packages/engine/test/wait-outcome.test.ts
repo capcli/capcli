@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { WaitOutcome } from "@capcli/protocol";
-import { type WaitSignalRow, classifyWaitOutcomeCore } from "../src/wait-outcome.core";
+import { type WaitSignalRow, classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
 
 const row = (id: string, status: string, overrides: Partial<WaitSignalRow> = {}): WaitSignalRow => ({
   id,

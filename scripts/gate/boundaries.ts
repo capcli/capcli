@@ -1,7 +1,7 @@
 import { dirname, relative, resolve } from "node:path";
 import ts from "typescript";
-import { resolveLocalTarget, resolvePackageContext } from "./resolve";
-import { isPropertyOrDeclName } from "./type-core";
+import { resolveLocalTarget, resolvePackageContext } from "./resolve.js";
+import { isPropertyOrDeclName } from "./type-core.js";
 import {
   ALLOWED_WORKSPACE_DEPS,
   FORBIDDEN_NODE_BARE,
@@ -14,7 +14,7 @@ import {
   isNoIoProductTarget,
   isPackageAsset,
   isProductSrc,
-} from "./types";
+} from "./types.js";
 
 const SDK_STDIO_ADAPTER_PATH = "packages/sdk/src/stdio.adapter.ts";
 const SDK_ADAPTER_FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set(["Date", "crypto", "fetch"]);

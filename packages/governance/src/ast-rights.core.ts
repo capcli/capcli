@@ -1,6 +1,6 @@
 import { cmpLex } from "@capcli/protocol";
 import ts from "typescript";
-import { parseTsSource, strLit } from "./ast-util.core";
+import { parseTsSource, strLit } from "./ast-util.core.js";
 
 const propNameText = (name: ts.PropertyName): string | null =>
   ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : null;

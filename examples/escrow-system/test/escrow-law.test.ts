@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { Effect, Int } from "@capcli/protocol";
 import { int } from "@capcli/sdk";
-import { type EscrowBaseCtx, type EscrowOrderState, type EscrowSelfMsg, fraudFlaggedEffects } from "../cells/escrow_order/src/logic";
-import { computePlatformSplits, isValidBuyerEmail, isValidMerchantSplits } from "../lib/escrow_math";
+import { type EscrowBaseCtx, type EscrowOrderState, type EscrowSelfMsg, fraudFlaggedEffects } from "../cells/escrow_order/src/logic.js";
+import { computePlatformSplits, isValidBuyerEmail, isValidMerchantSplits } from "../lib/escrow_math.js";
 
 const fraudCtx = (partitionKey: string): EscrowBaseCtx => ({
   partitionKey,

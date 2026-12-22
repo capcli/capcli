@@ -18,7 +18,7 @@ import {
   isJcsObject,
   parseJcs,
 } from "@capcli/protocol";
-import type { IoOutboxQuotaRecord } from "./driver.types";
+import type { IoOutboxQuotaRecord } from "./driver.types.js";
 
 const hostMatchesAllowlist = (host: string, allow: readonly string[]): boolean =>
   allow.some((entry) => {

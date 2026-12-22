@@ -6,7 +6,7 @@ import {
   assertSnapshotId,
   createCapcliError,
 } from "@capcli/protocol";
-import { unlinkFileAdapter } from "./fs-safe.adapter";
+import { unlinkFileAdapter } from "./fs-safe.adapter.js";
 import {
   checkpointSqliteTruncateAdapter,
   readDbInstanceIdAdapter,
@@ -14,10 +14,10 @@ import {
   stageVerifiedSnapshotCopyAdapter,
   vacuumIntoFileAdapter,
   withEngineDbAdapter,
-} from "./sqlite-pool.adapter";
-import { decodeJournalRow } from "./sqlite-row.core";
-import type { JournalSqlRow } from "./sqlite-row.types";
-import type { JournalRow } from "./store.types";
+} from "./sqlite-pool.adapter.js";
+import { decodeJournalRow } from "./sqlite-row.core.js";
+import type { JournalSqlRow } from "./sqlite-row.types.js";
+import type { JournalRow } from "./store.types.js";
 
 export function unlinkStaleWalSidecars(dbPath: string): void {
   for (const suffix of ["-wal", "-shm"]) unlinkFileAdapter(`${dbPath}${suffix}`);

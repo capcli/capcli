@@ -15,9 +15,9 @@ import {
   createDiagnostic,
   hasOwn,
 } from "@capcli/protocol";
-import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-checks.core";
-import { checkFixturesCore, checkPartitionAndIndexesCore } from "./graph-fixtures.core";
-import { checkInternalSendersCore, checkPrefetchParamsCore, checkRightsVsSendsCore } from "./graph-verify.core";
+import { checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-checks.core.js";
+import { checkFixturesCore, checkPartitionAndIndexesCore } from "./graph-fixtures.core.js";
+import { checkInternalSendersCore, checkPrefetchParamsCore, checkRightsVsSendsCore } from "./graph-verify.core.js";
 
 const effectTarget = (eff: Effect): string | undefined => {
   if (eff.kind === "Send") return eff.target;

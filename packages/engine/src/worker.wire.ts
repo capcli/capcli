@@ -9,11 +9,11 @@ import {
   canonicalizeJcs,
   parseJcs,
 } from "@capcli/protocol";
-import { assertNoVaultLeakCore } from "./privacy.core";
-import { utf8ByteLengthAdapter } from "./runtime.adapter";
-import { readCappedStreamAdapter } from "./stream.adapter";
-import { spawnBunWorkerAdapter } from "./worker.adapter";
-import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core";
+import { assertNoVaultLeakCore } from "./privacy.core.js";
+import { utf8ByteLengthAdapter } from "./runtime.adapter.js";
+import { readCappedStreamAdapter } from "./stream.adapter.js";
+import { spawnBunWorkerAdapter } from "./worker.adapter.js";
+import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
 
 export function cellWorkerPath(bundleDir: string, cellId: string): string {
   return `${bundleDir}/cells/${assertEntityId(cellId, "cell id")}.js`;

@@ -1,8 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { extname, relative } from "node:path";
 import ts from "typescript";
-import { filterNonShebang, findHashComments, stripHashComments } from "./hash-comments";
-import { CODE_EXTS, type GateIssue, lineColAt } from "./types";
+import { filterNonShebang, findHashComments, stripHashComments } from "./hash-comments.js";
+import { CODE_EXTS, type GateIssue, lineColAt } from "./types.js";
 
 interface CommentSpan {
   pos: number;

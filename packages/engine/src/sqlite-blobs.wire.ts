@@ -1,9 +1,9 @@
 import { type BlobRefInput, type EngineStoreHandle, FROZEN_LIMITS } from "@capcli/protocol";
-import { sha256BytesAdapter } from "./crypto.adapter";
-import type { ScopedBlobRecord } from "./driver.types";
-import { bumpWriteSeq, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
-import { reqSqlBlob } from "./sqlite-row.core";
-import type { BlobScopeSqlRow, BlobSqlRow } from "./sqlite-row.types";
+import { sha256BytesAdapter } from "./crypto.adapter.js";
+import type { ScopedBlobRecord } from "./driver.types.js";
+import { bumpWriteSeq, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { reqSqlBlob } from "./sqlite-row.core.js";
+import type { BlobScopeSqlRow, BlobSqlRow } from "./sqlite-row.types.js";
 
 export function putBlobRow(store: EngineStoreHandle, bytes: Uint8Array, mime: string, ref: BlobRefInput, nowMs: number): string {
   const sha = sha256BytesAdapter(bytes);

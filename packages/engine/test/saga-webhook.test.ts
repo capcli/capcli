@@ -1,17 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { sha256HexAdapter } from "../src/crypto.adapter";
-import { planTurnFaultCore } from "../src/dispatch-plan-fault.core";
-import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core";
-import { assertPreTurnPermitCore } from "../src/dispatch-turn.core";
-import type { SignalRow } from "../src/store.types";
+import { sha256HexAdapter } from "../src/crypto.adapter.js";
+import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
+import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core.js";
+import { assertPreTurnPermitCore } from "../src/dispatch-turn.core.js";
+import type { SignalRow } from "../src/store.types.js";
 import {
   type WebhookCryptoDeps,
   assertWebhookSignatureCore,
   buildWebhookSignaturePayloadCore,
   deriveWebhookDedupKeyCore,
   isWebhookJsonContentTypeCore,
-} from "../src/webhook.core";
+} from "../src/webhook.core.js";
 
 const signalRow = (overrides: Partial<SignalRow>): SignalRow => ({
   id: "sig_1",

@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { CapcliDomainError, FROZEN_LIMITS, concatBytes, createCapcliError, extractErrCode } from "@capcli/protocol";
-import type { LineErrorFormatter, RpcGate, RpcServerHandle, RpcSocketDeps } from "./surface.types";
+import type { LineErrorFormatter, RpcGate, RpcServerHandle, RpcSocketDeps } from "./surface.types.js";
 
 type WritableSock = { readonly write: (data: Uint8Array) => number; readonly end: () => void; readonly terminate: () => void };
 

@@ -8,7 +8,7 @@ import {
   createDiagnostic,
 } from "@capcli/protocol";
 import { cmpLex, hasOwn } from "@capcli/protocol";
-import { jcsStr } from "./contracts-dts.core";
+import { jcsStr } from "./contracts-dts.core.js";
 
 const isCellEdge = (edge: string): boolean => !edge.startsWith("io.") && !edge.startsWith("topic.");
 

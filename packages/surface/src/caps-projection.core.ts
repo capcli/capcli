@@ -8,7 +8,7 @@ import {
   canonicalizeJcs,
   cmpLex,
 } from "@capcli/protocol";
-import { toJcsObjectCore } from "./jcs-payload.core";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type {
   CapsCellEntry,
   CapsResourceEntry,
@@ -16,7 +16,7 @@ import type {
   CellCoverageSummary,
   CoveragePermitInput,
   DriftEntry,
-} from "./projection.types";
+} from "./projection.types.js";
 
 function firstSentenceCore(doc: string): string {
   const trimmed = doc.trim().replace(/\s+/g, " ");

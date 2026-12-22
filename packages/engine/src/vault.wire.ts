@@ -1,13 +1,13 @@
 import { type VaultRef, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
-import { readConfinedBytesAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter";
-import { nowMsAdapter } from "./runtime.adapter";
+import { readConfinedBytesAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter.js";
+import { nowMsAdapter } from "./runtime.adapter.js";
 import {
   clearVaultCacheAdapter,
   deleteVaultCacheAdapter,
   readVaultCacheAdapter,
   readVaultEnvAdapter,
   writeVaultCacheAdapter,
-} from "./vault.adapter";
+} from "./vault.adapter.js";
 
 const MAX_SECRET_BYTES = 65_536;
 const vaultRelPath = (ref: VaultRef): string => assertSafeRelativePath(ref.replace(/^vault:\/\//, ""));

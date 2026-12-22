@@ -14,15 +14,15 @@ import {
 } from "@capcli/protocol";
 import { acceptedFlagsForVerbCore, suggestionSuffixCore } from "@capcli/surface";
 import type { JsonObject, JsonValue } from "@dyffr/contracts";
-import { validateShellArgsCore } from "./args.core";
-import type { ExtractedShellArgs } from "./cli.types";
+import { validateShellArgsCore } from "./args.core.js";
+import type { ExtractedShellArgs } from "./cli.types.js";
 import {
   parseMcpHttpAddrCore,
   rejectBannedFlagsCore,
   scanOutputFormatCore,
   validateFlagValueCore,
   wantsVersionCore,
-} from "./flag-values.core";
+} from "./flag-values.core.js";
 
 export { parseMcpHttpAddrCore, rejectBannedFlagsCore, scanOutputFormatCore, wantsVersionCore };
 

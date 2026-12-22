@@ -1,4 +1,4 @@
-import type { Expr, OrderItem, ParseStep, Proj, ProvenSelect, SelectAst, TableSrc, Tok } from "./sql-ast.types";
+import type { Expr, OrderItem, ParseStep, Proj, ProvenSelect, SelectAst, TableSrc, Tok } from "./sql-ast.types.js";
 import {
   type Cursor,
   adv,
@@ -12,9 +12,9 @@ import {
   parseList,
   parseOr,
   parsePrimary,
-} from "./sql-expr.core";
-import { sqlFail } from "./sql-lex.core";
-import { SQL_TABLES } from "./sql-tables.core";
+} from "./sql-expr.core.js";
+import { sqlFail } from "./sql-lex.core.js";
+import { SQL_TABLES } from "./sql-tables.core.js";
 
 const defaultAlias = (viewId: string, expr: Expr, idx: number): string => {
   const u = expr.k === "paren" ? expr.expr : expr;

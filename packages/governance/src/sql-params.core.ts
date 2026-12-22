@@ -1,7 +1,7 @@
 import { RESERVED_VIEW_PARAMS, type RegistryViewParam, type SchemaNode, cmpLex } from "@capcli/protocol";
-import type { ColType, Expr, Proj, SelectAst } from "./sql-ast.types";
-import { sqlFail } from "./sql-lex.core";
-import { colTypeOfSchema, isOptNullParam, schemaLookupAt, unwrap } from "./sql-proof-expr.core";
+import type { ColType, Expr, Proj, SelectAst } from "./sql-ast.types.js";
+import { sqlFail } from "./sql-lex.core.js";
+import { colTypeOfSchema, isOptNullParam, schemaLookupAt, unwrap } from "./sql-proof-expr.core.js";
 
 export const optionalParamsOf = (whereConj: readonly Expr[]): readonly string[] =>
   [

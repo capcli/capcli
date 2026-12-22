@@ -19,16 +19,16 @@ import {
   resolveStateDir,
 } from "@capcli/surface";
 import { encodeUtf8 } from "@dyffr/contracts";
-import type { ExtractedShellArgs } from "./cli.types";
-import { extractCapcliShellArgsCore, rejectBannedFlagsCore, scanOutputFormatCore } from "./flags.core";
-import { formatControlResultCore, formatSurfaceResultCore } from "./format.core";
-import { resolveInlineJsonArg } from "./inline-json.wire";
-import { dispatchVerb, runUpCommand } from "./lifecycle.wire";
-import { runCapcliMcpServer, runMcpVerb, withLocalTransportApp } from "./mcp-channel.wire";
-import { parseMetaActionCore } from "./meta.core";
-import { probeUnixSocketAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
-import { createRemoteTransportApp } from "./rpc-client.wire";
-import { resolveRpcEndpoint } from "./rpc-endpoint.wire";
+import type { ExtractedShellArgs } from "./cli.types.js";
+import { extractCapcliShellArgsCore, rejectBannedFlagsCore, scanOutputFormatCore } from "./flags.core.js";
+import { formatControlResultCore, formatSurfaceResultCore } from "./format.core.js";
+import { resolveInlineJsonArg } from "./inline-json.wire.js";
+import { dispatchVerb, runUpCommand } from "./lifecycle.wire.js";
+import { runCapcliMcpServer, runMcpVerb, withLocalTransportApp } from "./mcp-channel.wire.js";
+import { parseMetaActionCore } from "./meta.core.js";
+import { probeUnixSocketAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter.js";
+import { createRemoteTransportApp } from "./rpc-client.wire.js";
+import { resolveRpcEndpoint } from "./rpc-endpoint.wire.js";
 import {
   registerCliEntrypointAdapter,
   resolvePathAdapter,
@@ -38,7 +38,7 @@ import {
   writeAtomicBytesAdapter,
   writeStderrPayloadAdapter,
   writeStdoutFrameAdapter,
-} from "./stdio.adapter";
+} from "./stdio.adapter.js";
 
 export { runCapcliMcpServer };
 

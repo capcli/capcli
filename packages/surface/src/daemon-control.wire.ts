@@ -1,11 +1,11 @@
 import { authenticatePermit, authorizeRight, narrowScopeKey, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
 import { type EngineStoreHandle, type JcsObject, assertBundleSha64, createCapcliError, stripBearerPrefix } from "@capcli/protocol";
-import { uploadWorkspaceBlob } from "./archive.wire";
-import { decodeBase64 } from "./fs.adapter";
-import { scheduleAfterReplyAdapter } from "./runtime.adapter";
-import { renderSkillMdCore } from "./skill.core";
-import type { SurfaceContext } from "./surface.types";
+import { uploadWorkspaceBlob } from "./archive.wire.js";
+import { decodeBase64 } from "./fs.adapter.js";
+import { scheduleAfterReplyAdapter } from "./runtime.adapter.js";
+import { renderSkillMdCore } from "./skill.core.js";
+import type { SurfaceContext } from "./surface.types.js";
 
 function handleDaemonBlobPut(store: EngineStoreHandle, permitScope: string, payload: JcsObject): JcsObject {
   const b64 = typeof payload["b64"] === "string" ? payload["b64"] : "";

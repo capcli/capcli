@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readOptionalFileText, walkSafeDir, writeFileAtomic } from "@capcli/engine";
 import {
   ARCHIVE_LIMITS,
@@ -10,17 +11,31 @@ import {
   createCapcliError,
   parseSystemManifestCore,
 } from "@capcli/protocol";
-import type { StagedSourceTexts } from "./verify.types";
+import type { StagedSourceTexts } from "./verify.types.js";
 
 const STAGE_PREFIX = `${tmpdir()}/capcli-verify-`;
 
+const pkgRootFromEntry = (entryPath: string): string => {
+  const dir = dirname(entryPath);
+  const b = basename(dir);
+  return b === "src" || b === "dist" ? dirname(dir) : dir;
+};
+
+const resolveInstalledPkgRoot = (pkgName: string): string | null => {
+  try {
+    const resolved = import.meta.resolve(pkgName);
+    const entry = resolved.startsWith("file:") ? fileURLToPath(resolved) : resolved;
+    if (entry.includes("$bunfs")) return null;
+    return pkgRootFromEntry(entry);
+  } catch {
+    return null;
+  }
+};
+
 export const resolveRepoPackagesDirAdapter = (): string => {
-  const candidates = [
-    join(import.meta.dir, "../../..", "packages"),
-    join(dirname(process.execPath), "..", "packages"),
-    join(process.cwd(), "packages"),
-  ];
-  return candidates.find((p) => existsSync(join(p, "sdk", "package.json"))) ?? candidates[0] ?? "";
+  const sdkRoot = resolveInstalledPkgRoot("@capcli/sdk");
+  if (sdkRoot !== null) return dirname(sdkRoot);
+  return join(import.meta.dir, "..", "..");
 };
 
 function countCodeLoc(text: string): number {
@@ -50,7 +65,15 @@ export function stageSourceArchiveAdapter(archive: SourceArchive, repoPackagesDi
   const nmDir = join(dir, "node_modules", "@capcli");
   mkdirSync(nmDir, { recursive: true });
   for (const pkg of ["sdk", "protocol", "contracts", "engine", "governance"]) {
-    symlinkSync(join(repoPackagesDir, pkg), join(nmDir, pkg), "dir");
+    const scoped = join(repoPackagesDir, pkg);
+    const srcRoot = existsSync(join(scoped, "package.json")) ? scoped : resolveInstalledPkgRoot(`@capcli/${pkg}`);
+    if (srcRoot === null) throw createCapcliError("E_IO_UPSTREAM", `cannot resolve installed @capcli/${pkg} for staging`, "engine");
+    const destRoot = join(nmDir, pkg);
+    mkdirSync(destRoot, { recursive: true });
+    for (const part of ["package.json", "dist", "src"]) {
+      const partSrc = join(srcRoot, part);
+      if (existsSync(partSrc)) cpSync(partSrc, join(destRoot, part), { recursive: true, dereference: true });
+    }
   }
   return dir;
 }

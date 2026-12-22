@@ -2,17 +2,31 @@
   "name": "@capcli/governance",
   "version": "1.0.0",
   "type": "module",
-  "files": ["dist", "assets"],
+  "engines": {
+    "bun": ">=1.2.15"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/capcli/capcli.git",
+    "directory": "packages/governance"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": ["dist", "src", "assets"],
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.json",
+    "build": "bun run ../../scripts/build-packages.ts governance",
+    "clean": "rm -rf dist assets",
+    "prepack": "bun run clean && bun run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test"
   },
   "dependencies": {
     "@capcli/protocol": "workspace:*",
     "@capcli/engine": "workspace:*",
     "@capcli/sdk": "workspace:*",
-    "typescript": "^5.7.0"
+    "typescript": "5.9.3",
+    "@capcli/contracts": "workspace:*"
   },
   "exports": {
     ".": {

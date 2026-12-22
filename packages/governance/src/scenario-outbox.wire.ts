@@ -14,7 +14,7 @@ import {
   type ScenarioIoSequenceStep,
   createCapcliError,
 } from "@capcli/protocol";
-import type { ScenarioHarnessArtifacts } from "./verify.types";
+import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
 const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
 

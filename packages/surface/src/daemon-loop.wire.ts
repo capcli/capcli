@@ -8,9 +8,9 @@ import {
   shipWalChunks,
 } from "@capcli/engine";
 import { type EngineStoreHandle, FROZEN_LIMITS, type MirrorLease, type ResourceSpec } from "@capcli/protocol";
-import { classifyErrorInstanceCore } from "./error-map.core";
-import { startDispatchIntervalAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
-import type { CaughtFailure, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types";
+import { classifyErrorInstanceCore } from "./error-map.core.js";
+import { startDispatchIntervalAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter.js";
+import type { CaughtFailure, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
 export function isFatalMirrorFailure(failure: CaughtFailure | undefined): boolean {
   if (failure === undefined || failure.kind !== "capcli") return false;

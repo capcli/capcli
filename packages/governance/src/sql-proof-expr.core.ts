@@ -1,6 +1,6 @@
 import type { SchemaMeta, SchemaNode } from "@capcli/protocol";
-import type { ColType, Expr, FieldClass } from "./sql-ast.types";
-import { IDENTITY_COLS, VOLATILE_COLS } from "./sql-tables.core";
+import type { ColType, Expr, FieldClass } from "./sql-ast.types.js";
+import { IDENTITY_COLS, VOLATILE_COLS } from "./sql-tables.core.js";
 
 export const unwrap = (e: Expr): Expr => (e.k === "paren" ? unwrap(e.expr) : e);
 export const conjuncts = (e: Expr): readonly Expr[] => {

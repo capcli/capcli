@@ -16,13 +16,13 @@ import {
   isPlainObject,
   normalizeArchiveEntriesCore,
 } from "@capcli/protocol";
-import { materializeBundleDirAdapter, readStagedBundleDirAdapter } from "./bundle-fs.adapter";
-import { buildManifestSeedJsonCore, emitRegistryJsonCore } from "./bundle-seed.core";
-import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter";
-import { assembleStagedBundleCore, emitContractsDtsCore } from "./contracts-dts.core";
-import { toRegistryCell } from "./registry-mapper.core";
-import { resolveRepoPackagesDirAdapter, stageSourceArchiveAdapter } from "./staging.adapter";
-import type { CellModuleDescriptor, ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types";
+import { materializeBundleDirAdapter, readStagedBundleDirAdapter } from "./bundle-fs.adapter.js";
+import { buildManifestSeedJsonCore, emitRegistryJsonCore } from "./bundle-seed.core.js";
+import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter.js";
+import { assembleStagedBundleCore, emitContractsDtsCore } from "./contracts-dts.core.js";
+import { toRegistryCell } from "./registry-mapper.core.js";
+import { resolveRepoPackagesDirAdapter, stageSourceArchiveAdapter } from "./staging.adapter.js";
+import type { CellModuleDescriptor, ExtractedBundleArtifacts, StagedCellModuleEntry, StagedSourceTexts } from "./verify.types.js";
 
 interface LoadedCellDescriptor extends CellModuleDescriptor {
   readonly filePath: string;

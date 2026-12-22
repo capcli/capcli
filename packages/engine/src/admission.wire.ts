@@ -10,28 +10,28 @@ import {
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter";
+import { sha256HexAdapter } from "./crypto.adapter.js";
 import {
   assertAdmissionQueueSpaceCore,
   assertAdmissionTurnCeilingCore,
   buildAdmissionContextCore,
   buildDeniedJournalCore,
-} from "./dispatch-admission.core";
-import type { AdmissionContext } from "./driver.types";
-import type { EngineRegistry } from "./engine-registry.types";
-import { evaluateAdmissionFenceCore } from "./fence.core";
-import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
-import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core";
-import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core";
-import { parseEngineRegistryCore } from "./registry.core";
-import { nowMsAdapter } from "./runtime.adapter";
-import { inImmediateTxn } from "./sqlite-pool.adapter";
-import type { DbSession } from "./sqlite-row.types";
-import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire";
-import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals-write.wire";
-import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core";
-import { readActiveRegistry, readInstanceConfig } from "./store.wire";
-import { resolveVaultSecrets } from "./vault.wire";
+} from "./dispatch-admission.core.js";
+import type { AdmissionContext } from "./driver.types.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
+import { evaluateAdmissionFenceCore } from "./fence.core.js";
+import { readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
+import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core.js";
+import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core.js";
+import { parseEngineRegistryCore } from "./registry.core.js";
+import { nowMsAdapter } from "./runtime.adapter.js";
+import { inImmediateTxn } from "./sqlite-pool.adapter.js";
+import type { DbSession } from "./sqlite-row.types.js";
+import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire.js";
+import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals-write.wire.js";
+import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core.js";
+import { readActiveRegistry, readInstanceConfig } from "./store.wire.js";
+import { resolveVaultSecrets } from "./vault.wire.js";
 
 function validateAdmissionChecks(
   input: AdmissionEmitInput,

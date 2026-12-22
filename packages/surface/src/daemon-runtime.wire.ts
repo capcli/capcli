@@ -20,14 +20,14 @@ import {
   parseRootConfigCore,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { isFatalMirrorFailure } from "./daemon-loop.wire";
+import { isFatalMirrorFailure } from "./daemon-loop.wire.js";
 import {
   materializeEmbeddedSdkAdapter,
   readOptionalTextFileAdapter,
   resolveCanonicalPathAdapter,
   writeTextFileAdapter,
-} from "./fs.adapter";
-import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types";
+} from "./fs.adapter.js";
+import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
 export const createMirrorLock = (): MirrorLock => {
   const holder = { chain: Promise.resolve() };

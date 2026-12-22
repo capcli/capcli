@@ -24,15 +24,15 @@ import {
   parseSignalTarget,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
-import { assertResolvedPayloadCore } from "./archive.core";
-import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire";
-import { resolveRequestPermit } from "./auth.wire";
-import { admitAndMaybeWait } from "./emit-admit.wire";
-import { type ResolvedFixtureTarget, fixtureViewIds, resolveFixtureTarget } from "./emit-fixture.wire";
-import { fileExistsAdapter } from "./fs.adapter";
-import { projectDryRunMatch } from "./inspect-projection.core";
-import { toJcsObjectCore } from "./jcs-payload.core";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { assertResolvedPayloadCore } from "./archive.core.js";
+import { resolveClientPayloadInput, uploadWorkspaceBlob } from "./archive.wire.js";
+import { resolveRequestPermit } from "./auth.wire.js";
+import { admitAndMaybeWait } from "./emit-admit.wire.js";
+import { type ResolvedFixtureTarget, fixtureViewIds, resolveFixtureTarget } from "./emit-fixture.wire.js";
+import { fileExistsAdapter } from "./fs.adapter.js";
+import { projectDryRunMatch } from "./inspect-projection.core.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 function resolveEmitTarget(
   registry: RegistryJson | null,

@@ -14,11 +14,11 @@ import {
   parseJcs,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { hmacSha256HexAdapter } from "./crypto.adapter";
-import type { IoOutboxQuotaRecord } from "./driver.types";
-import type { HttpTransportResponse } from "./engine-registry.types";
-import { fetchWithHardenedRedirectsAdapter } from "./http.adapter";
-import { executeIoSimCall } from "./io-sim.wire";
+import { hmacSha256HexAdapter } from "./crypto.adapter.js";
+import type { IoOutboxQuotaRecord } from "./driver.types.js";
+import type { HttpTransportResponse } from "./engine-registry.types.js";
+import { fetchWithHardenedRedirectsAdapter } from "./http.adapter.js";
+import { executeIoSimCall } from "./io-sim.wire.js";
 import {
   assertIoRateQuotaCore,
   assertSafeIpLiteralCore,
@@ -28,16 +28,16 @@ import {
   normalizeIoReplyCore,
   parseIoReqParamsCore,
   resolveIoTargetUrlCore,
-} from "./io.core";
-import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire";
-import { assertNoVaultLeakCore } from "./privacy.core";
-import { parseDateMsAdapter } from "./runtime.adapter";
-import { markIoOutboxResult } from "./sqlite-outbox.wire";
-import { revokePermitRow } from "./sqlite-permits.wire";
-import { deriveStateDirFromDbPathCore } from "./store.core";
-import { readActiveRegistryJson, readInstanceConfig } from "./store.wire";
-import { readCappedStreamAdapter } from "./stream.adapter";
-import { resolveVaultSecrets } from "./vault.wire";
+} from "./io.core.js";
+import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
+import { assertNoVaultLeakCore } from "./privacy.core.js";
+import { parseDateMsAdapter } from "./runtime.adapter.js";
+import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
+import { revokePermitRow } from "./sqlite-permits.wire.js";
+import { deriveStateDirFromDbPathCore } from "./store.core.js";
+import { readActiveRegistryJson, readInstanceConfig } from "./store.wire.js";
+import { readCappedStreamAdapter } from "./stream.adapter.js";
+import { resolveVaultSecrets } from "./vault.wire.js";
 
 const HTTP_DEPS = { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStreamAdapter };
 

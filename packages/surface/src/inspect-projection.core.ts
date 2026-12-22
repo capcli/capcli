@@ -24,7 +24,7 @@ import type {
   InspectResourceResult,
   InspectSessionResult,
   InspectTurnResult,
-} from "./projection.types";
+} from "./projection.types.js";
 
 const FENCE_DRIFT_REMEDY: Readonly<Record<"E_STALE_FENCE", DerivedRemedy>> = {
   E_STALE_FENCE: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },

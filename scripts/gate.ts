@@ -1,17 +1,17 @@
 import { readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
-import { checkBoundariesInSourceFile } from "./gate/boundaries";
-import { checkExtraTsComments, checkNonTsComments, checkSourceFileComments, fixRepoComments } from "./gate/comments";
-import { checkLayerContracts } from "./gate/layer-contracts";
-import { checkLayerArchitecture, collectProductSrcFiles } from "./gate/layers";
-import { checkPureAndPolymorphism, reportMultiFileUnionSwitches } from "./gate/pure-checks";
-import { checkQualityInSourceFile } from "./gate/quality-checks";
-import { checkCycles, collectScaffoldsAndCheckPkgJson, getJsonProp, parseJsonObject } from "./gate/scaffolds";
-import { checkTestsInSourceFile } from "./gate/test-checks";
-import { checkTypesAndPromises } from "./gate/type-checks";
-import type { GateIssue } from "./gate/types";
-import { loadBaseTsConfig } from "./shared";
+import { checkBoundariesInSourceFile } from "./gate/boundaries.js";
+import { checkExtraTsComments, checkNonTsComments, checkSourceFileComments, fixRepoComments } from "./gate/comments.js";
+import { checkLayerContracts } from "./gate/layer-contracts.js";
+import { checkLayerArchitecture, collectProductSrcFiles } from "./gate/layers.js";
+import { checkPureAndPolymorphism, reportMultiFileUnionSwitches } from "./gate/pure-checks.js";
+import { checkQualityInSourceFile } from "./gate/quality-checks.js";
+import { checkCycles, collectScaffoldsAndCheckPkgJson, getJsonProp, parseJsonObject } from "./gate/scaffolds.js";
+import { checkTestsInSourceFile } from "./gate/test-checks.js";
+import { checkTypesAndPromises } from "./gate/type-checks.js";
+import type { GateIssue } from "./gate/types.js";
+import { loadBaseTsConfig } from "./shared.js";
 
 const SKIP_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "coverage", ".turbo", ".capcli"]);
 

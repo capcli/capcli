@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { normalizeIoReplyCore } from "../src/io.core";
-import { bindViewScopeParamsCore, buildViewPaginationCore, convertViewRowTypesCore } from "../src/view.core";
+import { normalizeIoReplyCore } from "../src/io.core.js";
+import { bindViewScopeParamsCore, buildViewPaginationCore, convertViewRowTypesCore } from "../src/view.core.js";
 
 const declared = [{ name: "account_id", type: "string" as const, optional: true }];
 

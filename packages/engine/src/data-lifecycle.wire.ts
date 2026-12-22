@@ -11,24 +11,24 @@ import {
   canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import { compressBytesZstAdapter } from "./bundle-archive.adapter";
-import { hmacSha256HexAdapter } from "./crypto.adapter";
-import { writeFileAtomicAdapter } from "./fs-safe.adapter";
-import { buildMirrorArchiveKeyCore } from "./mirror.core";
-import { pushRestoredMirrorSnapshot } from "./mirror.wire";
+import { compressBytesZstAdapter } from "./bundle-archive.adapter.js";
+import { hmacSha256HexAdapter } from "./crypto.adapter.js";
+import { writeFileAtomicAdapter } from "./fs-safe.adapter.js";
+import { buildMirrorArchiveKeyCore } from "./mirror.core.js";
+import { pushRestoredMirrorSnapshot } from "./mirror.wire.js";
 import {
   assertBlobScopeAccessCore,
   assertBlobUploadPolicyCore,
   assertNoVaultLeakCore,
   redactSecrets,
   synthesizePiiCore,
-} from "./privacy.core";
-import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter";
-import { s3PutObject } from "./s3.wire";
-import { deleteArchivedJournalRows, readColdJournalRows, readDbInstanceId, restoreSnapshotFile, vacuumBackup } from "./sqlite-backup.wire";
-import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow, sweepLifecycleRows } from "./sqlite-blobs.wire";
-import { buildJournalArchiveFilenameCore } from "./store.core";
-import { readActiveRegistryJson } from "./store.wire";
+} from "./privacy.core.js";
+import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter.js";
+import { s3PutObject } from "./s3.wire.js";
+import { deleteArchivedJournalRows, readColdJournalRows, readDbInstanceId, restoreSnapshotFile, vacuumBackup } from "./sqlite-backup.wire.js";
+import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow, sweepLifecycleRows } from "./sqlite-blobs.wire.js";
+import { buildJournalArchiveFilenameCore } from "./store.core.js";
+import { readActiveRegistryJson } from "./store.wire.js";
 
 export function putBlob(
   store: EngineStoreHandle,

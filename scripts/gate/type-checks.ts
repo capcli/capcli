@@ -1,6 +1,6 @@
 import ts from "typescript";
-import { checkTypeNode, containsExplicitAnyOrUnknown, isBoundaryValidatorFile } from "./type-core";
-import { type GateIssue, addNodeIssue } from "./types";
+import { checkTypeNode, containsExplicitAnyOrUnknown, isBoundaryValidatorFile } from "./type-core.js";
+import { type GateIssue, addNodeIssue } from "./types.js";
 
 interface TypeCheckCtx {
   sf: ts.SourceFile;

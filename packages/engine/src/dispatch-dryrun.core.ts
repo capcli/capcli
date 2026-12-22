@@ -9,12 +9,12 @@ import {
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { deriveRequiredRightCore, statusOfJson } from "./dispatch-admission.core";
-import { buildClaimedTurnContextCore } from "./dispatch-turn-context.core";
-import type { AdmissionContext, ClaimedTurnContext, RawTurnRows } from "./driver.types";
-import type { EngineRegistry } from "./engine-registry.types";
-import { canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
-import type { CellRow, SignalRow } from "./store.types";
+import { deriveRequiredRightCore, statusOfJson } from "./dispatch-admission.core.js";
+import { buildClaimedTurnContextCore } from "./dispatch-turn-context.core.js";
+import type { AdmissionContext, ClaimedTurnContext, RawTurnRows } from "./driver.types.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
+import { canSatisfyTaintCore, matchPermitRightCore } from "./permit.core.js";
+import type { CellRow, SignalRow } from "./store.types.js";
 
 export function resolveDryRunMessageMetaCore(
   registry: EngineRegistry | null,

@@ -1,11 +1,15 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
 import ts from "typescript";
-import { loadBaseTsConfig } from "./shared";
+import { loadBaseTsConfig } from "./shared.js";
 
-const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "engine", "governance", "surface", "cli"];
+const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "engine", "governance", "surface", "client", "cli"];
 
-const TS_LIB_FILE_RE: RegExp = /^lib\.(?:es|decorators).*\.d\.ts$/;
+const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
+  sdk: ["worker.wire.ts"],
+  cli: ["bin.wire.ts"],
+};
 
 function copyDir(srcDir: string, destDir: string): void {
   mkdirSync(destDir, { recursive: true });
@@ -20,23 +24,33 @@ function copyDir(srcDir: string, destDir: string): void {
   }
 }
 
-function emitEmbeddedAssets(rootDir: string): void {
+function emitSurfaceAssets(rootDir: string): void {
   const packagesRoot = resolve(rootDir, "packages");
-  for (const pkg of ["protocol", "sdk"]) {
+  for (const pkg of ["protocol", "sdk", "contracts"]) {
     const srcDir = join(packagesRoot, pkg, "src");
-    const assetsDir = join(packagesRoot, "cli", "assets", pkg);
+    const assetsDir = join(packagesRoot, "surface", "assets", pkg);
     if (existsSync(srcDir)) {
       rmSync(assetsDir, { recursive: true, force: true });
       copyDir(srcDir, assetsDir);
     }
   }
+}
+
+function emitGovernanceAssets(rootDir: string): void {
+  const packagesRoot = resolve(rootDir, "packages");
   const tsLibDir = join(rootDir, "node_modules", "typescript", "lib");
   const tsLibAssets = join(packagesRoot, "governance", "assets", "ts-lib");
   rmSync(tsLibAssets, { recursive: true, force: true });
   mkdirSync(tsLibAssets, { recursive: true });
+  const files: Record<string, string> = {};
   for (const entry of readdirSync(tsLibDir, { withFileTypes: true })) {
-    if (entry.isFile() && TS_LIB_FILE_RE.test(entry.name)) copyFileSync(join(tsLibDir, entry.name), join(tsLibAssets, entry.name));
+    if (!entry.isFile() || !/^lib.*\.d\.ts$/.test(entry.name)) continue;
+    copyFileSync(join(tsLibDir, entry.name), join(tsLibAssets, entry.name));
+    files[entry.name] = createHash("sha256")
+      .update(readFileSync(join(tsLibDir, entry.name)))
+      .digest("hex");
   }
+  writeFileSync(join(tsLibAssets, "manifest.json"), `${JSON.stringify({ version: ts.version, files }, null, 2)}\n`);
 }
 
 function collectTsSources(dir: string, out: string[]): void {
@@ -56,7 +70,7 @@ function collectTsSources(dir: string, out: string[]): void {
   }
 }
 
-function discoverPackageDirs(packagesRoot: string): string[] {
+function discoverPackageDirs(packagesRoot: string, only: readonly string[]): string[] {
   if (!existsSync(packagesRoot)) {
     return [];
   }
@@ -66,6 +80,7 @@ function discoverPackageDirs(packagesRoot: string): string[] {
     if (!entry.isDirectory()) {
       continue;
     }
+    if (only.length > 0 && !only.includes(entry.name)) continue;
     const pkgDir = join(packagesRoot, entry.name);
     if (existsSync(join(pkgDir, "package.json")) && existsSync(join(pkgDir, "src/index.ts"))) {
       existing.add(entry.name);
@@ -86,14 +101,15 @@ function discoverPackageDirs(packagesRoot: string): string[] {
 }
 
 async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.CompilerOptions): Promise<boolean> {
+  const pkgName = basename(pkgDir);
   const srcDir = join(pkgDir, "src");
   const distDir = join(pkgDir, "dist");
-  const entrypoint = join(srcDir, "index.ts");
+  const entrypoints = [join(srcDir, "index.ts"), ...(EXTRA_ENTRYPOINTS[pkgName] ?? []).map((name) => join(srcDir, name))];
 
   rmSync(distDir, { recursive: true, force: true });
 
   const bundle = await Bun.build({
-    entrypoints: [entrypoint],
+    entrypoints,
     outdir: distDir,
     root: srcDir,
     target: "bun",
@@ -138,13 +154,17 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
     return false;
   }
 
+  if (pkgName === "cli" || pkgName === "client") chmodSync(join(distDir, pkgName === "cli" ? "bin.wire.js" : "index.js"), 0o755);
+  if (pkgName === "surface") emitSurfaceAssets(rootDir);
+  if (pkgName === "governance") emitGovernanceAssets(rootDir);
   return true;
 }
 
 async function main(): Promise<number> {
-  const rootDir = process.cwd();
+  const rootDir = resolve(import.meta.dir, "..");
   const packagesRoot = resolve(rootDir, "packages");
-  const pkgDirs = discoverPackageDirs(packagesRoot);
+  const only = process.argv.slice(2);
+  const pkgDirs = discoverPackageDirs(packagesRoot, only);
 
   if (pkgDirs.length === 0) {
     console.error("build-packages: no workspace packages found under packages/");
@@ -161,7 +181,6 @@ async function main(): Promise<number> {
     }
   }
 
-  emitEmbeddedAssets(rootDir);
   console.log(`build-packages: built ${pkgDirs.length} package(s) and emitted embedded assets`);
   return 0;
 }

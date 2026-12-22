@@ -2,15 +2,15 @@ import { readActiveRegistryJson, readRuntimeMeta } from "@capcli/engine";
 import { type JcsObject, type RegistryJson, createCapcliError, isJcsObject, parseJcs, parseSignalTarget } from "@capcli/protocol";
 import { type FramePayload, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
 import { parseToken } from "@dyffr/viewsig";
-import { extractScopeParams, resolveRegisteredViewEntry, runQueryCycle } from "./dyffr-sync.wire";
-import type { CapcliTransportDeps, EmitPreFlightResult } from "./dyffr.types";
-import { extractFenceTargetKeyCore } from "./fence-key.core";
-import { readPayloadFileSafeAdapter } from "./fs.adapter";
-import { scalarFenceColsCore } from "./sync-cache.core";
-import { buildSyncCryptoProvider } from "./sync-cache.wire";
-import { checkEmitIfState } from "./sync-emit.wire";
-import { assertJcsObjectCore } from "./sync-options.core";
-import { executeWorkspaceView } from "./views.wire";
+import { extractScopeParams, resolveRegisteredViewEntry, runQueryCycle } from "./dyffr-sync.wire.js";
+import type { CapcliTransportDeps, EmitPreFlightResult } from "./dyffr.types.js";
+import { extractFenceTargetKeyCore } from "./fence-key.core.js";
+import { readPayloadFileSafeAdapter } from "./fs.adapter.js";
+import { scalarFenceColsCore } from "./sync-cache.core.js";
+import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
+import { checkEmitIfState } from "./sync-emit.wire.js";
+import { assertJcsObjectCore } from "./sync-options.core.js";
+import { executeWorkspaceView } from "./views.wire.js";
 
 function resolveEmitFencePayload(
   rawPayload: JcsObject[string] | undefined,

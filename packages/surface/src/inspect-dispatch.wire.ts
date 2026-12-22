@@ -9,12 +9,12 @@ import {
 } from "@capcli/engine";
 import { type AuthenticatedPermit, type EngineStoreHandle, type JcsObject, type RegistryJson, createCapcliError } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
-import { projectInspectCorr, projectInspectTurn, projectSessionSummary } from "./inspect-projection.core";
-import { resolveInspectTargetCore, resolveStaticInspectTargetCore } from "./inspect-target.core";
-import { dispatchCellInspect, inspectMetaTarget, inspectPermitTarget } from "./inspect-targets.wire";
-import { toJcsObjectCore } from "./jcs-payload.core";
-import { assertInspectFlagApplicabilityCore } from "./surface-policy.core";
-import type { InspectProjectionDispatch, VerbCommandOptions } from "./surface.types";
+import { projectInspectCorr, projectInspectTurn, projectSessionSummary } from "./inspect-projection.core.js";
+import { resolveInspectTargetCore, resolveStaticInspectTargetCore } from "./inspect-target.core.js";
+import { dispatchCellInspect, inspectMetaTarget, inspectPermitTarget } from "./inspect-targets.wire.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
+import { assertInspectFlagApplicabilityCore } from "./surface-policy.core.js";
+import type { InspectProjectionDispatch, VerbCommandOptions } from "./surface.types.js";
 
 function dispatchViewInspect(auth: AuthenticatedPermit, viewId: string, params: JcsObject): InspectProjectionDispatch {
   if (!authorizeRight(auth.rights, `view:${viewId}`)) {

@@ -7,9 +7,9 @@ import {
   sha256BytesSurface,
 } from "@capcli/surface";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { formatControlResultCore } from "./format.core";
-import { relativizeWorkspacePathAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter";
-import { stringWidthAdapter, writeAtomicBytesAdapter } from "./stdio.adapter";
+import { formatControlResultCore } from "./format.core.js";
+import { relativizeWorkspacePathAdapter, writeConfinedClientFileAdapter } from "./rpc-client.adapter.js";
+import { stringWidthAdapter, writeAtomicBytesAdapter } from "./stdio.adapter.js";
 
 const MIME_BY_EXT: Readonly<Record<string, string>> = {
   pdf: "application/pdf",

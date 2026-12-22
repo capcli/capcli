@@ -1,6 +1,6 @@
 import { CapcliDomainError, type MirrorConfig, type MirrorHead, type MirrorLease, createCapcliError } from "@capcli/protocol";
-import { compressBytesZstAdapter, decompressZstAdapter } from "./bundle-archive.adapter";
-import { readFileBytesAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter";
+import { compressBytesZstAdapter, decompressZstAdapter } from "./bundle-archive.adapter.js";
+import { readFileBytesAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter.js";
 import {
   assertMirrorIdentityCore,
   buildMirrorBaseKeyCore,
@@ -11,11 +11,11 @@ import {
   buildMirrorWalPrefixCore,
   decodeMirrorHeadCore,
   encodeMirrorHeadCore,
-} from "./mirror.core";
-import { nowMsAdapter } from "./runtime.adapter";
-import { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire";
-import { checkpointSqliteTruncate, readDbInstanceId, unlinkStaleWalSidecars } from "./sqlite-backup.wire";
-import { applyWalChunkAdapter, readWalDeltaAdapter } from "./wal-file.adapter";
+} from "./mirror.core.js";
+import { nowMsAdapter } from "./runtime.adapter.js";
+import { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
+import { checkpointSqliteTruncate, readDbInstanceId, unlinkStaleWalSidecars } from "./sqlite-backup.wire.js";
+import { applyWalChunkAdapter, readWalDeltaAdapter } from "./wal-file.adapter.js";
 
 const MAX_DB_SNAPSHOT_BYTES = 2 ** 31;
 

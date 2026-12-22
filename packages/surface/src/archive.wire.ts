@@ -14,8 +14,8 @@ import {
   normalizeArchiveEntriesCore,
   parseJcs,
 } from "@capcli/protocol";
-import { mapBlobRefsCore, validateBundleExportFilesCore } from "./archive.core";
-import { assertBlobMimeMatchesCore } from "./blob-mime.core";
+import { mapBlobRefsCore, validateBundleExportFilesCore } from "./archive.core.js";
+import { assertBlobMimeMatchesCore } from "./blob-mime.core.js";
 import {
   decodeBase64,
   encodeBase64Bytes,
@@ -25,7 +25,7 @@ import {
   walkWorktreeEntriesAdapter,
   writeBinaryFileAdapter,
   writeBundleFilesAdapter,
-} from "./fs.adapter";
+} from "./fs.adapter.js";
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
   return normalizeArchiveEntriesCore(walkWorktreeEntriesAdapter(worktreeDir), sliceCell);

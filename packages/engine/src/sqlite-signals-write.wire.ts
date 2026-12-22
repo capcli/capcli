@@ -1,8 +1,8 @@
 import { type AdmissionEmitResult, type EngineStoreHandle, type IoReply, canonicalizeJcs } from "@capcli/protocol";
-import { bumpWriteSeq, inImmediateTxn } from "./sqlite-pool.adapter";
-import { reqSignalPriority } from "./sqlite-row.core";
-import type { CorrIdSqlRow, DbSession } from "./sqlite-row.types";
-import type { JournalInsert, SignalInsert } from "./store.types";
+import { bumpWriteSeq, inImmediateTxn } from "./sqlite-pool.adapter.js";
+import { reqSignalPriority } from "./sqlite-row.core.js";
+import type { CorrIdSqlRow, DbSession } from "./sqlite-row.types.js";
+import type { JournalInsert, SignalInsert } from "./store.types.js";
 
 const BLOB_REF_RE = /"blob:\/\/([0-9a-f]{64})"/g;
 const extractBlobShas = (jsonText: string): readonly string[] => {

@@ -1,8 +1,8 @@
 import { type CapcliVerb, DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS } from "@capcli/protocol";
 import { suggestionSuffixCore } from "@capcli/surface";
 import type { JsonObject } from "@dyffr/contracts";
-import { assertNoExtraPositional, contractError, flagName, has, rejectFlagsForContext, requireArg, usageError } from "./arg-helpers.core";
-import { validateInitCore } from "./init-args.core";
+import { assertNoExtraPositional, contractError, flagName, has, rejectFlagsForContext, requireArg, usageError } from "./arg-helpers.core.js";
+import { validateInitCore } from "./init-args.core.js";
 
 type ArgRule = "none" | "required" | "optional";
 type ContextRule = readonly [readonly string[], readonly string[]];

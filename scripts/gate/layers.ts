@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 import ts from "typescript";
-import { getJsonProp, parseJsonObject } from "./scaffolds";
-import { CODE_EXTS, type GateIssue, isProductSrc } from "./types";
+import { getJsonProp, parseJsonObject } from "./scaffolds.js";
+import { CODE_EXTS, type GateIssue, isProductSrc } from "./types.js";
 
 type SrcRole = "index" | "types" | "wire" | "core" | "adapter";
 
@@ -115,6 +115,8 @@ function exportEntrySeeds(rootDir: string, productFiles: readonly string[]): str
     for (const entry of entries) {
       const rel = `${pkgDir}/${entry.replace(/^\.\//, "")}`;
       if (known.has(rel)) seeds.push(rel);
+      const srcRel = rel.replace(/\/dist\//, "/src/").replace(/\.js$/, ".ts");
+      if (srcRel !== rel && known.has(srcRel)) seeds.push(srcRel);
     }
   }
   return seeds;

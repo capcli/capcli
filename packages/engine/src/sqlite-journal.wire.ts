@@ -6,10 +6,10 @@ import {
   type SqlScalar,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { countRows, withEngineDbAdapter } from "./sqlite-pool.adapter";
-import { decodeJournalRow } from "./sqlite-row.core";
-import type { JournalSqlRow, TransitionGroupSqlRow } from "./sqlite-row.types";
-import type { JournalRow } from "./store.types";
+import { countRows, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { decodeJournalRow } from "./sqlite-row.core.js";
+import type { JournalSqlRow, TransitionGroupSqlRow } from "./sqlite-row.types.js";
+import type { JournalRow } from "./store.types.js";
 
 export const pushScopeClause = (clauses: string[], params: SqlScalar[], scopeKey: string): void => {
   if (scopeKey !== "*") {

@@ -8,14 +8,14 @@ import {
   canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter";
-import { buildFenceViewDefCore } from "./dispatch-admission.core";
-import type { ClaimedPrefetchRequest } from "./driver.types";
-import type { EngineRegistry } from "./engine-registry.types";
-import { readOptionalFileTextAdapter } from "./fs-safe.adapter";
-import { utf8ByteLengthAdapter } from "./runtime.adapter";
-import { computeViewResultHashCore } from "./view.core";
-import { executeViewQuery } from "./view.wire";
+import { sha256HexAdapter } from "./crypto.adapter.js";
+import { buildFenceViewDefCore } from "./dispatch-admission.core.js";
+import type { ClaimedPrefetchRequest } from "./driver.types.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
+import { readOptionalFileTextAdapter } from "./fs-safe.adapter.js";
+import { utf8ByteLengthAdapter } from "./runtime.adapter.js";
+import { computeViewResultHashCore } from "./view.core.js";
+import { executeViewQuery } from "./view.wire.js";
 
 export function executeTurnPrefetches(
   store: EngineStoreHandle,

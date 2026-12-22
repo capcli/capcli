@@ -129,52 +129,64 @@ const resolveEntryPath = (pkgName: string): string | null => {
   }
 };
 
-const resolvePkgRoot = (pkgName: string, resolvedEntry: string | null): string => {
-  if (resolvedEntry !== null && !resolvedEntry.includes("$bunfs")) return pkgRootFromEntry(resolvedEntry);
-  const short = pkgName.replace(/^@capcli\//, "");
-  const candidates = [join(dirname(process.execPath), "..", "packages", short), join(process.cwd(), "packages", short)];
-  return (
-    candidates.find((p) => fileExists(join(p, "package.json"))) ??
-    (resolvedEntry !== null ? pkgRootFromEntry(resolvedEntry) : join(dirname(process.execPath), "..", "packages", short))
-  );
+const embeddedAssetsDir = (name: string): string | null => {
+  const dir = join(import.meta.dir, "..", "assets", name);
+  return fileExists(dir) ? dir : null;
 };
 
-const resolveContractsRoot = (sdkEntry: string | null): string => {
-  const direct = resolveEntryPath("@capcli/contracts");
-  if (direct !== null && !direct.includes("$bunfs")) return pkgRootFromEntry(direct);
-  if (sdkEntry !== null && !sdkEntry.includes("$bunfs")) {
-    try {
-      return pkgRootFromEntry(Bun.resolveSync("@capcli/contracts", pkgRootFromEntry(sdkEntry)));
-    } catch {
-      return resolvePkgRoot("@capcli/contracts", null);
-    }
+const resolvePkgRoot = (resolvedEntry: string | null): string | null => {
+  if (resolvedEntry !== null && !resolvedEntry.includes("$bunfs")) return pkgRootFromEntry(resolvedEntry);
+  return null;
+};
+
+const flattenedPkgJson = (name: string, hasJs: boolean): string =>
+  `${JSON.stringify(
+    {
+      name: `@capcli/${name}`,
+      version: "1.0.0",
+      type: "module",
+      exports: {
+        ".": {
+          types: hasJs ? "./index.d.ts" : "./index.ts",
+          default: hasJs ? "./index.js" : "./index.ts",
+        },
+      },
+    },
+    null,
+    2,
+  )}\n`;
+
+const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol"): void => {
+  const assets = embeddedAssetsDir(name);
+  const root = assets === null ? resolvePkgRoot(resolveEntryPath(`@capcli/${name}`)) : null;
+  const srcDir = assets ?? (root === null ? null : packageSrcDir(root, `@capcli/${name}`));
+  if (srcDir === null)
+    throw createCapcliError("E_IO_UPSTREAM", `missing embedded assets and installed package for @capcli/${name}`, "engine");
+  copyTreeSafe(srcDir, join(worktreeDir, name));
+  writeFileAtomic(join(worktreeDir, name, "package.json"), enc.encode(flattenedPkgJson(name, fileExists(join(srcDir, "index.js")))), {
+    mode: 0o644,
+  });
+};
+
+const materializeContracts = (worktreeDir: string): void => {
+  const assets = embeddedAssetsDir("contracts");
+  const root = assets === null ? resolvePkgRoot(resolveEntryPath("@capcli/contracts")) : null;
+  const dir = assets ?? (root === null ? null : packageSrcDir(root, "@capcli/contracts"));
+  if (dir === null)
+    throw createCapcliError("E_IO_UPSTREAM", "missing embedded assets and installed package for @capcli/contracts", "engine");
+  const index = fileExists(join(dir, "index.d.ts")) ? join(dir, "index.d.ts") : join(dir, "index.ts");
+  writeFileAtomic(join(worktreeDir, "contracts.d.ts"), readFileBytes(index), { mode: 0o644 });
+  for (const sibling of ["contracts.types.d.ts", "contracts.types.ts"]) {
+    const siblingPath = join(dir, sibling);
+    if (fileExists(siblingPath)) writeFileAtomic(join(worktreeDir, sibling), readFileBytes(siblingPath), { mode: 0o644 });
   }
-  return resolvePkgRoot("@capcli/contracts", direct);
 };
 
 export function materializeEmbeddedSdkAdapter(worktreeDir: string): void {
   try {
-    const sdkEntry = resolveEntryPath("@capcli/sdk");
-    const protocolEntry = resolveEntryPath("@capcli/protocol");
-    for (const [name, entry] of [
-      ["sdk", sdkEntry],
-      ["protocol", protocolEntry],
-    ] as const) {
-      const root = resolvePkgRoot(`@capcli/${name}`, entry);
-      copyTreeSafe(packageSrcDir(root, `@capcli/${name}`), join(worktreeDir, name));
-      const pkgJson = join(root, "package.json");
-      if (fileExists(pkgJson)) {
-        writeFileAtomic(join(worktreeDir, name, "package.json"), readFileBytes(pkgJson), { mode: 0o644 });
-      }
-    }
-    const contractsRoot = resolveContractsRoot(sdkEntry);
-    const contractsDir = packageSrcDir(contractsRoot, "@capcli/contracts");
-    const contractsIndex = fileExists(join(contractsDir, "index.d.ts")) ? join(contractsDir, "index.d.ts") : join(contractsDir, "index.ts");
-    writeFileAtomic(join(worktreeDir, "contracts.d.ts"), readFileBytes(contractsIndex), { mode: 0o644 });
-    for (const sibling of ["contracts.types.d.ts", "contracts.types.ts"]) {
-      const siblingPath = join(contractsDir, sibling);
-      if (fileExists(siblingPath)) writeFileAtomic(join(worktreeDir, sibling), readFileBytes(siblingPath), { mode: 0o644 });
-    }
+    materializeOneEmbedded(worktreeDir, "sdk");
+    materializeOneEmbedded(worktreeDir, "protocol");
+    materializeContracts(worktreeDir);
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, worktreeDir);
   }

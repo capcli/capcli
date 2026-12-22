@@ -1,5 +1,5 @@
 import { type OpenApiOpLock, assertEntityId, cmpLex } from "@capcli/protocol";
-import { assertResourceEntityIdCore } from "./openapi-parse.core";
+import { assertResourceEntityIdCore } from "./openapi-parse.core.js";
 
 const SCHEMA_DSL_MAP: Readonly<Record<OpenApiOpLock["req"]["kind"], (node: OpenApiOpLock["req"]) => string>> = {
   primitive: (n) => (n.kind === "primitive" ? `s.${n.primitive}()` : ""),

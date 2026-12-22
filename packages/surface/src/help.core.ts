@@ -6,7 +6,7 @@ import {
   DATA_SUBCOMMANDS,
   PERMIT_SUBCOMMANDS,
 } from "@capcli/protocol";
-import { MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET, universalFlagAllowedCore } from "./args.core";
+import { MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET, universalFlagAllowedCore } from "./args.core.js";
 
 const SYNC_FLAGS: readonly string[] = ["--since", "--have", "--repair", "--fields", "--budget", "--after"];
 

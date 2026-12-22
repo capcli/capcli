@@ -26,7 +26,7 @@ import type {
   InspectSessionResult,
   InspectTurnResult,
   VerifyPresentation,
-} from "./projection.types";
+} from "./projection.types.js";
 
 export type SurfacePresentation =
   | { readonly kind: "caps"; readonly value: CapsResult }

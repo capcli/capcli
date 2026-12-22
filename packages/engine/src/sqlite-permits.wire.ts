@@ -7,11 +7,11 @@ import {
   type PermitSummary,
   createCapcliError,
 } from "@capcli/protocol";
-import { parseRightsJsonCore } from "./permit.core";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
-import { decodePendingApplyRow, decodePermitRow } from "./sqlite-row.core";
-import type { DbSession, PendingApplySqlRow, PermitSqlRow } from "./sqlite-row.types";
-import type { PermitRow } from "./store.types";
+import { parseRightsJsonCore } from "./permit.core.js";
+import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { decodePendingApplyRow, decodePermitRow } from "./sqlite-row.core.js";
+import type { DbSession, PendingApplySqlRow, PermitSqlRow } from "./sqlite-row.types.js";
+import type { PermitRow } from "./store.types.js";
 
 export function countPendingAppliesForRoot(store: EngineStoreHandle, rootId: string): number {
   return withEngineDbAdapter(store, "ro", (db) =>

@@ -19,19 +19,19 @@ import type {
   VerifyStageResult,
 } from "@capcli/protocol";
 import { DIAGNOSTIC_CODE_VERIFY_AST, canonicalizeJcs, createDiagnostic, findDiagnosticCode } from "@capcli/protocol";
-import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core";
-import { checkCellAstPurityCore } from "./ast-purity.core";
-import { inferCellRightsCore } from "./ast-rights.core";
-import { runScenarioBundleAdapter } from "./bundler.adapter";
-import { checkGoldenDiffCore } from "./diff.core";
-import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter";
-import { parseAndProveViewSqlCore } from "./sql-proof.core";
-import { collectTypecheckSupportFiles, readDirectoryTsFilesAdapter } from "./staging.adapter";
-import { readTsLibFilesAdapter, resolveTsLibDirAdapter } from "./ts-lib-cache.adapter";
-import { runTypecheckFilesCore } from "./ts-typecheck.core";
-import { collectPendingUpcasts } from "./upcast.wire";
-import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore, toStageDiagnosticCore } from "./verify.core";
-import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts, StagedSourceTexts } from "./verify.types";
+import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core.js";
+import { checkCellAstPurityCore } from "./ast-purity.core.js";
+import { inferCellRightsCore } from "./ast-rights.core.js";
+import { runScenarioBundleAdapter } from "./bundler.adapter.js";
+import { checkGoldenDiffCore } from "./diff.core.js";
+import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter.js";
+import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
+import { collectTypecheckSupportFiles, readDirectoryTsFilesAdapter } from "./staging.adapter.js";
+import { readTsLibFilesAdapter, resolveTsLibDirAdapter } from "./ts-lib-cache.adapter.js";
+import { runTypecheckFilesCore } from "./ts-typecheck.core.js";
+import { collectPendingUpcasts } from "./upcast.wire.js";
+import { assertViewTenantIsolationCore, buildViewTestParamsCore, checkSafeRetireCore, toStageDiagnosticCore } from "./verify.core.js";
+import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts, StagedSourceTexts } from "./verify.types.js";
 
 export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOptions): VerifyStageResult {
   const start = nowMs();

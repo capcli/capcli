@@ -15,25 +15,25 @@ import {
   resolveCellPartitionKey,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { buildAdmissionContextCore, deriveRequiredRightCore } from "./dispatch-admission.core";
+import { buildAdmissionContextCore, deriveRequiredRightCore } from "./dispatch-admission.core.js";
 import {
   buildDryRunTurnContextCore,
   buildSyntheticDryRunSignalCore,
   evaluateDryRunWouldDenyCore,
   resolveDryRunMessageMetaCore,
-} from "./dispatch-dryrun.core";
-import { validateTurnOutputEffects } from "./dispatch-exec.wire";
-import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle } from "./dispatch-prefetch.wire";
-import { buildTurnInputCore } from "./dispatch-turn.core";
-import type { EngineRegistry } from "./engine-registry.types";
-import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core";
-import { nowMsAdapter } from "./runtime.adapter";
-import { withEngineDbAdapter } from "./sqlite-pool.adapter";
-import { readAdmissionRowsInTxn, readTurnRows } from "./sqlite-signals-claim.wire";
-import { deriveStateDirFromDbPathCore } from "./store.core";
-import { readActiveRegistry, readActiveRegistryJson, readInstanceConfig } from "./store.wire";
-import { resolveVaultSecrets } from "./vault.wire";
-import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire";
+} from "./dispatch-dryrun.core.js";
+import { validateTurnOutputEffects } from "./dispatch-exec.wire.js";
+import { executeTurnPrefetches, resolveFenceViewSha, resolveViewDefFromBundle } from "./dispatch-prefetch.wire.js";
+import { buildTurnInputCore } from "./dispatch-turn.core.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
+import { assertPermitRowActiveCore, canSatisfyTaintCore, matchPermitRightCore } from "./permit.core.js";
+import { nowMsAdapter } from "./runtime.adapter.js";
+import { withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { readAdmissionRowsInTxn, readTurnRows } from "./sqlite-signals-claim.wire.js";
+import { deriveStateDirFromDbPathCore } from "./store.core.js";
+import { readActiveRegistry, readActiveRegistryJson, readInstanceConfig } from "./store.wire.js";
+import { resolveVaultSecrets } from "./vault.wire.js";
+import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire.js";
 
 const cellPartsOf = (
   parsed: ParsedSignalTarget,

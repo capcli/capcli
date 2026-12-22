@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { type GateIssue, addNodeIssue } from "./types";
+import { type GateIssue, addNodeIssue } from "./types.js";
 
 export function containsExplicitAnyOrUnknown(node: ts.Node): "any" | "unknown" | null {
   let found: "any" | "unknown" | null = null;

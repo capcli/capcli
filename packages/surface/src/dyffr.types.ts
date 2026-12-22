@@ -1,7 +1,7 @@
 import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type { CompiledEntityPolicy, CryptoProvider, EntityRecord, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
-import type { SurfaceTextRenderer, VerbResult } from "./surface.types";
+import type { SurfaceTextRenderer, VerbResult } from "./surface.types.js";
 
 export interface RawSyncDbHandle {
   readonly findBaselineCandidates: (

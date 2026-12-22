@@ -12,8 +12,8 @@ import {
   resolveCellPartitionKey,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
-import { assertFixtureExpectEffectsCore, toStageDiagnosticCore } from "./verify.core";
-import type { ExtractedBundleArtifacts, StagedCellModuleEntry } from "./verify.types";
+import { assertFixtureExpectEffectsCore, toStageDiagnosticCore } from "./verify.core.js";
+import type { ExtractedBundleArtifacts, StagedCellModuleEntry } from "./verify.types.js";
 
 const fixturePartitionKey = (
   mod: StagedCellModuleEntry["module"],

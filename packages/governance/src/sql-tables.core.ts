@@ -1,4 +1,4 @@
-import type { ColType } from "./sql-ast.types";
+import type { ColType } from "./sql-ast.types.js";
 
 export const SQL_TABLES: Readonly<Record<string, Readonly<Record<string, ColType>>>> = {
   cells: {

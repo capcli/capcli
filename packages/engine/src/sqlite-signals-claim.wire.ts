@@ -7,13 +7,13 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import type { RawTurnRows } from "./driver.types";
-import type { EngineRegistry } from "./engine-registry.types";
-import { parseEngineRegistryCore } from "./registry.core";
-import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
-import { decodeCellRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core";
-import type { CellSqlRow, DbSession, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types";
-import type { PermitRow, SignalRow } from "./store.types";
+import type { RawTurnRows } from "./driver.types.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
+import { parseEngineRegistryCore } from "./registry.core.js";
+import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { decodeCellRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core.js";
+import type { CellSqlRow, DbSession, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types.js";
+import type { PermitRow, SignalRow } from "./store.types.js";
 
 const QUEUE_MAX_ITEMS = 10_000;
 

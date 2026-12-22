@@ -1,6 +1,6 @@
 import type { CellMessages, IoOperations } from "@capcli/contracts";
 import type { Effect, Int, SignalPrecondition } from "@capcli/protocol";
-import { isValidCheckoutBuyer, isValidMerchantSplits } from "../../../lib/escrow_math";
+import { isValidCheckoutBuyer, isValidMerchantSplits } from "../../../lib/escrow_math.js";
 import {
   type BuyerRiskRow,
   type CheckoutPayload,
@@ -12,7 +12,7 @@ import {
   buildInitialEscrowState,
   isParkedStatus,
   nextTurnMeta,
-} from "./logic";
+} from "./logic.js";
 
 export interface SagaOpts<TReply extends string> {
   replyTo: TReply;

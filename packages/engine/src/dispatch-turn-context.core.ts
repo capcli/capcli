@@ -14,11 +14,11 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { cellModeOf, cellTypeOf, parsePrecondition, resolveRegistry, resourceVaultRefsOf, statusOfJson } from "./dispatch-admission.core";
-import type { ClaimedPrefetchRequest, ClaimedTurnContext, RawTurnRows } from "./driver.types";
-import type { EngineRegistry } from "./engine-registry.types";
-import { parseRightsJsonCore } from "./permit.core";
-import type { SignalRow } from "./store.types";
+import { cellModeOf, cellTypeOf, parsePrecondition, resolveRegistry, resourceVaultRefsOf, statusOfJson } from "./dispatch-admission.core.js";
+import type { ClaimedPrefetchRequest, ClaimedTurnContext, RawTurnRows } from "./driver.types.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
+import { parseRightsJsonCore } from "./permit.core.js";
+import type { SignalRow } from "./store.types.js";
 
 export const parseSignalPayloadRefCore = (ref: string): JcsValue => {
   try {

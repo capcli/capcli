@@ -6,7 +6,7 @@ import {
   FROZEN_LIMITS,
   parseBindAddrCore,
 } from "@capcli/protocol";
-import type { LineErrorFormatter, RpcGate, RpcServerHandle } from "./surface.types";
+import type { LineErrorFormatter, RpcGate, RpcServerHandle } from "./surface.types.js";
 
 const MAX_CONCURRENT_RPCS = 16;
 const SHUTDOWN_DRAIN_MS = 5_000;

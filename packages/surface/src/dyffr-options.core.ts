@@ -14,8 +14,8 @@ import {
   resolveCommandSpec,
 } from "@capcli/protocol";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import { suggestionSuffixCore, universalFlagAllowedCore } from "./args.core";
-import type { ParsedCommand, VerbCommandOptions } from "./surface.types";
+import { suggestionSuffixCore, universalFlagAllowedCore } from "./args.core.js";
+import type { ParsedCommand, VerbCommandOptions } from "./surface.types.js";
 
 const SPEC_BY_WIRE_KEY: Readonly<Record<string, (typeof CLI_FLAG_SPECS)[number]>> = Object.fromEntries(
   CLI_FLAG_SPECS.map((spec) => [spec.wireKey, spec]),

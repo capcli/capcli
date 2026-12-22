@@ -1,7 +1,7 @@
 import type { CellMessages } from "@capcli/contracts";
 import { cell } from "@capcli/sdk";
-import { isValidWebhookReplayWindow } from "../../lib/escrow_math";
-import { fraudRefundFixture, highValueApprovalFixture, v1CheckoutFixture } from "./fixtures/turns";
+import { isValidWebhookReplayWindow } from "../../lib/escrow_math.js";
+import { fraudRefundFixture, highValueApprovalFixture, v1CheckoutFixture } from "./fixtures/turns.js";
 import {
   type BuyerRiskRow,
   type EscrowOrderState,
@@ -16,8 +16,8 @@ import {
   readRiskPolicy,
   upcastV1Checkout,
   upcastV1State,
-} from "./src/logic";
-import { approvalReason, captureIntentEffects, checkoutEffects, createIntentEffects } from "./src/saga";
+} from "./src/logic.js";
+import { approvalReason, captureIntentEffects, checkoutEffects, createIntentEffects } from "./src/saga.js";
 import {
   stewardApprovedSchema as approvedSchema,
   stripeCapturedSchema as capturedSchema,
@@ -32,7 +32,7 @@ import {
   stripeTerminalReplySchema as terminalSchema,
   sagaTimeoutSchema as timeoutSchema,
   stripeWebhookCapturedSchema as webhookSchema,
-} from "./src/schemas";
+} from "./src/schemas.js";
 
 type TransitionState = "null" | EscrowStatus;
 const tr = (to: EscrowStatus, froms: readonly TransitionState[]) => froms.map((from) => [from, to] as const);

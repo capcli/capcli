@@ -1,6 +1,6 @@
 import type { DefaultViewId, RegistryJson } from "@capcli/protocol";
 import { createCapcliError } from "@capcli/protocol";
-import type { InspectTargetResolution } from "./projection.types";
+import type { InspectTargetResolution } from "./projection.types.js";
 
 const STATIC_INSPECT_VIEWS: Readonly<Record<string, DefaultViewId>> = {
   inbox: "inbox",

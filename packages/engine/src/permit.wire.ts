@@ -13,8 +13,8 @@ import type {
   RuntimeEnv,
   VaultRef,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter";
-import { refreshMirrorHeartbeat } from "./mirror.wire";
+import { sha256HexAdapter } from "./crypto.adapter.js";
+import { refreshMirrorHeartbeat } from "./mirror.wire.js";
 import {
   assertActivePermitCore,
   assertAgentIntentCore,
@@ -22,9 +22,9 @@ import {
   findMatchingApprovalGateCore,
   matchPermitRightCore,
   narrowScopeKeyCore,
-} from "./permit.core";
-import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter";
-import { readActiveCells } from "./sqlite-meta.wire";
+} from "./permit.core.js";
+import { newUuidAdapter, nowMsAdapter } from "./runtime.adapter.js";
+import { readActiveCells } from "./sqlite-meta.wire.js";
 import {
   grantPermitFromGrantorRow,
   insertPermit,
@@ -32,8 +32,8 @@ import {
   listPermitsRows,
   readPermitByHash,
   revokePermitRow,
-} from "./sqlite-permits.wire";
-import { writeVaultSecret } from "./vault.wire";
+} from "./sqlite-permits.wire.js";
+import { writeVaultSecret } from "./vault.wire.js";
 
 export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthContext, nowMs: number = nowMsAdapter()): AuthenticatedPermit {
   const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256HexAdapter(ctx.bearerToken) : "";

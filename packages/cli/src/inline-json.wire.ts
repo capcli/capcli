@@ -1,7 +1,7 @@
 import { canonicalizeJcs, createCapcliError } from "@capcli/protocol";
 import { resolveClientPayloadInput } from "@capcli/surface";
-import type { ExtractedShellArgs } from "./cli.types";
-import { readStdinTextAdapter } from "./stdio.adapter";
+import type { ExtractedShellArgs } from "./cli.types.js";
+import { readStdinTextAdapter } from "./stdio.adapter.js";
 
 export function resolveInlineJsonArg(shell: ExtractedShellArgs, workspaceDir: string): ExtractedShellArgs {
   const keyByVerb: Readonly<Record<string, string>> = { query: "params", emit: "payload" };

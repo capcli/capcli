@@ -30,9 +30,9 @@ import {
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { type ScenarioMockState, processScenarioOutbox } from "./scenario-outbox.wire";
-import { parseAndProveViewSqlCore } from "./sql-proof.core";
-import type { ScenarioHarnessArtifacts } from "./verify.types";
+import { type ScenarioMockState, processScenarioOutbox } from "./scenario-outbox.wire.js";
+import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
+import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
 const MAX_DRAIN_CYCLES = 1_000;
 const failScenario: (msg: string) => never = (msg) => {

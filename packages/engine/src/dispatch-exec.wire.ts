@@ -15,17 +15,17 @@ import {
   parseJcs,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter";
+import { sha256HexAdapter } from "./crypto.adapter.js";
 import {
   assertAdmissionTurnCeilingCore,
   assertCellTurnBudgetCore,
   computeLeaseExpiryCore,
   computeWorkerBatchSizeCore,
-} from "./dispatch-admission.core";
-import { planTurnFaultCore } from "./dispatch-plan-fault.core";
-import { planTurnCommitCore } from "./dispatch-plan.core";
-import { executeTurnPrefetches, redactPrefetchedViews, resolveFenceViewSha, resolveViewDefFromBundle } from "./dispatch-prefetch.wire";
-import { buildClaimedTurnContextCore } from "./dispatch-turn-context.core";
+} from "./dispatch-admission.core.js";
+import { planTurnFaultCore } from "./dispatch-plan-fault.core.js";
+import { planTurnCommitCore } from "./dispatch-plan.core.js";
+import { executeTurnPrefetches, redactPrefetchedViews, resolveFenceViewSha, resolveViewDefFromBundle } from "./dispatch-prefetch.wire.js";
+import { buildClaimedTurnContextCore } from "./dispatch-turn-context.core.js";
 import {
   assertPreTurnPermitCore,
   assertSignalEffectsAllowedCore,
@@ -33,21 +33,21 @@ import {
   extractEffectOutputChecksCore,
   extractMutatedStatusCore,
   validateDeclaredTransitionsCore,
-} from "./dispatch-turn.core";
-import type { ClaimedTurnContext } from "./driver.types";
-import type { EngineRegistry } from "./engine-registry.types";
-import { evaluatePreTurnFenceCore } from "./fence.core";
-import { readFreeDiskPctAdapter } from "./fs-safe.adapter";
-import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core";
-import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter";
-import { stageIoProbeOutbox } from "./sqlite-outbox.wire";
-import { claimNextSignals, preDebitPermitBudget, readTurnRows } from "./sqlite-signals-claim.wire";
-import { reclaimExpiredLeasesDb } from "./sqlite-signals-lease.wire";
-import { commitTurnFaultPlan, commitTurnPlan } from "./sqlite-turn-commit.wire";
-import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core";
-import type { SignalRow } from "./store.types";
-import { readActiveRegistry, readInstanceConfig } from "./store.wire";
-import { resolveVaultSecrets } from "./vault.wire";
+} from "./dispatch-turn.core.js";
+import type { ClaimedTurnContext } from "./driver.types.js";
+import type { EngineRegistry } from "./engine-registry.types.js";
+import { evaluatePreTurnFenceCore } from "./fence.core.js";
+import { readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
+import { assertNoVaultLeakCore, redactSecrets } from "./privacy.core.js";
+import { nowMsAdapter, stderrLogAdapter } from "./runtime.adapter.js";
+import { stageIoProbeOutbox } from "./sqlite-outbox.wire.js";
+import { claimNextSignals, preDebitPermitBudget, readTurnRows } from "./sqlite-signals-claim.wire.js";
+import { reclaimExpiredLeasesDb } from "./sqlite-signals-lease.wire.js";
+import { commitTurnFaultPlan, commitTurnPlan } from "./sqlite-turn-commit.wire.js";
+import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core.js";
+import type { SignalRow } from "./store.types.js";
+import { readActiveRegistry, readInstanceConfig } from "./store.wire.js";
+import { resolveVaultSecrets } from "./vault.wire.js";
 
 export type PreparedTurn =
   | { readonly kind: "staged"; readonly result: DispatchCycleResult }

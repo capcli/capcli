@@ -11,10 +11,10 @@ import {
   parseCellRef,
   parseJcs,
 } from "@capcli/protocol";
-import { safeParseTargetCellPartsCore } from "./dispatch-admission.core";
-import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
-import { decodeCellRow } from "./sqlite-row.core";
+import { safeParseTargetCellPartsCore } from "./dispatch-admission.core.js";
+import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types.js";
+import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { decodeCellRow } from "./sqlite-row.core.js";
 import type {
   BundleSqlRow,
   CellSqlRow,
@@ -23,8 +23,8 @@ import type {
   RuntimeMetaSqlRow,
   SignalIdTargetSqlRow,
   StaleSignalSqlRow,
-} from "./sqlite-row.types";
-import type { CellRow } from "./store.types";
+} from "./sqlite-row.types.js";
+import type { CellRow } from "./store.types.js";
 
 export function readRuntimeMeta(store: EngineStoreHandle): RuntimeMetaRow {
   const row = withEngineDbAdapter(store, "ro", (db) => db.get<RuntimeMetaSqlRow>("SELECT * FROM runtime_meta WHERE id = 1"));

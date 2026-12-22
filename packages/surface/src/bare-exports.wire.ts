@@ -1,14 +1,14 @@
-import { buildDivergenceConflictCore, buildTransportOkResultCore, classifyErrorInstanceCore, mapViewSigCodeCore } from "./error-map.core";
-import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter";
-import { readPayloadFileSafeAdapter, resolveCanonicalPathAdapter, walkWorktreeEntriesAdapter, writeBinaryFileAdapter } from "./fs.adapter";
-import { toJcsObjectCore } from "./jcs-payload.core";
+import { buildDivergenceConflictCore, buildTransportOkResultCore, classifyErrorInstanceCore, mapViewSigCodeCore } from "./error-map.core.js";
+import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
+import { readPayloadFileSafeAdapter, resolveCanonicalPathAdapter, walkWorktreeEntriesAdapter, writeBinaryFileAdapter } from "./fs.adapter.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
 import {
   assertInspectFlagApplicabilityCore,
   assertSyncFlagsAllowedCore,
   normalizeTurnsLimitCore,
   parseWithinDurationMsCore,
   resolveMirrorUriCore,
-} from "./surface-policy.core";
+} from "./surface-policy.core.js";
 
 export function buildDivergenceConflict(
   ...args: Parameters<typeof buildDivergenceConflictCore>

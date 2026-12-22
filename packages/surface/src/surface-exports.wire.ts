@@ -1,8 +1,8 @@
 import type { TransportCapabilities } from "@dyffr/contracts";
-import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore, suggestionSuffixCore } from "./args.core";
-import { assertBlobMimeMatchesCore } from "./blob-mime.core";
-import { buildParsedCommandFromTransportCore } from "./dyffr-options.core";
-import { mapTransportFailureCore } from "./error-map.core";
+import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore, suggestionSuffixCore } from "./args.core.js";
+import { assertBlobMimeMatchesCore } from "./blob-mime.core.js";
+import { buildParsedCommandFromTransportCore } from "./dyffr-options.core.js";
+import { mapTransportFailureCore } from "./error-map.core.js";
 import {
   decodeBase64,
   encodeBase64Bytes,
@@ -14,18 +14,18 @@ import {
   readWorktreeBlobSafeAdapter,
   sha256BytesAdapter,
   writeTextFileAdapter,
-} from "./fs.adapter";
-import { acceptedFlagsForVerbCore, buildCliHelpTextCore } from "./help.core";
-import { pickJsonFieldCore } from "./jcs-payload.core";
-import { buildWireTransportEnvelopeCore, decodeTransportResultCore } from "./rpc-codec.core";
-import { renderSkillMdCore } from "./skill.core";
+} from "./fs.adapter.js";
+import { acceptedFlagsForVerbCore, buildCliHelpTextCore } from "./help.core.js";
+import { pickJsonFieldCore } from "./jcs-payload.core.js";
+import { buildWireTransportEnvelopeCore, decodeTransportResultCore } from "./rpc-codec.core.js";
+import { renderSkillMdCore } from "./skill.core.js";
 import {
   assertTokenCageCore,
   buildTransportCommandsCore,
   isAgentHarnessEnvCore,
   resolveEffectiveTtyCore,
   resolveSessionIdCore,
-} from "./surface-policy.core";
+} from "./surface-policy.core.js";
 import {
   assertJcsObjectCore,
   buildSyncDbConfigCore,
@@ -33,7 +33,7 @@ import {
   enforceHeadlessBudgetCore,
   hasRequestedOutFileCore,
   resolveStateDirCore,
-} from "./sync-options.core";
+} from "./sync-options.core.js";
 
 export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
 

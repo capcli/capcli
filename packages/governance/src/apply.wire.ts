@@ -39,7 +39,7 @@ import {
   promotePublicSdkContractsAdapter,
   readStagedBundleDirAdapter,
   writeContractsDtsAdapter,
-} from "./bundle-fs.adapter";
+} from "./bundle-fs.adapter.js";
 import {
   assertBaseBundleCasCore,
   assertPendingApplyQuotaCore,
@@ -48,8 +48,8 @@ import {
   classifyBundleDiffCore,
   computeChangedCellIdsCore,
   evaluateApplyGateMatrixCore,
-} from "./diff.core";
-import { collectPendingUpcasts } from "./upcast.wire";
+} from "./diff.core.js";
+import { collectPendingUpcasts } from "./upcast.wire.js";
 
 export function listPendingApplies(store: EngineStoreHandle, status?: PendingApplyStatus): readonly PendingApplyRow[] {
   return listPendingAppliesRows(store, status);

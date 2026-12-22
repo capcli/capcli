@@ -20,7 +20,7 @@ import {
   type TransportInvocationResult,
   type TransportOutcome,
 } from "@dyffr/contracts";
-import { assertJcsObjectCore } from "./sync-options.core";
+import { assertJcsObjectCore } from "./sync-options.core.js";
 
 function isTransportOutcome(value: JcsValue | undefined): value is TransportOutcome {
   return typeof value === "string" && Object.hasOwn(OUTCOME_TO_EXIT_CODE, value);

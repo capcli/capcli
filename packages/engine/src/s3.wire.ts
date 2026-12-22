@@ -1,8 +1,8 @@
-import { hmacSha256BytesAdapter, sha256BytesAdapter, sha256HexAdapter } from "./crypto.adapter";
-import type { S3AdapterDeps, S3GetObjectResult } from "./engine-registry.types";
-import { nowMsAdapter } from "./runtime.adapter";
-import { signS3RequestCore } from "./s3-sigv4.core";
-import { s3DeleteObjectAdapter, s3GetObjectAdapter, s3ListKeysAdapter, s3PutObjectAdapter } from "./s3.adapter";
+import { hmacSha256BytesAdapter, sha256BytesAdapter, sha256HexAdapter } from "./crypto.adapter.js";
+import type { S3AdapterDeps, S3GetObjectResult } from "./engine-registry.types.js";
+import { nowMsAdapter } from "./runtime.adapter.js";
+import { signS3RequestCore } from "./s3-sigv4.core.js";
+import { s3DeleteObjectAdapter, s3GetObjectAdapter, s3ListKeysAdapter, s3PutObjectAdapter } from "./s3.adapter.js";
 
 const S3_CRYPTO = { sha256Hex: sha256HexAdapter, hmacSha256Bytes: hmacSha256BytesAdapter };
 const S3_DEPS: S3AdapterDeps = {

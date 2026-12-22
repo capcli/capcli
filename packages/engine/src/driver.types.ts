@@ -9,7 +9,7 @@ import type {
   ViewDefinition,
   ViewFenceSpec,
 } from "@capcli/protocol";
-import type { CellRow, IoOutboxInsert, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types";
+import type { CellRow, IoOutboxInsert, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types.js";
 
 export interface BootPragmaSnapshot {
   readonly journalMode: string;

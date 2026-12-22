@@ -18,8 +18,8 @@ import {
   renderScaffoldTargetCore,
   renderWorkspaceManifestCore,
   renderWorktreeTsconfigCore,
-} from "./scaffold.core";
-import { removePathAdapter, writeSecretFileAdapter } from "./stdio.adapter";
+} from "./scaffold.core.js";
+import { removePathAdapter, writeSecretFileAdapter } from "./stdio.adapter.js";
 
 const createTracker = () => {
   const createdPaths: string[] = [];

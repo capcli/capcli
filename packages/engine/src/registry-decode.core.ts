@@ -29,7 +29,7 @@ import {
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
-import { optSchema, reqObjArr, reqRecordOf, reqSchema } from "./registry-schema.core";
+import { optSchema, reqObjArr, reqRecordOf, reqSchema } from "./registry-schema.core.js";
 
 const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
 const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];

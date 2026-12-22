@@ -10,8 +10,8 @@ import {
 } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import { assertBudgetCore } from "./args.core";
-import type { SurfaceSyncDbConfig } from "./dyffr.types";
+import { assertBudgetCore } from "./args.core.js";
+import type { SurfaceSyncDbConfig } from "./dyffr.types.js";
 
 export function buildSyncDbConfigCore(stateDir: string): SurfaceSyncDbConfig {
   return {

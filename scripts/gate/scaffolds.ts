@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import ts from "typescript";
-import { resolvePackageContext } from "./resolve";
-import { ALLOWED_WORKSPACE_DEPS, BANNED_NPM_DEPS, type GateIssue, ZERO_EXT_DEP_PKGS, isForbiddenPkgDep } from "./types";
+import { resolvePackageContext } from "./resolve.js";
+import { ALLOWED_WORKSPACE_DEPS, BANNED_NPM_DEPS, type GateIssue, ZERO_EXT_DEP_PKGS, isForbiddenPkgDep } from "./types.js";
 
 export function parseJsonObject(filePath: string): ts.ObjectLiteralExpression | null {
   const sf = ts.parseJsonText(filePath, readFileSync(filePath, "utf8"));

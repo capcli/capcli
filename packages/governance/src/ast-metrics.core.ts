@@ -7,7 +7,7 @@ import {
   createDiagnostic,
 } from "@capcli/protocol";
 import ts from "typescript";
-import { isFuncLike, parseTsSource } from "./ast-util.core";
+import { isFuncLike, parseTsSource } from "./ast-util.core.js";
 
 const BRANCH_KINDS: readonly ts.SyntaxKind[] = Object.freeze([
   ts.SyntaxKind.IfStatement,

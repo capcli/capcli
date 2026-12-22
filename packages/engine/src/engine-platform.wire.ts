@@ -7,8 +7,8 @@ import {
   hmacSha256HexAdapter,
   sha256BytesAdapter,
   sha256HexAdapter,
-} from "./crypto.adapter";
-import type { EgressFetchRequest, HttpTransportResponse, ReadCappedStreamFn } from "./engine-registry.types";
+} from "./crypto.adapter.js";
+import type { EgressFetchRequest, HttpTransportResponse, ReadCappedStreamFn } from "./engine-registry.types.js";
 import {
   fileExistsAdapter,
   readConfinedBytesAdapter,
@@ -18,15 +18,15 @@ import {
   walkSafeDirAdapter,
   writeConfinedFileAdapter,
   writeFileAtomicAdapter,
-} from "./fs-safe.adapter";
-import { fetchWithHardenedRedirectsAdapter } from "./http.adapter";
-import { assertSafeIpLiteralCore } from "./io.core";
-import { parseRegistryJsonCore } from "./registry.core";
-import { newUuidAdapter, nowMsAdapter, sleepMsAdapter, stderrLogAdapter } from "./runtime.adapter";
-import { withEngineDbAdapter } from "./sqlite-pool.adapter";
-import type { DbSession } from "./sqlite-row.types";
-import { readCappedStreamAdapter } from "./stream.adapter";
-import { deriveWebhookDedupKeyCore, extractWebhookFieldsCore, formatWebhookTargetCore } from "./webhook.core";
+} from "./fs-safe.adapter.js";
+import { fetchWithHardenedRedirectsAdapter } from "./http.adapter.js";
+import { assertSafeIpLiteralCore } from "./io.core.js";
+import { parseRegistryJsonCore } from "./registry.core.js";
+import { newUuidAdapter, nowMsAdapter, sleepMsAdapter, stderrLogAdapter } from "./runtime.adapter.js";
+import { withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import type { DbSession } from "./sqlite-row.types.js";
+import { readCappedStreamAdapter } from "./stream.adapter.js";
+import { deriveWebhookDedupKeyCore, extractWebhookFieldsCore, formatWebhookTargetCore } from "./webhook.core.js";
 
 export const sha256Hex = (data: string): string => sha256HexAdapter(data);
 export const sha256Bytes = (bytes: Uint8Array): string => sha256BytesAdapter(bytes);

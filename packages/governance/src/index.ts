@@ -1,8 +1,8 @@
-export { applyBundleCutover, listPendingApplies, resolvePendingApply } from "./apply.wire";
-export { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, stageArchiveToDir } from "./bundle.wire";
-export { fetchAndSyncOpenApiResource, syncOpenApiResource } from "./openapi.wire";
-export { recordDenialAndCheckThrash } from "./thrash.wire";
-export { createScenarioHarness } from "./scenario-run.wire";
+export { applyBundleCutover, listPendingApplies, resolvePendingApply } from "./apply.wire.js";
+export { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, stageArchiveToDir } from "./bundle.wire.js";
+export { fetchAndSyncOpenApiResource, syncOpenApiResource } from "./openapi.wire.js";
+export { recordDenialAndCheckThrash } from "./thrash.wire.js";
+export { createScenarioHarness } from "./scenario-run.wire.js";
 export type {
   CellAstCheckResult,
   ExtractedBundleArtifacts,
@@ -11,5 +11,5 @@ export type {
   StagedCellModuleEntry,
   StagedExtractedView,
   ThrashCheckResult,
-} from "./verify.types";
-export { materializeContractsDtsFromArchive, verifySystemArchive } from "./verify-run.wire";
+} from "./verify.types.js";
+export { materializeContractsDtsFromArchive, verifySystemArchive } from "./verify-run.wire.js";

@@ -1,8 +1,8 @@
 import type { RegistryViewEntry } from "@capcli/protocol";
 import { type FrameResult, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
 import type { CryptoProvider, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
-import type { CachedBaselineRecord, SyncDbHandle, SyncScopeMeta } from "./dyffr.types";
-import { buildAuthzIdentityCore, buildQueryFiltersCore, compileEntityPolicyConfigCore, mergeKnownFieldsCore } from "./sync-cache.core";
+import type { CachedBaselineRecord, SyncDbHandle, SyncScopeMeta } from "./dyffr.types.js";
+import { buildAuthzIdentityCore, buildQueryFiltersCore, compileEntityPolicyConfigCore, mergeKnownFieldsCore } from "./sync-cache.core.js";
 
 export function buildSyncScopeMeta(
   protocolVer: ProtocolVersion,

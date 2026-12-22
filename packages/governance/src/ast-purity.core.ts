@@ -14,8 +14,8 @@ import {
   isNonRefIdent,
   memberBlocked,
   memberOfAliasedCall,
-} from "./ast-alias.core";
-import { dirOfPath, isFuncLike, joinPosix, normPath, parseTsSource, strLit } from "./ast-util.core";
+} from "./ast-alias.core.js";
+import { dirOfPath, isFuncLike, joinPosix, normPath, parseTsSource, strLit } from "./ast-util.core.js";
 
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;

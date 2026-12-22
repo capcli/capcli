@@ -5,8 +5,8 @@ import {
   resolveCanonicalPathSurface,
   walkWorktreeEntriesSurface,
   writeBinaryFileSurface,
-} from "./bare-exports.wire";
-import { newTraceId, nowMsCli, readEnvMap, readEnvVar, readHostUid, registerShutdownHook } from "./runtime.wire";
+} from "./bare-exports.wire.js";
+import { newTraceId, nowMsCli, readEnvMap, readEnvVar, readHostUid, registerShutdownHook } from "./runtime.wire.js";
 import {
   decodeBase64Surface,
   encodeBase64BytesSurface,
@@ -17,7 +17,7 @@ import {
   readOptionalTextFile,
   readWorktreeBlobSafe,
   writeTextFile,
-} from "./surface-exports.wire";
+} from "./surface-exports.wire.js";
 
 export function decodeBase64(...args: Parameters<typeof decodeBase64Surface>): ReturnType<typeof decodeBase64Surface> {
   return decodeBase64Surface(...args);

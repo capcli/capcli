@@ -10,7 +10,7 @@ import {
   assertSafeRelativePath,
 } from "@capcli/protocol";
 import { cmpLex } from "@capcli/protocol";
-import { jcsStr } from "./contracts-dts.core";
+import { jcsStr } from "./contracts-dts.core.js";
 
 const NON_RUNTIME_FILE_RE = /(?:^|\/)SKILL\.md$/;
 const NON_RUNTIME_DIR_RE = /(?:^|\/)scenarios\//;

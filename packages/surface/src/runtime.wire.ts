@@ -1,5 +1,5 @@
-import { assertMirrorUriCore } from "./args.core";
-import { readOptionalTextFileAdapter } from "./fs.adapter";
+import { assertMirrorUriCore } from "./args.core.js";
+import { readOptionalTextFileAdapter } from "./fs.adapter.js";
 import {
   newTraceIdAdapter,
   nowMsCliAdapter,
@@ -7,8 +7,8 @@ import {
   readEnvVarAdapter,
   readHostUidAdapter,
   registerShutdownHookAdapter,
-} from "./runtime.adapter";
-import { resolveMirrorUriCore } from "./surface-policy.core";
+} from "./runtime.adapter.js";
+import { resolveMirrorUriCore } from "./surface-policy.core.js";
 
 export function resolveWorkspaceMirror(workspaceDir: string, explicitMirror?: string): string | undefined {
   const chosen = resolveMirrorUriCore(

@@ -12,11 +12,11 @@ import {
   ViewSigError,
 } from "@dyffr/contracts";
 import { assertScopeCompatible, assertVisible, createFieldsRegistry, decodeFieldsTag } from "@dyffr/viewsig";
-import { isDefaultViewIdCore } from "./default-views.core";
-import type { CachedBaselineRecord, EmitPreFlightResult, SyncDbHandle, SyncScopeMeta, SyncSnapshotPayload } from "./dyffr.types";
-import { mapViewSigCodeCore } from "./error-map.core";
-import { buildAuthzIdentityKeyCore, buildQueryFiltersCore, mergeFenceFieldsCore } from "./sync-cache.core";
-import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire";
+import { isDefaultViewIdCore } from "./default-views.core.js";
+import type { CachedBaselineRecord, EmitPreFlightResult, SyncDbHandle, SyncScopeMeta, SyncSnapshotPayload } from "./dyffr.types.js";
+import { mapViewSigCodeCore } from "./error-map.core.js";
+import { buildAuthzIdentityKeyCore, buildQueryFiltersCore, mergeFenceFieldsCore } from "./sync-cache.core.js";
+import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
 
 function resolveWindowVisible(
   meta: SyncScopeMeta,

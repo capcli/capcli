@@ -2,7 +2,25 @@
   "name": "@capcli/engine",
   "version": "1.0.0",
   "type": "module",
-  "files": ["dist"],
+  "engines": {
+    "bun": ">=1.2.15"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/capcli/capcli.git",
+    "directory": "packages/engine"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "bun run ../../scripts/build-packages.ts engine",
+    "clean": "rm -rf dist",
+    "prepack": "bun run clean && bun run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test"
+  },
   "dependencies": {
     "@capcli/protocol": "workspace:*"
   },
@@ -12,9 +30,5 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
-  },
-  "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test"
   }
 }

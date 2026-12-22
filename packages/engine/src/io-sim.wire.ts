@@ -9,9 +9,9 @@ import {
   createCapcliError,
   validateSchemaNode,
 } from "@capcli/protocol";
-import type { IoOutboxQuotaRecord } from "./driver.types";
-import { normalizeIoReplyCore } from "./io.core";
-import { markIoOutboxResult } from "./sqlite-outbox.wire";
+import type { IoOutboxQuotaRecord } from "./driver.types.js";
+import { normalizeIoReplyCore } from "./io.core.js";
+import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
 
 export function executeIoSimCall(
   store: EngineStoreHandle,

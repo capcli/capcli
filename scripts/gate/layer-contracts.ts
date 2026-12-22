@@ -1,7 +1,7 @@
 import ts from "typescript";
-import { classifySrcRole } from "./layers";
-import { resolveLocalTarget } from "./resolve";
-import { type GateIssue, addNodeIssue, isProductSrc } from "./types";
+import { classifySrcRole } from "./layers.js";
+import { resolveLocalTarget } from "./resolve.js";
+import { type GateIssue, addNodeIssue, isProductSrc } from "./types.js";
 
 function isImportDecl(decl: ts.Declaration): boolean {
   return ts.isImportSpecifier(decl) || ts.isImportClause(decl) || ts.isNamespaceImport(decl) || ts.isImportEqualsDeclaration(decl);

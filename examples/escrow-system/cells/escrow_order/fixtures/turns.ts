@@ -1,7 +1,7 @@
 import type { Views } from "@capcli/contracts";
 import type { Effect } from "@capcli/protocol";
 import { int } from "@capcli/sdk";
-import type { EscrowOrderState } from "../src/logic";
+import type { EscrowOrderState } from "../src/logic.js";
 
 const emptyRiskRows = (): readonly Views["buyer_risk_profile"]["row"][] => [];
 const emptyPolicyRows = (): readonly Views["risk_policy_current"]["row"][] => [];

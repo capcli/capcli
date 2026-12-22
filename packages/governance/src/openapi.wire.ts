@@ -1,8 +1,8 @@
 import { sha256Hex } from "@capcli/engine";
 import type { OpenApiSyncInput, OpenApiSyncResult } from "@capcli/protocol";
-import { assertOpenApiServersSafeCore, assertOpenApiSsrfSafeCore, parseOpenApiJsonCore } from "./openapi-parse.core";
-import { fetchOpenApiTextAdapter } from "./openapi.adapter";
-import { renderResourceModuleTsCore } from "./resource-codegen.core";
+import { assertOpenApiServersSafeCore, assertOpenApiSsrfSafeCore, parseOpenApiJsonCore } from "./openapi-parse.core.js";
+import { fetchOpenApiTextAdapter } from "./openapi.adapter.js";
+import { renderResourceModuleTsCore } from "./resource-codegen.core.js";
 
 export function syncOpenApiResource(input: OpenApiSyncInput, rawOpenApiJson: string): OpenApiSyncResult {
   assertOpenApiSsrfSafeCore(input.source);

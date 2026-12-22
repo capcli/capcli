@@ -20,11 +20,11 @@ import {
   parseTargetPrefix,
   resolveCellPartitionKey,
 } from "@capcli/protocol";
-import type { AdmissionContext, RawAdmissionRows } from "./driver.types";
-import type { EngineRegistry, FaultInfo } from "./engine-registry.types";
-import { parseRightsJsonCore } from "./permit.core";
-import { parseEngineRegistryCore } from "./registry.core";
-import type { JournalRow } from "./store.types";
+import type { AdmissionContext, RawAdmissionRows } from "./driver.types.js";
+import type { EngineRegistry, FaultInfo } from "./engine-registry.types.js";
+import { parseRightsJsonCore } from "./permit.core.js";
+import { parseEngineRegistryCore } from "./registry.core.js";
+import type { JournalRow } from "./store.types.js";
 
 export function extractFaultInfoCore(err: CapcliDomainError | Error | null | undefined): FaultInfo {
   if (err instanceof CapcliDomainError) {

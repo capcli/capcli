@@ -1,7 +1,7 @@
 import type { CellMessages, CellStates, IoOperations, TopicMessages } from "@capcli/contracts";
 import type { Effect, Int, JcsValue } from "@capcli/protocol";
 import { int } from "@capcli/sdk";
-import { computePlatformSplits } from "../../../lib/escrow_math";
+import { computePlatformSplits } from "../../../lib/escrow_math.js";
 
 export type EscrowOrderState = CellStates["escrow_order"];
 export type EscrowStatus = EscrowOrderState["status"];

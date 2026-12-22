@@ -1,7 +1,7 @@
 import { openEngineStore, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
 import { type SurfaceContext, type VerbCommandOptions, type VerbResult, resolveWorkspaceMirror } from "@capcli/surface";
-import { listDirAdapter, pathExistsAdapter } from "./stdio.adapter";
+import { listDirAdapter, pathExistsAdapter } from "./stdio.adapter.js";
 
 export function activeContracts(ctx: SurfaceContext): {
   readonly dts: string;

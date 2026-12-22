@@ -17,13 +17,14 @@
     "build": "bun run scripts/build-packages.ts",
     "compile": "bun build packages/cli/src/index.ts --compile --outfile dist/capcli",
     "ci": "bun run lint && bun run typecheck && bun run test && bun run build && bun run compile",
-    "prepare": "git config core.hooksPath .githooks || true"
+    "prepare": "git config core.hooksPath .githooks || true",
+    "verify:pack": "bun run scripts/verify-pack.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.0",
     "@types/bun": "latest",
     "jscpd": "^4.0.5",
     "knip": "^5.46.0",
-    "typescript": "^5.7.0"
+    "typescript": "5.9.3"
   }
 }

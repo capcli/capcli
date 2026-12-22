@@ -11,8 +11,8 @@ import {
   createDiagnostic,
   hasOwn,
 } from "@capcli/protocol";
-import { jcsStr } from "./contracts-dts.core";
-import { analyzeDeltaCore, diffGoldenNamesCore } from "./diff-delta.core";
+import { jcsStr } from "./contracts-dts.core.js";
+import { analyzeDeltaCore, diffGoldenNamesCore } from "./diff-delta.core.js";
 
 export const checkGoldenDiffCore = (prevRegistry: RegistryJson | null, nextRegistry: RegistryJson): readonly Diagnostic[] =>
   diffGoldenNamesCore(prevRegistry, nextRegistry).map((name) =>

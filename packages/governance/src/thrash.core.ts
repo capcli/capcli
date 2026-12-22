@@ -1,5 +1,5 @@
 import { FROZEN_LIMITS } from "@capcli/protocol";
-import type { ThrashCheckResult } from "./verify.types";
+import type { ThrashCheckResult } from "./verify.types.js";
 
 const BASE_COOLDOWN_MS = 5_000;
 const MAX_COOLDOWN_MS = 300_000;

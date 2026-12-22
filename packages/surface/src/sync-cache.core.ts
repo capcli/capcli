@@ -11,7 +11,7 @@ import {
   isJsonObject,
   parseJsonValue,
 } from "@dyffr/contracts";
-import type { BaselineRowMeta } from "./dyffr.types";
+import type { BaselineRowMeta } from "./dyffr.types.js";
 
 export function buildSyncCacheDdlCore(): string {
   return [

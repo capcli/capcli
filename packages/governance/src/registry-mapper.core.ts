@@ -1,5 +1,5 @@
 import { type RegistryCellEntry, type RegistryRefEdge, type SchemaNode, hasOwn, isPlainObject } from "@capcli/protocol";
-import type { CellModuleDescriptor } from "./verify.types";
+import type { CellModuleDescriptor } from "./verify.types.js";
 
 const MANIFEST_KEYS: readonly string[] = ["id", "doc", "schema_ver", "concurrency", "messages", "subscribes"];
 

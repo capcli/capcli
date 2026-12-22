@@ -3,9 +3,9 @@ import { type ViewOptions, projectSync } from "@dyffr/codec";
 import type { CryptoProvider, JsonObject, ParsedToken, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
 import { assertScopeCompatible, createFieldsRegistry, parseToken } from "@dyffr/viewsig";
-import type { CachedBaselineRecord, SyncDbHandle, SyncReadCycleInput, SyncReadCycleResult, SyncScopeMeta } from "./dyffr.types";
-import { buildAuthzIdentityKeyCore, buildQueryFiltersCore, mergeFenceFieldsCore } from "./sync-cache.core";
-import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire";
+import type { CachedBaselineRecord, SyncDbHandle, SyncReadCycleInput, SyncReadCycleResult, SyncScopeMeta } from "./dyffr.types.js";
+import { buildAuthzIdentityKeyCore, buildQueryFiltersCore, mergeFenceFieldsCore } from "./sync-cache.core.js";
+import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
 
 const UNCACHEABLE_FAST_VIEWS: readonly string[] = ["caps", "turns"];
 

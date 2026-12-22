@@ -17,12 +17,12 @@ import {
   createDiagnostic,
 } from "@capcli/protocol";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
-import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire";
-import { resolveRequestPermit } from "./auth.wire";
-import { projectCaps } from "./caps-projection.core";
-import { encodeBase64Bytes, readOptionalTextFileAdapter } from "./fs.adapter";
-import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { collectWorktreeArchive, writeBundleExportFiles } from "./archive.wire.js";
+import { resolveRequestPermit } from "./auth.wire.js";
+import { projectCaps } from "./caps-projection.core.js";
+import { encodeBase64Bytes, readOptionalTextFileAdapter } from "./fs.adapter.js";
+import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core.js";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 const MAX_CONCURRENT_VERIFY = 2;
 const verifyCounters = new WeakMap<object, number>();

@@ -1,12 +1,12 @@
 import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { applyBundleCutover, loadStagedBundle, resolvePendingApply } from "@capcli/governance";
 import { type EngineStoreHandle, SHA256_HEX_RE, type StagedBundleArtifact, createCapcliError } from "@capcli/protocol";
-import { BUNDLE_ENTRY_RE } from "./archive.core";
-import { resolveRequestPermit } from "./auth.wire";
-import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter";
-import { fileExistsAdapter, writeTextFileAdapter } from "./fs.adapter";
-import { renderSkillMdCore } from "./skill.core";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { BUNDLE_ENTRY_RE } from "./archive.core.js";
+import { resolveRequestPermit } from "./auth.wire.js";
+import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
+import { fileExistsAdapter, writeTextFileAdapter } from "./fs.adapter.js";
+import { renderSkillMdCore } from "./skill.core.js";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 async function resolvePendingApplyVerb(
   store: EngineStoreHandle,

@@ -1,5 +1,5 @@
 import ts from "typescript";
-import { type GateIssue, MOCK_TEST_IMPORTS, SKIP_TEST_PROPS, WEAK_MATCHERS, addNodeIssue, isTestPath } from "./types";
+import { type GateIssue, MOCK_TEST_IMPORTS, SKIP_TEST_PROPS, WEAK_MATCHERS, addNodeIssue, isTestPath } from "./types.js";
 
 const TEST_RUNNERS: ReadonlySet<string> = new Set(["test", "it"]);
 const TEST_MODIFIABLE: ReadonlySet<string> = new Set(["test", "it", "describe"]);

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import { PURE_PACKAGE_DIRS, type PackageContext } from "./types";
+import { PURE_PACKAGE_DIRS, type PackageContext } from "./types.js";
 
 export function resolvePackageContext(rootDir: string, filePath: string): PackageContext | null {
   const rel = relative(rootDir, filePath).replaceAll("\\", "/");

@@ -10,9 +10,9 @@ import {
   canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import { mapWaitFailureCore } from "./error-map.core";
-import { newTraceIdAdapter } from "./runtime.adapter";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { mapWaitFailureCore } from "./error-map.core.js";
+import { newTraceIdAdapter } from "./runtime.adapter.js";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 export interface EmitAdmitInput {
   readonly target: string;

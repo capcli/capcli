@@ -22,9 +22,9 @@ import {
   createCapcliError,
   pickOneOf,
 } from "@capcli/protocol";
-import type { CellSqlRow, IoOutboxSqlRow, JournalSqlRow, PendingApplySqlRow, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types";
-import type { CellRow, IoOutboxRow, JournalRow, PermitRow, SignalRow } from "./store.types";
-import { SIGNAL_PRIORITIES } from "./store.types";
+import type { CellSqlRow, IoOutboxSqlRow, JournalSqlRow, PendingApplySqlRow, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types.js";
+import type { CellRow, IoOutboxRow, JournalRow, PermitRow, SignalRow } from "./store.types.js";
+import { SIGNAL_PRIORITIES } from "./store.types.js";
 
 const enumOf = <T extends string>(values: readonly T[], v: string, label: string): T => {
   const hit = pickOneOf(values, v);

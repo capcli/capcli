@@ -14,18 +14,18 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import type { JsonObject, ScopeMetadata, TransportInvocationInput } from "@dyffr/contracts";
-import { assertFieldsKnownCore } from "./args.core";
-import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core";
-import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core";
-import type { CapcliTransportDeps, SyncSnapshotPayload } from "./dyffr.types";
-import { toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "./jcs-payload.core";
-import { buildCapsSnapshot } from "./registry-projection.wire";
-import type { VerbCommandOptions, VerbResult } from "./surface.types";
-import { extractRegistryViewEntryCore } from "./sync-cache.core";
-import { buildSyncCryptoProvider } from "./sync-cache.wire";
-import { assertJcsObjectCore, buildSyncViewOptionsCore, enforceHeadlessBudgetCore, hasRequestedOutFileCore } from "./sync-options.core";
-import { runSyncReadCycle } from "./sync-read.wire";
-import { executeWorkspaceView } from "./views.wire";
+import { assertFieldsKnownCore } from "./args.core.js";
+import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core.js";
+import { getDefaultViewEntryCore, isDefaultViewIdCore } from "./default-views.core.js";
+import type { CapcliTransportDeps, SyncSnapshotPayload } from "./dyffr.types.js";
+import { toJcsObjectCore, withCursorFooterCore, withFrameMetaCore } from "./jcs-payload.core.js";
+import { buildCapsSnapshot } from "./registry-projection.wire.js";
+import type { VerbCommandOptions, VerbResult } from "./surface.types.js";
+import { extractRegistryViewEntryCore } from "./sync-cache.core.js";
+import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
+import { assertJcsObjectCore, buildSyncViewOptionsCore, enforceHeadlessBudgetCore, hasRequestedOutFileCore } from "./sync-options.core.js";
+import { runSyncReadCycle } from "./sync-read.wire.js";
+import { executeWorkspaceView } from "./views.wire.js";
 
 export function resolveRegisteredViewEntry(registry: RegistryJson | null, viewId: string): RegistryViewEntry {
   return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(registry, viewId);

@@ -9,7 +9,7 @@ import {
   type WebhookIngressResult,
   type WebhookServerHandle,
 } from "@capcli/protocol";
-import { admitSignal } from "./admission.wire";
+import { admitSignal } from "./admission.wire.js";
 import {
   decodeBase64Adapter,
   decodeHexAdapter,
@@ -18,18 +18,18 @@ import {
   sha256HexAdapter,
   timingSafeEqBufAdapter,
   verifyEd25519Adapter,
-} from "./crypto.adapter";
-import { readFileSizeAdapter, readFreeDiskPctAdapter } from "./fs-safe.adapter";
-import { startBunWebhookServerAdapter } from "./http.adapter";
-import { formatMetricsPrometheusCore } from "./metrics.core";
-import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core";
-import { newUuidAdapter, nowMsAdapter, utf8ByteLengthAdapter } from "./runtime.adapter";
-import { readPrometheusDbCounts } from "./sqlite-journal.wire";
-import { readWebhookPermit } from "./sqlite-permits.wire";
-import { deriveStateDirFromDbPathCore } from "./store.core";
-import { readActiveRegistryJson } from "./store.wire";
-import { readCappedStreamAdapter } from "./stream.adapter";
-import { resolveVaultSecrets } from "./vault.wire";
+} from "./crypto.adapter.js";
+import { readFileSizeAdapter, readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
+import { startBunWebhookServerAdapter } from "./http.adapter.js";
+import { formatMetricsPrometheusCore } from "./metrics.core.js";
+import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core.js";
+import { newUuidAdapter, nowMsAdapter, utf8ByteLengthAdapter } from "./runtime.adapter.js";
+import { readPrometheusDbCounts } from "./sqlite-journal.wire.js";
+import { readWebhookPermit } from "./sqlite-permits.wire.js";
+import { deriveStateDirFromDbPathCore } from "./store.core.js";
+import { readActiveRegistryJson } from "./store.wire.js";
+import { readCappedStreamAdapter } from "./stream.adapter.js";
+import { resolveVaultSecrets } from "./vault.wire.js";
 import {
   type WebhookCryptoDeps,
   assertWebhookSignatureCore,
@@ -38,7 +38,7 @@ import {
   extractWebhookFieldsCore,
   formatWebhookTargetCore,
   isWebhookJsonContentTypeCore,
-} from "./webhook.core";
+} from "./webhook.core.js";
 
 const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
   hmacSha256Hex: hmacSha256HexAdapter,

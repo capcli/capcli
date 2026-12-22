@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { constants, closeSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { type SqlScalar, createCapcliError, extractErrCode } from "@capcli/protocol";
-import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types";
+import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types.js";
 
 const SYNC_SCHEMA_VER = 1;
 

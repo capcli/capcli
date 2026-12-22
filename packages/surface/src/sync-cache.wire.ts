@@ -1,8 +1,8 @@
 import { hmacSha256Hex, sha256Hex } from "@capcli/engine";
 import { canonicalizeJcs, createCapcliError, isJcsObject, parseJcs, stripUndefined } from "@capcli/protocol";
 import type { CryptoProvider, ScopeMetadata } from "@dyffr/contracts";
-import type { CachedBaselineRecord, SurfaceSyncDbConfig, SyncDbHandle } from "./dyffr.types";
-import { readEnvVarAdapter } from "./runtime.adapter";
+import type { CachedBaselineRecord, SurfaceSyncDbConfig, SyncDbHandle } from "./dyffr.types.js";
+import { readEnvVarAdapter } from "./runtime.adapter.js";
 import {
   buildHmacMessageCore,
   buildMasterHmacInputCore,
@@ -10,8 +10,8 @@ import {
   parseScopeMetadataCore,
   resolveBaselinePrefixHitCore,
   resolveScopeMetaPrefixHitCore,
-} from "./sync-cache.core";
-import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter } from "./sync-db.adapter";
+} from "./sync-cache.core.js";
+import { loadOrCreateHmacKeyAdapter, openRawSyncCacheDbAdapter } from "./sync-db.adapter.js";
 
 export function openSyncCacheDb(config: SurfaceSyncDbConfig): SyncDbHandle {
   const raw = openRawSyncCacheDbAdapter(config.dbPath, buildSyncCacheDdlCore());

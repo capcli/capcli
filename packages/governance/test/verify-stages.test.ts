@@ -10,9 +10,9 @@ import {
   DIAGNOSTIC_CODES,
   parseSystemManifestCore,
 } from "@capcli/protocol";
-import { loadAndBundleArtifacts } from "../src/bundle.wire";
-import { assembleVerifyReportCore, assertViewTenantIsolationCore } from "../src/verify.core";
-import type { StagedSourceTexts } from "../src/verify.types";
+import { loadAndBundleArtifacts } from "../src/bundle.wire.js";
+import { assembleVerifyReportCore, assertViewTenantIsolationCore } from "../src/verify.core.js";
+import type { StagedSourceTexts } from "../src/verify.types.js";
 
 const CANONICAL_STAGES: readonly VerifyStageName[] = [
   "ast_purity",

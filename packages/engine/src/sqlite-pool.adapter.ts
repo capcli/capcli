@@ -2,8 +2,8 @@ import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname } from "node:path";
 import { type EngineStoreHandle, FROZEN_LIMITS, type SqlScalar, createCapcliError } from "@capcli/protocol";
-import type { BootPragmaSnapshot } from "./driver.types";
-import type { DbSession } from "./sqlite-row.types";
+import type { BootPragmaSnapshot } from "./driver.types.js";
+import type { DbSession } from "./sqlite-row.types.js";
 
 interface DbPair {
   readonly rw: Database;

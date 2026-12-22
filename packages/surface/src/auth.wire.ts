@@ -1,7 +1,7 @@
 import { authenticatePermit, inspectPermit } from "@capcli/engine";
 import type { AuthenticatedPermit, EngineStoreHandle, PermitSummary } from "@capcli/protocol";
 import { createCapcliError } from "@capcli/protocol";
-import type { SurfaceContext, VerbCommandOptions } from "./surface.types";
+import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
   if (ctx.preAuth !== undefined) return ctx.preAuth;

@@ -6,8 +6,8 @@ import {
   type ViewEnvelope,
   type ViewQueryInput,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter";
-import { executeReadonlyViewQuery } from "./sqlite-views.wire";
+import { sha256HexAdapter } from "./crypto.adapter.js";
+import { executeReadonlyViewQuery } from "./sqlite-views.wire.js";
 import {
   assembleViewEnvelopeCore,
   bindViewScopeParamsCore,
@@ -15,7 +15,7 @@ import {
   buildViewPaginationCore,
   computeViewResultHashCore,
   convertViewRowTypesCore,
-} from "./view.core";
+} from "./view.core.js";
 
 export function buildViewDefinition(viewId: string, sql: string, entry: RegistryViewEntry): ViewDefinition {
   return buildViewDefinitionCore(viewId, sql, entry);

@@ -8,13 +8,13 @@ import {
   resolveCommandSpec,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore } from "./args.core";
-import { startDaemonLoop } from "./daemon-loop.wire";
-import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntime, syncMirrorOnCommit } from "./daemon-runtime.wire";
-import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire";
-import { nowMsCliAdapter, sleepMsAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter";
-import { resolveWorkspaceMirror } from "./runtime.wire";
-import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types";
+import { assertMirrorUriCore, normalizeBindAddrCore, normalizeRpcAddrCore } from "./args.core.js";
+import { startDaemonLoop } from "./daemon-loop.wire.js";
+import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntime, syncMirrorOnCommit } from "./daemon-runtime.wire.js";
+import { createDaemonRpcLineHandler, resolveDaemonBindSocket, startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire.js";
+import { nowMsCliAdapter, sleepMsAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter.js";
+import { resolveWorkspaceMirror } from "./runtime.wire.js";
+import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
 export { createMirrorLock, loadDaemonRuntime };
 export type { MirrorLock, WebhookEntry };

@@ -8,11 +8,11 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { cellTypeOf } from "./dispatch-admission.core";
-import { redactTurnEffectsCore } from "./dispatch-turn.core";
-import type { ClaimedTurnContext, TurnCellWritePlan, TurnCommitPlan } from "./driver.types";
-import { redactSecrets } from "./privacy.core";
-import type { SignalInsert, SignalRow } from "./store.types";
+import { cellTypeOf } from "./dispatch-admission.core.js";
+import { redactTurnEffectsCore } from "./dispatch-turn.core.js";
+import type { ClaimedTurnContext, TurnCellWritePlan, TurnCommitPlan } from "./driver.types.js";
+import { redactSecrets } from "./privacy.core.js";
+import type { SignalInsert, SignalRow } from "./store.types.js";
 
 const makeChildSignal = (
   signal: SignalRow,

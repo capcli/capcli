@@ -10,16 +10,16 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { decodeTransportArchive } from "./archive.wire";
-import { mapTransportFailureCore, toRpcErrorLine } from "./error-map.core";
-import { encodeTransportResultCore } from "./rpc-codec.core";
-import { createRpcGate, drainActive, startRpcHttpServerAdapter } from "./rpc-http.adapter";
-import { startRpcSocketServerAdapter } from "./rpc-socket.adapter";
-import { newTraceIdAdapter } from "./runtime.adapter";
-import type { CaughtFailure } from "./surface.types";
-import type { RpcServerHandle } from "./surface.types";
-import { decodeTransportInputCore } from "./sync-options.core";
-import { assertJcsObjectCore } from "./sync-options.core";
+import { decodeTransportArchive } from "./archive.wire.js";
+import { mapTransportFailureCore, toRpcErrorLine } from "./error-map.core.js";
+import { encodeTransportResultCore } from "./rpc-codec.core.js";
+import { createRpcGate, drainActive, startRpcHttpServerAdapter } from "./rpc-http.adapter.js";
+import { startRpcSocketServerAdapter } from "./rpc-socket.adapter.js";
+import { newTraceIdAdapter } from "./runtime.adapter.js";
+import type { CaughtFailure } from "./surface.types.js";
+import type { RpcServerHandle } from "./surface.types.js";
+import { decodeTransportInputCore } from "./sync-options.core.js";
+import { assertJcsObjectCore } from "./sync-options.core.js";
 
 export interface RpcRemoteResult {
   readonly state_modified: boolean;

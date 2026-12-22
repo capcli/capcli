@@ -16,10 +16,10 @@ import type {
   EngineRegistryOp,
   EngineRegistryResource,
   EngineRegistryView,
-} from "./engine-registry.types";
-import { decodeRegistryResource } from "./registry-decode-resource.core";
-import { decodeRegistryCell, decodeRegistryView } from "./registry-decode.core";
-import { reqRecordOf } from "./registry-schema.core";
+} from "./engine-registry.types.js";
+import { decodeRegistryResource } from "./registry-decode-resource.core.js";
+import { decodeRegistryCell, decodeRegistryView } from "./registry-decode.core.js";
+import { reqRecordOf } from "./registry-schema.core.js";
 
 export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   const parsed = parseJcs(rawJson);

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type RegistryCellEntry, type RegistryJson, type SchemaNode } from "@capcli/protocol";
-import { checkGoldenDiffCore, classifyBundleDiffCore, computeChangedCellIdsCore } from "../src/diff.core";
+import { checkGoldenDiffCore, classifyBundleDiffCore, computeChangedCellIdsCore } from "../src/diff.core.js";
 
 const strSchema: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const intSchema: SchemaNode = { kind: "primitive", primitive: "int", meta: {} };

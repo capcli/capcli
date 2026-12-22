@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cell, s } from "../src/dsl.wire";
+import { cell, s } from "../src/dsl.wire.js";
 
 describe("partitioned key static typing", () => {
   test("payload-only partition key builds", () => {

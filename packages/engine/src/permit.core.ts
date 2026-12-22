@@ -18,7 +18,7 @@ import {
   parseJcs,
   rankApprovalGateMessage,
 } from "@capcli/protocol";
-import type { CellRow, PermitRow } from "./store.types";
+import type { CellRow, PermitRow } from "./store.types.js";
 
 export function parseRightsJsonCore(rightsJson: string): readonly string[] {
   const parsed = parseJcs(rightsJson);

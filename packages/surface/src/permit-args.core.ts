@@ -1,5 +1,5 @@
 import { type PermitSubcommand, createCapcliError } from "@capcli/protocol";
-import type { VerbCommandOptions } from "./surface.types";
+import type { VerbCommandOptions } from "./surface.types.js";
 
 const grantFlagPresent = (opts: VerbCommandOptions): boolean =>
   [opts.principal, opts.taint, opts.rights, opts.turnBudget, opts.webhook].some((value) => value !== undefined);

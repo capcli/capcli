@@ -7,12 +7,12 @@ import {
   cmpLex,
   hasOwn,
 } from "@capcli/protocol";
-import type { ColType, Expr, ParseStep, Proj, ProvenSelect, SelectAst, Tok } from "./sql-ast.types";
-import { type CheckEnv, checkExprType } from "./sql-check.core";
-import { sqlFail, tokenizeSql } from "./sql-lex.core";
-import { assertJsonExtractPathsCore, assertProjectionsCore, collectViewParamsCore, optionalParamsOf } from "./sql-params.core";
-import { type CteMap, parseSelectAst } from "./sql-parse.core";
-import { assertOuterCursor, buildSourceEnv } from "./sql-proof-cursor.core";
+import type { ColType, Expr, ParseStep, Proj, ProvenSelect, SelectAst, Tok } from "./sql-ast.types.js";
+import { type CheckEnv, checkExprType } from "./sql-check.core.js";
+import { sqlFail, tokenizeSql } from "./sql-lex.core.js";
+import { assertJsonExtractPathsCore, assertProjectionsCore, collectViewParamsCore, optionalParamsOf } from "./sql-params.core.js";
+import { type CteMap, parseSelectAst } from "./sql-parse.core.js";
+import { assertOuterCursor, buildSourceEnv } from "./sql-proof-cursor.core.js";
 import {
   type SchemaPathLookup,
   colTypeOfSchema,
@@ -21,8 +21,8 @@ import {
   isScopeGuard,
   schemaLookupAt,
   unwrap,
-} from "./sql-proof-expr.core";
-import { ROOT_ONLY_TABLES, SQL_TABLES } from "./sql-tables.core";
+} from "./sql-proof-expr.core.js";
+import { ROOT_ONLY_TABLES, SQL_TABLES } from "./sql-tables.core.js";
 
 interface ProjEntry {
   readonly proj: Proj;

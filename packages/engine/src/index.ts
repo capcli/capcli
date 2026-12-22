@@ -25,7 +25,7 @@ export {
   withEngineDb,
   writeConfinedFile,
   writeFileAtomic,
-} from "./engine-platform.wire";
+} from "./engine-platform.wire.js";
 export {
   assertEnvMatch,
   commitCutoverFullAtomic,
@@ -42,7 +42,7 @@ export {
   readInstanceConfig,
   reconcileCellIndexes,
   repairQuarantinedCell,
-} from "./store.wire";
+} from "./store.wire.js";
 export {
   assertRuntimeMetaSeeded,
   execSqliteDdl,
@@ -54,7 +54,7 @@ export {
   readPendingUpcastSignals,
   readRuntimeMeta,
   setCutoverLocked,
-} from "./sqlite-meta.wire";
+} from "./sqlite-meta.wire.js";
 export {
   countAffectedCells,
   countLiveCellsByType,
@@ -65,7 +65,7 @@ export {
   readLeasedTurnCount,
   recordDenialAndCount,
   updatePendingApplyStatus,
-} from "./sqlite-permits.wire";
+} from "./sqlite-permits.wire.js";
 export {
   readAttentionSnapshot,
   readCommittedCellJournalRows,
@@ -75,16 +75,16 @@ export {
   readLastJournalRow,
   readPrometheusDbCounts,
   readSessionJournalRows,
-} from "./sqlite-journal.wire";
+} from "./sqlite-journal.wire.js";
 export {
   executeReadonlyViewQuery,
   readCellSummaries,
   readCellSummaryByType,
   readResourceAmbiguousCount,
-} from "./sqlite-views.wire";
-export { claimPendingScenarioOutbox, settleScenarioOutboxItem } from "./sqlite-outbox.wire";
-export { markIoOutboxResult } from "./sqlite-outbox.wire";
-export { classifyIoResponse } from "./io.wire";
+} from "./sqlite-views.wire.js";
+export { claimPendingScenarioOutbox, settleScenarioOutboxItem } from "./sqlite-outbox.wire.js";
+export { markIoOutboxResult } from "./sqlite-outbox.wire.js";
+export { classifyIoResponse } from "./io.wire.js";
 export {
   checkpointSqliteTruncate,
   deleteArchivedJournalRows,
@@ -92,17 +92,17 @@ export {
   readDbInstanceId,
   restoreSnapshotFile,
   vacuumBackup,
-} from "./sqlite-backup.wire";
-export { admitSignal } from "./admission.wire";
+} from "./sqlite-backup.wire.js";
+export { admitSignal } from "./admission.wire.js";
 export {
   cancelSignal,
   reclaimExpiredLeases,
   replayDlqSignal,
   runDispatchTick,
   waitCorrSettled,
-} from "./dispatch.wire";
-export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "./io.wire";
-export { simulateTurn } from "./dry-run.wire";
+} from "./dispatch.wire.js";
+export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "./io.wire.js";
+export { simulateTurn } from "./dry-run.wire.js";
 export {
   assertAgentIntent,
   authenticatePermit,
@@ -114,9 +114,9 @@ export {
   listPermits,
   narrowScopeKey,
   revokePermit,
-} from "./permit.wire";
-export { reloadVaultCache, resolveVaultSecrets, writeVaultSecret } from "./vault.wire";
-export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire";
+} from "./permit.wire.js";
+export { reloadVaultCache, resolveVaultSecrets, writeVaultSecret } from "./vault.wire.js";
+export { handleWebhookIngress, renderPrometheusMetrics, startWebhookServer } from "./webhook.wire.js";
 export {
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
@@ -124,8 +124,8 @@ export {
   pushRestoredMirrorSnapshot,
   refreshMirrorHeartbeat,
   shipWalChunks,
-} from "./mirror.wire";
-export { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire";
+} from "./mirror.wire.js";
+export { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
 export {
   assertNoVaultLeak,
   attachBlobRef,
@@ -137,14 +137,14 @@ export {
   restoreFromSnapshot,
   runLifecycleSweep,
   synthesizePii,
-} from "./data-lifecycle.wire";
-export { buildViewDefinition, executeViewQuery } from "./view.wire";
+} from "./data-lifecycle.wire.js";
+export { buildViewDefinition, executeViewQuery } from "./view.wire.js";
 export {
   cellWorkerPath,
   runColdCellWorker,
   runColdUpcastWorker,
   upcastFixtureInput,
-} from "./worker.wire";
+} from "./worker.wire.js";
 export type {
   BootPragmaSnapshot,
   ClaimedPrefetchRequest,
@@ -158,15 +158,15 @@ export type {
   TurnCellWritePlan,
   TurnCommitPlan,
   TurnFaultPlan,
-} from "./driver.types";
+} from "./driver.types.js";
 export type {
   EgressFetchRequest,
   EngineRegistry,
   FaultInfo,
   HttpTransportResponse,
   S3GetObjectResult,
-} from "./engine-registry.types";
-export type { DbSession } from "./sqlite-row.types";
+} from "./engine-registry.types.js";
+export type { DbSession } from "./sqlite-row.types.js";
 export type {
   BlobRefRow,
   CellRow,
@@ -177,4 +177,4 @@ export type {
   PermitRow,
   SignalInsert,
   SignalRow,
-} from "./store.types";
+} from "./store.types.js";

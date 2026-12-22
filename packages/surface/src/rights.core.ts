@@ -1,5 +1,5 @@
 import { type RegistryJson, createCapcliError } from "@capcli/protocol";
-import { assertRightGrammarCore } from "./args.core";
+import { assertRightGrammarCore } from "./args.core.js";
 
 const DEFAULT_VIEW_RIGHTS: readonly string[] = [
   "view:inbox",

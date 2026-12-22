@@ -1,9 +1,9 @@
 import { recordDenialAndCheckThrash } from "@capcli/governance";
 import { type DiagnosticCode, createCapcliError } from "@capcli/protocol";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import type { CapcliTransportDeps } from "./dyffr.types";
-import { classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core";
-import { extractErrorInfoAdapter, nowMsCliAdapter } from "./runtime.adapter";
+import type { CapcliTransportDeps } from "./dyffr.types.js";
+import { classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core.js";
+import { extractErrorInfoAdapter, nowMsCliAdapter } from "./runtime.adapter.js";
 
 export const DENIAL_CODES: readonly DiagnosticCode[] = ["E_PERMISSION_DENIED", "E_SCOPE_DENIED", "E_TAINT_REJECTED"];
 

@@ -14,7 +14,7 @@ import type {
   HttpTransportResponse,
   ReadCappedStreamFn,
   WebhookServerDeps,
-} from "./engine-registry.types";
+} from "./engine-registry.types.js";
 
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_REDIRECTS = 3;

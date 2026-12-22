@@ -6,14 +6,14 @@ import {
   createCapcliError,
   pickOneOf,
 } from "@capcli/protocol";
-import { runEmitVerb } from "./actions.wire";
-import { suggestionSuffixCore } from "./args.core";
-import { runDataVerb } from "./data.wire";
-import { runPermitVerb } from "./permit.wire";
-import { runApplyVerb } from "./surface-apply.wire";
-import { runVerifyVerb } from "./surface-verify.wire";
-import type { ParsedCommand, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
-import { runStatusVerb } from "./views.wire";
+import { runEmitVerb } from "./actions.wire.js";
+import { suggestionSuffixCore } from "./args.core.js";
+import { runDataVerb } from "./data.wire.js";
+import { runPermitVerb } from "./permit.wire.js";
+import { runApplyVerb } from "./surface-apply.wire.js";
+import { runVerifyVerb } from "./surface-verify.wire.js";
+import type { ParsedCommand, SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
+import { runStatusVerb } from "./views.wire.js";
 
 type ControlRouteVerb = "status" | "emit" | "verify" | "apply" | "permit" | "data";
 

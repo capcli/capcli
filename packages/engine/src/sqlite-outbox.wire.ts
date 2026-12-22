@@ -10,14 +10,14 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter";
-import type { IoOutboxQuotaRecord } from "./driver.types";
-import type { IoSettleStatus } from "./engine-registry.types";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter";
-import { decodeIoOutboxRow } from "./sqlite-row.core";
-import type { IoOutboxSqlRow } from "./sqlite-row.types";
-import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals-write.wire";
-import type { IoOutboxRow, SignalRow } from "./store.types";
+import { sha256HexAdapter } from "./crypto.adapter.js";
+import type { IoOutboxQuotaRecord } from "./driver.types.js";
+import type { IoSettleStatus } from "./engine-registry.types.js";
+import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { decodeIoOutboxRow } from "./sqlite-row.core.js";
+import type { IoOutboxSqlRow } from "./sqlite-row.types.js";
+import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals-write.wire.js";
+import type { IoOutboxRow, SignalRow } from "./store.types.js";
 
 const IO_LEASE_MS = 60_000;
 const createOutboxError = (msg: string): Error => createCapcliError("E_CONTRACT_VIOLATION", msg, "caller");

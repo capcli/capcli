@@ -8,11 +8,11 @@ import {
 } from "@capcli/engine";
 import { listPendingApplies, loadStagedBundle } from "@capcli/governance";
 import { type AuthenticatedPermit, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
-import { projectCaps, projectDrift } from "./caps-projection.core";
-import { readLatestBundleDirAdapter } from "./fs-bundle.adapter";
-import { toJcsObjectCore } from "./jcs-payload.core";
-import type { CapsResult, CoveragePermitInput } from "./projection.types";
-import type { VerbCommandOptions, VerbResult } from "./surface.types";
+import { projectCaps, projectDrift } from "./caps-projection.core.js";
+import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
+import type { CapsResult, CoveragePermitInput } from "./projection.types.js";
+import type { VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 function toCoveragePermit(auth: AuthenticatedPermit): CoveragePermitInput {
   return { id: auth.id, principal: auth.principal, taint: auth.taint, scope_key: auth.scope_key, rights: auth.rights };

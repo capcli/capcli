@@ -1,7 +1,7 @@
 import { type RegistryCellEntry, type RegistryJson, type ResourceSpec, type SchemaNode, cmpLex, hasOwn } from "@capcli/protocol";
-import { jcsStr } from "./contracts-dts.core";
-import { goldenFixtureMapCore } from "./graph-checks.core";
-import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "./schema-diff.core";
+import { jcsStr } from "./contracts-dts.core.js";
+import { goldenFixtureMapCore } from "./graph-checks.core.js";
+import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "./schema-diff.core.js";
 
 export interface DeltaAcc {
   readonly authority: readonly string[];

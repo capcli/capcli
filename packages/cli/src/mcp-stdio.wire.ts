@@ -10,7 +10,7 @@ import {
   serveMcp,
   serveMcpHttp,
 } from "@dyffr/mcp";
-import { readStdinLinesAdapter, writeStdoutFrameAdapter } from "./stdio.adapter";
+import { readStdinLinesAdapter, writeStdoutFrameAdapter } from "./stdio.adapter.js";
 
 const mcpErrorLine = (id: string | number | null, code: number, message: string): string =>
   canonicalizeJcs({ jsonrpc: "2.0", id, error: { code, message } });

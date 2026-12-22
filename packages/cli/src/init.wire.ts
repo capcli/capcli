@@ -29,11 +29,11 @@ import {
   writeTextFile,
 } from "@capcli/surface";
 import { assertSafeId } from "@dyffr/contracts";
-import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire";
-import { runInitWorkspaceVerb } from "./init-workspace.wire";
-import { invokeRpcControlVerb } from "./rpc-client.wire";
-import { renderScaffoldFromCorrCore, renderScaffoldTargetCore, renderWorktreeTsconfigCore } from "./scaffold.core";
-import { isPathInsideDirAdapter, relativePathAdapter } from "./stdio.adapter";
+import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";
+import { runInitWorkspaceVerb } from "./init-workspace.wire.js";
+import { invokeRpcControlVerb } from "./rpc-client.wire.js";
+import { renderScaffoldFromCorrCore, renderScaffoldTargetCore, renderWorktreeTsconfigCore } from "./scaffold.core.js";
+import { isPathInsideDirAdapter, relativePathAdapter } from "./stdio.adapter.js";
 
 async function runInitResourceVerb(
   workspaceDir: string,

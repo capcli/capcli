@@ -7,14 +7,14 @@ import {
   createCapcliError,
   createNoActiveBundleError,
 } from "@capcli/protocol";
-import { authorizePermitInspect } from "./auth.wire";
-import { summarizeCoverage } from "./caps-projection.core";
-import { projectInspectCell, projectInspectPermit, projectInspectResource } from "./inspect-projection.core";
-import { toJcsObjectCore } from "./jcs-payload.core";
-import { resolveForPermit } from "./registry-projection.wire";
-import { nowMsCliAdapter } from "./runtime.adapter";
-import { normalizeTurnsLimitCore, parseWithinDurationMsCore } from "./surface-policy.core";
-import type { InspectProjectionDispatch, VerbCommandOptions } from "./surface.types";
+import { authorizePermitInspect } from "./auth.wire.js";
+import { summarizeCoverage } from "./caps-projection.core.js";
+import { projectInspectCell, projectInspectPermit, projectInspectResource } from "./inspect-projection.core.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
+import { resolveForPermit } from "./registry-projection.wire.js";
+import { nowMsCliAdapter } from "./runtime.adapter.js";
+import { normalizeTurnsLimitCore, parseWithinDurationMsCore } from "./surface-policy.core.js";
+import type { InspectProjectionDispatch, VerbCommandOptions } from "./surface.types.js";
 
 function buildTurnsViewParams(base: JcsObject, opts: VerbCommandOptions): JcsObject {
   const sinceTs = opts.within !== undefined ? nowMsCliAdapter() - parseWithinDurationMsCore(opts.within) : undefined;

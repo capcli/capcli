@@ -11,9 +11,9 @@ import {
   parseRootConfigCore,
 } from "@capcli/protocol";
 import type { AxisFlags, JsonObject, JsonSchemaObject, JsonSchemaProperty, TransportCommandSpec } from "@dyffr/contracts";
-import { assertAfterCursorCore, assertBudgetCore, assertSyncTokenCore } from "./args.core";
-import type { InspectTargetResolution } from "./projection.types";
-import type { VerbCommandOptions } from "./surface.types";
+import { assertAfterCursorCore, assertBudgetCore, assertSyncTokenCore } from "./args.core.js";
+import type { InspectTargetResolution } from "./projection.types.js";
+import type { VerbCommandOptions } from "./surface.types.js";
 
 const KIND_TYPE_MAP: Readonly<Record<CliFlagSpec["kind"], string>> = {
   string: "string",

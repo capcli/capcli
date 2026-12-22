@@ -19,13 +19,13 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { assertSafeId } from "@dyffr/contracts";
-import { parseAfterCursorCore } from "./args.core";
-import { resolveRequestPermit } from "./auth.wire";
-import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core";
-import { fileExistsAdapter, readOptionalTextFileAdapter } from "./fs.adapter";
-import { runCapsProjection, runDriftProjection } from "./registry-projection.wire";
-import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types";
+import { parseAfterCursorCore } from "./args.core.js";
+import { resolveRequestPermit } from "./auth.wire.js";
+import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
+import { fileExistsAdapter, readOptionalTextFileAdapter } from "./fs.adapter.js";
+import { runCapsProjection, runDriftProjection } from "./registry-projection.wire.js";
+import { registerShutdownHookAdapter, startDispatchIntervalAdapter } from "./runtime.adapter.js";
+import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
 
 const WATCH_INTERVAL_MS = 1_000;
 const MAX_VIEW_SQL_CACHE = 256;

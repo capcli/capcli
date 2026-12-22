@@ -1,5 +1,5 @@
 import { createCapcliError } from "@capcli/protocol";
-import type { S3AdapterDeps, S3GetObjectResult, S3SigningCreds } from "./engine-registry.types";
+import type { S3AdapterDeps, S3GetObjectResult, S3SigningCreds } from "./engine-registry.types.js";
 
 const S3_TIMEOUT_MS = 30_000;
 const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
