@@ -1,8 +1,6 @@
-import { bindBearerToFrame } from "@capcli/client";
+import { timingSafeTokenEq } from "@capcli/runtime";
 import {
   CapcliDomainError,
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
-  DIAGNOSTIC_CODE_VERIFY_AST,
   DiagCode,
   FROZEN_LIMITS,
   type RawHttpRequest,
@@ -15,6 +13,7 @@ import {
   parseBindAddr,
   parseRawHttpRequest,
   strictBearerToken,
+  bindBearerToFrame,
 } from "@capcli/protocol";
 import { type TimerHandle, afterMs, classifyBearerAuth, materializeTlsOptions, startRawHttpServer } from "@capcli/runtime";
 import type { DaemonTlsOptions, LineErrorFormatter, RpcGate, RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
@@ -57,7 +56,7 @@ export const drainActive = async (active: ReadonlySet<Promise<void>>): Promise<v
 const jsonResp = (body: string, status = 200): RawHttpResponse => ({ status, headers: { "content-type": "application/json" }, body });
 
 const DOMAIN_HTTP_STATUS: Readonly<Record<string, number>> = {
-  [DIAGNOSTIC_CODE_PERMIT_INVALID]: 401,
+  [DiagCode.E_PERMIT_INVALID]: 401,
   [DiagCode.E_PERMIT_REVOKED]: 401,
   [DiagCode.E_PERMISSION_DENIED]: 403,
   [DiagCode.E_SCOPE_DENIED]: 403,
@@ -79,7 +78,7 @@ const DOMAIN_HTTP_STATUS: Readonly<Record<string, number>> = {
   [DiagCode.E_NEEDS_INPUT]: 400,
   [DiagCode.E_BANNED_FLAG]: 400,
   [DiagCode.E_VERIFY_COMPILE]: 400,
-  [DIAGNOSTIC_CODE_VERIFY_AST]: 400,
+  [DiagCode.E_VERIFY_AST]: 400,
   [DiagCode.E_VERIFY_DETERMINISM]: 400,
   [DiagCode.E_VERIFY_VIEW]: 400,
   [DiagCode.E_VERIFY_SCENARIO]: 400,
@@ -111,10 +110,10 @@ function validateHttpRpcReq(
   if (req.headers["origin"] !== undefined) return jsonResp(formatLineError("browser origin rejected"), 403);
   const auth = classifyBearerAuth(req.headers, { requireBearer: policy.requireBearer });
   if (auth.kind === "malformed") {
-    return jsonResp(formatLineError("Authorization header must be Bearer <permit-token>", DIAGNOSTIC_CODE_PERMIT_INVALID), 401);
+    return jsonResp(formatLineError("Authorization header must be Bearer <permit-token>", DiagCode.E_PERMIT_INVALID), 401);
   }
   if (auth.kind === "required") {
-    return jsonResp(formatLineError("Authorization Bearer permit token required", DIAGNOSTIC_CODE_PERMIT_INVALID), 401);
+    return jsonResp(formatLineError("Authorization Bearer permit token required", DiagCode.E_PERMIT_INVALID), 401);
   }
   if (req.headers["content-type"]?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
     return jsonResp(formatLineError("rpc requires application/json"), 415);
@@ -172,10 +171,10 @@ export function startRpcHttpServerAdapter(
       if (release === null) return jsonResp(formatLineError("rpc server saturated", DiagCode.E_IO_RATE_LIMIT, true), 503);
       try {
         const body = decodeUtf8(req.body);
-        const bound = bindBearerToFrame(body, strictBearerToken(req.headers));
+        const bound = bindBearerToFrame(body, strictBearerToken(req.headers), timingSafeTokenEq);
         if (bound === null) {
           return jsonResp(
-            formatLineError("Authorization Bearer token does not match frame permit token", DIAGNOSTIC_CODE_PERMIT_INVALID),
+            formatLineError("Authorization Bearer token does not match frame permit token", DiagCode.E_PERMIT_INVALID),
             401,
           );
         }

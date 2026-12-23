@@ -22,7 +22,7 @@ import { mapSurfaceFailure } from "./rpc-corr.wire.js";
 import { resolveSessionId } from "./session-policy.core.js";
 import type { ExtractedShellArgs } from "./shell.types.js";
 import { writePrimaryFrame } from "./stdio.adapter.js";
-import { writeStderrPayload } from "./stdio.adapter.js";
+
 import { assertTokenCage } from "./token-cage.core.js";
 
 export const wireString = (shell: ExtractedShellArgs, key: string): string | undefined =>
@@ -50,7 +50,7 @@ function handleShellFailure(error: Error | null, format: OutputFormat | undefine
     return mapped.exitCode;
   }
   if (mapped.frame !== undefined && mapped.frame.text.length > 0) writePrimaryFrame(mapped.frame.text);
-  if (mapped.error !== undefined) writeStderrPayload(mapped.error);
+  if (mapped.error !== undefined) writeStderrError(mapped.error);
   return mapped.exitCode;
 }
 

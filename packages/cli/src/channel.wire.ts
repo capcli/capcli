@@ -19,18 +19,17 @@ import {
   serveDyffrCli,
   stringWidth,
   wireString,
-  writeStdoutFrame,
+  writePrimaryFrame,
 } from "@capcli/client";
 import { assertRuntimeEnvConfig, detectStoreIsolation } from "@capcli/engine";
 import { DiagCode, type ExitCode, createCapcliError, resolveStateDir } from "@capcli/protocol";
 import { newTraceId, readEnvMap, readEnvVar, readHostUid, readOptionalTextFile } from "@capcli/runtime";
 import { resolveWorkspaceMirror } from "@capcli/surface";
 import { type SurfaceContext, type VerbResult, buildParsedCommandFromTransport } from "@capcli/surface";
-import { readProcessArgv } from "./argv.adapter.js";
 import { dispatchVerb, runUpCommand } from "./lifecycle.wire.js";
 import { runMcpVerb, withLocalTransportApp } from "./mcp-channel.wire.js";
 
-const onCliWatchTick = (result: VerbResult): void => writeStdoutFrame(formatSurfaceResult(result, true, stringWidth));
+const onCliWatchTick = (result: VerbResult): void => writePrimaryFrame(formatSurfaceResult(result, true, stringWidth));
 const readOptionalRootKey = (stateDir: string): string | undefined => {
   const raw = readOptionalTextFile(`${stateDir}/private/keys/root.key`)?.trim();
   return raw !== undefined && raw.length > 0 ? raw : undefined;

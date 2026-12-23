@@ -8,7 +8,8 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { assertBlobMimeMatches } from "@capcli/protocol";
-import { readWorktreeBlobSafe, relativizeWorkspacePath } from "@capcli/runtime";
+import { relativizeWorkspacePath } from "@capcli/runtime";
+import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
 import { validateBundleExportFilesCore } from "./archive.core.js";
 import { writeBundleFilesAdapter } from "./fs.adapter.js";
 
@@ -54,5 +55,5 @@ export function readWorkspaceBlobSource(workspaceDir: string, target: string): U
       culprit: "caller",
     });
   }
-  return readWorktreeBlobSafe(relPath, workspaceDir);
+  return readWorktreeBlobBytes(relPath, workspaceDir);
 }

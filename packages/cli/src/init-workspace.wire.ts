@@ -16,8 +16,7 @@ import {
 } from "@capcli/engine";
 import { DiagCode } from "@capcli/protocol";
 import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
-import { writeSecretFile } from "@capcli/runtime";
-import { skillMdPath } from "@capcli/runtime";
+import { utf8Bytes, writeAtomicBytes } from "@capcli/runtime";
 import {
   type SurfaceContext,
   type VerbCommandOptions,
@@ -33,7 +32,7 @@ import {
 
 export function ensureBundleSigningKey(stateDir: string): string {
   const keyPath = `${stateDir}/private/keys/bundle-signing.key`;
-  if (!fileExists(keyPath)) writeSecretFile(keyPath, generateEd25519KeyPairSync().privateKeyPem);
+  if (!fileExists(keyPath)) writeAtomicBytes(keyPath, utf8Bytes(generateEd25519KeyPairSync().privateKeyPem), { mode: 0o600, dirMode: 0o700 });
   return keyPath;
 }
 
@@ -66,18 +65,18 @@ interface InitFilesInput {
 
 const writeInitFiles = (input: InitFilesInput): void => {
   const { workspaceDir, stateDir, instanceId, instanceConfigJson, rootToken, agentToken, mirrorUri, rpcAddr, seed, track } = input;
-  writeSecretFile(`${stateDir}/private/instance.json`, instanceConfigJson);
-  writeSecretFile(`${stateDir}/private/keys/root.key`, rootToken);
+  writeAtomicBytes(`${stateDir}/private/instance.json`, utf8Bytes(instanceConfigJson), { mode: 0o600, dirMode: 0o700 });
+  writeAtomicBytes(`${stateDir}/private/keys/root.key`, utf8Bytes(rootToken), { mode: 0o600, dirMode: 0o700 });
   ensureBundleSigningKey(stateDir);
   ensureVaultKeyFile(stateDir);
-  if (agentToken !== null) writeSecretFile(`${stateDir}/private/keys/agent.key`, agentToken);
+  if (agentToken !== null) writeAtomicBytes(`${stateDir}/private/keys/agent.key`, utf8Bytes(agentToken), { mode: 0o600, dirMode: 0o700 });
   materializeEmbeddedSdk(`${stateDir}/public`);
   writeTextFile(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
   track(`${workspaceDir}/.capcli/worktree`);
   materializeWorktreeSdk(`${workspaceDir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
   writeTextFile(track(`${workspaceDir}/system.manifest`), renderWorkspaceManifest());
   writeTextFile(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfig());
-  track(skillMdPath(workspaceDir));
+  track(`${workspaceDir}/SKILL.md`);
   syncSkillMd(workspaceDir);
   if (seed) {
     writeTextFile(track(`${workspaceDir}/cells/starter.ts`), renderScaffoldTarget("cell", "starter"));

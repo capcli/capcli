@@ -13,11 +13,9 @@ export {
   decodeTransportResult,
   mapTransportFailure,
   decodeBase64,
-  encodeBase64Bytes,
   fileExists,
   readFileBytes,
   readOptionalTextFile,
-  readWorktreeBlobSafe,
   writeTextFile,
   assertBlobMimeMatches,
   sha256Bytes,
@@ -82,7 +80,6 @@ export {
 export { toJcsObjectCore } from "./jcs-payload.core.js";
 
 export {
-  readPayloadFileSafe,
   resolveCanonicalPath,
   walkWorktreeEntries,
   writeBinaryFile,

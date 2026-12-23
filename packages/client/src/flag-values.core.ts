@@ -1,19 +1,29 @@
-import { type CapcliVerb, type CliFlagSpec, isArrayOf, parseBindAddr, validateCliFlagValue } from "@capcli/protocol";
-import type { JsonObject } from "@dyffr/contracts";
+import { type CapcliVerb, type ShellInvocation, parseShellInvocation } from "@capcli/protocol";
 import { normalizeBindAddr, normalizeRpcAddr } from "./addr.core.js";
 import type { McpHttpAddr } from "./mcp.types.js";
+import { parseBindAddr } from "@capcli/protocol";
 import type { RpcTlsFlagOptions } from "./shell.types.js";
 
-export function validateFlagValue(verb: CapcliVerb, spec: CliFlagSpec, val: string): string {
-  const validated = validateCliFlagValue(spec, val, verb);
-  const normalized = isArrayOf(validated) ? validated.join(",") : String(validated);
-  const normalizers: Readonly<Record<string, (value: string) => string>> = {
-    "--rpc-addr": (value) => normalizeRpcAddr(value, "init"),
-    "--webhook-addr": (value) => normalizeBindAddr("--webhook-addr", value),
-    "--mcp-addr": (value) => normalizeBindAddr("--mcp-addr", value),
-  };
+const normalizers: Readonly<Record<string, (value: string) => string>> = {
+  "--rpc-addr": (value) => normalizeRpcAddr(value, "init"),
+  "--webhook-addr": (value) => normalizeBindAddr("--webhook-addr", value),
+  "--mcp-addr": (value) => normalizeBindAddr("--mcp-addr", value),
+};
+
+export function normalizeFlagValue(verb: CapcliVerb, spec: { readonly cliFlag: string }, value: string): string {
+  void verb;
   const normalize = normalizers[spec.cliFlag];
-  return normalize !== undefined ? normalize(normalized) : normalized;
+  return normalize !== undefined ? normalize(value) : value;
+}
+
+export function extractCapcliShellArgs(
+  argv: readonly string[],
+  opts?: { readonly allowMissingRequired?: boolean },
+): ShellInvocation {
+  return parseShellInvocation(argv, {
+    ...(opts?.allowMissingRequired === true ? { allowMissingRequired: true } : {}),
+    normalizeFlagValue,
+  });
 }
 
 export function parseMcpHttpAddr(rawAddr: string): McpHttpAddr {
@@ -22,10 +32,10 @@ export function parseMcpHttpAddr(rawAddr: string): McpHttpAddr {
   return { hostname: parsed.hostname, port: parsed.port };
 }
 
-const wireStr = (wire: JsonObject, key: string): string | undefined =>
-  typeof wire[key] === "string" && wire[key].length > 0 ? wire[key] : undefined;
+const wireStr = (wire: Record<string, unknown>, key: string): string | undefined =>
+  typeof wire[key] === "string" && (wire[key] as string).length > 0 ? (wire[key] as string) : undefined;
 
-export function rpcTlsOptionsFromWire(wire: JsonObject): RpcTlsFlagOptions | undefined {
+export function rpcTlsOptionsFromWire(wire: Record<string, unknown>): RpcTlsFlagOptions | undefined {
   const cert = wireStr(wire, "rpc_tls_cert");
   const key = wireStr(wire, "rpc_tls_key");
   const ca = wireStr(wire, "rpc_tls_ca");

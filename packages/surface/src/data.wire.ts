@@ -1,7 +1,8 @@
 import type { VerbResult } from "@capcli/client";
 import { createBackupSnapshot, getBlob, narrowScopeKey, reconcileAmbiguousIo, repairQuarantinedCell } from "@capcli/engine";
 import { restoreFromSnapshot } from "@capcli/engine";
-import { DiagCode, encodeBase64Bytes } from "@capcli/protocol";
+import { DiagCode } from "@capcli/protocol";
+import { encodeBase64 } from "@capcli/runtime";
 import {
   type DataSubcommand,
   type EngineStoreHandle,
@@ -38,7 +39,7 @@ const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly re
         ceiling: MAX_INLINE_RPC_BYTES,
       });
     }
-    return { relOut: `${safeOutDir}/${snap.snapshotId}.db`, b64: encodeBase64Bytes(bytes) };
+    return { relOut: `${safeOutDir}/${snap.snapshotId}.db`, b64: encodeBase64(bytes) };
   } finally {
     unlinkFile(snap.filePath);
   }
@@ -158,7 +159,7 @@ function runDataBlobGetVerb(
     });
   }
   const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out ?? "") : (opts.out ?? "");
-  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Bytes(blob.bytes) } : undefined;
+  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64(blob.bytes) } : undefined;
   if (!ctx.remoteMode) writeBinaryFile(outPath, blob.bytes);
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };
 }

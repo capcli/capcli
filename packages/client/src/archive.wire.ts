@@ -16,9 +16,9 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import { mapBlobRefs } from "@capcli/protocol";
-import { encodeBase64Bytes } from "@capcli/protocol";
-import { decodeBase64 } from "@capcli/runtime";
-import { readPayloadFileSafe, readWorktreeBlobSafe, relativizeWorkspacePath } from "@capcli/runtime";
+import { decodeBase64, encodeBase64, readConfinedBytes } from "@capcli/runtime";
+import { FROZEN_LIMITS, assertSafeRelativePath, decodeUtf8 } from "@capcli/protocol";
+import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.adapter.js";
 import { walkWorktreeEntries } from "@capcli/runtime";
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
@@ -40,7 +40,7 @@ export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blob
 export function encodeTransportArchive(archive: SourceArchive): JcsObject {
   return {
     sliceCell: archive.sliceCell ?? null,
-    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64Bytes(e.bytes) })),
+    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64(e.bytes) })),
   };
 }
 
@@ -97,9 +97,9 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
 }
 
 export function resolveClientPayloadInput(rawArg: string, worktreeDir: string, uploadBlob?: (bytes: Uint8Array) => string): JcsValue {
-  const text = rawArg.startsWith("@") ? readPayloadFileSafe(rawArg.slice(1), worktreeDir) : rawArg;
+  const text = rawArg.startsWith("@") ? readPayloadText(rawArg.slice(1), worktreeDir) : rawArg;
   const parsed = parseJcs(text);
-  return uploadBlob !== undefined ? mapBlobRefs(parsed, (p) => `blob://${uploadBlob(readWorktreeBlobSafe(p, worktreeDir))}`) : parsed;
+  return uploadBlob !== undefined ? mapBlobRefs(parsed, (p) => `blob://${uploadBlob(readWorktreeBlobBytes(p, worktreeDir))}`) : parsed;
 }
 
 export function readWorkspaceBlobSource(workspaceDir: string, target: string): Uint8Array {
@@ -113,5 +113,5 @@ export function readWorkspaceBlobSource(workspaceDir: string, target: string): U
       culprit: "caller",
     });
   }
-  return readWorktreeBlobSafe(relPath, workspaceDir);
+  return readWorktreeBlobBytes(relPath, workspaceDir);
 }

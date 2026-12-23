@@ -1,4 +1,4 @@
-import { assertMirrorUri } from "@capcli/client";
+import { assertMirrorUri } from "@capcli/protocol";
 import { readEnvVar, readOptionalTextFile } from "@capcli/runtime";
 import { resolveMirrorUriCore } from "./surface-policy.core.js";
 

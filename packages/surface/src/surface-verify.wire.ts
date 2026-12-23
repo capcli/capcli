@@ -10,7 +10,7 @@ import {
   syncInstanceConfigForStore,
 } from "@capcli/engine";
 import { materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
-import { DiagCode, encodeBase64Bytes, fromEntries, objectEntries, ownPropValue } from "@capcli/protocol";
+import { DiagCode, fromEntries, objectEntries, ownPropValue } from "@capcli/protocol";
 import {
   BUNDLE_FILE_RE,
   CapcliDomainError,
@@ -28,7 +28,8 @@ import {
   createCapcliError,
   createDiagnostic,
 } from "@capcli/protocol";
-import { readOptionalTextFile } from "@capcli/runtime";
+import {
+  encodeBase64, readOptionalTextFile } from "@capcli/runtime";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
 import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
@@ -162,7 +163,7 @@ export function exportVerifyClientFiles(
   }
   if (remoteMode) {
     const safeOut = assertSafeRelativePath(bundleOut);
-    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Bytes(v)]));
+    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64(v)]));
   }
   writeBundleFilesAdapter(bundleOut, exportFiles);
   return undefined;

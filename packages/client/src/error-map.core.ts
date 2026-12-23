@@ -11,8 +11,11 @@ import {
   getDiagnosticExitCode,
   objectEntries,
 } from "@capcli/protocol";
+import type { CaughtFailure, VerbResult } from "@capcli/protocol";
 import type { DyffrErrorDetails, FramePayload, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
-import type { ClientCaughtFailure, ClientVerbResult } from "./presentation.types.js";
+
+type ClientCaughtFailure = CaughtFailure<DyffrErrorDetails>;
+type ClientVerbResult = VerbResult<FramePayload>;
 
 const VIEWSIG_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
   CAS_CONFLICT: DiagCode.E_STALE_FENCE,

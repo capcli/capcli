@@ -2,7 +2,7 @@ import { readActiveRegistryJson, readRuntimeMeta } from "@capcli/engine";
 import { DiagCode } from "@capcli/protocol";
 import { type JcsObject, type RegistryJson, createCapcliError, isJcsObject, parseJcs, parseSignalTarget } from "@capcli/protocol";
 import { assertJcsObject } from "@capcli/protocol";
-import { readPayloadFileSafe } from "@capcli/runtime";
+import { readPayloadText } from "./blob-source.adapter.js";
 import { type FramePayload, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
 import { parseToken } from "@dyffr/viewsig";
 import { runQueryCycle } from "./dyffr-sync.wire.js";
@@ -31,7 +31,7 @@ function resolveEmitFencePayload(input: {
         culprit: "caller",
       });
     }
-    const text = rawPayload.startsWith("@") ? readPayloadFileSafe(rawPayload.slice(1), workspaceDir) : rawPayload;
+    const text = rawPayload.startsWith("@") ? readPayloadText(rawPayload.slice(1), workspaceDir) : rawPayload;
     return assertJcsObject(parseJcs(text));
   }
   if (isJcsObject(rawPayload)) return rawPayload;

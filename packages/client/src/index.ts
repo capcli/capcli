@@ -1,6 +1,5 @@
 export { suggestionSuffix, didYouMean, universalFlagAllowed, acceptedFlagsForVerb } from "@capcli/protocol";
 export { validateUpTls } from "@capcli/protocol";
-export { encodeBase64Bytes } from "@capcli/protocol";
 
 export { validateVerbArgs as validateShellArgs } from "@capcli/protocol";
 export { normalizeRpcAddr, normalizeBindAddr } from "./addr.core.js";
@@ -15,7 +14,7 @@ export { assertJcsObject, hasRequestedOutFile } from "@capcli/protocol";
 export { pickJsonField } from "@capcli/protocol";
 export { TRANSPORT_CAPABILITIES } from "./transport-commands.core.js";
 
-export { mapViewSigCode, classifyErrorInstance } from "./error-map.core.js";
+export { classifyErrorInstance } from "./error-map.core.js";
 export { buildDivergenceConflict } from "./error-map.core.js";
 export { mapTransportFailure } from "./error-map.core.js";
 export { buildTransportOkResult, mapWaitFailure } from "./error-map.core.js";
@@ -39,7 +38,7 @@ export { renderWorktreeTsconfig } from "./scaffold.core.js";
 export { renderScaffoldFromCorr } from "./scaffold.core.js";
 export { renderScaffoldTarget, renderInstanceConfig } from "./scaffold.core.js";
 
-export { extractCapcliShellArgs } from "./flags.core.js";
+export { extractCapcliShellArgs } from "./flag-values.core.js";
 export { parseMcpHttpAddr } from "./flag-values.core.js";
 export { rpcTlsOptionsFromWire } from "./flag-values.core.js";
 export { rejectBannedFlags } from "@capcli/protocol";
@@ -57,11 +56,10 @@ export { writeBinaryFile as writeClientOutputFile } from "@capcli/runtime";
 export { fileExists } from "@capcli/runtime";
 export { readOptionalTextFile } from "@capcli/runtime";
 
-export { readPayloadFileSafe, readWorktreeBlobSafe } from "@capcli/runtime";
 export { readFileBytes } from "@capcli/runtime";
 export { writeBinaryFile } from "@capcli/runtime";
 export { writeTextFile } from "@capcli/runtime";
-export { writeAtomicBytes, writeSecretFile } from "@capcli/runtime";
+export { writeAtomicBytes } from "@capcli/runtime";
 export { resolveCanonicalPath, pathExists } from "@capcli/runtime";
 
 export { createRemoteTransportApp } from "./rpc-client.wire.js";
@@ -89,9 +87,8 @@ export { nowMs, sleepMs } from "@capcli/runtime";
 
 export { readCappedStream } from "@capcli/runtime";
 export { stringWidth } from "@capcli/runtime";
-export { writePrimaryFrame as writeStdoutFrame } from "./stdio.adapter.js";
-export { writeStderrPayload } from "./stdio.adapter.js";
-export { registerCliEntrypoint, readStdinText } from "./stdio.adapter.js";
+export { writePrimaryFrame } from "./stdio.adapter.js";
+export { readStdinText } from "./stdio.adapter.js";
 export { resolveWorkspaceDir, resolvePath } from "@capcli/runtime";
 export { listDir, removePath } from "@capcli/runtime";
 export { relativePath } from "@capcli/runtime";
@@ -108,7 +105,7 @@ export { startRawHttpServer } from "@capcli/runtime";
 export type { RawHttpRequest, RawHttpResponse, RawHttpServerHandle } from "@capcli/protocol";
 export { type McpHttpServeOptions, serveMcpAdapter, serveMcpHttpAdapter } from "./mcp-stdio.wire.js";
 export { runRemoteMain, runRemoteMcpServer } from "./remote-main.wire.js";
-export type { ClientCaughtFailure as CaughtFailure, ClientVerbResult as VerbResult } from "./presentation.types.js";
+export type { CaughtFailure, VerbResult } from "@capcli/protocol";
 export type { CapsCellEntry, CapsCoverage, CapsResourceEntry, CapsResult } from "@capcli/protocol";
 export type { DriftEntry, FixtureDryRunResult, InspectCellResult, InspectCorrResult } from "@capcli/protocol";
 export type { InspectCorrSignal, InspectHandleEntry, InspectResourceResult, InspectSessionResult } from "@capcli/protocol";
@@ -118,7 +115,7 @@ export type { ExtractedShellArgs, RemoteClientContext, RpcTlsFlagOptions } from 
 export type { MetaAction } from "@capcli/protocol";
 export type { McpHttpAddr, McpHttpOptions, McpHttpServerHandle, ServeMcpOptions } from "./mcp.types.js";
 export { runBinMain, startBinAdapter, startRemoteBinAdapter } from "./bin-main.wire.js";
-export { binEnv, binIsTty } from "./bin-io.adapter.js";
+export { binEnv, binIsTty } from "./bin-main.wire.js";
 export type { BinSpec } from "./bin-main.wire.js";
 export { emitControlResult, resolveShellHeaders, runMcpServer, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
 export type { ControlEmitSpec, ShellMainSpec } from "./main-shell.wire.js";

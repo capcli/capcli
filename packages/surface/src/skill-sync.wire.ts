@@ -1,7 +1,8 @@
 import type { RegistryJson } from "@capcli/protocol";
-import { writeSkillMdFile } from "@capcli/runtime";
+import { writeTextFile } from "@capcli/runtime";
+import { SKILL_MD_FILE } from "./skill.core.js";
 import { renderSkillMd } from "./skill.core.js";
 
 export function syncSkillMd(workspaceDir: string, registry?: RegistryJson | null): void {
-  writeSkillMdFile(workspaceDir, renderSkillMd(registry));
+  writeTextFile(`${workspaceDir}/${SKILL_MD_FILE}`, renderSkillMd(registry));
 }

@@ -9,7 +9,7 @@ import {
   assertJcsObject,
   canonicalizeJcs,
   createCapcliError,
-  encodeBase64Bytes,
+  encodeBase64,
   findDiagnosticCode,
   isJcsObject,
   objectEntries,
@@ -20,13 +20,12 @@ import {
 } from "@capcli/protocol";
 import {
   decodeBase64,
+  encodeBase64,
   newTraceId,
   readEnvMap,
-  readWorktreeBlobSafe,
   relativizeWorkspacePath,
   writeAtomicBytes,
   writeConfinedClientFile,
-  writeSkillMdFile,
 } from "@capcli/runtime";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { normalizeRpcAddr } from "./addr.core.js";
@@ -107,7 +106,7 @@ async function uploadBlobB64(
     {
       ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}),
       ...(mime !== undefined ? { mime } : {}),
-      b64: encodeBase64Bytes(bytes),
+      b64: encodeBase64(bytes),
     },
     token,
   );
@@ -129,7 +128,7 @@ async function syncRemoteWorktree(
   const dts = isJcsObject(synced.data) && typeof synced.data["contracts_dts"] === "string" ? synced.data["contracts_dts"] : "";
   if (dts.length > 0) writeAtomicBytes(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, utf8Bytes(dts), { mode: 0o644, dirMode: 0o755 });
   const skillMd = refreshSkillMd && isJcsObject(synced.data) && typeof synced.data["skill_md"] === "string" ? synced.data["skill_md"] : "";
-  if (skillMd.length > 0) writeSkillMdFile(workspaceDir, skillMd);
+  if (skillMd.length > 0) writeAtomicBytes(`${workspaceDir}/SKILL.md`, utf8Bytes(skillMd), { mode: 0o644, dirMode: 0o755 });
 }
 
 async function handleRemoteOkResult(args: {
@@ -197,7 +196,7 @@ async function resolveClientJsonArg(
 ): Promise<string> {
   const parsed = resolveClientPayloadInput(rawArg, workspaceDir);
   const resolved = await resolveBlobRefsAsync(parsed, (blobPath) =>
-    uploadBlobB64(endpoint, permitToken, scopeKey, readWorktreeBlobSafe(blobPath, workspaceDir), mimeFromPath(blobPath)),
+    uploadBlobB64(endpoint, permitToken, scopeKey, readWorktreeBlobBytes(blobPath, workspaceDir), mimeFromPath(blobPath)),
   );
   return canonicalizeJcs(resolved);
 }

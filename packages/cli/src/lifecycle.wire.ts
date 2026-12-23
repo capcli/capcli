@@ -7,7 +7,7 @@ import {
   normalizeRpcAddr,
   stringWidth,
   validateUpTls,
-  writeStdoutFrame,
+  writePrimaryFrame,
 } from "@capcli/client";
 import {
   assertEnvMatch,
@@ -141,7 +141,7 @@ export async function runUpCommand(
     };
     const readyData = opts.pick !== undefined ? { picked: pickJsonField(ready.data, opts.pick) } : ready.data;
     if (opts.out !== undefined) writeConfinedClientFile(opts.out, encodeUtf8(JSON.stringify(readyData)), ctx.workspaceDir);
-    if (!opts.quiet) writeStdoutFrame(readyLine(ready, readyData, opts, format, ctx.isTty));
+    if (!opts.quiet) writePrimaryFrame(readyLine(ready, readyData, opts, format, ctx.isTty));
     try {
       await d.waitUntilStopped();
     } finally {
