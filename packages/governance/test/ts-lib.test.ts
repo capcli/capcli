@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
+import { verifyAnchoredDirectory } from "@capcli/runtime";
 import ts from "typescript";
 import { resolveInstalledPkgRootAdapter } from "../src/staging.adapter.js";
 import { TS_LIB_MANIFEST_SHA256 } from "../src/ts-lib-anchor.core.js";
@@ -71,7 +72,7 @@ describe("ts-lib resolution and manifest verification", () => {
   test("manifest version mismatch fails verification", () => {
     const dir = copyBundled("version");
     const manifestPath = join(dir, "manifest.json");
-    const manifest = parseManifestAnchorCore(readFileSync(manifestPath, "utf8", { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ }));
+    const manifest = parseManifestAnchorCore(readFileSync(manifestPath, "utf8"), { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ });
     writeFileSync(manifestPath, JSON.stringify({ version: "0.0.0-planted", files: manifest.files }));
     const bundle = readTsLibBundleAdapter(dir);
     const planted = parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ });
@@ -93,14 +94,12 @@ describe("ts-lib resolution and manifest verification", () => {
     const libPath = join(dir, "lib.d.ts");
     const tampered = `${readFileSync(libPath, "utf8")}\ndeclare const tampered: true;\n`;
     writeFileSync(libPath, tampered);
-    const manifest = parseManifestAnchorCore(readFileSync(join(dir, "manifest.json", { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ }), "utf8"));
+    const manifest = parseManifestAnchorCore(readFileSync(join(dir, "manifest.json"), "utf8"), { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ });
     const files = { ...manifest.files, "lib.d.ts": createHash("sha256").update(tampered).digest("hex") };
     writeFileSync(join(dir, "manifest.json"), `${JSON.stringify({ version: manifest.version, files }, null, 2)}\n`);
     const bundle = readTsLibBundleAdapter(dir);
     assertManifestHashesCore(parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ }), bundle.fileHashes, ts.version);
-    expect(errorCodeOf(() => assertTsLibManifestAnchorCore(bundle.manifestSha256 ?? "", TS_LIB_MANIFEST_SHA256))).toBe(
-      DiagCode.E_SCHEMA_DRIFT,
-    );
+    expect(errorCodeOf(() => verifyAnchoredDirectory(dir, TS_LIB_MANIFEST_SHA256, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("bundled manifest matches the embedded anchor", () => {

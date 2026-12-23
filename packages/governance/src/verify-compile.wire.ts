@@ -3,12 +3,14 @@ import {
   type Diagnostic,
   type VerifyOptions,
   type VerifyStageResult,
+  assertManifestHashesCore,
   createCapcliError,
   fromEntries,
   objectEntries,
   objectValues,
+  parseManifestAnchorCore,
 } from "@capcli/protocol";
-import { nowMs } from "@capcli/runtime";
+import { nowMs, verifyAnchoredDirectory } from "@capcli/runtime";
 import ts from "typescript";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core.js";
 import { checkCellAstPurityCore } from "./ast-purity.core.js";
@@ -53,11 +55,16 @@ export function runCompileStage(
   });
   const stagedFiles = { ...readDirectoryTsFilesAdapter(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
   const explicitLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : null;
-  const bundle = readTsLibBundleAdapter(explicitLib ?? resolveTsLibDirAdapter());
+  const tsLibDir = explicitLib ?? resolveTsLibDirAdapter();
+  const bundle = readTsLibBundleAdapter(tsLibDir);
   if (bundle.manifestText === null || bundle.manifestSha256 === null)
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "ts-lib dir has no manifest.json", culprit: "engine" });
-  if (explicitLib === null) assertTsLibManifestAnchorCore(bundle.manifestSha256, TS_LIB_MANIFEST_SHA256);
-  assertTsLibManifestCore(parseTsLibManifestCore(bundle.manifestText), bundle.fileHashes, ts.version);
+  if (explicitLib === null) {
+    verifyAnchoredDirectory(tsLibDir, TS_LIB_MANIFEST_SHA256, ts.version);
+  } else {
+    const manifest = parseManifestAnchorCore(bundle.manifestText, { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ });
+    assertManifestHashesCore(manifest, bundle.fileHashes, ts.version);
+  }
   const diagnostics = [...runTypecheckFilesCore(stagedFiles, bundle.files), ...results.flatMap(([, res]) => res.diagnostics)];
   const inferredRights = fromEntries(results.map(([id, res]) => [id, res.inferredRights]));
   return {
