@@ -1,1 +1,2 @@
-export const SURFACE_ASSETS_MANIFEST_SHA256 = "179caba8c666ebfa271ea2e36f60fa312271963accca4793dd98353e0aaf0a4b" as const;
+// Build-time emitted constant lives in assets-anchor.types.ts (scripts/build-packages.ts writeAnchor).
+export { SURFACE_ASSETS_MANIFEST_SHA256 } from "./assets-anchor.types.js";
