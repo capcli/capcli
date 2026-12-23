@@ -1,6 +1,6 @@
 import { DiagCode, type Diagnostic, createDiagnostic, objectEntries } from "@capcli/protocol";
 import ts from "typescript";
-import { dirOfPath, joinPosix, normPath } from "./ast-util.core.js";
+import { dirOfPath, joinPosix, normPath } from "./posix-path.core.js";
 
 const PKG_ENTRY_MAP: Readonly<Record<string, readonly string[]>> = {
   "@capcli/sdk": [

@@ -6,13 +6,17 @@ import {
   type RegistryFixtureEntry,
   type RegistryJson,
   type SchemaNode,
+  canonicalizeJcs,
+  cmpLex,
   createDiagnostic,
+  hasOwn,
   objectEntries,
+  schemaAtPath,
 } from "@capcli/protocol";
-import { cmpLex, hasOwn } from "@capcli/protocol";
-import { jcsStr } from "./contracts-dts.core.js";
 
 const isCellEdge = (edge: string): boolean => !edge.startsWith("io.") && !edge.startsWith("topic.");
+
+const diag = (msg: string): Diagnostic => createDiagnostic({ code: DiagCode.E_VERIFY_VIEW, remedy: msg, culprit: "cell" });
 
 const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) => JcsValue>> = {
   primitive: (n) => (n.kind === "primitive" ? ["p", n.primitive] : null),
@@ -101,7 +105,7 @@ export function detectNearDuplicateCellsCore(registry: RegistryJson): readonly D
     .filter(([, cell]) => !cell.retired && Object.keys(cell.messages).length > 0)
     .sort(([a], [b]) => cmpLex(a, b));
   for (const [id, cell] of active) {
-    const fp = jcsStr({
+    const fp = canonicalizeJcs({
       msgs: Object.keys(cell.messages).sort(cmpLex),
       state: cell.state_schema === null ? null : schemaShape(cell.state_schema),
     });
@@ -127,3 +131,57 @@ export const goldenFixtureMapCore = (reg: RegistryJson): ReadonlyMap<string, Reg
       cell.fixtures.filter((f) => f.golden).map((f): readonly [string, RegistryFixtureEntry] => [`${cid}.${f.name}`, f]),
     ),
   );
+
+const viewParamNames = (registry: RegistryJson, viewId: string): readonly string[] => {
+  const view = registry.views[viewId];
+  if (view === undefined) return [];
+  return view.params !== undefined ? view.params.map((p) => p.name) : view.optional_params;
+};
+
+const checkPrefetchBinding = (input: {
+  readonly registry: RegistryJson;
+  readonly cid: string;
+  readonly cell: RegistryCellEntry;
+  readonly label: string;
+  readonly slot: string;
+  readonly spec: {
+    readonly view_id: string;
+    readonly params?: Readonly<Record<string, { readonly source: string; readonly path?: string }>> | undefined;
+  };
+  readonly payloadSchema: SchemaNode | null;
+}): readonly Diagnostic[] => {
+  const { registry, cid, cell, label, slot, spec, payloadSchema } = input;
+  const view = registry.views[spec.view_id];
+  if (view === undefined) return [];
+  const declared = viewParamNames(registry, spec.view_id);
+  const bound = Object.keys(spec.params ?? {});
+  const where = `${label} prefetch.${slot} -> view ${spec.view_id}`;
+  const diags: Diagnostic[] = [
+    ...bound
+      .filter((k) => !declared.includes(k))
+      .map((k) => diag(`${where}: param ${k} is not a view param (declared: ${declared.join(",") || "none"})`)),
+    ...declared
+      .filter((k) => !bound.includes(k))
+      .map((k) => diag(`${where}: view param ${k} is unbound; unbound params must not silently widen the view`)),
+  ];
+  for (const [key, binding] of objectEntries(spec.params ?? {})) {
+    if (binding.source === "const" || binding.path === undefined) continue;
+    const root = binding.source === "payload" ? payloadSchema : cell.state_schema;
+    if (root !== null && schemaAtPath(root, binding.path) === null) {
+      diags.push(diag(`${where}: param ${key} path ${binding.source}.${binding.path} not in ${binding.source} schema of ${cid}`));
+    }
+  }
+  return diags;
+};
+
+export const checkPrefetchParamsCore = (registry: RegistryJson): readonly Diagnostic[] =>
+  objectEntries(registry.cells).flatMap(([cid, cell]) => [
+    ...objectEntries(cell.prefetch ?? {}).flatMap(([slot, spec]) =>
+      checkPrefetchBinding({ registry, cid, cell, label: cid, slot, spec, payloadSchema: null }),
+    ),
+    ...objectEntries(cell.messages).flatMap(([msg, spec]) =>
+      objectEntries(spec.prefetch ?? {}).flatMap(([slot, binding]) =>
+        checkPrefetchBinding({ registry, cid, cell, label: `${cid}.${msg}`, slot, spec: binding, payloadSchema: spec.schema }),
+      ),
+    ),
+  ]);

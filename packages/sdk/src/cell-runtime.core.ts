@@ -23,7 +23,7 @@ import {
   deriveTurnUuid,
   fromEntries,
   isArrayOf,
-  isPlainObject,
+  isJcsObject,
   objectEntries,
   parseSignalTarget,
   pickOneOf,
@@ -44,7 +44,7 @@ export interface TurnRuntimeSink {
 
 const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
 
-export const reqObj = (v: JcsValue | undefined, label: string): JcsObject => (isPlainObject(v) ? v : fail(`${label} must be plain object`));
+export const reqObj = (v: JcsValue | undefined, label: string): JcsObject => (isJcsObject(v) ? v : fail(`${label} must be plain object`));
 
 export const reqArrObj = (v: JcsValue | undefined, label: string): readonly JcsObject[] =>
   isArrayOf(v) ? v.map((item) => reqObj(item, `${label}[]`)) : fail(`${label} must be array`);

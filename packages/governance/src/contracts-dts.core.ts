@@ -1,5 +1,5 @@
-import type { RegistryJson, RegistryViewColumn, SchemaNode, SchemaPrimitiveKind, StagedBundleArtifact, VaultRef } from "@capcli/protocol";
-import { canonicalizeJcs, cmpLex, fromEntries, objectEntries } from "@capcli/protocol";
+import type { RegistryJson, RegistryViewColumn, SchemaNode, SchemaPrimitiveKind } from "@capcli/protocol";
+import { cmpLex, fromEntries, objectEntries } from "@capcli/protocol";
 
 const PRIM_TS: Readonly<Record<SchemaPrimitiveKind, string>> = { string: "string", int: "Int", number: "number", boolean: "boolean" };
 const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
@@ -9,8 +9,6 @@ const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
   boolean: "boolean",
   json: "JcsValue",
 };
-
-export const jcsStr: typeof canonicalizeJcs = canonicalizeJcs;
 
 export const sortRecord = <T>(rec: Readonly<Record<string, T>>): Readonly<Record<string, T>> =>
   fromEntries(objectEntries(rec).sort(([a], [b]) => cmpLex(a, b)));
@@ -106,22 +104,3 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
     });
   return `import type { Int, IoReply, JcsValue } from "@capcli/protocol";\n\n${[ifaceBlock("CellMessages", cellLines), ifaceBlock("CellStates", stateLines), ifaceBlock("TopicMessages", topicLines), ifaceBlock("IoOperations", ioLines), ifaceBlock("Views", viewLines)].join("\n\n")}\n`;
 }
-
-export const assembleStagedBundleCore = (input: {
-  readonly bundleSha: string;
-  readonly bundleDir: string;
-  readonly registry: RegistryJson;
-  readonly contractsDts: string;
-  readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
-  readonly vaultRefs: readonly VaultRef[];
-}): StagedBundleArtifact => {
-  const { bundleSha, bundleDir, registry, contractsDts, cellJsFiles, vaultRefs } = input;
-  return {
-    bundle_sha256: bundleSha,
-    bundle_dir: bundleDir,
-    registry,
-    contracts_dts: contractsDts,
-    cell_js_files: sortRecord(cellJsFiles),
-    vault_refs: [...new Set(vaultRefs)].sort(cmpLex),
-  };
-};

@@ -32,8 +32,8 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { nowMs, sleepMs } from "@capcli/runtime";
-import { bundleArtifactsWithSig, verifyReproveAndSignBundle } from "./apply-sign.wire.js";
 import { promotePublicSdkContractsAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter.js";
+import { bundleArtifactsWithSig, verifyReproveAndSignBundle } from "./bundle.wire.js";
 import { loadStagedBundle, materializeStagedBundle } from "./bundle.wire.js";
 import {
   assertBaseBundleCasCore,

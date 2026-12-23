@@ -56,4 +56,4 @@ export type {
   TypedScenarioScopeView,
 } from "./resource-scenario.types.js";
 export { cell, int, resource, s, scenario } from "./dsl.wire.js";
-export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./runner.wire.js";
+export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./worker.wire.js";

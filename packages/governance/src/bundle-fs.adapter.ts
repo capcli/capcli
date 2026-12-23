@@ -25,7 +25,7 @@ import {
   renamePathSync,
   writeBytesFileSync,
 } from "@capcli/runtime";
-import { newUuid, readFileBytes, readOptionalTextFile, walkSafeDir, writeAtomicBytes } from "@capcli/runtime";
+import { newTraceId, readFileBytes, readOptionalTextFile, walkWorktreeEntries, writeAtomicBytes } from "@capcli/runtime";
 const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean => {
   try {
     const regText = readOptionalTextFile(join(dir, "registry.json"));
@@ -46,7 +46,7 @@ const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean =>
       "bundle.sig.json",
       ...Object.keys(staged.cell_js_files),
     ]);
-    return walkSafeDir(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS }).every((entry) => expected.has(entry.path));
+    return walkWorktreeEntries(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS }).every((entry) => expected.has(entry.path));
   } catch {
     return false;
   }
@@ -56,7 +56,7 @@ export function materializeBundleDirAdapter(bundlesDir: string, staged: StagedBu
   const finalDir = join(bundlesDir, staged.bundle_sha256);
   if (existsSync(finalDir) && bundleDirMatches(finalDir, staged)) return;
   ensureDirSync(bundlesDir, { recursive: true });
-  const tmpDir = join(bundlesDir, `.${staged.bundle_sha256}.tmp-${newUuid()}`);
+  const tmpDir = join(bundlesDir, `.${staged.bundle_sha256}.tmp-${newTraceId()}`);
   ensureDirSync(tmpDir, { recursive: true });
   try {
     writeAtomicBytes(join(tmpDir, "registry.json"), utf8Bytes(canonicalizeJcs(staged.registry)));
@@ -68,7 +68,7 @@ export function materializeBundleDirAdapter(bundlesDir: string, staged: StagedBu
       writeAtomicBytes(dest, bytes);
     }
     if (existsSync(finalDir)) {
-      const staleDir = join(bundlesDir, `.${staged.bundle_sha256}.stale-${newUuid()}`);
+      const staleDir = join(bundlesDir, `.${staged.bundle_sha256}.stale-${newTraceId()}`);
       renamePathSync(finalDir, staleDir);
       try {
         renamePathSync(tmpDir, finalDir);
@@ -122,7 +122,7 @@ export function readStagedBundleDirAdapter(bundlesDir: string, bundleSha: string
     : [];
   const files: Record<string, Uint8Array> = {};
   const dirFiles: Record<string, Uint8Array> = {};
-  for (const entry of walkSafeDir(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+  for (const entry of walkWorktreeEntries(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
     dirFiles[entry.path] = entry.bytes;
     if ((entry.path.startsWith("cells/") && entry.path.endsWith(".js")) || (entry.path.startsWith("views/") && entry.path.endsWith(".sql")))
       files[entry.path] = entry.bytes;
@@ -218,6 +218,6 @@ export const readBundleSigTextAdapter = (bundleDir: string): string | null => re
 
 export function readBundleDirFilesAdapter(bundleDir: string): Readonly<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
-  for (const entry of walkSafeDir(bundleDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) out[entry.path] = entry.bytes;
+  for (const entry of walkWorktreeEntries(bundleDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) out[entry.path] = entry.bytes;
   return out;
 }

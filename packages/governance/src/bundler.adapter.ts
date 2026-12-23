@@ -1,10 +1,10 @@
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { DiagCode, decodeUtf8Lossy, isArrayOf, objectEntries, utf8Bytes } from "@capcli/protocol";
-import { type JcsValue, cmpLex, createCapcliError, isPlainObject, parseJcs } from "@capcli/protocol";
+import { type JcsValue, cmpLex, createCapcliError, isJcsObject, parseJcs } from "@capcli/protocol";
 import { chmodSync, existsSync, mkdtempSync, removeTreeSync, spawnProcess, spawnSyncProcess, unlinkSync } from "@capcli/runtime";
 import { readCappedStream, writeAtomicBytes as writeFileAtomic } from "@capcli/runtime";
-import { CELL_BOOTSTRAP, SCENARIO_BOOTSTRAP } from "./bundler-bootstrap.types.js";
+import { CELL_BOOTSTRAP, SCENARIO_BOOTSTRAP } from "./bundler-bootstrap.core.js";
 import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types.js";
 
 const CELL_BOOTSTRAP_PATH = ".capcli/load-bootstrap.ts";
@@ -102,14 +102,14 @@ export async function loadStagedExportsAdapter(
 }
 
 const parseRawErrors = (raw: JcsValue | undefined, errors: Record<string, string>): void => {
-  if (!isPlainObject(raw)) return;
+  if (!isJcsObject(raw)) return;
   for (const [path, v] of objectEntries(raw)) if (typeof v === "string") errors[path] = v;
 };
 
 function parseLoadResult(text: string): StagedLoadResult {
   const doc = parseJcs(text);
   const errors: Record<string, string> = {};
-  if (!isPlainObject(doc))
+  if (!isJcsObject(doc))
     throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "descriptor loader output not an object", culprit: "cell" });
   if (!isArrayOf(doc["cells"]))
     throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "descriptor loader cells must be an array", culprit: "cell" });
@@ -158,8 +158,8 @@ export async function runScenarioBundleAdapter(input: {
   } catch {
     return failure();
   }
-  if (outcome.code !== 0 || !isPlainObject(doc) || !isArrayOf(doc["outcomes"])) return failure();
-  return doc["outcomes"].filter(isPlainObject).map((v) => ({
+  if (outcome.code !== 0 || !isJcsObject(doc) || !isArrayOf(doc["outcomes"])) return failure();
+  return doc["outcomes"].filter(isJcsObject).map((v) => ({
     id: typeof v["id"] === "string" ? v["id"] : "scenario",
     ok: v["ok"] === true,
     code: typeof v["code"] === "string" && v["code"].length > 0 ? v["code"] : DiagCode.E_VERIFY_SCENARIO,

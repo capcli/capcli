@@ -5,16 +5,18 @@ import {
   type ResourceSpec,
   type SourceArchive,
   type SourceArchiveEntry,
+  type StagedBundleArtifact,
   type SystemManifest,
   type VaultRef,
   assertSafeRelativePath,
+  canonicalizeJcs,
   cmpLex,
   fromEntries,
   objectEntries,
   objectValues,
   ownPropValue,
 } from "@capcli/protocol";
-import { jcsStr, sortRecord } from "./contracts-dts.core.js";
+import { sortRecord } from "./contracts-dts.core.js";
 
 const NON_RUNTIME_FILE_RE = /(?:^|\/)SKILL\.md$/;
 const NON_RUNTIME_DIR_RE = /(?:^|\/)scenarios\//;
@@ -32,7 +34,7 @@ export const buildManifestSeedJsonCore = (input: {
   readonly sha256Bytes: (bytes: Uint8Array) => string;
 }): string => {
   const { archive, systemManifest, cells, views, resources, sha256Bytes } = input;
-  return jcsStr({
+  return canonicalizeJcs({
     entries: runtimeArchiveEntries(archive)
       .map((e) => ({ path: assertSafeRelativePath(e.path), sha256: sha256Bytes(e.bytes) }))
       .sort((a, b) => cmpLex(a.path, b.path)),
@@ -79,3 +81,22 @@ export const emitRegistryJsonCore = (
   views: registryViewsCore(views),
   resources: sortRecord(resources),
 });
+
+export const assembleStagedBundleCore = (input: {
+  readonly bundleSha: string;
+  readonly bundleDir: string;
+  readonly registry: RegistryJson;
+  readonly contractsDts: string;
+  readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
+  readonly vaultRefs: readonly VaultRef[];
+}): StagedBundleArtifact => {
+  const { bundleSha, bundleDir, registry, contractsDts, cellJsFiles, vaultRefs } = input;
+  return {
+    bundle_sha256: bundleSha,
+    bundle_dir: bundleDir,
+    registry,
+    contracts_dts: contractsDts,
+    cell_js_files: sortRecord(cellJsFiles),
+    vault_refs: [...new Set(vaultRefs)].sort(cmpLex),
+  };
+};
