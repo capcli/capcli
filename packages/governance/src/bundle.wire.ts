@@ -40,9 +40,9 @@ import {
   writeBundleSigAdapter,
   writeBundleSigningKeyAdapter,
 } from "./bundle-fs.adapter.js";
-import { buildManifestSeedJsonCore, collectVaultRefsCore, emitRegistryJsonCore } from "./bundle-seed.core.js";
+import { assembleStagedBundleCore, buildManifestSeedJsonCore, collectVaultRefsCore, emitRegistryJsonCore } from "./bundle-seed.core.js";
 import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter.js";
-import { assembleStagedBundleCore, emitContractsDtsCore } from "./contracts-dts.core.js";
+import { emitContractsDtsCore } from "./contracts-dts.core.js";
 import { buildCellModulesCore, entryPathsForCore, parseLoadedCellsCore, parseLoadedResourcesCore } from "./loaded-cells.core.js";
 import { resolveRepoPackagesDirAdapter, stageSourceArchiveAdapter } from "./staging.adapter.js";
 import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types.js";
