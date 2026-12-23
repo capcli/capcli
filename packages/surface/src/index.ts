@@ -19,11 +19,8 @@ export {
   uploadWorkspaceBlob,
   writeBundleExportFiles,
 } from "./archive.wire.js";
-export {
-  createMirrorLock,
-  loadDaemonRuntime,
-  runUpDaemon,
-} from "./daemon-boot.wire.js";
+export { loadDaemonRuntime, runUpDaemon } from "./daemon-boot.wire.js";
+export { createMirrorLock } from "./mirror-sync.wire.js";
 export { handleDaemonControlVerb } from "./daemon-control.wire.js";
 export { isFatalMirrorFailure } from "./mirror-controller.wire.js";
 export type {

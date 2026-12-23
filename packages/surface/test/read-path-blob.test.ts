@@ -9,7 +9,7 @@ import { readFileBytes } from "@capcli/runtime";
 import { parseAfterCursorCore } from "../src/args.core.js";
 import { readWorktreeBlobBytes } from "../src/blob-source.adapter.js";
 import { getDefaultViewEntryCore } from "../src/default-views.core.js";
-import { receiptOutResultCore } from "../src/dyffr.wire.js";
+import { receiptOutResultCore } from "../src/dyffr-receipt.core.js";
 import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync-entity-policy.core.js";
 
 const enc = new TextEncoder();

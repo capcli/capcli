@@ -179,6 +179,27 @@ function runDataRepairVerb(store: EngineStoreHandle, scopeKey: string, target: s
   };
 }
 
+function runDataReconcileIoVerb(store: EngineStoreHandle, target: string, opts: VerbCommandOptions): VerbResult {
+  const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
+  const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
+  const reconciled =
+    (opts.resolution ?? "ok") === "ok"
+      ? reconcileAmbiguousIo(store, { ioId: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) })
+      : reconcileAmbiguousIo(store, {
+          ioId: target,
+          resolution: "fail",
+          ...(errCode !== undefined ? { errorCode: errCode } : {}),
+        });
+  if (!reconciled)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `ambiguous io ${JSON.stringify(target)} not found; run capcli inspect ambiguous`,
+      culprit: "caller",
+      nextCommand: "capcli inspect ambiguous",
+    });
+  return { verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
+}
+
 export async function runDataVerb(
   store: EngineStoreHandle,
   ctx: SurfaceContext,
@@ -206,24 +227,7 @@ export async function runDataVerb(
     "reconcile-io": () => {
       if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "reconcile-io requires root scope" });
       if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data reconcile-io requires --confirm" });
-      const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
-      const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
-      const reconciled =
-        (opts.resolution ?? "ok") === "ok"
-          ? reconcileAmbiguousIo(store, { ioId: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) })
-          : reconcileAmbiguousIo(store, {
-              ioId: target,
-              resolution: "fail",
-              ...(errCode !== undefined ? { errorCode: errCode } : {}),
-            });
-      if (!reconciled)
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `ambiguous io ${JSON.stringify(target)} not found; run capcli inspect ambiguous`,
-          culprit: "caller",
-          nextCommand: "capcli inspect ambiguous",
-        });
-      return { verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
+      return runDataReconcileIoVerb(store, target, opts);
     },
   };
   return handlers[sub]();

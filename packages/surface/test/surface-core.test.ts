@@ -31,7 +31,7 @@ describe("pickJsonFieldCore distinguishes missing key from literal null", () => 
   });
 });
 
-describe("error-map.core maps transport failures", () => {
+describe("error-frame.core maps transport failures", () => {
   test("unknown failures map to E_IO_UPSTREAM with ERROR outcome", () => {
     const res = mapTransportFailure({ kind: "other", message: "boom" }, "trace-1");
     expect(res.outcome).toBe("ERROR");

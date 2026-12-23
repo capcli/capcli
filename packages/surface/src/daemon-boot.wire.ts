@@ -27,15 +27,9 @@ import { nowMs, readEnvVar, sleepMs, writeStderrJsonLog } from "@capcli/runtime"
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { removeDaemonDiscoveryAdapter, writeDaemonDiscoveryAdapter } from "./daemon-discovery.adapter.js";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
-import {
-  bootDaemonStore,
-  createDaemonHandle,
-  createMirrorLock,
-  loadDaemonRuntime,
-  prepareDaemonBoot,
-  syncMirrorOnCommit,
-} from "./daemon-runtime.wire.js";
+import { bootDaemonStore, createDaemonHandle, loadDaemonRuntime, prepareDaemonBoot } from "./daemon-runtime.wire.js";
 import { type MirrorController, createMirrorController } from "./mirror-controller.wire.js";
+import { createMirrorLock, syncMirrorOnCommit } from "./mirror-sync.wire.js";
 import {
   assertDaemonHttpBindPolicy,
   createDaemonRpcLineHandler,

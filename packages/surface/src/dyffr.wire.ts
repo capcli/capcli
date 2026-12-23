@@ -10,12 +10,12 @@ import {
   objectEntries,
   parseJcs,
   pickJsonField,
-  receiptOutFrame,
   utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire.js";
+import { receiptOutResultCore } from "./dyffr-receipt.core.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
 import { extractErrorInfo } from "./runtime.adapter.js";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions } from "./surface.types.js";
@@ -185,17 +185,6 @@ export async function invokeCapcliTransportWithFiles(
     const info = extractErrorInfo(error instanceof Error ? error : new Error(String(error)));
     return { result: mapTransportFailure(classifyErrorInstance(info.err, info.message, info.isViewSig, info.dyffrError), traceId) };
   }
-}
-
-export function receiptOutResultCore(picked: VerbResult, opts: VerbCommandOptions, remoteMode: boolean): VerbResult {
-  if (remoteMode || opts.out === undefined || opts.out.length === 0 || picked.failure !== undefined) return picked;
-  return {
-    ...picked,
-    data: { out: opts.out },
-    entities: undefined,
-    presentation: undefined,
-    syncFrame: receiptOutFrame(opts.out, picked.syncFrame?.token ?? null),
-  };
 }
 
 type TokenCageKind = "status" | "caps" | "leaf";
