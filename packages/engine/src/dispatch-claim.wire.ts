@@ -64,13 +64,13 @@ export function executeTurnPrefetches(
 }
 
 export const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnViewData>>, registry: EngineRegistry | null): string => {
-  const secretColsByView = new Map<string, readonly string[]>(objectEntries(registry?.views ?? {}).map(([id, v]) => [id, v.secretCols]));
+  const secretColsByView = new Map<string, readonly string[]>(objectEntries(registry?.views ?? {}).map(([id, v]) => [id, v.secret_cols]));
   const redacted: Record<string, TurnViewData> = {};
   for (const [slot, view] of objectEntries(prefetched)) {
-    const secretCols = new Set(secretColsByView.get(view.view_id) ?? []);
+    const secret_cols = new Set(secretColsByView.get(view.view_id) ?? []);
     redacted[slot] = {
       ...view,
-      items: view.items.map((row) => fromEntries(objectEntries(row).filter(([k]) => !secretCols.has(k)))),
+      items: view.items.map((row) => fromEntries(objectEntries(row).filter(([k]) => !secret_cols.has(k)))),
     };
   }
   return canonicalizeJcs(redacted);

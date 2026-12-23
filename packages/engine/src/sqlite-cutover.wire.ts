@@ -26,7 +26,7 @@ export function readPendingUpcastCells(store: EngineStoreHandle): readonly Pendi
         scopeKey: d.scope_key,
         partitionKey: d.partition_key,
         stateEpoch: d.state_epoch,
-        schemaVer: d.schema_ver,
+        schema_ver: d.schema_ver,
         jsonState: d.json_state,
       };
     }),
@@ -39,7 +39,7 @@ export function readPendingUpcastSignals(store: EngineStoreHandle): readonly Pen
       .map((r) => ({
         signalId: r.id,
         target: r.target,
-        schemaVer: r.schema_ver,
+        schema_ver: r.schema_ver,
         payloadRef: r.payload_ref,
       })),
   );

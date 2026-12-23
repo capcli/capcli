@@ -198,7 +198,7 @@ export function insertAdmittedSignalInTxn(
     readonly idempotencyKey: string;
     readonly dedupGlobal?: boolean | undefined;
     readonly priority: SignalInsert["priority"];
-    readonly schemaVer: number;
+    readonly schema_ver: number;
     readonly preconditionJson: string | null;
     readonly taint: "clean" | "untrusted";
     readonly auditMetaJson: string | null;
@@ -239,7 +239,7 @@ export function insertAdmittedSignalInTxn(
     deliver_at: nowMs,
     idempotency_key: input.idempotencyKey,
     priority: input.priority,
-    schema_ver: input.schemaVer,
+    schema_ver: input.schema_ver,
     precondition_json: input.preconditionJson,
     taint: input.taint,
     status: "queued",

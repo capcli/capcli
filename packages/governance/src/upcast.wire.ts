@@ -53,11 +53,11 @@ export async function collectPendingUpcasts(
   const workerOpts = storeWorkerOpts(store);
   const cellRows = readPendingUpcastCells(store).flatMap((row) => {
     const targetCell = registry.cells[row.cellType];
-    if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];
-    if (row.schemaVer > targetCell.schema_ver) {
+    if (targetCell === undefined || row.schema_ver === targetCell.schema_ver) return [];
+    if (row.schema_ver > targetCell.schema_ver) {
       throw createCapcliError({
         code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `cell ${row.cellType} schema_ver ${row.schemaVer} > ${targetCell.schema_ver}`,
+        remedy: `cell ${row.cellType} schema_ver ${row.schema_ver} > ${targetCell.schema_ver}`,
         culprit: "caller",
       });
     }
@@ -73,11 +73,11 @@ export async function collectPendingUpcasts(
     const parsed = parseSignalTarget(sig.target);
     if (parsed.kind !== "cell") return [];
     const targetCell = registry.cells[parsed.cellId];
-    if (targetCell === undefined || sig.schemaVer === targetCell.schema_ver) return [];
-    if (sig.schemaVer > targetCell.schema_ver) {
+    if (targetCell === undefined || sig.schema_ver === targetCell.schema_ver) return [];
+    if (sig.schema_ver > targetCell.schema_ver) {
       throw createCapcliError({
         code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `signal ${sig.target} schema_ver ${sig.schemaVer} > ${targetCell.schema_ver}`,
+        remedy: `signal ${sig.target} schema_ver ${sig.schema_ver} > ${targetCell.schema_ver}`,
         culprit: "caller",
       });
     }
@@ -86,7 +86,7 @@ export async function collectPendingUpcasts(
   const cellUpgrades = await mapBounded(cellRows, FROZEN_LIMITS.DEFAULT_WORKERS, async ({ row, toVer }): Promise<CellStateUpgrade> => {
     const res = await runColdUpcastWorker(
       cellWorkerPath(bundleDir, row.cellType),
-      { kind: "state", from_ver: row.schemaVer, to_ver: toVer, value: parseJcs(row.jsonState) },
+      { kind: "state", from_ver: row.schema_ver, to_ver: toVer, value: parseJcs(row.jsonState) },
       timeoutMs,
       workerOpts,
     );
@@ -105,7 +105,7 @@ export async function collectPendingUpcasts(
     async ({ sig, cellId, msgName, toVer }): Promise<SignalPayloadUpgrade> => {
       const res = await runColdUpcastWorker(
         cellWorkerPath(bundleDir, cellId),
-        { kind: "signal", from_ver: sig.schemaVer, to_ver: toVer, message: msgName, value: parseJcs(sig.payloadRef) },
+        { kind: "signal", from_ver: sig.schema_ver, to_ver: toVer, message: msgName, value: parseJcs(sig.payloadRef) },
         timeoutMs,
         workerOpts,
       );

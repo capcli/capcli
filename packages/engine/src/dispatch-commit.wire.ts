@@ -39,11 +39,11 @@ export function finalizeTurnExecution(input: FinalizeTurnInput): DispatchCycleRe
   const { store, sig, turnCtx, turnInput, prefetched, registry, output, vaultLiterals, turnStart, durationMs } = input;
   validateTurnOutputEffects(turnCtx, output, vaultLiterals, registry);
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
-  const redactedState = rawPreState !== null && turnCtx.stateSchema !== null ? redactSecrets(rawPreState, turnCtx.stateSchema) : null;
+  const redactedState = rawPreState !== null && turnCtx.state_schema !== null ? redactSecrets(rawPreState, turnCtx.state_schema) : null;
   const redactedInput = canonicalizeJcs({
     ...turnInput,
     state: redactedState,
-    payload: turnCtx.inputSchema !== null ? redactSecrets(turnInput.payload, turnCtx.inputSchema) : turnInput.payload,
+    payload: turnCtx.input_schema !== null ? redactSecrets(turnInput.payload, turnCtx.input_schema) : turnInput.payload,
   });
   const plan = planTurnCommitCore({
     signal: sig,
@@ -83,16 +83,17 @@ interface RecordTurnFailureInput {
   readonly turnStart: number;
   readonly limits: SystemLimits;
   readonly budgetDebited: boolean;
-  readonly inputSchema?: SchemaNode | null | undefined;
+  readonly input_schema?: SchemaNode | null | undefined;
   readonly durationMs?: number | undefined;
   readonly vaultLiterals?: readonly string[] | undefined;
 }
 
 export function recordTurnFailure(input: RecordTurnFailureInput): DispatchCycleResult {
   const { store, sig, fault, turnStart, limits, budgetDebited } = input;
-  const inputSchema = input.inputSchema ?? null;
+  const input_schema = input.input_schema ?? null;
   const durationMs = input.durationMs ?? 0;
-  const redactedInputJson = inputSchema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), inputSchema)) : sig.payload_ref;
+  const redactedInputJson =
+    input_schema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), input_schema)) : sig.payload_ref;
   const plan = planTurnFaultCore({
     signal: sig,
     errorCode: fault.code,

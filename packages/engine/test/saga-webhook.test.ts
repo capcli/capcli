@@ -8,7 +8,7 @@ import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
 import { assertPreTurnPermitCore } from "../src/dispatch-exec.core.js";
 import { startBunWebhookServerAdapter } from "../src/http.adapter.js";
 import { resolveIoTargetUrlCore } from "../src/io.core.js";
-import { decodeRegistryView } from "../src/registry-decode.core.js";
+import { decodeRegistryView } from "../src/registry.core.js";
 import type { SignalRow } from "../src/store.types.js";
 import {
   type WebhookCryptoDeps,
