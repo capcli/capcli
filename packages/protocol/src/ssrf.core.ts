@@ -1,4 +1,4 @@
-import { createCapcliError } from "./diagnostics.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
 import { normalizeHostname } from "./url.core.js";
 import type { UrlConstructor } from "./url.types.js";
 

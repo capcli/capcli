@@ -1,6 +1,6 @@
-import { createCapcliError } from "./diagnostics.types.js";
-import { ARCHIVE_LIMITS } from "./limits.types.js";
-import { assertEntityId, cmpLex, fromEntries, isArrayOf, isPlainObject, objectEntries } from "./primitives.core.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { ARCHIVE_LIMITS } from "./limits.core.js";
+import { assertEntityId, cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
 import { assertSafeRelativePath } from "./primitives.core.js";
 import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
 import type { JcsValue } from "./wire.types.js";
@@ -55,7 +55,7 @@ export function normalizeArchiveEntries(entries: readonly SourceArchiveEntry[], 
 export function mapBlobRefs(value: JcsValue, resolve: (blobPath: string) => JcsValue): JcsValue {
   if (typeof value === "string" && value.startsWith("@blob:")) return resolve(value.slice(6));
   if (isArrayOf(value)) return value.map((item) => mapBlobRefs(item, resolve));
-  if (isPlainObject(value)) return fromEntries(objectEntries(value).map(([k, v]) => [k, mapBlobRefs(v, resolve)]));
+  if (isJcsObject(value)) return fromEntries(objectEntries(value).map(([k, v]) => [k, mapBlobRefs(v, resolve)]));
   return value;
 }
 

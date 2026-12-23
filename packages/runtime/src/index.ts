@@ -14,10 +14,8 @@ export {
   makeTempDirSync,
   openFdSync,
   pathExists,
-  pkgRootFromEntry,
   privateAwareFileMode,
   readBytesFileSync,
-  readConfinedBytes,
   readDirEntriesSync,
   readDirNamesSync,
   readFdSync,
@@ -26,26 +24,19 @@ export {
   readFileSize,
   readFreeDiskPct,
   readOptionalTextFile,
-  readPayloadFileSafe,
   readTextFileSync,
-  readWorktreeBlobSafe,
   realpathSyncPath,
-  relativizeWorkspacePath,
   removeTreeSync,
   renamePathSync,
   resolveCanonicalPath,
-  skillMdPath,
   statPathSync,
   unlinkFile,
   unlinkPathSync,
-  walkDirEntries,
   wrapFsErr,
   writeAtomicBytes,
   writeBinaryFile,
   writeBytesFileSync,
   writeFdSync,
-  writeSecretFile,
-  writeSkillMdFile,
   writeTextFile,
 } from "./fs-safe.adapter.js";
 export {
@@ -55,11 +46,42 @@ export {
   removePath,
   renameFile,
   resolvePath,
-  resolveWorkspaceDir,
   writeConfinedClientFile,
   writeConfinedFile,
 } from "./fs-confined.adapter.js";
 export type { AtomicWriteOptions, WrapFsErrOptions } from "./fs-safe.adapter.js";
+export {
+  pkgRootFromEntry,
+  readConfinedBytes,
+  readConfinedText,
+  relativizeWorkspacePath,
+  resolveWorkspaceDir,
+  walkWorktreeEntries,
+} from "./worktree.adapter.js";
+export {
+  assertSqliteFileShape,
+  assertSqliteQuickCheck,
+  guardSqlite,
+  hasSqliteMagic,
+  mapSqliteError,
+  openSqliteDatabase,
+  openSqlitePair,
+  quarantineCorruptDbFiles,
+  toSqliteSession,
+  vacuumSqliteInto,
+  withSqliteRebuildLock,
+} from "./sqlite.adapter.js";
+export type { SqliteFileShapeOptions, SqlitePair, SqlitePragmas, SqliteSession } from "./sqlite.adapter.js";
+export { MANIFEST_FILE_NAME, parseAnchoredManifest, verifyAnchoredDirectory } from "./manifest-anchor.adapter.js";
+export type { ManifestAnchor } from "@capcli/protocol";
+export { startPolicyHttpServer } from "./http-server.wire.js";
+export type {
+  PolicyHttpContext,
+  PolicyHttpHandler,
+  PolicyHttpServerHandle,
+  PolicyHttpServerOptions,
+  PolicyHttpTlsLabels,
+} from "./http-server.wire.js";
 export {
   classifyBearerAuth,
   createCipheriv,
@@ -103,10 +125,10 @@ export {
 export type { TimerHandle } from "./runtime.adapter.js";
 export { connectSocket, ipAddressFamily, listenSocket, probeUnixSocket } from "./rpc-socket.adapter.js";
 export type { RuntimeConnectOptions, RuntimeListener, RuntimeSocket, RuntimeSocketHandlers } from "./rpc-socket.adapter.js";
-export { spawnProcess, spawnSyncProcess, stringWidth, whichExecutable, zstdCompressBytes } from "./process.adapter.js";
+export { spawnProcess, spawnSyncProcess, whichExecutable } from "./process.adapter.js";
 export type { SpawnProcessOptions, SpawnSyncProcessOptions, SpawnSyncProcessResult, SpawnedProcess } from "./process.adapter.js";
-export { newTraceId as newUuid } from "./runtime.adapter.js";
-export { walkDirEntries as walkSafeDir, walkDirEntries as walkWorktreeEntries } from "./fs-safe.adapter.js";
+export { zstdCompressBytes, zstdDecompressBytes } from "./compress.adapter.js";
+export { stringWidth } from "./terminal.adapter.js";
 export type { Dirent, Stats } from "./fs-safe.adapter.js";
 export {
   chmodSync,

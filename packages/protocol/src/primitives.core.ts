@@ -1,8 +1,8 @@
-import { createCapcliError } from "./diagnostics.types.js";
-import { FROZEN_LIMITS } from "./limits.types.js";
-import { ENTITY_ID_RE, FIELD_PATH_RE, SHA256_HEX_RE, SNAPSHOT_ID_RE } from "./patterns.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { FROZEN_LIMITS } from "./limits.core.js";
+import { ENTITY_ID_RE, FIELD_PATH_RE, SHA256_HEX_RE, SNAPSHOT_ID_RE } from "./patterns.core.js";
 import type { EndpointRef, VaultRef } from "./resource.types.js";
-import type { JcsValue } from "./wire.types.js";
+import type { JcsObject, JcsValue } from "./wire.types.js";
 
 export function hasOwn(obj: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
@@ -17,12 +17,52 @@ export function pickOneOf<T extends string>(values: readonly T[], raw: string): 
   return values.find((value) => value === raw);
 }
 
-export function isPlainObject(
+export function isJcsObject(
   value: object | string | number | boolean | bigint | symbol | null | undefined,
 ): value is Readonly<Record<string, JcsValue>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto: object | null = Reflect.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+const MAX_JCS_DEPTH = 64;
+
+const LONE_SURROGATE_RE: RegExp = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function isValidNode(
+  value: JcsValue | object | bigint | symbol,
+  seen: WeakSet<object>,
+  path: readonly object[],
+  depth: number,
+): value is JcsValue {
+  if (depth > MAX_JCS_DEPTH) return false;
+  if (value === null) return true;
+  if (typeof value === "string") return !LONE_SURROGATE_RE.test(value);
+  if (typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
+  if (typeof value !== "object" || seen.has(value) || path.includes(value)) return false;
+  const childPath: readonly object[] = [...path, value];
+  if (isArrayOf(value)) return value.every((item) => isValidNode(item, seen, childPath, depth + 1));
+  if (!isJcsObject(value)) return false;
+  return objectEntries(value).every(([k, v]) => !LONE_SURROGATE_RE.test(k) && isValidNode(v, seen, childPath, depth + 1));
+}
+
+export function isValidJcsValueCore(
+  value: JcsValue | object | bigint | symbol,
+  seen: WeakSet<object> = new WeakSet(),
+  depth = 0,
+): value is JcsValue {
+  return isValidNode(value, seen, [], depth);
+}
+
+export function stripUndefined<T extends object>(obj: T): JcsObject {
+  const out: Record<string, JcsObject[string]> = {};
+  for (const entry of objectEntries(obj)) {
+    const key = entry[0];
+    const value = entry[1];
+    if (value !== undefined && isValidJcsValueCore(value)) out[key] = value;
+  }
+  return out;
 }
 
 export function objectEntries<T>(obj: Readonly<Record<string, T>>): (readonly [string, T])[];
@@ -175,19 +215,3 @@ export const suggestionSuffix = (input: string, candidates: readonly string[]): 
   const hit = didYouMean(input, candidates);
   return hit !== undefined && hit !== input ? `; did you mean ${hit}?` : "";
 };
-
-export type PropValue = string | number | boolean | object | null | undefined;
-
-export function ownPropValue(obj: object, key: string | symbol): PropValue {
-  return Object.getOwnPropertyDescriptor(obj, key)?.value;
-}
-
-export function createWithDescriptors<T>(descriptors: PropertyDescriptorMap): T {
-  const create: (proto: null, descriptors: PropertyDescriptorMap) => T = Object.create;
-  return create(null, descriptors);
-}
-
-export function applyWithArg<R>(fn: (arg: never) => PropValue, arg: PropValue): R {
-  const apply: (target: (arg: never) => PropValue, thisArg: undefined, args: readonly PropValue[]) => R = Reflect.apply;
-  return apply(fn, undefined, [arg]);
-}

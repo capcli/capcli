@@ -1,8 +1,8 @@
 import { findCliFlagSpec } from "./commands.core.js";
-import { createCapcliError } from "./diagnostics.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
 import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import { canonicalizeJcs } from "./jcs.core.js";
-import { isPlainObject, objectEntries, suggestionSuffix } from "./primitives.core.js";
+import { isJcsObject, objectEntries, suggestionSuffix } from "./primitives.core.js";
 import type { CapcliVerb } from "./protocol.types.js";
 import type { JcsValue } from "./wire.types.js";
 
@@ -74,7 +74,7 @@ export function validateSyncObjectCore(spec: SyncObjectSpec, rawSync: JcsValue |
   if (spec.mode === "mcp" && rawSync === undefined) return {};
   if (spec.mode === "mcp" && rawSync === null) throw contractError("_sync must not be null; omit it instead");
   const raw = rawSync ?? {};
-  if (!isPlainObject(raw)) throw contractError(`${label} must be an object`);
+  if (!isJcsObject(raw)) throw contractError(`${label} must be an object`);
   const sync: Record<string, JcsValue> = {};
   for (const [key, value] of objectEntries(raw)) {
     if (spec.mode === "transport" && value === undefined) continue;

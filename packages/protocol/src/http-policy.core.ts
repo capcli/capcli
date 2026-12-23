@@ -1,4 +1,5 @@
-import { concatBytes } from "./bytes.types.js";
+import { concatBytes } from "./bytes.core.js";
+import { createCapcliError } from "./diagnostics.core.js";
 import type { RawHttpParseResult, RawHttpRequest, RawHttpResponse } from "./http.types.js";
 import { hasCtrlChar, objectEntries } from "./primitives.core.js";
 import { isLoopbackHost, normalizeHostname } from "./url.core.js";
@@ -201,6 +202,12 @@ export function parseRawHttpRequest(bytes: Uint8Array, maxBodyBytes: number): Ra
   return contentLengthBody(bytes, head, maxBodyBytes);
 }
 
+export const formatJsonHttpError = (status: number, message: string, extraHeaders?: Readonly<Record<string, string>>): RawHttpResponse => ({
+  status,
+  headers: { "content-type": "application/json", ...(status === 401 ? { "www-authenticate": "Bearer" } : {}), ...extraHeaders },
+  body: JSON.stringify({ error: message }),
+});
+
 export function formatRawHttpResponse(res: RawHttpResponse, omitBody = false): Uint8Array {
   const body = typeof res.body === "string" ? utf8Bytes(res.body) : (res.body ?? new Uint8Array());
   const headers = objectEntries(res.headers ?? {}).filter(([name]) => {
@@ -217,3 +224,23 @@ export function formatRawHttpResponse(res: RawHttpResponse, omitBody = false): U
   ];
   return concatBytes([utf8Bytes(lines.join("\r\n")), omitBody ? new Uint8Array() : body]);
 }
+
+// --- HTTP bind policy (from url.core.ts) ---
+
+export interface HttpBindPolicyOptions {
+  readonly hostname: string;
+  readonly https?: boolean | undefined;
+  readonly tlsPresent: boolean;
+  readonly allowPlaintextNonLoopback?: boolean | undefined;
+  readonly httpsMessage: string;
+  readonly plaintextMessage: string;
+}
+
+export function assertHttpBindPolicy(opts: HttpBindPolicyOptions): void {
+  if (opts.https === true && !opts.tlsPresent)
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: opts.httpsMessage, culprit: "caller" });
+  if (!isLoopbackHost(opts.hostname) && !opts.tlsPresent && opts.allowPlaintextNonLoopback !== true)
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: opts.plaintextMessage, culprit: "caller" });
+}
+
+export const httpRequireBearer = (hostname: string, tlsPresent: boolean): boolean => tlsPresent || !isLoopbackHost(hostname);

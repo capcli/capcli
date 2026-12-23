@@ -1,0 +1,113 @@
+import {
+  DiagCode,
+  FROZEN_LIMITS,
+  type RawHttpErrorFormatter,
+  type RawHttpRequest,
+  type RawHttpResponse,
+  type RawHttpTlsOptions,
+  assertHttpBindPolicy,
+  createCapcliError,
+  formatRawHttpResponse,
+  hostHeaderOk,
+  httpRequireBearer,
+  parseRawHttpRequest,
+} from "@capcli/protocol";
+import { classifyBearerAuth } from "./crypto.adapter.js";
+import { startRawHttpServer } from "./http-server.adapter.js";
+import { materializeTlsOptions } from "./tls.adapter.js";
+
+export interface PolicyHttpTlsLabels {
+  readonly cert: string;
+  readonly key: string;
+  readonly ca: string;
+}
+
+export interface PolicyHttpServerOptions {
+  readonly hostname: string;
+  readonly port: number;
+  readonly https?: boolean | undefined;
+  readonly tls?: RawHttpTlsOptions | undefined;
+  readonly tlsLabels?: PolicyHttpTlsLabels | undefined;
+  readonly requestCertWhenCa?: boolean | undefined;
+  readonly permitToken?: string | undefined;
+  readonly requireBearer?: boolean | undefined;
+  readonly allowPlaintextNonLoopback?: boolean | undefined;
+  readonly httpsMessage?: string | undefined;
+  readonly plaintextMessage?: string | undefined;
+  readonly maxBodyBytes?: number | undefined;
+  readonly maxConnections?: number | undefined;
+}
+
+export interface PolicyHttpContext {
+  readonly req: RawHttpRequest;
+  readonly serverPort: number;
+  readonly bearerToken: string | null;
+}
+
+export type PolicyHttpHandler = (ctx: PolicyHttpContext) => Promise<RawHttpResponse>;
+
+export interface PolicyHttpServerHandle {
+  readonly hostname: string;
+  readonly port: number;
+  readonly requireBearer: boolean;
+  readonly stop: () => Promise<void>;
+}
+
+const DEFAULT_HTTPS_MESSAGE = "https bind requires TLS cert/key options";
+const DEFAULT_PLAINTEXT_MESSAGE = "refusing plaintext non-loopback bind; configure TLS or explicit allow-plaintext";
+
+export function startPolicyHttpServer(
+  opts: PolicyHttpServerOptions,
+  handler: PolicyHttpHandler,
+  formatErr: RawHttpErrorFormatter,
+): PolicyHttpServerHandle {
+  const tlsPresent = opts.tls !== undefined;
+  assertHttpBindPolicy({
+    hostname: opts.hostname,
+    https: opts.https === true,
+    tlsPresent,
+    allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+    httpsMessage: opts.httpsMessage ?? DEFAULT_HTTPS_MESSAGE,
+    plaintextMessage: `${opts.plaintextMessage ?? DEFAULT_PLAINTEXT_MESSAGE} (bind ${opts.hostname})`,
+  });
+  const requireBearer = opts.requireBearer ?? httpRequireBearer(opts.hostname, tlsPresent);
+  if (requireBearer && (opts.permitToken === undefined || opts.permitToken.length === 0)) {
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "non-loopback or TLS bind requires a permit token for bearer auth; pass --permit or set CAPCLI_PERMIT",
+      culprit: "caller",
+    });
+  }
+  const server = startRawHttpServer(
+    {
+      hostname: opts.hostname,
+      port: opts.port,
+      maxBodyBytes: opts.maxBodyBytes ?? FROZEN_LIMITS.MAX_RPC_BYTES,
+      maxConnections: opts.maxConnections ?? 32,
+      ...(tlsPresent
+        ? {
+            tls: materializeTlsOptions(opts.tls, {
+              ...(opts.tlsLabels !== undefined ? { labels: opts.tlsLabels } : {}),
+              ...(opts.requestCertWhenCa === true ? { requestCertWhenCa: true } : {}),
+            }),
+          }
+        : {}),
+    },
+    async (req, serverPort) => {
+      if (!hostHeaderOk(req.headers["host"], opts.hostname, serverPort)) return formatErr(403, "host header rejected");
+      const auth = classifyBearerAuth(req.headers, { requireBearer, expectedToken: opts.permitToken });
+      if (auth.kind === "malformed") return formatErr(401, "Authorization header must be Bearer <permit-token>");
+      if (auth.kind === "required") return formatErr(401, "Authorization Bearer permit token required");
+      if (auth.kind === "mismatch") return formatErr(401, "Authorization Bearer token does not match permit token");
+      return handler({ req, serverPort, bearerToken: auth.token ?? null });
+    },
+    formatErr,
+    { parse: parseRawHttpRequest, format: formatRawHttpResponse },
+  );
+  return {
+    hostname: server.hostname,
+    port: server.port,
+    requireBearer,
+    stop: () => server.stop(),
+  };
+}

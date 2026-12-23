@@ -1,9 +1,9 @@
-import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS } from "./commands.types.js";
-import { createCapcliError } from "./diagnostics.types.js";
-import { OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./enums.types.js";
+import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS } from "./commands-spec.core.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./enums.core.js";
 import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import { canonicalizeJcs } from "./jcs.core.js";
-import { isPlainObject, objectEntries, objectValues, pickOneOf, suggestionSuffix } from "./primitives.core.js";
+import { isJcsObject, objectEntries, objectValues, pickOneOf, suggestionSuffix } from "./primitives.core.js";
 import type { CapcliVerb, CliCommandSpec, CliFlagSpec } from "./protocol.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
@@ -133,7 +133,7 @@ export function validatedHeadersCore(
   argsWire: Record<string, JcsValue>,
 ): Record<string, JcsValue> {
   const rawHeaders: object = headers ?? {};
-  if (!isPlainObject(rawHeaders)) throw contractErrorCore("headers must be an object");
+  if (!isJcsObject(rawHeaders)) throw contractErrorCore("headers must be an object");
   const wire: Record<string, JcsValue> = {};
   for (const [key, raw] of objectEntries(rawHeaders)) {
     const entry = validatedHeaderValue(verb, key, raw, argsWire);

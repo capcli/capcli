@@ -1,23 +1,11 @@
-import { createCapcliError } from "./diagnostics.types.js";
-import { AUTH_TYPES, HTTP_METHODS, WEBHOOK_SCHEMES } from "./enums.types.js";
-import { parseSignalTarget } from "./grammar.core.js";
-import { isValidJcsValueCore } from "./jcs.core.js";
-import { FROZEN_LIMITS } from "./limits.types.js";
-import { CRLF_RE } from "./patterns.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { AUTH_TYPES, HTTP_METHODS, WEBHOOK_SCHEMES } from "./enums.core.js";
+import { FROZEN_LIMITS } from "./limits.core.js";
+import { CRLF_RE } from "./patterns.core.js";
 import { assertEntityId, assertSha256Hex, hasOwn, isArrayOf, isEndpointRef, isVaultRef, objectEntries } from "./primitives.core.js";
 import { hasCtrlChar } from "./primitives.core.js";
 import type { ResourceOpSpec, ResourceSpec, VaultRef, WebhookSpec } from "./resource.types.js";
-import type { JcsObject } from "./wire.types.js";
-
-export function stripUndefined<T extends object>(obj: T): JcsObject {
-  const out: Record<string, JcsObject[string]> = {};
-  for (const entry of objectEntries(obj)) {
-    const key = entry[0];
-    const value = entry[1];
-    if (value !== undefined && isValidJcsValueCore(value)) out[key] = value;
-  }
-  return out;
-}
+import { parseSignalTarget } from "./target.core.js";
 
 function failResource(msg: string): never {
   throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: msg, culprit: "caller" });

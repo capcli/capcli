@@ -1,4 +1,4 @@
-import { createCapcliError } from "./diagnostics.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
 import { isArrayOf } from "./primitives.core.js";
 import type { CapcliVerb, CliFlagSpec, CliFlagValueRule } from "./protocol.types.js";
 import type { JcsValue } from "./wire.types.js";

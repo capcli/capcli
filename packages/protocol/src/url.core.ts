@@ -1,4 +1,6 @@
-import { createCapcliError } from "./diagnostics.types.js";
+import { findCliFlagSpec } from "./commands.core.js";
+import { DiagCode, createCapcliError } from "./diagnostics.core.js";
+import { validateCliFlagValueCore as validateCliFlagValue } from "./flag-validate.core.js";
 import type { UrlConstructor } from "./url.types.js";
 
 declare const URL: UrlConstructor;
@@ -94,20 +96,14 @@ export function isLoopbackAddress(address: string): boolean {
   return groups.slice(0, -1).every((group) => group === "" || /^0+$/.test(group));
 }
 
-export interface HttpBindPolicyOptions {
-  readonly hostname: string;
-  readonly https?: boolean | undefined;
-  readonly tlsPresent: boolean;
-  readonly allowPlaintextNonLoopback?: boolean | undefined;
-  readonly httpsMessage: string;
-  readonly plaintextMessage: string;
-}
-
-export function assertHttpBindPolicy(opts: HttpBindPolicyOptions): void {
-  if (opts.https === true && !opts.tlsPresent)
-    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: opts.httpsMessage, culprit: "caller" });
-  if (!isLoopbackHost(opts.hostname) && !opts.tlsPresent && opts.allowPlaintextNonLoopback !== true)
-    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: opts.plaintextMessage, culprit: "caller" });
-}
-
-export const httpRequireBearer = (hostname: string, tlsPresent: boolean): boolean => tlsPresent || !isLoopbackHost(hostname);
+export const assertMirrorUri = (raw: string): string => {
+  const spec = findCliFlagSpec("init", "--mirror");
+  if (spec === undefined || raw.length === 0)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid --mirror ${JSON.stringify(raw)}; expected s3://<bucket>[/<prefix>] or none`,
+      culprit: "caller",
+    });
+  const validated = validateCliFlagValue(spec, raw);
+  return typeof validated === "string" ? validated : raw;
+};

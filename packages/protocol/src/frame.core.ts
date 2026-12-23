@@ -1,24 +1,12 @@
-import { createCapcliError } from "./diagnostics.types.js";
-import { getDotPath } from "./dot-path.core.js";
-import { TRANSPORT_HEADERS } from "./enums.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { TRANSPORT_HEADERS } from "./enums.core.js";
 import type { SyncFrameShape } from "./presentation.types.js";
-import { isPlainObject } from "./primitives.core.js";
+import { isJcsObject } from "./primitives.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
-export function pickJsonField(data: JcsObject, pickPath: string | undefined): JcsValue {
-  if (pickPath === undefined || pickPath.length === 0) return data;
-  const dot = getDotPath(data, pickPath);
-  if (!dot.found) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `pick path not found: ${pickPath}` });
-  return dot.value;
-}
-
 export function assertJcsObject(value: JcsValue | null): JcsObject {
-  if (!isPlainObject(value)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "expected JCS object payload" });
+  if (!isJcsObject(value)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "expected JCS object payload" });
   return value;
-}
-
-export function resolveStateDir(envStateDir: string | undefined, workspaceDir: string): string {
-  return envStateDir !== undefined && envStateDir.length > 0 ? envStateDir : `${workspaceDir}/.capcli`;
 }
 
 export interface OutFileRequestShape {

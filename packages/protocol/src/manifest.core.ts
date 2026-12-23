@@ -1,7 +1,7 @@
-import { createCapcliError } from "./diagnostics.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
 import { parseJcs } from "./jcs.core.js";
-import { CAPCLI_VERSION, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.types.js";
-import { assertEntityId, isArrayOf, isPlainObject, objectEntries } from "./primitives.core.js";
+import { CAPCLI_VERSION, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.core.js";
+import { assertEntityId, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
 import type { CapcliRootConfig, SystemBlobConfig, SystemLimits, SystemManifest } from "./system.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
@@ -78,7 +78,7 @@ const assertManifestKeys = (raw: JcsObject, allowed: readonly string[], label: s
 };
 
 function parseLimits(raw: JcsValue): SystemLimits {
-  if (!isPlainObject(raw))
+  if (!isJcsObject(raw))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest limits must be an object", culprit: "caller" });
   assertManifestKeys(raw, LIMIT_KEYS, "limits");
   return Object.freeze({
@@ -114,7 +114,7 @@ const parseAllowedMime = (raw: JcsObject): readonly string[] => {
 };
 
 function parseBlobs(raw: JcsValue): SystemBlobConfig {
-  if (!isPlainObject(raw))
+  if (!isJcsObject(raw))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest blobs must be an object", culprit: "caller" });
   assertManifestKeys(raw, BLOB_KEYS, "blobs");
   const maxUpload = parseMaxUploadBytes(raw);
@@ -148,7 +148,7 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
       culprit: "caller",
     });
   const doc = parseJcs(rawJson);
-  if (!isPlainObject(doc))
+  if (!isJcsObject(doc))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest must be a JSON object", culprit: "caller" });
   assertManifestKeys(doc, ["capcli_version", "limits", "blobs"], "top-level");
   const version = doc["capcli_version"];
@@ -197,7 +197,7 @@ const optRootString = (doc: JcsObject, key: string): string | undefined => {
 
 function parseRootProfiles(raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined {
   if (raw === undefined) return undefined;
-  if (!isPlainObject(raw))
+  if (!isJcsObject(raw))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: ".capcli-root profiles must be an object", culprit: "caller" });
   const entries: Record<string, string> = {};
   for (const [env, target] of objectEntries(raw)) {
@@ -215,7 +215,7 @@ function parseRootProfiles(raw: JcsValue | undefined): Readonly<Record<string, s
 export function parseRootConfig(rawJson: string | null): CapcliRootConfig | null {
   if (rawJson === null) return null;
   const doc = parseJcs(rawJson);
-  if (!isPlainObject(doc))
+  if (!isJcsObject(doc))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: ".capcli-root must be a JSON object", culprit: "caller" });
   const instanceId = doc["instance_id"];
   if (typeof instanceId !== "string")

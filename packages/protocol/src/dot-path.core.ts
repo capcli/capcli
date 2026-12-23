@@ -1,5 +1,6 @@
-import { isPlainObject } from "./primitives.core.js";
-import type { JcsValue, LookupResult } from "./wire.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { isJcsObject } from "./primitives.core.js";
+import type { JcsObject, JcsValue, LookupResult } from "./wire.types.js";
 
 const BLOCKED_SEGMENT_RE = /^(?:__proto__|constructor|prototype)$/;
 
@@ -23,7 +24,7 @@ const stepDotPath = (current: JcsValue, segment: string): LookupResult<JcsValue>
     const item: JcsValue | undefined = index < items.length ? items[index] : undefined;
     return item === undefined ? { found: false } : { found: true, value: item };
   }
-  if (!isPlainObject(current) || !Object.hasOwn(current, segment)) return { found: false };
+  if (!isJcsObject(current) || !Object.hasOwn(current, segment)) return { found: false };
   const next: JcsValue | undefined = current[segment];
   return next === undefined ? { found: false } : { found: true, value: next };
 };
@@ -39,3 +40,14 @@ export function getDotPath(root: JcsValue, pathExpr: string): LookupResult<JcsVa
   }
   return { found: true, value: current };
 }
+
+// --- payload pick (from payload.core.ts) ---
+
+export function pickJsonField(data: JcsObject, pickPath: string | undefined): JcsValue {
+  if (pickPath === undefined || pickPath.length === 0) return data;
+  const dot = getDotPath(data, pickPath);
+  if (!dot.found) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `pick path not found: ${pickPath}` });
+  return dot.value;
+}
+
+// --- payload pick (from payload.core.ts) ---

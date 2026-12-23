@@ -47,11 +47,3 @@ export function spawnSyncProcess(cmd: readonly string[], options?: SpawnSyncProc
 export function whichExecutable(name: string): string | null {
   return Bun.which(name);
 }
-
-export function zstdCompressBytes(bytes: Uint8Array): Uint8Array {
-  return new Uint8Array(Bun.zstdCompressSync(bytes));
-}
-
-export function stringWidth(text: string): number {
-  return Bun.stringWidth(text);
-}
