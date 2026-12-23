@@ -84,7 +84,7 @@ export function resolveFenceViewSha(
     for (const [k, v] of objectEntries(row)) if (wanted.has(k)) out[k] = v;
     return out;
   });
-  return computeViewResultHashCore(projected, envelope.pagination, def.volatileCols, sha256Hex);
+  return computeViewResultHashCore(projected, envelope.pagination, def.volatile_cols, sha256Hex);
 }
 
 export const resolveViewDefFromBundle =

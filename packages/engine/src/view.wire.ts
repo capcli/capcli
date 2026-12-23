@@ -29,11 +29,11 @@ const entryRootOnly = (entry: RegistryViewEntry): boolean => ownPropValue(entry,
 
 export function buildViewDefinition(viewId: string, sql: string, entry: RegistryViewEntry): ViewDefinition {
   const def = buildViewDefinitionCore(viewId, sql, entry);
-  Object.assign(def, { rootOnly: entryRootOnly(entry) || viewSqlIsRootOnly(sql) });
+  Object.assign(def, { root_only: entryRootOnly(entry) || viewSqlIsRootOnly(sql) });
   return def;
 }
 
-const defRootOnly = (def: ViewDefinition): boolean => ownPropValue(def, "rootOnly") === true || viewSqlIsRootOnly(def.sql);
+const defRootOnly = (def: ViewDefinition): boolean => ownPropValue(def, "root_only") === true || viewSqlIsRootOnly(def.sql);
 
 export function executeViewQuery(store: EngineStoreHandle, def: ViewDefinition, input: ViewQueryInput): ViewEnvelope {
   if (defRootOnly(def) && input.scopeKey !== "*") {
@@ -43,11 +43,11 @@ export function executeViewQuery(store: EngineStoreHandle, def: ViewDefinition, 
       culprit: "caller",
     });
   }
-  const bound = bindViewScopeParamsCore(input.params, input.scopeKey, def.optionalParams, def.params, def.id);
+  const bound = bindViewScopeParamsCore(input.params, input.scopeKey, def.optional_params, def.params, def.id);
   const limit = input.limit ?? FROZEN_LIMITS.MAX_VIEW_ROWS;
   const queried = executeReadonlyViewQuery({ store, sql: def.sql, params: bound, limit, afterKey: input.afterKey, cutKey: input.cutKey });
-  const paged = buildViewPaginationCore(convertViewRowTypesCore(queried.items, def.columns), limit, def.keyCol, def.priorityCol);
-  const resultSha = computeViewResultHashCore(paged.items, paged.pagination, def.volatileCols, sha256Hex);
+  const paged = buildViewPaginationCore(convertViewRowTypesCore(queried.items, def.columns), limit, def.key_col, def.priority_col);
+  const resultSha = computeViewResultHashCore(paged.items, paged.pagination, def.volatile_cols, sha256Hex);
   return assembleViewEnvelopeCore({
     def,
     items: paged.items,

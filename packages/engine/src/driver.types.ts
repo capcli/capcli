@@ -246,7 +246,7 @@ export interface EngineRegistryCell {
   readonly turnBudgetCeiling: number | null;
 }
 
-export type EngineRegistryView = Omit<ViewDefinition, "id" | "sql" | "rootOnly"> & {
+export type EngineRegistryView = Omit<ViewDefinition, "id" | "sql"> & {
   readonly secretCols: readonly string[];
 };
 

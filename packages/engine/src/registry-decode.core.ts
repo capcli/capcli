@@ -20,7 +20,7 @@ import {
   createCapcliError,
   fromEntries,
   isArrayOf,
-  isPlainObject,
+  isJcsObject,
   objectEntries,
   optEnum,
   optNum,
@@ -60,7 +60,7 @@ const isScalarValue = (v: JcsValue | undefined): v is string | number | boolean 
   v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
 
 const decodePrefetchParam = (slot: string, key: string, raw: JcsValue): PrefetchParamBinding => {
-  if (!isPlainObject(raw))
+  if (!isJcsObject(raw))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${slot}.params.${key} must be object` });
   const source = reqStr(raw, "source");
   if (source === "const") {
@@ -83,9 +83,9 @@ const decodePrefetchParam = (slot: string, key: string, raw: JcsValue): Prefetch
 const decodePrefetch = (raw: JcsObject): Readonly<Record<string, PrefetchBindingSpec>> =>
   fromEntries(
     objectEntries(raw).map(([k, v]) => {
-      if (!isPlainObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${k} must be object` });
+      if (!isJcsObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${k} must be object` });
       const paramsRaw = v["params"];
-      const params = isPlainObject(paramsRaw)
+      const params = isJcsObject(paramsRaw)
         ? fromEntries(objectEntries(paramsRaw).map(([pk, pv]) => [pk, decodePrefetchParam(k, pk, pv)]))
         : undefined;
       return [k, { view_id: reqStr(v, "view_id"), ...(params !== undefined ? { params } : {}) }];
@@ -104,10 +104,10 @@ const decodeIndexes = (rec: JcsObject): readonly (string | readonly string[])[] 
 };
 
 const decodeFixturePrefetch = (raw: JcsValue | undefined): RegistryFixtureEntry["prefetched"] => {
-  if (!isPlainObject(raw)) return undefined;
+  if (!isJcsObject(raw)) return undefined;
   return fromEntries(
     objectEntries(raw).map(([k, v]) => {
-      if (!isPlainObject(v) || !isArrayOf(v["items"]) || !v["items"].every(isPlainObject))
+      if (!isJcsObject(v) || !isArrayOf(v["items"]) || !v["items"].every(isJcsObject))
         throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetched.${k}.items must be object[]` });
       return [k, { items: v["items"] }];
     }),
@@ -145,7 +145,7 @@ const decodeMessage = (raw: JcsObject): CellMessageManifest => {
   return {
     schema: reqSchema(raw, "schema"),
     require_clean: reqBool(raw, "require_clean"),
-    ...(isPlainObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
+    ...(isJcsObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
     ...(requireRight !== undefined ? { require_right: requireRight } : {}),
     ...(transitions !== undefined ? { transitions } : {}),
   };
@@ -171,7 +171,7 @@ export const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
     ...(raw["retired"] === true ? { retired: true } : {}),
     ...(turnBudgetCeiling !== undefined ? { turn_budget_ceiling: turnBudgetCeiling } : {}),
     required_rights: reqStrArr(raw, "required_rights"),
-    ...(isPlainObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
+    ...(isJcsObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
     indexes: decodeIndexes(raw),
     refs:
       raw["refs"] === undefined

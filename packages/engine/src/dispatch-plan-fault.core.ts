@@ -1,31 +1,10 @@
-import {
-  type Culprit,
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
-  DIAGNOSTIC_CODE_SECRET_LEAK,
-  DiagCode,
-  type DiagnosticCode,
-  type HashFn,
-  canonicalizeJcs,
-  deriveTurnUuid,
-} from "@capcli/protocol";
+import { type Culprit, DiagCode, type DiagnosticCode, type HashFn, canonicalizeJcs, deriveTurnUuid } from "@capcli/protocol";
 import { safeTargetCellParts } from "@capcli/protocol";
 import type { TurnFaultPlan } from "./driver.types.js";
 import { type SecretLeakConfidence, secretLeakConfidenceOfReasonCore } from "./privacy-leak.core.js";
 import type { SignalRow } from "./store.types.js";
 
-const NON_RETRYABLE_CODES: readonly DiagnosticCode[] = Object.freeze([
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
-  DiagCode.E_PERMIT_REVOKED,
-  DiagCode.E_BUDGET_EXHAUSTED,
-  DiagCode.E_THRASH_COOLDOWN,
-  DiagCode.E_STALE_FENCE,
-  DiagCode.E_CAS_DRIFT,
-  DiagCode.E_CONTRACT_VIOLATION,
-  DiagCode.E_PERMISSION_DENIED,
-  DiagCode.E_TAINT_REJECTED,
-  DiagCode.E_SCOPE_DENIED,
-  DIAGNOSTIC_CODE_SECRET_LEAK,
-]);
+const NON_RETRYABLE_CODES: readonly DiagnosticCode[] = Object.freeze([]);
 
 const faultOutcomeOf = (
   errorCode: DiagnosticCode,
@@ -60,7 +39,7 @@ const faultDispositionOf = (input: {
   readonly refundIds: readonly string[];
 } => {
   const { signal, errorCode, culprit, maxAttempts, budgetDebited, leakConfidence } = input;
-  const isLeak = errorCode === DIAGNOSTIC_CODE_SECRET_LEAK;
+  const isLeak = errorCode === DiagCode.E_SECRET_LEAK;
   const isEngine = culprit === "engine";
   const terminal = isLeak || isEngine || NON_RETRYABLE_CODES.includes(errorCode) || signal.attempts >= maxAttempts;
   const continuation = signal.causation_id !== null && signal.root_id !== signal.permit_id;

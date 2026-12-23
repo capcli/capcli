@@ -44,6 +44,7 @@ export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cellSch
     id: "dry_run",
     target: input.target,
     target_cell: null,
+    partition_key: null,
     payload_ref: canonicalizeJcs(input.payload),
     permit_id: input.permitId,
     root_id: input.permitId,

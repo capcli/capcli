@@ -2,7 +2,6 @@ import {
   type AdmissionEmitInput,
   type AdmissionEmitResult,
   CapcliDomainError,
-  DIAGNOSTIC_CODE_SECRET_LEAK,
   DiagCode,
   type EngineStoreHandle,
   FROZEN_LIMITS,
@@ -145,7 +144,7 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
         sha256: sha256Hex,
       });
       const revokePermitId =
-        err.diagnostic.code === DIAGNOSTIC_CODE_SECRET_LEAK && secretLeakConfidenceOfReasonCore(err.diagnostic.remedy) === "high"
+        err.diagnostic.code === DiagCode.E_SECRET_LEAK && secretLeakConfidenceOfReasonCore(err.diagnostic.remedy) === "high"
           ? input.permitId
           : null;
       insertDeniedJournal(store, denied, revokePermitId, now);

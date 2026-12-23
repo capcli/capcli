@@ -86,7 +86,7 @@ export function ensureLegacyPlaintextMarkerAdapter(stateDir: string): void {
 const listVaultFiles = (dir: string, prefix: string, out: string[]): void => {
   const entries = ((): readonly { readonly name: string; isDirectory(): boolean; isFile(): boolean }[] | null => {
     try {
-      return readDirEntriesSync(dir, { withFileTypes: true }).map((entry) => ({
+      return readDirEntriesSync(dir).map((entry) => ({
         name: String(entry.name),
         isDirectory: () => entry.isDirectory(),
         isFile: () => entry.isFile(),

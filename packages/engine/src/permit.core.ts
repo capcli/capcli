@@ -1,7 +1,6 @@
 import {
   AWAITING_APPROVAL_STATUS,
   type AuthenticatedPermit,
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
   DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
@@ -79,8 +78,7 @@ export function validateWebhookScopeCore(resolvedScope: string): string {
 }
 
 export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
-  if (!ctx.bearerToken)
-    throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "missing permit token", culprit: "caller" });
+  if (!ctx.bearerToken) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing permit token", culprit: "caller" });
   const active = assertPermitRowActiveCore(row, "permit", nowMs);
   const parsedRights = parseRightsJsonCore(active.rights_json);
   return {
@@ -95,10 +93,10 @@ export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthCon
 }
 
 export function assertPermitRowActiveCore(row: PermitRow | null, label: string, nowMs: number): PermitRow {
-  if (row === null) throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: `missing ${label}`, culprit: "caller" });
+  if (row === null) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: `missing ${label}`, culprit: "caller" });
   if (row.revoked_at !== null) throw createCapcliError({ code: DiagCode.E_PERMIT_REVOKED, remedy: `${label} revoked`, culprit: "caller" });
   if (row.expires_at !== null && row.expires_at <= nowMs)
-    throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: `${label} expired`, culprit: "caller" });
+    throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: `${label} expired`, culprit: "caller" });
   if (row.paused_until !== null && row.paused_until > nowMs)
     throw createCapcliError({ code: DiagCode.E_THRASH_COOLDOWN, remedy: `${label} paused`, culprit: "caller" });
   if (row.turn_budget <= 0)

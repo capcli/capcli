@@ -409,9 +409,23 @@ describe("signal insert partition_key", () => {
       );
       db.close();
       inImmediateTxn(store, (txn) => {
-        insertSignalInTxn(txn, { ...base, id: "s_embedded", target: "order:9.go", payload_ref: "{}", idempotency_key: "k1" });
-        insertSignalInTxn(txn, { ...base, id: "s_payload", target: "order.go", payload_ref: '{"order_id":"42"}', idempotency_key: "k2" });
-        insertSignalInTxn(txn, { ...base, id: "s_solo", target: "solo.go", payload_ref: "{}", idempotency_key: "k3" });
+        insertSignalInTxn(txn, {
+          ...base,
+          id: "s_embedded",
+          target: "order:9.go",
+          payload_ref: "{}",
+          partition_key: null,
+          idempotency_key: "k1",
+        });
+        insertSignalInTxn(txn, {
+          ...base,
+          id: "s_payload",
+          target: "order.go",
+          payload_ref: '{"order_id":"42"}',
+          partition_key: null,
+          idempotency_key: "k2",
+        });
+        insertSignalInTxn(txn, { ...base, id: "s_solo", target: "solo.go", payload_ref: "{}", partition_key: null, idempotency_key: "k3" });
       });
       const read = new Database(store.dbPath, { readonly: true });
       const rows = read.query("SELECT id, target_cell, partition_key FROM signals ORDER BY id").all();

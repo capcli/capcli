@@ -1,7 +1,6 @@
 export { decodeBase64, decodeBase64Text, encodeBase64, hmacSha256Hex, sha256Bytes, sha256Hex } from "@capcli/runtime";
 export { deriveWebhookDedupKey } from "./webhook.wire.js";
 export { renderPrometheusMetrics } from "./sqlite-metrics.wire.js";
-export { encodeBase64Bytes } from "@capcli/protocol";
 export { extractWebhookFields, formatWebhookTarget } from "./webhook.core.js";
 export { fetchWithHardenedRedirects } from "./http-egress.wire.js";
 export {
@@ -10,11 +9,10 @@ export {
   readFileBytes,
   readOptionalTextFile as readOptionalFileText,
   unlinkFile,
-  walkSafeDir,
   writeConfinedFile,
   writeAtomicBytes as writeFileAtomic,
 } from "@capcli/runtime";
-export { newUuid, nowMs, sleepMs, stderrLog } from "@capcli/runtime";
+export { newTraceId, nowMs, sleepMs, stderrLog } from "@capcli/runtime";
 export { parseRegistryJson } from "./registry.core.js";
 export { readCappedStream } from "@capcli/runtime";
 export { withEngineDb } from "./sqlite-pool.adapter.js";

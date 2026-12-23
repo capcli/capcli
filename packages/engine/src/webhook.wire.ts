@@ -1,7 +1,6 @@
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
   DiagCode,
   type EngineStoreHandle,
   type ResourceSpec,
@@ -14,7 +13,7 @@ import {
 } from "@capcli/protocol";
 import { utf8Bytes } from "@capcli/protocol";
 import { decodeBase64, decodeHex, hmacSha256Bytes, hmacSha256Hex, sha256Hex, timingSafeEqBytes } from "@capcli/runtime";
-import { newUuid, nowMs } from "@capcli/runtime";
+import { newTraceId, nowMs } from "@capcli/runtime";
 import { readCappedStream } from "@capcli/runtime";
 import { verifyEd25519Adapter } from "@capcli/runtime";
 import { admitSignal } from "./admission.wire.js";
@@ -48,7 +47,7 @@ const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
 function mapWebhookErrorStatus(err: Error | null): 400 | 401 | 429 {
   if (!(err instanceof CapcliDomainError)) return 400;
   const code = err.diagnostic.code;
-  if (code === DIAGNOSTIC_CODE_PERMIT_INVALID || code === DiagCode.E_PERMIT_REVOKED) return 401;
+  if (code === DiagCode.E_PERMIT_INVALID || code === DiagCode.E_PERMIT_REVOKED) return 401;
   if (code === DiagCode.E_QUEUE_FULL || code === DiagCode.E_THRASH_COOLDOWN || code === DiagCode.E_BUDGET_EXHAUSTED) return 429;
   return 400;
 }
@@ -97,7 +96,7 @@ export async function handleWebhookIngress(args: {
       payload: extracted.payload,
       schema: targetSchema,
       permitId: permit.id,
-      signalId: newUuid(),
+      signalId: newTraceId(),
       dedupKey: deriveWebhookDedupKeyCore(resource.id, input.headers, input.rawBody, signedPayload, sha256Hex),
       dedupGlobal: true,
       taint: "untrusted",

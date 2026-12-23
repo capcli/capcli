@@ -71,6 +71,7 @@ export function decodeSignalRow(row: SignalSqlRow): SignalRow {
     id: row.id,
     target: row.target,
     target_cell: row.target_cell,
+    partition_key: (row as { partition_key?: string | null }).partition_key ?? null,
     payload_ref: row.payload_ref,
     permit_id: row.permit_id,
     root_id: row.root_id,

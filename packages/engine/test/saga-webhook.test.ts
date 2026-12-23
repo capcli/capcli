@@ -20,6 +20,7 @@ import {
 
 const signalRow = (overrides: Partial<SignalRow>): SignalRow => ({
   id: "sig_1",
+  partition_key: null,
   target: "escrow_order:ord_1.checkout_submitted",
   target_cell: null,
   payload_ref: "{}",

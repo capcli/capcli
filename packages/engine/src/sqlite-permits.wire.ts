@@ -1,11 +1,4 @@
-import {
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
-  DiagCode,
-  type EngineStoreHandle,
-  type PermitGrantResult,
-  type PermitSummary,
-  createCapcliError,
-} from "@capcli/protocol";
+import { DiagCode, type EngineStoreHandle, type PermitGrantResult, type PermitSummary, createCapcliError } from "@capcli/protocol";
 import type { DbSession } from "./driver.types.js";
 import { parseRightsJsonCore } from "./permit.core.js";
 import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
@@ -76,7 +69,7 @@ export function grantPermitFromGrantorRow(
     const grantor = db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ?", [grantorPermitId]);
     if (grantor === null)
       throw createCapcliError({
-        code: DIAGNOSTIC_CODE_PERMIT_INVALID,
+        code: DiagCode.E_PERMIT_INVALID,
         remedy: `grantor permit missing ${grantorPermitId}`,
         culprit: "caller",
       });

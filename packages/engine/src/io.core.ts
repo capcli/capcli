@@ -14,7 +14,7 @@ import {
   type SimMode,
   assertSafeEgressUrl,
   createCapcliError,
-  encodeBase64Bytes,
+  encodeBase64Pure,
   isBlockedIp,
   isJcsObject,
   isLoopbackHost,
@@ -128,7 +128,7 @@ export function buildIoRequestHeadersCore(
   }
   const authHdr: Readonly<Record<HttpAuthSpec["type"], Readonly<Record<string, string>>>> = {
     bearer: { authorization: `Bearer ${secret}` },
-    basic: { authorization: `Basic ${encodeBase64Bytes(utf8Bytes(secret))}` },
+    basic: { authorization: `Basic ${encodeBase64Pure(utf8Bytes(secret))}` },
     hmac: { "x-signature": hmacSha256Hex(secret, idempotencyKey) },
   };
   return {

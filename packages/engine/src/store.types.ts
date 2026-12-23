@@ -34,7 +34,6 @@ export interface SignalRow extends Omit<SignalRecord, "precondition"> {
   readonly leased_until: number | null;
   readonly status: SignalStatus;
   readonly audit_meta_json: string | null;
-  readonly partition_key?: string | null | undefined;
 }
 
 export interface SignalInsert extends Omit<SignalRow, "attempts" | "leased_until"> {

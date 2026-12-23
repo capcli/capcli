@@ -1,5 +1,4 @@
 import {
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
   DiagCode,
   type DiagnosticCode,
   type HashFn,
@@ -28,13 +27,13 @@ const collectCellFenceCols = (reg: EngineRegistry | null, parsed: ParsedSignalTa
   return [
     ...new Set(
       objectValues(reg?.views ?? {})
-        .filter((v) => v.keyCell === parsed.cellId)
-        .flatMap((v) => v.fenceCols),
+        .filter((v) => v.key_cell === parsed.cellId)
+        .flatMap((v) => v.fence_cols),
     ),
   ];
 };
 const assertAdmissionPermit = (raw: RawAdmissionRows): NonNullable<RawAdmissionRows["permit"]> => {
-  if (raw.permit === null) throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "missing permit", culprit: "caller" });
+  if (raw.permit === null) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing permit", culprit: "caller" });
   if (raw.permit.revoked_at !== null)
     throw createCapcliError({ code: DiagCode.E_PERMIT_REVOKED, remedy: "permit revoked", culprit: "caller" });
   if (raw.permit.turn_budget <= 0)
@@ -128,14 +127,14 @@ export function buildFenceViewDefCore(viewId: string, sql: string, registry: Eng
   return {
     id: viewId,
     sql,
-    keyCol: entry.keyCol,
-    keyCell: entry.keyCell,
-    priorityCol: entry.priorityCol,
-    optionalParams: entry.optionalParams,
+    key_col: entry.key_col,
+    key_cell: entry.key_cell,
+    priority_col: entry.priority_col,
+    optional_params: entry.optional_params,
     ...(entry.params !== undefined ? { params: entry.params } : {}),
     ...(entry.columns !== undefined ? { columns: entry.columns } : {}),
-    fenceCols: entry.fenceCols,
-    volatileCols: entry.volatileCols,
+    fence_cols: entry.fence_cols,
+    volatile_cols: entry.volatile_cols,
   };
 }
 

@@ -1,7 +1,6 @@
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
-  DIAGNOSTIC_CODE_SECRET_LEAK,
   DiagCode,
   type EndpointBinding,
   type EngineStoreHandle,
@@ -70,7 +69,7 @@ function checkUpstreamEchoLeak(input: {
   const match = findVaultLeakCore(response.body, secretValues) ?? findVaultLeakCore(JSON.stringify(response.headers), secretValues);
   if (match === null) return null;
   if (match.confidence === "high") revokePermitRow(store, permitId, nowMs);
-  return failOutbox(store, outboxId, DIAGNOSTIC_CODE_SECRET_LEAK, nowMs);
+  return failOutbox(store, outboxId, DiagCode.E_SECRET_LEAK, nowMs);
 }
 
 function checkRateQuota(input: {

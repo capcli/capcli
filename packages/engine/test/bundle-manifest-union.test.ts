@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DiagCode, canonicalizeJcs, isPlainObject, parseJcs } from "@capcli/protocol";
+import { DiagCode, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
 import {
   deriveEd25519PublicKeySync,
@@ -133,9 +133,9 @@ describe("single bundle manifest verifier union", () => {
   test("closed schema: extra fields at top, manifest, and file entry rejected", () => {
     const files = baseFiles();
     const sig = parseJcs(sign(files));
-    if (!isPlainObject(sig)) throw new Error("sig fixture");
+    if (!isJcsObject(sig)) throw new Error("sig fixture");
     const manifest = sig["manifest"];
-    if (!isPlainObject(manifest)) throw new Error("manifest fixture");
+    if (!isJcsObject(manifest)) throw new Error("manifest fixture");
     const entries = manifest["files"];
     if (!Array.isArray(entries)) throw new Error("files fixture");
     const variants = [
@@ -143,7 +143,7 @@ describe("single bundle manifest verifier union", () => {
       canonicalizeJcs({ ...sig, manifest: { ...manifest, evil: 1 } }),
       canonicalizeJcs({
         ...sig,
-        manifest: { ...manifest, files: entries.map((f, i) => (i === 0 && isPlainObject(f) ? { ...f, evil: 1 } : f)) },
+        manifest: { ...manifest, files: entries.map((f, i) => (i === 0 && isJcsObject(f) ? { ...f, evil: 1 } : f)) },
       }),
     ];
     for (const variant of variants) expect(errorCode(() => verify(files, variant))).toBe(DiagCode.E_CONTRACT_VIOLATION);

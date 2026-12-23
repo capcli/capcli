@@ -28,6 +28,7 @@ const makeChildSignal = (input: {
   return {
     id,
     target: e.target,
+    partition_key: null,
     target_cell: targetCell,
     payload_ref: canonicalizeJcs(e.payload),
     permit_id: signal.permit_id,

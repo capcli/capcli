@@ -189,6 +189,7 @@ describe("privacy leak forms", () => {
     const signal: SignalRow = {
       id: "sig_1",
       target: "cell.go",
+      partition_key: null,
       target_cell: "cell",
       payload_ref: "payload://p",
       permit_id: "perm_1",

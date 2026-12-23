@@ -1,12 +1,5 @@
-import {
-  type EngineStoreHandle,
-  type JcsObject,
-  type LiveCellSummary,
-  type SqlScalar,
-  encodeBase64Bytes,
-  fromEntries,
-  objectEntries,
-} from "@capcli/protocol";
+import { type EngineStoreHandle, type JcsObject, type LiveCellSummary, type SqlScalar, fromEntries, objectEntries } from "@capcli/protocol";
+import { encodeBase64Pure } from "@capcli/protocol";
 import { safeTargetCellParts } from "@capcli/protocol";
 import type { ReadonlyViewRows } from "./driver.types.js";
 import { rewriteSqlParams } from "./sql-scan.core.js";
@@ -91,7 +84,7 @@ const sanitizeRow = (row: Readonly<Record<string, SqlScalar>>): JcsObject => {
   const out: Record<string, string | number | boolean | null> = {};
   for (const [k, v] of objectEntries(row)) {
     if (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || v === null) out[k] = v;
-    else if (v instanceof Uint8Array) out[k] = encodeBase64Bytes(v);
+    else if (v instanceof Uint8Array) out[k] = encodeBase64Pure(v);
     else if (typeof v === "bigint")
       out[k] = v >= BigInt(Number.MIN_SAFE_INTEGER) && v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v.toString();
     else out[k] = null;

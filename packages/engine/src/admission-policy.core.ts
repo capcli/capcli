@@ -1,4 +1,4 @@
-import { CapcliDomainError, DIAGNOSTIC_CODE_PERMIT_INVALID, DiagCode, type DiagnosticCode, createCapcliError } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, type DiagnosticCode, createCapcliError } from "@capcli/protocol";
 import type { PreTurnDenial, PreTurnPolicyInput, PreTurnPolicyStage } from "./driver.types.js";
 import { fenceDenialsCore } from "./fence.core.js";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKey } from "./permit.core.js";
@@ -21,7 +21,7 @@ const scopeDenial = (input: PreTurnPolicyInput): PreTurnDenial | null => {
 const permitStateDenials = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
   input.permitRevoked || input.rootRevoked ? denial(DiagCode.E_PERMIT_REVOKED, "permit revoked") : null,
   !input.continuation && input.permitExpiresAt !== null && input.permitExpiresAt <= input.nowMs
-    ? denial(DIAGNOSTIC_CODE_PERMIT_INVALID, "permit expired")
+    ? denial(DiagCode.E_PERMIT_INVALID, "permit expired")
     : null,
   input.permitPausedUntil !== null && input.permitPausedUntil > input.nowMs ? denial(DiagCode.E_THRASH_COOLDOWN, "permit paused") : null,
   (!input.continuation && input.permitBudget <= 0) || input.rootBudget <= 0

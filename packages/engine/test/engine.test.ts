@@ -45,6 +45,7 @@ afterAll(() => {
 
 const syntheticSignal = (overrides: Partial<SignalRow> & { readonly id: string }): SignalRow => ({
   target: `${overrides.id}.go`,
+  partition_key: null,
   target_cell: null,
   payload_ref: "payload://p",
   permit_id: "perm_1",

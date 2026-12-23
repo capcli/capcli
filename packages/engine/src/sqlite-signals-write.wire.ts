@@ -148,6 +148,7 @@ export function enqueueReplyInTxn(input: EnqueueReplyInput): void {
   );
   insertSignalInTxn(db, {
     id: `${dedupPrefix}_${outboxId}`,
+    partition_key: null,
     target: replyTo,
     target_cell: null,
     payload_ref: canonicalizeJcs(reply),
@@ -211,6 +212,7 @@ export function insertAdmittedSignalInTxn(
     id: input.signalId,
     target: input.resolvedTarget,
     target_cell: null,
+    partition_key: null,
     payload_ref: input.auditPayloadJson,
     permit_id: input.permitId,
     root_id: input.rootId,

@@ -7,7 +7,7 @@ import {
   cmpLex,
   createCapcliError,
   isArrayOf,
-  isPlainObject,
+  isJcsObject,
   parseJcs,
   reqNonEmptyStr,
   reqNonNegInt,
@@ -46,7 +46,7 @@ const reqSigSize = (obj: JcsObject, path: string): number => {
 };
 
 const parseManifestFile = (raw: JcsValue | undefined): BundleManifestFile => {
-  if (!isPlainObject(raw)) return sigContractFailCore("manifest file entry must be object");
+  if (!isJcsObject(raw)) return sigContractFailCore("manifest file entry must be object");
   assertClosedSigKeysCore(raw, ["path", "sha256", "size"], "bundle.sig.json manifest file entry");
   const path = reqSigStrCore(raw, "path");
   const sha256 = reqSigStrCore(raw, "sha256");
@@ -94,7 +94,7 @@ export function parseBundleSigFileCore(text: string): BundleSigFile {
   } catch {
     return sigContractFailCore("bundle.sig.json is not valid JSON");
   }
-  if (!isPlainObject(raw)) return sigContractFailCore("bundle.sig.json must be object");
+  if (!isJcsObject(raw)) return sigContractFailCore("bundle.sig.json must be object");
   assertClosedSigKeysCore(raw, ["version", "manifest", "signature", "public_key"], "bundle.sig.json");
   if (raw["version"] !== 2) sigContractFailCore("bundle.sig.json version must be 2; unsigned or v1 bundles are rejected");
   const signature = reqSigStrCore(raw, "signature");
