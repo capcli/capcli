@@ -1,5 +1,9 @@
 import {
   AWAITING_APPROVAL_STATUS,
+  type CapsCellEntry,
+  type CapsResourceEntry,
+  type CapsResult,
+  type DriftEntry,
   FROZEN_LIMITS,
   type LiveCellSummary,
   type QueuedApplyRow,
@@ -9,7 +13,6 @@ import {
   cmpLex,
   objectEntries,
 } from "@capcli/protocol";
-import type { CapsCellEntry, CapsResourceEntry, CapsResult, DriftEntry } from "@capcli/protocol";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CellCoverageSummary, CoveragePermitInput } from "./projection.types.js";
 

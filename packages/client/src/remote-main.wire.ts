@@ -1,10 +1,10 @@
 import { DiagCode, EXIT_CODES, type ExitCode, createCapcliError } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
 import { readEnvMap } from "@capcli/runtime";
 import { buildRemoteCliHelpText } from "./bin-meta.core.js";
 import { serveDyffrCli } from "./cli-serve.wire.js";
 import { resolveInlineJsonArg } from "./inline-json.wire.js";
 import { emitControlResult, resolveShellHeaders, runMcpServer, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
-import type { ClientVerbResult } from "./presentation.types.js";
 import { createRemoteTransportApp, invokeRpcControlVerb } from "./rpc-client.wire.js";
 import { resolveRemoteEndpoint } from "./rpc-endpoint.wire.js";
 import { resolveEffectiveTty } from "./session-policy.core.js";
@@ -36,7 +36,7 @@ async function runRemoteDown(
   effectiveTty: boolean,
 ): Promise<ExitCode> {
   const remote = await invokeRpcControlVerb(endpoint, "down", { mirror: null }, permitToken);
-  const result: ClientVerbResult = {
+  const result: VerbResult = {
     verb: "down",
     stateModified: remote.state_modified,
     data: { stopped: true },

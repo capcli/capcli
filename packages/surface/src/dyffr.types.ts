@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { VerbResult } from "@capcli/client";
+import type { VerbResult } from "@capcli/protocol";
 import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type {

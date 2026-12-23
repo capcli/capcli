@@ -1,11 +1,11 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DiagCode, cmpLex, createCapcliError, objectEntries } from "@capcli/protocol";
-import { readDirEntriesSync } from "@capcli/runtime";
 import {
   fileExists,
   pkgRootFromEntry,
   privateAwareFileMode,
+  readDirEntriesSync,
   readFileBytes,
   wrapFsErr,
   writeAtomicBytes,
@@ -26,7 +26,7 @@ export function writeBundleFilesAdapter(outDir: string, bundleFiles: Readonly<Re
 const toFsPath = (raw: string): string => (raw.startsWith("file:") ? fileURLToPath(raw) : raw);
 
 export const copyTreeSafe = (srcDir: string, dstDir: string): void => {
-  for (const d of readDirEntriesSync(srcDir, { withFileTypes: true })) {
+  for (const d of readDirEntriesSync(srcDir)) {
     if (d.isSymbolicLink())
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink in embedded sdk: ${d.name}`, culprit: "engine" });
     const src = join(srcDir, d.name);

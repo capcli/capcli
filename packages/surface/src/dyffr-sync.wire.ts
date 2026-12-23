@@ -1,5 +1,5 @@
-import type { VerbResult } from "@capcli/client";
 import { readActiveRegistryJson, readRuntimeMeta } from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,

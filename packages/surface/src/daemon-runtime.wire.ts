@@ -15,13 +15,14 @@ import {
   syncInstanceConfigForStore,
   syncVaultBackendFromInstanceFile,
 } from "@capcli/engine";
-import { DiagCode, objectValues } from "@capcli/protocol";
 import {
+  DiagCode,
   type EngineStoreHandle,
   type MirrorLease,
   type ResourceSpec,
   type WebhookServerHandle,
   createCapcliError,
+  objectValues,
   parseRootConfig,
   parseSignalTarget,
 } from "@capcli/protocol";

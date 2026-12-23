@@ -1,6 +1,5 @@
-import type { CaughtFailure } from "@capcli/client";
-import { DiagCode } from "@capcli/protocol";
-import type { MirrorConfig, MirrorLease } from "@capcli/protocol";
+import type { CaughtFailure } from "@capcli/protocol";
+import { DiagCode, type MirrorConfig, type MirrorLease } from "@capcli/protocol";
 
 export interface MirrorController {
   readonly lease: () => MirrorLease | undefined;

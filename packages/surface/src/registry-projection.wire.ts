@@ -1,4 +1,3 @@
-import type { VerbResult } from "@capcli/client";
 import {
   authorizeRight,
   inspectPermit,
@@ -8,8 +7,8 @@ import {
   readRuntimeMeta,
 } from "@capcli/engine";
 import { listQueuedApplies, loadStagedBundle } from "@capcli/governance";
-import { type AuthenticatedPermit, DiagCode, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
-import type { CapsResult } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
+import { type AuthenticatedPermit, type CapsResult, DiagCode, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
 import { projectCaps, projectDrift } from "./caps-projection.core.js";
 import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";

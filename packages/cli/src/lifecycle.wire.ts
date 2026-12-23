@@ -20,6 +20,7 @@ import {
 import { DiagCode, pickJsonField } from "@capcli/protocol";
 import { type EngineStoreHandle, FROZEN_LIMITS, type OutputFormat, createCapcliError } from "@capcli/protocol";
 import { registerShutdownHook, writeConfinedClientFile } from "@capcli/runtime";
+import { fileExists } from "@capcli/runtime";
 import {
   type ParsedCommand,
   type SurfaceContext,
@@ -29,7 +30,6 @@ import {
   buildSyncDbConfig,
   buildTransportDeps,
   dispatchControlVerb,
-  fileExists,
   handleDaemonControlVerb,
   invokeCapcliTransportWithFiles,
   openSyncCacheDb,

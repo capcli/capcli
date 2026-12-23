@@ -14,25 +14,23 @@ import {
   initRuntimeMeta,
   openEngineStore,
 } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
-import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
-import { utf8Bytes, writeAtomicBytes } from "@capcli/runtime";
+import { DiagCode, STARTER_CONTRACTS_DTS, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import { writeAtomicBytes } from "@capcli/runtime";
+import { fileExists, newTraceId, writeTextFile } from "@capcli/runtime";
 import {
   type SurfaceContext,
   type VerbCommandOptions,
   type VerbResult,
-  fileExists,
   materializeEmbeddedSdk,
   materializeWorktreeSdk,
-  newTraceId,
   resolveWorkspaceMirror,
   syncSkillMd,
-  writeTextFile,
 } from "@capcli/surface";
 
 export function ensureBundleSigningKey(stateDir: string): string {
   const keyPath = `${stateDir}/private/keys/bundle-signing.key`;
-  if (!fileExists(keyPath)) writeAtomicBytes(keyPath, utf8Bytes(generateEd25519KeyPairSync().privateKeyPem), { mode: 0o600, dirMode: 0o700 });
+  if (!fileExists(keyPath))
+    writeAtomicBytes(keyPath, utf8Bytes(generateEd25519KeyPairSync().privateKeyPem), { mode: 0o600, dirMode: 0o700 });
   return keyPath;
 }
 

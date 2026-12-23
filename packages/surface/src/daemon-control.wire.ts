@@ -1,11 +1,12 @@
 import { authenticatePermit, authorizeRight, narrowScopeKey, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
-import { DiagCode, objectEntries } from "@capcli/protocol";
 import {
+  DiagCode,
   type EngineStoreHandle,
   type JcsObject,
   assertBundleSha64,
   createCapcliError,
+  objectEntries,
   stripBearerPrefix,
   suggestionSuffix,
 } from "@capcli/protocol";

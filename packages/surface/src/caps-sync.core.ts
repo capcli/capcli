@@ -1,5 +1,4 @@
-import type { JcsObject, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
-import type { CapsResult } from "@capcli/protocol";
+import type { CapsResult, JcsObject, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
 
 export const CAPS_VIEW_ENTRY: RegistryViewEntry = {
   key_col: "id",

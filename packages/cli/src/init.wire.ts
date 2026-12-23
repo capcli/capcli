@@ -21,15 +21,14 @@ import {
 } from "@capcli/protocol";
 import { isPathInsideDir } from "@capcli/runtime";
 import { readConfinedBytes } from "@capcli/runtime";
+import { fileExists, writeTextFile } from "@capcli/runtime";
 import {
   type SurfaceContext,
   type VerbCommandOptions,
   type VerbResult,
-  fileExists,
   materializeEmbeddedSdk,
   materializeWorktreeSdk,
   syncSkillMd,
-  writeTextFile,
 } from "@capcli/surface";
 import { assertSafeId } from "@dyffr/contracts";
 import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";

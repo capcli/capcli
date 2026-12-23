@@ -1,4 +1,3 @@
-import type { VerbResult } from "@capcli/client";
 import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
@@ -13,10 +12,9 @@ import {
   syncInstanceConfigForStore,
 } from "@capcli/engine";
 import { listQueuedApplies } from "@capcli/governance";
-import { DiagCode } from "@capcli/protocol";
-import { type EngineStoreHandle, assertCombosCore, createCapcliError } from "@capcli/protocol";
-import { registerShutdownHook } from "@capcli/runtime";
-import { nowMs } from "@capcli/runtime";
+import type { VerbResult } from "@capcli/protocol";
+import { DiagCode, type EngineStoreHandle, assertCombosCore, createCapcliError } from "@capcli/protocol";
+import { nowMs, registerShutdownHook } from "@capcli/runtime";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire.js";
 import { startDispatchIntervalAdapter } from "./runtime.adapter.js";

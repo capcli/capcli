@@ -1,5 +1,5 @@
-import { buildCliHelpText } from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
+import type { VerbResult } from "@capcli/protocol";
+import { buildCliHelpText } from "@capcli/protocol";
 import { type CapcliVerb, DiagCode, TOKEN_CAGE, createCapcliError, utf8Bytes } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
 

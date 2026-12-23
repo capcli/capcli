@@ -24,7 +24,11 @@ startBinAdapter(import.meta.main, process.argv.slice(2), {
 
 export function registerCliEntrypoint(
   argv: readonly string[],
-  runner: (argv: readonly string[], env: Readonly<Record<string, string | undefined>>, isTty: boolean) => Promise<import("@capcli/protocol").ExitCode>,
+  runner: (
+    argv: readonly string[],
+    env: Readonly<Record<string, string | undefined>>,
+    isTty: boolean,
+  ) => Promise<import("@capcli/protocol").ExitCode>,
   force = false,
 ): void {
   if ((force || import.meta.path.includes("$bunfs")) && process.env["BUN_BE_BUN"] !== "1") {

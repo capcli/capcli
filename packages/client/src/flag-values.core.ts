@@ -1,7 +1,7 @@
 import { type CapcliVerb, type ShellInvocation, parseShellInvocation } from "@capcli/protocol";
+import { parseBindAddr } from "@capcli/protocol";
 import { normalizeBindAddr, normalizeRpcAddr } from "./addr.core.js";
 import type { McpHttpAddr } from "./mcp.types.js";
-import { parseBindAddr } from "@capcli/protocol";
 import type { RpcTlsFlagOptions } from "./shell.types.js";
 
 const normalizers: Readonly<Record<string, (value: string) => string>> = {
@@ -16,10 +16,7 @@ export function normalizeFlagValue(verb: CapcliVerb, spec: { readonly cliFlag: s
   return normalize !== undefined ? normalize(value) : value;
 }
 
-export function extractCapcliShellArgs(
-  argv: readonly string[],
-  opts?: { readonly allowMissingRequired?: boolean },
-): ShellInvocation {
+export function extractCapcliShellArgs(argv: readonly string[], opts?: { readonly allowMissingRequired?: boolean }): ShellInvocation {
   return parseShellInvocation(argv, {
     ...(opts?.allowMissingRequired === true ? { allowMissingRequired: true } : {}),
     normalizeFlagValue,

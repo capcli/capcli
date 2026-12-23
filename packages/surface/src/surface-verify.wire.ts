@@ -1,5 +1,3 @@
-import { collectWorktreeArchive } from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
 import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
@@ -10,10 +8,11 @@ import {
   syncInstanceConfigForStore,
 } from "@capcli/engine";
 import { materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
-import { DiagCode, fromEntries, objectEntries, ownPropValue } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
 import {
   BUNDLE_FILE_RE,
   CapcliDomainError,
+  DiagCode,
   EXIT_CODES,
   type EngineStoreHandle,
   FROZEN_LIMITS,
@@ -27,16 +26,19 @@ import {
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
+  encodeBase64Pure,
+  fromEntries,
+  objectEntries,
+  ownPropValue,
 } from "@capcli/protocol";
-import {
-  encodeBase64, readOptionalTextFile } from "@capcli/runtime";
+import { readOptionalTextFile } from "@capcli/runtime";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
+import { collectWorktreeArchive } from "./archive.wire.js";
 import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFilesAdapter } from "./fs.adapter.js";
-import { SKILL_MD_FILE } from "./skill.core.js";
-import { checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
+import { SKILL_MD_FILE, checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 const MAX_CONCURRENT_VERIFY = 2;
@@ -163,7 +165,7 @@ export function exportVerifyClientFiles(
   }
   if (remoteMode) {
     const safeOut = assertSafeRelativePath(bundleOut);
-    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64(v)]));
+    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Pure(v)]));
   }
   writeBundleFilesAdapter(bundleOut, exportFiles);
   return undefined;

@@ -1,4 +1,4 @@
-import type { VerbResult } from "@capcli/client";
+import type { VerbResult } from "@capcli/protocol";
 import { type CapcliTransportVerb, type JcsObject, type RegistryViewEntry, hasRequestedOutFile } from "@capcli/protocol";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
 import type { CapcliTransportDeps, SyncSnapshotPayload } from "./dyffr.types.js";

@@ -1,6 +1,6 @@
 import { buildViewDefinition, executeViewQuery, hydrateBundleArtifacts, readRuntimeMeta, sqlParamNames } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
 import {
+  DiagCode,
   type EngineStoreHandle,
   type JcsObject,
   RESERVED_VIEW_PARAMS,

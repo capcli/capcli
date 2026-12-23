@@ -3,10 +3,11 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readFileBytes, readWorktreeBlobSafe } from "@capcli/client";
 import type { RegistryViewEntry } from "@capcli/protocol";
 import { DiagCode, assertBlobMimeMatches } from "@capcli/protocol";
+import { readFileBytes } from "@capcli/runtime";
 import { parseAfterCursorCore } from "../src/args.core.js";
+import { readWorktreeBlobBytes } from "../src/blob-source.adapter.js";
 import { getDefaultViewEntryCore } from "../src/default-views.core.js";
 import { receiptOutResultCore } from "../src/dyffr.wire.js";
 import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync-entity-policy.core.js";
@@ -55,12 +56,12 @@ describe("blob source regular-file enforcement", () => {
       writeFileSync(join(dir, "real.pdf"), "%PDF-1.4\n");
       symlinkSync(join(dir, "real.pdf"), join(dir, "link.pdf"));
       expect(spawnSync("mkfifo", [join(dir, "pipe.pdf")]).status).toBe(0);
-      expect(() => readWorktreeBlobSafe("pipe.pdf", dir)).toThrow(/not a regular file/);
+      expect(() => readWorktreeBlobBytes("pipe.pdf", dir)).toThrow(/not a regular file/);
       expect(() => readFileBytes(join(dir, "pipe.pdf"))).toThrow(/not a regular file/);
-      expect(() => readWorktreeBlobSafe("link.pdf", dir)).toThrow(/symlink forbidden/);
-      expect(() => readWorktreeBlobSafe("/etc/passwd", dir)).toThrow(/relative path/);
-      expect(() => readWorktreeBlobSafe("../outside.pdf", dir)).toThrow(/relative path/);
-      expect(readWorktreeBlobSafe("real.pdf", dir).byteLength).toBeGreaterThan(0);
+      expect(() => readWorktreeBlobBytes("link.pdf", dir)).toThrow(/symlink forbidden/);
+      expect(() => readWorktreeBlobBytes("/etc/passwd", dir)).toThrow(/relative path/);
+      expect(() => readWorktreeBlobBytes("../outside.pdf", dir)).toThrow(/relative path/);
+      expect(readWorktreeBlobBytes("real.pdf", dir).byteLength).toBeGreaterThan(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1,23 +1,48 @@
-import { assertMirrorUri, normalizeBindAddr } from "@capcli/client";
-import { normalizeRpcAddr } from "@capcli/client";
-import { assertRuntimeEnvConfig, assertWorkspaceSystemManifest, readActiveBundle } from "@capcli/engine";
-import { reclaimDeadEpochLeases, reclaimExpiredLeases, runDispatchTick, runIoOutboxTick, startWebhookServer } from "@capcli/engine";
-import { clearHeartbeat, touchHeartbeat } from "@capcli/engine";
+import {
+  assertRuntimeEnvConfig,
+  assertWorkspaceSystemManifest,
+  clearHeartbeat,
+  readActiveBundle,
+  reclaimDeadEpochLeases,
+  reclaimExpiredLeases,
+  runDispatchTick,
+  runIoOutboxTick,
+  startWebhookServer,
+  touchHeartbeat,
+} from "@capcli/engine";
 import { verifyHydratedBundleDir } from "@capcli/governance";
-import { DiagCode } from "@capcli/protocol";
-import type { EngineStoreHandle, JcsObject, SourceArchive, WebhookServerHandle } from "@capcli/protocol";
-import { assertHttpBindPolicy, createCapcliError, parseBindAddr, resolveCommandSpec } from "@capcli/protocol";
-import { readEnvVar } from "@capcli/runtime";
-import { nowMs } from "@capcli/runtime";
-import { sleepMs, writeStderrJsonLog } from "@capcli/runtime";
+import { assertMirrorUri } from "@capcli/protocol";
+import {
+  DiagCode,
+  type EngineStoreHandle,
+  type JcsObject,
+  type SourceArchive,
+  type WebhookServerHandle,
+  assertHttpBindPolicy,
+  createCapcliError,
+  parseBindAddr,
+  resolveCommandSpec,
+} from "@capcli/protocol";
+import { nowMs, readEnvVar, sleepMs, writeStderrJsonLog } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { removeDaemonDiscoveryAdapter, writeDaemonDiscoveryAdapter } from "./daemon-discovery.adapter.js";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
-import { bootDaemonStore, createDaemonHandle, createMirrorLock, loadDaemonRuntime, prepareDaemonBoot } from "./daemon-runtime.wire.js";
-import { syncMirrorOnCommit } from "./daemon-runtime.wire.js";
+import {
+  bootDaemonStore,
+  createDaemonHandle,
+  createMirrorLock,
+  loadDaemonRuntime,
+  prepareDaemonBoot,
+  syncMirrorOnCommit,
+} from "./daemon-runtime.wire.js";
 import { type MirrorController, createMirrorController } from "./mirror-controller.wire.js";
-import { assertDaemonHttpBindPolicy, createDaemonRpcLineHandler, resolveDaemonBindSocket } from "./rpc-server.wire.js";
-import { startDaemonRpcHttpListener, startDaemonRpcListener } from "./rpc-server.wire.js";
+import {
+  assertDaemonHttpBindPolicy,
+  createDaemonRpcLineHandler,
+  resolveDaemonBindSocket,
+  startDaemonRpcHttpListener,
+  startDaemonRpcListener,
+} from "./rpc-server.wire.js";
 import { resolveWorkspaceMirror } from "./runtime.wire.js";
 import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
@@ -96,8 +121,7 @@ async function runFirstDaemonTicks(input: {
 function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
   assertRuntimeEnvConfig();
   assertWorkspaceSystemManifest(opts.workspaceDir);
-  const webhook = normalizeBindAddr("--webhook-addr", opts.webhookAddr);
-  const webhookHost = parseBindAddr(webhook, { allowZeroPort: true }).hostname;
+  const webhookHost = parseBindAddr(opts.webhookAddr, { allowZeroPort: true }).hostname;
   assertHttpBindPolicy({
     hostname: webhookHost,
     tlsPresent: opts.tls !== undefined,
@@ -106,13 +130,8 @@ function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
     plaintextMessage: `refusing plaintext non-loopback webhook bind ${webhookHost}; configure TLS or explicit allow-plaintext; CAPCLI_METRICS_TOKEN authenticates /metrics only and does not authorize a non-loopback webhook bind`,
   });
   const rpcAddr = opts.rpcAddr;
-  if (rpcAddr?.startsWith("https://")) {
+  if (rpcAddr?.startsWith("https://") || rpcAddr?.startsWith("http://")) {
     assertDaemonHttpBindPolicy(rpcAddr, { tls: opts.tls, allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback });
-  } else if (rpcAddr !== undefined) {
-    const normalized = normalizeRpcAddr(rpcAddr, "up");
-    if (normalized.startsWith("http://")) {
-      assertDaemonHttpBindPolicy(normalized, { tls: opts.tls, allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback });
-    }
   }
   if (opts.mirrorUri !== undefined) assertMirrorUri(opts.mirrorUri);
   return resolveWorkspaceMirror(opts.workspaceDir, opts.mirrorUri);

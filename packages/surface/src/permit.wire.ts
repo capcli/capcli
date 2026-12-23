@@ -1,4 +1,3 @@
-import type { VerbResult } from "@capcli/client";
 import {
   authorizeRight,
   findApprovalGate,
@@ -10,6 +9,7 @@ import {
   revokePermit,
 } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   DiagCode,

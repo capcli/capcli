@@ -1,4 +1,3 @@
-import { timingSafeTokenEq } from "@capcli/runtime";
 import {
   CapcliDomainError,
   DiagCode,
@@ -6,6 +5,7 @@ import {
   type RawHttpRequest,
   type RawHttpResponse,
   assertHttpBindPolicy,
+  bindBearerToFrame,
   decodeUtf8,
   formatRawHttpResponse,
   hostHeaderOk,
@@ -13,9 +13,15 @@ import {
   parseBindAddr,
   parseRawHttpRequest,
   strictBearerToken,
-  bindBearerToFrame,
 } from "@capcli/protocol";
-import { type TimerHandle, afterMs, classifyBearerAuth, materializeTlsOptions, startRawHttpServer } from "@capcli/runtime";
+import {
+  type TimerHandle,
+  afterMs,
+  classifyBearerAuth,
+  materializeTlsOptions,
+  startRawHttpServer,
+  timingSafeTokenEq,
+} from "@capcli/runtime";
 import type { DaemonTlsOptions, LineErrorFormatter, RpcGate, RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
 
 const MAX_CONCURRENT_RPCS = 16;
@@ -173,10 +179,7 @@ export function startRpcHttpServerAdapter(
         const body = decodeUtf8(req.body);
         const bound = bindBearerToFrame(body, strictBearerToken(req.headers), timingSafeTokenEq);
         if (bound === null) {
-          return jsonResp(
-            formatLineError("Authorization Bearer token does not match frame permit token", DiagCode.E_PERMIT_INVALID),
-            401,
-          );
+          return jsonResp(formatLineError("Authorization Bearer token does not match frame permit token", DiagCode.E_PERMIT_INVALID), 401);
         }
         return jsonResp(await onLine(bound));
       } catch (err) {

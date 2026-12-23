@@ -1,13 +1,4 @@
-import {
-  TRANSPORT_CAPABILITIES,
-  assertTokenCage,
-  buildTransportCommands,
-  buildTransportOkResult,
-  classifyErrorInstance,
-  extractErrorInfo,
-  mapTransportFailure,
-} from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
+import type { VerbResult } from "@capcli/protocol";
 import {
   FROZEN_LIMITS,
   type JcsObject,
@@ -24,8 +15,12 @@ import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
 import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
+import { extractErrorInfo } from "./runtime.adapter.js";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions } from "./surface.types.js";
 import { buildSyncDbConfig } from "./sync-options.core.js";
+import { assertTokenCage } from "./token-cage.core.js";
+import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
+import { buildTransportOkResult, classifyErrorInstance, mapTransportFailure } from "./transport-error.core.js";
 
 export function buildTransportDeps(input: {
   readonly store: CapcliTransportDeps["store"];

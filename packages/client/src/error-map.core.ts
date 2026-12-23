@@ -9,20 +9,14 @@ import {
   type WaitOutcome,
   findDiagnosticCode,
   getDiagnosticExitCode,
+  mapViewSigCode,
   objectEntries,
 } from "@capcli/protocol";
 import type { CaughtFailure, VerbResult } from "@capcli/protocol";
 import type { DyffrErrorDetails, FramePayload, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
 
 type ClientCaughtFailure = CaughtFailure<DyffrErrorDetails>;
-type ClientVerbResult = VerbResult<FramePayload>;
-
-const VIEWSIG_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
-  CAS_CONFLICT: DiagCode.E_STALE_FENCE,
-  HIDDEN_TARGET: DiagCode.E_HIDDEN_TARGET,
-  FIELD_MASKED: DiagCode.E_FIELD_MASKED,
-  SCOPE_MISMATCH: DiagCode.E_SCOPE_DENIED,
-};
+type ClientVerbResult = VerbResult<FramePayload> | VerbResult;
 
 const DYFFR_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
   INVALID_FLAG: DiagCode.E_CONTRACT_VIOLATION,
@@ -31,8 +25,6 @@ const DYFFR_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
   CAPABILITY_DISABLED: DiagCode.E_CONTRACT_VIOLATION,
   IO_ERROR: DiagCode.E_IO_UPSTREAM,
 };
-
-export const mapViewSigCode = (code: string): DiagnosticCode => VIEWSIG_DIAG_MAP[code] ?? DiagCode.E_CONTRACT_VIOLATION;
 
 const RETRYABLE_DIAGNOSTICS: readonly DiagnosticCode[] = [
   DiagCode.E_STALE_FENCE,
@@ -193,7 +185,7 @@ export function buildTransportOkResult(result: ClientVerbResult, renderedText: s
   }
   const frame: FramePayload =
     result.syncFrame !== undefined
-      ? result.syncFrame
+      ? (result.syncFrame as FramePayload)
       : { kind: "snapshot", token: null, text: renderedText, json: JSON.stringify(result.data) };
   return {
     outcome: "OK",

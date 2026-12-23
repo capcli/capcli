@@ -7,6 +7,8 @@ import {
   type VerifyPresentation,
   objectEntries,
 } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
+import type { FramePayload } from "@dyffr/contracts";
 import {
   formatInspectCell,
   formatInspectCorr,
@@ -15,9 +17,12 @@ import {
   formatInspectTurn,
 } from "./format-inspect.core.js";
 import { formatEntriesTreeCore, formatLineCore, formatTreeLinesCore, truncateToWidthCore } from "./format-line.core.js";
-import type { ClientVerbResult } from "./presentation.types.js";
 
-export function formatControlResult(result: ClientVerbResult, isTty: boolean, measureWidth: (text: string) => number): string {
+export function formatControlResult(
+  result: VerbResult<FramePayload> | VerbResult,
+  isTty: boolean,
+  measureWidth: (text: string) => number,
+): string {
   const body = formatEntriesTreeCore(result.data, isTty, measureWidth);
   const footer = truncateToWidthCore(`> next: ${result.nextCommand}`, FROZEN_LIMITS.TTY_LINE_WIDTH, measureWidth);
   return `${body}\n${footer}`;
@@ -102,11 +107,10 @@ export function formatVerify(v: VerifyPresentation, w: (s: string) => number, ne
   return out.join("\n");
 }
 
-export const formatSurfaceResult = (result: ClientVerbResult, isTty: boolean, w: (s: string) => number): string => {
+export const formatSurfaceResult = (result: VerbResult<FramePayload> | VerbResult, isTty: boolean, w: (s: string) => number): string => {
   const presentation = result.presentation;
-  switch (presentation?.kind) {
-    case undefined:
-      return formatControlResult(result, isTty, w);
+  if (presentation === undefined) return formatControlResult(result, isTty, w);
+  switch (presentation.kind) {
     case "caps":
       return formatCapsResult(presentation.value, w, result.nextCommand);
     case "drift":

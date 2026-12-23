@@ -1,22 +1,26 @@
-import type { VerbResult } from "@capcli/client";
-import { createBackupSnapshot, getBlob, narrowScopeKey, reconcileAmbiguousIo, repairQuarantinedCell } from "@capcli/engine";
-import { restoreFromSnapshot } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
-import { encodeBase64 } from "@capcli/runtime";
+import {
+  createBackupSnapshot,
+  getBlob,
+  narrowScopeKey,
+  reconcileAmbiguousIo,
+  repairQuarantinedCell,
+  restoreFromSnapshot,
+} from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type DataSubcommand,
+  DiagCode,
   type EngineStoreHandle,
   FROZEN_LIMITS,
+  assertBlobMimeMatches,
   assertSafeRelativePath,
   assertSubcommandFlagRulesCore,
   createCapcliError,
+  encodeBase64Pure,
+  findDiagnosticCode,
+  parseJcs,
 } from "@capcli/protocol";
-import { findDiagnosticCode, parseJcs } from "@capcli/protocol";
-import { assertBlobMimeMatches } from "@capcli/protocol";
-import { fileExists } from "@capcli/runtime";
-import { readFileBytes, sha256Bytes } from "@capcli/runtime";
-import { writeBinaryFile } from "@capcli/runtime";
-import { unlinkFile } from "@capcli/runtime";
+import { fileExists, readFileBytes, sha256Bytes, unlinkFile, writeBinaryFile } from "@capcli/runtime";
 import { assertSafeId } from "@dyffr/contracts";
 import { readWorkspaceBlobPolicy, readWorkspaceBlobSource, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
@@ -39,7 +43,7 @@ const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly re
         ceiling: MAX_INLINE_RPC_BYTES,
       });
     }
-    return { relOut: `${safeOutDir}/${snap.snapshotId}.db`, b64: encodeBase64(bytes) };
+    return { relOut: `${safeOutDir}/${snap.snapshotId}.db`, b64: encodeBase64Pure(bytes) };
   } finally {
     unlinkFile(snap.filePath);
   }
@@ -159,7 +163,7 @@ function runDataBlobGetVerb(
     });
   }
   const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out ?? "") : (opts.out ?? "");
-  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64(blob.bytes) } : undefined;
+  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Pure(blob.bytes) } : undefined;
   if (!ctx.remoteMode) writeBinaryFile(outPath, blob.bytes);
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };
 }

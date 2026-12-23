@@ -1,25 +1,3 @@
-export {
-  assertTokenCage,
-  buildTransportCommands,
-  isAgentHarnessEnv,
-  resolveEffectiveTty,
-  resolveSessionId,
-  pickJsonField,
-  assertJcsObject,
-  hasRequestedOutFile,
-  resolveStateDir,
-  TRANSPORT_CAPABILITIES,
-  buildWireTransportEnvelope,
-  decodeTransportResult,
-  mapTransportFailure,
-  decodeBase64,
-  fileExists,
-  readFileBytes,
-  readOptionalTextFile,
-  writeTextFile,
-  assertBlobMimeMatches,
-  sha256Bytes,
-} from "@capcli/client";
 export { buildParsedCommandFromTransport } from "./dyffr-options.core.js";
 export {
   buildSyncDbConfig,
@@ -32,17 +10,15 @@ export {
   materializeEmbeddedSdk,
   materializeWorktreeSdk,
 } from "./materialize.wire.js";
-export { newTraceId, readEnvMap, readEnvVar, readHostUid, registerShutdownHook } from "@capcli/client";
 export { resolveWorkspaceMirror } from "./runtime.wire.js";
 export {
   collectWorktreeArchive,
   decodeTransportArchive,
-  encodeTransportArchive,
-  resolveBlobRefsAsync,
   resolveClientPayloadInput,
-  writeClientOutputFile,
-} from "@capcli/client";
-export { readWorkspaceBlobPolicy, uploadWorkspaceBlob, writeBundleExportFiles } from "./archive.wire.js";
+  readWorkspaceBlobPolicy,
+  uploadWorkspaceBlob,
+  writeBundleExportFiles,
+} from "./archive.wire.js";
 export {
   createMirrorLock,
   loadDaemonRuntime,
@@ -55,7 +31,6 @@ export type {
   WebhookEntry,
 } from "./daemon-boot.wire.js";
 export { buildTransportDeps, createCapcliTransportApp, invokeCapcliTransportWithFiles } from "./dyffr.wire.js";
-export { mapSurfaceFailure } from "@capcli/client";
 export { executeTransportCommand } from "./dyffr-dispatch.wire.js";
 export type {
   CapcliTransportDeps,
@@ -67,8 +42,11 @@ export {
   buildDivergenceConflict,
   buildTransportOkResult,
   classifyErrorInstance,
-  mapViewSigCode,
-} from "@capcli/client";
+  encodeTransportResult,
+  mapTransportFailure,
+  mapWaitFailure,
+  toRpcErrorLine,
+} from "./transport-error.core.js";
 export {
   assertInspectFlagApplicabilityCore,
   assertSyncFlagsAllowedCore,
@@ -79,12 +57,6 @@ export {
 
 export { toJcsObjectCore } from "./jcs-payload.core.js";
 
-export {
-  resolveCanonicalPath,
-  walkWorktreeEntries,
-  writeBinaryFile,
-} from "@capcli/client";
-
 export { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 
 export {
@@ -94,15 +66,6 @@ export {
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
 export type { RpcRemoteResult } from "./rpc-server.wire.js";
-
-export {
-  acceptedFlagsForVerb,
-  assertMirrorUri,
-  buildCliHelpText,
-  normalizeBindAddr,
-  normalizeRpcAddr,
-  suggestionSuffix,
-} from "@capcli/client";
 
 export type {
   CellCoverageSummary,
@@ -129,12 +92,12 @@ export type {
   SurfacePresentation,
   VerifyPresentation,
 } from "@capcli/protocol";
+export type { CaughtFailure, VerbResult } from "@capcli/protocol";
 export { runApplyVerb } from "./surface-apply.wire.js";
 export {
   runVerifyVerb,
   verifySurfaceConformance,
 } from "./surface-verify.wire.js";
-export type { CaughtFailure, VerbResult } from "@capcli/client";
 export type {
   DaemonHandle,
   DaemonStartOptions,
@@ -153,3 +116,6 @@ export { executeWorkspaceView } from "./view-exec.wire.js";
 export type { WorkspaceViewRequest } from "./view-exec.wire.js";
 export { runStatusVerb } from "./status-verb.wire.js";
 export type { SyncRebuildOutcome } from "./dyffr.types.js";
+export { isAgentHarnessEnv, resolveEffectiveTty, resolveSessionId } from "./session-policy.core.js";
+export { assertTokenCage } from "./token-cage.core.js";
+export { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";

@@ -1,4 +1,4 @@
-import type { VerbResult } from "@capcli/client";
+import type { VerbResult } from "@capcli/protocol";
 import type {
   AuthenticatedPermit,
   CapcliVerb,

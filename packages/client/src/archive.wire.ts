@@ -8,18 +8,17 @@ import {
   assertClosedKeys,
   assertSafeRelativePath,
   createCapcliError,
+  encodeBase64Pure,
   fromEntries,
   isArrayOf,
   isJcsObject,
+  mapBlobRefs,
   normalizeArchiveEntries,
   objectEntries,
   parseJcs,
 } from "@capcli/protocol";
-import { mapBlobRefs } from "@capcli/protocol";
-import { decodeBase64, encodeBase64, readConfinedBytes } from "@capcli/runtime";
-import { FROZEN_LIMITS, assertSafeRelativePath, decodeUtf8 } from "@capcli/protocol";
+import { decodeBase64, relativizeWorkspacePath, walkWorktreeEntries } from "@capcli/runtime";
 import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.adapter.js";
-import { walkWorktreeEntries } from "@capcli/runtime";
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
   return normalizeArchiveEntries(walkWorktreeEntries(worktreeDir), sliceCell);
@@ -40,7 +39,7 @@ export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blob
 export function encodeTransportArchive(archive: SourceArchive): JcsObject {
   return {
     sliceCell: archive.sliceCell ?? null,
-    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64(e.bytes) })),
+    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64Pure(e.bytes) })),
   };
 }
 

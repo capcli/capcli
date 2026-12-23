@@ -1,9 +1,6 @@
 import { dirname, join } from "node:path";
-import { DiagCode, decodeUtf8Lossy, objectEntries } from "@capcli/protocol";
-import { cmpLex, createCapcliError, isJcsObject, parseJcs } from "@capcli/protocol";
-import { readDirEntriesSync } from "@capcli/runtime";
-import { sha256Bytes } from "@capcli/runtime";
-import { fileExists, readFileBytes } from "@capcli/runtime";
+import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, isJcsObject, objectEntries, parseJcs } from "@capcli/protocol";
+import { fileExists, readDirEntriesSync, readFileBytes, sha256Bytes } from "@capcli/runtime";
 import { SURFACE_ASSETS_MANIFEST_SHA256 } from "./assets-anchor.types.js";
 
 const assetsRootDir = (): string | null => {
@@ -18,7 +15,7 @@ const drift = (msg: string): never => {
 };
 
 const collectAssetFiles = (dir: string, prefix: string, out: string[]): void => {
-  for (const entry of readDirEntriesSync(dir, { withFileTypes: true })) {
+  for (const entry of readDirEntriesSync(dir)) {
     const rel = `${prefix}/${entry.name}`;
     if (entry.isSymbolicLink()) drift(`surface asset symlink forbidden: ${rel}`);
     if (entry.isDirectory()) collectAssetFiles(join(dir, entry.name), rel, out);

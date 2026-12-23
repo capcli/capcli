@@ -12,8 +12,7 @@ import {
   extractErrCode,
   objectValues,
 } from "@capcli/protocol";
-import { type Dirent, lstatSync, readDirEntriesSync, statSync } from "@capcli/runtime";
-import { readConfinedBytes, wrapFsErr } from "@capcli/runtime";
+import { type Dirent, lstatSync, readConfinedBytes, readDirEntriesSync, statSync, wrapFsErr } from "@capcli/runtime";
 
 const wrapBundleFsErr = (err: Error | null, path: string): Error =>
   wrapFsErr(err, path, { missingCode: DiagCode.E_NEEDS_INPUT, missingMessage: `bundle file missing: ${path}` });
@@ -42,7 +41,7 @@ const readBundleMtime = (bundlesDir: string, dirName: string): { readonly sha: s
 export function readLatestBundleDirAdapter(bundlesDir: string): string | null {
   let items: Dirent[];
   try {
-    items = readDirEntriesSync(bundlesDir, { withFileTypes: true });
+    items = readDirEntriesSync(bundlesDir);
   } catch (err) {
     if (isMissing(err instanceof Error ? err : null)) return null;
     throw wrapBundleFsErr(err instanceof Error ? err : null, bundlesDir);
@@ -68,7 +67,7 @@ const collectSubdirBytes = (
   try {
     if (!lstatSync(abs).isDirectory())
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `bundle ${sub} not directory`, culprit: "caller" });
-    items = readDirEntriesSync(abs, { withFileTypes: true });
+    items = readDirEntriesSync(abs);
   } catch (err) {
     if (isMissing(err instanceof Error ? err : null)) return;
     throw wrapBundleFsErr(err instanceof Error ? err : null, abs);
@@ -123,7 +122,7 @@ export function readExportedBundleDirAdapter(
     if (!lstatSync(bundleDir).isDirectory())
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `bundle dir invalid: ${bundleDir}`, culprit: "caller" });
     const rootReal = resolve(bundleDir);
-    for (const d of readDirEntriesSync(rootReal, { withFileTypes: true })) {
+    for (const d of readDirEntriesSync(rootReal)) {
       if (!EXPORTED_BUNDLE_ENTRIES.has(d.name)) {
         throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unexpected bundle entry: ${d.name}`, culprit: "caller" });
       }

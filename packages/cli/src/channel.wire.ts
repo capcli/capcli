@@ -7,13 +7,11 @@ import {
   isAgentHarnessEnv,
   normalizeRpcAddr,
   probeUnixSocket,
-  registerCliEntrypoint,
   resolveEffectiveTty,
   resolveInlineJsonArg,
   resolvePath,
   resolveRpcEndpoint,
   resolveShellHeaders,
-  resolveWorkspaceDir,
   rpcTlsOptionsFromWire,
   runShellMain,
   serveDyffrCli,
@@ -22,8 +20,8 @@ import {
   writePrimaryFrame,
 } from "@capcli/client";
 import { assertRuntimeEnvConfig, detectStoreIsolation } from "@capcli/engine";
-import { DiagCode, type ExitCode, createCapcliError, resolveStateDir } from "@capcli/protocol";
-import { newTraceId, readEnvMap, readEnvVar, readHostUid, readOptionalTextFile } from "@capcli/runtime";
+import { DiagCode, type ExitCode, createCapcliError } from "@capcli/protocol";
+import { newTraceId, readEnvMap, readEnvVar, readOptionalTextFile } from "@capcli/runtime";
 import { resolveWorkspaceMirror } from "@capcli/surface";
 import { type SurfaceContext, type VerbResult, buildParsedCommandFromTransport } from "@capcli/surface";
 import { dispatchVerb, runUpCommand } from "./lifecycle.wire.js";
@@ -161,9 +159,3 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     },
   });
 }
-
-registerCliEntrypoint(readProcessArgv(), (argv, env, isTty) => {
-  const workspaceDir = resolveWorkspaceDir();
-  const stateDir = resolveStateDir(env["CAPCLI_STATE_DIR"], workspaceDir);
-  return runCliMain(argv, { workspaceDir, stateDir, storePath: `${stateDir}/private/capcli.db`, isTty, hostUid: readHostUid() });
-});

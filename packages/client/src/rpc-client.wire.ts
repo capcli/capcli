@@ -9,7 +9,7 @@ import {
   assertJcsObject,
   canonicalizeJcs,
   createCapcliError,
-  encodeBase64,
+  encodeBase64Pure,
   findDiagnosticCode,
   isJcsObject,
   objectEntries,
@@ -18,18 +18,11 @@ import {
   stripUndefined,
   utf8Bytes,
 } from "@capcli/protocol";
-import {
-  decodeBase64,
-  encodeBase64,
-  newTraceId,
-  readEnvMap,
-  relativizeWorkspacePath,
-  writeAtomicBytes,
-  writeConfinedClientFile,
-} from "@capcli/runtime";
+import { decodeBase64, newTraceId, readEnvMap, relativizeWorkspacePath, writeAtomicBytes, writeConfinedClientFile } from "@capcli/runtime";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { normalizeRpcAddr } from "./addr.core.js";
 import { collectWorktreeArchive, encodeTransportArchive, resolveBlobRefsAsync, resolveClientPayloadInput } from "./archive.wire.js";
+import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
 import { deliverRemoteResult, isDryRunInput, writeRequestedOutFile } from "./output-delivery.wire.js";
 import { handleRemoteBlobPut, mimeFromPath } from "./rpc-blob.wire.js";
 import { RPC_WAIT_TIMEOUT_MS, invokeRpcUnixSocket } from "./rpc-client.adapter.js";
@@ -106,7 +99,7 @@ async function uploadBlobB64(
     {
       ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}),
       ...(mime !== undefined ? { mime } : {}),
-      b64: encodeBase64(bytes),
+      b64: encodeBase64Pure(bytes),
     },
     token,
   );

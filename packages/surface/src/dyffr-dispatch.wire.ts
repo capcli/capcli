@@ -1,16 +1,22 @@
-import { buildDivergenceConflict, extractErrorInfo, resolveEffectiveTty, resolveSessionId } from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
 import { assertEnvMatch, authenticatePermit, narrowScopeKey } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
-import { type AuthenticatedPermit, CapcliDomainError, type CliCommandSpec, type SourceArchive, TRANSPORT_HEADERS } from "@capcli/protocol";
-import { readEnvMap } from "@capcli/runtime";
-import { writeStderrJsonLog } from "@capcli/runtime";
+import type { VerbResult } from "@capcli/protocol";
+import {
+  type AuthenticatedPermit,
+  CapcliDomainError,
+  type CliCommandSpec,
+  DiagCode,
+  type SourceArchive,
+  TRANSPORT_HEADERS,
+} from "@capcli/protocol";
+import { readEnvMap, writeStderrJsonLog } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { DENIAL_CODES, recordDenialForFailure } from "./denial.wire.js";
 import { checkEmitPreFlight, runPostEmitSyncFrame } from "./dyffr-emit-sync.wire.js";
 import { assertTransportArgShapeCore, buildParsedCommandFromTransport } from "./dyffr-options.core.js";
 import type { CapcliTransportDeps, CommandRunOutcome } from "./dyffr.types.js";
 import { buildPagedHelpResultCore } from "./help-page.core.js";
+import { extractErrorInfo } from "./runtime.adapter.js";
+import { resolveEffectiveTty, resolveSessionId } from "./session-policy.core.js";
 import {
   assertSyncFlagsAllowedCore,
   okTransportOutcomeCore,
@@ -18,6 +24,7 @@ import {
   resolveTransportCommandSpecCore,
 } from "./surface-policy.core.js";
 import type { ParsedCommand, SurfaceContext } from "./surface.types.js";
+import { buildDivergenceConflict } from "./transport-error.core.js";
 import { dispatchControlVerb, dispatchVerbRoute } from "./verbs.wire.js";
 
 function buildTransportContext(

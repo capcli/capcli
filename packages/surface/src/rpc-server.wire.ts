@@ -1,11 +1,11 @@
-import { decodeTransportArchive, encodeTransportResult, mapTransportFailure, toRpcErrorLine } from "@capcli/client";
-import type { CaughtFailure } from "@capcli/client";
-import { DiagCode } from "@capcli/protocol";
+import type { CaughtFailure } from "@capcli/protocol";
 import {
+  DiagCode,
   type JcsObject,
   type RpcRemoteResult,
   type SourceArchive,
   assertClosedKeys,
+  assertJcsObject,
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
@@ -13,14 +13,14 @@ import {
   getDiagnosticExitCode,
   parseJcs,
 } from "@capcli/protocol";
-import { assertJcsObject } from "@capcli/protocol";
 import { newTraceId } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { decodeTransportArchive } from "./archive.wire.js";
 import { assertRpcBindPolicyAdapter, createRpcGate, drainActive, startRpcHttpServerAdapter } from "./rpc-http.adapter.js";
 import { startRpcSocketServerAdapter } from "./rpc-socket.adapter.js";
-import type { RpcHttpOptions } from "./surface.types.js";
-import type { RpcServerHandle } from "./surface.types.js";
+import type { RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
 import { decodeTransportInput } from "./sync-options.core.js";
+import { encodeTransportResult, mapTransportFailure, toRpcErrorLine } from "./transport-error.core.js";
 
 export type { RpcRemoteResult } from "@capcli/protocol";
 

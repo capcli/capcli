@@ -10,18 +10,18 @@ import {
   rejectBannedFlags,
   scanOutputFormat,
 } from "@capcli/protocol";
+import { utf8Bytes } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
 import { newTraceId, registerShutdownHook, writeConfinedClientFile } from "@capcli/runtime";
 import { stringWidth } from "@capcli/runtime";
-import { type TransportApp, encodeUtf8 } from "@dyffr/contracts";
-import { parseMcpHttpAddr } from "./flag-values.core.js";
-import { extractCapcliShellArgs } from "./flags.core.js";
+import type { FramePayload, TransportApp } from "@dyffr/contracts";
+import { extractCapcliShellArgs, parseMcpHttpAddr } from "./flag-values.core.js";
 import { formatControlResult } from "./format.core.js";
 import { serveMcpAdapter, serveMcpHttpAdapter } from "./mcp-stdio.wire.js";
-import type { ClientVerbResult } from "./presentation.types.js";
 import { mapSurfaceFailure } from "./rpc-corr.wire.js";
 import { resolveSessionId } from "./session-policy.core.js";
 import type { ExtractedShellArgs } from "./shell.types.js";
-import { writePrimaryFrame } from "./stdio.adapter.js";
+import { writePrimaryFrame, writeStderrError } from "./stdio.adapter.js";
 
 import { assertTokenCage } from "./token-cage.core.js";
 
@@ -81,16 +81,16 @@ export interface ControlEmitSpec {
   readonly suppress: boolean;
 }
 
-export function emitControlResult(result: ClientVerbResult, spec: ControlEmitSpec): ExitCode {
+export function emitControlResult(result: VerbResult<FramePayload> | VerbResult, spec: ControlEmitSpec): ExitCode {
   const picked = spec.pick !== undefined ? { picked: pickJsonField(result.data, spec.pick) } : result.data;
   const jsonText = JSON.stringify(picked);
-  if (spec.out !== undefined) writeConfinedClientFile(spec.out, encodeUtf8(jsonText), spec.workspaceDir);
+  if (spec.out !== undefined) writeConfinedClientFile(spec.out, utf8Bytes(jsonText), spec.workspaceDir);
   if (!spec.quiet && !spec.suppress) {
     const isJson = spec.shell.format === "json";
     if (spec.out !== undefined) {
       writePrimaryFrame(isJson ? JSON.stringify({ out: spec.out }) : `out=${JSON.stringify(spec.out)}`);
     } else {
-      if (isJson) assertTokenCage("json", encodeUtf8(jsonText).byteLength);
+      if (isJson) assertTokenCage("json", utf8Bytes(jsonText).byteLength);
       writePrimaryFrame(
         isJson
           ? jsonText

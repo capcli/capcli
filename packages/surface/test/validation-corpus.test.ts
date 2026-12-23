@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { extractCapcliShellArgs } from "@capcli/client";
+import { parseShellInvocation as extractCapcliShellArgs } from "@capcli/protocol";
 import { CapcliDomainError, type CapcliVerb, DiagCode, type DiagnosticCode } from "@capcli/protocol";
 import type { JsonObject } from "@dyffr/contracts";
 import { assertTransportArgShapeCore, buildParsedCommandFromTransport } from "../src/dyffr-options.core.js";

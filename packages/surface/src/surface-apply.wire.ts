@@ -1,8 +1,14 @@
-import type { VerbResult } from "@capcli/client";
 import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { applyBundleCutover, loadStagedBundle, resolveQueuedApply } from "@capcli/governance";
-import { DiagCode } from "@capcli/protocol";
-import { type EngineStoreHandle, SHA256_HEX_RE, type StagedBundleArtifact, assertCombosCore, createCapcliError } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
+import {
+  DiagCode,
+  type EngineStoreHandle,
+  SHA256_HEX_RE,
+  type StagedBundleArtifact,
+  assertCombosCore,
+  createCapcliError,
+} from "@capcli/protocol";
 import { fileExists } from "@capcli/runtime";
 import { BUNDLE_ENTRY_RE } from "./archive.core.js";
 import { resolveRequestPermit } from "./auth.wire.js";

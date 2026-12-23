@@ -3,10 +3,10 @@ import { assertBlobMimeMatches } from "@capcli/protocol";
 import { receiptOutFrame } from "@capcli/protocol";
 import { createCapcliError } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
-import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
 import { relativizeWorkspacePath } from "@capcli/runtime";
 import { stringWidth } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
 import { formatControlResult } from "./format.core.js";
 import { isDryRunInput, requestedOutFile, writeRequestedOutFile } from "./output-delivery.wire.js";
 

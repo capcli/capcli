@@ -1,6 +1,5 @@
-import { mapViewSigCode } from "@capcli/client";
-import { DiagCode } from "@capcli/protocol";
-import type { DiagnosticCode, RegistryViewEntry, ViewFenceSpec } from "@capcli/protocol";
+import { mapViewSigCode } from "@capcli/protocol";
+import { DiagCode, type DiagnosticCode, type RegistryViewEntry, type ViewFenceSpec } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
 import {
   type CompiledEntityPolicy,

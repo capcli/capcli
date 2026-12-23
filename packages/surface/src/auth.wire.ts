@@ -1,6 +1,5 @@
 import { authenticatePermit, inspectPermit } from "@capcli/engine";
-import type { AuthenticatedPermit, EngineStoreHandle, PermitSummary } from "@capcli/protocol";
-import { DiagCode, createCapcliError } from "@capcli/protocol";
+import { type AuthenticatedPermit, DiagCode, type EngineStoreHandle, type PermitSummary, createCapcliError } from "@capcli/protocol";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {

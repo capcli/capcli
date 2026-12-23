@@ -1,7 +1,5 @@
-import { DiagCode, isArrayOf } from "@capcli/protocol";
-import { canonicalizeJcs, createCapcliError, isJcsObject, parseJcs, stripUndefined } from "@capcli/protocol";
-import { readEnvVar } from "@capcli/runtime";
-import { hmacSha256Hex, sha256Hex } from "@capcli/runtime";
+import { DiagCode, canonicalizeJcs, createCapcliError, isArrayOf, isJcsObject, parseJcs, stripUndefined } from "@capcli/protocol";
+import { hmacSha256Hex, readEnvVar, sha256Hex } from "@capcli/runtime";
 import type { CryptoProvider, ScopeMetadata } from "@dyffr/contracts";
 import type { CachedBaselineRecord, SurfaceSyncDbConfig, SyncDbHandle } from "./dyffr.types.js";
 import { buildHmacMessageCore, buildMasterHmacInputCore, buildSyncCacheDdlCore } from "./sync-cache-schema.core.js";

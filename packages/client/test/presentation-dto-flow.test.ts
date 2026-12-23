@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { CapsResult, InspectCellResult, InspectCorrResult, JcsObject } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
 import { formatSurfaceResult } from "../src/format.core.js";
-import type { ClientVerbResult as VerbResult } from "../src/presentation.types.js";
 import { decodeTransportResult, encodeTransportResult } from "../src/rpc-codec.core.js";
 
 const width = (text: string): number => text.length;

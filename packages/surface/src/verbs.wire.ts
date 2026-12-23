@@ -1,6 +1,6 @@
-import { suggestionSuffix } from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
 import { authorizeRight, narrowScopeKey, readActiveRegistryJson } from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
+import { suggestionSuffix } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,

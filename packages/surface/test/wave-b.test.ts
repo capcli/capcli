@@ -3,7 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { VerbResult } from "@capcli/client";
+import type { VerbResult } from "@capcli/protocol";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, isJcsObject, parseJcs, pickJsonField } from "@capcli/protocol";
 import type { RegistryJson } from "@capcli/protocol";
 import { pickSourceOf, withSyncCacheRebuildOutcome } from "../src/dyffr.wire.js";

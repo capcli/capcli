@@ -1,7 +1,7 @@
 import { authorizeRight, readCellSummaryByType, readCommittedTransitionCounts, readResourceAmbiguousCount } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
+  DiagCode,
   type EngineStoreHandle,
   type JcsObject,
   type RegistryJson,
