@@ -16,6 +16,8 @@ import {
   objectValues,
   ownPropValue,
 } from "@capcli/protocol";
+import { sortRecord } from "./contracts-dts.core.js";
+
 const NON_RUNTIME_FILE_RE = /(?:^|\/)SKILL\.md$/;
 const NON_RUNTIME_DIR_RE = /(?:^|\/)scenarios\//;
 const INSTANCE_CONFIG_RE = /(?:^|\/)(?:\.capcli-root|instance\.json)$/;
