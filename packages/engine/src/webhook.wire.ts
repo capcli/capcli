@@ -16,7 +16,7 @@ import { decodeBase64, decodeHex, hmacSha256Bytes, hmacSha256Hex, sha256Hex, tim
 import { newTraceId, nowMs } from "@capcli/runtime";
 import { readCappedStream } from "@capcli/runtime";
 import { verifyEd25519Adapter } from "@capcli/runtime";
-import { admitSignal } from "./admission.wire.js";
+import { admitSignal } from "./dispatch-admit.wire.js";
 import { type WebhookServerOptions, startBunWebhookServerAdapter } from "./http.adapter.js";
 import { readInstanceConfig } from "./instance-sync.wire.js";
 import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core.js";

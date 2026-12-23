@@ -228,3 +228,13 @@ export function preDebitPermitBudget(store: EngineStoreHandle, permitId: string,
     bumpWriteSeq(db);
   });
 }
+
+export function readAdmissionRowsStore(
+  store: EngineStoreHandle,
+  cell: string,
+  pk: string,
+  scope: string,
+  permit: string,
+): RawAdmissionRows {
+  return withEngineDb(store, "ro", (db) => readAdmissionRowsInTxn({ db, cell, pk, scope, permit }));
+}

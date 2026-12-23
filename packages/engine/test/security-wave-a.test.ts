@@ -15,8 +15,8 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import { admitSignal } from "../src/admission.wire.js";
-import { validateTurnOutputEffects } from "../src/dispatch-finalize.wire.js";
+import { admitSignal } from "../src/dispatch-admit.wire.js";
+import { validateTurnOutputEffects } from "../src/dispatch-commit.core.js";
 import type { ClaimedTurnContext } from "../src/driver.types.js";
 import { runIoOutboxTick } from "../src/io.wire.js";
 import { grantPermit } from "../src/permit.wire.js";

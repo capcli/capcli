@@ -78,16 +78,11 @@ export {
 export { restoreSnapshotFile, vacuumBackup } from "./sqlite-backup.wire.js";
 export { runLifecycleSweep } from "./journal-archive.wire.js";
 export { deleteArchivedJournalRows, readColdJournalRows } from "./sqlite-journal.wire.js";
-export { admitSignal } from "./admission.wire.js";
-export {
-  reclaimDeadEpochLeases,
-  reclaimExpiredLeases,
-  replayDlqSignal,
-  runDispatchTick,
-  waitCorrSettled,
-} from "./dispatch.wire.js";
+export { admitSignal } from "./dispatch-admit.wire.js";
+export { reclaimDeadEpochLeases, reclaimExpiredLeases, replayDlqSignal, waitCorrSettled } from "./dispatch-claim.wire.js";
+export { runDispatchTick } from "./dispatch.wire.js";
+export { simulateTurn } from "./dispatch-exec.wire.js";
 export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "./io.wire.js";
-export { simulateTurn } from "./dry-run.wire.js";
 export {
   assertAgentIntent,
   authenticatePermit,

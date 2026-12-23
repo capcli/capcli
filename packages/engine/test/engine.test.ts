@@ -13,10 +13,10 @@ import {
 import { sha256Hex } from "@capcli/runtime";
 import { writeAtomicBytes as writeFileAtomicAdapter } from "@capcli/runtime";
 import { createBackupSnapshot } from "../src/backup-snapshot.wire.js";
-import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
-import { planTurnCommitCore } from "../src/dispatch-plan.core.js";
-import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core.js";
-import { buildTurnInputCore } from "../src/dispatch-turn.core.js";
+import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
+import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
+import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
+import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
 import { readJournalByCorrScoped } from "../src/sqlite-journal.wire.js";
 import { readIoOutboxItem } from "../src/sqlite-outbox.wire.js";
 import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";

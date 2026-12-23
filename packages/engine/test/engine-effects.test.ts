@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SchemaNode } from "@capcli/protocol";
 import { deriveRequiredRightCore } from "@capcli/protocol";
-import { assertSignalEffectsAllowedCore } from "../src/dispatch-turn.core.js";
+import { assertSignalEffectsAllowedCore } from "../src/dispatch-exec.core.js";
 import { redactSecrets } from "../src/privacy-leak.core.js";
 
 describe("cell rights enforcement", () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultRef } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
+import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
 import { assertNoVaultLeak, findVaultLeakCore, redactVaultLiteralsCore } from "../src/privacy-leak.core.js";
 import type { SignalRow } from "../src/store.types.js";
 import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";

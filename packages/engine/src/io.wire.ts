@@ -13,7 +13,7 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import { nowMs as readNowMs } from "@capcli/runtime";
-import { computeWorkerBatchSizeCore } from "./dispatch-admission.core.js";
+import { computeWorkerBatchSizeCore } from "./dispatch-admit.core.js";
 import { readInstanceConfig } from "./instance-sync.wire.js";
 import { executeIoOutboxRecord } from "./io-exec.wire.js";
 import { normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core.js";
