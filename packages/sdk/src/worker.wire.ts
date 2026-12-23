@@ -1,3 +1,4 @@
+import { type BuiltCellModule } from "@capcli/protocol";
 import { cell as cellDsl, int as intDsl, s as sDsl } from "./dsl.wire.js";
 import { fail } from "./fail.core.js";
 import { readStdinText, readWorkerModeArgAdapter, writeStdoutLineAdapter } from "./stdio.adapter.js";
@@ -15,11 +16,21 @@ export const resource = (id: string): never => fail(`resource ${id} not availabl
 
 export const scenario = (id: string): never => fail(`scenario ${id} not available in worker bundle`);
 
-const [runSerializedTurn, runWorkerProcess, runWorkerEntrypoint] = createWorkerRunnerCore({
+const [runSerializedTurnCore, runWorkerProcessCore, runWorkerEntrypointCore] = createWorkerRunnerCore({
   trusted: true,
   readStdin: readStdinText,
   readMode: readWorkerModeArgAdapter,
   writeLine: writeStdoutLineAdapter,
 });
 
-export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess };
+export function runSerializedTurn(cellModule: BuiltCellModule, mode: "turn" | "upcast", rawInput: string): string {
+  return runSerializedTurnCore(cellModule, mode, rawInput);
+}
+
+export async function runWorkerProcess(cellModule: BuiltCellModule, mode: "turn" | "upcast", rawStdin: string): Promise<number> {
+  return runWorkerProcessCore(cellModule, mode, rawStdin);
+}
+
+export async function runWorkerEntrypoint(cellModule: BuiltCellModule): Promise<number> {
+  return runWorkerEntrypointCore(cellModule);
+}
