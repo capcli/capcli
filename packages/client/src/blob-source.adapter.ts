@@ -1,6 +1,5 @@
 import { join, relative } from "node:path";
-import { DiagCode, FROZEN_LIMITS, assertSafeRelativePath, createCapcliError, decodeUtf8 } from "@capcli/protocol";
-import { relativePathEscapes } from "@capcli/protocol";
+import { DiagCode, FROZEN_LIMITS, assertSafeRelativePath, createCapcliError, decodeUtf8, relativePathEscapes } from "@capcli/protocol";
 import { readConfinedBytes, realpathSyncPath, wrapFsErr } from "@capcli/runtime";
 
 export function readPayloadText(rawPath: string, worktreeDir: string): string {

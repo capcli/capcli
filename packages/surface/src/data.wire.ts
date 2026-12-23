@@ -22,8 +22,9 @@ import {
 } from "@capcli/protocol";
 import { fileExists, readFileBytes, sha256Bytes, unlinkFile, writeBinaryFile } from "@capcli/runtime";
 import { assertSafeId } from "@dyffr/contracts";
-import { readWorkspaceBlobPolicy, readWorkspaceBlobSource, uploadWorkspaceBlob } from "./archive.wire.js";
+import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
+import { readWorkspaceBlobSource } from "./blob-source.adapter.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 

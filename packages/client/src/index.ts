@@ -42,7 +42,6 @@ export { decodeTransportArchive } from "./archive.wire.js";
 export { encodeTransportArchive } from "./archive.wire.js";
 export { resolveBlobRefsAsync } from "./archive.wire.js";
 export { resolveClientPayloadInput } from "./archive.wire.js";
-export { readWorkspaceBlobSource } from "./archive.wire.js";
 
 export { writeBinaryFile as writeClientOutputFile } from "@capcli/runtime";
 export { fileExists } from "@capcli/runtime";

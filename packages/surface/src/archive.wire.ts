@@ -9,7 +9,6 @@ import {
   type SourceArchive,
   type SystemBlobConfig,
   assertClosedKeys,
-  assertSafeRelativePath,
   createCapcliError,
   isArrayOf,
   isJcsObject,
@@ -19,7 +18,7 @@ import {
 } from "@capcli/protocol";
 import { DiagCode } from "@capcli/protocol";
 import { assertBlobMimeMatches } from "@capcli/protocol";
-import { decodeBase64, relativizeWorkspacePath, walkWorktreeEntries } from "@capcli/runtime";
+import { decodeBase64, walkWorktreeEntries } from "@capcli/runtime";
 import { validateBundleExportFilesCore } from "./archive.core.js";
 import { readPayloadText } from "./blob-source.adapter.js";
 import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
@@ -54,20 +53,6 @@ export function uploadWorkspaceBlob(
 export function writeBundleExportFiles(outDir: string, bundleFiles: Readonly<Record<string, Uint8Array>>): void {
   validateBundleExportFilesCore(bundleFiles);
   writeBundleFilesAdapter(outDir, bundleFiles);
-}
-
-export function readWorkspaceBlobSource(workspaceDir: string, target: string): Uint8Array {
-  const relPath = relativizeWorkspacePath(workspaceDir, target, { realpathBase: true });
-  try {
-    assertSafeRelativePath(relPath);
-  } catch {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `blob source ${JSON.stringify(target)} must be a regular file inside the workspace; absolute paths outside the workspace and ../ paths are rejected`,
-      culprit: "caller",
-    });
-  }
-  return readWorktreeBlobBytes(relPath, workspaceDir);
 }
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {

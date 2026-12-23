@@ -1,6 +1,6 @@
 import { join, relative } from "node:path";
 import { DiagCode, FROZEN_LIMITS, assertSafeRelativePath, createCapcliError, decodeUtf8, relativePathEscapes } from "@capcli/protocol";
-import { readConfinedBytes, realpathSyncPath, wrapFsErr } from "@capcli/runtime";
+import { readConfinedBytes, realpathSyncPath, relativizeWorkspacePath, wrapFsErr } from "@capcli/runtime";
 
 export function readPayloadText(rawPath: string, worktreeDir: string): string {
   try {
@@ -31,4 +31,18 @@ export function readWorktreeBlobBytes(rawPath: string, worktreeDir: string): Uin
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, rawPath);
   }
+}
+
+export function readWorkspaceBlobSource(workspaceDir: string, target: string): Uint8Array {
+  const relPath = relativizeWorkspacePath(workspaceDir, target, { realpathBase: true });
+  try {
+    assertSafeRelativePath(relPath);
+  } catch {
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `blob source ${JSON.stringify(target)} must be a regular file inside the workspace; absolute paths outside the workspace and ../ paths are rejected`,
+      culprit: "caller",
+    });
+  }
+  return readWorktreeBlobBytes(relPath, workspaceDir);
 }

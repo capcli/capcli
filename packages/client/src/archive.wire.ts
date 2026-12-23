@@ -6,7 +6,6 @@ import {
   type JcsValue,
   type SourceArchive,
   assertClosedKeys,
-  assertSafeRelativePath,
   createCapcliError,
   encodeBase64Pure,
   fromEntries,
@@ -17,7 +16,7 @@ import {
   objectEntries,
   parseJcs,
 } from "@capcli/protocol";
-import { decodeBase64, relativizeWorkspacePath, walkWorktreeEntries } from "@capcli/runtime";
+import { decodeBase64, walkWorktreeEntries } from "@capcli/runtime";
 import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.adapter.js";
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
@@ -99,18 +98,4 @@ export function resolveClientPayloadInput(rawArg: string, worktreeDir: string, u
   const text = rawArg.startsWith("@") ? readPayloadText(rawArg.slice(1), worktreeDir) : rawArg;
   const parsed = parseJcs(text);
   return uploadBlob !== undefined ? mapBlobRefs(parsed, (p) => `blob://${uploadBlob(readWorktreeBlobBytes(p, worktreeDir))}`) : parsed;
-}
-
-export function readWorkspaceBlobSource(workspaceDir: string, target: string): Uint8Array {
-  const relPath = relativizeWorkspacePath(workspaceDir, target);
-  try {
-    assertSafeRelativePath(relPath);
-  } catch {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `blob source ${JSON.stringify(target)} must be a regular file inside the workspace; absolute paths outside the workspace and ../ paths are rejected`,
-      culprit: "caller",
-    });
-  }
-  return readWorktreeBlobBytes(relPath, workspaceDir);
 }
