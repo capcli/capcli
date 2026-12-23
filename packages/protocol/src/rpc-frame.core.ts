@@ -2,7 +2,7 @@ import { parseJcs } from "./jcs.core.js";
 import { isJcsObject } from "./primitives.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
-export type TokenEq = (a: string, b: string) => boolean;
+type TokenEq = (a: string, b: string) => boolean;
 
 type FrameRecord = Record<string, JcsValue>;
 

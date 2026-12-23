@@ -75,7 +75,7 @@ export {
   toRpcErrorObjectCore,
   wireEnvelopeFail,
 } from "./rpc-codec.core.js";
-export type { WireEnvelopeInput, WireResultFields } from "./rpc-codec.core.js";
+export type { WireEnvelopeFail, WireEnvelopeInput, WireResultFields } from "./rpc-codec.core.js";
 export { createNoActiveBundleError, findDiagnosticCode, mapViewSigCode } from "./errors.core.js";
 export { getDiagnosticExitCode, isDiagnosticCode } from "./errors.core.js";
 export type { ClosedKeysStyle, DecodeFail } from "./decode.core.js";
