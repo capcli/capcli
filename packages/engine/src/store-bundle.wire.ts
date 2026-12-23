@@ -68,7 +68,7 @@ const readAllowUnsigned = (): boolean => {
   return allowRaw === "1";
 };
 
-function verifyHydratedBundleArtifacts(
+export function verifyHydratedBundle(
   store: EngineStoreHandle,
   bundle: BundleRow,
   files: ReadonlyMap<string, Uint8Array>,
@@ -115,7 +115,7 @@ export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: stri
     storedEnv = undefined;
   }
   const fileEnv = readInstanceFileConfig(deriveStateDirFromDbPathCore(store.dbPath))?.env;
-  verifyHydratedBundleArtifacts(
+  verifyHydratedBundle(
     store,
     bundle,
     new Map(unpacked.files.map((f) => [f.filePath.slice(unpacked.root.length + 1), f.bytes])),
