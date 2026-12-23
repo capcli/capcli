@@ -9,9 +9,9 @@ import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import { fromEntries, isArrayOf } from "./primitives.core.js";
 import { suggestionSuffix } from "./primitives.core.js";
 import type { CapcliVerb, CliFlagSpec } from "./protocol.types.js";
-import { validateVerbArgs } from "./verb-args.core.js";
-import type { JcsObject, JcsValue } from "./wire.types.js";
 import type { OutputFormat } from "./system.types.js";
+import { validateVerbArgs } from "./verb-args.core.js";
+import type { JcsValue } from "./wire.types.js";
 
 export type BinMetaAction =
   | { readonly kind: "help"; readonly verb: CapcliVerb | undefined; readonly format: string | undefined }
