@@ -4,6 +4,7 @@ import {
   FROZEN_LIMITS,
   type RawHttpRequest,
   type RawHttpResponse,
+  assertHttpBindPolicy,
   bindBearerToFrame,
   decodeUtf8,
   httpRequireBearer,
@@ -70,6 +71,14 @@ function validateHttpRpcReq(req: RawHttpRequest, policy: RpcReqPolicy, formatLin
 export function assertRpcBindPolicyAdapter(addr: string, opts?: RpcHttpOptions): { readonly hostname: string; readonly https: boolean } {
   const https = addr.startsWith("https://");
   const { hostname } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
+  assertHttpBindPolicy({
+    hostname,
+    https,
+    tlsPresent: opts?.tls !== undefined,
+    allowPlaintextNonLoopback: opts?.allowPlaintextNonLoopback,
+    httpsMessage: "https rpc bind requires TLS cert/key options",
+    plaintextMessage: `refusing plaintext non-loopback rpc bind ${hostname}; configure TLS or explicit allow-plaintext`,
+  });
   return { hostname, https };
 }
 
