@@ -82,10 +82,10 @@ export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTu
 type KeyRow = Pick<SignalSqlRow, "id" | "scope_key" | "target" | "target_cell" | "payload_ref" | "partition_key">;
 type PlannedClaim = { readonly sig: SignalRow; readonly key: string; readonly part: TargetCellPart | null };
 type PoisonSignal = { readonly id: string; readonly auditMetaJson: string };
-const parseRegistryCached = (bundleSha: string | null, registryJson: string): EngineRegistry =>
+const parseRegistryCached = (store: EngineStoreHandle, bundleSha: string | null, registryJson: string): EngineRegistry =>
   bundleSha === null
     ? parseEngineRegistryCore(registryJson)
-    : cachedEngineRegistryAdapter(bundleSha, () => parseEngineRegistryCore(registryJson));
+    : cachedEngineRegistryAdapter(store, bundleSha, () => parseEngineRegistryCore(registryJson));
 const busyKeyOf = (row: KeyRow, reg: EngineRegistry | null): string => {
   const part = partOf(row.target, row.target_cell, reg, row.payload_ref, row.partition_key);
   return part !== null ? `${row.scope_key}\0${part.cellId}\0${part.pk}` : `${row.scope_key}\0${row.target_cell ?? ""}\0${row.target}`;
@@ -143,7 +143,7 @@ function claimPhase1(store: EngineStoreHandle, limit: number, nowMs: number): Cl
     const regRow = db.get<{ active_bundle_sha: string | null; registry_json: string | null }>(
       "SELECT m.active_bundle_sha, b.registry_json FROM runtime_meta m LEFT JOIN applied_bundles b ON b.bundle_sha256 = m.active_bundle_sha WHERE m.id = 1",
     );
-    const registry = regRow?.registry_json ? parseRegistryCached(regRow.active_bundle_sha, regRow.registry_json) : null;
+    const registry = regRow?.registry_json ? parseRegistryCached(store, regRow.active_bundle_sha, regRow.registry_json) : null;
     const busyById = keyMapOf(db, `${KEY_ROW_SQL} WHERE status = 'leased'`, registry);
     const ambiguousById = keyMapOf(db, AMBIG_SQL, registry);
     const rows = db.all<SignalSqlRow>(

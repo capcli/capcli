@@ -14,6 +14,7 @@ import { chmodPrivateFileAdapter, dbFileExistsAdapter, pruneMigrationBackupsAdap
 import {
   assertDbIntegrityAdapter,
   attachEngineDbAdapter,
+  cachedEngineRegistryAdapter,
   lazyEngineDbHandleAdapter,
   materializeLazyDbAdapter,
   vacuumIntoFileAdapter,
@@ -66,7 +67,10 @@ const withPartitionBackfill = (handle: EngineStoreHandle, step: MigrationStepCor
   try {
     const meta = readRuntimeMeta(handle);
     const bundle = meta.active_bundle_sha !== null ? readAppliedBundle(handle, meta.active_bundle_sha) : null;
-    registry = bundle !== null ? parseEngineRegistryCore(bundle.registry_json) : null;
+    registry =
+      bundle !== null
+        ? cachedEngineRegistryAdapter(handle, bundle.bundle_sha256, () => parseEngineRegistryCore(bundle.registry_json))
+        : null;
   } catch {
     registry = null;
   }

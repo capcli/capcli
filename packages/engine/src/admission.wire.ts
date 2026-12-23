@@ -17,13 +17,14 @@ import { buildAdmissionContextCore, buildDeniedJournalCore } from "./dispatch-ad
 import type { DbSession } from "./driver.types.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
 import { redactSecrets, redactVaultLiteralsCore, secretLeakConfidenceOfReasonCore } from "./privacy-leak.core.js";
-import { parseEngineRegistryCore } from "./registry.core.js";
-import { inImmediateTxn } from "./sqlite-pool.adapter.js";
+import { cachedEngineRegistryJsonAdapter, inImmediateTxn } from "./sqlite-pool.adapter.js";
+
 import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire.js";
 import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals-write.wire.js";
 import { assertDiskMarginCore } from "./store.core.js";
 
 interface AdmitInTxnInput {
+  readonly store: EngineStoreHandle;
   readonly db: DbSession;
   readonly env: RuntimeEnv;
   readonly input: AdmissionEmitInput;
@@ -37,7 +38,7 @@ interface AdmitInTxnInput {
 }
 
 function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
-  const { db, env, input, rawPayloadJson, cellType, partitionKey, preVaultSet, preVaultLiterals, leakScanText, now } = admit;
+  const { store, db, env, input, rawPayloadJson, cellType, partitionKey, preVaultSet, preVaultLiterals, leakScanText, now } = admit;
   const rawAdm = readAdmissionRowsInTxn({
     db,
     cell: cellType,
@@ -46,10 +47,11 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
     permit: input.permitId,
     corrId: input.corrId,
   });
-  const reg = rawAdm.registryJson !== null ? parseEngineRegistryCore(rawAdm.registryJson) : null;
+  const reg = cachedEngineRegistryJsonAdapter(store, rawAdm.registryJson);
   const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm);
   validateAdmissionChecks({ input, adm, reg, leakScanText, preVaultSet, preVaultLiterals });
   return insertAdmittedSignalInTxn(
+    store,
     db,
     {
       signalId: input.signalId,
@@ -90,6 +92,7 @@ function admitSignalInner(
   const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
   return inImmediateTxn(store, (db) =>
     admitInTxn({
+      store,
       db,
       env: config.env,
       input,

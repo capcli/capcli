@@ -202,10 +202,10 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       db.run(
         "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES ('order','s1','2',1,1,'clean','{}','active',NULL,NULL,NULL,1000)",
       );
-      insertSignalInTxn(db, syntheticSignal({ id: "s_q1", target: "order:1.go" }));
-      insertSignalInTxn(db, syntheticSignal({ id: "s_q2", target: "order:2.go" }));
-      insertSignalInTxn(db, syntheticSignal({ id: "d1", target: "order:1.go", status: "dlq" }));
-      insertSignalInTxn(db, syntheticSignal({ id: "d2", target: "order:1.go", status: "dlq" }));
+      insertSignalInTxn(store, db, syntheticSignal({ id: "s_q1", target: "order:1.go" }));
+      insertSignalInTxn(store, db, syntheticSignal({ id: "s_q2", target: "order:2.go" }));
+      insertSignalInTxn(store, db, syntheticSignal({ id: "d1", target: "order:1.go", status: "dlq" }));
+      insertSignalInTxn(store, db, syntheticSignal({ id: "d2", target: "order:1.go", status: "dlq" }));
     });
     expect(claimNextSignals(store, 2_000, 10, 1_500).map((s) => s.id)).toEqual(["s_q2"]);
     expect(readCellSummaryByType(store, "order", "s1").dlq).toBe(2);
@@ -289,7 +289,7 @@ describe("claim filters unhealthy cells", () => {
           "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)",
           [type, "s1", "_singleton", 1, 1, "clean", "{}", status, 1_000],
         );
-        insertSignalInTxn(db, syntheticSignal({ id: `sig_${type}`, target: `${type}.go` }));
+        insertSignalInTxn(store, db, syntheticSignal({ id: `sig_${type}`, target: `${type}.go` }));
       }
       const reg = registryWithSingletonCells(["c_ok", "c_quar", "c_pause", "c_ret"]);
       db.run(

@@ -29,7 +29,7 @@ export const detachSignalBlobs = (db: DbSession, scopeKey: string, signalId: str
   db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = 'signal' AND ref_id = ?", [scopeKey, signalId]);
 };
 
-const registryConcurrency = (db: DbSession, cellId: string) => {
+const registryConcurrency = (store: EngineStoreHandle, db: DbSession, cellId: string) => {
   const row = db.get<{ active_bundle_sha: string | null; registry_json: string | null }>(
     "SELECT m.active_bundle_sha AS active_bundle_sha, b.registry_json AS registry_json FROM runtime_meta m LEFT JOIN applied_bundles b ON b.bundle_sha256 = m.active_bundle_sha WHERE m.id = 1",
   );
@@ -37,10 +37,11 @@ const registryConcurrency = (db: DbSession, cellId: string) => {
   const registry =
     row.active_bundle_sha === null
       ? parseEngineRegistryCore(row.registry_json)
-      : cachedEngineRegistryAdapter(row.active_bundle_sha, () => parseEngineRegistryCore(row.registry_json ?? ""));
+      : cachedEngineRegistryAdapter(store, row.active_bundle_sha, () => parseEngineRegistryCore(row.registry_json ?? ""));
   return registry.cells[cellId]?.concurrency;
 };
 const deriveInsertPartition = (
+  store: EngineStoreHandle,
   db: DbSession,
   s: SignalInsert,
 ): { readonly targetCell: string | null; readonly partitionKey: string | null } => {
@@ -57,7 +58,7 @@ const deriveInsertPartition = (
       parsed: parsed ?? undefined,
       targetCell: s.target_cell,
       stored: s.partition_key,
-      concurrency: () => (targetCell === null ? undefined : registryConcurrency(db, targetCell)),
+      concurrency: () => (targetCell === null ? undefined : registryConcurrency(store, db, targetCell)),
       payload: () => parseJcs(s.payload_ref),
     });
     return { targetCell: resolved.cellId, partitionKey: resolved.partitionKey };
@@ -66,8 +67,8 @@ const deriveInsertPartition = (
   }
 };
 
-export function insertSignalInTxn(db: DbSession, s: SignalInsert): void {
-  const derived = deriveInsertPartition(db, s);
+export function insertSignalInTxn(store: EngineStoreHandle, db: DbSession, s: SignalInsert): void {
+  const derived = deriveInsertPartition(store, db, s);
   db.run(
     "INSERT OR IGNORE INTO signals (id, target, target_cell, payload_ref, permit_id, root_id, scope_key, corr_id, causation_id, cancel_key, deliver_at, idempotency_key, priority, schema_ver, precondition_json, taint, attempts, leased_until, status, audit_meta_json, partition_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
@@ -129,6 +130,7 @@ export function insertJournalInTxn(db: DbSession, row: JournalInsert, vaultLiter
 }
 
 interface EnqueueReplyInput {
+  readonly store: EngineStoreHandle;
   readonly db: DbSession;
   readonly outboxId: string;
   readonly scopeKey: string;
@@ -141,12 +143,12 @@ interface EnqueueReplyInput {
 }
 
 export function enqueueReplyInTxn(input: EnqueueReplyInput): void {
-  const { db, outboxId, scopeKey, replyTo, signalId, reply, dedupPrefix, nowMs, priorityOverride } = input;
+  const { store, db, outboxId, scopeKey, replyTo, signalId, reply, dedupPrefix, nowMs, priorityOverride } = input;
   const src = db.get<{ permit_id: string; root_id: string; corr_id: string; priority: string; schema_ver: number; taint: string }>(
     "SELECT permit_id, root_id, corr_id, priority, schema_ver, taint FROM signals WHERE id = ? LIMIT 1",
     [signalId],
   );
-  insertSignalInTxn(db, {
+  insertSignalInTxn(store, db, {
     id: `${dedupPrefix}_${outboxId}`,
     partition_key: null,
     target: replyTo,
@@ -170,6 +172,7 @@ export function enqueueReplyInTxn(input: EnqueueReplyInput): void {
 }
 
 export function insertAdmittedSignalInTxn(
+  store: EngineStoreHandle,
   db: DbSession,
   input: {
     readonly signalId: string;
@@ -208,7 +211,7 @@ export function insertAdmittedSignalInTxn(
       });
     return { signal_id: dup.id, corr_id: dup.corr_id, state_modified: false, deduplicated: true };
   }
-  insertSignalInTxn(db, {
+  insertSignalInTxn(store, db, {
     id: input.signalId,
     target: input.resolvedTarget,
     target_cell: null,

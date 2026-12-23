@@ -15,18 +15,17 @@ import { safeTargetCellParts } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import { sleepMs } from "@capcli/runtime";
 import type { DbSession } from "./driver.types.js";
+import type { EngineRegistry } from "./driver.types.js";
 import { redactSecrets } from "./privacy-leak.core.js";
-import { parseEngineRegistryCore } from "./registry.core.js";
+import type { parseEngineRegistryCore } from "./registry.core.js";
+import { cachedEngineRegistryJsonAdapter } from "./sqlite-pool.adapter.js";
 import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeSignalRow } from "./sqlite-row.core.js";
 import { insertJournalInTxn } from "./sqlite-signals-write.wire.js";
 import type { CorrIdSqlRow, SignalSqlRow } from "./store.types.js";
 import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core.js";
 
-const reclaimSchemaOf = (
-  registry: ReturnType<typeof parseEngineRegistryCore> | null,
-  sig: ReturnType<typeof decodeSignalRow>,
-): SchemaNode | null => {
+const reclaimSchemaOf = (registry: EngineRegistry | null, sig: ReturnType<typeof decodeSignalRow>): SchemaNode | null => {
   const parsed = parseSignalTarget(sig.target);
   if (parsed.kind === "cell") return registry?.cells[parsed.cellId]?.messages[parsed.msgName]?.schema ?? null;
   if (parsed.kind === "topic" && sig.target_cell !== null) return registry?.cells[sig.target_cell]?.subscribes[sig.target]?.schema ?? null;
@@ -37,7 +36,7 @@ const reclaimSignalsInTxn = (
   db: DbSession,
   nowMs: number,
   leaseReclaimCode: string,
-  registry: ReturnType<typeof parseEngineRegistryCore> | null,
+  registry: EngineRegistry | null,
   deadEpoch = false,
 ): number => {
   let reclaimed = 0;
@@ -99,8 +98,7 @@ const reclaimStuckIoInTxn = (db: DbSession, nowMs: number, registry: ReturnType<
 export function reclaimDeadEpochLeasesDb(store: EngineStoreHandle, nowMs: number, prevHeartbeatTs: number): number {
   if (prevHeartbeatTs <= 0 || nowMs - prevHeartbeatTs < 3_000) return 0;
   return inImmediateTxn(store, (db) => {
-    const regRaw = activeRegistryJson(db);
-    const registry = regRaw !== null ? parseEngineRegistryCore(regRaw) : null;
+    const registry = cachedEngineRegistryJsonAdapter(store, activeRegistryJson(db));
     const reclaimed = reclaimSignalsInTxn(db, nowMs, DiagCode.E_LEASE_RECLAIMED, registry, true);
     if (reclaimed > 0) bumpWriteSeq(db);
     return reclaimed;
@@ -109,8 +107,7 @@ export function reclaimDeadEpochLeasesDb(store: EngineStoreHandle, nowMs: number
 
 export function reclaimExpiredLeasesDb(store: EngineStoreHandle, nowMs: number, leaseReclaimCode: string): number {
   return inImmediateTxn(store, (db) => {
-    const regRaw = activeRegistryJson(db);
-    const registry = regRaw !== null ? parseEngineRegistryCore(regRaw) : null;
+    const registry = cachedEngineRegistryJsonAdapter(store, activeRegistryJson(db));
     const reclaimed = reclaimSignalsInTxn(db, nowMs, leaseReclaimCode, registry) + reclaimStuckIoInTxn(db, nowMs, registry);
     if (reclaimed > 0) bumpWriteSeq(db);
     return reclaimed;
