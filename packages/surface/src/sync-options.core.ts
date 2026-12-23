@@ -1,6 +1,5 @@
 import {
   type DecodeFail,
-  DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
@@ -8,7 +7,7 @@ import {
   TRANSPORT_HEADERS,
   assertClosedKeys,
   assertJcsObject,
-  createCapcliError,
+  contractError,
   findCliFlagSpec,
   objectEntries,
   objectValues,
@@ -45,8 +44,6 @@ export function buildSyncViewOptionsCore(sync: TransportInvocationInput["sync"])
   return { format: sync.format, repairPrefix: sync.repair, fields: sync.fields, budget: sync.budget, after: sync.after };
 }
 
-const contractError = (message: string): Error =>
-  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" });
 const contractFail: DecodeFail = (message: string): never => {
   throw contractError(message);
 };

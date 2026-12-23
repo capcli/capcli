@@ -10,7 +10,9 @@ import {
   objectEntries,
   parseJcs,
   pickJsonField,
-  receiptOutFrame,, utf8Bytes } from "@capcli/protocol";
+  receiptOutFrame,
+  utf8Bytes,
+} from "@capcli/protocol";
 import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire.js";

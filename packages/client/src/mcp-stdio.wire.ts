@@ -5,7 +5,7 @@ import {
   type JcsValue,
   assertClosedKeys,
   canonicalizeJcs,
-  createCapcliError,
+  contractError,
   isJcsObject,
   optObjectValue,
   optStrField,
@@ -26,8 +26,6 @@ export type { McpHttpServeOptions };
 type McpId = string | number | null;
 type Reply = (resultJson: string) => string;
 
-const contractError = (message: string): Error =>
-  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" });
 const contractFail: DecodeFail = (message: string): never => {
   throw contractError(message);
 };

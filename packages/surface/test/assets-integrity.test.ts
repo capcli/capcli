@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SURFACE_ASSETS_MANIFEST_SHA256 } from "../src/assets-anchor.types.js";
+import { SURFACE_ASSETS_MANIFEST_SHA256 } from "../src/assets-anchor.core.js";
 import { assertSurfaceAssetsIntegrityAdapter } from "../src/assets-integrity.adapter.js";
 import { materializeEmbeddedSdk } from "../src/materialize.wire.js";
 

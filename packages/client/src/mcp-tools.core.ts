@@ -5,7 +5,7 @@ import {
   type JcsObject,
   type OutputFormat,
   allowedSyncWireKeysCore,
-  createCapcliError,
+  contractError,
   ownPropValue,
   resolveCommandSpec,
   validateMcpArgsCore,
@@ -23,9 +23,6 @@ interface PreparedMcpCall {
   readonly sync: AxisFlags;
   readonly format: OutputFormat;
 }
-
-const contractError = (message: string): Error =>
-  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" });
 
 function syncSchema(verb: CapcliVerb, kind: TransportCommandSpec["kind"]): JsonSchemaProperty {
   const allowed = allowedSyncWireKeysCore(verb, kind);

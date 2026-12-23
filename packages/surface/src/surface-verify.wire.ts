@@ -26,13 +26,12 @@ import {
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
-  encodeBase64Pure,
   fromEntries,
   objectEntries,
   ownPropValue,
 } from "@capcli/protocol";
+import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
 import { readOptionalTextFile } from "@capcli/runtime";
-import { decodeUtf8, encodeBase64Pure, utf8Bytes } from "@capcli/protocol";
 import { collectWorktreeArchive } from "./archive.wire.js";
 import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
