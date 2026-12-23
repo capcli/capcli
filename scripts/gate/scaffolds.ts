@@ -2,7 +2,14 @@ import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import ts from "typescript";
 import { resolvePackageContext } from "./resolve.js";
-import { ALLOWED_WORKSPACE_DEPS, BANNED_NPM_DEPS, type GateIssue, ZERO_EXT_DEP_PKGS, isForbiddenPkgDep } from "./types.js";
+import {
+  ALLOWED_WORKSPACE_DEPS,
+  BANNED_NPM_DEPS,
+  type GateIssue,
+  PACKAGE_TIER_RANK,
+  ZERO_EXT_DEP_PKGS,
+  isForbiddenPkgDep,
+} from "./types.js";
 
 export function parseJsonObject(filePath: string): ts.ObjectLiteralExpression | null {
   const sf = ts.parseJsonText(filePath, readFileSync(filePath, "utf8"));
@@ -17,9 +24,9 @@ export function getJsonProp(obj: ts.ObjectLiteralExpression, key: string): ts.Ex
   return null;
 }
 
-function readAllDepsFromPkgJson(obj: ts.ObjectLiteralExpression): string[] {
+function readDepsInSections(obj: ts.ObjectLiteralExpression, sections: readonly string[]): string[] {
   const deps: string[] = [];
-  for (const section of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+  for (const section of sections) {
     const val = getJsonProp(obj, section);
     if (val === null || !ts.isObjectLiteralExpression(val)) continue;
     for (const dep of val.properties) if (ts.isPropertyAssignment(dep) && ts.isStringLiteral(dep.name)) deps.push(dep.name.text);
@@ -31,37 +38,83 @@ function isWorkspaceSpecifier(dep: string): boolean {
   return dep.startsWith("@capcli/") || dep.startsWith("@dyffr/");
 }
 
-function checkPkgDeps(rel: string, pkgKey: string, obj: ts.ObjectLiteralExpression, issues: GateIssue[]): void {
-  const allowed = ALLOWED_WORKSPACE_DEPS[pkgKey];
-  for (const dep of readAllDepsFromPkgJson(obj)) {
-    if (BANNED_NPM_DEPS.has(dep)) {
-      issues.push({ file: rel, line: 1, col: 1, rule: "native-first", message: `banned non-native dep ${dep}` });
+export interface PackageMetadata {
+  scaffoldDirs: Set<string>;
+  pkgExports: Map<string, Set<string>>;
+  pkgEdges: Map<string, Set<string>>;
+}
+
+function collectPkgExports(obj: ts.ObjectLiteralExpression): Set<string> {
+  const out = new Set<string>();
+  const expr = getJsonProp(obj, "exports");
+  if (expr === null) return out;
+  if (ts.isStringLiteral(expr)) {
+    out.add(".");
+    return out;
+  }
+  if (!ts.isObjectLiteralExpression(expr)) return out;
+  for (const prop of expr.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue;
+    const key = ts.isStringLiteral(prop.name) || ts.isIdentifier(prop.name) ? prop.name.text : "";
+    if (key.startsWith(".")) out.add(key);
+  }
+  if (out.size === 0 && expr.properties.length > 0) out.add(".");
+  return out;
+}
+
+function checkDevDeps(rel: string, pkgKey: string, obj: ts.ObjectLiteralExpression, issues: GateIssue[]): void {
+  const fromRank = PACKAGE_TIER_RANK[pkgKey];
+  for (const devDep of readDepsInSections(obj, ["devDependencies"])) {
+    if (BANNED_NPM_DEPS.has(devDep)) {
+      issues.push({ file: rel, line: 1, col: 1, rule: "native-first", message: `banned non-native devDep ${devDep}` });
       continue;
     }
-    if (ZERO_EXT_DEP_PKGS.has(pkgKey) && !isWorkspaceSpecifier(dep)) {
-      issues.push({ file: rel, line: 1, col: 1, rule: "dag-boundary", message: `${pkgKey} must declare zero external dependencies` });
-      continue;
-    }
-    if (isForbiddenPkgDep(pkgKey, dep) !== null) {
-      issues.push({ file: rel, line: 1, col: 1, rule: "forbidden-pkg-dep", message: `${pkgKey} must not depend on ${dep}` });
-      continue;
-    }
-    if (allowed !== undefined && isWorkspaceSpecifier(dep) && !allowed.includes(dep)) {
-      issues.push({ file: rel, line: 1, col: 1, rule: "dag-boundary", message: `${pkgKey} must not depend on ${dep}` });
+    const toRank = PACKAGE_TIER_RANK[devDep];
+    if (fromRank !== undefined && toRank !== undefined && fromRank < toRank) {
+      issues.push({ file: rel, line: 1, col: 1, rule: "pkg-tier-inversion", message: `${pkgKey} devDep ${devDep} inverts tier DAG` });
     }
   }
 }
 
-export function collectScaffoldsAndCheckPkgJson(
-  rootDir: string,
-  files: readonly string[],
-  strict: boolean,
+function checkRuntimeDep(rel: string, pkgKey: string, dep: string, allowed: readonly string[] | undefined, issues: GateIssue[]): void {
+  if (BANNED_NPM_DEPS.has(dep)) {
+    issues.push({ file: rel, line: 1, col: 1, rule: "native-first", message: `banned non-native dep ${dep}` });
+  } else if (ZERO_EXT_DEP_PKGS.has(pkgKey) && !isWorkspaceSpecifier(dep)) {
+    issues.push({ file: rel, line: 1, col: 1, rule: "dag-boundary", message: `${pkgKey} must declare zero external dependencies` });
+  } else if (isForbiddenPkgDep(pkgKey, dep) !== null) {
+    issues.push({ file: rel, line: 1, col: 1, rule: "forbidden-pkg-dep", message: `${pkgKey} must not depend on ${dep}` });
+  } else if (allowed !== undefined && isWorkspaceSpecifier(dep) && !allowed.includes(dep)) {
+    issues.push({ file: rel, line: 1, col: 1, rule: "dag-boundary", message: `${pkgKey} must not depend on ${dep}` });
+  }
+}
+
+function checkPkgDeps(
+  rel: string,
+  pkgKey: string,
+  obj: ts.ObjectLiteralExpression,
+  pkgEdges: Map<string, Set<string>>,
   issues: GateIssue[],
-): Set<string> {
+): void {
+  const allowed = ALLOWED_WORKSPACE_DEPS[pkgKey];
+  if (allowed === undefined && isWorkspaceSpecifier(pkgKey)) {
+    issues.push({ file: rel, line: 1, col: 1, rule: "dag-boundary", message: `${pkgKey} missing from ALLOWED_WORKSPACE_DEPS` });
+  }
+  const edges = pkgEdges.get(pkgKey) ?? new Set<string>();
+  pkgEdges.set(pkgKey, edges);
+  for (const dep of readDepsInSections(obj, ["dependencies", "peerDependencies", "optionalDependencies"])) {
+    if (isWorkspaceSpecifier(dep)) edges.add(dep);
+    checkRuntimeDep(rel, pkgKey, dep, allowed, issues);
+  }
+  checkDevDeps(rel, pkgKey, obj, issues);
+}
+
+export function collectPackageMetadata(rootDir: string, files: readonly string[], strict: boolean, issues: GateIssue[]): PackageMetadata {
   const scaffoldDirs = new Set<string>();
+  const pkgExports = new Map<string, Set<string>>();
+  const pkgEdges = new Map<string, Set<string>>();
   for (const filePath of files) {
     const rel = relative(rootDir, filePath).replaceAll("\\", "/");
-    if (!rel.endsWith("/package.json")) continue;
+    if (!/^packages\/[^/]+\/package\.json$/.test(rel)) continue;
     const pkg = resolvePackageContext(rootDir, filePath);
     const obj = parseJsonObject(filePath);
     if (pkg === null || obj === null) continue;
@@ -77,22 +130,49 @@ export function collectScaffoldsAndCheckPkgJson(
         });
       scaffoldDirs.add(pkg.dirPrefix);
     }
-    checkPkgDeps(rel, pkg.key, obj, issues);
+    pkgExports.set(pkg.key, collectPkgExports(obj));
+    checkPkgDeps(rel, pkg.key, obj, pkgEdges, issues);
   }
-  return scaffoldDirs;
+  return { scaffoldDirs, pkgExports, pkgEdges };
 }
 
-function visitCycle(node: string, edges: ReadonlyMap<string, ReadonlySet<string>>, color: Map<string, number>, issues: GateIssue[]): void {
+function visitCycle(
+  node: string,
+  edges: ReadonlyMap<string, ReadonlySet<string>>,
+  color: Map<string, number>,
+  rule: string,
+  issues: GateIssue[],
+): void {
   color.set(node, 1);
   for (const next of edges.get(node) ?? []) {
     const c = color.get(next) ?? 0;
-    if (c === 1) issues.push({ file: node, line: 1, col: 1, rule: "no-circular-imports", message: `circular dependency -> ${next}` });
-    else if (c === 0) visitCycle(next, edges, color, issues);
+    if (c === 1) issues.push({ file: node, line: 1, col: 1, rule, message: `circular dependency -> ${next}` });
+    else if (c === 0) visitCycle(next, edges, color, rule, issues);
   }
   color.set(node, 2);
 }
 
-export function checkCycles(edges: ReadonlyMap<string, ReadonlySet<string>>, issues: GateIssue[]): void {
+export function checkCycles(edges: ReadonlyMap<string, ReadonlySet<string>>, issues: GateIssue[], rule = "no-circular-imports"): void {
   const color = new Map<string, number>();
-  for (const file of edges.keys()) if ((color.get(file) ?? 0) === 0) visitCycle(file, edges, color, issues);
+  for (const file of edges.keys()) if ((color.get(file) ?? 0) === 0) visitCycle(file, edges, color, rule, issues);
+}
+
+export function checkPkgCyclesAndTiers(pkgEdges: ReadonlyMap<string, ReadonlySet<string>>, issues: GateIssue[]): void {
+  checkCycles(pkgEdges, issues, "no-circular-pkg-deps");
+  for (const [fromPkg, targets] of pkgEdges) {
+    const fromRank = PACKAGE_TIER_RANK[fromPkg];
+    if (fromRank === undefined) continue;
+    for (const toPkg of targets) {
+      const toRank = PACKAGE_TIER_RANK[toPkg];
+      if (toRank !== undefined && fromRank < toRank) {
+        issues.push({
+          file: fromPkg,
+          line: 1,
+          col: 1,
+          rule: "pkg-tier-inversion",
+          message: `${fromPkg} (tier ${fromRank}) cannot depend on ${toPkg} (tier ${toRank})`,
+        });
+      }
+    }
+  }
 }

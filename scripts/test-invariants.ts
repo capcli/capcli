@@ -36,3 +36,14 @@ export function assertRoundTrip<T extends object, TWire>(encode: (v: T) => TWire
   const frozen = deepFreeze(value);
   expect(decode(encode(frozen))).toStrictEqual(frozen);
 }
+
+export async function assertDecisionParity<TIn extends object, TOut>(
+  liveFn: (input: TIn) => TOut | Promise<TOut>,
+  dryRunFn: (input: TIn) => TOut | Promise<TOut>,
+  inputs: readonly TIn[],
+): Promise<void> {
+  for (const input of inputs) {
+    const frozen = deepFreeze(input);
+    expect(await dryRunFn(frozen)).toStrictEqual(await liveFn(frozen));
+  }
+}

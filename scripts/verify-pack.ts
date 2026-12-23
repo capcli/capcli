@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { ALLOWED_WORKSPACE_DEPS, PACKAGE_TIER_RANK } from "./gate/types.js";
 import { packPackage } from "./pack-packages.js";
 import {
   checkBinImportFootgun,
@@ -131,6 +132,17 @@ function checkTarballModes(pkg: string, tgz: string): void {
   }
 }
 
+function checkManifestDag(pkgJson: PkgJson): void {
+  const allowed = ALLOWED_WORKSPACE_DEPS[pkgJson.name];
+  const fromRank = PACKAGE_TIER_RANK[pkgJson.name];
+  for (const dep of Object.keys(pkgJson.dependencies ?? {})) {
+    if (!dep.startsWith("@capcli/") && !dep.startsWith("@dyffr/")) continue;
+    if (allowed !== undefined && !allowed.includes(dep)) fail(`${pkgJson.name} packed dep ${dep} violates ALLOWED_WORKSPACE_DEPS`);
+    const toRank = PACKAGE_TIER_RANK[dep];
+    if (fromRank !== undefined && toRank !== undefined && fromRank < toRank) fail(`${pkgJson.name} packed dep ${dep} inverts tier DAG`);
+  }
+}
+
 function checkTarball(pkg: string, tgz: string): PkgJson {
   const files = tarballFiles(tgz);
   const fileSet = new Set(files);
@@ -143,9 +155,9 @@ function checkTarball(pkg: string, tgz: string): PkgJson {
     if (!fileSet.has(path)) fail(`${pkg} exports/bin target ${target} missing from tarball`);
   }
   checkPackedManifest(pkg, pkgJson);
+  checkManifestDag(pkgJson);
   checkTarballModes(pkg, tgz);
   checkBareImports(pkg, tgz, files, new Set(Object.keys(pkgJson.dependencies ?? {})));
-  console.log(`verify-pack: ${pkgJson.name}@${pkgJson.version} tarball ok (${files.length} files)`);
   return pkgJson;
 }
 
@@ -160,14 +172,12 @@ function checkInstalledImports(dir: string, tarballs: ReadonlyMap<string, string
   writeFileSync(join(dir, "import-all.mjs"), `${importScript}\n`);
   const imported = run(["bun", "run", "import-all.mjs"], dir);
   if (imported.code !== 0) fail(`bun import installed: ${imported.out}`);
-  console.log(imported.out.trim());
   writeFileSync(
     join(dir, "import-node.mjs"),
     `import "@capcli/protocol";\nimport "@capcli/contracts";\nconsole.log("node protocol+contracts ok");\n`,
   );
   const nodeImported = run(["node", "import-node.mjs"], dir);
   if (nodeImported.code !== 0) fail(`node import protocol/contracts: ${nodeImported.out}`);
-  console.log(nodeImported.out.trim());
 }
 
 function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
@@ -185,12 +195,11 @@ function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
   if (!existsSync(bin)) fail("installed capcli bin missing");
   const version = run([bin, "--version"], dir);
   if (version.code !== 0 || !version.out.includes("capcli")) fail(`installed bin --version: ${version.out}`);
-  console.log(`verify-pack: installed bin --version -> ${version.out.trim()}`);
   const help = run([bin, "--help"], dir);
   if (help.code !== 0 || !help.out.includes("Usage: capcli")) fail(`installed bin --help: ${help.out}`);
-  console.log("verify-pack: installed bin --help ok");
   checkInstalledSeedVerify(dir, bin);
   checkBinImportFootgun(dir);
+  if (tarballs.has("engine")) checkEngineGraph(tarballs);
   if (tarballs.has("client")) checkClientGraph(tarballs);
   rmSync(dir, { recursive: true, force: true });
 }
@@ -204,6 +213,28 @@ function checkRemoteHelp(dir: string, bin: string): void {
     fail(`capcli-remote --help missing unavailable note: ${help.out}`);
   const initHelp = run([bin, "help", "init"], dir);
   if (initHelp.code !== 0 || !initHelp.out.includes("unavailable")) fail(`capcli-remote help init: ${initHelp.out}`);
+}
+
+function checkEngineGraph(tarballs: ReadonlyMap<string, string>): void {
+  const dir = mkdtempSync(join(tmpdir(), "capcli-engine-smoke-"));
+  const deps: Record<string, string> = {};
+  for (const pkg of ["protocol", "contracts", "sdk", "runtime", "engine"]) {
+    const tgz = tarballs.get(pkg);
+    if (tgz !== undefined) deps[`@capcli/${pkg}`] = `file:${tgz}`;
+  }
+  writeFileSync(
+    join(dir, "package.json"),
+    `${JSON.stringify({ name: "engine-smoke", private: true, type: "module", dependencies: deps, overrides: deps, resolutions: deps }, null, 2)}\n`,
+  );
+  const install = run(["bun", "install"], dir);
+  if (install.code !== 0) fail(`engine smoke install: ${install.out}`);
+  const installed = readdirSync(join(dir, "node_modules", "@capcli"));
+  for (const banned of ["client", "governance", "surface", "cli"]) {
+    if (installed.includes(banned)) fail(`engine install graph contains @capcli/${banned}`);
+  }
+  if (existsSync(join(dir, "node_modules", "@dyffr")) && readdirSync(join(dir, "node_modules", "@dyffr")).length > 0)
+    fail("engine install graph contains @dyffr/*");
+  rmSync(dir, { recursive: true, force: true });
 }
 
 function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
@@ -220,14 +251,16 @@ function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
   const install = run(["bun", "install"], dir);
   if (install.code !== 0) fail(`client smoke install: ${install.out}`);
   const installed = readdirSync(join(dir, "node_modules", "@capcli"));
-  for (const banned of ["engine", "governance", "surface"]) {
+  for (const banned of ["engine", "governance", "surface", "cli"]) {
     if (installed.includes(banned)) fail(`client install graph contains @capcli/${banned}`);
+  }
+  for (const banned of ["cli", "mcp"]) {
+    if (existsSync(join(dir, "node_modules", "@dyffr", banned))) fail(`client install graph contains @dyffr/${banned}`);
   }
   if (existsSync(join(dir, "node_modules", "typescript"))) fail("client install graph contains typescript");
   const bin = join(dir, "node_modules", ".bin", "capcli-remote");
   if (!existsSync(bin)) fail("installed capcli-remote bin missing");
   checkRemoteHelp(dir, bin);
-  console.log(`verify-pack: client graph ok (installed @capcli: ${installed.join(", ")}; no engine/governance/surface/typescript)`);
   rmSync(dir, { recursive: true, force: true });
 }
 

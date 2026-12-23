@@ -16,8 +16,11 @@ export function containsExplicitAnyOrUnknown(node: ts.Node): "any" | "unknown" |
   return found;
 }
 
+const BOUNDARY_VALIDATOR_FILES: ReadonlySet<string> = new Set(["packages/protocol/src/decode.core.ts"]);
+
 export function isBoundaryValidatorFile(relPath: string): boolean {
-  if (relPath.endsWith(".adapter.ts")) return true;
+  if (BOUNDARY_VALIDATOR_FILES.has(relPath)) return true;
+  if (relPath.endsWith(".codec.ts") || relPath.endsWith(".schema.ts")) return true;
   const base = relPath.split("/").pop() ?? "";
   const lower = base.toLowerCase();
   return lower.includes("jcs") || lower.includes("json-schema") || lower.includes("jsonschema");

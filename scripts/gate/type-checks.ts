@@ -1,19 +1,49 @@
 import ts from "typescript";
 import { checkTypeNode, containsExplicitAnyOrUnknown, isBoundaryValidatorFile } from "./type-core.js";
-import { type GateIssue, addNodeIssue } from "./types.js";
+import { type GateIssue, addNodeIssue, isProductSrc } from "./types.js";
+
+export type TypeSafetyCache = Map<ts.Type, "any" | "unknown" | "clean">;
 
 interface TypeCheckCtx {
   sf: ts.SourceFile;
   relPath: string;
   checker: ts.TypeChecker;
+  typeCache: TypeSafetyCache;
   issues: GateIssue[];
+}
+
+function hasImplicitAny(type: ts.Type, checker: ts.TypeChecker, cache: TypeSafetyCache): boolean {
+  const cached = cache.get(type);
+  if (cached !== undefined) return cached === "any";
+  cache.set(type, "clean");
+  if ((type.flags & ts.TypeFlags.Any) !== 0 && checker.typeToString(type) !== "error") {
+    cache.set(type, "any");
+    return true;
+  }
+  const nested = type.isUnionOrIntersection()
+    ? type.types
+    : [type.getNumberIndexType(), type.getStringIndexType()].filter((t): t is ts.Type => t !== undefined);
+  if (nested.some((t) => hasImplicitAny(t, checker, cache))) {
+    cache.set(type, "any");
+    return true;
+  }
+  return false;
+}
+
+function reportSemanticAny(ctx: TypeCheckCtx, node: ts.Node, context: string): void {
+  if (!isProductSrc(ctx.relPath) || ts.isTypeNode(node)) return;
+  if (hasImplicitAny(ctx.checker.getTypeAtLocation(node), ctx.checker, ctx.typeCache)) {
+    addNodeIssue(ctx.sf, ctx.relPath, node, "no-any-or-unknown", `implicit 'any' type in ${context}`, ctx.issues);
+  }
 }
 
 function reportTypeAt(ctx: TypeCheckCtx, node: ts.Node, context: string): void {
   checkTypeNode(ctx.sf, ctx.relPath, node, context, ctx.issues);
+  reportSemanticAny(ctx, node, context);
 }
 
 function checkCallTypes(ctx: TypeCheckCtx, node: ts.CallExpression | ts.NewExpression): void {
+  reportSemanticAny(ctx, node, "call result");
   reportTypeAt(ctx, node.expression, "call target");
   for (const arg of node.arguments ?? []) reportTypeAt(ctx, arg, "call argument");
   for (const typeArg of node.typeArguments ?? []) reportTypeAt(ctx, typeArg, "type argument");
@@ -154,8 +184,14 @@ function checkFloatingPromise(ctx: TypeCheckCtx, node: ts.Node): void {
   );
 }
 
-export function checkTypesAndPromises(sf: ts.SourceFile, relPath: string, checker: ts.TypeChecker, issues: GateIssue[]): void {
-  const ctx: TypeCheckCtx = { sf, relPath, checker, issues };
+export function checkTypesAndPromises(
+  sf: ts.SourceFile,
+  relPath: string,
+  checker: ts.TypeChecker,
+  typeCache: TypeSafetyCache,
+  issues: GateIssue[],
+): void {
+  const ctx: TypeCheckCtx = { sf, relPath, checker, typeCache, issues };
   const visit = (node: ts.Node): void => {
     if (node.kind === ts.SyntaxKind.AnyKeyword) {
       addNodeIssue(sf, relPath, node, "no-any-or-unknown", "explicit 'any' is forbidden", issues);

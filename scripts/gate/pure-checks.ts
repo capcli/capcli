@@ -108,6 +108,45 @@ function elseIfDepth(stmt: ts.IfStatement): number {
   return depth;
 }
 
+export interface PureState {
+  rootDir: string;
+  checker: ts.TypeChecker;
+  unionSwitches: Map<string, Set<string>>;
+  bagMutations: Map<string, Set<string>>;
+}
+
+function unionFingerprint(type: ts.UnionType, checker: ts.TypeChecker): string {
+  return type.types
+    .map((t) => checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation))
+    .toSorted()
+    .join("|");
+}
+
+function isParameterDecl(ident: ts.Identifier, fnScope: ts.Node, checker: ts.TypeChecker): boolean {
+  const decls = checker.getSymbolAtLocation(ident)?.getDeclarations();
+  if (decls === undefined || decls.length === 0) return false;
+  return decls.every((d) => ts.isParameter(d) && enclosingFunction(d) === fnScope);
+}
+
+function recordBagMutation(node: ts.Node, relPath: string, state: PureState): void {
+  if (!ts.isBinaryExpression(node) || !ts.isPropertyAccessExpression(node.left)) return;
+  const isAssignment = node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
+  if (!isAssignment) return;
+  const root = getRootIdent(node.left);
+  const fnScope = enclosingFunction(node);
+  if (root === null || fnScope === null || !isParameterDecl(root, fnScope, state.checker)) return;
+  const props = state.checker
+    .getTypeAtLocation(root)
+    .getProperties()
+    .map((p) => p.name)
+    .toSorted();
+  if (props.length < 2) return;
+  const key = `${root.text}:{${props.join(",")}}`;
+  const files = state.bagMutations.get(key) ?? new Set<string>();
+  files.add(relPath);
+  state.bagMutations.set(key, files);
+}
+
 function recordSwitchUnion(
   node: ts.SwitchStatement,
   relPath: string,
@@ -118,31 +157,25 @@ function recordSwitchUnion(
   if (caseCount < 3) return;
   const exprType = checker.getTypeAtLocation(node.expression);
   if (!exprType.isUnion()) return;
-  const sig = checker.typeToString(exprType);
+  const sig = unionFingerprint(exprType, checker);
   const files = unionSwitches.get(sig) ?? new Set<string>();
   files.add(relPath);
   unionSwitches.set(sig, files);
 }
 
-export function checkPureAndPolymorphism(
-  sf: ts.SourceFile,
-  rootDir: string,
-  relPath: string,
-  checker: ts.TypeChecker,
-  unionSwitches: Map<string, Set<string>>,
-  issues: GateIssue[],
-): void {
-  const pkg = resolvePackageContext(rootDir, sf.fileName);
+export function checkPureAndPolymorphism(sf: ts.SourceFile, relPath: string, state: PureState, issues: GateIssue[]): void {
+  const pkg = resolvePackageContext(state.rootDir, sf.fileName);
   const inSrc = isProductSrc(relPath);
   const isPureSrc = isPureCoreTarget(pkg, relPath);
   const isNoStateSrc = isPureSrc || (inSrc && relPath.endsWith(".wire.ts"));
   if (!isNoStateSrc && !inSrc) return;
   const visit = (node: ts.Node): void => {
-    if (isPureSrc) checkPureMutation(sf, relPath, node, checker, issues);
+    if (isPureSrc) checkPureMutation(sf, relPath, node, state.checker, issues);
+    if (inSrc) recordBagMutation(node, relPath, state);
     if (isNoStateSrc) {
       if (ts.isVariableStatement(node) && ts.isSourceFile(node.parent)) checkModuleStateDecl(sf, relPath, node, issues);
     }
-    if (inSrc && ts.isSwitchStatement(node)) recordSwitchUnion(node, relPath, checker, unionSwitches);
+    if (inSrc && ts.isSwitchStatement(node)) recordSwitchUnion(node, relPath, state.checker, state.unionSwitches);
     if (
       inSrc &&
       ts.isIfStatement(node) &&
@@ -168,5 +201,21 @@ export function reportMultiFileUnionSwitches(unionSwitches: ReadonlyMap<string, 
         rule: "prefer-polymorphism",
         message: `union (${sig}) switched across ${files.size} files; use dispatch table`,
       });
+  }
+}
+
+export function reportCrossFileBagMutations(bagMutations: ReadonlyMap<string, ReadonlySet<string>>, issues: GateIssue[]): void {
+  for (const [sig, files] of bagMutations) {
+    if (files.size < 2) continue;
+    const first = [...files][0];
+    if (first !== undefined) {
+      issues.push({
+        file: first,
+        line: 1,
+        col: 1,
+        rule: "no-shared-mutable-bag",
+        message: `parameter bag (${sig}) mutated across ${files.size} files; encapsulate in controller`,
+      });
+    }
   }
 }

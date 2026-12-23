@@ -4,7 +4,7 @@ import { basename, extname, join, resolve } from "node:path";
 import ts from "typescript";
 import { loadBaseTsConfig } from "./shared.js";
 
-const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "client", "engine", "governance", "surface", "cli"];
+const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "runtime", "engine", "governance", "client", "surface", "cli"];
 
 const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
   sdk: ["worker.wire.ts"],

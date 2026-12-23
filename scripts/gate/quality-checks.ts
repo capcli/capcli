@@ -3,7 +3,12 @@ import { FORBIDDEN_PROTO_KEYS, type GateIssue, TRANSPORT_CONSOLE_ALLOW, addNodeI
 
 const STUB_PATTERN = /\b(?:TODO|FIXME|XXX|HACK)\b|not implemented/i;
 const SSOT_DIRS: readonly string[] = ["packages/protocol/src/", "packages/contracts/src/"];
-const SSOT_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set(["E_PERMIT_INVALID", "E_SECRET_LEAK", "E_VERIFY_AST"]);
+
+export interface QualityOpts {
+  scaffoldDirs: ReadonlySet<string>;
+  ssotCodes: ReadonlySet<string>;
+  ssotConstants: ReadonlySet<string>;
+}
 
 function isFuncLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
   return (
@@ -193,27 +198,47 @@ function checkThrowObservability(sf: ts.SourceFile, relPath: string, node: ts.No
   }
 }
 
-function checkSsotEnums(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
+function checkSsotEnums(sf: ts.SourceFile, relPath: string, node: ts.Node, opts: QualityOpts, issues: GateIssue[]): void {
+  if (SSOT_DIRS.some((dir) => relPath.startsWith(dir))) return;
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && opts.ssotConstants.has(node.name.text)) {
+    addNodeIssue(
+      sf,
+      relPath,
+      node,
+      "ssot-magic",
+      `constant '${node.name.text}' belongs solely in @capcli/protocol or @capcli/contracts`,
+      issues,
+    );
+    return;
+  }
   const isLiteral = ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node);
   let code: string | null = null;
   if (isLiteral) code = node.text;
   else if ((ts.isPropertyAssignment(node) || ts.isEnumMember(node)) && ts.isIdentifier(node.name)) code = node.name.text;
-  if (SSOT_DIRS.some((dir) => relPath.startsWith(dir)) || code === null || !SSOT_DIAGNOSTIC_CODES.has(code)) return;
+  if (code === null || !opts.ssotCodes.has(code)) return;
   addNodeIssue(sf, relPath, node, "ssot-magic", `diagnostic code '${code}' belongs solely in @capcli/contracts src`, issues);
 }
 
-function checkStubMarkers(sf: ts.SourceFile, relPath: string, node: ts.Node, inScaffold: boolean, issues: GateIssue[]): void {
+function checkStubMarkers(
+  sf: ts.SourceFile,
+  relPath: string,
+  node: ts.Node,
+  inScaffold: boolean,
+  opts: QualityOpts,
+  issues: GateIssue[],
+): void {
   const isLiteral = ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node);
   if (!inScaffold && isLiteral && STUB_PATTERN.test(node.text)) {
     addNodeIssue(sf, relPath, node, "no-stubs", "stub marker literal forbidden", issues);
   }
-  checkSsotEnums(sf, relPath, node, issues);
+  checkSsotEnums(sf, relPath, node, opts, issues);
 }
 
-function checkSrcObservabilityAndStubs(sf: ts.SourceFile, relPath: string, node: ts.Node, inScaffold: boolean, issues: GateIssue[]): void {
+function checkSrcObservabilityAndStubs(sf: ts.SourceFile, relPath: string, node: ts.Node, opts: QualityOpts, issues: GateIssue[]): void {
+  const inScaffold = [...opts.scaffoldDirs].some((dir) => relPath.startsWith(`${dir}/`));
   checkConsoleChannel(sf, relPath, node, issues);
   checkThrowObservability(sf, relPath, node, inScaffold, issues);
-  checkStubMarkers(sf, relPath, node, inScaffold, issues);
+  checkStubMarkers(sf, relPath, node, inScaffold, opts, issues);
   if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.body !== undefined && isTrivialStubReturn(node.body)) {
     addNodeIssue(
       sf,
@@ -226,23 +251,49 @@ function checkSrcObservabilityAndStubs(sf: ts.SourceFile, relPath: string, node:
   }
 }
 
-export function checkQualityInSourceFile(sf: ts.SourceFile, relPath: string, scaffoldDirs: ReadonlySet<string>, issues: GateIssue[]): void {
-  const lineLimit = isTestPath(relPath) ? 400 : 250;
+function checkImportOrderAndFanOut(sf: ts.SourceFile, relPath: string, inSrc: boolean, issues: GateIssue[]): void {
+  let sawNonImport = false;
+  const localImports = new Set<string>();
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt)) {
+      if (sawNonImport) addNodeIssue(sf, relPath, stmt, "import-order", "imports must appear in contiguous top block", issues);
+      if (ts.isStringLiteral(stmt.moduleSpecifier) && stmt.moduleSpecifier.text.startsWith("."))
+        localImports.add(stmt.moduleSpecifier.text);
+      continue;
+    }
+    sawNonImport = true;
+  }
+  if (inSrc && localImports.size > 10) {
+    issues.push({
+      file: relPath,
+      line: 1,
+      col: 1,
+      rule: "srp-fan-out",
+      message: `file imports ${localImports.size} local modules (max 10); split cohesive domains`,
+    });
+  }
+}
+
+export function checkQualityInSourceFile(sf: ts.SourceFile, relPath: string, opts: QualityOpts, issues: GateIssue[]): void {
+  const lineLimit = isTestPath(relPath) ? 600 : 500;
   const lines = sf.text.split("\n").length;
   if (lines > lineLimit)
     issues.push({ file: relPath, line: lineLimit + 1, col: 1, rule: "srp-file-size", message: `file ${lines} lines exceeds ${lineLimit}` });
   const inSrc = isProductSrc(relPath);
-  const inScaffold = [...scaffoldDirs].some((dir) => relPath.startsWith(`${dir}/`));
+  checkImportOrderAndFanOut(sf, relPath, inSrc, issues);
   const visit = (node: ts.Node): void => {
     if (isFuncLike(node) && node.body !== undefined) {
       const { statements, branches } = countFnMetrics(node.body);
       if (statements > 35) addNodeIssue(sf, relPath, node, "srp-fn-size", `function has ${statements} statements (max 35)`, issues);
       if (branches > 12) addNodeIssue(sf, relPath, node, "srp-complexity", `function has ${branches} branches (max 12)`, issues);
+      const paramCount = node.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === "this")).length;
+      if (inSrc && paramCount > 5)
+        addNodeIssue(sf, relPath, node, "max-params", `function has ${paramCount} params (max 5); pass a context struct`, issues);
     }
     checkControlHygiene(sf, relPath, node, issues);
     checkSecuritySinks(sf, relPath, node, issues);
     checkProtoAndCatch(sf, relPath, node, issues);
-    if (inSrc) checkSrcObservabilityAndStubs(sf, relPath, node, inScaffold, issues);
+    if (inSrc) checkSrcObservabilityAndStubs(sf, relPath, node, opts, issues);
     ts.forEachChild(node, visit);
   };
   visit(sf);

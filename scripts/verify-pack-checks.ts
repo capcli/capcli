@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { packageNames } from "./pack-packages.js";
 
 const verifyPackRootDir: string = resolve(import.meta.dir, "..");
 
@@ -68,7 +69,6 @@ export function checkBinImportFootgun(dir: string): void {
   writeFileSync(join(dir, "import-bin-export.mjs"), `await import("@capcli/cli/bin");\n`);
   const exported = run(["bun", "run", "import-bin-export.mjs"], dir);
   if (exported.code === 0) fail("@capcli/cli/bin export must not resolve");
-  console.log("verify-pack: bin import inert, ./bin export absent");
 }
 
 export function checkInstalledSeedVerify(installDir: string, bin: string): void {
@@ -79,7 +79,6 @@ export function checkInstalledSeedVerify(installDir: string, bin: string): void 
   const rootKey = readFileSync(join(stateDir, "private", "keys", "root.key"), "utf8").trim();
   const verify = run([bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
   if (verify.code !== 0) fail(`installed verify after init --seed: ${verify.out}`);
-  console.log("verify-pack: installed init --seed + verify ok");
   checkSurfaceTamper(installDir, bin);
   checkTsLibCoTamper(installDir, bin, work, stateDir, rootKey);
   checkMissingTypescript(installDir, bin, work, stateDir, rootKey);
@@ -94,7 +93,6 @@ function checkSurfaceTamper(installDir: string, bin: string): void {
     writeFileSync(asset, `${original}\nexport const tampered = true;\n`);
     const init = run([bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: join(work, ".capcli") });
     if (init.code === 0 || !init.out.includes("E_SCHEMA_DRIFT")) fail(`tampered surface asset must fail typed: ${init.out}`);
-    console.log("verify-pack: tampered surface asset fails E_SCHEMA_DRIFT");
   } finally {
     writeFileSync(asset, original);
     rmSync(work, { recursive: true, force: true });
@@ -115,7 +113,6 @@ function checkTsLibCoTamper(installDir: string, bin: string, work: string, state
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     const verify = run([bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
     if (verify.code === 0 || !verify.out.includes("E_SCHEMA_DRIFT")) fail(`co-tampered ts-lib must fail typed: ${verify.out}`);
-    console.log("verify-pack: co-tampered ts-lib file+manifest fails E_SCHEMA_DRIFT");
   } finally {
     writeFileSync(libPath, originalLib);
     writeFileSync(manifestPath, originalManifest);
@@ -134,14 +131,13 @@ function checkMissingTypescript(installDir: string, bin: string, work: string, s
     const verify = run([bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
     if (verify.code === 0 || !verify.out.includes("E_IO_UPSTREAM") || !verify.out.includes("missing dependency"))
       fail(`verify without typescript must fail typed missing dependency: ${verify.out}`);
-    console.log("verify-pack: --version/--help work without typescript; verify fails typed");
   } finally {
     renameSync(`${tsDir}.bak`, tsDir);
   }
 }
 
 export function checkNpmPackManifests(destDir: string): void {
-  for (const pkg of ["cli", "protocol"]) {
+  for (const pkg of packageNames(verifyPackRootDir)) {
     const { code, out } = run(["npm", "pack", "--ignore-scripts", "--pack-destination", destDir], join(verifyPackRootDir, "packages", pkg));
     if (code !== 0) fail(`npm pack ${pkg}: ${out}`);
     const tgz = readdirSync(destDir).find((f) => f.startsWith(`capcli-${pkg}-`) && f.endsWith(".tgz"));
@@ -152,5 +148,4 @@ export function checkNpmPackManifests(destDir: string): void {
     }
     rmSync(join(destDir, tgz), { force: true });
   }
-  console.log("verify-pack: npm pack manifests carry no workspace: ranges");
 }

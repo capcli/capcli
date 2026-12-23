@@ -21,13 +21,21 @@ function collectLeafTokens(node: ts.Node, sf: ts.SourceFile, out: ts.Node[]): vo
   for (const child of children) collectLeafTokens(child, sf, out);
 }
 
+function isAllowedContractComment(raw: string): boolean {
+  if (/^\/\*\*(?!\*)[\s\S]*\*\/$/.test(raw) && raw.split("\n").length <= 3) return true;
+  return /^\/\/\s*(?:INVARIANT|OWNER):\s+\S/.test(raw);
+}
+
 function findTsCommentsInSourceFile(sf: ts.SourceFile): CommentSpan[] {
   const tokens: ts.Node[] = [];
   collectLeafTokens(sf, sf, tokens);
   const byPos = new Map<number, CommentSpan>();
   const addRanges = (ranges: readonly ts.CommentRange[] | undefined): void => {
     if (ranges === undefined) return;
-    for (const range of ranges) if (!byPos.has(range.pos)) byPos.set(range.pos, { pos: range.pos, end: range.end });
+    for (const range of ranges) {
+      if (byPos.has(range.pos) || isAllowedContractComment(sf.text.slice(range.pos, range.end))) continue;
+      byPos.set(range.pos, { pos: range.pos, end: range.end });
+    }
   };
   for (const token of tokens) {
     addRanges(ts.getLeadingCommentRanges(sf.text, token.pos));

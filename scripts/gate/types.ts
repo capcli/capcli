@@ -16,7 +16,7 @@ export interface PackageContext {
 }
 
 export const PURE_PACKAGE_DIRS: ReadonlySet<string> = new Set(["protocol", "contracts", "sdk"]);
-export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol", "@capcli/contracts", "@capcli/sdk"]);
+export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/runtime"]);
 
 export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
@@ -145,18 +145,33 @@ export const WEAK_MATCHERS: ReadonlySet<string> = new Set(["toBeDefined", "toBeT
 export const MOCK_TEST_IMPORTS: ReadonlySet<string> = new Set(["mock", "spyOn"]);
 export const SKIP_TEST_PROPS: ReadonlySet<string> = new Set(["skip", "todo", "only"]);
 
+export const PACKAGE_TIER_RANK: Readonly<Record<string, number>> = {
+  "@capcli/protocol": 0,
+  "@capcli/contracts": 0,
+  "@capcli/sdk": 1,
+  "@capcli/runtime": 1,
+  "@capcli/engine": 2,
+  "@capcli/governance": 3,
+  "@capcli/client": 3,
+  "@capcli/surface": 4,
+  "@capcli/cli": 5,
+  "@capcli/dyffr-cli": 5,
+};
+
 export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   "@capcli/protocol": [],
   "@capcli/contracts": [],
   "@capcli/sdk": ["@capcli/protocol", "@capcli/contracts"],
-  "@capcli/client": ["@capcli/protocol", "@dyffr/contracts", "@dyffr/cli", "@dyffr/mcp"],
-  "@capcli/engine": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/client"],
-  "@capcli/governance": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/engine"],
+  "@capcli/runtime": ["@capcli/protocol", "@capcli/contracts"],
+  "@capcli/client": ["@capcli/protocol", "@capcli/contracts", "@capcli/runtime", "@dyffr/contracts"],
+  "@capcli/engine": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/runtime"],
+  "@capcli/governance": ["@capcli/protocol", "@capcli/contracts", "@capcli/sdk", "@capcli/runtime", "@capcli/engine"],
   "@capcli/surface": [
     "@capcli/client",
     "@capcli/protocol",
     "@capcli/contracts",
     "@capcli/sdk",
+    "@capcli/runtime",
     "@capcli/engine",
     "@capcli/governance",
     "@dyffr/contracts",
@@ -169,6 +184,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@capcli/protocol",
     "@capcli/contracts",
     "@capcli/sdk",
+    "@capcli/runtime",
     "@capcli/engine",
     "@capcli/governance",
     "@capcli/surface",
@@ -176,12 +192,55 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@dyffr/cli",
     "@dyffr/mcp",
   ],
+  "@capcli/dyffr-cli": ["@dyffr/contracts", "@dyffr/cli"],
+};
+
+export const SINGLE_OWNER_IMPORTS: Readonly<Record<string, readonly string[]>> = {
+  fs: ["packages/runtime/src/fs-safe.adapter.ts"],
+  "node:fs": ["packages/runtime/src/fs-safe.adapter.ts"],
+  "fs/promises": ["packages/runtime/src/fs-safe.adapter.ts"],
+  "node:fs/promises": ["packages/runtime/src/fs-safe.adapter.ts"],
+  crypto: ["packages/runtime/src/crypto.adapter.ts"],
+  "node:crypto": ["packages/runtime/src/crypto.adapter.ts"],
+  http: ["packages/runtime/src/http-server.adapter.ts", "packages/engine/src/http-egress.adapter.ts"],
+  "node:http": ["packages/runtime/src/http-server.adapter.ts", "packages/engine/src/http-egress.adapter.ts"],
+  https: ["packages/runtime/src/http-server.adapter.ts", "packages/engine/src/http-egress.adapter.ts"],
+  "node:https": ["packages/runtime/src/http-server.adapter.ts", "packages/engine/src/http-egress.adapter.ts"],
+  tls: ["packages/runtime/src/tls.adapter.ts"],
+  "node:tls": ["packages/runtime/src/tls.adapter.ts"],
+  net: ["packages/runtime/src/rpc-socket.adapter.ts"],
+  "node:net": ["packages/runtime/src/rpc-socket.adapter.ts"],
+};
+
+export const SINGLE_OWNER_CALLS: Readonly<Record<string, readonly string[]>> = {
+  "JSON.parse": ["packages/protocol/src/decode.core.ts"],
+  "new TextEncoder": ["packages/protocol/src/utf8.core.ts"],
+  "new TextDecoder": ["packages/protocol/src/utf8.core.ts"],
+  "Bun.serve": ["packages/runtime/src/http-server.adapter.ts"],
+  "Date.now": ["packages/runtime/src/runtime.adapter.ts"],
+  setTimeout: ["packages/runtime/src/runtime.adapter.ts"],
+  timingSafeEqual: ["packages/runtime/src/crypto.adapter.ts"],
+  randomUUID: ["packages/runtime/src/crypto.adapter.ts"],
+  mkdirSync: ["packages/runtime/src/fs-safe.adapter.ts"],
+  writeFileSync: ["packages/runtime/src/fs-safe.adapter.ts"],
+  renameSync: ["packages/runtime/src/fs-safe.adapter.ts"],
+  readdirSync: ["packages/runtime/src/fs-safe.adapter.ts"],
+  rmSync: ["packages/runtime/src/fs-safe.adapter.ts"],
+};
+
+export const SINGLE_OWNER_MEMBER_READS: Readonly<Record<string, readonly string[]>> = {
+  "process.argv": ["packages/cli/src/argv.core.ts"],
+};
+
+export const SINGLE_OWNER_LITERALS: Readonly<Record<string, readonly string[]>> = {
+  "SKILL.md": ["packages/surface/src/skill.core.ts"],
 };
 
 const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set([
   "@capcli/protocol",
   "@capcli/contracts",
   "@capcli/sdk",
+  "@capcli/runtime",
   "@capcli/engine",
   "@capcli/governance",
 ]);
