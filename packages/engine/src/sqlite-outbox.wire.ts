@@ -14,7 +14,7 @@ import type { IoOutboxQuotaRecord } from "./driver.types.js";
 import type { IoSettleStatus } from "./driver.types.js";
 import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeIoOutboxRow } from "./sqlite-row.core.js";
-import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals-write.wire.js";
+import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals.wire.js";
 import type { IoOutboxSqlRow } from "./store.types.js";
 import type { IoOutboxRow, SignalRow } from "./store.types.js";
 

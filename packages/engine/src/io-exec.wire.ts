@@ -33,8 +33,8 @@ import {
   resolveIoTargetUrlCore,
 } from "./io.core.js";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
-import { assertNoVaultLeak, findVaultLeakCore } from "./privacy-leak.core.js";
 import { parseDateMsAdapter } from "./runtime.adapter.js";
+import { assertNoVaultLeak, findVaultLeakCore } from "./secret-leak.core.js";
 import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
 import { revokePermitRow } from "./sqlite-permits.wire.js";
 

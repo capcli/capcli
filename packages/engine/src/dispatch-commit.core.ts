@@ -24,7 +24,7 @@ import {
   validateDeclaredTransitionsCore,
 } from "./dispatch-exec.core.js";
 import type { ClaimedTurnContext, EngineRegistry, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
-import { type SecretLeakConfidence, assertNoVaultLeak, redactSecrets, secretLeakConfidenceOfReasonCore } from "./privacy-leak.core.js";
+import { type SecretLeakConfidence, assertNoVaultLeak, redactSecrets, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
 import type { SignalInsert, SignalRow } from "./store.types.js";
 
 const makeChildSignal = (input: {

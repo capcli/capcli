@@ -1,5 +1,4 @@
 import {
-  type AdmissionEmitResult,
   DiagCode,
   type EngineStoreHandle,
   FROZEN_LIMITS,
@@ -9,20 +8,19 @@ import {
   type TurnViewData,
   type ViewDefinition,
   type ViewFenceSpec,
-  type WaitOutcome,
   canonicalizeJcs,
   createCapcliError,
   fromEntries,
   objectEntries,
   utf8Bytes,
 } from "@capcli/protocol";
-import { nowMs, readFreeDiskPct, readOptionalTextFile, sha256Hex } from "@capcli/runtime";
+import { readFreeDiskPct, readOptionalTextFile, sha256Hex } from "@capcli/runtime";
 import { buildFenceViewDefCore, computeLeaseExpiryCore, computeWorkerBatchSizeCore } from "./dispatch-admit.core.js";
 import type { ClaimedPrefetchRequest, EngineRegistry } from "./driver.types.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
 import { claimNextSignals } from "./sqlite-signals-claim.wire.js";
-import { readWaitOutcome, reclaimDeadEpochLeasesDb, reclaimExpiredLeasesDb, replayDlqSignalDb } from "./sqlite-signals-lease.wire.js";
-import { assertDiskMarginCore } from "./store.core.js";
+import { reclaimExpiredLeasesDb } from "./sqlite-signals.wire.js";
+import { assertDiskMarginCore } from "./store-policy.core.js";
 import type { SignalRow } from "./store.types.js";
 import { computeViewResultHashCore } from "./view.core.js";
 import { executeViewQuery } from "./view.wire.js";
@@ -38,12 +36,6 @@ export function claimDispatchBatch(
   const batchSize = maxBatch ?? computeWorkerBatchSizeCore(loadExecutionContext(store).config().max_workers);
   return claimNextSignals(store, computeLeaseExpiryCore(tickNow, limits.lease_ttl_ms), batchSize, tickNow);
 }
-
-export const reclaimExpiredLeases = (store: EngineStoreHandle, atMs?: number): number =>
-  reclaimExpiredLeasesDb(store, atMs ?? nowMs(), DiagCode.E_LEASE_RECLAIMED);
-
-export const reclaimDeadEpochLeases = (store: EngineStoreHandle, prevHeartbeatTs: number, atMs?: number): number =>
-  reclaimDeadEpochLeasesDb(store, atMs ?? nowMs(), prevHeartbeatTs);
 
 export function executeTurnPrefetches(
   store: EngineStoreHandle,
@@ -118,9 +110,3 @@ export const resolveViewDefFromBundle =
     const sql = readOptionalTextFile(`${bundleDir}/views/${viewId}.sql`);
     return sql === null || sql.length === 0 || registry?.views[viewId] === undefined ? null : buildFenceViewDefCore(viewId, sql, registry);
   };
-
-export const replayDlqSignal = (store: EngineStoreHandle, signalId: string, dryRun: boolean): AdmissionEmitResult =>
-  replayDlqSignalDb(store, signalId, dryRun, nowMs());
-
-export const waitCorrSettled = (store: EngineStoreHandle, corrId: string, scopeKey: string, timeoutMs: number): Promise<WaitOutcome> =>
-  readWaitOutcome(store, corrId, scopeKey, timeoutMs, nowMs);

@@ -3,7 +3,7 @@ import type { EngineStoreHandle, InstanceConfig, RegistryJson, RuntimeEnv, Vault
 import type { EngineRegistry } from "./driver.types.js";
 import { readInstanceConfig } from "./instance-sync.wire.js";
 import { handleCaches } from "./sqlite-pool.adapter.js";
-import { deriveStateDirFromDbPathCore } from "./store.core.js";
+import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import { readActiveRegistry, readActiveRegistryJson } from "./store.wire.js";
 import { resolveAllVaultLiterals, resolveVaultSecrets } from "./vault.wire.js";
 

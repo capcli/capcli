@@ -22,7 +22,7 @@ import { readInstanceConfig } from "./instance-sync.wire.js";
 import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core.js";
 import { renderPrometheusMetrics } from "./sqlite-metrics.wire.js";
 import { readWebhookPermit } from "./sqlite-permits.wire.js";
-import { deriveStateDirFromDbPathCore } from "./store.core.js";
+import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import { readActiveRegistryJson } from "./store.wire.js";
 import { resolveVaultSecrets } from "./vault.wire.js";
 import {

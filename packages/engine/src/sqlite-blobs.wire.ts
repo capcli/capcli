@@ -1,4 +1,4 @@
-import { type BlobRefInput, type EngineStoreHandle, FROZEN_LIMITS } from "@capcli/protocol";
+import type { BlobRefInput, EngineStoreHandle } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
 import type { ScopedBlobRecord } from "./driver.types.js";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
@@ -46,21 +46,5 @@ export function detachBlobRefsRow(store: EngineStoreHandle, scopeKey: string, re
     const changes = db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = ? AND ref_id = ?", [scopeKey, refKind, refId]).changes;
     if (changes > 0) bumpWriteSeq(db);
     return changes;
-  });
-}
-
-export function sweepLifecycleRows(
-  store: EngineStoreHandle,
-  nowMs: number,
-): { readonly tombstonesDeleted: number; readonly blobsDeleted: number } {
-  return inImmediateTxn(store, (db) => {
-    const tombstonesDeleted = db.run("DELETE FROM cells WHERE deleted_at IS NOT NULL AND deleted_at <= ?", [
-      nowMs - FROZEN_LIMITS.TOMBSTONE_GRACE_MS,
-    ]).changes;
-    const blobsDeleted = db.run("DELETE FROM blobs WHERE created_at <= ? AND sha256 NOT IN (SELECT sha256 FROM blob_refs)", [
-      nowMs - FROZEN_LIMITS.BLOB_GC_GRACE_MS,
-    ]).changes;
-    if (tombstonesDeleted + blobsDeleted > 0) bumpWriteSeq(db);
-    return { tombstonesDeleted, blobsDeleted };
   });
 }

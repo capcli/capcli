@@ -18,14 +18,14 @@ import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
 import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
 import { readJournalByCorrScoped } from "../src/sqlite-journal.wire.js";
+import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-metrics.wire.js";
 import { readIoOutboxItem } from "../src/sqlite-outbox.wire.js";
 import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
-import { reclaimExpiredLeasesDb } from "../src/sqlite-signals-lease.wire.js";
-import { insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals-write.wire.js";
+import { reclaimExpiredLeasesDb } from "../src/sqlite-signals.wire.js";
+import { insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals.wire.js";
 import { commitTurnFaultPlan } from "../src/sqlite-turn-commit.wire.js";
-import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-views.wire.js";
-import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core.js";
+import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
 import type { JournalInsert, SignalRow } from "../src/store.types.js";
 
 const tmpRoots: string[] = [];

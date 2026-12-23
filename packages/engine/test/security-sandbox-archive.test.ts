@@ -17,7 +17,7 @@ import { compressBundleCells, unpackBundleZstAdapter } from "../src/bundle-archi
 import { probeWorkerSandboxAdapter } from "../src/isolation.adapter.js";
 import { resolveWorkerSandboxModeAdapter } from "../src/runtime.adapter.js";
 import { inImmediateTxn } from "../src/sqlite-pool.adapter.js";
-import { insertSignalInTxn } from "../src/sqlite-signals-write.wire.js";
+import { insertSignalInTxn } from "../src/sqlite-signals.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { hydrateBundleArtifacts } from "../src/store-bundle.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";

@@ -14,8 +14,8 @@ import { prepareWorkerSpawnAdapter } from "./isolation.adapter.js";
 
 import { utf8Bytes } from "@capcli/protocol";
 import { readCappedStream } from "@capcli/runtime";
-import { assertNoVaultLeak, redactVaultLiteralsCore } from "./privacy-leak.core.js";
 import { resolveWorkerSandboxModeAdapter } from "./runtime.adapter.js";
+import { assertNoVaultLeak, redactVaultLiteralsCore } from "./secret-leak.core.js";
 import { spawnBunWorkerAdapter } from "./worker.adapter.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
 

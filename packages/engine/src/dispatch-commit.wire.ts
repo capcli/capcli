@@ -18,7 +18,7 @@ import { nowMs, sha256Hex, stderrLog } from "@capcli/runtime";
 import { redactPrefetchedViews } from "./dispatch-claim.wire.js";
 import { planTurnCommitCore, planTurnFaultCore, validateTurnOutputEffects } from "./dispatch-commit.core.js";
 import type { ClaimedTurnContext, EngineRegistry } from "./driver.types.js";
-import { type SecretLeakConfidence, redactSecrets } from "./privacy-leak.core.js";
+import { type SecretLeakConfidence, redactSecrets } from "./secret-leak.core.js";
 import { commitTurnFaultPlan, commitTurnPlan } from "./sqlite-turn-commit.wire.js";
 import type { SignalRow } from "./store.types.js";
 

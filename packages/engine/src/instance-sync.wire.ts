@@ -5,7 +5,7 @@ import { stderrLog } from "@capcli/runtime";
 import { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
 import { withEngineDb } from "./sqlite-pool.adapter.js";
 import { readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
-import { assertEnvMatchCore, deriveStateDirFromDbPathCore } from "./store.core.js";
+import { assertEnvMatchCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 
 export const readInstanceConfig = (store: EngineStoreHandle): InstanceConfig =>
   parseRuntimeInstanceConfigCore(readRuntimeMeta(store).instance_config_json);

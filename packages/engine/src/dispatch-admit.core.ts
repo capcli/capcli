@@ -34,8 +34,8 @@ import type {
   RawAdmissionRows,
 } from "./driver.types.js";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKey, parseRightsJsonCore } from "./permit.core.js";
-import { assertNoVaultLeak } from "./privacy-leak.core.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
+import { assertNoVaultLeak } from "./secret-leak.core.js";
 import type { JournalRow } from "./store.types.js";
 
 export type { PreTurnPolicyInput } from "./driver.types.js";

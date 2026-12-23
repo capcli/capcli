@@ -3,7 +3,7 @@ import { DiagCode, createCapcliError } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import type { BootPragmaSnapshot } from "./driver.types.js";
 import { inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
-import { buildCellIndexDdlCore } from "./store.core.js";
+import { buildCellIndexDdlCore } from "./store-schema.core.js";
 import type { MigrationStepCore, SchemaStateCore } from "./store.types.js";
 
 export function reconcileCellIndexes(

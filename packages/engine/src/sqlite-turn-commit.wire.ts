@@ -1,7 +1,7 @@
 import type { EngineStoreHandle } from "@capcli/protocol";
 import type { TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
 import { bumpWriteSeq, inImmediateTxn } from "./sqlite-pool.adapter.js";
-import { detachSignalBlobs, insertJournalInTxn, insertSignalInTxn } from "./sqlite-signals-write.wire.js";
+import { detachSignalBlobs, insertJournalInTxn, insertSignalInTxn } from "./sqlite-signals.wire.js";
 
 export function commitTurnPlan(
   store: EngineStoreHandle,

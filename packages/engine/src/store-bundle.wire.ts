@@ -20,7 +20,7 @@ import { verifyBundleFilesCore } from "./bundle-manifest.core.js";
 import type { BundleTrustDeps } from "./bundle-manifest.types.js";
 import { readInstanceConfig, readInstanceFileConfig } from "./instance-sync.wire.js";
 import { readAppliedBundle } from "./sqlite-runtime-meta.wire.js";
-import { deriveStateDirFromDbPathCore } from "./store.core.js";
+import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 
 const hydrateDeps = (runtimeEnv: string | undefined, allowUnsigned: boolean, readTrustEnv: boolean): BundleTrustDeps => ({
   sha256Bytes,

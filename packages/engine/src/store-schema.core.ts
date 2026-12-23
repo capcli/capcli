@@ -1,13 +1,4 @@
-import {
-  DEFAULT_SYSTEM_LIMITS,
-  DiagCode,
-  ENTITY_ID_RE,
-  FIELD_PATH_RE,
-  type HashFn,
-  type RuntimeEnv,
-  createCapcliError,
-  isArrayOf,
-} from "@capcli/protocol";
+import { DEFAULT_SYSTEM_LIMITS, DiagCode, ENTITY_ID_RE, FIELD_PATH_RE, type HashFn, createCapcliError, isArrayOf } from "@capcli/protocol";
 import type { MigrationPlanCore, MigrationStepCore, SchemaStateCore } from "./store.types.js";
 const SIGNALS_PARTITION_INDEX_SQL =
   "CREATE INDEX IF NOT EXISTS idx_signals_partition ON signals(status, target_cell, partition_key) WHERE partition_key IS NOT NULL";
@@ -61,45 +52,6 @@ export function assertSafeDbPathCore(dbPath: string): string {
   return dbPath;
 }
 
-export function assertBootPragmaCore(journalMode: string, synchronous: number, userVersion: number, expectedVersion: number): void {
-  if (journalMode.toLowerCase() !== "wal")
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `expected WAL, got ${journalMode}`, culprit: "engine" });
-  if (synchronous < 2)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `expected synchronous>=FULL, got ${synchronous}`, culprit: "engine" });
-  if (userVersion !== expectedVersion) {
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `schema user_version ${userVersion} != ${expectedVersion}`,
-      culprit: "engine",
-      measured: userVersion,
-      ceiling: expectedVersion,
-    });
-  }
-}
-
-export function assertEnvMatchCore(actualEnv: RuntimeEnv, requestedEnv?: RuntimeEnv): RuntimeEnv {
-  if (requestedEnv !== undefined && requestedEnv !== actualEnv) {
-    throw createCapcliError({
-      code: DiagCode.E_ENV_MISMATCH,
-      remedy: `requested env ${requestedEnv} mismatches pinned instance env ${actualEnv}`,
-      culprit: "caller",
-    });
-  }
-  return actualEnv;
-}
-
-export function assertDiskMarginCore(freePct: number, minFreePct: number): void {
-  if (!Number.isFinite(freePct) || freePct < minFreePct) {
-    throw createCapcliError({
-      code: DiagCode.E_DISK_MARGIN,
-      remedy: `free disk ${freePct}% below ${minFreePct}%`,
-      culprit: "engine",
-      measured: freePct,
-      ceiling: minFreePct,
-    });
-  }
-}
-
 export function buildCellIndexDdlCore(
   cellId: string,
   indexes: readonly (string | readonly string[])[],
@@ -125,25 +77,6 @@ export function buildCellIndexDdlCore(
     const cols = fields.map((f) => `json_extract(json_state, '$.${f}')`).join(", ");
     return `CREATE INDEX IF NOT EXISTS idx_cell_${prefix}_${idx} ON cells(scope_key, ${cols}) WHERE cell_type = '${cellId}' AND deleted_at IS NULL`;
   });
-}
-
-export function deriveStateDirFromDbPathCore(dbPath: string): string {
-  const norm = dbPath.replace(/\\/g, "/");
-  const priv = norm.lastIndexOf("/private/");
-  if (priv > 0) return norm.slice(0, priv);
-  const slash = norm.lastIndexOf("/");
-  return slash > 0 ? norm.slice(0, slash) : ".";
-}
-
-export function buildJournalArchiveFilenameCore(fromSeq: number, toSeq: number): string {
-  if (!Number.isSafeInteger(fromSeq) || !Number.isSafeInteger(toSeq) || fromSeq < 0 || toSeq < fromSeq) {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `invalid archive seq range ${fromSeq}..${toSeq}`,
-      culprit: "engine",
-    });
-  }
-  return `journal-${String(fromSeq).padStart(16, "0")}-${String(toSeq).padStart(16, "0")}.json.zst`;
 }
 
 const MIGRATION_STEPS_CORE: readonly MigrationStepCore[] = [
@@ -197,3 +130,22 @@ export function assertSchemaFingerprintCore(schemaSql: readonly string[], sha256
       culprit: "engine",
     });
 }
+
+export const assertMigrationShapeCore = (schemaSql: readonly string[], fromVersion: number): void => {
+  const joined = schemaSql.join("\n").toLowerCase();
+  const signalsSql = schemaSql.find((sql) => sql.toLowerCase().includes("create table signals"))?.toLowerCase() ?? "";
+  if (fromVersion === 1 && signalsSql.includes("partition_key"))
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: "schema v1 database already contains v2 column signals.partition_key; refusing migration, restore a consistent backup",
+      culprit: "engine",
+    });
+  for (const table of ["runtime_meta", "signals", "cells", "journal"]) {
+    if (!joined.includes(`create table ${table}`) && !joined.includes(`create table if not exists ${table}`))
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `schema v${fromVersion} database is missing table ${table}`,
+        culprit: "engine",
+      });
+  }
+};

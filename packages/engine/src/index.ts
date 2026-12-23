@@ -50,8 +50,15 @@ export {
   listPendingAppliesRows,
   updatePendingApplyStatus,
 } from "./sqlite-applies.wire.js";
-export { penalizePermit, recordDenialAndCount } from "./sqlite-permits.wire.js";
-export { cancelSignal, readLeasedTurnCount } from "./sqlite-signals-lease.wire.js";
+export { penalizePermit, recordDenialAndCount } from "./sqlite-denials.wire.js";
+export {
+  cancelSignal,
+  readLeasedTurnCount,
+  readSignalsByCorrScoped,
+  reclaimDeadEpochLeases,
+  reclaimExpiredLeases,
+  replayDlqSignal,
+} from "./sqlite-signals.wire.js";
 export {
   readCommittedCellJournalRows,
   readCommittedTransitionCounts,
@@ -60,14 +67,9 @@ export {
   readLastJournalRow,
   readSessionJournalRows,
 } from "./sqlite-journal.wire.js";
-export { readSignalsByCorrScoped } from "./sqlite-signals-query.wire.js";
 export { readAttentionSnapshot, readPrometheusDbCounts } from "./sqlite-metrics.wire.js";
-export {
-  executeReadonlyViewQuery,
-  readCellSummaries,
-  readCellSummaryByType,
-  readResourceAmbiguousCount,
-} from "./sqlite-views.wire.js";
+export { executeReadonlyViewQuery } from "./sqlite-views.wire.js";
+export { readCellSummaries, readCellSummaryByType, readResourceAmbiguousCount } from "./sqlite-metrics.wire.js";
 export { claimPendingScenarioOutbox, settleScenarioOutboxItem } from "./sqlite-outbox.wire.js";
 export { markIoOutboxResult } from "./sqlite-outbox.wire.js";
 export { classifyIoResponse } from "./io.wire.js";
@@ -79,7 +81,7 @@ export { restoreSnapshotFile, vacuumBackup } from "./sqlite-backup.wire.js";
 export { runLifecycleSweep } from "./journal-archive.wire.js";
 export { deleteArchivedJournalRows, readColdJournalRows } from "./sqlite-journal.wire.js";
 export { admitSignal } from "./dispatch-admit.wire.js";
-export { reclaimDeadEpochLeases, reclaimExpiredLeases, replayDlqSignal, waitCorrSettled } from "./dispatch-claim.wire.js";
+export { waitCorrSettled } from "./wait.wire.js";
 export { runDispatchTick } from "./dispatch.wire.js";
 export { simulateTurn } from "./dispatch-exec.wire.js";
 export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "./io.wire.js";
@@ -114,11 +116,12 @@ export {
   shipWalChunks,
 } from "./mirror.wire.js";
 export { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
-export { assertNoVaultLeak, synthesizePii } from "./privacy-leak.core.js";
+export { assertNoVaultLeak } from "./secret-leak.core.js";
+export { synthesizePii } from "./pii-synth.core.js";
 export { attachBlobRefRow as attachBlobRef, detachBlobRefsRow as detachBlobRefs } from "./sqlite-blobs.wire.js";
 export { getBlob, putBlob } from "./blob-store.wire.js";
 export { createBackupSnapshot, restoreFromSnapshot } from "./backup-snapshot.wire.js";
-export { redactSecrets } from "./privacy-leak.core.js";
+export { redactSecrets } from "./secret-leak.core.js";
 export { buildViewDefinition, executeViewQuery, viewSqlIsRootOnly } from "./view.wire.js";
 export {
   deriveEd25519PublicKeySync,
@@ -152,7 +155,7 @@ export type {
   S3GetObjectResult,
 } from "./driver.types.js";
 export type { DbSession } from "./driver.types.js";
-export type { CorrSignalRow } from "./sqlite-signals-query.wire.js";
+export type { CorrSignalRow } from "./sqlite-signals.wire.js";
 export type {
   BlobRefRow,
   CellRow,

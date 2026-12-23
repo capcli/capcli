@@ -47,7 +47,7 @@ import type {
   RawTurnRows,
 } from "./driver.types.js";
 import { matchPermitRightCore, parseRightsJsonCore } from "./permit.core.js";
-import { redactSecrets } from "./privacy-leak.core.js";
+import { redactSecrets } from "./secret-leak.core.js";
 import type { CellRow, SignalRow } from "./store.types.js";
 
 const parseSignalPayloadRefCore = (ref: string): JcsValue => {

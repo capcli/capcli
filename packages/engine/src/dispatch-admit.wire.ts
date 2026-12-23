@@ -15,11 +15,11 @@ import { nowMs, readFreeDiskPct, sha256Hex } from "@capcli/runtime";
 import { buildAdmissionContextCore, buildDeniedJournalCore, validateAdmissionChecks } from "./dispatch-admit.core.js";
 import type { DbSession } from "./driver.types.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
-import { redactSecrets, redactVaultLiteralsCore, secretLeakConfidenceOfReasonCore } from "./privacy-leak.core.js";
+import { redactSecrets, redactVaultLiteralsCore, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
 import { cachedEngineRegistryJsonAdapter, inImmediateTxn } from "./sqlite-pool.adapter.js";
 import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire.js";
-import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals-write.wire.js";
-import { assertDiskMarginCore } from "./store.core.js";
+import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals.wire.js";
+import { assertDiskMarginCore } from "./store-policy.core.js";
 
 interface AdmitInTxnInput {
   readonly store: EngineStoreHandle;
