@@ -18,6 +18,7 @@ import {
   type PermitGrantInput,
   type PermitSubcommand,
   type RegistryJson,
+  assertSubcommandFlagRulesCore,
   createCapcliError,
   createNoActiveBundleError,
   parseSignalTarget,
@@ -27,7 +28,6 @@ import { admitAndMaybeWait, waitFieldsOf } from "./emit-admit.wire.js";
 import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 import { projectInspectPermit } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
-import { assertPermitArgShapeCore } from "./permit-args.core.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
 import { assertGrantableRightsCore } from "./rights.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
@@ -230,4 +230,31 @@ export async function runPermitVerb(
       runPermitApproveVerb({ store, ctx, auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scopeKey), gateId: target, opts }),
   };
   return handlers[sub]();
+}
+
+const grantFlagPresent = (opts: VerbCommandOptions): boolean =>
+  [opts.principal, opts.taint, opts.rights, opts.turnBudget, opts.webhook].some((value) => value !== undefined);
+
+export function assertPermitArgShapeCore(sub: PermitSubcommand, target: string, opts: VerbCommandOptions): void {
+  const required: readonly PermitSubcommand[] = ["inspect", "revoke", "secret-set", "approve"];
+  if (required.includes(sub) && target.length === 0)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: `missing <arg> for permit ${sub}; usage: capcli permit ${sub} <arg>`,
+      culprit: "caller",
+      nextCommand: `capcli permit ${sub} <arg>`,
+    });
+  if (["list", "grant"].includes(sub) && target.length > 0)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unexpected positional argument ${JSON.stringify(target)} for permit ${sub}`,
+      culprit: "caller",
+    });
+  const rules: readonly (readonly [readonly string[], boolean, string])[] = [
+    [["grant"], grantFlagPresent(opts), `grant flags are invalid for permit ${sub}`],
+    [["approve"], opts.note !== undefined || opts.wait === true, `--note/--wait are invalid for permit ${sub}; valid on permit approve`],
+    [["grant", "revoke"], opts.dryRun === true, `--dry-run is invalid for permit ${sub}`],
+    [["revoke"], opts.confirm === true, `--confirm is invalid for permit ${sub}; valid on permit revoke`],
+  ];
+  assertSubcommandFlagRulesCore(sub, rules);
 }

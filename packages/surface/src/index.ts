@@ -10,7 +10,7 @@ export {
   materializeEmbeddedSdk,
   materializeWorktreeSdk,
 } from "./materialize.wire.js";
-export { resolveWorkspaceMirror } from "./runtime.wire.js";
+export { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 export {
   collectWorktreeArchive,
   decodeTransportArchive,

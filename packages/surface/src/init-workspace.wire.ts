@@ -12,7 +12,7 @@ import { writeAtomicBytes } from "@capcli/runtime";
 import { removePath } from "@capcli/runtime";
 import { fileExists, newTraceId, writeTextFile } from "@capcli/runtime";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
-import { resolveWorkspaceMirror } from "./runtime.wire.js";
+import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import {
   renderInstanceConfig,
   renderRootConfig,

@@ -49,8 +49,10 @@ type TransportHandler = (
 type ControlHandler = (verb: string, payload: JcsObject, permitToken: string | undefined) => Promise<RpcRemoteResult>;
 
 function assertRpcFrameKeys(raw: JcsObject, allowed: readonly string[]): void {
-  assertClosedKeys(raw, allowed, `RPC ${String(raw["kind"])} frame`, (msg) => {
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: msg, culprit: "caller" });
+  assertClosedKeys(raw, allowed, `RPC ${String(raw["kind"])} frame`, {
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    culprit: "caller",
+    remedy: "",
   });
 }
 

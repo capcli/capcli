@@ -24,7 +24,7 @@ import { fileExists, readFileBytes, sha256Bytes, unlinkFile, writeBinaryFile } f
 import { assertSafeId } from "@dyffr/contracts";
 import { readWorkspaceBlobPolicy, readWorkspaceBlobSource, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
-import { resolveWorkspaceMirror } from "./runtime.wire.js";
+import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;

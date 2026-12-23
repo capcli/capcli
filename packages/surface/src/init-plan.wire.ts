@@ -9,7 +9,7 @@ import { DiagCode } from "@capcli/protocol";
 import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
 import { listDir, pathExists } from "@capcli/runtime";
-import { resolveWorkspaceMirror } from "./runtime.wire.js";
+import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import { SKILL_MD_FILE } from "./skill.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
