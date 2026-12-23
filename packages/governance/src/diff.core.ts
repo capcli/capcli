@@ -7,11 +7,11 @@ import {
   type RegistryJson,
   type RiskCard,
   type RuntimeEnv,
+  canonicalizeJcs,
   cmpLex,
   createCapcliError,
   createDiagnostic,
   hasOwn,
-  canonicalizeJcs,
   objectEntries,
 } from "@capcli/protocol";
 import { analyzeDeltaCore, diffGoldenNamesCore } from "./diff-delta.core.js";

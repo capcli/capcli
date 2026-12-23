@@ -4,12 +4,12 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
+import { assertManifestHashesCore, parseManifestAnchorCore } from "@capcli/protocol";
 import { verifyAnchoredDirectory } from "@capcli/runtime";
 import ts from "typescript";
 import { resolveInstalledPkgRootAdapter } from "../src/staging.adapter.js";
 import { TS_LIB_MANIFEST_SHA256 } from "../src/ts-lib-anchor.core.js";
 import { bundledTsLibDirAdapter, readTsLibBundleAdapter, resolveTsLibDirAdapter } from "../src/ts-lib-cache.adapter.js";
-import { assertManifestHashesCore, parseManifestAnchorCore } from "@capcli/protocol";
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {
@@ -94,11 +94,18 @@ describe("ts-lib resolution and manifest verification", () => {
     const libPath = join(dir, "lib.d.ts");
     const tampered = `${readFileSync(libPath, "utf8")}\ndeclare const tampered: true;\n`;
     writeFileSync(libPath, tampered);
-    const manifest = parseManifestAnchorCore(readFileSync(join(dir, "manifest.json"), "utf8"), { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ });
+    const manifest = parseManifestAnchorCore(readFileSync(join(dir, "manifest.json"), "utf8"), {
+      label: "ts-lib",
+      filePattern: /^lib.*\.d\.ts$/,
+    });
     const files = { ...manifest.files, "lib.d.ts": createHash("sha256").update(tampered).digest("hex") };
     writeFileSync(join(dir, "manifest.json"), `${JSON.stringify({ version: manifest.version, files }, null, 2)}\n`);
     const bundle = readTsLibBundleAdapter(dir);
-    assertManifestHashesCore(parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ }), bundle.fileHashes, ts.version);
+    assertManifestHashesCore(
+      parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ }),
+      bundle.fileHashes,
+      ts.version,
+    );
     expect(errorCodeOf(() => verifyAnchoredDirectory(dir, TS_LIB_MANIFEST_SHA256, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 

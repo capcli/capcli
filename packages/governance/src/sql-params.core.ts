@@ -168,4 +168,3 @@ function assertNoWholeJsonCol(viewId: string, expr: Expr, parent: Expr | null): 
 export function assertNoWholeJsonColsCore(viewId: string, ast: SelectAst): void {
   for (const expr of astExprs(ast)) assertNoWholeJsonCol(viewId, expr, null);
 }
-

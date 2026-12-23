@@ -11,15 +11,7 @@ import {
   memberBlocked,
   memberOfAliasedCall,
 } from "./ast-alias.core.js";
-import {
-  astDiagAt,
-  diagAt,
-  hasAsyncMod,
-  hasMutableContainer,
-  isFuncLike,
-  isNonRefIdent,
-  parseTsSource,
-} from "./ast-util.core.js";
+import { astDiagAt, diagAt, hasAsyncMod, hasMutableContainer, isFuncLike, isNonRefIdent, parseTsSource } from "./ast-util.core.js";
 import { dirOfPath, joinPosix, normPath } from "./posix-path.core.js";
 
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;

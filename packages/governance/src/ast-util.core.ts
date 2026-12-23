@@ -35,8 +35,7 @@ const spanOf = (sf: ts.SourceFile, node: ts.Node): SourceSpan => {
 };
 export const diagAt = (sf: ts.SourceFile, node: ts.Node, code: DiagnosticCode, remedy: string): Diagnostic =>
   createDiagnostic({ code, remedy, culprit: "cell", span: spanOf(sf, node) });
-export const astDiagAt = (sf: ts.SourceFile, node: ts.Node, remedy: string): Diagnostic =>
-  diagAt(sf, node, DiagCode.E_VERIFY_AST, remedy);
+export const astDiagAt = (sf: ts.SourceFile, node: ts.Node, remedy: string): Diagnostic => diagAt(sf, node, DiagCode.E_VERIFY_AST, remedy);
 export const hasAsyncMod = (node: ts.Node): boolean =>
   ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false);
 const isInTypePos = (node: ts.Node): boolean => {

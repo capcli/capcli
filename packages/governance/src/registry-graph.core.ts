@@ -1,6 +1,6 @@
 import type { Diagnostic, StagedBundleArtifact } from "@capcli/protocol";
-import { checkPrefetchParamsCore, checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-refs.core.js";
 import { checkFixturesCore, checkPartitionAndIndexesCore } from "./graph-fixtures.core.js";
+import { checkPrefetchParamsCore, checkRefReachabilityCore, detectNearDuplicateCellsCore } from "./graph-refs.core.js";
 import { checkInternalSendersCore, checkRightsVsSendsCore } from "./graph-security.core.js";
 
 export const checkRegistryGraphDiagsCore = (

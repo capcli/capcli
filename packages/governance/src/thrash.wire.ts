@@ -1,5 +1,5 @@
 import { penalizePermit, recordDenialAndCount } from "@capcli/engine";
-import { FROZEN_LIMITS, type DiagnosticCode, type EngineStoreHandle } from "@capcli/protocol";
+import { type DiagnosticCode, type EngineStoreHandle, FROZEN_LIMITS } from "@capcli/protocol";
 import type { ThrashCheckResult } from "./verify.types.js";
 
 const BASE_COOLDOWN_MS = 5_000;

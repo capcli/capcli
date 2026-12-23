@@ -42,7 +42,6 @@ const failScenario: (msg: string) => never = (msg) => {
   throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: msg, culprit: "cell" });
 };
 
-
 const parseScenarioViewLimit = (rawLimit: JcsValue | undefined, viewId: string): number | undefined => {
   if (rawLimit === undefined) return undefined;
   if (typeof rawLimit !== "number" || !Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > FROZEN_LIMITS.MAX_VIEW_ROWS)

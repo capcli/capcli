@@ -1,5 +1,4 @@
 import {
-  type WorkerRunOptions,
   countLiveCellsByType,
   createBackupSnapshot,
   loadExecutionContext,
@@ -27,18 +26,16 @@ import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-
 import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire.js";
 import { runDeterminismStage } from "./determinism.wire.js";
 import { checkGoldenDiffCore } from "./diff.core.js";
+import { checkRegistryGraphDiagsCore } from "./registry-graph.core.js";
 import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter.js";
 import { checkSafeRetireCore } from "./safe-retire.core.js";
 import { buildScenarioStorePath, commitStagedBundleCutover, runBundleScenarios } from "./scenario-store.wire.js";
-import { collectPendingUpcasts } from "./upcast.wire.js";
-import { checkRegistryGraphDiagsCore } from "./registry-graph.core.js";
 import { cleanupStagingDirAdapter, readStagedSourceTextsAdapter } from "./staging.adapter.js";
+import { collectPendingUpcasts } from "./upcast.wire.js";
 import { runAstPurityStage, runCompileStage } from "./verify-compile.wire.js";
 import { assembleVerifyReportCore, toStageDiagnosticCore } from "./verify-report.core.js";
 import { proveWorkspaceViews, runViewsIsolationStage } from "./verify-views.wire.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
-
-
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
   const cells = objectEntries(artifacts.cellModules).map(([id, entry]) => [`cells/${id}.js`, entry.workerJsBytes] as const);

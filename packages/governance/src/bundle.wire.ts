@@ -1,6 +1,6 @@
 import {
-  assertUnsignedBundleAllowedCore,
   type BundleTrustDeps,
+  assertUnsignedBundleAllowedCore,
   deriveEd25519PublicKeySync,
   generateEd25519KeyPairSync,
   normalizeEd25519PublicKeySync,
@@ -17,8 +17,8 @@ import {
   EXIT_CODES,
   type RegistryCellEntry,
   type RegistryViewEntry,
-  type RuntimeEnv,
   type ResourceSpec,
+  type RuntimeEnv,
   type SourceArchive,
   type StagedBundleArtifact,
   type SystemManifest,
@@ -43,8 +43,8 @@ import {
   writeBundleSigAdapter,
   writeBundleSigningKeyAdapter,
 } from "./bundle-fs.adapter.js";
-import { reproveBundleViewsCore } from "./bundle-views-reprove.core.js";
 import { assembleStagedBundleCore, buildManifestSeedJsonCore, collectVaultRefsCore, emitRegistryJsonCore } from "./bundle-seed.core.js";
+import { reproveBundleViewsCore } from "./bundle-views-reprove.core.js";
 import { bundleCellWorkersAdapter, loadStagedExportsAdapter } from "./bundler.adapter.js";
 import { emitContractsDtsCore } from "./contracts-dts.core.js";
 import { buildCellModulesCore, entryPathsForCore, parseLoadedCellsCore, parseLoadedResourcesCore } from "./loaded-cells.core.js";

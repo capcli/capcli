@@ -1,11 +1,4 @@
-import {
-  type CellFixtureTurn,
-  DiagCode,
-  type CellManifest,
-  type Diagnostic,
-  FROZEN_LIMITS,
-  createDiagnostic,
-} from "@capcli/protocol";
+import { type CellFixtureTurn, type CellManifest, DiagCode, type Diagnostic, FROZEN_LIMITS, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
 import { isFuncLike, parseTsSource } from "./ast-util.core.js";
 
@@ -61,9 +54,7 @@ const duplicateFixtureDiags = (cellId: string, fixtures: readonly CellFixtureTur
   const diags: Diagnostic[] = [];
   for (const f of fixtures) {
     if (seen.has(f.name))
-      diags.push(
-        createDiagnostic({ code: DiagCode.E_VERIFY_AST, remedy: `cell ${cellId} duplicate fixture ${f.name}`, culprit: "cell" }),
-      );
+      diags.push(createDiagnostic({ code: DiagCode.E_VERIFY_AST, remedy: `cell ${cellId} duplicate fixture ${f.name}`, culprit: "cell" }));
     seen.add(f.name);
   }
   return diags;

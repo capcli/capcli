@@ -1,4 +1,3 @@
-import { type BuiltCellModule } from "@capcli/protocol";
 import { cell as cellDsl, int as intDsl, s as sDsl } from "./dsl.wire.js";
 import { fail } from "./fail.core.js";
 import { readStdinText, readWorkerModeArgAdapter, writeStdoutLineAdapter } from "./stdio.adapter.js";
