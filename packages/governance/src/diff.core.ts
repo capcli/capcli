@@ -11,9 +11,9 @@ import {
   createCapcliError,
   createDiagnostic,
   hasOwn,
+  canonicalizeJcs,
   objectEntries,
 } from "@capcli/protocol";
-import { canonicalizeJcs } from "./contracts-dts.core.js";
 import { analyzeDeltaCore, diffGoldenNamesCore } from "./diff-delta.core.js";
 
 export const checkGoldenDiffCore = (prevRegistry: RegistryJson | null, nextRegistry: RegistryJson): readonly Diagnostic[] =>

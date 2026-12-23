@@ -3,12 +3,12 @@ import {
   type RegistryJson,
   type ResourceSpec,
   type SchemaNode,
+  canonicalizeJcs,
   cmpLex,
   hasOwn,
   objectEntries,
 } from "@capcli/protocol";
-import { canonicalizeJcs } from "./contracts-dts.core.js";
-import { goldenFixtureMapCore } from "./graph-checks.core.js";
+import { goldenFixtureMapCore } from "./graph-refs.core.js";
 import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "./schema-diff.core.js";
 
 interface DeltaAcc {

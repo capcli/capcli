@@ -73,7 +73,6 @@ const checkFixture = (
     return diags;
   }
   if (ver < cell.schema_ver) return diags;
-  const resolveIoRes = (rid: string, op: string) => registry.resources[rid]?.operations[op]?.res;
   const msgSchema = cell.messages[fixture.message]?.schema ?? cell.subscribes[fixture.message]?.schema;
   if (msgSchema !== undefined) {
     for (const err of validateSchemaNode(msgSchema, fixture.payload)) {
