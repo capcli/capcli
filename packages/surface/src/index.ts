@@ -119,3 +119,23 @@ export type { SyncRebuildOutcome } from "./dyffr.types.js";
 export { isAgentHarnessEnv, resolveEffectiveTty, resolveSessionId } from "./session-policy.core.js";
 export { assertTokenCage } from "./token-cage.core.js";
 export { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
+
+export { runInitVerb } from "./init.wire.js";
+export {
+  type RemoteControlRpc,
+  type UpBindPlan,
+  type UpCommandEmit,
+  assertCliEnvReady,
+  assertOfflineDispatchAllowed,
+  dispatchVerb,
+  runUpCommand,
+} from "./lifecycle.wire.js";
+export { withLocalTransportApp } from "./dyffr.wire.js";
+export {
+  renderInstanceConfig,
+  renderRootConfig,
+  renderScaffoldFromCorr,
+  renderScaffoldTarget,
+  renderWorkspaceManifest,
+  renderWorktreeTsconfig,
+} from "./scaffold.core.js";

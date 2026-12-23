@@ -23,8 +23,6 @@
   },
   "dependencies": {
     "@capcli/client": "1.0.0",
-    "@capcli/engine": "1.0.0",
-    "@capcli/governance": "1.0.0",
     "@capcli/protocol": "1.0.0",
     "@capcli/runtime": "1.0.0",
     "@capcli/surface": "1.0.0",

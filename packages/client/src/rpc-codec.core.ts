@@ -11,7 +11,6 @@ import {
   isArrayOf,
   isJcsObject,
   objectEntries,
-  objectValues,
   optNonNegNumField,
   optObjectValue,
   optStrField,
@@ -185,6 +184,3 @@ export function encodeTransportResult(res: TransportInvocationResult, clientFile
 function assertStrictError(err: TransportErrorPayload): JcsObject {
   return assertJcsObject(parseJcs(JSON.stringify(fromEntries(objectEntries({ ...err }).filter(([, v]) => v !== undefined)))));
 }
-
-export const TRANSPORT_OUTCOME_EXIT_CODES = OUTCOME_TO_EXIT_CODE;
-export const transportOutcomeExitCodes = (): readonly number[] => objectValues(OUTCOME_TO_EXIT_CODE).filter((v) => typeof v === "number");

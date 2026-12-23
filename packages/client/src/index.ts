@@ -33,11 +33,6 @@ export { formatDrift } from "./format.core.js";
 export { formatDryRun, formatVerify } from "./format.core.js";
 export { formatSurfaceResult } from "./format.core.js";
 
-export { renderRootConfig, renderWorkspaceManifest } from "./scaffold.core.js";
-export { renderWorktreeTsconfig } from "./scaffold.core.js";
-export { renderScaffoldFromCorr } from "./scaffold.core.js";
-export { renderScaffoldTarget, renderInstanceConfig } from "./scaffold.core.js";
-
 export { extractCapcliShellArgs } from "./flag-values.core.js";
 export { parseMcpHttpAddr } from "./flag-values.core.js";
 export { rpcTlsOptionsFromWire } from "./flag-values.core.js";

@@ -1,8 +1,7 @@
-import type { VerbResult } from "@capcli/protocol";
+import type { JcsObject, RpcRemoteResult, VerbResult } from "@capcli/protocol";
 import type {
   AuthenticatedPermit,
   CapcliVerb,
-  JcsObject,
   JournalOutcome,
   Principal,
   ResourceSpec,
@@ -83,6 +82,22 @@ export interface ParsedCommand {
   readonly verb: CapcliVerb;
   readonly positional: readonly string[];
   readonly options: VerbCommandOptions;
+}
+
+export interface RemoteControlRpc {
+  readonly invokeControlVerb: (endpoint: string, verb: string, payload: JcsObject, permitToken?: string) => Promise<RpcRemoteResult>;
+}
+
+export interface UpBindPlan {
+  readonly webhookAddr: string;
+  readonly rpcAddr?: string | undefined;
+  readonly tls?: DaemonTlsOptions | undefined;
+  readonly allowPlaintextNonLoopback?: boolean | undefined;
+}
+
+export interface UpCommandEmit {
+  readonly render: SurfaceTextRenderer;
+  readonly writeLine: (text: string) => void;
 }
 
 export type LineErrorFormatter = (msg: string, code?: string, retryable?: boolean) => string;

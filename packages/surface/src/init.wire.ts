@@ -1,4 +1,3 @@
-import { invokeRpcControlVerb, relativePath, renderScaffoldFromCorr, renderScaffoldTarget, renderWorktreeTsconfig } from "@capcli/client";
 import {
   authenticatePermit,
   narrowScopeKey,
@@ -19,20 +18,16 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { isPathInsideDir } from "@capcli/runtime";
-import { readConfinedBytes } from "@capcli/runtime";
-import { fileExists, writeTextFile } from "@capcli/runtime";
-import {
-  type SurfaceContext,
-  type VerbCommandOptions,
-  type VerbResult,
-  materializeEmbeddedSdk,
-  materializeWorktreeSdk,
-  syncSkillMd,
-} from "@capcli/surface";
+import type { VerbResult } from "@capcli/protocol";
+import { fileExists, isPathInsideDir, readConfinedBytes, relativePath, writeTextFile } from "@capcli/runtime";
 import { assertSafeId } from "@dyffr/contracts";
 import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
+import type { RemoteControlRpc } from "./surface.types.js";
+import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
+import { renderScaffoldFromCorr, renderScaffoldTarget, renderWorktreeTsconfig } from "./scaffold.core.js";
+import { syncSkillMd } from "./skill-sync.wire.js";
+import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 async function runInitResourceVerb(
   workspaceDir: string,
@@ -121,13 +116,13 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
   }
 }
 
-async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string): Promise<VerbResult> {
+async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string, rpc: RemoteControlRpc): Promise<VerbResult> {
   assertKnownSlice(ctx, sliceCell);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const local = activeContracts(ctx);
   materializeWorktreeSdk(worktreeDir, local.dts);
   if (ctx.endpoint !== undefined) {
-    const res = await invokeRpcControlVerb(ctx.endpoint, "worktree_sync", { slice: sliceCell }, ctx.permitToken);
+    const res = await rpc.invokeControlVerb(ctx.endpoint, "worktree_sync", { slice: sliceCell }, ctx.permitToken);
     const dts = isJcsObject(res.data) && typeof res.data["contracts_dts"] === "string" ? res.data["contracts_dts"] : "";
     if (dts.length > 0) writeTextFile(`${worktreeDir}/contracts.d.ts`, dts);
   }
@@ -177,7 +172,8 @@ const routeScaffoldSubVerb = (workspaceDir: string, options: VerbCommandOptions,
 export async function runInitVerb(
   ctx: SurfaceContext,
   options: VerbCommandOptions,
-  positional: readonly string[] = [],
+  positional: readonly string[],
+  rpc: RemoteControlRpc,
 ): Promise<VerbResult> {
   if (options.dryRun) return dryRunPlan(ctx, options, positional);
   const scaffold = routeScaffoldSubVerb(ctx.workspaceDir, options, positional);
@@ -190,6 +186,6 @@ export async function runInitVerb(
       options,
     );
   if (options.fromCorr !== undefined) return runInitFromCorrVerb(ctx, options.fromCorr, options);
-  if (positional[0] === "worktree" || options.sliceCell !== undefined) return runInitWorktreeVerb(ctx, options.sliceCell ?? "");
+  if (positional[0] === "worktree" || options.sliceCell !== undefined) return runInitWorktreeVerb(ctx, options.sliceCell ?? "", rpc);
   return options.refreshSurface ? runInitSurfaceRefreshVerb(ctx) : runInitWorkspaceVerb(ctx, options);
 }

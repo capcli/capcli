@@ -1,12 +1,4 @@
 import {
-  removePath,
-  renderInstanceConfig,
-  renderRootConfig,
-  renderScaffoldTarget,
-  renderWorkspaceManifest,
-  renderWorktreeTsconfig,
-} from "@capcli/client";
-import {
   ensureVaultKeyFile,
   generateEd25519KeyPairSync,
   grantPermit,
@@ -15,17 +7,21 @@ import {
   openEngineStore,
 } from "@capcli/engine";
 import { DiagCode, STARTER_CONTRACTS_DTS, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
 import { writeAtomicBytes } from "@capcli/runtime";
+import { removePath } from "@capcli/runtime";
 import { fileExists, newTraceId, writeTextFile } from "@capcli/runtime";
+import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
+import { resolveWorkspaceMirror } from "./runtime.wire.js";
 import {
-  type SurfaceContext,
-  type VerbCommandOptions,
-  type VerbResult,
-  materializeEmbeddedSdk,
-  materializeWorktreeSdk,
-  resolveWorkspaceMirror,
-  syncSkillMd,
-} from "@capcli/surface";
+  renderInstanceConfig,
+  renderRootConfig,
+  renderScaffoldTarget,
+  renderWorkspaceManifest,
+  renderWorktreeTsconfig,
+} from "./scaffold.core.js";
+import { syncSkillMd } from "./skill-sync.wire.js";
+import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 export function ensureBundleSigningKey(stateDir: string): string {
   const keyPath = `${stateDir}/private/keys/bundle-signing.key`;

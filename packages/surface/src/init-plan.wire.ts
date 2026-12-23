@@ -1,4 +1,3 @@
-import { listDir } from "@capcli/client";
 import {
   assertWorkspaceSystemManifest,
   openEngineStore,
@@ -8,8 +7,11 @@ import {
 } from "@capcli/engine";
 import { DiagCode } from "@capcli/protocol";
 import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
-import { pathExists } from "@capcli/runtime";
-import { SKILL_MD_FILE, type SurfaceContext, type VerbCommandOptions, type VerbResult, resolveWorkspaceMirror } from "@capcli/surface";
+import type { VerbResult } from "@capcli/protocol";
+import { listDir, pathExists } from "@capcli/runtime";
+import { resolveWorkspaceMirror } from "./runtime.wire.js";
+import { SKILL_MD_FILE } from "./skill.core.js";
+import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 export function activeContracts(ctx: SurfaceContext): {
   readonly dts: string;

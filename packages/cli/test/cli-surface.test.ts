@@ -6,9 +6,6 @@ import {
   formatSurfaceResult,
   parseMcpHttpAddr,
   rejectBannedFlags,
-  renderScaffoldFromCorr,
-  renderWorkspaceManifest,
-  renderWorktreeTsconfig,
   scanOutputFormat,
   wantsVersion,
 } from "@capcli/client";
@@ -26,7 +23,13 @@ import {
   reqStrArr,
 } from "@capcli/protocol";
 import { buildCliHelpText } from "@capcli/protocol";
-import { type InspectTurnResult, normalizeTurnsLimitCore } from "@capcli/surface";
+import {
+  type InspectTurnResult,
+  normalizeTurnsLimitCore,
+  renderScaffoldFromCorr,
+  renderWorkspaceManifest,
+  renderWorktreeTsconfig,
+} from "@capcli/surface";
 
 const noWidth = (): number => 1;
 

@@ -4,6 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import { runInitVerb } from "../src/init.wire.js";
+import type { RemoteControlRpc } from "../src/lifecycle.wire.js";
+
+const noRpc: RemoteControlRpc = {
+  invokeControlVerb: async () => {
+    throw new Error("rpc unavailable in test");
+  },
+};
 
 const roots: string[] = [];
 afterAll(() => {
@@ -54,21 +61,25 @@ describe("init resource --openapi local file", () => {
     writeFileSync(join(workspace, "spec.json"), spec);
     writeFileSync(join(root, "outside.json"), spec);
 
-    const relative = await runInitVerb(ctxFor(workspace), { openapi: "spec.json", ops: ["echo"] }, ["resource", "probe_api"]);
+    const relative = await runInitVerb(ctxFor(workspace), { openapi: "spec.json", ops: ["echo"] }, ["resource", "probe_api"], noRpc);
     expect(relative.data["resource_id"]).toBe("probe_api");
     expect(existsSync(join(workspace, "resources/probe_api.ts"))).toBe(true);
 
-    const absolute = await runInitVerb(ctxFor(workspace), { openapi: join(workspace, "spec.json"), ops: ["echo"] }, [
-      "resource",
-      "probe_abs",
-    ]);
+    const absolute = await runInitVerb(
+      ctxFor(workspace),
+      { openapi: join(workspace, "spec.json"), ops: ["echo"] },
+      ["resource", "probe_abs"],
+      noRpc,
+    );
     expect(absolute.data["resource_id"]).toBe("probe_abs");
 
-    expect(await codeOf(runInitVerb(ctxFor(workspace), { openapi: "../outside.json", ops: ["echo"] }, ["resource", "probe_esc"]))).toBe(
-      DiagCode.E_CONTRACT_VIOLATION,
-    );
     expect(
-      await codeOf(runInitVerb(ctxFor(workspace), { openapi: join(root, "outside.json"), ops: ["echo"] }, ["resource", "probe_esc2"])),
+      await codeOf(runInitVerb(ctxFor(workspace), { openapi: "../outside.json", ops: ["echo"] }, ["resource", "probe_esc"], noRpc)),
+    ).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(
+      await codeOf(
+        runInitVerb(ctxFor(workspace), { openapi: join(root, "outside.json"), ops: ["echo"] }, ["resource", "probe_esc2"], noRpc),
+      ),
     ).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
 });

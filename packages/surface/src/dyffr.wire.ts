@@ -1,3 +1,4 @@
+import { openEngineStore } from "@capcli/engine";
 import type { VerbResult } from "@capcli/protocol";
 import {
   FROZEN_LIMITS,
@@ -17,6 +18,7 @@ import { executeTransportCommand } from "./dyffr-dispatch.wire.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
 import { extractErrorInfo } from "./runtime.adapter.js";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions } from "./surface.types.js";
+import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { buildSyncDbConfig } from "./sync-options.core.js";
 import { assertTokenCage } from "./token-cage.core.js";
 import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
@@ -47,6 +49,41 @@ export function buildTransportDeps(input: {
     renderText,
     onWatchTick: ctx.onWatchTick,
   };
+}
+
+export async function withLocalTransportApp<T>(
+  ctx: SurfaceContext,
+  channel: {
+    readonly permitToken?: string | undefined;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly isTty: boolean;
+    readonly renderText?: SurfaceTextRenderer | undefined;
+  },
+  fn: (app: TransportApp) => Promise<T>,
+): Promise<T> {
+  const store = openEngineStore(ctx.storePath, { lazy: true, mustExist: true });
+  try {
+    const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    try {
+      return await fn(
+        createCapcliTransportApp(
+          buildTransportDeps({
+            store,
+            syncDbHandle,
+            ctx: { ...ctx, permitToken: channel.permitToken },
+            headers: channel.headers,
+            isTty: channel.isTty,
+            remoteMode: false,
+            renderText: channel.renderText,
+          }),
+        ),
+      );
+    } finally {
+      syncDbHandle.close();
+    }
+  } finally {
+    store.close();
+  }
 }
 
 export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp {
