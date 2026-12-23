@@ -1,11 +1,11 @@
 import { hmacSha256Bytes, sha256Bytes, sha256Hex } from "@capcli/runtime";
 import { nowMs } from "@capcli/runtime";
 import { readCappedStream } from "@capcli/runtime";
-import type { S3AdapterDeps, S3GetObjectResult } from "./driver.types.js";
+import type { S3AdapterDeps, S3GetObjectResult, S3TransportFn } from "./driver.types.js";
 import { pinnedHttpRequestAdapter } from "./http-egress.adapter.js";
 import { assertSafeIpLiteralCore } from "./io.core.js";
-import { signS3RequestCore } from "./s3-sigv4.core.js";
-import { type S3TransportFn, s3DeleteObjectAdapter, s3GetObjectAdapter, s3ListKeysAdapter, s3PutObjectAdapter } from "./s3.adapter.js";
+import { s3DeleteObjectAdapter, s3GetObjectAdapter, s3ListKeysAdapter, s3PutObjectAdapter } from "./s3.adapter.js";
+import { signS3RequestCore } from "./s3.core.js";
 
 const S3_CRYPTO = { sha256Hex: sha256Hex, hmacSha256Bytes: hmacSha256Bytes };
 const S3_DEPS: S3AdapterDeps = {

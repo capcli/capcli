@@ -297,6 +297,16 @@ export interface S3SigningCreds {
   readonly amzDate: string;
 }
 
+export type S3TransportRequest = Omit<PinnedHttpRequest, "egressHosts">;
+
+export interface S3TransportResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: Uint8Array;
+}
+
+export type S3TransportFn = (req: S3TransportRequest) => Promise<S3TransportResponse>;
+
 export type ReadCappedStreamFn = (
   stream: ReadableStream<Uint8Array> | null,
   maxBytes: number,

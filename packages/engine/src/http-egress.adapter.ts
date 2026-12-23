@@ -1,50 +1,18 @@
 import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import {
-  CapcliDomainError,
-  DiagCode,
-  assertSafeEgressUrl,
-  createCapcliError,
-  fromEntries,
-  isArrayOf,
-  isLoopbackAddress,
-  isLoopbackHost,
-  objectEntries,
-} from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, assertSafeEgressUrl, createCapcliError, isLoopbackAddress, isLoopbackHost } from "@capcli/protocol";
 import { afterMs, ipAddressFamily } from "@capcli/runtime";
 import type { HttpTransportDeps, PinnedHttpRequest, PinnedHttpResponse, PinnedTransportOptions } from "./driver.types.js";
+import {
+  CONNECT_RETRY_CODES,
+  EGRESS_FETCH_TIMEOUT_MS,
+  defaultEgressPortCore,
+  egressErrCodeOfCore,
+  parseLoopbackUrlCore,
+  pinnedHeadersCore,
+} from "./http-egress.core.js";
 
-const FETCH_TIMEOUT_MS = 15_000;
-const FORBIDDEN_REQUEST_HEADERS: ReadonlySet<string> = new Set(
-  "host content-length connection proxy-authorization proxy-connection transfer-encoding te trailer upgrade".split(" "),
-);
-const CONNECT_RETRY_CODES: ReadonlySet<string> = new Set("ECONNREFUSED ETIMEDOUT EHOSTUNREACH ENETUNREACH EAI_AGAIN".split(" "));
-const parseLoopbackUrl = (urlStr: string, egressHosts: readonly string[] | undefined, httpsOnly: boolean): URL => {
-  let url: URL;
-  try {
-    url = new URL(urlStr);
-  } catch {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "invalid egress url", culprit: "caller" });
-  }
-  if (
-    (url.protocol !== "http:" && url.protocol !== "https:") ||
-    (httpsOnly && url.protocol !== "https:") ||
-    url.username.length > 0 ||
-    url.password.length > 0
-  ) {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
-  }
-  const host = url.hostname.toLowerCase();
-  if (egressHosts !== undefined && !egressHosts.some((entry) => host === entry.toLowerCase() || host.endsWith(`.${entry.toLowerCase()}`))) {
-    throw createCapcliError({
-      code: DiagCode.E_IO_SSRF,
-      remedy: `egress host ${JSON.stringify(host)} is not allowlisted`,
-      culprit: "caller",
-    });
-  }
-  return url;
-};
 const lookupAddresses = async (
   hostname: string,
   opts: PinnedTransportOptions,
@@ -60,7 +28,7 @@ const resolvePinnedAddresses = async (
 ): Promise<{ readonly url: URL; readonly addresses: readonly { readonly address: string; readonly family: number }[] }> => {
   const loopback = opts.allowLoopback === true && (isLoopbackHost(new URL(req.url).hostname.toLowerCase()) || opts.lookupFn !== undefined);
   const url = loopback
-    ? parseLoopbackUrl(req.url, req.egressHosts, req.httpsOnly)
+    ? parseLoopbackUrlCore(req.url, req.egressHosts, req.httpsOnly)
     : assertSafeEgressUrl(req.url, {
         httpsOnly: req.httpsOnly,
         ...(req.egressHosts !== undefined ? { egressHosts: req.egressHosts } : {}),
@@ -77,17 +45,6 @@ const resolvePinnedAddresses = async (
   }
   return { url, addresses };
 };
-const pinnedHeaders = (url: URL, headers: Readonly<Record<string, string>>, body: Uint8Array | undefined): Record<string, string> => {
-  const out: Record<string, string> = fromEntries(
-    objectEntries(headers).filter(([name]) => !FORBIDDEN_REQUEST_HEADERS.has(name.toLowerCase())),
-  );
-  out["host"] = url.host;
-  out["connection"] = "close";
-  if (!Object.keys(out).some((name) => name.toLowerCase() === "accept-encoding")) out["accept-encoding"] = "identity";
-  if (body !== undefined) out["content-length"] = String(body.byteLength);
-  return out;
-};
-const defaultPort = (isHttps: boolean): number => (isHttps ? 443 : 80);
 const requestAtAddress = (
   req: PinnedHttpRequest,
   url: URL,
@@ -103,10 +60,10 @@ const requestAtAddress = (
       {
         hostname: address,
         family,
-        port: url.port.length > 0 ? Number(url.port) : defaultPort(isHttps),
+        port: url.port.length > 0 ? Number(url.port) : defaultEgressPortCore(isHttps),
         path: `${url.pathname}${url.search}`,
         method: req.method.toUpperCase(),
-        headers: pinnedHeaders(url, req.headers, req.body),
+        headers: pinnedHeadersCore(url, req.headers, req.body),
         setHost: false,
         agent: false,
         ...(isHttps ? { servername: ipAddressFamily(hostname) === 0 ? hostname : undefined, rejectUnauthorized: true } : {}),
@@ -134,8 +91,9 @@ const requestAtAddress = (
         res.on("end", () => {
           timer.cancel();
           const headers: Record<string, string> = {};
-          for (const [name, value] of objectEntries(res.headers)) {
-            if (value !== undefined) headers[name.toLowerCase()] = isArrayOf(value) ? value.join(", ") : value;
+          for (const name of Object.keys(res.headers)) {
+            const value = res.headers[name];
+            if (value !== undefined) headers[name.toLowerCase()] = Array.isArray(value) ? value.join(", ") : String(value);
           }
           const body = new Uint8Array(total);
           let offset = 0;
@@ -158,13 +116,12 @@ const requestAtAddress = (
     if (req.body !== undefined && req.body.byteLength > 0) client.write(req.body);
     client.end();
   });
-const errCodeOf = (err: object | null): string => (err !== null && "code" in err && typeof err.code === "string" ? err.code : "");
 export async function pinnedHttpRequestAdapter(
   req: PinnedHttpRequest,
   deps: HttpTransportDeps,
   opts: PinnedTransportOptions = {},
 ): Promise<PinnedHttpResponse> {
-  const timeoutMs = Math.min(Math.max(req.timeoutMs, 1), FETCH_TIMEOUT_MS);
+  const timeoutMs = Math.min(Math.max(req.timeoutMs, 1), EGRESS_FETCH_TIMEOUT_MS);
   const { url, addresses } = await resolvePinnedAddresses(req, deps, opts);
   let lastError: Error | null = null;
   for (const entry of addresses) {
@@ -173,7 +130,7 @@ export async function pinnedHttpRequestAdapter(
     } catch (err) {
       if (err instanceof CapcliDomainError) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (!CONNECT_RETRY_CODES.has(errCodeOf(lastError))) throw lastError;
+      if (!CONNECT_RETRY_CODES.includes(egressErrCodeOfCore(lastError))) throw lastError;
     }
   }
   throw (
