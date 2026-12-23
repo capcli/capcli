@@ -1,9 +1,9 @@
 import {
-  authorizeRight,
   findApprovalGate,
   grantPermit,
   grantPermitFromGrantor,
-  listPermits,
+  listPermitsRows,
+  matchPermitRightCore,
   narrowScopeKey,
   readActiveRegistryJson,
   revokePermit,
@@ -36,7 +36,7 @@ function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, 
   let scoped: string | undefined = auth.scope_key;
   if (opts.scopeKey !== undefined) scoped = narrowScopeKey(auth.scope_key, opts.scopeKey);
   else if (auth.scope_key === "*") scoped = undefined;
-  const permits = listPermits(store, scoped);
+  const permits = listPermitsRows(store, scoped);
   return {
     verb: "permit",
     stateModified: false,
@@ -88,7 +88,7 @@ async function runPermitApproveVerb(input: {
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
   if (match === null)
     throw createCapcliError({ code: DiagCode.E_HIDDEN_TARGET, remedy: `approval gate ${gateId} not found or already decided` });
-  if (!authorizeRight(auth.rights, match.requireRight))
+  if (!matchPermitRightCore(auth.rights, match.requireRight))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right ${match.requireRight}` });
   const parsedTarget = parseSignalTarget(match.target);
   const msgSpec = parsedTarget.kind === "cell" ? reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName] : undefined;
@@ -159,7 +159,7 @@ function runPermitGrantVerb(
 ): VerbResult {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rights = opts.rights ?? [];
-  assertGrantableRightsCore(resolveGrantRegistry(store, ctx), auth.rights, rights, authorizeRight);
+  assertGrantableRightsCore(resolveGrantRegistry(store, ctx), auth.rights, rights, matchPermitRightCore);
   const turnBudget = resolveGrantTurnBudget(auth, opts);
   const taint = opts.taint ?? auth.taint;
   if (auth.taint === "untrusted" && taint === "clean")

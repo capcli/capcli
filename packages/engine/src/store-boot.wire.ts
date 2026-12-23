@@ -1,12 +1,4 @@
-import {
-  DiagCode,
-  type EngineStoreHandle,
-  FROZEN_LIMITS,
-  createCapcliError,
-  parseJcs,
-  parseSignalTarget,
-  resolveTargetPartition,
-} from "@capcli/protocol";
+import { type EngineStoreHandle, FROZEN_LIMITS, parseJcs, parseSignalTarget, resolveTargetPartition } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import type { EngineRegistry } from "./driver.types.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
@@ -14,6 +6,7 @@ import { chmodPrivateFileAdapter, dbFileExistsAdapter, pruneMigrationBackupsAdap
 import {
   assertDbIntegrityAdapter,
   attachEngineDbAdapter,
+  cachedEngineRegistryAdapter,
   lazyEngineDbHandleAdapter,
   materializeLazyDbAdapter,
   vacuumIntoFileAdapter,
@@ -27,15 +20,15 @@ import {
   readBootPragmasAdapter,
   readSchemaStateAdapter,
 } from "./sqlite-schema.wire.js";
+import { assertBootPragmaCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import {
-  assertBootPragmaCore,
+  assertMigrationShapeCore,
   assertSafeDbPathCore,
   assertSchemaFingerprintCore,
   buildCoreSchemaDdlCore,
   buildJournalIndexDdlCore,
-  deriveStateDirFromDbPathCore,
   planMigrationCore,
-} from "./store.core.js";
+} from "./store-schema.core.js";
 import type { MigrationStepCore } from "./store.types.js";
 
 interface BackfillSignalRow {
@@ -66,7 +59,10 @@ const withPartitionBackfill = (handle: EngineStoreHandle, step: MigrationStepCor
   try {
     const meta = readRuntimeMeta(handle);
     const bundle = meta.active_bundle_sha !== null ? readAppliedBundle(handle, meta.active_bundle_sha) : null;
-    registry = bundle !== null ? parseEngineRegistryCore(bundle.registry_json) : null;
+    registry =
+      bundle !== null
+        ? cachedEngineRegistryAdapter(handle, bundle.bundle_sha256, () => parseEngineRegistryCore(bundle.registry_json))
+        : null;
   } catch {
     registry = null;
   }
@@ -85,25 +81,6 @@ interface OpenEngineStoreOptions {
   readonly mustExist?: boolean;
   readonly lazy?: boolean;
 }
-
-const assertMigrationShapeCore = (schemaSql: readonly string[], fromVersion: number): void => {
-  const joined = schemaSql.join("\n").toLowerCase();
-  const signalsSql = schemaSql.find((sql) => sql.toLowerCase().includes("create table signals"))?.toLowerCase() ?? "";
-  if (fromVersion === 1 && signalsSql.includes("partition_key"))
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: "schema v1 database already contains v2 column signals.partition_key; refusing migration, restore a consistent backup",
-      culprit: "engine",
-    });
-  for (const table of ["runtime_meta", "signals", "cells", "journal"]) {
-    if (!joined.includes(`create table ${table}`) && !joined.includes(`create table if not exists ${table}`))
-      throw createCapcliError({
-        code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `schema v${fromVersion} database is missing table ${table}`,
-        culprit: "engine",
-      });
-  }
-};
 
 function bootEngineStore(handle: EngineStoreHandle, safePath: string, mustExist: boolean): void {
   const existed = dbFileExistsAdapter(safePath);

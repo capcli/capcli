@@ -1,4 +1,4 @@
-import { DIAGNOSTIC_CODE_SECRET_LEAK, DiagCode, createCapcliError, decodeUtf8Lossy, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, createCapcliError, decodeUtf8Lossy, utf8Bytes } from "@capcli/protocol";
 import { afterMs, existsSync, spawnProcess } from "@capcli/runtime";
 import type { ReadCappedStreamFn } from "./driver.types.js";
 
@@ -62,7 +62,7 @@ export async function spawnBunWorkerAdapter(input: {
     const redacted = opts.redactStderr !== undefined ? opts.redactStderr(stderrText) : { text: stderrText, match: null };
     if (redacted.match !== null) {
       throw createCapcliError({
-        code: DIAGNOSTIC_CODE_SECRET_LEAK,
+        code: DiagCode.E_SECRET_LEAK,
         remedy: `vault secret detected in worker stderr (confidence=${redacted.match.confidence} kind=${redacted.match.kind}): ${redacted.text.slice(0, 512)}`,
         culprit: "cell",
       });

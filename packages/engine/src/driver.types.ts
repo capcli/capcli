@@ -14,6 +14,7 @@ import type {
   SqlScalar,
   Taint,
   TransitionPair,
+  VaultBackend,
   VaultRef,
   ViewDefinition,
   ViewFenceSpec,
@@ -246,7 +247,7 @@ export interface EngineRegistryCell {
   readonly turnBudgetCeiling: number | null;
 }
 
-export type EngineRegistryView = Omit<ViewDefinition, "id" | "sql" | "rootOnly"> & {
+export type EngineRegistryView = Omit<ViewDefinition, "id" | "sql"> & {
   readonly secretCols: readonly string[];
 };
 
@@ -296,6 +297,16 @@ export interface S3SigningCreds {
   readonly amzDate: string;
 }
 
+export type S3TransportRequest = Omit<PinnedHttpRequest, "egressHosts">;
+
+export interface S3TransportResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: Uint8Array;
+}
+
+export type S3TransportFn = (req: S3TransportRequest) => Promise<S3TransportResponse>;
+
 export type ReadCappedStreamFn = (
   stream: ReadableStream<Uint8Array> | null,
   maxBytes: number,
@@ -343,4 +354,15 @@ export interface DbSession {
   readonly exec: (sql: string) => void;
   readonly get: <T>(sql: string, params?: readonly SqlScalar[]) => T | null;
   readonly all: <T>(sql: string, params?: readonly SqlScalar[]) => readonly T[];
+}
+
+export interface VaultOptions {
+  readonly backend?: VaultBackend | undefined;
+}
+
+export type VaultSecretSource = "env" | "vault_file";
+
+export interface ResolvedVaultSecrets {
+  readonly values: Readonly<Record<string, string>>;
+  readonly sources: Readonly<Record<string, VaultSecretSource>>;
 }

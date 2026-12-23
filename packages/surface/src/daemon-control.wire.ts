@@ -1,4 +1,4 @@
-import { authenticatePermit, authorizeRight, narrowScopeKey, parseRegistryJson, readActiveBundle } from "@capcli/engine";
+import { authenticatePermit, matchPermitRightCore, narrowScopeKey, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
 import {
   DiagCode,
@@ -74,7 +74,7 @@ function resolveWorktreeBundleSha(payload: JcsObject): string | undefined {
 }
 
 const handleWorktreeSync = (activeStore: EngineStoreHandle, ctx: SurfaceContext, authRights: readonly string[], payload: JcsObject) => {
-  if (!authorizeRight(authRights, "verify") && !authorizeRight(authRights, "apply")) {
+  if (!matchPermitRightCore(authRights, "verify") && !matchPermitRightCore(authRights, "apply")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right verify or apply for worktree_sync" });
   }
   const bundleSha = resolveWorktreeBundleSha(payload);
@@ -103,7 +103,7 @@ export async function handleDaemonControlVerb(input: {
   assertControlPayload(verb, payload);
   const handlers: Readonly<Record<string, () => { readonly state_modified: boolean; readonly data: JcsObject }>> = {
     blob_put: () => {
-      if (!authorizeRight(auth.rights, "blob:put") && !auth.rights.some((r) => r === "*")) {
+      if (!matchPermitRightCore(auth.rights, "blob:put") && !auth.rights.some((r) => r === "*")) {
         throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "blob_put requires the blob:put right" });
       }
       return { state_modified: true, data: handleDaemonBlobPut(activeStore, auth.scope_key, payload) };

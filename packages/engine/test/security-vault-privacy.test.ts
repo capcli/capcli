@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultRef } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
-import { assertNoVaultLeak, findVaultLeakCore, redactVaultLiteralsCore } from "../src/privacy-leak.core.js";
+import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
+import { assertNoVaultLeak, findVaultLeakCore, redactVaultLiteralsCore } from "../src/secret-leak.core.js";
 import type { SignalRow } from "../src/store.types.js";
 import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
 
@@ -85,13 +85,11 @@ describe("vault encryption at rest", () => {
     mkdirSync(join(stateDir, "private/vault"), { recursive: true });
     writeFileSync(join(stateDir, "private/vault/legacy"), "legacy-plaintext-secret\n", { mode: 0o600 });
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("legacy")], stateDir, Date.now(), { backend: "plaintext" })["vault://legacy"]).toBe(
-        "legacy-plaintext-secret",
-      );
+      expect(resolveVaultSecrets([ref("legacy")], stateDir, { backend: "plaintext" })["vault://legacy"]).toBe("legacy-plaintext-secret");
       expect(existsSync(join(stateDir, "private/vault/.legacy-plaintext"))).toBe(true);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(5), CAPCLI_VAULT_BACKEND: undefined }, () => {
-      const first = resolveVaultSecrets([ref("legacy")], stateDir, Date.now(), { backend: "aes256gcm" });
+      const first = resolveVaultSecrets([ref("legacy")], stateDir, { backend: "aes256gcm" });
       expect(first["vault://legacy"]).toBe("legacy-plaintext-secret");
       const raw = readFileSync(join(stateDir, "private/vault/legacy"), "utf8");
       expect(raw.includes("legacy-plaintext-secret")).toBe(false);
@@ -189,6 +187,7 @@ describe("privacy leak forms", () => {
     const signal: SignalRow = {
       id: "sig_1",
       target: "cell.go",
+      partition_key: null,
       target_cell: "cell",
       payload_ref: "payload://p",
       permit_id: "perm_1",

@@ -1,7 +1,6 @@
 import {
   type CapcliDomainError,
   type Culprit,
-  DiagCode,
   type DiagnosticCode,
   type DispatchCycleResult,
   type EngineStoreHandle,
@@ -14,50 +13,14 @@ import {
   canonicalizeJcs,
   createCapcliError,
   parseJcs,
-  validateSchemaNode,
 } from "@capcli/protocol";
 import { nowMs, sha256Hex, stderrLog } from "@capcli/runtime";
-import { planTurnFaultCore } from "./dispatch-plan-fault.core.js";
-import { planTurnCommitCore } from "./dispatch-plan.core.js";
-import { redactPrefetchedViews } from "./dispatch-prefetch.wire.js";
-import {
-  assertSignalEffectsAllowedCore,
-  extractEffectOutputChecksCore,
-  extractMutatedStatusCore,
-  validateDeclaredTransitionsCore,
-} from "./dispatch-turn.core.js";
+import { redactPrefetchedViews } from "./dispatch-claim.wire.js";
+import { planTurnCommitCore, planTurnFaultCore, validateTurnOutputEffects } from "./dispatch-commit.core.js";
 import type { ClaimedTurnContext, EngineRegistry } from "./driver.types.js";
-import { type SecretLeakConfidence, assertNoVaultLeak, redactSecrets } from "./privacy-leak.core.js";
+import { type SecretLeakConfidence, redactSecrets } from "./secret-leak.core.js";
 import { commitTurnFaultPlan, commitTurnPlan } from "./sqlite-turn-commit.wire.js";
 import type { SignalRow } from "./store.types.js";
-
-export function validateTurnOutputEffects(
-  turnCtx: ClaimedTurnContext,
-  output: TurnOutputEnvelope,
-  vaultLiterals: readonly string[],
-  registry: EngineRegistry | null,
-): string | null {
-  assertNoVaultLeak(canonicalizeJcs(output), vaultLiterals);
-  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
-  const resolveIoRes = (rid: string, op: string) => registry?.resources[rid]?.operations[op]?.res;
-  for (const check of extractEffectOutputChecksCore(
-    output.effects,
-    turnCtx.stateSchema,
-    turnCtx.outboundSchemas,
-    turnCtx.ioRequestSchemas,
-  )) {
-    const errors = validateSchemaNode(check.schema, check.value, resolveIoRes);
-    if (errors.length > 0)
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `${check.label}: ${errors[0] ?? "schema mismatch"}`,
-        culprit: "cell",
-      });
-  }
-  const nextStatus = extractMutatedStatusCore(output.effects);
-  validateDeclaredTransitionsCore(turnCtx.preStateStatus, nextStatus, turnCtx.allowedTransitions);
-  return nextStatus;
-}
 
 interface FinalizeTurnInput {
   readonly store: EngineStoreHandle;

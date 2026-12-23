@@ -19,7 +19,7 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
-import { fileExists, isPathInsideDir, readConfinedBytes, relativePath, writeTextFile } from "@capcli/runtime";
+import { fileExists, hmacSha256Hex, isPathInsideDir, readConfinedBytes, relativePath, writeTextFile } from "@capcli/runtime";
 import { assertSafeId } from "@dyffr/contracts";
 import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
@@ -101,7 +101,7 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
     const effects = parseJcs(first.effects_json);
     const scrubbed = {
       target: first.target,
-      input: synthesizePii(redactSecrets(parseJcs(first.input_json), schema), schema, fromCorr),
+      input: synthesizePii(redactSecrets(parseJcs(first.input_json), schema), schema, fromCorr, hmacSha256Hex),
       effects,
     };
     const kind = options.toKind ?? "fixture";

@@ -1,7 +1,6 @@
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
-  DIAGNOSTIC_CODE_SECRET_LEAK,
   DiagCode,
   type EndpointBinding,
   type EngineStoreHandle,
@@ -34,8 +33,8 @@ import {
   resolveIoTargetUrlCore,
 } from "./io.core.js";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
-import { assertNoVaultLeak, findVaultLeakCore } from "./privacy-leak.core.js";
 import { parseDateMsAdapter } from "./runtime.adapter.js";
+import { assertNoVaultLeak, findVaultLeakCore } from "./secret-leak.core.js";
 import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
 import { revokePermitRow } from "./sqlite-permits.wire.js";
 
@@ -70,7 +69,7 @@ function checkUpstreamEchoLeak(input: {
   const match = findVaultLeakCore(response.body, secretValues) ?? findVaultLeakCore(JSON.stringify(response.headers), secretValues);
   if (match === null) return null;
   if (match.confidence === "high") revokePermitRow(store, permitId, nowMs);
-  return failOutbox(store, outboxId, DIAGNOSTIC_CODE_SECRET_LEAK, nowMs);
+  return failOutbox(store, outboxId, DiagCode.E_SECRET_LEAK, nowMs);
 }
 
 function checkRateQuota(input: {
@@ -168,7 +167,7 @@ async function executeIoRealCall(
   try {
     const limited = checkRateQuota({ store, outboxId, spec, minCount: record.minCount, monthCount: record.monthCount, nowMs });
     if (limited !== null) return { result: limited, mirror: mirror?.lease };
-    const secrets = exec.vaultSecrets(spec.vault_refs, nowMs);
+    const secrets = exec.vaultSecrets(spec.vault_refs);
     const secretValues = objectValues(secrets);
     const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egressHosts, {
       httpsOnly: binding.allowHttp !== true,
@@ -204,7 +203,6 @@ async function executeIoRealCall(
         maxAttempts: limits.max_attempts,
         nowMs,
         outboxId,
-        _errMessage: err instanceof Error ? err.message : String(err),
       });
       markIoOutboxResult(store, outboxId, fault, nowMs);
       return { result: fault, mirror: nextLease };

@@ -13,19 +13,19 @@ import {
 import { sha256Hex } from "@capcli/runtime";
 import { writeAtomicBytes as writeFileAtomicAdapter } from "@capcli/runtime";
 import { createBackupSnapshot } from "../src/backup-snapshot.wire.js";
-import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
-import { planTurnCommitCore } from "../src/dispatch-plan.core.js";
-import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core.js";
-import { buildTurnInputCore } from "../src/dispatch-turn.core.js";
+import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
+import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
+import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
+import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
 import { readJournalByCorrScoped } from "../src/sqlite-journal.wire.js";
+import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-metrics.wire.js";
 import { readIoOutboxItem } from "../src/sqlite-outbox.wire.js";
 import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
-import { reclaimExpiredLeasesDb } from "../src/sqlite-signals-lease.wire.js";
-import { insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals-write.wire.js";
+import { reclaimExpiredLeasesDb } from "../src/sqlite-signals.wire.js";
+import { insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals.wire.js";
 import { commitTurnFaultPlan } from "../src/sqlite-turn-commit.wire.js";
-import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-views.wire.js";
-import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core.js";
+import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
 import type { JournalInsert, SignalRow } from "../src/store.types.js";
 
 const tmpRoots: string[] = [];
@@ -45,6 +45,7 @@ afterAll(() => {
 
 const syntheticSignal = (overrides: Partial<SignalRow> & { readonly id: string }): SignalRow => ({
   target: `${overrides.id}.go`,
+  partition_key: null,
   target_cell: null,
   payload_ref: "payload://p",
   permit_id: "perm_1",
@@ -201,10 +202,10 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       db.run(
         "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES ('order','s1','2',1,1,'clean','{}','active',NULL,NULL,NULL,1000)",
       );
-      insertSignalInTxn(db, syntheticSignal({ id: "s_q1", target: "order:1.go" }));
-      insertSignalInTxn(db, syntheticSignal({ id: "s_q2", target: "order:2.go" }));
-      insertSignalInTxn(db, syntheticSignal({ id: "d1", target: "order:1.go", status: "dlq" }));
-      insertSignalInTxn(db, syntheticSignal({ id: "d2", target: "order:1.go", status: "dlq" }));
+      insertSignalInTxn(store, db, syntheticSignal({ id: "s_q1", target: "order:1.go" }));
+      insertSignalInTxn(store, db, syntheticSignal({ id: "s_q2", target: "order:2.go" }));
+      insertSignalInTxn(store, db, syntheticSignal({ id: "d1", target: "order:1.go", status: "dlq" }));
+      insertSignalInTxn(store, db, syntheticSignal({ id: "d2", target: "order:1.go", status: "dlq" }));
     });
     expect(claimNextSignals(store, 2_000, 10, 1_500).map((s) => s.id)).toEqual(["s_q2"]);
     expect(readCellSummaryByType(store, "order", "s1").dlq).toBe(2);
@@ -288,7 +289,7 @@ describe("claim filters unhealthy cells", () => {
           "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, paused_until, retired_at, deleted_at, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)",
           [type, "s1", "_singleton", 1, 1, "clean", "{}", status, 1_000],
         );
-        insertSignalInTxn(db, syntheticSignal({ id: `sig_${type}`, target: `${type}.go` }));
+        insertSignalInTxn(store, db, syntheticSignal({ id: `sig_${type}`, target: `${type}.go` }));
       }
       const reg = registryWithSingletonCells(["c_ok", "c_quar", "c_pause", "c_ret"]);
       db.run(

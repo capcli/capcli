@@ -1,4 +1,4 @@
-import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/engine";
+import { matchPermitRightCore, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { applyBundleCutover, loadStagedBundle, resolveQueuedApply } from "@capcli/governance";
 import type { VerbResult } from "@capcli/protocol";
 import {
@@ -76,7 +76,7 @@ export async function runApplyVerb(
   target = "",
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
-  if (!authorizeRight(auth.rights, "apply")) {
+  if (!matchPermitRightCore(auth.rights, "apply")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right apply" });
   }
   assertPendingApplyFlags(opts, auth.scope_key);

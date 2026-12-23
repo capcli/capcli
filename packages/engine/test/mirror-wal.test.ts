@@ -11,7 +11,9 @@ import { decodeMirrorHeadExtCore, encodeMirrorHeadCore, planMirrorWalClaimCore }
 import { claimMirrorOnBoot, initMirrorSeed, shipWalChunks } from "../src/mirror.wire.js";
 import { checkpointSqliteTruncate } from "../src/sqlite-file.adapter.js";
 import { withEngineDb } from "../src/sqlite-pool.adapter.js";
-import { disableWalAutocheckpoint, initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
+import { disableWalAutocheckpoint } from "../src/sqlite-pool.adapter.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
 import { scanWalCore } from "../src/wal.core.js";
 
 const tmpRoots: string[] = [];

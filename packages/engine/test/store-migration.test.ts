@@ -10,8 +10,9 @@ import { deleteArchivedJournalRows } from "../src/sqlite-journal.wire.js";
 import { openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
 import { applyMigrationStepAdapter } from "../src/sqlite-schema.wire.js";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
-import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core.js";
-import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
 const tmpRoots: string[] = [];

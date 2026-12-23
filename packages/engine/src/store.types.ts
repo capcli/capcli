@@ -34,7 +34,6 @@ export interface SignalRow extends Omit<SignalRecord, "precondition"> {
   readonly leased_until: number | null;
   readonly status: SignalStatus;
   readonly audit_meta_json: string | null;
-  readonly partition_key?: string | null | undefined;
 }
 
 export interface SignalInsert extends Omit<SignalRow, "attempts" | "leased_until"> {
@@ -126,7 +125,7 @@ export type SqlRowOf<T> = {
 
 export type PermitSqlRow = SqlRowOf<PermitRow>;
 export type CellSqlRow = SqlRowOf<CellRow>;
-export type SignalSqlRow = SqlRowOf<Omit<SignalRow, "partition_key">>;
+export type SignalSqlRow = SqlRowOf<SignalRow>;
 export type JournalSqlRow = SqlRowOf<JournalRow>;
 export type IoOutboxSqlRow = SqlRowOf<IoOutboxRow>;
 export type BlobSqlRow = BlobRow;

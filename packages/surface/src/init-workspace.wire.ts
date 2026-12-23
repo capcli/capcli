@@ -1,13 +1,7 @@
-import {
-  ensureVaultKeyFile,
-  generateEd25519KeyPairSync,
-  grantPermit,
-  initMirrorSeed,
-  initRuntimeMeta,
-  openEngineStore,
-} from "@capcli/engine";
+import { ensureVaultKeyFile, grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@capcli/engine";
 import { DiagCode, STARTER_CONTRACTS_DTS, createCapcliError, utf8Bytes } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
+import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { writeAtomicBytes } from "@capcli/runtime";
 import { removePath } from "@capcli/runtime";
 import { fileExists, newTraceId, writeTextFile } from "@capcli/runtime";

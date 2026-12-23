@@ -1,7 +1,7 @@
 import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
-  authorizeRight,
+  matchPermitRightCore,
   parseRegistryJson,
   readActiveBundle,
   readActiveRegistryJson,
@@ -106,7 +106,7 @@ function appendCageDrift(report: VerifyReport, drift: string[]): void {
     ambiguousByResource: {},
     pendingApplies: [],
     opts: { attentionOnly: false },
-    matchRight: authorizeRight,
+    matchRight: matchPermitRightCore,
   });
   if (utf8Bytes(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
     drift.push("status --caps exceeds JSON envelope byte cage");
@@ -181,7 +181,7 @@ export async function runVerifyVerb(
   syncInstanceConfigForStore(store);
   if (remoteArchive === undefined) assertWorkspaceSystemManifest(ctx.workspaceDir);
   const auth = resolveRequestPermit(store, ctx, opts);
-  if (!authorizeRight(auth.rights, "verify")) {
+  if (!matchPermitRightCore(auth.rights, "verify")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right verify" });
   }
   const report = await executeVerifyArchive(store, ctx, opts, remoteArchive);

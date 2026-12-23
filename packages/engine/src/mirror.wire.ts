@@ -23,7 +23,7 @@ import {
 import { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
 import { unlinkStaleWalSidecars } from "./sqlite-backup.wire.js";
 import { checkpointSqliteTruncate, readDbInstanceId, vacuumDbFileInto, verifyDbFile } from "./sqlite-file.adapter.js";
-import { openEngineStore } from "./store.wire.js";
+import { openEngineStore } from "./store-boot.wire.js";
 import { readWalSegmentAdapter, writeWalFileAdapter } from "./wal-file.adapter.js";
 import { parseWalHeaderCore, scanWalCore } from "./wal.core.js";
 const MAX_DB_SNAPSHOT_BYTES = 2 ** 31;

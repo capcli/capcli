@@ -2,7 +2,6 @@ import {
   type AdmissionEmitInput,
   type AdmissionEmitResult,
   CapcliDomainError,
-  DIAGNOSTIC_CODE_SECRET_LEAK,
   DiagCode,
   type EngineStoreHandle,
   FROZEN_LIMITS,
@@ -13,18 +12,17 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { nowMs, readFreeDiskPct, sha256Hex } from "@capcli/runtime";
-import { validateAdmissionChecks } from "./admission-checks.core.js";
-import { buildAdmissionContextCore, buildDeniedJournalCore } from "./dispatch-admission.core.js";
+import { buildAdmissionContextCore, buildDeniedJournalCore, validateAdmissionChecks } from "./dispatch-admit.core.js";
 import type { DbSession } from "./driver.types.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
-import { redactSecrets, redactVaultLiteralsCore, secretLeakConfidenceOfReasonCore } from "./privacy-leak.core.js";
-import { parseEngineRegistryCore } from "./registry.core.js";
-import { inImmediateTxn } from "./sqlite-pool.adapter.js";
+import { redactSecrets, redactVaultLiteralsCore, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
+import { cachedEngineRegistryJsonAdapter, inImmediateTxn } from "./sqlite-pool.adapter.js";
 import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire.js";
-import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals-write.wire.js";
-import { assertDiskMarginCore } from "./store.core.js";
+import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals.wire.js";
+import { assertDiskMarginCore } from "./store-policy.core.js";
 
 interface AdmitInTxnInput {
+  readonly store: EngineStoreHandle;
   readonly db: DbSession;
   readonly env: RuntimeEnv;
   readonly input: AdmissionEmitInput;
@@ -38,7 +36,7 @@ interface AdmitInTxnInput {
 }
 
 function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
-  const { db, env, input, rawPayloadJson, cellType, partitionKey, preVaultSet, preVaultLiterals, leakScanText, now } = admit;
+  const { store, db, env, input, rawPayloadJson, cellType, partitionKey, preVaultSet, preVaultLiterals, leakScanText, now } = admit;
   const rawAdm = readAdmissionRowsInTxn({
     db,
     cell: cellType,
@@ -47,10 +45,11 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
     permit: input.permitId,
     corrId: input.corrId,
   });
-  const reg = rawAdm.registryJson !== null ? parseEngineRegistryCore(rawAdm.registryJson) : null;
+  const reg = cachedEngineRegistryJsonAdapter(store, rawAdm.registryJson);
   const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm);
   validateAdmissionChecks({ input, adm, reg, leakScanText, preVaultSet, preVaultLiterals });
   return insertAdmittedSignalInTxn(
+    store,
     db,
     {
       signalId: input.signalId,
@@ -91,6 +90,7 @@ function admitSignalInner(
   const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
   return inImmediateTxn(store, (db) =>
     admitInTxn({
+      store,
       db,
       env: config.env,
       input,
@@ -145,7 +145,7 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
         sha256: sha256Hex,
       });
       const revokePermitId =
-        err.diagnostic.code === DIAGNOSTIC_CODE_SECRET_LEAK && secretLeakConfidenceOfReasonCore(err.diagnostic.remedy) === "high"
+        err.diagnostic.code === DiagCode.E_SECRET_LEAK && secretLeakConfidenceOfReasonCore(err.diagnostic.remedy) === "high"
           ? input.permitId
           : null;
       insertDeniedJournal(store, denied, revokePermitId, now);

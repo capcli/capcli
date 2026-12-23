@@ -1,6 +1,6 @@
 import {
-  authorizeRight,
-  inspectPermit,
+  inspectPermitRow,
+  matchPermitRightCore,
   narrowScopeKey,
   readActiveRegistryJson,
   readJournalByCorrScoped,
@@ -25,7 +25,7 @@ import { assertInspectFlagApplicabilityCore } from "./surface-policy.core.js";
 import type { InspectProjectionDispatch, VerbCommandOptions } from "./surface.types.js";
 
 function dispatchViewInspect(auth: AuthenticatedPermit, viewId: string, params: JcsObject): InspectProjectionDispatch {
-  if (!authorizeRight(auth.rights, `view:${viewId}`)) {
+  if (!matchPermitRightCore(auth.rights, `view:${viewId}`)) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right view:${viewId}` });
   }
   return { kind: "view", viewId, params };
@@ -38,7 +38,7 @@ function dispatchSessionInspect(
   sessionId: string,
   scopeKey: string,
 ): InspectProjectionDispatch {
-  if (!authorizeRight(auth.rights, "view:turns"))
+  if (!matchPermitRightCore(auth.rights, "view:turns"))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
   const summary = projectSessionSummary(sessionId, readSessionJournalRows(store, sessionId, scopeKey), registry);
   const nextCommand = summary.last_turn_id ? `capcli inspect ${summary.last_turn_id}` : "capcli status --caps";
@@ -63,12 +63,12 @@ function dispatchTurnInspect(
 ): InspectProjectionDispatch {
   if (turnRow === null) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `turn ${turnId} not found` });
   if (
-    !authorizeRight(auth.rights, "view:turns") &&
-    (turnRow.cell_type.length === 0 || !authorizeRight(auth.rights, `view:${turnRow.cell_type}`))
+    !matchPermitRightCore(auth.rights, "view:turns") &&
+    (turnRow.cell_type.length === 0 || !matchPermitRightCore(auth.rights, `view:${turnRow.cell_type}`))
   ) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
   }
-  const targetPermit = turnRow.permit_id === auth.id || auth.scope_key === "*" ? inspectPermit(store, turnRow.permit_id) : null;
+  const targetPermit = turnRow.permit_id === auth.id || auth.scope_key === "*" ? inspectPermitRow(store, turnRow.permit_id) : null;
   const res = projectInspectTurn(turnRow, registry, targetPermit);
   return {
     kind: "result",
@@ -89,7 +89,7 @@ function dispatchCorrInspect(
   corrRows: ReturnType<typeof readJournalByCorrScoped>,
   corrSignals: ReturnType<typeof readSignalsByCorrScoped>,
 ): InspectProjectionDispatch {
-  if (!authorizeRight(auth.rights, "view:turns"))
+  if (!matchPermitRightCore(auth.rights, "view:turns"))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
   const res = projectInspectCorr(corrId, corrRows, registry, corrSignals);
   return {

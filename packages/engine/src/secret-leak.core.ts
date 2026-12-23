@@ -1,15 +1,12 @@
 import {
-  DIAGNOSTIC_CODE_SECRET_LEAK,
   DiagCode,
-  type HmacFn,
   type JcsValue,
   type SchemaNode,
-  canonicalizeJcs,
   createCapcliError,
-  encodeBase64Bytes,
+  encodeBase64Pure,
   fromEntries,
   isArrayOf,
-  isPlainObject,
+  isJcsObject,
   objectEntries,
   utf8Bytes,
 } from "@capcli/protocol";
@@ -60,13 +57,13 @@ const utf16leBytes = (sec: string): Uint8Array => {
   return out;
 };
 
-const base64UrlOf = (bytes: Uint8Array): string => encodeBase64Bytes(bytes).replaceAll("+", "-").replaceAll("/", "_");
+const base64UrlOf = (bytes: Uint8Array): string => encodeBase64Pure(bytes).replaceAll("+", "-").replaceAll("/", "_");
 
 const offsetBase64Forms = (bytes: Uint8Array): readonly string[] =>
   [1, 2].flatMap((prefixLen) => {
     const padded = new Uint8Array(prefixLen + bytes.byteLength);
     padded.set(bytes, prefixLen);
-    const encoded = encodeBase64Bytes(padded);
+    const encoded = encodeBase64Pure(padded);
     const start = prefixLen === 1 ? 2 : 3;
     const end = Math.floor(((prefixLen + bytes.byteLength) * 8) / 6);
     const slice = encoded.slice(start, end);
@@ -97,7 +94,7 @@ const htmlEntityForms = (sec: string): readonly string[] => {
 };
 
 const encodedForms = (sec: string, bytes: Uint8Array): readonly SecretForm[] => {
-  const b64 = encodeBase64Bytes(bytes);
+  const b64 = encodeBase64Pure(bytes);
   const b64Url = base64UrlOf(bytes);
   const utf16 = utf16leBytes(sec);
   return [
@@ -116,7 +113,7 @@ const encodedForms = (sec: string, bytes: Uint8Array): readonly SecretForm[] => 
     ...htmlEntityForms(sec).map((text): SecretForm => ({ kind: "html_entity", text })),
     { kind: "utf16le_hex", text: hexOfBytes(utf16, false) },
     { kind: "utf16le_hex", text: hexOfBytes(utf16, true) },
-    { kind: "utf16le_base64", text: encodeBase64Bytes(utf16) },
+    { kind: "utf16le_base64", text: encodeBase64Pure(utf16) },
     { kind: "utf16le_base64", text: base64UrlOf(utf16) },
   ];
 };
@@ -157,7 +154,7 @@ const wrappedEncodingMatch = (payloadText: string, sec: string): SecretLeakMatch
   const forms: readonly SecretForm[] = [
     { kind: "hex", text: hexOfBytes(bytes, false) },
     { kind: "hex", text: hexOfBytes(bytes, true) },
-    { kind: "base64", text: encodeBase64Bytes(bytes).replace(/=+$/, "") },
+    { kind: "base64", text: encodeBase64Pure(bytes).replace(/=+$/, "") },
     { kind: "base64url", text: base64UrlOf(bytes).replace(/=+$/, "") },
   ];
   for (const form of forms) {
@@ -212,7 +209,7 @@ export function assertNoVaultLeak(payloadText: string, vaultLiterals: readonly s
   const match = findVaultLeakCore(payloadText, vaultLiterals);
   if (match !== null) {
     throw createCapcliError({
-      code: DIAGNOSTIC_CODE_SECRET_LEAK,
+      code: DiagCode.E_SECRET_LEAK,
       remedy: `vault secret detected in payload (confidence=${match.confidence} kind=${match.kind})`,
       culprit: "cell",
     });
@@ -246,7 +243,7 @@ function redactSecretsInner(value: JcsValue, schema: SchemaNode | null): JcsValu
   if (schema.meta.secret) return "[REDACTED]";
   if (schema.kind === "optional" || schema.kind === "nullable") return redactSecretsInner(value, schema.inner);
   if (schema.kind === "array" && isArrayOf(value)) return value.map((item) => redactSecretsInner(item, schema.items));
-  if (schema.kind === "object" && isPlainObject(value)) {
+  if (schema.kind === "object" && isJcsObject(value)) {
     return fromEntries(
       objectEntries(value).map(([k, v]) => [
         k,
@@ -255,53 +252,6 @@ function redactSecretsInner(value: JcsValue, schema: SchemaNode | null): JcsValu
     );
   }
   return value;
-}
-
-const synthPiiScalar = (value: JcsValue, hashHex: string): JcsValue => {
-  if (typeof value === "string") return `pii_${hashHex.slice(0, 12)}`;
-  if (typeof value === "number") return Number.parseInt(hashHex.slice(0, 8), 16) % 1_000_000;
-  if (typeof value === "boolean") return (Number.parseInt(hashHex.slice(0, 2), 16) & 1) === 1;
-  return value;
-};
-
-const synthAt = (value: JcsValue, schema: SchemaNode | null, seed: string, path: string, hmac: HmacFn): JcsValue => {
-  if (schema === null || value === null) return value;
-  if (schema.meta.pii) return synthPiiScalar(value, hmac(seed, `${path}\0${canonicalizeJcs(value)}`));
-  if (schema.kind === "optional" || schema.kind === "nullable") return synthAt(value, schema.inner, seed, path, hmac);
-  if (schema.kind === "array" && isArrayOf(value)) return value.map((item, i) => synthAt(item, schema.items, seed, `${path}[${i}]`, hmac));
-  if (schema.kind === "object" && isPlainObject(value)) {
-    return fromEntries(
-      objectEntries(value).map(([k, v]) => [
-        k,
-        synthAt(v, Object.hasOwn(schema.properties, k) ? (schema.properties[k] ?? null) : null, seed, `${path}.${k}`, hmac),
-      ]),
-    );
-  }
-  return value;
-};
-
-export const synthesizePiiCore = (value: JcsValue, schema: SchemaNode, seed: string, hmac: HmacFn): JcsValue =>
-  synthAt(value, schema, seed, "$", hmac);
-
-export function assertBlobUploadPolicyCore(bytesLength: number, mime: string, allowedMime: readonly string[], maxBytes: number): void {
-  if (!Number.isInteger(bytesLength) || bytesLength < 0 || bytesLength > maxBytes) {
-    throw createCapcliError({
-      code: DiagCode.E_EGRESS_OVERFLOW,
-      remedy: `blob ${bytesLength} bytes exceeds ${maxBytes}`,
-      culprit: "caller",
-      measured: bytesLength,
-      ceiling: maxBytes,
-    });
-  }
-  const norm = mime.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (!allowedMime.some((m) => m.toLowerCase() === norm))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `disallowed blob mime ${mime}`, culprit: "caller" });
-}
-
-export function assertBlobScopeAccessCore(blobScopes: readonly string[], requestedScope: string, strictIsolation: boolean): void {
-  if (!strictIsolation || requestedScope === "*") return;
-  if (!blobScopes.includes(requestedScope))
-    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `blob denied for scope ${requestedScope}`, culprit: "caller" });
 }
 
 export function redactSecrets(value: JcsValue, schema: SchemaNode): JcsValue {

@@ -1,4 +1,4 @@
-import { buildViewDefinition, executeViewQuery, hydrateBundleArtifacts, readRuntimeMeta, sqlParamNames } from "@capcli/engine";
+import { buildViewDefinition, executeViewQuery, hydrateBundleArtifacts, readRuntimeMeta } from "@capcli/engine";
 import {
   DiagCode,
   type EngineStoreHandle,
@@ -7,6 +7,7 @@ import {
   type RegistryViewEntry,
   type ViewEnvelope,
   createCapcliError,
+  sqlParamNames,
 } from "@capcli/protocol";
 import { readOptionalTextFile } from "@capcli/runtime";
 import { assertSafeId } from "@dyffr/contracts";

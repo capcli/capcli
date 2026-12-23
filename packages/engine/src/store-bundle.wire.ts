@@ -20,7 +20,7 @@ import { verifyBundleFilesCore } from "./bundle-manifest.core.js";
 import type { BundleTrustDeps } from "./bundle-manifest.types.js";
 import { readInstanceConfig, readInstanceFileConfig } from "./instance-sync.wire.js";
 import { readAppliedBundle } from "./sqlite-runtime-meta.wire.js";
-import { deriveStateDirFromDbPathCore } from "./store.core.js";
+import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 
 const hydrateDeps = (runtimeEnv: string | undefined, allowUnsigned: boolean, readTrustEnv: boolean): BundleTrustDeps => ({
   sha256Bytes,
@@ -68,7 +68,7 @@ const readAllowUnsigned = (): boolean => {
   return allowRaw === "1";
 };
 
-function verifyHydratedBundleArtifacts(
+export function verifyHydratedBundle(
   store: EngineStoreHandle,
   bundle: BundleRow,
   files: ReadonlyMap<string, Uint8Array>,
@@ -115,7 +115,7 @@ export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: stri
     storedEnv = undefined;
   }
   const fileEnv = readInstanceFileConfig(deriveStateDirFromDbPathCore(store.dbPath))?.env;
-  verifyHydratedBundleArtifacts(
+  verifyHydratedBundle(
     store,
     bundle,
     new Map(unpacked.files.map((f) => [f.filePath.slice(unpacked.root.length + 1), f.bytes])),

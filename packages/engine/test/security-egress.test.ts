@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { CapcliDomainError, DiagCode, isBlockedIp } from "@capcli/protocol";
 import { readCappedStream } from "@capcli/runtime";
-import { assertRedirectAllowed, fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
+import { assertRedirectAllowedCore } from "../src/http-egress.core.js";
+import { fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
 import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { s3GetObject, s3PutObject } from "../src/s3.wire.js";
 
@@ -210,14 +211,14 @@ describe("redirect hardening", () => {
 
   test("cross-origin redirect carrying a body is refused and downgrade is refused", () => {
     expect(
-      syncErrorCode(() => assertRedirectAllowed(new URL("https://a.example/"), new URL("https://b.example/"), 307, {}, "payload")),
+      syncErrorCode(() => assertRedirectAllowedCore(new URL("https://a.example/"), new URL("https://b.example/"), 307, {}, "payload")),
     ).toBe(DiagCode.E_IO_SSRF);
     expect(
-      syncErrorCode(() => assertRedirectAllowed(new URL("https://a.example/"), new URL("http://a.example/"), 302, {}, undefined)),
+      syncErrorCode(() => assertRedirectAllowedCore(new URL("https://a.example/"), new URL("http://a.example/"), 302, {}, undefined)),
     ).toBe(DiagCode.E_IO_SSRF);
     expect(
       syncErrorCode(() =>
-        assertRedirectAllowed(new URL("https://a.example/"), new URL("https://b.example/"), 302, { cookie: "session=abc" }, undefined),
+        assertRedirectAllowedCore(new URL("https://a.example/"), new URL("https://b.example/"), 302, { cookie: "session=abc" }, undefined),
       ),
     ).toBe(DiagCode.E_IO_SSRF);
   });

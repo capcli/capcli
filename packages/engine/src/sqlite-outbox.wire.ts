@@ -14,7 +14,7 @@ import type { IoOutboxQuotaRecord } from "./driver.types.js";
 import type { IoSettleStatus } from "./driver.types.js";
 import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeIoOutboxRow } from "./sqlite-row.core.js";
-import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals-write.wire.js";
+import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals.wire.js";
 import type { IoOutboxSqlRow } from "./store.types.js";
 import type { IoOutboxRow, SignalRow } from "./store.types.js";
 
@@ -143,6 +143,7 @@ export function markIoOutboxResult(store: EngineStoreHandle, outboxId: string, r
     );
     if (result.status !== "retry" && result.status !== "ambiguous" && raw.reply_to.length > 0) {
       enqueueReplyInTxn({
+        store,
         db,
         outboxId,
         scopeKey: raw.scope_key,
@@ -177,6 +178,7 @@ export function reconcileAmbiguousIoRow(
     ]);
     if (raw.reply_to.length > 0)
       enqueueReplyInTxn({
+        store,
         db,
         outboxId: input.ioId,
         scopeKey: raw.scope_key,
@@ -230,6 +232,7 @@ export function settleScenarioOutboxItem(
     db.run("UPDATE io_outbox SET status = ?, leased_until = NULL, http_status = NULL, error_code = NULL WHERE id = ?", [status, outboxId]);
     if (reply !== null && raw.reply_to.length > 0)
       enqueueReplyInTxn({
+        store,
         db,
         outboxId,
         scopeKey: raw.scope_key,

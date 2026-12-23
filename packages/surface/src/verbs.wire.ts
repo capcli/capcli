@@ -1,4 +1,4 @@
-import { authorizeRight, narrowScopeKey, readActiveRegistryJson } from "@capcli/engine";
+import { matchPermitRightCore, narrowScopeKey, readActiveRegistryJson } from "@capcli/engine";
 import type { VerbResult } from "@capcli/protocol";
 import { suggestionSuffix } from "@capcli/protocol";
 import {
@@ -126,7 +126,7 @@ async function runQueryInspectVerb(
   const readScope = narrowScopeKey(auth.scope_key, parsed.options.scopeKey);
   if (verb === "query") {
     assertRootOnlyViewScope(deps, targetArg, auth);
-    if (!authorizeRight(auth.rights, `view:${targetArg}`))
+    if (!matchPermitRightCore(auth.rights, `view:${targetArg}`))
       throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right view:${targetArg}` });
     return runQueryCycle({
       deps,

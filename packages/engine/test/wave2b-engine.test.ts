@@ -9,7 +9,8 @@ import { fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
 import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { assertMirrorHeadBaseKeyCore, buildMirrorBaseKeyCore, decodeMirrorHeadExtCore, encodeMirrorHeadCore } from "../src/mirror.core.js";
-import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
 import { classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
 
 const roots: string[] = [];

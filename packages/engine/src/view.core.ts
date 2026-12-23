@@ -20,15 +20,15 @@ export function buildViewDefinitionCore(viewId: string, sql: string, entry: Regi
   return {
     id: viewId,
     sql,
-    keyCol: entry.key_col,
-    keyCell: entry.key_cell,
-    priorityCol: entry.priority_col,
-    optionalParams: entry.optional_params,
+    key_col: entry.key_col,
+    key_cell: entry.key_cell,
+    priority_col: entry.priority_col,
+    optional_params: entry.optional_params,
     ...(entry.params !== undefined ? { params: entry.params } : {}),
     columns: entry.columns,
-    fenceCols: entry.fence_cols,
-    volatileCols: entry.columns.filter((c) => c.field_class === "volatile").map((c) => c.name),
-    ...(entry.root_only !== undefined ? { rootOnly: entry.root_only } : {}),
+    fence_cols: entry.fence_cols,
+    volatile_cols: entry.columns.filter((c) => c.field_class === "volatile").map((c) => c.name),
+    ...(entry.root_only !== undefined ? { root_only: entry.root_only } : {}),
   };
 }
 
@@ -157,7 +157,7 @@ export function assembleViewEnvelopeCore(input: {
   readonly sha256Hex: HashFn;
 }): ViewEnvelope {
   const { def, items, pagination, resultSha256, readEpoch, staleSnapshot, sha256Hex } = input;
-  const view_sha256 = sha256Hex(canonicalizeJcs({ id: def.id, sql: def.sql, key_col: def.keyCol, result_sha256: resultSha256 }));
+  const view_sha256 = sha256Hex(canonicalizeJcs({ id: def.id, sql: def.sql, key_col: def.key_col, result_sha256: resultSha256 }));
   return {
     items,
     pagination,

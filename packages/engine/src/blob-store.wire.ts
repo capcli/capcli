@@ -1,6 +1,6 @@
 import type { BlobRefInput, BlobRow, EngineStoreHandle } from "@capcli/protocol";
 import { nowMs as readNowMs } from "@capcli/runtime";
-import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore } from "./privacy-leak.core.js";
+import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore } from "./blob-policy.core.js";
 import { getBlobRow, putBlobRow } from "./sqlite-blobs.wire.js";
 
 export function putBlob(input: {

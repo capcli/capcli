@@ -13,7 +13,7 @@ import {
   createCapcliError,
   fromEntries,
   isArrayOf,
-  isPlainObject,
+  isJcsObject,
   objectEntries,
   optStr,
   reqEnum,
@@ -31,7 +31,7 @@ const decodeWebhookVaultRef = (raw: JcsValue | undefined): VaultRef | readonly V
 };
 
 const decodePayloadMap = (raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined => {
-  if (!isPlainObject(raw)) return undefined;
+  if (!isJcsObject(raw)) return undefined;
   return fromEntries(
     objectEntries(raw).map(([k, v]) => {
       if (typeof v !== "string") throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payloadMap.${k} must be string` });
@@ -72,7 +72,7 @@ export const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
       auth: { type: reqEnum(auth, "type", AUTH_TYPES), vaultRef: toVaultRef(reqStr(auth, "vaultRef"), "auth.vaultRef") },
       rateLimit: { callsPerMin: reqNonNegInt(rateLimit, "callsPerMin"), callsPerMonth: reqNonNegInt(rateLimit, "callsPerMonth") },
     },
-    ...(isPlainObject(lockRaw) ? { openapi_lock: { specSha256: reqStr(lockRaw, "specSha256"), ops: reqStrArr(lockRaw, "ops") } } : {}),
+    ...(isJcsObject(lockRaw) ? { openapi_lock: { specSha256: reqStr(lockRaw, "specSha256"), ops: reqStrArr(lockRaw, "ops") } } : {}),
     operations: fromEntries(
       reqRecordOf(raw, "operations").map(([op, spec]): readonly [string, ResourceOpSpec] => {
         const idempotencyHeader = optStr(spec, "idempotencyHeader");
@@ -90,7 +90,7 @@ export const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
         ];
       }),
     ),
-    ...(isPlainObject(webhookRaw) ? { webhook: decodeWebhook(webhookRaw) } : {}),
+    ...(isJcsObject(webhookRaw) ? { webhook: decodeWebhook(webhookRaw) } : {}),
     vault_refs: reqStrArr(raw, "vault_refs").map((v) => toVaultRef(v, "vault_refs")),
   };
 };

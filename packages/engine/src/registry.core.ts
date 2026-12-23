@@ -6,7 +6,7 @@ import {
   canonicalizeJcs,
   createCapcliError,
   fromEntries,
-  isPlainObject,
+  isJcsObject,
   objectEntries,
   parseJcs,
   parseSystemManifest,
@@ -20,7 +20,7 @@ import { reqRecordOf } from "./registry-schema.core.js";
 
 export function parseRegistryJson(rawJson: string): RegistryJson {
   const parsed = parseJcs(rawJson);
-  if (!isPlainObject(parsed))
+  if (!isJcsObject(parsed))
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "registry_json must be object", culprit: "engine" });
   const bundleSha = assertBundleSha64(reqStr(parsed, "bundle_sha256"), "engine");
   const sys = parseSystemManifest(
@@ -78,17 +78,17 @@ function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
   const views: Record<string, EngineRegistryView> = {};
   for (const [vid, v] of objectEntries(reg.views)) {
     views[vid] = {
-      keyCol: v.key_col,
-      keyCell: v.key_cell,
-      priorityCol: v.priority_col,
-      optionalParams: v.optional_params,
+      key_col: v.key_col,
+      key_cell: v.key_cell,
+      priority_col: v.priority_col,
+      optional_params: v.optional_params,
       ...(v.params !== undefined ? { params: v.params } : {}),
       columns: v.columns,
-      fenceCols: v.fence_cols,
-      volatileCols: v.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
+      fence_cols: v.fence_cols,
+      volatile_cols: v.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
       secretCols: v.columns.filter((col) => col.field_class === "secret").map((col) => col.name),
+      root_only: v.root_only === true,
     };
-    Object.assign(views[vid], { rootOnly: v.root_only === true });
   }
   const resources: Record<string, EngineRegistryResource> = {};
   for (const [rid, r] of objectEntries(reg.resources)) {

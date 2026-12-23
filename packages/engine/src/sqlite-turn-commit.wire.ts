@@ -1,7 +1,7 @@
 import type { EngineStoreHandle } from "@capcli/protocol";
 import type { TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
 import { bumpWriteSeq, inImmediateTxn } from "./sqlite-pool.adapter.js";
-import { detachSignalBlobs, insertJournalInTxn, insertSignalInTxn } from "./sqlite-signals-write.wire.js";
+import { detachSignalBlobs, insertJournalInTxn, insertSignalInTxn } from "./sqlite-signals.wire.js";
 
 export function commitTurnPlan(
   store: EngineStoreHandle,
@@ -38,7 +38,7 @@ export function commitTurnPlan(
         [plan.journalRow.scope_key, c.matchValue, plan.cancelTargetPrefix, `${plan.cancelTargetPrefix}\u{10FFFF}`],
       );
     }
-    for (const child of plan.childSignals) insertSignalInTxn(db, child);
+    for (const child of plan.childSignals) insertSignalInTxn(store, db, child);
     for (const item of plan.ioOutboxItems) {
       db.run(
         "INSERT OR IGNORE INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?)",
