@@ -116,6 +116,7 @@ export interface SignalRecord {
   readonly id: string;
   readonly target: string;
   readonly target_cell?: string | null | undefined;
+  readonly partition_key: string | null;
   readonly payload_ref: string;
   readonly permit_id: string;
   readonly root_id: string;

@@ -43,7 +43,7 @@ import {
   resolveCommandSpec,
   stripBearerPrefix,
 } from "../src/index.js";
-import { CAPCLI_VERSION } from "../src/limits.types.js";
+import { CAPCLI_VERSION } from "../src/limits.core.js";
 
 describe("protocol immutability and diagnostics", () => {
   test("exports are frozen and reject mutation", () => {

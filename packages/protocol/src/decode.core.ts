@@ -1,5 +1,6 @@
-import { createCapcliError } from "./diagnostics.types.js";
-import { isArrayOf, isPlainObject, pickOneOf, suggestionSuffix } from "./primitives.core.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import type { DiagnosticInput } from "./diagnostics.types.js";
+import { isArrayOf, isJcsObject, pickOneOf, suggestionSuffix } from "./primitives.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
 export function reqStr(rec: JcsObject, key: string): string {
@@ -80,7 +81,7 @@ export function optEnum<T extends string>(rec: JcsObject, key: string, values: r
 
 export function reqPlainObj(rec: JcsObject, key: string): JcsObject {
   const value = rec[key];
-  if (!isPlainObject(value)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a plain object` });
+  if (!isJcsObject(value)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a plain object` });
   return value;
 }
 
@@ -97,8 +98,28 @@ export function assertClosedKeys(
   allowed: readonly string[],
   label: string,
   fail: DecodeFail,
+  style?: ClosedKeysStyle | undefined,
+): void;
+export function assertClosedKeys(
+  obj: JcsObject,
+  allowed: readonly string[],
+  label: string,
+  error: DiagnosticInput,
+  style?: ClosedKeysStyle | undefined,
+): void;
+export function assertClosedKeys(
+  obj: JcsObject,
+  allowed: readonly string[],
+  label: string,
+  failOrError: DecodeFail | DiagnosticInput,
   style: ClosedKeysStyle = "key",
 ): void {
+  const fail: DecodeFail =
+    typeof failOrError === "function"
+      ? failOrError
+      : (message: string): never => {
+          throw createCapcliError({ ...failOrError, remedy: message });
+        };
   for (const key of Object.keys(obj)) {
     if (allowed.includes(key)) continue;
     if (style === "sig") fail(`${label} has unknown field ${JSON.stringify(key)}; closed schema allows only: ${allowed.join(", ")}`);
@@ -109,7 +130,7 @@ export function assertClosedKeys(
 }
 
 export function reqObjectValueCore(raw: JcsValue | undefined, label: string, fail: DecodeFail): JcsObject {
-  if (!isPlainObject(raw)) return fail(`${label} must be an object`);
+  if (!isJcsObject(raw)) return fail(`${label} must be an object`);
   return raw;
 }
 

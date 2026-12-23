@@ -1,4 +1,4 @@
-import { isArrayOf, isPlainObject } from "./primitives.core.js";
+import { isArrayOf, isJcsObject } from "./primitives.core.js";
 import { hasCtrlChar } from "./primitives.core.js";
 import type { SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 import type { JcsValue } from "./wire.types.js";
@@ -19,7 +19,7 @@ const validateObject = (
   path: string,
   resolveIoRes?: IoResSchemaResolver,
 ): readonly string[] => {
-  if (!isPlainObject(value)) return [`${path}: expected object`];
+  if (!isJcsObject(value)) return [`${path}: expected object`];
   if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
   const errs: string[] = [];
   for (const k of node.required) if (!Object.hasOwn(value, k)) errs.push(`${path}.${k}: missing required field`);
@@ -74,7 +74,7 @@ const validateIoReply = (
   path: string,
   resolveIoRes?: IoResSchemaResolver,
 ): readonly string[] => {
-  if (!isPlainObject(value)) return [`${path}: expected io_reply object`];
+  if (!isJcsObject(value)) return [`${path}: expected io_reply object`];
   if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
   const errs = ioReplyScalarErrs(value, path);
   for (const k of Object.keys(value)) if (!IO_REPLY_KEYS.includes(k)) errs.push(`${path}.${k}: unexpected io_reply field`);

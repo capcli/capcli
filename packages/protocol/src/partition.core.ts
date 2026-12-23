@@ -1,7 +1,8 @@
 import type { CellConcurrency, CellMode } from "./cell.types.js";
-import { extractPartitionKeyFromPayload, parseSignalTarget, parseTargetPrefix, resolveCellPartitionKey } from "./grammar.core.js";
-import { isPlainObject } from "./primitives.core.js";
-import type { JcsValue, ParsedSignalTarget } from "./wire.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { hasOwn, isJcsObject, isPartitionKeyCore } from "./primitives.core.js";
+import { parseSignalTarget, parseTargetPrefix } from "./target.core.js";
+import type { JcsObject, JcsValue, ParsedSignalTarget } from "./wire.types.js";
 
 export const cellTypeOf = (parsed: ParsedSignalTarget): string => (parsed.kind === "cell" ? parsed.cellId : "");
 
@@ -48,7 +49,7 @@ export function partitionKeyFromPayloadValueCore(
   concurrency: CellConcurrency | undefined,
   payload: JcsValue | undefined,
 ): string | undefined {
-  if (concurrency === undefined || payload === undefined || !isPlainObject(payload)) return undefined;
+  if (concurrency === undefined || payload === undefined || !isJcsObject(payload)) return undefined;
   return extractPartitionKeyFromPayload(concurrency, payload);
 }
 
@@ -173,4 +174,33 @@ export function resolveTargetPartition(input: TargetPartitionInput): TargetParti
   if (input.policy === "dry-run") return dryRunPartition(input);
   if (input.policy === "fixture") return fixturePartition(input);
   return fencePartition(input);
+}
+
+// --- payload partition keys (from grammar.core.ts) ---
+
+export function extractPartitionKeyFromPayload(concurrency: CellConcurrency, payload: JcsObject): string | undefined {
+  if (concurrency.mode !== "partitioned" || !Object.hasOwn(payload, concurrency.partition_by)) return undefined;
+  const value = payload[concurrency.partition_by];
+  if (typeof value === "string" && isPartitionKeyCore(value)) return value;
+  return typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0) ? String(value) : undefined;
+}
+
+export function resolveCellPartitionKey(concurrency: CellConcurrency, payload: JcsValue, explicitKey?: string): string {
+  if (concurrency.mode === "stateless") return "_stateless";
+  if (concurrency.mode === "singleton") return "_singleton";
+  const rawPayloadKey = isJcsObject(payload) && hasOwn(payload, concurrency.partition_by) ? payload[concurrency.partition_by] : undefined;
+  if (explicitKey !== undefined) {
+    if (!isPartitionKeyCore(explicitKey))
+      throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `invalid partition key ${JSON.stringify(explicitKey)}` });
+    if ((typeof rawPayloadKey === "string" || typeof rawPayloadKey === "number") && String(rawPayloadKey) !== explicitKey)
+      throw createCapcliError({
+        code: "E_CONTRACT_VIOLATION",
+        remedy: `partition_key_mismatch: target key ${JSON.stringify(explicitKey)} != payload.${concurrency.partition_by}`,
+      });
+    return explicitKey;
+  }
+  const key = isJcsObject(payload) ? extractPartitionKeyFromPayload(concurrency, payload) : undefined;
+  if (key === undefined)
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `missing partition key ${JSON.stringify(concurrency.partition_by)}` });
+  return key;
 }

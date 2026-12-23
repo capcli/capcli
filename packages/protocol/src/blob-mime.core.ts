@@ -1,5 +1,5 @@
 import { assertJsonText } from "./decode.core.js";
-import { createCapcliError } from "./diagnostics.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
 import { objectEntries } from "./primitives.core.js";
 import { decodeUtf8 } from "./utf8.core.js";
 

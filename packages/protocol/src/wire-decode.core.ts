@@ -1,7 +1,7 @@
 import { optStr, reqNonEmptyStr, reqNonNegInt, reqPlainObj, reqStrArr } from "./decode.core.js";
-import { createCapcliError } from "./diagnostics.types.js";
-import { SHA256_HEX_RE } from "./patterns.types.js";
-import { isPlainObject } from "./primitives.core.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { SHA256_HEX_RE } from "./patterns.core.js";
+import { isJcsObject } from "./primitives.core.js";
 import type { JcsValue, PreconditionDecodeOpts, SignalPrecondition, ViewFenceSpec, ViewFenceWindow } from "./wire.types.js";
 
 const wrapDecode = <T>(opts: PreconditionDecodeOpts | undefined, fn: () => T): T => {
@@ -17,7 +17,7 @@ const wrapDecode = <T>(opts: PreconditionDecodeOpts | undefined, fn: () => T): T
 
 export function decodeViewFenceWindow(raw: JcsValue, label = "window", opts?: PreconditionDecodeOpts): ViewFenceWindow {
   return wrapDecode(opts, () => {
-    if (!isPlainObject(raw)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${label} must be a plain object` });
+    if (!isJcsObject(raw)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${label} must be a plain object` });
     const key_cell = optStr(raw, "key_cell");
     const after_key = optStr(raw, "after_key");
     const cut_key = optStr(raw, "cut_key");
@@ -33,7 +33,7 @@ export function decodeViewFenceWindow(raw: JcsValue, label = "window", opts?: Pr
 
 export function decodeViewFence(raw: JcsValue, label = "view_fence", opts?: PreconditionDecodeOpts): ViewFenceSpec {
   return wrapDecode(opts, () => {
-    if (!isPlainObject(raw)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${label} must be a plain object` });
+    if (!isJcsObject(raw)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${label} must be a plain object` });
     const view_id = reqNonEmptyStr(raw, "view_id");
     const params = reqPlainObj(raw, "params");
     const sha = reqNonEmptyStr(raw, "expected_result_sha256");
@@ -47,7 +47,7 @@ export function decodeViewFence(raw: JcsValue, label = "view_fence", opts?: Prec
 
 export function decodePrecondition(raw: JcsValue, label = "precondition", opts?: PreconditionDecodeOpts): SignalPrecondition {
   return wrapDecode(opts, () => {
-    if (!isPlainObject(raw)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${label} must be a plain object` });
+    if (!isJcsObject(raw)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${label} must be a plain object` });
     const expected_epoch = raw["expected_epoch"] !== undefined ? reqNonNegInt(raw, "expected_epoch") : undefined;
     const view_fence =
       raw["view_fence"] !== undefined && raw["view_fence"] !== null

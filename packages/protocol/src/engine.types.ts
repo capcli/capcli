@@ -32,15 +32,15 @@ export interface RuntimeMetaRow {
 export interface ViewDefinition {
   readonly id: string;
   readonly sql: string;
-  readonly keyCol: string;
-  readonly keyCell?: string | undefined;
-  readonly priorityCol?: string | undefined;
-  readonly optionalParams: readonly string[];
+  readonly key_col: string;
+  readonly key_cell?: string | undefined;
+  readonly priority_col?: string | undefined;
+  readonly optional_params: readonly string[];
   readonly params?: readonly RegistryViewParam[] | undefined;
   readonly columns?: readonly RegistryViewColumn[] | undefined;
-  readonly fenceCols: readonly string[];
-  readonly volatileCols: readonly string[];
-  readonly rootOnly?: boolean | undefined;
+  readonly fence_cols: readonly string[];
+  readonly volatile_cols: readonly string[];
+  readonly root_only?: boolean | undefined;
 }
 
 export interface ViewQueryInput {

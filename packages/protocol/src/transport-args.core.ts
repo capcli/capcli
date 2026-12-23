@@ -1,9 +1,9 @@
+import { CLI_FLAG_SPECS } from "./commands-spec.core.js";
 import { resolveCommandSpec, specAppliesToVerb, validatedHeadersCore } from "./commands.core.js";
-import { CLI_FLAG_SPECS } from "./commands.types.js";
-import { createCapcliError } from "./diagnostics.types.js";
-import { TRANSPORT_HEADERS } from "./enums.types.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { TRANSPORT_HEADERS } from "./enums.core.js";
 import { validateCliFlagValueCore } from "./flag-validate.core.js";
-import { isPlainObject, objectEntries, suggestionSuffix } from "./primitives.core.js";
+import { isJcsObject, objectEntries, suggestionSuffix } from "./primitives.core.js";
 import type { CapcliVerb, CliFlagSpec } from "./protocol.types.js";
 import { mergeSyncArgsCore, validateSyncObjectCore } from "./sync-args.core.js";
 import { validateVerbArgs } from "./verb-args.core.js";
@@ -111,7 +111,7 @@ export interface TransportArgsInput {
 }
 
 export function validateTransportArgsCore(verb: CapcliVerb, input: TransportArgsInput): Record<string, JcsValue> {
-  if (!isPlainObject(input.args)) throw contractError(`${verb} arguments must be an object`);
+  if (!isJcsObject(input.args)) throw contractError(`${verb} arguments must be an object`);
   const allowedKeys = new Set([
     ...positionalKeysForCore(verb),
     ...CLI_FLAG_SPECS.filter((spec) => spec.cliOnly !== true && specAppliesToVerb(spec, verb)).map((spec) => spec.wireKey),
@@ -124,7 +124,7 @@ export function validateTransportArgsCore(verb: CapcliVerb, input: TransportArgs
     assertHelpOnlyWireCore(verb, {
       mode: "transport",
       args: input.args,
-      syncKeys: isPlainObject(rawSync) ? Object.keys(rawSync) : [],
+      syncKeys: isJcsObject(rawSync) ? Object.keys(rawSync) : [],
       headerKeys: Object.keys(input.headers ?? {}),
     });
     return sync;

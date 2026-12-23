@@ -14,8 +14,7 @@ import {
   DiagCode,
   createCapcliError,
   decodeUtf8,
-  encodeBase64Bytes,
-  encodeBase64Bytes as encodeBase64Pure,
+  encodeBase64Pure,
   strictBearerToken,
   utf8Bytes,
 } from "@capcli/protocol";
@@ -135,7 +134,7 @@ const pemToBase64Der = (pem: string): string => pem.replace(PEM_EDGE_RE, "");
 
 export function signEd25519Sync(privateKeyPem: string, payload: string): string {
   const key = privateKeyObject(privateKeyPem);
-  return encodeBase64Bytes(new Uint8Array(sign(null, utf8Bytes(payload), key)));
+  return encodeBase64Pure(new Uint8Array(sign(null, utf8Bytes(payload), key)));
 }
 
 const publicKeyObject = (publicKey: string): ReturnType<typeof createPublicKey> => {

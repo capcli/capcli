@@ -1,3 +1,4 @@
+import { DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS } from "./commands-spec.core.js";
 import {
   assertNoExtraPositionalCore,
   contractErrorCore,
@@ -6,7 +7,6 @@ import {
   requireArgCore,
   usageErrorCore,
 } from "./commands.core.js";
-import { DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS } from "./commands.types.js";
 import { suggestionSuffix } from "./primitives.core.js";
 import type { JcsObject } from "./wire.types.js";
 

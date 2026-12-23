@@ -1,6 +1,6 @@
 import { parseJsonString, parseJsonValue } from "./decode.core.js";
-import { createCapcliError } from "./diagnostics.types.js";
-import { assertSha256Hex, cmpLex, fromEntries, isArrayOf, isPlainObject, objectEntries } from "./primitives.core.js";
+import { createCapcliError } from "./diagnostics.core.js";
+import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
 import type { JcsValue } from "./wire.types.js";
 
 const MAX_JCS_DEPTH = 64;
@@ -25,7 +25,7 @@ function encodeNode(value: JcsValue | object, path: readonly object[], depth: nu
   assertEnterContainer(value, path, depth);
   const childPath: readonly object[] = [...path, value];
   if (isArrayOf(value)) return `[${Array.from(value, (item) => encodeNode(item, childPath, depth + 1)).join(",")}]`;
-  if (!isPlainObject(value)) return jcsFail("expected plain JCS object");
+  if (!isJcsObject(value)) return jcsFail("expected plain JCS object");
   return `{${objectEntries(value)
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([k, v]) => `${JSON.stringify(assertValidStr(k))}:${encodeNode(v, childPath, depth + 1)}`)
@@ -40,36 +40,10 @@ function normalizeNode(value: JcsValue | object, path: readonly object[], depth:
   assertEnterContainer(value, path, depth);
   const childPath: readonly object[] = [...path, value];
   if (isArrayOf(value)) return Array.from(value, (item) => normalizeNode(item, childPath, depth + 1));
-  if (!isPlainObject(value)) return jcsFail("expected plain JCS object");
+  if (!isJcsObject(value)) return jcsFail("expected plain JCS object");
   return fromEntries(
     objectEntries(value).map(([k, v]): readonly [string, JcsValue] => [assertValidStr(k), normalizeNode(v, childPath, depth + 1)]),
   );
-}
-
-function isValidNode(
-  value: JcsValue | object | bigint | symbol,
-  seen: WeakSet<object>,
-  path: readonly object[],
-  depth: number,
-): value is JcsValue {
-  if (depth > MAX_JCS_DEPTH) return false;
-  if (value === null) return true;
-  if (typeof value === "string") return !LONE_SURROGATE_RE.test(value);
-  if (typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
-  if (typeof value !== "object" || seen.has(value) || path.includes(value)) return false;
-  const childPath: readonly object[] = [...path, value];
-  if (isArrayOf(value)) return value.every((item) => isValidNode(item, seen, childPath, depth + 1));
-  if (!isPlainObject(value)) return false;
-  return objectEntries(value).every(([k, v]) => !LONE_SURROGATE_RE.test(k) && isValidNode(v, seen, childPath, depth + 1));
-}
-
-export function isValidJcsValueCore(
-  value: JcsValue | object | bigint | symbol,
-  seen: WeakSet<object> = new WeakSet(),
-  depth = 0,
-): value is JcsValue {
-  return isValidNode(value, seen, [], depth);
 }
 
 export const canonicalizeJcs = (value: JcsValue | object): string => encodeNode(value, [], 0);
@@ -176,11 +150,3 @@ export function parseJcs(raw: string): JcsValue {
 export function parseJcsTrusted(raw: string): JcsValue {
   return parseJsonNormalized(raw);
 }
-
-export const deriveTurnUuid = (permitId: string, signalId: string, opSeq: number, sha256: (data: string) => string): string => {
-  if (permitId.length === 0 || signalId.length === 0 || !Number.isInteger(opSeq) || opSeq < 0)
-    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "invalid turn uuid inputs" });
-  const hex = assertSha256Hex(sha256(canonicalizeJcs([permitId, signalId, opSeq])), "engine");
-  const variant = ((Number.parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, "0");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
-};
