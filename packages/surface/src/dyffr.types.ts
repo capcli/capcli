@@ -44,6 +44,7 @@ export interface RawSyncDbHandle {
 
 export interface SyncDbHandle {
   readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
+  readonly hmacKey: () => string;
   readonly getBaseline: (scope: string, stateDigest: string) => CachedBaselineRecord | null;
   readonly getScopeMeta: (scopeOrPrefix: string) => ScopeMetadata | null;
   readonly putState: (meta: ScopeMetadata, record: CachedBaselineRecord) => void;

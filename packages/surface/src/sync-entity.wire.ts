@@ -37,7 +37,7 @@ export async function runEntitySyncCycle(
       params: cfg.params,
       scopeKey: cfg.scopeKey,
       principal: cfg.principal,
-      crypto: buildSyncCryptoProvider(deps.syncDb),
+      crypto: buildSyncCryptoProvider(deps.syncDbHandle),
       syncDb: deps.syncDbHandle,
       protocolVer: deps.syncDb.protocolVer,
       currWriteSeq: cfg.writeSeq,

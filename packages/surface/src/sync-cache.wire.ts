@@ -14,6 +14,7 @@ import { parseScopeMetadataCore, resolveBaselinePrefixHitCore, resolveScopeMetaP
 
 export function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonly allowRebuild?: boolean }): SyncDbHandle {
   let opened: ReturnType<typeof openRawSyncCacheDbAdapter> | undefined;
+  let hmacKey: string | undefined;
   const raw = (): ReturnType<typeof openRawSyncCacheDbAdapter> => {
     if (opened === undefined) {
       opened = openRawSyncCacheDbAdapter(config.dbPath, buildSyncCacheDdlCore(), options?.allowRebuild ?? config.allowRebuild ?? true);
@@ -23,6 +24,10 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonl
   return {
     get rebuiltFromCorruption() {
       return opened?.rebuiltFromCorruption ?? null;
+    },
+    hmacKey: (): string => {
+      if (hmacKey === undefined) hmacKey = loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
+      return hmacKey;
     },
     getBaseline: (scope: string, stateDigest: string): CachedBaselineRecord | null => {
       const row = resolveBaselinePrefixHitCore(readBaselineCandidatesAdapter(raw().connection, scope, stateDigest), scope, stateDigest);
@@ -50,11 +55,8 @@ export function openSyncCacheDb(config: SurfaceSyncDbConfig, options?: { readonl
   };
 }
 
-export function buildSyncCryptoProvider(config: SurfaceSyncDbConfig): CryptoProvider {
+export function buildSyncCryptoProvider(db: SyncDbHandle): CryptoProvider {
   const masterKey = readEnvVar("CAPCLI_MASTER_KEY");
-  const key =
-    masterKey !== undefined && masterKey.length > 0
-      ? sha256Hex(buildMasterHmacInputCore(masterKey))
-      : loadOrCreateHmacKeyAdapter(config.hmacKeyPath);
+  const key = masterKey !== undefined && masterKey.length > 0 ? sha256Hex(buildMasterHmacInputCore(masterKey)) : db.hmacKey();
   return { hmac: (value: string, fieldPath?: string): string => hmacSha256Hex(key, buildHmacMessageCore(value, fieldPath)) };
 }

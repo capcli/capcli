@@ -13,20 +13,13 @@ import { readOptionalTextFile } from "@capcli/runtime";
 import { assertSafeId } from "@dyffr/contracts";
 import { parseAfterCursorCore } from "./args.core.js";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
+import { viewSqlCacheOf } from "./handle-caches.adapter.js";
 
 const MAX_VIEW_SQL_CACHE = 256;
-const viewSqlCacheByStore = new WeakMap<EngineStoreHandle, Map<string, string>>();
-function viewSqlCacheFor(store: EngineStoreHandle): Map<string, string> {
-  const existing = viewSqlCacheByStore.get(store);
-  if (existing !== undefined) return existing;
-  const fresh = new Map<string, string>();
-  viewSqlCacheByStore.set(store, fresh);
-  return fresh;
-}
 function resolveViewSql(store: EngineStoreHandle, stateDir: string, safeId: string, activeBundleSha: string | null): string | null {
   if (activeBundleSha !== null) {
     const cacheKey = `${stateDir}\0${activeBundleSha}\0${safeId}`;
-    const viewSqlCache = viewSqlCacheFor(store);
+    const viewSqlCache = viewSqlCacheOf(store);
     const hit = viewSqlCache.get(cacheKey);
     if (hit !== undefined) return hit;
     const bundleDir = `${stateDir}/public/bundles/${activeBundleSha}`;

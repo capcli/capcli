@@ -37,28 +37,10 @@ import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFilesAdapter } from "./fs.adapter.js";
+import { acquireVerifySlot } from "./handle-caches.adapter.js";
 import { readSkillMdFile } from "./skill.adapter.js";
 import { SKILL_MD_FILE, checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
-
-const MAX_CONCURRENT_VERIFY = 2;
-const verifyCounters = new WeakMap<object, number>();
-
-function acquireVerifySlot(store: object): () => void {
-  const cur = verifyCounters.get(store) ?? 0;
-  if (cur >= MAX_CONCURRENT_VERIFY) {
-    throw createCapcliError({
-      code: DiagCode.E_IO_RATE_LIMIT,
-      remedy: "verify concurrency limit reached; retry shortly",
-      culprit: "engine",
-    });
-  }
-  verifyCounters.set(store, cur + 1);
-  return () => {
-    const now = verifyCounters.get(store) ?? 0;
-    if (now > 0) verifyCounters.set(store, now - 1);
-  };
-}
 
 export function verifySurfaceConformance(
   workspaceDir: string,

@@ -98,7 +98,7 @@ export async function checkEmitPreFlight(
     principal,
     scopeKey,
     params: scopedParams,
-    crypto: buildSyncCryptoProvider(deps.syncDb),
+    crypto: buildSyncCryptoProvider(deps.syncDbHandle),
     targetKey,
     requiredFields: scalarFenceColsCore(viewEntry),
     currentCas: String(meta.write_seq),
