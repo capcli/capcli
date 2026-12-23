@@ -121,15 +121,8 @@ export { assertTokenCage } from "./token-cage.core.js";
 export { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
 
 export { runInitVerb } from "./init.wire.js";
-export {
-  type RemoteControlRpc,
-  type UpBindPlan,
-  type UpCommandEmit,
-  assertCliEnvReady,
-  assertOfflineDispatchAllowed,
-  dispatchVerb,
-  runUpCommand,
-} from "./lifecycle.wire.js";
+export { assertCliEnvReady, assertOfflineDispatchAllowed, dispatchVerb, runUpCommand } from "./lifecycle.wire.js";
+export type { RemoteControlRpc, UpBindPlan, UpCommandEmit } from "./surface.types.js";
 export { withLocalTransportApp } from "./dyffr.wire.js";
 export {
   renderInstanceConfig,
