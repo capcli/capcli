@@ -32,7 +32,7 @@ import {
   ownPropValue,
 } from "@capcli/protocol";
 import { readOptionalTextFile } from "@capcli/runtime";
-import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
+import { decodeUtf8, encodeBase64Pure, utf8Bytes } from "@capcli/protocol";
 import { collectWorktreeArchive } from "./archive.wire.js";
 import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
@@ -96,7 +96,7 @@ function appendBannedFlagDrift(onDisk: string, drift: string[]): void {
 }
 
 function appendCageDrift(report: VerifyReport, drift: string[]): void {
-  const summaryBytes = encodeUtf8(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 })).byteLength;
+  const summaryBytes = utf8Bytes(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 })).byteLength;
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
   const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
   const caps = projectCaps({
@@ -108,7 +108,7 @@ function appendCageDrift(report: VerifyReport, drift: string[]): void {
     opts: { attentionOnly: false },
     matchRight: authorizeRight,
   });
-  if (encodeUtf8(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
+  if (utf8Bytes(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
     drift.push("status --caps exceeds JSON envelope byte cage");
 }
 
@@ -154,10 +154,10 @@ export function exportVerifyClientFiles(
     });
   const exportFiles = {
     ...bundle.cell_js_files,
-    "registry.json": encodeUtf8(canonicalizeJcs(bundle.registry)),
-    "contracts.d.ts": encodeUtf8(bundle.contracts_dts),
-    "vault_refs.json": encodeUtf8(canonicalizeJcs(bundle.vault_refs)),
-    "bundle.sig.json": encodeUtf8(sigText),
+    "registry.json": utf8Bytes(canonicalizeJcs(bundle.registry)),
+    "contracts.d.ts": utf8Bytes(bundle.contracts_dts),
+    "vault_refs.json": utf8Bytes(canonicalizeJcs(bundle.vault_refs)),
+    "bundle.sig.json": utf8Bytes(sigText),
   };
   for (const key of Object.keys(exportFiles)) {
     if (assertSafeRelativePath(key) !== key || !BUNDLE_FILE_RE.test(key))

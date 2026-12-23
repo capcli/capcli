@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, isJcsObject, objectEntries, parseJcs } from "@capcli/protocol";
 import { fileExists, readDirEntriesSync, readFileBytes, sha256Bytes } from "@capcli/runtime";
-import { SURFACE_ASSETS_MANIFEST_SHA256 } from "./assets-anchor.types.js";
+import { SURFACE_ASSETS_MANIFEST_SHA256 } from "./assets-anchor.core.js";
 
 const assetsRootDir = (): string | null => {
   const moduleDir = join(import.meta.dir, "..", "assets");

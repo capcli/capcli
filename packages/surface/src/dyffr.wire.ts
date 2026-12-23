@@ -10,10 +10,9 @@ import {
   objectEntries,
   parseJcs,
   pickJsonField,
-  receiptOutFrame,
-} from "@capcli/protocol";
+  receiptOutFrame,, utf8Bytes } from "@capcli/protocol";
 import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
-import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
+import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
 import { extractErrorInfo } from "./runtime.adapter.js";
@@ -108,7 +107,7 @@ function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opt
     const outJson =
       picked.syncFrame?.json ??
       (picked.entities !== undefined ? JSON.stringify({ ...picked.data, items: picked.entities }) : JSON.stringify(picked.data));
-    writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(opts.out), encodeUtf8(outJson));
+    writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(opts.out), utf8Bytes(outJson));
   }
 }
 
@@ -230,12 +229,12 @@ function assertRenderTokenCage(
   if (opts.quiet) return;
   if (opts.out !== undefined && opts.out.length > 0 && picked.failure === undefined) return;
   if (input.sync.format === "json") {
-    assertTokenCage("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
+    assertTokenCage("json", utf8Bytes(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
     return;
   }
   if (effectiveTty) return;
   const cageKind = resolveTokenCageKind(picked, opts);
-  if (cageKind !== null) assertTokenCage(cageKind, encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
+  if (cageKind !== null) assertTokenCage(cageKind, utf8Bytes(picked.syncFrame?.text ?? rendered).byteLength);
 }
 
 function renderTransportOutput(args: {

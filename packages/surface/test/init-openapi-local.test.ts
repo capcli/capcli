@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import { runInitVerb } from "../src/init.wire.js";
-import type { RemoteControlRpc } from "../src/lifecycle.wire.js";
+import type { RemoteControlRpc } from "../src/surface.types.js";
 
 const noRpc: RemoteControlRpc = {
   invokeControlVerb: async () => {
