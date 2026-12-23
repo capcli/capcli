@@ -28,8 +28,9 @@ export function loadExecutionContext(store: EngineStoreHandle): ExecutionContext
     }
     return caches.configValue as InstanceConfig;
   };
+  const vaultCache = caches.vaultCache;
   const vaultSecrets = (refs: readonly VaultRef[]): Readonly<Record<string, string>> =>
-    resolveVaultSecrets(refs, stateDir, { backend: loadConfig().vault.backend });
+    resolveVaultSecrets(refs, stateDir, { backend: loadConfig().vault.backend }, vaultCache);
   return {
     stateDir,
     config: loadConfig,
@@ -42,6 +43,7 @@ export function loadExecutionContext(store: EngineStoreHandle): ExecutionContext
         stateDir,
         objectValues(readActiveRegistry(store)?.resources ?? {}).flatMap((resource) => resource.vaultRefs),
         { backend: loadConfig().vault.backend },
+        vaultCache,
       ),
     workerOpts: () => ({ sandbox: loadConfig().worker?.sandbox, env: loadConfig().env }),
   };

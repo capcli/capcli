@@ -11,23 +11,25 @@ import {
 } from "./vault-files.adapter.js";
 import {
   type NormalizedVaultBackend,
+  type VaultCache,
   type VaultFileFingerprint,
   type VaultKeys,
+  isEncryptedVaultBytesCore,
+  normalizeVaultBackendCore,
+  readVaultCacheCore,
+} from "./vault-policy.core.js";
+import {
   decryptVaultSecretAdapter,
   encryptVaultSecretAdapter,
   fingerprintVaultFileAdapter,
-  isEncryptedVaultBytesAdapter,
-  normalizeVaultBackendAdapter,
-  readVaultCacheAdapter,
   readVaultEnvAdapter,
   readVaultEnvRawAdapter,
   vaultBackendFromEnvAdapter,
   vaultKeyMaterialAdapter,
-  writeVaultCacheAdapter,
 } from "./vault.adapter.js";
 
 export const MAX_SECRET_BYTES = 65_536;
-const MAX_VAULT_FILE_BYTES = MAX_SECRET_BYTES + 1_024;
+export const MAX_VAULT_FILE_BYTES: number = MAX_SECRET_BYTES + 1_024;
 
 export const vaultRelPathOf = (ref: VaultRef): string => assertSafeRelativePath(ref.replace(/^vault:\/\//, ""));
 export const vaultRootOf = (stateDir: string): string => `${stateDir}/private/vault`;
@@ -73,7 +75,7 @@ export function loadVaultKeys(stateDir: string): VaultKeys | null {
 
 export const resolveVaultBackend = (opts: VaultOptions, keys: VaultKeys | null): NormalizedVaultBackend => {
   const envBackend = vaultBackendFromEnvAdapter();
-  const configured = opts.backend === undefined ? null : normalizeVaultBackendAdapter(opts.backend, "instance config vault.backend");
+  const configured = opts.backend === undefined ? null : normalizeVaultBackendCore(opts.backend, "instance config vault.backend");
   if (configured !== null && envBackend !== null && configured !== envBackend) {
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -98,11 +100,21 @@ export const assertVaultBackendKeyReady = (backend: NormalizedVaultBackend, keys
 export const vaultCacheKeyOf = (stateDir: string, ref: VaultRef, backend: NormalizedVaultBackend, keys: VaultKeys | null): string =>
   `${stateDir}\0${ref}\0${backend}\0${keys?.current.id ?? "nokey"}\0${keys?.previous?.id ?? ""}`;
 
-export const rewriteEncryptedVaultSecret = (stateDir: string, rel: string, value: string, keys: VaultKeys, cacheKey: string): string => {
+interface RewriteVaultSecretInput {
+  readonly stateDir: string;
+  readonly rel: string;
+  readonly value: string;
+  readonly keys: VaultKeys;
+  readonly cacheKey: string;
+  readonly cache: VaultCache;
+}
+
+export const rewriteEncryptedVaultSecret = (input: RewriteVaultSecretInput): string => {
+  const { stateDir, rel, value, keys, cacheKey, cache } = input;
   const encrypted = encryptVaultSecretAdapter(value, rel, keys);
   const filePath = `${vaultRootOf(stateDir)}/${rel}`;
   writeAtomicBytes(filePath, encrypted, { mode: 0o600 });
-  writeVaultCacheAdapter(cacheKey, value, fingerprintVaultFileAdapter(filePath, encrypted));
+  cache.secrets.set(cacheKey, { value, fingerprint: fingerprintVaultFileAdapter(filePath, encrypted) });
   clearLegacyMarkerIfMigratedAdapter(stateDir);
   return value;
 };
@@ -110,13 +122,17 @@ export const rewriteEncryptedVaultSecret = (stateDir: string, rel: string, value
 export const isMissingVaultFileError = (err: Error | null): boolean =>
   err !== null && "code" in err && (err.code === "ENOENT" || err.code === "ENOTDIR");
 
-export const resolveVaultFileSecret = (
-  stateDir: string,
-  ref: VaultRef,
-  rel: string,
-  backend: NormalizedVaultBackend,
-  keys: VaultKeys | null,
-): string => {
+interface ResolveVaultFileSecretInput {
+  readonly stateDir: string;
+  readonly ref: VaultRef;
+  readonly rel: string;
+  readonly backend: NormalizedVaultBackend;
+  readonly keys: VaultKeys | null;
+  readonly cache: VaultCache;
+}
+
+export const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): string => {
+  const { stateDir, ref, rel, backend, keys, cache } = input;
   assertVaultBackendKeyReady(backend, keys);
   const filePath = `${vaultRootOf(stateDir)}/${rel}`;
   let bytes: Uint8Array;
@@ -134,17 +150,18 @@ export const resolveVaultFileSecret = (
   }
   const cacheKey = vaultCacheKeyOf(stateDir, ref, backend, keys);
   const fingerprint = fingerprintVaultFileAdapter(filePath, bytes);
-  const cached = readVaultCacheAdapter(cacheKey, fingerprint);
+  const cached = readVaultCacheCore(cache, cacheKey, fingerprint);
   if (cached !== null) return cached;
-  if (isEncryptedVaultBytesAdapter(bytes)) {
+  if (isEncryptedVaultBytesCore(bytes)) {
     const decrypted = decryptVaultSecretAdapter(bytes, rel, keys);
     if (decrypted.value.length === 0)
       throw createCapcliError({ code: DiagCode.E_MISSING_SECRET, remedy: `missing vault secret ${ref}`, culprit: "caller" });
-    if (decrypted.usedPreviousKey && keys !== null) return rewriteEncryptedVaultSecret(stateDir, rel, decrypted.value, keys, cacheKey);
-    writeVaultCacheAdapter(cacheKey, decrypted.value, fingerprint);
+    if (decrypted.usedPreviousKey && keys !== null)
+      return rewriteEncryptedVaultSecret({ stateDir, rel, value: decrypted.value, keys, cacheKey, cache });
+    cache.secrets.set(cacheKey, { value: decrypted.value, fingerprint });
     return decrypted.value;
   }
-  return resolvePlaintextVaultSecret({ stateDir, ref, rel, backend, keys, bytes, cacheKey, fingerprint });
+  return resolvePlaintextVaultSecret({ stateDir, ref, rel, backend, keys, bytes, cacheKey, fingerprint, cache });
 };
 
 interface PlaintextVaultSecretInput {
@@ -156,10 +173,11 @@ interface PlaintextVaultSecretInput {
   readonly bytes: Uint8Array;
   readonly cacheKey: string;
   readonly fingerprint: VaultFileFingerprint;
+  readonly cache: VaultCache;
 }
 
 const resolvePlaintextVaultSecret = (input: PlaintextVaultSecretInput): string => {
-  const { stateDir, ref, rel, backend, keys, bytes, cacheKey, fingerprint } = input;
+  const { stateDir, ref, rel, backend, keys, bytes, cacheKey, fingerprint, cache } = input;
   let value: string;
   try {
     value = decodeUtf8(bytes).replace(/\r?\n$/, "");
@@ -180,9 +198,9 @@ const resolvePlaintextVaultSecret = (input: PlaintextVaultSecretInput): string =
         culprit: "engine",
       });
     }
-    return rewriteEncryptedVaultSecret(stateDir, rel, value, keys, cacheKey);
+    return rewriteEncryptedVaultSecret({ stateDir, rel, value, keys, cacheKey, cache });
   }
   ensureLegacyPlaintextMarkerAdapter(stateDir);
-  writeVaultCacheAdapter(cacheKey, value, fingerprint);
+  cache.secrets.set(cacheKey, { value, fingerprint });
   return value;
 };

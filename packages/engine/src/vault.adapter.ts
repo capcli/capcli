@@ -1,45 +1,19 @@
 import { DiagCode, createCapcliError, decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { createCipheriv, createDecipheriv, createHash, randomBytes, readEnvVarStrict, sha256Bytes } from "@capcli/runtime";
-import { lstatSync } from "@capcli/runtime";
-
-const VAULT_MAGIC = utf8Bytes("CAPVLT01");
-const KEY_ID_BYTES = 16;
-const NONCE_BYTES = 12;
-const TAG_BYTES = 16;
-const HEADER_BYTES = VAULT_MAGIC.byteLength + KEY_ID_BYTES + NONCE_BYTES + TAG_BYTES;
-
-export interface VaultKeyMaterial {
-  readonly id: string;
-  readonly key: Uint8Array;
-}
-
-export interface VaultKeys {
-  readonly current: VaultKeyMaterial;
-  readonly previous?: VaultKeyMaterial | undefined;
-}
-
-export interface VaultFileFingerprint {
-  readonly ino: number;
-  readonly size: number;
-  readonly mtimeNs: string;
-  readonly sha256: string;
-}
-
-interface CachedSecret {
-  readonly value: string;
-  readonly fingerprint: VaultFileFingerprint;
-}
-
-const CACHE = new Map<string, CachedSecret>();
-const ENV_SOURCE_LOGGED = new Set<string>();
-
-export function clearVaultCacheAdapter(): void {
-  CACHE.clear();
-}
-
-export function deleteVaultCacheAdapter(cacheKey: string): void {
-  CACHE.delete(cacheKey);
-}
+import { createCipheriv, createDecipheriv, createHash, lstatSync, randomBytes, readEnvVarStrict, sha256Bytes } from "@capcli/runtime";
+import type { VaultCache } from "./vault-policy.core.js";
+import {
+  HEADER_BYTES,
+  KEY_ID_BYTES,
+  NONCE_BYTES,
+  type NormalizedVaultBackend,
+  TAG_BYTES,
+  VAULT_MAGIC,
+  type VaultFileFingerprint,
+  type VaultKeyMaterial,
+  type VaultKeys,
+  isEncryptedVaultBytesCore,
+  normalizeVaultBackendCore,
+} from "./vault-policy.core.js";
 
 export function readVaultEnvAdapter(envKey: string): string | undefined {
   const val = process.env[envKey];
@@ -54,21 +28,9 @@ export function listVaultEnvKeysAdapter(prefix: string): readonly string[] {
   return Object.keys(process.env).filter((name) => name.startsWith(prefix));
 }
 
-export type NormalizedVaultBackend = "plaintext" | "aes256gcm";
-
-export function normalizeVaultBackendAdapter(raw: string, source: string): NormalizedVaultBackend {
-  if (raw === "aes256gcm") return "aes256gcm";
-  if (raw === "plaintext" || raw === "env_or_host_store") return "plaintext";
-  throw createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: `invalid vault backend in ${source}: ${JSON.stringify(raw)}; valid backends: aes256gcm, plaintext (legacy alias env_or_host_store)`,
-    culprit: "caller",
-  });
-}
-
 export function vaultBackendFromEnvAdapter(): NormalizedVaultBackend | null {
   const raw = readEnvVarStrict("CAPCLI_VAULT_BACKEND", "set it to aes256gcm or plaintext, or unset it");
-  return raw === undefined ? null : normalizeVaultBackendAdapter(raw, "CAPCLI_VAULT_BACKEND");
+  return raw === undefined ? null : normalizeVaultBackendCore(raw, "CAPCLI_VAULT_BACKEND");
 }
 
 export function fingerprintVaultFileAdapter(filePath: string, bytes: Uint8Array): VaultFileFingerprint {
@@ -81,34 +43,17 @@ export function fingerprintVaultFileAdapter(filePath: string, bytes: Uint8Array)
   };
 }
 
-const sameFingerprint = (a: VaultFileFingerprint, b: VaultFileFingerprint): boolean =>
-  a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.sha256 === b.sha256;
-
-export function readVaultCacheAdapter(cacheKey: string, fingerprint: VaultFileFingerprint): string | null {
-  const hit = CACHE.get(cacheKey);
-  return hit !== undefined && sameFingerprint(hit.fingerprint, fingerprint) ? hit.value : null;
-}
-
-export function writeVaultCacheAdapter(cacheKey: string, value: string, fingerprint: VaultFileFingerprint): void {
-  CACHE.set(cacheKey, { value, fingerprint });
-}
-
-export function logEnvSecretSourceOnceAdapter(ref: string, backend: string): boolean {
+export function logEnvSecretSourceOnceAdapter(cache: VaultCache, ref: string, backend: string): void {
   const key = `${ref}\0${backend}`;
-  if (ENV_SOURCE_LOGGED.has(key)) return false;
-  ENV_SOURCE_LOGGED.add(key);
+  if (cache.envSourceLogged.has(key)) return;
+  cache.envSourceLogged.add(key);
   process.stderr.write(`${JSON.stringify({ event: "vault_secret_source", vault_ref: ref, source: "env", backend })}\n`);
-  return true;
 }
 
 export const vaultKeyMaterialAdapter = (key: Uint8Array): VaultKeyMaterial => ({
   id: createHash("sha256").update(key).digest("hex").slice(0, KEY_ID_BYTES),
   key,
 });
-
-export function isEncryptedVaultBytesAdapter(bytes: Uint8Array): boolean {
-  return bytes.byteLength >= VAULT_MAGIC.byteLength && VAULT_MAGIC.every((byte, i) => bytes[i] === byte);
-}
 
 export function encryptVaultSecretAdapter(plaintext: string, relPath: string, keys: VaultKeys): Uint8Array {
   const nonce = new Uint8Array(randomBytes(NONCE_BYTES));
@@ -141,7 +86,7 @@ export function decryptVaultSecretAdapter(bytes: Uint8Array, relPath: string, ke
       culprit: "caller",
     });
   }
-  if (bytes.byteLength < HEADER_BYTES || !isEncryptedVaultBytesAdapter(bytes)) {
+  if (bytes.byteLength < HEADER_BYTES || !isEncryptedVaultBytesCore(bytes)) {
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt encrypted vault secret", culprit: "engine" });
   }
   let keyId: string;

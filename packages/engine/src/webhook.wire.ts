@@ -24,7 +24,7 @@ import { renderPrometheusMetrics } from "./sqlite-metrics.wire.js";
 import { readWebhookPermit } from "./sqlite-permits.wire.js";
 import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import { readActiveRegistryJson } from "./store.wire.js";
-import { resolveVaultSecrets } from "./vault.wire.js";
+import { resolveVaultSecrets, vaultCacheOf } from "./vault.wire.js";
 import {
   type WebhookCryptoDeps,
   assertWebhookSignatureCore,
@@ -127,9 +127,12 @@ export function startWebhookServer(
       try {
         const refs = isArrayOf(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
         const secrets = objectValues(
-          resolveVaultSecrets(refs, deriveStateDirFromDbPathCore(store.dbPath), {
-            backend: readInstanceConfig(store).vault.backend,
-          }),
+          resolveVaultSecrets(
+            refs,
+            deriveStateDirFromDbPathCore(store.dbPath),
+            { backend: readInstanceConfig(store).vault.backend },
+            vaultCacheOf(store),
+          ),
         );
         return await handleWebhookIngress({
           store,

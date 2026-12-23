@@ -4,6 +4,7 @@ import { CapcliDomainError, DiagCode, type EngineStoreHandle, type SqlScalar, cr
 import { closeSync, ensureDirSync, existsSync, nowMs, openSync, readSync, renamePathSync, statSync } from "@capcli/runtime";
 import type { DbSession, EngineRegistry } from "./driver.types.js";
 import { parseEngineRegistryCore as parseEngineRegistry } from "./registry.core.js";
+import { type VaultCache, createVaultCacheCore } from "./vault-policy.core.js";
 
 /** Per-handle cache slots; zero module-global singletons (WeakMap keyed by handle lifetime). */
 export interface EngineHandleCaches {
@@ -12,7 +13,7 @@ export interface EngineHandleCaches {
   configValue: unknown;
   registryJsonLoaded: boolean;
   registryJsonValue: unknown;
-  readonly vault: Map<string, string>;
+  readonly vaultCache: VaultCache;
   readonly viewSql: Map<string, string>;
   verifySlot: { readonly holder: symbol | null };
 }
@@ -28,7 +29,7 @@ export function handleCaches(handle: EngineStoreHandle): EngineHandleCaches {
       configValue: undefined,
       registryJsonLoaded: false,
       registryJsonValue: undefined,
-      vault: new Map(),
+      vaultCache: createVaultCacheCore(),
       viewSql: new Map(),
       verifySlot: { holder: null },
     };
