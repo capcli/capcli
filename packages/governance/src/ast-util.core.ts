@@ -1,4 +1,4 @@
-import { DIAGNOSTIC_CODE_VERIFY_AST, type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
+import { DiagCode, type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
 
 export const normPath = (p: string): string => p.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -53,7 +53,7 @@ const spanOf = (sf: ts.SourceFile, node: ts.Node): SourceSpan => {
 export const diagAt = (sf: ts.SourceFile, node: ts.Node, code: DiagnosticCode, remedy: string): Diagnostic =>
   createDiagnostic({ code, remedy, culprit: "cell", span: spanOf(sf, node) });
 export const astDiagAt = (sf: ts.SourceFile, node: ts.Node, remedy: string): Diagnostic =>
-  diagAt(sf, node, DIAGNOSTIC_CODE_VERIFY_AST, remedy);
+  diagAt(sf, node, DiagCode.E_VERIFY_AST, remedy);
 export const hasAsyncMod = (node: ts.Node): boolean =>
   ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false);
 const isInTypePos = (node: ts.Node): boolean => {

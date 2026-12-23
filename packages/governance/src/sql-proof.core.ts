@@ -18,9 +18,8 @@ import {
   assertProjectionsCore,
   collectViewParamsCore,
   optionalParamsOf,
-  parseViewDirectivesCore,
-  resolveDirectivesCore,
 } from "./sql-params.core.js";
+import { parseViewDirectivesCore, resolveDirectivesCore } from "./sql-directives.core.js";
 import { type CteMap, parseSelectAst } from "./sql-parse.core.js";
 import { assertOuterCursor, buildSourceEnv } from "./sql-proof-cursor.core.js";
 import {

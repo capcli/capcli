@@ -33,7 +33,7 @@ import {
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { type ScenarioMockState, processScenarioOutbox } from "./scenario-outbox.wire.js";
+import { type ScenarioMockState, ioKey, processScenarioOutbox } from "./scenario-outbox.wire.js";
 import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
@@ -41,7 +41,7 @@ const MAX_DRAIN_CYCLES = 1_000;
 const failScenario: (msg: string) => never = (msg) => {
   throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: msg, culprit: "cell" });
 };
-const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
+
 
 const parseScenarioViewLimit = (rawLimit: JcsValue | undefined, viewId: string): number | undefined => {
   if (rawLimit === undefined) return undefined;
@@ -155,7 +155,7 @@ export function createScenarioHarness(
       def = buildViewDefinition(viewId, view.sql, parseAndProveViewSqlCore(viewId, view.sql, stateSchemas));
       viewCache.set(viewId, def);
     }
-    const parsed = parseScenarioQueryOpts(params, viewId, def.priorityCol !== undefined);
+    const parsed = parseScenarioQueryOpts(params, viewId, def.priority_col !== undefined);
     const env = executeViewQuery(store, def, { scopeKey: targetScope, ...parsed });
     return {
       items: env.items,

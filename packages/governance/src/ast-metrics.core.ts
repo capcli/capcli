@@ -1,7 +1,7 @@
 import {
   type CellFixtureTurn,
+  DiagCode,
   type CellManifest,
-  DIAGNOSTIC_CODE_VERIFY_AST,
   type Diagnostic,
   FROZEN_LIMITS,
   createDiagnostic,
@@ -47,7 +47,7 @@ const ceilingDiag = (cellId: string, measured: number, ceiling: number, label: s
   measured > ceiling
     ? [
         createDiagnostic({
-          code: DIAGNOSTIC_CODE_VERIFY_AST,
+          code: DiagCode.E_VERIFY_AST,
           remedy: `cell ${cellId} ${label} ${measured} exceeds ${ceiling}`,
           culprit: "cell",
           measured,
@@ -62,7 +62,7 @@ const duplicateFixtureDiags = (cellId: string, fixtures: readonly CellFixtureTur
   for (const f of fixtures) {
     if (seen.has(f.name))
       diags.push(
-        createDiagnostic({ code: DIAGNOSTIC_CODE_VERIFY_AST, remedy: `cell ${cellId} duplicate fixture ${f.name}`, culprit: "cell" }),
+        createDiagnostic({ code: DiagCode.E_VERIFY_AST, remedy: `cell ${cellId} duplicate fixture ${f.name}`, culprit: "cell" }),
       );
     seen.add(f.name);
   }
@@ -85,12 +85,12 @@ export function enforceVerifyCeilingsCore(
     ...ceilingDiag(manifest.id, workerBundleBytes, FROZEN_LIMITS.MAX_WORKER_BUNDLE_BYTES, "worker bytes"),
     ...complexities.flatMap((c, i) => ceilingDiag(manifest.id, c, FROZEN_LIMITS.MAX_HANDLER_COMPLEXITY, `fn[${i}] complexity`)),
     ...(manifest.doc.trim().length === 0
-      ? [createDiagnostic({ code: DIAGNOSTIC_CODE_VERIFY_AST, remedy: `cell ${manifest.id} missing doc()`, culprit: "cell" })]
+      ? [createDiagnostic({ code: DiagCode.E_VERIFY_AST, remedy: `cell ${manifest.id} missing doc()`, culprit: "cell" })]
       : []),
     ...(summaryBad
       ? [
           createDiagnostic({
-            code: DIAGNOSTIC_CODE_VERIFY_AST,
+            code: DiagCode.E_VERIFY_AST,
             remedy: `cell ${manifest.id} summary length invalid`,
             culprit: "cell",
             measured: manifest.summary?.length,
@@ -101,7 +101,7 @@ export function enforceVerifyCeilingsCore(
     ...(fixtures.length === 0 && !manifest.retired
       ? [
           createDiagnostic({
-            code: DIAGNOSTIC_CODE_VERIFY_AST,
+            code: DiagCode.E_VERIFY_AST,
             remedy: `cell ${manifest.id} requires at least one fixture`,
             culprit: "cell",
             measured: 0,
@@ -120,7 +120,7 @@ export function enforceLibCeilingsCore(libFileLocs: readonly number[]): readonly
       loc > FROZEN_LIMITS.MAX_LIB_FILE_LOC
         ? [
             createDiagnostic({
-              code: DIAGNOSTIC_CODE_VERIFY_AST,
+              code: DiagCode.E_VERIFY_AST,
               remedy: `lib file[${i}] ${loc} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_FILE_LOC}`,
               culprit: "cell",
               measured: loc,
@@ -132,7 +132,7 @@ export function enforceLibCeilingsCore(libFileLocs: readonly number[]): readonly
     ...(total > FROZEN_LIMITS.MAX_LIB_TOTAL_LOC
       ? [
           createDiagnostic({
-            code: DIAGNOSTIC_CODE_VERIFY_AST,
+            code: DiagCode.E_VERIFY_AST,
             remedy: `lib total ${total} LOC exceeds ${FROZEN_LIMITS.MAX_LIB_TOTAL_LOC}`,
             culprit: "cell",
             measured: total,

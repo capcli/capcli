@@ -1,6 +1,7 @@
 import {
   type WorkerRunOptions,
   createBackupSnapshot,
+  loadExecutionContext,
   openEngineStore,
   readInstanceConfig,
   syncInstanceConfigForStore,
@@ -27,12 +28,8 @@ import { runAstPurityStage, runCompileStage } from "./verify-compile.wire.js";
 import { assembleVerifyReportCore, toStageDiagnosticCore } from "./verify-report.core.js";
 import { proveWorkspaceViews, runViewsIsolationStage } from "./verify-views.wire.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
-import { runSnapshotAndTailStages } from "./verify.wire.js";
 
-const storeWorkerOpts = (store: EngineStoreHandle): WorkerRunOptions => {
-  const config = readInstanceConfig(store);
-  return { sandbox: config.worker?.sandbox, env: config.env };
-};
+
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
   const cells = objectEntries(artifacts.cellModules).map(([id, entry]) => [`cells/${id}.js`, entry.workerJsBytes] as const);
@@ -144,7 +141,7 @@ async function executeFullVerify(input: FullVerifyInput): Promise<VerifyReport> 
   const { store, stagingDir, staged, artifacts, compileStage, provenViews, viewProofStage, inferredRights, sliceCell } = input;
   materializeBundleDirAdapter(stagingDir, staged);
   const bundleDir = `${stagingDir}/${staged.bundle_sha256}`;
-  const detStage = await runDeterminismStage(bundleDir, artifacts, storeWorkerOpts(store));
+  const detStage = await runDeterminismStage(bundleDir, artifacts, loadExecutionContext(store).workerOpts());
   const resStage = runResourcesStage(store, artifacts);
   const snap = createBackupSnapshot(store, stagingDir);
   const snapStore = openEngineStore(snap.filePath);

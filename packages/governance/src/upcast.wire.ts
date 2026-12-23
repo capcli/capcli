@@ -1,7 +1,6 @@
 import {
-  type WorkerRunOptions,
   cellWorkerPath,
-  readInstanceConfig,
+  loadExecutionContext,
   readPendingUpcastCells,
   readPendingUpcastSignals,
   runColdUpcastWorker,
@@ -35,14 +34,6 @@ async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T
   return out;
 }
 
-const storeWorkerOpts = (store: EngineStoreHandle): WorkerRunOptions => {
-  try {
-    const config = readInstanceConfig(store);
-    return { sandbox: config.worker?.sandbox, env: config.env };
-  } catch {
-    return {};
-  }
-};
 
 export async function collectPendingUpcasts(
   store: EngineStoreHandle,
@@ -50,7 +41,7 @@ export async function collectPendingUpcasts(
   registry: RegistryJson,
   timeoutMs: number,
 ): Promise<{ readonly cellUpgrades: readonly CellStateUpgrade[]; readonly signalUpgrades: readonly SignalPayloadUpgrade[] }> {
-  const workerOpts = storeWorkerOpts(store);
+  const workerOpts = loadExecutionContext(store).workerOpts();
   const cellRows = readPendingUpcastCells(store).flatMap((row) => {
     const targetCell = registry.cells[row.cellType];
     if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];

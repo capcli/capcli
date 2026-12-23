@@ -1,4 +1,4 @@
-import { isSqlIdentPart, isSqlIdentStart, readSqlString } from "@capcli/engine";
+import { isSqlIdentPart, isSqlIdentStart, readSqlString } from "@capcli/protocol";
 import { DiagCode, createCapcliError } from "@capcli/protocol";
 import type { Tok } from "./sql-ast.types.js";
 

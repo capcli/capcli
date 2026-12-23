@@ -7,7 +7,7 @@ import {
   hasOwn,
   objectEntries,
 } from "@capcli/protocol";
-import { jcsStr } from "./contracts-dts.core.js";
+import { canonicalizeJcs } from "./contracts-dts.core.js";
 import { goldenFixtureMapCore } from "./graph-checks.core.js";
 import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "./schema-diff.core.js";
 
@@ -64,7 +64,7 @@ const diffHandlerSpec = (
   nSpec: typeof pSpec,
 ): DeltaAcc => {
   let acc = EMPTY_DELTA;
-  if (jcsStr(pSpec.schema) !== jcsStr(nSpec.schema)) {
+  if (canonicalizeJcs(pSpec.schema) !== canonicalizeJcs(nSpec.schema)) {
     const sc = classifySchemaChangeCore(pSpec.schema, nSpec.schema);
     acc = mergeDelta(acc, { tightening: sc === "tightening", loosening: sc === "loosening" });
   }
@@ -82,7 +82,7 @@ const diffHandlerSpec = (
 };
 
 const cellStateSchemaDelta = (cid: string, pCell: RegistryCellEntry, nCell: RegistryCellEntry): DeltaAcc => {
-  if (jcsStr(pCell.state_schema ?? null) === jcsStr(nCell.state_schema ?? null)) return EMPTY_DELTA;
+  if (canonicalizeJcs(pCell.state_schema ?? null) === canonicalizeJcs(nCell.state_schema ?? null)) return EMPTY_DELTA;
   if (nCell.schema_ver === pCell.schema_ver)
     return mergeDelta(EMPTY_DELTA, { loosening: true, authority: [`state_schema_unbumped:${cid}`] });
   const sc = classifySchemaChangeCore(pCell.state_schema ?? EMPTY_OBJ_SCHEMA, nCell.state_schema ?? EMPTY_OBJ_SCHEMA);
@@ -123,7 +123,7 @@ const diffCell = (cid: string, pCell: RegistryCellEntry | undefined, nCell: Regi
   let acc: DeltaAcc = { ...EMPTY_DELTA, additiveSurface: nCell.schema_ver > pCell.schema_ver };
   if (nCell.schema_ver < pCell.schema_ver)
     acc = mergeDelta(acc, { tightening: true, authority: [`schema_ver_down:${cid}:${pCell.schema_ver}->${nCell.schema_ver}`] });
-  if (jcsStr(pCell.concurrency) !== jcsStr(nCell.concurrency))
+  if (canonicalizeJcs(pCell.concurrency) !== canonicalizeJcs(nCell.concurrency))
     acc = mergeDelta(acc, { tightening: true, authority: [`concurrency_changed:${cid}`] });
   if (pCell.turn_budget_ceiling !== nCell.turn_budget_ceiling)
     acc = mergeDelta(acc, { tightening: true, authority: [`turn_budget_ceiling:${cid}`] });
@@ -149,7 +149,7 @@ const resourceSetDelta = (rid: string, p: ResourceSpec, n: ResourceSpec): DeltaA
 };
 
 const resourceWebhookDelta = (rid: string, p: ResourceSpec, n: ResourceSpec): Partial<DeltaAcc> | null => {
-  if (jcsStr(p.webhook ?? null) === jcsStr(n.webhook ?? null)) return null;
+  if (canonicalizeJcs(p.webhook ?? null) === canonicalizeJcs(n.webhook ?? null)) return null;
   if (n.webhook === undefined) return { tightening: true, egress: [`-webhook:${rid}`] };
   return p.webhook === undefined
     ? { loosening: true, egress: [`+webhook:${rid}`] }
@@ -175,14 +175,14 @@ const diffSystemManifest = (prev: RegistryJson | null, next: RegistryJson): Delt
   const authority: string[] = [];
   let loosening = false;
   let tightening = false;
-  if (jcsStr(prev.limits) !== jcsStr(next.limits)) {
+  if (canonicalizeJcs(prev.limits) !== canonicalizeJcs(next.limits)) {
     loosening = true;
     authority.push("system_limits_changed");
   }
   if (prev.blobs.strict_blob_isolation && !next.blobs.strict_blob_isolation) {
     loosening = true;
     authority.push("blob_isolation_disabled");
-  } else if (jcsStr(prev.blobs) !== jcsStr(next.blobs)) {
+  } else if (canonicalizeJcs(prev.blobs) !== canonicalizeJcs(next.blobs)) {
     tightening = !prev.blobs.strict_blob_isolation && next.blobs.strict_blob_isolation;
     loosening = !tightening;
     authority.push("blob_policy_changed");
@@ -207,7 +207,7 @@ export const diffGoldenNamesCore = (prev: RegistryJson | null, next: RegistryJso
   return [...goldenFixtureMapCore(prev).entries()]
     .filter(([k, p]) => {
       const n = nextMap.get(k);
-      return n === undefined || jcsStr(p) !== jcsStr(n);
+      return n === undefined || canonicalizeJcs(p) !== canonicalizeJcs(n);
     })
     .map(([k]) => k)
     .sort(cmpLex);

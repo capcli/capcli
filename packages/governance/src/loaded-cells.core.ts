@@ -5,7 +5,7 @@ import {
   type ResourceSpec,
   createCapcliError,
   isArrayOf,
-  isPlainObject,
+  isJcsObject,
   objectEntries,
 } from "@capcli/protocol";
 import { toRegistryCell } from "./registry-mapper.core.js";
@@ -15,9 +15,9 @@ interface LoadedCellDescriptor extends CellModuleDescriptor {
   readonly filePath: string;
 }
 const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedCellDescriptor => {
-  if (!isPlainObject(v) || typeof v["filePath"] !== "string" || !isArrayOf(v["fixtures"])) return false;
+  if (!isJcsObject(v) || typeof v["filePath"] !== "string" || !isArrayOf(v["fixtures"])) return false;
   const manifest = v["manifest"];
-  return isPlainObject(manifest) && typeof manifest["id"] === "string" && manifest["id"].length > 0;
+  return isJcsObject(manifest) && typeof manifest["id"] === "string" && manifest["id"].length > 0;
 };
 const relativeToStaging = (stagingDir: string, filePath: string): string =>
   filePath.startsWith(`${stagingDir}/`) ? filePath.slice(stagingDir.length + 1) : filePath;
@@ -46,9 +46,9 @@ interface LoadedResourceDescriptor {
   readonly filePath: string;
 }
 const isLoadedResourceDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedResourceDescriptor => {
-  if (!isPlainObject(v) || typeof v["filePath"] !== "string") return false;
+  if (!isJcsObject(v) || typeof v["filePath"] !== "string") return false;
   const spec = v["spec"];
-  return isPlainObject(spec) && isResourceSpecValue(spec) && typeof spec.id === "string" && spec.id.length > 0;
+  return isJcsObject(spec) && isResourceSpecValue(spec) && typeof spec.id === "string" && spec.id.length > 0;
 };
 export const parseLoadedResourcesCore = (rawResources: readonly JcsValue[], stagingDir: string): Readonly<Record<string, ResourceSpec>> => {
   const resources: Record<string, ResourceSpec> = {};
@@ -57,7 +57,7 @@ export const parseLoadedResourcesCore = (rawResources: readonly JcsValue[], stag
     if (!isLoadedResourceDescriptor(raw))
       throw createCapcliError({
         code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `invalid staged resource descriptor: ${isPlainObject(raw) && typeof raw["filePath"] === "string" ? relativeToStaging(stagingDir, raw["filePath"]) : "unknown path"}`,
+        remedy: `invalid staged resource descriptor: ${isJcsObject(raw) && typeof raw["filePath"] === "string" ? relativeToStaging(stagingDir, raw["filePath"]) : "unknown path"}`,
         culprit: "cell",
       });
     const existingPath = pathById[raw.spec.id];

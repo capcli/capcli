@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type RegistryCellEntry, type RegistryJson, type SchemaNode } from "@capcli/protocol";
 import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
 import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph-fixtures.core.js";
-import { checkInternalSendersCore, checkPrefetchParamsCore, checkRightsVsSendsCore } from "../src/graph-verify.core.js";
+import { checkPrefetchParamsCore } from "../src/graph-refs.core.js";
+import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph-security.core.js";
 import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };

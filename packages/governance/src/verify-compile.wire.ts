@@ -14,9 +14,8 @@ import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCei
 import { checkCellAstPurityCore } from "./ast-purity.core.js";
 import { inferCellRightsCore } from "./ast-rights.core.js";
 import { collectTypecheckSupportFiles, readDirectoryTsFilesAdapter } from "./staging.adapter.js";
-import { TS_LIB_MANIFEST_SHA256 } from "./ts-lib-anchor.types.js";
+import { TS_LIB_MANIFEST_SHA256 } from "./ts-lib-anchor.core.js";
 import { readTsLibBundleAdapter, resolveTsLibDirAdapter } from "./ts-lib-cache.adapter.js";
-import { assertTsLibManifestAnchorCore, assertTsLibManifestCore, parseTsLibManifestCore } from "./ts-lib.core.js";
 import { runTypecheckFilesCore } from "./ts-typecheck.core.js";
 import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types.js";
 

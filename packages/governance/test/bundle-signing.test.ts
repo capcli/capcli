@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateEd25519KeyPairSync } from "@capcli/engine";
-import { DiagCode, type JcsObject, type StagedBundleArtifact, isPlainObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
+import { DiagCode, type JcsObject, type StagedBundleArtifact, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
 import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, signStagedBundle } from "../src/bundle.wire.js";
 import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
 
@@ -226,7 +226,7 @@ describe("bundle signing key custody and closed schema", () => {
     const mutateSig = (label: string, sig: JcsObject): JcsObject => {
       if (label === "top") return { ...sig, evil: 1 };
       const manifest = sig["manifest"];
-      if (!isPlainObject(manifest)) return sig;
+      if (!isJcsObject(manifest)) return sig;
       if (label === "manifest") return { ...sig, manifest: { ...manifest, evil: 1 } };
       const files = manifest["files"];
       if (!Array.isArray(files)) return sig;
@@ -234,7 +234,7 @@ describe("bundle signing key custody and closed schema", () => {
         ...sig,
         manifest: {
           ...manifest,
-          files: files.map((f, i) => (i === 0 && isPlainObject(f) ? { ...f, evil: 1 } : f)),
+          files: files.map((f, i) => (i === 0 && isJcsObject(f) ? { ...f, evil: 1 } : f)),
         },
       };
     };
@@ -243,7 +243,7 @@ describe("bundle signing key custody and closed schema", () => {
       try {
         const path = join(fx.bundleDir, "bundle.sig.json");
         const sig = parseJcs(readFileSync(path, "utf8"));
-        if (!isPlainObject(sig)) throw new Error("sig fixture must be object");
+        if (!isJcsObject(sig)) throw new Error("sig fixture must be object");
         writeFileSync(path, JSON.stringify(mutateSig(label, sig)));
         const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
         expect(`${label}:${info.code}`).toBe(`${label}:E_CONTRACT_VIOLATION`);

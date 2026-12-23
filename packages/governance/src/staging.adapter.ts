@@ -12,7 +12,7 @@ import {
   parseSystemManifest,
 } from "@capcli/protocol";
 import { cpSync, ensureDirSync, existsSync, mkdtempSync, removeTreeSync } from "@capcli/runtime";
-import { pkgRootFromEntry, readOptionalTextFile, walkSafeDir, writeAtomicBytes } from "@capcli/runtime";
+import { pkgRootFromEntry, readOptionalTextFile, walkWorktreeEntries, writeAtomicBytes } from "@capcli/runtime";
 import type { StagedSourceTexts } from "./verify.types.js";
 
 const STAGE_PREFIX = `${tmpdir()}/capcli-verify-`;
@@ -120,7 +120,7 @@ export function cleanupStagingDirAdapter(stagingDir: string): void {
 
 export const readDirectoryTsFilesAdapter = (dirPath: string): Readonly<Record<string, string>> => {
   const out: Record<string, string> = {};
-  for (const entry of walkSafeDir(dirPath, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+  for (const entry of walkWorktreeEntries(dirPath, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
     if (!entry.path.endsWith(".ts")) continue;
     out[entry.path] = decodeUtf8Lossy(entry.bytes);
   }
@@ -206,7 +206,7 @@ export function readStagedSourceTextsAdapter(stagingDir: string, sliceCell?: str
     libSources: {},
     cellSupportSources: [],
   };
-  for (const entry of walkSafeDir(stagingDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+  for (const entry of walkWorktreeEntries(stagingDir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
     const handler = STAGE_HANDLERS.find((h) => h.match(entry.path));
     if (handler !== undefined) handler.apply(acc, entry.path, decodeUtf8Lossy(entry.bytes));
   }
@@ -233,7 +233,7 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
     if (sub === "src" && pkg === "sdk") needsSdkAmbient = true;
     const dir = join(pkgDir, pkg, sub);
     if (!existsSync(dir)) continue;
-    for (const entry of walkSafeDir(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
+    for (const entry of walkWorktreeEntries(dir, { skipDirs: ARCHIVE_LIMITS.SKIP_DIRS })) {
       if (entry.path.endsWith(".ts")) extra[`node_modules/@capcli/${pkg}/${sub}/${entry.path}`] = decodeUtf8Lossy(entry.bytes);
     }
   }
