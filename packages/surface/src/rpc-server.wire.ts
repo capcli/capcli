@@ -16,7 +16,8 @@ import {
 import { newTraceId } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { decodeTransportArchive } from "./archive.wire.js";
-import { assertRpcBindPolicyAdapter, createRpcGate, drainActive, startRpcHttpServerAdapter } from "./rpc-http.adapter.js";
+import { createRpcGate, drainActive } from "./rpc-gate.wire.js";
+import { assertRpcBindPolicyAdapter, startRpcHttpServerAdapter } from "./rpc-http.adapter.js";
 import { startRpcSocketServerAdapter } from "./rpc-socket.adapter.js";
 import type { RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
 import { decodeTransportInput } from "./sync-options.core.js";

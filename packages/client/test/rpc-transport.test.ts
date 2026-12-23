@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { DiagCode } from "@capcli/protocol";
-import { serveMcpHttpAdapter } from "../src/mcp-stdio.wire.js";
+import { serveMcpHttpAdapter } from "../src/mcp-http.wire.js";
 import { deliverRemoteResult } from "../src/output-delivery.wire.js";
 import { invokeRpcSocket } from "../src/rpc-client.wire.js";
 import { decodeTransportResult } from "../src/rpc-codec.core.js";
