@@ -1,17 +1,8 @@
-export { suggestionSuffix, didYouMean, universalFlagAllowed, acceptedFlagsForVerb } from "@capcli/protocol";
-export { validateUpTls } from "@capcli/protocol";
-
-export { validateVerbArgs as validateShellArgs } from "@capcli/protocol";
 export { normalizeRpcAddr, normalizeBindAddr } from "./addr.core.js";
-export { assertMirrorUri } from "@capcli/protocol";
-export { buildCliHelpText } from "@capcli/protocol";
 export { buildTransportCommands } from "./transport-commands.core.js";
 export { isAgentHarnessEnv } from "./session-policy.core.js";
 export { resolveEffectiveTty, resolveSessionId } from "./session-policy.core.js";
 export { assertTokenCage } from "./token-cage.core.js";
-export { resolveStateDir } from "@capcli/protocol";
-export { assertJcsObject, hasRequestedOutFile } from "@capcli/protocol";
-export { pickJsonField } from "@capcli/protocol";
 export { TRANSPORT_CAPABILITIES } from "./transport-commands.core.js";
 
 export { classifyErrorInstance, mapWaitFailure } from "./error-classify.core.js";
@@ -21,7 +12,6 @@ export { decodeTransportResult } from "./rpc-codec.core.js";
 export { buildWireTransportEnvelope } from "./rpc-codec.core.js";
 export { encodeTransportResult } from "./rpc-codec.core.js";
 
-export { assertBlobMimeMatches } from "@capcli/protocol";
 export { formatControlResult, formatCapsResult } from "./format.core.js";
 export { formatInspectCell, formatInspectTurn } from "./format-inspect.core.js";
 export { formatInspectSession, formatInspectCorr } from "./format-inspect.core.js";
@@ -33,65 +23,25 @@ export { formatSurfaceResult } from "./format.core.js";
 export { extractCapcliShellArgs } from "./flag-values.core.js";
 export { parseMcpHttpAddr } from "./flag-values.core.js";
 export { rpcTlsOptionsFromWire } from "./flag-values.core.js";
-export { rejectBannedFlags } from "@capcli/protocol";
-export { scanOutputFormat } from "@capcli/protocol";
-export { wantsVersion } from "@capcli/protocol";
-export { parseMetaAction } from "@capcli/protocol";
 export { collectWorktreeArchive } from "./archive.wire.js";
 export { decodeTransportArchive } from "./archive.wire.js";
 export { encodeTransportArchive } from "./archive.wire.js";
 export { resolveBlobRefsAsync } from "./archive.wire.js";
 export { resolveClientPayloadInput } from "./archive.wire.js";
 
-export { writeBinaryFile as writeClientOutputFile } from "@capcli/runtime";
-export { fileExists } from "@capcli/runtime";
-export { readOptionalTextFile } from "@capcli/runtime";
-
-export { readFileBytes } from "@capcli/runtime";
-export { writeBinaryFile } from "@capcli/runtime";
-export { writeTextFile } from "@capcli/runtime";
-export { writeAtomicBytes } from "@capcli/runtime";
-export { resolveCanonicalPath, pathExists } from "@capcli/runtime";
-
 export { createRemoteTransportApp, invokeRpcControlVerb, invokeRpcSocket } from "./rpc-transport.wire.js";
 
 export { resolveRpcEndpoint, resolveRemoteEndpoint } from "./rpc-endpoint.wire.js";
 
-export { decodeBase64, decodeBase64Text } from "@capcli/runtime";
-export { encodeBase64 } from "@capcli/runtime";
-export { sha256Bytes } from "@capcli/runtime";
-export { sha256Hex } from "@capcli/runtime";
-
-export { walkWorktreeEntries } from "@capcli/runtime";
-export { relativizeWorkspacePath } from "@capcli/runtime";
-export { probeUnixSocket } from "@capcli/runtime";
-export { writeConfinedClientFile } from "@capcli/runtime";
-
-export { newTraceId, readEnvVar } from "@capcli/runtime";
-export { readEnvMap } from "@capcli/runtime";
-export { readHostUid } from "@capcli/runtime";
-export { registerShutdownHook } from "@capcli/runtime";
-
 export { extractErrorInfo } from "./runtime.adapter.js";
-export { nowMs, sleepMs } from "@capcli/runtime";
 
-export { readCappedStream } from "@capcli/runtime";
-export { stringWidth } from "@capcli/runtime";
 export { writePrimaryFrame } from "./stdio.adapter.js";
 export { readStdinText } from "./stdio.adapter.js";
-export { resolveWorkspaceDir, resolvePath } from "@capcli/runtime";
-export { listDir, removePath } from "@capcli/runtime";
-export { relativePath } from "@capcli/runtime";
-export { isPathInsideDir } from "@capcli/runtime";
 export { readStdinLines } from "./stdio.adapter.js";
 
 export { serveDyffrCli } from "./cli-serve.wire.js";
 export { mapSurfaceFailure } from "./rpc-corr.wire.js";
 export { resolveInlineJsonArg } from "./inline-json.wire.js";
-export { bindBearerToFrame } from "@capcli/protocol";
-export { hostHeaderOk, strictBearerToken } from "@capcli/protocol";
-export { timingSafeTokenEq } from "@capcli/runtime";
-export { startRawHttpServer } from "@capcli/runtime";
 export type { RawHttpRequest, RawHttpResponse, RawHttpServerHandle } from "@capcli/protocol";
 export { serveMcpAdapter } from "./mcp-stdio.wire.js";
 export { type McpHttpServeOptions, serveMcpHttpAdapter } from "./mcp-http.wire.js";

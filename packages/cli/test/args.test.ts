@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { extractCapcliShellArgs, parseMetaAction } from "@capcli/client";
-import { CLI_COMMAND_SPECS, CapcliDomainError, type CapcliVerb, DiagCode } from "@capcli/protocol";
+import { extractCapcliShellArgs } from "@capcli/client";
+import { CLI_COMMAND_SPECS, CapcliDomainError, type CapcliVerb, DiagCode, parseMetaAction } from "@capcli/protocol";
 import { acceptedFlagsForVerb, buildCliHelpText } from "@capcli/protocol";
 
 const diag = (argv: readonly string[]): CapcliDomainError["diagnostic"] => {

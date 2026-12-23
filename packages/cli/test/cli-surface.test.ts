@@ -1,14 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  extractCapcliShellArgs,
-  formatControlResult,
-  formatInspectTurn,
-  formatSurfaceResult,
-  parseMcpHttpAddr,
-  rejectBannedFlags,
-  scanOutputFormat,
-  wantsVersion,
-} from "@capcli/client";
+import { extractCapcliShellArgs, formatControlResult, formatInspectTurn, formatSurfaceResult, parseMcpHttpAddr } from "@capcli/client";
 import {
   CapcliDomainError,
   DiagCode,
@@ -18,9 +9,12 @@ import {
   isJcsObject,
   isOutputFormat,
   parseJcs,
+  rejectBannedFlags,
   reqPlainObj,
   reqStr,
   reqStrArr,
+  scanOutputFormat,
+  wantsVersion,
 } from "@capcli/protocol";
 import { buildCliHelpText } from "@capcli/protocol";
 import {

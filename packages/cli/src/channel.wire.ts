@@ -1,6 +1,5 @@
 import {
   type ExtractedShellArgs,
-  buildCliHelpText,
   createRemoteTransportApp,
   emitControlResult,
   formatSurfaceResult,
@@ -9,22 +8,19 @@ import {
   normalizeBindAddr,
   normalizeRpcAddr,
   parseMcpHttpAddr,
-  probeUnixSocket,
   resolveEffectiveTty,
   resolveInlineJsonArg,
-  resolvePath,
   resolveRpcEndpoint,
   resolveShellHeaders,
   rpcTlsOptionsFromWire,
   runMcpWithApp,
   runShellMain,
   serveDyffrCli,
-  stringWidth,
   wireString,
   writePrimaryFrame,
 } from "@capcli/client";
-import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, validateUpTls } from "@capcli/protocol";
-import { newTraceId, readEnvMap, readEnvVar, readOptionalTextFile } from "@capcli/runtime";
+import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, buildCliHelpText, validateUpTls } from "@capcli/protocol";
+import { newTraceId, probeUnixSocket, readEnvMap, readEnvVar, readOptionalTextFile, resolvePath, stringWidth } from "@capcli/runtime";
 import {
   type UpBindPlan,
   assertCliEnvReady,
