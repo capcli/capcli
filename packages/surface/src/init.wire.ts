@@ -23,10 +23,10 @@ import { fileExists, isPathInsideDir, readConfinedBytes, relativePath, writeText
 import { assertSafeId } from "@dyffr/contracts";
 import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
-import type { RemoteControlRpc } from "./surface.types.js";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
 import { renderScaffoldFromCorr, renderScaffoldTarget, renderWorktreeTsconfig } from "./scaffold.core.js";
 import { syncSkillMd } from "./skill-sync.wire.js";
+import type { RemoteControlRpc } from "./surface.types.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 async function runInitResourceVerb(

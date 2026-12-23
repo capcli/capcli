@@ -7,15 +7,7 @@ import {
   openEngineStore,
   syncInstanceConfigForStore,
 } from "@capcli/engine";
-import {
-  DiagCode,
-  type EngineStoreHandle,
-  type JcsObject,
-  type OutputFormat,
-  createCapcliError,
-  pickJsonField,
-  utf8Bytes,
-} from "@capcli/protocol";
+import { DiagCode, type EngineStoreHandle, type OutputFormat, createCapcliError, pickJsonField, utf8Bytes } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
 import { fileExists, registerShutdownHook, writeConfinedClientFile } from "@capcli/runtime";
 import { runUpDaemon } from "./daemon-boot.wire.js";
@@ -23,9 +15,9 @@ import { handleDaemonControlVerb } from "./daemon-control.wire.js";
 import type { SyncDbHandle } from "./dyffr.types.js";
 import { buildTransportDeps, invokeCapcliTransportWithFiles } from "./dyffr.wire.js";
 import { runInitVerb } from "./init.wire.js";
-import { type RpcRemoteResult, resolveDaemonBindSocket } from "./rpc-server.wire.js";
+import { resolveDaemonBindSocket } from "./rpc-server.wire.js";
 import { resolveWorkspaceMirror } from "./runtime.wire.js";
-import type { ParsedCommand, RemoteControlRpc, SurfaceContext, SurfaceTextRenderer, UpBindPlan, UpCommandEmit } from "./surface.types.js";
+import type { ParsedCommand, RemoteControlRpc, SurfaceContext, UpBindPlan, UpCommandEmit, VerbCommandOptions } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { buildSyncDbConfig } from "./sync-options.core.js";
 import { dispatchControlVerb } from "./verbs.wire.js";
