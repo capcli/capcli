@@ -214,7 +214,7 @@ export async function runPermitVerb(
   target: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  assertPermitArgShapeCore(sub, target, opts);
+  assertPermitArgShape(sub, target, opts);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, auth, target);
   if (auth.principal !== "human")
@@ -235,7 +235,7 @@ export async function runPermitVerb(
 const grantFlagPresent = (opts: VerbCommandOptions): boolean =>
   [opts.principal, opts.taint, opts.rights, opts.turnBudget, opts.webhook].some((value) => value !== undefined);
 
-export function assertPermitArgShapeCore(sub: PermitSubcommand, target: string, opts: VerbCommandOptions): void {
+export function assertPermitArgShape(sub: PermitSubcommand, target: string, opts: VerbCommandOptions): void {
   const required: readonly PermitSubcommand[] = ["inspect", "revoke", "secret-set", "approve"];
   if (required.includes(sub) && target.length === 0)
     throw createCapcliError({
