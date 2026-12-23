@@ -26,6 +26,7 @@ import {
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
+  encodeBase64Pure,
   fromEntries,
   objectEntries,
   ownPropValue,
