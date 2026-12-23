@@ -32,11 +32,11 @@ const makeChildSignal = (input: {
   readonly e: Extract<Effect, { readonly kind: "Send" }>;
   readonly id: string;
   readonly targetCell: string | null;
-  readonly schemaVer: number;
+  readonly schema_ver: number;
   readonly nextTaint: Taint;
   readonly nowMs: number;
 }): SignalInsert => {
-  const { signal, e, id, targetCell, schemaVer, nextTaint, nowMs } = input;
+  const { signal, e, id, targetCell, schema_ver, nextTaint, nowMs } = input;
   return {
     id,
     target: e.target,
@@ -52,7 +52,7 @@ const makeChildSignal = (input: {
     deliver_at: e.deliver_at ?? nowMs,
     idempotency_key: e.dedup_key ?? id,
     priority: signal.priority,
-    schema_ver: schemaVer,
+    schema_ver: schema_ver,
     precondition_json: e.precondition !== undefined ? canonicalizeJcs(e.precondition) : null,
     taint: nextTaint,
     status: "queued" as const,
@@ -78,21 +78,21 @@ const buildChildSignals = (input: {
           e,
           id: deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:${sIdx}`, 0, sha256),
           targetCell: cid,
-          schemaVer: ctx.cellSchemaVers[cid] ?? 1,
+          schema_ver: ctx.cell_schema_vers[cid] ?? 1,
           nextTaint,
           nowMs,
         }),
       );
     }
     const p = parseSignalTarget(e.target);
-    const schemaVer = p.kind === "cell" ? (ctx.cellSchemaVers[p.cellId] ?? signal.schema_ver) : signal.schema_ver;
+    const schema_ver = p.kind === "cell" ? (ctx.cell_schema_vers[p.cellId] ?? signal.schema_ver) : signal.schema_ver;
     return [
       makeChildSignal({
         signal,
         e,
         id: deriveTurnUuid(signal.permit_id, `${signal.id}:${idx}:0`, 0, sha256),
         targetCell: null,
-        schemaVer,
+        schema_ver,
         nextTaint,
         nowMs,
       }),
@@ -135,7 +135,7 @@ const buildCellWritePlan = (input: {
   const mutate = effects.find((e) => e.kind === "Mutate");
   if (mutate === undefined || activeCellType.length === 0) return { cellWrite: null, redactedMutateState: null };
   const rawState = mutate.mode === "set" ? mutate.next_state : null;
-  const redactedMutateState = rawState !== null && ctx.stateSchema !== null ? redactSecrets(rawState, ctx.stateSchema) : rawState;
+  const redactedMutateState = rawState !== null && ctx.state_schema !== null ? redactSecrets(rawState, ctx.state_schema) : rawState;
   return {
     cellWrite: {
       cellType: activeCellType,
@@ -145,7 +145,7 @@ const buildCellWritePlan = (input: {
       nextJsonState: mutate.mode === "set" ? canonicalizeJcs(mutate.next_state) : null,
       nextTaint,
       nextEpoch: ctx.liveEpoch + 1,
-      schemaVer: signal.schema_ver,
+      schema_ver: signal.schema_ver,
       lastTs: nowMs,
     },
     redactedMutateState,
@@ -348,12 +348,12 @@ export function validateTurnOutputEffects(
   registry: EngineRegistry | null,
 ): string | null {
   assertNoVaultLeak(canonicalizeJcs(output), vaultLiterals);
-  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
+  assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.required_rights, turnCtx.cellType, turnCtx.partitionKey);
   for (const check of extractEffectOutputChecksCore(
     output.effects,
-    turnCtx.stateSchema,
-    turnCtx.outboundSchemas,
-    turnCtx.ioRequestSchemas,
+    turnCtx.state_schema,
+    turnCtx.outbound_schemas,
+    turnCtx.io_request_schemas,
   )) {
     const errors = validateSchemaNode(check.schema, check.value, ioResResolverOf(registry));
     if (errors.length > 0)

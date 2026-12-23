@@ -62,7 +62,7 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
       idempotencyKey: input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0, sha256Hex),
       dedupGlobal: input.dedupGlobal ?? false,
       priority: input.priority ?? "WORK",
-      schemaVer: cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1,
+      schema_ver: cellType.length > 0 ? (reg?.cells[cellType]?.schema_ver ?? 1) : 1,
       preconditionJson: input.precondition !== undefined ? canonicalizeJcs(input.precondition) : null,
       taint: input.taint,
       auditMetaJson: input.auditMetaJson ?? null,
@@ -87,7 +87,7 @@ function admitSignalInner(
   const parsed = parseSignalTarget(input.target);
   const cellType = parsed.kind === "cell" ? parsed.cellId : "";
   const partitionKey = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
-  const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
+  const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vault_refs ?? []) : [];
   return inImmediateTxn(store, (db) =>
     admitInTxn({
       store,

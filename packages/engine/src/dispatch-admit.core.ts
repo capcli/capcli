@@ -60,7 +60,7 @@ export const statusOfJson = (raw: string | null): string | null => {
 
 export const resourceVaultRefsOf = (registry: EngineRegistry | null, target: string): readonly VaultRef[] => {
   const parsed = parseSignalTarget(target);
-  return parsed.kind !== "io" ? [] : (registry?.resources[parsed.resourceId]?.vaultRefs ?? []);
+  return parsed.kind !== "io" ? [] : (registry?.resources[parsed.resourceId]?.vault_refs ?? []);
 };
 
 export const resolveRegistry = (registry: EngineRegistry | null, rawJson: string | null): EngineRegistry | null =>
@@ -80,12 +80,12 @@ function evaluateAdmissionFenceCore(
   precondition: SignalPrecondition | null,
   liveEpoch: number,
   targetKey: string,
-  fenceCols: readonly string[],
+  fence_cols: readonly string[],
 ): void {
   if (precondition?.expected_epoch !== undefined && precondition.expected_epoch !== liveEpoch) {
     throw createCapcliError({
       code: DiagCode.E_STALE_FENCE,
-      remedy: `epoch mismatch on ${targetKey} [${fenceCols.join(",")}]`,
+      remedy: `epoch mismatch on ${targetKey} [${fence_cols.join(",")}]`,
       culprit: "caller",
       measured: liveEpoch,
       ceiling: precondition.expected_epoch,
@@ -140,16 +140,16 @@ export function buildAdmissionContextCore(
     cellType: cellTypeOf(parsed),
     partitionKey,
     liveEpoch: raw.liveEpoch,
-    fenceCols: collectCellFenceCols(reg, parsed),
+    fence_cols: collectCellFenceCols(reg, parsed),
     targetKey: partitionKey.length > 0 ? partitionKey : resolvedTarget,
     permitScopeKey: permit.scope_key,
     permitRights: parseRightsJsonCore(permit.rights_json),
-    requiredRight: msgSpec?.requireRight ?? deriveRequiredRightCore(resolvedTarget),
+    requiredRight: msgSpec?.require_right ?? deriveRequiredRightCore(resolvedTarget),
     rootId: permit.root_id,
     corrTurnCount: raw.corrTurnCount,
-    turnBudgetCeiling: cell?.turnBudgetCeiling ?? null,
+    turn_budget_ceiling: cell?.turn_budget_ceiling ?? null,
     queueFull: raw.queueFull,
-    vaultRefs: resourceVaultRefsOf(reg, target),
+    vault_refs: resourceVaultRefsOf(reg, target),
   };
 }
 
@@ -235,14 +235,14 @@ function assertAdmissionQueueSpaceCore(queueFull: boolean): void {
   if (queueFull) throw createCapcliError({ code: DiagCode.E_QUEUE_FULL, remedy: "signal queue full", culprit: "engine" });
 }
 
-export function assertAdmissionTurnCeilingCore(corrTurnCount: number, turnBudgetCeiling: number | null): void {
-  if (turnBudgetCeiling !== null && corrTurnCount >= turnBudgetCeiling) {
+export function assertAdmissionTurnCeilingCore(corrTurnCount: number, turn_budget_ceiling: number | null): void {
+  if (turn_budget_ceiling !== null && corrTurnCount >= turn_budget_ceiling) {
     throw createCapcliError({
       code: DiagCode.E_BUDGET_EXHAUSTED,
-      remedy: `corr turn ceiling ${turnBudgetCeiling} reached`,
+      remedy: `corr turn ceiling ${turn_budget_ceiling} reached`,
       culprit: "cell",
       measured: corrTurnCount,
-      ceiling: turnBudgetCeiling,
+      ceiling: turn_budget_ceiling,
     });
   }
 }
@@ -275,7 +275,7 @@ const contextDenials = (input: PreTurnPolicyInput): readonly (PreTurnDenial | nu
   input.requiredRight !== undefined && !matchPermitRightCore(input.permitRights, input.requiredRight)
     ? denial(DiagCode.E_PERMISSION_DENIED, `permit missing required right ${input.requiredRight}`)
     : null,
-  canSatisfyTaintCore(input.taint, input.requireClean)
+  canSatisfyTaintCore(input.taint, input.require_clean)
     ? null
     : denial(DiagCode.E_TAINT_REJECTED, `untrusted signal rejected by ${input.target}`),
   input.cellQuarantined === true ? denial(DiagCode.E_CONTRACT_VIOLATION, `cell quarantined: ${input.target}`) : null,
@@ -310,8 +310,8 @@ export function validateAdmissionChecks(args: {
   readonly preVaultLiterals: readonly string[];
 }): void {
   const { input, adm, reg, leakScanText, preVaultSet, preVaultLiterals } = args;
-  const requireClean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
-  if (!canSatisfyTaintCore(input.taint, requireClean)) {
+  const require_clean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
+  if (!canSatisfyTaintCore(input.taint, require_clean)) {
     throw createCapcliError({
       code: DiagCode.E_TAINT_REJECTED,
       remedy: `untrusted signal rejected by ${adm.resolvedTarget}`,
@@ -330,9 +330,9 @@ export function validateAdmissionChecks(args: {
   if (schemaErrors.length > 0)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: schemaErrors[0] ?? "schema mismatch", culprit: "caller" });
   assertAdmissionQueueSpaceCore(adm.queueFull);
-  assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
-  evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
-  if (adm.vaultRefs.some((r) => !preVaultSet.has(r))) {
+  assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turn_budget_ceiling);
+  evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fence_cols);
+  if (adm.vault_refs.some((r) => !preVaultSet.has(r))) {
     throw createCapcliError({
       code: DiagCode.E_CAS_DRIFT,
       remedy: "active bundle vault refs changed during admission; retry",

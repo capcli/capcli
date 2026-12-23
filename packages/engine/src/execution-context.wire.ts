@@ -41,7 +41,7 @@ export function loadExecutionContext(store: EngineStoreHandle): ExecutionContext
     allVaultLiterals: () =>
       resolveAllVaultLiterals(
         stateDir,
-        objectValues(readActiveRegistry(store)?.resources ?? {}).flatMap((resource) => resource.vaultRefs),
+        objectValues(readActiveRegistry(store)?.resources ?? {}).flatMap((resource) => resource.vault_refs),
         { backend: loadConfig().vault.backend },
         vaultCache,
       ),

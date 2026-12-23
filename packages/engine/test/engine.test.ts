@@ -149,12 +149,12 @@ describe("topic fan-out dispatch", () => {
       { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: registryWithSubscriber() },
       { max_attempts: 3, max_call_egress_bytes: 65_536 },
     );
-    expect(ctx.requireClean).toBe(true);
+    expect(ctx.require_clean).toBe(true);
     expect(ctx.cellMode).toBe("singleton");
     expect(ctx.partitionKey).toBe("_singleton");
-    expect(ctx.inputSchema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
+    expect(ctx.input_schema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
     expect(ctx.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
-    expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
+    expect(ctx.cell_schema_vers["subscriber"]).toBe(3);
     const turnInput = buildTurnInputCore(signal, 1_000, ctx, {});
     expect(turnInput.message).toBe("topic.order.created");
     const plan = planTurnCommitCore({

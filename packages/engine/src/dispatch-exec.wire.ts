@@ -78,7 +78,7 @@ export function prepareTurnExecution(input: {
   );
   assertPreTurnPermitCore(turnCtx, sig, turnStart);
   assertCellTurnBudgetCore(sig.attempts, turnCtx.maxAttempts);
-  assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turnBudgetCeiling);
+  assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turn_budget_ceiling);
   if (!sig.target.startsWith("io.")) {
     const fenceSha = turnCtx.fence !== null ? resolveFenceViewSha(store, bundleDir, turnCtx.fence, sig.scope_key, registry) : "";
     assertPreTurnPolicyCore(
@@ -135,7 +135,7 @@ async function simulateCellDryRun(args: {
   const config = exec.config();
   const workerOpts = exec.workerOpts();
   const meta = resolveDryRunMessageMetaCore(registry, input.target);
-  const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cellSchemaVer, now);
+  const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cell_schema_ver, now);
   const parsedTarget = parseSignalTarget(syntheticSig.target);
   const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
   const rawAdm = readAdmissionRowsStore(store, cellId, partitionKey, input.scopeKey, input.permitId);
@@ -153,8 +153,8 @@ async function simulateCellDryRun(args: {
   const workerFile = cellWorkerPath(bundleDir, cellId);
   const upcasted = await upcastFixtureInput({
     workerFile,
-    fromVer: input.sourceSchemaVer ?? meta.cellSchemaVer,
-    toVer: meta.cellSchemaVer,
+    fromVer: input.sourceSchemaVer ?? meta.cell_schema_ver,
+    toVer: meta.cell_schema_ver,
     message: meta.msgName,
     state: rawPreState,
     payload: input.payload,
@@ -225,7 +225,7 @@ const ioDryRunWouldDeny = (args: {
           requiredRight: deriveRequiredRightCore(adm.resolvedTarget),
           permitRights: adm.permitRights,
           taint: input.taint,
-          requireClean: true,
+          require_clean: true,
           target: adm.resolvedTarget,
           liveEpoch: adm.liveEpoch,
           nowMs: now,

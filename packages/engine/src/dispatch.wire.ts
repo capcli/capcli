@@ -60,7 +60,7 @@ async function executeSingleTurn(
   limits: SystemLimits,
 ): Promise<DispatchCycleResult> {
   let budgetDebited = false;
-  let inputSchema: SchemaNode | null = null;
+  let input_schema: SchemaNode | null = null;
   let vaultLiterals: readonly string[] = [];
   const realStart = readNowMs();
   try {
@@ -75,7 +75,7 @@ async function executeSingleTurn(
       },
     });
     if (prep.kind === "staged") return prep.result;
-    inputSchema = prep.turnCtx.inputSchema;
+    input_schema = prep.turnCtx.input_schema;
     vaultLiterals = prep.vaultLiterals;
     const output = await runColdCellWorker({
       workerFile: cellWorkerPath(bundleDir, targetCellIdOf(sig)),
@@ -105,7 +105,7 @@ async function executeSingleTurn(
       turnStart,
       limits,
       budgetDebited,
-      inputSchema,
+      input_schema,
       vaultLiterals,
       durationMs: readNowMs() - realStart,
     });
