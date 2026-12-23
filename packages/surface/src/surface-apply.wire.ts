@@ -13,7 +13,7 @@ import { fileExists } from "@capcli/runtime";
 import { BUNDLE_ENTRY_RE } from "./archive.core.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
-import { syncSkillMd } from "./skill-sync.wire.js";
+import { syncSkillMd } from "./skill.wire.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 async function resolvePendingApplyVerb(input: {

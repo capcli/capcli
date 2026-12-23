@@ -20,7 +20,7 @@ import {
   renderWorkspaceManifest,
   renderWorktreeTsconfig,
 } from "./scaffold.core.js";
-import { syncSkillMd } from "./skill-sync.wire.js";
+import { syncSkillMd } from "./skill.wire.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 export function ensureBundleSigningKey(stateDir: string): string {

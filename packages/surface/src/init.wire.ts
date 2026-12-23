@@ -25,7 +25,7 @@ import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
 import { renderScaffoldFromCorr, renderScaffoldTarget, renderWorktreeTsconfig } from "./scaffold.core.js";
-import { syncSkillMd } from "./skill-sync.wire.js";
+import { syncSkillMd } from "./skill.wire.js";
 import type { RemoteControlRpc } from "./surface.types.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 

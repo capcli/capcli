@@ -6,14 +6,16 @@ import {
   type JcsObject,
   assertBundleSha64,
   createCapcliError,
+  encodeBase64Pure,
   objectEntries,
   stripBearerPrefix,
   suggestionSuffix,
+  utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64 } from "@capcli/runtime";
 import { uploadWorkspaceBlob } from "./archive.wire.js";
 import { scheduleAfterReplyAdapter } from "./runtime.adapter.js";
-import { renderSkillMd } from "./skill.core.js";
+import { SKILL_MD_FILE, renderSkillMd } from "./skill.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 const CONTROL_PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -81,7 +83,10 @@ const handleWorktreeSync = (activeStore: EngineStoreHandle, ctx: SurfaceContext,
   const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null);
   return {
     state_modified: false,
-    data: { contracts_dts: staged?.contracts_dts ?? activeBundle?.contracts_dts ?? "", skill_md: renderSkillMd(reg) },
+    data: {
+      contracts_dts: staged?.contracts_dts ?? activeBundle?.contracts_dts ?? "",
+      client_files: { [SKILL_MD_FILE]: encodeBase64Pure(utf8Bytes(renderSkillMd(reg))) },
+    },
   };
 };
 

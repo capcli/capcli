@@ -32,12 +32,12 @@ import {
   ownPropValue,
 } from "@capcli/protocol";
 import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { readOptionalTextFile } from "@capcli/runtime";
 import { collectWorktreeArchive } from "./archive.wire.js";
 import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFilesAdapter } from "./fs.adapter.js";
+import { readSkillMdFile } from "./skill.adapter.js";
 import { SKILL_MD_FILE, checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
@@ -78,7 +78,7 @@ export function verifySurfaceConformance(
       ceiling: FROZEN_LIMITS.MAX_SKILL_LINES,
     });
   }
-  const onDisk = actualSkillMd ?? readOptionalTextFile(`${workspaceDir}/SKILL.md`) ?? "";
+  const onDisk = actualSkillMd ?? readSkillMdFile(workspaceDir) ?? "";
   const drift = resolveSkillDrift(onDisk, expected, activeExpected);
   appendBannedFlagDrift(onDisk, drift);
   appendCageDrift(report, drift);

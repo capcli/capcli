@@ -5,7 +5,7 @@ export {
   enforceHeadlessBudget,
 } from "./sync-options.core.js";
 export { SKILL_MD_FILE, renderSkillMd } from "./skill.core.js";
-export { syncSkillMd } from "./skill-sync.wire.js";
+export { syncSkillMd } from "./skill.wire.js";
 export {
   materializeEmbeddedSdk,
   materializeWorktreeSdk,
