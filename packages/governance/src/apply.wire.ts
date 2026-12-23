@@ -114,7 +114,7 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
 function assertBundleVaultSecretsResolvable(store: EngineStoreHandle, bundle: StagedBundleArtifact, stateDir: string): void {
   if (bundle.vault_refs.length === 0) return;
   const config = syncVaultBackendFromInstanceFile(store, stateDir);
-  resolveVaultSecrets(bundle.vault_refs, stateDir, nowMs(), { backend: config.vault.backend });
+  resolveVaultSecrets(bundle.vault_refs, stateDir, { backend: config.vault.backend });
 }
 
 function materializeAppliedBundle(options: ApplyOptions, bundle: StagedBundleArtifact): void {
