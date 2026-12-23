@@ -1,8 +1,15 @@
-import { type EngineStoreHandle, type JcsObject, type LiveCellSummary, type SqlScalar, fromEntries, objectEntries } from "@capcli/protocol";
-import { encodeBase64Pure } from "@capcli/protocol";
-import { safeTargetCellParts } from "@capcli/protocol";
+import {
+  type EngineStoreHandle,
+  type JcsObject,
+  type LiveCellSummary,
+  type SqlScalar,
+  encodeBase64Pure,
+  fromEntries,
+  objectEntries,
+  rewriteSqlParams,
+  safeTargetCellParts,
+} from "@capcli/protocol";
 import type { ReadonlyViewRows } from "./driver.types.js";
-import { rewriteSqlParams } from "./sql-scan.core.js";
 import { withEngineDb } from "./sqlite-pool.adapter.js";
 import { whereSqlOf, withScopeClauseCore } from "./sqlite-query.core.js";
 

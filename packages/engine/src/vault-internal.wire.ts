@@ -1,5 +1,6 @@
 import { DiagCode, type VaultRef, assertSafeRelativePath, createCapcliError, decodeUtf8 } from "@capcli/protocol";
 import { readConfinedBytes, readEnvVarStrict, writeAtomicBytes } from "@capcli/runtime";
+import type { VaultOptions } from "./driver.types.js";
 import { legacyVaultEnvKeyCore, primaryVaultEnvKeyCore } from "./vault-env.core.js";
 import {
   clearLegacyMarkerIfMigratedAdapter,
@@ -24,7 +25,6 @@ import {
   vaultKeyMaterialAdapter,
   writeVaultCacheAdapter,
 } from "./vault.adapter.js";
-import type { VaultOptions } from "./vault.types.js";
 
 export const MAX_SECRET_BYTES = 65_536;
 const MAX_VAULT_FILE_BYTES = MAX_SECRET_BYTES + 1_024;

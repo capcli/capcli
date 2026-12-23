@@ -8,9 +8,9 @@ import {
   type ViewQueryInput,
   createCapcliError,
   ownPropValue,
+  stripSqlLiteralsAndComments,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import { stripSqlLiteralsAndComments } from "./sql-scan.core.js";
 import { executeReadonlyViewQuery } from "./sqlite-views.wire.js";
 import {
   assembleViewEnvelopeCore,

@@ -13,12 +13,13 @@ import {
 } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
 import { generateEd25519KeyPairSync, signEd25519Sync } from "@capcli/runtime";
-import { compressBytesMapZstAdapter, unpackBundleZstAdapter } from "../src/bundle-archive.adapter.js";
+import { compressBundleCells, unpackBundleZstAdapter } from "../src/bundle-archive.adapter.js";
 import { probeWorkerSandboxAdapter } from "../src/isolation.adapter.js";
 import { resolveWorkerSandboxModeAdapter } from "../src/runtime.adapter.js";
 import { inImmediateTxn } from "../src/sqlite-pool.adapter.js";
 import { insertSignalInTxn } from "../src/sqlite-signals-write.wire.js";
-import { compressBundleCells, hydrateBundleArtifacts, openEngineStore } from "../src/store.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { hydrateBundleArtifacts } from "../src/store-bundle.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
 const roots: string[] = [];
@@ -238,7 +239,7 @@ const v2Raw = (entries: readonly Uint8Array[], count: number): Uint8Array =>
 
 describe("bundle archive hardening", () => {
   test("v2 roundtrip is sorted and flagged non-legacy", () => {
-    const packed = compressBytesMapZstAdapter({
+    const packed = compressBundleCells({
       "cells/b.js": new TextEncoder().encode("b"),
       "cells/a.js": new TextEncoder().encode("a"),
     });
@@ -263,7 +264,7 @@ describe("bundle archive hardening", () => {
     expect(syncErrorCode(() => unpackBundleZstAdapter(unsorted, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const trailing = new Uint8Array(Bun.zstdCompressSync(concat([v2Raw([entry("a.js", "1")], 1), new Uint8Array([9, 9, 9])])));
     expect(syncErrorCode(() => unpackBundleZstAdapter(trailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
-    const packed = compressBytesMapZstAdapter({ "a.js": new TextEncoder().encode("a") });
+    const packed = compressBundleCells({ "a.js": new TextEncoder().encode("a") });
     const frameTrailing = concat([packed, new Uint8Array([1, 2, 3])]);
     expect(syncErrorCode(() => unpackBundleZstAdapter(frameTrailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const countMismatch = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("a.js", "1")], 2)));
@@ -284,7 +285,7 @@ describe("bundle archive hardening", () => {
     const bomb = new Uint8Array(Bun.zstdCompressSync(bombRaw));
     expect(bomb.byteLength < 1_000_000).toBe(true);
     expect(syncErrorCode(() => unpackBundleZstAdapter(bomb, "/tmp/bundle-out"))).toBe(DiagCode.E_EGRESS_OVERFLOW);
-    expect(syncErrorCode(() => compressBytesMapZstAdapter({ "a.js": new Uint8Array(33_554_433) }))).toBe(DiagCode.E_EGRESS_OVERFLOW);
+    expect(syncErrorCode(() => compressBundleCells({ "a.js": new Uint8Array(33_554_433) }))).toBe(DiagCode.E_EGRESS_OVERFLOW);
   });
 });
 

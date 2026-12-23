@@ -18,13 +18,7 @@ import { assertAllSettledCore, extractFaultInfoCore } from "./dispatch-fault.cor
 import { finalizeTurnExecution, recordTurnFailure } from "./dispatch-finalize.wire.js";
 import { readInstanceConfig } from "./instance-sync.wire.js";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
-import {
-  cancelSignalDb,
-  readWaitOutcome,
-  reclaimDeadEpochLeasesDb,
-  reclaimExpiredLeasesDb,
-  replayDlqSignalDb,
-} from "./sqlite-signals-lease.wire.js";
+import { readWaitOutcome, reclaimDeadEpochLeasesDb, reclaimExpiredLeasesDb, replayDlqSignalDb } from "./sqlite-signals-lease.wire.js";
 import type { SignalRow } from "./store.types.js";
 import { readActiveRegistryJson } from "./store.wire.js";
 import { cellWorkerPath, runColdCellWorker } from "./worker.wire.js";
@@ -132,4 +126,3 @@ export const waitCorrSettled = (store: EngineStoreHandle, corrId: string, scopeK
   readWaitOutcome(store, corrId, scopeKey, timeoutMs, readNowMs);
 export const replayDlqSignal = (store: EngineStoreHandle, signalId: string, dryRun: boolean): AdmissionEmitResult =>
   replayDlqSignalDb(store, signalId, dryRun, readNowMs());
-export const cancelSignal: typeof cancelSignalDb = cancelSignalDb;

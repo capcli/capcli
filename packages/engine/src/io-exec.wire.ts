@@ -167,7 +167,7 @@ async function executeIoRealCall(
   try {
     const limited = checkRateQuota({ store, outboxId, spec, minCount: record.minCount, monthCount: record.monthCount, nowMs });
     if (limited !== null) return { result: limited, mirror: mirror?.lease };
-    const secrets = exec.vaultSecrets(spec.vault_refs, nowMs);
+    const secrets = exec.vaultSecrets(spec.vault_refs);
     const secretValues = objectValues(secrets);
     const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egressHosts, {
       httpsOnly: binding.allowHttp !== true,
@@ -203,7 +203,6 @@ async function executeIoRealCall(
         maxAttempts: limits.max_attempts,
         nowMs,
         outboxId,
-        _errMessage: err instanceof Error ? err.message : String(err),
       });
       markIoOutboxResult(store, outboxId, fault, nowMs);
       return { result: fault, mirror: nextLease };

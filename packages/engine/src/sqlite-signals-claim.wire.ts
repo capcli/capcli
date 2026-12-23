@@ -79,8 +79,7 @@ export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTu
     };
   });
 }
-type ClaimSignalRow = SignalSqlRow & { readonly partition_key: string | null };
-type KeyRow = Pick<ClaimSignalRow, "id" | "scope_key" | "target" | "target_cell" | "payload_ref" | "partition_key">;
+type KeyRow = Pick<SignalSqlRow, "id" | "scope_key" | "target" | "target_cell" | "payload_ref" | "partition_key">;
 type PlannedClaim = { readonly sig: SignalRow; readonly key: string; readonly part: TargetCellPart | null };
 type PoisonSignal = { readonly id: string; readonly auditMetaJson: string };
 const parseRegistryCached = (bundleSha: string | null, registryJson: string): EngineRegistry =>
@@ -107,7 +106,7 @@ const assertPayloadParsable = (payloadRef: string): void => {
   const trimmed = payloadRef.trimStart();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) parseJcs(payloadRef);
 };
-const poisonAuditJson = (row: ClaimSignalRow, err: Error | null): string => {
+const poisonAuditJson = (row: SignalSqlRow, err: Error | null): string => {
   let base: Record<string, JcsValue> = {};
   try {
     const parsed = row.audit_meta_json !== null ? parseJcs(row.audit_meta_json) : null;
@@ -147,7 +146,7 @@ function claimPhase1(store: EngineStoreHandle, limit: number, nowMs: number): Cl
     const registry = regRow?.registry_json ? parseRegistryCached(regRow.active_bundle_sha, regRow.registry_json) : null;
     const busyById = keyMapOf(db, `${KEY_ROW_SQL} WHERE status = 'leased'`, registry);
     const ambiguousById = keyMapOf(db, AMBIG_SQL, registry);
-    const rows = db.all<ClaimSignalRow>(
+    const rows = db.all<SignalSqlRow>(
       "SELECT * FROM signals WHERE status = 'queued' AND deliver_at <= ? ORDER BY CASE priority WHEN 'CONTROL' THEN 0 WHEN 'OPS' THEN 1 ELSE 2 END ASC, deliver_at ASC, id ASC LIMIT ?",
       [nowMs, Math.max(limit * 4, 16)],
     );
@@ -156,7 +155,7 @@ function claimPhase1(store: EngineStoreHandle, limit: number, nowMs: number): Cl
     for (const row of rows) {
       try {
         assertPayloadParsable(row.payload_ref);
-        const sig: SignalRow = { ...decodeSignalRow(row), partition_key: row.partition_key };
+        const sig: SignalRow = { ...decodeSignalRow(row) };
         const part = partOf(row.target, row.target_cell, registry, row.payload_ref, row.partition_key);
         candidates.push({ sig, key: busyKeyOf(row, registry), part });
       } catch (err) {

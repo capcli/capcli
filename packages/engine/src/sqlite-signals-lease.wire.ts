@@ -136,7 +136,7 @@ export function replayDlqSignalDb(store: EngineStoreHandle, signalId: string, dr
   });
 }
 
-export const cancelSignalDb = (store: EngineStoreHandle, cancelKey: string, scopeKey: string): number =>
+export const cancelSignal = (store: EngineStoreHandle, cancelKey: string, scopeKey: string): number =>
   inImmediateTxn(
     store,
     (db) =>

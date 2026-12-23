@@ -133,18 +133,18 @@ describe("webhook ingress law", () => {
 
   test("dedup key is stable per event id and per signed delivery", () => {
     const body = '{"id":"evt_42","data":{}}';
-    const first = deriveWebhookDedupKeyCore("stripe", {}, body, "100.body", sha256Hex);
-    const retry = deriveWebhookDedupKeyCore("stripe", {}, body, "200.body", sha256Hex);
+    const first = deriveWebhookDedupKeyCore("stripe", {}, body, sha256Hex);
+    const retry = deriveWebhookDedupKeyCore("stripe", {}, body, sha256Hex);
     expect(first).toBe("wh:stripe:evt:evt_42");
     expect(retry).toBe(first);
-    const noEvent = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "100.body", sha256Hex);
-    const noEventRetry = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "100.body", sha256Hex);
-    const noEventLater = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "101.body", sha256Hex);
+    const noEvent = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', sha256Hex);
+    const noEventRetry = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', sha256Hex);
+    const noEventLater = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', sha256Hex);
     expect(noEventRetry).toBe(noEvent);
     expect(noEventLater).toBe(noEvent);
-    const differentBody = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{"x":1}}', "100.body", sha256Hex);
+    const differentBody = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{"x":1}}', sha256Hex);
     expect(differentBody).not.toBe(noEvent);
-    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_1" }, body, "100.body", sha256Hex)).toBe("wh:stripe:evt:msg_1");
+    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_1" }, body, sha256Hex)).toBe("wh:stripe:evt:msg_1");
   });
 
   test("content type must be JSON", () => {

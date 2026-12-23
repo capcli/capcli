@@ -7,7 +7,8 @@ import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import { readRuntimeMeta } from "../src/sqlite-runtime-meta.wire.js";
 import { clearHeartbeat, touchHeartbeat } from "../src/sqlite-schema.wire.js";
 import { readWaitOutcome } from "../src/sqlite-signals-lease.wire.js";
-import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {

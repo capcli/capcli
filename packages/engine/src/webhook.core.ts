@@ -178,7 +178,6 @@ export function deriveWebhookDedupKeyCore(
   resourceId: string,
   headers: Readonly<Record<string, string>>,
   rawBody: string,
-  _signedPayload: string,
   sha256Hex: (text: string) => string,
 ): string {
   const headerEventId = hdr(headers, "webhook-id").trim();

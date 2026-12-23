@@ -206,9 +206,8 @@ export function classifyIoTransportFaultCore(input: {
   readonly maxAttempts: number;
   readonly nowMs: number;
   readonly outboxId: string;
-  readonly _errMessage: string;
 }): IoExecutionResult {
-  const { delivery, attempts, maxAttempts, nowMs, outboxId, _errMessage } = input;
+  const { delivery, attempts, maxAttempts, nowMs, outboxId } = input;
   if (delivery === "at_most_once") {
     return {
       status: "ambiguous",

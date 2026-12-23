@@ -279,7 +279,7 @@ const synthAt = (value: JcsValue, schema: SchemaNode | null, seed: string, path:
   return value;
 };
 
-export const synthesizePiiCore = (value: JcsValue, schema: SchemaNode, seed: string, hmac: HmacFn): JcsValue =>
+export const synthesizePii = (value: JcsValue, schema: SchemaNode, seed: string, hmac: HmacFn): JcsValue =>
   synthAt(value, schema, seed, "$", hmac);
 
 export function assertBlobUploadPolicyCore(bytesLength: number, mime: string, allowedMime: readonly string[], maxBytes: number): void {

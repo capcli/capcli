@@ -8,7 +8,7 @@ const denial = (code: PreTurnDenial["code"], remedy: string, measured?: number, 
 
 export const fenceDenialsCore = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
   input.expectedEpoch !== undefined && input.expectedEpoch !== input.liveEpoch
-    ? denial(DiagCode.E_STALE_FENCE, `epoch drifted: expected , live `, input.liveEpoch, input.expectedEpoch)
+    ? denial(DiagCode.E_STALE_FENCE, "epoch drifted: expected , live ", input.liveEpoch, input.expectedEpoch)
     : null,
   input.fenceMatch === false ? denial(DiagCode.E_CAS_DRIFT, `view fence ${input.fenceViewId ?? ""} drifted`) : null,
 ];

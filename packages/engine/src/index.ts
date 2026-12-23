@@ -26,20 +26,20 @@ export {
   syncVaultBackendFromInstanceFile,
 } from "./instance-sync.wire.js";
 export {
-  commitCutoverFullAtomic,
-  compressBundleCells,
-  detectStoreIsolation,
-  disableWalAutocheckpoint,
-  hydrateBundleArtifacts,
   initRuntimeMeta,
-  openEngineStore,
   readActiveBundle,
   readActiveRegistry,
   readActiveRegistryJson,
   readActiveState,
-  reconcileCellIndexes,
-  repairQuarantinedCell,
 } from "./store.wire.js";
+export { commitCutoverFullAtomic } from "./sqlite-cutover.wire.js";
+export { repairQuarantinedCell } from "./sqlite-cells.wire.js";
+export { compressBundleCells } from "./bundle-archive.adapter.js";
+export { detectStoreIsolation } from "./isolation.adapter.js";
+export { disableWalAutocheckpoint } from "./sqlite-pool.adapter.js";
+export { hydrateBundleArtifacts } from "./store-bundle.wire.js";
+export { openEngineStore } from "./store-boot.wire.js";
+export { reconcileCellIndexes } from "./sqlite-schema.wire.js";
 export { assertRuntimeMetaSeeded, readAppliedBundle, readRuntimeMeta, setCutoverLocked } from "./sqlite-runtime-meta.wire.js";
 export { expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "./sqlite-cutover.wire.js";
 export { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "./sqlite-cells.wire.js";
@@ -51,7 +51,7 @@ export {
   updatePendingApplyStatus,
 } from "./sqlite-applies.wire.js";
 export { penalizePermit, recordDenialAndCount } from "./sqlite-permits.wire.js";
-export { readLeasedTurnCount } from "./sqlite-signals-lease.wire.js";
+export { cancelSignal, readLeasedTurnCount } from "./sqlite-signals-lease.wire.js";
 export {
   readCommittedCellJournalRows,
   readCommittedTransitionCounts,
@@ -62,19 +62,6 @@ export {
 } from "./sqlite-journal.wire.js";
 export { readSignalsByCorrScoped } from "./sqlite-signals-query.wire.js";
 export { readAttentionSnapshot, readPrometheusDbCounts } from "./sqlite-metrics.wire.js";
-export {
-  type SqlParamMatch,
-  type SqlStringLiteral,
-  isSqlIdentPart,
-  isSqlIdentStart,
-  matchSqlParamAt,
-  readSqlString,
-  rewriteSqlParams,
-  skipCommentSql,
-  skipQuotedSql,
-  sqlParamNames,
-  stripSqlLiteralsAndComments,
-} from "./sql-scan.core.js";
 export {
   executeReadonlyViewQuery,
   readCellSummaries,
@@ -93,7 +80,6 @@ export { runLifecycleSweep } from "./journal-archive.wire.js";
 export { deleteArchivedJournalRows, readColdJournalRows } from "./sqlite-journal.wire.js";
 export { admitSignal } from "./admission.wire.js";
 export {
-  cancelSignal,
   reclaimDeadEpochLeases,
   reclaimExpiredLeases,
   replayDlqSignal,
@@ -112,8 +98,8 @@ export {
 } from "./permit.wire.js";
 export { matchPermitRightCore as authorizeRight, narrowScopeKey } from "./permit.core.js";
 export { inspectPermitRow as inspectPermit, listPermitsRows as listPermits } from "./sqlite-permits.wire.js";
-export { resolveVaultSecrets, resolveVaultSecretsWithSources, setVaultSecret, writeVaultSecret } from "./vault.wire.js";
-export type { ResolvedVaultSecrets, VaultSecretSource } from "./vault.types.js";
+export { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "./vault.wire.js";
+export type { ResolvedVaultSecrets, VaultSecretSource } from "./driver.types.js";
 export {
   assertVaultBackendReady,
   ensureVaultKeyFile,
@@ -133,10 +119,9 @@ export {
   shipWalChunks,
 } from "./mirror.wire.js";
 export { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
-export { assertNoVaultLeak } from "./privacy-leak.core.js";
+export { assertNoVaultLeak, synthesizePii } from "./privacy-leak.core.js";
 export { attachBlobRefRow as attachBlobRef, detachBlobRefsRow as detachBlobRefs } from "./sqlite-blobs.wire.js";
 export { getBlob, putBlob } from "./blob-store.wire.js";
-export { synthesizePii } from "./privacy.wire.js";
 export { createBackupSnapshot, restoreFromSnapshot } from "./backup-snapshot.wire.js";
 export { redactSecrets } from "./privacy-leak.core.js";
 export { buildViewDefinition, executeViewQuery, viewSqlIsRootOnly } from "./view.wire.js";
@@ -184,7 +169,7 @@ export type {
   SignalInsert,
   SignalRow,
 } from "./store.types.js";
-export type { VaultOptions } from "./vault.types.js";
+export type { VaultOptions } from "./driver.types.js";
 export type { UpcastFixtureInput, WorkerRunOptions } from "./worker.wire.js";
 export { clearHeartbeat, touchHeartbeat } from "./sqlite-schema.wire.js";
 export {

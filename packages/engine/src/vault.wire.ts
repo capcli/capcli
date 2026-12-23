@@ -1,6 +1,6 @@
 import { CapcliDomainError, DiagCode, type VaultBackend, type VaultRef, createCapcliError, utf8Bytes } from "@capcli/protocol";
 import { readConfinedBytes, writeAtomicBytes } from "@capcli/runtime";
-import { nowMs } from "@capcli/runtime";
+import type { ResolvedVaultSecrets, VaultOptions, VaultSecretSource } from "./driver.types.js";
 import { assertNoLegacyVaultEnvCollisionCore } from "./vault-env.core.js";
 import { clearLegacyMarkerIfMigratedAdapter, ensureLegacyPlaintextMarkerAdapter, listVaultFileRefsAdapter } from "./vault-files.adapter.js";
 import {
@@ -27,7 +27,6 @@ import {
   logEnvSecretSourceOnceAdapter,
   readVaultEnvAdapter,
 } from "./vault.adapter.js";
-import type { ResolvedVaultSecrets, VaultOptions, VaultSecretSource } from "./vault.types.js";
 export { ensureVaultKeyFile } from "./vault-files.adapter.js";
 
 export function resolveVaultSecretsWithSources(
@@ -67,7 +66,6 @@ export function resolveVaultSecretsWithSources(
 export function resolveVaultSecrets(
   vaultRefs: readonly VaultRef[],
   stateDir: string,
-  _nowMs: number = nowMs(),
   opts: VaultOptions = {},
 ): Readonly<Record<string, string>> {
   return resolveVaultSecretsWithSources(vaultRefs, stateDir, opts).values;
@@ -118,10 +116,6 @@ export function writeVaultSecret(stateDir: string, vaultRef: VaultRef, secretVal
   writeAtomicBytes(`${vaultRootOf(stateDir)}/${rel}`, bytes, { mode: 0o600 });
   if (backend === "aes256gcm") clearLegacyMarkerIfMigratedAdapter(stateDir);
   deleteVaultCacheAdapter(vaultCacheKeyOf(stateDir, vaultRef, backend, keys));
-}
-
-export function setVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string, backend?: VaultBackend): void {
-  writeVaultSecret(stateDir, vaultRef, secretValue, { backend });
 }
 
 const MAX_VAULT_FILE_BYTES = 65_536 + 1_024;
@@ -220,7 +214,7 @@ export function resolveAllVaultLiterals(stateDir: string, extraRefs: readonly Va
   for (const ref of extraRefs) {
     if (fileRefSet.has(ref)) continue;
     try {
-      push(resolveVaultSecrets([ref], stateDir, nowMs(), opts)[ref]);
+      push(resolveVaultSecrets([ref], stateDir, opts)[ref]);
     } catch (err) {
       if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_MISSING_SECRET) continue;
       throw err;

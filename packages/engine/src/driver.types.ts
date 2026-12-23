@@ -14,6 +14,7 @@ import type {
   SqlScalar,
   Taint,
   TransitionPair,
+  VaultBackend,
   VaultRef,
   ViewDefinition,
   ViewFenceSpec,
@@ -343,4 +344,15 @@ export interface DbSession {
   readonly exec: (sql: string) => void;
   readonly get: <T>(sql: string, params?: readonly SqlScalar[]) => T | null;
   readonly all: <T>(sql: string, params?: readonly SqlScalar[]) => readonly T[];
+}
+
+export interface VaultOptions {
+  readonly backend?: VaultBackend | undefined;
+}
+
+export type VaultSecretSource = "env" | "vault_file";
+
+export interface ResolvedVaultSecrets {
+  readonly values: Readonly<Record<string, string>>;
+  readonly sources: Readonly<Record<string, VaultSecretSource>>;
 }

@@ -21,7 +21,8 @@ import type { ClaimedTurnContext } from "../src/driver.types.js";
 import { runIoOutboxTick } from "../src/io.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { withEngineDb } from "../src/sqlite-pool.adapter.js";
-import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
 import { reloadVaultCacheDetailed, writeVaultSecret } from "../src/vault.wire.js";
 import { deriveWebhookDedupKeyCore } from "../src/webhook.core.js";
 import { handleWebhookIngress } from "../src/webhook.wire.js";
@@ -331,13 +332,13 @@ describe("endpoint bindings reach io egress", () => {
 });
 
 describe("webhook dedup precedence", () => {
-  test("webhook-id wins over body id; payload hash ignores delivery timestamp", async () => {
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', "100.body", sha256Hex)).toBe(
-      deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', "200.body", sha256Hex),
+  test("webhook-id wins over body id; body id and hash fallback derive stable keys", async () => {
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex)).toBe(
+      deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', sha256Hex),
     );
-    expect(deriveWebhookDedupKeyCore("res", {}, '{"data":{}}', "100.body", sha256Hex)).toBe(
-      deriveWebhookDedupKeyCore("res", {}, '{"data":{}}', "200.body", sha256Hex),
-    );
+    expect(deriveWebhookDedupKeyCore("res", {}, '{"id":"evt_9"}', sha256Hex)).toBe("wh:res:evt:evt_9");
+    expect(deriveWebhookDedupKeyCore("res", {}, '{"id":42}', sha256Hex)).toBe("wh:res:evt:42");
+    expect(deriveWebhookDedupKeyCore("res", {}, "not json at all", sha256Hex)).toBe(`wh:res:sig:${sha256Hex("not json at all")}`);
 
     const dir = makeDir();
     const store = openStore(dir);

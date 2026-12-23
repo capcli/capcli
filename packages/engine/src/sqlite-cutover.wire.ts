@@ -2,15 +2,19 @@ import {
   type CellStateUpgrade,
   DiagCode,
   type EngineStoreHandle,
+  FROZEN_LIMITS,
   type FullCutoverCommitInput,
   createCapcliError,
   objectEntries,
 } from "@capcli/protocol";
 import { safeTargetCellParts } from "@capcli/protocol";
+import { nowMs, stderrLog } from "@capcli/runtime";
 import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types.js";
 import type { DbSession } from "./driver.types.js";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeCellRow } from "./sqlite-row.core.js";
+import { readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
+import { reconcileCellIndexes } from "./sqlite-schema.wire.js";
 import type { CellSqlRow, SignalIdTargetSqlRow, StaleSignalSqlRow } from "./store.types.js";
 
 export function readPendingUpcastCells(store: EngineStoreHandle): readonly PendingCellUpcastRow[] {
@@ -88,34 +92,54 @@ function expireStaleQueuedSignalsInTxn(db: DbSession, targetSchemaVers?: Readonl
   }
   return expired;
 }
-export function commitCutoverFullAtomicRaw(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
-  inImmediateTxn(store, (db) => {
-    const base =
-      db.get<{ active_bundle_sha: string | null }>("SELECT active_bundle_sha FROM runtime_meta WHERE id = 1")?.active_bundle_sha ?? null;
-    if (base !== input.expectedBaseSha)
-      throw createCapcliError({
-        code: DiagCode.E_CAS_DRIFT,
-        remedy: `cutover base ${base ?? "none"} != ${input.expectedBaseSha ?? "none"}`,
-        culprit: "caller",
-      });
-    db.run(
-      "INSERT OR IGNORE INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, ?)",
-      [input.bundle.bundle_sha256, input.bundle.registry_json, input.bundle.contracts_dts, input.bundle.artifacts_zst, input.nowMs],
-    );
-    upcastCellsInTxn(db, input.cellUpgrades);
-    upcastSignalsInTxn(db, input.signalUpgrades);
-    expireStaleQueuedSignalsInTxn(db, input.cellSchemaVers);
-    if (input.approvePendingId !== undefined) {
-      const res = db.run("UPDATE pending_applies SET status = 'approved' WHERE id = ? AND status = 'pending'", [input.approvePendingId]);
-      if (res.changes !== 1)
+export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
+  const activeSha = readRuntimeMeta(store).active_bundle_sha;
+  if (activeSha !== input.expectedBaseSha) {
+    throw createCapcliError({
+      code: DiagCode.E_CAS_DRIFT,
+      remedy: `cutover base ${activeSha ?? "none"} != ${input.expectedBaseSha ?? "none"}`,
+      culprit: "caller",
+    });
+  }
+  for (const cellId of Object.keys(input.cellIndexes).sort()) {
+    const specs = input.cellIndexes[cellId];
+    if (specs !== undefined) reconcileCellIndexes(store, cellId, specs, input.maxIndexes);
+  }
+  const start = nowMs();
+  try {
+    inImmediateTxn(store, (db) => {
+      const base =
+        db.get<{ active_bundle_sha: string | null }>("SELECT active_bundle_sha FROM runtime_meta WHERE id = 1")?.active_bundle_sha ?? null;
+      if (base !== input.expectedBaseSha)
         throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `pending apply not pending ${input.approvePendingId}`,
+          code: DiagCode.E_CAS_DRIFT,
+          remedy: `cutover base ${base ?? "none"} != ${input.expectedBaseSha ?? "none"}`,
           culprit: "caller",
         });
+      db.run(
+        "INSERT OR IGNORE INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, ?)",
+        [input.bundle.bundle_sha256, input.bundle.registry_json, input.bundle.contracts_dts, input.bundle.artifacts_zst, input.nowMs],
+      );
+      upcastCellsInTxn(db, input.cellUpgrades);
+      upcastSignalsInTxn(db, input.signalUpgrades);
+      expireStaleQueuedSignalsInTxn(db, input.cellSchemaVers);
+      if (input.approvePendingId !== undefined) {
+        const res = db.run("UPDATE pending_applies SET status = 'approved' WHERE id = ? AND status = 'pending'", [input.approvePendingId]);
+        if (res.changes !== 1)
+          throw createCapcliError({
+            code: DiagCode.E_CONTRACT_VIOLATION,
+            remedy: `pending apply not pending ${input.approvePendingId}`,
+            culprit: "caller",
+          });
+      }
+      db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = write_seq + 1 WHERE id = 1", [input.bundle.bundle_sha256]);
+    });
+  } finally {
+    const elapsed = nowMs() - start;
+    if (elapsed > FROZEN_LIMITS.TXN_CEILING_MS) {
+      stderrLog("txn_budget_exceeded", { op: "cutover", elapsed_ms: elapsed, ceiling_ms: FROZEN_LIMITS.TXN_CEILING_MS });
     }
-    db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = write_seq + 1 WHERE id = 1", [input.bundle.bundle_sha256]);
-  });
+  }
 }
 export function expireStaleSignals(store: EngineStoreHandle): number {
   return inImmediateTxn(store, (db) => {

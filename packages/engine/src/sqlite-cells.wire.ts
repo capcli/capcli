@@ -9,8 +9,11 @@ import {
   parseCellRef,
   parseJcs,
 } from "@capcli/protocol";
+import type { EngineRegistry } from "./driver.types.js";
+import { parseEngineRegistryCore } from "./registry.core.js";
 import { countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeCellRow } from "./sqlite-row.core.js";
+import { readAppliedBundle, readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
 import type { CellSqlRow } from "./store.types.js";
 import type { CellRow } from "./store.types.js";
 
@@ -34,13 +37,17 @@ export function countLiveCellsByType(store: EngineStoreHandle, cellIds: readonly
     return fromEntries(rows.map((r) => [r.cell_type, r.cnt]));
   });
 }
-export function repairQuarantinedCellDb(
+export function repairQuarantinedCell(
   store: EngineStoreHandle,
   scopeKey: string,
   cellTarget: string,
   dropPoison: boolean,
-  registryCellModeOf: (cellId: string) => "stateless" | "singleton" | "partitioned" | undefined,
 ): CellRepairResult {
+  const meta = readRuntimeMeta(store);
+  const bundle = meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null;
+  const registry: EngineRegistry | null = bundle !== null ? parseEngineRegistryCore(bundle.registry_json) : null;
+  const registryCellModeOf = (cellId: string): "stateless" | "singleton" | "partitioned" | undefined =>
+    registry?.cells[cellId]?.concurrency.mode;
   const parsed = parseCellRef(cellTarget);
   const partitionKey = parsed.partitionKey ?? (registryCellModeOf(parsed.cellId) === "singleton" ? "_singleton" : undefined);
   if (partitionKey === undefined)

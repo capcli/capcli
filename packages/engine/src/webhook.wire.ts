@@ -53,7 +53,7 @@ function mapWebhookErrorStatus(err: Error | null): 400 | 401 | 429 {
 }
 
 export const deriveWebhookDedupKey = (resourceId: string, rawBody: string): string =>
-  deriveWebhookDedupKeyCore(resourceId, {}, rawBody, rawBody, sha256Hex);
+  deriveWebhookDedupKeyCore(resourceId, {}, rawBody, sha256Hex);
 
 export async function handleWebhookIngress(args: {
   readonly store: EngineStoreHandle;
@@ -97,7 +97,7 @@ export async function handleWebhookIngress(args: {
       schema: targetSchema,
       permitId: permit.id,
       signalId: newTraceId(),
-      dedupKey: deriveWebhookDedupKeyCore(resource.id, input.headers, input.rawBody, signedPayload, sha256Hex),
+      dedupKey: deriveWebhookDedupKeyCore(resource.id, input.headers, input.rawBody, sha256Hex),
       dedupGlobal: true,
       taint: "untrusted",
       requireClean,
@@ -127,7 +127,7 @@ export function startWebhookServer(
       try {
         const refs = isArrayOf(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
         const secrets = objectValues(
-          resolveVaultSecrets(refs, deriveStateDirFromDbPathCore(store.dbPath), nowMs(), {
+          resolveVaultSecrets(refs, deriveStateDirFromDbPathCore(store.dbPath), {
             backend: readInstanceConfig(store).vault.backend,
           }),
         );
