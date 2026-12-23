@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { extractCapcliShellArgs, rpcTlsOptionsFromWire } from "../src/index.js";
 
 const tmpRoots: string[] = [];
-const binPath = join(import.meta.dir, "..", "src", "bin.wire.ts");
+const binPath = join(import.meta.dir, "..", "..", "cli", "src", "remote-bin.wire.ts");
 
 const makeTmp = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "capcli-client-"));

@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import type { VerbResult } from "@capcli/client";
 import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type {
@@ -10,7 +11,7 @@ import type {
   ScopeMetadata,
   TransportInvocationResult,
 } from "@dyffr/contracts";
-import type { ParsedCommand, SurfaceTextRenderer, VerbResult } from "./surface.types.js";
+import type { ParsedCommand, SurfaceTextRenderer } from "./surface.types.js";
 
 export interface SyncRebuildOutcome {
   readonly quarantinePath: string;

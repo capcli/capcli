@@ -1,26 +1,26 @@
-import { type CapcliVerb, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
+import { buildCliHelpText } from "@capcli/client";
+import type { VerbResult } from "@capcli/client";
+import { type CapcliVerb, DiagCode, TOKEN_CAGE, createCapcliError, utf8Bytes } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
-import { buildCliHelpTextCore } from "./help.core.js";
-import type { VerbResult } from "./surface.types.js";
 
-const byteLength = (text: string): number => new TextEncoder().encode(text).byteLength;
+const byteLength = (text: string): number => utf8Bytes(text).byteLength;
 
 export function buildPagedHelpResultCore(verb: CapcliVerb, sync: AxisFlags): VerbResult {
-  const lines = buildCliHelpTextCore(verb).trimEnd().split("\n");
+  const lines = buildCliHelpText(verb).trimEnd().split("\n");
   const after = sync.after ?? "0";
   if (!/^(0|[1-9]\d*)$/.test(after))
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `sync.after for help must be a line offset (0..${lines.length}); got ${JSON.stringify(after)}`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `sync.after for help must be a line offset (0..${lines.length}); got ${JSON.stringify(after)}`,
+      culprit: "caller",
+    });
   const offset = Number(after);
   if (offset > lines.length)
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `sync.after for help must be a line offset (0..${lines.length}); got ${offset}`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `sync.after for help must be a line offset (0..${lines.length}); got ${offset}`,
+      culprit: "caller",
+    });
   const budgetBytes = Math.min((sync.budget ?? TOKEN_CAGE.L3_LEAF_TOKENS) * 4, TOKEN_CAGE.L3_LEAF_BYTES);
   const page: string[] = [];
   let used = 0;

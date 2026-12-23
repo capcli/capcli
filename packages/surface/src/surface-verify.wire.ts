@@ -1,3 +1,5 @@
+import { collectWorktreeArchive } from "@capcli/client";
+import type { VerbResult } from "@capcli/client";
 import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
@@ -8,8 +10,8 @@ import {
   syncInstanceConfigForStore,
 } from "@capcli/engine";
 import { materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
+import { DiagCode, encodeBase64Bytes, fromEntries, objectEntries, ownPropValue } from "@capcli/protocol";
 import {
-  BANNED_FLAGS,
   BUNDLE_FILE_RE,
   CapcliDomainError,
   EXIT_CODES,
@@ -21,18 +23,20 @@ import {
   TOKEN_CAGE,
   type VerifyReport,
   assertSafeRelativePath,
+  bannedFlagsInText,
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
 } from "@capcli/protocol";
+import { readOptionalTextFile } from "@capcli/runtime";
 import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
-import { collectWorktreeArchive } from "./archive.wire.js";
 import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
-import { encodeBase64Bytes, readOptionalTextFileAdapter, writeBundleFilesAdapter } from "./fs.adapter.js";
-import { checkSkillDriftCore, renderSkillMdCore } from "./skill.core.js";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
+import { writeBundleFilesAdapter } from "./fs.adapter.js";
+import { SKILL_MD_FILE } from "./skill.core.js";
+import { checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
+import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 const MAX_CONCURRENT_VERIFY = 2;
 const verifyCounters = new WeakMap<object, number>();
@@ -40,7 +44,11 @@ const verifyCounters = new WeakMap<object, number>();
 function acquireVerifySlot(store: object): () => void {
   const cur = verifyCounters.get(store) ?? 0;
   if (cur >= MAX_CONCURRENT_VERIFY) {
-    throw createCapcliError("E_IO_RATE_LIMIT", "verify concurrency limit reached; retry shortly", "engine");
+    throw createCapcliError({
+      code: DiagCode.E_IO_RATE_LIMIT,
+      remedy: "verify concurrency limit reached; retry shortly",
+      culprit: "engine",
+    });
   }
   verifyCounters.set(store, cur + 1);
   return () => {
@@ -55,19 +63,19 @@ export function verifySurfaceConformance(
   actualSkillMd?: string,
   prevRegistry?: RegistryJson | null,
 ): readonly string[] {
-  const baseLineCount = renderSkillMdCore().trimEnd().split("\n").length;
-  const expected = renderSkillMdCore(report.registry);
-  const activeExpected = prevRegistry !== undefined ? renderSkillMdCore(prevRegistry) : null;
+  const baseLineCount = renderSkillMd().trimEnd().split("\n").length;
+  const expected = renderSkillMd(report.registry);
+  const activeExpected = prevRegistry !== undefined ? renderSkillMd(prevRegistry) : null;
   if (baseLineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `SKILL.md exceeds ${FROZEN_LIMITS.MAX_SKILL_LINES} lines`,
-      "engine",
-      baseLineCount,
-      FROZEN_LIMITS.MAX_SKILL_LINES,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `SKILL.md exceeds ${FROZEN_LIMITS.MAX_SKILL_LINES} lines`,
+      culprit: "engine",
+      measured: baseLineCount,
+      ceiling: FROZEN_LIMITS.MAX_SKILL_LINES,
+    });
   }
-  const onDisk = actualSkillMd ?? readOptionalTextFileAdapter(`${workspaceDir}/SKILL.md`) ?? "";
+  const onDisk = actualSkillMd ?? readOptionalTextFile(`${workspaceDir}/SKILL.md`) ?? "";
   const drift = resolveSkillDrift(onDisk, expected, activeExpected);
   appendBannedFlagDrift(onDisk, drift);
   appendCageDrift(report, drift);
@@ -80,35 +88,30 @@ function resolveSkillDrift(onDisk: string, expected: string, activeExpected: str
   return driftCand.length <= driftActive.length ? [...driftCand] : [...driftActive];
 }
 
-const isFlagBoundary = (ch: string | undefined): boolean => ch === undefined || /[\s`"'),(=]/.test(ch);
-
-function containsBannedFlag(text: string, flag: string): boolean {
-  for (let from = 0; ; ) {
-    const idx = text.indexOf(flag, from);
-    if (idx === -1) return false;
-    if (isFlagBoundary(text[idx - 1]) && isFlagBoundary(text[idx + flag.length])) return true;
-    from = idx + flag.length;
-  }
-}
-
 function appendBannedFlagDrift(onDisk: string, drift: string[]): void {
-  for (const flag of BANNED_FLAGS) {
-    if (containsBannedFlag(onDisk, flag)) drift.push(`SKILL.md contains banned flag ${flag}`);
-  }
+  for (const flag of bannedFlagsInText(onDisk)) drift.push(`SKILL.md contains banned flag ${flag}`);
 }
 
 function appendCageDrift(report: VerifyReport, drift: string[]): void {
   const summaryBytes = encodeUtf8(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 })).byteLength;
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
   const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
-  const caps = projectCaps(report.registry, rootPermit, [], {}, [], { attentionOnly: false }, authorizeRight);
+  const caps = projectCaps({
+    registry: report.registry,
+    permit: rootPermit,
+    liveCells: [],
+    ambiguousByResource: {},
+    pendingApplies: [],
+    opts: { attentionOnly: false },
+    matchRight: authorizeRight,
+  });
   if (encodeUtf8(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
     drift.push("status --caps exceeds JSON envelope byte cage");
 }
 
 function resolveRemoteSkillText(remoteArchive: SourceArchive | undefined): string | undefined {
   if (remoteArchive === undefined) return undefined;
-  const remoteSkill = remoteArchive.entries.find((e) => e.path === "SKILL.md");
+  const remoteSkill = remoteArchive.entries.find((e) => e.path === SKILL_MD_FILE);
   return remoteSkill !== undefined ? decodeUtf8(remoteSkill.bytes) : "";
 }
 
@@ -123,8 +126,15 @@ function assertNoSurfaceDrift(
   const drift = verifySurfaceConformance(ctx.workspaceDir, report, resolveRemoteSkillText(remoteArchive), prevReg);
   if (drift.length === 0) return;
   const first = drift[0] ?? "SKILL.md drift";
-  if (first.startsWith("cell ")) throw createCapcliError("E_VERIFY_COMPILE", first, "cell");
-  throw createCapcliError("E_VERIFY_SCOPE", first, "caller", drift.length, 0, "capcli init --refresh-surface");
+  if (first.startsWith("cell ")) throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: first, culprit: "cell" });
+  throw createCapcliError({
+    code: DiagCode.E_VERIFY_SCOPE,
+    remedy: first,
+    culprit: "caller",
+    measured: drift.length,
+    ceiling: 0,
+    nextCommand: "capcli init --refresh-surface",
+  });
 }
 
 export function exportVerifyClientFiles(
@@ -132,9 +142,13 @@ export function exportVerifyClientFiles(
   bundleOut: string,
   remoteMode: boolean,
 ): Record<string, string> | undefined {
-  const sigText = Object.getOwnPropertyDescriptor(bundle, "bundle_sig_json")?.value;
+  const sigText = ownPropValue(bundle, "bundle_sig_json");
   if (typeof sigText !== "string" || sigText.length === 0)
-    throw createCapcliError("E_SCHEMA_DRIFT", "bundle signature missing; refusing unsigned bundle export", "engine");
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: "bundle signature missing; refusing unsigned bundle export",
+      culprit: "engine",
+    });
   const exportFiles = {
     ...bundle.cell_js_files,
     "registry.json": encodeUtf8(canonicalizeJcs(bundle.registry)),
@@ -144,11 +158,11 @@ export function exportVerifyClientFiles(
   };
   for (const key of Object.keys(exportFiles)) {
     if (assertSafeRelativePath(key) !== key || !BUNDLE_FILE_RE.test(key))
-      throw createCapcliError("E_CONTRACT_VIOLATION", `disallowed bundle file ${key}`, "caller");
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `disallowed bundle file ${key}`, culprit: "caller" });
   }
   if (remoteMode) {
     const safeOut = assertSafeRelativePath(bundleOut);
-    return Object.fromEntries(Object.entries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Bytes(v)]));
+    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Bytes(v)]));
   }
   writeBundleFilesAdapter(bundleOut, exportFiles);
   return undefined;
@@ -165,12 +179,16 @@ export async function runVerifyVerb(
   if (remoteArchive === undefined) assertWorkspaceSystemManifest(ctx.workspaceDir);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (!authorizeRight(auth.rights, "verify")) {
-    throw createCapcliError("E_PERMISSION_DENIED", "missing right verify");
+    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right verify" });
   }
   const report = await executeVerifyArchive(store, ctx, opts, remoteArchive);
   if (!report.ok) {
     const diag = report.stages.flatMap((s) => s.diagnostics)[0];
-    throw new CapcliDomainError("VerifyError", EXIT_CODES.ERROR, diag ?? createDiagnostic("E_VERIFY_COMPILE", "verify failed", "cell"));
+    throw new CapcliDomainError(
+      "VerifyError",
+      EXIT_CODES.ERROR,
+      diag ?? createDiagnostic({ code: DiagCode.E_VERIFY_COMPILE, remedy: "verify failed", culprit: "cell" }),
+    );
   }
   if (!opts.noSurface) assertNoSurfaceDrift(store, ctx, report, remoteArchive);
   if (report.staged_bundle !== undefined && (opts.sliceCell === undefined || opts.sliceCell.length === 0)) {
@@ -191,11 +209,11 @@ function assertKnownVerifySlice(store: EngineStoreHandle, archive: SourceArchive
     if (match?.[1] !== undefined) known.add(match[1]);
   }
   if (!known.has(sliceCell))
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `unknown --slice cell ${JSON.stringify(sliceCell)}; known cells: ${[...known].sort().join(", ") || "(none)"}`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unknown --slice cell ${JSON.stringify(sliceCell)}; known cells: ${[...known].sort().join(", ") || "(none)"}`,
+      culprit: "caller",
+    });
 }
 
 async function executeVerifyArchive(

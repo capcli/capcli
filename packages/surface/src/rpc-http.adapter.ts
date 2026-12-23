@@ -1,26 +1,26 @@
-import { readFileSync } from "node:fs";
-import {
-  type RawHttpRequest,
-  type RawHttpResponse,
-  bindBearerToFrame,
-  hostHeaderOk,
-  startRawHttpServer,
-  strictBearerToken,
-} from "@capcli/client";
+import { bindBearerToFrame } from "@capcli/client";
 import {
   CapcliDomainError,
   DIAGNOSTIC_CODE_PERMIT_INVALID,
   DIAGNOSTIC_CODE_VERIFY_AST,
+  DiagCode,
   FROZEN_LIMITS,
-  createCapcliError,
-  isLoopbackHost,
-  parseBindAddrCore,
+  type RawHttpRequest,
+  type RawHttpResponse,
+  assertHttpBindPolicy,
+  decodeUtf8,
+  formatRawHttpResponse,
+  hostHeaderOk,
+  httpRequireBearer,
+  parseBindAddr,
+  parseRawHttpRequest,
+  strictBearerToken,
 } from "@capcli/protocol";
+import { type TimerHandle, afterMs, classifyBearerAuth, materializeTlsOptions, startRawHttpServer } from "@capcli/runtime";
 import type { DaemonTlsOptions, LineErrorFormatter, RpcGate, RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
 
 const MAX_CONCURRENT_RPCS = 16;
 const SHUTDOWN_DRAIN_MS = 5_000;
-const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 export const createRpcGate = (max: number): RpcGate => {
   let active = 0;
@@ -41,16 +41,16 @@ export const createRpcGate = (max: number): RpcGate => {
 
 export const drainActive = async (active: ReadonlySet<Promise<void>>): Promise<void> => {
   if (active.size === 0) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: TimerHandle | undefined;
   try {
     await Promise.race([
       Promise.allSettled([...active]),
       new Promise<void>((res) => {
-        timer = setTimeout(res, SHUTDOWN_DRAIN_MS);
+        timer = afterMs(SHUTDOWN_DRAIN_MS, res);
       }),
     ]);
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined) timer.cancel();
   }
 };
 
@@ -58,40 +58,38 @@ const jsonResp = (body: string, status = 200): RawHttpResponse => ({ status, hea
 
 const DOMAIN_HTTP_STATUS: Readonly<Record<string, number>> = {
   [DIAGNOSTIC_CODE_PERMIT_INVALID]: 401,
-  E_PERMIT_REVOKED: 401,
-  E_PERMISSION_DENIED: 403,
-  E_SCOPE_DENIED: 403,
-  E_TAINT_REJECTED: 403,
-  E_CAS_DRIFT: 409,
-  E_STALE_FENCE: 409,
-  E_SCHEMA_DRIFT: 409,
-  E_HIDDEN_TARGET: 409,
-  E_FIELD_MASKED: 409,
-  E_ENV_MISMATCH: 409,
-  E_MIRROR_FENCED: 409,
-  E_EGRESS_OVERFLOW: 413,
-  E_PREFETCH_OVERFLOW: 413,
-  E_IO_RATE_LIMIT: 429,
-  E_THRASH_COOLDOWN: 429,
-  E_QUEUE_FULL: 429,
-  E_BUDGET_EXHAUSTED: 429,
-  E_CONTRACT_VIOLATION: 400,
-  E_NEEDS_INPUT: 400,
-  E_BANNED_FLAG: 400,
-  E_VERIFY_COMPILE: 400,
+  [DiagCode.E_PERMIT_REVOKED]: 401,
+  [DiagCode.E_PERMISSION_DENIED]: 403,
+  [DiagCode.E_SCOPE_DENIED]: 403,
+  [DiagCode.E_TAINT_REJECTED]: 403,
+  [DiagCode.E_CAS_DRIFT]: 409,
+  [DiagCode.E_STALE_FENCE]: 409,
+  [DiagCode.E_SCHEMA_DRIFT]: 409,
+  [DiagCode.E_HIDDEN_TARGET]: 409,
+  [DiagCode.E_FIELD_MASKED]: 409,
+  [DiagCode.E_ENV_MISMATCH]: 409,
+  [DiagCode.E_MIRROR_FENCED]: 409,
+  [DiagCode.E_EGRESS_OVERFLOW]: 413,
+  [DiagCode.E_PREFETCH_OVERFLOW]: 413,
+  [DiagCode.E_IO_RATE_LIMIT]: 429,
+  [DiagCode.E_THRASH_COOLDOWN]: 429,
+  [DiagCode.E_QUEUE_FULL]: 429,
+  [DiagCode.E_BUDGET_EXHAUSTED]: 429,
+  [DiagCode.E_CONTRACT_VIOLATION]: 400,
+  [DiagCode.E_NEEDS_INPUT]: 400,
+  [DiagCode.E_BANNED_FLAG]: 400,
+  [DiagCode.E_VERIFY_COMPILE]: 400,
   [DIAGNOSTIC_CODE_VERIFY_AST]: 400,
-  E_VERIFY_DETERMINISM: 400,
-  E_VERIFY_VIEW: 400,
-  E_VERIFY_SCENARIO: 400,
-  E_VERIFY_RESOURCE: 400,
-  E_VERIFY_SCOPE: 400,
-  E_MISSING_SECRET: 503,
-  E_APPROVAL_REQUIRED: 202,
-  E_IO_AMBIGUOUS: 202,
-  E_WAIT_PARKED: 202,
+  [DiagCode.E_VERIFY_DETERMINISM]: 400,
+  [DiagCode.E_VERIFY_VIEW]: 400,
+  [DiagCode.E_VERIFY_SCENARIO]: 400,
+  [DiagCode.E_VERIFY_RESOURCE]: 400,
+  [DiagCode.E_VERIFY_SCOPE]: 400,
+  [DiagCode.E_MISSING_SECRET]: 503,
+  [DiagCode.E_APPROVAL_REQUIRED]: 202,
+  [DiagCode.E_IO_AMBIGUOUS]: 202,
+  [DiagCode.E_WAIT_PARKED]: 202,
 };
-
-export const rpcBindIsLoopbackAdapter = (hostname: string): boolean => isLoopbackHost(hostname);
 
 interface RpcReqPolicy {
   readonly path: string;
@@ -111,10 +109,11 @@ function validateHttpRpcReq(
   if (req.path !== policy.path) return jsonResp(formatLineError("unknown rpc path"), 404);
   if (req.method !== "POST") return jsonResp(formatLineError("rpc requires POST"), 405);
   if (req.headers["origin"] !== undefined) return jsonResp(formatLineError("browser origin rejected"), 403);
-  if (req.headers["authorization"] !== undefined && strictBearerToken(req.headers) === null) {
+  const auth = classifyBearerAuth(req.headers, { requireBearer: policy.requireBearer });
+  if (auth.kind === "malformed") {
     return jsonResp(formatLineError("Authorization header must be Bearer <permit-token>", DIAGNOSTIC_CODE_PERMIT_INVALID), 401);
   }
-  if (policy.requireBearer && strictBearerToken(req.headers) === null) {
+  if (auth.kind === "required") {
     return jsonResp(formatLineError("Authorization Bearer permit token required", DIAGNOSTIC_CODE_PERMIT_INVALID), 401);
   }
   if (req.headers["content-type"]?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
@@ -123,35 +122,27 @@ function validateHttpRpcReq(
   return null;
 }
 
-const tlsMaterial = (value: string): string => (value.includes("-----BEGIN") ? value : readFileSync(value, "utf8"));
-
 export function assertRpcBindPolicyAdapter(addr: string, opts?: RpcHttpOptions): { readonly hostname: string; readonly https: boolean } {
   const https = addr.startsWith("https://");
-  const { hostname } = parseBindAddrCore(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
-  if (https && opts?.tls === undefined) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "https rpc bind requires TLS cert/key options", "caller");
-  }
-  if (!isLoopbackHost(hostname) && opts?.tls === undefined && opts?.allowPlaintextNonLoopback !== true) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `refusing plaintext non-loopback rpc bind ${hostname}; configure TLS or explicit allow-plaintext`,
-      "caller",
-    );
-  }
+  const { hostname } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
+  assertHttpBindPolicy({
+    hostname,
+    https,
+    tlsPresent: opts?.tls !== undefined,
+    allowPlaintextNonLoopback: opts?.allowPlaintextNonLoopback,
+    httpsMessage: "https rpc bind requires TLS cert/key options",
+    plaintextMessage: `refusing plaintext non-loopback rpc bind ${hostname}; configure TLS or explicit allow-plaintext`,
+  });
   return { hostname, https };
 }
 
-const rpcTls = (tls: DaemonTlsOptions) => ({
-  cert: tlsMaterial(tls.cert),
-  key: tlsMaterial(tls.key),
-  ...(tls.ca !== undefined ? { ca: tlsMaterial(tls.ca), requestCert: true } : {}),
-});
+const rpcTls = (tls: DaemonTlsOptions) => materializeTlsOptions(tls, { requestCertWhenCa: true });
 
-function mapRpcError(err: unknown, formatLineError: LineErrorFormatter): RawHttpResponse {
+function mapRpcError(err: Error, formatLineError: LineErrorFormatter): RawHttpResponse {
   if (err instanceof CapcliDomainError) {
     return jsonResp(formatLineError(err.diagnostic.remedy, err.diagnostic.code), DOMAIN_HTTP_STATUS[err.diagnostic.code] ?? 500);
   }
-  if (err instanceof RangeError) return jsonResp(formatLineError(err.message, "E_EGRESS_OVERFLOW"), 413);
+  if (err instanceof RangeError) return jsonResp(formatLineError(err.message, DiagCode.E_EGRESS_OVERFLOW), 413);
   if (err instanceof TypeError) return jsonResp(formatLineError("invalid UTF-8 rpc body"), 400);
   return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 500);
 }
@@ -163,9 +154,9 @@ export function startRpcHttpServerAdapter(
   opts?: RpcHttpOptions,
 ): Promise<RpcServerHandle> {
   const { https } = assertRpcBindPolicyAdapter(addr, opts);
-  const { hostname, port, path } = parseBindAddrCore(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
+  const { hostname, port, path } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
   const gate = createRpcGate(MAX_CONCURRENT_RPCS);
-  const requireBearer = opts?.tls !== undefined || !isLoopbackHost(hostname);
+  const requireBearer = httpRequireBearer(hostname, opts?.tls !== undefined);
   const server = startRawHttpServer(
     {
       hostname,
@@ -178,9 +169,9 @@ export function startRpcHttpServerAdapter(
       const rejected = validateHttpRpcReq(req, serverPort, { path, bindHostname: hostname, requireBearer }, formatLineError);
       if (rejected !== null) return rejected;
       const release = gate.tryAcquire();
-      if (release === null) return jsonResp(formatLineError("rpc server saturated", "E_IO_RATE_LIMIT", true), 503);
+      if (release === null) return jsonResp(formatLineError("rpc server saturated", DiagCode.E_IO_RATE_LIMIT, true), 503);
       try {
-        const body = utf8.decode(req.body);
+        const body = decodeUtf8(req.body);
         const bound = bindBearerToFrame(body, strictBearerToken(req.headers));
         if (bound === null) {
           return jsonResp(
@@ -190,12 +181,13 @@ export function startRpcHttpServerAdapter(
         }
         return jsonResp(await onLine(bound));
       } catch (err) {
-        return mapRpcError(err, formatLineError);
+        return mapRpcError(err instanceof Error ? err : new Error(String(err)), formatLineError);
       } finally {
         release();
       }
     },
-    (status, message) => jsonResp(formatLineError(message, status === 413 ? "E_EGRESS_OVERFLOW" : undefined), status),
+    (status, message) => jsonResp(formatLineError(message, status === 413 ? DiagCode.E_EGRESS_OVERFLOW : undefined), status),
+    { parse: parseRawHttpRequest, format: formatRawHttpResponse },
   );
   const hostFmt = hostname.includes(":") ? `[${hostname}]` : hostname;
   return Promise.resolve({

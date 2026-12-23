@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { DiagCode } from "../src/index.js";
 import {
   ALL_DYFFR_FLAGS,
   BANNED_FLAGS,
@@ -29,13 +30,13 @@ import {
   extractPartitionKeyFromPayload,
   findCliFlagSpec,
   getDiagnosticExitCode,
-  isBlockedIpCore,
+  isBlockedIp,
   isJcsObject,
   isOutputFormat,
   parseCellRef,
   parseJcs,
   parseSignalTarget,
-  parseSystemManifestCore,
+  parseSystemManifest,
   parseTargetPrefix,
   pickOneOf,
   reqStr,
@@ -73,16 +74,24 @@ describe("protocol immutability and diagnostics", () => {
   });
 
   test("createDiagnostic omits undefined keys and freezes copy of span", () => {
-    const plain = createDiagnostic("E_CONTRACT_VIOLATION", "bad");
+    const plain = createDiagnostic({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "bad" });
     expect(Object.keys(plain).sort()).toEqual(["code", "culprit", "domain", "remedy"]);
     expect(Object.isFrozen(plain)).toBe(true);
     const span = { file: "a.ts", line: 1, col: 2 };
-    const withSpan = createDiagnostic("E_VERIFY_AST", "fix", "cell", 1, 2, "capcli verify", span);
+    const withSpan = createDiagnostic({
+      code: DiagCode.E_VERIFY_AST,
+      remedy: "fix",
+      culprit: "cell",
+      measured: 1,
+      ceiling: 2,
+      nextCommand: "capcli verify",
+      span,
+    });
     expect(Object.isFrozen(withSpan.span)).toBe(true);
     expect(Object.isFrozen(span)).toBe(false);
-    const err = createCapcliError("E_IO_AMBIGUOUS", "park");
+    const err = createCapcliError({ code: DiagCode.E_IO_AMBIGUOUS, remedy: "park" });
     expect(err instanceof CapcliDomainError).toBe(true);
-    expect(err.exitCode).toBe(getDiagnosticExitCode("E_IO_AMBIGUOUS"));
+    expect(err.exitCode).toBe(getDiagnosticExitCode(DiagCode.E_IO_AMBIGUOUS));
     expect(createNoActiveBundleError("emit").exitCode).toBe(EXIT_CODES.PARKED);
     expect(new UnimplementedError("x.y").feature).toBe("x.y");
     expect(Array.from(concatBytes([new Uint8Array([1, 2]), new Uint8Array([3])]))).toEqual([1, 2, 3]);
@@ -103,10 +112,10 @@ describe("protocol parsers and auth", () => {
     for (const bad of ["order.", ".foo", "io.bad", "topic."]) expect(() => parseTargetPrefix(bad)).toThrow();
     expect(parseTargetPrefix("order:1.2")).toEqual({ kind: "cell", cellId: "order", partitionKey: "1.2", msgName: "" });
     expect(parseTargetPrefix("order:1.2", new Set(["2"]))).toEqual({ kind: "cell", cellId: "order", partitionKey: "1", msgName: "2" });
-    expect(isBlockedIpCore("fc00::1")).toBe(true);
-    expect(isBlockedIpCore("fd12:3456::1")).toBe(true);
-    expect(isBlockedIpCore("2606:4700:4700::1111")).toBe(false);
-    expect(isBlockedIpCore("0177.0.0.1")).toBe(true);
+    expect(isBlockedIp("fc00::1")).toBe(true);
+    expect(isBlockedIp("fd12:3456::1")).toBe(true);
+    expect(isBlockedIp("2606:4700:4700::1111")).toBe(false);
+    expect(isBlockedIp("0177.0.0.1")).toBe(true);
     expect(assertSnapshotId("snap_1700000000000_deadbeef")).toBe("snap_1700000000000_deadbeef");
     expect(() => assertSnapshotId("550e8400-e29b-41d4-a716-446655440000")).toThrow();
   });
@@ -232,8 +241,8 @@ describe("system manifest limits", () => {
     });
 
   test("max_webhook_payload_bytes accepts the default and the frozen ceiling", () => {
-    expect(parseSystemManifestCore(manifestWithWebhookBytes(1_048_576)).limits.max_webhook_payload_bytes).toBe(1_048_576);
-    expect(parseSystemManifestCore(manifestWithWebhookBytes(FROZEN_LIMITS.MAX_RPC_BYTES)).limits.max_webhook_payload_bytes).toBe(
+    expect(parseSystemManifest(manifestWithWebhookBytes(1_048_576)).limits.max_webhook_payload_bytes).toBe(1_048_576);
+    expect(parseSystemManifest(manifestWithWebhookBytes(FROZEN_LIMITS.MAX_RPC_BYTES)).limits.max_webhook_payload_bytes).toBe(
       FROZEN_LIMITS.MAX_RPC_BYTES,
     );
   });
@@ -242,11 +251,11 @@ describe("system manifest limits", () => {
     for (const bad of [1e18, FROZEN_LIMITS.MAX_RPC_BYTES + 1, 1.5, 0, -1]) {
       let caught: CapcliDomainError | undefined;
       try {
-        parseSystemManifestCore(manifestWithWebhookBytes(bad));
+        parseSystemManifest(manifestWithWebhookBytes(bad));
       } catch (err) {
         if (err instanceof CapcliDomainError) caught = err;
       }
-      expect(caught?.diagnostic.code).toBe("E_CONTRACT_VIOLATION");
+      expect(caught?.diagnostic.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(caught?.diagnostic.remedy ?? "").toContain(
         `limits.max_webhook_payload_bytes must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`,
       );

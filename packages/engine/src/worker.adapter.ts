@@ -1,15 +1,15 @@
-import { existsSync } from "node:fs";
-import { DIAGNOSTIC_CODE_SECRET_LEAK, createCapcliError } from "@capcli/protocol";
-import type { ReadCappedStreamFn } from "./engine-registry.types.js";
+import { DIAGNOSTIC_CODE_SECRET_LEAK, DiagCode, createCapcliError, decodeUtf8Lossy, utf8Bytes } from "@capcli/protocol";
+import { afterMs, existsSync, spawnProcess } from "@capcli/runtime";
+import type { ReadCappedStreamFn } from "./driver.types.js";
 
 const MAX_STDERR_BYTES = 8_192;
 
-export interface WorkerStderrRedaction {
+interface WorkerStderrRedaction {
   readonly text: string;
   readonly match: { readonly confidence: "high" | "low"; readonly kind: string } | null;
 }
 
-export interface SpawnWorkerOptions {
+interface SpawnWorkerOptions {
   readonly cmd?: readonly string[] | undefined;
   readonly cwd?: string | undefined;
   readonly env?: Readonly<Record<string, string>> | undefined;
@@ -25,29 +25,30 @@ const defaultCmd = (workerFile: string, mode: "turn" | "upcast"): string[] => [
   ...(mode === "upcast" ? ["--upcast"] : []),
 ];
 
-export async function spawnBunWorkerAdapter(
-  workerFile: string,
-  mode: "turn" | "upcast",
-  stdinJson: string,
-  timeoutMs: number,
-  maxEgressBytes: number,
-  readCappedStream: ReadCappedStreamFn,
-  opts: SpawnWorkerOptions = {},
-): Promise<string> {
-  if (!existsSync(workerFile)) throw createCapcliError("E_WORKER_CRASH", `missing worker ${workerFile}`, "engine");
-  const proc = Bun.spawn([...(opts.cmd ?? defaultCmd(workerFile, mode))], {
-    stdin: new TextEncoder().encode(stdinJson),
-    stdout: "pipe",
-    stderr: "pipe",
+export async function spawnBunWorkerAdapter(input: {
+  readonly workerFile: string;
+  readonly mode: "turn" | "upcast";
+  readonly stdinJson: string;
+  readonly timeoutMs: number;
+  readonly maxEgressBytes: number;
+  readonly readCappedStream: ReadCappedStreamFn;
+  readonly opts?: SpawnWorkerOptions | undefined;
+}): Promise<string> {
+  const { workerFile, mode, stdinJson, timeoutMs, maxEgressBytes, readCappedStream, opts = {} } = input;
+  if (!existsSync(workerFile))
+    throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: `missing worker ${workerFile}`, culprit: "engine" });
+  const proc = spawnProcess({
+    cmd: [...(opts.cmd ?? defaultCmd(workerFile, mode))],
+    stdin: utf8Bytes(stdinJson),
     ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
-    env: { ...(opts.env ?? { BUN_BE_BUN: "1" }) },
+    env: { ...(opts.env ?? { BUN_BE_BUN: "1" }), CAPCLI_WORKER_MODE: mode },
   });
   let timedOut = false;
   let stdoutOverflow = false;
-  const timer = setTimeout(() => {
+  const timer = afterMs(timeoutMs, () => {
     timedOut = true;
     proc.kill(9);
-  }, timeoutMs);
+  });
   try {
     const [out, err, code] = await Promise.all([
       readCappedStream(proc.stdout, maxEgressBytes, "worker stdout", () => {
@@ -57,28 +58,36 @@ export async function spawnBunWorkerAdapter(
       readCappedStream(proc.stderr, MAX_STDERR_BYTES, "worker stderr"),
       proc.exited,
     ]);
-    const stderrText = new TextDecoder().decode(err).trim();
+    const stderrText = decodeUtf8Lossy(err).trim();
     const redacted = opts.redactStderr !== undefined ? opts.redactStderr(stderrText) : { text: stderrText, match: null };
     if (redacted.match !== null) {
-      throw createCapcliError(
-        DIAGNOSTIC_CODE_SECRET_LEAK,
-        `vault secret detected in worker stderr (confidence=${redacted.match.confidence} kind=${redacted.match.kind}): ${redacted.text.slice(0, 512)}`,
-        "cell",
-      );
+      throw createCapcliError({
+        code: DIAGNOSTIC_CODE_SECRET_LEAK,
+        remedy: `vault secret detected in worker stderr (confidence=${redacted.match.confidence} kind=${redacted.match.kind}): ${redacted.text.slice(0, 512)}`,
+        culprit: "cell",
+      });
     }
-    if (timedOut) throw createCapcliError("E_WORKER_TIMEOUT", `worker exceeded ${timeoutMs}ms`, "cell", timeoutMs, timeoutMs);
+    if (timedOut)
+      throw createCapcliError({
+        code: DiagCode.E_WORKER_TIMEOUT,
+        remedy: `worker exceeded ${timeoutMs}ms`,
+        culprit: "cell",
+        measured: timeoutMs,
+        ceiling: timeoutMs,
+      });
     if (stdoutOverflow) {
-      throw createCapcliError(
-        "E_EGRESS_OVERFLOW",
-        `worker stdout exceeded ${maxEgressBytes} bytes`,
-        "cell",
-        maxEgressBytes + 1,
-        maxEgressBytes,
-      );
+      throw createCapcliError({
+        code: DiagCode.E_EGRESS_OVERFLOW,
+        remedy: `worker stdout exceeded ${maxEgressBytes} bytes`,
+        culprit: "cell",
+        measured: maxEgressBytes + 1,
+        ceiling: maxEgressBytes,
+      });
     }
-    if (code !== 0) throw createCapcliError("E_WORKER_CRASH", redacted.text || `worker exit ${code}`, "cell");
-    return new TextDecoder().decode(out).trim();
+    if (code !== 0)
+      throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: redacted.text || `worker exit ${code}`, culprit: "cell" });
+    return decodeUtf8Lossy(out).trim();
   } finally {
-    clearTimeout(timer);
+    timer.cancel();
   }
 }

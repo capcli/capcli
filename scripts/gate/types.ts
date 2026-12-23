@@ -21,8 +21,6 @@ export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol
 export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
 export const TRANSPORT_CONSOLE_ALLOW: ReadonlySet<string> = new Set([
-  "packages/cli/src/stdio.adapter.ts",
-  "packages/cli/src/bin-io.adapter.ts",
   "packages/client/src/stdio.adapter.ts",
   "packages/client/src/bin-io.adapter.ts",
   "packages/sdk/src/stdio.adapter.ts",
@@ -189,8 +187,6 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@capcli/governance",
     "@capcli/surface",
     "@dyffr/contracts",
-    "@dyffr/cli",
-    "@dyffr/mcp",
   ],
   "@capcli/dyffr-cli": ["@dyffr/contracts", "@dyffr/cli"],
 };
@@ -229,7 +225,7 @@ export const SINGLE_OWNER_CALLS: Readonly<Record<string, readonly string[]>> = {
 };
 
 export const SINGLE_OWNER_MEMBER_READS: Readonly<Record<string, readonly string[]>> = {
-  "process.argv": ["packages/cli/src/argv.core.ts"],
+  "process.argv": ["packages/cli/src/argv.adapter.ts"],
 };
 
 export const SINGLE_OWNER_LITERALS: Readonly<Record<string, readonly string[]>> = {

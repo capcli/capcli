@@ -1,12 +1,13 @@
-import { createCapcliErrorCore } from "./errors.core.js";
-import { assertSha256HexCore, cmpLexCore, isPlainObjectCore } from "./primitives.core.js";
-import type { JcsObject, JcsValue } from "./wire.types.js";
+import { parseJsonString, parseJsonValue } from "./decode.core.js";
+import { createCapcliError } from "./diagnostics.types.js";
+import { assertSha256Hex, cmpLex, fromEntries, isArrayOf, isPlainObject, objectEntries } from "./primitives.core.js";
+import type { JcsValue } from "./wire.types.js";
 
 const MAX_JCS_DEPTH = 64;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 const jcsFail = (msg: string, measured?: number, ceiling?: number): never => {
-  throw createCapcliErrorCore("E_CONTRACT_VIOLATION", msg, "caller", measured, ceiling);
+  throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: msg, culprit: "caller", measured, ceiling });
 };
 const assertValidNum = (n: number): number => (Number.isFinite(n) && !Object.is(n, -0) ? n : jcsFail("invalid JCS number"));
 const assertValidStr = (s: string): string => (LONE_SURROGATE_RE.test(s) ? jcsFail("lone UTF-16 surrogate in JCS string") : s);
@@ -23,10 +24,10 @@ function encodeNode(value: JcsValue | object, path: readonly object[], depth: nu
   if (typeof value !== "object") return jcsFail(`unsupported JCS type ${typeof value}`);
   assertEnterContainer(value, path, depth);
   const childPath: readonly object[] = [...path, value];
-  if (Array.isArray(value)) return `[${Array.from(value, (item) => encodeNode(item, childPath, depth + 1)).join(",")}]`;
-  if (!isPlainObjectCore(value)) return jcsFail("expected plain JCS object");
-  return `{${Object.entries(value)
-    .sort(([a], [b]) => cmpLexCore(a, b))
+  if (isArrayOf(value)) return `[${Array.from(value, (item) => encodeNode(item, childPath, depth + 1)).join(",")}]`;
+  if (!isPlainObject(value)) return jcsFail("expected plain JCS object");
+  return `{${objectEntries(value)
+    .sort(([a], [b]) => cmpLex(a, b))
     .map(([k, v]) => `${JSON.stringify(assertValidStr(k))}:${encodeNode(v, childPath, depth + 1)}`)
     .join(",")}}`;
 }
@@ -38,10 +39,10 @@ function normalizeNode(value: JcsValue | object, path: readonly object[], depth:
   if (typeof value !== "object") return jcsFail(`unsupported JCS type ${typeof value}`);
   assertEnterContainer(value, path, depth);
   const childPath: readonly object[] = [...path, value];
-  if (Array.isArray(value)) return Array.from(value, (item) => normalizeNode(item, childPath, depth + 1));
-  if (!isPlainObjectCore(value)) return jcsFail("expected plain JCS object");
-  return Object.fromEntries(
-    Object.entries(value).map(([k, v]): readonly [string, JcsValue] => [assertValidStr(k), normalizeNode(v, childPath, depth + 1)]),
+  if (isArrayOf(value)) return Array.from(value, (item) => normalizeNode(item, childPath, depth + 1));
+  if (!isPlainObject(value)) return jcsFail("expected plain JCS object");
+  return fromEntries(
+    objectEntries(value).map(([k, v]): readonly [string, JcsValue] => [assertValidStr(k), normalizeNode(v, childPath, depth + 1)]),
   );
 }
 
@@ -58,9 +59,9 @@ function isValidNode(
   if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
   if (typeof value !== "object" || seen.has(value) || path.includes(value)) return false;
   const childPath: readonly object[] = [...path, value];
-  if (Array.isArray(value)) return value.every((item) => isValidNode(item, seen, childPath, depth + 1));
-  if (!isPlainObjectCore(value)) return false;
-  return Object.entries(value).every(([k, v]) => !LONE_SURROGATE_RE.test(k) && isValidNode(v, seen, childPath, depth + 1));
+  if (isArrayOf(value)) return value.every((item) => isValidNode(item, seen, childPath, depth + 1));
+  if (!isPlainObject(value)) return false;
+  return objectEntries(value).every(([k, v]) => !LONE_SURROGATE_RE.test(k) && isValidNode(v, seen, childPath, depth + 1));
 }
 
 export function isValidJcsValueCore(
@@ -71,11 +72,9 @@ export function isValidJcsValueCore(
   return isValidNode(value, seen, [], depth);
 }
 
-export const isJcsObjectCore = (value: JcsValue | object | undefined | null): value is JcsObject => isPlainObjectCore(value);
+export const canonicalizeJcs = (value: JcsValue | object): string => encodeNode(value, [], 0);
 
-export const canonicalizeJcsCore = (value: JcsValue | object): string => encodeNode(value, [], 0);
-
-export const assertStrictJcsCore = (value: JcsValue | object): JcsValue => normalizeNode(value, [], 0);
+export const assertStrictJcs = (value: JcsValue | object): JcsValue => normalizeNode(value, [], 0);
 
 interface JsonFrame {
   readonly keys: Set<string> | null;
@@ -108,7 +107,7 @@ const scanStringToken = (st: JsonScanState, pos: number): JsonScanStep => {
   const end = scanStringEnd(st.raw, pos + 1);
   const top = topFrame(st);
   if (top === undefined || top.keys === null || !top.expectKey) return { st, pos: end };
-  const key: string = JSON.parse(st.raw.slice(pos, end));
+  const key: string = parseJsonString(st.raw.slice(pos, end));
   if (top.keys.has(key)) jcsFail(`duplicate JSON key $.${[...st.path, key].join(".")}`);
   top.keys.add(key);
   return { st: { ...st, path: [...st.path, key] }, pos: end };
@@ -162,26 +161,26 @@ const parseJsonNormalized = (raw: string): JcsValue => {
   if (typeof raw !== "string") return jcsFail("expected JSON string");
   let parsed: JcsValue;
   try {
-    parsed = JSON.parse(raw);
+    parsed = parseJsonValue(raw);
   } catch {
     return jcsFail("invalid JSON");
   }
   return normalizeNode(parsed, [], 0);
 };
 
-export function parseJcsCore(raw: string): JcsValue {
+export function parseJcs(raw: string): JcsValue {
   if (typeof raw === "string") assertNoDuplicateKeys(raw);
   return parseJsonNormalized(raw);
 }
 
-export function parseJcsTrustedCore(raw: string): JcsValue {
+export function parseJcsTrusted(raw: string): JcsValue {
   return parseJsonNormalized(raw);
 }
 
 export const deriveTurnUuid = (permitId: string, signalId: string, opSeq: number, sha256: (data: string) => string): string => {
   if (permitId.length === 0 || signalId.length === 0 || !Number.isInteger(opSeq) || opSeq < 0)
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "invalid turn uuid inputs");
-  const hex = assertSha256HexCore(sha256(canonicalizeJcsCore([permitId, signalId, opSeq])), "engine");
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "invalid turn uuid inputs" });
+  const hex = assertSha256Hex(sha256(canonicalizeJcs([permitId, signalId, opSeq])), "engine");
   const variant = ((Number.parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, "0");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
 };

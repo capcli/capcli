@@ -1,12 +1,13 @@
-import { hasForbiddenStringCharCore, isPlainObjectCore } from "./primitives.core.js";
+import { isArrayOf, isPlainObject } from "./primitives.core.js";
+import { hasCtrlChar } from "./primitives.core.js";
 import type { SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 import type { JcsValue } from "./wire.types.js";
 
-export type IoResSchemaResolver = (resourceId: string, op: string) => SchemaNode | undefined;
+type IoResSchemaResolver = (resourceId: string, op: string) => SchemaNode | undefined;
 
 const IO_REPLY_KEYS: readonly string[] = Object.freeze(["ok", "data", "error_code", "http_status", "io_id"]);
 const PRIMITIVE_CHECKS: Readonly<Record<SchemaPrimitiveKind, (v: JcsValue) => boolean>> = {
-  string: (v) => typeof v === "string" && !hasForbiddenStringCharCore(v),
+  string: (v) => typeof v === "string" && !hasCtrlChar(v, "\t\n\r"),
   int: (v) => typeof v === "number" && Number.isSafeInteger(v) && !Object.is(v, -0),
   number: (v) => typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0),
   boolean: (v) => typeof v === "boolean",
@@ -18,7 +19,7 @@ const validateObject = (
   path: string,
   resolveIoRes?: IoResSchemaResolver,
 ): readonly string[] => {
-  if (!isPlainObjectCore(value)) return [`${path}: expected object`];
+  if (!isPlainObject(value)) return [`${path}: expected object`];
   if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
   const errs: string[] = [];
   for (const k of node.required) if (!Object.hasOwn(value, k)) errs.push(`${path}.${k}: missing required field`);
@@ -73,7 +74,7 @@ const validateIoReply = (
   path: string,
   resolveIoRes?: IoResSchemaResolver,
 ): readonly string[] => {
-  if (!isPlainObjectCore(value)) return [`${path}: expected io_reply object`];
+  if (!isPlainObject(value)) return [`${path}: expected io_reply object`];
   if (Object.hasOwn(value, "__proto__")) return [`${path}.__proto__: forbidden key`];
   const errs = ioReplyScalarErrs(value, path);
   for (const k of Object.keys(value)) if (!IO_REPLY_KEYS.includes(k)) errs.push(`${path}.${k}: unexpected io_reply field`);
@@ -94,7 +95,7 @@ const VALIDATORS: Readonly<
   optional: (n, v, p, r) => (n.kind !== "optional" || v === undefined ? [] : validateAt(n.inner, v, p, r)),
   nullable: (n, v, p, r) => (n.kind !== "nullable" || v === null ? [] : validateAt(n.inner, v, p, r)),
   array: (n, v, p, r) =>
-    n.kind === "array" && Array.isArray(v) ? v.flatMap((item, i) => validateAt(n.items, item, `${p}[${i}]`, r)) : [`${p}: expected array`],
+    n.kind === "array" && isArrayOf(v) ? v.flatMap((item, i) => validateAt(n.items, item, `${p}[${i}]`, r)) : [`${p}: expected array`],
   object: (n, v, p, r) => (n.kind === "object" ? validateObject(n, v, p, r) : []),
   io_reply: (n, v, p, r) => (n.kind === "io_reply" ? validateIoReply(n, v, p, r) : []),
 };
@@ -102,5 +103,5 @@ const VALIDATORS: Readonly<
 const validateAt = (node: SchemaNode, value: JcsValue, path: string, resolveIoRes?: IoResSchemaResolver): readonly string[] =>
   VALIDATORS[node.kind](node, value, path, resolveIoRes);
 
-export const validateSchemaNodeCore = (node: SchemaNode, value: JcsValue, resolveIoRes?: IoResSchemaResolver): readonly string[] =>
+export const validateSchemaNode = (node: SchemaNode, value: JcsValue, resolveIoRes?: IoResSchemaResolver): readonly string[] =>
   validateAt(node, value, "$", resolveIoRes);

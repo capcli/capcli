@@ -1,11 +1,12 @@
+import { classifyErrorInstance, extractErrorInfo, mapTransportFailure } from "@capcli/client";
 import { recordDenialAndCheckThrash } from "@capcli/governance";
+import { DiagCode } from "@capcli/protocol";
 import { type DiagnosticCode, createCapcliError } from "@capcli/protocol";
+import { nowMs } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
-import { classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core.js";
-import { extractErrorInfoAdapter, nowMsCliAdapter } from "./runtime.adapter.js";
 
-export const DENIAL_CODES: readonly DiagnosticCode[] = ["E_PERMISSION_DENIED", "E_SCOPE_DENIED", "E_TAINT_REJECTED"];
+export const DENIAL_CODES: readonly DiagnosticCode[] = [DiagCode.E_PERMISSION_DENIED, DiagCode.E_SCOPE_DENIED, DiagCode.E_TAINT_REJECTED];
 
 export function recordDenialForFailure(
   deps: CapcliTransportDeps,
@@ -16,9 +17,13 @@ export function recordDenialForFailure(
 ): TransportInvocationResult | undefined {
   if (!DENIAL_CODES.includes(code)) return undefined;
   const target = typeof input.args["target"] === "string" ? input.args["target"] : input.command;
-  const thrash = recordDenialAndCheckThrash(deps.store, permitId, target, code, nowMsCliAdapter());
+  const thrash = recordDenialAndCheckThrash(deps.store, permitId, target, code, nowMs());
   if (!thrash.blocked) return undefined;
-  const cooldown = createCapcliError("E_THRASH_COOLDOWN", `permit ${permitId} paused after repeated denials`, "caller");
-  const info = extractErrorInfoAdapter(cooldown);
-  return mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig), traceId);
+  const cooldown = createCapcliError({
+    code: DiagCode.E_THRASH_COOLDOWN,
+    remedy: `permit ${permitId} paused after repeated denials`,
+    culprit: "caller",
+  });
+  const info = extractErrorInfo(cooldown);
+  return mapTransportFailure(classifyErrorInstance(info.err, info.message, info.isViewSig), traceId);
 }

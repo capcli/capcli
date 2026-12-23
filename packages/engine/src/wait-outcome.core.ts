@@ -1,4 +1,4 @@
-import { type JcsValue, type WaitFailure, type WaitOutcome, isJcsObject, parseJcs } from "@capcli/protocol";
+import { type JcsValue, type WaitFailure, type WaitOutcome, isArrayOf, isJcsObject, parseJcs } from "@capcli/protocol";
 
 export interface WaitSignalRow {
   readonly id: string;
@@ -23,7 +23,7 @@ const parseJsonOrNull = (raw: string | null): JcsValue | null => {
 
 const failReasonOf = (effectsJson: string | null): string | undefined => {
   const effects = parseJsonOrNull(effectsJson);
-  if (!Array.isArray(effects)) return undefined;
+  if (!isArrayOf(effects)) return undefined;
   for (const effect of effects) {
     if (!isJcsObject(effect) || effect["kind"] !== "Fail") continue;
     const reason = effect["terminal_reason"];
@@ -34,7 +34,7 @@ const failReasonOf = (effectsJson: string | null): string | undefined => {
 
 const logReasonOf = (logsJson: string | null): string | undefined => {
   const logs = parseJsonOrNull(logsJson);
-  if (!Array.isArray(logs)) return undefined;
+  if (!isArrayOf(logs)) return undefined;
   const first = logs[0];
   return typeof first === "string" && first.length > 0 ? first : undefined;
 };

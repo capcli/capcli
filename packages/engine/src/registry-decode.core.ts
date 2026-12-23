@@ -2,6 +2,7 @@ import {
   type CellConcurrency,
   type CellMessageManifest,
   type CellSubscribeManifest,
+  DiagCode,
   EFFECT_KINDS,
   type ExpectedEffectSpec,
   type JcsObject,
@@ -17,7 +18,10 @@ import {
   TAINT_VALUES,
   type TransitionPair,
   createCapcliError,
+  fromEntries,
+  isArrayOf,
   isPlainObject,
+  objectEntries,
   optEnum,
   optNum,
   optStr,
@@ -39,15 +43,15 @@ const decodeConcurrency = (rec: JcsObject): CellConcurrency => {
   const mode = reqStr(raw, "mode");
   if (mode === "stateless" || mode === "singleton") return { mode };
   if (mode === "partitioned") return { mode, partition_by: reqStr(raw, "partition_by") };
-  throw createCapcliError("E_CONTRACT_VIOLATION", "concurrency.mode must be stateless|singleton|partitioned");
+  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "concurrency.mode must be stateless|singleton|partitioned" });
 };
 
 const decodeTransitions = (value: JcsValue | undefined, label: string): readonly TransitionPair[] => {
   if (value === undefined) return [];
-  if (!Array.isArray(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `${label} must be transition array`);
+  if (!isArrayOf(value)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} must be transition array` });
   return value.map((pair): TransitionPair => {
-    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string")
-      throw createCapcliError("E_CONTRACT_VIOLATION", `${label} entries must be [string, string]`);
+    if (!isArrayOf(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string")
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} entries must be [string, string]` });
     return [pair[0], pair[1]];
   });
 };
@@ -56,11 +60,13 @@ const isScalarValue = (v: JcsValue | undefined): v is string | number | boolean 
   v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
 
 const decodePrefetchParam = (slot: string, key: string, raw: JcsValue): PrefetchParamBinding => {
-  if (!isPlainObject(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `prefetch.${slot}.params.${key} must be object`);
+  if (!isPlainObject(raw))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${slot}.params.${key} must be object` });
   const source = reqStr(raw, "source");
   if (source === "const") {
     const value = raw["value"];
-    if (!isScalarValue(value)) throw createCapcliError("E_CONTRACT_VIOLATION", `prefetch.${slot}.params.${key}.value must be scalar`);
+    if (!isScalarValue(value))
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${slot}.params.${key}.value must be scalar` });
     return { source, value };
   }
   if (source === "payload" || source === "state") {
@@ -71,16 +77,16 @@ const decodePrefetchParam = (slot: string, key: string, raw: JcsValue): Prefetch
       ...(isScalarValue(fallback) ? { fallback } : {}),
     };
   }
-  throw createCapcliError("E_CONTRACT_VIOLATION", `prefetch.${slot}.params.${key}.source invalid`);
+  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${slot}.params.${key}.source invalid` });
 };
 
 const decodePrefetch = (raw: JcsObject): Readonly<Record<string, PrefetchBindingSpec>> =>
-  Object.fromEntries(
-    Object.entries(raw).map(([k, v]) => {
-      if (!isPlainObject(v)) throw createCapcliError("E_CONTRACT_VIOLATION", `prefetch.${k} must be object`);
+  fromEntries(
+    objectEntries(raw).map(([k, v]) => {
+      if (!isPlainObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetch.${k} must be object` });
       const paramsRaw = v["params"];
       const params = isPlainObject(paramsRaw)
-        ? Object.fromEntries(Object.entries(paramsRaw).map(([pk, pv]) => [pk, decodePrefetchParam(k, pk, pv)]))
+        ? fromEntries(objectEntries(paramsRaw).map(([pk, pv]) => [pk, decodePrefetchParam(k, pk, pv)]))
         : undefined;
       return [k, { view_id: reqStr(v, "view_id"), ...(params !== undefined ? { params } : {}) }];
     }),
@@ -89,20 +95,20 @@ const decodePrefetch = (raw: JcsObject): Readonly<Record<string, PrefetchBinding
 const decodeIndexes = (rec: JcsObject): readonly (string | readonly string[])[] => {
   const v = rec["indexes"];
   if (v === undefined || v === null) return [];
-  if (!Array.isArray(v)) throw createCapcliError("E_CONTRACT_VIOLATION", "indexes must be array");
+  if (!isArrayOf(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "indexes must be array" });
   return v.map((entry): string | readonly string[] => {
     if (typeof entry === "string") return entry;
-    if (Array.isArray(entry) && entry.every((s): s is string => typeof s === "string")) return entry;
-    throw createCapcliError("E_CONTRACT_VIOLATION", "indexes entries must be string | string[]");
+    if (isArrayOf(entry) && entry.every((s): s is string => typeof s === "string")) return entry;
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "indexes entries must be string | string[]" });
   });
 };
 
 const decodeFixturePrefetch = (raw: JcsValue | undefined): RegistryFixtureEntry["prefetched"] => {
   if (!isPlainObject(raw)) return undefined;
-  return Object.fromEntries(
-    Object.entries(raw).map(([k, v]) => {
-      if (!isPlainObject(v) || !Array.isArray(v["items"]) || !v["items"].every(isPlainObject))
-        throw createCapcliError("E_CONTRACT_VIOLATION", `prefetched.${k}.items must be object[]`);
+  return fromEntries(
+    objectEntries(raw).map(([k, v]) => {
+      if (!isPlainObject(v) || !isArrayOf(v["items"]) || !v["items"].every(isPlainObject))
+        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `prefetched.${k}.items must be object[]` });
       return [k, { items: v["items"] }];
     }),
   );
@@ -113,7 +119,7 @@ const decodeFixture = (raw: JcsObject): RegistryFixtureEntry => {
   const taint = optEnum(raw, "taint", TAINT_VALUES);
   const ts = optNum(raw, "ts");
   const payload = raw["payload"];
-  if (payload === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", "fixture payload is required");
+  if (payload === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "fixture payload is required" });
   const prefetched = decodeFixturePrefetch(raw["prefetched"]);
   return {
     name: reqStr(raw, "name"),
@@ -172,12 +178,12 @@ export const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
         ? []
         : reqObjArr(raw, "refs").map((r): RegistryRefEdge => ({ path: reqStr(r, "path"), target_cell: reqStr(r, "target_cell") })),
     outbound_edges: raw["outbound_edges"] === undefined ? [] : reqStrArr(raw, "outbound_edges"),
-    transitions: Object.fromEntries(
-      Object.entries(reqPlainObj(raw, "transitions")).map(([msg, pairs]) => [msg, decodeTransitions(pairs, `transitions.${msg}`)]),
+    transitions: fromEntries(
+      objectEntries(reqPlainObj(raw, "transitions")).map(([msg, pairs]) => [msg, decodeTransitions(pairs, `transitions.${msg}`)]),
     ),
     state_schema: optSchema(raw, "state_schema"),
-    messages: Object.fromEntries(reqRecordOf(raw, "messages").map(([msg, spec]) => [msg, decodeMessage(spec)])),
-    subscribes: Object.fromEntries(reqRecordOf(raw, "subscribes").map(([sub, spec]) => [sub, decodeSubscribe(spec)])),
+    messages: fromEntries(reqRecordOf(raw, "messages").map(([msg, spec]) => [msg, decodeMessage(spec)])),
+    subscribes: fromEntries(reqRecordOf(raw, "subscribes").map(([sub, spec]) => [sub, decodeSubscribe(spec)])),
     fixtures: raw["fixtures"] === undefined ? [] : reqObjArr(raw, "fixtures").map(decodeFixture),
   };
 };
@@ -186,7 +192,7 @@ export const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
   const keyCell = optStr(raw, "key_cell");
   const priorityCol = optStr(raw, "priority_col");
   if (raw["root_only"] !== undefined && typeof raw["root_only"] !== "boolean")
-    throw createCapcliError("E_CONTRACT_VIOLATION", "view root_only must be boolean");
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "view root_only must be boolean" });
   return {
     key_col: reqStr(raw, "key_col"),
     ...(keyCell !== undefined ? { key_cell: keyCell } : {}),

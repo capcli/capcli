@@ -1,9 +1,9 @@
 import type { CellStatus } from "./cell.types.js";
 import type { IoOutboxStatus } from "./engine-lifecycle.types.js";
-import type { PendingApplyStatus } from "./protocol.types.js";
+import type { QueuedApplyStatus } from "./protocol.types.js";
 import type { HttpAuthType, HttpMethod, IoDeliveryMode, WebhookScheme } from "./resource.types.js";
 import type { ChangeClass, JournalArchiveMode, OutputFormat, RuntimeEnv, SimMode, TopologyMode } from "./system.types.js";
-import type { Effect, JournalOutcome, Principal, SignalStatus, Taint } from "./wire.types.js";
+import type { Effect, JournalOutcome, Principal, SignalPriority, SignalStatus, Taint } from "./wire.types.js";
 
 export const TRANSPORT_HEADERS: Readonly<{
   readonly TTY: "x-capcli-tty";
@@ -54,7 +54,7 @@ export const CHANGE_CLASSES: readonly ChangeClass[] = Object.freeze([
   "retire",
 ]);
 
-export const PENDING_APPLY_STATUSES: readonly PendingApplyStatus[] = Object.freeze(["pending", "approved", "rejected", "expired"]);
+export const PENDING_APPLY_STATUSES: readonly QueuedApplyStatus[] = Object.freeze(["pending", "approved", "rejected", "expired"]);
 
 export const TAINT_VALUES: readonly Taint[] = Object.freeze(["clean", "untrusted"]);
 
@@ -69,6 +69,8 @@ export const AUTH_TYPES: readonly HttpAuthType[] = Object.freeze(["bearer", "bas
 export const DELIVERY_MODES: readonly IoDeliveryMode[] = Object.freeze(["idempotent", "at_most_once"]);
 
 export const WEBHOOK_SCHEMES: readonly WebhookScheme[] = Object.freeze(["hmac_sha256", "stripe_v1", "rfc_standard", "ed25519"]);
+
+export const SIGNAL_PRIORITIES: readonly SignalPriority[] = Object.freeze(["CONTROL", "OPS", "WORK"]);
 
 export const SIGNAL_STATUSES: readonly SignalStatus[] = Object.freeze([
   "queued",

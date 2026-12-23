@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { createConnection } from "node:net";
-import { sha256HexAdapter } from "../src/crypto.adapter.js";
+import { DiagCode } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
 import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core.js";
 import { assertPreTurnPermitCore } from "../src/dispatch-turn.core.js";
@@ -61,14 +62,32 @@ describe("webhook ingress law", () => {
     for (const offset of [-300, 300]) {
       const headers = stripeHeaders(1_700_000_300 + offset, body, "whsec_x");
       const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
-      await expect(assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, nowMs, cryptoDeps)).resolves.toBeUndefined();
+      await expect(
+        assertWebhookSignatureCore({
+          scheme: "stripe_v1",
+          headers,
+          signedPayload: signed,
+          secrets: ["whsec_x"],
+          toleranceSeconds: 300,
+          nowMs,
+          deps: cryptoDeps,
+        }),
+      ).resolves.toBeUndefined();
     }
     for (const offset of [-301, 301]) {
       const headers = stripeHeaders(1_700_000_300 + offset, body, "whsec_x");
       const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
-      await expect(assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, nowMs, cryptoDeps)).rejects.toThrow(
-        "webhook timestamp outside tolerance",
-      );
+      await expect(
+        assertWebhookSignatureCore({
+          scheme: "stripe_v1",
+          headers,
+          signedPayload: signed,
+          secrets: ["whsec_x"],
+          toleranceSeconds: 300,
+          nowMs,
+          deps: cryptoDeps,
+        }),
+      ).rejects.toThrow("webhook timestamp outside tolerance");
     }
   });
 
@@ -81,14 +100,30 @@ describe("webhook ingress law", () => {
           const headers = stripeHeaders(Math.floor(clientMs / 1_000) + offset, body, "whsec_x");
           const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
           await expect(
-            assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, clientMs + delayMs, cryptoDeps),
+            assertWebhookSignatureCore({
+              scheme: "stripe_v1",
+              headers,
+              signedPayload: signed,
+              secrets: ["whsec_x"],
+              toleranceSeconds: 300,
+              nowMs: clientMs + delayMs,
+              deps: cryptoDeps,
+            }),
           ).resolves.toBeUndefined();
         }
         for (const offset of [-301, 302]) {
           const headers = stripeHeaders(Math.floor(clientMs / 1_000) + offset, body, "whsec_x");
           const signed = buildWebhookSignaturePayloadCore("stripe_v1", headers, body);
           await expect(
-            assertWebhookSignatureCore("stripe_v1", headers, signed, ["whsec_x"], 300, clientMs + delayMs, cryptoDeps),
+            assertWebhookSignatureCore({
+              scheme: "stripe_v1",
+              headers,
+              signedPayload: signed,
+              secrets: ["whsec_x"],
+              toleranceSeconds: 300,
+              nowMs: clientMs + delayMs,
+              deps: cryptoDeps,
+            }),
           ).rejects.toThrow("webhook timestamp outside tolerance");
         }
       }
@@ -97,16 +132,18 @@ describe("webhook ingress law", () => {
 
   test("dedup key is stable per event id and per signed delivery", () => {
     const body = '{"id":"evt_42","data":{}}';
-    const first = deriveWebhookDedupKeyCore("stripe", {}, body, "100.body", sha256HexAdapter);
-    const retry = deriveWebhookDedupKeyCore("stripe", {}, body, "200.body", sha256HexAdapter);
+    const first = deriveWebhookDedupKeyCore("stripe", {}, body, "100.body", sha256Hex);
+    const retry = deriveWebhookDedupKeyCore("stripe", {}, body, "200.body", sha256Hex);
     expect(first).toBe("wh:stripe:evt:evt_42");
     expect(retry).toBe(first);
-    const noEvent = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "100.body", sha256HexAdapter);
-    const noEventRetry = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "100.body", sha256HexAdapter);
-    const noEventLater = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "101.body", sha256HexAdapter);
+    const noEvent = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "100.body", sha256Hex);
+    const noEventRetry = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "100.body", sha256Hex);
+    const noEventLater = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{}}', "101.body", sha256Hex);
     expect(noEventRetry).toBe(noEvent);
-    expect(noEventLater).not.toBe(noEvent);
-    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_1" }, body, "100.body", sha256HexAdapter)).toBe("wh:stripe:evt:msg_1");
+    expect(noEventLater).toBe(noEvent);
+    const differentBody = deriveWebhookDedupKeyCore("stripe", {}, '{"data":{"x":1}}', "100.body", sha256Hex);
+    expect(differentBody).not.toBe(noEvent);
+    expect(deriveWebhookDedupKeyCore("stripe", { "webhook-id": "msg_1" }, body, "100.body", sha256Hex)).toBe("wh:stripe:evt:msg_1");
   });
 
   test("content type must be JSON", () => {
@@ -149,19 +186,29 @@ describe("budget continuation law", () => {
   });
 
   test("engine fault refund returns continuation debit to root only", () => {
-    const plan = planTurnFaultCore(
-      signalRow({ causation_id: "sig_parent" }),
-      "E_WORKER_CRASH",
-      "engine",
-      "boom",
-      1_000,
-      1,
-      3,
-      true,
-      sha256HexAdapter,
-    );
+    const plan = planTurnFaultCore({
+      signal: signalRow({ causation_id: "sig_parent" }),
+      errorCode: DiagCode.E_WORKER_CRASH,
+      culprit: "engine",
+      reason: "boom",
+      nowMs: 1_000,
+      durationMs: 1,
+      maxAttempts: 3,
+      budgetDebited: true,
+      sha256: sha256Hex,
+    });
     expect(plan.refundBudgetPermitIds).toEqual(["perm_root"]);
-    const externalPlan = planTurnFaultCore(signalRow({}), "E_WORKER_CRASH", "engine", "boom", 1_000, 1, 3, true, sha256HexAdapter);
+    const externalPlan = planTurnFaultCore({
+      signal: signalRow({}),
+      errorCode: DiagCode.E_WORKER_CRASH,
+      culprit: "engine",
+      reason: "boom",
+      nowMs: 1_000,
+      durationMs: 1,
+      maxAttempts: 3,
+      budgetDebited: true,
+      sha256: sha256Hex,
+    });
     expect(externalPlan.refundBudgetPermitIds).toEqual(["perm_leaf", "perm_root"]);
   });
 });
@@ -173,17 +220,17 @@ describe("webhook server metrics and bind policy", () => {
   };
   const onWebhook = () => Promise.resolve({ httpStatus: 202 as const });
   test("non-loopback metrics require bearer; loopback metrics are open", async () => {
-    const server = await startBunWebhookServerAdapter(
-      "0.0.0.0:0",
+    const server = await startBunWebhookServerAdapter({
+      addr: "0.0.0.0:0",
       onWebhook,
-      () => "metric 1\n",
-      () => 1024,
+      onMetrics: () => "metric 1\n",
+      getMaxWebhookBytes: () => 1024,
       deps,
-      {
+      opts: {
         allowPlaintextNonLoopback: true,
         metricsBearerToken: "metrics-secret",
       },
-    );
+    });
     try {
       const port = server.addr.split(":").pop();
       expect((await fetch(`http://127.0.0.1:${port}/metrics`)).status).toBe(401);
@@ -193,13 +240,13 @@ describe("webhook server metrics and bind policy", () => {
     } finally {
       await server.stop();
     }
-    const loopback = await startBunWebhookServerAdapter(
-      "127.0.0.1:0",
+    const loopback = await startBunWebhookServerAdapter({
+      addr: "127.0.0.1:0",
       onWebhook,
-      () => "metric 2\n",
-      () => 1024,
+      onMetrics: () => "metric 2\n",
+      getMaxWebhookBytes: () => 1024,
       deps,
-    );
+    });
     try {
       expect((await fetch(`http://${loopback.addr}/metrics`)).status).toBe(200);
     } finally {
@@ -208,22 +255,10 @@ describe("webhook server metrics and bind policy", () => {
   });
   test("plaintext non-loopback and https without TLS are refused", async () => {
     await expect(
-      startBunWebhookServerAdapter(
-        "0.0.0.0:0",
-        onWebhook,
-        () => "",
-        () => 1024,
-        deps,
-      ),
+      startBunWebhookServerAdapter({ addr: "0.0.0.0:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024, deps }),
     ).rejects.toThrow("refusing plaintext non-loopback webhook bind");
     await expect(
-      startBunWebhookServerAdapter(
-        "https://127.0.0.1:0",
-        onWebhook,
-        () => "",
-        () => 1024,
-        deps,
-      ),
+      startBunWebhookServerAdapter({ addr: "https://127.0.0.1:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024, deps }),
     ).rejects.toThrow("requires TLS");
   });
 });
@@ -261,17 +296,17 @@ describe("webhook and metrics host, origin, and bearer grammar", () => {
     });
   test("evil Host and Origin are 403, legit webhook sender passes, metrics token is strict", async () => {
     const seen: string[] = [];
-    const server = await startBunWebhookServerAdapter(
-      "127.0.0.1:0",
-      async (resourceId) => {
+    const server = await startBunWebhookServerAdapter({
+      addr: "127.0.0.1:0",
+      onWebhook: async (resourceId) => {
         seen.push(resourceId);
         return { httpStatus: 202 as const };
       },
-      () => "metric 1\n",
-      () => 1024,
+      onMetrics: () => "metric 1\n",
+      getMaxWebhookBytes: () => 1024,
       deps,
-      { metricsBearerToken: "metrics-secret" },
-    );
+      opts: { metricsBearerToken: "metrics-secret" },
+    });
     try {
       const port = Number(server.addr.split(":").pop());
       const legit = await fetch(`http://127.0.0.1:${port}/webhooks/res1`, {

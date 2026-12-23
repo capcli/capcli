@@ -1,11 +1,11 @@
 import type {
   DiagnosticCode,
-  HttpMethod,
   HttpTransportSpec,
-  IoDeliveryMode,
   JcsValue,
   OpenApiLockSpec,
+  ResourceOpSpec,
   ResourceSpec,
+  ScenarioHarness,
   ScenarioIoFault,
   ScenarioIoSequenceStep,
   ScenarioQueryResult,
@@ -19,15 +19,11 @@ export type InferOpReq<TOp> = TOp extends { readonly req: SchemaDef<infer TReq> 
 
 export type InferOpRes<TOp> = TOp extends { readonly res: SchemaDef<infer TRes> } ? TRes : JcsValue;
 
-export interface ResourceOpInput<TReq = JcsValue, TRes = JcsValue> {
-  readonly method: HttpMethod;
-  readonly path: string;
-  readonly delivery: IoDeliveryMode;
-  readonly idempotencyHeader?: string | undefined;
+export type ResourceOpInput<TReq = JcsValue, TRes = JcsValue> = Omit<ResourceOpSpec, "req" | "res" | "simMock"> & {
   readonly req: SchemaDef<TReq>;
   readonly res: SchemaDef<TRes>;
   readonly simMock?: NoInfer<TRes> | undefined;
-}
+};
 
 export interface ResourceBuildPhase {
   readonly hasHttp: boolean;
@@ -97,7 +93,24 @@ export interface TypedScenarioScopeView {
   ) => ScenarioQueryResult<ContractViewsMap[V]["row"]>;
 }
 
-export interface TypedScenarioHarness {
+export type TypedScenarioHarness = Omit<
+  ScenarioHarness,
+  | "nowMs"
+  | "emit"
+  | "emitUntrusted"
+  | "drain"
+  | "advanceClockMs"
+  | "mockIo"
+  | "mockIoSequence"
+  | "mockIoFault"
+  | "reconcileIo"
+  | "injectWebhook"
+  | "assertCell"
+  | "assertDenied"
+  | "assert"
+  | "query"
+  | "asScope"
+> & {
   readonly nowMs: () => number;
   readonly emit: <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => void;
   readonly emitUntrusted: <const TTarget extends ScenarioEmitTarget>(target: TTarget, payload: ScenarioEmitPayload<TTarget>) => void;
@@ -142,7 +155,7 @@ export interface TypedScenarioHarness {
   readonly assert: (cond: boolean, message: string) => void;
   readonly query: TypedScenarioScopeView["query"];
   readonly asScope: (scopeKey: string, fn: (scope: TypedScenarioScopeView) => void) => void;
-}
+};
 
 export interface ScenarioScopedBuilder {
   readonly run: (fn: (t: TypedScenarioHarness) => Promise<void> | void) => ScenarioSpec<TypedScenarioHarness>;

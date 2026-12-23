@@ -1,25 +1,23 @@
-import { readFileSync } from "node:fs";
-import {
-  type RawHttpRequest,
-  type RawHttpResponse,
-  hostHeaderOk,
-  startRawHttpServer,
-  strictBearerToken,
-  timingSafeTokenEq,
-} from "@capcli/client";
 import {
   CapcliDomainError,
+  DiagCode,
   FROZEN_LIMITS,
+  type RawHttpRequest,
+  type RawHttpResponse,
   type WebhookIngressInput,
   type WebhookIngressResult,
   type WebhookServerHandle,
-  createCapcliError,
+  assertHttpBindPolicy,
+  decodeUtf8,
+  formatRawHttpResponse,
+  hostHeaderOk,
   isLoopbackHost,
-  parseBindAddrCore,
+  parseBindAddr,
+  parseRawHttpRequest,
+  strictBearerToken,
 } from "@capcli/protocol";
-import type { WebhookServerDeps } from "./engine-registry.types.js";
-
-const decodeUtf8 = (bytes: Uint8Array): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+import { materializeTlsOptions, startRawHttpServer, timingSafeTokenEq } from "@capcli/runtime";
+import type { WebhookServerDeps } from "./driver.types.js";
 
 export interface WebhookTlsOptions {
   readonly cert: string;
@@ -31,7 +29,6 @@ export interface WebhookServerOptions {
   readonly metricsBearerToken?: string | undefined;
   readonly allowPlaintextNonLoopback?: boolean | undefined;
 }
-const tlsMaterial = (value: string): string => (value.includes("-----BEGIN") ? value : readFileSync(value, "utf8"));
 const metricsAuthorized = (req: RawHttpRequest, loopbackBind: boolean, opts: WebhookServerOptions): boolean => {
   const expected = opts.metricsBearerToken ?? process.env["CAPCLI_METRICS_TOKEN"];
   if (expected === undefined || expected.length === 0) return loopbackBind;
@@ -44,16 +41,15 @@ const typedHttpError = (status: number, message: string): RawHttpResponse => ({
   headers: { "content-type": "application/json", ...(status === 401 ? { "www-authenticate": "Bearer" } : {}) },
   body: JSON.stringify({ error: message }),
 });
-const assertWebhookBindPolicy = (hostname: string, protocol: "http" | "https", opts: WebhookServerOptions): void => {
-  if (protocol === "https" && opts.tls === undefined)
-    throw createCapcliError("E_CONTRACT_VIOLATION", "https webhook bind requires TLS cert/key options", "caller");
-  if (!isLoopbackHost(hostname) && opts.tls === undefined && opts.allowPlaintextNonLoopback !== true)
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `refusing plaintext non-loopback webhook bind ${hostname}; configure TLS or explicit allow-plaintext; CAPCLI_METRICS_TOKEN authenticates /metrics only and does not authorize a non-loopback webhook bind`,
-      "caller",
-    );
-};
+const assertWebhookBindPolicy = (hostname: string, protocol: "http" | "https", opts: WebhookServerOptions): void =>
+  assertHttpBindPolicy({
+    hostname,
+    https: protocol === "https",
+    tlsPresent: opts.tls !== undefined,
+    allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+    httpsMessage: "https webhook bind requires TLS cert/key options",
+    plaintextMessage: `refusing plaintext non-loopback webhook bind ${hostname}; configure TLS or explicit allow-plaintext; CAPCLI_METRICS_TOKEN authenticates /metrics only and does not authorize a non-loopback webhook bind`,
+  });
 
 type OnWebhook = (resourceId: string, input: WebhookIngressInput) => Promise<WebhookIngressResult>;
 async function handleWebhookPost(
@@ -81,15 +77,16 @@ async function handleWebhookPost(
   };
 }
 
-export async function startBunWebhookServerAdapter(
-  addr: string,
-  onWebhook: OnWebhook,
-  onMetrics: () => string,
-  getMaxWebhookBytes: () => number,
-  deps: WebhookServerDeps,
-  opts: WebhookServerOptions = {},
-): Promise<WebhookServerHandle> {
-  const { hostname, port, protocol } = parseBindAddrCore(addr, { allowZeroPort: true, allowHttps: true });
+export async function startBunWebhookServerAdapter(input: {
+  readonly addr: string;
+  readonly onWebhook: OnWebhook;
+  readonly onMetrics: () => string;
+  readonly getMaxWebhookBytes: () => number;
+  readonly deps: WebhookServerDeps;
+  readonly opts?: WebhookServerOptions | undefined;
+}): Promise<WebhookServerHandle> {
+  const { addr, onWebhook, onMetrics, getMaxWebhookBytes, deps, opts = {} } = input;
+  const { hostname, port, protocol } = parseBindAddr(addr, { allowZeroPort: true, allowHttps: true });
   assertWebhookBindPolicy(hostname, protocol, opts);
   const loopbackBind = isLoopbackHost(hostname);
   const server = startRawHttpServer(
@@ -100,11 +97,7 @@ export async function startBunWebhookServerAdapter(
       maxConnections: 32,
       ...(opts.tls !== undefined
         ? {
-            tls: {
-              cert: tlsMaterial(opts.tls.cert),
-              key: tlsMaterial(opts.tls.key),
-              ...(opts.tls.ca !== undefined ? { ca: tlsMaterial(opts.tls.ca) } : {}),
-            },
+            tls: materializeTlsOptions(opts.tls),
           }
         : {}),
     },
@@ -119,7 +112,7 @@ export async function startBunWebhookServerAdapter(
         try {
           return await handleWebhookPost(req, onWebhook, getMaxWebhookBytes, deps);
         } catch (err) {
-          if (err instanceof CapcliDomainError && err.diagnostic.code === "E_EGRESS_OVERFLOW") {
+          if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_EGRESS_OVERFLOW) {
             return typedHttpError(413, "payload too large");
           }
           throw err;
@@ -128,6 +121,7 @@ export async function startBunWebhookServerAdapter(
       return typedHttpError(404, "not found");
     },
     (status, message) => typedHttpError(status, message),
+    { parse: parseRawHttpRequest, format: formatRawHttpResponse },
   );
   return { addr: `${server.hostname}:${server.port}`, stop: () => server.stop() };
 }

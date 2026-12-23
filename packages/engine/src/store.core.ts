@@ -1,4 +1,13 @@
-import { DEFAULT_SYSTEM_LIMITS, ENTITY_ID_RE, FIELD_PATH_RE, type HashFn, type RuntimeEnv, createCapcliError } from "@capcli/protocol";
+import {
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  ENTITY_ID_RE,
+  FIELD_PATH_RE,
+  type HashFn,
+  type RuntimeEnv,
+  createCapcliError,
+  isArrayOf,
+} from "@capcli/protocol";
 import type { MigrationPlanCore, MigrationStepCore, SchemaStateCore } from "./store.types.js";
 const SIGNALS_PARTITION_INDEX_SQL =
   "CREATE INDEX IF NOT EXISTS idx_signals_partition ON signals(status, target_cell, partition_key) WHERE partition_key IS NOT NULL";
@@ -45,42 +54,49 @@ export function buildJournalIndexDdlCore(): readonly string[] {
 
 export function assertSafeDbPathCore(dbPath: string): string {
   if (dbPath.length === 0 || dbPath.trim() !== dbPath || dbPath.includes("\0") || dbPath === ":memory:" || dbPath.startsWith("file:")) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `unsafe db path ${dbPath}`, "caller");
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unsafe db path ${dbPath}`, culprit: "caller" });
   }
-  if (dbPath.split(/[\\/]/).includes("..")) throw createCapcliError("E_CONTRACT_VIOLATION", `db path traversal ${dbPath}`, "caller");
+  if (dbPath.split(/[\\/]/).includes(".."))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `db path traversal ${dbPath}`, culprit: "caller" });
   return dbPath;
 }
 
 export function assertBootPragmaCore(journalMode: string, synchronous: number, userVersion: number, expectedVersion: number): void {
-  if (journalMode.toLowerCase() !== "wal") throw createCapcliError("E_SCHEMA_DRIFT", `expected WAL, got ${journalMode}`, "engine");
-  if (synchronous < 2) throw createCapcliError("E_SCHEMA_DRIFT", `expected synchronous>=FULL, got ${synchronous}`, "engine");
+  if (journalMode.toLowerCase() !== "wal")
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `expected WAL, got ${journalMode}`, culprit: "engine" });
+  if (synchronous < 2)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `expected synchronous>=FULL, got ${synchronous}`, culprit: "engine" });
   if (userVersion !== expectedVersion) {
-    throw createCapcliError(
-      "E_SCHEMA_DRIFT",
-      `schema user_version ${userVersion} != ${expectedVersion}`,
-      "engine",
-      userVersion,
-      expectedVersion,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `schema user_version ${userVersion} != ${expectedVersion}`,
+      culprit: "engine",
+      measured: userVersion,
+      ceiling: expectedVersion,
+    });
   }
 }
 
 export function assertEnvMatchCore(actualEnv: RuntimeEnv, requestedEnv?: RuntimeEnv): RuntimeEnv {
   if (requestedEnv !== undefined && requestedEnv !== actualEnv) {
-    throw createCapcliError("E_ENV_MISMATCH", `requested env ${requestedEnv} mismatches pinned instance env ${actualEnv}`, "caller");
+    throw createCapcliError({
+      code: DiagCode.E_ENV_MISMATCH,
+      remedy: `requested env ${requestedEnv} mismatches pinned instance env ${actualEnv}`,
+      culprit: "caller",
+    });
   }
   return actualEnv;
 }
 
-export function assertTxnBudgetCore(elapsedMs: number, ceilingMs: number): void {
-  if (!Number.isFinite(elapsedMs) || elapsedMs > ceilingMs) {
-    throw createCapcliError("E_TXN_TIMEOUT", `txn ${elapsedMs}ms exceeded ${ceilingMs}ms`, "engine", elapsedMs, ceilingMs);
-  }
-}
-
 export function assertDiskMarginCore(freePct: number, minFreePct: number): void {
   if (!Number.isFinite(freePct) || freePct < minFreePct) {
-    throw createCapcliError("E_DISK_MARGIN", `free disk ${freePct}% below ${minFreePct}%`, "engine", freePct, minFreePct);
+    throw createCapcliError({
+      code: DiagCode.E_DISK_MARGIN,
+      remedy: `free disk ${freePct}% below ${minFreePct}%`,
+      culprit: "engine",
+      measured: freePct,
+      ceiling: minFreePct,
+    });
   }
 }
 
@@ -90,15 +106,21 @@ export function buildCellIndexDdlCore(
   sha256: HashFn,
   maxIndexes: number = DEFAULT_SYSTEM_LIMITS.max_indexes,
 ): readonly string[] {
-  if (!ENTITY_ID_RE.test(cellId)) throw createCapcliError("E_CONTRACT_VIOLATION", `invalid cell id ${cellId}`);
+  if (!ENTITY_ID_RE.test(cellId)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid cell id ${cellId}` });
   if (indexes.length > maxIndexes) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `cell ${cellId} exceeds ${maxIndexes} indexes`, "cell", indexes.length, maxIndexes);
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `cell ${cellId} exceeds ${maxIndexes} indexes`,
+      culprit: "cell",
+      measured: indexes.length,
+      ceiling: maxIndexes,
+    });
   }
   const prefix = `${cellId.replace(/[^a-zA-Z0-9_]/g, "_")}_${sha256(cellId).slice(0, 6)}`;
   return indexes.map((spec, idx) => {
-    const fields = Array.isArray(spec) ? spec : [spec];
+    const fields = isArrayOf(spec) ? spec : [spec];
     if (fields.length === 0 || !fields.every((f) => typeof f === "string" && FIELD_PATH_RE.test(f))) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", `invalid index field on ${cellId}`);
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid index field on ${cellId}` });
     }
     const cols = fields.map((f) => `json_extract(json_state, '$.${f}')`).join(", ");
     return `CREATE INDEX IF NOT EXISTS idx_cell_${prefix}_${idx} ON cells(scope_key, ${cols}) WHERE cell_type = '${cellId}' AND deleted_at IS NULL`;
@@ -115,7 +137,11 @@ export function deriveStateDirFromDbPathCore(dbPath: string): string {
 
 export function buildJournalArchiveFilenameCore(fromSeq: number, toSeq: number): string {
   if (!Number.isSafeInteger(fromSeq) || !Number.isSafeInteger(toSeq) || fromSeq < 0 || toSeq < fromSeq) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid archive seq range ${fromSeq}..${toSeq}`, "engine");
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid archive seq range ${fromSeq}..${toSeq}`,
+      culprit: "engine",
+    });
   }
   return `journal-${String(fromSeq).padStart(16, "0")}-${String(toSeq).padStart(16, "0")}.json.zst`;
 }
@@ -125,7 +151,7 @@ const MIGRATION_STEPS_CORE: readonly MigrationStepCore[] = [
 ];
 
 const schemaDrift = (msg: string): never => {
-  throw createCapcliError("E_SCHEMA_DRIFT", msg, "engine");
+  throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: msg, culprit: "engine" });
 };
 
 export function planMigrationCore(state: SchemaStateCore, targetVersion: number): MigrationPlanCore {
@@ -164,5 +190,10 @@ const expectedSchemaFingerprintCore = (sha256: HashFn): string =>
 export function assertSchemaFingerprintCore(schemaSql: readonly string[], sha256: HashFn): void {
   const actual = schemaFingerprintCore(schemaSql, sha256);
   const expected = expectedSchemaFingerprintCore(sha256);
-  if (actual !== expected) throw createCapcliError("E_SCHEMA_DRIFT", `schema fingerprint ${actual} != expected ${expected}`, "engine");
+  if (actual !== expected)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `schema fingerprint ${actual} != expected ${expected}`,
+      culprit: "engine",
+    });
 }

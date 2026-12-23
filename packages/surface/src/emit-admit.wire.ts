@@ -1,5 +1,9 @@
+import { mapWaitFailure } from "@capcli/client";
+import type { VerbResult } from "@capcli/client";
 import { admitSignal, readActiveRegistryJson, waitCorrSettled } from "@capcli/engine";
+import { DiagCode } from "@capcli/protocol";
 import {
+  type AdmissionEmitResult,
   type AuthenticatedPermit,
   DEFAULT_SYSTEM_LIMITS,
   type EngineStoreHandle,
@@ -10,11 +14,10 @@ import {
   canonicalizeJcs,
   createCapcliError,
 } from "@capcli/protocol";
-import { mapWaitFailureCore } from "./error-map.core.js";
-import { newTraceIdAdapter } from "./runtime.adapter.js";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
+import { newTraceId } from "@capcli/runtime";
+import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
-export interface EmitAdmitInput {
+interface EmitAdmitInput {
   readonly target: string;
   readonly payload: JcsValue;
   readonly schema: SchemaNode;
@@ -30,11 +33,7 @@ export interface EmitAdmitInput {
   readonly offlineMsg: string;
 }
 
-export interface EmitAdmitResult {
-  readonly signal_id: string;
-  readonly corr_id: string;
-  readonly state_modified: boolean;
-  readonly deduplicated: boolean;
+type EmitAdmitResult = AdmissionEmitResult & {
   readonly wait_status?: WaitStatus | undefined;
   readonly error_code?: string | undefined;
   readonly reason?: string | undefined;
@@ -43,7 +42,7 @@ export interface EmitAdmitResult {
   readonly lease_expires_at?: number | undefined;
   readonly next_deliver_at?: number | undefined;
   readonly failure?: VerbResult["failure"];
-}
+};
 
 const buildAuditMetaJson = (opts: VerbCommandOptions, ctx: SurfaceContext, note?: string): string | undefined => {
   const auditObj = {
@@ -78,14 +77,14 @@ export async function admitAndMaybeWait(
   input: EmitAdmitInput,
 ): Promise<EmitAdmitResult> {
   if (opts.wait && ctx.endpoint === undefined) {
-    throw createCapcliError("E_NEEDS_INPUT", input.offlineMsg, "caller", undefined, undefined, "capcli up");
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: input.offlineMsg, culprit: "caller", nextCommand: "capcli up" });
   }
   const emitted = admitSignal(store, {
     target: input.target,
     payload: input.payload,
     schema: input.schema,
     permitId: input.permitId,
-    signalId: newTraceIdAdapter(),
+    signalId: newTraceId(),
     corrId: input.corrId,
     taint: input.taint,
     requireClean: input.requireClean,
@@ -96,7 +95,7 @@ export async function admitAndMaybeWait(
   });
   const timeoutMs = readActiveRegistryJson(store)?.limits.timeout_ms ?? DEFAULT_SYSTEM_LIMITS.timeout_ms;
   const outcome = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;
-  const projection = outcome !== undefined ? mapWaitFailureCore(outcome, emitted.signal_id, emitted.corr_id) : {};
+  const projection = outcome !== undefined ? mapWaitFailure(outcome, emitted.signal_id, emitted.corr_id) : {};
   return {
     signal_id: emitted.signal_id,
     corr_id: emitted.corr_id,

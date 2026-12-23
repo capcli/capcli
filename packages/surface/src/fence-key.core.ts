@@ -2,10 +2,10 @@ import {
   type JcsObject,
   type RegistryJson,
   type RegistryViewEntry,
-  extractPartitionKeyFromPayload,
   getDotPath,
   parseSignalTarget,
   parseTargetPrefix,
+  resolveTargetPartition,
 } from "@capcli/protocol";
 import { normalizeDotPath } from "@dyffr/contracts";
 
@@ -59,7 +59,5 @@ export function extractFenceTargetKeyCore(
   const cell = registry?.cells[parsed.cellId];
   const refKey = resolveKeyCellRefKey(payload, parsed, viewEntry, cell);
   if (refKey !== undefined) return refKey;
-  if (parsed.partitionKey !== undefined) return parsed.partitionKey;
-  if (cell !== undefined) return extractPartitionKeyFromPayload(cell.concurrency, payload) ?? target;
-  return target;
+  return resolveTargetPartition({ policy: "fence", parsed, concurrency: cell?.concurrency, payload }).partitionKey ?? target;
 }

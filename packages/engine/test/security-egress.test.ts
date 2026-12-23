@@ -1,11 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { CapcliDomainError, isBlockedIpCore } from "@capcli/protocol";
-import { assertRedirectAllowedAdapter, fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
+import { CapcliDomainError, DiagCode, isBlockedIp } from "@capcli/protocol";
+import { readCappedStream } from "@capcli/runtime";
+import { assertRedirectAllowed, fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
 import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { s3GetObject, s3PutObject } from "../src/s3.wire.js";
-import { readCappedStreamAdapter } from "../src/stream.adapter.js";
 
-const DEPS = { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStreamAdapter };
+const DEPS = { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream };
 const servers: ReturnType<typeof Bun.serve>[] = [];
 
 const serve = (handler: (req: Request) => Response | Promise<Response>): string => {
@@ -69,8 +69,8 @@ describe("ssrf ip ranges", () => {
       "::ffff:169.254.169.254",
       "169.254.169.254",
     ];
-    expect(blocked.filter((ip) => !isBlockedIpCore(ip))).toEqual([]);
-    expect(["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"].filter((ip) => isBlockedIpCore(ip))).toEqual([]);
+    expect(blocked.filter((ip) => !isBlockedIp(ip))).toEqual([]);
+    expect(["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"].filter((ip) => isBlockedIp(ip))).toEqual([]);
   });
 });
 
@@ -120,7 +120,7 @@ describe("pinned egress transport", () => {
         },
       ),
     );
-    expect(code).toBe("E_IO_SSRF");
+    expect(code).toBe(DiagCode.E_IO_SSRF);
     expect(hits).toBe(0);
   });
 
@@ -171,7 +171,7 @@ describe("pinned egress transport", () => {
         { allowLoopback: true },
       ),
     );
-    expect(code).toBe("E_IO_SSRF");
+    expect(code).toBe(DiagCode.E_IO_SSRF);
   });
 });
 
@@ -185,7 +185,7 @@ describe("redirect hardening", () => {
         { allowLoopback: true },
       ),
     );
-    expect(code).toBe("E_IO_SSRF");
+    expect(code).toBe(DiagCode.E_IO_SSRF);
   });
 
   test("cross-origin redirect carrying auth headers is refused", async () => {
@@ -205,27 +205,21 @@ describe("redirect hardening", () => {
         { allowLoopback: true },
       ),
     );
-    expect(code).toBe("E_IO_SSRF");
+    expect(code).toBe(DiagCode.E_IO_SSRF);
   });
 
   test("cross-origin redirect carrying a body is refused and downgrade is refused", () => {
     expect(
-      syncErrorCode(() => assertRedirectAllowedAdapter(new URL("https://a.example/"), new URL("https://b.example/"), 307, {}, "payload")),
-    ).toBe("E_IO_SSRF");
+      syncErrorCode(() => assertRedirectAllowed(new URL("https://a.example/"), new URL("https://b.example/"), 307, {}, "payload")),
+    ).toBe(DiagCode.E_IO_SSRF);
     expect(
-      syncErrorCode(() => assertRedirectAllowedAdapter(new URL("https://a.example/"), new URL("http://a.example/"), 302, {}, undefined)),
-    ).toBe("E_IO_SSRF");
+      syncErrorCode(() => assertRedirectAllowed(new URL("https://a.example/"), new URL("http://a.example/"), 302, {}, undefined)),
+    ).toBe(DiagCode.E_IO_SSRF);
     expect(
       syncErrorCode(() =>
-        assertRedirectAllowedAdapter(
-          new URL("https://a.example/"),
-          new URL("https://b.example/"),
-          302,
-          { cookie: "session=abc" },
-          undefined,
-        ),
+        assertRedirectAllowed(new URL("https://a.example/"), new URL("https://b.example/"), 302, { cookie: "session=abc" }, undefined),
       ),
-    ).toBe("E_IO_SSRF");
+    ).toBe(DiagCode.E_IO_SSRF);
   });
 
   test("same-origin redirect preserves auth and cross-origin GET without auth proceeds stripped", async () => {
@@ -286,7 +280,7 @@ describe("s3 pinned transport", () => {
   test("s3 redirect responses and public http endpoints are refused", async () => {
     const base = serve(() => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } }));
     await withEnv({ AWS_ACCESS_KEY_ID: "test-access", AWS_SECRET_ACCESS_KEY: "test-secret" }, async () => {
-      expect(await errorCode(s3GetObject(`${base}/bucket/key.bin`))).toBe("E_IO_SSRF");
+      expect(await errorCode(s3GetObject(`${base}/bucket/key.bin`))).toBe(DiagCode.E_IO_SSRF);
     });
     await withEnv(
       {
@@ -296,8 +290,8 @@ describe("s3 pinned transport", () => {
         AWS_ENDPOINT_URL_S3: undefined,
       },
       async () => {
-        expect(await errorCode(s3GetObject("s3://bucket/key.bin"))).toBe("E_IO_SSRF");
-        expect(await errorCode(s3GetObject("http://storage.example.com/bucket/key.bin"))).toBe("E_IO_SSRF");
+        expect(await errorCode(s3GetObject("s3://bucket/key.bin"))).toBe(DiagCode.E_IO_SSRF);
+        expect(await errorCode(s3GetObject("http://storage.example.com/bucket/key.bin"))).toBe(DiagCode.E_IO_SSRF);
       },
     );
   });

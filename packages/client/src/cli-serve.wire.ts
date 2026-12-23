@@ -1,28 +1,18 @@
 import type { ExitCode } from "@capcli/protocol";
 import { TRANSPORT_HEADERS } from "@capcli/protocol";
+import { wantsJsonFormat } from "@capcli/protocol";
+import { newTraceId, readEnvVar } from "@capcli/runtime";
+import type { JsonObject, TransportApp, TransportInvocationResult } from "@dyffr/contracts";
+import { mapSurfaceFailure } from "./rpc-corr.wire.js";
 import {
-  type ServeCliOptions,
-  parseCliArgs,
-  renderHumanTable,
+  isStdoutTty,
   resolveProgressFd,
   writePrimaryFrame,
   writeProgressHeartbeat,
   writeStderrError,
-} from "@dyffr/cli";
-import type { JsonObject, TransportApp, TransportInvocationResult } from "@dyffr/contracts";
-import { mapSurfaceFailure } from "./failure.wire.js";
-import { createTraceId, readEnvValue } from "./runtime.adapter.js";
-import { isStdoutTty, readProcessArgv, writeStderrLine } from "./stdio.adapter.js";
-
-const wantsJsonFormat = (argv: readonly string[]): boolean => {
-  const end = argv.indexOf("--");
-  const scanned = end === -1 ? argv : argv.slice(0, end);
-  return scanned.reduce((json, token, idx) => {
-    if (token === "--format") return scanned[idx + 1] === "json";
-    if (token.startsWith("--format=")) return token === "--format=json";
-    return json;
-  }, false);
-};
+  writeStderrLine,
+} from "./stdio.adapter.js";
+import { type ServeCliOptions, parseCliArgs, renderHumanTable } from "./transport-cli.core.js";
 
 function selectPrimaryOutput(
   format: string | undefined,
@@ -71,13 +61,13 @@ function transportPrintOpts(opts: ServeCliOptions, args: JsonObject): { readonly
 }
 
 export async function serveDyffrCli(app: TransportApp, opts: ServeCliOptions): Promise<ExitCode> {
-  const argv = opts.argv ?? readProcessArgv();
+  const argv = opts.argv ?? [];
   const isTty = opts.isTty ?? isStdoutTty();
   try {
     const { command, args, sync } = parseCliArgs(app, argv, isTty);
     const progressFd = resolveProgressFd(sync.progressFd) ?? undefined;
-    const traceParent = opts.traceParent ?? readEnvValue("TRACEPARENT");
-    const traceId = createTraceId();
+    const traceParent = opts.traceParent ?? readEnvVar("TRACEPARENT");
+    const traceId = newTraceId();
     if (traceParent !== undefined && traceParent.length > 0 && sync.format !== "json")
       writeStderrLine(JSON.stringify({ traceparent: traceParent, trace_id: traceId, command: command.name }));
     const result = await app.invoke(
@@ -87,7 +77,7 @@ export async function serveDyffrCli(app: TransportApp, opts: ServeCliOptions): P
     printTransportResult(result, sync.format, sync.fields, transportPrintOpts(opts, args));
     return result.exitCode;
   } catch (error) {
-    const mapped = mapSurfaceFailure(error instanceof Error ? error : null, createTraceId());
+    const mapped = mapSurfaceFailure(error instanceof Error ? error : null, newTraceId());
     printTransportResult(mapped, wantsJsonFormat(argv) ? "json" : undefined);
     return mapped.exitCode;
   }

@@ -1,0 +1,128 @@
+export {
+  chmodPathSync,
+  closeFdSync,
+  copyFilePathSync,
+  copyTreeSync,
+  ensureDirSync,
+  fileExists,
+  fsConstants,
+  fsExists,
+  fstatFdSync,
+  fsyncFdSync,
+  isPathInsideDir,
+  lstatPathSync,
+  makeTempDirSync,
+  openFdSync,
+  pathExists,
+  pkgRootFromEntry,
+  privateAwareFileMode,
+  readBytesFileSync,
+  readConfinedBytes,
+  readDirEntriesSync,
+  readDirNamesSync,
+  readFdSync,
+  readFdTextSync,
+  readFileBytes,
+  readFileSize,
+  readFreeDiskPct,
+  readOptionalTextFile,
+  readPayloadFileSafe,
+  readTextFileSync,
+  readWorktreeBlobSafe,
+  realpathSyncPath,
+  relativizeWorkspacePath,
+  removeTreeSync,
+  renamePathSync,
+  resolveCanonicalPath,
+  skillMdPath,
+  statPathSync,
+  unlinkFile,
+  unlinkPathSync,
+  walkDirEntries,
+  wrapFsErr,
+  writeAtomicBytes,
+  writeBinaryFile,
+  writeBytesFileSync,
+  writeFdSync,
+  writeSecretFile,
+  writeSkillMdFile,
+  writeTextFile,
+} from "./fs-safe.adapter.js";
+export {
+  assertPrivateKeyFileMode,
+  listDir,
+  relativePath,
+  removePath,
+  renameFile,
+  resolvePath,
+  resolveWorkspaceDir,
+  writeConfinedClientFile,
+  writeConfinedFile,
+} from "./fs-confined.adapter.js";
+export type { AtomicWriteOptions, WrapFsErrOptions } from "./fs-safe.adapter.js";
+export {
+  classifyBearerAuth,
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  decodeBase64,
+  decodeBase64Text,
+  decodeHex,
+  deriveEd25519PublicKeySync,
+  encodeBase64,
+  generateEd25519KeyPairSync,
+  hmacSha256Bytes,
+  hmacSha256Hex,
+  normalizeEd25519PublicKeySync,
+  randomBytes,
+  sha256Bytes,
+  sha256Hex,
+  signEd25519Sync,
+  timingSafeEqBytes,
+  timingSafeTokenEq,
+  verifyEd25519Adapter,
+  verifyEd25519Sync,
+} from "./crypto.adapter.js";
+export { createSocketWriter, readCappedStream, startRawHttpServer } from "./http-server.adapter.js";
+export type { SocketWriter, SocketWriterOptions } from "./http-server.adapter.js";
+export { loadTlsMaterial, materializeTlsOptions, readTlsEnvValues } from "./tls.adapter.js";
+export type { MaterializeTlsOptions, TlsEnvValues, TlsMaterialOptions } from "./tls.adapter.js";
+export {
+  afterMs,
+  newTraceId,
+  nowMs,
+  readEnvMap,
+  readEnvVar,
+  readEnvVarStrict,
+  readHostUid,
+  registerShutdownHook,
+  sleepMs,
+  stderrLog,
+  writeStderrJsonLog,
+} from "./runtime.adapter.js";
+export type { TimerHandle } from "./runtime.adapter.js";
+export { connectSocket, ipAddressFamily, listenSocket, probeUnixSocket } from "./rpc-socket.adapter.js";
+export type { RuntimeConnectOptions, RuntimeListener, RuntimeSocket, RuntimeSocketHandlers } from "./rpc-socket.adapter.js";
+export { spawnProcess, spawnSyncProcess, stringWidth, whichExecutable, zstdCompressBytes } from "./process.adapter.js";
+export type { SpawnProcessOptions, SpawnSyncProcessOptions, SpawnSyncProcessResult, SpawnedProcess } from "./process.adapter.js";
+export { newTraceId as newUuid } from "./runtime.adapter.js";
+export { walkDirEntries as walkSafeDir, walkDirEntries as walkWorktreeEntries } from "./fs-safe.adapter.js";
+export type { Dirent, Stats } from "./fs-safe.adapter.js";
+export {
+  chmodSync,
+  closeSync,
+  constants,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "./fs-safe.adapter.js";
+export { fstatSync } from "./fs-safe.adapter.js";

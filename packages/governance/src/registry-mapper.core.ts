@@ -1,21 +1,11 @@
-import { type RegistryCellEntry, type RegistryRefEdge, type SchemaNode, hasOwn, isPlainObject } from "@capcli/protocol";
+import { fromEntries, objectEntries } from "@capcli/protocol";
+import type { RegistryCellEntry, RegistryRefEdge, SchemaNode } from "@capcli/protocol";
 import type { CellModuleDescriptor } from "./verify.types.js";
-
-const MANIFEST_KEYS: readonly string[] = ["id", "doc", "schema_ver", "concurrency", "messages", "subscribes"];
-
-export const isCellModuleDescriptor = (o: object): o is CellModuleDescriptor => {
-  if (!hasOwn(o, "manifest") || !hasOwn(o, "fixtures")) return false;
-  const manifest = Object.getOwnPropertyDescriptor(o, "manifest")?.value;
-  const fixtures = Object.getOwnPropertyDescriptor(o, "fixtures")?.value;
-  if (!isPlainObject(manifest) || !Array.isArray(fixtures)) return false;
-  return MANIFEST_KEYS.every((k) => hasOwn(manifest, k));
-};
 
 const collectSchemaRefs = (node: SchemaNode | null, path = "$"): readonly RegistryRefEdge[] => {
   if (node === null) return [];
   const self = node.meta.refCell !== undefined ? [{ path, target_cell: node.meta.refCell }] : [];
-  if (node.kind === "object")
-    return [...self, ...Object.entries(node.properties).flatMap(([k, v]) => collectSchemaRefs(v, `${path}.${k}`))];
+  if (node.kind === "object") return [...self, ...objectEntries(node.properties).flatMap(([k, v]) => collectSchemaRefs(v, `${path}.${k}`))];
   if (node.kind === "array") return [...self, ...collectSchemaRefs(node.items, `${path}[]`)];
   if (node.kind === "optional" || node.kind === "nullable") return [...self, ...collectSchemaRefs(node.inner, path)];
   return self;
@@ -25,10 +15,10 @@ export function toRegistryCell(mod: CellModuleDescriptor): RegistryCellEntry {
   const m = mod.manifest;
   const refs = [
     ...collectSchemaRefs(m.state_schema),
-    ...Object.entries(m.messages).flatMap(([msg, spec]) => collectSchemaRefs(spec.schema, `$.${msg}`)),
+    ...objectEntries(m.messages).flatMap(([msg, spec]) => collectSchemaRefs(spec.schema, `$.${msg}`)),
   ];
-  const transitions = Object.fromEntries(
-    Object.entries(m.messages).flatMap(([msg, spec]) => (spec.transitions !== undefined ? [[msg, spec.transitions]] : [])),
+  const transitions = fromEntries(
+    objectEntries(m.messages).flatMap(([msg, spec]) => (spec.transitions !== undefined ? [[msg, spec.transitions]] : [])),
   );
   return {
     doc: m.doc,

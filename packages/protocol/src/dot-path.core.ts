@@ -1,7 +1,9 @@
-import { isPlainObjectCore } from "./primitives.core.js";
+import { isPlainObject } from "./primitives.core.js";
 import type { JcsValue, LookupResult } from "./wire.types.js";
 
 const BLOCKED_SEGMENT_RE = /^(?:__proto__|constructor|prototype)$/;
+
+const ARRAY_INDEX_RE = /^(?:0|[1-9][0-9]*)$/;
 
 const stripJsonPathPrefix = (pathExpr: string): string => {
   if (pathExpr === "$") return "";
@@ -12,17 +14,28 @@ const stripJsonPathPrefix = (pathExpr: string): string => {
 const isValidDotPath = (path: string): boolean =>
   path.length > 0 && !path.startsWith(".") && !path.endsWith(".") && !path.includes("..") && path.length <= 256;
 
-export function getDotPathCore(root: JcsValue, pathExpr: string): LookupResult<JcsValue> {
+const stepDotPath = (current: JcsValue, segment: string): LookupResult<JcsValue> => {
+  if (BLOCKED_SEGMENT_RE.test(segment)) return { found: false };
+  if (Array.isArray(current)) {
+    const items: readonly JcsValue[] = current;
+    if (!ARRAY_INDEX_RE.test(segment)) return { found: false };
+    const index = Number(segment);
+    const item: JcsValue | undefined = index < items.length ? items[index] : undefined;
+    return item === undefined ? { found: false } : { found: true, value: item };
+  }
+  if (!isPlainObject(current) || !Object.hasOwn(current, segment)) return { found: false };
+  const next: JcsValue | undefined = current[segment];
+  return next === undefined ? { found: false } : { found: true, value: next };
+};
+
+export function getDotPath(root: JcsValue, pathExpr: string): LookupResult<JcsValue> {
   const path = stripJsonPathPrefix(pathExpr);
   if (pathExpr !== "$" && !isValidDotPath(path)) return { found: false };
   let current: JcsValue = root;
   for (const segment of path.length === 0 ? [] : path.split(".")) {
-    if (BLOCKED_SEGMENT_RE.test(segment)) return { found: false };
-    if (!isPlainObjectCore(current)) return { found: false };
-    if (!Object.hasOwn(current, segment)) return { found: false };
-    const next: JcsValue | undefined = current[segment];
-    if (next === undefined) return { found: false };
-    current = next;
+    const step = stepDotPath(current, segment);
+    if (!step.found) return { found: false };
+    current = step.value;
   }
   return { found: true, value: current };
 }

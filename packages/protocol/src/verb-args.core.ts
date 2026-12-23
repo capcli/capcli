@@ -6,11 +6,11 @@ import {
   hasWireKeyCore,
   rejectFlagsForContextCore,
   requireArgCore,
-  specAppliesToVerbCore,
-  validateUpTlsCore,
+  specAppliesToVerb,
+  validateUpTls,
 } from "./commands.core.js";
 import { CLI_FLAG_SPECS } from "./commands.types.js";
-import { createCapcliErrorCore } from "./errors.core.js";
+import { createCapcliError } from "./diagnostics.types.js";
 import { validateInitCore } from "./init-args.core.js";
 import type { CapcliVerb } from "./protocol.types.js";
 import { validateDataCore, validatePermitCore } from "./verb-subcommands.core.js";
@@ -125,7 +125,7 @@ function validateEmit(positional: readonly string[], wire: JcsObject, lenient: b
   const hasTarget =
     positional[0] !== undefined || wire["target"] !== undefined || wire["fixture"] !== undefined || wire["replay_dlq"] !== undefined;
   if (!hasTarget && !lenient)
-    throw createCapcliErrorCore("E_NEEDS_INPUT", `missing <target>; usage: ${usage}`, "caller", undefined, undefined, usage);
+    throw createCapcliError({ code: "E_NEEDS_INPUT", remedy: `missing <target>; usage: ${usage}`, culprit: "caller", nextCommand: usage });
 }
 
 function assertHelpOnlyCore(verb: CapcliVerb, positional: readonly string[], wire: JcsObject): void {
@@ -143,11 +143,11 @@ function assertHelpOnlyCore(verb: CapcliVerb, positional: readonly string[], wir
 function assertUniversalApplicability(verb: CapcliVerb, wire: JcsObject): void {
   for (const spec of CLI_FLAG_SPECS) {
     if (spec.verbs !== "universal" || !hasWireKeyCore(wire, spec.wireKey)) continue;
-    if (!specAppliesToVerbCore(spec, verb)) throw contractErrorCore(`flag ${spec.cliFlag} is invalid for ${verb}`, `capcli ${verb} --help`);
+    if (!specAppliesToVerb(spec, verb)) throw contractErrorCore(`flag ${spec.cliFlag} is invalid for ${verb}`, `capcli ${verb} --help`);
   }
 }
 
-export function validateVerbArgsCore(
+export function validateVerbArgs(
   verb: CapcliVerb,
   positional: readonly string[],
   wire: JcsObject,
@@ -177,7 +177,7 @@ export function validateVerbArgsCore(
     },
     up: () => {
       assertNoExtraPositionalCore("up", positional, 0, "capcli up");
-      validateUpTlsCore(wire);
+      validateUpTls(wire);
     },
   };
   const validate = validators[verb];

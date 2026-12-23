@@ -1,26 +1,26 @@
 import {
   DAY_MS,
+  DiagCode,
   type EngineStoreHandle,
   type IoExecutionResult,
   type IoReply,
   type ReconcileIoInput,
-  canonicalizeJcs,
   createCapcliError,
-  deriveTurnUuidCore,
-  parseJcs,
+  deriveTurnUuid,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter.js";
+import { sha256Hex } from "@capcli/runtime";
 import type { IoOutboxQuotaRecord } from "./driver.types.js";
-import type { IoSettleStatus } from "./engine-registry.types.js";
-import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import type { IoSettleStatus } from "./driver.types.js";
+import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeIoOutboxRow } from "./sqlite-row.core.js";
-import type { IoOutboxSqlRow } from "./sqlite-row.types.js";
 import { enqueueReplyInTxn, insertJournalInTxn } from "./sqlite-signals-write.wire.js";
+import type { IoOutboxSqlRow } from "./store.types.js";
 import type { IoOutboxRow, SignalRow } from "./store.types.js";
 
 const IO_LEASE_MS = 60_000;
-const createOutboxError = (msg: string): Error => createCapcliError("E_CONTRACT_VIOLATION", msg, "caller");
+const createOutboxError = (msg: string): Error =>
+  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: msg, culprit: "caller" });
 
 export function stageIoProbeOutbox(
   store: EngineStoreHandle,
@@ -48,7 +48,7 @@ export function stageIoProbeOutbox(
       ],
     );
     insertJournalInTxn(db, {
-      turn_id: deriveTurnUuidCore(signal.permit_id, signal.id, signal.attempts, sha256HexAdapter),
+      turn_id: deriveTurnUuid(signal.permit_id, signal.id, signal.attempts, sha256Hex),
       signal_id: signal.id,
       corr_id: signal.corr_id,
       target: signal.target,
@@ -99,7 +99,7 @@ export function claimPendingIoOutboxIds(store: EngineStoreHandle, nowMs: number,
 }
 
 export function readIoOutboxItem(store: EngineStoreHandle, outboxId: string, nowMs: number): IoOutboxQuotaRecord {
-  return withEngineDbAdapter(store, "ro", (db) => {
+  return withEngineDb(store, "ro", (db) => {
     const raw = db.get<IoOutboxSqlRow>("SELECT * FROM io_outbox WHERE id = ? LIMIT 1", [outboxId]);
     if (raw === null) throw createOutboxError(`io_outbox ${outboxId} not found`);
     const row = decodeIoOutboxRow(raw);
@@ -142,17 +142,18 @@ export function markIoOutboxResult(store: EngineStoreHandle, outboxId: string, r
       ],
     );
     if (result.status !== "retry" && result.status !== "ambiguous" && raw.reply_to.length > 0) {
-      enqueueReplyInTxn(
+      enqueueReplyInTxn({
         db,
         outboxId,
-        raw.scope_key,
-        raw.reply_to,
-        raw.signal_id,
-        result.reply_payload ??
-          (result.status === "done" ? { ok: true, data: null } : { ok: false, error_code: result.error_code ?? "E_IO_UPSTREAM" }),
-        "ioreply",
+        scopeKey: raw.scope_key,
+        replyTo: raw.reply_to,
+        signalId: raw.signal_id,
+        reply:
+          result.reply_payload ??
+          (result.status === "done" ? { ok: true, data: null } : { ok: false, error_code: result.error_code ?? DiagCode.E_IO_UPSTREAM }),
+        dedupPrefix: "ioreply",
         nowMs,
-      );
+      });
     }
     bumpWriteSeq(db);
   });
@@ -175,7 +176,17 @@ export function reconcileAmbiguousIoRow(
       input.ioId,
     ]);
     if (raw.reply_to.length > 0)
-      enqueueReplyInTxn(db, input.ioId, raw.scope_key, raw.reply_to, raw.signal_id, normalizedReply, "reconcile", nowMs, "OPS");
+      enqueueReplyInTxn({
+        db,
+        outboxId: input.ioId,
+        scopeKey: raw.scope_key,
+        replyTo: raw.reply_to,
+        signalId: raw.signal_id,
+        reply: normalizedReply,
+        dedupPrefix: "reconcile",
+        nowMs,
+        priorityOverride: "OPS",
+      });
     bumpWriteSeq(db);
     return true;
   });
@@ -218,12 +229,16 @@ export function settleScenarioOutboxItem(
     if (raw === null) throw createOutboxError(`io_outbox ${outboxId} not found`);
     db.run("UPDATE io_outbox SET status = ?, leased_until = NULL, http_status = NULL, error_code = NULL WHERE id = ?", [status, outboxId]);
     if (reply !== null && raw.reply_to.length > 0)
-      enqueueReplyInTxn(db, outboxId, raw.scope_key, raw.reply_to, raw.signal_id, reply, "settle", nowMs);
+      enqueueReplyInTxn({
+        db,
+        outboxId,
+        scopeKey: raw.scope_key,
+        replyTo: raw.reply_to,
+        signalId: raw.signal_id,
+        reply,
+        dedupPrefix: "settle",
+        nowMs,
+      });
     bumpWriteSeq(db);
   });
 }
-
-export const readOutboxSignalPayload = (payloadRef: string): string => {
-  const parsed = parseJcs(payloadRef);
-  return typeof parsed === "string" ? parsed : canonicalizeJcs(parsed);
-};

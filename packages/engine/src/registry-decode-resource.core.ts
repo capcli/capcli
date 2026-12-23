@@ -1,6 +1,7 @@
 import {
   AUTH_TYPES,
   DELIVERY_MODES,
+  DiagCode,
   HTTP_METHODS,
   type JcsObject,
   type JcsValue,
@@ -10,7 +11,10 @@ import {
   WEBHOOK_SCHEMES,
   type WebhookSpec,
   createCapcliError,
+  fromEntries,
+  isArrayOf,
   isPlainObject,
+  objectEntries,
   optStr,
   reqEnum,
   reqNonNegInt,
@@ -22,15 +26,15 @@ import { reqEndpointRef, reqRecordOf, reqSchema, toVaultRef } from "./registry-s
 
 const decodeWebhookVaultRef = (raw: JcsValue | undefined): VaultRef | readonly VaultRef[] => {
   if (typeof raw === "string") return toVaultRef(raw, "vaultRef");
-  if (Array.isArray(raw) && raw.every((v): v is string => typeof v === "string")) return raw.map((v) => toVaultRef(v, "vaultRef"));
-  throw createCapcliError("E_CONTRACT_VIOLATION", "webhook.vaultRef must be vault:// string or string[]");
+  if (isArrayOf(raw) && raw.every((v): v is string => typeof v === "string")) return raw.map((v) => toVaultRef(v, "vaultRef"));
+  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook.vaultRef must be vault:// string or string[]" });
 };
 
 const decodePayloadMap = (raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined => {
   if (!isPlainObject(raw)) return undefined;
-  return Object.fromEntries(
-    Object.entries(raw).map(([k, v]) => {
-      if (typeof v !== "string") throw createCapcliError("E_CONTRACT_VIOLATION", `payloadMap.${k} must be string`);
+  return fromEntries(
+    objectEntries(raw).map(([k, v]) => {
+      if (typeof v !== "string") throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payloadMap.${k} must be string` });
       return [k, v];
     }),
   );
@@ -40,7 +44,7 @@ const decodeWebhook = (raw: JcsObject): WebhookSpec => {
   const scopeKey = optStr(raw, "scopeKey");
   const scopeKeyFrom = optStr(raw, "scopeKeyFrom");
   if ((scopeKey === undefined) === (scopeKeyFrom === undefined))
-    throw createCapcliError("E_CONTRACT_VIOLATION", "webhook requires exactly one of scopeKey | scopeKeyFrom");
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook requires exactly one of scopeKey | scopeKeyFrom" });
   const partitionKeyFrom = optStr(raw, "partitionKeyFrom");
   const payloadMap = decodePayloadMap(raw["payloadMap"]);
   const base = {
@@ -69,7 +73,7 @@ export const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
       rateLimit: { callsPerMin: reqNonNegInt(rateLimit, "callsPerMin"), callsPerMonth: reqNonNegInt(rateLimit, "callsPerMonth") },
     },
     ...(isPlainObject(lockRaw) ? { openapi_lock: { specSha256: reqStr(lockRaw, "specSha256"), ops: reqStrArr(lockRaw, "ops") } } : {}),
-    operations: Object.fromEntries(
+    operations: fromEntries(
       reqRecordOf(raw, "operations").map(([op, spec]): readonly [string, ResourceOpSpec] => {
         const idempotencyHeader = optStr(spec, "idempotencyHeader");
         return [

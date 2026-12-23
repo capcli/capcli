@@ -1,13 +1,26 @@
 import {
+  type DecodeFail,
+  DiagCode,
   type JcsObject,
   type JcsValue,
   TRANSPORT_HEADERS,
+  assertClosedKeys,
   assertStrictJcs,
   createCapcliError,
+  fromEntries,
+  isArrayOf,
   isJcsObject,
+  objectEntries,
+  objectValues,
+  optNonNegNumField,
+  optObjectValue,
+  optStrField,
   parseJcs,
+  reqBoolField,
+  reqStrField,
   stripUndefined,
 } from "@capcli/protocol";
+import { assertJcsObject } from "@capcli/protocol";
 import {
   type ExitCode,
   type FramePayload,
@@ -18,50 +31,47 @@ import {
   type TransportInvocationResult,
   type TransportOutcome,
 } from "@dyffr/contracts";
-import { assertJcsObject } from "./policy.core.js";
 
 function isTransportOutcome(value: JcsValue | undefined): value is TransportOutcome {
   return typeof value === "string" && Object.hasOwn(OUTCOME_TO_EXIT_CODE, value);
 }
 
 function isTransportExitCode(value: JcsValue | undefined): value is ExitCode {
-  return typeof value === "number" && Object.values(OUTCOME_TO_EXIT_CODE).some((code) => code === value);
+  return typeof value === "number" && objectValues(OUTCOME_TO_EXIT_CODE).some((code) => code === value);
 }
 
 function isFrameKind(value: JcsValue | undefined): value is TransportFrameKind {
   return value === "plan" || value === "unchanged" || value === "delta" || value === "snapshot" || value === "ambiguous";
 }
 
-const invalidRpcResponse = (detail: string): Error => createCapcliError("E_IO_UPSTREAM", `invalid RPC transport response: ${detail}`);
+const invalidRpcResponse = (detail: string): Error =>
+  createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `invalid RPC transport response: ${detail}` });
+const rpcFail: DecodeFail = (detail: string): never => {
+  throw invalidRpcResponse(detail);
+};
 
 function assertKnownResponseKeys(obj: JcsObject, allowed: readonly string[], label: string): void {
-  for (const key of Object.keys(obj)) if (!allowed.includes(key)) throw invalidRpcResponse(`unknown ${label} key ${JSON.stringify(key)}`);
+  assertClosedKeys(obj, allowed, label, rpcFail);
 }
 
 function assertTransportErrorOptional(val: JcsObject): void {
-  const retryAfterMs = val["retry_after_ms"];
-  if (retryAfterMs !== undefined && (typeof retryAfterMs !== "number" || !Number.isFinite(retryAfterMs) || retryAfterMs < 0))
-    throw invalidRpcResponse("error.retry_after_ms must be a non-negative number");
-  for (const key of ["expected", "actual", "op_id"]) {
-    if (val[key] !== undefined && typeof val[key] !== "string") throw invalidRpcResponse(`error.${key} must be a string`);
-  }
+  optNonNegNumField(val, "retry_after_ms", "error.retry_after_ms", rpcFail);
+  for (const key of ["expected", "actual", "op_id"]) optStrField(val, key, `error.${key}`, rpcFail);
 }
 
 function assertTransportErrorShape(
   val: JcsObject,
 ): asserts val is JcsObject & { readonly code: string; readonly retryable: boolean; readonly trace_id: string; readonly hint: string } {
   assertKnownResponseKeys(val, ["code", "retryable", "trace_id", "hint", "retry_after_ms", "expected", "actual", "op_id"], "error");
-  for (const key of ["code", "hint"]) {
-    if (typeof val[key] !== "string" || val[key].length === 0) throw invalidRpcResponse(`error.${key} must be a non-empty string`);
-  }
-  if (typeof val["retryable"] !== "boolean") throw invalidRpcResponse("error.retryable must be a boolean");
-  if (typeof val["trace_id"] !== "string") throw invalidRpcResponse("error.trace_id must be a string");
+  for (const key of ["code", "hint"]) reqStrField(val, key, `error.${key}`, rpcFail, { nonEmpty: true });
+  reqBoolField(val, "retryable", "error.retryable", rpcFail, true);
+  reqStrField(val, "trace_id", "error.trace_id", rpcFail);
   assertTransportErrorOptional(val);
 }
 
-function toTransportError(val: JcsValue | undefined): TransportErrorPayload | undefined {
+function toTransportError(raw: JcsValue | undefined): TransportErrorPayload | undefined {
+  const val = optObjectValue(raw, "error", rpcFail);
   if (val === undefined) return undefined;
-  if (!isJcsObject(val)) throw invalidRpcResponse("error must be an object");
   assertTransportErrorShape(val);
   const retryAfterMs = val["retry_after_ms"];
   return {
@@ -76,9 +86,9 @@ function toTransportError(val: JcsValue | undefined): TransportErrorPayload | un
   };
 }
 
-function toTransportFrame(frameRaw: JcsValue | undefined): FramePayload | undefined {
+function toTransportFrame(raw: JcsValue | undefined): FramePayload | undefined {
+  const frameRaw = optObjectValue(raw, "frame", rpcFail);
   if (frameRaw === undefined) return undefined;
-  if (!isJcsObject(frameRaw)) throw invalidRpcResponse("frame must be an object");
   assertKnownResponseKeys(frameRaw, ["kind", "token", "text", "json"], "frame");
   if (
     !isFrameKind(frameRaw["kind"]) ||
@@ -94,10 +104,10 @@ function toTransportFrame(frameRaw: JcsValue | undefined): FramePayload | undefi
 
 const decodeClientFiles = (raw: JcsValue | undefined): Readonly<Record<string, string>> => {
   if (raw === undefined) return {};
-  if (!isJcsObject(raw)) throw createCapcliError("E_IO_UPSTREAM", "corrupt RPC transport clientFiles");
+  if (!isJcsObject(raw)) throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "corrupt RPC transport clientFiles" });
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v !== "string") throw createCapcliError("E_IO_UPSTREAM", `corrupt clientFiles entry ${k}`);
+  for (const [k, v] of objectEntries(raw)) {
+    if (typeof v !== "string") throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `corrupt clientFiles entry ${k}` });
     out[k] = v;
   }
   return out;
@@ -151,8 +161,8 @@ export function decodeTransportResult(raw: string): {
   const frame = toTransportFrame(obj["frame"]);
   validateTransportShape(obj["outcome"], error, frame);
   const entitiesRaw = obj["renderEntities"];
-  if (entitiesRaw !== undefined && (!Array.isArray(entitiesRaw) || !entitiesRaw.every(isJcsObject))) {
-    throw createCapcliError("E_IO_UPSTREAM", "corrupt RPC transport renderEntities");
+  if (entitiesRaw !== undefined && (!isArrayOf(entitiesRaw) || !entitiesRaw.every(isJcsObject))) {
+    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "corrupt RPC transport renderEntities" });
   }
   return {
     result: {
@@ -196,8 +206,7 @@ export function buildWireTransportEnvelope(
 
 export function encodeTransportResult(res: TransportInvocationResult, clientFiles?: Readonly<Record<string, string>>): JcsObject {
   const out: Record<string, JcsValue> = { outcome: res.outcome, exitCode: res.exitCode };
-  if (res.error !== undefined)
-    out["error"] = assertStrictJcs(Object.fromEntries(Object.entries(res.error).filter(([, v]) => v !== undefined)));
+  if (res.error !== undefined) out["error"] = assertStrictJcs(fromEntries(objectEntries(res.error).filter(([, v]) => v !== undefined)));
   if (res.renderEntities !== undefined) out["renderEntities"] = [...res.renderEntities];
   if (res.frame !== undefined) out["frame"] = { ...res.frame };
   if (clientFiles !== undefined) out["clientFiles"] = { ...clientFiles };

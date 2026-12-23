@@ -27,12 +27,29 @@ function countStatements(body: ts.Node): number {
   return count;
 }
 
+const COMPOUND_ASSIGN_OPS: ReadonlyMap<ts.SyntaxKind, ts.SyntaxKind> = new Map([
+  [ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.PlusToken],
+  [ts.SyntaxKind.MinusEqualsToken, ts.SyntaxKind.MinusToken],
+  [ts.SyntaxKind.AsteriskEqualsToken, ts.SyntaxKind.AsteriskToken],
+  [ts.SyntaxKind.SlashEqualsToken, ts.SyntaxKind.SlashToken],
+  [ts.SyntaxKind.PercentEqualsToken, ts.SyntaxKind.PercentToken],
+]);
+
+function isLoopNode(node: ts.Node): boolean {
+  return (
+    ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)
+  );
+}
+
 function normalizeToken(node: ts.Node, out: string[]): void {
   if (ts.isIdentifier(node)) out.push("ID");
   else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push("STR");
   else if (ts.isNumericLiteral(node)) out.push("NUM");
-  else if (ts.isBinaryExpression(node)) out.push(`BIN_${ts.SyntaxKind[node.operatorToken.kind]}`);
-  else out.push(ts.SyntaxKind[node.kind]);
+  else if (isLoopNode(node)) out.push("LOOP");
+  else if (ts.isBinaryExpression(node)) {
+    const op = COMPOUND_ASSIGN_OPS.get(node.operatorToken.kind) ?? node.operatorToken.kind;
+    out.push(`BIN_${ts.SyntaxKind[op]}`);
+  } else out.push(ts.SyntaxKind[node.kind]);
   ts.forEachChild(node, (child) => normalizeToken(child, out));
 }
 
@@ -56,15 +73,17 @@ function isCandidateFn(node: ts.Node): node is ts.FunctionLikeDeclaration {
 }
 
 function collectUnits(entry: SourceEntry, fnUnits: CodeUnit[], fileUnits: CodeUnit[]): void {
-  if (!isProductSrc(entry.rel) || entry.rel.endsWith(".types.ts") || entry.rel.endsWith("/src/index.ts")) return;
-  const fileTokens: string[] = [];
-  normalizeToken(entry.sf, fileTokens);
-  if (fileTokens.length >= 80) fileUnits.push(buildUnit(entry.rel, 1, entry.rel, fileTokens));
+  if (!isProductSrc(entry.rel) || entry.rel.endsWith("/src/index.ts")) return;
+  if (!entry.rel.endsWith(".types.ts")) {
+    const fileTokens: string[] = [];
+    normalizeToken(entry.sf, fileTokens);
+    if (fileTokens.length >= 80) fileUnits.push(buildUnit(entry.rel, 1, entry.rel, fileTokens));
+  }
   const visit = (node: ts.Node): void => {
-    if (isCandidateFn(node) && node.body !== undefined && countStatements(node.body) >= 8) {
+    if (isCandidateFn(node) && node.body !== undefined && countStatements(node.body) >= 3) {
       const tokens: string[] = [];
       normalizeToken(node.body, tokens);
-      if (tokens.length >= 40) {
+      if (tokens.length >= 25) {
         const line = entry.sf.getLineAndCharacterOfPosition(node.getStart(entry.sf)).line + 1;
         fnUnits.push(buildUnit(entry.rel, line, unitLabel(node), tokens));
       }
@@ -108,10 +127,40 @@ function compareUnits(units: readonly CodeUnit[], issues: GateIssue[]): void {
   }
 }
 
+const DISTINCTIVE_LITERAL_RE = /^[A-Za-z0-9+/=_-]{40,}$/;
+
+function checkDistinctiveLiterals(activeSfs: readonly SourceEntry[], issues: GateIssue[]): void {
+  const seen = new Map<string, { rel: string; line: number }>();
+  const reported = new Set<string>();
+  for (const entry of activeSfs) {
+    if (!isProductSrc(entry.rel) || entry.rel.endsWith("/src/index.ts")) continue;
+    const visit = (node: ts.Node): void => {
+      if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && DISTINCTIVE_LITERAL_RE.test(node.text)) {
+        const line = entry.sf.getLineAndCharacterOfPosition(node.getStart(entry.sf)).line + 1;
+        const first = seen.get(node.text);
+        if (first === undefined) seen.set(node.text, { rel: entry.rel, line });
+        else if (first.rel !== entry.rel && !reported.has(`${node.text}\0${entry.rel}`)) {
+          reported.add(`${node.text}\0${entry.rel}`);
+          issues.push({
+            file: entry.rel,
+            line,
+            col: 1,
+            rule: "duplicate-code",
+            message: `distinctive literal duplicated from ${first.rel}:${first.line}; extract shared owner`,
+          });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(entry.sf);
+  }
+}
+
 export function checkDuplicateCode(activeSfs: readonly SourceEntry[], issues: GateIssue[]): void {
   const fnUnits: CodeUnit[] = [];
   const fileUnits: CodeUnit[] = [];
   for (const entry of activeSfs) collectUnits(entry, fnUnits, fileUnits);
   compareUnits(fileUnits, issues);
   compareUnits(fnUnits, issues);
+  checkDistinctiveLiterals(activeSfs, issues);
 }

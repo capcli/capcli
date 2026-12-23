@@ -1,8 +1,17 @@
 import type {
+  CapcliDomainError,
+  CellConcurrency,
   CellMode,
+  ClockFn,
+  Culprit,
+  DiagnosticCode,
   JcsObject,
+  MessageSpecCore,
+  PrefetchBindingSpec,
+  ResourceOpSpec,
   RuntimeEnv,
   SchemaNode,
+  SqlScalar,
   Taint,
   TransitionPair,
   VaultRef,
@@ -87,6 +96,7 @@ export interface ClaimedTurnContext {
   readonly requiredRights: readonly string[];
   readonly requireClean: boolean;
   readonly inboundRequireRight?: string | undefined;
+  readonly cellQuarantined?: boolean | undefined;
   readonly cellTaint: Taint;
   readonly cellLastTs: number;
   readonly preStateJson: string | null;
@@ -171,3 +181,166 @@ export interface PendingSignalUpcastRow {
 }
 
 export type WorkerSandboxModeAdapter = "required" | "cooperative";
+
+export interface PreTurnPolicyInput {
+  readonly permitRevoked: boolean;
+  readonly rootRevoked: boolean;
+  readonly permitExpiresAt: number | null;
+  readonly permitPausedUntil: number | null;
+  readonly permitBudget: number;
+  readonly rootBudget: number;
+  readonly continuation: boolean;
+  readonly permitScopeKey: string;
+  readonly scopeKey: string;
+  readonly requiredRight?: string | undefined;
+  readonly permitRights: readonly string[];
+  readonly taint: Taint;
+  readonly requireClean: boolean;
+  readonly target: string;
+  readonly cellQuarantined?: boolean | undefined;
+  readonly expectedEpoch?: number | undefined;
+  readonly liveEpoch: number;
+  readonly fenceViewId?: string | undefined;
+  readonly fenceMatch?: boolean | undefined;
+  readonly nowMs: number;
+}
+
+export interface PreTurnDenial {
+  readonly code: DiagnosticCode;
+  readonly error: CapcliDomainError;
+}
+
+export type PreTurnPolicyStage = "permit" | "fence" | "all";
+
+export interface HttpTransportResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+}
+
+export interface S3GetObjectResult {
+  readonly bytes: Uint8Array;
+  readonly etag: string | null;
+}
+
+export type EngineRegistryMessageSpec = Omit<MessageSpecCore, "prefetch" | "requireClean" | "transitions"> & {
+  readonly requireClean: boolean;
+  readonly transitions: readonly TransitionPair[];
+  readonly prefetch: Readonly<Record<string, PrefetchBindingSpec>>;
+};
+
+export type EngineRegistrySubscribeSpec = Omit<MessageSpecCore, "prefetch" | "requireClean" | "requireRight" | "transitions"> & {
+  readonly requireClean: boolean;
+  readonly transitions: readonly TransitionPair[];
+};
+
+export interface EngineRegistryCell {
+  readonly schemaVer: number;
+  readonly concurrency: CellConcurrency;
+  readonly requiredRights: readonly string[];
+  readonly stateSchema: SchemaNode | null;
+  readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
+  readonly messages: Readonly<Record<string, EngineRegistryMessageSpec>>;
+  readonly subscribes: Readonly<Record<string, EngineRegistrySubscribeSpec>>;
+  readonly prefetch: Readonly<Record<string, PrefetchBindingSpec>>;
+  readonly turnBudgetCeiling: number | null;
+}
+
+export type EngineRegistryView = Omit<ViewDefinition, "id" | "sql" | "rootOnly"> & {
+  readonly secretCols: readonly string[];
+};
+
+export type EngineRegistryOp = Omit<ResourceOpSpec, "method" | "delivery"> & {
+  readonly method: string;
+  readonly delivery: "idempotent" | "at_most_once";
+};
+
+export interface EngineRegistryResource {
+  readonly vaultRefs: readonly VaultRef[];
+  readonly operations: Readonly<Record<string, EngineRegistryOp>>;
+}
+
+export interface EngineRegistry {
+  readonly bundleSha256: string;
+  readonly cells: Readonly<Record<string, EngineRegistryCell>>;
+  readonly views: Readonly<Record<string, EngineRegistryView>>;
+  readonly resources: Readonly<Record<string, EngineRegistryResource>>;
+}
+
+export interface EgressFetchRequest {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body?: string | undefined;
+  readonly httpsOnly: boolean;
+  readonly egressHosts?: readonly string[] | undefined;
+  readonly maxBytes: number;
+  readonly timeoutMs: number;
+  readonly maxRedirects?: number | undefined;
+}
+
+export type IoSettleStatus = "done" | "failed" | "ambiguous";
+
+export interface FaultInfo {
+  readonly code: DiagnosticCode;
+  readonly culprit: Culprit;
+  readonly reason: string;
+  readonly domainError: CapcliDomainError | null;
+}
+
+export interface S3SigningCreds {
+  readonly accessKeyId: string;
+  readonly secretAccessKey: string;
+  readonly sessionToken?: string | undefined;
+  readonly region: string;
+  readonly amzDate: string;
+}
+
+export type ReadCappedStreamFn = (
+  stream: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+  label: string,
+  onOverflow?: () => void,
+) => Promise<Uint8Array>;
+
+export interface HttpTransportDeps {
+  readonly assertSafeIp: (rawIp: string) => void;
+  readonly readCappedStream: ReadCappedStreamFn;
+}
+
+export interface WebhookServerDeps {
+  readonly readCappedStream: ReadCappedStreamFn;
+  readonly nowMs: ClockFn;
+}
+
+export interface S3AdapterDeps {
+  readonly signRequest: (
+    method: string,
+    urlStr: string,
+    headers: Readonly<Record<string, string>>,
+    payloadSha256: string,
+    creds: S3SigningCreds,
+  ) => Readonly<Record<string, string>>;
+  readonly sha256Bytes: (bytes: Uint8Array) => string;
+  readonly nowMs: ClockFn;
+}
+
+export interface RedirectState {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Record<string, string>;
+  readonly body: string | undefined;
+}
+
+export type PinnedHttpRequest = Omit<EgressFetchRequest, "body" | "maxRedirects"> & { readonly body?: Uint8Array | undefined };
+export type PinnedHttpResponse = { readonly status: number; readonly headers: Readonly<Record<string, string>>; readonly body: Uint8Array };
+export type PinnedTransportOptions = {
+  readonly allowLoopback?: boolean | undefined;
+  readonly lookupFn?: ((hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>) | undefined;
+};
+export interface DbSession {
+  readonly run: (sql: string, params?: readonly SqlScalar[]) => { readonly changes: number };
+  readonly exec: (sql: string) => void;
+  readonly get: <T>(sql: string, params?: readonly SqlScalar[]) => T | null;
+  readonly all: <T>(sql: string, params?: readonly SqlScalar[]) => readonly T[];
+}

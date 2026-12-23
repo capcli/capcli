@@ -13,6 +13,7 @@ import {
 } from "@capcli/engine";
 import {
   CapcliDomainError,
+  DiagCode,
   type DiagnosticCode,
   type EngineStoreHandle,
   FROZEN_LIMITS,
@@ -27,6 +28,8 @@ import {
   canonicalizeJcs,
   createCapcliError,
   findDiagnosticCode,
+  fromEntries,
+  objectEntries,
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
@@ -36,7 +39,7 @@ import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
 const MAX_DRAIN_CYCLES = 1_000;
 const failScenario: (msg: string) => never = (msg) => {
-  throw createCapcliError("E_VERIFY_SCENARIO", msg, "cell");
+  throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: msg, culprit: "cell" });
 };
 const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
 
@@ -62,7 +65,7 @@ const parseScenarioQueryOpts = (
   const limit = parseScenarioViewLimit(params["limit"], viewId);
   const rawCursor = params["cursor"];
   const afterKey = typeof rawCursor === "string" && rawCursor.length > 0 ? rawCursor : undefined;
-  const queryParams = Object.fromEntries(Object.entries(params).filter(([k]) => k !== "limit" && k !== "cursor"));
+  const queryParams = fromEntries(objectEntries(params).filter(([k]) => k !== "limit" && k !== "cursor"));
   const boundParams = afterKey !== undefined && hasPriorityCol ? parsePriorityCursorParams(afterKey, queryParams, viewId) : queryParams;
   return {
     params: boundParams,
@@ -98,8 +101,8 @@ export function createScenarioHarness(
   });
   const mocks: ScenarioMockState = { defaults: new Map(), queues: new Map(), faults: new Map() };
   const viewCache = new Map<string, ViewDefinition>();
-  const stateSchemas: Readonly<Record<string, SchemaNode>> = Object.fromEntries(
-    Object.entries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
+  const stateSchemas: Readonly<Record<string, SchemaNode>> = fromEntries(
+    objectEntries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
   );
 
   const emitTarget = (target: string, payload: JcsValue, taint: Taint, activeScope: string, dedupKey?: string): void => {
@@ -129,7 +132,7 @@ export function createScenarioHarness(
       requireClean,
       scopeKey: activeScope,
       nowMs: clock,
-      ...(dedupKey !== undefined ? { dedupKey } : {}),
+      ...(dedupKey !== undefined ? { dedupKey, dedupGlobal: true } : {}),
     });
   };
 

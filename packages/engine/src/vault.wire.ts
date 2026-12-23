@@ -1,196 +1,34 @@
-import { type VaultBackend, type VaultRef, assertSafeRelativePath, createCapcliError } from "@capcli/protocol";
-import { readConfinedBytesAdapter, writeFileAtomicAdapter } from "./fs-safe.adapter.js";
-import { nowMsAdapter } from "./runtime.adapter.js";
-import { assertNoLegacyVaultEnvCollisionCore, legacyVaultEnvKeyCore, primaryVaultEnvKeyCore } from "./vault-env.core.js";
+import { CapcliDomainError, DiagCode, type VaultBackend, type VaultRef, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import { readConfinedBytes, writeAtomicBytes } from "@capcli/runtime";
+import { nowMs } from "@capcli/runtime";
+import { assertNoLegacyVaultEnvCollisionCore } from "./vault-env.core.js";
+import { clearLegacyMarkerIfMigratedAdapter, ensureLegacyPlaintextMarkerAdapter, listVaultFileRefsAdapter } from "./vault-files.adapter.js";
 import {
-  clearLegacyMarkerIfMigratedAdapter,
-  decodeVaultKeyAdapter,
-  ensureLegacyPlaintextMarkerAdapter,
-  hasLegacyPlaintextMarkerAdapter,
-  readVaultKeyFileAdapter,
-} from "./vault-files.adapter.js";
+  MAX_SECRET_BYTES,
+  assertVaultBackendKeyReady,
+  isMissingVaultFileError,
+  loadVaultKeys,
+  resolveEnvSecret,
+  resolveVaultBackend,
+  resolveVaultFileSecret,
+  rewriteEncryptedVaultSecret,
+  vaultCacheKeyOf,
+  vaultRelPathOf,
+  vaultRootOf,
+} from "./vault-internal.wire.js";
 import {
   type NormalizedVaultBackend,
-  type VaultFileFingerprint,
-  type VaultKeys,
+  clearVaultCacheAdapter,
   decryptVaultSecretAdapter,
   deleteVaultCacheAdapter,
   encryptVaultSecretAdapter,
-  fingerprintVaultFileAdapter,
   isEncryptedVaultBytesAdapter,
   listVaultEnvKeysAdapter,
   logEnvSecretSourceOnceAdapter,
-  normalizeVaultBackendAdapter,
-  readVaultCacheAdapter,
   readVaultEnvAdapter,
-  readVaultEnvRawAdapter,
-  readVaultEnvStrictAdapter,
-  vaultBackendFromEnvAdapter,
-  vaultKeyMaterialAdapter,
-  writeVaultCacheAdapter,
 } from "./vault.adapter.js";
-
-const MAX_SECRET_BYTES = 65_536;
-const MAX_VAULT_FILE_BYTES = MAX_SECRET_BYTES + 1_024;
-
-export interface VaultOptions {
-  readonly backend?: VaultBackend | undefined;
-}
-
-export type VaultSecretSource = "env" | "vault_file";
-
-export interface ResolvedVaultSecrets {
-  readonly values: Readonly<Record<string, string>>;
-  readonly sources: Readonly<Record<string, VaultSecretSource>>;
-}
-
-export const vaultRelPathOf = (ref: VaultRef): string => assertSafeRelativePath(ref.replace(/^vault:\/\//, ""));
-export const vaultRootOf = (stateDir: string): string => `${stateDir}/private/vault`;
-const resolveEnvSecret = (rel: string, ref: VaultRef): string | undefined => {
-  for (const envKey of [primaryVaultEnvKeyCore(rel), legacyVaultEnvKeyCore(rel)]) {
-    const raw = readVaultEnvRawAdapter(envKey);
-    if (raw !== undefined && raw.length === 0) {
-      throw createCapcliError(
-        "E_MISSING_SECRET",
-        `${envKey} is set but empty for ${ref}; set it to the secret value or unset it`,
-        "caller",
-      );
-    }
-  }
-  return readVaultEnvAdapter(primaryVaultEnvKeyCore(rel)) ?? readVaultEnvAdapter(legacyVaultEnvKeyCore(rel));
-};
-
-export function loadVaultKeys(stateDir: string): VaultKeys | null {
-  const envKey = readVaultEnvStrictAdapter(
-    "CAPCLI_VAULT_KEY",
-    "set it to base64-encoded 32 bytes, point at <state>/private/keys/vault.key, or unset it",
-  );
-  const previousRaw = readVaultEnvStrictAdapter(
-    "CAPCLI_VAULT_KEY_PREVIOUS",
-    "set it to the previous base64-encoded 32-byte key during rotation, or unset it",
-  );
-  const currentBytes = envKey !== undefined ? decodeVaultKeyAdapter(envKey, "CAPCLI_VAULT_KEY") : readVaultKeyFileAdapter(stateDir);
-  if (currentBytes === null) {
-    if (previousRaw !== undefined) {
-      throw createCapcliError(
-        "E_MISSING_SECRET",
-        "CAPCLI_VAULT_KEY_PREVIOUS is set without a current vault key; set CAPCLI_VAULT_KEY to the new key",
-        "caller",
-      );
-    }
-    return null;
-  }
-  const previous =
-    previousRaw !== undefined ? vaultKeyMaterialAdapter(decodeVaultKeyAdapter(previousRaw, "CAPCLI_VAULT_KEY_PREVIOUS")) : undefined;
-  const current = vaultKeyMaterialAdapter(currentBytes);
-  return { current, ...(previous !== undefined && previous.id !== current.id ? { previous } : {}) };
-}
-
-export const resolveVaultBackend = (opts: VaultOptions, keys: VaultKeys | null): NormalizedVaultBackend => {
-  const envBackend = vaultBackendFromEnvAdapter();
-  const configured = opts.backend === undefined ? null : normalizeVaultBackendAdapter(opts.backend, "instance config vault.backend");
-  if (configured !== null && envBackend !== null && configured !== envBackend) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `CAPCLI_VAULT_BACKEND=${envBackend} conflicts with instance config vault.backend=${configured}; align them or unset CAPCLI_VAULT_BACKEND`,
-      "caller",
-    );
-  }
-  return configured ?? envBackend ?? (keys !== null ? "aes256gcm" : "plaintext");
-};
-
-export const assertVaultBackendKeyReady = (backend: NormalizedVaultBackend, keys: VaultKeys | null): void => {
-  if (backend === "aes256gcm" && keys === null) {
-    throw createCapcliError(
-      "E_MISSING_SECRET",
-      "vault backend aes256gcm requires a vault key: set CAPCLI_VAULT_KEY to base64-encoded 32 bytes or create <state>/private/keys/vault.key (base64-encoded 32 bytes, mode 0600 or stricter); plaintext storage is never used under aes256gcm",
-      "caller",
-    );
-  }
-};
-
-export const vaultCacheKeyOf = (stateDir: string, ref: VaultRef, backend: NormalizedVaultBackend, keys: VaultKeys | null): string =>
-  `${stateDir}\0${ref}\0${backend}\0${keys?.current.id ?? "nokey"}\0${keys?.previous?.id ?? ""}`;
-
-export const rewriteEncryptedVaultSecret = (stateDir: string, rel: string, value: string, keys: VaultKeys, cacheKey: string): string => {
-  const encrypted = encryptVaultSecretAdapter(value, rel, keys);
-  const filePath = `${vaultRootOf(stateDir)}/${rel}`;
-  writeFileAtomicAdapter(filePath, encrypted, { mode: 0o600 });
-  writeVaultCacheAdapter(cacheKey, value, fingerprintVaultFileAdapter(filePath, encrypted));
-  clearLegacyMarkerIfMigratedAdapter(stateDir);
-  return value;
-};
-
-export const isMissingVaultFileError = (err: Error | null): boolean =>
-  err !== null && "code" in err && (err.code === "ENOENT" || err.code === "ENOTDIR");
-
-export const resolveVaultFileSecret = (
-  stateDir: string,
-  ref: VaultRef,
-  rel: string,
-  backend: NormalizedVaultBackend,
-  keys: VaultKeys | null,
-): string => {
-  assertVaultBackendKeyReady(backend, keys);
-  const filePath = `${vaultRootOf(stateDir)}/${rel}`;
-  let bytes: Uint8Array;
-  try {
-    bytes = readConfinedBytesAdapter(vaultRootOf(stateDir), rel, MAX_VAULT_FILE_BYTES);
-  } catch (err) {
-    if (isMissingVaultFileError(err instanceof Error ? err : null)) {
-      throw createCapcliError(
-        "E_MISSING_SECRET",
-        `missing vault secret ${ref}; provision it with: capcli permit secret-set ${ref} < secret_file, or set ${primaryVaultEnvKeyCore(rel)}`,
-        "caller",
-      );
-    }
-    throw err;
-  }
-  const cacheKey = vaultCacheKeyOf(stateDir, ref, backend, keys);
-  const fingerprint = fingerprintVaultFileAdapter(filePath, bytes);
-  const cached = readVaultCacheAdapter(cacheKey, fingerprint);
-  if (cached !== null) return cached;
-  if (isEncryptedVaultBytesAdapter(bytes)) {
-    const decrypted = decryptVaultSecretAdapter(bytes, rel, keys);
-    if (decrypted.value.length === 0) throw createCapcliError("E_MISSING_SECRET", `missing vault secret ${ref}`, "caller");
-    if (decrypted.usedPreviousKey && keys !== null) return rewriteEncryptedVaultSecret(stateDir, rel, decrypted.value, keys, cacheKey);
-    writeVaultCacheAdapter(cacheKey, decrypted.value, fingerprint);
-    return decrypted.value;
-  }
-  return resolvePlaintextVaultSecret(stateDir, ref, rel, backend, keys, bytes, cacheKey, fingerprint);
-};
-
-const resolvePlaintextVaultSecret = (
-  stateDir: string,
-  ref: VaultRef,
-  rel: string,
-  backend: NormalizedVaultBackend,
-  keys: VaultKeys | null,
-  bytes: Uint8Array,
-  cacheKey: string,
-  fingerprint: VaultFileFingerprint,
-): string => {
-  let value: string;
-  try {
-    value = new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\r?\n$/, "");
-  } catch {
-    throw createCapcliError("E_SCHEMA_DRIFT", `vault secret ${ref} is not valid UTF-8 plaintext or encrypted vault data`, "engine");
-  }
-  if (value.length === 0) throw createCapcliError("E_MISSING_SECRET", `missing vault secret ${ref}`, "caller");
-  if (backend === "aes256gcm" && keys !== null) {
-    if (!hasLegacyPlaintextMarkerAdapter(stateDir)) {
-      throw createCapcliError(
-        "E_SCHEMA_DRIFT",
-        `plaintext vault secret ${ref} found under aes256gcm backend with no legacy plaintext marker; refusing possible plaintext substitution. For a genuine legacy plaintext vault, set vault.backend to plaintext, run capcli permit secret-reload, then set vault.backend to aes256gcm and run capcli permit secret-reload again to migrate`,
-        "engine",
-      );
-    }
-    return rewriteEncryptedVaultSecret(stateDir, rel, value, keys, cacheKey);
-  }
-  ensureLegacyPlaintextMarkerAdapter(stateDir);
-  writeVaultCacheAdapter(cacheKey, value, fingerprint);
-  return value;
-};
+import type { ResolvedVaultSecrets, VaultOptions, VaultSecretSource } from "./vault.types.js";
+export { ensureVaultKeyFile } from "./vault-files.adapter.js";
 
 export function resolveVaultSecretsWithSources(
   vaultRefs: readonly VaultRef[],
@@ -199,7 +37,11 @@ export function resolveVaultSecretsWithSources(
 ): ResolvedVaultSecrets {
   const rels = vaultRefs.map((ref) => vaultRelPathOf(ref));
   assertNoLegacyVaultEnvCollisionCore(rels, readVaultEnvAdapter, listVaultEnvKeysAdapter, (rel, primaryKey) =>
-    createCapcliError("E_CONTRACT_VIOLATION", `legacy vault env key collision for ${rel}; use ${primaryKey}`, "caller"),
+    createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `legacy vault env key collision for ${rel}; use ${primaryKey}`,
+      culprit: "caller",
+    }),
   );
   const keys = loadVaultKeys(stateDir);
   const backend = resolveVaultBackend(opts, keys);
@@ -225,25 +67,164 @@ export function resolveVaultSecretsWithSources(
 export function resolveVaultSecrets(
   vaultRefs: readonly VaultRef[],
   stateDir: string,
-  _nowMs: number = nowMsAdapter(),
+  _nowMs: number = nowMs(),
   opts: VaultOptions = {},
 ): Readonly<Record<string, string>> {
   return resolveVaultSecretsWithSources(vaultRefs, stateDir, opts).values;
 }
 
+function assertVaultKeyMatchesExisting(stateDir: string, keys: NonNullable<ReturnType<typeof loadVaultKeys>>): void {
+  for (const rel of listVaultFileRefsAdapter(stateDir)) {
+    let bytes: Uint8Array;
+    try {
+      bytes = readConfinedBytes(vaultRootOf(stateDir), rel, MAX_VAULT_FILE_BYTES);
+    } catch (err) {
+      if (isMissingVaultFileError(err instanceof Error ? err : null)) continue;
+      throw err;
+    }
+    if (!isEncryptedVaultBytesAdapter(bytes)) continue;
+    try {
+      decryptVaultSecretAdapter(bytes, rel, keys);
+    } catch (err) {
+      if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_MISSING_SECRET) {
+        throw createCapcliError({
+          code: DiagCode.E_MISSING_SECRET,
+          remedy: `vault key does not match existing encrypted vault secret vault://${rel}; refusing secret-set with a different key. Set CAPCLI_VAULT_KEY to the original key, or set CAPCLI_VAULT_KEY to the new key plus CAPCLI_VAULT_KEY_PREVIOUS to the original key and run capcli permit secret-reload to re-encrypt first`,
+          culprit: "caller",
+        });
+      }
+      throw err;
+    }
+  }
+}
+
 export function writeVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string, opts: VaultOptions = {}): void {
-  if (secretValue.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `empty secret for ${vaultRef}`, "caller");
-  if (new TextEncoder().encode(secretValue).byteLength > MAX_SECRET_BYTES) {
-    throw createCapcliError("E_EGRESS_OVERFLOW", `vault secret ${vaultRef} exceeds ${MAX_SECRET_BYTES} bytes`, "caller");
+  if (secretValue.length === 0)
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `empty secret for ${vaultRef}`, culprit: "caller" });
+  if (utf8Bytes(secretValue).byteLength > MAX_SECRET_BYTES) {
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `vault secret ${vaultRef} exceeds ${MAX_SECRET_BYTES} bytes`,
+      culprit: "caller",
+    });
   }
   const rel = vaultRelPathOf(vaultRef);
   const keys = loadVaultKeys(stateDir);
   const backend = resolveVaultBackend(opts, keys);
   assertVaultBackendKeyReady(backend, keys);
   if (backend === "plaintext") ensureLegacyPlaintextMarkerAdapter(stateDir);
-  const bytes =
-    backend === "aes256gcm" && keys !== null ? encryptVaultSecretAdapter(secretValue, rel, keys) : new TextEncoder().encode(secretValue);
-  writeFileAtomicAdapter(`${vaultRootOf(stateDir)}/${rel}`, bytes, { mode: 0o600 });
+  if (backend === "aes256gcm" && keys !== null) assertVaultKeyMatchesExisting(stateDir, keys);
+  const bytes = backend === "aes256gcm" && keys !== null ? encryptVaultSecretAdapter(secretValue, rel, keys) : utf8Bytes(secretValue);
+  writeAtomicBytes(`${vaultRootOf(stateDir)}/${rel}`, bytes, { mode: 0o600 });
   if (backend === "aes256gcm") clearLegacyMarkerIfMigratedAdapter(stateDir);
   deleteVaultCacheAdapter(vaultCacheKeyOf(stateDir, vaultRef, backend, keys));
+}
+
+export function setVaultSecret(stateDir: string, vaultRef: VaultRef, secretValue: string, backend?: VaultBackend): void {
+  writeVaultSecret(stateDir, vaultRef, secretValue, { backend });
+}
+
+const MAX_VAULT_FILE_BYTES = 65_536 + 1_024;
+
+export function assertVaultBackendReady(stateDir: string, backend?: VaultBackend): NormalizedVaultBackend {
+  const keys = loadVaultKeys(stateDir);
+  const resolved = resolveVaultBackend({ backend }, keys);
+  assertVaultBackendKeyReady(resolved, keys);
+  if (resolved === "plaintext") ensureLegacyPlaintextMarkerAdapter(stateDir);
+  return resolved;
+}
+
+export interface ReloadVaultResult {
+  readonly reloadedCount: number;
+  readonly envSourcedRefs: readonly string[];
+  readonly backend: NormalizedVaultBackend;
+}
+
+export function reloadVaultCacheDetailed(vaultRefs: readonly VaultRef[], stateDir: string, opts: VaultOptions = {}): ReloadVaultResult {
+  clearVaultCacheAdapter();
+  const keys = loadVaultKeys(stateDir);
+  const backend = resolveVaultBackend(opts, keys);
+  assertVaultBackendKeyReady(backend, keys);
+  if (backend === "aes256gcm" && keys !== null) {
+    for (const rel of listVaultFileRefsAdapter(stateDir)) {
+      resolveVaultFileSecret(stateDir, `vault://${rel}`, rel, backend, keys);
+    }
+    clearLegacyMarkerIfMigratedAdapter(stateDir);
+  }
+  const resolved = resolveVaultSecretsWithSources(vaultRefs, stateDir, opts);
+  return {
+    reloadedCount: vaultRefs.length,
+    envSourcedRefs: vaultRefs.filter((ref) => resolved.sources[ref] === "env"),
+    backend,
+  };
+}
+
+export function reloadVaultCache(vaultRefs: readonly VaultRef[], stateDir: string, opts: VaultOptions = {}): number {
+  return reloadVaultCacheDetailed(vaultRefs, stateDir, opts).reloadedCount;
+}
+
+export function rotateVaultSecrets(
+  vaultRefs: readonly VaultRef[],
+  stateDir: string,
+  opts: VaultOptions = {},
+): { readonly rotatedCount: number; readonly backend: NormalizedVaultBackend } {
+  const keys = loadVaultKeys(stateDir);
+  const backend = resolveVaultBackend(opts, keys);
+  assertVaultBackendKeyReady(backend, keys);
+  if (backend !== "aes256gcm" || keys === null) return { rotatedCount: 0, backend };
+  let rotatedCount = 0;
+  for (const ref of vaultRefs) {
+    const rel = vaultRelPathOf(ref);
+    let bytes: Uint8Array;
+    try {
+      bytes = readConfinedBytes(vaultRootOf(stateDir), rel, MAX_VAULT_FILE_BYTES);
+    } catch (err) {
+      if (isMissingVaultFileError(err instanceof Error ? err : null)) continue;
+      throw err;
+    }
+    if (!isEncryptedVaultBytesAdapter(bytes)) {
+      resolveVaultFileSecret(stateDir, ref, rel, backend, keys);
+      continue;
+    }
+    const decrypted = decryptVaultSecretAdapter(bytes, rel, keys);
+    if (decrypted.usedPreviousKey) {
+      rewriteEncryptedVaultSecret(stateDir, rel, decrypted.value, keys, vaultCacheKeyOf(stateDir, ref, backend, keys));
+      rotatedCount += 1;
+    }
+  }
+  return { rotatedCount, backend };
+}
+
+export function rotateAllVaultSecrets(
+  stateDir: string,
+  opts: VaultOptions = {},
+): { readonly rotatedCount: number; readonly backend: NormalizedVaultBackend } {
+  const refs = listVaultFileRefsAdapter(stateDir).map((rel): VaultRef => `vault://${rel}`);
+  return rotateVaultSecrets(refs, stateDir, opts);
+}
+
+export function resolveAllVaultLiterals(stateDir: string, extraRefs: readonly VaultRef[] = [], opts: VaultOptions = {}): readonly string[] {
+  const keys = loadVaultKeys(stateDir);
+  const backend = resolveVaultBackend(opts, keys);
+  assertVaultBackendKeyReady(backend, keys);
+  const fileRels = listVaultFileRefsAdapter(stateDir);
+  const literals: string[] = [];
+  const push = (value: string | undefined): void => {
+    if (value !== undefined && value.length > 0 && !literals.includes(value)) literals.push(value);
+  };
+  for (const rel of fileRels) {
+    push(resolveEnvSecret(rel, `vault://${rel}`));
+    push(resolveVaultFileSecret(stateDir, `vault://${rel}`, rel, backend, keys));
+  }
+  const fileRefSet = new Set<string>(fileRels.map((rel) => `vault://${rel}`));
+  for (const ref of extraRefs) {
+    if (fileRefSet.has(ref)) continue;
+    try {
+      push(resolveVaultSecrets([ref], stateDir, nowMs(), opts)[ref]);
+    } catch (err) {
+      if (err instanceof CapcliDomainError && err.diagnostic.code === DiagCode.E_MISSING_SECRET) continue;
+      throw err;
+    }
+  }
+  return literals;
 }

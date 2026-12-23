@@ -1,5 +1,5 @@
-import { registerShutdownHook } from "@capcli/client";
-import { serveMcpAdapter, serveMcpHttpAdapter } from "@capcli/client";
+import { formatSurfaceResult, parseMcpHttpAddr, runMcpServer, runMcpWithApp, stringWidth } from "@capcli/client";
+import { createRemoteTransportApp } from "@capcli/client";
 import { openEngineStore } from "@capcli/engine";
 import { EXIT_CODES, type ExitCode } from "@capcli/protocol";
 import {
@@ -11,17 +11,10 @@ import {
   openSyncCacheDb,
 } from "@capcli/surface";
 import type { TransportApp } from "@dyffr/contracts";
-import type { McpHttpServerHandle, ServeMcpOptions } from "@dyffr/mcp";
-import { parseMcpHttpAddrCore } from "./flags.core.js";
-import { formatSurfaceResultCore } from "./format.core.js";
-import { createRemoteTransportApp } from "./rpc-client.wire.js";
-import { stringWidthAdapter } from "./stdio.adapter.js";
 
-const renderCliText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
+const renderCliText = (result: VerbResult, isTty: boolean): string => formatSurfaceResult(result, isTty, stringWidth);
 
-export function runCapcliMcpServer(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
-  return serveMcpAdapter(app, options);
-}
+export const runCapcliMcpServer: typeof runMcpServer = runMcpServer;
 
 export async function withLocalTransportApp<T>(
   ctx: SurfaceContext,
@@ -35,7 +28,17 @@ export async function withLocalTransportApp<T>(
     const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
     try {
       return await fn(
-        createCapcliTransportApp(buildTransportDeps(store, syncDbHandle, { ...ctx, permitToken }, headers, isTty, false, renderCliText)),
+        createCapcliTransportApp(
+          buildTransportDeps({
+            store,
+            syncDbHandle,
+            ctx: { ...ctx, permitToken },
+            headers,
+            isTty,
+            remoteMode: false,
+            renderText: renderCliText,
+          }),
+        ),
       );
     } finally {
       syncDbHandle.close();
@@ -45,41 +48,17 @@ export async function withLocalTransportApp<T>(
   }
 }
 
-async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string, permitToken: string | undefined): Promise<void> {
-  const handle = await serveMcpHttpAdapter(app, { ...parseMcpHttpAddrCore(mcpAddr), permitToken });
-  let resolveStopped: () => void = () => undefined;
-  const stopped = new Promise<void>((resolve) => {
-    resolveStopped = resolve;
-  });
-  const detach = registerShutdownHook(async () => {
-    try {
-      await handle.stop();
-    } finally {
-      resolveStopped();
-    }
-  });
-  try {
-    await stopped;
-  } finally {
-    detach();
-  }
-}
-
 export async function runMcpVerb(
   ctx: SurfaceContext,
   endpoint: string | undefined,
   permitToken: string | undefined,
   mcpAddr?: string,
 ): Promise<ExitCode> {
-  if (mcpAddr !== undefined) parseMcpHttpAddrCore(mcpAddr);
-  const serve = (app: TransportApp): Promise<McpHttpServerHandle | undefined> =>
-    mcpAddr !== undefined
-      ? serveMcpHttpUntilStopped(app, mcpAddr, permitToken).then(() => undefined)
-      : runCapcliMcpServer(app, { transport: "stdio" });
-  if (endpoint !== undefined) await serve(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir));
+  if (mcpAddr !== undefined) parseMcpHttpAddr(mcpAddr);
+  if (endpoint !== undefined) await runMcpWithApp(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), mcpAddr, permitToken);
   else
     await withLocalTransportApp({ ...ctx, endpoint }, permitToken, {}, false, async (local) => {
-      await serve(local);
+      await runMcpWithApp(local, mcpAddr, permitToken);
     });
   return EXIT_CODES.OK;
 }

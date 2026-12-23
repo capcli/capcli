@@ -1,13 +1,5 @@
-import type {
-  CellConcurrency,
-  CellMessageManifest,
-  CellSubscribeManifest,
-  ExpectedEffectSpec,
-  PrefetchBindingSpec,
-  TransitionPair,
-} from "./cell.types.js";
+import type { CellManifest, ExpectedEffectSpec, TransitionPair } from "./cell.types.js";
 import type { ResourceSpec } from "./resource.types.js";
-import type { SchemaNode } from "./schema.types.js";
 import type { JcsObject, JcsValue, Taint } from "./wire.types.js";
 
 export type RuntimeEnv = "dev" | "sim" | "prod";
@@ -22,7 +14,7 @@ export type OutputFormat = "compact" | "json" | "human";
 
 export type ChangeClass = "additive_test" | "additive_surface" | "tightening" | "loosening" | "golden_edit" | "retire";
 
-export type IsolationLevel = "host-confined" | "cooperative";
+export type IsolationLevel = "host-confined" | "cooperative" | "required";
 
 export type VaultBackend = "plaintext" | "env_or_host_store" | "aes256gcm";
 
@@ -132,25 +124,14 @@ export interface RegistryFixtureEntry {
   readonly expect_effects: readonly ExpectedEffectSpec[];
 }
 
-export interface RegistryCellEntry {
-  readonly doc: string;
-  readonly summary?: string | undefined;
-  readonly supersedes?: string | undefined;
-  readonly schema_ver: number;
-  readonly concurrency: CellConcurrency;
+export type RegistryCellEntry = Omit<CellManifest, "id" | "retired" | "limits"> & {
   readonly retired?: boolean | undefined;
   readonly turn_budget_ceiling?: number | undefined;
-  readonly required_rights: readonly string[];
-  readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>> | undefined;
-  readonly indexes: readonly (string | readonly string[])[];
   readonly refs: readonly RegistryRefEdge[];
   readonly outbound_edges: readonly string[];
   readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
-  readonly state_schema: SchemaNode | null;
-  readonly messages: Readonly<Record<string, CellMessageManifest>>;
-  readonly subscribes: Readonly<Record<string, CellSubscribeManifest>>;
   readonly fixtures: readonly RegistryFixtureEntry[];
-}
+};
 
 export interface RegistryViewColumn {
   readonly name: string;

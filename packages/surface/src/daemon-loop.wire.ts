@@ -1,3 +1,4 @@
+import { classifyErrorInstance } from "@capcli/client";
 import {
   flushMirrorCheckpoint,
   readRuntimeMeta,
@@ -9,54 +10,60 @@ import {
   syncInstanceConfigForStore,
   touchHeartbeat,
 } from "@capcli/engine";
-import { type EngineStoreHandle, FROZEN_LIMITS, type MirrorLease, type ResourceSpec } from "@capcli/protocol";
-import { classifyErrorInstanceCore } from "./error-map.core.js";
-import { startDispatchIntervalAdapter, writeStderrJsonLogAdapter } from "./runtime.adapter.js";
-import type { CaughtFailure, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
+import { type EngineStoreHandle, FROZEN_LIMITS, type ResourceSpec } from "@capcli/protocol";
+import { writeStderrJsonLog } from "@capcli/runtime";
+import { type MirrorController, isFatalMirrorFailure } from "./mirror-controller.wire.js";
+import { startDispatchIntervalAdapter } from "./runtime.adapter.js";
+import type { DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
-export function isFatalMirrorFailure(failure: CaughtFailure | undefined): boolean {
-  if (failure === undefined || failure.kind !== "capcli") return false;
-  return failure.diagnostic.code === "E_MIRROR_FENCED" || failure.diagnostic.code === "E_MIRROR_IO";
-}
-
-export function startDaemonLoop(
-  activeStore: EngineStoreHandle,
-  opts: DaemonStartOptions,
-  bundlesDir: string,
-  journalArchiveDir: string | null,
-  initialBundleSha: string | null,
-  initialResources: Readonly<Record<string, ResourceSpec>>,
-  mirrorState: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined },
-  withMirrorLock: MirrorLock,
-  reloadRuntime: () => {
+interface DaemonLoopInput {
+  readonly activeStore: EngineStoreHandle;
+  readonly opts: DaemonStartOptions;
+  readonly bundlesDir: string;
+  readonly journalArchiveDir: string | null;
+  readonly initialBundleSha: string | null;
+  readonly initialResources: Readonly<Record<string, ResourceSpec>>;
+  readonly mirror: MirrorController;
+  readonly withMirrorLock: MirrorLock;
+  readonly reloadRuntime: () => {
     readonly activeBundleSha: string | null;
     readonly resources: Readonly<Record<string, ResourceSpec>>;
     readonly webhooks: readonly WebhookEntry[];
-  },
-  onReloadWebhooks: (entries: readonly WebhookEntry[]) => Promise<void>,
-  onFatal: () => void,
-): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
+  };
+  readonly onReloadWebhooks: (entries: readonly WebhookEntry[]) => Promise<void>;
+  readonly onFatal: () => void;
+}
+
+export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
+  const {
+    activeStore,
+    opts,
+    bundlesDir,
+    journalArchiveDir,
+    initialBundleSha,
+    initialResources,
+    mirror,
+    withMirrorLock,
+    reloadRuntime,
+    onReloadWebhooks,
+    onFatal,
+  } = input;
   if (opts.recovery === true) {
     return { stop: () => undefined, waitActive: () => Promise.resolve() };
   }
   let lastHeartbeat = 0;
-  let lastLocalHeartbeat = 0;
   let lastConfigSync = 0;
   let lastSweep = 0;
   const rt = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
   const stopTimer = startDispatchIntervalAdapter(
     async (now) => {
       const tick = (async () => {
-        if (now - lastLocalHeartbeat >= 1000) {
-          touchHeartbeat(activeStore, now);
-          lastLocalHeartbeat = now;
-        }
         if (now - lastConfigSync >= 5000) {
           lastConfigSync = now;
           try {
             syncInstanceConfigForStore(activeStore);
           } catch (err) {
-            writeStderrJsonLogAdapter("instance_config_sync_error", {
+            writeStderrJsonLog("instance_config_sync_error", {
               message: err instanceof Error ? err.message : String(err),
             });
           }
@@ -70,17 +77,16 @@ export function startDaemonLoop(
         }
         const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
         const mirrorUri = opts.mirrorUri;
-        const activeMirror = () =>
-          mirrorUri !== undefined && mirrorState.lease !== undefined ? { config: { uri: mirrorUri }, lease: mirrorState.lease } : undefined;
+        const activeMirror = () => mirror.activeMirror(mirrorUri);
         await runDispatchTick(activeStore, bundleDir, now);
-        if (mirrorUri !== undefined && mirrorState.lease !== undefined) {
+        if (mirrorUri !== undefined && mirror.lease() !== undefined) {
           await withMirrorLock(async () => {
             const m = activeMirror();
             if (m !== undefined) {
               const ioRes = await runIoOutboxTick(activeStore, rt.resources, m, now);
-              if (ioRes.mirror !== undefined) mirrorState.lease = ioRes.mirror;
+              mirror.adoptLease(ioRes.mirror);
             }
-            let lease = mirrorState.lease;
+            let lease = mirror.lease();
             if (lease === undefined) return;
             lease = await shipWalChunks({ uri: mirrorUri }, activeStore.dbPath, lease, now);
             if (lease.head.wal_bytes >= FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES)
@@ -89,13 +95,13 @@ export function startDaemonLoop(
               lease = await refreshMirrorHeartbeat({ uri: mirrorUri }, lease, now);
               lastHeartbeat = now;
             }
-            mirrorState.lease = lease;
+            mirror.setLease(lease);
           });
         } else {
           await runIoOutboxTick(activeStore, rt.resources, undefined, now);
         }
         if (now - lastSweep >= 60_000) {
-          if (mirrorUri !== undefined && mirrorState.lease !== undefined) {
+          if (mirrorUri !== undefined && mirror.lease() !== undefined) {
             await withMirrorLock(async () => {
               await runLifecycleSweep(activeStore, now, journalArchiveDir, activeMirror());
             });
@@ -110,14 +116,29 @@ export function startDaemonLoop(
     },
     FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
     (err, message, isViewSig, dyffrError) => {
-      const failure = classifyErrorInstanceCore(err, message, isViewSig, dyffrError);
-      mirrorState.failure = failure;
-      writeStderrJsonLogAdapter("daemon_tick_error", {
+      const failure = classifyErrorInstance(err, message, isViewSig, dyffrError);
+      mirror.recordFailure(failure);
+      writeStderrJsonLog("daemon_tick_error", {
         code: failure.kind === "capcli" ? failure.diagnostic.code : failure.kind,
         message,
       });
       if (isFatalMirrorFailure(failure)) onFatal();
     },
   );
-  return { stop: stopTimer, waitActive: () => rt.activeTick };
+  const stopHeartbeat = startDispatchIntervalAdapter(
+    async (now) => {
+      touchHeartbeat(activeStore, now);
+    },
+    1_000,
+    (err, message) => {
+      writeStderrJsonLog("daemon_heartbeat_error", { message: err instanceof Error ? err.message : message });
+    },
+  );
+  return {
+    stop: () => {
+      stopHeartbeat();
+      stopTimer();
+    },
+    waitActive: () => rt.activeTick,
+  };
 }

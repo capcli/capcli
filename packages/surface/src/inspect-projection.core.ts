@@ -1,6 +1,7 @@
 import type { CorrSignalRow, JournalRow } from "@capcli/engine";
 import {
   CapcliDomainError,
+  DiagCode,
   type Effect,
   type LiveCellSummary,
   type ObservedTransition,
@@ -11,23 +12,22 @@ import {
   type SchemaNode,
   type SimulateTurnResult,
   createCapcliError,
+  objectEntries,
   parseTargetPrefix,
 } from "@capcli/protocol";
 import type {
-  CellCoverageSummary,
-  DerivedRemedy,
   FixtureDryRunResult,
   InspectCellResult,
   InspectCorrResult,
   InspectHandleEntry,
-  InspectPermitResult,
   InspectResourceResult,
   InspectSessionResult,
   InspectTurnResult,
-} from "./projection.types.js";
+} from "@capcli/protocol";
+import type { CellCoverageSummary, DerivedRemedy, InspectPermitResult } from "./projection.types.js";
 
-const FENCE_DRIFT_REMEDY: Readonly<Record<"E_STALE_FENCE", DerivedRemedy>> = {
-  E_STALE_FENCE: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
+const FENCE_DRIFT_REMEDY: Readonly<Record<typeof DiagCode.E_STALE_FENCE, DerivedRemedy>> = {
+  [DiagCode.E_STALE_FENCE]: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
 };
 
 const cellMsgOf = (target: string): string => {
@@ -44,18 +44,19 @@ function hasStatusFieldInSchemaCore(schema: SchemaNode | null): boolean {
   return schema !== null && schema.kind === "object" && Object.hasOwn(schema.properties, "status");
 }
 
-export function projectInspectCell(
-  registry: RegistryJson,
-  cellId: string,
-  permitId: string,
-  cov: CellCoverageSummary,
-  live: LiveCellSummary | undefined,
-  observed: readonly ObservedTransition[],
-): InspectCellResult {
+export function projectInspectCell(input: {
+  readonly registry: RegistryJson;
+  readonly cellId: string;
+  readonly permitId: string;
+  readonly cov: CellCoverageSummary;
+  readonly live: LiveCellSummary | undefined;
+  readonly observed: readonly ObservedTransition[];
+}): InspectCellResult {
+  const { registry, cellId, permitId, cov, live, observed } = input;
   const entry = registry.cells[cellId];
-  if (entry === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown cell ${cellId}`);
+  if (entry === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown cell ${cellId}` });
   const obsIndex = new Map(observed.map((o) => [`${o.msg}\0${o.from_status ?? ""}\0${o.to_status}`, o.count]));
-  const handles: InspectHandleEntry[] = Object.entries(entry.messages).map(([msg, spec]) => {
+  const handles: InspectHandleEntry[] = objectEntries(entry.messages).map(([msg, spec]) => {
     const declared = entry.transitions[msg] ?? spec.transitions ?? [];
     const transitions = declared.map(([from, to]) => ({ from, to, observed: obsIndex.get(`${msg}\0${from}\0${to}`) ?? 0 }));
     const c = cov.perMessage[msg] ?? { covered: false };
@@ -95,32 +96,38 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
   const msgName = cellMsgOf(row.target);
   const reqRight = registry?.cells[row.cell_type]?.messages[msgName]?.require_right;
   const scopeFlag = row.scope_key !== "*" ? ` --scope-key ${row.scope_key}` : "";
-  if (row.error_code === "E_PERMISSION_DENIED" && reqRight !== undefined) {
+  if (row.error_code === DiagCode.E_PERMISSION_DENIED && reqRight !== undefined) {
     return { remedy: `grant ${reqRight} or use a human permit`, next_command: `capcli permit grant --rights ${reqRight}${scopeFlag}` };
   }
   const map: Readonly<Record<string, DerivedRemedy>> = {
-    E_TAINT_REJECTED: {
+    [DiagCode.E_TAINT_REJECTED]: {
       remedy: `signal untrusted for ${row.target}; re-emit from clean permit`,
       next_command: `capcli inspect ${row.cell_type}`,
     },
-    E_BUDGET_EXHAUSTED: { remedy: `permit ${row.permit_id} budget exhausted`, next_command: `capcli permit inspect ${row.permit_id}` },
+    [DiagCode.E_BUDGET_EXHAUSTED]: {
+      remedy: `permit ${row.permit_id} budget exhausted`,
+      next_command: `capcli permit inspect ${row.permit_id}`,
+    },
     ...FENCE_DRIFT_REMEDY,
-    E_CAS_DRIFT: FENCE_DRIFT_REMEDY["E_STALE_FENCE"],
-    E_SCOPE_DENIED: { remedy: `scope ${row.scope_key} denied for permit ${row.permit_id}`, next_command: "capcli status" },
-    E_PERMISSION_DENIED: {
+    [DiagCode.E_CAS_DRIFT]: FENCE_DRIFT_REMEDY[DiagCode.E_STALE_FENCE],
+    [DiagCode.E_SCOPE_DENIED]: { remedy: `scope ${row.scope_key} denied for permit ${row.permit_id}`, next_command: "capcli status" },
+    [DiagCode.E_PERMISSION_DENIED]: {
       remedy: `permit ${row.permit_id} missing required right for ${row.target}`,
       next_command: "capcli status --caps",
     },
-    E_IO_AMBIGUOUS: {
+    [DiagCode.E_IO_AMBIGUOUS]: {
       remedy: `reconcile ambiguous io for ${row.signal_id}`,
       next_command: "capcli data reconcile-io <io_id> --resolution ok",
     },
-    E_MISSING_SECRET: {
+    [DiagCode.E_MISSING_SECRET]: {
       remedy: "configure missing vault secret (pipe value via stdin)",
       next_command: "capcli permit secret-set <vault_ref> < secret_file",
     },
-    E_APPROVAL_REQUIRED: { remedy: "pending apply requires human approval", next_command: "capcli inspect pending_applies" },
-    E_WAIT_PARKED: { remedy: `signal ${row.signal_id} parked; inspect corr before retry`, next_command: `capcli inspect ${row.corr_id}` },
+    [DiagCode.E_APPROVAL_REQUIRED]: { remedy: "pending apply requires human approval", next_command: "capcli inspect pending_applies" },
+    [DiagCode.E_WAIT_PARKED]: {
+      remedy: `signal ${row.signal_id} parked; inspect corr before retry`,
+      next_command: `capcli inspect ${row.corr_id}`,
+    },
   };
   const hit = row.error_code !== null ? map[row.error_code] : undefined;
   if (hit !== undefined) return hit;
@@ -133,7 +140,8 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
 export function projectInspectTurn(row: JournalRow, registry: RegistryJson | null, permit?: PermitSummary | null): InspectTurnResult {
   const derived = deriveRemedy(row, registry);
   const msgName = cellMsgOf(row.target);
-  const reqRight = row.error_code === "E_PERMISSION_DENIED" ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
+  const reqRight =
+    row.error_code === DiagCode.E_PERMISSION_DENIED ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
   return {
     turn_id: row.turn_id,
     signal_id: row.signal_id,

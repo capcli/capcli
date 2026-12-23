@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
-import { type RegistryCellEntry, type ResourceSpec, type SchemaNode, parseSystemManifestCore } from "@capcli/protocol";
+import { type RegistryCellEntry, type ResourceSpec, type SchemaNode, parseSystemManifest } from "@capcli/protocol";
 import { createScenarioHarness } from "../src/scenario-run.wire.js";
 import type { ScenarioHarnessArtifacts } from "../src/verify.types.js";
 
@@ -57,7 +57,7 @@ const stripe: ResourceSpec = {
 };
 
 const artifacts: ScenarioHarnessArtifacts = {
-  systemManifest: parseSystemManifestCore(null),
+  systemManifest: parseSystemManifest(null),
   registryCells: { escrow_order: cellEntry },
   views: {},
   resources: { stripe },

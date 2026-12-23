@@ -1,4 +1,4 @@
-import { type Diagnostic, createDiagnostic } from "@capcli/protocol";
+import { DiagCode, type Diagnostic, createDiagnostic, objectEntries } from "@capcli/protocol";
 import ts from "typescript";
 import { dirOfPath, joinPosix, normPath } from "./ast-util.core.js";
 
@@ -28,8 +28,8 @@ export function runTypecheckFilesCore(
   tsLibFiles: Readonly<Record<string, string>>,
 ): readonly Diagnostic[] {
   const files = new Map<string, string>();
-  for (const [k, v] of Object.entries(stagedFiles)) files.set(normPath(k), v);
-  for (const [k, v] of Object.entries(tsLibFiles)) {
+  for (const [k, v] of objectEntries(stagedFiles)) files.set(normPath(k), v);
+  for (const [k, v] of objectEntries(tsLibFiles)) {
     const n = normPath(k);
     files.set(n, v);
     files.set(baseOf(n), v);
@@ -96,6 +96,6 @@ export function runTypecheckFilesCore(
             return { file: d.file.fileName, line: pos.line + 1, col: pos.character + 1 };
           })()
         : undefined;
-    return createDiagnostic("E_VERIFY_COMPILE", msg, "cell", undefined, undefined, undefined, span);
+    return createDiagnostic({ code: DiagCode.E_VERIFY_COMPILE, remedy: msg, culprit: "cell", span });
   });
 }

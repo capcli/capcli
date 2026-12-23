@@ -15,6 +15,9 @@ import {
   TAINT_VALUES,
   type TransitionPair,
   assertStrictJcs,
+  fromEntries,
+  isArrayOf,
+  objectEntries,
   pickOneOf,
 } from "@capcli/protocol";
 import type { CellLimitsInput } from "./builder.types.js";
@@ -63,7 +66,7 @@ export const normalizeTransitions = (
   label: string,
 ): readonly TransitionPair[] | undefined => {
   if (pairs === undefined) return undefined;
-  if (!Array.isArray(pairs)) return fail(`${label} transitions must be array`);
+  if (!isArrayOf(pairs)) return fail(`${label} transitions must be array`);
   return Object.freeze(
     pairs.map(
       ([from, to]): TransitionPair => [
@@ -76,10 +79,10 @@ export const normalizeTransitions = (
 
 export const normalizePrefetch = (views: object, label: string): Readonly<Record<string, PrefetchBindingSpec>> =>
   Object.freeze(
-    Object.fromEntries(
-      Object.entries(views).map(([slot, entry]): readonly [string, PrefetchBindingSpec] => {
+    fromEntries(
+      objectEntries(views).map(([slot, entry]): readonly [string, PrefetchBindingSpec] => {
         assertNonEmptyCore(slot, `${label} prefetch slot`);
-        if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "function")
+        if (!isArrayOf(entry) || typeof entry[0] !== "string" || typeof entry[1] !== "function")
           return fail(`invalid prefetch binding ${label}.${slot}`);
         const viewId = assertSafeEntityIdCore(entry[0], `${label}.${slot} view_id`);
         const params = probePrefetchParamsCore(entry[1], `${label}.${slot}`);
@@ -107,7 +110,7 @@ export const normalizeRequireRight = (right: string, label: string): string =>
 
 export const normalizeIndex = (fields: string | readonly string[]): string | readonly string[] => {
   if (typeof fields === "string") return assertNonEmptyCore(fields, "index field");
-  if (!Array.isArray(fields) || fields.length === 0) return fail("compound index must be non-empty");
+  if (!isArrayOf(fields) || fields.length === 0) return fail("compound index must be non-empty");
   return Object.freeze(fields.map((field) => assertNonEmptyCore(field, "index field")));
 };
 
@@ -129,8 +132,8 @@ const normalizeFixturePrefetch = (
   raw === undefined
     ? undefined
     : Object.freeze(
-        Object.fromEntries(
-          Object.entries(raw).map(([slot, v]): readonly [string, { readonly items: readonly JcsObject[] }] => [
+        fromEntries(
+          objectEntries(raw).map(([slot, v]): readonly [string, { readonly items: readonly JcsObject[] }] => [
             assertNonEmptyCore(slot, `fixture ${name} slot`),
             Object.freeze({ items: Object.freeze(reqArrObj(assertStrictJcs(v.items), `fixture.${name}.${slot}.items`)) }),
           ]),
@@ -140,7 +143,7 @@ const normalizeFixturePrefetch = (
 export const normalizeFixture = (raw: CellFixtureTurn): CellFixtureTurn => {
   assertNonEmptyCore(raw.name, "fixture name");
   if (typeof raw.golden !== "boolean") return fail(`fixture ${raw.name} golden must be boolean`);
-  if (!Array.isArray(raw.expectEffects)) return fail(`fixture ${raw.name} expectEffects must be array`);
+  if (!isArrayOf(raw.expectEffects)) return fail(`fixture ${raw.name} expectEffects must be array`);
   if (raw.taint !== undefined && !isTaintValue(raw.taint)) return fail(`fixture ${raw.name} invalid taint`);
   if (raw.ts !== undefined && !Number.isFinite(raw.ts)) return fail(`fixture ${raw.name} ts must be finite`);
   const prefetched = normalizeFixturePrefetch(raw.name, raw.prefetched);

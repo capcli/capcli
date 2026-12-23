@@ -1,26 +1,27 @@
 import type { EngineStoreHandle, SqlScalar } from "@capcli/protocol";
-import { createCapcliError } from "@capcli/protocol";
+import { DiagCode, createCapcliError } from "@capcli/protocol";
 import type { BootPragmaSnapshot } from "./driver.types.js";
-import { inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import type { MigrationStepCore, SchemaStateCore } from "./store.types.js";
 
 export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnapshot {
-  return withEngineDbAdapter(store, "rw", (db) => {
+  return withEngineDb(store, "rw", (db) => {
     const jm = db.get<{ journal_mode: SqlScalar }>("PRAGMA journal_mode")?.journal_mode ?? null;
     const sync = db.get<{ synchronous: SqlScalar }>("PRAGMA synchronous")?.synchronous ?? null;
     const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version ?? null;
     if (typeof jm !== "string" || typeof sync !== "number" || typeof ver !== "number") {
-      throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite boot pragmas", "engine");
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt sqlite boot pragmas", culprit: "engine" });
     }
     return { journalMode: jm, synchronous: sync, userVersion: ver };
   });
 }
 
 export function readSchemaStateAdapter(store: EngineStoreHandle): SchemaStateCore {
-  return withEngineDbAdapter(store, "rw", (db) => {
+  return withEngineDb(store, "rw", (db) => {
     try {
       const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version;
-      if (typeof ver !== "number") throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite user_version", "engine");
+      if (typeof ver !== "number")
+        throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt sqlite user_version", culprit: "engine" });
       const tables = db.all<{ sql: string | null }>(
         "SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND name != 'sqlite_sequence' AND name NOT LIKE 'idx\\_cell\\_%' ESCAPE '\\'",
       );
@@ -34,17 +35,17 @@ export function readSchemaStateAdapter(store: EngineStoreHandle): SchemaStateCor
       };
     } catch (err) {
       if (err instanceof Error && err.name === "CapcliDomainError") throw err;
-      throw createCapcliError(
-        "E_SCHEMA_DRIFT",
-        `unreadable database schema: ${err instanceof Error ? err.message : String(err)}`,
-        "engine",
-      );
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `unreadable database schema: ${err instanceof Error ? err.message : String(err)}`,
+        culprit: "engine",
+      });
     }
   });
 }
 
 export function applyBootPragmasAdapter(store: EngineStoreHandle): void {
-  withEngineDbAdapter(store, "rw", (db) => db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;"));
+  withEngineDb(store, "rw", (db) => db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;"));
 }
 
 export function applyMigrationStepAdapter(store: EngineStoreHandle, step: MigrationStepCore): void {
@@ -63,7 +64,15 @@ export function applyFreshSchemaAdapter(store: EngineStoreHandle, statements: re
 }
 
 export function touchHeartbeat(store: EngineStoreHandle, nowMs: number): void {
-  withEngineDbAdapter(store, "rw", (db) =>
-    db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1 AND heartbeat_ts < ?", [nowMs, nowMs]),
-  );
+  withEngineDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1 AND heartbeat_ts < ?", [nowMs, nowMs]));
+}
+
+export function clearHeartbeat(store: EngineStoreHandle): void {
+  withEngineDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = 0 WHERE id = 1"));
+}
+
+export function execSqliteDdl(store: EngineStoreHandle, statements: readonly string[]): void {
+  withEngineDb(store, "rw", (db) => {
+    for (const sql of statements) db.exec(sql);
+  });
 }

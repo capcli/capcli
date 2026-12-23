@@ -1,4 +1,5 @@
 import {
+  DiagCode,
   type EngineStoreHandle,
   type IoExecutionResult,
   type MirrorConfig,
@@ -13,21 +14,27 @@ import type { IoOutboxQuotaRecord } from "./driver.types.js";
 import { normalizeIoReplyCore } from "./io.core.js";
 import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
 
-export function executeIoSimCall(
-  store: EngineStoreHandle,
-  record: IoOutboxQuotaRecord,
-  spec: ResourceSpec,
-  opSpec: ResourceOpSpec,
-  simMode: SimMode,
-  nowMs: number,
-  mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
-): { readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined } {
+export function executeIoSimCall(input: {
+  readonly store: EngineStoreHandle;
+  readonly record: IoOutboxQuotaRecord;
+  readonly spec: ResourceSpec;
+  readonly opSpec: ResourceOpSpec;
+  readonly simMode: SimMode;
+  readonly nowMs: number;
+  readonly mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease } | undefined;
+}): { readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined } {
+  const { store, record, spec, opSpec, simMode, nowMs, mirror } = input;
   if (simMode === "mock" && opSpec.simMock === undefined)
-    throw createCapcliError("E_CONTRACT_VIOLATION", `missing simMock for ${spec.id}.${record.row.op} in mock mode`, "cell");
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `missing simMock for ${spec.id}.${record.row.op} in mock mode`,
+      culprit: "cell",
+    });
   const mockData = simMode === "mock" ? opSpec.simMock : undefined;
   if (simMode === "mock") {
     const errs = validateSchemaNode(opSpec.res, mockData ?? null);
-    if (errs.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", errs[0] ?? "simMock schema mismatch", "cell");
+    if (errs.length > 0)
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: errs[0] ?? "simMock schema mismatch", culprit: "cell" });
   }
   const dryRes: IoExecutionResult = {
     status: "done",

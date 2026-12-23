@@ -1,11 +1,13 @@
 import {
+  DiagCode,
   type Effect,
   type JcsObject,
   type JcsValue,
   type TurnOutputEnvelope,
   type UpcastOutputEnvelope,
   createCapcliError,
-  decodePreconditionCore,
+  decodePrecondition,
+  isArrayOf,
   isJcsObject,
   optNum,
   optStr,
@@ -13,7 +15,7 @@ import {
 } from "@capcli/protocol";
 
 const failEffect = (msg: string): never => {
-  throw createCapcliError("E_CONTRACT_VIOLATION", msg, "cell");
+  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: msg, culprit: "cell" });
 };
 const cellField = <T>(fn: (o: JcsObject, k: string) => T, o: JcsObject, k: string): T => {
   try {
@@ -45,7 +47,7 @@ const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
       ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
       ...(cancelKey !== undefined ? { cancel_key: cancelKey } : {}),
       ...(dedupKey !== undefined ? { dedup_key: dedupKey } : {}),
-      ...(pre !== undefined ? { precondition: decodePreconditionCore(pre, "Send.precondition", { culprit: "cell" }) } : {}),
+      ...(pre !== undefined ? { precondition: decodePrecondition(pre, "Send.precondition", { culprit: "cell" }) } : {}),
     };
   },
   Cancel: (e) => {
@@ -71,18 +73,18 @@ const EFFECT_DECODERS: Readonly<Record<string, (e: JcsObject) => Effect>> = {
 
 export function validateWorkerEgressCore(bytesLength: number, ceilingBytes: number): void {
   if (bytesLength > ceilingBytes) {
-    throw createCapcliError(
-      "E_EGRESS_OVERFLOW",
-      `worker payload ${bytesLength} bytes exceeds ${ceilingBytes}`,
-      "cell",
-      bytesLength,
-      ceilingBytes,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `worker payload ${bytesLength} bytes exceeds ${ceilingBytes}`,
+      culprit: "cell",
+      measured: bytesLength,
+      ceiling: ceilingBytes,
+    });
   }
 }
 
 export function decodeTurnOutputCore(parsed: JcsValue): TurnOutputEnvelope {
-  if (!isJcsObject(parsed) || !Array.isArray(parsed["effects"]) || !Array.isArray(parsed["logs"])) {
+  if (!isJcsObject(parsed) || !isArrayOf(parsed["effects"]) || !isArrayOf(parsed["logs"])) {
     return failEffect("turn output must contain effects[] and logs[]");
   }
   if (!parsed["logs"].every((l): l is string => typeof l === "string")) return failEffect("turn logs must be string[]");

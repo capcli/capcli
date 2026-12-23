@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createConnection } from "node:net";
-import { parseRawHttpRequest } from "../src/http-request.core.js";
-import { startRawHttpServer } from "../src/http-server.wire.js";
+import { formatRawHttpResponse, parseRawHttpRequest } from "@capcli/protocol";
+import { startRawHttpServer } from "@capcli/runtime";
 
 const enc = new TextEncoder();
 
@@ -43,6 +43,7 @@ describe("raw http server", () => {
       { hostname: "::1", port: 0, maxBodyBytes: 1024 },
       async (req) => ({ status: 200, headers: { "content-type": "text/plain" }, body: `echo:${new TextDecoder().decode(req.body)}` }),
       (status, message) => ({ status, body: message }),
+      { parse: parseRawHttpRequest, format: formatRawHttpResponse },
     );
     try {
       const raw = (parts: readonly string[]): Promise<string> =>

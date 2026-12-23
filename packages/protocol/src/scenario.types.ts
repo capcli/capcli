@@ -1,3 +1,4 @@
+import type { ViewEnvelope } from "./engine.types.js";
 import type { DiagnosticCode, JcsObject, JcsValue } from "./wire.types.js";
 
 export interface ScenarioIoSequenceStep<TBody = JcsValue> {
@@ -11,13 +12,9 @@ export interface ScenarioIoFault {
   readonly status?: number | undefined;
 }
 
-export interface ScenarioQueryResult<TRow extends object = JcsObject> {
+export type ScenarioQueryResult<TRow extends object = JcsObject> = Omit<ViewEnvelope, "items" | "stale_snapshot"> & {
   readonly items: readonly TRow[];
-  readonly pagination: { readonly has_more: boolean; readonly next_cursor: string | null };
-  readonly view_sha256: string;
-  readonly result_sha256: string;
-  readonly read_epoch: number;
-}
+};
 
 export interface ScenarioDrainOptions {
   readonly holdIo?: readonly (readonly [string, string])[] | undefined;

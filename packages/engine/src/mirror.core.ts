@@ -1,13 +1,17 @@
 import {
+  DiagCode,
   type JcsObject,
   type MirrorHead,
   assertSafeRelativePath,
   canonicalizeJcs,
   createCapcliError,
+  decodeUtf8,
+  isArrayOf,
   isJcsObject,
   parseJcs,
   reqNonEmptyStr,
   reqNonNegInt,
+  utf8Bytes,
 } from "@capcli/protocol";
 
 const trimSlash = (prefix: string): string => prefix.replace(/\/+$/, "");
@@ -29,13 +33,17 @@ export const buildMirrorArchiveKeyCore = (prefix: string, filename: string): str
 export const buildMirrorIfNoneMatchHeadersCore = (): Readonly<Record<string, string>> => ({ "if-none-match": "*" });
 
 export function buildMirrorIfMatchHeadersCore(etag: string): Readonly<Record<string, string>> {
-  if (etag.length === 0) throw createCapcliError("E_MIRROR_FENCED", "empty etag for If-Match", "engine");
+  if (etag.length === 0) throw createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy: "empty etag for If-Match", culprit: "engine" });
   return { "if-match": etag };
 }
 
 export function assertMirrorIdentityCore(dbInstanceId: string, expectedInstanceId: string): void {
   if (dbInstanceId.length === 0 || dbInstanceId !== expectedInstanceId) {
-    throw createCapcliError("E_IDENTITY_MISMATCH", `mirror db id ${dbInstanceId} != ${expectedInstanceId}`, "engine");
+    throw createCapcliError({
+      code: DiagCode.E_IDENTITY_MISMATCH,
+      remedy: `mirror db id ${dbInstanceId} != ${expectedInstanceId}`,
+      culprit: "engine",
+    });
   }
 }
 
@@ -43,20 +51,25 @@ const mirrorField = <T>(fn: (o: JcsObject, k: string) => T, o: JcsObject, k: str
   try {
     return fn(o, k);
   } catch {
-    throw createCapcliError("E_MIRROR_IO", `corrupt mirror head ${k}`, "engine");
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `corrupt mirror head ${k}`, culprit: "engine" });
   }
 };
 
-export const encodeMirrorHeadCore = (head: MirrorHead): Uint8Array => new TextEncoder().encode(canonicalizeJcs(head));
+export const encodeMirrorHeadCore = (head: MirrorHead): Uint8Array => utf8Bytes(canonicalizeJcs(head));
 
 function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
   let parsed: ReturnType<typeof parseJcs>;
   try {
-    parsed = parseJcs(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    parsed = parseJcs(decodeUtf8(bytes));
   } catch (err) {
-    throw createCapcliError("E_MIRROR_IO", `corrupt mirror head: ${err instanceof Error ? err.message : String(err)}`, "engine");
+    throw createCapcliError({
+      code: DiagCode.E_MIRROR_IO,
+      remedy: `corrupt mirror head: ${err instanceof Error ? err.message : String(err)}`,
+      culprit: "engine",
+    });
   }
-  if (!isJcsObject(parsed)) throw createCapcliError("E_MIRROR_IO", "mirror head must be object", "engine");
+  if (!isJcsObject(parsed))
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "mirror head must be object", culprit: "engine" });
   return {
     epoch: mirrorField(reqNonNegInt, parsed, "epoch"),
     holder_id: mirrorField(reqNonEmptyStr, parsed, "holder_id"),
@@ -81,16 +94,11 @@ export interface MirrorHeadExtCore extends MirrorHead {
   readonly wal_chunks: readonly MirrorWalChunkCore[];
 }
 
-export interface MirrorLeaseExtCore {
-  readonly head: MirrorHeadExtCore;
-  readonly etag: string;
-}
-
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const WAL_SALT_RE = /^[0-9a-f]{8}-[0-9a-f]{8}$/;
 
 const mirrorIo = (msg: string): never => {
-  throw createCapcliError("E_MIRROR_IO", msg, "engine");
+  throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: msg, culprit: "engine" });
 };
 
 const optWalSalt = (o: JcsObject): string | null => {
@@ -104,7 +112,7 @@ const isU32 = (v: number | undefined): v is number => v !== undefined && Number.
 const optWalCksum = (o: JcsObject): readonly [number, number] | null => {
   const v = o["wal_cksum"];
   if (v === undefined || v === null) return null;
-  if (!Array.isArray(v) || v.length !== 2) return mirrorIo("corrupt mirror head wal_cksum");
+  if (!isArrayOf(v) || v.length !== 2) return mirrorIo("corrupt mirror head wal_cksum");
   const a = v[0];
   const b = v[1];
   if (typeof a !== "number" || typeof b !== "number" || !isU32(a) || !isU32(b)) return mirrorIo("corrupt mirror head wal_cksum");
@@ -114,7 +122,7 @@ const optWalCksum = (o: JcsObject): readonly [number, number] | null => {
 const optWalChunks = (o: JcsObject): readonly MirrorWalChunkCore[] => {
   const v = o["wal_chunks"];
   if (v === undefined) return [];
-  if (!Array.isArray(v)) return mirrorIo("corrupt mirror head wal_chunks");
+  if (!isArrayOf(v)) return mirrorIo("corrupt mirror head wal_chunks");
   return v.map((entry) => {
     if (!isJcsObject(entry)) return mirrorIo("corrupt mirror head wal_chunks entry");
     for (const key of Object.keys(entry)) {
@@ -150,7 +158,7 @@ export function assertMirrorHeadBaseKeyCore(head: MirrorHead, prefix: string): v
 
 export function decodeMirrorHeadExtCore(bytes: Uint8Array): MirrorHeadExtCore {
   const base = decodeMirrorHeadCore(bytes);
-  const parsed = parseJcs(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  const parsed = parseJcs(decodeUtf8(bytes));
   if (!isJcsObject(parsed)) return mirrorIo("mirror head must be object");
   for (const key of Object.keys(parsed)) {
     if (!MIRROR_HEAD_KEYS.includes(key)) return mirrorIo(`corrupt mirror head unknown key ${key}`);

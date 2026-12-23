@@ -4,30 +4,28 @@ import {
   CapcliDomainError,
   type CapcliVerb,
   type CliFlagSpec,
+  DiagCode,
   type OutputFormat,
   TRANSPORT_HEADERS,
+  acceptedFlagsForVerb,
   coerceCliFlagValue,
   createCapcliError,
   findCliFlagSpec,
+  flagNameOfCore,
+  fromEntries,
   isOutputFormat,
+  readArgvFlagValueCore,
+  rejectBannedFlags,
   resolveCommandSpec,
   resolveEmitPositionals,
+  shortFlagHintCore,
+  suggestionSuffix,
+  validateUpTls,
+  validateVerbArgs,
 } from "@capcli/protocol";
 import type { JsonObject, JsonValue } from "@dyffr/contracts";
-import { suggestionSuffix } from "./addr.core.js";
-import { validateShellArgs } from "./args.core.js";
-import {
-  parseMcpHttpAddr,
-  rejectBannedFlags,
-  scanOutputFormat,
-  validateFlagValue,
-  validateUpTls,
-  wantsVersion,
-} from "./flag-values.core.js";
-import { acceptedFlagsForVerb } from "./help.core.js";
+import { validateFlagValue } from "./flag-values.core.js";
 import type { ExtractedShellArgs } from "./shell.types.js";
-
-export { parseMcpHttpAddr, rejectBannedFlags, scanOutputFormat, wantsVersion };
 
 interface ShellAcc {
   readonly passthrough: readonly string[];
@@ -52,17 +50,9 @@ const EMPTY_ACC: ShellAcc = {
 };
 
 const contractError = (message: string, usage?: string): Error =>
-  createCapcliError("E_CONTRACT_VIOLATION", message, "caller", undefined, undefined, usage);
+  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller", nextCommand: usage });
 
-const shortFlagHint = (token: string): string => {
-  if (token === "-v") return "; did you mean -V (--version)?";
-  if (token === "-H") return "; did you mean -h (--help)?";
-  return "";
-};
-
-const flagNameOf = (token: string): string => (token.includes("=") ? token.slice(0, token.indexOf("=")) : token);
-
-const specFor = (verb: CapcliVerb, name: string): CliFlagSpec | undefined => findCliFlagSpec(verb, name);
+const specFor = findCliFlagSpec;
 
 function throwUnknownFlag(verb: CapcliVerb, name: string): never {
   const usage = `capcli ${verb} --help`;
@@ -72,31 +62,6 @@ function throwUnknownFlag(verb: CapcliVerb, name: string): never {
     throw contractError(`flag ${name} is invalid for ${verb}; valid on: ${validOn}`, usage);
   }
   throw contractError(`unknown flag ${name}${suggestionSuffix(name, [...acceptedFlagsForVerb(verb), "--version"])}`, usage);
-}
-
-function readFlagValue(
-  argv: readonly string[],
-  idx: number,
-  name: string,
-  kind: CliFlagSpec["kind"],
-): { readonly val: string; readonly step: number } {
-  const token = argv[idx] ?? "";
-  const eq = token.indexOf("=");
-  if (eq !== -1) return { val: token.slice(eq + 1), step: 1 };
-  const next = argv[idx + 1];
-  if (kind === "boolean") {
-    return next === "true" || next === "false" ? { val: next, step: 2 } : { val: "true", step: 1 };
-  }
-  if (next === undefined || next === "--" || next.startsWith("--"))
-    throw createCapcliError(
-      "E_NEEDS_INPUT",
-      `flag ${name} requires a value; usage: ${name} <value> or ${name}=<value>`,
-      "caller",
-      undefined,
-      undefined,
-      `${name} <value>`,
-    );
-  return { val: next, step: 2 };
 }
 
 const nextHeadersForFlag = (
@@ -139,13 +104,13 @@ function foldFlagToken(argv: readonly string[], idx: number, verb: CapcliVerb, a
   if (token === "-h") return [applyToken(verb, "--help", "--help", "true", acc), 1];
   if (!token.startsWith("--"))
     throw contractError(
-      `unknown flag ${token}${shortFlagHint(token) || suggestionSuffix(token, ["--help", "--version"])}`,
+      `unknown flag ${token}${shortFlagHintCore(token) || suggestionSuffix(token, ["--help", "--version"])}`,
       `capcli ${verb} --help`,
     );
-  const name = flagNameOf(token);
+  const name = flagNameOfCore(token);
   const spec = specFor(verb, name);
   if (spec === undefined) throwUnknownFlag(verb, name);
-  const { val, step } = readFlagValue(argv, idx, name, spec.kind);
+  const { val, step } = readArgvFlagValueCore(argv, idx, name, spec.kind === "boolean" ? "boolean" : "value", "verb");
   return [applyToken(verb, token, name, val, acc), step];
 }
 
@@ -181,17 +146,15 @@ function resolveShellVerb(verbToken: string | undefined) {
   if (cmdSpec !== undefined) return cmdSpec;
   const valid = CLI_COMMAND_SPECS.map((spec) => spec.verb);
   if (verbToken === undefined || verbToken.length === 0)
-    throw createCapcliError(
-      "E_NEEDS_INPUT",
-      `missing <verb>; usage: capcli <verb> [args] [flags]; valid verbs: ${valid.join(", ")}`,
-      "caller",
-      undefined,
-      undefined,
-      "capcli --help",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: `missing <verb>; usage: capcli <verb> [args] [flags]; valid verbs: ${valid.join(", ")}`,
+      culprit: "caller",
+      nextCommand: "capcli --help",
+    });
   if (verbToken.startsWith("-"))
     throw contractError(
-      `unknown flag ${verbToken}${shortFlagHint(verbToken) || suggestionSuffix(verbToken, ["--help", "--version", "--format", "--state-dir"])}`,
+      `unknown flag ${verbToken}${shortFlagHintCore(verbToken) || suggestionSuffix(verbToken, ["--help", "--version", "--format", "--state-dir"])}`,
       "capcli --help",
     );
   throw contractError(
@@ -208,13 +171,13 @@ export function extractCapcliShellArgs(argv: readonly string[], opts?: { readonl
   const positional = resolveEmitPositionals(normalizeSubcommandPositionals(cmdSpec.verb, acc.positional), acc.wireArgs);
   const lenient = opts?.allowMissingRequired === true;
   try {
-    validateShellArgs(cmdSpec.verb, positional, acc.wireArgs);
+    validateVerbArgs(cmdSpec.verb, positional, acc.wireArgs);
   } catch (err) {
-    if (!lenient || !(err instanceof CapcliDomainError) || err.diagnostic.code !== "E_NEEDS_INPUT") throw err;
+    if (!lenient || !(err instanceof CapcliDomainError) || err.diagnostic.code !== DiagCode.E_NEEDS_INPUT) throw err;
   }
   const openKeys = cmdSpec.positionalKeys.filter((k) => acc.wireArgs[k] === undefined);
   const mapped = positional.slice(0, openKeys.length).map((value, idx) => [openKeys[idx] ?? "", value] as const);
-  const wireArgs: Record<string, JsonValue> = { ...acc.wireArgs, ...Object.fromEntries(mapped) };
+  const wireArgs: Record<string, JsonValue> = { ...acc.wireArgs, ...fromEntries(mapped) };
   return {
     passthroughArgv: [cmdSpec.verb, ...mapped.map(([k, v]) => `--${k}=${v}`), ...acc.passthrough],
     permitToken: acc.permitToken,

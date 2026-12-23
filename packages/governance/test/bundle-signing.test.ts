@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateEd25519KeyPairSync } from "@capcli/engine";
-import { type JcsObject, type StagedBundleArtifact, isPlainObject, parseJcs, parseSystemManifestCore } from "@capcli/protocol";
+import { DiagCode, type JcsObject, type StagedBundleArtifact, isPlainObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
 import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, signStagedBundle } from "../src/bundle.wire.js";
 import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
 
@@ -22,16 +22,16 @@ const makeFixture = (cellJs: string): Fixture => {
   const stateDir = mkdtempSync(join(tmpdir(), "capcli-bundle-sign-"));
   const bundlesDir = join(stateDir, "public", "bundles");
   const views = { v_signals: parseAndProveViewSqlCore("v_signals", VIEW_SQL, {}) };
-  const staged = buildBundleMetadata(
-    { entries: [{ path: "cells/order.ts", bytes: enc.encode(cellJs) }] },
-    bundlesDir,
-    parseSystemManifestCore(null),
-    {},
-    views,
-    {},
-    { "cells/order.js": enc.encode(cellJs), "views/v_signals.sql": enc.encode(VIEW_SQL) },
-    [],
-  );
+  const staged = buildBundleMetadata({
+    archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode(cellJs) }] },
+    bundleDir: bundlesDir,
+    systemManifest: parseSystemManifest(null),
+    cells: {},
+    views: views,
+    resources: {},
+    cellJsFiles: { "cells/order.js": enc.encode(cellJs), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+    vaultRefs: [],
+  });
   materializeStagedBundle(bundlesDir, staged);
   return { stateDir, bundlesDir, staged, bundleDir: join(bundlesDir, staged.bundle_sha256) };
 };
@@ -199,8 +199,8 @@ describe("bundle signing key custody and closed schema", () => {
       try {
         const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
         chmodSync(keyPath, mode);
-        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe("E_PERMISSION_DENIED");
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe("E_PERMISSION_DENIED");
+        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_PERMISSION_DENIED);
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_PERMISSION_DENIED);
         chmodSync(keyPath, 0o400);
         expect(loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
         expect(signStagedBundle(fx.stateDir, fx.staged).length).toBeGreaterThan(0);
@@ -214,8 +214,8 @@ describe("bundle signing key custody and closed schema", () => {
       writeFileSync(alt, readFileSync(join(fx.stateDir, "private", "keys", "bundle-signing.key")));
       chmodSync(alt, 0o666);
       withEnv("CAPCLI_BUNDLE_SIGNING_KEY", alt, () => {
-        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe("E_PERMISSION_DENIED");
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe("E_PERMISSION_DENIED");
+        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_PERMISSION_DENIED);
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_PERMISSION_DENIED);
       });
     } finally {
       rmSync(fx.stateDir, { recursive: true, force: true });
@@ -265,7 +265,7 @@ describe("bundle signing key custody and closed schema", () => {
         });
       }
       withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "yes", () => {
-        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe("E_CONTRACT_VIOLATION");
+        expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       });
     } finally {
       rmSync(fx.stateDir, { recursive: true, force: true });
@@ -277,7 +277,7 @@ describe("bundle signing key custody and closed schema", () => {
     try {
       withEnv("CAPCLI_BUNDLE_PUBKEY", "!!!not-a-key!!!", () => {
         const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
-        expect(info.code).toBe("E_CONTRACT_VIOLATION");
+        expect(info.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
         expect(info.remedy.includes("CAPCLI_BUNDLE_PUBKEY")).toBe(true);
         expect(info.remedy.includes("OPENSSL")).toBe(false);
       });
@@ -285,16 +285,16 @@ describe("bundle signing key custody and closed schema", () => {
       writeFileSync(keyPath, "garbage pem\n");
       chmodSync(keyPath, 0o600);
       const corrupt = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
-      expect(corrupt.code).toBe("E_CONTRACT_VIOLATION");
+      expect(corrupt.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(corrupt.remedy.includes("OPENSSL")).toBe(false);
-      expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe("E_CONTRACT_VIOLATION");
+      expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       unlinkSync(keyPath);
-      expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe("E_CONTRACT_VIOLATION");
+      expect(errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       withEnv("CAPCLI_BUNDLE_SIGNING_KEY", join(fx.stateDir, "missing.key"), () => {
         const missing = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
-        expect(missing.code).toBe("E_CONTRACT_VIOLATION");
+        expect(missing.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
         expect(missing.remedy.includes("missing.key")).toBe(true);
-        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe("E_CONTRACT_VIOLATION");
+        expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       });
     } finally {
       rmSync(fx.stateDir, { recursive: true, force: true });
@@ -309,7 +309,7 @@ describe("bundle signing key custody and closed schema", () => {
       unlinkSync(join(fx.bundleDir, "bundle.sig.json"));
       withEnv("CAPCLI_ALLOW_UNSIGNED_BUNDLE", "1", () => {
         const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
-        expect(info.code).toBe("E_CONTRACT_VIOLATION");
+        expect(info.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
         expect(info.remedy.includes("prod")).toBe(true);
       });
     } finally {
@@ -323,7 +323,7 @@ describe("bundle signing key custody and closed schema", () => {
       try {
         unlinkSync(join(fx.bundleDir, name));
         const info = errorInfo(() => loadStagedBundle(fx.bundlesDir, fx.staged.bundle_sha256));
-        expect(info.code).toBe("E_NEEDS_INPUT");
+        expect(info.code).toBe(DiagCode.E_NEEDS_INPUT);
         expect(info.remedy.includes(name)).toBe(true);
       } finally {
         rmSync(fx.stateDir, { recursive: true, force: true });

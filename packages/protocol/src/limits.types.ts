@@ -134,3 +134,7 @@ export const ARCHIVE_LIMITS: Readonly<{
   MAX_BYTES: 8_388_608,
   SKIP_DIRS: Object.freeze(new Set<string>([".capcli", ".git", "node_modules"])),
 });
+
+export const MAX_BUDGET_TOKENS: number = TOKEN_CAGE.L3_LEAF_TOKENS;
+export const MAX_LIMIT_ROWS: number = FROZEN_LIMITS.MAX_VIEW_ROWS;
+export const MAX_TURN_BUDGET = 1_000_000 as const;

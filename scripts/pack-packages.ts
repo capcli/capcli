@@ -7,7 +7,16 @@ export function normalizePackModes(dir: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const fullPath = join(dir, entry.name);
     if (entry.isDirectory()) normalizePackModes(fullPath);
-    else if (entry.isFile()) chmodSync(fullPath, entry.name === "bin.wire.js" || entry.name === "bin.wire.ts" ? 0o755 : 0o644);
+    else if (entry.isFile())
+      chmodSync(
+        fullPath,
+        entry.name === "bin.wire.js" ||
+          entry.name === "bin.wire.ts" ||
+          entry.name === "remote-bin.wire.js" ||
+          entry.name === "remote-bin.wire.ts"
+          ? 0o755
+          : 0o644,
+      );
   }
 }
 

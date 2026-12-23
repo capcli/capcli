@@ -1,5 +1,5 @@
 import { fetchWithHardenedRedirects } from "@capcli/engine";
-import { createCapcliError } from "@capcli/protocol";
+import { DiagCode, createCapcliError } from "@capcli/protocol";
 
 const MAX_OPENAPI_BYTES = 2_097_152;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -14,6 +14,10 @@ export async function fetchOpenApiTextAdapter(sourceUrl: string): Promise<string
     timeoutMs: FETCH_TIMEOUT_MS,
   });
   if (res.status < 200 || res.status >= 300)
-    throw createCapcliError("E_IO_UPSTREAM", `OpenAPI fetch ${sourceUrl} returned HTTP ${res.status}`, "engine");
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `OpenAPI fetch ${sourceUrl} returned HTTP ${res.status}`,
+      culprit: "engine",
+    });
   return res.body;
 }

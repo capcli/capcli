@@ -1,13 +1,19 @@
 import {
+  type DecodeFail,
+  DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
   TOKEN_CAGE,
   TRANSPORT_HEADERS,
+  assertClosedKeys,
+  assertJcsObject,
   createCapcliError,
   findCliFlagSpec,
-  isJcsObject,
-  suggestionSuffix,
+  objectEntries,
+  objectValues,
+  optStrField,
+  reqStrField,
   validateCliFlagValue,
 } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
@@ -15,7 +21,7 @@ import type { TransportInvocationInput } from "@dyffr/contracts";
 import { assertBudgetCore } from "./args.core.js";
 import type { SurfaceSyncDbConfig } from "./dyffr.types.js";
 
-export function buildSyncDbConfigCore(stateDir: string): SurfaceSyncDbConfig {
+export function buildSyncDbConfig(stateDir: string): SurfaceSyncDbConfig {
   return {
     dbPath: `${stateDir}/private/surface_sync.db`,
     hmacKeyPath: `${stateDir}/private/keys/dyffr_hmac.key`,
@@ -24,7 +30,7 @@ export function buildSyncDbConfigCore(stateDir: string): SurfaceSyncDbConfig {
   };
 }
 
-export function enforceHeadlessBudgetCore(
+export function enforceHeadlessBudget(
   budget: number | undefined,
   isTty: boolean,
   hasOut: boolean,
@@ -39,56 +45,34 @@ export function buildSyncViewOptionsCore(sync: TransportInvocationInput["sync"])
   return { format: sync.format, repairPrefix: sync.repair, fields: sync.fields, budget: sync.budget, after: sync.after };
 }
 
-export function resolveStateDirCore(envStateDir: string | undefined, workspaceDir: string): string {
-  return envStateDir !== undefined && envStateDir.length > 0 ? envStateDir : `${workspaceDir}/.capcli`;
-}
-
-export function assertJcsObjectCore(value: JcsValue | null): JcsObject {
-  if (!isJcsObject(value)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "expected JCS object payload");
-  }
-  return value;
-}
-
-export function hasRequestedOutFileCore(input: TransportInvocationInput): boolean {
-  const outArg = input.args["out"];
-  const headerOut = input.headers?.[TRANSPORT_HEADERS.OUT];
-  return (typeof outArg === "string" && outArg.length > 0) || (headerOut?.length ?? 0) > 0;
-}
-
-const contractError = (message: string): Error => createCapcliError("E_CONTRACT_VIOLATION", message, "caller");
-
-const assertKnownKeys = (rec: JcsObject, allowed: readonly string[], label: string): void => {
-  for (const key of Object.keys(rec)) {
-    if (!allowed.includes(key)) throw contractError(`unknown ${label} key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`);
-  }
+const contractError = (message: string): Error =>
+  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" });
+const contractFail: DecodeFail = (message: string): never => {
+  throw contractError(message);
 };
 
-const optStrField = (rec: JcsObject, key: string, nullable = false): string | undefined => {
-  const raw = rec[key];
-  if (raw === undefined || (nullable && raw === null)) return undefined;
-  if (raw === null) throw contractError(`${key} must not be null; omit it instead`);
-  if (typeof raw !== "string") throw contractError(`${key} must be string`);
-  return raw;
-};
+const assertKnownKeys = (rec: JcsObject, allowed: readonly string[], label: string): void =>
+  assertClosedKeys(rec, allowed, label, contractFail, "key-suggest");
+
+const optSyncStrField = (rec: JcsObject, key: string, nullable = false): string | undefined =>
+  optStrField(rec, key, key, contractFail, { article: false, nullable, nullMessage: `${key} must not be null; omit it instead` });
 
 const optObjectField = (rec: JcsObject, key: string): JcsObject => {
   const raw = rec[key];
   if (raw === undefined) return {};
   if (raw === null) throw contractError(`${key} must not be null; omit it instead`);
-  return assertJcsObjectCore(raw);
+  return assertJcsObject(raw);
 };
 
 function toStringRecord(value: JcsValue | undefined): Readonly<Record<string, string>> {
   if (value === undefined) return {};
   if (value === null) throw contractError("headers must not be null; omit it instead");
-  const rec = assertJcsObjectCore(value);
-  assertKnownKeys(rec, Object.values(TRANSPORT_HEADERS), "header");
+  const rec = assertJcsObject(value);
+  assertKnownKeys(rec, objectValues(TRANSPORT_HEADERS), "header");
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(rec)) {
-    if (v === null) throw contractError(`header ${k} must not be null; omit it instead`);
-    if (typeof v !== "string") throw contractError(`header ${k} must be string`);
-    out[k] = v;
+  for (const k of Object.keys(rec)) {
+    if (rec[k] === null) throw contractError(`header ${k} must not be null; omit it instead`);
+    out[k] = reqStrField(rec, k, `header ${k}`, contractFail, { article: false });
   }
   return out;
 }
@@ -107,7 +91,7 @@ const SYNC_DECODE_SPECS: Readonly<Record<string, readonly ["query" | "emit", str
 function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
   assertKnownKeys(syncObj, Object.keys(SYNC_DECODE_SPECS), "sync");
   const sync: Record<string, JcsValue> = {};
-  for (const [key, raw] of Object.entries(syncObj)) {
+  for (const [key, raw] of objectEntries(syncObj)) {
     if (raw === null) throw contractError(`sync.${key} must not be null; omit it instead`);
     const [verb, flag] = SYNC_DECODE_SPECS[key] ?? ["query", "--format"];
     const spec = findCliFlagSpec(verb, flag);
@@ -117,17 +101,17 @@ function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
   return sync;
 }
 
-export function decodeTransportInputCore(value: JcsValue | undefined): TransportInvocationInput {
-  const obj = assertJcsObjectCore(value ?? null);
+export function decodeTransportInput(value: JcsValue | undefined): TransportInvocationInput {
+  const obj = assertJcsObject(value ?? null);
   assertKnownKeys(obj, ["command", "args", "headers", "traceId", "authHeader", "sync"], "transport input");
-  const command = optStrField(obj, "command");
+  const command = optSyncStrField(obj, "command");
   if (command === undefined || command.length === 0) throw contractError("command must be a non-empty string");
   return {
     command,
     args: optObjectField(obj, "args"),
     headers: toStringRecord(obj["headers"]),
-    traceId: optStrField(obj, "traceId") ?? "",
-    authHeader: optStrField(obj, "authHeader", true),
+    traceId: optSyncStrField(obj, "traceId") ?? "",
+    authHeader: optSyncStrField(obj, "authHeader", true),
     sync: decodeSyncInput(optObjectField(obj, "sync")),
   };
 }

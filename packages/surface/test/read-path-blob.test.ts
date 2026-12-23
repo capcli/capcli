@@ -3,13 +3,13 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readFileBytes, readWorktreeBlobSafe } from "@capcli/client";
 import type { RegistryViewEntry } from "@capcli/protocol";
+import { DiagCode, assertBlobMimeMatches } from "@capcli/protocol";
 import { parseAfterCursorCore } from "../src/args.core.js";
-import { assertBlobMimeMatchesCore } from "../src/blob-mime.core.js";
 import { getDefaultViewEntryCore } from "../src/default-views.core.js";
 import { receiptOutResultCore } from "../src/dyffr.wire.js";
-import { readFileBytesAdapter, readWorktreeBlobSafeAdapter } from "../src/fs.adapter.js";
-import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync-cache.core.js";
+import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync-entity-policy.core.js";
 
 const enc = new TextEncoder();
 
@@ -28,23 +28,23 @@ const priorityEntry: RegistryViewEntry = {
 
 describe("blob mime sniffing rejects declared/content mismatch", () => {
   test("text declared as pdf or json is rejected typed", () => {
-    expect(() => assertBlobMimeMatchesCore(enc.encode("root:x:0:0:"), "application/pdf")).toThrow(/blob mime mismatch/);
-    expect(() => assertBlobMimeMatchesCore(enc.encode("hello"), "application/json")).toThrow(/blob mime mismatch/);
-    expect(() => assertBlobMimeMatchesCore(enc.encode(""), "application/pdf")).toThrow(/blob mime mismatch/);
+    expect(() => assertBlobMimeMatches(enc.encode("root:x:0:0:"), "application/pdf")).toThrow(/blob mime mismatch/);
+    expect(() => assertBlobMimeMatches(enc.encode("hello"), "application/json")).toThrow(/blob mime mismatch/);
+    expect(() => assertBlobMimeMatches(enc.encode(""), "application/pdf")).toThrow(/blob mime mismatch/);
   });
   test("matching magic, json, text, zip-family, and generic octet-stream pass", () => {
-    expect(() => assertBlobMimeMatchesCore(enc.encode("%PDF-1.4\n"), "application/pdf")).not.toThrow();
-    expect(() => assertBlobMimeMatchesCore(enc.encode('{"a":1}'), "application/json")).not.toThrow();
-    expect(() => assertBlobMimeMatchesCore(enc.encode("hello\n"), "text/plain")).not.toThrow();
-    expect(() => assertBlobMimeMatchesCore(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), "application/epub+zip")).not.toThrow();
-    expect(() => assertBlobMimeMatchesCore(enc.encode("%PDF-1.4\n"), "application/octet-stream")).not.toThrow();
+    expect(() => assertBlobMimeMatches(enc.encode("%PDF-1.4\n"), "application/pdf")).not.toThrow();
+    expect(() => assertBlobMimeMatches(enc.encode('{"a":1}'), "application/json")).not.toThrow();
+    expect(() => assertBlobMimeMatches(enc.encode("hello\n"), "text/plain")).not.toThrow();
+    expect(() => assertBlobMimeMatches(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), "application/epub+zip")).not.toThrow();
+    expect(() => assertBlobMimeMatches(enc.encode("%PDF-1.4\n"), "application/octet-stream")).not.toThrow();
   });
   test("binary declared as text and pdf declared as png are rejected", () => {
-    expect(() => assertBlobMimeMatchesCore(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), "text/plain")).toThrow(
+    expect(() => assertBlobMimeMatches(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), "text/plain")).toThrow(
       /blob mime mismatch/,
     );
-    expect(() => assertBlobMimeMatchesCore(enc.encode("%PDF-1.4\n"), "image/png")).toThrow(/sniffs as application\/pdf/);
-    expect(() => assertBlobMimeMatchesCore(enc.encode("%PDF-1.4\n"), "text/plain")).toThrow(/blob mime mismatch/);
+    expect(() => assertBlobMimeMatches(enc.encode("%PDF-1.4\n"), "image/png")).toThrow(/sniffs as application\/pdf/);
+    expect(() => assertBlobMimeMatches(enc.encode("%PDF-1.4\n"), "text/plain")).toThrow(/blob mime mismatch/);
   });
 });
 
@@ -55,12 +55,12 @@ describe("blob source regular-file enforcement", () => {
       writeFileSync(join(dir, "real.pdf"), "%PDF-1.4\n");
       symlinkSync(join(dir, "real.pdf"), join(dir, "link.pdf"));
       expect(spawnSync("mkfifo", [join(dir, "pipe.pdf")]).status).toBe(0);
-      expect(() => readWorktreeBlobSafeAdapter("pipe.pdf", dir)).toThrow(/not a regular file/);
-      expect(() => readFileBytesAdapter(join(dir, "pipe.pdf"))).toThrow(/not a regular file/);
-      expect(() => readWorktreeBlobSafeAdapter("link.pdf", dir)).toThrow(/symlink forbidden/);
-      expect(() => readWorktreeBlobSafeAdapter("/etc/passwd", dir)).toThrow(/relative path/);
-      expect(() => readWorktreeBlobSafeAdapter("../outside.pdf", dir)).toThrow(/relative path/);
-      expect(readWorktreeBlobSafeAdapter("real.pdf", dir).byteLength).toBeGreaterThan(0);
+      expect(() => readWorktreeBlobSafe("pipe.pdf", dir)).toThrow(/not a regular file/);
+      expect(() => readFileBytes(join(dir, "pipe.pdf"))).toThrow(/not a regular file/);
+      expect(() => readWorktreeBlobSafe("link.pdf", dir)).toThrow(/symlink forbidden/);
+      expect(() => readWorktreeBlobSafe("/etc/passwd", dir)).toThrow(/relative path/);
+      expect(() => readWorktreeBlobSafe("../outside.pdf", dir)).toThrow(/relative path/);
+      expect(readWorktreeBlobSafe("real.pdf", dir).byteLength).toBeGreaterThan(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -123,7 +123,7 @@ describe("out receipt replaces delivered payload locally", () => {
   });
   test("remote mode and failures keep the full frame for transport/stdout error handling", () => {
     expect(receiptOutResultCore(result, { out: "big.json" }, true)).toBe(result);
-    const failed = { ...result, failure: { code: "E_WAIT_PARKED" as const, exitCode: 6 as const, remedy: "parked" } };
+    const failed = { ...result, failure: { code: DiagCode.E_WAIT_PARKED, exitCode: 6 as const, remedy: "parked" } };
     expect(receiptOutResultCore(failed, { out: "big.json" }, false)).toBe(failed);
     expect(receiptOutResultCore(result, {}, false)).toBe(result);
   });

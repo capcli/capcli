@@ -1,5 +1,5 @@
 import {
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
+  DiagCode,
   type DiagnosticCode,
   type JcsValue,
   type SchemaNode,
@@ -9,11 +9,13 @@ import {
   createCapcliError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { deriveRequiredRightCore, statusOfJson } from "./dispatch-admission.core.js";
+import { collectPreTurnDenialsCore } from "./admission-policy.core.js";
+import { statusOfJson } from "./dispatch-target.core.js";
 import { buildClaimedTurnContextCore } from "./dispatch-turn-context.core.js";
+import { preTurnPolicyInputCore } from "./dispatch-turn.core.js";
 import type { AdmissionContext, ClaimedTurnContext, RawTurnRows } from "./driver.types.js";
-import type { EngineRegistry } from "./engine-registry.types.js";
-import { canSatisfyTaintCore, matchPermitRightCore } from "./permit.core.js";
+import type { EngineRegistry } from "./driver.types.js";
+import { fenceDenialsCore } from "./fence.core.js";
 import type { CellRow, SignalRow } from "./store.types.js";
 
 export function resolveDryRunMessageMetaCore(
@@ -21,10 +23,12 @@ export function resolveDryRunMessageMetaCore(
   target: string,
 ): { readonly schema: SchemaNode; readonly cellSchemaVer: number; readonly msgName: string } {
   const p = parseSignalTarget(target);
-  if (p.kind !== "cell") throw createCapcliError("E_NEEDS_INPUT", `unknown dry-run target ${target}`, "caller");
+  if (p.kind !== "cell")
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown dry-run target ${target}`, culprit: "caller" });
   const cell = registry?.cells[p.cellId];
   const msg = cell?.messages[p.msgName];
-  if (cell === undefined || msg === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown dry-run target ${target}`, "caller");
+  if (cell === undefined || msg === undefined)
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown dry-run target ${target}`, culprit: "caller" });
   return { schema: msg.schema, cellSchemaVer: cell.schemaVer, msgName: p.msgName };
 }
 
@@ -60,54 +64,47 @@ export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cellSch
   };
 }
 
-export function buildDryRunTurnContextCore(
-  signal: SignalRow,
-  registry: EngineRegistry | null,
-  raw: RawTurnRows,
-  preStateOverride: JcsValue | null | undefined,
-  limits: { readonly max_attempts: number; readonly max_call_egress_bytes: number },
-  resolveViewDef: (viewId: string) => ViewDefinition | null = () => null,
-): ClaimedTurnContext {
-  const base = buildClaimedTurnContextCore(signal, registry, raw, limits, resolveViewDef);
+export function buildDryRunTurnContextCore(input: {
+  readonly signal: SignalRow;
+  readonly registry: EngineRegistry | null;
+  readonly raw: RawTurnRows;
+  readonly preStateOverride: JcsValue | null | undefined;
+  readonly limits: { readonly max_attempts: number; readonly max_call_egress_bytes: number };
+  readonly resolveViewDef?: (viewId: string) => ViewDefinition | null | undefined;
+}): ClaimedTurnContext {
+  const { signal, registry, raw, preStateOverride, limits, resolveViewDef = () => null } = input;
+  const base = buildClaimedTurnContextCore(signal, registry, raw, limits, (viewId) => resolveViewDef(viewId) ?? null);
   if (preStateOverride === undefined) return base;
   const preStateJson = preStateOverride === null ? null : canonicalizeJcs(preStateOverride);
   return { ...base, preStateJson, preStateStatus: statusOfJson(preStateJson) };
 }
 
-const collectPermitDenials = (turnCtx: ClaimedTurnContext, nowMs: number): readonly DiagnosticCode[] => {
-  const out: DiagnosticCode[] = [];
-  if (turnCtx.permitRevoked || turnCtx.rootRevoked) out.push("E_PERMIT_REVOKED");
-  if (turnCtx.permitExpiresAt !== null && turnCtx.permitExpiresAt <= nowMs) out.push(DIAGNOSTIC_CODE_PERMIT_INVALID);
-  if (turnCtx.permitPausedUntil !== null && turnCtx.permitPausedUntil > nowMs) out.push("E_THRASH_COOLDOWN");
-  if (turnCtx.permitBudget <= 0 || turnCtx.rootBudget <= 0) out.push("E_BUDGET_EXHAUSTED");
-  return out;
-};
+interface DryRunDenyInput {
+  readonly input: SimulateTurnInput;
+  readonly adm: AdmissionContext;
+  readonly turnCtx: ClaimedTurnContext;
+  readonly signal: SignalRow;
+  readonly rawCell: CellRow | null;
+  readonly fenceMatch: boolean;
+  readonly nowMs: number;
+}
 
-const collectContextDenials = (
-  input: SimulateTurnInput,
-  adm: AdmissionContext,
-  turnCtx: ClaimedTurnContext,
-  rawCell: CellRow | null,
-  fenceMatch: boolean,
-): readonly DiagnosticCode[] => {
-  const out: DiagnosticCode[] = [];
-  if (adm.permitScopeKey !== "*" && adm.permitScopeKey !== input.scopeKey) out.push("E_SCOPE_DENIED");
-  if (!canSatisfyTaintCore(input.taint, turnCtx.requireClean)) out.push("E_TAINT_REJECTED");
-  const reqRight = turnCtx.inboundRequireRight ?? deriveRequiredRightCore(adm.resolvedTarget);
-  if (!matchPermitRightCore(adm.permitRights, reqRight)) out.push("E_PERMISSION_DENIED");
-  if (rawCell?.status === "quarantined") out.push("E_CONTRACT_VIOLATION");
-  if (input.expectedEpoch !== undefined && input.expectedEpoch !== turnCtx.liveEpoch) out.push("E_STALE_FENCE");
-  if (!fenceMatch) out.push("E_CAS_DRIFT");
-  return out;
+export const evaluateDryRunWouldDenyCore = (deny: DryRunDenyInput): readonly DiagnosticCode[] => {
+  const policyInput = {
+    ...preTurnPolicyInputCore(deny.turnCtx, deny.signal, deny.nowMs),
+    permitScopeKey: deny.adm.permitScopeKey,
+    scopeKey: deny.input.scopeKey,
+    requiredRight: deny.adm.requiredRight,
+    taint: deny.input.taint,
+    target: deny.input.target,
+    cellQuarantined: deny.rawCell?.status === "quarantined",
+    expectedEpoch: deny.input.expectedEpoch,
+    fenceViewId: deny.input.viewFence?.view_id,
+    fenceMatch: deny.fenceMatch,
+  };
+  const codes = [
+    ...collectPreTurnDenialsCore(policyInput, "permit").map((d) => d.code),
+    ...fenceDenialsCore(policyInput).flatMap((d) => (d === null ? [] : [d.code])),
+  ];
+  return [...new Set(codes)];
 };
-
-export const evaluateDryRunWouldDenyCore = (
-  input: SimulateTurnInput,
-  adm: AdmissionContext,
-  turnCtx: ClaimedTurnContext,
-  rawCell: CellRow | null,
-  fenceMatch: boolean,
-  nowMs: number,
-): readonly DiagnosticCode[] => [
-  ...new Set([...collectPermitDenials(turnCtx, nowMs), ...collectContextDenials(input, adm, turnCtx, rawCell, fenceMatch)]),
-];

@@ -7,6 +7,7 @@ import {
   type CellSendOptions,
   type CellViewSlot,
   type Effect,
+  type EffectLike,
   type JcsObject,
   type JcsValue,
   TAINT_VALUES,
@@ -15,11 +16,15 @@ import {
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
   type ViewFenceSpec,
+  applyWithArg,
   assertStrictJcs,
-  decodePreconditionCore,
-  decodeViewFenceWindowCore,
-  deriveTurnUuidCore,
+  decodePrecondition,
+  decodeViewFenceWindow,
+  deriveTurnUuid,
+  fromEntries,
+  isArrayOf,
   isPlainObject,
+  objectEntries,
   parseSignalTarget,
   pickOneOf,
   reqNum,
@@ -42,7 +47,7 @@ const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" &
 export const reqObj = (v: JcsValue | undefined, label: string): JcsObject => (isPlainObject(v) ? v : fail(`${label} must be plain object`));
 
 export const reqArrObj = (v: JcsValue | undefined, label: string): readonly JcsObject[] =>
-  Array.isArray(v) ? v.map((item) => reqObj(item, `${label}[]`)) : fail(`${label} must be array`);
+  isArrayOf(v) ? v.map((item) => reqObj(item, `${label}[]`)) : fail(`${label} must be array`);
 
 const parseTurnContext = (raw: JcsValue | undefined): TurnContextWire => {
   const c = reqObj(raw, "ctx");
@@ -60,14 +65,13 @@ const parseTurnContext = (raw: JcsValue | undefined): TurnContextWire => {
   };
 };
 
-export const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
+const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
   const obj = reqObj(raw, "turn input");
   if (obj["state"] === undefined || obj["payload"] === undefined) return fail("turn input missing state or payload");
-  const prefetched_views = Object.fromEntries(
-    Object.entries(reqObj(obj["prefetched_views"], "prefetched_views")).map(([slot, v]): readonly [string, TurnViewData] => {
+  const prefetched_views = fromEntries(
+    objectEntries(reqObj(obj["prefetched_views"], "prefetched_views")).map(([slot, v]): readonly [string, TurnViewData] => {
       const entry = reqObj(v, `prefetched_views.${slot}`);
-      const window =
-        entry["window"] !== undefined ? decodeViewFenceWindowCore(entry["window"], `prefetched_views.${slot}.window`) : undefined;
+      const window = entry["window"] !== undefined ? decodeViewFenceWindow(entry["window"], `prefetched_views.${slot}.window`) : undefined;
       return [
         slot,
         {
@@ -125,7 +129,7 @@ export const buildHandle =
         ...(opts?.cancelKey !== undefined ? { cancel_key: assertNonEmptyCore(opts.cancelKey, "cancelKey") } : {}),
         ...(opts?.dedupKey !== undefined ? { dedup_key: assertNonEmptyCore(opts.dedupKey, "dedupKey") } : {}),
         ...(opts?.precondition !== undefined
-          ? { precondition: decodePreconditionCore(assertStrictJcs(opts.precondition), "precondition", { requireSha64: false }) }
+          ? { precondition: decodePrecondition(assertStrictJcs(opts.precondition), "precondition", { requireSha64: false }) }
           : {}),
       });
     };
@@ -136,7 +140,7 @@ export const buildHandle =
       corrId: input.ctx.corr_id,
       epoch: input.ctx.epoch,
       partitionKey: input.ctx.partition_key,
-      uuid: () => deriveTurnUuidCore(input.ctx.permit_id, input.ctx.signal_id, sink.nextSeq(), sha256),
+      uuid: () => deriveTurnUuid(input.ctx.permit_id, input.ctx.signal_id, sink.nextSeq(), sha256),
       log: (message: string) => sink.log(String(message)),
       self: <TMsg extends string>(msg: TMsg): `${string}.${TMsg}` => `${manifest.id}.${msg}`,
       mutate: (nextState: JcsValue | object) =>
@@ -184,8 +188,8 @@ export const buildHandle =
         ]),
     });
     const views = Object.freeze(
-      Object.fromEntries(
-        Object.entries(input.prefetched_views).map(([slot, data]): readonly [string, CellViewSlot] => [
+      fromEntries(
+        objectEntries(input.prefetched_views).map(([slot, data]): readonly [string, CellViewSlot] => [
           slot,
           Object.freeze({
             items: Object.freeze(data.items),
@@ -202,14 +206,14 @@ export const buildHandle =
       ),
     );
     const effects = flattenEffects(
-      Reflect.apply(fn, undefined, [Object.freeze({ state: input.state, payload: input.payload, views, ctx })]),
+      applyWithArg<readonly EffectLike[] | object>(fn, Object.freeze({ state: input.state, payload: input.payload, views, ctx })),
     );
     return Object.freeze({ effects, logs: sink.readLogs() });
   };
 
 export function executeWorkerTurnCore(cellModule: BuiltCellModule, input: JcsValue): TurnOutputEnvelope {
   const out = cellModule.handle(parseTurnInput(input));
-  return typeof out === "object" && out !== null && Array.isArray(out.effects) && Array.isArray(out.logs)
+  return typeof out === "object" && out !== null && isArrayOf(out.effects) && isArrayOf(out.logs)
     ? out
     : fail("corrupt TurnOutputEnvelope");
 }

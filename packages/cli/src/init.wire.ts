@@ -1,14 +1,15 @@
+import { invokeRpcControlVerb, relativePath, renderScaffoldFromCorr, renderScaffoldTarget, renderWorktreeTsconfig } from "@capcli/client";
 import {
   authenticatePermit,
   narrowScopeKey,
   openEngineStore,
   readActiveRegistry,
-  readConfinedBytes,
   readJournalByCorrScoped,
   redactSecrets,
   synthesizePii,
 } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
+import { DiagCode, decodeUtf8, isArrayOf } from "@capcli/protocol";
 import {
   FROZEN_LIMITS,
   type JcsValue,
@@ -18,22 +19,21 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
+import { isPathInsideDir } from "@capcli/runtime";
+import { readConfinedBytes } from "@capcli/runtime";
 import {
   type SurfaceContext,
   type VerbCommandOptions,
   type VerbResult,
-  fileExistsSurface,
+  fileExists,
   materializeEmbeddedSdk,
-  materializeWorktreeSdkSurface,
-  renderSkillMd,
+  materializeWorktreeSdk,
+  syncSkillMd,
   writeTextFile,
 } from "@capcli/surface";
 import { assertSafeId } from "@dyffr/contracts";
 import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
-import { invokeRpcControlVerb } from "./rpc-client.wire.js";
-import { renderScaffoldFromCorrCore, renderScaffoldTargetCore, renderWorktreeTsconfigCore } from "./scaffold.core.js";
-import { isPathInsideDirAdapter, relativePathAdapter } from "./stdio.adapter.js";
 
 async function runInitResourceVerb(
   workspaceDir: string,
@@ -43,15 +43,18 @@ async function runInitResourceVerb(
 ): Promise<VerbResult> {
   const safeId = assertSafeId(resourceId, "resource_id");
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
-  if (!options.fetchRemote && !fileExistsSurface(openapi))
-    throw createCapcliError("E_NEEDS_INPUT", `openapi spec file not found: ${openapi}`);
-  if (!options.fetchRemote && !isPathInsideDirAdapter(openapi, workspaceDir))
-    throw createCapcliError("E_CONTRACT_VIOLATION", `openapi spec path escapes workspace: ${openapi}`, "caller");
+  const localPath = openapi.startsWith("/") ? openapi : `${workspaceDir}/${openapi}`;
+  if (!options.fetchRemote && !fileExists(localPath))
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `openapi spec file not found: ${openapi}` });
+  if (!options.fetchRemote && !isPathInsideDir(localPath, workspaceDir))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `openapi spec path escapes workspace: ${openapi}`,
+      culprit: "caller",
+    });
   const rawLocal = options.fetchRemote
     ? null
-    : new TextDecoder("utf-8", { fatal: true }).decode(
-        readConfinedBytes(workspaceDir, relativePathAdapter(workspaceDir, openapi), FROZEN_LIMITS.MAX_RPC_BYTES),
-      );
+    : decodeUtf8(readConfinedBytes(workspaceDir, relativePath(workspaceDir, localPath), FROZEN_LIMITS.MAX_RPC_BYTES));
   const synced = rawLocal !== null ? syncOpenApiResource(input, rawLocal) : await fetchAndSyncOpenApiResource(input);
   writeTextFile(`${workspaceDir}/resources/${synced.resource_id}.ts`, synced.generated_ts);
   return {
@@ -65,29 +68,41 @@ async function runInitResourceVerb(
 function resolveCellMessageSchema(registry: NonNullable<ReturnType<typeof readActiveRegistry>>, target: string): SchemaNode {
   const parsed = parseSignalTarget(target);
   if (parsed.kind !== "cell" || parsed.msgName.length === 0)
-    throw createCapcliError("E_SCHEMA_DRIFT", `target ${target} does not resolve to a cell message; refusing to scaffold unsanitized`);
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `target ${target} does not resolve to a cell message; refusing to scaffold unsanitized`,
+    });
   const cell = Object.hasOwn(registry.cells, parsed.cellId) ? registry.cells[parsed.cellId] : undefined;
-  if (cell === undefined) throw createCapcliError("E_SCHEMA_DRIFT", `cell ${parsed.cellId} not present in active registry`);
+  if (cell === undefined)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `cell ${parsed.cellId} not present in active registry` });
   const msg = Object.hasOwn(cell.messages, parsed.msgName) ? cell.messages[parsed.msgName] : undefined;
   if (msg === undefined)
-    throw createCapcliError("E_SCHEMA_DRIFT", `message ${parsed.msgName} not present in registry for cell ${parsed.cellId}`);
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `message ${parsed.msgName} not present in registry for cell ${parsed.cellId}`,
+    });
   return msg.schema;
 }
 
 const effectKindsOf = (effects: JcsValue): readonly string[] =>
-  Array.isArray(effects)
+  isArrayOf(effects)
     ? effects.map((e) => (isJcsObject(e) && typeof e["kind"] === "string" && e["kind"].length > 0 ? e["kind"] : "Unknown"))
     : [];
 
 function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: VerbCommandOptions): VerbResult {
-  if (fromCorr.length === 0) throw createCapcliError("E_NEEDS_INPUT", "missing --from-corr value");
+  if (fromCorr.length === 0) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "missing --from-corr value" });
   const store = openEngineStore(ctx.storePath);
   try {
     const auth = authenticatePermit(store, { bearerToken: options.permit ?? ctx.permitToken, hostUid: ctx.hostUid });
     const registry = readActiveRegistry(store);
-    if (registry === null) throw createCapcliError("E_SCHEMA_DRIFT", "no active bundle registry; cannot scrub --from-corr replay safely");
+    if (registry === null)
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: "no active bundle registry; cannot scrub --from-corr replay safely",
+      });
     const first = readJournalByCorrScoped(store, fromCorr, narrowScopeKey(auth.scope_key, options.scopeKey))[0];
-    if (first === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `no journal rows for corr_id ${fromCorr}`);
+    if (first === undefined)
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `no journal rows for corr_id ${fromCorr}` });
     const schema = resolveCellMessageSchema(registry, first.target);
     const effects = parseJcs(first.effects_json);
     const scrubbed = {
@@ -99,7 +114,7 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
     return {
       verb: "init",
       stateModified: false,
-      data: { corr_id: fromCorr, kind, code: renderScaffoldFromCorrCore(scrubbed, kind, fromCorr, effectKindsOf(effects)) },
+      data: { corr_id: fromCorr, kind, code: renderScaffoldFromCorr(scrubbed, kind, fromCorr, effectKindsOf(effects)) },
       nextCommand: "capcli verify --fast",
     };
   } finally {
@@ -111,7 +126,7 @@ async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string): Prom
   assertKnownSlice(ctx, sliceCell);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const local = activeContracts(ctx);
-  materializeWorktreeSdkSurface(worktreeDir, local.dts);
+  materializeWorktreeSdk(worktreeDir, local.dts);
   if (ctx.endpoint !== undefined) {
     const res = await invokeRpcControlVerb(ctx.endpoint, "worktree_sync", { slice: sliceCell }, ctx.permitToken);
     const dts = isJcsObject(res.data) && typeof res.data["contracts_dts"] === "string" ? res.data["contracts_dts"] : "";
@@ -128,7 +143,7 @@ async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string): Prom
 function initScaffoldKind(positional: readonly string[], opts: VerbCommandOptions): "cell" | "view" | "scenario" {
   if (positional[1] === "cell" || positional[1] === "view" || positional[1] === "scenario") return positional[1];
   if (opts.toKind === "fixture" || opts.toKind === "mock")
-    throw createCapcliError("E_NEEDS_INPUT", `--to-${opts.toKind} requires --from-corr`);
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `--to-${opts.toKind} requires --from-corr` });
   return opts.toKind === "scenario" ? "scenario" : "cell";
 }
 
@@ -136,19 +151,19 @@ function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
   ensureBundleSigningKey(ctx.stateDir);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const active = activeContracts(ctx);
-  materializeWorktreeSdkSurface(worktreeDir, active.dts);
+  materializeWorktreeSdk(worktreeDir, active.dts);
   materializeEmbeddedSdk(`${ctx.stateDir}/public`);
   writeTextFile(`${ctx.stateDir}/public/contracts.d.ts`, active.dts);
-  const tsconfig = renderWorktreeTsconfigCore();
+  const tsconfig = renderWorktreeTsconfig();
   writeTextFile(`${ctx.workspaceDir}/tsconfig.json`, tsconfig);
-  writeTextFile(`${ctx.workspaceDir}/SKILL.md`, renderSkillMd(active.registry));
+  syncSkillMd(ctx.workspaceDir, active.registry);
   return { verb: "init", stateModified: true, data: { tsconfig, worktree: worktreeDir, slice: null }, nextCommand: "capcli status" };
 }
 
 const runInitScaffoldVerb = (workspaceDir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult => {
   const safeName = assertSafeId(name, "scaffold_name");
   const relPath = `${kind}s/${safeName}.${kind === "view" ? "sql" : "ts"}`;
-  writeTextFile(`${workspaceDir}/${relPath}`, renderScaffoldTargetCore(kind, safeName));
+  writeTextFile(`${workspaceDir}/${relPath}`, renderScaffoldTarget(kind, safeName));
   return { verb: "init", stateModified: true, data: { file: relPath }, nextCommand: "capcli verify --fast" };
 };
 

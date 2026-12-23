@@ -2,27 +2,28 @@ import {
   type Culprit,
   DIAGNOSTIC_CODE_PERMIT_INVALID,
   DIAGNOSTIC_CODE_SECRET_LEAK,
+  DiagCode,
   type DiagnosticCode,
   type HashFn,
   canonicalizeJcs,
-  deriveTurnUuidCore,
+  deriveTurnUuid,
 } from "@capcli/protocol";
-import { safeParseTargetCellPartsCore } from "./dispatch-admission.core.js";
+import { safeTargetCellParts } from "@capcli/protocol";
 import type { TurnFaultPlan } from "./driver.types.js";
 import { type SecretLeakConfidence, secretLeakConfidenceOfReasonCore } from "./privacy-leak.core.js";
 import type { SignalRow } from "./store.types.js";
 
 const NON_RETRYABLE_CODES: readonly DiagnosticCode[] = Object.freeze([
   DIAGNOSTIC_CODE_PERMIT_INVALID,
-  "E_PERMIT_REVOKED",
-  "E_BUDGET_EXHAUSTED",
-  "E_THRASH_COOLDOWN",
-  "E_STALE_FENCE",
-  "E_CAS_DRIFT",
-  "E_CONTRACT_VIOLATION",
-  "E_PERMISSION_DENIED",
-  "E_TAINT_REJECTED",
-  "E_SCOPE_DENIED",
+  DiagCode.E_PERMIT_REVOKED,
+  DiagCode.E_BUDGET_EXHAUSTED,
+  DiagCode.E_THRASH_COOLDOWN,
+  DiagCode.E_STALE_FENCE,
+  DiagCode.E_CAS_DRIFT,
+  DiagCode.E_CONTRACT_VIOLATION,
+  DiagCode.E_PERMISSION_DENIED,
+  DiagCode.E_TAINT_REJECTED,
+  DiagCode.E_SCOPE_DENIED,
   DIAGNOSTIC_CODE_SECRET_LEAK,
 ]);
 
@@ -32,25 +33,25 @@ const faultOutcomeOf = (
   terminal: boolean,
 ): "engine_fault" | "cancelled_revoked" | "expired" | "dlq" | "cell_fault" => {
   if (culprit === "engine") return "engine_fault";
-  if (errorCode === "E_PERMIT_REVOKED") return "cancelled_revoked";
-  if (errorCode === "E_STALE_FENCE" || errorCode === "E_CAS_DRIFT") return "expired";
+  if (errorCode === DiagCode.E_PERMIT_REVOKED) return "cancelled_revoked";
+  if (errorCode === DiagCode.E_STALE_FENCE || errorCode === DiagCode.E_CAS_DRIFT) return "expired";
   return terminal ? "dlq" : "cell_fault";
 };
 
 const faultSignalStatusOf = (errorCode: DiagnosticCode, terminal: boolean): TurnFaultPlan["nextSignalStatus"] => {
-  if (errorCode === "E_PERMIT_REVOKED") return "cancelled_revoked";
-  if (errorCode === "E_STALE_FENCE" || errorCode === "E_CAS_DRIFT") return "expired";
+  if (errorCode === DiagCode.E_PERMIT_REVOKED) return "cancelled_revoked";
+  if (errorCode === DiagCode.E_STALE_FENCE || errorCode === DiagCode.E_CAS_DRIFT) return "expired";
   return terminal ? "dlq" : "queued";
 };
 
-const faultDispositionOf = (
-  signal: SignalRow,
-  errorCode: DiagnosticCode,
-  culprit: Culprit,
-  maxAttempts: number,
-  budgetDebited: boolean,
-  leakConfidence: SecretLeakConfidence | null,
-): {
+const faultDispositionOf = (input: {
+  readonly signal: SignalRow;
+  readonly errorCode: DiagnosticCode;
+  readonly culprit: Culprit;
+  readonly maxAttempts: number;
+  readonly budgetDebited: boolean;
+  readonly leakConfidence: SecretLeakConfidence | null;
+}): {
   readonly isLeak: boolean;
   readonly isHighConfidenceLeak: boolean;
   readonly isEngine: boolean;
@@ -58,6 +59,7 @@ const faultDispositionOf = (
   readonly terminal: boolean;
   readonly refundIds: readonly string[];
 } => {
+  const { signal, errorCode, culprit, maxAttempts, budgetDebited, leakConfidence } = input;
   const isLeak = errorCode === DIAGNOSTIC_CODE_SECRET_LEAK;
   const isEngine = culprit === "engine";
   const terminal = isLeak || isEngine || NON_RETRYABLE_CODES.includes(errorCode) || signal.attempts >= maxAttempts;
@@ -72,28 +74,39 @@ const refundPermitIdsCore = (signal: SignalRow, refundable: boolean, continuatio
   return [...new Set([signal.permit_id, ...(signal.root_id !== signal.permit_id ? [signal.root_id] : [])])];
 };
 
-export function planTurnFaultCore(
-  signal: SignalRow,
-  errorCode: DiagnosticCode,
-  culprit: Culprit,
-  reason: string,
-  nowMs: number,
-  durationMs: number,
-  maxAttempts: number,
-  budgetDebited: boolean,
-  sha256: HashFn,
-  redactedInputJson: string = signal.payload_ref,
-  leakConfidence: SecretLeakConfidence | null = secretLeakConfidenceOfReasonCore(reason),
-): TurnFaultPlan {
-  const { isHighConfidenceLeak, isEngine, isCell, terminal, refundIds } = faultDispositionOf(
+interface TurnFaultInput {
+  readonly signal: SignalRow;
+  readonly errorCode: DiagnosticCode;
+  readonly culprit: Culprit;
+  readonly reason: string;
+  readonly nowMs: number;
+  readonly durationMs: number;
+  readonly maxAttempts: number;
+  readonly budgetDebited: boolean;
+  readonly sha256: HashFn;
+  readonly redactedInputJson?: string | undefined;
+  readonly leakConfidence?: SecretLeakConfidence | null | undefined;
+}
+
+const faultDefaultsOf = (
+  input: TurnFaultInput,
+): { readonly redactedInputJson: string; readonly leakConfidence: SecretLeakConfidence | null } => ({
+  redactedInputJson: input.redactedInputJson ?? input.signal.payload_ref,
+  leakConfidence: input.leakConfidence === undefined ? secretLeakConfidenceOfReasonCore(input.reason) : input.leakConfidence,
+});
+
+export function planTurnFaultCore(input: TurnFaultInput): TurnFaultPlan {
+  const { signal, errorCode, culprit, reason, nowMs, durationMs, maxAttempts, budgetDebited, sha256 } = input;
+  const { redactedInputJson, leakConfidence } = faultDefaultsOf(input);
+  const { isHighConfidenceLeak, isEngine, isCell, terminal, refundIds } = faultDispositionOf({
     signal,
     errorCode,
     culprit,
     maxAttempts,
     budgetDebited,
     leakConfidence,
-  );
-  const { cellType, partitionKey: pk } = safeParseTargetCellPartsCore(signal.target, signal.target_cell);
+  });
+  const { cellType, partitionKey: pk } = safeTargetCellParts(signal.target, signal.target_cell);
   return {
     signalId: signal.id,
     nextSignalStatus: faultSignalStatusOf(errorCode, terminal),
@@ -104,7 +117,7 @@ export function planTurnFaultCore(
     refundBudgetPermitIds: refundIds,
     pauseEngineDispatch: isEngine || isHighConfidenceLeak,
     journalRow: {
-      turn_id: deriveTurnUuidCore(signal.permit_id, signal.id, signal.attempts, sha256),
+      turn_id: deriveTurnUuid(signal.permit_id, signal.id, signal.attempts, sha256),
       signal_id: signal.id,
       corr_id: signal.corr_id,
       target: signal.target,

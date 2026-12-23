@@ -1,8 +1,8 @@
-import { createCapcliError } from "@capcli/protocol";
+import { DiagCode, createCapcliError } from "@capcli/protocol";
 
-export type WalScanStatus = "empty" | "ok" | "partial" | "corrupt";
+type WalScanStatus = "empty" | "ok" | "partial" | "corrupt";
 
-export interface WalScanResultCore {
+interface WalScanResultCore {
   readonly status: WalScanStatus;
   readonly committedBytes: number;
   readonly salt: string | null;
@@ -12,7 +12,7 @@ export interface WalScanResultCore {
   readonly checksum: readonly [number, number] | null;
 }
 
-export interface WalScanInitCore {
+interface WalScanInitCore {
   readonly salt: string;
   readonly pageSize: number;
   readonly checksum: readonly [number, number];
@@ -55,7 +55,7 @@ const checksumRange = (
   return [s1, s2];
 };
 
-export interface WalHeaderCore {
+interface WalHeaderCore {
   readonly salt: string;
   readonly salt1: number;
   readonly salt2: number;
@@ -66,18 +66,20 @@ export interface WalHeaderCore {
 
 export function parseWalHeaderCore(bytes: Uint8Array): WalHeaderCore | null {
   if (bytes.byteLength === 0) return null;
-  if (bytes.byteLength < WAL_HEADER_BYTES) throw createCapcliError("E_MIRROR_IO", "truncated WAL header", "engine");
+  if (bytes.byteLength < WAL_HEADER_BYTES)
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "truncated WAL header", culprit: "engine" });
   const magic = u32(bytes, 0);
-  if (magic !== WAL_MAGIC_BE && magic !== WAL_MAGIC_LE) throw createCapcliError("E_MIRROR_IO", `bad WAL magic ${hex32(magic)}`, "engine");
+  if (magic !== WAL_MAGIC_BE && magic !== WAL_MAGIC_LE)
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `bad WAL magic ${hex32(magic)}`, culprit: "engine" });
   const bigEndianChecksums = magic === WAL_MAGIC_BE;
   const pageSizeRaw = u32(bytes, 8);
   const pageSize = pageSizeRaw === 1 ? 65_536 : pageSizeRaw;
   if (pageSize < 512 || pageSize > 65_536 || (pageSize & (pageSize - 1)) !== 0) {
-    throw createCapcliError("E_MIRROR_IO", `bad WAL page size ${pageSizeRaw}`, "engine");
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `bad WAL page size ${pageSizeRaw}`, culprit: "engine" });
   }
   const checksum = checksumRange(bytes, 0, 24, bigEndianChecksums, [0, 0]);
   if (checksum[0] !== u32(bytes, 24) || checksum[1] !== u32(bytes, 28)) {
-    throw createCapcliError("E_MIRROR_IO", "WAL header checksum mismatch", "engine");
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "WAL header checksum mismatch", culprit: "engine" });
   }
   const salt1 = u32(bytes, 16);
   const salt2 = u32(bytes, 20);

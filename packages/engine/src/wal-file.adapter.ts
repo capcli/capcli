@@ -1,6 +1,6 @@
-import { constants, closeSync, existsSync, fsyncSync, openSync, readSync, statSync, writeSync } from "node:fs";
+import { constants, closeSync, existsSync, fsyncSync, openSync, readSync, statSync, writeSync } from "@capcli/runtime";
 
-export interface WalSegmentAdapter {
+interface WalSegmentAdapter {
   readonly header: Uint8Array;
   readonly delta: Uint8Array;
   readonly size: number;

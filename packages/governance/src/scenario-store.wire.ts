@@ -1,5 +1,6 @@
 import { commitCutoverFullAtomic, compressBundleCells, initRuntimeMeta, openEngineStore, readRuntimeMeta } from "@capcli/engine";
 import {
+  DiagCode,
   type Diagnostic,
   type EngineStoreHandle,
   type FullCutoverCommitInput,
@@ -7,18 +8,21 @@ import {
   canonicalizeJcs,
   createDiagnostic,
   findDiagnosticCode,
+  fromEntries,
+  objectEntries,
 } from "@capcli/protocol";
 import { runScenarioBundleAdapter } from "./bundler.adapter.js";
 import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts } from "./verify.types.js";
 
-export function commitStagedBundleCutover(
-  store: EngineStoreHandle,
-  staged: StagedBundleArtifact,
-  expectedBaseSha: string | null,
-  cellUpgrades: FullCutoverCommitInput["cellUpgrades"],
-  signalUpgrades: FullCutoverCommitInput["signalUpgrades"],
-  now: number,
-): void {
+export function commitStagedBundleCutover(input: {
+  readonly store: EngineStoreHandle;
+  readonly staged: StagedBundleArtifact;
+  readonly expectedBaseSha: string | null;
+  readonly cellUpgrades: FullCutoverCommitInput["cellUpgrades"];
+  readonly signalUpgrades: FullCutoverCommitInput["signalUpgrades"];
+  readonly now: number;
+}): void {
+  const { store, staged, expectedBaseSha, cellUpgrades, signalUpgrades, now } = input;
   commitCutoverFullAtomic(store, {
     bundle: {
       bundle_sha256: staged.bundle_sha256,
@@ -29,8 +33,8 @@ export function commitStagedBundleCutover(
     expectedBaseSha,
     cellUpgrades,
     signalUpgrades,
-    cellIndexes: Object.fromEntries(Object.entries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
-    cellSchemaVers: Object.fromEntries(Object.entries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver])),
+    cellIndexes: fromEntries(objectEntries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
+    cellSchemaVers: fromEntries(objectEntries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver])),
     maxIndexes: staged.registry.limits.max_indexes,
     nowMs: now,
   });
@@ -47,7 +51,7 @@ export function buildScenarioStorePath(
   const scenarioStore = openEngineStore(scenarioPath);
   try {
     initRuntimeMeta(scenarioStore, meta.instance_id, meta.instance_config_json);
-    commitStagedBundleCutover(scenarioStore, staged, null, [], [], now);
+    commitStagedBundleCutover({ store: scenarioStore, staged, expectedBaseSha: null, cellUpgrades: [], signalUpgrades: [], now });
   } finally {
     scenarioStore.close();
   }
@@ -55,7 +59,7 @@ export function buildScenarioStorePath(
 }
 
 function buildScenarioHarnessArtifacts(artifacts: ExtractedBundleArtifacts): ScenarioHarnessArtifacts {
-  const cellManifests = Object.fromEntries(Object.entries(artifacts.cellModules).map(([id, e]) => [id, e.module.manifest]));
+  const cellManifests = fromEntries(objectEntries(artifacts.cellModules).map(([id, e]) => [id, e.module.manifest]));
   return {
     systemManifest: artifacts.systemManifest,
     registryCells: artifacts.registryCells,
@@ -72,18 +76,22 @@ export async function runBundleScenarios(
   artifacts: ExtractedBundleArtifacts,
   startMs: number,
 ): Promise<readonly Diagnostic[]> {
-  const outcomes = await runScenarioBundleAdapter(
+  const outcomes = await runScenarioBundleAdapter({
     stagingDir,
     bundleDir,
     snapPath,
-    artifacts.scenarioFiles,
-    buildScenarioHarnessArtifacts(artifacts),
+    scenarioFiles: artifacts.scenarioFiles,
+    harnessArtifacts: buildScenarioHarnessArtifacts(artifacts),
     startMs,
-  );
+  });
   return outcomes
     .filter((o) => !o.ok)
     .map((o) => {
       const label = o.id.split("/").pop() ?? o.id;
-      return createDiagnostic(findDiagnosticCode(o.code) ?? "E_VERIFY_SCENARIO", `scenario ${label}: ${o.message}`, "cell");
+      return createDiagnostic({
+        code: findDiagnosticCode(o.code) ?? DiagCode.E_VERIFY_SCENARIO,
+        remedy: `scenario ${label}: ${o.message}`,
+        culprit: "cell",
+      });
     });
 }

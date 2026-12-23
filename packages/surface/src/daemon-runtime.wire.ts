@@ -1,6 +1,7 @@
 import {
   assertEnvMatch,
   claimMirrorOnBoot,
+  clearHeartbeat,
   disableWalAutocheckpoint,
   flushMirrorCheckpoint,
   hydrateBundleArtifacts,
@@ -14,19 +15,20 @@ import {
   syncInstanceConfigForStore,
   syncVaultBackendFromInstanceFile,
 } from "@capcli/engine";
+import { DiagCode, objectValues } from "@capcli/protocol";
 import {
   type EngineStoreHandle,
   type MirrorLease,
   type ResourceSpec,
   type WebhookServerHandle,
   createCapcliError,
-  parseRootConfigCore,
+  parseRootConfig,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { isFatalMirrorFailure } from "./daemon-loop.wire.js";
-import { readOptionalTextFileAdapter, resolveCanonicalPathAdapter, writeTextFileAdapter } from "./fs.adapter.js";
-import { materializeEmbeddedSdkAdapter } from "./materialize.wire.js";
-import type { CaughtFailure, DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
+import { readOptionalTextFile, resolveCanonicalPath, writeTextFile } from "@capcli/runtime";
+import { materializeEmbeddedSdk } from "./materialize.wire.js";
+import type { MirrorController } from "./mirror-controller.wire.js";
+import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
 export const createMirrorLock = (): MirrorLock => {
   const holder = { chain: Promise.resolve() };
@@ -63,7 +65,7 @@ export function loadDaemonRuntime(
   const registry = parseRegistryJson(bundle.registry_json);
   rotateAllVaultSecrets(stateDir, { backend: config.vault.backend });
   const webhooks: WebhookEntry[] = [];
-  for (const res of Object.values(registry.resources)) {
+  for (const res of objectValues(registry.resources)) {
     if (res.webhook === undefined) continue;
     const parsed = parseSignalTarget(res.webhook.target);
     const msgSpec = parsed.kind === "cell" ? registry.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
@@ -80,7 +82,7 @@ export async function bootDaemonStore(
   let mirrorLease: MirrorLease | undefined;
   let activeStore = store;
   if (opts.mirrorUri !== undefined && opts.recovery !== true) {
-    const root = parseRootConfigCore(readOptionalTextFileAdapter(`${opts.workspaceDir}/.capcli-root`));
+    const root = parseRootConfig(readOptionalTextFile(`${opts.workspaceDir}/.capcli-root`));
     const expectedInstanceId = root !== null ? root.instance_id : readRuntimeMeta(store).instance_id;
     store.close();
     mirrorLease = await claimMirrorOnBoot({ uri: opts.mirrorUri, sync: false }, store.dbPath, expectedInstanceId);
@@ -89,10 +91,10 @@ export async function bootDaemonStore(
   } else if (opts.mirrorUri !== undefined) {
     disableWalAutocheckpoint(activeStore);
   }
-  if (resolveCanonicalPathAdapter(opts.stateDir) !== resolveCanonicalPathAdapter(`${opts.workspaceDir}/.capcli`)) {
-    materializeEmbeddedSdkAdapter(`${opts.workspaceDir}/.capcli/worktree`);
+  if (resolveCanonicalPath(opts.stateDir) !== resolveCanonicalPath(`${opts.workspaceDir}/.capcli`)) {
+    materializeEmbeddedSdk(`${opts.workspaceDir}/.capcli/worktree`);
     const dts = readActiveBundle(activeStore).bundle?.contracts_dts ?? "";
-    if (dts.length > 0) writeTextFileAdapter(`${opts.workspaceDir}/.capcli/worktree/contracts.d.ts`, dts);
+    if (dts.length > 0) writeTextFile(`${opts.workspaceDir}/.capcli/worktree/contracts.d.ts`, dts);
   }
   return { activeStore, mirrorLease };
 }
@@ -100,30 +102,35 @@ export async function bootDaemonStore(
 export async function syncMirrorOnCommit(
   store: EngineStoreHandle,
   mirrorUri: string | undefined,
-  mirrorState: { lease: MirrorLease | undefined },
+  mirror: MirrorController,
   withMirrorLock: MirrorLock,
   force = false,
 ): Promise<void> {
-  if (mirrorUri !== undefined && mirrorState.lease !== undefined && (force || readInstanceConfig(store).mirror_sync)) {
+  if (mirrorUri !== undefined && mirror.lease() !== undefined && (force || readInstanceConfig(store).mirror_sync)) {
     await withMirrorLock(async () => {
-      if (mirrorState.lease !== undefined) mirrorState.lease = await shipWalChunks({ uri: mirrorUri }, store.dbPath, mirrorState.lease);
+      const lease = mirror.lease();
+      if (lease !== undefined) mirror.setLease(await shipWalChunks({ uri: mirrorUri }, store.dbPath, lease));
     });
   }
 }
 
-export function createDaemonHandle(
-  store: EngineStoreHandle,
-  activeStore: EngineStoreHandle,
-  rpcEndpoint: string,
-  webhookAddr: string,
-  rpcStop: () => Promise<void>,
-  stopLoop: () => void,
-  waitActive: () => Promise<void>,
-  webhookRef: { current: WebhookServerHandle | undefined },
-  mirrorUri: string | undefined,
-  mirrorState: { lease: MirrorLease | undefined; failure: CaughtFailure | undefined },
-  withMirrorLock: MirrorLock,
-): DaemonHandle {
+interface DaemonHandleInput {
+  readonly store: EngineStoreHandle;
+  readonly activeStore: EngineStoreHandle;
+  readonly rpcEndpoint: string;
+  readonly webhookAddr: string;
+  readonly rpcStop: () => Promise<void>;
+  readonly stopLoop: () => void;
+  readonly waitActive: () => Promise<void>;
+  readonly webhookRef: { current: WebhookServerHandle | undefined };
+  readonly mirrorUri: string | undefined;
+  readonly mirror: MirrorController;
+  readonly withMirrorLock: MirrorLock;
+}
+
+export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
+  const { store, activeStore, rpcEndpoint, webhookAddr, rpcStop, stopLoop, waitActive, webhookRef, mirrorUri, mirror, withMirrorLock } =
+    input;
   let resolveStopped: (() => void) | undefined;
   const stoppedPromise = new Promise<void>((resolve) => {
     resolveStopped = resolve;
@@ -145,22 +152,29 @@ export function createDaemonHandle(
           if (err instanceof Error) tickErr = err;
         }
         await withMirrorLock(async () => {
-          if (mirrorUri !== undefined && mirrorState.lease !== undefined && !isFatalMirrorFailure(mirrorState.failure)) {
-            mirrorState.lease = await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, mirrorState.lease);
+          const lease = mirror.lease();
+          if (mirrorUri !== undefined && lease !== undefined && !mirror.hasFatalFailure()) {
+            mirror.setLease(await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease));
           }
         });
       } finally {
         await webhookRef.current?.stop();
+        try {
+          clearHeartbeat(activeStore);
+        } catch {
+          void 0;
+        }
         if (activeStore !== store) activeStore.close();
         resolveStopped?.();
       }
-      if (mirrorState.failure !== undefined) {
-        const msg = mirrorState.failure.kind === "capcli" ? mirrorState.failure.diagnostic.remedy : mirrorState.failure.message;
-        throw createCapcliError(
-          mirrorState.failure.kind === "capcli" ? mirrorState.failure.diagnostic.code : "E_IO_UPSTREAM",
-          msg,
-          "engine",
-        );
+      const failure = mirror.failure();
+      if (failure !== undefined) {
+        const msg = failure.kind === "capcli" ? failure.diagnostic.remedy : failure.message;
+        throw createCapcliError({
+          code: failure.kind === "capcli" ? failure.diagnostic.code : DiagCode.E_IO_UPSTREAM,
+          remedy: msg,
+          culprit: "engine",
+        });
       }
       if (tickErr !== undefined) throw tickErr;
     },

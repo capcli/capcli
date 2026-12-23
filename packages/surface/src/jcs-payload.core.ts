@@ -1,11 +1,12 @@
 import {
+  DiagCode,
   type JcsObject,
   type JcsValue,
   type ViewPagination,
   assertStrictJcs,
   canonicalizeJcs,
   createCapcliError,
-  getDotPath,
+  isArrayOf,
   isJcsObject,
   parseJcs,
   stripUndefined,
@@ -13,15 +14,8 @@ import {
 
 export function toJcsObjectCore(value: object): JcsObject {
   const jcs: JcsValue = assertStrictJcs(stripUndefined(value));
-  if (!isJcsObject(jcs)) throw createCapcliError("E_CONTRACT_VIOLATION", "expected JCS object payload");
+  if (!isJcsObject(jcs)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "expected JCS object payload" });
   return jcs;
-}
-
-export function pickJsonFieldCore(data: JcsObject, pickPath: string | undefined): JcsValue {
-  if (pickPath === undefined || pickPath.length === 0) return data;
-  const dot = getDotPath(data, pickPath);
-  if (!dot.found) throw createCapcliError("E_CONTRACT_VIOLATION", `pick path not found: ${pickPath}`);
-  return dot.value;
 }
 
 export function withFrameMetaCore(json: string, viewId: string, pagination: ViewPagination): string {
@@ -30,7 +24,7 @@ export function withFrameMetaCore(json: string, viewId: string, pagination: View
     if (isJcsObject(parsed)) {
       return canonicalizeJcs({
         ...parsed,
-        ...(Array.isArray(parsed["entities"]) && parsed["items"] === undefined ? { items: parsed["entities"] } : {}),
+        ...(isArrayOf(parsed["entities"]) && parsed["items"] === undefined ? { items: parsed["entities"] } : {}),
         view: viewId,
         pagination: { has_more: pagination.has_more, next_cursor: pagination.next_cursor },
       });
@@ -43,7 +37,7 @@ export function withFrameMetaCore(json: string, viewId: string, pagination: View
 
 const boundaryCursorCore = (parsed: JcsObject, after: string, priorityCol?: string, keyCol?: string): string => {
   if (priorityCol === undefined || keyCol === undefined || /^-?\d+(?:\.\d+)?:/.test(after)) return after;
-  const entities = Array.isArray(parsed["entities"]) ? parsed["entities"] : [];
+  const entities = isArrayOf(parsed["entities"]) ? parsed["entities"] : [];
   const shown = entities.filter(isJcsObject);
   const match = shown.find((e) => String(e[keyCol]) === after) ?? shown.at(-1);
   const priority = match?.[priorityCol];

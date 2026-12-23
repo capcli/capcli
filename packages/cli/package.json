@@ -15,19 +15,20 @@
   },
   "files": ["dist", "src"],
   "bin": {
-    "capcli": "./dist/bin.wire.js"
+    "capcli": "./dist/bin.wire.js",
+    "capcli-remote": "./dist/remote-bin.wire.js"
   },
   "scripts": {
     "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts cli; fi"
   },
   "dependencies": {
     "@capcli/client": "1.0.0",
-    "@capcli/protocol": "1.0.0",
     "@capcli/engine": "1.0.0",
     "@capcli/governance": "1.0.0",
+    "@capcli/protocol": "1.0.0",
+    "@capcli/runtime": "1.0.0",
     "@capcli/surface": "1.0.0",
-    "@dyffr/contracts": "1.0.0",
-    "@dyffr/mcp": "1.0.0"
+    "@dyffr/contracts": "1.0.0"
   },
   "exports": {
     ".": {

@@ -1,3 +1,4 @@
+import type { VerbResult } from "@capcli/client";
 import {
   authorizeRight,
   findApprovalGate,
@@ -11,7 +12,9 @@ import {
 import { loadStagedBundle } from "@capcli/governance";
 import {
   type AuthenticatedPermit,
+  DiagCode,
   type EngineStoreHandle,
+  MAX_TURN_BUDGET,
   type PermitGrantInput,
   type PermitSubcommand,
   type RegistryJson,
@@ -19,7 +22,6 @@ import {
   createNoActiveBundleError,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { MAX_TURN_BUDGET } from "./args.core.js";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
 import { admitAndMaybeWait, waitFieldsOf } from "./emit-admit.wire.js";
 import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
@@ -28,7 +30,7 @@ import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { assertPermitArgShapeCore } from "./permit-args.core.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
 import { assertGrantableRightsCore } from "./rights.core.js";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
+import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, opts: VerbCommandOptions): VerbResult {
   let scoped: string | undefined = auth.scope_key;
@@ -59,7 +61,7 @@ async function runPermitRevokeVerb(
   target: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "permit revoke requires root scope");
+  if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "permit revoke requires root scope" });
   if (opts.dryRun)
     return {
       verb: "permit",
@@ -67,28 +69,30 @@ async function runPermitRevokeVerb(
       data: { permit_id: target, dry_run: true },
       nextCommand: `capcli permit revoke ${target} --confirm`,
     };
-  if (!opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "permit revoke requires --dry-run or --confirm");
+  if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "permit revoke requires --dry-run or --confirm" });
   const revoked = await revokePermit(store, target);
   return { verb: "permit", stateModified: revoked, data: { permit_id: target, revoked }, nextCommand: "capcli permit list" };
 }
 
-async function runPermitApproveVerb(
-  store: EngineStoreHandle,
-  ctx: SurfaceContext,
-  auth: AuthenticatedPermit,
-  scopeKey: string,
-  gateId: string,
-  opts: VerbCommandOptions,
-): Promise<VerbResult> {
+async function runPermitApproveVerb(input: {
+  readonly store: EngineStoreHandle;
+  readonly ctx: SurfaceContext;
+  readonly auth: AuthenticatedPermit;
+  readonly scopeKey: string;
+  readonly gateId: string;
+  readonly opts: VerbCommandOptions;
+}): Promise<VerbResult> {
+  const { store, ctx, auth, scopeKey, gateId, opts } = input;
   const reg = readActiveRegistryJson(store);
   if (reg === null) throw createNoActiveBundleError("permit approve");
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
-  if (match === null) throw createCapcliError("E_HIDDEN_TARGET", `approval gate ${gateId} not found or already decided`);
+  if (match === null)
+    throw createCapcliError({ code: DiagCode.E_HIDDEN_TARGET, remedy: `approval gate ${gateId} not found or already decided` });
   if (!authorizeRight(auth.rights, match.requireRight))
-    throw createCapcliError("E_PERMISSION_DENIED", `missing right ${match.requireRight}`);
+    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right ${match.requireRight}` });
   const parsedTarget = parseSignalTarget(match.target);
   const msgSpec = parsedTarget.kind === "cell" ? reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName] : undefined;
-  if (msgSpec === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `unknown target ${match.target}`);
+  if (msgSpec === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown target ${match.target}` });
   const res = await admitAndMaybeWait(store, ctx, opts, {
     target: match.target,
     payload: match.payload,
@@ -122,15 +126,19 @@ async function runPermitApproveVerb(
 function resolveGrantTurnBudget(auth: AuthenticatedPermit, opts: VerbCommandOptions): number {
   const turnBudget = opts.turnBudget ?? 100;
   if (!Number.isInteger(turnBudget) || turnBudget < 1 || turnBudget > MAX_TURN_BUDGET)
-    throw createCapcliError("E_CONTRACT_VIOLATION", `--turn-budget must be an integer 1..${MAX_TURN_BUDGET}`, "caller");
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `--turn-budget must be an integer 1..${MAX_TURN_BUDGET}`,
+      culprit: "caller",
+    });
   if (auth.scope_key !== "*" && turnBudget > auth.turn_budget) {
-    throw createCapcliError(
-      "E_SCOPE_DENIED",
-      `turn_budget ${turnBudget} exceeds grantor budget ${auth.turn_budget}`,
-      "caller",
-      turnBudget,
-      auth.turn_budget,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_SCOPE_DENIED,
+      remedy: `turn_budget ${turnBudget} exceeds grantor budget ${auth.turn_budget}`,
+      culprit: "caller",
+      measured: turnBudget,
+      ceiling: auth.turn_budget,
+    });
   }
   return turnBudget;
 }
@@ -155,7 +163,7 @@ function runPermitGrantVerb(
   const turnBudget = resolveGrantTurnBudget(auth, opts);
   const taint = opts.taint ?? auth.taint;
   if (auth.taint === "untrusted" && taint === "clean")
-    throw createCapcliError("E_TAINT_REJECTED", "untrusted permit cannot mint clean permit", "caller");
+    throw createCapcliError({ code: DiagCode.E_TAINT_REJECTED, remedy: "untrusted permit cannot mint clean permit", culprit: "caller" });
   const grantSpec: PermitGrantInput = {
     root_id: auth.root_id,
     principal: opts.principal ?? "agent",
@@ -209,7 +217,8 @@ export async function runPermitVerb(
   assertPermitArgShapeCore(sub, target, opts);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, auth, target);
-  if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", `permit ${sub} requires human principal`);
+  if (auth.principal !== "human")
+    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `permit ${sub} requires human principal` });
   const handlers: Readonly<Record<PermitSubcommand, () => Promise<VerbResult> | VerbResult>> = {
     list: () => runPermitListVerb(store, auth, opts),
     inspect: () => runPermitInspectVerb(store, auth, target),
@@ -217,7 +226,8 @@ export async function runPermitVerb(
     revoke: () => runPermitRevokeVerb(store, auth, target, opts),
     "secret-reload": () => runPermitSecretReloadVerb(store, auth, ctx, target),
     "secret-set": () => runPermitSecretSetVerb(store, auth, ctx, target),
-    approve: () => runPermitApproveVerb(store, ctx, auth, narrowScopeKey(auth.scope_key, opts.scopeKey), target, opts),
+    approve: () =>
+      runPermitApproveVerb({ store, ctx, auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scopeKey), gateId: target, opts }),
   };
   return handlers[sub]();
 }

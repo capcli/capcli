@@ -1,39 +1,26 @@
 import {
-  type CellConcurrency,
+  DiagCode,
   type EngineStoreHandle,
   type JcsValue,
   canonicalizeJcs,
   createCapcliError,
-  extractPartitionKeyFromPayload,
   isJcsObject,
   parseJcs,
   parseSignalTarget,
+  resolveTargetPartition,
 } from "@capcli/protocol";
-import type { RawTurnRows } from "./driver.types.js";
-import type { EngineRegistry } from "./engine-registry.types.js";
+import type { RawAdmissionRows, RawTurnRows } from "./driver.types.js";
+import type { EngineRegistry } from "./driver.types.js";
+import type { DbSession } from "./driver.types.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
-import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { cachedEngineRegistryAdapter } from "./sqlite-pool.adapter.js";
 import { decodeCellRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core.js";
-import type { CellSqlRow, DbSession, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types.js";
-import type { PermitRow, SignalRow } from "./store.types.js";
-export interface AdmissionRowsInTxn {
-  readonly permit: PermitRow | null;
-  readonly liveEpoch: number;
-  readonly corrTurnCount: number;
-  readonly queueFull: boolean;
-  readonly registryJson: string | null;
-}
+import type { CellSqlRow, PermitSqlRow, SignalSqlRow } from "./store.types.js";
+import type { SignalRow } from "./store.types.js";
+
 const CELL_SQL = "SELECT * FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL LIMIT 1";
 type TargetCellPart = { readonly cellId: string; readonly pk: string };
-const pkFromPayload = (conc: Extract<CellConcurrency, { readonly mode: "partitioned" }>, payload: string): string | undefined => {
-  const parsedPayload = parseJcs(payload);
-  return isJcsObject(parsedPayload) ? extractPartitionKeyFromPayload(conc, parsedPayload) : undefined;
-};
-const fixedModePart = (cellId: string, reg: EngineRegistry | null): TargetCellPart | null => {
-  const conc = reg?.cells[cellId]?.concurrency;
-  return conc?.mode === "singleton" || conc?.mode === "stateless" ? { cellId, pk: `_${conc.mode}` } : null;
-};
 const partOf = (
   target: string,
   tc: string | null,
@@ -44,24 +31,25 @@ const partOf = (
   if (target.startsWith("io.")) return null;
   const parsed = parseSignalTarget(target);
   const cellId = tc ?? (parsed.kind === "cell" ? parsed.cellId : null);
-  if (cellId === null) return null;
-  if (stored) return { cellId, pk: stored };
-  const fixed = fixedModePart(cellId, reg);
-  if (fixed !== null) return fixed;
-  if (parsed.kind === "cell" && parsed.partitionKey !== undefined) return { cellId, pk: parsed.partitionKey };
-  const conc = reg?.cells[cellId]?.concurrency;
-  if (conc?.mode !== "partitioned" || payload === undefined) return null;
-  const pk = pkFromPayload(conc, payload);
-  return pk !== undefined ? { cellId, pk } : null;
+  const resolved = resolveTargetPartition({
+    policy: "claim",
+    parsed,
+    targetCell: tc,
+    stored,
+    concurrency: cellId === null ? undefined : reg?.cells[cellId]?.concurrency,
+    payload: payload === undefined ? undefined : () => parseJcs(payload),
+  });
+  return resolved.cellId === null || resolved.partitionKey === null ? null : { cellId: resolved.cellId, pk: resolved.partitionKey };
 };
-export function readAdmissionRowsInTxn(
-  db: DbSession,
-  cell: string,
-  pk: string,
-  scope: string,
-  permit: string,
-  corrId?: string,
-): AdmissionRowsInTxn {
+export function readAdmissionRowsInTxn(input: {
+  readonly db: DbSession;
+  readonly cell: string;
+  readonly pk: string;
+  readonly scope: string;
+  readonly permit: string;
+  readonly corrId?: string | undefined;
+}): RawAdmissionRows {
+  const { db, cell, pk, scope, permit, corrId } = input;
   const pRow = db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permit]);
   const cRow = cell.length > 0 ? db.get<CellSqlRow>(CELL_SQL, [cell, scope, pk]) : null;
   return {
@@ -73,7 +61,7 @@ export function readAdmissionRowsInTxn(
   };
 }
 export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTurnRows {
-  return withEngineDbAdapter(store, "ro", (db) => {
+  return withEngineDb(store, "ro", (db) => {
     const registryRaw = activeRegistryJson(db);
     const reg = registryRaw !== null ? parseEngineRegistryCore(registryRaw) : null;
     const part = partOf(signal.target, signal.target_cell, reg, signal.payload_ref, signal.partition_key);
@@ -149,7 +137,7 @@ const keyMapOf = (db: DbSession, sql: string, reg: EngineRegistry | null): Map<s
 const deltaKeysOf = (db: DbSession, sql: string, known: ReadonlyMap<string, string>, reg: EngineRegistry | null): Set<string> =>
   new Set(db.all<KeyRow>(sql).map((r) => known.get(r.id) ?? safeBusyKeyOf(r, reg)));
 function claimPhase1(store: EngineStoreHandle, limit: number, nowMs: number): ClaimPhase1 {
-  return withEngineDbAdapter(store, "ro", (db) => {
+  return withEngineDb(store, "ro", (db) => {
     const locked = db.get<{ cutover_locked: number }>("SELECT cutover_locked FROM runtime_meta WHERE id = 1");
     if (locked !== null && locked.cutover_locked !== 0)
       return { locked: true, registry: null, busyById: new Map(), ambiguousById: new Map(), candidates: [], poison: [] };
@@ -230,13 +218,13 @@ export function preDebitPermitBudget(store: EngineStoreHandle, permitId: string,
       debitLeaf &&
       db.run("UPDATE permits SET turn_budget = turn_budget - ? WHERE id = ? AND turn_budget >= ?", [units, permitId, units]).changes === 0
     ) {
-      throw createCapcliError("E_BUDGET_EXHAUSTED", `permit ${permitId} budget exhausted`, "caller");
+      throw createCapcliError({ code: DiagCode.E_BUDGET_EXHAUSTED, remedy: `permit ${permitId} budget exhausted`, culprit: "caller" });
     }
     if (
       rootId !== permitId &&
       db.run("UPDATE permits SET turn_budget = turn_budget - ? WHERE id = ? AND turn_budget >= ?", [units, rootId, units]).changes === 0
     ) {
-      throw createCapcliError("E_BUDGET_EXHAUSTED", `root permit ${rootId} budget exhausted`, "caller");
+      throw createCapcliError({ code: DiagCode.E_BUDGET_EXHAUSTED, remedy: `root permit ${rootId} budget exhausted`, culprit: "caller" });
     }
     bumpWriteSeq(db);
   });

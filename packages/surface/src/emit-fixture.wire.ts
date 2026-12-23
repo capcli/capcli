@@ -1,10 +1,13 @@
 import {
   CapcliDomainError,
+  DiagCode,
   type RegistryCellEntry,
   type RegistryFixtureEntry,
   type RegistryJson,
   createCapcliError,
+  fromEntries,
   isJcsObject,
+  objectEntries,
   parseCellRef,
   parseSignalTarget,
   resolveCellPartitionKey,
@@ -23,7 +26,8 @@ export function resolveFixtureTarget(registry: RegistryJson, rawTarget: string, 
   let explicitKey: string | undefined;
   try {
     const parsed = parseSignalTarget(rawTarget);
-    if (parsed.kind !== "cell") throw createCapcliError("E_CONTRACT_VIOLATION", `invalid fixture target ${rawTarget}`);
+    if (parsed.kind !== "cell")
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid fixture target ${rawTarget}` });
     cellId = parsed.cellId;
     msgHint = parsed.msgName;
     explicitKey = parsed.partitionKey;
@@ -35,11 +39,15 @@ export function resolveFixtureTarget(registry: RegistryJson, rawTarget: string, 
     explicitKey = ref.partitionKey;
   }
   const cellEntry = registry.cells[cellId];
-  if (cellEntry === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown cell ${cellId}`);
+  if (cellEntry === undefined) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown cell ${cellId}` });
   const fixture = cellEntry.fixtures.find((f) => f.name === fixtureName);
-  if (fixture === undefined) throw createCapcliError("E_NEEDS_INPUT", `unknown fixture ${fixtureName} on ${cellId}`);
+  if (fixture === undefined)
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown fixture ${fixtureName} on ${cellId}` });
   if (msgHint.length > 0 && msgHint !== fixture.message) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `target message ${msgHint} mismatches fixture ${fixture.message}`);
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `target message ${msgHint} mismatches fixture ${fixture.message}`,
+    });
   }
   const partitionKey = resolveCellPartitionKey(cellEntry.concurrency, isJcsObject(fixture.payload) ? fixture.payload : {}, explicitKey);
   const effectiveTarget =
@@ -54,5 +62,5 @@ export function fixtureViewIds(fixResolved: ResolvedFixtureTarget): Readonly<Rec
     ...(fixResolved.cellEntry.prefetch ?? {}),
     ...(fixResolved.cellEntry.messages[fixResolved.fixture.message]?.prefetch ?? {}),
   };
-  return Object.fromEntries(Object.entries(bindings).map(([slot, binding]) => [slot, binding.view_id]));
+  return fromEntries(objectEntries(bindings).map(([slot, binding]) => [slot, binding.view_id]));
 }

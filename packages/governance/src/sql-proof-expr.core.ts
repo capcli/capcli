@@ -1,4 +1,4 @@
-import type { SchemaMeta, SchemaNode } from "@capcli/protocol";
+import { type SchemaMeta, type SchemaNode, unwrapSchemaTracked } from "@capcli/protocol";
 import type { ColType, Expr, FieldClass } from "./sql-ast.types.js";
 import { IDENTITY_COLS, VOLATILE_COLS } from "./sql-tables.core.js";
 
@@ -112,20 +112,16 @@ export const schemaLookupAt = (root: SchemaNode, path: string): SchemaPathLookup
   let cur: SchemaNode = root;
   let nullable = false;
   for (const seg of path.replace(/^\$\./, "").split(".")) {
-    while (cur.kind === "optional" || cur.kind === "nullable") {
-      nullable = true;
-      cur = cur.inner;
-    }
+    const u = unwrapSchemaTracked(cur);
+    nullable = nullable || u.wrapped;
+    cur = u.node;
     if (cur.kind !== "object") return null;
     const next = cur.properties[seg];
     if (next === undefined) return null;
     cur = next;
   }
-  while (cur.kind === "optional" || cur.kind === "nullable") {
-    nullable = true;
-    cur = cur.inner;
-  }
-  return { node: cur, nullable };
+  const tail = unwrapSchemaTracked(cur);
+  return { node: tail.node, nullable: nullable || tail.wrapped };
 };
 
 const metaFieldClass = (meta: SchemaMeta): FieldClass | null => {

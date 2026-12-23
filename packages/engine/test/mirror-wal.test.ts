@@ -4,12 +4,13 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, type MirrorLease } from "@capcli/protocol";
-import { compressBytesZstAdapter, decompressZstAdapter } from "../src/bundle-archive.adapter.js";
+import { CapcliDomainError, DiagCode, type MirrorLease } from "@capcli/protocol";
+import { zstdCompressBytes } from "@capcli/runtime";
+import { decompressZstAdapter } from "../src/bundle-archive.adapter.js";
 import { decodeMirrorHeadExtCore, encodeMirrorHeadCore, planMirrorWalClaimCore } from "../src/mirror.core.js";
 import { claimMirrorOnBoot, initMirrorSeed, shipWalChunks } from "../src/mirror.wire.js";
-import { checkpointSqliteTruncate } from "../src/sqlite-backup.wire.js";
-import { withEngineDbAdapter } from "../src/sqlite-pool.adapter.js";
+import { checkpointSqliteTruncate } from "../src/sqlite-file.adapter.js";
+import { withEngineDb } from "../src/sqlite-pool.adapter.js";
 import { disableWalAutocheckpoint, initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
 import { scanWalCore } from "../src/wal.core.js";
 
@@ -108,7 +109,7 @@ const makeSourceDb = (label: string): { dbPath: string; store: ReturnType<typeof
 };
 
 const writeHeartbeat = (store: ReturnType<typeof openEngineStore>, ts: number): void => {
-  withEngineDbAdapter(store, "rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1", [ts]));
+  withEngineDb(store, "rw", (db) => db.run("UPDATE runtime_meta SET heartbeat_ts = ? WHERE id = 1", [ts]));
 };
 
 const readHeartbeat = (dbPath: string): number => {
@@ -171,7 +172,7 @@ describe("checkpoint result handling", () => {
       if (err instanceof CapcliDomainError) code = err.diagnostic.code;
       else if (err instanceof Error) code = err.message;
     }
-    expect(code).toBe("E_MIRROR_IO");
+    expect(code).toBe(DiagCode.E_MIRROR_IO);
     reader.exec("ROLLBACK;");
     reader.close();
     checkpointSqliteTruncate(dbPath);
@@ -232,7 +233,7 @@ describe("mirror ship and claim over fake s3", () => {
     writeHeartbeat(store, 333);
     lease = await shipWalChunks(config, dbPath, lease, 2_000);
     const beyondKey = `beyond/wal/0000000000/${String(lease.head.wal_bytes + 999_999).padStart(16, "0")}.wal.zst`;
-    objects.set(beyondKey, { bytes: compressBytesZstAdapter(new Uint8Array([1, 2, 3])), etag: '"x"' });
+    objects.set(beyondKey, { bytes: zstdCompressBytes(new Uint8Array([1, 2, 3])), etag: '"x"' });
     store.close();
     const claimPath = join(makeDir("beyond-claim"), "capcli.db");
     await claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000);
@@ -253,7 +254,7 @@ describe("mirror ship and claim over fake s3", () => {
     objects.delete(firstChunkKey);
     const claimPath = join(makeDir("missing-claim"), "capcli.db");
     writeFileSync(claimPath, "local must survive");
-    expect(await errorCodeOfAsync(() => claimMirrorOnBoot(config, claimPath, "inst_mirror", 4_000))).toBe("E_MIRROR_IO");
+    expect(await errorCodeOfAsync(() => claimMirrorOnBoot(config, claimPath, "inst_mirror", 4_000))).toBe(DiagCode.E_MIRROR_IO);
     expect(readFileSync(claimPath, "utf8")).toBe("local must survive");
   });
 
@@ -270,10 +271,10 @@ describe("mirror ship and claim over fake s3", () => {
     if (stored === undefined) throw new Error("chunk missing");
     const raw = Uint8Array.from(decompressZstAdapter(stored.bytes));
     raw[raw.byteLength - 5] = (raw[raw.byteLength - 5] ?? 0) ^ 0xff;
-    objects.set(chunkKey, { bytes: compressBytesZstAdapter(raw), etag: '"y"' });
+    objects.set(chunkKey, { bytes: zstdCompressBytes(raw), etag: '"y"' });
     const claimPath = join(makeDir("flip-claim"), "capcli.db");
     writeFileSync(claimPath, "local must survive");
-    expect(await errorCodeOfAsync(() => claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000))).toBe("E_MIRROR_IO");
+    expect(await errorCodeOfAsync(() => claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000))).toBe(DiagCode.E_MIRROR_IO);
     expect(readFileSync(claimPath, "utf8")).toBe("local must survive");
   });
 
@@ -284,9 +285,9 @@ describe("mirror ship and claim over fake s3", () => {
     writeHeartbeat(store, 111);
     lease = await shipWalChunks(config, dbPath, lease, 2_000);
     const nextKey = `divergent/wal/0000000000/${String(lease.head.wal_bytes).padStart(16, "0")}.wal.zst`;
-    objects.set(nextKey, { bytes: compressBytesZstAdapter(new Uint8Array([9, 9, 9, 9])), etag: '"z"' });
+    objects.set(nextKey, { bytes: zstdCompressBytes(new Uint8Array([9, 9, 9, 9])), etag: '"z"' });
     writeHeartbeat(store, 222);
-    expect(await errorCodeOfAsync(() => shipWalChunks(config, dbPath, lease, 3_000))).toBe("E_MIRROR_FENCED");
+    expect(await errorCodeOfAsync(() => shipWalChunks(config, dbPath, lease, 3_000))).toBe(DiagCode.E_MIRROR_FENCED);
     store.close();
   });
 

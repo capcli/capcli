@@ -50,7 +50,7 @@ const OWNER_RULES: readonly OwnerRule[] = [
     owners: ["packages/protocol/src/partition.core.ts"],
     reason: "partition-key logic owned by protocol",
   },
-  { pattern: /^(?:extractShellArgs|parseArgv)/, owners: ["packages/cli/src/argv.core.ts"], reason: "single argv parser" },
+  { pattern: /^(?:extractShellArgs|parseArgv)/, owners: ["packages/cli/src/argv.adapter.ts"], reason: "single argv parser" },
   { pattern: /^wrapFsErr$/, owners: ["packages/runtime/src/fs-safe.adapter.ts"], reason: "single FS error wrapper" },
   { pattern: /^isLoopback(?:Host|Address)/, owners: ["packages/protocol/src/url.core.ts"], reason: "single loopback predicate" },
   {

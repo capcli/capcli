@@ -1,4 +1,4 @@
-import { type OpenApiOpLock, assertEntityId, cmpLex } from "@capcli/protocol";
+import { type OpenApiOpLock, assertEntityId, cmpLex, objectEntries } from "@capcli/protocol";
 import { assertResourceEntityIdCore } from "./openapi-parse.core.js";
 
 const SCHEMA_DSL_MAP: Readonly<Record<OpenApiOpLock["req"]["kind"], (node: OpenApiOpLock["req"]) => string>> = {
@@ -12,7 +12,7 @@ const SCHEMA_DSL_MAP: Readonly<Record<OpenApiOpLock["req"]["kind"], (node: OpenA
   object: (n) => {
     if (n.kind !== "object") return "";
     const req = new Set(n.required);
-    const fields = Object.entries(n.properties)
+    const fields = objectEntries(n.properties)
       .sort(([a], [b]) => cmpLex(a, b))
       .map(
         ([k, v]) =>

@@ -1,21 +1,4 @@
-import {
-  type CapcliVerb,
-  createCapcliError,
-  didYouMeanCore,
-  findCliFlagSpec,
-  parseBindAddrCore,
-  suggestionSuffixCore,
-  universalFlagAllowedCore,
-  validateCliFlagValue,
-} from "@capcli/protocol";
-
-export const MAX_BUDGET_TOKENS: number = findCliFlagSpec("query", "--budget")?.max ?? 0;
-export const MAX_TURN_BUDGET: number = findCliFlagSpec("permit", "--turn-budget")?.max ?? 0;
-export const MAX_LIMIT_ROWS: number = findCliFlagSpec("inspect", "--limit")?.max ?? 0;
-
-export const didYouMean = (input: string, candidates: readonly string[]): string | undefined => didYouMeanCore(input, candidates);
-export const suggestionSuffix = (input: string, candidates: readonly string[]): string => suggestionSuffixCore(input, candidates);
-export const universalFlagAllowed = (flag: string, verb: CapcliVerb): boolean => universalFlagAllowedCore(flag, verb);
+import { DiagCode, createCapcliError, findCliFlagSpec, parseBindAddr, validateCliFlagValue } from "@capcli/protocol";
 
 const RPC_ADDR_HINT =
   "expected host:port[/path], http://host:port[/path], https://host:port[/path], unix://<socket-path>, or <dir>/<name>.sock; port 1..65535; no query, fragment, or credentials";
@@ -30,9 +13,13 @@ function parseHostPort(
   hint: string,
 ): { readonly hostname: string; readonly port: number; readonly path: string } {
   try {
-    return parseBindAddrCore(raw, { allowZeroPort });
+    return parseBindAddr(raw, { allowZeroPort });
   } catch {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${flag} ${JSON.stringify(raw)}; ${hint}`, "caller");
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid ${flag} ${JSON.stringify(raw)}; ${hint}`,
+      culprit: "caller",
+    });
   }
 }
 
@@ -51,23 +38,27 @@ const isUnixSocketPath = (path: string): boolean =>
   (path.startsWith("/") || isBareSocketPath(path));
 
 const invalidRpcAddr = (raw: string): Error =>
-  createCapcliError("E_CONTRACT_VIOLATION", `invalid --rpc-addr ${JSON.stringify(raw)}; ${RPC_ADDR_HINT}`, "caller");
+  createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `invalid --rpc-addr ${JSON.stringify(raw)}; ${RPC_ADDR_HINT}`,
+    culprit: "caller",
+  });
 
 function unsupportedSshAddrError(raw: string): Error {
-  return createCapcliError(
-    "E_CONTRACT_VIOLATION",
-    `unsupported ssh:// rpc endpoint ${JSON.stringify(raw)}; ssh transport is not supported; use unix://<socket-path>, <dir>/<name>.sock, host:port[/path], http://host:port[/path], or https://host:port[/path]`,
-    "caller",
-  );
+  return createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `unsupported ssh:// rpc endpoint ${JSON.stringify(raw)}; ssh transport is not supported; use unix://<socket-path>, <dir>/<name>.sock, host:port[/path], http://host:port[/path], or https://host:port[/path]`,
+    culprit: "caller",
+  });
 }
 
 function normalizeHttpsRpcAddr(raw: string, verb: "init" | "up"): string {
   if (verb === "up")
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      "invalid --rpc-addr https://... for up without --rpc-tls-cert/--rpc-tls-key; supply TLS material or bind http/unix",
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "invalid --rpc-addr https://... for up without --rpc-tls-cert/--rpc-tls-key; supply TLS material or bind http/unix",
+      culprit: "caller",
+    });
   const parsed = parseHostPort("--rpc-addr", raw.replace("https://", "http://"), false, RPC_ADDR_HINT);
   return `https://${formatHost(parsed.hostname)}:${parsed.port}${parsed.path === "/" ? "" : parsed.path}`;
 }
@@ -97,7 +88,12 @@ export function normalizeRpcAddr(raw: string, verb: "init" | "up"): string {
 
 export function normalizeBindAddr(flag: "--webhook-addr" | "--mcp-addr", raw: string): string {
   const hint = bindAddrHint(flag);
-  const invalid = (): Error => createCapcliError("E_CONTRACT_VIOLATION", `invalid ${flag} ${JSON.stringify(raw)}; ${hint}`, "caller");
+  const invalid = (): Error =>
+    createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid ${flag} ${JSON.stringify(raw)}; ${hint}`,
+      culprit: "caller",
+    });
   if (!/^([^/:\s?#]+:\d+|:\d+|\[[^\]]+\]:\d+)$/.test(raw)) throw invalid();
   const parsed = parseHostPort(flag, raw, true, hint);
   if (parsed.path !== "/") throw invalid();
@@ -107,11 +103,11 @@ export function normalizeBindAddr(flag: "--webhook-addr" | "--mcp-addr", raw: st
 export function assertMirrorUri(raw: string): string {
   const spec = findCliFlagSpec("init", "--mirror");
   if (spec === undefined || raw.length === 0)
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `invalid --mirror ${JSON.stringify(raw)}; expected s3://<bucket>[/<prefix>] or none`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid --mirror ${JSON.stringify(raw)}; expected s3://<bucket>[/<prefix>] or none`,
+      culprit: "caller",
+    });
   const validated = validateCliFlagValue(spec, raw);
   return typeof validated === "string" ? validated : raw;
 }

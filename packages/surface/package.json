@@ -19,15 +19,16 @@
   },
   "dependencies": {
     "@capcli/client": "1.0.0",
-    "@capcli/protocol": "1.0.0",
+    "@capcli/contracts": "1.0.0",
     "@capcli/engine": "1.0.0",
     "@capcli/governance": "1.0.0",
+    "@capcli/protocol": "1.0.0",
+    "@capcli/runtime": "1.0.0",
+    "@capcli/sdk": "1.0.0",
     "@dyffr/codec": "1.0.0",
     "@dyffr/contracts": "1.0.0",
     "@dyffr/merkle": "1.0.0",
-    "@dyffr/viewsig": "1.0.0",
-    "@capcli/sdk": "1.0.0",
-    "@capcli/contracts": "1.0.0"
+    "@dyffr/viewsig": "1.0.0"
   },
   "exports": {
     ".": {

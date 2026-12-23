@@ -6,6 +6,7 @@ import { detachSignalBlobs, insertJournalInTxn, insertSignalInTxn } from "./sqli
 export function commitTurnPlan(
   store: EngineStoreHandle,
   plan: TurnCommitPlan,
+  vaultLiterals: readonly string[] = [],
 ): { readonly claimed: number; readonly committed: number; readonly failed: number } {
   return inImmediateTxn(store, (db) => {
     const claimed = db.run("UPDATE signals SET status = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
@@ -57,7 +58,7 @@ export function commitTurnPlan(
       );
     }
     detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
-    insertJournalInTxn(db, plan.journalRow);
+    insertJournalInTxn(db, plan.journalRow, vaultLiterals);
     bumpWriteSeq(db);
     return { claimed: 1, committed: plan.terminalStatus === "committed" ? 1 : 0, failed: plan.terminalStatus === "dlq" ? 1 : 0 };
   });
@@ -66,6 +67,7 @@ export function commitTurnPlan(
 export function commitTurnFaultPlan(
   store: EngineStoreHandle,
   plan: TurnFaultPlan,
+  vaultLiterals: readonly string[] = [],
 ): { readonly claimed: number; readonly committed: number; readonly failed: number } {
   return inImmediateTxn(store, (db) => {
     const updated = db.run("UPDATE signals SET status = ?, deliver_at = ?, leased_until = NULL WHERE id = ? AND status = 'leased'", [
@@ -91,7 +93,7 @@ export function commitTurnFaultPlan(
     }
     for (const refundId of plan.refundBudgetPermitIds) db.run("UPDATE permits SET turn_budget = turn_budget + 1 WHERE id = ?", [refundId]);
     if (plan.nextSignalStatus === "dlq") detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
-    insertJournalInTxn(db, plan.journalRow);
+    insertJournalInTxn(db, plan.journalRow, vaultLiterals);
     bumpWriteSeq(db);
     return { claimed: 1, committed: 0, failed: 1 };
   });

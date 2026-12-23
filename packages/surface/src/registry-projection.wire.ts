@@ -1,3 +1,4 @@
+import type { VerbResult } from "@capcli/client";
 import {
   authorizeRight,
   inspectPermit,
@@ -6,13 +7,14 @@ import {
   readResourceAmbiguousCount,
   readRuntimeMeta,
 } from "@capcli/engine";
-import { listPendingApplies, loadStagedBundle } from "@capcli/governance";
-import { type AuthenticatedPermit, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
+import { listQueuedApplies, loadStagedBundle } from "@capcli/governance";
+import { type AuthenticatedPermit, DiagCode, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
+import type { CapsResult } from "@capcli/protocol";
 import { projectCaps, projectDrift } from "./caps-projection.core.js";
 import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
-import type { CapsResult, CoveragePermitInput } from "./projection.types.js";
-import type { VerbCommandOptions, VerbResult } from "./surface.types.js";
+import type { CoveragePermitInput } from "./projection.types.js";
+import type { VerbCommandOptions } from "./surface.types.js";
 
 function toCoveragePermit(auth: AuthenticatedPermit): CoveragePermitInput {
   return { id: auth.id, principal: auth.principal, taint: auth.taint, scope_key: auth.scope_key, rights: auth.rights };
@@ -25,12 +27,12 @@ export function resolveForPermit(
 ): CoveragePermitInput {
   if (forPermitId === undefined || forPermitId === auth.id) return toCoveragePermit(auth);
   if (auth.principal !== "human") {
-    throw createCapcliError("E_PERMISSION_DENIED", `--for ${forPermitId} requires human principal`);
+    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `--for ${forPermitId} requires human principal` });
   }
   const row = inspectPermit(store, forPermitId);
-  if (row === null) throw createCapcliError("E_CONTRACT_VIOLATION", `permit ${forPermitId} not found`);
+  if (row === null) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `permit ${forPermitId} not found` });
   if (auth.scope_key !== "*" && row.scope_key !== auth.scope_key) {
-    throw createCapcliError("E_SCOPE_DENIED", `permit ${forPermitId} outside scope`);
+    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `permit ${forPermitId} outside scope` });
   }
   return { id: row.id, principal: row.principal, taint: row.taint, scope_key: row.scope_key, rights: row.rights };
 }
@@ -46,16 +48,16 @@ export function buildCapsSnapshot(
   const registry = readActiveRegistryJson(store);
   const liveCells = readCellSummaries(store, scopeKey);
   const ambiguousByRes = readResourceAmbiguousCount(store, null, scopeKey);
-  const pending = auth.scope_key === "*" ? listPendingApplies(store, "pending") : [];
-  const caps = projectCaps(
+  const pending = auth.scope_key === "*" ? listQueuedApplies(store, "pending") : [];
+  const caps = projectCaps({
     registry,
-    toCoveragePermit(auth),
+    permit: toCoveragePermit(auth),
     liveCells,
-    ambiguousByRes,
-    pending,
-    { attentionOnly: Boolean(opts.attention), sliceCell: opts.sliceCell, sessionId: opts.session, scopeKey, limit },
-    authorizeRight,
-  );
+    ambiguousByResource: ambiguousByRes,
+    pendingApplies: pending,
+    opts: { attentionOnly: Boolean(opts.attention), sliceCell: opts.sliceCell, sessionId: opts.session, scopeKey, limit },
+    matchRight: authorizeRight,
+  });
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };
 }
 
@@ -72,7 +74,7 @@ export function runCapsProjection(
 
 export function runDriftProjection(store: EngineStoreHandle, stateDir: string, auth: AuthenticatedPermit): VerbResult {
   if (!authorizeRight(auth.rights, "view:drift") && !authorizeRight(auth.rights, "verify"))
-    throw createCapcliError("E_PERMISSION_DENIED", "missing right view:drift");
+    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:drift" });
   const active = readActiveRegistryJson(store);
   const bundlesDir = `${stateDir}/public/bundles`;
   const latestSha = readLatestBundleDirAdapter(bundlesDir);

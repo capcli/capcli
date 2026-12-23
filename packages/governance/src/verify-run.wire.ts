@@ -1,12 +1,12 @@
 import {
   type WorkerRunOptions,
   createBackupSnapshot,
-  nowMs,
   openEngineStore,
   readInstanceConfig,
   syncInstanceConfigForStore,
   validateResourceSimMocks,
 } from "@capcli/engine";
+import { DiagCode, decodeUtf8Lossy, fromEntries, objectEntries, objectValues, utf8Bytes } from "@capcli/protocol";
 import type {
   EngineStoreHandle,
   RegistryViewEntry,
@@ -16,20 +16,18 @@ import type {
   VerifyReport,
   VerifyStageResult,
 } from "@capcli/protocol";
-import { createCapcliError, createDiagnostic, validateResourceSpecCore } from "@capcli/protocol";
+import { createCapcliError, createDiagnostic, validateResourceSpec } from "@capcli/protocol";
+import { nowMs } from "@capcli/runtime";
 import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter.js";
 import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire.js";
 import { runDeterminismStage } from "./determinism.wire.js";
+import { checkRegistryGraphDiagsCore } from "./registry-graph.core.js";
 import { cleanupStagingDirAdapter, readStagedSourceTextsAdapter } from "./staging.adapter.js";
-import { assembleVerifyReportCore, checkRegistryGraphDiagsCore, toStageDiagnosticCore } from "./verify.core.js";
+import { runAstPurityStage, runCompileStage } from "./verify-compile.wire.js";
+import { assembleVerifyReportCore, toStageDiagnosticCore } from "./verify-report.core.js";
+import { proveWorkspaceViews, runViewsIsolationStage } from "./verify-views.wire.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
-import {
-  proveWorkspaceViews,
-  runAstPurityStage,
-  runCompileStage,
-  runSnapshotAndTailStages,
-  runViewsIsolationStage,
-} from "./verify.wire.js";
+import { runSnapshotAndTailStages } from "./verify.wire.js";
 
 const storeWorkerOpts = (store: EngineStoreHandle): WorkerRunOptions => {
   const config = readInstanceConfig(store);
@@ -37,10 +35,9 @@ const storeWorkerOpts = (store: EngineStoreHandle): WorkerRunOptions => {
 };
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
-  const enc = new TextEncoder();
-  const cells = Object.entries(artifacts.cellModules).map(([id, entry]) => [`cells/${id}.js`, entry.workerJsBytes] as const);
-  const views = Object.entries(artifacts.views).map(([id, v]) => [`views/${id}.sql`, enc.encode(v.sql)] as const);
-  return Object.fromEntries([...cells, ...views]);
+  const cells = objectEntries(artifacts.cellModules).map(([id, entry]) => [`cells/${id}.js`, entry.workerJsBytes] as const);
+  const views = objectEntries(artifacts.views).map(([id, v]) => [`views/${id}.sql`, utf8Bytes(v.sql)] as const);
+  return fromEntries([...cells, ...views]);
 }
 
 function buildStagedBundle(
@@ -49,32 +46,32 @@ function buildStagedBundle(
   artifacts: ExtractedBundleArtifacts,
   provenViews: Readonly<Record<string, RegistryViewEntry>>,
 ): StagedBundleArtifact {
-  return buildBundleMetadata(
+  return buildBundleMetadata({
     archive,
-    stagingDir,
-    artifacts.systemManifest,
-    artifacts.registryCells,
-    provenViews,
-    artifacts.resources,
-    collectBundleFiles(artifacts),
-    Object.values(artifacts.resources).flatMap((r) => r.vault_refs),
-  );
+    bundleDir: stagingDir,
+    systemManifest: artifacts.systemManifest,
+    cells: artifacts.registryCells,
+    views: provenViews,
+    resources: artifacts.resources,
+    cellJsFiles: collectBundleFiles(artifacts),
+    vaultRefs: objectValues(artifacts.resources).flatMap((r) => r.vault_refs),
+  });
 }
 
 function runResourcesStage(store: EngineStoreHandle, artifacts: ExtractedBundleArtifacts): VerifyStageResult {
   const start = nowMs();
   try {
     const config = readInstanceConfig(store);
-    for (const res of Object.values(artifacts.resources)) {
-      validateResourceSpecCore(res);
+    for (const res of objectValues(artifacts.resources)) {
+      validateResourceSpec(res);
       validateResourceSimMocks(res);
       const ref = res.http.baseUrlRef.replace(/^endpoint:\/\//, "");
       if (config.sim.mode !== "mock" && config.sim.mode !== "dry-run" && config.endpoints[ref] === undefined) {
-        throw createCapcliError(
-          "E_MISSING_SECRET",
-          `missing endpoint binding ${res.http.baseUrlRef} for resource ${res.id}; add endpoints.${ref} to instance.json`,
-          "caller",
-        );
+        throw createCapcliError({
+          code: DiagCode.E_MISSING_SECRET,
+          remedy: `missing endpoint binding ${res.http.baseUrlRef} for resource ${res.id}; add endpoints.${ref} to instance.json`,
+          culprit: "caller",
+        });
       }
     }
     return { stage: "resources", ok: true, duration_ms: nowMs() - start, diagnostics: [] };
@@ -83,7 +80,7 @@ function runResourcesStage(store: EngineStoreHandle, artifacts: ExtractedBundleA
       stage: "resources",
       ok: false,
       duration_ms: nowMs() - start,
-      diagnostics: [toStageDiagnosticCore(err instanceof Error ? err : String(err), "E_VERIFY_RESOURCE")],
+      diagnostics: [toStageDiagnosticCore(err instanceof Error ? err : String(err), DiagCode.E_VERIFY_RESOURCE)],
     };
   }
 }
@@ -95,7 +92,7 @@ function writeWorktreeContractsDts(options: VerifyOptions, staged: StagedBundleA
 const starterDriftDiags = (archive: SourceArchive, staged: StagedBundleArtifact) => {
   const starter = archive.entries.find((e) => e.path === "contracts.d.ts");
   if (starter === undefined) return [];
-  const text = new TextDecoder().decode(starter.bytes);
+  const text = decodeUtf8Lossy(starter.bytes);
   const normalize = (dts: string): string =>
     dts
       .replace(/import[^;]+;/, "")
@@ -109,11 +106,12 @@ const starterDriftDiags = (archive: SourceArchive, staged: StagedBundleArtifact)
   return normalize(text) === normalize(staged.contracts_dts)
     ? []
     : [
-        createDiagnostic(
-          "E_VERIFY_COMPILE",
-          "committed contracts.d.ts starter is stale vs generated contracts; regenerate it (capcli verify writes .capcli/worktree/contracts.d.ts) and commit the result",
-          "cell",
-        ),
+        createDiagnostic({
+          code: DiagCode.E_VERIFY_COMPILE,
+          remedy:
+            "committed contracts.d.ts starter is stale vs generated contracts; regenerate it (capcli verify writes .capcli/worktree/contracts.d.ts) and commit the result",
+          culprit: "cell",
+        }),
       ];
 };
 
@@ -130,17 +128,20 @@ export async function materializeContractsDtsFromArchive(archive: SourceArchive)
   }
 }
 
-async function executeFullVerify(
-  store: EngineStoreHandle,
-  stagingDir: string,
-  staged: StagedBundleArtifact,
-  artifacts: ExtractedBundleArtifacts,
-  compileStage: VerifyStageResult,
-  provenViews: Readonly<Record<string, RegistryViewEntry>>,
-  viewProofStage: VerifyStageResult,
-  inferredRights: Readonly<Record<string, readonly string[]>> | undefined,
-  sliceCell?: string,
-): Promise<VerifyReport> {
+interface FullVerifyInput {
+  readonly store: EngineStoreHandle;
+  readonly stagingDir: string;
+  readonly staged: StagedBundleArtifact;
+  readonly artifacts: ExtractedBundleArtifacts;
+  readonly compileStage: VerifyStageResult;
+  readonly provenViews: Readonly<Record<string, RegistryViewEntry>>;
+  readonly viewProofStage: VerifyStageResult;
+  readonly inferredRights: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly sliceCell?: string | undefined;
+}
+
+async function executeFullVerify(input: FullVerifyInput): Promise<VerifyReport> {
+  const { store, stagingDir, staged, artifacts, compileStage, provenViews, viewProofStage, inferredRights, sliceCell } = input;
   materializeBundleDirAdapter(stagingDir, staged);
   const bundleDir = `${stagingDir}/${staged.bundle_sha256}`;
   const detStage = await runDeterminismStage(bundleDir, artifacts, storeWorkerOpts(store));
@@ -149,7 +150,16 @@ async function executeFullVerify(
   const snapStore = openEngineStore(snap.filePath);
   try {
     const viewStage = runViewsIsolationStage(snapStore, provenViews, viewProofStage, artifacts);
-    const tailStages = await runSnapshotAndTailStages(store, snapStore, stagingDir, snap.filePath, bundleDir, staged, artifacts, sliceCell);
+    const tailStages = await runSnapshotAndTailStages({
+      store,
+      snapStore,
+      stagingDir,
+      snapPath: snap.filePath,
+      bundleDir,
+      staged,
+      artifacts,
+      sliceCell,
+    });
     return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
   } finally {
     snapStore.close();
@@ -179,7 +189,16 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
     const sources = readStagedSourceTextsAdapter(stagingDir, options.sliceCell);
     const astStage = runAstPurityStage(sources, options);
     if (!astStage.ok) {
-      const emptyStaged = buildBundleMetadata(archive, stagingDir, sources.systemManifest, {}, {}, {}, {}, []);
+      const emptyStaged = buildBundleMetadata({
+        archive,
+        bundleDir: stagingDir,
+        systemManifest: sources.systemManifest,
+        cells: {},
+        views: {},
+        resources: {},
+        cellJsFiles: {},
+        vaultRefs: [],
+      });
       return assembleVerifyReportCore(emptyStaged, [astStage]);
     }
     const fullSources =
@@ -201,17 +220,17 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       writeWorktreeContractsDts(options, staged);
       return assembleVerifyReportCore(staged, [astStage, mergedCompileStage, viewProofStage], inferred);
     }
-    const report = await executeFullVerify(
+    const report = await executeFullVerify({
       store,
       stagingDir,
       staged,
       artifacts,
-      mergedCompileStage,
+      compileStage: mergedCompileStage,
       provenViews,
       viewProofStage,
-      inferred,
-      options.sliceCell,
-    );
+      inferredRights: inferred,
+      sliceCell: options.sliceCell,
+    });
     const fullStages = [astStage, ...report.stages];
     const fullReport = assembleVerifyReportCore(staged, fullStages, inferred);
     writeWorktreeContractsDts(options, staged);

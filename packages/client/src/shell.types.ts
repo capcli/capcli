@@ -25,8 +25,3 @@ export interface RpcTlsFlagOptions {
   readonly ca?: string | undefined;
   readonly allowPlaintextNonLoopback?: boolean | undefined;
 }
-
-export type MetaAction =
-  | { readonly kind: "help"; readonly verb?: CapcliVerb | undefined; readonly format?: OutputFormat | undefined }
-  | { readonly kind: "version"; readonly format?: OutputFormat | undefined }
-  | { readonly kind: "run"; readonly argv: readonly string[] };

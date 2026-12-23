@@ -3,9 +3,17 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type TurnInputEnvelope, canonicalizeJcs } from "@capcli/protocol";
+import {
+  CapcliDomainError,
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  type TurnInputEnvelope,
+  canonicalizeJcs,
+} from "@capcli/protocol";
+import { sha256Bytes } from "@capcli/runtime";
+import { generateEd25519KeyPairSync, signEd25519Sync } from "@capcli/runtime";
 import { compressBytesMapZstAdapter, unpackBundleZstAdapter } from "../src/bundle-archive.adapter.js";
-import { generateEd25519KeyPairAdapter, sha256BytesAdapter, signEd25519SyncAdapter } from "../src/crypto.adapter.js";
 import { probeWorkerSandboxAdapter } from "../src/isolation.adapter.js";
 import { resolveWorkerSandboxModeAdapter } from "../src/runtime.adapter.js";
 import { inImmediateTxn } from "../src/sqlite-pool.adapter.js";
@@ -117,7 +125,14 @@ describe("worker sandbox modes", () => {
     );
     process.env["CAPCLI_TEST_SECRET"] = "must-not-leak";
     try {
-      const out = await runColdCellWorker(cell, turnInput(), 5_000, 1_048_576, [], { sandbox: "cooperative", env: "dev" });
+      const out = await runColdCellWorker({
+        workerFile: cell,
+        input: turnInput(),
+        timeoutMs: 5_000,
+        maxEgressBytes: 1_048_576,
+        vaultLiterals: [],
+        opts: { sandbox: "cooperative", env: "dev" },
+      });
       expect(out.logs[0]).toBe("read=true");
       expect(out.logs[1]).toBe("env=absent");
       expect(out.logs[2]).not.toBe(`cwd=${process.cwd()}`);
@@ -149,12 +164,28 @@ describe("worker sandbox modes", () => {
     );
     const probeOk = await probeWorkerSandboxAdapter();
     if (!probeOk) {
-      const info = await errorInfo(runColdCellWorker(cell, turnInput(), 5_000, 1_048_576, [], { sandbox: "required", env: "prod" }));
-      expect(info.code).toBe("E_WORKER_CRASH");
+      const info = await errorInfo(
+        runColdCellWorker({
+          workerFile: cell,
+          input: turnInput(),
+          timeoutMs: 5_000,
+          maxEgressBytes: 1_048_576,
+          vaultLiterals: [],
+          opts: { sandbox: "required", env: "prod" },
+        }),
+      );
+      expect(info.code).toBe(DiagCode.E_WORKER_CRASH);
       expect(info.message.includes("E_SANDBOX_UNAVAILABLE")).toBe(true);
       return;
     }
-    const out = await runColdCellWorker(cell, turnInput(), 5_000, 1_048_576, [], { sandbox: "required", env: "prod" });
+    const out = await runColdCellWorker({
+      workerFile: cell,
+      input: turnInput(),
+      timeoutMs: 5_000,
+      maxEgressBytes: 1_048_576,
+      vaultLiterals: [],
+      opts: { sandbox: "required", env: "prod" },
+    });
     expect(out.logs).toEqual(["read=false", "net=false"]);
   });
 
@@ -162,8 +193,17 @@ describe("worker sandbox modes", () => {
     const dir = makeDir();
     const secret = "stderr-secret-value-123";
     const cell = writeCell(dir, `console.error("boom ${secret}"); process.exit(1);`);
-    const info = await errorInfo(runColdCellWorker(cell, turnInput(), 5_000, 1_048_576, [secret], { sandbox: "cooperative", env: "dev" }));
-    expect(info.code).toBe("E_SECRET_LEAK");
+    const info = await errorInfo(
+      runColdCellWorker({
+        workerFile: cell,
+        input: turnInput(),
+        timeoutMs: 5_000,
+        maxEgressBytes: 1_048_576,
+        vaultLiterals: [secret],
+        opts: { sandbox: "cooperative", env: "dev" },
+      }),
+    );
+    expect(info.code).toBe(DiagCode.E_SECRET_LEAK);
     expect(info.message.includes(secret)).toBe(false);
     expect(info.message.includes("[REDACTED]")).toBe(true);
   });
@@ -213,21 +253,21 @@ describe("bundle archive hardening", () => {
     const unpacked = unpackBundleZstAdapter(legacy, "/tmp/bundle-out");
     expect(unpacked.format).toBe("legacy-v1");
     expect(unpacked.legacy).toBe(true);
-    expect(syncErrorCode(() => unpackBundleZstAdapter(legacy, "/tmp/bundle-out", { allowLegacy: false }))).toBe("E_SCHEMA_DRIFT");
+    expect(syncErrorCode(() => unpackBundleZstAdapter(legacy, "/tmp/bundle-out", { allowLegacy: false }))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("duplicate, unsorted, count-mismatch and trailing garbage archives are rejected", () => {
     const duplicate = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("a.js", "1"), entry("a.js", "2")], 2)));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(duplicate, "/tmp/bundle-out"))).toBe("E_SCHEMA_DRIFT");
+    expect(syncErrorCode(() => unpackBundleZstAdapter(duplicate, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const unsorted = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("b.js", "1"), entry("a.js", "2")], 2)));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(unsorted, "/tmp/bundle-out"))).toBe("E_SCHEMA_DRIFT");
+    expect(syncErrorCode(() => unpackBundleZstAdapter(unsorted, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const trailing = new Uint8Array(Bun.zstdCompressSync(concat([v2Raw([entry("a.js", "1")], 1), new Uint8Array([9, 9, 9])])));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(trailing, "/tmp/bundle-out"))).toBe("E_SCHEMA_DRIFT");
+    expect(syncErrorCode(() => unpackBundleZstAdapter(trailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const packed = compressBytesMapZstAdapter({ "a.js": new TextEncoder().encode("a") });
     const frameTrailing = concat([packed, new Uint8Array([1, 2, 3])]);
-    expect(syncErrorCode(() => unpackBundleZstAdapter(frameTrailing, "/tmp/bundle-out"))).toBe("E_SCHEMA_DRIFT");
+    expect(syncErrorCode(() => unpackBundleZstAdapter(frameTrailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const countMismatch = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("a.js", "1")], 2)));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(countMismatch, "/tmp/bundle-out"))).toBe("E_SCHEMA_DRIFT");
+    expect(syncErrorCode(() => unpackBundleZstAdapter(countMismatch, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("zstd bomb and oversized entries hit decompressed caps", () => {
@@ -243,8 +283,8 @@ describe("bundle archive hardening", () => {
     ]);
     const bomb = new Uint8Array(Bun.zstdCompressSync(bombRaw));
     expect(bomb.byteLength < 1_000_000).toBe(true);
-    expect(syncErrorCode(() => unpackBundleZstAdapter(bomb, "/tmp/bundle-out"))).toBe("E_EGRESS_OVERFLOW");
-    expect(syncErrorCode(() => compressBytesMapZstAdapter({ "a.js": new Uint8Array(33_554_433) }))).toBe("E_EGRESS_OVERFLOW");
+    expect(syncErrorCode(() => unpackBundleZstAdapter(bomb, "/tmp/bundle-out"))).toBe(DiagCode.E_EGRESS_OVERFLOW);
+    expect(syncErrorCode(() => compressBytesMapZstAdapter({ "a.js": new Uint8Array(33_554_433) }))).toBe(DiagCode.E_EGRESS_OVERFLOW);
   });
 });
 
@@ -252,7 +292,7 @@ describe("hydrate bundle signature verification", () => {
   test("signed artifacts hydrate, tampered and unsigned artifacts are rejected before writing", () => {
     const stateDir = makeDir();
     mkdirSync(join(stateDir, "private", "keys"), { recursive: true });
-    const pair = generateEd25519KeyPairAdapter();
+    const pair = generateEd25519KeyPairSync();
     writeFileSync(join(stateDir, "private", "keys", "bundle-signing.key"), pair.privateKeyPem, { mode: 0o600 });
     const store = openEngineStore(join(stateDir, "private", "capcli.db"));
     const enc = new TextEncoder();
@@ -268,16 +308,16 @@ describe("hydrate bundle signature verification", () => {
     const manifest = {
       version: 2,
       bundle_sha256: sha,
-      registry_sha256: sha256BytesAdapter(enc.encode(registry)),
-      contracts_sha256: sha256BytesAdapter(enc.encode(contracts)),
+      registry_sha256: sha256Bytes(enc.encode(registry)),
+      contracts_sha256: sha256Bytes(enc.encode(contracts)),
       files: Object.entries(files)
-        .map(([path, bytes]) => ({ path, sha256: sha256BytesAdapter(bytes), size: bytes.byteLength }))
+        .map(([path, bytes]) => ({ path, sha256: sha256Bytes(bytes), size: bytes.byteLength }))
         .sort((a, b) => (a.path < b.path ? -1 : 1)),
     };
     const sig = canonicalizeJcs({
       version: 2,
       manifest,
-      signature: signEd25519SyncAdapter(pair.privateKeyPem, canonicalizeJcs(manifest)),
+      signature: signEd25519Sync(pair.privateKeyPem, canonicalizeJcs(manifest)),
       public_key: pair.publicKeyBase64,
     });
     const insertBundle = (bundleSha: string, artifacts: Record<string, Uint8Array>): void => {

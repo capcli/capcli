@@ -1,6 +1,7 @@
 import {
   type ApplyResult,
   type ChangeClass,
+  DiagCode,
   type Diagnostic,
   type Principal,
   type RegistryJson,
@@ -10,19 +11,25 @@ import {
   createCapcliError,
   createDiagnostic,
   hasOwn,
+  objectEntries,
 } from "@capcli/protocol";
 import { jcsStr } from "./contracts-dts.core.js";
 import { analyzeDeltaCore, diffGoldenNamesCore } from "./diff-delta.core.js";
 
 export const checkGoldenDiffCore = (prevRegistry: RegistryJson | null, nextRegistry: RegistryJson): readonly Diagnostic[] =>
   diffGoldenNamesCore(prevRegistry, nextRegistry).map((name) =>
-    createDiagnostic("E_APPROVAL_REQUIRED", `golden fixture ${name} modified or removed`, "caller", undefined, undefined, "capcli apply"),
+    createDiagnostic({
+      code: DiagCode.E_APPROVAL_REQUIRED,
+      remedy: `golden fixture ${name} modified or removed`,
+      culprit: "caller",
+      nextCommand: "capcli apply",
+    }),
   );
 
 export function classifyBundleDiffCore(prevRegistry: RegistryJson | null, nextRegistry: RegistryJson): ChangeClass {
   if (prevRegistry === null) return "additive_surface";
   if (
-    Object.entries(prevRegistry.cells).some(
+    objectEntries(prevRegistry.cells).some(
       ([id, prev]) => !hasOwn(nextRegistry.cells, id) || (!prev.retired && nextRegistry.cells[id]?.retired === true),
     )
   )
@@ -45,11 +52,11 @@ export const computeChangedCellIdsCore = (prevRegistry: RegistryJson | null, nex
 
 export function assertBaseBundleCasCore(actualBaseSha: string | null, expectedBaseSha: string | null | undefined): void {
   if (expectedBaseSha !== undefined && actualBaseSha !== expectedBaseSha) {
-    throw createCapcliError(
-      "E_CAS_DRIFT",
-      `active bundle ${actualBaseSha ?? "none"} drifted from expected ${expectedBaseSha ?? "none"}`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CAS_DRIFT,
+      remedy: `active bundle ${actualBaseSha ?? "none"} drifted from expected ${expectedBaseSha ?? "none"}`,
+      culprit: "caller",
+    });
   }
 }
 
@@ -80,30 +87,33 @@ export const buildSemanticRiskCardCore = (
   };
 };
 
-export const buildApplyDecisionCore = (
-  bundleSha: string,
-  changeClass: ChangeClass,
-  outcome: ApplyResult["outcome"],
-  riskCard: RiskCard,
-  pendingId?: string | undefined,
-  snapshotId?: string | undefined,
-): ApplyResult => ({
-  outcome,
-  bundle_sha256: bundleSha,
-  change_class: changeClass,
-  risk_card: riskCard,
-  ...(pendingId !== undefined ? { pending_id: pendingId } : {}),
-  ...(snapshotId !== undefined ? { snapshot_id: snapshotId } : {}),
-});
+export const buildApplyDecisionCore = (input: {
+  readonly bundleSha: string;
+  readonly changeClass: ChangeClass;
+  readonly outcome: ApplyResult["outcome"];
+  readonly riskCard: RiskCard;
+  readonly pendingId?: string | undefined;
+  readonly snapshotId?: string | undefined;
+}): ApplyResult => {
+  const { bundleSha, changeClass, outcome, riskCard, pendingId, snapshotId } = input;
+  return {
+    outcome,
+    bundle_sha256: bundleSha,
+    change_class: changeClass,
+    risk_card: riskCard,
+    ...(pendingId !== undefined ? { pending_id: pendingId } : {}),
+    ...(snapshotId !== undefined ? { snapshot_id: snapshotId } : {}),
+  };
+};
 
-export function assertPendingApplyQuotaCore(pendingForRoot: number, maxPending: number): void {
+export function assertQueuedApplyQuota(pendingForRoot: number, maxPending: number): void {
   if (pendingForRoot >= maxPending) {
-    throw createCapcliError(
-      "E_QUEUE_FULL",
-      `pending applies ${pendingForRoot} reached cap ${maxPending}`,
-      "caller",
-      pendingForRoot,
-      maxPending,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_QUEUE_FULL,
+      remedy: `pending applies ${pendingForRoot} reached cap ${maxPending}`,
+      culprit: "caller",
+      measured: pendingForRoot,
+      ceiling: maxPending,
+    });
   }
 }

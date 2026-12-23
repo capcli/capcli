@@ -1,34 +1,21 @@
 import {
   AWAITING_APPROVAL_STATUS,
+  DiagCode,
   type Diagnostic,
   type RegistryCellEntry,
   type RegistryJson,
   type SchemaNode,
   createDiagnostic,
   hasOwn,
+  objectEntries,
+  objectFields,
   rankApprovalGateMessage,
+  schemaAtPath,
+  unwrapSchema,
 } from "@capcli/protocol";
 
-const diag = (code: "E_VERIFY_COMPILE" | "E_VERIFY_VIEW", msg: string): Diagnostic => createDiagnostic(code, msg, "cell");
-
-const unwrapSchema = (node: SchemaNode): SchemaNode =>
-  node.kind === "optional" || node.kind === "nullable" ? unwrapSchema(node.inner) : node;
-
-const objectFields = (node: SchemaNode | null): Readonly<Record<string, SchemaNode>> => {
-  if (node === null) return {};
-  const u = unwrapSchema(node);
-  return u.kind === "object" ? u.properties : {};
-};
-
-const schemaAtPath = (node: SchemaNode | null, path: string): SchemaNode | null => {
-  let cur: SchemaNode | null = node;
-  for (const seg of path.split(".")) {
-    if (cur === null) return null;
-    const fields = objectFields(cur);
-    cur = fields[seg] ?? null;
-  }
-  return cur;
-};
+const diag = (code: typeof DiagCode.E_VERIFY_COMPILE | typeof DiagCode.E_VERIFY_VIEW, msg: string): Diagnostic =>
+  createDiagnostic({ code, remedy: msg, culprit: "cell" });
 
 const isStringSchema = (node: SchemaNode): boolean => {
   const u = unwrapSchema(node);
@@ -70,7 +57,8 @@ const checkApprovalSender = (cid: string, cell: RegistryCellEntry): readonly Dia
   const spec = cell.messages[hit.name];
   if (spec === undefined) return [];
   const sender = `permit approve -> ${cid}.${hit.name}`;
-  if (spec.schema.kind !== "object") return [diag("E_VERIFY_COMPILE", `${sender}: approval payload schema must be an object schema`)];
+  if (spec.schema.kind !== "object")
+    return [diag(DiagCode.E_VERIFY_COMPILE, `${sender}: approval payload schema must be an object schema`)];
   const partitionBy = cell.concurrency.mode === "partitioned" ? cell.concurrency.partition_by : null;
   const constructible = new Map<string, string>([
     ["gate_id", "string"],
@@ -82,7 +70,7 @@ const checkApprovalSender = (cid: string, cell: RegistryCellEntry): readonly Dia
     if (!constructible.has(field)) {
       diags.push(
         diag(
-          "E_VERIFY_COMPILE",
+          DiagCode.E_VERIFY_COMPILE,
           `${sender}: required field ${field} is not constructible by permit approve (constructible: ${[...constructible.keys()].join(",")}); add a default, make it optional, or remove it`,
         ),
       );
@@ -91,34 +79,34 @@ const checkApprovalSender = (cid: string, cell: RegistryCellEntry): readonly Dia
   for (const [field, kind] of constructible) {
     const fieldSchema = spec.schema.properties[field];
     if (fieldSchema !== undefined && !approvalFieldOk(fieldSchema, kind)) {
-      diags.push(diag("E_VERIFY_COMPILE", `${sender}: field ${field} schema does not accept the permit-approve value`));
+      diags.push(diag(DiagCode.E_VERIFY_COMPILE, `${sender}: field ${field} schema does not accept the permit-approve value`));
     }
   }
   return diags;
 };
 
 const checkWebhookSenders = (registry: RegistryJson): readonly Diagnostic[] =>
-  Object.entries(registry.resources).flatMap(([rid, res]) => {
+  objectEntries(registry.resources).flatMap(([rid, res]) => {
     const hook = res.webhook;
     if (hook === undefined || hook.payloadMap === undefined) return [];
     const [cellId, msgName] = [hook.target.split(".")[0] ?? "", hook.target.split(".").slice(1).join(".")];
     const spec = registry.cells[cellId]?.messages[msgName];
-    if (spec === undefined) return [diag("E_VERIFY_COMPILE", `webhook ${rid} -> ${hook.target}: unknown target message`)];
+    if (spec === undefined) return [diag(DiagCode.E_VERIFY_COMPILE, `webhook ${rid} -> ${hook.target}: unknown target message`)];
     if (spec.schema.kind !== "object") return [];
     const mapped = new Set(Object.keys(hook.payloadMap));
     const sender = `webhook ${rid} -> ${hook.target}`;
     return [
       ...spec.schema.required
         .filter((f) => !mapped.has(f))
-        .map((f) => diag("E_VERIFY_COMPILE", `${sender}: required field ${f} is not in payloadMap`)),
+        .map((f) => diag(DiagCode.E_VERIFY_COMPILE, `${sender}: required field ${f} is not in payloadMap`)),
       ...[...mapped]
         .filter((f) => !hasOwn(spec.schema.kind === "object" ? spec.schema.properties : {}, f))
-        .map((f) => diag("E_VERIFY_COMPILE", `${sender}: payloadMap field ${f} is not in target schema`)),
+        .map((f) => diag(DiagCode.E_VERIFY_COMPILE, `${sender}: payloadMap field ${f} is not in target schema`)),
     ];
   });
 
 export const checkInternalSendersCore = (registry: RegistryJson): readonly Diagnostic[] => [
-  ...Object.entries(registry.cells).flatMap(([cid, cell]) => checkApprovalSender(cid, cell)),
+  ...objectEntries(registry.cells).flatMap(([cid, cell]) => checkApprovalSender(cid, cell)),
   ...checkWebhookSenders(registry),
 ];
 
@@ -128,18 +116,19 @@ const viewParamNames = (registry: RegistryJson, viewId: string): readonly string
   return view.params !== undefined ? view.params.map((p) => p.name) : view.optional_params;
 };
 
-const checkPrefetchBinding = (
-  registry: RegistryJson,
-  cid: string,
-  cell: RegistryCellEntry,
-  label: string,
-  slot: string,
-  spec: {
+const checkPrefetchBinding = (input: {
+  readonly registry: RegistryJson;
+  readonly cid: string;
+  readonly cell: RegistryCellEntry;
+  readonly label: string;
+  readonly slot: string;
+  readonly spec: {
     readonly view_id: string;
     readonly params?: Readonly<Record<string, { readonly source: string; readonly path?: string }>> | undefined;
-  },
-  payloadSchema: SchemaNode | null,
-): readonly Diagnostic[] => {
+  };
+  readonly payloadSchema: SchemaNode | null;
+}): readonly Diagnostic[] => {
+  const { registry, cid, cell, label, slot, spec, payloadSchema } = input;
   const view = registry.views[spec.view_id];
   if (view === undefined) return [];
   const declared = viewParamNames(registry, spec.view_id);
@@ -148,17 +137,20 @@ const checkPrefetchBinding = (
   const diags: Diagnostic[] = [
     ...bound
       .filter((k) => !declared.includes(k))
-      .map((k) => diag("E_VERIFY_VIEW", `${where}: param ${k} is not a view param (declared: ${declared.join(",") || "none"})`)),
+      .map((k) => diag(DiagCode.E_VERIFY_VIEW, `${where}: param ${k} is not a view param (declared: ${declared.join(",") || "none"})`)),
     ...declared
       .filter((k) => !bound.includes(k))
-      .map((k) => diag("E_VERIFY_VIEW", `${where}: view param ${k} is unbound; unbound params must not silently widen the view`)),
+      .map((k) => diag(DiagCode.E_VERIFY_VIEW, `${where}: view param ${k} is unbound; unbound params must not silently widen the view`)),
   ];
-  for (const [key, binding] of Object.entries(spec.params ?? {})) {
+  for (const [key, binding] of objectEntries(spec.params ?? {})) {
     if (binding.source === "const" || binding.path === undefined) continue;
     const root = binding.source === "payload" ? payloadSchema : cell.state_schema;
     if (root !== null && schemaAtPath(root, binding.path) === null) {
       diags.push(
-        diag("E_VERIFY_VIEW", `${where}: param ${key} path ${binding.source}.${binding.path} not in ${binding.source} schema of ${cid}`),
+        diag(
+          DiagCode.E_VERIFY_VIEW,
+          `${where}: param ${key} path ${binding.source}.${binding.path} not in ${binding.source} schema of ${cid}`,
+        ),
       );
     }
   }
@@ -166,11 +158,13 @@ const checkPrefetchBinding = (
 };
 
 export const checkPrefetchParamsCore = (registry: RegistryJson): readonly Diagnostic[] =>
-  Object.entries(registry.cells).flatMap(([cid, cell]) => [
-    ...Object.entries(cell.prefetch ?? {}).flatMap(([slot, spec]) => checkPrefetchBinding(registry, cid, cell, cid, slot, spec, null)),
-    ...Object.entries(cell.messages).flatMap(([msg, spec]) =>
-      Object.entries(spec.prefetch ?? {}).flatMap(([slot, binding]) =>
-        checkPrefetchBinding(registry, cid, cell, `${cid}.${msg}`, slot, binding, spec.schema),
+  objectEntries(registry.cells).flatMap(([cid, cell]) => [
+    ...objectEntries(cell.prefetch ?? {}).flatMap(([slot, spec]) =>
+      checkPrefetchBinding({ registry, cid, cell, label: cid, slot, spec, payloadSchema: null }),
+    ),
+    ...objectEntries(cell.messages).flatMap(([msg, spec]) =>
+      objectEntries(spec.prefetch ?? {}).flatMap(([slot, binding]) =>
+        checkPrefetchBinding({ registry, cid, cell, label: `${cid}.${msg}`, slot, spec: binding, payloadSchema: spec.schema }),
       ),
     ),
   ]);
@@ -182,7 +176,7 @@ export const checkRightsVsSendsCore = (
   registry: RegistryJson,
   inferredRights: Readonly<Record<string, readonly string[]>>,
 ): readonly Diagnostic[] =>
-  Object.entries(inferredRights).flatMap(([cid, inferred]) => {
+  objectEntries(inferredRights).flatMap(([cid, inferred]) => {
     const cell = registry.cells[cid];
     if (cell === undefined) return [];
     const declared = cell.required_rights;
@@ -191,12 +185,12 @@ export const checkRightsVsSendsCore = (
     return [
       ...literal
         .filter((r) => !rightCovered(declared, r))
-        .map((r) => diag("E_VERIFY_COMPILE", `cell ${cid} handler uses right ${r} without declaring it in .rights([...])`)),
+        .map((r) => diag(DiagCode.E_VERIFY_COMPILE, `cell ${cid} handler uses right ${r} without declaring it in .rights([...])`)),
       ...declared
         .filter((d) => !literal.some((r) => rightCovered([d], r)) && !dynamicPrefixes.some((p) => d.startsWith(p)))
-        .map((d) => diag("E_VERIFY_COMPILE", `cell ${cid} declares unused right ${d}; remove it from .rights([...])`)),
+        .map((d) => diag(DiagCode.E_VERIFY_COMPILE, `cell ${cid} declares unused right ${d}; remove it from .rights([...])`)),
       ...(declared.includes("view:*") && !dynamicPrefixes.includes("view:")
-        ? [diag("E_VERIFY_COMPILE", `cell ${cid} declares wildcard view:*; declare explicit view:<id> rights`)]
+        ? [diag(DiagCode.E_VERIFY_COMPILE, `cell ${cid} declares wildcard view:*; declare explicit view:<id> rights`)]
         : []),
     ];
   });

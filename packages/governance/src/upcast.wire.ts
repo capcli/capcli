@@ -8,6 +8,7 @@ import {
 } from "@capcli/engine";
 import {
   type CellStateUpgrade,
+  DiagCode,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type RegistryJson,
@@ -54,23 +55,31 @@ export async function collectPendingUpcasts(
     const targetCell = registry.cells[row.cellType];
     if (targetCell === undefined || row.schemaVer === targetCell.schema_ver) return [];
     if (row.schemaVer > targetCell.schema_ver) {
-      throw createCapcliError("E_SCHEMA_DRIFT", `cell ${row.cellType} schema_ver ${row.schemaVer} > ${targetCell.schema_ver}`, "caller");
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `cell ${row.cellType} schema_ver ${row.schemaVer} > ${targetCell.schema_ver}`,
+        culprit: "caller",
+      });
     }
     return [{ row, toVer: targetCell.schema_ver }];
   });
   const signalRows = readPendingUpcastSignals(store).flatMap((sig) => {
     if (sig.payloadRef.startsWith("blob://"))
-      throw createCapcliError(
-        "E_SCHEMA_DRIFT",
-        `signal ${sig.signalId} payload ${sig.payloadRef} requires upcast; blob:// payloads cannot be upcast inline`,
-        "caller",
-      );
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `signal ${sig.signalId} payload ${sig.payloadRef} requires upcast; blob:// payloads cannot be upcast inline`,
+        culprit: "caller",
+      });
     const parsed = parseSignalTarget(sig.target);
     if (parsed.kind !== "cell") return [];
     const targetCell = registry.cells[parsed.cellId];
     if (targetCell === undefined || sig.schemaVer === targetCell.schema_ver) return [];
     if (sig.schemaVer > targetCell.schema_ver) {
-      throw createCapcliError("E_SCHEMA_DRIFT", `signal ${sig.target} schema_ver ${sig.schemaVer} > ${targetCell.schema_ver}`, "caller");
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `signal ${sig.target} schema_ver ${sig.schemaVer} > ${targetCell.schema_ver}`,
+        culprit: "caller",
+      });
     }
     return [{ sig, cellId: parsed.cellId, msgName: parsed.msgName, toVer: targetCell.schema_ver }];
   });

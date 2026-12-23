@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import ts from "typescript";
 import { resolveInstalledPkgRootAdapter } from "../src/staging.adapter.js";
 import { TS_LIB_MANIFEST_SHA256 } from "../src/ts-lib-anchor.types.js";
@@ -65,7 +65,7 @@ describe("ts-lib resolution and manifest verification", () => {
     writeFileSync(libPath, `${readFileSync(libPath, "utf8")}\ndeclare const tampered: true;\n`);
     const bundle = readTsLibBundleAdapter(dir);
     const manifest = parseTsLibManifestCore(bundle.manifestText ?? "");
-    expect(errorCodeOf(() => assertTsLibManifestCore(manifest, bundle.fileHashes, ts.version))).toBe("E_SCHEMA_DRIFT");
+    expect(errorCodeOf(() => assertTsLibManifestCore(manifest, bundle.fileHashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("manifest version mismatch fails verification", () => {
@@ -75,7 +75,7 @@ describe("ts-lib resolution and manifest verification", () => {
     writeFileSync(manifestPath, JSON.stringify({ version: "0.0.0-planted", files: manifest.files }));
     const bundle = readTsLibBundleAdapter(dir);
     const planted = parseTsLibManifestCore(bundle.manifestText ?? "");
-    expect(errorCodeOf(() => assertTsLibManifestCore(planted, bundle.fileHashes, ts.version))).toBe("E_SCHEMA_DRIFT");
+    expect(errorCodeOf(() => assertTsLibManifestCore(planted, bundle.fileHashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("installed package root resolution lands on package.json, not lib/", () => {
@@ -98,7 +98,9 @@ describe("ts-lib resolution and manifest verification", () => {
     writeFileSync(join(dir, "manifest.json"), `${JSON.stringify({ version: manifest.version, files }, null, 2)}\n`);
     const bundle = readTsLibBundleAdapter(dir);
     assertTsLibManifestCore(parseTsLibManifestCore(bundle.manifestText ?? ""), bundle.fileHashes, ts.version);
-    expect(errorCodeOf(() => assertTsLibManifestAnchorCore(bundle.manifestSha256 ?? "", TS_LIB_MANIFEST_SHA256))).toBe("E_SCHEMA_DRIFT");
+    expect(errorCodeOf(() => assertTsLibManifestAnchorCore(bundle.manifestSha256 ?? "", TS_LIB_MANIFEST_SHA256))).toBe(
+      DiagCode.E_SCHEMA_DRIFT,
+    );
   });
 
   test("bundled manifest matches the embedded anchor", () => {

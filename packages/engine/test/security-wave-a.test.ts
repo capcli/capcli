@@ -1,0 +1,439 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  CapcliDomainError,
+  DiagCode,
+  type InstanceConfig,
+  type PermitGrantInput,
+  type ResourceSpec,
+  type SchemaNode,
+  type TurnOutputEnvelope,
+  isJcsObject,
+  parseJcs,
+} from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
+import { admitSignal } from "../src/admission.wire.js";
+import { validateTurnOutputEffects } from "../src/dispatch-finalize.wire.js";
+import type { ClaimedTurnContext } from "../src/driver.types.js";
+import { runIoOutboxTick } from "../src/io.wire.js";
+import { grantPermit } from "../src/permit.wire.js";
+import { withEngineDb } from "../src/sqlite-pool.adapter.js";
+import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
+import { reloadVaultCacheDetailed, writeVaultSecret } from "../src/vault.wire.js";
+import { deriveWebhookDedupKeyCore } from "../src/webhook.core.js";
+import { handleWebhookIngress } from "../src/webhook.wire.js";
+
+const roots: string[] = [];
+const servers: ReturnType<typeof Bun.serve>[] = [];
+afterAll(async () => {
+  for (const server of servers) await server.stop(true);
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+});
+const makeDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "capcli-wave-a-"));
+  roots.push(dir);
+  return dir;
+};
+const codeOf = <T>(fn: () => T): string => {
+  try {
+    fn();
+    return "NO_ERROR";
+  } catch (err) {
+    return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
+  }
+};
+const withEnv = (values: Readonly<Record<string, string | undefined>>, fn: () => void): void => {
+  const previous = new Map(Object.keys(values).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    fn();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+};
+const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
+const idSchema: SchemaNode = { kind: "object", properties: { id: str }, required: ["id"], additionalProperties: false, meta: {} };
+const configJson = (endpoints: InstanceConfig["endpoints"] = {}): string =>
+  JSON.stringify({
+    env: "sim",
+    mirror_sync: false,
+    topology_mode: "standalone",
+    journal_archive_mode: "disabled",
+    sim: { mode: "sandbox" },
+    endpoints,
+    vault: { backend: "plaintext" },
+    max_workers: 2,
+  });
+const openStore = (dir: string, config: string = configJson()) => {
+  const store = openEngineStore(join(dir, "private", "capcli.db"));
+  initRuntimeMeta(store, "inst_test", config);
+  return store;
+};
+const grant = (store: ReturnType<typeof openStore>, over: Partial<PermitGrantInput> = {}): string =>
+  grantPermit(store, {
+    root_id: "root",
+    principal: "human",
+    taint: "clean",
+    scope_key: "tenant",
+    rights: ["*"],
+    turn_budget: 1000,
+    ...over,
+  }).permit_id;
+
+describe("vault leak scan on cell admission", () => {
+  test("every encoded form is rejected, permit revoked, nothing persists; normal emit settles", () => {
+    const dir = makeDir();
+    const store = openStore(dir);
+    try {
+      const secret = "dummy-secret-value-1234567890";
+      writeVaultSecret(dir, "vault://probe/key", secret, { backend: "plaintext" });
+      writeVaultSecret(dir, "vault://probe/short", "abc123", { backend: "plaintext" });
+      const offset = Buffer.from(`x${secret}`)
+        .toString("base64")
+        .slice(2, Math.floor(((1 + secret.length) * 8) / 6));
+      const forms: Readonly<Record<string, string>> = {
+        raw: secret,
+        hex: Buffer.from(secret).toString("hex"),
+        reversed: [...secret].reverse().join(""),
+        split: secret.split("").join("-"),
+        url: encodeURIComponent(secret),
+        base64: Buffer.from(secret).toString("base64"),
+        base64_offset: offset,
+      };
+      let seq = 0;
+      for (const [name, value] of Object.entries(forms)) {
+        seq += 1;
+        const permitId = grant(store);
+        const emit = () =>
+          admitSignal(store, {
+            target: "starter.ping",
+            payload: { id: value },
+            schema: idSchema,
+            permitId,
+            signalId: `sig_${name}`,
+            corrId: `corr_${name}`,
+            taint: "clean",
+            scopeKey: "tenant",
+            nowMs: 1_700_000_000_000 + seq,
+          });
+        let thrown: CapcliDomainError | null = null;
+        try {
+          emit();
+        } catch (err) {
+          thrown = err instanceof CapcliDomainError ? err : null;
+        }
+        expect(thrown?.diagnostic.code ?? "NO_ERROR").toBe("E_SECRET_LEAK");
+        expect(thrown?.exitCode ?? 0).toBe(5);
+        const revoked = withEngineDb(store, "ro", (db) =>
+          db.get<{ revoked_at: number | null }>("SELECT revoked_at FROM permits WHERE id = ?", [permitId]),
+        );
+        expect(revoked?.revoked_at).not.toBeNull();
+      }
+      const permitId = grant(store);
+      const normal = admitSignal(store, {
+        target: "starter.ping",
+        payload: { id: "hello-123" },
+        schema: idSchema,
+        permitId,
+        signalId: "sig_normal",
+        corrId: "corr_normal",
+        taint: "clean",
+        scopeKey: "tenant",
+        nowMs: 1_700_000_000_100,
+      });
+      expect(normal.deduplicated).toBe(false);
+      const shortPermit = grant(store);
+      const short = admitSignal(store, {
+        target: "starter.ping",
+        payload: { id: "abc123" },
+        schema: idSchema,
+        permitId: shortPermit,
+        signalId: "sig_short",
+        corrId: "corr_short",
+        taint: "clean",
+        scopeKey: "tenant",
+        nowMs: 1_700_000_000_101,
+      });
+      expect(short.deduplicated).toBe(false);
+      const persisted = withEngineDb(store, "ro", (db) => ({
+        signals: db.all<{ payload_ref: string }>("SELECT payload_ref FROM signals"),
+        journal: db.all<{ input_json: string }>("SELECT input_json FROM journal"),
+      }));
+      expect(JSON.stringify(persisted).includes(secret)).toBe(false);
+      expect(persisted.signals).toHaveLength(2);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("vault leak scan on cell output", () => {
+  test("encoded secret in turn output effects is rejected before commit", () => {
+    const secret = "dummy-secret-value-1234567890";
+    const output: TurnOutputEnvelope = {
+      effects: [{ kind: "Send", target: "starter.ping", payload: { id: Buffer.from(secret).toString("hex") } }],
+      logs: [],
+    };
+    const ctx: ClaimedTurnContext = {
+      cellType: "starter",
+      cellMode: "partitioned",
+      partitionKey: "p1",
+      requiredRights: [],
+      requireClean: false,
+      cellTaint: "clean",
+      cellLastTs: 0,
+      preStateJson: null,
+      stateSchema: null,
+      inputSchema: null,
+      outboundSchemas: {},
+      ioRequestSchemas: {},
+      signalTaint: "clean",
+      signalScopeKey: "tenant",
+      permitScopeKey: "tenant",
+      permitRights: ["*"],
+      permitRevoked: false,
+      permitPausedUntil: null,
+      permitBudget: 10,
+      permitExpiresAt: null,
+      rootRevoked: false,
+      rootBudget: 10,
+      corrTurnCount: 0,
+      turnBudgetCeiling: null,
+      maxAttempts: 3,
+      wireBytesCeiling: 65_536,
+      fence: null,
+      liveEpoch: 1,
+      preStateStatus: null,
+      allowedTransitions: [],
+      prefetchDefs: [],
+      topicSubscribers: {},
+      partitionedByCell: {},
+      cellSchemaVers: {},
+      vaultRefs: [],
+    };
+    expect(codeOf(() => validateTurnOutputEffects(ctx, output, [secret], null))).toBe("E_SECRET_LEAK");
+  });
+});
+
+describe("endpoint bindings reach io egress", () => {
+  const spec = (path: string): ResourceSpec => ({
+    id: "probe",
+    http: {
+      baseUrlRef: "endpoint://probe_api",
+      auth: { type: "bearer", vaultRef: "vault://probe/api_key" },
+      rateLimit: { callsPerMin: 600, callsPerMonth: 10_000 },
+    },
+    operations: {
+      echo: { method: "POST", path, req: idSchema, res: idSchema, delivery: "idempotent" },
+    },
+    vault_refs: ["vault://probe/api_key"],
+  });
+  const seedOutbox = (dir: string, endpoints: InstanceConfig["endpoints"]) => {
+    const store = openStore(dir, configJson(endpoints));
+    writeVaultSecret(dir, "vault://probe/api_key", "upstream-api-key-value", { backend: "plaintext" });
+    const permitId = grant(store);
+    const now = 1_700_000_000_000;
+    withEngineDb(store, "immediate", (db) => {
+      db.run(
+        "INSERT INTO signals (id,target,payload_ref,permit_id,root_id,scope_key,corr_id,idempotency_key,priority,schema_ver,taint,attempts,status,partition_key,deliver_at) VALUES ('sig1','io.probe.echo','{}',?,'root','tenant','corr1','idem1','WORK',1,'clean',0,'queued','',?)",
+        [permitId, now],
+      );
+      db.run(
+        "INSERT INTO io_outbox (id,signal_id,permit_id,resource_id,op,scope_key,req_json,reply_to,idempotency_key,deliver_at,attempts,status,created_at) VALUES ('out1','sig1',?,'probe','echo','tenant','{\"id\":\"hello\"}','','idem1',?,0,'pending',?)",
+        [permitId, now, now],
+      );
+    });
+    return { store, now };
+  };
+  const outboxRow = (store: ReturnType<typeof openStore>) =>
+    withEngineDb(store, "ro", (db) =>
+      db.get<{ status: string; error_code: string | null; http_status: number | null }>(
+        "SELECT status,error_code,http_status FROM io_outbox WHERE id='out1'",
+      ),
+    );
+
+  test("clean echo settles against local upstream; SSRF and redirect targets fail typed", async () => {
+    let hits = 0;
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (req) => {
+        hits += 1;
+        const url = new URL(req.url);
+        if (url.pathname === "/redir") return new Response(null, { status: 302, headers: { location: "http://127.0.0.1:9/evil" } });
+        if (url.pathname === "/meta") return new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest" } });
+        const parsed = parseJcs(await req.text());
+        const id = isJcsObject(parsed) && typeof parsed["id"] === "string" ? parsed["id"] : "x";
+        return Response.json({ id });
+      },
+    });
+    servers.push(upstream);
+    const base = `http://127.0.0.1:${upstream.port}`;
+    const binding = { probe_api: { baseUrl: base, egressHosts: ["127.0.0.1"], allowHttp: true } };
+
+    const echo = seedOutbox(makeDir(), binding);
+    try {
+      await runIoOutboxTick(echo.store, { probe: spec("/echo") }, undefined, echo.now);
+      expect(outboxRow(echo.store)).toEqual({ status: "done", error_code: null, http_status: 200 });
+      expect(hits).toBe(1);
+    } finally {
+      echo.store.close();
+    }
+
+    const ssrf = seedOutbox(makeDir(), {
+      probe_api: { baseUrl: "http://169.254.169.254", egressHosts: ["169.254.169.254"], allowHttp: true },
+    });
+    try {
+      await runIoOutboxTick(ssrf.store, { probe: spec("/echo") }, undefined, ssrf.now);
+      expect(outboxRow(ssrf.store)?.status).toBe("failed");
+      expect(outboxRow(ssrf.store)?.error_code).toBe(DiagCode.E_IO_SSRF);
+      expect(hits).toBe(1);
+    } finally {
+      ssrf.store.close();
+    }
+
+    for (const path of ["/redir", "/meta"]) {
+      const redir = seedOutbox(makeDir(), binding);
+      try {
+        await runIoOutboxTick(redir.store, { probe: spec(path) }, undefined, redir.now);
+        expect(outboxRow(redir.store)?.status).toBe("failed");
+        expect(outboxRow(redir.store)?.error_code).toBe(DiagCode.E_IO_SSRF);
+      } finally {
+        redir.store.close();
+      }
+    }
+    expect(hits).toBe(3);
+  });
+
+  test("missing binding parks as typed retry and later ticks keep serving", async () => {
+    const seeded = seedOutbox(makeDir(), {});
+    try {
+      const first = await runIoOutboxTick(seeded.store, { probe: spec("/echo") }, undefined, seeded.now);
+      expect(first.processed).toBe(1);
+      expect(outboxRow(seeded.store)?.status).toBe("pending");
+      expect(outboxRow(seeded.store)?.error_code).toBe(DiagCode.E_MISSING_SECRET);
+      const second = await runIoOutboxTick(seeded.store, { probe: spec("/echo") }, undefined, seeded.now + 400_000);
+      expect(second.processed).toBe(1);
+      expect(outboxRow(seeded.store)?.status).toBe("pending");
+    } finally {
+      seeded.store.close();
+    }
+  });
+});
+
+describe("webhook dedup precedence", () => {
+  test("webhook-id wins over body id; payload hash ignores delivery timestamp", async () => {
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', "100.body", sha256Hex)).toBe(
+      deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', "200.body", sha256Hex),
+    );
+    expect(deriveWebhookDedupKeyCore("res", {}, '{"data":{}}', "100.body", sha256Hex)).toBe(
+      deriveWebhookDedupKeyCore("res", {}, '{"data":{}}', "200.body", sha256Hex),
+    );
+
+    const dir = makeDir();
+    const store = openStore(dir);
+    try {
+      grant(store, { taint: "untrusted", webhook_resource: "res1" });
+      const secret = `whsec_${Buffer.from("0123456789abcdef0123456789abcdef").toString("base64")}`;
+      const resource: ResourceSpec = {
+        id: "res1",
+        http: {
+          baseUrlRef: "endpoint://res1",
+          auth: { type: "bearer", vaultRef: "vault://k" },
+          rateLimit: { callsPerMin: 60, callsPerMonth: 1000 },
+        },
+        operations: {},
+        webhook: {
+          signatureHeader: "webhook-signature",
+          scheme: "rfc_standard",
+          vaultRef: "vault://wh",
+          toleranceSeconds: 300,
+          target: "starter.ping",
+          scopeKey: "tenant",
+        },
+        vault_refs: [],
+      };
+      const now = Date.now();
+      const deliver = async (bodyId: string) => {
+        const body = JSON.stringify({ id: bodyId });
+        const ts = String(Math.floor(now / 1000));
+        const sig = createHmac("sha256", Buffer.from(secret.replace(/^whsec_/, ""), "base64"))
+          .update(`msg_1.${ts}.${body}`)
+          .digest("base64");
+        return handleWebhookIngress({
+          store,
+          resource,
+          input: {
+            headers: {
+              "content-type": "application/json",
+              "webhook-id": "msg_1",
+              "webhook-timestamp": ts,
+              "webhook-signature": `v1,${sig}`,
+            },
+            rawBody: body,
+            nowMs: now,
+          },
+          secrets: [secret],
+          targetSchema: idSchema,
+          requireClean: false,
+        });
+      };
+      const first = await deliver("a");
+      const second = await deliver("b");
+      expect(first.httpStatus).toBe(202);
+      expect(second.httpStatus).toBe(202);
+      expect(second.deduplicated).toBe(true);
+      expect(second.signalId).toBe(first.signalId);
+      const rows = withEngineDb(store, "ro", (db) => db.all<{ id: string }>("SELECT id FROM signals"));
+      expect(rows).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("vault key validation and migration coverage", () => {
+  const keyB64 = (fill: number): string => Buffer.from(new Uint8Array(32).fill(fill)).toString("base64");
+  test("wrong-key secret-set is refused and creates no mixed-key file", () => {
+    const dir = makeDir();
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(1), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      writeVaultSecret(dir, "vault://a", "first-secret-value", { backend: "aes256gcm" });
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(codeOf(() => writeVaultSecret(dir, "vault://b", "second-secret-value", { backend: "aes256gcm" }))).toBe(
+        DiagCode.E_MISSING_SECRET,
+      );
+      expect(existsSync(join(dir, "private/vault/b"))).toBe(false);
+      expect(codeOf(() => writeVaultSecret(dir, "vault://a", "overwrite-secret-value", { backend: "aes256gcm" }))).toBe(
+        DiagCode.E_MISSING_SECRET,
+      );
+    });
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: keyB64(1), CAPCLI_VAULT_BACKEND: undefined }, () => {
+      writeVaultSecret(dir, "vault://b", "second-secret-value", { backend: "aes256gcm" });
+      expect(existsSync(join(dir, "private/vault/b"))).toBe(true);
+    });
+  });
+
+  test("reload migrates non-registry plaintext files and clears the marker", () => {
+    const dir = makeDir();
+    writeVaultSecret(dir, "vault://orphan", "orphan-plaintext-secret", { backend: "plaintext" });
+    expect(existsSync(join(dir, "private/vault/.legacy-plaintext"))).toBe(true);
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(3), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      const result = reloadVaultCacheDetailed([], dir, { backend: "aes256gcm" });
+      expect(result.backend).toBe("aes256gcm");
+    });
+    const raw = readFileSync(join(dir, "private/vault/orphan"), "utf8");
+    expect(raw.includes("orphan-plaintext-secret")).toBe(false);
+    expect(raw.startsWith("CAPVLT01")).toBe(true);
+    expect(existsSync(join(dir, "private/vault/.legacy-plaintext"))).toBe(false);
+  });
+});

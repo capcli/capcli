@@ -6,6 +6,8 @@
       "name": "capcli-monorepo",
       "devDependencies": {
         "@biomejs/biome": "^1.9.0",
+        "@capcli/protocol": "1.0.0",
+        "@capcli/sdk": "1.0.0",
         "@types/bun": "latest",
         "jscpd": "^4.0.5",
         "knip": "^5.46.0",
@@ -17,28 +19,25 @@
       "version": "1.0.0",
       "bin": {
         "capcli": "./dist/bin.wire.js",
+        "capcli-remote": "./dist/remote-bin.wire.js",
       },
       "dependencies": {
         "@capcli/client": "1.0.0",
         "@capcli/engine": "1.0.0",
         "@capcli/governance": "1.0.0",
         "@capcli/protocol": "1.0.0",
+        "@capcli/runtime": "1.0.0",
         "@capcli/surface": "1.0.0",
         "@dyffr/contracts": "1.0.0",
-        "@dyffr/mcp": "1.0.0",
       },
     },
     "packages/client": {
       "name": "@capcli/client",
       "version": "1.0.0",
-      "bin": {
-        "capcli-remote": "./dist/bin.wire.js",
-      },
       "dependencies": {
         "@capcli/protocol": "1.0.0",
-        "@dyffr/cli": "1.0.0",
+        "@capcli/runtime": "1.0.0",
         "@dyffr/contracts": "1.0.0",
-        "@dyffr/mcp": "1.0.0",
       },
     },
     "packages/contracts": {
@@ -49,8 +48,8 @@
       "name": "@capcli/engine",
       "version": "1.0.0",
       "dependencies": {
-        "@capcli/client": "1.0.0",
         "@capcli/protocol": "1.0.0",
+        "@capcli/runtime": "1.0.0",
       },
     },
     "packages/governance": {
@@ -60,6 +59,7 @@
         "@capcli/contracts": "1.0.0",
         "@capcli/engine": "1.0.0",
         "@capcli/protocol": "1.0.0",
+        "@capcli/runtime": "1.0.0",
         "@capcli/sdk": "1.0.0",
         "typescript": "5.9.3",
       },
@@ -67,6 +67,13 @@
     "packages/protocol": {
       "name": "@capcli/protocol",
       "version": "1.0.0",
+    },
+    "packages/runtime": {
+      "name": "@capcli/runtime",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "1.0.0",
+      },
     },
     "packages/sdk": {
       "name": "@capcli/sdk",
@@ -85,6 +92,7 @@
         "@capcli/engine": "1.0.0",
         "@capcli/governance": "1.0.0",
         "@capcli/protocol": "1.0.0",
+        "@capcli/runtime": "1.0.0",
         "@capcli/sdk": "1.0.0",
         "@dyffr/codec": "1.0.0",
         "@dyffr/contracts": "1.0.0",
@@ -132,19 +140,17 @@
 
     "@capcli/protocol": ["@capcli/protocol@workspace:packages/protocol"],
 
+    "@capcli/runtime": ["@capcli/runtime@workspace:packages/runtime"],
+
     "@capcli/sdk": ["@capcli/sdk@workspace:packages/sdk"],
 
     "@capcli/surface": ["@capcli/surface@workspace:packages/surface"],
 
     "@colors/colors": ["@colors/colors@1.5.0", "", {}, "sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ=="],
 
-    "@dyffr/cli": ["@dyffr/cli@1.0.0", "", { "dependencies": { "@dyffr/contracts": "1.0.0" } }, "sha512-GOrYIfPe1TEpjn6k73yMhh8RU5QBZhwT1DvG5qBFgYxvD+3rDKbavmcf0s0r+vGgfSWn6AAZMV1j5dqWY/jGFA=="],
-
     "@dyffr/codec": ["@dyffr/codec@1.0.0", "", { "dependencies": { "@dyffr/contracts": "1.0.0", "@dyffr/viewsig": "1.0.0" } }, "sha512-zDICuBLWS1dK67CXbmOniZrM6mSQy/QYRLEdU9N0U12mT9QpYA3moFeSNtqTIQuxn/5rQcnLSyVWgoqnyZjUZg=="],
 
     "@dyffr/contracts": ["@dyffr/contracts@1.0.0", "", {}, "sha512-lYJF3TnmwVWsEfnuD/ODAx7FPecaU565iolmJorpaHzFqvjxkgMIXeoZwz1zs2H7/C/tHuRextWEIl34SHs2ww=="],
-
-    "@dyffr/mcp": ["@dyffr/mcp@1.0.0", "", { "dependencies": { "@dyffr/contracts": "1.0.0" } }, "sha512-j4s9F/SwEs6ITLwf4GFBhPH5I/jIkSqP4xP6BvCSMdPUvaRZLP//I5jlRzuafZaP+fjxabTPWqEbwrouu+3JwA=="],
 
     "@dyffr/merkle": ["@dyffr/merkle@1.0.0", "", { "dependencies": { "@dyffr/codec": "1.0.0", "@dyffr/contracts": "1.0.0" } }, "sha512-//5dq2dT1KvlAB+j7TrwuLaS/No6IegdwWyWB3tUDJ+X8FT2LMM/4VpKx2I8xfuf4VRxxGo1NNJQNFfB5Kmjdw=="],
 

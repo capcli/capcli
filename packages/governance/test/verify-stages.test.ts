@@ -8,11 +8,13 @@ import {
   DEFAULT_SYSTEM_BLOBS,
   DEFAULT_SYSTEM_LIMITS,
   DIAGNOSTIC_CODES,
-  parseSystemManifestCore,
+  DiagCode,
+  parseSystemManifest,
 } from "@capcli/protocol";
 import { loadAndBundleArtifacts } from "../src/bundle.wire.js";
-import { assembleVerifyReportCore, assertViewTenantIsolationCore } from "../src/verify.core.js";
+import { assembleVerifyReportCore } from "../src/verify-report.core.js";
 import type { StagedSourceTexts } from "../src/verify.types.js";
+import { assertViewTenantIsolationCore } from "../src/view-isolation.core.js";
 
 const CANONICAL_STAGES: readonly VerifyStageName[] = [
   "ast_purity",
@@ -78,7 +80,7 @@ describe("verify stage names", () => {
   });
 
   test("DIAGNOSTIC_CODES lookup matches array values, not object keys", () => {
-    expect(DIAGNOSTIC_CODES.some((c) => c === "E_VERIFY_SCENARIO")).toBeTrue();
+    expect(DIAGNOSTIC_CODES.some((c) => c === DiagCode.E_VERIFY_SCENARIO)).toBeTrue();
   });
 });
 
@@ -96,7 +98,7 @@ describe("duplicate cell definitions", () => {
       mkdirSync(join(stagingDir, "node_modules", "@capcli"), { recursive: true });
       symlinkSync(join(import.meta.dir, "..", "..", "protocol"), join(stagingDir, "node_modules", "@capcli", "protocol"), "dir");
       const sources: StagedSourceTexts = {
-        systemManifest: parseSystemManifestCore(null),
+        systemManifest: parseSystemManifest(null),
         libFileLocs: [],
         libSources: {},
         cellSources: {
@@ -114,7 +116,7 @@ describe("duplicate cell definitions", () => {
       } catch (err) {
         if (err instanceof CapcliDomainError) caught = err;
       }
-      expect(caught?.diagnostic.code).toBe("E_VERIFY_COMPILE");
+      expect(caught?.diagnostic.code).toBe(DiagCode.E_VERIFY_COMPILE);
       expect(caught?.diagnostic.remedy).toBe(
         "duplicate cell definition for escrow_order: cells/escrow_order/index.ts and cells/escrow_order_copy/index.ts",
       );
@@ -139,7 +141,7 @@ describe("duplicate resource definitions", () => {
       mkdirSync(join(stagingDir, "node_modules", "@capcli"), { recursive: true });
       symlinkSync(join(import.meta.dir, "..", "..", "protocol"), join(stagingDir, "node_modules", "@capcli", "protocol"), "dir");
       const sources: StagedSourceTexts = {
-        systemManifest: parseSystemManifestCore(null),
+        systemManifest: parseSystemManifest(null),
         libFileLocs: [],
         libSources: {},
         cellSources: {},
@@ -157,7 +159,7 @@ describe("duplicate resource definitions", () => {
       } catch (err) {
         if (err instanceof CapcliDomainError) caught = err;
       }
-      expect(caught?.diagnostic.code).toBe("E_VERIFY_COMPILE");
+      expect(caught?.diagnostic.code).toBe(DiagCode.E_VERIFY_COMPILE);
       expect(caught?.diagnostic.remedy).toBe("duplicate resource definition for stripe: resources/stripe.ts and resources/stripe_copy.ts");
     } finally {
       rmSync(stagingDir, { recursive: true, force: true });

@@ -1,4 +1,6 @@
-export { applyBundleCutover, listPendingApplies, resolvePendingApply } from "./apply.wire.js";
+export { applyBundleCutover, listQueuedApplies, resolveQueuedApply } from "./apply.wire.js";
+export type { ResolveQueuedApplyInput } from "./apply.wire.js";
+export type { BundleMetadataInput } from "./bundle.wire.js";
 export {
   buildBundleMetadata,
   loadStagedBundle,

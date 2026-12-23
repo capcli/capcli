@@ -1,30 +1,33 @@
-import { createCapcliErrorCore } from "./errors.core.js";
+import { createCapcliError } from "./diagnostics.types.js";
 import { ARCHIVE_LIMITS } from "./limits.types.js";
-import { assertEntityIdCore, assertSafeRelativePathCore, cmpLexCore } from "./primitives.core.js";
+import { assertEntityId, cmpLex, fromEntries, isArrayOf, isPlainObject, objectEntries } from "./primitives.core.js";
+import { assertSafeRelativePath } from "./primitives.core.js";
 import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
+import type { JcsValue } from "./wire.types.js";
 
 export const BUNDLE_FILE_RE: RegExp =
   /^(?:registry\.json|contracts\.d\.ts|bundle\.sig\.json|vault_refs\.json|cells\/[A-Za-z0-9_-]+\.js|views\/[A-Za-z0-9_-]+\.sql)$/;
 
 const assertArchiveEntryPath = (entry: SourceArchiveEntry, seen: ReadonlySet<string>): string => {
-  const path = assertSafeRelativePathCore(entry.path);
+  const path = assertSafeRelativePath(entry.path);
   if (path.split("/").some((seg) => ARCHIVE_LIMITS.SKIP_DIRS.has(seg))) {
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `forbidden archive path ${path}`, "caller");
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `forbidden archive path ${path}`, culprit: "caller" });
   }
-  if (seen.has(path)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `duplicate archive path ${path}`, "caller");
+  if (seen.has(path))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `duplicate archive path ${path}`, culprit: "caller" });
   return path;
 };
 
 export function normalizeArchiveEntries(entries: readonly SourceArchiveEntry[], sliceCell?: string): SourceArchive {
-  const slice = sliceCell !== undefined && sliceCell.length > 0 ? assertEntityIdCore(sliceCell, "slice cell") : undefined;
+  const slice = sliceCell !== undefined && sliceCell.length > 0 ? assertEntityId(sliceCell, "slice cell") : undefined;
   if (entries.length > ARCHIVE_LIMITS.MAX_FILES) {
-    throw createCapcliErrorCore(
-      "E_EGRESS_OVERFLOW",
-      `archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} files`,
-      "caller",
-      entries.length,
-      ARCHIVE_LIMITS.MAX_FILES,
-    );
+    throw createCapcliError({
+      code: "E_EGRESS_OVERFLOW",
+      remedy: `archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} files`,
+      culprit: "caller",
+      measured: entries.length,
+      ceiling: ARCHIVE_LIMITS.MAX_FILES,
+    });
   }
   const seen = new Set<string>();
   const out: SourceArchiveEntry[] = [];
@@ -35,16 +38,29 @@ export function normalizeArchiveEntries(entries: readonly SourceArchiveEntry[], 
     seen.add(path);
     totalBytes += entry.bytes.byteLength;
     if (totalBytes > ARCHIVE_LIMITS.MAX_BYTES) {
-      throw createCapcliErrorCore(
-        "E_EGRESS_OVERFLOW",
-        `archive exceeds ${ARCHIVE_LIMITS.MAX_BYTES} bytes`,
-        "caller",
-        totalBytes,
-        ARCHIVE_LIMITS.MAX_BYTES,
-      );
+      throw createCapcliError({
+        code: "E_EGRESS_OVERFLOW",
+        remedy: `archive exceeds ${ARCHIVE_LIMITS.MAX_BYTES} bytes`,
+        culprit: "caller",
+        measured: totalBytes,
+        ceiling: ARCHIVE_LIMITS.MAX_BYTES,
+      });
     }
     out.push({ path, bytes: entry.bytes.slice() });
   }
-  out.sort((a, b) => cmpLexCore(a.path, b.path));
+  out.sort((a, b) => cmpLex(a.path, b.path));
   return { entries: out, ...(slice !== undefined ? { sliceCell: slice } : {}) };
+}
+
+export function mapBlobRefs(value: JcsValue, resolve: (blobPath: string) => JcsValue): JcsValue {
+  if (typeof value === "string" && value.startsWith("@blob:")) return resolve(value.slice(6));
+  if (isArrayOf(value)) return value.map((item) => mapBlobRefs(item, resolve));
+  if (isPlainObject(value)) return fromEntries(objectEntries(value).map(([k, v]) => [k, mapBlobRefs(v, resolve)]));
+  return value;
+}
+
+export function assertResolvedPayload(value: JcsValue): JcsValue {
+  return mapBlobRefs(value, () => {
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "unresolved @blob: reference in remote payload", culprit: "caller" });
+  });
 }

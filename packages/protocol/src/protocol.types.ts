@@ -63,9 +63,9 @@ export interface VerifyReport {
 
 export type ApplyDecisionOutcome = "applied" | "pending_approval" | "staged" | "rejected";
 
-export type PendingApplyStatus = "pending" | "approved" | "rejected" | "expired";
+export type QueuedApplyStatus = "pending" | "approved" | "rejected" | "expired";
 
-export interface PendingApplyRow {
+export interface QueuedApplyRow {
   readonly id: string;
   readonly root_id: string;
   readonly bundle_sha256: string;
@@ -74,7 +74,7 @@ export interface PendingApplyRow {
   readonly change_class: ChangeClass;
   readonly proposed_by: string;
   readonly created_at: number;
-  readonly status: PendingApplyStatus;
+  readonly status: QueuedApplyStatus;
 }
 
 export interface ApplyOptions {

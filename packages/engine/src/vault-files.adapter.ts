@@ -1,17 +1,26 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { createCapcliError } from "@capcli/protocol";
+import { DiagCode, createCapcliError, decodeUtf8, decodeUtf8Lossy } from "@capcli/protocol";
+import {
+  assertPrivateKeyFileMode,
+  chmodSync,
+  ensureDirSync,
+  existsSync,
+  readDirEntriesSync,
+  readFileSync,
+  unlinkSync,
+  writeBytesFileSync,
+} from "@capcli/runtime";
 
 const LEGACY_PLAINTEXT_MARKER = ".legacy-plaintext";
 
 export const decodeVaultKeyAdapter = (raw: string, label: string): Uint8Array => {
   const trimmed = raw.trim();
   const fail = (): never => {
-    throw createCapcliError(
-      "E_MISSING_SECRET",
-      `${label} must be base64-encoded 32 bytes (44 base64 chars, optional trailing newline in a key file); hex and raw bytes are not accepted`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_MISSING_SECRET,
+      remedy: `${label} must be base64-encoded 32 bytes (44 base64 chars, optional trailing newline in a key file); hex and raw bytes are not accepted`,
+      culprit: "caller",
+    });
   };
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) || trimmed.length % 4 !== 0) return fail();
   let bin: string;
@@ -26,55 +35,35 @@ export const decodeVaultKeyAdapter = (raw: string, label: string): Uint8Array =>
   return out;
 };
 
-export function assertPrivateKeyFileModeAdapter(keyPath: string, label: string): void {
-  let stat: ReturnType<typeof lstatSync>;
-  try {
-    stat = lstatSync(keyPath);
-  } catch {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `${label} not found: ${keyPath}`, "caller");
-  }
-  const uid = typeof process.getuid === "function" ? process.getuid() : stat.uid;
-  const mode = stat.mode & 0o777;
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== uid) {
-    throw createCapcliError("E_PERMISSION_DENIED", `${label} must be a regular file owned by the current user: ${keyPath}`, "caller");
-  }
-  if ((mode & 0o077) !== 0) {
-    throw createCapcliError(
-      "E_PERMISSION_DENIED",
-      `${label} ${keyPath} must be mode 0600 or stricter (found 0${mode.toString(8)}); run: chmod 600 ${keyPath}`,
-      "caller",
-    );
-  }
-}
-
 export const readVaultKeyFileAdapter = (stateDir: string): Uint8Array | null => {
   const keyPath = `${stateDir}/private/keys/vault.key`;
   if (!existsSync(keyPath)) return null;
-  assertPrivateKeyFileModeAdapter(keyPath, "vault key file");
+  assertPrivateKeyFileMode(keyPath, "vault key file");
   const bytes = new Uint8Array(readFileSync(keyPath));
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    text = decodeUtf8(bytes);
   } catch {
-    throw createCapcliError(
-      "E_MISSING_SECRET",
-      "vault key file must contain base64-encoded 32 bytes (44 base64 chars, optional trailing newline); hex and raw bytes are not accepted",
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_MISSING_SECRET,
+      remedy:
+        "vault key file must contain base64-encoded 32 bytes (44 base64 chars, optional trailing newline); hex and raw bytes are not accepted",
+      culprit: "caller",
+    });
   }
   return decodeVaultKeyAdapter(text, "vault key file");
 };
 
-export function ensureVaultKeyFileAdapter(stateDir: string): string {
+export function ensureVaultKeyFile(stateDir: string): string {
   const keyPath = `${stateDir}/private/keys/vault.key`;
   if (existsSync(keyPath)) {
-    assertPrivateKeyFileModeAdapter(keyPath, "vault key file");
+    assertPrivateKeyFileMode(keyPath, "vault key file");
     readVaultKeyFileAdapter(stateDir);
     return keyPath;
   }
-  mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
+  ensureDirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
   const encoded = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-  writeFileSync(keyPath, `${encoded}\n`, { mode: 0o600, flag: "wx" });
+  writeBytesFileSync(keyPath, `${encoded}\n`, { mode: 0o600, flag: "wx" });
   chmodSync(keyPath, 0o600);
   return keyPath;
 }
@@ -90,14 +79,14 @@ export function hasLegacyPlaintextMarkerAdapter(stateDir: string): boolean {
 export function ensureLegacyPlaintextMarkerAdapter(stateDir: string): void {
   const marker = legacyPlaintextMarkerPathAdapter(stateDir);
   if (existsSync(marker)) return;
-  mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
-  writeFileSync(marker, "plaintext vault existed under an explicitly configured plaintext backend\n", { mode: 0o600, flag: "wx" });
+  ensureDirSync(dirname(marker), { recursive: true, mode: 0o700 });
+  writeBytesFileSync(marker, "plaintext vault existed under an explicitly configured plaintext backend\n", { mode: 0o600, flag: "wx" });
 }
 
 const listVaultFiles = (dir: string, prefix: string, out: string[]): void => {
   const entries = ((): readonly { readonly name: string; isDirectory(): boolean; isFile(): boolean }[] | null => {
     try {
-      return readdirSync(dir, { withFileTypes: true }).map((entry) => ({
+      return readDirEntriesSync(dir, { withFileTypes: true }).map((entry) => ({
         name: String(entry.name),
         isDirectory: () => entry.isDirectory(),
         isFile: () => entry.isFile(),
@@ -122,7 +111,7 @@ export function clearLegacyMarkerIfMigratedAdapter(stateDir: string): void {
   const remainingPlaintext = files.some((rel) => {
     try {
       const bytes = new Uint8Array(readFileSync(`${stateDir}/private/vault/${rel}`));
-      return new TextDecoder().decode(bytes.subarray(0, 8)) !== "CAPVLT01";
+      return decodeUtf8Lossy(bytes.subarray(0, 8)) !== "CAPVLT01";
     } catch {
       return true;
     }

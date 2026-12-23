@@ -2,10 +2,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, type VaultRef } from "@capcli/protocol";
-import { sha256HexAdapter } from "../src/crypto.adapter.js";
+import { CapcliDomainError, DiagCode, type VaultRef } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
 import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
-import { assertNoVaultLeakCore, findVaultLeakCore, redactVaultLiteralsCore } from "../src/privacy-leak.core.js";
+import { assertNoVaultLeak, findVaultLeakCore, redactVaultLiteralsCore } from "../src/privacy-leak.core.js";
 import type { SignalRow } from "../src/store.types.js";
 import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
 
@@ -59,11 +59,11 @@ describe("vault encryption at rest", () => {
       expect(resolveVaultSecrets([ref("api/key")], stateDir)["vault://api/key"]).toBe("super-secret-value-123");
       const other = readFileSync(join(stateDir, "private/vault/api/other"));
       writeFileSync(join(stateDir, "private/vault/api/key"), other);
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key")], stateDir))).toBe("E_SCHEMA_DRIFT");
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key")], stateDir))).toBe(DiagCode.E_SCHEMA_DRIFT);
       const tampered = new Uint8Array(other);
       tampered[tampered.byteLength - 1] = (tampered[tampered.byteLength - 1] ?? 0) ^ 1;
       writeFileSync(join(stateDir, "private/vault/api/other"), tampered);
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/other")], stateDir))).toBe("E_SCHEMA_DRIFT");
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/other")], stateDir))).toBe(DiagCode.E_SCHEMA_DRIFT);
     });
   });
 
@@ -73,10 +73,10 @@ describe("vault encryption at rest", () => {
       writeVaultSecret(stateDir, ref("token"), "encrypted-token-value", { backend: "aes256gcm" });
     });
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("token")], stateDir))).toBe("E_MISSING_SECRET");
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("token")], stateDir))).toBe(DiagCode.E_MISSING_SECRET);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(9), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("token")], stateDir))).toBe("E_MISSING_SECRET");
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("token")], stateDir))).toBe(DiagCode.E_MISSING_SECRET);
     });
   });
 
@@ -122,7 +122,7 @@ describe("vault encryption at rest", () => {
     writeFileSync(keyPath, keyB64(11), { mode: 0o644 });
     chmodSync(keyPath, 0o644);
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: "aes256gcm" }, () => {
-      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value"))).toBe("E_PERMISSION_DENIED");
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value"))).toBe(DiagCode.E_PERMISSION_DENIED);
       chmodSync(keyPath, 0o600);
       writeVaultSecret(stateDir, ref("k"), "key-file-secret-value");
       expect(resolveVaultSecrets([ref("k")], stateDir)["vault://k"]).toBe("key-file-secret-value");
@@ -138,7 +138,7 @@ describe("vault encryption at rest", () => {
       expect(resolveVaultSecrets([ref("api/key")], stateDir)["vault://api/key"]).toBe("primary-env-secret");
     });
     withEnv({ [primary]: undefined, CAPCLI_SECRET_API_KEY: "legacy-env-secret", CAPCLI_VAULT_KEY: undefined }, () => {
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key"), ref("api-key")], stateDir))).toBe("E_CONTRACT_VIOLATION");
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key"), ref("api-key")], stateDir))).toBe(DiagCode.E_CONTRACT_VIOLATION);
       expect(resolveVaultSecrets([ref("api/key")], stateDir)["vault://api/key"]).toBe("legacy-env-secret");
     });
   });
@@ -185,7 +185,7 @@ describe("privacy leak forms", () => {
   test("common short secret echo is low-confidence, fails, and does not revoke", () => {
     const common = "password123";
     expect(findVaultLeakCore(`echo ${common}`, [common])).toEqual({ kind: "raw", confidence: "low" });
-    expect(syncErrorCode(() => assertNoVaultLeakCore(`echo ${common}`, [common]))).toBe("E_SECRET_LEAK");
+    expect(syncErrorCode(() => assertNoVaultLeak(`echo ${common}`, [common]))).toBe(DiagCode.E_SECRET_LEAK);
     const signal: SignalRow = {
       id: "sig_1",
       target: "cell.go",
@@ -208,30 +208,30 @@ describe("privacy leak forms", () => {
       attempts: 1,
       audit_meta_json: null,
     };
-    const lowPlan = planTurnFaultCore(
+    const lowPlan = planTurnFaultCore({
       signal,
-      "E_SECRET_LEAK",
-      "cell",
-      "vault secret detected in payload (confidence=low kind=raw)",
-      2_000,
-      1,
-      3,
-      true,
-      sha256HexAdapter,
-    );
+      errorCode: DiagCode.E_SECRET_LEAK,
+      culprit: "cell",
+      reason: "vault secret detected in payload (confidence=low kind=raw)",
+      nowMs: 2_000,
+      durationMs: 1,
+      maxAttempts: 3,
+      budgetDebited: true,
+      sha256: sha256Hex,
+    });
     expect(lowPlan.revokePermitId).toBe(null);
     expect(lowPlan.pauseEngineDispatch).toBe(false);
-    const highPlan = planTurnFaultCore(
+    const highPlan = planTurnFaultCore({
       signal,
-      "E_SECRET_LEAK",
-      "cell",
-      "vault secret detected in payload (confidence=high kind=hex)",
-      2_000,
-      1,
-      3,
-      true,
-      sha256HexAdapter,
-    );
+      errorCode: DiagCode.E_SECRET_LEAK,
+      culprit: "cell",
+      reason: "vault secret detected in payload (confidence=high kind=hex)",
+      nowMs: 2_000,
+      durationMs: 1,
+      maxAttempts: 3,
+      budgetDebited: true,
+      sha256: sha256Hex,
+    });
     expect(highPlan.revokePermitId).toBe("perm_1");
     expect(highPlan.pauseEngineDispatch).toBe(true);
   });

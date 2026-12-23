@@ -1,9 +1,17 @@
-import { type RegistryCellEntry, type RegistryJson, type ResourceSpec, type SchemaNode, cmpLex, hasOwn } from "@capcli/protocol";
+import {
+  type RegistryCellEntry,
+  type RegistryJson,
+  type ResourceSpec,
+  type SchemaNode,
+  cmpLex,
+  hasOwn,
+  objectEntries,
+} from "@capcli/protocol";
 import { jcsStr } from "./contracts-dts.core.js";
 import { goldenFixtureMapCore } from "./graph-checks.core.js";
 import { classifySchemaChangeCore, classifyViewChangeCore, diffTransitions, setDelta } from "./schema-diff.core.js";
 
-export interface DeltaAcc {
+interface DeltaAcc {
   readonly authority: readonly string[];
   readonly egress: readonly string[];
   readonly loosening: boolean;
@@ -24,7 +32,7 @@ const mergeDelta = (a: DeltaAcc, b: Partial<DeltaAcc>): DeltaAcc => ({
 const diffViews = (prev: RegistryJson | null, next: RegistryJson): DeltaAcc => {
   if (prev === null) {
     return {
-      authority: Object.entries(next.cells).flatMap(([cid, c]) => c.required_rights.map((r) => `+right:${cid}:${r}`)),
+      authority: objectEntries(next.cells).flatMap(([cid, c]) => c.required_rights.map((r) => `+right:${cid}:${r}`)),
       egress: Object.keys(next.resources).map((rid) => `+resource:${rid}`),
       loosening: false,
       tightening: false,
@@ -100,10 +108,10 @@ const cellSetDelta = (cid: string, pCell: RegistryCellEntry, nCell: RegistryCell
 
 const cellHandlerDelta = (cid: string, pCell: RegistryCellEntry, nCell: RegistryCellEntry): DeltaAcc => {
   let acc = EMPTY_DELTA;
-  for (const [msg, nSpec] of Object.entries(nCell.messages).sort(([a], [b]) => cmpLex(a, b))) {
+  for (const [msg, nSpec] of objectEntries(nCell.messages).sort(([a], [b]) => cmpLex(a, b))) {
     if (pCell.messages[msg] !== undefined) acc = mergeDelta(acc, diffHandlerSpec(`${cid}.${msg}`, pCell.messages[msg], nSpec));
   }
-  for (const [sub, nSub] of Object.entries(nCell.subscribes).sort(([a], [b]) => cmpLex(a, b))) {
+  for (const [sub, nSub] of objectEntries(nCell.subscribes).sort(([a], [b]) => cmpLex(a, b))) {
     if (pCell.subscribes[sub] !== undefined) acc = mergeDelta(acc, diffHandlerSpec(`${cid}.${sub}`, pCell.subscribes[sub], nSub));
   }
   return acc;
@@ -184,7 +192,7 @@ const diffSystemManifest = (prev: RegistryJson | null, next: RegistryJson): Delt
 
 export function analyzeDeltaCore(prev: RegistryJson | null, next: RegistryJson): DeltaAcc {
   let acc = mergeDelta(diffViews(prev, next), diffSystemManifest(prev, next));
-  for (const [cid, nCell] of Object.entries(next.cells).sort(([a], [b]) => cmpLex(a, b))) {
+  for (const [cid, nCell] of objectEntries(next.cells).sort(([a], [b]) => cmpLex(a, b))) {
     acc = mergeDelta(acc, diffCell(cid, prev?.cells[cid], nCell));
   }
   for (const rid of [...new Set([...Object.keys(prev?.resources ?? {}), ...Object.keys(next.resources)])].sort(cmpLex)) {

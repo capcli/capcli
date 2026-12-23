@@ -1,6 +1,6 @@
 import {
   type CellMode,
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
+  DiagCode,
   type Effect,
   type JcsValue,
   type SchemaNode,
@@ -12,11 +12,12 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { deriveRequiredRightCore, messageOfTarget } from "./dispatch-admission.core.js";
+import { deriveRequiredRightCore, messageOfTarget } from "@capcli/protocol";
+import { type PreTurnPolicyInput, assertPreTurnPolicyCore } from "./admission-policy.core.js";
 import { parseSignalPayloadRefCore } from "./dispatch-turn-context.core.js";
 import type { ClaimedTurnContext } from "./driver.types.js";
-import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core.js";
-import { redactSecrets } from "./privacy.core.js";
+import { matchPermitRightCore } from "./permit.core.js";
+import { redactSecrets } from "./privacy-leak.core.js";
 import type { SignalRow } from "./store.types.js";
 
 export function buildTurnInputCore(
@@ -56,7 +57,12 @@ export function validateDeclaredTransitionsCore(
         from === preStatus ||
         (preStatus === null && (from === "init" || from === "none" || from === "null" || from === ""))),
   );
-  if (!ok) throw createCapcliError("E_CONTRACT_VIOLATION", `illegal transition ${preStatus ?? "none"} -> ${nextStatus}`, "cell");
+  if (!ok)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `illegal transition ${preStatus ?? "none"} -> ${nextStatus}`,
+      culprit: "cell",
+    });
 }
 
 export function extractMutatedStatusCore(effects: readonly Effect[]): string | null {
@@ -84,7 +90,7 @@ const assertRightForEffect = (e: Effect, requiredRights: readonly string[], self
     req = deriveRequiredRightCore(e.target);
   } else if (e.kind === "Io") req = `io:${e.resource_id}.${e.op}`;
   if (req !== null && !matchPermitRightCore(requiredRights, req)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `cell missing declared right ${req}`, "cell");
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `cell missing declared right ${req}`, culprit: "cell" });
   }
 };
 
@@ -98,34 +104,43 @@ export function assertSignalEffectsAllowedCore(
   let mutates = 0;
   for (const e of effects) {
     if (e.kind === "Mutate") {
-      if (cellMode === "stateless") throw createCapcliError("E_CONTRACT_VIOLATION", "stateless cell cannot mutate state", "cell");
+      if (cellMode === "stateless")
+        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "stateless cell cannot mutate state", culprit: "cell" });
       mutates += 1;
-      if (mutates > 1) throw createCapcliError("E_CONTRACT_VIOLATION", "at most one Mutate effect per turn", "cell");
+      if (mutates > 1)
+        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "at most one Mutate effect per turn", culprit: "cell" });
       continue;
     }
     assertRightForEffect(e, requiredRights, selfCellId, selfPartitionKey);
   }
 }
 
-const assertPermitBudgetCore = (ctx: ClaimedTurnContext, continuation: boolean, nowMs: number): void => {
-  if (!continuation && ctx.permitExpiresAt !== null && ctx.permitExpiresAt <= nowMs)
-    throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, "permit expired", "caller");
-  if (ctx.permitPausedUntil !== null && ctx.permitPausedUntil > nowMs)
-    throw createCapcliError("E_THRASH_COOLDOWN", "permit paused", "caller");
-  if ((!continuation && ctx.permitBudget <= 0) || ctx.rootBudget <= 0)
-    throw createCapcliError("E_BUDGET_EXHAUSTED", "permit budget exhausted", "caller");
-};
+export function preTurnPolicyInputCore(ctx: ClaimedTurnContext, signal: SignalRow, nowMs: number): PreTurnPolicyInput {
+  return {
+    permitRevoked: ctx.permitRevoked,
+    rootRevoked: ctx.rootRevoked,
+    permitExpiresAt: ctx.permitExpiresAt,
+    permitPausedUntil: ctx.permitPausedUntil,
+    permitBudget: ctx.permitBudget,
+    rootBudget: ctx.rootBudget,
+    continuation: signal.causation_id !== null && signal.permit_id !== signal.root_id,
+    permitScopeKey: ctx.permitScopeKey,
+    scopeKey: signal.scope_key,
+    requiredRight: ctx.inboundRequireRight,
+    permitRights: ctx.permitRights,
+    taint: ctx.signalTaint,
+    requireClean: ctx.requireClean,
+    target: signal.target,
+    cellQuarantined: ctx.cellQuarantined,
+    expectedEpoch: ctx.expectedEpoch,
+    liveEpoch: ctx.liveEpoch,
+    fenceViewId: ctx.fence?.view_id,
+    nowMs,
+  };
+}
 
 export function assertPreTurnPermitCore(ctx: ClaimedTurnContext, signal: SignalRow, nowMs: number): void {
-  if (ctx.permitRevoked || ctx.rootRevoked) throw createCapcliError("E_PERMIT_REVOKED", "permit revoked", "caller");
-  assertPermitBudgetCore(ctx, signal.causation_id !== null && signal.permit_id !== signal.root_id, nowMs);
-  narrowScopeKeyCore(ctx.permitScopeKey, signal.scope_key);
-  if (ctx.inboundRequireRight !== undefined && !matchPermitRightCore(ctx.permitRights, ctx.inboundRequireRight)) {
-    throw createCapcliError("E_PERMISSION_DENIED", `permit missing required right ${ctx.inboundRequireRight}`, "caller");
-  }
-  if (!canSatisfyTaintCore(ctx.signalTaint, ctx.requireClean)) {
-    throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${signal.target}`, "caller");
-  }
+  assertPreTurnPolicyCore(preTurnPolicyInputCore(ctx, signal, nowMs), "permit");
 }
 
 export function extractEffectOutputChecksCore(
@@ -145,7 +160,11 @@ export function extractEffectOutputChecksCore(
     if (e.kind === "Io") {
       const schema = ioRequestSchemas[`${e.resource_id}.${e.op}`];
       if (schema === undefined)
-        throw createCapcliError("E_CONTRACT_VIOLATION", `io.${e.resource_id}.${e.op}: unknown io operation`, "cell");
+        throw createCapcliError({
+          code: DiagCode.E_CONTRACT_VIOLATION,
+          remedy: `io.${e.resource_id}.${e.op}: unknown io operation`,
+          culprit: "cell",
+        });
       return [{ schema, value: e.request, label: `io.${e.resource_id}.${e.op}` }];
     }
     return [];

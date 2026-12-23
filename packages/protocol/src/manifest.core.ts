@@ -1,34 +1,53 @@
-import { createCapcliErrorCore } from "./errors.core.js";
-import { parseJcsCore } from "./jcs.core.js";
+import { createCapcliError } from "./diagnostics.types.js";
+import { parseJcs } from "./jcs.core.js";
 import { CAPCLI_VERSION, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.types.js";
-import { assertEntityIdCore, isPlainObjectCore } from "./primitives.core.js";
+import { assertEntityId, isArrayOf, isPlainObject, objectEntries } from "./primitives.core.js";
 import type { CapcliRootConfig, SystemBlobConfig, SystemLimits, SystemManifest } from "./system.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
+
+export const STARTER_CONTRACTS_DTS: string = `export interface CellMessages {}
+
+export interface CellStates {}
+
+export interface TopicMessages {}
+
+export interface IoOperations {}
+
+export interface Views {}
+`;
 
 const RFC_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
 
 const expectPosNum = (raw: JcsObject, key: string): number => {
   const value = raw[key];
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `system.manifest limits.${key} must be a positive number`, "caller");
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: `system.manifest limits.${key} must be a positive number`,
+      culprit: "caller",
+    });
   return value;
 };
 
 const expectPosInt = (raw: JcsObject, key: string): number => {
   const value = raw[key];
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `system.manifest limits.${key} must be a positive integer`, "caller");
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: `system.manifest limits.${key} must be a positive integer`,
+      culprit: "caller",
+    });
   return value;
 };
 
 const expectBoundedBytes = (raw: JcsObject, section: string, key: string): number => {
   const value = raw[key];
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > FROZEN_LIMITS.MAX_RPC_BYTES) {
-    throw createCapcliErrorCore(
-      "E_CONTRACT_VIOLATION",
-      `system.manifest ${section}.${key} must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: `system.manifest ${section}.${key} must be an integer 1..${FROZEN_LIMITS.MAX_RPC_BYTES}`,
+      culprit: "caller",
+    });
   }
   return value;
 };
@@ -50,12 +69,17 @@ const BLOB_KEYS: readonly string[] = ["max_upload_bytes", "allowed_mime", "stric
 const assertManifestKeys = (raw: JcsObject, allowed: readonly string[], label: string): void => {
   for (const key of Object.keys(raw)) {
     if (!allowed.includes(key))
-      throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `system.manifest unknown ${label} key ${JSON.stringify(key)}`, "caller");
+      throw createCapcliError({
+        code: "E_CONTRACT_VIOLATION",
+        remedy: `system.manifest unknown ${label} key ${JSON.stringify(key)}`,
+        culprit: "caller",
+      });
   }
 };
 
 function parseLimits(raw: JcsValue): SystemLimits {
-  if (!isPlainObjectCore(raw)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest limits must be an object", "caller");
+  if (!isPlainObject(raw))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest limits must be an object", culprit: "caller" });
   assertManifestKeys(raw, LIMIT_KEYS, "limits");
   return Object.freeze({
     timeout_ms: expectPosNum(raw, "timeout_ms"),
@@ -76,23 +100,32 @@ const parseMaxUploadBytes = (raw: JcsObject): number => expectBoundedBytes(raw, 
 const parseAllowedMime = (raw: JcsObject): readonly string[] => {
   const rawMime = raw["allowed_mime"];
   if (
-    !Array.isArray(rawMime) ||
+    !isArrayOf(rawMime) ||
     rawMime.length === 0 ||
     !rawMime.every((item): item is string => typeof item === "string" && RFC_MIME_RE.test(item))
   ) {
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest blobs.allowed_mime must be a non-empty RFC MIME list", "caller");
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: "system.manifest blobs.allowed_mime must be a non-empty RFC MIME list",
+      culprit: "caller",
+    });
   }
   return Object.freeze([...new Set(rawMime.map((mime) => mime.toLowerCase()))]);
 };
 
 function parseBlobs(raw: JcsValue): SystemBlobConfig {
-  if (!isPlainObjectCore(raw)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest blobs must be an object", "caller");
+  if (!isPlainObject(raw))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest blobs must be an object", culprit: "caller" });
   assertManifestKeys(raw, BLOB_KEYS, "blobs");
   const maxUpload = parseMaxUploadBytes(raw);
   const allowedMime = parseAllowedMime(raw);
   const strictIsolation = raw["strict_blob_isolation"];
   if (typeof strictIsolation !== "boolean")
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest blobs.strict_blob_isolation must be boolean", "caller");
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: "system.manifest blobs.strict_blob_isolation must be boolean",
+      culprit: "caller",
+    });
   return Object.freeze({
     max_upload_bytes: maxUpload,
     allowed_mime: allowedMime,
@@ -109,23 +142,32 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
     });
   }
   if (rawJson.length === 0 || rawJson.length > FROZEN_LIMITS.MAX_RPC_BYTES)
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `system.manifest must be 1..${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`, "caller");
-  const doc = parseJcsCore(rawJson);
-  if (!isPlainObjectCore(doc)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest must be a JSON object", "caller");
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: `system.manifest must be 1..${FROZEN_LIMITS.MAX_RPC_BYTES} bytes`,
+      culprit: "caller",
+    });
+  const doc = parseJcs(rawJson);
+  if (!isPlainObject(doc))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest must be a JSON object", culprit: "caller" });
   assertManifestKeys(doc, ["capcli_version", "limits", "blobs"], "top-level");
   const version = doc["capcli_version"];
   if (typeof version !== "string" || version.length === 0)
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest capcli_version must be a non-empty string", "caller");
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: "system.manifest capcli_version must be a non-empty string",
+      culprit: "caller",
+    });
   if (version !== SYSTEM_MANIFEST_VERSION && version !== CAPCLI_VERSION)
-    throw createCapcliErrorCore(
-      "E_CONTRACT_VIOLATION",
-      `system.manifest capcli_version ${JSON.stringify(version)} does not match supported ${CAPCLI_VERSION} (manifest v${SYSTEM_MANIFEST_VERSION})`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: `system.manifest capcli_version ${JSON.stringify(version)} does not match supported ${CAPCLI_VERSION} (manifest v${SYSTEM_MANIFEST_VERSION})`,
+      culprit: "caller",
+    });
   const limitsRaw = doc["limits"];
   const blobsRaw = doc["blobs"];
   if (limitsRaw === undefined || blobsRaw === undefined)
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", "system.manifest requires limits and blobs", "caller");
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest requires limits and blobs", culprit: "caller" });
   return Object.freeze({
     capcli_version: version,
     limits: parseLimits(limitsRaw),
@@ -138,24 +180,33 @@ const ROOT_CONFIG_KEYS: readonly string[] = ["instance_id", "mirror", "endpoint"
 function assertRootConfigKeys(doc: JcsObject): void {
   for (const key of Object.keys(doc)) {
     if (!ROOT_CONFIG_KEYS.includes(key))
-      throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `unknown .capcli-root key ${JSON.stringify(key)}`, "caller");
+      throw createCapcliError({
+        code: "E_CONTRACT_VIOLATION",
+        remedy: `unknown .capcli-root key ${JSON.stringify(key)}`,
+        culprit: "caller",
+      });
   }
 }
 
 const optRootString = (doc: JcsObject, key: string): string | undefined => {
   const value = doc[key];
   if (value !== undefined && (typeof value !== "string" || value.length === 0))
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `.capcli-root ${key} must be a non-empty string`, "caller");
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `.capcli-root ${key} must be a non-empty string`, culprit: "caller" });
   return value;
 };
 
 function parseRootProfiles(raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined {
   if (raw === undefined) return undefined;
-  if (!isPlainObjectCore(raw)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", ".capcli-root profiles must be an object", "caller");
+  if (!isPlainObject(raw))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: ".capcli-root profiles must be an object", culprit: "caller" });
   const entries: Record<string, string> = {};
-  for (const [env, target] of Object.entries(raw)) {
+  for (const [env, target] of objectEntries(raw)) {
     if (typeof target !== "string" || target.length === 0)
-      throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `.capcli-root profiles.${env} must be a non-empty string`, "caller");
+      throw createCapcliError({
+        code: "E_CONTRACT_VIOLATION",
+        remedy: `.capcli-root profiles.${env} must be a non-empty string`,
+        culprit: "caller",
+      });
     entries[env] = target;
   }
   return Object.freeze(entries);
@@ -163,12 +214,13 @@ function parseRootProfiles(raw: JcsValue | undefined): Readonly<Record<string, s
 
 export function parseRootConfig(rawJson: string | null): CapcliRootConfig | null {
   if (rawJson === null) return null;
-  const doc = parseJcsCore(rawJson);
-  if (!isPlainObjectCore(doc)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", ".capcli-root must be a JSON object", "caller");
+  const doc = parseJcs(rawJson);
+  if (!isPlainObject(doc))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: ".capcli-root must be a JSON object", culprit: "caller" });
   const instanceId = doc["instance_id"];
   if (typeof instanceId !== "string")
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", ".capcli-root instance_id must be a string", "caller");
-  assertEntityIdCore(instanceId, ".capcli-root instance_id");
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: ".capcli-root instance_id must be a string", culprit: "caller" });
+  assertEntityId(instanceId, ".capcli-root instance_id");
   assertRootConfigKeys(doc);
   const mirror = optRootString(doc, "mirror");
   const endpoint = optRootString(doc, "endpoint");

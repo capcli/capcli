@@ -1,37 +1,55 @@
 import {
-  CapcliDomainError,
+  DiagCode,
   type DiagnosticCode,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
+  type RpcRemoteResult,
   TRANSPORT_HEADERS,
+  assertJcsObject,
   canonicalizeJcs,
   createCapcliError,
+  encodeBase64Bytes,
   findDiagnosticCode,
   isJcsObject,
+  objectEntries,
   parseJcs,
   stripBearerPrefix,
   stripUndefined,
+  utf8Bytes,
 } from "@capcli/protocol";
+import {
+  decodeBase64,
+  newTraceId,
+  readEnvMap,
+  readWorktreeBlobSafe,
+  relativizeWorkspacePath,
+  writeAtomicBytes,
+  writeConfinedClientFile,
+  writeSkillMdFile,
+} from "@capcli/runtime";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { normalizeRpcAddr } from "./addr.core.js";
 import { collectWorktreeArchive, encodeTransportArchive, resolveBlobRefsAsync, resolveClientPayloadInput } from "./archive.wire.js";
-import { decodeBase64Value, encodeBase64BytesValue } from "./crypto.adapter.js";
-import { mapSurfaceFailure } from "./failure.wire.js";
-import { readWorktreeBlobSafeValue, writeAtomicBytes } from "./fs.adapter.js";
-import { TRANSPORT_CAPABILITIES_CORE, assertJcsObject, buildTransportCommands, resolveSessionId } from "./policy.core.js";
-import type { RpcRemoteResult } from "./presentation.types.js";
-import { deliverRemoteResult, handleRemoteBlobPut, isDryRunInput, mimeFromPath, writeRequestedOutFile } from "./rpc-blob.wire.js";
-import { invokeRpcUnixSocket, relativizeWorkspacePath, writeConfinedClientFile } from "./rpc-client.adapter.js";
+import { deliverRemoteResult, isDryRunInput, writeRequestedOutFile } from "./output-delivery.wire.js";
+import { handleRemoteBlobPut, mimeFromPath } from "./rpc-blob.wire.js";
+import { RPC_WAIT_TIMEOUT_MS, invokeRpcUnixSocket } from "./rpc-client.adapter.js";
 import { buildWireTransportEnvelope } from "./rpc-codec.core.js";
+import { mapSurfaceFailure } from "./rpc-corr.wire.js";
+import { READ_ONLY_COMMANDS, reconcileTransportFailure, withClientCorrId } from "./rpc-corr.wire.js";
 import { invokeHttpRpc } from "./rpc-http-client.adapter.js";
-import { createTraceId, readEnvMapValue } from "./runtime.adapter.js";
+import { resolveSessionId } from "./session-policy.core.js";
+import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
 
-export async function invokeRpcSocket(endpoint: string, lineJson: string): Promise<string> {
+export async function invokeRpcSocket(
+  endpoint: string,
+  lineJson: string,
+  opts?: { readonly timeoutMs?: number; readonly waitDeadline?: boolean },
+): Promise<string> {
   const normalized = normalizeRpcAddr(endpoint, "init");
   return normalized.startsWith("https://") || normalized.startsWith("http://")
-    ? invokeHttpRpc(normalized, lineJson)
-    : invokeRpcUnixSocket(normalized, lineJson);
+    ? invokeHttpRpc(normalized, lineJson, opts)
+    : invokeRpcUnixSocket(normalized, lineJson, opts);
 }
 
 export async function invokeRpcControlVerb(
@@ -46,20 +64,32 @@ export async function invokeRpcControlVerb(
   try {
     record = assertJcsObject(parseJcs(raw));
   } catch {
-    throw createCapcliError("E_IO_UPSTREAM", "invalid RPC control response: response is not a JSON object", "engine");
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: "invalid RPC control response: response is not a JSON object",
+      culprit: "engine",
+    });
   }
   if (record["outcome"] !== undefined) {
     if (record["outcome"] === "OK") {
-      throw createCapcliError("E_IO_UPSTREAM", "invalid RPC control response: OK outcome without control payload", "engine");
+      throw createCapcliError({
+        code: DiagCode.E_IO_UPSTREAM,
+        remedy: "invalid RPC control response: OK outcome without control payload",
+        culprit: "engine",
+      });
     }
     const errObj = isJcsObject(record["error"]) ? record["error"] : {};
     const rawCode = typeof errObj["code"] === "string" ? errObj["code"] : "";
-    const code: DiagnosticCode = findDiagnosticCode(rawCode) ?? "E_IO_UPSTREAM";
+    const code: DiagnosticCode = findDiagnosticCode(rawCode) ?? DiagCode.E_IO_UPSTREAM;
     const hint = typeof errObj["hint"] === "string" ? errObj["hint"] : "remote control error";
-    throw createCapcliError(code, hint, "engine");
+    throw createCapcliError({ code, remedy: hint, culprit: "engine" });
   }
   if (typeof record["state_modified"] !== "boolean" || !isJcsObject(record["data"])) {
-    throw createCapcliError("E_IO_UPSTREAM", "invalid RPC control response: missing state_modified/data", "engine");
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: "invalid RPC control response: missing state_modified/data",
+      culprit: "engine",
+    });
   }
   return { state_modified: record["state_modified"], data: record["data"] };
 }
@@ -77,12 +107,13 @@ async function uploadBlobB64(
     {
       ...(scopeKey !== undefined ? { scope_key: scopeKey } : {}),
       ...(mime !== undefined ? { mime } : {}),
-      b64: encodeBase64BytesValue(bytes),
+      b64: encodeBase64Bytes(bytes),
     },
     token,
   );
   const sha = isJcsObject(res.data) && typeof res.data["sha256"] === "string" ? res.data["sha256"] : "";
-  if (sha.length === 0) throw createCapcliError("E_IO_UPSTREAM", "daemon returned empty blob sha256", "engine");
+  if (sha.length === 0)
+    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "daemon returned empty blob sha256", culprit: "engine" });
   return sha;
 }
 
@@ -94,77 +125,39 @@ async function syncRemoteWorktree(
   refreshSkillMd = true,
 ): Promise<void> {
   const synced = await invokeRpcControlVerb(endpoint, "worktree_sync", bundleSha ? { bundle_sha: bundleSha } : {}, permitToken);
-  const enc = new TextEncoder();
+
   const dts = isJcsObject(synced.data) && typeof synced.data["contracts_dts"] === "string" ? synced.data["contracts_dts"] : "";
-  if (dts.length > 0) writeAtomicBytes(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, enc.encode(dts));
+  if (dts.length > 0) writeAtomicBytes(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, utf8Bytes(dts), { mode: 0o644, dirMode: 0o755 });
   const skillMd = refreshSkillMd && isJcsObject(synced.data) && typeof synced.data["skill_md"] === "string" ? synced.data["skill_md"] : "";
-  if (skillMd.length > 0) writeAtomicBytes(`${workspaceDir}/SKILL.md`, enc.encode(skillMd));
+  if (skillMd.length > 0) writeSkillMdFile(workspaceDir, skillMd);
 }
 
-async function handleRemoteOkResult(
-  endpoint: string,
-  reqToken: string | undefined,
-  workspaceDir: string,
-  input: TransportInvocationInput,
-  res: TransportInvocationResult,
-  clientFiles: Readonly<Record<string, string>>,
-): Promise<void> {
+async function handleRemoteOkResult(args: {
+  readonly endpoint: string;
+  readonly reqToken: string | undefined;
+  readonly workspaceDir: string;
+  readonly input: TransportInvocationInput;
+  readonly res: TransportInvocationResult;
+  readonly clientFiles: Readonly<Record<string, string>>;
+}): Promise<void> {
+  const { endpoint, reqToken, workspaceDir, input, res, clientFiles } = args;
   if ((input.command === "verify" || input.command === "apply") && res.frame !== undefined) {
     const meta = parseJcs(res.frame.json);
     const bundleSha = isJcsObject(meta) && typeof meta["bundle_sha256"] === "string" ? meta["bundle_sha256"] : undefined;
     const keepSkillMd = input.args["contracts_only"] === true || input.args["no_surface"] === true;
     await syncRemoteWorktree(endpoint, reqToken, workspaceDir, bundleSha, !keepSkillMd);
   }
-  for (const [path, b64] of Object.entries(clientFiles)) {
-    writeConfinedClientFile(path, decodeBase64Value(b64), workspaceDir, writeAtomicBytes);
+  for (const [path, b64] of objectEntries(clientFiles)) {
+    writeConfinedClientFile(path, decodeBase64(b64), workspaceDir);
   }
   if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json, workspaceDir, clientFiles);
-}
-
-const READ_ONLY_COMMANDS: readonly string[] = ["status", "query", "inspect", "help"];
-
-const corrOfInput = (input: TransportInvocationInput): string | undefined => {
-  const fromArgs = input.args["corr"];
-  if (typeof fromArgs === "string" && fromArgs.length > 0) return fromArgs;
-  const fromHeader = input.headers?.["x-capcli-corr"];
-  return typeof fromHeader === "string" && fromHeader.length > 0 ? fromHeader : undefined;
-};
-
-function withClientCorrId(input: TransportInvocationInput): TransportInvocationInput {
-  if (input.command !== "emit" || isDryRunInput(input)) return input;
-  if (corrOfInput(input) !== undefined) return input;
-  if (input.args["replay_dlq"] !== undefined) return input;
-  const corr = `corr_${createTraceId().replaceAll("-", "")}`;
-  return { ...input, args: { ...input.args, corr } };
-}
-
-function reconcileTransportFailure(error: Error | null, input: TransportInvocationInput): Error | null {
-  if (!(error instanceof CapcliDomainError) || error.diagnostic.code !== "E_IO_AMBIGUOUS") return error;
-  if (READ_ONLY_COMMANDS.includes(input.command)) {
-    const retryable = [undefined, undefined, undefined, undefined, undefined, true] as const;
-    return createCapcliError(
-      "E_IO_UPSTREAM",
-      `rpc connection lost during read-only ${input.command}; safe to retry`,
-      "engine",
-      ...retryable,
-    );
-  }
-  const corr = corrOfInput(input);
-  const dedup = typeof input.args["dedup_key"] === "string" && input.args["dedup_key"].length > 0 ? input.args["dedup_key"] : undefined;
-  const check =
-    corr !== undefined
-      ? `reconcile corr_id ${corr} with capcli inspect ${corr} before any retry${dedup !== undefined ? `; retry only with the same --dedup-key ${dedup}` : ""}`
-      : "reconcile daemon state with capcli status and capcli inspect ambiguous before any retry";
-  const next = corr !== undefined ? `capcli inspect ${corr}` : "capcli inspect ambiguous";
-  const remedy = `unknown outcome: ${input.command} may have committed before the daemon connection was lost; do not retry blindly; ${check}`;
-  return createCapcliError("E_IO_AMBIGUOUS", remedy, "engine", undefined, undefined, next);
 }
 
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {
   return {
     name: "capcli",
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
-    capabilities: TRANSPORT_CAPABILITIES_CORE,
+    capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommands(),
     invoke: async (rawInput: TransportInvocationInput): Promise<TransportInvocationResult> => {
       const input = withClientCorrId(rawInput);
@@ -179,12 +172,17 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
           );
         }
         const line = await buildTransportRpcLine(endpoint, reqToken, workspaceDir, input);
-        const raw = await invokeRpcSocket(endpoint, line);
+        const waitDeadline = input.args["wait"] === true;
+        const raw = await invokeRpcSocket(
+          endpoint,
+          line,
+          waitDeadline ? { timeoutMs: RPC_WAIT_TIMEOUT_MS, waitDeadline: true } : undefined,
+        );
         return await deliverRemoteResult(input, raw, workspaceDir, READ_ONLY_COMMANDS.includes(input.command), (res, clientFiles) =>
-          handleRemoteOkResult(endpoint, reqToken, workspaceDir, input, res, clientFiles),
+          handleRemoteOkResult({ endpoint, reqToken, workspaceDir, input, res, clientFiles }),
         );
       } catch (error) {
-        return mapSurfaceFailure(reconcileTransportFailure(error instanceof Error ? error : null, input), input.traceId || createTraceId());
+        return mapSurfaceFailure(reconcileTransportFailure(error instanceof Error ? error : null, input), input.traceId || newTraceId());
       }
     },
   };
@@ -199,7 +197,7 @@ async function resolveClientJsonArg(
 ): Promise<string> {
   const parsed = resolveClientPayloadInput(rawArg, workspaceDir);
   const resolved = await resolveBlobRefsAsync(parsed, (blobPath) =>
-    uploadBlobB64(endpoint, permitToken, scopeKey, readWorktreeBlobSafeValue(blobPath, workspaceDir), mimeFromPath(blobPath)),
+    uploadBlobB64(endpoint, permitToken, scopeKey, readWorktreeBlobSafe(blobPath, workspaceDir), mimeFromPath(blobPath)),
   );
   return canonicalizeJcs(resolved);
 }
@@ -212,7 +210,8 @@ async function resolveTransportArgs(
 ): Promise<Record<string, JcsValue>> {
   const next: Record<string, JcsValue> = { ...stripUndefined(input.args) };
   for (const key of ["bundle_out", "out", "arg"]) {
-    if (next[key] !== undefined) next[key] = typeof next[key] === "string" ? relativizeWorkspacePath(workspaceDir, next[key]) : next[key];
+    if (next[key] !== undefined)
+      next[key] = typeof next[key] === "string" ? relativizeWorkspacePath(workspaceDir, next[key], { realpathBase: true }) : next[key];
   }
   if (input.command !== "emit") return next;
   if (isDryRunInput(input)) return next;
@@ -236,11 +235,14 @@ async function buildTransportRpcLine(
   const wireArchive = archive !== undefined ? { archive: encodeTransportArchive(archive) } : {};
   const args = await resolveTransportArgs(endpoint, permitToken, workspaceDir, input);
   const hdrSession = input.headers?.[TRANSPORT_HEADERS.SESSION];
-  const session = hdrSession !== undefined ? hdrSession : resolveSessionId(undefined, readEnvMapValue());
+  const session = hdrSession !== undefined ? hdrSession : resolveSessionId(undefined, readEnvMap());
   const hdrOut = input.headers?.[TRANSPORT_HEADERS.OUT];
   const effectiveInput: TransportInvocationInput =
     hdrOut !== undefined
-      ? { ...input, headers: { ...input.headers, [TRANSPORT_HEADERS.OUT]: relativizeWorkspacePath(workspaceDir, hdrOut) } }
+      ? {
+          ...input,
+          headers: { ...input.headers, [TRANSPORT_HEADERS.OUT]: relativizeWorkspacePath(workspaceDir, hdrOut, { realpathBase: true }) },
+        }
       : input;
   return canonicalizeJcs(buildWireTransportEnvelope(effectiveInput, args, permitToken, session, wireArchive));
 }

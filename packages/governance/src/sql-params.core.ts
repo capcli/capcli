@@ -14,7 +14,7 @@ export const optionalParamsOf = (whereConj: readonly Expr[]): readonly string[] 
     ),
   ].sort(cmpLex);
 
-export const childExprs = (e: Expr): readonly Expr[] => {
+const childExprs = (e: Expr): readonly Expr[] => {
   const u = unwrap(e);
   if (u.k === "bin") return [u.left, u.right];
   if (u.k === "not" || u.k === "neg" || u.k === "is_null" || u.k === "cast") return [u.expr];
@@ -24,11 +24,11 @@ export const childExprs = (e: Expr): readonly Expr[] => {
   return [];
 };
 
-export const exprNodes = (e: Expr): readonly Expr[] => [unwrap(e), ...childExprs(e).flatMap(exprNodes)];
+const exprNodes = (e: Expr): readonly Expr[] => [unwrap(e), ...childExprs(e).flatMap(exprNodes)];
 
-export const astNodes = (ast: SelectAst): readonly Expr[] => astExprs(ast).flatMap(exprNodes);
+const astNodes = (ast: SelectAst): readonly Expr[] => astExprs(ast).flatMap(exprNodes);
 
-export const astExprs = (ast: SelectAst): readonly Expr[] => [
+const astExprs = (ast: SelectAst): readonly Expr[] => [
   ...ast.projs.map((p) => p.expr),
   ...ast.onExprs,
   ...(ast.where !== null ? [ast.where] : []),

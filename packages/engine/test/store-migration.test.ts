@@ -4,10 +4,10 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, canonicalizeJcs } from "@capcli/protocol";
-import { restoreFromSnapshot } from "../src/data-lifecycle.wire.js";
-import { deleteArchivedJournalRows } from "../src/sqlite-backup.wire.js";
-import { openEngineDbAdapter, withEngineDbAdapter } from "../src/sqlite-pool.adapter.js";
+import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
+import { restoreFromSnapshot } from "../src/backup-snapshot.wire.js";
+import { deleteArchivedJournalRows } from "../src/sqlite-journal.wire.js";
+import { openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
 import { applyMigrationStepAdapter } from "../src/sqlite-schema.wire.js";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store.core.js";
@@ -153,7 +153,7 @@ describe("schema migrations", () => {
     db.exec("PRAGMA user_version = 99;");
     db.close();
     const before = fileHash(dbPath);
-    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe("E_SCHEMA_DRIFT");
+    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(fileHash(dbPath)).toBe(before);
   });
 
@@ -163,7 +163,7 @@ describe("schema migrations", () => {
     db.exec("CREATE TABLE foreign_thing (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO foreign_thing VALUES (1, 'keep me');");
     db.close();
     const before = fileHash(dbPath);
-    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe("E_SCHEMA_DRIFT");
+    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(fileHash(dbPath)).toBe(before);
   });
 
@@ -179,7 +179,7 @@ describe("schema migrations", () => {
     const db2 = new Database(dbPath);
     db2.exec("DROP INDEX idx_signals_corr;");
     db2.close();
-    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe("E_SCHEMA_DRIFT");
+    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("mid-step fault rolls back statements and user_version", () => {
@@ -193,7 +193,7 @@ describe("schema migrations", () => {
         statements: ["ALTER TABLE signals ADD COLUMN partition_key TEXT", "INSERT INTO missing_table VALUES (1)"],
       }),
     );
-    expect(code).toBe("E_SCHEMA_DRIFT");
+    expect(code).toBe(DiagCode.E_SCHEMA_DRIFT);
     handle.close();
     const db = new Database(dbPath, { readonly: true });
     expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(1);
@@ -315,11 +315,7 @@ describe("deleteArchivedJournalRows", () => {
     db.close();
     const seqs = Array.from({ length: 40_000 }, (_, i) => i + 1);
     expect(deleteArchivedJournalRows(store, seqs)).toBe(40_000);
-    const remaining = withEngineDbAdapter(
-      store,
-      "ro",
-      (session) => session.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM journal")?.cnt,
-    );
+    const remaining = withEngineDb(store, "ro", (session) => session.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM journal")?.cnt);
     expect(remaining).toBe(0);
     store.close();
   });
@@ -356,8 +352,20 @@ describe("cold cell worker isolation", () => {
         signal_id: "sig1",
       },
     });
-    const turn1 = await runColdCellWorker(workerFile, envelope({ secret: "scope-secret-value" }), 10_000, 65_536, []);
-    const turn2 = await runColdCellWorker(workerFile, envelope({}), 10_000, 65_536, []);
+    const turn1 = await runColdCellWorker({
+      workerFile,
+      input: envelope({ secret: "scope-secret-value" }),
+      timeoutMs: 10_000,
+      maxEgressBytes: 65_536,
+      vaultLiterals: [],
+    });
+    const turn2 = await runColdCellWorker({
+      workerFile,
+      input: envelope({}),
+      timeoutMs: 10_000,
+      maxEgressBytes: 65_536,
+      vaultLiterals: [],
+    });
     expect(turn1.logs).toEqual(["counter=1", "secret=scope-secret-value"]);
     expect(turn2.logs).toEqual(["counter=1", "secret=null"]);
   });

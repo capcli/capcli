@@ -4,10 +4,10 @@ import {
   hasWireKeyCore,
   rejectFlagsForContextCore,
   requireArgCore,
-  suggestionSuffixCore,
   usageErrorCore,
 } from "./commands.core.js";
 import { DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS } from "./commands.types.js";
+import { suggestionSuffix } from "./primitives.core.js";
 import type { JcsObject } from "./wire.types.js";
 
 type ContextRule = readonly [readonly string[], readonly string[]];
@@ -55,7 +55,7 @@ function validateSubcommand(verb: "permit" | "data", positional: readonly string
   }
   if (!config.subs.some((known) => known === sub))
     throw contractErrorCore(
-      `unknown ${verb} subcommand ${JSON.stringify(sub)}${suggestionSuffixCore(sub, config.subs)}; valid subcommands: ${config.subs.join(", ")}`,
+      `unknown ${verb} subcommand ${JSON.stringify(sub)}${suggestionSuffix(sub, config.subs)}; valid subcommands: ${config.subs.join(", ")}`,
       usage,
     );
   assertNoExtraPositionalCore(verb, positional, 2, usage);

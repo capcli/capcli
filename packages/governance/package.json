@@ -18,11 +18,12 @@
     "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts governance; fi"
   },
   "dependencies": {
-    "@capcli/protocol": "1.0.0",
+    "@capcli/contracts": "1.0.0",
     "@capcli/engine": "1.0.0",
+    "@capcli/protocol": "1.0.0",
+    "@capcli/runtime": "1.0.0",
     "@capcli/sdk": "1.0.0",
-    "typescript": "5.9.3",
-    "@capcli/contracts": "1.0.0"
+    "typescript": "5.9.3"
   },
   "exports": {
     ".": {

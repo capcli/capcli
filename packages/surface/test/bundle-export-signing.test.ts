@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildBundleMetadata, materializeStagedBundle } from "@capcli/governance";
-import { parseSystemManifestCore } from "@capcli/protocol";
+import { DiagCode, parseSystemManifest } from "@capcli/protocol";
 import { readExportedBundleDirAdapter } from "../src/fs-bundle.adapter.js";
 import { exportVerifyClientFiles } from "../src/surface-verify.wire.js";
 
@@ -17,12 +17,12 @@ describe("exported bundle signature verification", () => {
     const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported-"));
     try {
       const bundlesDir = join(stateDir, "public", "bundles");
-      const staged = buildBundleMetadata(
-        { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
-        bundlesDir,
-        parseSystemManifestCore(null),
-        {},
-        {
+      const staged = buildBundleMetadata({
+        archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
+        bundleDir: bundlesDir,
+        systemManifest: parseSystemManifest(null),
+        cells: {},
+        views: {
           v_signals: {
             key_col: "id",
             optional_params: [],
@@ -31,10 +31,10 @@ describe("exported bundle signature verification", () => {
             params: [],
           },
         },
-        {},
-        { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
-        [],
-      );
+        resources: {},
+        cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+        vaultRefs: [],
+      });
       materializeStagedBundle(bundlesDir, staged);
       const stagedDir = join(bundlesDir, staged.bundle_sha256);
       for (const name of ["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json", "cells", "views"]) {
@@ -61,12 +61,12 @@ describe("exported bundle signature verification", () => {
     const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported2-"));
     try {
       const bundlesDir = join(stateDir, "public", "bundles");
-      const staged = buildBundleMetadata(
-        { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
-        bundlesDir,
-        parseSystemManifestCore(null),
-        {},
-        {
+      const staged = buildBundleMetadata({
+        archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
+        bundleDir: bundlesDir,
+        systemManifest: parseSystemManifest(null),
+        cells: {},
+        views: {
           v_signals: {
             key_col: "id",
             optional_params: [],
@@ -75,10 +75,10 @@ describe("exported bundle signature verification", () => {
             params: [],
           },
         },
-        {},
-        { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
-        [],
-      );
+        resources: {},
+        cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+        vaultRefs: [],
+      });
       materializeStagedBundle(bundlesDir, staged);
       exportVerifyClientFiles(staged, exportDir, false);
       expect(existsSync(join(exportDir, "bundle.sig.json"))).toBe(true);
@@ -102,12 +102,12 @@ describe("exported bundle missing files", () => {
       const exportDir = mkdtempSync(join(tmpdir(), "capcli-bundle-exported-missing-"));
       try {
         const bundlesDir = join(stateDir, "public", "bundles");
-        const staged = buildBundleMetadata(
-          { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
-          bundlesDir,
-          parseSystemManifestCore(null),
-          {},
-          {
+        const staged = buildBundleMetadata({
+          archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
+          bundleDir: bundlesDir,
+          systemManifest: parseSystemManifest(null),
+          cells: {},
+          views: {
             v_signals: {
               key_col: "id",
               optional_params: [],
@@ -116,10 +116,10 @@ describe("exported bundle missing files", () => {
               params: [],
             },
           },
-          {},
-          { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
-          [],
-        );
+          resources: {},
+          cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
+          vaultRefs: [],
+        });
         materializeStagedBundle(bundlesDir, staged);
         const stagedDir = join(bundlesDir, staged.bundle_sha256);
         for (const entry of ["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json", "cells", "views"]) {
@@ -135,7 +135,7 @@ describe("exported bundle missing files", () => {
           code = String(Object.getOwnPropertyDescriptor(diagnostic ?? {}, "code")?.value ?? "RAW");
           remedy = String(Object.getOwnPropertyDescriptor(diagnostic ?? {}, "remedy")?.value ?? "");
         }
-        expect(code).toBe("E_NEEDS_INPUT");
+        expect(code).toBe(DiagCode.E_NEEDS_INPUT);
         expect(remedy.includes(name)).toBe(true);
         expect(remedy.includes("ENOENT")).toBe(false);
       } finally {

@@ -1,15 +1,25 @@
 import {
   ARCHIVE_MODES,
+  type DecodeFail,
+  DiagCode,
   type InstanceConfig,
   type JcsObject,
   type JcsValue,
   RUNTIME_ENVS,
   SIM_MODES,
   TOPOLOGY_MODES,
+  assertClosedKeys,
   createCapcliError,
-  isJcsObject,
+  fromEntries,
+  isArrayOf,
+  objectEntries,
+  optBoolField,
+  optStrField,
   parseJcs,
-  pickOneOf,
+  reqBoolField,
+  reqEnumField,
+  reqObjectValue,
+  reqStrField,
 } from "@capcli/protocol";
 
 const TOP_KEYS: readonly string[] = [
@@ -28,28 +38,28 @@ const HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0
 const ENDPOINT_NAME_RE = /^[a-z][a-z0-9_]*$/;
 
 const fail = (source: string, msg: string): never => {
-  throw createCapcliError(source === "instance.json" ? "E_CONTRACT_VIOLATION" : "E_SCHEMA_DRIFT", `${source}: ${msg}`, "caller");
+  throw createCapcliError({
+    code: source === "instance.json" ? DiagCode.E_CONTRACT_VIOLATION : DiagCode.E_SCHEMA_DRIFT,
+    remedy: `${source}: ${msg}`,
+    culprit: "caller",
+  });
 };
 
-const closedKeys = (obj: JcsObject, allowed: readonly string[], source: string, label: string): void => {
-  for (const key of Object.keys(obj)) if (!allowed.includes(key)) fail(source, `unknown ${label} field ${JSON.stringify(key)}`);
-};
+const srcFail =
+  (source: string): DecodeFail =>
+  (msg: string): never =>
+    fail(source, msg);
 
-const reqObj = (raw: JcsValue | undefined, source: string, label: string): JcsObject => {
-  if (!isJcsObject(raw)) return fail(source, `${label} must be an object`);
-  return raw;
-};
+const closedKeys = (obj: JcsObject, allowed: readonly string[], source: string, label: string): void =>
+  assertClosedKeys(obj, allowed, label, srcFail(source), "field");
 
-const modeField = <T extends string>(obj: JcsObject, key: string, modes: readonly T[], source: string): T => {
-  const raw = obj[key];
-  const hit = typeof raw === "string" ? pickOneOf(modes, raw) : undefined;
-  if (hit === undefined) return fail(source, `invalid ${key} ${JSON.stringify(raw)}; valid values: ${modes.join("|")}`);
-  return hit;
-};
+const reqObj = (raw: JcsValue | undefined, source: string, label: string): JcsObject => reqObjectValue(raw, label, srcFail(source));
+
+const modeField = <T extends string>(obj: JcsObject, key: string, modes: readonly T[], source: string): T =>
+  reqEnumField(obj, key, modes, key, srcFail(source));
 
 const parseEgressHosts = (name: string, egressHosts: JcsValue | undefined, source: string): readonly string[] => {
-  if (!Array.isArray(egressHosts) || egressHosts.length === 0)
-    return fail(source, `endpoints.${name}.egressHosts must be a non-empty array`);
+  if (!isArrayOf(egressHosts) || egressHosts.length === 0) return fail(source, `endpoints.${name}.egressHosts must be a non-empty array`);
   const hosts = egressHosts.map((h) => {
     if (typeof h !== "string" || !HOST_RE.test(h.toLowerCase()))
       return fail(source, `endpoints.${name}.egressHosts entry ${JSON.stringify(h)} is not a hostname`);
@@ -79,17 +89,16 @@ const parseEndpoint = (name: string, raw: JcsValue, source: string): InstanceCon
   if (!ENDPOINT_NAME_RE.test(name)) fail(source, `invalid endpoint name ${JSON.stringify(name)}`);
   const v = reqObj(raw, source, `endpoints.${name}`);
   closedKeys(v, ["baseUrl", "egressHosts", "allowHttp"], source, `endpoints.${name}`);
-  const baseUrl = v["baseUrl"];
-  if (typeof baseUrl !== "string" || baseUrl.length === 0) return fail(source, `endpoints.${name}.baseUrl must be a non-empty string`);
+  const baseUrl = reqStrField(v, "baseUrl", `endpoints.${name}.baseUrl`, srcFail(source), { nonEmpty: true });
   const hosts = parseEgressHosts(name, v["egressHosts"], source);
-  if (v["allowHttp"] !== undefined && typeof v["allowHttp"] !== "boolean") fail(source, `endpoints.${name}.allowHttp must be boolean`);
-  assertEndpointUrl(name, baseUrl, hosts, v["allowHttp"] === true, source);
-  return { baseUrl, egressHosts: hosts, ...(v["allowHttp"] === true ? { allowHttp: true } : {}) };
+  const allowHttp = optBoolField(v, "allowHttp", `endpoints.${name}.allowHttp`, srcFail(source));
+  assertEndpointUrl(name, baseUrl, hosts, allowHttp === true, source);
+  return { baseUrl, egressHosts: hosts, ...(allowHttp === true ? { allowHttp: true } : {}) };
 };
 
 const parseEndpoints = (raw: JcsValue | undefined, source: string): InstanceConfig["endpoints"] => {
   const obj = reqObj(raw, source, "endpoints");
-  return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, parseEndpoint(k, v, source)]));
+  return fromEntries(objectEntries(obj).map(([k, v]) => [k, parseEndpoint(k, v, source)]));
 };
 
 const parseVaultBackend = (raw: JcsValue | undefined, source: string): "plaintext" | "aes256gcm" => {
@@ -108,14 +117,12 @@ const parseBundle = (raw: JcsValue | undefined, source: string): InstanceConfig[
   if (raw === undefined) return undefined;
   const bundle = reqObj(raw, source, "bundle");
   closedKeys(bundle, ["public_key", "require_signature"], source, "bundle");
-  const publicKey = bundle["public_key"];
-  const requireSignature = bundle["require_signature"];
-  if (publicKey !== undefined && (typeof publicKey !== "string" || publicKey.trim().length === 0))
-    fail(source, "bundle.public_key must be a non-empty string");
-  if (requireSignature !== undefined && typeof requireSignature !== "boolean") fail(source, "bundle.require_signature must be boolean");
+  const publicKey = optStrField(bundle, "public_key", "bundle.public_key", srcFail(source), { nonEmpty: true });
+  if (publicKey !== undefined && publicKey.trim().length === 0) fail(source, "bundle.public_key must be a non-empty string");
+  const requireSignature = optBoolField(bundle, "require_signature", "bundle.require_signature", srcFail(source));
   return {
-    ...(typeof publicKey === "string" ? { public_key: publicKey.trim() } : {}),
-    ...(typeof requireSignature === "boolean" ? { require_signature: requireSignature } : {}),
+    ...(publicKey !== undefined ? { public_key: publicKey.trim() } : {}),
+    ...(requireSignature !== undefined ? { require_signature: requireSignature } : {}),
   };
 };
 
@@ -123,10 +130,7 @@ const parseWorker = (raw: JcsValue | undefined, source: string): InstanceConfig[
   if (raw === undefined) return undefined;
   const worker = reqObj(raw, source, "worker");
   closedKeys(worker, ["sandbox"], source, "worker");
-  const sandbox = worker["sandbox"];
-  if (sandbox !== "required" && sandbox !== "cooperative")
-    return fail(source, `invalid worker.sandbox ${JSON.stringify(sandbox)}; valid values: required|cooperative`);
-  return { sandbox };
+  return { sandbox: reqEnumField(worker, "sandbox", ["required", "cooperative"], "worker.sandbox", srcFail(source)) };
 };
 
 export function parseRuntimeInstanceConfigCore(instanceConfigJson: string, source = "instance config"): InstanceConfig {
@@ -140,7 +144,7 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string, sourc
   closedKeys(obj, TOP_KEYS, source, "instance config");
   const sim = reqObj(obj["sim"], source, "sim");
   closedKeys(sim, ["mode"], source, "sim");
-  if (typeof obj["mirror_sync"] !== "boolean") fail(source, "mirror_sync must be boolean");
+  const mirrorSync = reqBoolField(obj, "mirror_sync", "mirror_sync", srcFail(source));
   const maxWorkers = obj["max_workers"];
   if (typeof maxWorkers !== "number" || !Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 64)
     fail(source, `max_workers must be an integer 1..64 (got ${JSON.stringify(maxWorkers)})`);
@@ -148,7 +152,7 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string, sourc
   const worker = parseWorker(obj["worker"], source);
   return {
     env: modeField(obj, "env", RUNTIME_ENVS, source),
-    mirror_sync: obj["mirror_sync"] === true,
+    mirror_sync: mirrorSync,
     topology_mode: modeField(obj, "topology_mode", TOPOLOGY_MODES, source),
     journal_archive_mode: modeField(obj, "journal_archive_mode", ARCHIVE_MODES, source),
     sim: { mode: modeField(sim, "mode", SIM_MODES, source) },

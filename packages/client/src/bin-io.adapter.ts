@@ -6,8 +6,6 @@ export const writeBinStderr = (text: string): void => {
   process.stderr.write(text);
 };
 
-export const binArgv = (): readonly string[] => process.argv.slice(2);
-
 export const binEnv = (): Readonly<Record<string, string | undefined>> => process.env;
 
 export const binIsTty = (): boolean => Boolean(process.stdout.isTTY);

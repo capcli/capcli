@@ -1,9 +1,21 @@
-import { FROZEN_LIMITS, createCapcliError, isLoopbackHost } from "@capcli/protocol";
-import type { McpHttpOptions, McpHttpServerHandle } from "@dyffr/mcp";
-import { readOptionalTextFileValue } from "./fs.adapter.js";
-import { hostHeaderOk, startRawHttpServer, strictBearerToken, timingSafeTokenEq } from "./http-server.wire.js";
-import type { RawHttpRequest, RawHttpResponse, RawHttpTlsOptions } from "./http-server.wire.js";
-import { readEnvValue } from "./runtime.adapter.js";
+import {
+  DiagCode,
+  FROZEN_LIMITS,
+  type RawHttpRequest,
+  type RawHttpResponse,
+  type RawHttpTlsOptions,
+  assertHttpBindPolicy,
+  assertJsonText,
+  createCapcliError,
+  decodeUtf8Lossy,
+  formatRawHttpResponse,
+  hostHeaderOk,
+  httpRequireBearer,
+  parseRawHttpRequest,
+  strictBearerToken,
+} from "@capcli/protocol";
+import { classifyBearerAuth, materializeTlsOptions, readEnvMap, readEnvVar, readTlsEnvValues, startRawHttpServer } from "@capcli/runtime";
+import type { McpHttpOptions, McpHttpServerHandle } from "./mcp.types.js";
 
 export interface McpHttpServeOptions extends McpHttpOptions {
   readonly permitToken?: string | undefined;
@@ -28,70 +40,58 @@ const jsonError = (status: number, message: string): RawHttpResponse => ({
   body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } }),
 });
 
-const tlsMaterial = (value: string, label: string): string => {
-  if (value.includes("-----BEGIN")) return value;
-  const read = readOptionalTextFileValue(value);
-  if (read === null || read.length === 0) throw createCapcliError("E_NEEDS_INPUT", `${label} file ${value} is unreadable`, "caller");
-  return read;
-};
-
-const materializeTls = (tls: RawHttpTlsOptions): RawHttpTlsOptions => ({
-  cert: tlsMaterial(tls.cert, "CAPCLI_MCP_TLS_CERT"),
-  key: tlsMaterial(tls.key, "CAPCLI_MCP_TLS_KEY"),
-  ...(tls.ca !== undefined ? { ca: tlsMaterial(tls.ca, "CAPCLI_MCP_TLS_CA"), requestCert: true } : {}),
-});
+const materializeTls = (tls: RawHttpTlsOptions): RawHttpTlsOptions =>
+  materializeTlsOptions(tls, {
+    labels: { cert: "CAPCLI_MCP_TLS_CERT", key: "CAPCLI_MCP_TLS_KEY", ca: "CAPCLI_MCP_TLS_CA" },
+    noFollow: true,
+    requestCertWhenCa: true,
+  });
 
 function envTls(): RawHttpTlsOptions | undefined {
-  const cert = readEnvValue("CAPCLI_MCP_TLS_CERT");
-  const key = readEnvValue("CAPCLI_MCP_TLS_KEY");
-  const ca = readEnvValue("CAPCLI_MCP_TLS_CA");
-  if ((cert === undefined || cert.length === 0) !== (key === undefined || key.length === 0)) {
-    throw createCapcliError("E_NEEDS_INPUT", "CAPCLI_MCP_TLS_CERT and CAPCLI_MCP_TLS_KEY must be set together", "caller");
-  }
-  if (cert === undefined || cert.length === 0 || key === undefined || key.length === 0) return undefined;
-  return { cert, key, ...(ca !== undefined && ca.length > 0 ? { ca } : {}) };
+  const values = readTlsEnvValues(
+    readEnvMap(),
+    { cert: "CAPCLI_MCP_TLS_CERT", key: "CAPCLI_MCP_TLS_KEY", ca: "CAPCLI_MCP_TLS_CA" },
+    { pairMessage: "CAPCLI_MCP_TLS_CERT and CAPCLI_MCP_TLS_KEY must be set together", allowCaOnly: false },
+  );
+  if (values?.cert === undefined || values.key === undefined) return undefined;
+  return { cert: values.cert, key: values.key, ...(values.ca !== undefined ? { ca: values.ca } : {}) };
 }
 
 const allowPlaintext = (options: McpHttpServeOptions): boolean =>
   options.allowPlaintextNonLoopback === true ||
-  readEnvValue("CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK") === "1" ||
-  readEnvValue("CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK") === "true";
+  readEnvVar("CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK") === "1" ||
+  readEnvVar("CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK") === "true";
 
 const resolvePermitToken = (options: McpHttpServeOptions): string | undefined =>
-  options.permitToken !== undefined && options.permitToken.length > 0 ? options.permitToken : readEnvValue("CAPCLI_PERMIT");
+  options.permitToken !== undefined && options.permitToken.length > 0 ? options.permitToken : readEnvVar("CAPCLI_PERMIT");
 
 function resolveMcpBind(options: McpHttpServeOptions): McpBind {
   const hostname = options.hostname ?? "127.0.0.1";
   const tls = options.tls ?? envTls();
-  const loopback = isLoopbackHost(hostname);
   const permitToken = resolvePermitToken(options);
-  if (!loopback && tls === undefined && !allowPlaintext(options)) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `refusing plaintext non-loopback mcp bind ${hostname}; configure TLS (CAPCLI_MCP_TLS_CERT/CAPCLI_MCP_TLS_KEY) or explicit opt-in CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK=1`,
-      "caller",
-    );
-  }
-  const requireBearer = !loopback || tls !== undefined;
+  assertHttpBindPolicy({
+    hostname,
+    tlsPresent: tls !== undefined,
+    allowPlaintextNonLoopback: allowPlaintext(options),
+    httpsMessage: "https mcp bind requires TLS cert/key options",
+    plaintextMessage: `refusing plaintext non-loopback mcp bind ${hostname}; configure TLS (CAPCLI_MCP_TLS_CERT/CAPCLI_MCP_TLS_KEY) or explicit opt-in CAPCLI_MCP_ALLOW_PLAINTEXT_NONLOOPBACK=1`,
+  });
+  const requireBearer = httpRequireBearer(hostname, tls !== undefined);
   if (requireBearer && (permitToken === undefined || permitToken.length === 0)) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      "non-loopback or TLS mcp bind requires a permit token for bearer auth; pass --permit or set CAPCLI_PERMIT",
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "non-loopback or TLS mcp bind requires a permit token for bearer auth; pass --permit or set CAPCLI_PERMIT",
+      culprit: "caller",
+    });
   }
   return { hostname, port: options.port ?? 0, path: options.path ?? "/mcp", tls, permitToken, requireBearer };
 }
 
 function mcpAuthError(req: RawHttpRequest, bind: McpBind): RawHttpResponse | null {
-  const bearer = strictBearerToken(req.headers);
-  if (req.headers["authorization"] !== undefined && bearer === null) {
-    return jsonError(401, "Authorization header must be Bearer <permit-token>");
-  }
-  if (bind.requireBearer && bearer === null) return jsonError(401, "Authorization Bearer permit token required");
-  if (bearer !== null && bind.permitToken !== undefined && bind.permitToken.length > 0 && !timingSafeTokenEq(bearer, bind.permitToken)) {
-    return jsonError(401, "Authorization Bearer token does not match permit token");
-  }
+  const auth = classifyBearerAuth(req.headers, { requireBearer: bind.requireBearer, expectedToken: bind.permitToken });
+  if (auth.kind === "malformed") return jsonError(401, "Authorization header must be Bearer <permit-token>");
+  if (auth.kind === "required") return jsonError(401, "Authorization Bearer permit token required");
+  if (auth.kind === "mismatch") return jsonError(401, "Authorization Bearer token does not match permit token");
   return null;
 }
 
@@ -105,10 +105,10 @@ async function handleMcpHttpRequest(req: RawHttpRequest, serverPort: number, bin
   if (req.headers["content-type"]?.toLowerCase().split(";", 1)[0]?.trim() !== "application/json") {
     return jsonError(415, "mcp requires application/json");
   }
-  const body = new TextDecoder().decode(req.body);
+  const body = decodeUtf8Lossy(req.body);
   let parseable = true;
   try {
-    JSON.parse(body);
+    assertJsonText(body);
   } catch {
     parseable = false;
   }
@@ -130,6 +130,7 @@ export async function startMcpHttpServer(options: McpHttpServeOptions, onLine: O
     },
     (req, serverPort) => handleMcpHttpRequest(req, serverPort, bind, onLine),
     (status, message) => jsonError(status, message),
+    { parse: parseRawHttpRequest, format: formatRawHttpResponse },
   );
   const hostFmt = bind.hostname.includes(":") ? `[${bind.hostname}]` : bind.hostname;
   return {

@@ -1,26 +1,42 @@
-import { writeConfinedFile } from "@capcli/engine";
-import { FROZEN_LIMITS, type SourceArchive, assertSafeRelativePath } from "@capcli/protocol";
+import {
+  TRANSPORT_CAPABILITIES,
+  assertTokenCage,
+  buildTransportCommands,
+  buildTransportOkResult,
+  classifyErrorInstance,
+  extractErrorInfo,
+  mapTransportFailure,
+} from "@capcli/client";
+import type { VerbResult } from "@capcli/client";
+import {
+  FROZEN_LIMITS,
+  type JcsObject,
+  type SourceArchive,
+  assertSafeRelativePath,
+  canonicalizeJcs,
+  isJcsObject,
+  objectEntries,
+  parseJcs,
+  pickJsonField,
+  receiptOutFrame,
+} from "@capcli/protocol";
+import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
 import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
-import { buildTransportOkResultCore, classifyErrorInstanceCore, mapTransportFailureCore } from "./error-map.core.js";
-import { decodeBase64 } from "./fs.adapter.js";
-import { pickJsonFieldCore } from "./jcs-payload.core.js";
-import { extractErrorInfoAdapter, newTraceIdAdapter } from "./runtime.adapter.js";
-import { TRANSPORT_CAPABILITIES } from "./surface-exports.wire.js";
-import { assertTokenCageCore, buildTransportCommandsCore } from "./surface-policy.core.js";
-import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions, VerbResult } from "./surface.types.js";
-import { buildSyncDbConfigCore } from "./sync-options.core.js";
+import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions } from "./surface.types.js";
+import { buildSyncDbConfig } from "./sync-options.core.js";
 
-export function buildTransportDeps(
-  store: CapcliTransportDeps["store"],
-  syncDbHandle: CapcliTransportDeps["syncDbHandle"],
-  ctx: SurfaceContext,
-  headers: Readonly<Record<string, string>>,
-  isTty: boolean,
-  remoteMode = false,
-  renderText?: SurfaceTextRenderer,
-): CapcliTransportDeps {
+export function buildTransportDeps(input: {
+  readonly store: CapcliTransportDeps["store"];
+  readonly syncDbHandle: CapcliTransportDeps["syncDbHandle"];
+  readonly ctx: SurfaceContext;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly isTty: boolean;
+  readonly remoteMode?: boolean | undefined;
+  readonly renderText?: SurfaceTextRenderer | undefined;
+}): CapcliTransportDeps {
+  const { store, syncDbHandle, ctx, headers, isTty, remoteMode = false, renderText } = input;
   return {
     store,
     workspaceDir: ctx.workspaceDir,
@@ -30,7 +46,7 @@ export function buildTransportDeps(
     hostUid: ctx.hostUid,
     headers,
     isTty,
-    syncDb: buildSyncDbConfigCore(ctx.stateDir),
+    syncDb: buildSyncDbConfig(ctx.stateDir),
     syncDbHandle,
     remoteMode,
     renderText,
@@ -43,21 +59,15 @@ export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportAp
     name: "capcli",
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
     capabilities: TRANSPORT_CAPABILITIES,
-    commands: buildTransportCommandsCore(),
+    commands: buildTransportCommands(),
     invoke: async (input) => (await invokeCapcliTransportWithFiles(deps, input)).result,
   };
-}
-
-export function mapSurfaceFailure(error: Error | null, traceId: string): TransportInvocationResult {
-  if (error === null) return mapTransportFailureCore({ kind: "other", message: "unknown error" }, traceId);
-  const info = extractErrorInfoAdapter(error);
-  return mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.dyffrError), traceId);
 }
 
 function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opts: VerbCommandOptions): void {
   if (deps.remoteMode === true) return;
   if (picked.clientFiles !== undefined) {
-    for (const [relPath, b64] of Object.entries(picked.clientFiles)) {
+    for (const [relPath, b64] of objectEntries(picked.clientFiles)) {
       writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(relPath), decodeBase64(b64));
     }
   }
@@ -70,50 +80,88 @@ function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opt
   }
 }
 
+const frameObjectOf = (result: VerbResult): JcsObject => {
+  if (result.syncFrame === undefined) return {};
+  try {
+    const parsed = parseJcs(result.syncFrame.json);
+    return isJcsObject(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+export function pickSourceOf(result: VerbResult): JcsObject {
+  const frame = frameObjectOf(result);
+  return {
+    ...result.data,
+    ...frame,
+    ...(result.entities !== undefined ? { entities: result.entities, items: result.entities } : {}),
+    ...(result.syncFrame !== undefined ? { token: result.syncFrame.token, kind: result.syncFrame.kind } : {}),
+  };
+}
+
+const reportedRebuilds = new WeakSet<object>();
+
+export function withSyncCacheRebuildOutcome(deps: Pick<CapcliTransportDeps, "syncDbHandle">, result: VerbResult): VerbResult {
+  const outcome = deps.syncDbHandle.rebuiltFromCorruption;
+  if (outcome === null || reportedRebuilds.has(deps.syncDbHandle)) return result;
+  reportedRebuilds.add(deps.syncDbHandle);
+  const field = { reason: outcome.reason, quarantine_path: outcome.quarantinePath };
+  const frame = frameObjectOf(result);
+  return {
+    ...result,
+    data: { ...result.data, sync_cache_rebuilt: field },
+    ...(result.syncFrame !== undefined
+      ? { syncFrame: { ...result.syncFrame, json: canonicalizeJcs({ ...frame, sync_cache_rebuilt: field }) } }
+      : {}),
+  };
+}
+
 export async function invokeCapcliTransportWithFiles(
   deps: CapcliTransportDeps,
   input: TransportInvocationInput,
   remoteArchive?: SourceArchive,
 ): Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }> {
-  const traceId = input.traceId || newTraceIdAdapter();
+  const traceId = input.traceId || newTraceId();
   const authRef: { permitId?: string | undefined } = {};
   try {
     const cmd = await executeTransportCommand(deps, { ...input, traceId }, authRef, remoteArchive);
     if (cmd.kind === "conflict") return { result: cmd.result };
-    const { result, opts, effectiveTty } = cmd;
-    const pickSource = result.entities !== undefined ? { ...result.data, items: result.entities } : result.data;
+    const { opts, effectiveTty } = cmd;
+    const result = withSyncCacheRebuildOutcome(deps, cmd.result);
     const picked =
       opts.pick !== undefined
-        ? { ...result, syncFrame: undefined, presentation: undefined, data: { picked: pickJsonFieldCore(pickSource, opts.pick) } }
+        ? { ...result, syncFrame: undefined, presentation: undefined, data: { picked: pickJsonField(pickSourceOf(result), opts.pick) } }
         : result;
     const normalized = opts.quiet && picked.syncFrame !== undefined ? { ...picked, syncFrame: { ...picked.syncFrame, text: "" } } : picked;
-    const rendered = renderTransportOutput(normalized, opts, input, effectiveTty, deps.remoteMode === true, deps.renderText);
+    const rendered = renderTransportOutput({
+      picked: normalized,
+      opts,
+      input,
+      effectiveTty,
+      remoteMode: deps.remoteMode === true,
+      renderText: deps.renderText,
+    });
     persistClientOutputs(deps, normalized, opts);
     const delivered = receiptOutResultCore(normalized, opts, deps.remoteMode === true);
     return {
-      result: buildTransportOkResultCore(delivered, delivered === normalized ? rendered : "", traceId),
+      result: buildTransportOkResult(delivered, delivered === normalized ? rendered : "", traceId),
       clientFiles: normalized.clientFiles,
     };
   } catch (error) {
-    const info = extractErrorInfoAdapter(error instanceof Error ? error : new Error(String(error)));
-    return { result: mapTransportFailureCore(classifyErrorInstanceCore(info.err, info.message, info.isViewSig, info.dyffrError), traceId) };
+    const info = extractErrorInfo(error instanceof Error ? error : new Error(String(error)));
+    return { result: mapTransportFailure(classifyErrorInstance(info.err, info.message, info.isViewSig, info.dyffrError), traceId) };
   }
 }
 
 export function receiptOutResultCore(picked: VerbResult, opts: VerbCommandOptions, remoteMode: boolean): VerbResult {
   if (remoteMode || opts.out === undefined || opts.out.length === 0 || picked.failure !== undefined) return picked;
-  const token = picked.syncFrame?.token ?? null;
   return {
     ...picked,
     data: { out: opts.out },
     entities: undefined,
     presentation: undefined,
-    syncFrame: {
-      kind: "snapshot",
-      token,
-      text: `out=${JSON.stringify(opts.out)}`,
-      json: JSON.stringify(token === null ? { out: opts.out } : { out: opts.out, token }),
-    },
+    syncFrame: receiptOutFrame(opts.out, picked.syncFrame?.token ?? null),
   };
 }
 
@@ -150,22 +198,23 @@ function assertRenderTokenCage(
   if (opts.quiet) return;
   if (opts.out !== undefined && opts.out.length > 0 && picked.failure === undefined) return;
   if (input.sync.format === "json") {
-    assertTokenCageCore("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
+    assertTokenCage("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
     return;
   }
   if (effectiveTty) return;
   const cageKind = resolveTokenCageKind(picked, opts);
-  if (cageKind !== null) assertTokenCageCore(cageKind, encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
+  if (cageKind !== null) assertTokenCage(cageKind, encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
 }
 
-function renderTransportOutput(
-  picked: VerbResult,
-  opts: VerbCommandOptions,
-  input: TransportInvocationInput,
-  effectiveTty: boolean,
-  remoteMode: boolean,
-  renderText?: SurfaceTextRenderer,
-): string {
+function renderTransportOutput(args: {
+  readonly picked: VerbResult;
+  readonly opts: VerbCommandOptions;
+  readonly input: TransportInvocationInput;
+  readonly effectiveTty: boolean;
+  readonly remoteMode: boolean;
+  readonly renderText?: SurfaceTextRenderer | undefined;
+}): string {
+  const { picked, opts, input, effectiveTty, remoteMode, renderText } = args;
   const rendered = opts.quiet || picked.syncFrame !== undefined ? "" : (renderText?.(picked, effectiveTty) ?? JSON.stringify(picked.data));
   if (!remoteMode && picked.stateModified) return rendered;
   assertRenderTokenCage(picked, opts, input, effectiveTty, rendered);

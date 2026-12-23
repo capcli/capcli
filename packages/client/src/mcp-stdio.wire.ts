@@ -1,38 +1,46 @@
 import {
+  type DecodeFail,
+  DiagCode,
   type JcsObject,
   type JcsValue,
+  assertClosedKeys,
   canonicalizeJcs,
   createCapcliError,
   isJcsObject,
+  optObjectValue,
+  optStrField,
   parseJcs,
+  reqStrField,
   stripBearerPrefix,
   suggestionSuffix,
 } from "@capcli/protocol";
 import type { TransportApp, TransportInvocationResult } from "@dyffr/contracts";
-import { type McpHttpServerHandle, type ServeMcpOptions, buildMcpTools } from "@dyffr/mcp";
 import { type McpHttpServeOptions, startMcpHttpServer } from "./mcp-http.wire.js";
 import { mcpErrorPayloadCore, prepareMcpToolCallCore, transformMcpToolsCore } from "./mcp-tools.core.js";
-import { readStdinLines, writeStdoutFrame } from "./stdio.adapter.js";
+import type { McpHttpServerHandle, ServeMcpOptions } from "./mcp.types.js";
+import { writePrimaryFrame } from "./stdio.adapter.js";
+import { readStdinLines } from "./stdio.adapter.js";
 
 export type { McpHttpServeOptions };
 
 type McpId = string | number | null;
 type Reply = (resultJson: string) => string;
 
-const contractError = (message: string): Error => createCapcliError("E_CONTRACT_VIOLATION", message, "caller");
+const contractError = (message: string): Error =>
+  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" });
+const contractFail: DecodeFail = (message: string): never => {
+  throw contractError(message);
+};
 
 const mcpErrorLine = (id: McpId, code: number, message: string): string =>
-  canonicalizeJcs({ jsonrpc: "2.0", id, error: { code, message, data: { code: "E_CONTRACT_VIOLATION", retryable: false } } });
+  canonicalizeJcs({ jsonrpc: "2.0", id, error: { code, message, data: { code: DiagCode.E_CONTRACT_VIOLATION, retryable: false } } });
 
 function assertKnownKeys(obj: JcsObject, allowed: readonly string[], label: string): void {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.includes(key)) throw contractError(`unknown ${label} key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`);
-  }
+  assertClosedKeys(obj, allowed, label, contractFail, "key-suggest");
 }
 
 function assertMetaObject(params: JcsObject): void {
-  const meta = params["_meta"];
-  if (meta !== undefined && !isJcsObject(meta)) throw contractError("_meta must be an object");
+  optObjectValue(params["_meta"], "_meta", contractFail);
 }
 
 function toolErrorReply(reply: Reply, err: Error): string {
@@ -91,8 +99,7 @@ async function handleMcpToolCall(
   try {
     assertKnownKeys(params, ["name", "arguments", "_meta"], "tools/call params");
     assertMetaObject(params);
-    const name = params["name"];
-    if (typeof name !== "string" || name.length === 0) throw contractError("tools/call name must be a non-empty string");
+    const name = reqStrField(params, "name", "tools/call name", contractFail, { nonEmpty: true });
     const cmd = app.commands.find((candidate) => candidate.name === name);
     if (cmd === undefined)
       throw contractError(
@@ -101,8 +108,7 @@ async function handleMcpToolCall(
           app.commands.map((candidate) => candidate.name),
         )}`,
       );
-    const rawArgs = params["arguments"];
-    if (rawArgs !== undefined && !isJcsObject(rawArgs)) throw contractError("tools/call arguments must be an object");
+    const rawArgs = optObjectValue(params["arguments"], "tools/call arguments", contractFail);
     const prepared = prepareMcpToolCallCore(cmd, rawArgs ?? {});
     const result = await app.invoke({
       command: name,
@@ -118,25 +124,19 @@ async function handleMcpToolCall(
   }
 }
 
-function assertClientInfo(clientInfo: JcsValue | undefined): void {
-  if (clientInfo !== undefined && !isJcsObject(clientInfo)) throw contractError("initialize clientInfo must be an object");
-  if (!isJcsObject(clientInfo)) return;
-  for (const key of ["name", "version", "title"]) {
-    const value = clientInfo[key];
-    if (value !== undefined && typeof value !== "string") throw contractError(`initialize clientInfo.${key} must be a string`);
-  }
+function assertClientInfo(raw: JcsValue | undefined): void {
+  const clientInfo = optObjectValue(raw, "initialize clientInfo", contractFail);
+  if (clientInfo === undefined) return;
+  for (const key of ["name", "version", "title"]) optStrField(clientInfo, key, `initialize clientInfo.${key}`, contractFail);
 }
 
 function assertInitializeParams(params: JcsObject): string {
   assertKnownKeys(params, ["protocolVersion", "capabilities", "clientInfo", "_meta"], "initialize params");
   assertMetaObject(params);
-  const protocolVersion = params["protocolVersion"];
-  if (protocolVersion !== undefined && (typeof protocolVersion !== "string" || protocolVersion.length === 0))
-    throw contractError("initialize protocolVersion must be a non-empty string");
-  if (params["capabilities"] !== undefined && !isJcsObject(params["capabilities"]))
-    throw contractError("initialize capabilities must be an object");
+  const protocolVersion = optStrField(params, "protocolVersion", "initialize protocolVersion", contractFail, { nonEmpty: true });
+  optObjectValue(params["capabilities"], "initialize capabilities", contractFail);
   assertClientInfo(params["clientInfo"]);
-  return typeof protocolVersion === "string" ? protocolVersion : "2024-11-05";
+  return protocolVersion ?? "2024-11-05";
 }
 
 function assertListParams(params: JcsObject): void {
@@ -145,14 +145,15 @@ function assertListParams(params: JcsObject): void {
   if (params["cursor"] !== undefined) throw contractError("tools/list cursor pagination is not supported; omit cursor");
 }
 
-async function dispatchMcpMethod(
-  app: TransportApp,
-  options: ServeMcpOptions | undefined,
-  method: string,
-  params: JcsObject,
-  id: McpId,
-  reply: Reply,
-): Promise<string> {
+async function dispatchMcpMethod(input: {
+  readonly app: TransportApp;
+  readonly options: ServeMcpOptions | undefined;
+  readonly method: string;
+  readonly params: JcsObject;
+  readonly id: McpId;
+  readonly reply: Reply;
+}): Promise<string> {
+  const { app, options, method, params, id, reply } = input;
   try {
     if (method === "initialize") {
       return reply(
@@ -170,7 +171,7 @@ async function dispatchMcpMethod(
     }
     if (method === "tools/list") {
       assertListParams(params);
-      return reply(JSON.stringify({ tools: transformMcpToolsCore(app.commands, buildMcpTools(app)) }));
+      return reply(JSON.stringify({ tools: transformMcpToolsCore(app.commands) }));
     }
     if (method === "tools/call") return await handleMcpToolCall(app, options, params, reply);
     return mcpErrorLine(id, -32601, `method not found ${method}`);
@@ -211,7 +212,7 @@ async function handleMcpLine(app: TransportApp, options: ServeMcpOptions | undef
   if (envelopeError !== undefined) return envelopeError;
   const params: JcsObject = isJcsObject(raw["params"]) ? raw["params"] : {};
   const reply: Reply = (resultJson) => `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":${resultJson}}`;
-  return dispatchMcpMethod(app, options, String(raw["method"]), params, id, reply);
+  return dispatchMcpMethod({ app, options, method: String(raw["method"]), params, id, reply });
 }
 
 export async function serveMcpAdapter(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
@@ -225,7 +226,7 @@ export async function serveMcpAdapter(app: TransportApp, options?: ServeMcpOptio
   }
   for await (const line of readStdinLines()) {
     const out = await handleMcpLine(app, options, line);
-    if (out !== null) writeStdoutFrame(out);
+    if (out !== null) writePrimaryFrame(out);
   }
   return undefined;
 }

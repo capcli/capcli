@@ -1,19 +1,19 @@
-import { mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { utf8Bytes } from "@capcli/protocol";
+import { nowMs, unlinkFile, writeAtomicBytes } from "@capcli/runtime";
 
 const daemonDiscoveryPathAdapter = (stateDir: string): string => `${stateDir}/public/daemon.json`;
 
 export function writeDaemonDiscoveryAdapter(stateDir: string, endpoint: string): void {
   const path = daemonDiscoveryPathAdapter(stateDir);
-  mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify({ endpoint, pid: process.pid, started_at: Date.now() })}\n`, { mode: 0o644 });
-  renameSync(tmp, path);
+  writeAtomicBytes(path, utf8Bytes(`${JSON.stringify({ endpoint, pid: process.pid, started_at: nowMs() })}\n`), {
+    mode: 0o644,
+    dirMode: 0o755,
+  });
 }
 
 export function removeDaemonDiscoveryAdapter(stateDir: string): void {
   try {
-    unlinkSync(daemonDiscoveryPathAdapter(stateDir));
+    unlinkFile(daemonDiscoveryPathAdapter(stateDir));
   } catch {
     void 0;
   }

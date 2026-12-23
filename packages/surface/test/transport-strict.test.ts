@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { type CapcliVerb, type JcsValue, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { AxisFlags, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { assertTransportArgShapeCore, buildParsedCommandFromTransportCore } from "../src/dyffr-options.core.js";
+import { assertTransportArgShapeCore, buildParsedCommandFromTransport } from "../src/dyffr-options.core.js";
 import { buildPagedHelpResultCore } from "../src/help-page.core.js";
 import { createDaemonRpcLineHandler } from "../src/rpc-server.wire.js";
 
 describe("strict transport arg shape", () => {
   const shape = (verb: CapcliVerb, args: Record<string, JcsValue>, sync: AxisFlags = {}, headers: Record<string, string> = {}) => {
     const input: TransportInvocationInput = { command: verb, args, headers, traceId: "t", sync };
-    const parsed = buildParsedCommandFromTransportCore(verb, input);
+    const parsed = buildParsedCommandFromTransport(verb, input);
     return assertTransportArgShapeCore(verb, input, parsed);
   };
 

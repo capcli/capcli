@@ -274,6 +274,18 @@ function checkImportOrderAndFanOut(sf: ts.SourceFile, relPath: string, inSrc: bo
   }
 }
 
+function tupleArity(type: ts.TypeNode | undefined): number | null {
+  if (type === undefined) return null;
+  if (ts.isParenthesizedTypeNode(type)) return tupleArity(type.type);
+  if (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword) return tupleArity(type.type);
+  return ts.isTupleTypeNode(type) ? type.elements.length : null;
+}
+
+function paramArity(param: ts.ParameterDeclaration): number {
+  if (param.dotDotDotToken === undefined) return 1;
+  return tupleArity(param.type) ?? 1;
+}
+
 export function checkQualityInSourceFile(sf: ts.SourceFile, relPath: string, opts: QualityOpts, issues: GateIssue[]): void {
   const lineLimit = isTestPath(relPath) ? 600 : 500;
   const lines = sf.text.split("\n").length;
@@ -286,7 +298,9 @@ export function checkQualityInSourceFile(sf: ts.SourceFile, relPath: string, opt
       const { statements, branches } = countFnMetrics(node.body);
       if (statements > 35) addNodeIssue(sf, relPath, node, "srp-fn-size", `function has ${statements} statements (max 35)`, issues);
       if (branches > 12) addNodeIssue(sf, relPath, node, "srp-complexity", `function has ${branches} branches (max 12)`, issues);
-      const paramCount = node.parameters.filter((p) => !(ts.isIdentifier(p.name) && p.name.text === "this")).length;
+      const paramCount = node.parameters
+        .filter((p) => !(ts.isIdentifier(p.name) && p.name.text === "this"))
+        .reduce((sum, p) => sum + paramArity(p), 0);
       if (inSrc && paramCount > 5)
         addNodeIssue(sf, relPath, node, "max-params", `function has ${paramCount} params (max 5); pass a context struct`, issues);
     }

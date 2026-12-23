@@ -1,4 +1,12 @@
 import {
+  removePath,
+  renderInstanceConfig,
+  renderRootConfig,
+  renderScaffoldTarget,
+  renderWorkspaceManifest,
+  renderWorktreeTsconfig,
+} from "@capcli/client";
+import {
   ensureVaultKeyFile,
   generateEd25519KeyPairSync,
   grantPermit,
@@ -6,89 +14,92 @@ import {
   initRuntimeMeta,
   openEngineStore,
 } from "@capcli/engine";
+import { DiagCode } from "@capcli/protocol";
 import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
+import { writeSecretFile } from "@capcli/runtime";
+import { skillMdPath } from "@capcli/runtime";
 import {
   type SurfaceContext,
   type VerbCommandOptions,
   type VerbResult,
-  fileExistsSurface,
+  fileExists,
   materializeEmbeddedSdk,
-  materializeWorktreeSdkSurface,
+  materializeWorktreeSdk,
   newTraceId,
-  renderSkillMd,
   resolveWorkspaceMirror,
+  syncSkillMd,
   writeTextFile,
 } from "@capcli/surface";
-import {
-  renderInstanceConfigCore,
-  renderRootConfigCore,
-  renderScaffoldTargetCore,
-  renderWorkspaceManifestCore,
-  renderWorktreeTsconfigCore,
-} from "./scaffold.core.js";
-import { removePathAdapter, writeSecretFileAdapter } from "./stdio.adapter.js";
 
 export function ensureBundleSigningKey(stateDir: string): string {
   const keyPath = `${stateDir}/private/keys/bundle-signing.key`;
-  if (!fileExistsSurface(keyPath)) writeSecretFileAdapter(keyPath, generateEd25519KeyPairSync().privateKeyPem);
+  if (!fileExists(keyPath)) writeSecretFile(keyPath, generateEd25519KeyPairSync().privateKeyPem);
   return keyPath;
 }
 
 const createTracker = () => {
   const createdPaths: string[] = [];
   const track = (path: string): string => {
-    if (!fileExistsSurface(path)) createdPaths.push(path);
+    if (!fileExists(path)) createdPaths.push(path);
     return path;
   };
   return {
     track,
     rollback: () => {
-      for (const p of createdPaths.reverse()) removePathAdapter(p);
+      for (const p of createdPaths.reverse()) removePath(p);
     },
   };
 };
 
-const writeInitFiles = (
-  workspaceDir: string,
-  stateDir: string,
-  instanceId: string,
-  instanceConfigJson: string,
-  rootToken: string,
-  agentToken: string | null,
-  mirrorUri: string | undefined,
-  rpcAddr: string | undefined,
-  seed: boolean,
-  track: (p: string) => string,
-): void => {
-  writeSecretFileAdapter(`${stateDir}/private/instance.json`, instanceConfigJson);
-  writeSecretFileAdapter(`${stateDir}/private/keys/root.key`, rootToken);
+interface InitFilesInput {
+  readonly workspaceDir: string;
+  readonly stateDir: string;
+  readonly instanceId: string;
+  readonly instanceConfigJson: string;
+  readonly rootToken: string;
+  readonly agentToken: string | null;
+  readonly mirrorUri: string | undefined;
+  readonly rpcAddr: string | undefined;
+  readonly seed: boolean;
+  readonly track: (p: string) => string;
+}
+
+const writeInitFiles = (input: InitFilesInput): void => {
+  const { workspaceDir, stateDir, instanceId, instanceConfigJson, rootToken, agentToken, mirrorUri, rpcAddr, seed, track } = input;
+  writeSecretFile(`${stateDir}/private/instance.json`, instanceConfigJson);
+  writeSecretFile(`${stateDir}/private/keys/root.key`, rootToken);
   ensureBundleSigningKey(stateDir);
   ensureVaultKeyFile(stateDir);
-  if (agentToken !== null) writeSecretFileAdapter(`${stateDir}/private/keys/agent.key`, agentToken);
+  if (agentToken !== null) writeSecretFile(`${stateDir}/private/keys/agent.key`, agentToken);
   materializeEmbeddedSdk(`${stateDir}/public`);
   writeTextFile(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
   track(`${workspaceDir}/.capcli/worktree`);
-  materializeWorktreeSdkSurface(`${workspaceDir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
-  writeTextFile(track(`${workspaceDir}/system.manifest`), renderWorkspaceManifestCore());
-  writeTextFile(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfigCore());
-  writeTextFile(track(`${workspaceDir}/SKILL.md`), renderSkillMd());
+  materializeWorktreeSdk(`${workspaceDir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
+  writeTextFile(track(`${workspaceDir}/system.manifest`), renderWorkspaceManifest());
+  writeTextFile(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfig());
+  track(skillMdPath(workspaceDir));
+  syncSkillMd(workspaceDir);
   if (seed) {
-    writeTextFile(track(`${workspaceDir}/cells/starter.ts`), renderScaffoldTargetCore("cell", "starter"));
-    writeTextFile(track(`${workspaceDir}/views/starter.sql`), renderScaffoldTargetCore("view", "starter"));
-    writeTextFile(track(`${workspaceDir}/scenarios/starter.ts`), renderScaffoldTargetCore("scenario", "starter"));
+    writeTextFile(track(`${workspaceDir}/cells/starter.ts`), renderScaffoldTarget("cell", "starter"));
+    writeTextFile(track(`${workspaceDir}/views/starter.sql`), renderScaffoldTarget("view", "starter"));
+    writeTextFile(track(`${workspaceDir}/scenarios/starter.ts`), renderScaffoldTarget("scenario", "starter"));
   }
-  writeTextFile(track(`${workspaceDir}/.capcli-root`), renderRootConfigCore(instanceId, mirrorUri, rpcAddr));
+  writeTextFile(track(`${workspaceDir}/.capcli-root`), renderRootConfig(instanceId, mirrorUri, rpcAddr));
 };
 
 export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOptions): Promise<VerbResult> {
   const { workspaceDir, stateDir } = ctx;
   const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
-  if (fileExistsSurface(ctx.storePath) || fileExistsSurface(`${workspaceDir}/.capcli-root`)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "workspace already initialized; run capcli init --refresh-surface", "caller");
+  if (fileExists(ctx.storePath) || fileExists(`${workspaceDir}/.capcli-root`)) {
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "workspace already initialized; run capcli init --refresh-surface",
+      culprit: "caller",
+    });
   }
   const env = options.env ?? "dev";
   const instanceId = newTraceId();
-  const instanceConfigJson = renderInstanceConfigCore(env);
+  const instanceConfigJson = renderInstanceConfig(env);
   const tracker = createTracker();
   for (const p of [
     stateDir,
@@ -130,18 +141,18 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCom
               turn_budget: 1_000,
             })
           : null;
-      writeInitFiles(
+      writeInitFiles({
         workspaceDir,
         stateDir,
         instanceId,
         instanceConfigJson,
-        granted.token,
-        agentGranted?.token ?? null,
+        rootToken: granted.token,
+        agentToken: agentGranted?.token ?? null,
         mirrorUri,
-        options.rpcAddr,
-        Boolean(options.seed),
-        tracker.track,
-      );
+        rpcAddr: options.rpcAddr,
+        seed: Boolean(options.seed),
+        track: tracker.track,
+      });
       return {
         verb: "init",
         stateModified: true,

@@ -1,5 +1,6 @@
 import {
   CapcliDomainError,
+  DiagCode,
   type DiagnosticCode,
   EXIT_CODES,
   type ExitCode,
@@ -8,42 +9,48 @@ import {
   type WaitOutcome,
   findDiagnosticCode,
   getDiagnosticExitCode,
+  objectEntries,
 } from "@capcli/protocol";
 import type { DyffrErrorDetails, FramePayload, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
-import type { CaughtFailure, VerbResult } from "./presentation.types.js";
+import type { ClientCaughtFailure, ClientVerbResult } from "./presentation.types.js";
 
 const VIEWSIG_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
-  CAS_CONFLICT: "E_STALE_FENCE",
-  HIDDEN_TARGET: "E_HIDDEN_TARGET",
-  FIELD_MASKED: "E_FIELD_MASKED",
-  SCOPE_MISMATCH: "E_SCOPE_DENIED",
+  CAS_CONFLICT: DiagCode.E_STALE_FENCE,
+  HIDDEN_TARGET: DiagCode.E_HIDDEN_TARGET,
+  FIELD_MASKED: DiagCode.E_FIELD_MASKED,
+  SCOPE_MISMATCH: DiagCode.E_SCOPE_DENIED,
 };
 
 const DYFFR_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
-  INVALID_FLAG: "E_CONTRACT_VIOLATION",
-  UNKNOWN_FLAG: "E_CONTRACT_VIOLATION",
-  UNKNOWN_COMMAND: "E_CONTRACT_VIOLATION",
-  CAPABILITY_DISABLED: "E_CONTRACT_VIOLATION",
-  IO_ERROR: "E_IO_UPSTREAM",
+  INVALID_FLAG: DiagCode.E_CONTRACT_VIOLATION,
+  UNKNOWN_FLAG: DiagCode.E_CONTRACT_VIOLATION,
+  UNKNOWN_COMMAND: DiagCode.E_CONTRACT_VIOLATION,
+  CAPABILITY_DISABLED: DiagCode.E_CONTRACT_VIOLATION,
+  IO_ERROR: DiagCode.E_IO_UPSTREAM,
 };
 
-export const mapViewSigCode = (code: string): DiagnosticCode => VIEWSIG_DIAG_MAP[code] ?? "E_CONTRACT_VIOLATION";
+export const mapViewSigCode = (code: string): DiagnosticCode => VIEWSIG_DIAG_MAP[code] ?? DiagCode.E_CONTRACT_VIOLATION;
 
-const RETRYABLE_DIAGNOSTICS: readonly DiagnosticCode[] = ["E_STALE_FENCE", "E_CAS_DRIFT", "E_IO_RATE_LIMIT", "E_TXN_TIMEOUT"];
+const RETRYABLE_DIAGNOSTICS: readonly DiagnosticCode[] = [
+  DiagCode.E_STALE_FENCE,
+  DiagCode.E_CAS_DRIFT,
+  DiagCode.E_IO_RATE_LIMIT,
+  DiagCode.E_TXN_TIMEOUT,
+];
 
 export function classifyErrorInstance(
   err: Error | null,
   fallbackMessage: string,
   isViewSig: boolean,
   dyffrError?: { readonly code: string; readonly retryable: boolean; readonly details: DyffrErrorDetails },
-): CaughtFailure {
+): ClientCaughtFailure {
   if (err instanceof CapcliDomainError) return { kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode };
   if (dyffrError !== undefined) {
     const mappedCode = isViewSig ? mapViewSigCode(dyffrError.code) : (DYFFR_DIAG_MAP[dyffrError.code] ?? null);
     return {
       kind: "dyffr",
       mappedCode,
-      code: mappedCode ?? findDiagnosticCode(dyffrError.code) ?? "E_CONTRACT_VIOLATION",
+      code: mappedCode ?? findDiagnosticCode(dyffrError.code) ?? DiagCode.E_CONTRACT_VIOLATION,
       retryable: dyffrError.retryable,
       message: fallbackMessage,
       details: dyffrError.details,
@@ -108,12 +115,12 @@ const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) => Tran
   [EXIT_CODES.OK]: () => "OK",
   [EXIT_CODES.ERROR]: () => "ERROR",
   [EXIT_CODES.CONFLICT]: () => "CONFLICT",
-  [EXIT_CODES.GATE_OR_LEAK]: (c) => (c === "E_WORKER_TIMEOUT" ? "GATE_TIMEOUT" : "ERROR"),
-  [EXIT_CODES.PARKED]: (c) => (c === "E_IO_AMBIGUOUS" ? "AMBIGUOUS_COMMIT" : "ERROR"),
+  [EXIT_CODES.GATE_OR_LEAK]: (c) => (c === DiagCode.E_WORKER_TIMEOUT ? "GATE_TIMEOUT" : "ERROR"),
+  [EXIT_CODES.PARKED]: (c) => (c === DiagCode.E_IO_AMBIGUOUS ? "AMBIGUOUS_COMMIT" : "ERROR"),
 };
 
-type DyffrFailure = Extract<CaughtFailure, { readonly kind: "dyffr" }>;
-type CapcliFailure = Extract<CaughtFailure, { readonly kind: "capcli" }>;
+type DyffrFailure = Extract<ClientCaughtFailure, { readonly kind: "dyffr" }>;
+type CapcliFailure = Extract<ClientCaughtFailure, { readonly kind: "capcli" }>;
 
 function mapDyffrFailure(failure: DyffrFailure, traceId: string): TransportInvocationResult {
   const exitCode = failure.mappedCode !== null ? getDiagnosticExitCode(failure.mappedCode) : EXIT_CODES.ERROR;
@@ -128,12 +135,12 @@ function mapDyffrFailure(failure: DyffrFailure, traceId: string): TransportInvoc
 }
 
 function mapOtherFailure(message: string, traceId: string): TransportInvocationResult {
-  const error = buildErr("E_IO_UPSTREAM", message, traceId, false);
+  const error = buildErr(DiagCode.E_IO_UPSTREAM, message, traceId, false);
   return {
     outcome: "ERROR",
     exitCode: EXIT_CODES.ERROR,
     error,
-    frame: failFrame(formatErrLine("E_IO_UPSTREAM", message), error),
+    frame: failFrame(formatErrLine(DiagCode.E_IO_UPSTREAM, message), error),
   };
 }
 
@@ -161,13 +168,13 @@ function mapCapcliFailure(failure: CapcliFailure, traceId: string): TransportInv
   return { outcome, exitCode: failure.exitCode, error: err, frame };
 }
 
-export function mapTransportFailure(failure: CaughtFailure, traceId: string): TransportInvocationResult {
+export function mapTransportFailure(failure: ClientCaughtFailure, traceId: string): TransportInvocationResult {
   if (failure.kind === "dyffr") return mapDyffrFailure(failure, traceId);
   if (failure.kind === "other") return mapOtherFailure(failure.message, traceId);
   return mapCapcliFailure(failure, traceId);
 }
 
-export function buildTransportOkResult(result: VerbResult, renderedText: string, traceId?: string): TransportInvocationResult {
+export function buildTransportOkResult(result: ClientVerbResult, renderedText: string, traceId?: string): TransportInvocationResult {
   if (result.failure !== undefined) {
     const failure = result.failure;
     const error = buildErr(failure.code, failure.remedy, traceId ?? "", failure.retryable ?? RETRYABLE_DIAGNOSTICS.includes(failure.code));
@@ -193,8 +200,8 @@ export function buildTransportOkResult(result: VerbResult, renderedText: string,
   };
 }
 
-export interface WaitFailureProjection {
-  readonly failure?: VerbResult["failure"];
+interface WaitFailureProjection {
+  readonly failure?: ClientVerbResult["failure"];
   readonly error_code?: string | undefined;
   readonly reason?: string | undefined;
 }
@@ -202,7 +209,10 @@ export interface WaitFailureProjection {
 function mapTerminalWaitFailure(outcome: WaitOutcome, signalId: string, corrId: string): WaitFailureProjection {
   const first = outcome.failures[0];
   const failedSignalId = first?.signal_id ?? signalId;
-  const code = first?.error_code !== undefined ? (findDiagnosticCode(first.error_code) ?? "E_CONTRACT_VIOLATION") : "E_CONTRACT_VIOLATION";
+  const code =
+    first?.error_code !== undefined
+      ? (findDiagnosticCode(first.error_code) ?? DiagCode.E_CONTRACT_VIOLATION)
+      : DiagCode.E_CONTRACT_VIOLATION;
   const extra = outcome.failures.length > 1 ? `; ${outcome.failures.length} failed signals` : "";
   const remedy = `${first?.reason ?? `signal ${outcome.status} during emit --wait`} (signal ${failedSignalId})${extra}`;
   const nextCommand =
@@ -223,9 +233,9 @@ export function mapWaitFailure(outcome: WaitOutcome, signalId: string, corrId: s
   const leasePart = outcome.lease_expires_at !== undefined ? `; lease_expires_at=${outcome.lease_expires_at}` : "";
   const remedy = `emit --wait ${outcome.status}; signal ${signalId} not settled${reasonPart}${retryPart}${leasePart}${nextDeliver}; inspect corr before retry`;
   return {
-    error_code: "E_WAIT_PARKED",
+    error_code: DiagCode.E_WAIT_PARKED,
     failure: {
-      code: "E_WAIT_PARKED",
+      code: DiagCode.E_WAIT_PARKED,
       exitCode: EXIT_CODES.PARKED,
       remedy,
       nextCommand: `capcli inspect ${corrId}`,
@@ -238,7 +248,7 @@ export function toRpcErrorLine(result: TransportInvocationResult): JcsObject {
   const out: Record<string, JcsValue> = { outcome: result.outcome, exitCode: result.exitCode };
   if (result.error !== undefined) {
     const errOut: Record<string, JcsValue> = {};
-    for (const [k, v] of Object.entries(result.error)) {
+    for (const [k, v] of objectEntries(result.error)) {
       if (v !== undefined) errOut[k] = v;
     }
     out["error"] = errOut;

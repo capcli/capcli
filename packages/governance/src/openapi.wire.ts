@@ -1,12 +1,12 @@
-import { sha256Hex } from "@capcli/engine";
 import type { OpenApiSyncInput, OpenApiSyncResult } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
 import { assertOpenApiServersSafeCore, assertOpenApiSsrfSafeCore, parseOpenApiJsonCore } from "./openapi-parse.core.js";
 import { fetchOpenApiTextAdapter } from "./openapi.adapter.js";
 import { renderResourceModuleTsCore } from "./resource-codegen.core.js";
 
 export function syncOpenApiResource(input: OpenApiSyncInput, rawOpenApiJson: string): OpenApiSyncResult {
-  assertOpenApiSsrfSafeCore(input.source);
-  assertOpenApiServersSafeCore(rawOpenApiJson);
+  if (input.fetch_remote) assertOpenApiSsrfSafeCore(input.source);
+  assertOpenApiServersSafeCore(rawOpenApiJson, { allowLocalServers: !input.fetch_remote });
   const specSha256 = sha256Hex(rawOpenApiJson);
   const ops = parseOpenApiJsonCore(rawOpenApiJson, input.ops, specSha256);
   return {

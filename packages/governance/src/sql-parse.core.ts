@@ -1,3 +1,4 @@
+import { fromEntries } from "@capcli/protocol";
 import type { Expr, OrderItem, ParseStep, Proj, ProvenSelect, SelectAst, TableSrc, Tok } from "./sql-ast.types.js";
 import {
   type Cursor,
@@ -55,7 +56,7 @@ const parseSource = (viewId: string, c: Cursor, ctes: CteMap, proveSubquery: Pro
       value: {
         alias: alias.value,
         table: null,
-        cols: Object.fromEntries(sub.value.cols.map((col) => [col.name, col.type])),
+        cols: fromEntries(sub.value.cols.map((col) => [col.name, col.type])),
         subProven: true,
         sub: sub.value,
       },
@@ -71,7 +72,7 @@ const parseSource = (viewId: string, c: Cursor, ctes: CteMap, proveSubquery: Pro
       value: {
         alias: alias.value,
         table: tbl.value.norm,
-        cols: Object.fromEntries(cte.cols.map((col) => [col.name, col.type])),
+        cols: fromEntries(cte.cols.map((col) => [col.name, col.type])),
         subProven: true,
       },
       pos: alias.pos,

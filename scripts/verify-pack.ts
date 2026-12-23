@@ -124,7 +124,12 @@ function checkTarballModes(pkg: string, tgz: string): void {
     const path = line.split(/\s+/).at(-1) ?? "";
     if (mode.startsWith("d")) {
       if (mode !== "drwxr-xr-x") fail(`${pkg} tarball dir ${path} mode ${mode} != drwxr-xr-x`);
-    } else if (path.endsWith("/dist/bin.wire.js") || path.endsWith("/src/bin.wire.ts")) {
+    } else if (
+      path.endsWith("/dist/bin.wire.js") ||
+      path.endsWith("/src/bin.wire.ts") ||
+      path.endsWith("/dist/remote-bin.wire.js") ||
+      path.endsWith("/src/remote-bin.wire.ts")
+    ) {
       if (mode !== "-rwxr-xr-x") fail(`${pkg} tarball bin ${path} mode ${mode} != -rwxr-xr-x`);
     } else if (mode !== "-rw-r--r--") {
       fail(`${pkg} tarball file ${path} mode ${mode} != -rw-r--r--`);
@@ -197,6 +202,9 @@ function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
   if (version.code !== 0 || !version.out.includes("capcli")) fail(`installed bin --version: ${version.out}`);
   const help = run([bin, "--help"], dir);
   if (help.code !== 0 || !help.out.includes("Usage: capcli")) fail(`installed bin --help: ${help.out}`);
+  const remoteBin = join(dir, "node_modules", ".bin", "capcli-remote");
+  if (!existsSync(remoteBin)) fail("installed capcli-remote bin missing");
+  checkRemoteHelp(dir, remoteBin);
   checkInstalledSeedVerify(dir, bin);
   checkBinImportFootgun(dir);
   if (tarballs.has("engine")) checkEngineGraph(tarballs);
@@ -240,7 +248,7 @@ function checkEngineGraph(tarballs: ReadonlyMap<string, string>): void {
 function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
   const dir = mkdtempSync(join(tmpdir(), "capcli-client-smoke-"));
   const deps: Record<string, string> = {};
-  for (const pkg of ["protocol", "client"]) {
+  for (const pkg of ["protocol", "runtime", "client"]) {
     const tgz = tarballs.get(pkg);
     if (tgz !== undefined) deps[`@capcli/${pkg}`] = `file:${tgz}`;
   }
@@ -258,9 +266,6 @@ function checkClientGraph(tarballs: ReadonlyMap<string, string>): void {
     if (existsSync(join(dir, "node_modules", "@dyffr", banned))) fail(`client install graph contains @dyffr/${banned}`);
   }
   if (existsSync(join(dir, "node_modules", "typescript"))) fail("client install graph contains typescript");
-  const bin = join(dir, "node_modules", ".bin", "capcli-remote");
-  if (!existsSync(bin)) fail("installed capcli-remote bin missing");
-  checkRemoteHelp(dir, bin);
   rmSync(dir, { recursive: true, force: true });
 }
 

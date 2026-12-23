@@ -18,8 +18,8 @@
     "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts engine; fi"
   },
   "dependencies": {
-    "@capcli/client": "1.0.0",
-    "@capcli/protocol": "1.0.0"
+    "@capcli/protocol": "1.0.0",
+    "@capcli/runtime": "1.0.0"
   },
   "exports": {
     ".": {

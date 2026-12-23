@@ -25,14 +25,17 @@ const col = (name: string, type: RegistryViewColumn["type"], field_class: Regist
   field_class,
 });
 
-const viewDef = (
-  key_col: string,
-  optional_params: readonly string[],
-  fence_cols: readonly string[],
-  columns: readonly RegistryViewColumn[],
-  params: readonly RegistryViewParam[] = [],
-  root_only = false,
-): RegistryViewEntry => ({ key_col, optional_params, fence_cols, columns, params, ...(root_only ? { root_only: true } : {}) });
+const viewDef = (input: {
+  readonly key_col: string;
+  readonly optional_params: readonly string[];
+  readonly fence_cols: readonly string[];
+  readonly columns: readonly RegistryViewColumn[];
+  readonly params?: readonly RegistryViewParam[] | undefined;
+  readonly root_only?: boolean | undefined;
+}): RegistryViewEntry => {
+  const { key_col, optional_params, fence_cols, columns, params = [], root_only = false } = input;
+  return { key_col, optional_params, fence_cols, columns, params, ...(root_only ? { root_only: true } : {}) };
+};
 
 const param = (name: string, type: RegistryViewParam["type"], optional: boolean): RegistryViewParam => ({ name, type, optional });
 
@@ -48,19 +51,19 @@ const signalCols = (withStatus: boolean): readonly RegistryViewColumn[] => [
 ];
 
 const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> = {
-  subsequences: viewDef(
-    "seq_sig",
-    [],
-    ["seq_sig", "runs"],
-    [col("seq_sig", "string", "key"), col("runs", "int", "semantic"), col("last_ts", "int", "volatile")],
-  ),
-  inbox: viewDef("id", [], ["target", "status"], signalCols(true)),
-  dlq: viewDef("id", [], ["target", "attempts"], signalCols(false)),
-  quarantined: viewDef(
-    "cell_key",
-    [],
-    ["cell_type", "partition_key", "taint"],
-    [
+  subsequences: viewDef({
+    key_col: "seq_sig",
+    optional_params: [],
+    fence_cols: ["seq_sig", "runs"],
+    columns: [col("seq_sig", "string", "key"), col("runs", "int", "semantic"), col("last_ts", "int", "volatile")],
+  }),
+  inbox: viewDef({ key_col: "id", optional_params: [], fence_cols: ["target", "status"], columns: signalCols(true) }),
+  dlq: viewDef({ key_col: "id", optional_params: [], fence_cols: ["target", "attempts"], columns: signalCols(false) }),
+  quarantined: viewDef({
+    key_col: "cell_key",
+    optional_params: [],
+    fence_cols: ["cell_type", "partition_key", "taint"],
+    columns: [
       col("cell_key", "string", "key"),
       col("cell_type", "string", "semantic"),
       col("partition_key", "string", "identity"),
@@ -70,12 +73,12 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("taint", "string", "semantic"),
       col("paused_until", "int", "volatile"),
     ],
-  ),
-  ambiguous: viewDef(
-    "id",
-    [],
-    ["resource_id", "op"],
-    [
+  }),
+  ambiguous: viewDef({
+    key_col: "id",
+    optional_params: [],
+    fence_cols: ["resource_id", "op"],
+    columns: [
       col("id", "string", "key"),
       col("signal_id", "string", "identity"),
       col("resource_id", "string", "semantic"),
@@ -84,12 +87,12 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("attempts", "int", "semantic"),
       col("deliver_at", "int", "volatile"),
     ],
-  ),
-  pending_applies: viewDef(
-    "id",
-    ["status"],
-    ["bundle_sha256", "change_class", "status"],
-    [
+  }),
+  pending_applies: viewDef({
+    key_col: "id",
+    optional_params: ["status"],
+    fence_cols: ["bundle_sha256", "change_class", "status"],
+    columns: [
       col("id", "string", "key"),
       col("root_id", "string", "identity"),
       col("bundle_sha256", "string", "semantic"),
@@ -100,14 +103,14 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("created_at", "int", "volatile"),
       col("status", "string", "semantic"),
     ],
-    [param("status", "string", true)],
-    true,
-  ),
-  cell_state: viewDef(
-    "partition_key",
-    ["partition_key"],
-    ["status", "taint", "json_state"],
-    [
+    params: [param("status", "string", true)],
+    root_only: true,
+  }),
+  cell_state: viewDef({
+    key_col: "partition_key",
+    optional_params: ["partition_key"],
+    fence_cols: ["status", "taint", "json_state"],
+    columns: [
       col("partition_key", "string", "key"),
       col("cell_type", "string", "identity"),
       col("scope_key", "string", "identity"),
@@ -118,13 +121,13 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("json_state", "json", "semantic"),
       col("last_ts", "int", "volatile"),
     ],
-    [param("cell_type", "string", false), param("partition_key", "string", true)],
-  ),
-  turns: viewDef(
-    "turn_id",
-    ["cell_type", "permit_id", "since_ts", "outcome", "session_id"],
-    ["outcome", "error_code"],
-    [
+    params: [param("cell_type", "string", false), param("partition_key", "string", true)],
+  }),
+  turns: viewDef({
+    key_col: "turn_id",
+    optional_params: ["cell_type", "permit_id", "since_ts", "outcome", "session_id"],
+    fence_cols: ["outcome", "error_code"],
+    columns: [
       col("turn_id", "string", "key"),
       col("ingest_ts", "int", "semantic"),
       col("outcome", "string", "semantic"),
@@ -134,14 +137,14 @@ const DEFAULT_VIEW_ENTRIES: Readonly<Record<DefaultViewId, RegistryViewEntry>> =
       col("permit_id", "string", "identity"),
       col("scope_key", "string", "identity"),
     ],
-    [
+    params: [
       param("cell_type", "string", true),
       param("permit_id", "string", true),
       param("since_ts", "int", true),
       param("outcome", "string", true),
       param("session_id", "string", true),
     ],
-  ),
+  }),
 };
 
 export function isDefaultViewIdCore(viewId: string): viewId is DefaultViewId {

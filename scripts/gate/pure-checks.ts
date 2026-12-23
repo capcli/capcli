@@ -163,27 +163,53 @@ function recordSwitchUnion(
   unionSwitches.set(sig, files);
 }
 
+interface PureVisitCtx {
+  readonly sf: ts.SourceFile;
+  readonly relPath: string;
+  readonly state: PureState;
+  readonly issues: GateIssue[];
+  readonly inSrc: boolean;
+  readonly isPureSrc: boolean;
+  readonly isNoStateSrc: boolean;
+}
+
+function checkPureNodeState(ctx: PureVisitCtx, node: ts.Node): void {
+  if (ctx.isPureSrc) checkPureMutation(ctx.sf, ctx.relPath, node, ctx.state.checker, ctx.issues);
+  if (ctx.inSrc) recordBagMutation(node, ctx.relPath, ctx.state);
+  if (!ctx.isNoStateSrc) return;
+  if (ts.isVariableStatement(node) && ts.isSourceFile(node.parent)) checkModuleStateDecl(ctx.sf, ctx.relPath, node, ctx.issues);
+}
+
+function checkPureNodeShape(ctx: PureVisitCtx, node: ts.Node): void {
+  if (!ctx.inSrc) return;
+  if (ts.isSwitchStatement(node)) recordSwitchUnion(node, ctx.relPath, ctx.state.checker, ctx.state.unionSwitches);
+  if (!ts.isIfStatement(node)) return;
+  if (ts.isIfStatement(node.parent) && node.parent.elseStatement === node) return;
+  if (elseIfDepth(node) < 4) return;
+  addNodeIssue(
+    ctx.sf,
+    ctx.relPath,
+    node,
+    "prefer-polymorphism",
+    "4+ branch if/else-if chain; use dispatch map or exhaustive switch",
+    ctx.issues,
+  );
+}
+
+function checkPureNode(ctx: PureVisitCtx, node: ts.Node): void {
+  checkPureNodeState(ctx, node);
+  checkPureNodeShape(ctx, node);
+}
+
 export function checkPureAndPolymorphism(sf: ts.SourceFile, relPath: string, state: PureState, issues: GateIssue[]): void {
   const pkg = resolvePackageContext(state.rootDir, sf.fileName);
   const inSrc = isProductSrc(relPath);
   const isPureSrc = isPureCoreTarget(pkg, relPath);
   const isNoStateSrc = isPureSrc || (inSrc && relPath.endsWith(".wire.ts"));
   if (!isNoStateSrc && !inSrc) return;
+  const ctx: PureVisitCtx = { sf, relPath, state, issues, inSrc, isPureSrc, isNoStateSrc };
   const visit = (node: ts.Node): void => {
-    if (isPureSrc) checkPureMutation(sf, relPath, node, state.checker, issues);
-    if (inSrc) recordBagMutation(node, relPath, state);
-    if (isNoStateSrc) {
-      if (ts.isVariableStatement(node) && ts.isSourceFile(node.parent)) checkModuleStateDecl(sf, relPath, node, issues);
-    }
-    if (inSrc && ts.isSwitchStatement(node)) recordSwitchUnion(node, relPath, state.checker, state.unionSwitches);
-    if (
-      inSrc &&
-      ts.isIfStatement(node) &&
-      !(ts.isIfStatement(node.parent) && node.parent.elseStatement === node) &&
-      elseIfDepth(node) >= 4
-    ) {
-      addNodeIssue(sf, relPath, node, "prefer-polymorphism", "4+ branch if/else-if chain; use dispatch map or exhaustive switch", issues);
-    }
+    checkPureNode(ctx, node);
     ts.forEachChild(node, visit);
   };
   visit(sf);

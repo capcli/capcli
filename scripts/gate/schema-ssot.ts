@@ -6,7 +6,7 @@ interface SourceEntry {
   readonly sf: ts.SourceFile;
 }
 
-export interface SsotDefinitions {
+interface SsotDefinitions {
   readonly codes: Set<string>;
   readonly constants: Set<string>;
 }
@@ -42,17 +42,28 @@ function isExported(node: ts.Node): boolean {
   return ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false);
 }
 
+function collectSsotCodeNode(node: ts.Node, out: SsotDefinitions): void {
+  if (ts.isStringLiteral(node) && CODE_RE.test(node.text)) out.codes.add(node.text);
+  if (ts.isNoSubstitutionTemplateLiteral(node) && CODE_RE.test(node.text)) out.codes.add(node.text);
+  if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && CODE_RE.test(node.name.text)) out.codes.add(node.name.text);
+  if (ts.isEnumMember(node) && ts.isIdentifier(node.name) && CODE_RE.test(node.name.text)) out.codes.add(node.name.text);
+}
+
+function collectSsotConstNode(node: ts.Node, out: SsotDefinitions): void {
+  if (!ts.isVariableStatement(node) || !isExported(node)) return;
+  for (const d of node.declarationList.declarations) {
+    if (ts.isIdentifier(d.name) && CONST_RE.test(d.name.text)) out.constants.add(d.name.text);
+  }
+}
+
+function collectSsotNode(node: ts.Node, out: SsotDefinitions): void {
+  collectSsotCodeNode(node, out);
+  collectSsotConstNode(node, out);
+}
+
 function collectSsotInFile(sf: ts.SourceFile, out: SsotDefinitions): void {
   const visit = (node: ts.Node): void => {
-    if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && CODE_RE.test(node.text)) out.codes.add(node.text);
-    if ((ts.isPropertyAssignment(node) || ts.isEnumMember(node)) && ts.isIdentifier(node.name) && CODE_RE.test(node.name.text)) {
-      out.codes.add(node.name.text);
-    }
-    if (ts.isVariableStatement(node) && isExported(node)) {
-      for (const d of node.declarationList.declarations) {
-        if (ts.isIdentifier(d.name) && CONST_RE.test(d.name.text)) out.constants.add(d.name.text);
-      }
-    }
+    collectSsotNode(node, out);
     ts.forEachChild(node, visit);
   };
   visit(sf);

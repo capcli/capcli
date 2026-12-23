@@ -31,10 +31,39 @@ function resolvesToImport(node: ts.Node, checker: ts.TypeChecker, seen = new Set
 }
 
 const SUFFIX_RE = /(?:Core|Adapter|Surface|Cli|Pure|Value|Impl|Helper|Wrapper|Fn)$/;
+const ALIAS_SUFFIX_CHAIN_RE = /^(?:_CORE|_ADAPTER|_ALIAS|Core|Adapter|Alias|Cli|Pure|Surface|Impl|Helper|Wrapper|Fn)+$/;
+const ALIAS_SUFFIX_STRIP_RE = /(?:_CORE|_ADAPTER|_ALIAS|Core|Adapter|Alias|Cli|Pure|Surface|Impl|Helper|Wrapper|Fn)$/;
+const MAX_CORE_EXPORTS = 36;
+
+interface ExportBinding {
+  readonly name: string;
+  readonly implKey: string;
+  readonly moduleSpec: string | null;
+  readonly sourceName: string;
+  readonly node: ts.Node;
+}
 
 interface ExportStats {
   exports: number;
   passthroughs: number;
+  bindings: ExportBinding[];
+}
+
+function stripAliasSuffixes(name: string): string {
+  let curr = name;
+  for (;;) {
+    const next = curr.replace(ALIAS_SUFFIX_STRIP_RE, "");
+    if (next === curr || next.length === 0) return curr;
+    curr = next;
+  }
+}
+
+function isSuffixAddedAlias(targetName: string, aliasName: string): boolean {
+  return (
+    aliasName.length > targetName.length &&
+    aliasName.startsWith(targetName) &&
+    ALIAS_SUFFIX_CHAIN_RE.test(aliasName.slice(targetName.length))
+  );
 }
 
 function isSuffixLaunder(fromName: string, toName: string): boolean {
@@ -52,7 +81,16 @@ function checkSuffixAliases(
   issues: GateIssue[],
 ): void {
   for (const el of elements) {
-    if (el.propertyName !== undefined && isSuffixLaunder(el.propertyName.text, el.name.text)) {
+    if (el.propertyName !== undefined && !el.isTypeOnly && isSuffixAddedAlias(el.propertyName.text, el.name.text)) {
+      addNodeIssue(
+        sf,
+        relPath,
+        el,
+        "no-duplicate-alias",
+        `duplicate alias '${el.propertyName.text} as ${el.name.text}'; use the canonical name`,
+        issues,
+      );
+    } else if (el.propertyName !== undefined && isSuffixLaunder(el.propertyName.text, el.name.text)) {
       addNodeIssue(
         sf,
         relPath,
@@ -109,15 +147,40 @@ function trampolineCallee(fn: ts.FunctionLikeDeclaration, checker: ts.TypeChecke
   if (raw === undefined) return null;
   const unwrapped = unwrapTrampolineExpr(raw);
   if (!ts.isCallExpression(unwrapped) || !ts.isIdentifier(unwrapped.expression)) return null;
-  if (!resolvesToImport(unwrapped.expression, checker)) return null;
+  void checker;
   return allArgsForwarded(unwrapped.arguments, fn.parameters) ? unwrapped.expression : null;
 }
 
-function checkIndexExport(sf: ts.SourceFile, rootDir: string, relPath: string, stmt: ts.ExportDeclaration, issues: GateIssue[]): void {
+function exportSpecOf(stmt: ts.ExportDeclaration): string | null {
+  return stmt.moduleSpecifier !== undefined && ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : null;
+}
+
+function recordSpecifierBinding(stats: ExportStats, stmt: ts.ExportDeclaration, el: ts.ExportSpecifier, spec: string | null): void {
+  if (stmt.isTypeOnly || el.isTypeOnly) return;
+  const sourceName = (el.propertyName ?? el.name).text;
+  stats.bindings.push({
+    name: el.name.text,
+    implKey: spec === null ? sourceName : `${spec}#${sourceName}`,
+    moduleSpec: spec,
+    sourceName,
+    node: el,
+  });
+}
+
+function checkIndexExport(
+  sf: ts.SourceFile,
+  rootDir: string,
+  relPath: string,
+  stmt: ts.ExportDeclaration,
+  stats: ExportStats,
+  issues: GateIssue[],
+): void {
   if (stmt.exportClause === undefined || !ts.isNamedExports(stmt.exportClause)) {
     addNodeIssue(sf, relPath, stmt, "no-reexport", "wildcard/namespace export forbidden in index.ts", issues);
   } else {
     checkSuffixAliases(sf, relPath, stmt.exportClause.elements, issues);
+    const spec = exportSpecOf(stmt);
+    for (const el of stmt.exportClause.elements) recordSpecifierBinding(stats, stmt, el, spec);
   }
   if (stmt.moduleSpecifier === undefined || !ts.isStringLiteral(stmt.moduleSpecifier)) {
     addNodeIssue(sf, relPath, stmt, "no-reexport", "index.ts exports must specify a module source", issues);
@@ -129,6 +192,32 @@ function checkIndexExport(sf: ts.SourceFile, rootDir: string, relPath: string, s
   if (target === null || classifySrcRole(target) === null) {
     addNodeIssue(sf, relPath, stmt.moduleSpecifier, "no-reexport", `index.ts cannot re-export '${spec}'`, issues);
   }
+}
+
+function checkNonIndexSpecifier(
+  sf: ts.SourceFile,
+  relPath: string,
+  stmt: ts.ExportDeclaration,
+  el: ts.ExportSpecifier,
+  checker: ts.TypeChecker,
+  stats: ExportStats,
+  issues: GateIssue[],
+): void {
+  stats.exports++;
+  if (stmt.moduleSpecifier !== undefined || resolvesToImport(el.propertyName ?? el.name, checker)) stats.passthroughs++;
+  if (stmt.isTypeOnly || el.isTypeOnly) return;
+  const sourceName = (el.propertyName ?? el.name).text;
+  if (el.propertyName !== undefined && sourceName !== el.name.text && !isSuffixAddedAlias(sourceName, el.name.text)) {
+    addNodeIssue(
+      sf,
+      relPath,
+      el,
+      "no-duplicate-alias",
+      `renamed re-export '${sourceName} as ${el.name.text}' outside index barrel creates a duplicate public name`,
+      issues,
+    );
+  }
+  recordSpecifierBinding(stats, stmt, el, exportSpecOf(stmt));
 }
 
 function checkNonIndexExport(
@@ -144,10 +233,7 @@ function checkNonIndexExport(
     return;
   }
   checkSuffixAliases(sf, relPath, stmt.exportClause.elements, issues);
-  for (const el of stmt.exportClause.elements) {
-    stats.exports++;
-    if (stmt.moduleSpecifier !== undefined || resolvesToImport(el.propertyName ?? el.name, checker)) stats.passthroughs++;
-  }
+  for (const el of stmt.exportClause.elements) checkNonIndexSpecifier(sf, relPath, stmt, el, checker, stats, issues);
 }
 
 function isEmptyImportedInterface(stmt: ts.InterfaceDeclaration, checker: ts.TypeChecker): boolean {
@@ -170,32 +256,92 @@ interface DeclCtx {
   issues: GateIssue[];
 }
 
-function checkFunctionLikeTrampoline(ctx: DeclCtx, node: ts.Node, fn: ts.FunctionLikeDeclaration): void {
+function checkFunctionLikeTrampoline(ctx: DeclCtx, node: ts.Node, fn: ts.FunctionLikeDeclaration, wrapperName?: string): void {
   const callee = trampolineCallee(fn, ctx.checker);
   if (callee === null) return;
-  if (ctx.exported) ctx.stats.passthroughs++;
+  const imported = resolvesToImport(callee, ctx.checker);
+  const suffixDuplicate = wrapperName !== undefined && isSuffixAddedAlias(callee.text, wrapperName);
+  if (!imported && !suffixDuplicate) return;
+  if (ctx.exported) {
+    ctx.stats.passthroughs++;
+    if (wrapperName !== undefined)
+      ctx.stats.bindings.push({ name: wrapperName, implKey: callee.text, moduleSpec: null, sourceName: callee.text, node });
+  }
   addNodeIssue(
     ctx.sf,
     ctx.relPath,
     node,
-    "no-trampoline",
-    `zero-logic wrapper around '${callee.text}' forbidden; export directly`,
+    suffixDuplicate && !imported ? "no-duplicate-alias" : "no-trampoline",
+    suffixDuplicate && !imported
+      ? `duplicate alias '${wrapperName}' pass-through to '${callee.text}'; use the canonical name`
+      : `zero-logic wrapper around '${callee.text}' forbidden; export directly`,
     ctx.issues,
   );
 }
 
+function spreadCopyTarget(init: ts.Expression): string | null {
+  if (!ts.isObjectLiteralExpression(init) || init.properties.length !== 1) return null;
+  const only = init.properties[0];
+  return only !== undefined && ts.isSpreadAssignment(only) && ts.isIdentifier(only.expression) ? only.expression.text : null;
+}
+
+function recordDeclBinding(ctx: DeclCtx, declName: string | undefined, implKey: string, node: ts.Node): void {
+  if (!ctx.exported || declName === undefined) return;
+  ctx.stats.bindings.push({ name: declName, implKey, moduleSpec: null, sourceName: implKey, node });
+}
+
+function checkVarAlias(ctx: DeclCtx, decl: ts.VariableDeclaration, declName: string | undefined, init: ts.Identifier): void {
+  const imported = resolvesToImport(init, ctx.checker);
+  if (ctx.exported && imported) ctx.stats.passthroughs++;
+  recordDeclBinding(ctx, declName, init.text, decl);
+  if (declName === undefined) return;
+  if (ctx.exported && isSuffixAddedAlias(init.text, declName)) {
+    addNodeIssue(
+      ctx.sf,
+      ctx.relPath,
+      decl,
+      "no-duplicate-alias",
+      `duplicate alias '${declName}' for '${init.text}'; use the canonical name`,
+      ctx.issues,
+    );
+  } else if (imported && isSuffixLaunder(init.text, declName)) {
+    addNodeIssue(ctx.sf, ctx.relPath, decl, "no-suffix-launder", `suffix laundering '${init.text}' -> '${declName}'`, ctx.issues);
+  }
+}
+
+function checkVarFunction(
+  ctx: DeclCtx,
+  decl: ts.VariableDeclaration,
+  declName: string | undefined,
+  init: ts.ArrowFunction | ts.FunctionExpression,
+): void {
+  const before = ctx.stats.bindings.length;
+  checkFunctionLikeTrampoline(ctx, decl, init, declName);
+  if (ctx.stats.bindings.length === before && declName !== undefined) recordDeclBinding(ctx, declName, declName, decl);
+}
+
 function checkVarDecl(ctx: DeclCtx, decl: ts.VariableDeclaration): void {
   if (ctx.exported) ctx.stats.exports++;
+  const declName = ts.isIdentifier(decl.name) ? decl.name.text : undefined;
   const init = decl.initializer;
-  if (init === undefined) return;
-  if (ts.isIdentifier(init) && resolvesToImport(init, ctx.checker)) {
-    if (ctx.exported) ctx.stats.passthroughs++;
-    if (ts.isIdentifier(decl.name) && isSuffixLaunder(init.text, decl.name.text)) {
-      addNodeIssue(ctx.sf, ctx.relPath, decl, "no-suffix-launder", `suffix laundering '${init.text}' -> '${decl.name.text}'`, ctx.issues);
-    }
+  if (init === undefined) {
+    if (declName !== undefined) recordDeclBinding(ctx, declName, declName, decl);
     return;
   }
-  if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) checkFunctionLikeTrampoline(ctx, decl, init);
+  if (ts.isIdentifier(init)) {
+    checkVarAlias(ctx, decl, declName, init);
+    return;
+  }
+  const copyTarget = spreadCopyTarget(init);
+  if (copyTarget !== null) {
+    recordDeclBinding(ctx, declName, copyTarget, decl);
+    return;
+  }
+  if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+    checkVarFunction(ctx, decl, declName, init);
+    return;
+  }
+  if (declName !== undefined) recordDeclBinding(ctx, declName, declName, decl);
 }
 
 function checkTypeAliasDecl(ctx: DeclCtx, stmt: ts.TypeAliasDeclaration): void {
@@ -215,9 +361,19 @@ function checkClassOrInterfaceDecl(ctx: DeclCtx, stmt: ts.ClassDeclaration | ts.
     if (ctx.exported && isEmptyImportedInterface(stmt, ctx.checker)) ctx.stats.passthroughs++;
     return;
   }
+  if (ctx.exported && stmt.name !== undefined)
+    ctx.stats.bindings.push({ name: stmt.name.text, implKey: stmt.name.text, moduleSpec: null, sourceName: stmt.name.text, node: stmt });
   for (const member of stmt.members) {
-    if (ts.isMethodDeclaration(member)) checkFunctionLikeTrampoline({ ...ctx, exported: false }, member, member);
+    if (ts.isMethodDeclaration(member))
+      checkFunctionLikeTrampoline({ ...ctx, exported: false }, member, member, ts.isIdentifier(member.name) ? member.name.text : undefined);
   }
+}
+
+function checkFunctionDecl(ctx: DeclCtx, stmt: ts.FunctionDeclaration): void {
+  if (ctx.exported) ctx.stats.exports++;
+  const before = ctx.stats.bindings.length;
+  checkFunctionLikeTrampoline(ctx, stmt, stmt, stmt.name?.text);
+  if (ctx.stats.bindings.length === before && stmt.name !== undefined) recordDeclBinding(ctx, stmt.name.text, stmt.name.text, stmt);
 }
 
 function checkDeclAndTrampoline(
@@ -229,21 +385,86 @@ function checkDeclAndTrampoline(
   issues: GateIssue[],
 ): void {
   const ctx: DeclCtx = { sf, relPath, checker, stats, exported: hasExportModifier(stmt), issues };
-  if (ts.isFunctionDeclaration(stmt)) {
-    if (ctx.exported) stats.exports++;
-    checkFunctionLikeTrampoline(ctx, stmt, stmt);
-  } else if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) checkVarDecl(ctx, d);
+  if (ts.isFunctionDeclaration(stmt)) checkFunctionDecl(ctx, stmt);
+  else if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) checkVarDecl(ctx, d);
   else if (ts.isTypeAliasDeclaration(stmt)) checkTypeAliasDecl(ctx, stmt);
   else if (ts.isClassDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)) checkClassOrInterfaceDecl(ctx, stmt);
   else if (ts.isEnumDeclaration(stmt) && ctx.exported) stats.exports++;
 }
 
-function checkIndexStatement(sf: ts.SourceFile, rootDir: string, relPath: string, stmt: ts.Statement, issues: GateIssue[]): void {
+function checkIndexStatement(
+  sf: ts.SourceFile,
+  rootDir: string,
+  relPath: string,
+  stmt: ts.Statement,
+  stats: ExportStats,
+  issues: GateIssue[],
+): void {
   if (ts.isExportDeclaration(stmt)) {
-    checkIndexExport(sf, rootDir, relPath, stmt, issues);
+    checkIndexExport(sf, rootDir, relPath, stmt, stats, issues);
     return;
   }
   addNodeIssue(sf, relPath, stmt, "layer-barrel", "packages/*/src/index.ts must be pure export barrel", issues);
+}
+
+function isDuplicateBindingPair(a: ExportBinding, b: ExportBinding, isIndex: boolean): boolean {
+  if (a.name === b.name) return false;
+  const suffixRelated = stripAliasSuffixes(a.name) === stripAliasSuffixes(b.name);
+  if (isIndex && a.moduleSpec !== null && a.moduleSpec === b.moduleSpec && suffixRelated) return true;
+  if (a.implKey !== b.implKey) return false;
+  return suffixRelated || isSuffixAddedAlias(a.sourceName, a.name) || isSuffixAddedAlias(b.sourceName, b.name);
+}
+
+function checkBindingAgainstLater(
+  sf: ts.SourceFile,
+  relPath: string,
+  isIndex: boolean,
+  stats: ExportStats,
+  a: ExportBinding,
+  start: number,
+  issues: GateIssue[],
+): void {
+  for (let j = start; j < stats.bindings.length; j++) {
+    const b = stats.bindings[j];
+    if (b === undefined || !isDuplicateBindingPair(a, b, isIndex)) continue;
+    addNodeIssue(
+      sf,
+      relPath,
+      b.node,
+      "no-duplicate-alias",
+      `duplicate public names '${a.name}' and '${b.name}' for one implementation; keep the canonical name only`,
+      issues,
+    );
+  }
+}
+
+function checkDuplicateBindings(sf: ts.SourceFile, relPath: string, isIndex: boolean, stats: ExportStats, issues: GateIssue[]): void {
+  for (let i = 0; i < stats.bindings.length; i++) {
+    const a = stats.bindings[i];
+    if (a !== undefined) checkBindingAgainstLater(sf, relPath, isIndex, stats, a, i + 1, issues);
+  }
+}
+
+function checkExportShape(relPath: string, isIndex: boolean, stats: ExportStats, issues: GateIssue[]): void {
+  if (isIndex) return;
+  if (relPath.endsWith(".core.ts") && stats.exports > MAX_CORE_EXPORTS) {
+    issues.push({
+      file: relPath,
+      line: 1,
+      col: 1,
+      rule: "srp-cohesion",
+      message: `core file exports ${stats.exports} names (max ${MAX_CORE_EXPORTS}); split cohesive domains`,
+    });
+  }
+  if (stats.exports >= 1 && stats.passthroughs / stats.exports >= 0.8) {
+    issues.push({
+      file: relPath,
+      line: 1,
+      col: 1,
+      rule: "no-hollow-file",
+      message: `${stats.passthroughs}/${stats.exports} exports are pass-throughs; delete shell and export from owner`,
+    });
+  }
 }
 
 export function checkLayerContracts(
@@ -255,25 +476,15 @@ export function checkLayerContracts(
 ): void {
   if (!isProductSrc(relPath)) return;
   const isIndex = classifySrcRole(relPath) === "index";
-  const stats: ExportStats = { exports: 0, passthroughs: 0 };
+  const stats: ExportStats = { exports: 0, passthroughs: 0, bindings: [] };
   for (const stmt of sf.statements) {
-    if (isIndex) {
-      checkIndexStatement(sf, rootDir, relPath, stmt, issues);
-      continue;
-    }
-    if (ts.isImportDeclaration(stmt)) checkImportAliases(sf, relPath, stmt, issues);
+    if (isIndex) checkIndexStatement(sf, rootDir, relPath, stmt, stats, issues);
+    else if (ts.isImportDeclaration(stmt)) checkImportAliases(sf, relPath, stmt, issues);
     else if (ts.isImportEqualsDeclaration(stmt)) addNodeIssue(sf, relPath, stmt, "no-import-alias", "import-equals forbidden", issues);
     else if (ts.isExportAssignment(stmt)) addNodeIssue(sf, relPath, stmt, "no-reexport", "export assignment forbidden", issues);
     else if (ts.isExportDeclaration(stmt)) checkNonIndexExport(sf, relPath, stmt, checker, stats, issues);
     else checkDeclAndTrampoline(sf, relPath, stmt, checker, stats, issues);
   }
-  if (!isIndex && stats.exports >= 1 && stats.passthroughs / stats.exports >= 0.8) {
-    issues.push({
-      file: relPath,
-      line: 1,
-      col: 1,
-      rule: "no-hollow-file",
-      message: `${stats.passthroughs}/${stats.exports} exports are pass-throughs; delete shell and export from owner`,
-    });
-  }
+  checkDuplicateBindings(sf, relPath, isIndex, stats, issues);
+  checkExportShape(relPath, isIndex, stats, issues);
 }

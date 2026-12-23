@@ -1,11 +1,11 @@
-import { CapcliDomainError, createCapcliError, isJcsObject, parseJcs, parseRootConfigCore } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, createCapcliError, isJcsObject, parseJcs, parseRootConfig } from "@capcli/protocol";
+import { readOptionalTextFile } from "@capcli/runtime";
+import { readEnvVar } from "@capcli/runtime";
 import { normalizeRpcAddr } from "./addr.core.js";
-import { readOptionalTextFileValue } from "./fs.adapter.js";
-import { readEnvValue } from "./runtime.adapter.js";
 
 function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {
   if (workspaceDir === undefined) return undefined;
-  const cfg = parseRootConfigCore(readOptionalTextFileValue(`${workspaceDir}/.capcli-root`));
+  const cfg = parseRootConfig(readOptionalTextFile(`${workspaceDir}/.capcli-root`));
   if (cfg === null) return undefined;
   if (envName !== undefined && cfg.profiles?.[envName] !== undefined) return cfg.profiles[envName];
   return cfg.endpoint;
@@ -17,7 +17,7 @@ const validatedEndpoint = (raw: string, source: string): string => {
   } catch (err) {
     if (raw.startsWith("ssh://")) throw err;
     const detail = err instanceof CapcliDomainError ? err.diagnostic.remedy : String(err);
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid ${source}: ${detail}`, "caller");
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid ${source}: ${detail}`, culprit: "caller" });
   }
 };
 
@@ -28,10 +28,14 @@ export function resolveRemoteEndpoint(
   env?: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
   if (explicitEndpoint !== undefined && explicitEndpoint.length > 0) return validatedEndpoint(explicitEndpoint, "--rpc-addr");
-  const fromEnv = env !== undefined ? env["CAPCLI_ENDPOINT"] : readEnvValue("CAPCLI_ENDPOINT");
+  const fromEnv = env !== undefined ? env["CAPCLI_ENDPOINT"] : readEnvVar("CAPCLI_ENDPOINT");
   if (fromEnv !== undefined) {
     if (fromEnv.length === 0)
-      throw createCapcliError("E_CONTRACT_VIOLATION", "CAPCLI_ENDPOINT is empty; set a valid endpoint or unset it", "caller");
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: "CAPCLI_ENDPOINT is empty; set a valid endpoint or unset it",
+        culprit: "caller",
+      });
     return validatedEndpoint(fromEnv, "CAPCLI_ENDPOINT");
   }
   const fromRoot = readWorkspaceEndpoint(workspaceDir, envName);
@@ -41,7 +45,7 @@ export function resolveRemoteEndpoint(
 export function resolveRpcEndpoint(stateDir: string, explicitEndpoint?: string, workspaceDir?: string, envName?: string): string {
   const remote = resolveRemoteEndpoint(explicitEndpoint, workspaceDir, envName);
   if (remote !== undefined) return remote;
-  const discovery = readOptionalTextFileValue(`${stateDir}/public/daemon.json`);
+  const discovery = readOptionalTextFile(`${stateDir}/public/daemon.json`);
   if (discovery !== null) {
     try {
       const parsed = parseJcs(discovery);

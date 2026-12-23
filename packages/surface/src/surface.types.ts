@@ -1,9 +1,7 @@
+import type { VerbResult } from "@capcli/client";
 import type {
   AuthenticatedPermit,
   CapcliVerb,
-  Diagnostic,
-  DiagnosticCode,
-  ExitCode,
   JcsObject,
   JournalOutcome,
   Principal,
@@ -11,53 +9,9 @@ import type {
   RuntimeEnv,
   ScaffoldTargetKind,
   SchemaNode,
-  SimulateTurnResult,
   Taint,
   ViewFenceSpec,
 } from "@capcli/protocol";
-import type { DyffrErrorDetails, FramePayload } from "@dyffr/contracts";
-import type {
-  CapsResult,
-  DriftEntry,
-  FixtureDryRunResult,
-  InspectCellResult,
-  InspectCorrResult,
-  InspectResourceResult,
-  InspectSessionResult,
-  InspectTurnResult,
-  VerifyPresentation,
-} from "./projection.types.js";
-
-export type SurfacePresentation =
-  | { readonly kind: "caps"; readonly value: CapsResult }
-  | { readonly kind: "drift"; readonly value: readonly DriftEntry[] }
-  | { readonly kind: "inspect_cell"; readonly value: InspectCellResult }
-  | { readonly kind: "inspect_turn"; readonly value: InspectTurnResult }
-  | { readonly kind: "inspect_session"; readonly value: InspectSessionResult }
-  | { readonly kind: "inspect_corr"; readonly value: InspectCorrResult }
-  | { readonly kind: "inspect_resource"; readonly value: InspectResourceResult }
-  | { readonly kind: "dry_run"; readonly value: SimulateTurnResult | FixtureDryRunResult }
-  | { readonly kind: "verify"; readonly value: VerifyPresentation };
-
-export interface VerbResult {
-  readonly verb: CapcliVerb;
-  readonly stateModified: boolean;
-  readonly data: JcsObject;
-  readonly presentation?: SurfacePresentation | undefined;
-  readonly entities?: readonly JcsObject[] | undefined;
-  readonly syncFrame?: FramePayload | undefined;
-  readonly clientFiles?: Readonly<Record<string, string>> | undefined;
-  readonly failure?:
-    | {
-        readonly code: DiagnosticCode;
-        readonly exitCode: ExitCode;
-        readonly remedy: string;
-        readonly nextCommand?: string | undefined;
-        readonly retryable?: boolean | undefined;
-      }
-    | undefined;
-  readonly nextCommand: string;
-}
 
 export type SurfaceTextRenderer = (result: VerbResult, isTty: boolean) => string;
 
@@ -161,18 +115,6 @@ export interface SurfaceContext {
   readonly viewFence?: ViewFenceSpec | undefined;
   readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
 }
-
-export type CaughtFailure =
-  | { readonly kind: "capcli"; readonly diagnostic: Diagnostic; readonly exitCode: ExitCode }
-  | {
-      readonly kind: "dyffr";
-      readonly mappedCode: DiagnosticCode | null;
-      readonly code: string;
-      readonly retryable: boolean;
-      readonly message: string;
-      readonly details: DyffrErrorDetails;
-    }
-  | { readonly kind: "other"; readonly message: string };
 
 export interface DaemonTlsOptions {
   readonly cert: string;

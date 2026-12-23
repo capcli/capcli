@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BUNDLE_FILE_RE, isLoopbackHost, parseBindAddrCore, parseSignalTarget, validateSchemaNode } from "../src/index.js";
+import { BUNDLE_FILE_RE, isLoopbackHost, parseBindAddr, parseSignalTarget, validateSchemaNode } from "../src/index.js";
 import type { SchemaNode } from "../src/index.js";
 
 describe("partition key grammar", () => {
@@ -55,9 +55,9 @@ describe("bind address and loopback", () => {
       expect(isLoopbackHost(host), host).toBe(false);
   });
   test("parseBindAddrCore reports protocol and gates https on allowHttps", () => {
-    expect(parseBindAddrCore("127.0.0.1:8080")).toEqual({ hostname: "127.0.0.1", port: 8080, path: "/", protocol: "http" });
-    expect(parseBindAddrCore("https://example.com:8443/hooks", { allowHttps: true }).protocol).toBe("https");
-    expect(() => parseBindAddrCore("https://example.com:8443")).toThrow("unsupported rpc protocol");
+    expect(parseBindAddr("127.0.0.1:8080")).toEqual({ hostname: "127.0.0.1", port: 8080, path: "/", protocol: "http" });
+    expect(parseBindAddr("https://example.com:8443/hooks", { allowHttps: true }).protocol).toBe("https");
+    expect(() => parseBindAddr("https://example.com:8443")).toThrow("unsupported rpc protocol");
   });
   test("BUNDLE_FILE_RE allows signature and vault refs, rejects other files", () => {
     for (const name of ["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json", "cells/order.js", "views/v1.sql"])

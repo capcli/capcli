@@ -1,19 +1,21 @@
 import {
   type AdmissionEmitResult,
+  DiagCode,
   type EngineStoreHandle,
   type IoReply,
   canonicalizeJcs,
   createCapcliError,
-  extractPartitionKeyFromPayload,
-  isJcsObject,
   parseJcs,
   parseSignalTarget,
+  resolveTargetPartition,
 } from "@capcli/protocol";
+import type { DbSession } from "./driver.types.js";
+import { redactVaultLiteralsCore } from "./privacy-leak.core.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
+import { revokePermitRowInTxn } from "./sqlite-permits.wire.js";
 import { bumpWriteSeq, inImmediateTxn } from "./sqlite-pool.adapter.js";
 import { cachedEngineRegistryAdapter } from "./sqlite-pool.adapter.js";
 import { reqSignalPriority } from "./sqlite-row.core.js";
-import type { DbSession } from "./sqlite-row.types.js";
 import type { JournalInsert, SignalInsert } from "./store.types.js";
 
 const BLOB_REF_RE = /"blob:\/\/([0-9a-f]{64})"/g;
@@ -38,17 +40,6 @@ const registryConcurrency = (db: DbSession, cellId: string) => {
       : cachedEngineRegistryAdapter(row.active_bundle_sha, () => parseEngineRegistryCore(row.registry_json ?? ""));
   return registry.cells[cellId]?.concurrency;
 };
-const registryPartitionKey = (db: DbSession, targetCell: string, payloadRef: string): string | null => {
-  try {
-    const conc = registryConcurrency(db, targetCell);
-    if (conc === undefined) return null;
-    if (conc.mode === "singleton" || conc.mode === "stateless") return `_${conc.mode}`;
-    const payload = parseJcs(payloadRef);
-    return isJcsObject(payload) ? (extractPartitionKeyFromPayload(conc, payload) ?? null) : null;
-  } catch {
-    return null;
-  }
-};
 const deriveInsertPartition = (
   db: DbSession,
   s: SignalInsert,
@@ -60,9 +51,19 @@ const deriveInsertPartition = (
     parsed = null;
   }
   const targetCell = s.target_cell ?? (parsed?.kind === "cell" ? parsed.cellId : null);
-  if (s.partition_key !== undefined && s.partition_key !== null) return { targetCell, partitionKey: s.partition_key };
-  if (parsed?.kind === "cell" && parsed.partitionKey !== undefined) return { targetCell, partitionKey: parsed.partitionKey };
-  return { targetCell, partitionKey: targetCell === null ? null : registryPartitionKey(db, targetCell, s.payload_ref) };
+  try {
+    const resolved = resolveTargetPartition({
+      policy: "insert",
+      parsed: parsed ?? undefined,
+      targetCell: s.target_cell,
+      stored: s.partition_key,
+      concurrency: () => (targetCell === null ? undefined : registryConcurrency(db, targetCell)),
+      payload: () => parseJcs(s.payload_ref),
+    });
+    return { targetCell: resolved.cellId, partitionKey: resolved.partitionKey };
+  } catch {
+    return { targetCell, partitionKey: null };
+  }
 };
 
 export function insertSignalInTxn(db: DbSession, s: SignalInsert): void {
@@ -95,47 +96,52 @@ export function insertSignalInTxn(db: DbSession, s: SignalInsert): void {
   );
 }
 
-export function insertJournalInTxn(db: DbSession, row: JournalInsert): void {
+export function insertJournalInTxn(db: DbSession, row: JournalInsert, vaultLiterals: readonly string[] = []): void {
+  const redact = (text: string | null): string | null =>
+    text === null || vaultLiterals.length === 0 ? text : redactVaultLiteralsCore(text, vaultLiterals).text;
   db.run(
     "INSERT OR IGNORE INTO journal (turn_id, signal_id, corr_id, target, cell_type, partition_key, scope_key, permit_id, audit_meta_json, input_json, pre_state_json, prefetched_json, ctx_ts, outcome, duration_ms, attempts, budget_spent, error_code, state_diff_json, effects_json, logs_json, ingest_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
-      row.turn_id,
-      row.signal_id,
-      row.corr_id,
-      row.target,
-      row.cell_type,
-      row.partition_key,
-      row.scope_key,
+      redact(row.turn_id),
+      redact(row.signal_id),
+      redact(row.corr_id),
+      redact(row.target),
+      redact(row.cell_type),
+      redact(row.partition_key),
+      redact(row.scope_key),
       row.permit_id,
-      row.audit_meta_json,
-      row.input_json,
-      row.pre_state_json,
-      row.prefetched_json,
+      redact(row.audit_meta_json),
+      redact(row.input_json),
+      redact(row.pre_state_json),
+      redact(row.prefetched_json),
       row.ctx_ts,
       row.outcome,
       row.duration_ms,
       row.attempts,
       row.budget_spent,
       row.error_code,
-      row.state_diff_json,
-      row.effects_json,
-      row.logs_json,
+      redact(row.state_diff_json),
+      redact(row.effects_json),
+      redact(row.logs_json),
       row.ingest_ts,
     ],
   );
 }
 
-export function enqueueReplyInTxn(
-  db: DbSession,
-  outboxId: string,
-  scopeKey: string,
-  replyTo: string,
-  signalId: string,
-  reply: IoReply,
-  dedupPrefix: string,
-  nowMs: number,
-  priorityOverride?: SignalInsert["priority"],
-): void {
+interface EnqueueReplyInput {
+  readonly db: DbSession;
+  readonly outboxId: string;
+  readonly scopeKey: string;
+  readonly replyTo: string;
+  readonly signalId: string;
+  readonly reply: IoReply;
+  readonly dedupPrefix: string;
+  readonly nowMs: number;
+  readonly priorityOverride?: SignalInsert["priority"] | undefined;
+}
+
+export function enqueueReplyInTxn(input: EnqueueReplyInput): void {
+  const { db, outboxId, scopeKey, replyTo, signalId, reply, dedupPrefix, nowMs, priorityOverride } = input;
   const src = db.get<{ permit_id: string; root_id: string; corr_id: string; priority: string; schema_ver: number; taint: string }>(
     "SELECT permit_id, root_id, corr_id, priority, schema_ver, taint FROM signals WHERE id = ? LIMIT 1",
     [signalId],
@@ -173,6 +179,7 @@ export function insertAdmittedSignalInTxn(
     readonly resolvedTarget: string;
     readonly auditPayloadJson: string;
     readonly idempotencyKey: string;
+    readonly dedupGlobal?: boolean | undefined;
     readonly priority: SignalInsert["priority"];
     readonly schemaVer: number;
     readonly preconditionJson: string | null;
@@ -181,17 +188,23 @@ export function insertAdmittedSignalInTxn(
   },
   nowMs: number,
 ): AdmissionEmitResult {
-  const dup = db.get<{ id: string; corr_id: string; payload_ref: string }>(
-    "SELECT id, corr_id, payload_ref FROM signals WHERE scope_key = ? AND target = ? AND idempotency_key = ? LIMIT 1",
-    [input.scopeKey, input.resolvedTarget, input.idempotencyKey],
-  );
+  const dup =
+    input.dedupGlobal === true
+      ? db.get<{ id: string; corr_id: string; payload_ref: string }>(
+          "SELECT id, corr_id, payload_ref FROM signals WHERE idempotency_key = ? LIMIT 1",
+          [input.idempotencyKey],
+        )
+      : db.get<{ id: string; corr_id: string; payload_ref: string }>(
+          "SELECT id, corr_id, payload_ref FROM signals WHERE scope_key = ? AND target = ? AND idempotency_key = ? LIMIT 1",
+          [input.scopeKey, input.resolvedTarget, input.idempotencyKey],
+        );
   if (dup !== null) {
-    if (canonicalizeJcs(parseJcs(dup.payload_ref)) !== canonicalizeJcs(parseJcs(input.auditPayloadJson)))
-      throw createCapcliError(
-        "E_CAS_DRIFT",
-        `dedup key reused with a different payload for ${input.resolvedTarget}; original signal ${dup.id} stands, use a new --dedup-key for changed terms`,
-        "caller",
-      );
+    if (input.dedupGlobal !== true && canonicalizeJcs(parseJcs(dup.payload_ref)) !== canonicalizeJcs(parseJcs(input.auditPayloadJson)))
+      throw createCapcliError({
+        code: DiagCode.E_CAS_DRIFT,
+        remedy: `dedup key reused with a different payload for ${input.resolvedTarget}; original signal ${dup.id} stands, use a new --dedup-key for changed terms`,
+        culprit: "caller",
+      });
     return { signal_id: dup.id, corr_id: dup.corr_id, state_modified: false, deduplicated: true };
   }
   insertSignalInTxn(db, {
@@ -225,9 +238,10 @@ export function insertAdmittedSignalInTxn(
   return { signal_id: input.signalId, corr_id: input.corrId, state_modified: true, deduplicated: false };
 }
 
-export function insertDeniedJournal(store: EngineStoreHandle, row: JournalInsert): void {
+export function insertDeniedJournal(store: EngineStoreHandle, row: JournalInsert, revokePermitId: string | null = null, nowMs = 0): void {
   inImmediateTxn(store, (db) => {
     insertJournalInTxn(db, row);
+    if (revokePermitId !== null) revokePermitRowInTxn(db, revokePermitId, nowMs);
     bumpWriteSeq(db);
   });
 }

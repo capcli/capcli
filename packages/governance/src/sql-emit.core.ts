@@ -1,4 +1,4 @@
-import { createCapcliError } from "@capcli/protocol";
+import { DiagCode, createCapcliError } from "@capcli/protocol";
 import type { ColType, Expr, ProvenSelect, SelectAst, TableSrc } from "./sql-ast.types.js";
 
 const CAST_SQL: Readonly<Record<ColType, string>> = {
@@ -19,7 +19,12 @@ const BIN_SQL: Readonly<Record<string, string>> = {
 const quoteStr = (val: string): string => `'${val.replaceAll("'", "''")}'`;
 
 const emitNum = (val: number): string => {
-  if (!Number.isFinite(val)) throw createCapcliError("E_VERIFY_VIEW", `non-finite numeric literal in proven view SQL: ${val}`, "cell");
+  if (!Number.isFinite(val))
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_VIEW,
+      remedy: `non-finite numeric literal in proven view SQL: ${val}`,
+      culprit: "cell",
+    });
   return String(val);
 };
 
@@ -63,7 +68,7 @@ const emitUnaryBinaryExpr = (expr: Expr): string | null => {
   }
 };
 
-export function emitExprCore(expr: Expr): string {
+function emitExprCore(expr: Expr): string {
   const leaf = emitLeafExpr(expr) ?? emitUnaryBinaryExpr(expr);
   if (leaf !== null) return leaf;
   switch (expr.k) {
@@ -78,7 +83,11 @@ export function emitExprCore(expr: Expr): string {
     case "case":
       return emitCaseExpr(expr);
     default:
-      throw createCapcliError("E_VERIFY_VIEW", `unsupported expression in proven view SQL: ${expr.k}`, "cell");
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `unsupported expression in proven view SQL: ${expr.k}`,
+        culprit: "cell",
+      });
   }
 }
 
@@ -90,7 +99,8 @@ const emitSource = (src: TableSrc): string => {
 
 const emitFrom = (ast: SelectAst): string => {
   const first = ast.sources[0];
-  if (first === undefined) throw createCapcliError("E_VERIFY_VIEW", "proven view SQL has no source", "cell");
+  if (first === undefined)
+    throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: "proven view SQL has no source", culprit: "cell" });
   const joins = ast.sources.slice(1).map((src, i) => {
     const on = ast.onExprs[i];
     return ` JOIN ${emitSource(src)}${on !== undefined ? ` ON ${emitExprCore(on)}` : ""}`;

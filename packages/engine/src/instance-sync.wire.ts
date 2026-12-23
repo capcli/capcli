@@ -1,17 +1,17 @@
 import type { EngineStoreHandle, InstanceConfig, RuntimeEnv } from "@capcli/protocol";
-import { canonicalizeJcs, createCapcliError, parseSystemManifestCore } from "@capcli/protocol";
-import { readOptionalFileTextAdapter } from "./fs-safe.adapter.js";
+import { DiagCode, canonicalizeJcs, createCapcliError, parseSystemManifest } from "@capcli/protocol";
+import { readOptionalTextFile } from "@capcli/runtime";
+import { stderrLog } from "@capcli/runtime";
 import { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
-import { stderrLogAdapter } from "./runtime.adapter.js";
-import { readRuntimeMeta } from "./sqlite-meta.wire.js";
-import { withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { withEngineDb } from "./sqlite-pool.adapter.js";
+import { readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
 import { assertEnvMatchCore, deriveStateDirFromDbPathCore } from "./store.core.js";
 
 export const readInstanceConfig = (store: EngineStoreHandle): InstanceConfig =>
   parseRuntimeInstanceConfigCore(readRuntimeMeta(store).instance_config_json);
 
 export function readInstanceFileConfig(stateDir: string): InstanceConfig | null {
-  const text = readOptionalFileTextAdapter(`${stateDir}/private/instance.json`);
+  const text = readOptionalTextFile(`${stateDir}/private/instance.json`);
   return text === null ? null : parseRuntimeInstanceConfigCore(text, "instance.json");
 }
 
@@ -20,20 +20,20 @@ export function syncInstanceConfigFromFile(store: EngineStoreHandle, stateDir: s
   const fileConfig = readInstanceFileConfig(stateDir);
   if (fileConfig === null) return stored;
   if (fileConfig.env !== stored.env) {
-    throw createCapcliError(
-      "E_ENV_MISMATCH",
-      `instance.json env ${fileConfig.env} does not match pinned instance env ${stored.env}; env is pinned at init`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_ENV_MISMATCH,
+      remedy: `instance.json env ${fileConfig.env} does not match pinned instance env ${stored.env}; env is pinned at init`,
+      culprit: "caller",
+    });
   }
   const updated = canonicalizeJcs(fileConfig);
   if (updated === canonicalizeJcs(stored)) return stored;
-  withEngineDbAdapter(store, "immediate", (db) => {
+  withEngineDb(store, "immediate", (db) => {
     db.run("UPDATE runtime_meta SET instance_config_json = ? WHERE id = 1", [updated]);
   });
-  stderrLogAdapter("instance_config_synced_from_file", { env: fileConfig.env, sim_mode: fileConfig.sim.mode });
+  stderrLog("instance_config_synced_from_file", { env: fileConfig.env, sim_mode: fileConfig.sim.mode });
   if (fileConfig.vault.backend !== stored.vault.backend)
-    stderrLogAdapter("vault_backend_synced_from_instance_file", { backend: fileConfig.vault.backend });
+    stderrLog("vault_backend_synced_from_instance_file", { backend: fileConfig.vault.backend });
   return readInstanceConfig(store);
 }
 
@@ -45,8 +45,8 @@ export const syncInstanceConfigForStore = (store: EngineStoreHandle): InstanceCo
   syncInstanceConfigFromFile(store, deriveStateDirFromDbPathCore(store.dbPath));
 
 export function assertWorkspaceSystemManifest(workspaceDir: string): void {
-  const text = readOptionalFileTextAdapter(`${workspaceDir}/system.manifest`);
-  if (text !== null) parseSystemManifestCore(text);
+  const text = readOptionalTextFile(`${workspaceDir}/system.manifest`);
+  if (text !== null) parseSystemManifest(text);
 }
 
 export const assertEnvMatch = (store: EngineStoreHandle, requestedEnv?: RuntimeEnv): RuntimeEnv =>

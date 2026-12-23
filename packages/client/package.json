@@ -14,17 +14,13 @@
     "access": "public"
   },
   "files": ["dist", "src"],
-  "bin": {
-    "capcli-remote": "./dist/bin.wire.js"
-  },
   "scripts": {
     "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts client; fi"
   },
   "dependencies": {
     "@capcli/protocol": "1.0.0",
-    "@dyffr/cli": "1.0.0",
-    "@dyffr/contracts": "1.0.0",
-    "@dyffr/mcp": "1.0.0"
+    "@capcli/runtime": "1.0.0",
+    "@dyffr/contracts": "1.0.0"
   },
   "exports": {
     ".": {

@@ -1,23 +1,17 @@
+import { createCapcliError } from "./diagnostics.types.js";
 import { AUTH_TYPES, HTTP_METHODS, WEBHOOK_SCHEMES } from "./enums.types.js";
-import { createCapcliErrorCore } from "./errors.core.js";
-import { parseSignalTargetCore } from "./grammar.core.js";
+import { parseSignalTarget } from "./grammar.core.js";
 import { isValidJcsValueCore } from "./jcs.core.js";
 import { FROZEN_LIMITS } from "./limits.types.js";
 import { CRLF_RE } from "./patterns.types.js";
-import {
-  assertEntityIdCore,
-  assertSha256HexCore,
-  hasCtrlCharCore,
-  hasOwnCore,
-  isEndpointRefCore,
-  isVaultRefCore,
-} from "./primitives.core.js";
+import { assertEntityId, assertSha256Hex, hasOwn, isArrayOf, isEndpointRef, isVaultRef, objectEntries } from "./primitives.core.js";
+import { hasCtrlChar } from "./primitives.core.js";
 import type { ResourceOpSpec, ResourceSpec, VaultRef, WebhookSpec } from "./resource.types.js";
 import type { JcsObject } from "./wire.types.js";
 
-export function stripUndefinedCore<T extends object>(obj: T): JcsObject {
+export function stripUndefined<T extends object>(obj: T): JcsObject {
   const out: Record<string, JcsObject[string]> = {};
-  for (const entry of Object.entries(obj)) {
+  for (const entry of objectEntries(obj)) {
     const key = entry[0];
     const value = entry[1];
     if (value !== undefined && isValidJcsValueCore(value)) out[key] = value;
@@ -26,14 +20,13 @@ export function stripUndefinedCore<T extends object>(obj: T): JcsObject {
 }
 
 function failResource(msg: string): never {
-  throw createCapcliErrorCore("E_VERIFY_RESOURCE", msg, "caller");
+  throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: msg, culprit: "caller" });
 }
 
-const assertVaultRef = (value: string): VaultRef =>
-  isVaultRefCore(value) ? value : failResource(`invalid vaultRef ${JSON.stringify(value)}`);
+const assertVaultRef = (value: string): VaultRef => (isVaultRef(value) ? value : failResource(`invalid vaultRef ${JSON.stringify(value)}`));
 
 function assertHeaderName(value: string, label: string): string {
-  if (value.length === 0 || hasCtrlCharCore(value)) return failResource(`${label} must be a clean non-empty header name`);
+  if (value.length === 0 || hasCtrlChar(value)) return failResource(`${label} must be a clean non-empty header name`);
   return value;
 }
 
@@ -46,8 +39,8 @@ function webhookVaultRefs(resource: ResourceSpec): readonly VaultRef[] {
 }
 
 function validateHttp(resource: ResourceSpec): void {
-  assertEntityIdCore(resource.id, "resource id");
-  if (!isEndpointRefCore(resource.http.baseUrlRef)) failResource(`invalid baseUrlRef ${JSON.stringify(resource.http.baseUrlRef)}`);
+  assertEntityId(resource.id, "resource id");
+  if (!isEndpointRef(resource.http.baseUrlRef)) failResource(`invalid baseUrlRef ${JSON.stringify(resource.http.baseUrlRef)}`);
   if (!AUTH_TYPES.includes(resource.http.auth.type)) failResource(`invalid auth type ${resource.http.auth.type}`);
   assertVaultRef(resource.http.auth.vaultRef);
   if (!Number.isSafeInteger(resource.http.rateLimit.callsPerMin) || resource.http.rateLimit.callsPerMin < 1)
@@ -62,10 +55,10 @@ const hasInvalidOpPath = (op: ResourceOpSpec): boolean =>
   op.path.includes("//") ||
   op.path.includes("://") ||
   CRLF_RE.test(op.path) ||
-  hasCtrlCharCore(op.path);
+  hasCtrlChar(op.path);
 
 function validateOperation(name: string, op: ResourceOpSpec): void {
-  assertEntityIdCore(name, "operation name");
+  assertEntityId(name, "operation name");
   if (!HTTP_METHODS.includes(op.method)) failResource(`invalid http method ${op.method} on ${name}`);
   if (hasInvalidOpPath(op)) failResource(`invalid path ${JSON.stringify(op.path)} on ${name}`);
   if (op.idempotencyHeader !== undefined) assertHeaderName(op.idempotencyHeader, `${name}.idempotencyHeader`);
@@ -74,7 +67,7 @@ function validateOperation(name: string, op: ResourceOpSpec): void {
 }
 
 function validateOperations(resource: ResourceSpec): void {
-  const opEntries = Object.entries(resource.operations);
+  const opEntries = objectEntries(resource.operations);
   if (opEntries.length === 0) failResource(`resource ${resource.id} requires at least one operation`);
   if (opEntries.length > FROZEN_LIMITS.MAX_OPENAPI_OPS)
     failResource(`resource ${resource.id} exceeds ${FROZEN_LIMITS.MAX_OPENAPI_OPS} operations`);
@@ -84,11 +77,11 @@ function validateOperations(resource: ResourceSpec): void {
 function validateOpenApiLock(resource: ResourceSpec): void {
   if (resource.openapi_lock === undefined) return;
   const lock = resource.openapi_lock;
-  assertSha256HexCore(lock.specSha256);
-  if (!Array.isArray(lock.ops) || lock.ops.length === 0) failResource("openapi_lock ops must be non-empty");
+  assertSha256Hex(lock.specSha256);
+  if (!isArrayOf(lock.ops) || lock.ops.length === 0) failResource("openapi_lock ops must be non-empty");
   for (const op of lock.ops) {
-    assertEntityIdCore(op, "openapi_lock op");
-    if (!hasOwnCore(resource.operations, op)) failResource(`openapi_lock op ${op} missing from operations`);
+    assertEntityId(op, "openapi_lock op");
+    if (!hasOwn(resource.operations, op)) failResource(`openapi_lock op ${op} missing from operations`);
   }
 }
 
@@ -106,7 +99,7 @@ function validateWebhookScope(webhook: WebhookSpec): void {
 
 function validateWebhookPayloadMap(webhook: WebhookSpec): void {
   if (webhook.payloadMap === undefined) return;
-  for (const [key, value] of Object.entries(webhook.payloadMap)) {
+  for (const [key, value] of objectEntries(webhook.payloadMap)) {
     if (key.length === 0 || value.length === 0) failResource("webhook.payloadMap entries must be non-empty");
   }
 }
@@ -117,7 +110,7 @@ function validateWebhook(resource: ResourceSpec): void {
   assertHeaderName(webhook.signatureHeader, "webhook.signatureHeader");
   if (!WEBHOOK_SCHEMES.includes(webhook.scheme)) failResource(`invalid webhook scheme ${webhook.scheme}`);
   if (!Number.isFinite(webhook.toleranceSeconds) || webhook.toleranceSeconds <= 0) failResource("webhook.toleranceSeconds must be > 0");
-  if (parseSignalTargetCore(webhook.target).kind !== "cell") failResource("webhook.target must be a cell message");
+  if (parseSignalTarget(webhook.target).kind !== "cell") failResource("webhook.target must be a cell message");
   validateWebhookScope(webhook);
   validateWebhookPayloadMap(webhook);
 }

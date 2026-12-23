@@ -7,8 +7,12 @@ import {
   type VaultRef,
   type WebhookSpec,
   assertStrictJcs,
+  createWithDescriptors,
+  fromEntries,
+  isArrayOf,
   isVaultRef,
-  validateResourceSpecCore,
+  objectEntries,
+  validateResourceSpec,
 } from "@capcli/protocol";
 import { assertSafeEntityIdCore, fail } from "./fail.core.js";
 import type {
@@ -52,10 +56,10 @@ const normalizeOps = <
 >(
   ops: TOps,
 ): Readonly<Record<string, ResourceOpSpec>> => {
-  const entries = Object.entries(ops);
+  const entries = objectEntries(ops);
   if (entries.length === 0) return fail("resource requires at least one operation");
   return Object.freeze(
-    Object.fromEntries(
+    fromEntries(
       entries.map(([name, rawOp]): readonly [string, ResourceOpSpec] => {
         if (typeof rawOp !== "object" || rawOp === null || !isResourceOpInput(rawOp)) return fail(`invalid operation ${name}`);
         if (!rawOp.req?.node || !rawOp.res?.node) return fail(`missing req/res schema on ${name}`);
@@ -77,7 +81,7 @@ const normalizeOps = <
 };
 const extractWebhookRefs = (vaultRef: WebhookSpec["vaultRef"]): readonly VaultRef[] => {
   if (typeof vaultRef === "string") return [assertVaultRef(vaultRef)];
-  if (Array.isArray(vaultRef) && vaultRef.length > 0) return Object.freeze(vaultRef.map(assertVaultRef));
+  if (isArrayOf(vaultRef) && vaultRef.length > 0) return Object.freeze(vaultRef.map(assertVaultRef));
   return fail("webhook vaultRef must be vault:// string or non-empty array");
 };
 
@@ -119,11 +123,11 @@ const buildSpec = (id: string, state: ResourceState): ResourceSpec => {
     ...(state.openapi_lock !== undefined ? { openapi_lock: state.openapi_lock } : {}),
     ...(state.webhook !== undefined ? { webhook: state.webhook } : {}),
   });
-  validateResourceSpecCore(spec);
+  validateResourceSpec(spec);
   return spec;
 };
 const makeBuilder = <TPhase extends ResourceBuildPhase>(id: string, state: ResourceState): ResourceBuilder<TPhase> =>
-  Object.create(null, {
+  createWithDescriptors({
     http: immutablePropCore((spec: HttpTransportSpec) => makeBuilder(id, { ...state, http: once(state.http, "http", freezeHttp(spec)) })),
     openapiLock: immutablePropCore((spec: OpenApiLockSpec) =>
       makeBuilder(id, { ...state, openapi_lock: once(state.openapi_lock, "openapiLock", freezeLock(spec)) }),

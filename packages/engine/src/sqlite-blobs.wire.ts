@@ -1,12 +1,12 @@
 import { type BlobRefInput, type EngineStoreHandle, FROZEN_LIMITS } from "@capcli/protocol";
-import { sha256BytesAdapter } from "./crypto.adapter.js";
+import { sha256Bytes } from "@capcli/runtime";
 import type { ScopedBlobRecord } from "./driver.types.js";
-import { bumpWriteSeq, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { reqSqlBlob } from "./sqlite-row.core.js";
-import type { BlobScopeSqlRow, BlobSqlRow } from "./sqlite-row.types.js";
+import type { BlobScopeSqlRow, BlobSqlRow } from "./store.types.js";
 
 export function putBlobRow(store: EngineStoreHandle, bytes: Uint8Array, mime: string, ref: BlobRefInput, nowMs: number): string {
-  const sha = sha256BytesAdapter(bytes);
+  const sha = sha256Bytes(bytes);
   inImmediateTxn(store, (db) => {
     db.run("INSERT OR IGNORE INTO blobs (sha256, bytes, mime, created_at) VALUES (?, ?, ?, ?)", [sha, bytes, mime, nowMs]);
     db.run("INSERT OR IGNORE INTO blob_refs (sha256, scope_key, ref_kind, ref_id) VALUES (?, ?, ?, ?)", [
@@ -21,7 +21,7 @@ export function putBlobRow(store: EngineStoreHandle, bytes: Uint8Array, mime: st
 }
 
 export function getBlobRow(store: EngineStoreHandle, sha256: string): ScopedBlobRecord | null {
-  return withEngineDbAdapter(store, "ro", (db) => {
+  return withEngineDb(store, "ro", (db) => {
     const row = db.get<BlobSqlRow>("SELECT * FROM blobs WHERE sha256 = ?", [sha256]);
     if (row === null) return null;
     const scopes = db.all<BlobScopeSqlRow>("SELECT DISTINCT scope_key FROM blob_refs WHERE sha256 = ?", [sha256]).map((s) => s.scope_key);

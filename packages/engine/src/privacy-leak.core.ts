@@ -1,9 +1,23 @@
-import { DIAGNOSTIC_CODE_SECRET_LEAK, createCapcliError, encodeBase64PureCore } from "@capcli/protocol";
+import {
+  DIAGNOSTIC_CODE_SECRET_LEAK,
+  DiagCode,
+  type HmacFn,
+  type JcsValue,
+  type SchemaNode,
+  canonicalizeJcs,
+  createCapcliError,
+  encodeBase64Bytes,
+  fromEntries,
+  isArrayOf,
+  isPlainObject,
+  objectEntries,
+  utf8Bytes,
+} from "@capcli/protocol";
 
 const MIN_SECRET_SCAN_LEN = 8;
 const HIGH_CONFIDENCE_SECRET_LEN = 16;
 
-export type SecretLeakKind =
+type SecretLeakKind =
   | "raw"
   | "reversed"
   | "split"
@@ -21,7 +35,7 @@ export type SecretLeakKind =
 
 export type SecretLeakConfidence = "high" | "low";
 
-export interface SecretLeakMatch {
+interface SecretLeakMatch {
   readonly kind: SecretLeakKind;
   readonly confidence: SecretLeakConfidence;
 }
@@ -46,13 +60,13 @@ const utf16leBytes = (sec: string): Uint8Array => {
   return out;
 };
 
-const base64UrlOf = (bytes: Uint8Array): string => encodeBase64PureCore(bytes).replaceAll("+", "-").replaceAll("/", "_");
+const base64UrlOf = (bytes: Uint8Array): string => encodeBase64Bytes(bytes).replaceAll("+", "-").replaceAll("/", "_");
 
 const offsetBase64Forms = (bytes: Uint8Array): readonly string[] =>
   [1, 2].flatMap((prefixLen) => {
     const padded = new Uint8Array(prefixLen + bytes.byteLength);
     padded.set(bytes, prefixLen);
-    const encoded = encodeBase64PureCore(padded);
+    const encoded = encodeBase64Bytes(padded);
     const start = prefixLen === 1 ? 2 : 3;
     const end = Math.floor(((prefixLen + bytes.byteLength) * 8) / 6);
     const slice = encoded.slice(start, end);
@@ -83,7 +97,7 @@ const htmlEntityForms = (sec: string): readonly string[] => {
 };
 
 const encodedForms = (sec: string, bytes: Uint8Array): readonly SecretForm[] => {
-  const b64 = encodeBase64PureCore(bytes);
+  const b64 = encodeBase64Bytes(bytes);
   const b64Url = base64UrlOf(bytes);
   const utf16 = utf16leBytes(sec);
   return [
@@ -102,7 +116,7 @@ const encodedForms = (sec: string, bytes: Uint8Array): readonly SecretForm[] => 
     ...htmlEntityForms(sec).map((text): SecretForm => ({ kind: "html_entity", text })),
     { kind: "utf16le_hex", text: hexOfBytes(utf16, false) },
     { kind: "utf16le_hex", text: hexOfBytes(utf16, true) },
-    { kind: "utf16le_base64", text: encodeBase64PureCore(utf16) },
+    { kind: "utf16le_base64", text: encodeBase64Bytes(utf16) },
     { kind: "utf16le_base64", text: base64UrlOf(utf16) },
   ];
 };
@@ -110,7 +124,7 @@ const encodedForms = (sec: string, bytes: Uint8Array): readonly SecretForm[] => 
 const secretForms = (sec: string): readonly SecretForm[] => {
   const seen = new Set<string>([sec]);
   const out: SecretForm[] = [{ kind: "raw", text: sec }];
-  for (const form of encodedForms(sec, new TextEncoder().encode(sec))) {
+  for (const form of encodedForms(sec, utf8Bytes(sec))) {
     if (form.text.length < MIN_SECRET_SCAN_LEN || seen.has(form.text)) continue;
     seen.add(form.text);
     out.push(form);
@@ -139,11 +153,11 @@ const splitLeakMatch = (payloadText: string, sec: string): SecretLeakMatch | nul
 const wrappedEncodingMatch = (payloadText: string, sec: string): SecretLeakMatch | null => {
   const compact = payloadText.replace(WHITESPACE_RE, "");
   if (compact === payloadText) return null;
-  const bytes = new TextEncoder().encode(sec);
+  const bytes = utf8Bytes(sec);
   const forms: readonly SecretForm[] = [
     { kind: "hex", text: hexOfBytes(bytes, false) },
     { kind: "hex", text: hexOfBytes(bytes, true) },
-    { kind: "base64", text: encodeBase64PureCore(bytes).replace(/=+$/, "") },
+    { kind: "base64", text: encodeBase64Bytes(bytes).replace(/=+$/, "") },
     { kind: "base64url", text: base64UrlOf(bytes).replace(/=+$/, "") },
   ];
   for (const form of forms) {
@@ -194,14 +208,14 @@ const redactSplitSecret = (text: string, sec: string): string => {
   }
 };
 
-export function assertNoVaultLeakCore(payloadText: string, vaultLiterals: readonly string[]): void {
+export function assertNoVaultLeak(payloadText: string, vaultLiterals: readonly string[]): void {
   const match = findVaultLeakCore(payloadText, vaultLiterals);
   if (match !== null) {
-    throw createCapcliError(
-      DIAGNOSTIC_CODE_SECRET_LEAK,
-      `vault secret detected in payload (confidence=${match.confidence} kind=${match.kind})`,
-      "cell",
-    );
+    throw createCapcliError({
+      code: DIAGNOSTIC_CODE_SECRET_LEAK,
+      remedy: `vault secret detected in payload (confidence=${match.confidence} kind=${match.kind})`,
+      culprit: "cell",
+    });
   }
 }
 
@@ -225,4 +239,71 @@ export function secretLeakConfidenceOfReasonCore(reason: string): SecretLeakConf
   if (reason.includes("confidence=high")) return "high";
   if (reason.includes("confidence=low")) return "low";
   return null;
+}
+
+function redactSecretsInner(value: JcsValue, schema: SchemaNode | null): JcsValue {
+  if (schema === null || value === null) return value;
+  if (schema.meta.secret) return "[REDACTED]";
+  if (schema.kind === "optional" || schema.kind === "nullable") return redactSecretsInner(value, schema.inner);
+  if (schema.kind === "array" && isArrayOf(value)) return value.map((item) => redactSecretsInner(item, schema.items));
+  if (schema.kind === "object" && isPlainObject(value)) {
+    return fromEntries(
+      objectEntries(value).map(([k, v]) => [
+        k,
+        redactSecretsInner(v, Object.hasOwn(schema.properties, k) ? (schema.properties[k] ?? null) : null),
+      ]),
+    );
+  }
+  return value;
+}
+
+const synthPiiScalar = (value: JcsValue, hashHex: string): JcsValue => {
+  if (typeof value === "string") return `pii_${hashHex.slice(0, 12)}`;
+  if (typeof value === "number") return Number.parseInt(hashHex.slice(0, 8), 16) % 1_000_000;
+  if (typeof value === "boolean") return (Number.parseInt(hashHex.slice(0, 2), 16) & 1) === 1;
+  return value;
+};
+
+const synthAt = (value: JcsValue, schema: SchemaNode | null, seed: string, path: string, hmac: HmacFn): JcsValue => {
+  if (schema === null || value === null) return value;
+  if (schema.meta.pii) return synthPiiScalar(value, hmac(seed, `${path}\0${canonicalizeJcs(value)}`));
+  if (schema.kind === "optional" || schema.kind === "nullable") return synthAt(value, schema.inner, seed, path, hmac);
+  if (schema.kind === "array" && isArrayOf(value)) return value.map((item, i) => synthAt(item, schema.items, seed, `${path}[${i}]`, hmac));
+  if (schema.kind === "object" && isPlainObject(value)) {
+    return fromEntries(
+      objectEntries(value).map(([k, v]) => [
+        k,
+        synthAt(v, Object.hasOwn(schema.properties, k) ? (schema.properties[k] ?? null) : null, seed, `${path}.${k}`, hmac),
+      ]),
+    );
+  }
+  return value;
+};
+
+export const synthesizePiiCore = (value: JcsValue, schema: SchemaNode, seed: string, hmac: HmacFn): JcsValue =>
+  synthAt(value, schema, seed, "$", hmac);
+
+export function assertBlobUploadPolicyCore(bytesLength: number, mime: string, allowedMime: readonly string[], maxBytes: number): void {
+  if (!Number.isInteger(bytesLength) || bytesLength < 0 || bytesLength > maxBytes) {
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `blob ${bytesLength} bytes exceeds ${maxBytes}`,
+      culprit: "caller",
+      measured: bytesLength,
+      ceiling: maxBytes,
+    });
+  }
+  const norm = mime.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!allowedMime.some((m) => m.toLowerCase() === norm))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `disallowed blob mime ${mime}`, culprit: "caller" });
+}
+
+export function assertBlobScopeAccessCore(blobScopes: readonly string[], requestedScope: string, strictIsolation: boolean): void {
+  if (!strictIsolation || requestedScope === "*") return;
+  if (!blobScopes.includes(requestedScope))
+    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `blob denied for scope ${requestedScope}`, culprit: "caller" });
+}
+
+export function redactSecrets(value: JcsValue, schema: SchemaNode): JcsValue {
+  return redactSecretsInner(value, schema);
 }

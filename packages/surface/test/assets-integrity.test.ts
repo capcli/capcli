@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SURFACE_ASSETS_MANIFEST_SHA256 } from "../src/assets-anchor.types.js";
 import { assertSurfaceAssetsIntegrityAdapter } from "../src/assets-integrity.adapter.js";
-import { materializeEmbeddedSdkAdapter } from "../src/materialize.wire.js";
+import { materializeEmbeddedSdk } from "../src/materialize.wire.js";
 
 const tmpRoots: string[] = [];
 afterAll(() => {
@@ -23,7 +23,7 @@ describe("surface asset integrity", () => {
   test("materialize writes sdk, protocol, and contracts from verified assets", () => {
     const worktree = mkdtempSync(join(tmpdir(), "capcli-assets-"));
     tmpRoots.push(worktree);
-    materializeEmbeddedSdkAdapter(worktree);
+    materializeEmbeddedSdk(worktree);
     expect(existsSync(join(worktree, "sdk", "index.ts"))).toBe(true);
     expect(existsSync(join(worktree, "protocol", "index.ts"))).toBe(true);
     expect(existsSync(join(worktree, "contracts.d.ts"))).toBe(true);

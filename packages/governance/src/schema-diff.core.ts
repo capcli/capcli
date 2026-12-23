@@ -1,6 +1,6 @@
-import { type RegistryViewColumn, type SchemaNode, cmpLex, hasOwn } from "@capcli/protocol";
+import { type RegistryViewColumn, type SchemaNode, cmpLex, hasOwn, isNullableSchema, unwrapSchema } from "@capcli/protocol";
 
-export type ChangeDirection = "tightening" | "loosening" | "same";
+type ChangeDirection = "tightening" | "loosening" | "same";
 
 export const setDelta = (
   prev: readonly string[],
@@ -10,11 +10,6 @@ export const setDelta = (
   const n = new Set(next);
   return { added: [...n].filter((x) => !p.has(x)).sort(cmpLex), removed: [...p].filter((x) => !n.has(x)).sort(cmpLex) };
 };
-
-const unwrapSchema = (node: SchemaNode): SchemaNode =>
-  node.kind === "optional" || node.kind === "nullable" ? unwrapSchema(node.inner) : node;
-const isNullableSchema = (node: SchemaNode): boolean =>
-  node.kind === "nullable" || (node.kind === "optional" && isNullableSchema(node.inner));
 
 const classifyEnumChange = (
   p: Extract<SchemaNode, { readonly kind: "enum" }>,

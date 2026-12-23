@@ -1,13 +1,5 @@
-import type {
-  JcsValue,
-  RegistryJson,
-  RegistryViewColumn,
-  SchemaNode,
-  SchemaPrimitiveKind,
-  StagedBundleArtifact,
-  VaultRef,
-} from "@capcli/protocol";
-import { canonicalizeJcs, cmpLex } from "@capcli/protocol";
+import type { RegistryJson, RegistryViewColumn, SchemaNode, SchemaPrimitiveKind, StagedBundleArtifact, VaultRef } from "@capcli/protocol";
+import { canonicalizeJcs, cmpLex, fromEntries, objectEntries } from "@capcli/protocol";
 
 const PRIM_TS: Readonly<Record<SchemaPrimitiveKind, string>> = { string: "string", int: "Int", number: "number", boolean: "boolean" };
 const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
@@ -18,12 +10,10 @@ const VIEW_COL_TS: Readonly<Record<RegistryViewColumn["type"], string>> = {
   json: "JcsValue",
 };
 
-export const jcsStr = (value: JcsValue | object): string => canonicalizeJcs(value);
+export const jcsStr: typeof canonicalizeJcs = canonicalizeJcs;
 
 export const sortRecord = <T>(rec: Readonly<Record<string, T>>): Readonly<Record<string, T>> =>
-  Object.fromEntries(Object.entries(rec).sort(([a], [b]) => cmpLex(a, b)));
-
-const unwrapOptional = (node: SchemaNode): SchemaNode => (node.kind === "optional" ? unwrapOptional(node.inner) : node);
+  fromEntries(objectEntries(rec).sort(([a], [b]) => cmpLex(a, b)));
 
 const viewColTs = (col: RegistryViewColumn): string => {
   const base =
@@ -46,7 +36,7 @@ const SCHEMA_TS_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, reg:
   object: (n, reg) => {
     if (n.kind !== "object") return "never";
     const req = new Set(n.required);
-    const fields = Object.entries(n.properties)
+    const fields = objectEntries(n.properties)
       .sort(([a], [b]) => cmpLex(a, b))
       .map(([k, v]) => {
         const opt = !req.has(k) || v.kind === "optional";
@@ -63,15 +53,15 @@ const ifaceBlock = (name: string, lines: readonly string[]): string =>
   lines.length === 0 ? `export interface ${name} {}` : `export interface ${name} {\n${lines.join("\n")}\n}`;
 
 export function emitContractsDtsCore(registry: RegistryJson): string {
-  const sortedCells = Object.entries(registry.cells).sort(([a], [b]) => cmpLex(a, b));
+  const sortedCells = objectEntries(registry.cells).sort(([a], [b]) => cmpLex(a, b));
   const cellLines = sortedCells.flatMap(([cid, cell]) =>
-    Object.entries(cell.messages)
+    objectEntries(cell.messages)
       .sort(([a], [b]) => cmpLex(a, b))
       .map(([msg, spec]) => `    readonly ${JSON.stringify(`${cid}.${msg}`)}: ${schemaTs(spec.schema, registry)};`),
   );
   const topicMap = new Map<string, Set<string>>();
   for (const [, cell] of sortedCells) {
-    for (const [topic, sub] of Object.entries(cell.subscribes).sort(([a], [b]) => cmpLex(a, b))) {
+    for (const [topic, sub] of objectEntries(cell.subscribes).sort(([a], [b]) => cmpLex(a, b))) {
       const set = topicMap.get(topic) ?? new Set<string>();
       set.add(schemaTs(sub.schema, registry));
       topicMap.set(topic, set);
@@ -80,10 +70,10 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
   const topicLines = [...topicMap.entries()]
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([topic, types]) => `    readonly ${JSON.stringify(topic)}: ${[...types].sort(cmpLex).join(" | ")};`);
-  const ioLines = Object.entries(registry.resources)
+  const ioLines = objectEntries(registry.resources)
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([rid, res]) => {
-      const ops = Object.entries(res.operations)
+      const ops = objectEntries(res.operations)
         .sort(([a], [b]) => cmpLex(a, b))
         .map(
           ([op, spec]) =>
@@ -94,7 +84,7 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
   const stateLines = sortedCells.map(
     ([cid, cell]) => `    readonly ${JSON.stringify(cid)}: ${cell.state_schema === null ? "null" : schemaTs(cell.state_schema, registry)};`,
   );
-  const viewLines = Object.entries(registry.views)
+  const viewLines = objectEntries(registry.views)
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([vid, view]) => {
       const row =
@@ -117,18 +107,21 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
   return `import type { Int, IoReply, JcsValue } from "@capcli/protocol";\n\n${[ifaceBlock("CellMessages", cellLines), ifaceBlock("CellStates", stateLines), ifaceBlock("TopicMessages", topicLines), ifaceBlock("IoOperations", ioLines), ifaceBlock("Views", viewLines)].join("\n\n")}\n`;
 }
 
-export const assembleStagedBundleCore = (
-  bundleSha: string,
-  bundleDir: string,
-  registry: RegistryJson,
-  contractsDts: string,
-  cellJsFiles: Readonly<Record<string, Uint8Array>>,
-  vaultRefs: readonly VaultRef[],
-): StagedBundleArtifact => ({
-  bundle_sha256: bundleSha,
-  bundle_dir: bundleDir,
-  registry,
-  contracts_dts: contractsDts,
-  cell_js_files: sortRecord(cellJsFiles),
-  vault_refs: [...new Set(vaultRefs)].sort(cmpLex),
-});
+export const assembleStagedBundleCore = (input: {
+  readonly bundleSha: string;
+  readonly bundleDir: string;
+  readonly registry: RegistryJson;
+  readonly contractsDts: string;
+  readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
+  readonly vaultRefs: readonly VaultRef[];
+}): StagedBundleArtifact => {
+  const { bundleSha, bundleDir, registry, contractsDts, cellJsFiles, vaultRefs } = input;
+  return {
+    bundle_sha256: bundleSha,
+    bundle_dir: bundleDir,
+    registry,
+    contracts_dts: contractsDts,
+    cell_js_files: sortRecord(cellJsFiles),
+    vault_refs: [...new Set(vaultRefs)].sort(cmpLex),
+  };
+};

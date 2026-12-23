@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cmpLex, createCapcliError } from "@capcli/protocol";
+import { DiagCode, cmpLex, createCapcliError, fromEntries, objectEntries } from "@capcli/protocol";
+import { existsSync, readDirNamesSync, readFileSync, sha256Hex } from "@capcli/runtime";
 
 const req = createRequire(import.meta.url);
 
@@ -28,21 +28,22 @@ const tryResolveTsLib = (): string | null => {
 export const resolveTsLibDirAdapter = (): string => {
   if (cachedLibDir === null) {
     const found = tryBundledTsLib() ?? tryResolveTsLib();
-    if (found === null) throw createCapcliError("E_IO_UPSTREAM", "typescript lib directory not found", "engine");
+    if (found === null)
+      throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "typescript lib directory not found", culprit: "engine" });
     cachedLibDir = found;
   }
   return cachedLibDir;
 };
 
-export const readTsLibFilesAdapter = (tsLibDir: string): Readonly<Record<string, string>> =>
-  Object.fromEntries(
-    readdirSync(tsLibDir)
+const readTsLibFilesAdapter = (tsLibDir: string): Readonly<Record<string, string>> =>
+  fromEntries(
+    readDirNamesSync(tsLibDir)
       .filter((f) => f.startsWith("lib") && f.endsWith(".d.ts"))
       .sort(cmpLex)
       .map((f) => [f, readFileSync(`${tsLibDir}/${f}`, "utf8")]),
   );
 
-export interface TsLibBundleAdapter {
+interface TsLibBundleAdapter {
   readonly files: Readonly<Record<string, string>>;
   readonly manifestText: string | null;
   readonly manifestSha256: string | null;
@@ -56,9 +57,7 @@ export const readTsLibBundleAdapter = (tsLibDir: string): TsLibBundleAdapter => 
   return {
     files,
     manifestText,
-    manifestSha256: manifestText === null ? null : new Bun.CryptoHasher("sha256").update(manifestText, "utf8").digest("hex"),
-    fileHashes: Object.fromEntries(
-      Object.entries(files).map(([name, text]) => [name, new Bun.CryptoHasher("sha256").update(text, "utf8").digest("hex")]),
-    ),
+    manifestSha256: manifestText === null ? null : sha256Hex(manifestText),
+    fileHashes: fromEntries(objectEntries(files).map(([name, text]) => [name, sha256Hex(text)])),
   };
 };

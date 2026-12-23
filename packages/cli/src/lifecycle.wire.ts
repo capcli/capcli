@@ -1,10 +1,13 @@
 import {
   type RpcTlsFlagOptions,
-  normalizeBindAddrCore,
-  normalizeRpcAddrCore,
-  pickJsonField,
-  registerShutdownHook,
-  validateUpTlsCore,
+  formatControlResult,
+  formatSurfaceResult,
+  invokeRpcControlVerb,
+  normalizeBindAddr,
+  normalizeRpcAddr,
+  stringWidth,
+  validateUpTls,
+  writeStdoutFrame,
 } from "@capcli/client";
 import {
   assertEnvMatch,
@@ -14,7 +17,9 @@ import {
   openEngineStore,
   syncInstanceConfigForStore,
 } from "@capcli/engine";
+import { DiagCode, pickJsonField } from "@capcli/protocol";
 import { type EngineStoreHandle, FROZEN_LIMITS, type OutputFormat, createCapcliError } from "@capcli/protocol";
+import { registerShutdownHook, writeConfinedClientFile } from "@capcli/runtime";
 import {
   type ParsedCommand,
   type SurfaceContext,
@@ -24,7 +29,7 @@ import {
   buildSyncDbConfig,
   buildTransportDeps,
   dispatchControlVerb,
-  fileExistsSurface,
+  fileExists,
   handleDaemonControlVerb,
   invokeCapcliTransportWithFiles,
   openSyncCacheDb,
@@ -33,11 +38,7 @@ import {
   runUpDaemon,
 } from "@capcli/surface";
 import { encodeUtf8 } from "@dyffr/contracts";
-import { formatControlResultCore, formatSurfaceResultCore } from "./format.core.js";
 import { runInitVerb } from "./init.wire.js";
-import { writeConfinedClientFileAdapter } from "./rpc-client.adapter.js";
-import { invokeRpcControlVerb } from "./rpc-client.wire.js";
-import { stringWidthAdapter, writeAtomicBytesAdapter, writeStdoutFrameAdapter } from "./stdio.adapter.js";
 
 function readyLine(
   ready: VerbResult,
@@ -48,7 +49,7 @@ function readyLine(
 ): string {
   if (opts.out !== undefined) return format === "json" ? JSON.stringify({ out: opts.out }) : `out=${JSON.stringify(opts.out)}`;
   if (format === "json") return JSON.stringify(readyData);
-  return formatControlResultCore({ ...ready, data: readyData }, isTty && opts.noColor !== true, stringWidthAdapter);
+  return formatControlResult({ ...ready, data: readyData }, isTty && opts.noColor !== true, stringWidth);
 }
 
 const resolveUpRpc = (
@@ -61,9 +62,9 @@ const resolveUpRpc = (
 } => {
   const rpcAddr =
     opts.rpcAddr !== undefined
-      ? normalizeRpcAddrCore(opts.rpcAddr, opts.rpcAddr.startsWith("https://") && tlsOpts?.cert !== undefined ? "init" : "up")
+      ? normalizeRpcAddr(opts.rpcAddr, opts.rpcAddr.startsWith("https://") && tlsOpts?.cert !== undefined ? "init" : "up")
       : undefined;
-  validateUpTlsCore({
+  validateUpTls({
     ...(rpcAddr !== undefined ? { rpc_addr: rpcAddr } : {}),
     ...(tlsOpts?.cert !== undefined ? { rpc_tls_cert: tlsOpts.cert } : {}),
     ...(tlsOpts?.key !== undefined ? { rpc_tls_key: tlsOpts.key } : {}),
@@ -83,7 +84,7 @@ export async function runUpCommand(
   format?: OutputFormat,
   tlsOpts?: RpcTlsFlagOptions,
 ): Promise<VerbResult> {
-  const webhookAddr = normalizeBindAddrCore("--webhook-addr", opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR);
+  const webhookAddr = normalizeBindAddr("--webhook-addr", opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR);
   const { rpcAddr, tls, allowPlaintextNonLoopback } = resolveUpRpc(opts, tlsOpts);
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
   assertRuntimeEnvConfig();
@@ -97,7 +98,7 @@ export async function runUpCommand(
     const handle = syncDbHandle;
     const env = assertEnvMatch(store, opts.env);
     const rpcEndpoint = resolveDaemonBindSocket(ctx.stateDir, rpcAddr);
-    const renderText = (result: VerbResult, isTty: boolean): string => formatSurfaceResultCore(result, isTty, stringWidthAdapter);
+    const renderText = (result: VerbResult, isTty: boolean): string => formatSurfaceResult(result, isTty, stringWidth);
     const daemonCtx: SurfaceContext = { ...ctx, endpoint: rpcEndpoint };
     const stopRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
     storeOwned = mirrorUri === undefined || opts.recovery === true;
@@ -116,11 +117,19 @@ export async function runUpCommand(
       },
       (input, archive, activeStore) =>
         invokeCapcliTransportWithFiles(
-          buildTransportDeps(activeStore ?? store, handle, daemonCtx, {}, false, true, renderText),
+          buildTransportDeps({
+            store: activeStore ?? store,
+            syncDbHandle: handle,
+            ctx: daemonCtx,
+            headers: {},
+            isTty: false,
+            remoteMode: true,
+            renderText,
+          }),
           input,
           archive,
         ),
-      (verb, payload, token, activeStore) => handleDaemonControlVerb(verb, payload, token, activeStore, ctx, stopRef.current),
+      (verb, payload, token, activeStore) => handleDaemonControlVerb({ verb, payload, token, activeStore, ctx, stopFn: stopRef.current }),
     );
     stopRef.current = d.stop;
     const detach = registerShutdownHook(() => d.stop());
@@ -131,9 +140,8 @@ export async function runUpCommand(
       nextCommand: "capcli status",
     };
     const readyData = opts.pick !== undefined ? { picked: pickJsonField(ready.data, opts.pick) } : ready.data;
-    if (opts.out !== undefined)
-      writeConfinedClientFileAdapter(opts.out, encodeUtf8(JSON.stringify(readyData)), ctx.workspaceDir, writeAtomicBytesAdapter);
-    if (!opts.quiet) writeStdoutFrameAdapter(readyLine(ready, readyData, opts, format, ctx.isTty));
+    if (opts.out !== undefined) writeConfinedClientFile(opts.out, encodeUtf8(JSON.stringify(readyData)), ctx.workspaceDir);
+    if (!opts.quiet) writeStdoutFrame(readyLine(ready, readyData, opts, format, ctx.isTty));
     try {
       await d.waitUntilStopped();
     } finally {
@@ -167,7 +175,7 @@ async function routeRemoteLifecycleVerb(
     }
   }
   if (parsed.verb === "up" || parsed.verb === "mcp" || parsed.verb === "query" || parsed.verb === "inspect") {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `${parsed.verb} routes through daemon/TransportApp`);
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${parsed.verb} routes through daemon/TransportApp` });
   }
   return undefined;
 }
@@ -181,9 +189,9 @@ function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand,
     assertWorkspaceSystemManifest(ctx.workspaceDir);
   }
   if (isRestoreVerb(parsed) && !parsed.options.dryRun && !parsed.options.confirm)
-    throw createCapcliError("E_NEEDS_INPUT", "data restore requires --dry-run or --confirm");
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data restore requires --dry-run or --confirm" });
   if (isRestoreVerb(parsed) && !parsed.options.dryRun)
-    throw createCapcliError("E_CONTRACT_VIOLATION", "stop daemon with capcli down before restore");
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "stop daemon with capcli down before restore" });
 }
 
 function syncLocalStoreConfig(ctx: SurfaceContext, parsed: ParsedCommand, store: EngineStoreHandle): void {
@@ -210,7 +218,7 @@ export async function dispatchVerb(ctx: SurfaceContext, parsed: ParsedCommand, e
       preAuth = authenticatePermit(store, { bearerToken: permitToken, hostUid: ctx.hostUid });
       storeOpen = false;
       store.close();
-    } else if (fileExistsSurface(ctx.storePath)) {
+    } else if (fileExists(ctx.storePath)) {
       syncLocalStoreConfig(ctx, parsed, store);
     }
     return await dispatchControlVerb(store, { ...ctx, permitToken, preAuth }, parsed);

@@ -2,9 +2,9 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRemoteTransportApp, invokeRpcSocket } from "@capcli/client";
+import { DiagCode } from "@capcli/protocol";
 import type { TransportInvocationInput } from "@dyffr/contracts";
-import { invokeRpcSocketAdapter } from "../src/rpc-client.adapter.js";
-import { createRemoteTransportApp } from "../src/rpc-client.wire.js";
 
 const tmpRoots: string[] = [];
 
@@ -42,9 +42,9 @@ const invocation = (
 describe("rpc unknown outcome law", () => {
   test("socket close after send is E_IO_AMBIGUOUS, unreachable socket is E_IO_UPSTREAM", async () => {
     const endpoint = closingServer();
-    await expect(invokeRpcSocketAdapter(endpoint, "{}")).rejects.toThrow(/outcome unknown/);
+    await expect(invokeRpcSocket(endpoint, "{}")).rejects.toThrow(/outcome unknown/);
     const missing = join(tmpdir(), "capcli-rpc-missing-xyz", "daemon.sock");
-    await expect(invokeRpcSocketAdapter(missing, "{}")).rejects.toThrow(/request not sent/);
+    await expect(invokeRpcSocket(missing, "{}")).rejects.toThrow(/request not sent/);
   });
 
   test("emit lost after send exits parked with corr reconciliation hint", async () => {
@@ -55,7 +55,7 @@ describe("rpc unknown outcome law", () => {
     );
     expect(result.exitCode).toBe(6);
     expect(result.outcome).toBe("AMBIGUOUS_COMMIT");
-    expect(result.error?.code).toBe("E_IO_AMBIGUOUS");
+    expect(result.error?.code).toBe(DiagCode.E_IO_AMBIGUOUS);
     expect(result.error?.retryable).toBe(false);
     expect(result.error?.hint).toContain("unknown outcome");
     expect(result.error?.hint).toContain("capcli inspect corr_kill9");
@@ -68,7 +68,7 @@ describe("rpc unknown outcome law", () => {
     const result = await app.invoke(
       invocation("emit", { target: "escrow_order:ord_3.checkout_submitted", payload: "{}" }, { "x-capcli-corr": "corr_header_1" }),
     );
-    expect(result.error?.code).toBe("E_IO_AMBIGUOUS");
+    expect(result.error?.code).toBe(DiagCode.E_IO_AMBIGUOUS);
     expect(result.error?.hint).toContain("capcli inspect corr_header_1");
   });
 
@@ -76,7 +76,7 @@ describe("rpc unknown outcome law", () => {
     const endpoint = closingServer();
     const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
     const result = await app.invoke(invocation("emit", { target: "escrow_order:ord_2.checkout_submitted", payload: "{}" }));
-    expect(result.error?.code).toBe("E_IO_AMBIGUOUS");
+    expect(result.error?.code).toBe(DiagCode.E_IO_AMBIGUOUS);
     expect(result.error?.hint).toMatch(/capcli inspect corr_[0-9a-f]{32}/);
   });
 
@@ -85,7 +85,7 @@ describe("rpc unknown outcome law", () => {
     const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
     const result = await app.invoke(invocation("status", {}));
     expect(result.exitCode).toBe(1);
-    expect(result.error?.code).toBe("E_IO_UPSTREAM");
+    expect(result.error?.code).toBe(DiagCode.E_IO_UPSTREAM);
     expect(result.error?.hint).toContain("safe to retry");
   });
 });

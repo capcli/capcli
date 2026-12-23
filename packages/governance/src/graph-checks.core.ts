@@ -1,4 +1,5 @@
 import {
+  DiagCode,
   type Diagnostic,
   type JcsValue,
   type RegistryCellEntry,
@@ -6,6 +7,7 @@ import {
   type RegistryJson,
   type SchemaNode,
   createDiagnostic,
+  objectEntries,
 } from "@capcli/protocol";
 import { cmpLex, hasOwn } from "@capcli/protocol";
 import { jcsStr } from "./contracts-dts.core.js";
@@ -21,7 +23,7 @@ const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) =
     n.kind === "object"
       ? [
           "o",
-          Object.entries(n.properties)
+          objectEntries(n.properties)
             .sort(([a], [b]) => cmpLex(a, b))
             .map(([k, v]) => [k, schemaShape(v)]),
           [...n.required].sort(cmpLex),
@@ -35,33 +37,59 @@ const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) =
 const schemaShape = (node: SchemaNode): JcsValue => SCHEMA_SHAPE_MAP[node.kind](node);
 
 export const checkRefReachabilityCore = (registry: RegistryJson, sliced = false): readonly Diagnostic[] => [
-  ...Object.entries(registry.cells).flatMap(([cid, cell]) => [
+  ...objectEntries(registry.cells).flatMap(([cid, cell]) => [
     ...(sliced
       ? []
       : cell.refs
           .filter((r) => !hasOwn(registry.cells, r.target_cell))
-          .map((r) => createDiagnostic("E_VERIFY_SCENARIO", `cell ${cid} ref targets unknown cell ${r.target_cell}`, "cell"))),
+          .map((r) =>
+            createDiagnostic({
+              code: DiagCode.E_VERIFY_SCENARIO,
+              remedy: `cell ${cid} ref targets unknown cell ${r.target_cell}`,
+              culprit: "cell",
+            }),
+          )),
     ...(sliced
       ? []
       : cell.outbound_edges
           .filter((edge) => isCellEdge(edge) && !hasOwn(registry.cells, edge))
-          .map((edge) => createDiagnostic("E_VERIFY_SCENARIO", `cell ${cid} outbound edge targets unknown cell ${edge}`, "cell"))),
-    ...Object.entries(cell.prefetch ?? {})
+          .map((edge) =>
+            createDiagnostic({
+              code: DiagCode.E_VERIFY_SCENARIO,
+              remedy: `cell ${cid} outbound edge targets unknown cell ${edge}`,
+              culprit: "cell",
+            }),
+          )),
+    ...objectEntries(cell.prefetch ?? {})
       .filter(([, p]) => !hasOwn(registry.views, p.view_id))
       .map(([slot, p]) =>
-        createDiagnostic("E_VERIFY_VIEW", `cell ${cid} prefetch.${slot} references non-workspace view ${p.view_id}`, "cell"),
+        createDiagnostic({
+          code: DiagCode.E_VERIFY_VIEW,
+          remedy: `cell ${cid} prefetch.${slot} references non-workspace view ${p.view_id}`,
+          culprit: "cell",
+        }),
       ),
-    ...Object.entries(cell.messages).flatMap(([msg, spec]) =>
-      Object.entries(spec.prefetch ?? {})
+    ...objectEntries(cell.messages).flatMap(([msg, spec]) =>
+      objectEntries(spec.prefetch ?? {})
         .filter(([, p]) => !hasOwn(registry.views, p.view_id))
         .map(([slot, p]) =>
-          createDiagnostic("E_VERIFY_VIEW", `cell ${cid}.${msg} prefetch.${slot} references non-workspace view ${p.view_id}`, "cell"),
+          createDiagnostic({
+            code: DiagCode.E_VERIFY_VIEW,
+            remedy: `cell ${cid}.${msg} prefetch.${slot} references non-workspace view ${p.view_id}`,
+            culprit: "cell",
+          }),
         ),
     ),
   ]),
-  ...Object.entries(registry.views).flatMap(([vid, view]) =>
+  ...objectEntries(registry.views).flatMap(([vid, view]) =>
     view.key_cell !== undefined && !hasOwn(registry.cells, view.key_cell)
-      ? [createDiagnostic("E_VERIFY_VIEW", `view ${vid} key_cell references unknown cell ${view.key_cell}`, "cell")]
+      ? [
+          createDiagnostic({
+            code: DiagCode.E_VERIFY_VIEW,
+            remedy: `view ${vid} key_cell references unknown cell ${view.key_cell}`,
+            culprit: "cell",
+          }),
+        ]
       : [],
   ),
 ];
@@ -69,7 +97,7 @@ export const checkRefReachabilityCore = (registry: RegistryJson, sliced = false)
 export function detectNearDuplicateCellsCore(registry: RegistryJson): readonly Diagnostic[] {
   const seen = new Map<string, readonly [string, RegistryCellEntry]>();
   const diags: Diagnostic[] = [];
-  const active = Object.entries(registry.cells)
+  const active = objectEntries(registry.cells)
     .filter(([, cell]) => !cell.retired && Object.keys(cell.messages).length > 0)
     .sort(([a], [b]) => cmpLex(a, b));
   for (const [id, cell] of active) {
@@ -79,7 +107,13 @@ export function detectNearDuplicateCellsCore(registry: RegistryJson): readonly D
     });
     const prev = seen.get(fp);
     if (prev !== undefined && prev[1].supersedes !== id && cell.supersedes !== prev[0]) {
-      diags.push(createDiagnostic("E_VERIFY_SCENARIO", `cell ${id} duplicates ${prev[0]} without supersedes`, "cell"));
+      diags.push(
+        createDiagnostic({
+          code: DiagCode.E_VERIFY_SCENARIO,
+          remedy: `cell ${id} duplicates ${prev[0]} without supersedes`,
+          culprit: "cell",
+        }),
+      );
       continue;
     }
     seen.set(fp, [id, cell]);
@@ -89,7 +123,7 @@ export function detectNearDuplicateCellsCore(registry: RegistryJson): readonly D
 
 export const goldenFixtureMapCore = (reg: RegistryJson): ReadonlyMap<string, RegistryFixtureEntry> =>
   new Map(
-    Object.entries(reg.cells).flatMap(([cid, cell]) =>
+    objectEntries(reg.cells).flatMap(([cid, cell]) =>
       cell.fixtures.filter((f) => f.golden).map((f): readonly [string, RegistryFixtureEntry] => [`${cid}.${f.name}`, f]),
     ),
   );

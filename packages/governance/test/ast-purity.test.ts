@@ -112,3 +112,48 @@ describe("ast purity: computed member access escapes", () => {
     expect(checkCellAstPurityCore("cells/order.ts", src).length).toBe(0);
   });
 });
+
+describe("ast purity: computed member extraction and console", () => {
+  test("Object getPrototypeOf extraction without a call is flagged", () => {
+    expect(
+      contains(
+        msgsOf(checkCellAstPurityCore("cells/order.ts", 'const g = Object["getPrototypeOf"];\nexport default g;\n')),
+        "Object.getPrototypeOf forbidden",
+      ),
+    ).toBeTrue();
+    expect(
+      contains(
+        msgsOf(checkCellAstPurityCore("cells/order.ts", "const g = Object.getPrototypeOf;\nexport default g;\n")),
+        "Object.getPrototypeOf forbidden",
+      ),
+    ).toBeTrue();
+  });
+  test("__defineGetter__ family access is flagged in every form", () => {
+    expect(
+      contains(
+        msgsOf(checkCellAstPurityCore("cells/order.ts", 'const f = (o: object) => o["__defineGetter__"];\nexport default f;\n')),
+        "__defineGetter__",
+      ),
+    ).toBeTrue();
+    expect(
+      contains(
+        msgsOf(checkCellAstPurityCore("cells/order.ts", "const f = (o: object) => o.__defineSetter__;\nexport default f;\n")),
+        "__defineSetter__",
+      ),
+    ).toBeTrue();
+    expect(
+      contains(
+        msgsOf(checkCellAstPurityCore("cells/order.ts", 'const f = (o: object) => o["__lookup" + "Getter__"];\nexport default f;\n')),
+        "__lookupGetter__",
+      ),
+    ).toBeTrue();
+  });
+  test("console in a cell handler is flagged", () => {
+    expect(
+      contains(msgsOf(checkCellAstPurityCore("cells/order.ts", 'const f = () => console.log("hi");\nexport default f;\n')), "console"),
+    ).toBeTrue();
+    expect(
+      contains(msgsOf(checkCellAstPurityCore("cells/order.ts", 'const f = () => console["log"]("hi");\nexport default f;\n')), "console"),
+    ).toBeTrue();
+  });
+});

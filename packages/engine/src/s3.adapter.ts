@@ -1,5 +1,5 @@
-import { createCapcliError } from "@capcli/protocol";
-import type { S3AdapterDeps, S3GetObjectResult, S3SigningCreds } from "./engine-registry.types.js";
+import { DiagCode, createCapcliError, decodeUtf8, isLoopbackHost } from "@capcli/protocol";
+import type { PinnedHttpRequest, S3AdapterDeps, S3GetObjectResult, S3SigningCreds } from "./driver.types.js";
 
 const S3_TIMEOUT_MS = 15_000;
 const S3_SMALL_RESPONSE_BYTES = 1_048_576;
@@ -9,15 +9,7 @@ const S3_MAX_LIST_PAGES = 10_000;
 const XML_ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 const unescXml = (s: string): string => s.replace(/&(amp|lt|gt|quot|apos);/g, (_m, k: string) => XML_ENTITIES[k] ?? "");
 
-export interface S3TransportRequest {
-  readonly url: string;
-  readonly method: string;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body?: Uint8Array | undefined;
-  readonly httpsOnly: boolean;
-  readonly maxBytes: number;
-  readonly timeoutMs: number;
-}
+export type S3TransportRequest = Omit<PinnedHttpRequest, "egressHosts">;
 
 export interface S3TransportResponse {
   readonly status: number;
@@ -32,7 +24,11 @@ const readCreds = (nowMs: number): S3SigningCreds => {
   const accessKeyId = process.env["AWS_ACCESS_KEY_ID"] ?? "";
   const secretAccessKey = process.env["AWS_SECRET_ACCESS_KEY"] ?? "";
   if (accessKeyId.length === 0 || secretAccessKey.length === 0) {
-    throw createCapcliError("E_MISSING_SECRET", "missing AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY", "caller");
+    throw createCapcliError({
+      code: DiagCode.E_MISSING_SECRET,
+      remedy: "missing AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY",
+      culprit: "caller",
+    });
   }
   return {
     accessKeyId,
@@ -43,29 +39,24 @@ const readCreds = (nowMs: number): S3SigningCreds => {
   };
 };
 
-const isLoopbackHost = (hostname: string): boolean => {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || host.startsWith("127.");
-};
-
 const assertS3HttpUrlAllowed = (httpUrl: string): URL => {
   let url: URL;
   try {
     url = new URL(httpUrl);
   } catch {
-    throw createCapcliError("E_IO_SSRF", "invalid s3 endpoint url", "caller");
+    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "invalid s3 endpoint url", culprit: "caller" });
   }
   if (url.username.length > 0 || url.password.length > 0) {
-    throw createCapcliError("E_IO_SSRF", "s3 endpoint url must not embed credentials", "caller");
+    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "s3 endpoint url must not embed credentials", culprit: "caller" });
   }
   if (url.protocol === "https:") return url;
   if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return url;
-  throw createCapcliError("E_IO_SSRF", "s3 endpoint must be https or loopback http", "caller");
+  throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "s3 endpoint must be https or loopback http", culprit: "caller" });
 };
 
 const assertValidS3BucketKey = (bucket: string, key: string): void => {
   if (bucket.length === 0 || /[\s\\]/.test(bucket) || bucket.includes("..") || /[\0\r\n]/.test(key)) {
-    throw createCapcliError("E_IO_SSRF", "invalid s3 bucket or key", "caller");
+    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "invalid s3 bucket or key", culprit: "caller" });
   }
 };
 
@@ -94,21 +85,27 @@ const resolveS3Url = (
 };
 
 const assertS3Ok = (status: number, op: string): void => {
-  if (status >= 300 && status < 400) throw createCapcliError("E_IO_SSRF", `s3 ${op} redirect refused (HTTP ${status})`, "caller");
-  if (status === 412) throw createCapcliError("E_MIRROR_FENCED", `s3 ${op} precondition failed (412)`, "engine");
-  if (status < 200 || status >= 300) throw createCapcliError("E_MIRROR_IO", `s3 ${op} HTTP ${status}`, "engine");
+  if (status >= 300 && status < 400)
+    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `s3 ${op} redirect refused (HTTP ${status})`, culprit: "caller" });
+  if (status === 412)
+    throw createCapcliError({ code: DiagCode.E_MIRROR_FENCED, remedy: `s3 ${op} precondition failed (412)`, culprit: "engine" });
+  if (status < 200 || status >= 300)
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `s3 ${op} HTTP ${status}`, culprit: "engine" });
 };
 
-const signedFetch = async (
-  method: string,
-  httpUrl: string,
-  headers: Readonly<Record<string, string>>,
-  creds: S3SigningCreds,
-  deps: S3AdapterDeps,
-  transport: S3TransportFn,
-  maxBytes: number,
-  body?: Uint8Array,
-): Promise<S3TransportResponse> => {
+interface SignedFetchInput {
+  readonly method: string;
+  readonly httpUrl: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly creds: S3SigningCreds;
+  readonly deps: S3AdapterDeps;
+  readonly transport: S3TransportFn;
+  readonly maxBytes: number;
+  readonly body?: Uint8Array | undefined;
+}
+
+const signedFetch = async (input: SignedFetchInput): Promise<S3TransportResponse> => {
+  const { method, httpUrl, headers, creds, deps, transport, maxBytes, body } = input;
   const url = assertS3HttpUrlAllowed(httpUrl);
   const payloadHash = body !== undefined && body.byteLength > 0 ? deps.sha256Bytes(body) : "";
   const signed = deps.signRequest(method, httpUrl, headers, payloadHash, creds);
@@ -122,7 +119,7 @@ const signedFetch = async (
     timeoutMs: S3_TIMEOUT_MS,
   });
   if (res.status >= 300 && res.status < 400) {
-    throw createCapcliError("E_IO_SSRF", `s3 ${method} redirect refused (HTTP ${res.status})`, "caller");
+    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `s3 ${method} redirect refused (HTTP ${res.status})`, culprit: "caller" });
   }
   return res;
 };
@@ -136,7 +133,7 @@ export async function s3PutObjectAdapter(
 ): Promise<string | null> {
   const creds = readCreds(deps.nowMs());
   const { httpUrl } = resolveS3Url(url, creds.region);
-  const res = await signedFetch("PUT", httpUrl, headers, creds, deps, transport, S3_SMALL_RESPONSE_BYTES, body);
+  const res = await signedFetch({ method: "PUT", httpUrl, headers, creds, deps, transport, maxBytes: S3_SMALL_RESPONSE_BYTES, body });
   assertS3Ok(res.status, "PUT");
   return res.headers["etag"] ?? null;
 }
@@ -149,7 +146,7 @@ export async function s3GetObjectAdapter(
 ): Promise<S3GetObjectResult | null> {
   const creds = readCreds(deps.nowMs());
   const { httpUrl } = resolveS3Url(url, creds.region);
-  const res = await signedFetch("GET", httpUrl, headers, creds, deps, transport, S3_GET_RESPONSE_BYTES);
+  const res = await signedFetch({ method: "GET", httpUrl, headers, creds, deps, transport, maxBytes: S3_GET_RESPONSE_BYTES });
   if (res.status === 404) return null;
   assertS3Ok(res.status, "GET");
   return { bytes: res.body, etag: res.headers["etag"] ?? null };
@@ -158,7 +155,7 @@ export async function s3GetObjectAdapter(
 export async function s3DeleteObjectAdapter(url: string, deps: S3AdapterDeps, transport: S3TransportFn): Promise<void> {
   const creds = readCreds(deps.nowMs());
   const { httpUrl } = resolveS3Url(url, creds.region);
-  const res = await signedFetch("DELETE", httpUrl, {}, creds, deps, transport, S3_SMALL_RESPONSE_BYTES);
+  const res = await signedFetch({ method: "DELETE", httpUrl, headers: {}, creds, deps, transport, maxBytes: S3_SMALL_RESPONSE_BYTES });
   if (res.status !== 404) assertS3Ok(res.status, "DELETE");
 }
 
@@ -173,14 +170,22 @@ export async function s3ListKeysAdapter(prefixUrl: string, deps: S3AdapterDeps, 
     listUrl.searchParams.set("list-type", "2");
     listUrl.searchParams.set("prefix", prefix);
     if (token !== undefined) listUrl.searchParams.set("continuation-token", token);
-    const res = await signedFetch("GET", listUrl.toString(), {}, creds, deps, transport, S3_LIST_RESPONSE_BYTES);
+    const res = await signedFetch({
+      method: "GET",
+      httpUrl: listUrl.toString(),
+      headers: {},
+      creds,
+      deps,
+      transport,
+      maxBytes: S3_LIST_RESPONSE_BYTES,
+    });
     assertS3Ok(res.status, "LIST");
-    const xml = new TextDecoder("utf-8", { fatal: true }).decode(res.body);
+    const xml = decodeUtf8(res.body);
     for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) if (m[1] !== undefined) keys.push(`${schemePrefix}${unescXml(m[1])}`);
     const truncated = /<IsTruncated>true<\/IsTruncated>/.test(xml);
     const rawToken = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1];
     token = truncated && rawToken !== undefined ? unescXml(rawToken) : undefined;
     if (!truncated || token === undefined) return keys.sort();
   }
-  throw createCapcliError("E_MIRROR_IO", "s3 LIST page limit exceeded", "engine");
+  throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "s3 LIST page limit exceeded", culprit: "engine" });
 }

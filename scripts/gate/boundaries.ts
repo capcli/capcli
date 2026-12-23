@@ -231,6 +231,38 @@ function checkSingleOwnerSink(ctx: BoundaryCtx, node: ts.Node): void {
   }
 }
 
+function isLocalBunShadow(ctx: BoundaryCtx, node: ts.Identifier, checker: ts.TypeChecker): boolean {
+  const decls = checker.getSymbolAtLocation(node)?.getDeclarations() ?? [];
+  return decls.some((d) => {
+    const file = relative(ctx.rootDir, d.getSourceFile().fileName).replaceAll("\\", "/");
+    return !file.startsWith("..") && !file.includes("node_modules");
+  });
+}
+
+function isGlobalObjectName(expr: ts.Expression): boolean {
+  return ts.isIdentifier(expr) && (expr.text === "globalThis" || expr.text === "window");
+}
+
+function isBunIdentifierNode(node: ts.Node): node is ts.Identifier {
+  return ts.isIdentifier(node) && node.text === "Bun" && !isTypeOnlyPosition(node) && !isPropertyOrDeclName(node);
+}
+
+function isGlobalBunAccess(node: ts.Node): boolean {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text === "Bun" && isGlobalObjectName(node.expression);
+  if (!ts.isElementAccessExpression(node) || !ts.isStringLiteral(node.argumentExpression)) return false;
+  return node.argumentExpression.text === "Bun" && isGlobalObjectName(node.expression);
+}
+
+function checkBunGlobal(ctx: BoundaryCtx, node: ts.Node, checker: ts.TypeChecker): void {
+  if (!ctx.inSrc || ctx.relPath.startsWith("packages/runtime/src/")) return;
+  const message = "'Bun' global restricted to @capcli/runtime; route via runtime owner";
+  if (isBunIdentifierNode(node)) {
+    if (!isLocalBunShadow(ctx, node, checker)) addNodeIssue(ctx.sf, ctx.relPath, node, "single-owner-sink", message, ctx.issues);
+    return;
+  }
+  if (isGlobalBunAccess(node)) addNodeIssue(ctx.sf, ctx.relPath, node, "single-owner-sink", message, ctx.issues);
+}
+
 function checkDynamicLoad(ctx: BoundaryCtx, node: ts.CallExpression): void {
   const isDynImport = node.expression.kind === ts.SyntaxKind.ImportKeyword;
   const isReq = ts.isIdentifier(node.expression) && node.expression.text === "require";
@@ -284,6 +316,7 @@ export function checkBoundariesInSourceFile(
   };
   const visit = (node: ts.Node): void => {
     checkSingleOwnerSink(ctx, node);
+    checkBunGlobal(ctx, node, checker);
     if (ts.isImportDeclaration(node)) checkImportDeclaration(ctx, node);
     else if (ts.isExportDeclaration(node)) checkExportDeclaration(ctx, node);
     else if (ts.isCallExpression(node)) checkDynamicLoad(ctx, node);

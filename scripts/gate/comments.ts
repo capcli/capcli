@@ -112,7 +112,15 @@ export function checkNonTsComments(rootDir: string, files: readonly string[], is
   }
 }
 
+function isBinEntryFile(rel: string): boolean {
+  const base = rel.split("/").pop() ?? "";
+  return /(?:^|[-_.])bin(?:\.|$)/.test(base);
+}
+
 export function checkSourceFileComments(sf: ts.SourceFile, rel: string, issues: GateIssue[]): void {
+  if (sf.text.startsWith("#!") && !isBinEntryFile(rel)) {
+    issues.push({ file: rel, line: 1, col: 1, rule: "shebang-scope", message: "shebang allowed only in bin entry files" });
+  }
   for (const span of findTsCommentsInSourceFile(sf)) {
     const pos = lineColAt(sf.text, span.pos);
     issues.push({ file: rel, line: pos.line, col: pos.col, rule: "no-comments", message: "comments forbidden" });

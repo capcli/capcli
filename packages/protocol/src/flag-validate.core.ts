@@ -1,4 +1,5 @@
-import { createCapcliErrorCore } from "./errors.core.js";
+import { createCapcliError } from "./diagnostics.types.js";
+import { isArrayOf } from "./primitives.core.js";
 import type { CapcliVerb, CliFlagSpec, CliFlagValueRule } from "./protocol.types.js";
 import type { JcsValue } from "./wire.types.js";
 
@@ -45,7 +46,7 @@ const VALUE_RULES: Readonly<Record<CliFlagValueRule, ValueRuleDef>> = Object.fre
 const usageFor = (verb: CapcliVerb | undefined): string | undefined => (verb === undefined ? undefined : `capcli ${verb} --help`);
 
 const contractError = (message: string, verb: CapcliVerb | undefined): Error =>
-  createCapcliErrorCore("E_CONTRACT_VIOLATION", message, "caller", undefined, undefined, usageFor(verb));
+  createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: message, culprit: "caller", nextCommand: usageFor(verb) });
 
 function assertValueRule(spec: CliFlagSpec, raw: string, verb: CapcliVerb | undefined): void {
   if (spec.valueRule === undefined) return;
@@ -103,7 +104,7 @@ function validateNumber(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | und
 
 function listItems(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undefined, strict: boolean): readonly string[] {
   if (typeof raw === "string" && !strict) return raw.split(",").map((item) => item.trim());
-  if (!Array.isArray(raw)) throw contractError(`flag ${spec.cliFlag} requires string[]`, verb);
+  if (!isArrayOf(raw)) throw contractError(`flag ${spec.cliFlag} requires string[]`, verb);
   return raw.map((item) => {
     if (typeof item !== "string") throw contractError(`flag ${spec.cliFlag} requires string[]`, verb);
     return strict ? item : item.trim();
@@ -118,11 +119,11 @@ function validateList(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undef
   if (spec.valueRule === "fields_list") {
     for (const item of items) {
       if (!VALUE_RULES.fields_list.re.test(item))
-        throw createCapcliErrorCore(
-          "E_CONTRACT_VIOLATION",
-          `invalid --fields item ${JSON.stringify(item)}; expected column names`,
-          "caller",
-        );
+        throw createCapcliError({
+          code: "E_CONTRACT_VIOLATION",
+          remedy: `invalid --fields item ${JSON.stringify(item)}; expected column names`,
+          culprit: "caller",
+        });
     }
   }
   return Object.freeze(items);

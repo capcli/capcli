@@ -1,6 +1,6 @@
 import {
-  CLI_FLAG_SPECS,
   type CapcliVerb,
+  DiagCode,
   JOURNAL_OUTCOMES,
   type JcsValue,
   PRINCIPALS,
@@ -8,23 +8,27 @@ import {
   type ScaffoldTargetKind,
   TAINT_VALUES,
   createCapcliError,
+  isArrayOf,
+  isOutputFormat,
   pickOneOf,
   resolveCommandSpec,
-  specAppliesToVerb,
+  specForWireKeyCore,
   validateCliFlagValue,
+  validateTransportArgsCore,
 } from "@capcli/protocol";
 import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types.js";
-import { assertTransportShapeCore } from "./transport-args.core.js";
 
-const specForWireKey = (verb: CapcliVerb, wireKey: string): (typeof CLI_FLAG_SPECS)[number] | undefined =>
-  CLI_FLAG_SPECS.find((spec) => spec.wireKey === wireKey && specAppliesToVerb(spec, verb));
 const RESOLUTIONS: readonly ("ok" | "fail")[] = Object.freeze(["ok", "fail"]);
 
 const posStrOpt = (key: string, val: JcsValue | undefined): string | undefined => {
   if (val === undefined) return undefined;
   if (typeof val !== "string" || val.length === 0)
-    throw createCapcliError("E_CONTRACT_VIOLATION", `argument ${JSON.stringify(key)} must be a non-empty string`, "caller");
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `argument ${JSON.stringify(key)} must be a non-empty string`,
+      culprit: "caller",
+    });
   return val;
 };
 
@@ -32,7 +36,7 @@ function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput) {
   const a = input.args;
   const h = input.headers ?? {};
   const read = (wireKey: string): JcsValue | undefined => {
-    const spec = specForWireKey(verb, wireKey);
+    const spec = specForWireKeyCore(verb, wireKey, true);
     if (spec === undefined) return undefined;
     const argRaw = a[wireKey];
     if (argRaw !== undefined) return validateCliFlagValue(spec, argRaw, verb, { strict: true });
@@ -60,7 +64,7 @@ function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput) {
     },
     list: (k: string): readonly string[] | undefined => {
       const v = read(k);
-      if (!Array.isArray(v)) return undefined;
+      if (!isArrayOf(v)) return undefined;
       const out: string[] = [];
       for (const x of v) {
         if (typeof x !== "string") return undefined;
@@ -146,7 +150,7 @@ function buildOptionsFromInput(verb: CapcliVerb, input: TransportInvocationInput
   };
 }
 
-export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
+export function buildParsedCommandFromTransport(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
   const posKeys = resolveCommandSpec(verb)?.positionalKeys ?? [];
   const positional: string[] = [];
   for (const key of posKeys) {
@@ -157,5 +161,17 @@ export function buildParsedCommandFromTransportCore(verb: CapcliVerb, input: Tra
 }
 
 export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportInvocationInput, _parsed: ParsedCommand): AxisFlags {
-  return assertTransportShapeCore(verb, input);
+  const sync = validateTransportArgsCore(verb, input);
+  const str = (key: string): string | undefined => (typeof sync[key] === "string" ? sync[key] : undefined);
+  const fields = sync["fields"];
+  return {
+    ...(str("since") !== undefined ? { since: str("since") } : {}),
+    ...(str("have") !== undefined ? { have: str("have") } : {}),
+    ...(str("repair") !== undefined ? { repair: str("repair") } : {}),
+    ...(isArrayOf(fields) ? { fields: fields.filter((field): field is string => typeof field === "string") } : {}),
+    ...(typeof sync["budget"] === "number" ? { budget: sync["budget"] } : {}),
+    ...(str("after") !== undefined ? { after: str("after") } : {}),
+    ...(isOutputFormat(sync["format"]) ? { format: sync["format"] } : {}),
+    ...(str("ifState") !== undefined ? { ifState: str("ifState") } : {}),
+  };
 }

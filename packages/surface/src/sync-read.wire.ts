@@ -4,21 +4,25 @@ import type { CryptoProvider, JsonObject, ParsedToken, ProtocolVersion, ScopeMet
 import { computeAttestation, parseHaveAttestation, verifyHaveAttestation } from "@dyffr/merkle";
 import { assertScopeCompatible, createFieldsRegistry, parseToken } from "@dyffr/viewsig";
 import type { CachedBaselineRecord, SyncDbHandle, SyncReadCycleInput, SyncReadCycleResult, SyncScopeMeta } from "./dyffr.types.js";
-import { buildAuthzIdentityKeyCore, buildQueryFiltersCore, mergeFenceFieldsCore } from "./sync-cache.core.js";
+import { mergeFenceFieldsCore } from "./sync-entity-policy.core.js";
+import { buildAuthzIdentityKeyCore, buildQueryFiltersCore } from "./sync-scope-meta.core.js";
 import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
 
 const UNCACHEABLE_FAST_VIEWS: readonly string[] = ["caps", "turns"];
 
-async function checkSinceScope(
-  since: ParsedToken | null,
-  scope: string,
-  viewId: string,
-  principal: string,
-  scopeKey: string,
-  params: JsonObject,
-  schemaHash: string,
-  syncDb: SyncDbHandle,
-): Promise<void> {
+interface SinceScopeInput {
+  readonly since: ParsedToken | null;
+  readonly scope: string;
+  readonly viewId: string;
+  readonly principal: string;
+  readonly scopeKey: string;
+  readonly params: JsonObject;
+  readonly schemaHash: string;
+  readonly syncDb: SyncDbHandle;
+}
+
+async function checkSinceScope(input: SinceScopeInput): Promise<void> {
+  const { since, scope, viewId, principal, scopeKey, params, schemaHash, syncDb } = input;
   if (since === null) return;
   await assertScopeCompatible({
     tokenScope: since.scope,
@@ -44,15 +48,16 @@ function checkHaveAttestation(
   return verifyHaveAttestation(expected, actual);
 }
 
-function tryUnchangedFastPath(
-  meta: SyncScopeMeta,
-  since: ParsedToken | null,
-  prevRecord: CachedBaselineRecord | null,
-  currWriteSeq: number,
-  activeBundleSha: string,
-  viewOpts: ViewOptions,
-  hasAttestation: boolean,
-): SyncReadCycleResult | null {
+function tryUnchangedFastPath(input: {
+  readonly meta: SyncScopeMeta;
+  readonly since: ParsedToken | null;
+  readonly prevRecord: CachedBaselineRecord | null;
+  readonly currWriteSeq: number;
+  readonly activeBundleSha: string;
+  readonly viewOpts: ViewOptions;
+  readonly hasAttestation: boolean;
+}): SyncReadCycleResult | null {
+  const { meta, since, prevRecord, currWriteSeq, activeBundleSha, viewOpts, hasAttestation } = input;
   if (
     since === null ||
     prevRecord === null ||
@@ -74,17 +79,20 @@ function tryUnchangedFastPath(
   return fast !== null ? { frame: fast, viewSha256: "", pagination: { has_more: false, next_cursor: null } } : null;
 }
 
-function trySkipUnchangedFrame(
-  meta: SyncScopeMeta,
-  since: ParsedToken | null,
-  prevRecord: CachedBaselineRecord | null,
-  prevUsable: boolean,
-  currState: string,
-  cas: string,
-  viewOpts: ViewOptions,
-  hasAttestation: boolean,
-  haveVerified: boolean,
-): ReturnType<SyncScopeMeta["codec"]["tryFrameUnchanged"]> {
+interface SkipUnchangedInput {
+  readonly meta: SyncScopeMeta;
+  readonly since: ParsedToken | null;
+  readonly prevRecord: CachedBaselineRecord | null;
+  readonly prevUsable: boolean;
+  readonly currState: string;
+  readonly cas: string;
+  readonly viewOpts: ViewOptions;
+  readonly hasAttestation: boolean;
+  readonly haveVerified: boolean;
+}
+
+function trySkipUnchangedFrame(input: SkipUnchangedInput): ReturnType<SyncScopeMeta["codec"]["tryFrameUnchanged"]> {
+  const { meta, since, prevRecord, prevUsable, currState, cas, viewOpts, hasAttestation, haveVerified } = input;
   if (since === null || (prevRecord !== null && !prevUsable)) return null;
   return meta.codec.tryFrameUnchanged({
     scope: meta.scope,
@@ -125,7 +133,15 @@ function buildNextScopeMeta(input: SyncReadCycleInput, meta: SyncScopeMeta, exis
 }
 
 export async function runSyncReadCycle(input: SyncReadCycleInput, entry: RegistryViewEntry): Promise<SyncReadCycleResult> {
-  const meta = buildSyncScopeMeta(input.protocolVer, entry, input.viewId, input.principal, input.scopeKey, input.params, input.crypto);
+  const meta = buildSyncScopeMeta({
+    protocolVer: input.protocolVer,
+    entry,
+    viewId: input.viewId,
+    principal: input.principal,
+    scopeKey: input.scopeKey,
+    params: input.params,
+    crypto: input.crypto,
+  });
   const existingScopeMeta = input.syncDb.getScopeMeta(meta.scope);
   const registry = createFieldsRegistry(existingScopeMeta?.known_fields);
   const viewOpts: ViewOptions = {
@@ -134,26 +150,44 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     fieldsRegistry: registry,
   };
   const since = input.sinceToken !== undefined ? parseToken(input.sinceToken) : null;
-  await checkSinceScope(
+  await checkSinceScope({
     since,
-    meta.scope,
-    input.viewId,
-    input.principal,
-    input.scopeKey,
-    input.params,
-    meta.codec.schemaHash,
-    input.syncDb,
-  );
+    scope: meta.scope,
+    viewId: input.viewId,
+    principal: input.principal,
+    scopeKey: input.scopeKey,
+    params: input.params,
+    schemaHash: meta.codec.schemaHash,
+    syncDb: input.syncDb,
+  });
   const prevRecord = since !== null ? input.syncDb.getBaseline(meta.scope, since.state) : null;
   const prevUsable = prevRecord !== null && !isStaleBaseline(prevRecord, input.activeBundleSha);
   const hasAttestation = input.haveToken !== undefined;
-  const fast = tryUnchangedFastPath(meta, since, prevRecord, input.currWriteSeq, input.activeBundleSha, viewOpts, hasAttestation);
+  const fast = tryUnchangedFastPath({
+    meta,
+    since,
+    prevRecord,
+    currWriteSeq: input.currWriteSeq,
+    activeBundleSha: input.activeBundleSha,
+    viewOpts,
+    hasAttestation,
+  });
   if (fast !== null) return fast;
   const snapshot = input.loadSnapshot();
   const currState = meta.codec.hashState(input.protocolVer, snapshot.items);
   const cas = String(snapshot.readEpoch);
   const haveVerified = checkHaveAttestation(meta, input.crypto, input.protocolVer, input.haveToken, snapshot.items);
-  const unchanged = trySkipUnchangedFrame(meta, since, prevRecord, prevUsable, currState, cas, viewOpts, hasAttestation, haveVerified);
+  const unchanged = trySkipUnchangedFrame({
+    meta,
+    since,
+    prevRecord,
+    prevUsable,
+    currState,
+    cas,
+    viewOpts,
+    hasAttestation,
+    haveVerified,
+  });
   if (unchanged !== null) return { frame: unchanged, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
   const prev = buildPrevFrameState(since, prevRecord, prevUsable, registry);
   const frame = meta.codec.frame({
@@ -165,6 +199,15 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     hasAttestation: hasAttestation && haveVerified,
   });
   const nextScopeMeta = buildNextScopeMeta(input, meta, existingScopeMeta);
-  saveSyncState(input.syncDb, nextScopeMeta, frame.fieldsEntry, currState, cas, snapshot.items, snapshot.readEpoch, input.activeBundleSha);
+  saveSyncState({
+    syncDb: input.syncDb,
+    scopeMeta: nextScopeMeta,
+    fieldsEntry: frame.fieldsEntry,
+    stateDigest: currState,
+    cas,
+    entities: snapshot.items,
+    readEpoch: snapshot.readEpoch,
+    bundleSha: input.activeBundleSha,
+  });
   return { frame, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
 }

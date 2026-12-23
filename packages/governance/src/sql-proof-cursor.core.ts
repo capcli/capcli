@@ -1,8 +1,9 @@
+import { objectEntries } from "@capcli/protocol";
 import type { ColType, Expr, Proj, SelectAst } from "./sql-ast.types.js";
 import { sqlFail } from "./sql-lex.core.js";
 import { exprSig, isParam, unwrap } from "./sql-proof-expr.core.js";
 
-export interface SourceEnv {
+interface SourceEnv {
   readonly single: boolean;
   readonly srcMap: ReadonlyMap<string | null, Readonly<Record<string, ColType>>>;
   readonly allCols: Readonly<Record<string, ColType>>;
@@ -17,7 +18,7 @@ export const buildSourceEnv = (viewId: string, ast: SelectAst): SourceEnv => {
     if (!single && (srcKey === null || srcMap.has(srcKey))) sqlFail(viewId, `duplicate or missing table alias ${srcKey ?? "<subquery>"}`);
     srcMap.set(srcKey, s.cols);
     if (single) srcMap.set(null, s.cols);
-    for (const [k, v] of Object.entries(s.cols)) allCols[k] = v;
+    for (const [k, v] of objectEntries(s.cols)) allCols[k] = v;
   }
   return { single, srcMap, allCols };
 };

@@ -1,6 +1,8 @@
-import { DIAGNOSTIC_META, EXIT_CODES, type RegistryJson } from "@capcli/protocol";
+import { DIAGNOSTIC_META, EXIT_CODES, type RegistryJson, objectEntries } from "@capcli/protocol";
 
-const EXIT_6_CODES = Object.entries(DIAGNOSTIC_META)
+export const SKILL_MD_FILE = "SKILL.md";
+
+const EXIT_6_CODES = objectEntries(DIAGNOSTIC_META)
   .filter(([, [, exitCode]]) => exitCode === EXIT_CODES.PARKED)
   .map(([code]) => code)
   .sort()
@@ -39,16 +41,16 @@ const WIRE_LINES: readonly string[] = [
 
 function registryTableLines(registry: RegistryJson | null): readonly string[] {
   if (registry === null) return [];
-  const cellLines = Object.entries(registry.cells).map(([id, c]) => {
+  const cellLines = objectEntries(registry.cells).map(([id, c]) => {
     const handles = Object.keys(c.messages).join("/");
     return `- cell ${id} v${c.schema_ver}: ${handles}${c.retired ? " (retired)" : ""}`;
   });
-  const resourceLines = Object.entries(registry.resources).map(([id, r]) => `- resource ${id}: ${Object.keys(r.operations).join("/")} ops`);
+  const resourceLines = objectEntries(registry.resources).map(([id, r]) => `- resource ${id}: ${Object.keys(r.operations).join("/")} ops`);
   if (cellLines.length === 0 && resourceLines.length === 0) return [];
   return ["", "## Live registry", "", ...cellLines, ...resourceLines];
 }
 
-export function renderSkillMdCore(registry?: RegistryJson | null): string {
+export function renderSkillMd(registry?: RegistryJson | null): string {
   return `${[...WIRE_LINES, ...registryTableLines(registry ?? null)].join("\n")}\n`;
 }
 

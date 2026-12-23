@@ -1,10 +1,10 @@
 import { type BuiltCellModule, parseJcs } from "@capcli/protocol";
-import { readStdinTextAdapter, readWorkerModeArgAdapter, writeStdoutLineAdapter } from "./stdio.adapter.js";
+import { readStdinText, readWorkerModeArgAdapter, writeStdoutLineAdapter } from "./stdio.adapter.js";
 import { createWorkerRunnerCore } from "./turn-runner.core.js";
 
 const [runSerializedTurnCore, runWorkerProcessCore, runWorkerEntrypointCore] = createWorkerRunnerCore({
   parse: parseJcs,
-  readStdin: readStdinTextAdapter,
+  readStdin: readStdinText,
   readMode: readWorkerModeArgAdapter,
   writeLine: writeStdoutLineAdapter,
 });

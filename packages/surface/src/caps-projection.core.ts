@@ -2,21 +2,16 @@ import {
   AWAITING_APPROVAL_STATUS,
   FROZEN_LIMITS,
   type LiveCellSummary,
-  type PendingApplyRow,
+  type QueuedApplyRow,
   type RegistryCellEntry,
   type RegistryJson,
   canonicalizeJcs,
   cmpLex,
+  objectEntries,
 } from "@capcli/protocol";
+import type { CapsCellEntry, CapsResourceEntry, CapsResult, DriftEntry } from "@capcli/protocol";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
-import type {
-  CapsCellEntry,
-  CapsResourceEntry,
-  CapsResult,
-  CellCoverageSummary,
-  CoveragePermitInput,
-  DriftEntry,
-} from "./projection.types.js";
+import type { CellCoverageSummary, CoveragePermitInput } from "./projection.types.js";
 
 function firstSentenceCore(doc: string): string {
   const trimmed = doc.trim().replace(/\s+/g, " ");
@@ -40,7 +35,7 @@ export function summarizeCoverage(
   const covered: string[] = [];
   const missing: { readonly msg: string; readonly missing_right: string }[] = [];
   const perMessage: Record<string, { readonly covered: boolean; readonly missing_right?: string }> = {};
-  for (const [msg, spec] of Object.entries(cellEntry.messages)) {
+  for (const [msg, spec] of objectEntries(cellEntry.messages)) {
     const reqRight = spec.require_right ?? `emit:${cellId}.${msg}`;
     let missingRight: string | undefined;
     if (!matchRight(permit.rights, reqRight)) missingRight = reqRight;
@@ -68,23 +63,24 @@ function inCellSlice(registry: RegistryJson, cellId: string, sliceCell: string):
 
 const DEFAULT_CAPS_LIMIT = 5;
 
-export function projectCaps(
-  registry: RegistryJson | null,
-  permit: CoveragePermitInput,
-  liveCells: readonly LiveCellSummary[],
-  ambiguousByResource: Readonly<Record<string, number>>,
-  pendingApplies: readonly PendingApplyRow[],
-  opts: {
+export function projectCaps(input: {
+  readonly registry: RegistryJson | null;
+  readonly permit: CoveragePermitInput;
+  readonly liveCells: readonly LiveCellSummary[];
+  readonly ambiguousByResource: Readonly<Record<string, number>>;
+  readonly pendingApplies: readonly QueuedApplyRow[];
+  readonly opts: {
     readonly attentionOnly: boolean;
     readonly sliceCell?: string | undefined;
     readonly sessionId?: string | undefined;
     readonly scopeKey?: string | undefined;
     readonly limit?: number | undefined;
-  },
-  matchRight: (grantedRights: readonly string[], requiredRight: string) => boolean,
-): CapsResult {
+  };
+  readonly matchRight: (grantedRights: readonly string[], requiredRight: string) => boolean;
+}): CapsResult {
+  const { registry, permit, liveCells, ambiguousByResource, pendingApplies, opts, matchRight } = input;
   const liveMap = new Map(liveCells.map((c) => [c.cell_type, c]));
-  const allCells: CapsCellEntry[] = Object.entries(registry?.cells ?? {})
+  const allCells: CapsCellEntry[] = objectEntries(registry?.cells ?? {})
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([id, entry]): CapsCellEntry => {
       const live = liveMap.get(id);
@@ -105,7 +101,7 @@ export function projectCaps(
     .filter((c) => !opts.attentionOnly || c.quarantined > 0 || c.dlq > 0 || (c.status_counts[AWAITING_APPROVAL_STATUS] ?? 0) > 0);
   const maxCells = opts.limit ?? DEFAULT_CAPS_LIMIT;
   const cells = allCells.slice(0, maxCells);
-  const resources: CapsResourceEntry[] = Object.entries(registry?.resources ?? {})
+  const resources: CapsResourceEntry[] = objectEntries(registry?.resources ?? {})
     .map(([id, spec]) => ({ id, ops_count: Object.keys(spec.operations).length, ambiguous: ambiguousByResource[id] ?? 0 }))
     .filter((r) => !opts.attentionOnly || r.ambiguous > 0);
   return {

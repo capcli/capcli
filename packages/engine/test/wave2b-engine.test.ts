@@ -3,13 +3,13 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CapcliDomainError, type JcsValue, isJcsObject, parseJcs, parseSystemManifestCore } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, type JcsValue, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
+import { readCappedStream } from "@capcli/runtime";
 import { fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
 import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { assertMirrorHeadBaseKeyCore, buildMirrorBaseKeyCore, decodeMirrorHeadExtCore, encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
-import { readCappedStreamAdapter } from "../src/stream.adapter.js";
 import { classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
 
 const roots: string[] = [];
@@ -92,19 +92,19 @@ describe("wait leased stranded", () => {
 describe("instance config strict validation", () => {
   test("unknown key, bad env, bad max_workers rejected typed", () => {
     expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify({ ...CONFIG, bogus: 1 }), "instance.json"))).toBe(
-      "E_CONTRACT_VIOLATION",
+      DiagCode.E_CONTRACT_VIOLATION,
     );
     expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify({ ...CONFIG, env: "staging" }), "instance.json"))).toBe(
-      "E_CONTRACT_VIOLATION",
+      DiagCode.E_CONTRACT_VIOLATION,
     );
     expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify({ ...CONFIG, max_workers: -1 }), "instance.json"))).toBe(
-      "E_CONTRACT_VIOLATION",
+      DiagCode.E_CONTRACT_VIOLATION,
     );
-    expect(codeOf(() => parseRuntimeInstanceConfigCore("{nope", "instance.json"))).toBe("E_CONTRACT_VIOLATION");
+    expect(codeOf(() => parseRuntimeInstanceConfigCore("{nope", "instance.json"))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
   test("endpoint egress host must cover baseUrl host", () => {
     const bad = { ...CONFIG, endpoints: { stripe: { baseUrl: "https://api.stripe.com", egressHosts: ["example.com"] } } };
-    expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify(bad), "instance.json"))).toBe("E_CONTRACT_VIOLATION");
+    expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify(bad), "instance.json"))).toBe(DiagCode.E_CONTRACT_VIOLATION);
     const good = { ...CONFIG, endpoints: { stripe: { baseUrl: "https://api.stripe.com", egressHosts: ["stripe.com"] } } };
     expect(parseRuntimeInstanceConfigCore(JSON.stringify(good), "instance.json").endpoints["stripe"]?.baseUrl).toBe(
       "https://api.stripe.com",
@@ -125,9 +125,9 @@ describe("instance config strict validation", () => {
     };
     const blobs = { max_upload_bytes: 10485760, allowed_mime: ["application/pdf"], strict_blob_isolation: true };
     const manifest = (over: Record<string, JcsValue>): string => JSON.stringify({ capcli_version: "1.0.0", limits, blobs, ...over });
-    expect(codeOf(() => parseSystemManifestCore(manifest({})))).toBe("NO_ERROR");
-    expect(codeOf(() => parseSystemManifestCore(manifest({ capcli_version: "9.9.9" })))).toBe("E_CONTRACT_VIOLATION");
-    expect(codeOf(() => parseSystemManifestCore(manifest({ bogus: 1 })))).toBe("E_CONTRACT_VIOLATION");
+    expect(codeOf(() => parseSystemManifest(manifest({})))).toBe("NO_ERROR");
+    expect(codeOf(() => parseSystemManifest(manifest({ capcli_version: "9.9.9" })))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(codeOf(() => parseSystemManifest(manifest({ bogus: 1 })))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
 });
 
@@ -142,7 +142,7 @@ describe("store open integrity", () => {
         initRuntimeMeta(store, "inst", JSON.stringify(CONFIG));
         return undefined;
       }),
-    ).toBe("E_NEEDS_INPUT");
+    ).toBe(DiagCode.E_NEEDS_INPUT);
     expect(existsSync(dbPath)).toBe(false);
     expect(existsSync(join(dir, "private"))).toBe(false);
     store.close();
@@ -151,14 +151,14 @@ describe("store open integrity", () => {
     const dir = makeDir("corrupt");
     const dbPath = join(dir, "capcli.db");
     writeFileSync(dbPath, "garbage-not-sqlite-at-all........");
-    expect(codeOf(() => openEngineStore(dbPath))).toBe("E_SCHEMA_DRIFT");
+    expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(existsSync(dbPath)).toBe(true);
   });
   test("orphan WAL is quarantined and typed, no fresh db created over it", () => {
     const dir = makeDir("orphan");
     const dbPath = join(dir, "capcli.db");
     writeFileSync(`${dbPath}-wal`, "wal-bytes");
-    expect(codeOf(() => openEngineStore(dbPath))).toBe("E_SCHEMA_DRIFT");
+    expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(existsSync(dbPath)).toBe(false);
     expect(readdirSync(dir).some((n) => n.includes("orphan-wal"))).toBe(true);
   });
@@ -171,8 +171,8 @@ describe("store open integrity", () => {
     const raw = new Database(dbPath);
     raw.exec("PRAGMA user_version = 1;");
     raw.close();
-    expect(codeOf(() => openEngineStore(dbPath))).toBe("E_SCHEMA_DRIFT");
-    expect(codeOf(() => openEngineStore(dbPath))).toBe("E_SCHEMA_DRIFT");
+    expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const priv = join(dir, "private");
     expect(readdirSync(priv).filter((n) => n.startsWith("pre-migration"))).toEqual([]);
   });
@@ -208,15 +208,15 @@ describe("mirror head validation", () => {
       codeOf(
         () => assertMirrorHeadBaseKeyCore({ ...head, base_key: "s3://evil/base/0000000003.sqlite.zst" }, "s3://bucket/prefix") ?? "ok",
       ),
-    ).toBe("E_MIRROR_IO");
-    expect(codeOf(() => assertMirrorHeadBaseKeyCore({ ...head, epoch: 0 }, "s3://bucket/prefix") ?? "ok")).toBe("E_MIRROR_IO");
+    ).toBe(DiagCode.E_MIRROR_IO);
+    expect(codeOf(() => assertMirrorHeadBaseKeyCore({ ...head, epoch: 0 }, "s3://bucket/prefix") ?? "ok")).toBe(DiagCode.E_MIRROR_IO);
   });
   test("unknown head keys rejected typed", () => {
     const bytes = encodeMirrorHeadCore(head);
     const parsed = parseJcs(new TextDecoder().decode(bytes));
     if (!isJcsObject(parsed)) throw new Error("head not object");
     const obj: Record<string, JcsValue> = { ...parsed, bogus: 1 };
-    expect(codeOf(() => decodeMirrorHeadExtCore(new TextEncoder().encode(JSON.stringify(obj))))).toBe("E_MIRROR_IO");
+    expect(codeOf(() => decodeMirrorHeadExtCore(new TextEncoder().encode(JSON.stringify(obj))))).toBe(DiagCode.E_MIRROR_IO);
   });
 });
 
@@ -244,7 +244,7 @@ describe("egress redirects", () => {
         maxBytes: 4096,
         timeoutMs: 5_000,
       },
-      { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStreamAdapter },
+      { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream },
       { allowLoopback: true },
     );
     expect(res.body).toBe("done");
@@ -261,12 +261,12 @@ describe("egress redirects", () => {
     try {
       await fetchWithHardenedRedirectsAdapter(
         { url: `http://127.0.0.1:${server.port}/loop`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStreamAdapter },
+        { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream },
         { allowLoopback: true },
       );
     } catch (err) {
       code = err instanceof CapcliDomainError ? err.diagnostic.code : "RAW";
     }
-    expect(code).toBe("E_IO_SSRF");
+    expect(code).toBe(DiagCode.E_IO_SSRF);
   });
 });

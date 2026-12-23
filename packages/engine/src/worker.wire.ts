@@ -12,15 +12,12 @@ import {
 } from "@capcli/protocol";
 import { prepareWorkerSpawnAdapter } from "./isolation.adapter.js";
 
-import { assertNoVaultLeakCore, redactVaultLiteralsCore } from "./privacy-leak.core.js";
-import { assertRuntimeEnvConfigAdapter, resolveWorkerSandboxModeAdapter, utf8ByteLengthAdapter } from "./runtime.adapter.js";
-import { readCappedStreamAdapter } from "./stream.adapter.js";
+import { utf8Bytes } from "@capcli/protocol";
+import { readCappedStream } from "@capcli/runtime";
+import { assertNoVaultLeak, redactVaultLiteralsCore } from "./privacy-leak.core.js";
+import { resolveWorkerSandboxModeAdapter } from "./runtime.adapter.js";
 import { spawnBunWorkerAdapter } from "./worker.adapter.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
-
-export function assertRuntimeEnvConfig(): void {
-  assertRuntimeEnvConfigAdapter();
-}
 
 export interface WorkerRunOptions {
   readonly sandbox?: "required" | "cooperative" | undefined;
@@ -33,49 +30,59 @@ export function cellWorkerPath(bundleDir: string, cellId: string): string {
 
 function encodeTurnWorkerInput(input: TurnInputEnvelope, maxEgressBytes: number, vaultLiterals: readonly string[]): string {
   const encoded = canonicalizeJcs(input);
-  validateWorkerEgressCore(utf8ByteLengthAdapter(encoded), maxEgressBytes);
-  assertNoVaultLeakCore(encoded, vaultLiterals);
+  validateWorkerEgressCore(utf8Bytes(encoded).byteLength, maxEgressBytes);
+  assertNoVaultLeak(encoded, vaultLiterals);
   return encoded;
 }
 
 function decodeTurnWorkerOutput(rawOut: string, vaultLiterals: readonly string[]): TurnOutputEnvelope {
-  assertNoVaultLeakCore(rawOut, vaultLiterals);
+  assertNoVaultLeak(rawOut, vaultLiterals);
   return decodeTurnOutputCore(parseJcs(rawOut));
 }
 
-const spawnWorker = async (
-  workerFile: string,
-  mode: "turn" | "upcast",
-  encoded: string,
-  timeoutMs: number,
-  maxEgressBytes: number,
-  vaultLiterals: readonly string[],
-  opts: WorkerRunOptions,
-): Promise<string> => {
+const spawnWorker = async (input: {
+  readonly workerFile: string;
+  readonly mode: "turn" | "upcast";
+  readonly encoded: string;
+  readonly timeoutMs: number;
+  readonly maxEgressBytes: number;
+  readonly vaultLiterals: readonly string[];
+  readonly opts: WorkerRunOptions;
+}): Promise<string> => {
+  const { workerFile, mode, encoded, timeoutMs, maxEgressBytes, vaultLiterals, opts } = input;
   const sandboxMode = resolveWorkerSandboxModeAdapter(opts.sandbox, opts.env);
   const plan = await prepareWorkerSpawnAdapter(workerFile, mode, timeoutMs, sandboxMode);
   try {
-    return await spawnBunWorkerAdapter(workerFile, mode, encoded, timeoutMs, maxEgressBytes, readCappedStreamAdapter, {
-      cmd: plan.cmd,
-      cwd: plan.cwd,
-      env: plan.env,
-      redactStderr: (text) => redactVaultLiteralsCore(text, vaultLiterals),
+    return await spawnBunWorkerAdapter({
+      workerFile,
+      mode,
+      stdinJson: encoded,
+      timeoutMs,
+      maxEgressBytes,
+      readCappedStream,
+      opts: {
+        cmd: plan.cmd,
+        cwd: plan.cwd,
+        env: plan.env,
+        redactStderr: (text) => redactVaultLiteralsCore(text, vaultLiterals),
+      },
     });
   } finally {
     plan.cleanup();
   }
 };
 
-export async function runColdCellWorker(
-  workerFile: string,
-  input: TurnInputEnvelope,
-  timeoutMs: number,
-  maxEgressBytes: number,
-  vaultLiterals: readonly string[],
-  opts: WorkerRunOptions = {},
-): Promise<TurnOutputEnvelope> {
+export async function runColdCellWorker(args: {
+  readonly workerFile: string;
+  readonly input: TurnInputEnvelope;
+  readonly timeoutMs: number;
+  readonly maxEgressBytes: number;
+  readonly vaultLiterals: readonly string[];
+  readonly opts?: WorkerRunOptions | undefined;
+}): Promise<TurnOutputEnvelope> {
+  const { workerFile, input, timeoutMs, maxEgressBytes, vaultLiterals, opts = {} } = args;
   const encoded = encodeTurnWorkerInput(input, maxEgressBytes, vaultLiterals);
-  const rawOut = await spawnWorker(workerFile, "turn", encoded, timeoutMs, maxEgressBytes, vaultLiterals, opts);
+  const rawOut = await spawnWorker({ workerFile, mode: "turn", encoded, timeoutMs, maxEgressBytes, vaultLiterals, opts });
   return decodeTurnWorkerOutput(rawOut, vaultLiterals);
 }
 
@@ -86,21 +93,35 @@ export async function runColdUpcastWorker(
   opts: WorkerRunOptions = {},
 ): Promise<UpcastOutputEnvelope> {
   const encoded = canonicalizeJcs(input);
-  validateWorkerEgressCore(utf8ByteLengthAdapter(encoded), FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
-  const rawOut = await spawnWorker(workerFile, "upcast", encoded, timeoutMs, FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES, [], opts);
+  validateWorkerEgressCore(utf8Bytes(encoded).byteLength, FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
+  const rawOut = await spawnWorker({
+    workerFile,
+    mode: "upcast",
+    encoded,
+    timeoutMs,
+    maxEgressBytes: FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES,
+    vaultLiterals: [],
+    opts,
+  });
   return decodeUpcastOutputCore(parseJcs(rawOut));
 }
 
+export interface UpcastFixtureInput {
+  readonly workerFile: string;
+  readonly fromVer: number;
+  readonly toVer: number;
+  readonly message: string;
+  readonly state: JcsValue | null;
+  readonly payload: JcsValue;
+  readonly timeoutMs: number;
+  readonly opts?: WorkerRunOptions | undefined;
+}
+
 export async function upcastFixtureInput(
-  workerFile: string,
-  fromVer: number,
-  toVer: number,
-  message: string,
-  state: JcsValue | null,
-  payload: JcsValue,
-  timeoutMs: number,
-  opts: WorkerRunOptions = {},
+  input: UpcastFixtureInput,
 ): Promise<{ readonly state: JcsValue | null; readonly payload: JcsValue }> {
+  const { workerFile, fromVer, toVer, message, state, payload, timeoutMs } = input;
+  const opts = input.opts ?? {};
   if (fromVer >= toVer) return { state, payload };
   const nextState =
     state !== null

@@ -2,14 +2,14 @@ import { type BuiltCellModule, type JcsValue, canonicalizeJcs } from "@capcli/pr
 import { executeWorkerTurnCore } from "./cell-runtime.core.js";
 import { executeWorkerUpcastCore } from "./upcast.core.js";
 
-export interface WorkerRunnerDeps {
+interface WorkerRunnerDeps {
   readonly parse: (rawInput: string) => JcsValue;
   readonly readStdin: () => Promise<string>;
   readonly readMode: () => "turn" | "upcast";
   readonly writeLine: (line: string) => Promise<void>;
 }
 
-export type WorkerRunner = readonly [
+type WorkerRunner = readonly [
   runSerializedTurn: (cellModule: BuiltCellModule, mode: "turn" | "upcast", rawInput: string) => string,
   runWorkerProcess: (cellModule: BuiltCellModule, mode: "turn" | "upcast", rawStdin: string) => Promise<number>,
   runWorkerEntrypoint: (cellModule: BuiltCellModule) => Promise<number>,

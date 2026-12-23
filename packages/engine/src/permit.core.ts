@@ -2,6 +2,7 @@ import {
   AWAITING_APPROVAL_STATUS,
   type AuthenticatedPermit,
   DIAGNOSTIC_CODE_PERMIT_INVALID,
+  DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
@@ -14,7 +15,10 @@ import {
   type Taint,
   canonicalizeJcs,
   createCapcliError,
+  fromEntries,
+  isArrayOf,
   isJcsObject,
+  objectEntries,
   parseJcs,
   rankApprovalGateMessage,
 } from "@capcli/protocol";
@@ -22,8 +26,8 @@ import type { CellRow, PermitRow } from "./store.types.js";
 
 export function parseRightsJsonCore(rightsJson: string): readonly string[] {
   const parsed = parseJcs(rightsJson);
-  if (!Array.isArray(parsed) || !parsed.every((r): r is string => typeof r === "string")) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt permit rights_json", "engine");
+  if (!isArrayOf(parsed) || !parsed.every((r): r is string => typeof r === "string")) {
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt permit rights_json", culprit: "engine" });
   }
   return parsed;
 }
@@ -40,33 +44,43 @@ export function assertAgentIntentCore(principal: Principal, env: RuntimeEnv, int
   if (principal !== "agent") return;
   if (env === "dev" || (env !== "prod" && !requireInNonDev)) return;
   if (intent === undefined || intent.length === 0 || intent.length > FROZEN_LIMITS.MAX_INTENT_CHARS) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `agent operation requires --intent <= ${FROZEN_LIMITS.MAX_INTENT_CHARS} chars`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `agent operation requires --intent <= ${FROZEN_LIMITS.MAX_INTENT_CHARS} chars`,
+      culprit: "caller",
+    });
   }
 }
 
-export function narrowScopeKeyCore(permitScope: string, requestedScope?: string): string {
-  if (permitScope.length === 0) throw createCapcliError("E_SCOPE_DENIED", "empty permit scope", "caller");
+export function narrowScopeKey(permitScope: string, requestedScope?: string): string {
+  if (permitScope.length === 0) throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "empty permit scope", culprit: "caller" });
   if (requestedScope === undefined) return permitScope;
-  if (requestedScope.length === 0) throw createCapcliError("E_SCOPE_DENIED", "empty requested scope", "caller");
+  if (requestedScope.length === 0)
+    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "empty requested scope", culprit: "caller" });
   if (permitScope === "*" || requestedScope === permitScope) return requestedScope;
-  throw createCapcliError("E_SCOPE_DENIED", `scope ${requestedScope} escapes permit scope ${permitScope}`, "caller");
+  throw createCapcliError({
+    code: DiagCode.E_SCOPE_DENIED,
+    remedy: `scope ${requestedScope} escapes permit scope ${permitScope}`,
+    culprit: "caller",
+  });
 }
 
 export const canSatisfyTaintCore = (signalTaint: Taint, requireClean: boolean): boolean => !requireClean || signalTaint === "clean";
 
 export function validateWebhookScopeCore(resolvedScope: string): string {
   if (resolvedScope.length === 0 || resolvedScope === "*") {
-    throw createCapcliError("E_CONTRACT_VIOLATION", "webhook scope_key cannot be empty or wildcard", "caller");
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "webhook scope_key cannot be empty or wildcard",
+      culprit: "caller",
+    });
   }
   return resolvedScope;
 }
 
 export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
-  if (!ctx.bearerToken) throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, "missing permit token", "caller");
+  if (!ctx.bearerToken)
+    throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "missing permit token", culprit: "caller" });
   const active = assertPermitRowActiveCore(row, "permit", nowMs);
   const parsedRights = parseRightsJsonCore(active.rights_json);
   return {
@@ -81,12 +95,14 @@ export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthCon
 }
 
 export function assertPermitRowActiveCore(row: PermitRow | null, label: string, nowMs: number): PermitRow {
-  if (row === null) throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, `missing ${label}`, "caller");
-  if (row.revoked_at !== null) throw createCapcliError("E_PERMIT_REVOKED", `${label} revoked`, "caller");
+  if (row === null) throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: `missing ${label}`, culprit: "caller" });
+  if (row.revoked_at !== null) throw createCapcliError({ code: DiagCode.E_PERMIT_REVOKED, remedy: `${label} revoked`, culprit: "caller" });
   if (row.expires_at !== null && row.expires_at <= nowMs)
-    throw createCapcliError(DIAGNOSTIC_CODE_PERMIT_INVALID, `${label} expired`, "caller");
-  if (row.paused_until !== null && row.paused_until > nowMs) throw createCapcliError("E_THRASH_COOLDOWN", `${label} paused`, "caller");
-  if (row.turn_budget <= 0) throw createCapcliError("E_BUDGET_EXHAUSTED", `${label} budget exhausted`, "caller");
+    throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: `${label} expired`, culprit: "caller" });
+  if (row.paused_until !== null && row.paused_until > nowMs)
+    throw createCapcliError({ code: DiagCode.E_THRASH_COOLDOWN, remedy: `${label} paused`, culprit: "caller" });
+  if (row.turn_budget <= 0)
+    throw createCapcliError({ code: DiagCode.E_BUDGET_EXHAUSTED, remedy: `${label} budget exhausted`, culprit: "caller" });
   return row;
 }
 
@@ -98,8 +114,8 @@ export function buildNewPermitRecordCore(
   tokenHash: string,
 ): { readonly row: PermitRow; readonly result: PermitGrantResult } {
   if (!Number.isInteger(input.turn_budget) || input.turn_budget < 0)
-    throw createCapcliError("E_CONTRACT_VIOLATION", "turn_budget must be non-negative int");
-  if (scopedKey.length === 0) throw createCapcliError("E_SCOPE_DENIED", "empty scope_key");
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "turn_budget must be non-negative int" });
+  if (scopedKey.length === 0) throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "empty scope_key" });
   return {
     row: {
       id: permitId,
@@ -148,7 +164,7 @@ interface ApprovalGateCandidate {
 const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: string, note?: string): ApprovalGateCandidate | null => {
   const entry = registry.cells[cell.cell_type];
   if (entry === undefined) return null;
-  const msgHit = Object.entries(entry.messages)
+  const msgHit = objectEntries(entry.messages)
     .map((entryPair) => ({
       entryPair,
       rank: rankApprovalGateMessage(entryPair[0], entryPair[1], entry.transitions[entryPair[0]] ?? entryPair[1].transitions ?? []),
@@ -166,9 +182,7 @@ const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: strin
   };
   const schema = msgSpec.schema;
   const payload =
-    schema.kind === "object"
-      ? Object.fromEntries(Object.entries(candidates).filter(([k]) => Object.hasOwn(schema.properties, k)))
-      : candidates;
+    schema.kind === "object" ? fromEntries(objectEntries(candidates).filter(([k]) => Object.hasOwn(schema.properties, k))) : candidates;
   return {
     target: `${cell.cell_type}:${cell.partition_key}.${msgName}`,
     payload,

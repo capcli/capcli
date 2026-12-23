@@ -1,3 +1,5 @@
+import { mapViewSigCode } from "@capcli/client";
+import { DiagCode } from "@capcli/protocol";
 import type { DiagnosticCode, RegistryViewEntry, ViewFenceSpec } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
 import {
@@ -14,8 +16,8 @@ import {
 import { assertScopeCompatible, assertVisible, createFieldsRegistry, decodeFieldsTag } from "@dyffr/viewsig";
 import { isDefaultViewIdCore } from "./default-views.core.js";
 import type { CachedBaselineRecord, EmitPreFlightResult, SyncDbHandle, SyncScopeMeta, SyncSnapshotPayload } from "./dyffr.types.js";
-import { mapViewSigCodeCore } from "./error-map.core.js";
-import { buildAuthzIdentityKeyCore, buildQueryFiltersCore, mergeFenceFieldsCore } from "./sync-cache.core.js";
+import { mergeFenceFieldsCore } from "./sync-entity-policy.core.js";
+import { buildAuthzIdentityKeyCore, buildQueryFiltersCore } from "./sync-scope-meta.core.js";
 import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
 
 function resolveWindowVisible(
@@ -49,22 +51,40 @@ function tryAssertVisible(
   }
 }
 
-function buildDivergenceResult(
-  meta: SyncScopeMeta,
-  tok: ParsedToken,
-  scopeMeta: ScopeMetadata,
-  entry: RegistryViewEntry,
-  fieldsRegistry: FieldsRegistry,
-  prevRecord: CachedBaselineRecord | null,
-  currItems: readonly JsonObject[],
-  currState: string,
-  currentCas: string,
-  readEpoch: number,
-  activeBundleSha: string,
-  syncDb: SyncDbHandle,
-  code: DiagnosticCode,
-  message: string,
-): EmitPreFlightResult {
+interface DivergenceInput {
+  readonly meta: SyncScopeMeta;
+  readonly tok: ParsedToken;
+  readonly scopeMeta: ScopeMetadata;
+  readonly entry: RegistryViewEntry;
+  readonly fieldsRegistry: FieldsRegistry;
+  readonly prevRecord: CachedBaselineRecord | null;
+  readonly currItems: readonly JsonObject[];
+  readonly currState: string;
+  readonly currentCas: string;
+  readonly readEpoch: number;
+  readonly activeBundleSha: string;
+  readonly syncDb: SyncDbHandle;
+  readonly code: DiagnosticCode;
+  readonly message: string;
+}
+
+function buildDivergenceResult(input: DivergenceInput): EmitPreFlightResult {
+  const {
+    meta,
+    tok,
+    scopeMeta,
+    entry,
+    fieldsRegistry,
+    prevRecord,
+    currItems,
+    currState,
+    currentCas,
+    readEpoch,
+    activeBundleSha,
+    syncDb,
+    code,
+    message,
+  } = input;
   const prev =
     prevRecord !== null && !isStaleBaseline(prevRecord, activeBundleSha) && tok.viewSig !== null
       ? { state: tok.state, cas: tok.cas, entities: prevRecord.entities, viewSig: tok.viewSig, fieldsRegistry }
@@ -87,7 +107,16 @@ function buildDivergenceResult(
     forceSnapshot: false,
     hasAttestation: false,
   });
-  saveSyncState(syncDb, scopeMeta, divFrame.fieldsEntry, currState, currentCas, currItems, readEpoch, activeBundleSha);
+  saveSyncState({
+    syncDb,
+    scopeMeta,
+    fieldsEntry: divFrame.fieldsEntry,
+    stateDigest: currState,
+    cas: currentCas,
+    entities: currItems,
+    readEpoch,
+    bundleSha: activeBundleSha,
+  });
   return { ok: false, code, message, divergenceText: divFrame.text, nextToken: divFrame.token };
 }
 
@@ -120,36 +149,55 @@ function buildEmitViewFence(
   };
 }
 
-function resolveDivergenceCodeMessage(
-  visErr: ViewSigError | null,
-  targetVisible: boolean,
-  tok: ParsedToken,
-  currentCas: string,
-  targetKey: string,
-  command: string,
-): { readonly code: DiagnosticCode; readonly message: string } {
-  if (visErr !== null) return { code: mapViewSigCodeCore(visErr.code), message: visErr.message };
-  if (targetVisible) return { code: "E_STALE_FENCE", message: `fenced state drifted from ${tok.cas} to ${currentCas}` };
-  return { code: "E_HIDDEN_TARGET", message: `target ${targetKey} not visible in fenced view ${command}` };
+function resolveDivergenceCodeMessage(input: {
+  readonly visErr: ViewSigError | null;
+  readonly targetVisible: boolean;
+  readonly tok: ParsedToken;
+  readonly currentCas: string;
+  readonly targetKey: string;
+  readonly command: string;
+}): { readonly code: DiagnosticCode; readonly message: string } {
+  const { visErr, targetVisible, tok, currentCas, targetKey, command } = input;
+  if (visErr !== null) return { code: mapViewSigCode(visErr.code), message: visErr.message };
+  if (targetVisible) return { code: DiagCode.E_STALE_FENCE, message: `fenced state drifted from ${tok.cas} to ${currentCas}` };
+  return { code: DiagCode.E_HIDDEN_TARGET, message: `target ${targetKey} not visible in fenced view ${command}` };
 }
 
-export async function checkEmitIfState(
-  protocolVer: ProtocolVersion,
-  tok: ParsedToken,
-  scopeMeta: ScopeMetadata,
-  entry: RegistryViewEntry,
-  principal: string,
-  scopeKey: string,
-  params: JsonObject,
-  crypto: CryptoProvider,
-  targetKey: string,
-  requiredFields: readonly string[],
-  currentCas: string,
-  activeBundleSha: string,
-  syncDb: SyncDbHandle,
-  loadSnapshot: () => SyncSnapshotPayload,
-): Promise<EmitPreFlightResult> {
-  const meta = buildSyncScopeMeta(protocolVer, entry, scopeMeta.command, principal, scopeKey, params, crypto);
+interface CheckEmitIfStateInput {
+  readonly protocolVer: ProtocolVersion;
+  readonly tok: ParsedToken;
+  readonly scopeMeta: ScopeMetadata;
+  readonly entry: RegistryViewEntry;
+  readonly principal: string;
+  readonly scopeKey: string;
+  readonly params: JsonObject;
+  readonly crypto: CryptoProvider;
+  readonly targetKey: string;
+  readonly requiredFields: readonly string[];
+  readonly currentCas: string;
+  readonly activeBundleSha: string;
+  readonly syncDb: SyncDbHandle;
+  readonly loadSnapshot: () => SyncSnapshotPayload;
+}
+
+export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<EmitPreFlightResult> {
+  const {
+    protocolVer,
+    tok,
+    scopeMeta,
+    entry,
+    principal,
+    scopeKey,
+    params,
+    crypto,
+    targetKey,
+    requiredFields,
+    currentCas,
+    activeBundleSha,
+    syncDb,
+    loadSnapshot,
+  } = input;
+  const meta = buildSyncScopeMeta({ protocolVer, entry, viewId: scopeMeta.command, principal, scopeKey, params, crypto });
   await assertScopeCompatible({
     tokenScope: tok.scope,
     defaultReadScope: meta.scope,
@@ -169,21 +217,21 @@ export async function checkEmitIfState(
     const viewFence = buildEmitViewFence(tok, scopeMeta, entry, params, snap.resultSha256);
     return { ok: true, scopeKey, scopeMeta, ...(viewFence !== undefined ? { viewFence } : {}) };
   }
-  const { code, message } = resolveDivergenceCodeMessage(visErr, targetVisible, tok, currentCas, targetKey, scopeMeta.command);
-  return buildDivergenceResult(
+  const { code, message } = resolveDivergenceCodeMessage({ visErr, targetVisible, tok, currentCas, targetKey, command: scopeMeta.command });
+  return buildDivergenceResult({
     meta,
     tok,
     scopeMeta,
     entry,
     fieldsRegistry,
     prevRecord,
-    snap.items,
+    currItems: snap.items,
     currState,
     currentCas,
-    snap.readEpoch,
+    readEpoch: snap.readEpoch,
     activeBundleSha,
     syncDb,
     code,
     message,
-  );
+  });
 }

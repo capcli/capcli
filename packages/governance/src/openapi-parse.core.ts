@@ -1,4 +1,5 @@
 import {
+  DiagCode,
   FROZEN_LIMITS,
   HTTP_METHODS,
   type JcsObject,
@@ -6,12 +7,16 @@ import {
   type OpenApiOpLock,
   type SchemaNode,
   assertEntityId,
-  assertSafeEgressUrlCore,
+  assertSafeEgressUrl,
   assertSha256Hex,
   cmpLex,
   createCapcliError,
+  fromEntries,
   hasOwn,
+  isArrayOf,
   isJcsObject,
+  isLoopbackHost,
+  objectEntries,
   parseJcs,
 } from "@capcli/protocol";
 
@@ -20,10 +25,10 @@ const MAX_SERVER_COMBOS = 64;
 const REQUIRED_ID_FIRST_CHAR_RE = /^[A-Za-z]/;
 
 function fail(msg: string): never {
-  throw createCapcliError("E_VERIFY_RESOURCE", msg, "caller");
+  throw createCapcliError({ code: DiagCode.E_VERIFY_RESOURCE, remedy: msg, culprit: "caller" });
 }
 function ssrfFail(msg: string): never {
-  throw createCapcliError("E_IO_SSRF", msg, "caller");
+  throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: msg, culprit: "caller" });
 }
 
 export const assertResourceEntityIdCore = (id: string, label: string): string => {
@@ -34,7 +39,7 @@ export const assertResourceEntityIdCore = (id: string, label: string): string =>
 
 export function assertOpenApiSsrfSafeCore(sourceUrl: string): void {
   try {
-    assertSafeEgressUrlCore(sourceUrl, { httpsOnly: true });
+    assertSafeEgressUrl(sourceUrl, { httpsOnly: true });
   } catch (err) {
     ssrfFail(`blocked OpenAPI URL ${sourceUrl}: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -43,7 +48,7 @@ export function assertOpenApiSsrfSafeCore(sourceUrl: string): void {
 const serverVarCandidates = (vars: JcsObject, name: string): readonly string[] => {
   const spec = vars[name];
   if (!isJcsObject(spec) || typeof spec["default"] !== "string") fail(`OpenAPI server variable {${name}} missing default`);
-  const candidates = Array.isArray(spec["enum"]) ? spec["enum"].filter((v): v is string => typeof v === "string") : [];
+  const candidates = isArrayOf(spec["enum"]) ? spec["enum"].filter((v): v is string => typeof v === "string") : [];
   if (!candidates.includes(spec["default"])) candidates.push(spec["default"]);
   return candidates;
 };
@@ -60,23 +65,38 @@ const expandServerCombos = (vars: JcsObject): readonly Readonly<Record<string, s
   return combos;
 };
 
-export function assertOpenApiServersSafeCore(rawJson: string): void {
+const isLocalServerUrl = (raw: string): boolean => {
+  if (raw.startsWith("/") && !raw.startsWith("//")) return true;
+  try {
+    const url = new URL(raw);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      url.username.length === 0 &&
+      url.password.length === 0 &&
+      isLoopbackHost(url.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+};
+
+export function assertOpenApiServersSafeCore(rawJson: string, opts: { readonly allowLocalServers?: boolean } = {}): void {
   const doc = parseJcs(rawJson);
   if (!isJcsObject(doc)) fail("OpenAPI document must be JSON object");
   const servers = doc["servers"];
   if (servers === undefined) return;
-  if (!Array.isArray(servers)) fail("OpenAPI servers must be array");
+  if (!isArrayOf(servers)) fail("OpenAPI servers must be array");
   for (const srv of servers) {
     if (!isJcsObject(srv) || typeof srv["url"] !== "string") fail("OpenAPI server entry missing url");
     const vars = isJcsObject(srv["variables"]) ? srv["variables"] : {};
     for (const combo of expandServerCombos(vars)) {
-      assertOpenApiSsrfSafeCore(
-        srv["url"].replace(/\{([^}]+)\}/g, (_m, k: string) => {
-          const val = combo[k];
-          if (val === undefined && !hasOwn(vars, k)) fail(`OpenAPI server URL references unknown variable {${k}}`);
-          return val ?? "";
-        }),
-      );
+      const expanded = srv["url"].replace(/\{([^}]+)\}/g, (_m, k: string) => {
+        const val = combo[k];
+        if (val === undefined && !hasOwn(vars, k)) fail(`OpenAPI server URL references unknown variable {${k}}`);
+        return val ?? "";
+      });
+      if (opts.allowLocalServers === true && isLocalServerUrl(expanded)) continue;
+      assertOpenApiSsrfSafeCore(expanded);
     }
   }
 }
@@ -115,9 +135,9 @@ const toEnumNode = (rawEnum: readonly JcsValue[]): SchemaNode => {
 
 const toObjectNode = (root: JcsObject, obj: JcsObject, refSeen: ReadonlySet<string>): SchemaNode => {
   const propsRaw = isJcsObject(obj["properties"]) ? obj["properties"] : {};
-  const required = Array.isArray(obj["required"]) ? obj["required"].filter((r): r is string => typeof r === "string") : [];
-  const properties = Object.fromEntries(
-    Object.entries(propsRaw)
+  const required = isArrayOf(obj["required"]) ? obj["required"].filter((r): r is string => typeof r === "string") : [];
+  const properties = fromEntries(
+    objectEntries(propsRaw)
       .sort(([a], [b]) => cmpLex(a, b))
       .map(([k, v]) => [k, toSchemaNode(root, v, refSeen)]),
   );
@@ -149,7 +169,7 @@ const toSchemaNode = (root: JcsObject, raw: JcsValue, seen: ReadonlySet<string> 
   const { obj, seen: refSeen } = resolveRef(root, raw, seen);
   const wrapNullable = (node: SchemaNode): SchemaNode => (obj["nullable"] === true ? { kind: "nullable", inner: node, meta: {} } : node);
   assertNoCombinators(obj);
-  if (Array.isArray(obj["enum"])) return wrapNullable(toEnumNode(obj["enum"]));
+  if (isArrayOf(obj["enum"])) return wrapNullable(toEnumNode(obj["enum"]));
   return wrapNullable(toTypedNode(root, obj, refSeen));
 };
 
@@ -161,7 +181,7 @@ const pickJsonSchema = (root: JcsObject, container: JcsValue | undefined): Schem
 };
 
 const mergeParams = (root: JcsObject, req: SchemaNode, rawParams: JcsValue | undefined): SchemaNode => {
-  if (!Array.isArray(rawParams) || req.kind !== "object") return req;
+  if (!isArrayOf(rawParams) || req.kind !== "object") return req;
   const props: Record<string, SchemaNode> = { ...req.properties };
   const required = new Set(req.required);
   for (const item of rawParams) {
@@ -175,19 +195,20 @@ const mergeParams = (root: JcsObject, req: SchemaNode, rawParams: JcsValue | und
   return { kind: "object", properties: props, required: [...required].sort(cmpLex), additionalProperties: false, meta: req.meta };
 };
 
-const buildOpLock = (
-  root: JcsObject,
-  path: string,
-  method: (typeof HTTP_METHODS)[number],
-  opId: string,
-  item: JcsObject,
-  opRaw: JcsObject,
-): OpenApiOpLock => {
+const buildOpLock = (input: {
+  readonly root: JcsObject;
+  readonly path: string;
+  readonly method: (typeof HTTP_METHODS)[number];
+  readonly opId: string;
+  readonly item: JcsObject;
+  readonly opRaw: JcsObject;
+}): OpenApiOpLock => {
+  const { root, path, method, opId, item, opRaw } = input;
   const resMap = isJcsObject(opRaw["responses"]) ? opRaw["responses"] : {};
   const okRes = resMap["200"] ?? resMap["201"] ?? resMap["202"] ?? resMap["default"];
   const params = [
-    ...(Array.isArray(item["parameters"]) ? item["parameters"] : []),
-    ...(Array.isArray(opRaw["parameters"]) ? opRaw["parameters"] : []),
+    ...(isArrayOf(item["parameters"]) ? item["parameters"] : []),
+    ...(isArrayOf(opRaw["parameters"]) ? opRaw["parameters"] : []),
   ];
   return {
     op_id: opId,
@@ -210,7 +231,7 @@ const collectOpsForPath = (
     if (!isJcsObject(opRaw) || typeof opRaw["operationId"] !== "string") continue;
     const opId = opRaw["operationId"];
     if (found.has(opId) || entries.some(([id]) => id === opId)) fail(`duplicate OpenAPI operationId ${opId}`);
-    entries.push([opId, buildOpLock(root, path, method, opId, item, opRaw)]);
+    entries.push([opId, buildOpLock({ root, path, method, opId, item, opRaw })]);
   }
   return entries;
 };
@@ -223,7 +244,7 @@ export function parseOpenApiJsonCore(rawJson: string, selectedOps: readonly stri
   const root = parseJcs(rawJson);
   if (!isJcsObject(root) || !isJcsObject(root["paths"])) fail("OpenAPI document missing paths object");
   const found = new Map<string, OpenApiOpLock>();
-  for (const [path, item] of Object.entries(root["paths"])) {
+  for (const [path, item] of objectEntries(root["paths"])) {
     if (!isJcsObject(item)) continue;
     for (const [opId, op] of collectOpsForPath(root, path, item, found)) found.set(opId, op);
   }

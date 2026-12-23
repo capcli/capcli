@@ -2,17 +2,19 @@ import type { RegistryViewEntry } from "@capcli/protocol";
 import { type FrameResult, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
 import type { CryptoProvider, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
 import type { CachedBaselineRecord, SyncDbHandle, SyncScopeMeta } from "./dyffr.types.js";
-import { buildAuthzIdentityCore, buildQueryFiltersCore, compileEntityPolicyConfigCore, mergeKnownFieldsCore } from "./sync-cache.core.js";
+import { compileEntityPolicyConfigCore } from "./sync-entity-policy.core.js";
+import { buildAuthzIdentityCore, buildQueryFiltersCore, mergeKnownFieldsCore } from "./sync-scope-meta.core.js";
 
-export function buildSyncScopeMeta(
-  protocolVer: ProtocolVersion,
-  entry: RegistryViewEntry,
-  viewId: string,
-  principal: string,
-  scopeKey: string,
-  params: JsonObject,
-  crypto: CryptoProvider,
-): SyncScopeMeta {
+export function buildSyncScopeMeta(input: {
+  readonly protocolVer: ProtocolVersion;
+  readonly entry: RegistryViewEntry;
+  readonly viewId: string;
+  readonly principal: string;
+  readonly scopeKey: string;
+  readonly params: JsonObject;
+  readonly crypto: CryptoProvider;
+}): SyncScopeMeta {
+  const { protocolVer, entry, viewId, principal, scopeKey, params, crypto } = input;
   const policyConfig = compileEntityPolicyConfigCore(entry);
   const policy = bindEntityPolicy(viewId, policyConfig, policyConfig.knownPaths);
   const codec = createCodec(policy, { crypto, protocolVer });
@@ -24,16 +26,19 @@ export function buildSyncScopeMeta(
 
 export const isStaleBaseline = (record: CachedBaselineRecord, activeBundleSha: string): boolean => record.bundleSha !== activeBundleSha;
 
-export function saveSyncState(
-  syncDb: SyncDbHandle,
-  scopeMeta: ScopeMetadata,
-  fieldsEntry: FrameResult["fieldsEntry"],
-  stateDigest: string,
-  cas: string,
-  entities: readonly JsonObject[],
-  readEpoch: number,
-  bundleSha: string,
-): void {
+interface SaveSyncStateInput {
+  readonly syncDb: SyncDbHandle;
+  readonly scopeMeta: ScopeMetadata;
+  readonly fieldsEntry: FrameResult["fieldsEntry"];
+  readonly stateDigest: string;
+  readonly cas: string;
+  readonly entities: readonly JsonObject[];
+  readonly readEpoch: number;
+  readonly bundleSha: string;
+}
+
+export function saveSyncState(input: SaveSyncStateInput): void {
+  const { syncDb, scopeMeta, fieldsEntry, stateDigest, cas, entities, readEpoch, bundleSha } = input;
   const knownFields = mergeKnownFieldsCore(scopeMeta.known_fields, fieldsEntry);
   syncDb.putState(
     { ...scopeMeta, ...(knownFields !== undefined ? { known_fields: knownFields } : {}) },

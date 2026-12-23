@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DiagCode } from "@capcli/protocol";
 import { normalizeIoReplyCore } from "../src/io.core.js";
 import { bindViewScopeParamsCore, buildViewPaginationCore, convertViewRowTypesCore } from "../src/view.core.js";
 
@@ -57,11 +58,11 @@ describe("view row boolean conversion", () => {
 
 describe("io reply normalization", () => {
   test("failure reply strips data, success strips error_code", () => {
-    expect(normalizeIoReplyCore(false, { id: "x" }, "E_IO_UPSTREAM")).toEqual({
+    expect(normalizeIoReplyCore(false, { id: "x" }, DiagCode.E_IO_UPSTREAM)).toEqual({
       ok: false,
-      error_code: "E_IO_UPSTREAM",
+      error_code: DiagCode.E_IO_UPSTREAM,
     });
-    expect(normalizeIoReplyCore(true, { id: "x" }, "E_IO_UPSTREAM")).toEqual({
+    expect(normalizeIoReplyCore(true, { id: "x" }, DiagCode.E_IO_UPSTREAM)).toEqual({
       ok: true,
       data: { id: "x" },
     });

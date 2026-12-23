@@ -1,22 +1,28 @@
+import { DiagCode } from "@capcli/protocol";
 import type { Diagnostic } from "@capcli/protocol";
 import ts from "typescript";
 import {
   ALLOWED_IMPORTS,
   type AliasEntry,
   FORBIDDEN_GLOBALS,
-  FORBIDDEN_OBJ_METHODS,
   FORBIDDEN_PROPS,
-  astDiagAt,
   collectAliasEntries,
-  diagAt,
   foldStaticString,
-  hasAsyncMod,
-  hasMutableContainer,
-  isNonRefIdent,
   memberBlocked,
   memberOfAliasedCall,
 } from "./ast-alias.core.js";
-import { dirOfPath, isFuncLike, joinPosix, normPath, parseTsSource } from "./ast-util.core.js";
+import {
+  astDiagAt,
+  diagAt,
+  dirOfPath,
+  hasAsyncMod,
+  hasMutableContainer,
+  isFuncLike,
+  isNonRefIdent,
+  joinPosix,
+  normPath,
+  parseTsSource,
+} from "./ast-util.core.js";
 
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;
@@ -37,7 +43,7 @@ const checkModuleSpec = (ctx: PurityCtx, node: ts.Node, spec: string): readonly 
   const targetCell = CELL_PATH_RE.exec(`${resolved}.ts`)?.[1];
   const out: Diagnostic[] = [];
   if (ctx.sliceCell !== undefined && ctx.sliceCell.length > 0 && targetCell !== undefined && targetCell !== ctx.sliceCell) {
-    out.push(diagAt(ctx.sf, node, "E_VERIFY_SCOPE", `slice ${ctx.sliceCell} cannot import cell ${targetCell}`));
+    out.push(diagAt(ctx.sf, node, DiagCode.E_VERIFY_SCOPE, `slice ${ctx.sliceCell} cannot import cell ${targetCell}`));
   }
   if (ctx.isCell && /(?:^|\/)(?:cells|resources|scenarios)\//.test(resolved) && targetCell !== ctx.cellName) {
     out.push(astDiagAt(ctx.sf, node, `cell cannot import ${spec}`));
@@ -75,33 +81,12 @@ const forbiddenCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly D
 };
 
 const aliasedCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
-  if (!ctx.isCell) return [];
+  if (!ctx.isCell || !ts.isIdentifier(node.expression)) return [];
   const aliased = memberOfAliasedCall(node.expression, ctx.aliases);
   if (aliased !== null && aliased.member !== null && memberBlocked(aliased)) {
     return [astDiagAt(ctx.sf, node, `${aliased.ns}.${aliased.member} forbidden in module`)];
   }
   return [];
-};
-
-const propNsCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
-  if (!ctx.isCell || !ts.isPropertyAccessExpression(node.expression) || !ts.isIdentifier(node.expression.expression)) return [];
-  const ns = node.expression.expression.text;
-  const out: Diagnostic[] = [];
-  if (ns === "Math" && node.expression.name.text === "random") out.push(astDiagAt(ctx.sf, node, "Math.random() forbidden in cell"));
-  if ((ns === "Object" || ns === "Reflect") && FORBIDDEN_OBJ_METHODS.includes(node.expression.name.text))
-    out.push(astDiagAt(ctx.sf, node, "Object prototype/descriptor mutation forbidden in cell"));
-  return out;
-};
-
-const elementNsCallDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
-  if (!ctx.isCell || !ts.isElementAccessExpression(node.expression) || !ts.isIdentifier(node.expression.expression)) return [];
-  const ns = node.expression.expression.text;
-  const lit = foldStaticString(node.expression.argumentExpression);
-  const out: Diagnostic[] = [];
-  if (ns === "Math" && lit === "random") out.push(astDiagAt(ctx.sf, node, 'Math["random"] forbidden in cell'));
-  if ((ns === "Object" || ns === "Reflect") && lit !== null && FORBIDDEN_OBJ_METHODS.includes(lit))
-    out.push(astDiagAt(ctx.sf, node, `Object["${lit}"] prototype/descriptor mutation forbidden in cell`));
-  return out;
 };
 
 const DYNAMIC_RIGHTS_METHODS: readonly string[] = Object.freeze(["map", "filter", "flatMap", "reduce"]);
@@ -121,12 +106,7 @@ const rightsBuilderDiags = (ctx: PurityCtx, node: ts.CallExpression): readonly D
 const checkCallNode = (ctx: PurityCtx, node: ts.CallExpression): readonly Diagnostic[] => {
   const aliased = aliasedCallDiags(ctx, node);
   if (aliased.length > 0) return [...forbiddenCallDiags(ctx, node), ...aliased, ...rightsBuilderDiags(ctx, node)];
-  return [
-    ...forbiddenCallDiags(ctx, node),
-    ...propNsCallDiags(ctx, node),
-    ...elementNsCallDiags(ctx, node),
-    ...rightsBuilderDiags(ctx, node),
-  ];
+  return [...forbiddenCallDiags(ctx, node), ...rightsBuilderDiags(ctx, node)];
 };
 
 const checkProtoKey = (sf: ts.SourceFile, node: ts.ObjectLiteralExpression): readonly Diagnostic[] => {
@@ -134,7 +114,7 @@ const checkProtoKey = (sf: ts.SourceFile, node: ts.ObjectLiteralExpression): rea
   for (const prop of node.properties) {
     if (!ts.isPropertyAssignment(prop)) continue;
     const name = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : null;
-    if (name === "__proto__") out.push(astDiagAt(sf, prop, "__proto__ key forbidden in object literal"));
+    if (name !== null && FORBIDDEN_PROPS.includes(name)) out.push(astDiagAt(sf, prop, `${name} key forbidden in object literal`));
     if (ts.isComputedPropertyName(prop.name)) {
       const folded = foldStaticString(prop.name.expression);
       if (folded !== null && FORBIDDEN_PROPS.includes(folded))
@@ -200,11 +180,19 @@ const bindingDiags = (ctx: PurityCtx, node: ts.BindingElement): readonly Diagnos
   return FORBIDDEN_PROPS.includes(name.text) ? [astDiagAt(ctx.sf, node, `forbidden property .${name.text}`)] : [];
 };
 
+const namespaceMemberDiags = (ctx: PurityCtx, node: ts.PropertyAccessExpression | ts.ElementAccessExpression): readonly Diagnostic[] => {
+  if (!ctx.isCell) return [];
+  const member = memberOfAliasedCall(node, ctx.aliases);
+  if (member === null || member.member === null || !memberBlocked(member)) return [];
+  return [astDiagAt(ctx.sf, node, `${member.ns}.${member.member} forbidden in module`)];
+};
+
 const forbiddenPropDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
   const out: Diagnostic[] = [];
   if (ts.isPropertyAccessExpression(node) && FORBIDDEN_PROPS.includes(node.name.text))
     out.push(astDiagAt(ctx.sf, node, `forbidden property .${node.name.text}`));
   if (ts.isElementAccessExpression(node)) out.push(...computedKeyDiags(ctx, node, node.argumentExpression));
+  if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) out.push(...namespaceMemberDiags(ctx, node));
   if (ts.isBindingElement(node)) out.push(...bindingDiags(ctx, node));
   return out;
 };
@@ -232,7 +220,7 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
   };
   const sliceDiags =
     sliceCell !== undefined && sliceCell.length > 0 && cellHit !== null && cellHit[1] !== sliceCell
-      ? [diagAt(sf, sf, "E_VERIFY_SCOPE", `slice ${sliceCell} excludes ${filePath}`)]
+      ? [diagAt(sf, sf, DiagCode.E_VERIFY_SCOPE, `slice ${sliceCell} excludes ${filePath}`)]
       : [];
   const aliasDiags = [...ctx.aliases.entries()]
     .filter(([, entry]) => entry.member === null && FORBIDDEN_GLOBALS.includes(entry.ns))

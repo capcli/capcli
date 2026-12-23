@@ -1,6 +1,6 @@
-import { createCapcliError, isJcsObject, parseJcs } from "@capcli/protocol";
+import { DiagCode, createCapcliError, isJcsObject, objectEntries, parseJcs } from "@capcli/protocol";
 
-export interface TsLibManifestCore {
+interface TsLibManifestCore {
   readonly version: string;
   readonly files: Readonly<Record<string, string>>;
 }
@@ -8,7 +8,7 @@ export interface TsLibManifestCore {
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 const drift = (msg: string): never => {
-  throw createCapcliError("E_SCHEMA_DRIFT", msg, "engine");
+  throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: msg, culprit: "engine" });
 };
 
 export function parseTsLibManifestCore(text: string): TsLibManifestCore {
@@ -23,7 +23,7 @@ export function parseTsLibManifestCore(text: string): TsLibManifestCore {
   const files = parsed["files"];
   if (typeof version !== "string" || version.length === 0) return drift("ts-lib manifest missing version");
   if (!isJcsObject(files)) return drift("ts-lib manifest missing files");
-  const entries = Object.entries(files);
+  const entries = objectEntries(files);
   if (entries.length === 0) return drift("ts-lib manifest has no files");
   const fileHashes: Record<string, string> = {};
   for (const [name, hash] of entries) {

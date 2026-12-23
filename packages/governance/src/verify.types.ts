@@ -63,7 +63,3 @@ export interface ThrashCheckResult {
   readonly denial_count: number;
   readonly paused_until: number | null;
 }
-
-export interface LoadedModuleExports {
-  readonly module: BuiltCellModule;
-}

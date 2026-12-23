@@ -1,3 +1,4 @@
+import { fromEntries, isArrayOf, objectEntries, ownPropValue } from "@capcli/protocol";
 import type { JcsValue, PrefetchParamBinding } from "@capcli/protocol";
 import { fail } from "./fail.core.js";
 
@@ -24,12 +25,18 @@ const makeProbe = (source: "payload" | "state", path: string): object =>
         return makeProbe(source, path.length === 0 ? prop : `${path}.${prop}`);
       },
       has: () => true,
+      getOwnPropertyDescriptor: (_t, prop) =>
+        prop === PATH_MARKER ? { value: { source, path } satisfies ProbePath, configurable: true, enumerable: true } : undefined,
     },
   );
 
 const probePathOf = (value: object): ProbePath | undefined => {
-  const hit: ProbePath | undefined = Reflect.get(value, PATH_MARKER);
-  return hit !== undefined && typeof hit.path === "string" && hit.path.length > 0 ? hit : undefined;
+  const hitProp = ownPropValue(value, PATH_MARKER);
+  const hit = typeof hitProp === "object" && hitProp !== null ? hitProp : undefined;
+  if (hit === undefined) return undefined;
+  const path = ownPropValue(hit, "path");
+  const source = ownPropValue(hit, "source");
+  return typeof path === "string" && path.length > 0 && (source === "payload" || source === "state") ? { source, path } : undefined;
 };
 
 const isScalar = (v: ProbeValue | undefined): v is Scalar =>
@@ -46,10 +53,10 @@ const runProbe = (fn: PrefetchFnLike, label: string, state: object | null): Read
       `prefetch param fn ${label} must return payload/state paths or constants: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  if (typeof out !== "object" || out === null || Array.isArray(out) || probePathOf(out) !== undefined) {
+  if (typeof out !== "object" || out === null || isArrayOf(out) || probePathOf(out) !== undefined) {
     return fail(`prefetch param fn ${label} must return a plain params object`);
   }
-  return Object.fromEntries(Object.entries(out));
+  return fromEntries(objectEntries(out));
 };
 
 const bindingOf = (
@@ -85,9 +92,9 @@ const probeNullState = (fn: PrefetchFnLike, label: string): Readonly<Record<stri
 export function probePrefetchParamsCore(fn: PrefetchFnLike, label: string): Readonly<Record<string, PrefetchParamBinding>> {
   const bound = runProbe(fn, label, makeProbe("state", ""));
   const nullState = probeNullState(fn, label);
-  const entries = Object.entries(bound).flatMap(([key, value]) => {
+  const entries = objectEntries(bound).flatMap(([key, value]) => {
     const binding = bindingOf(label, key, value, nullState[key]);
     return binding === undefined ? [] : [[key, binding] as const];
   });
-  return Object.freeze(Object.fromEntries(entries));
+  return Object.freeze(fromEntries(entries));
 }

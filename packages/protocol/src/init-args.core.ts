@@ -5,9 +5,9 @@ import {
   hasWireKeyCore,
   rejectFlagsForContextCore,
   requireArgCore,
-  suggestionSuffixCore,
   usageErrorCore,
 } from "./commands.core.js";
+import { suggestionSuffix } from "./primitives.core.js";
 import type { JcsObject } from "./wire.types.js";
 
 const INIT_MODE_KEYS: readonly string[] = [
@@ -91,7 +91,7 @@ export function validateInitCore(positional: readonly string[], wire: JcsObject,
   const head = positional[0];
   if (head !== undefined && !INIT_HEADS.includes(head))
     throw contractErrorCore(
-      `unknown init target ${JSON.stringify(head)}${suggestionSuffixCore(head, INIT_HEADS)}; usage: ${INIT_USAGE}`,
+      `unknown init target ${JSON.stringify(head)}${suggestionSuffix(head, INIT_HEADS)}; usage: ${INIT_USAGE}`,
       INIT_USAGE,
     );
   if (head === "scaffold") {

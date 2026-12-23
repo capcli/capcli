@@ -2,17 +2,24 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, type EngineStoreHandle, canonicalizeJcs, deriveTurnUuidCore } from "@capcli/protocol";
-import { sha256HexAdapter } from "../src/crypto.adapter.js";
-import { createBackupSnapshot } from "../src/data-lifecycle.wire.js";
+import {
+  DEFAULT_SYSTEM_BLOBS,
+  DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
+  type EngineStoreHandle,
+  canonicalizeJcs,
+  deriveTurnUuid,
+} from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
+import { writeAtomicBytes as writeFileAtomicAdapter } from "@capcli/runtime";
+import { createBackupSnapshot } from "../src/backup-snapshot.wire.js";
 import { planTurnFaultCore } from "../src/dispatch-plan-fault.core.js";
 import { planTurnCommitCore } from "../src/dispatch-plan.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-turn-context.core.js";
 import { buildTurnInputCore } from "../src/dispatch-turn.core.js";
-import { writeFileAtomicAdapter } from "../src/fs-safe.adapter.js";
 import { readJournalByCorrScoped } from "../src/sqlite-journal.wire.js";
 import { readIoOutboxItem } from "../src/sqlite-outbox.wire.js";
-import { inImmediateTxn, openEngineDbAdapter, withEngineDbAdapter } from "../src/sqlite-pool.adapter.js";
+import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
 import { reclaimExpiredLeasesDb } from "../src/sqlite-signals-lease.wire.js";
 import { insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals-write.wire.js";
@@ -27,11 +34,8 @@ const makeStore = (label: string): EngineStoreHandle => {
   const dir = mkdtempSync(join(tmpdir(), `capcli-engine-${label}-`));
   tmpRoots.push(dir);
   const store = openEngineDbAdapter(join(dir, "capcli.db"));
-  for (const ddl of [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()])
-    withEngineDbAdapter(store, "rw", (db) => void db.exec(ddl));
-  withEngineDbAdapter(store, "rw", (db) =>
-    db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"),
-  );
+  for (const ddl of [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]) withEngineDb(store, "rw", (db) => void db.exec(ddl));
+  withEngineDb(store, "rw", (db) => db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"));
   return store;
 };
 
@@ -127,7 +131,7 @@ const journalInsert = (overrides: Partial<JournalInsert> & { readonly turn_id: s
   duration_ms: 1,
   attempts: 1,
   budget_spent: 0,
-  error_code: "E_PERMISSION_DENIED",
+  error_code: DiagCode.E_PERMISSION_DENIED,
   state_diff_json: null,
   effects_json: "[]",
   logs_json: "[]",
@@ -152,29 +156,29 @@ describe("topic fan-out dispatch", () => {
     expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
     const turnInput = buildTurnInputCore(signal, 1_000, ctx, {});
     expect(turnInput.message).toBe("topic.order.created");
-    const plan = planTurnCommitCore(
+    const plan = planTurnCommitCore({
       signal,
       ctx,
-      { effects: [{ kind: "Mutate", mode: "set", next_state: "ok" }], logs: [] },
-      "{}",
-      null,
-      null,
-      1_000,
-      1,
-      sha256HexAdapter,
-    );
+      output: { effects: [{ kind: "Mutate", mode: "set", next_state: "ok" }], logs: [] },
+      redactedInputJson: "{}",
+      redactedPrefetchedJson: null,
+      redactedPreStateJson: null,
+      nowMs: 1_000,
+      durationMs: 1,
+      sha256: sha256Hex,
+    });
     expect(plan.cellWrite?.cellType).toBe("subscriber");
-    const sendPlan = planTurnCommitCore(
-      syntheticSignal({ id: "sig_parent" }),
+    const sendPlan = planTurnCommitCore({
+      signal: syntheticSignal({ id: "sig_parent" }),
       ctx,
-      { effects: [{ kind: "Send", target: "topic.order.created", payload: "hi", dedup_key: "dedup_1" }], logs: [] },
-      "{}",
-      null,
-      null,
-      1_000,
-      1,
-      sha256HexAdapter,
-    );
+      output: { effects: [{ kind: "Send", target: "topic.order.created", payload: "hi", dedup_key: "dedup_1" }], logs: [] },
+      redactedInputJson: "{}",
+      redactedPrefetchedJson: null,
+      redactedPreStateJson: null,
+      nowMs: 1_000,
+      durationMs: 1,
+      sha256: sha256Hex,
+    });
     expect(sendPlan.childSignals[0]?.idempotency_key).toBe("dedup_1");
   });
 });
@@ -246,28 +250,24 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
         "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, leased_until, status, created_at) VALUES ('io1','sig','p','r1','charge','s1','\"x\"','','k',1000,1,1000,'in_flight',1000)",
       );
     });
-    reclaimExpiredLeasesDb(store, 2_000, "E_LEASE_RECLAIMED");
-    const status = withEngineDbAdapter(
-      store,
-      "ro",
-      (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'")?.status,
-    );
+    reclaimExpiredLeasesDb(store, 2_000, DiagCode.E_LEASE_RECLAIMED);
+    const status = withEngineDb(store, "ro", (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'")?.status);
     expect(status).toBe("ambiguous");
     store.close();
   });
   test("un-debited engine fault never refunds budget", () => {
     const store = makeStore("refund");
-    const plan = planTurnFaultCore(
-      syntheticSignal({ id: "sf", status: "leased" }),
-      "E_TXN_TIMEOUT",
-      "engine",
-      "boom",
-      1_000,
-      1,
-      3,
-      false,
-      sha256HexAdapter,
-    );
+    const plan = planTurnFaultCore({
+      signal: syntheticSignal({ id: "sf", status: "leased" }),
+      errorCode: DiagCode.E_TXN_TIMEOUT,
+      culprit: "engine",
+      reason: "boom",
+      nowMs: 1_000,
+      durationMs: 1,
+      maxAttempts: 3,
+      budgetDebited: false,
+      sha256: sha256Hex,
+    });
     expect(plan.refundBudgetPermitIds).toEqual([]);
     expect(commitTurnFaultPlan(store, plan).claimed).toBe(0);
     store.close();
@@ -331,8 +331,8 @@ describe("admission deny path atomicity", () => {
     const rows = readJournalByCorrScoped(store, "corr_deny", "s1");
     expect(rows.length).toBe(1);
     expect(rows[0]?.outcome).toBe("denied");
-    expect(rows[0]?.error_code).toBe("E_PERMISSION_DENIED");
-    const seq = withEngineDbAdapter(store, "ro", (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1"));
+    expect(rows[0]?.error_code).toBe(DiagCode.E_PERMISSION_DENIED);
+    const seq = withEngineDb(store, "ro", (db) => db.get<{ write_seq: number }>("SELECT write_seq FROM runtime_meta WHERE id = 1"));
     expect(seq?.write_seq).toBe(1);
     store.close();
   });
@@ -340,10 +340,10 @@ describe("admission deny path atomicity", () => {
 
 describe("deterministic ids and atomic writer", () => {
   test("deriveTurnUuid is deterministic and input-sensitive", () => {
-    const a1 = deriveTurnUuidCore("perm_1", "sig_1", 0, sha256HexAdapter);
-    const a2 = deriveTurnUuidCore("perm_1", "sig_1", 0, sha256HexAdapter);
-    const b = deriveTurnUuidCore("perm_1", "sig_2", 0, sha256HexAdapter);
-    const c = deriveTurnUuidCore("perm_1", "sig_1", 1, sha256HexAdapter);
+    const a1 = deriveTurnUuid("perm_1", "sig_1", 0, sha256Hex);
+    const a2 = deriveTurnUuid("perm_1", "sig_1", 0, sha256Hex);
+    const b = deriveTurnUuid("perm_1", "sig_2", 0, sha256Hex);
+    const c = deriveTurnUuid("perm_1", "sig_1", 1, sha256Hex);
     expect(a1).toBe(a2);
     expect(a1).not.toBe(b);
     expect(a1).not.toBe(c);

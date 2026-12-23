@@ -1,18 +1,13 @@
 import {
   CELL_STATUSES,
-  CHANGE_CLASSES,
   type CellStatus,
-  type ChangeClass,
+  DiagCode,
   IO_OUTBOX_STATUSES,
   type IoOutboxStatus,
   JOURNAL_OUTCOMES,
-  PENDING_APPLY_STATUSES,
   PRINCIPALS,
-  type PendingApplyRow,
-  type PendingApplyStatus,
   type Principal,
-  RUNTIME_ENVS,
-  type RuntimeEnv,
+  SIGNAL_PRIORITIES,
   SIGNAL_STATUSES,
   type SignalPriority,
   type SignalStatus,
@@ -22,39 +17,20 @@ import {
   createCapcliError,
   pickOneOf,
 } from "@capcli/protocol";
-import type { CellSqlRow, IoOutboxSqlRow, JournalSqlRow, PendingApplySqlRow, PermitSqlRow, SignalSqlRow } from "./sqlite-row.types.js";
+import type { CellSqlRow, IoOutboxSqlRow, JournalSqlRow, PermitSqlRow, SignalSqlRow } from "./store.types.js";
 import type { CellRow, IoOutboxRow, JournalRow, PermitRow, SignalRow } from "./store.types.js";
-import { SIGNAL_PRIORITIES } from "./store.types.js";
 
-const enumOf = <T extends string>(values: readonly T[], v: string, label: string): T => {
+export const reqEnumCore = <T extends string>(values: readonly T[], v: string, label: string): T => {
   const hit = pickOneOf(values, v);
-  if (hit === undefined) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt ${label} ${v}`, "engine");
+  if (hit === undefined) throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `corrupt ${label} ${v}`, culprit: "engine" });
   return hit;
 };
-const reqTaint = (v: string): Taint => enumOf(TAINT_VALUES, v, "taint");
-const reqPrincipal = (v: string): Principal => enumOf(PRINCIPALS, v, "principal");
-const reqCellStatus = (v: string): CellStatus => enumOf(CELL_STATUSES, v, "cell status");
-const reqSignalStatus = (v: string): SignalStatus => enumOf(SIGNAL_STATUSES, v, "signal status");
-const reqOutboxStatus = (v: string): IoOutboxStatus => enumOf(IO_OUTBOX_STATUSES, v, "io_outbox status");
-const reqPendingApplyStatus = (v: string): PendingApplyStatus => enumOf(PENDING_APPLY_STATUSES, v, "pending_applies status");
-const reqRuntimeEnv = (v: string): RuntimeEnv => enumOf(RUNTIME_ENVS, v, "env");
-const reqChangeClass = (v: string): ChangeClass => enumOf(CHANGE_CLASSES, v, "change_class");
-export const reqSignalPriority = (v: string): SignalPriority => enumOf(SIGNAL_PRIORITIES, v, "signal priority");
-
-export const reqSqlStr = (v: SqlScalar): string => {
-  if (typeof v !== "string") throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite text column", "engine");
-  return v;
-};
-
-export const reqSqlNum = (v: SqlScalar): number => {
-  if (typeof v !== "number" || !Number.isFinite(v)) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite numeric column", "engine");
-  return v;
-};
-
-export const reqSqlBlob = (v: SqlScalar): Uint8Array => {
-  if (!(v instanceof Uint8Array)) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt sqlite blob column", "engine");
-  return v;
-};
+const reqTaint = (v: string): Taint => reqEnumCore(TAINT_VALUES, v, "taint");
+const reqPrincipal = (v: string): Principal => reqEnumCore(PRINCIPALS, v, "principal");
+const reqCellStatus = (v: string): CellStatus => reqEnumCore(CELL_STATUSES, v, "cell status");
+const reqSignalStatus = (v: string): SignalStatus => reqEnumCore(SIGNAL_STATUSES, v, "signal status");
+const reqOutboxStatus = (v: string): IoOutboxStatus => reqEnumCore(IO_OUTBOX_STATUSES, v, "io_outbox status");
+export const reqSignalPriority = (v: string): SignalPriority => reqEnumCore(SIGNAL_PRIORITIES, v, "signal priority");
 
 export function decodePermitRow(row: PermitSqlRow): PermitRow {
   return {
@@ -116,7 +92,7 @@ export function decodeSignalRow(row: SignalSqlRow): SignalRow {
 }
 
 export function decodeJournalRow(row: JournalSqlRow): JournalRow {
-  const outcome = enumOf(JOURNAL_OUTCOMES, row.outcome, "journal outcome");
+  const outcome = reqEnumCore(JOURNAL_OUTCOMES, row.outcome, "journal outcome");
   return {
     seq: row.seq,
     turn_id: row.turn_id,
@@ -165,16 +141,32 @@ export function decodeIoOutboxRow(row: IoOutboxSqlRow): IoOutboxRow {
   };
 }
 
-export function decodePendingApplyRow(row: PendingApplySqlRow): PendingApplyRow {
-  return {
-    id: row.id,
-    root_id: row.root_id,
-    bundle_sha256: row.bundle_sha256,
-    base_bundle_sha: row.base_bundle_sha,
-    env: reqRuntimeEnv(row.env),
-    change_class: reqChangeClass(row.change_class),
-    proposed_by: row.proposed_by,
-    created_at: row.created_at,
-    status: reqPendingApplyStatus(row.status),
-  };
+export function reqSqlStr(v: SqlScalar | undefined, key?: string): string {
+  if (typeof v !== "string")
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `corrupt sqlite text column${key === undefined ? "" : ` ${key}`}`,
+      culprit: "engine",
+    });
+  return v;
+}
+
+export function reqSqlNum(v: SqlScalar | undefined, key?: string): number {
+  if (typeof v !== "number" || !Number.isFinite(v))
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `corrupt sqlite numeric column${key === undefined ? "" : ` ${key}`}`,
+      culprit: "engine",
+    });
+  return v;
+}
+
+export function reqSqlBlob(v: SqlScalar | undefined, key?: string): Uint8Array {
+  if (!(v instanceof Uint8Array))
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `corrupt sqlite blob column${key === undefined ? "" : ` ${key}`}`,
+      culprit: "engine",
+    });
+  return v;
 }

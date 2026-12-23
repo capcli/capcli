@@ -1,3 +1,4 @@
+import type { AppliedBundleInput } from "./engine-lifecycle.types.js";
 import type { IoReply } from "./resource.types.js";
 import type { SchemaNode } from "./schema.types.js";
 import type { RegistryViewColumn, RegistryViewParam } from "./system.types.js";
@@ -15,13 +16,7 @@ export interface BlobRow {
   readonly created_at: number;
 }
 
-export interface BundleRow {
-  readonly bundle_sha256: string;
-  readonly registry_json: string;
-  readonly contracts_dts: string;
-  readonly artifacts_zst: Uint8Array;
-  readonly created_at: number;
-}
+export type BundleRow = AppliedBundleInput & { readonly created_at: number };
 
 export interface RuntimeMetaRow {
   readonly id: 1;
@@ -81,6 +76,7 @@ export interface AdmissionEmitInput {
   readonly scopeKey: string;
   readonly corrId?: string | undefined;
   readonly dedupKey?: string | undefined;
+  readonly dedupGlobal?: boolean | undefined;
   readonly priority?: SignalPriority | undefined;
   readonly precondition?: SignalPrecondition | undefined;
   readonly auditMetaJson?: string | undefined;

@@ -1,6 +1,7 @@
+import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
 export const legacyVaultEnvKeyCore = (rel: string): string => `CAPCLI_SECRET_${rel.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
 export const primaryVaultEnvKeyCore = (rel: string): string =>
-  `CAPCLI_SECRET_V2_${[...new TextEncoder().encode(rel)]
+  `CAPCLI_SECRET_V2_${[...utf8Bytes(rel)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("")
     .toUpperCase()}`;
@@ -11,7 +12,7 @@ const decodePrimaryEnvKey = (envKey: string): string | null => {
   const bytes = new Uint8Array(hex.length / 2);
   for (let i = 0; i < bytes.byteLength; i += 1) bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return decodeUtf8(bytes);
   } catch {
     return null;
   }

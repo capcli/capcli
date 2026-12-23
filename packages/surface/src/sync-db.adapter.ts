@@ -1,35 +1,26 @@
 import { Database } from "bun:sqlite";
+import { basename, dirname } from "node:path";
+import { reqSqlNum, reqSqlStr } from "@capcli/engine";
+import { DiagCode, type SqlScalar, createCapcliError, decodeUtf8Lossy, extractErrCode } from "@capcli/protocol";
 import {
   constants,
   closeSync,
+  ensureDirSync,
   existsSync,
   lstatSync,
-  mkdirSync,
+  nowMs,
   openSync,
+  readDirNamesSync,
   readFileSync,
   readSync,
-  readdirSync,
-  renameSync,
+  renamePathSync,
   statSync,
   unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, dirname } from "node:path";
-import { type SqlScalar, createCapcliError, extractErrCode } from "@capcli/protocol";
+  writeBytesFileSync,
+} from "@capcli/runtime";
 import type { RawSyncCacheConnection, SyncRebuildOutcome } from "./dyffr.types.js";
 const SYNC_SCHEMA_VER = 1;
 type SqlRecord = { readonly [columnName: string]: SqlScalar };
-const reqSqlStr = (rec: SqlRecord, key: string): string => {
-  const v = rec[key];
-  if (typeof v !== "string") throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sqlite text column ${key}`, "engine");
-  return v;
-};
-const reqSqlNum = (rec: SqlRecord, key: string): number => {
-  const v = rec[key];
-  if (typeof v !== "number" || !Number.isFinite(v))
-    throw createCapcliError("E_SCHEMA_DRIFT", `corrupt sqlite numeric column ${key}`, "engine");
-  return v;
-};
 const isCorruptDbErr = (err: Error | null): boolean =>
   err !== null && /(?:SQLITE_CORRUPT|SQLITE_NOTADB|not a database|malformed)/i.test(err.message);
 const sleepSyncMs = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -56,7 +47,7 @@ const withRebuildLock = <T>(dbPath: string, fn: () => T): T => {
     } catch (err) {
       if (extractErrCode(err instanceof Error ? err : null) !== "EEXIST") throw err;
       try {
-        if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) unlinkSync(lockPath);
+        if (nowMs() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) unlinkSync(lockPath);
       } catch (raceErr) {
         if (extractErrCode(raceErr instanceof Error ? raceErr : null) !== "ENOENT") throw raceErr;
       }
@@ -64,14 +55,18 @@ const withRebuildLock = <T>(dbPath: string, fn: () => T): T => {
       backoffMs = Math.min(backoffMs * 2, 200);
     }
   }
-  throw createCapcliError("E_TXN_TIMEOUT", `timed out acquiring cache rebuild lock ${lockPath}`, "engine");
+  throw createCapcliError({
+    code: DiagCode.E_TXN_TIMEOUT,
+    remedy: `timed out acquiring cache rebuild lock ${lockPath}`,
+    culprit: "engine",
+  });
 };
 function openOrCreateDb(dbPath: string): Database {
   try {
     return new Database(dbPath);
   } catch (err) {
     if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
-    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+    ensureDirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
     return new Database(dbPath);
   }
 }
@@ -84,7 +79,7 @@ function hasSqliteMagic(dbPath: string): boolean {
       const buf = new Uint8Array(16);
       const read = readSync(fd, buf, 0, 16, 0);
       if (read === 0) return true;
-      return read === 16 && new TextDecoder().decode(buf) === SQLITE_MAGIC;
+      return read === 16 && decodeUtf8Lossy(buf) === SQLITE_MAGIC;
     } finally {
       closeSync(fd);
     }
@@ -97,6 +92,12 @@ function cacheIntegrityReason(db: Database, ddl: string): string | null {
   const quick = db.query<SqlRecord, string[]>("PRAGMA quick_check").all();
   if (quick.length !== 1 || quick[0]?.["quick_check"] !== "ok")
     return `corrupt: quick_check ${quick.map((r) => String(r["quick_check"])).join("; ")}`;
+  const tables = db
+    .query<SqlRecord, string[]>("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all()
+    .map((r) => reqSqlStr(r["name"], "name"));
+  const foreign = tables.filter((name) => name !== "baselines" && name !== "scope_meta" && name !== "sqlite_sequence");
+  if (foreign.length > 0) return `foreign_schema: ${foreign.sort().join(",")}`;
   db.exec(ddl);
   for (const [table, cols] of [
     ["baselines", ["scope", "state_digest", "cas", "read_epoch", "bundle_sha", "entities_json"]],
@@ -105,7 +106,7 @@ function cacheIntegrityReason(db: Database, ddl: string): string | null {
     const actual = db
       .query<SqlRecord, string[]>(`PRAGMA table_info(${table})`)
       .all()
-      .map((r) => reqSqlStr(r, "name"));
+      .map((r) => reqSqlStr(r["name"], "name"));
     if (actual.join(",") !== cols.join(",")) return `corrupt: ${table} columns ${actual.join(",")}`;
   }
   return null;
@@ -114,14 +115,19 @@ function openAttemptFailure(err: Error | null, dbPath: string): OpenAttempt {
   if (isCorruptDbErr(err)) return { db: null, reason: `corrupt: ${err?.message ?? "unknown"}` };
   const msg = err?.message ?? "unknown";
   if (/SQLITE_BUSY|SQLITE_LOCKED|database is locked/i.test(msg))
-    throw createCapcliError("E_TXN_TIMEOUT", `sync cache database locked at ${dbPath}; retry`, "engine");
+    throw createCapcliError({ code: DiagCode.E_TXN_TIMEOUT, remedy: `sync cache database locked at ${dbPath}; retry`, culprit: "engine" });
   if (/SQLITE_READONLY|readonly database/i.test(msg))
-    throw createCapcliError("E_SCHEMA_DRIFT", `sync cache database at ${dbPath} is read-only; fix permissions`, "engine");
-  throw err ?? createCapcliError("E_SCHEMA_DRIFT", `sync cache open failed at ${dbPath}`, "engine");
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `sync cache database at ${dbPath} is read-only; fix permissions`,
+      culprit: "engine",
+    });
+  throw err ?? createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `sync cache open failed at ${dbPath}`, culprit: "engine" });
 }
 function cachePrecheckReason(dbPath: string): string | null {
   if (!existsSync(dbPath) && existsSync(`${dbPath}-wal`) && statSync(`${dbPath}-wal`).size > 0)
     return "corrupt: orphan WAL without database";
+  if (existsSync(dbPath) && statSync(dbPath).size === 0) return "empty_file";
   if (!hasSqliteMagic(dbPath)) return "corrupt: bad sqlite header";
   return null;
 }
@@ -131,12 +137,12 @@ function attemptOpenCacheDb(dbPath: string, ddl: string): OpenAttempt {
   const db = openOrCreateDb(dbPath);
   try {
     const verRow = db.query<SqlRecord, string[]>("PRAGMA user_version").get();
-    const ver = verRow !== null && verRow !== undefined ? reqSqlNum(verRow, "user_version") : 0;
+    const ver = verRow !== null && verRow !== undefined ? reqSqlNum(verRow["user_version"], "user_version") : 0;
     if (ver !== 0 && ver !== SYNC_SCHEMA_VER) {
       db.close();
       return { db: null, reason: `schema_version_${ver}` };
     }
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 500;");
     const corruptReason = cacheIntegrityReason(db, ddl);
     if (corruptReason !== null) {
       db.close();
@@ -157,18 +163,20 @@ type OpenCacheResult = { readonly db: Database; readonly rebuiltFromCorruption: 
 function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): OpenCacheResult {
   const first = attemptOpenCacheDb(dbPath, ddl);
   if (first.db !== null) return { db: first.db, rebuiltFromCorruption: null };
-  if (!allowRebuild) throw createCapcliError("E_SCHEMA_DRIFT", `sync cache rebuild refused (${first.reason})`, "engine");
+  if (!allowRebuild)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `sync cache rebuild refused (${first.reason})`, culprit: "engine" });
   return withRebuildLock(dbPath, () => {
     const retry = attemptOpenCacheDb(dbPath, ddl);
     if (retry.db !== null) return { db: retry.db, rebuiltFromCorruption: null };
     const quarantinePath = quarantineDbFilesAdapter(dbPath);
     const fresh = attemptOpenCacheDb(dbPath, ddl);
-    if (fresh.db === null) throw createCapcliError("E_SCHEMA_DRIFT", `sync cache rebuild failed (${fresh.reason})`, "engine");
+    if (fresh.db === null)
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `sync cache rebuild failed (${fresh.reason})`, culprit: "engine" });
     return { db: fresh.db, rebuiltFromCorruption: { quarantinePath, reason: retry.reason } };
   });
 }
 export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string, allowRebuild = true): RawSyncCacheConnection {
-  mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  ensureDirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const { db, rebuiltFromCorruption } = openCacheDb(dbPath, ddl, allowRebuild);
   return { connection: db, rebuiltFromCorruption, close: () => db.close() };
 }
@@ -177,11 +185,11 @@ let quarantineSeq = 0;
 
 const quarantineDbFilesAdapter = (dbPath: string): string => {
   quarantineSeq += 1;
-  let quarantinePath = `${dbPath}.corrupt-${Date.now()}-${quarantineSeq}`;
+  let quarantinePath = `${dbPath}.corrupt-${nowMs()}-${quarantineSeq}`;
   while (existsSync(quarantinePath)) quarantinePath = `${quarantinePath}-x`;
   for (const suffix of ["", "-wal", "-shm"]) {
     try {
-      renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
+      renamePathSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
     } catch (err) {
       if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
     }
@@ -194,7 +202,7 @@ const pruneQuarantines = (dbPath: string): void => {
   const prefix = `${basename(dbPath)}.corrupt-`;
   let names: string[];
   try {
-    names = readdirSync(dir).filter((n) => n.startsWith(prefix) && !n.endsWith("-wal") && !n.endsWith("-shm"));
+    names = readDirNamesSync(dir).filter((n) => n.startsWith(prefix) && !n.endsWith("-wal") && !n.endsWith("-shm"));
   } catch {
     return;
   }
@@ -219,12 +227,23 @@ function cacheHmacKey(hmacKeyPath: string, entry: { readonly ino: bigint; readon
 }
 const readValidatedHmacKey = (hmacKeyPath: string): string => {
   const st = lstatSync(hmacKeyPath, { bigint: true });
-  if (!st.isFile()) throw createCapcliError("E_CONTRACT_VIOLATION", `hmac key must be regular file: ${hmacKeyPath}`, "engine");
-  if ((st.mode & 0o077n) !== 0n) throw createCapcliError("E_CONTRACT_VIOLATION", `hmac key permissions too open: ${hmacKeyPath}`, "engine");
+  if (!st.isFile())
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `hmac key must be regular file: ${hmacKeyPath}`,
+      culprit: "engine",
+    });
+  if ((st.mode & 0o077n) !== 0n)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `hmac key permissions too open: ${hmacKeyPath}`,
+      culprit: "engine",
+    });
   const cached = hmacKeyCache.get(hmacKeyPath);
   if (cached !== undefined && cached.ino === st.ino && cached.mtimeNs === st.mtimeNs) return cached.key;
   const key = readFileSync(hmacKeyPath, { encoding: "utf8" }).trim();
-  if (key.length === 0) throw createCapcliError("E_CONTRACT_VIOLATION", `empty hmac key file: ${hmacKeyPath}`, "engine");
+  if (key.length === 0)
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `empty hmac key file: ${hmacKeyPath}`, culprit: "engine" });
   cacheHmacKey(hmacKeyPath, { ino: st.ino, mtimeNs: st.mtimeNs, key });
   return key;
 };
@@ -235,12 +254,12 @@ export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
     hmacKeyCache.delete(hmacKeyPath);
     if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
   }
-  mkdirSync(dirname(hmacKeyPath), { recursive: true, mode: 0o700 });
+  ensureDirSync(dirname(hmacKeyPath), { recursive: true, mode: 0o700 });
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   const generated = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   try {
-    writeFileSync(hmacKeyPath, generated, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    writeBytesFileSync(hmacKeyPath, generated, { encoding: "utf8", mode: 0o600, flag: "wx" });
     return readValidatedHmacKey(hmacKeyPath);
   } catch (err) {
     if (extractErrCode(err instanceof Error ? err : null) === "EEXIST") return readValidatedHmacKey(hmacKeyPath);

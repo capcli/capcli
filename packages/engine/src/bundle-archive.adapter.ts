@@ -1,8 +1,9 @@
 import { resolve } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { ARCHIVE_LIMITS, assertSafeRelativePath, concatBytes, createCapcliError } from "@capcli/protocol";
+import { ARCHIVE_LIMITS, DiagCode, assertSafeRelativePath, concatBytes, createCapcliError, decodeUtf8, utf8Bytes } from "@capcli/protocol";
+import { zstdCompressBytes } from "@capcli/runtime";
 
-const BUNDLE_MAGIC = new TextEncoder().encode("CAPBNDL");
+const BUNDLE_MAGIC = utf8Bytes("CAPBNDL");
 const BUNDLE_VERSION = 2;
 const MAX_ENTRY_NAME_BYTES = 1_024;
 const MAX_ENTRY_BYTES = 33_554_432;
@@ -10,14 +11,14 @@ const MAX_TOTAL_BYTES = 67_108_864;
 const MAX_DECOMPRESSED_BYTES = MAX_TOTAL_BYTES + ARCHIVE_LIMITS.MAX_FILES * (MAX_ENTRY_NAME_BYTES + 8) + 64;
 const MAX_COMPRESSED_BYTES = MAX_DECOMPRESSED_BYTES + 1_048_576;
 
-export interface UnpackedBundle {
+interface UnpackedBundle {
   readonly root: string;
   readonly files: readonly { readonly filePath: string; readonly bytes: Uint8Array }[];
   readonly format: "v2" | "legacy-v1";
   readonly legacy: boolean;
 }
 
-export interface UnpackBundleOptions {
+interface UnpackBundleOptions {
   readonly allowLegacy?: boolean | undefined;
 }
 
@@ -28,54 +29,61 @@ const u32 = (n: number): Uint8Array => {
 };
 
 const readU32 = (buf: Uint8Array, off: number): number => {
-  if (off + 4 > buf.byteLength) throw createCapcliError("E_SCHEMA_DRIFT", "truncated bundle archive", "engine");
+  if (off + 4 > buf.byteLength)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "truncated bundle archive", culprit: "engine" });
   return new DataView(buf.buffer, buf.byteOffset + off, 4).getUint32(0, false);
 };
 
 const assertEntryCaps = (nameBytes: number, bodyBytes: number, totalBytes: number): void => {
   if (nameBytes === 0 || nameBytes > MAX_ENTRY_NAME_BYTES) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "bundle archive entry name size out of bounds", "engine");
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "bundle archive entry name size out of bounds", culprit: "engine" });
   }
   if (bodyBytes > MAX_ENTRY_BYTES) {
-    throw createCapcliError(
-      "E_EGRESS_OVERFLOW",
-      `bundle archive entry exceeds ${MAX_ENTRY_BYTES} bytes`,
-      "engine",
-      bodyBytes,
-      MAX_ENTRY_BYTES,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `bundle archive entry exceeds ${MAX_ENTRY_BYTES} bytes`,
+      culprit: "engine",
+      measured: bodyBytes,
+      ceiling: MAX_ENTRY_BYTES,
+    });
   }
   if (totalBytes > MAX_TOTAL_BYTES) {
-    throw createCapcliError("E_EGRESS_OVERFLOW", `bundle archive exceeds ${MAX_TOTAL_BYTES} bytes`, "engine", totalBytes, MAX_TOTAL_BYTES);
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `bundle archive exceeds ${MAX_TOTAL_BYTES} bytes`,
+      culprit: "engine",
+      measured: totalBytes,
+      ceiling: MAX_TOTAL_BYTES,
+    });
   }
 };
 
 export function compressBytesMapZstAdapter(files: Readonly<Record<string, Uint8Array>>): Uint8Array {
   const names = Object.keys(files).sort();
   if (names.length > ARCHIVE_LIMITS.MAX_FILES) {
-    throw createCapcliError(
-      "E_EGRESS_OVERFLOW",
-      `bundle archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} entries`,
-      "engine",
-      names.length,
-      ARCHIVE_LIMITS.MAX_FILES,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `bundle archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} entries`,
+      culprit: "engine",
+      measured: names.length,
+      ceiling: ARCHIVE_LIMITS.MAX_FILES,
+    });
   }
-  const enc = new TextEncoder();
+
   const chunks: Uint8Array[] = [BUNDLE_MAGIC, new Uint8Array([BUNDLE_VERSION]), u32(names.length)];
   let totalBytes = 0;
   for (const name of names) {
-    const nameBytes = enc.encode(assertSafeRelativePath(name));
+    const nameBytes = utf8Bytes(assertSafeRelativePath(name));
     const body = files[name] ?? new Uint8Array();
     totalBytes += body.byteLength;
     assertEntryCaps(nameBytes.byteLength, body.byteLength, totalBytes);
     chunks.push(u32(nameBytes.byteLength), nameBytes, u32(body.byteLength), body);
   }
-  return compressBytesZstAdapter(concatBytes(chunks));
+  return zstdCompressBytes(concatBytes(chunks));
 }
 
 const zstdFrameFail = (): never => {
-  throw createCapcliError("E_SCHEMA_DRIFT", "trailing garbage after zstd frame", "engine");
+  throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "trailing garbage after zstd frame", culprit: "engine" });
 };
 const zstdHeaderBytes = (descriptor: number): number => {
   const fcsFlag = descriptor >> 6;
@@ -107,22 +115,26 @@ const assertSingleZstdFrame = (bytes: Uint8Array): void => {
 
 const decompressCapped = (artifactsZst: Uint8Array): Uint8Array => {
   if (artifactsZst.byteLength > MAX_COMPRESSED_BYTES) {
-    throw createCapcliError(
-      "E_EGRESS_OVERFLOW",
-      `compressed bundle archive exceeds ${MAX_COMPRESSED_BYTES} bytes`,
-      "engine",
-      artifactsZst.byteLength,
-      MAX_COMPRESSED_BYTES,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `compressed bundle archive exceeds ${MAX_COMPRESSED_BYTES} bytes`,
+      culprit: "engine",
+      measured: artifactsZst.byteLength,
+      ceiling: MAX_COMPRESSED_BYTES,
+    });
   }
   assertSingleZstdFrame(artifactsZst);
   try {
     return new Uint8Array(zstdDecompressSync(artifactsZst, { maxOutputLength: MAX_DECOMPRESSED_BYTES }));
   } catch (err) {
     if (err instanceof Error && "code" in err && err.code === "ERR_BUFFER_TOO_LARGE") {
-      throw createCapcliError("E_EGRESS_OVERFLOW", `decompressed bundle archive exceeds ${MAX_DECOMPRESSED_BYTES} bytes`, "engine");
+      throw createCapcliError({
+        code: DiagCode.E_EGRESS_OVERFLOW,
+        remedy: `decompressed bundle archive exceeds ${MAX_DECOMPRESSED_BYTES} bytes`,
+        culprit: "engine",
+      });
     }
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt bundle archive compression", "engine");
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt bundle archive compression", culprit: "engine" });
   }
 };
 
@@ -132,7 +144,6 @@ const parseEntries = (
   expectedCount: number | null,
   root: string,
 ): readonly { readonly filePath: string; readonly bytes: Uint8Array }[] => {
-  const dec = new TextDecoder("utf-8", { fatal: true });
   const files: { readonly filePath: string; readonly bytes: Uint8Array }[] = [];
   const seen = new Set<string>();
   let off = startOff;
@@ -140,21 +151,28 @@ const parseEntries = (
   let previousName = "";
   while (off < raw.byteLength) {
     if (files.length >= ARCHIVE_LIMITS.MAX_FILES) {
-      throw createCapcliError("E_EGRESS_OVERFLOW", `bundle archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} entries`, "engine");
+      throw createCapcliError({
+        code: DiagCode.E_EGRESS_OVERFLOW,
+        remedy: `bundle archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} entries`,
+        culprit: "engine",
+      });
     }
     const nameLen = readU32(raw, off);
     off += 4;
-    if (off + nameLen > raw.byteLength) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt archive entry name", "engine");
-    const safeName = assertSafeRelativePath(dec.decode(raw.subarray(off, off + nameLen)));
+    if (off + nameLen > raw.byteLength)
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt archive entry name", culprit: "engine" });
+    const safeName = assertSafeRelativePath(decodeUtf8(raw.subarray(off, off + nameLen)));
     off += nameLen;
     const bodyLen = readU32(raw, off);
     off += 4;
-    if (off + bodyLen > raw.byteLength) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt archive entry body", "engine");
+    if (off + bodyLen > raw.byteLength)
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt archive entry body", culprit: "engine" });
     totalBytes += bodyLen;
     assertEntryCaps(nameLen, bodyLen, totalBytes);
-    if (seen.has(safeName)) throw createCapcliError("E_SCHEMA_DRIFT", `duplicate bundle archive entry ${safeName}`, "engine");
+    if (seen.has(safeName))
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `duplicate bundle archive entry ${safeName}`, culprit: "engine" });
     if (previousName.length > 0 && safeName <= previousName) {
-      throw createCapcliError("E_SCHEMA_DRIFT", "bundle archive entries are not sorted", "engine");
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "bundle archive entries are not sorted", culprit: "engine" });
     }
     seen.add(safeName);
     previousName = safeName;
@@ -162,7 +180,11 @@ const parseEntries = (
     off += bodyLen;
   }
   if (expectedCount !== null && files.length !== expectedCount) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "bundle archive entry count mismatch or trailing garbage", "engine");
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: "bundle archive entry count mismatch or trailing garbage",
+      culprit: "engine",
+    });
   }
   return files;
 };
@@ -173,28 +195,29 @@ export function unpackBundleZstAdapter(artifactsZst: Uint8Array, destDir: string
   const isV2 = raw.byteLength >= BUNDLE_MAGIC.byteLength + 1 && BUNDLE_MAGIC.every((byte, i) => raw[i] === byte);
   if (isV2) {
     if (raw[BUNDLE_MAGIC.byteLength] !== BUNDLE_VERSION) {
-      throw createCapcliError("E_SCHEMA_DRIFT", `unsupported bundle archive version ${raw[BUNDLE_MAGIC.byteLength] ?? -1}`, "engine");
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `unsupported bundle archive version ${raw[BUNDLE_MAGIC.byteLength] ?? -1}`,
+        culprit: "engine",
+      });
     }
     const count = readU32(raw, BUNDLE_MAGIC.byteLength + 1);
     if (count > ARCHIVE_LIMITS.MAX_FILES) {
-      throw createCapcliError(
-        "E_EGRESS_OVERFLOW",
-        `bundle archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} entries`,
-        "engine",
-        count,
-        ARCHIVE_LIMITS.MAX_FILES,
-      );
+      throw createCapcliError({
+        code: DiagCode.E_EGRESS_OVERFLOW,
+        remedy: `bundle archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} entries`,
+        culprit: "engine",
+        measured: count,
+        ceiling: ARCHIVE_LIMITS.MAX_FILES,
+      });
     }
     const files = parseEntries(raw, BUNDLE_MAGIC.byteLength + 5, count, root);
     return { root, files, format: "v2", legacy: false };
   }
-  if (opts.allowLegacy === false) throw createCapcliError("E_SCHEMA_DRIFT", "legacy bundle archive v1 refused", "engine");
+  if (opts.allowLegacy === false)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "legacy bundle archive v1 refused", culprit: "engine" });
   const files = parseEntries(raw, 0, null, root);
   return { root, files, format: "legacy-v1", legacy: true };
-}
-
-export function compressBytesZstAdapter(bytes: Uint8Array): Uint8Array {
-  return new Uint8Array(Bun.zstdCompressSync(bytes));
 }
 
 export function decompressZstAdapter(zstBytes: Uint8Array, maxOutputBytes = 2_147_483_647): Uint8Array {
@@ -202,8 +225,12 @@ export function decompressZstAdapter(zstBytes: Uint8Array, maxOutputBytes = 2_14
     return new Uint8Array(zstdDecompressSync(zstBytes, { maxOutputLength: maxOutputBytes }));
   } catch (err) {
     if (err instanceof Error && "code" in err && err.code === "ERR_BUFFER_TOO_LARGE") {
-      throw createCapcliError("E_EGRESS_OVERFLOW", `decompressed bytes exceed ${maxOutputBytes}`, "engine");
+      throw createCapcliError({
+        code: DiagCode.E_EGRESS_OVERFLOW,
+        remedy: `decompressed bytes exceed ${maxOutputBytes}`,
+        culprit: "engine",
+      });
     }
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt zstd bytes", "engine");
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt zstd bytes", culprit: "engine" });
   }
 }

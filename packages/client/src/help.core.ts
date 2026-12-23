@@ -4,17 +4,14 @@ import {
   type CapcliVerb,
   type CliFlagSpec,
   DATA_SUBCOMMANDS,
+  MAX_BUDGET_TOKENS,
+  MAX_LIMIT_ROWS,
+  MAX_TURN_BUDGET,
   PERMIT_SUBCOMMANDS,
   VIEW_SYNC_FLAGS,
-  acceptedFlagsForVerbCore,
   specAppliesToVerb,
 } from "@capcli/protocol";
-import { MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./addr.core.js";
 import { HELP_ENV_LINES } from "./help-env.core.js";
-
-export function acceptedFlagsForVerb(verb: CapcliVerb): readonly string[] {
-  return acceptedFlagsForVerbCore(verb);
-}
 
 const FLAG_NOTES: Readonly<Record<string, string>> = {
   "--permit": "permit token (default: CAPCLI_PERMIT, then local root.key on a human TTY)",

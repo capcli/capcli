@@ -1,6 +1,7 @@
 import {
   type AdmissionEmitResult,
   DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
   type DispatchCycleResult,
   type EngineStoreHandle,
   type MirrorConfig,
@@ -10,11 +11,13 @@ import {
   type WaitOutcome,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { assertAllSettledCore, extractFaultInfoCore } from "./dispatch-admission.core.js";
-import { claimDispatchBatch, finalizeTurnExecution, prepareTurnExecution, recordTurnFailure } from "./dispatch-exec.wire.js";
+import { nowMs as readNowMs } from "@capcli/runtime";
+import { claimDispatchBatch } from "./dispatch-claim.wire.js";
+import { prepareTurnExecution } from "./dispatch-exec.wire.js";
+import { assertAllSettledCore, extractFaultInfoCore } from "./dispatch-fault.core.js";
+import { finalizeTurnExecution, recordTurnFailure } from "./dispatch-finalize.wire.js";
 import { readInstanceConfig } from "./instance-sync.wire.js";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
-import { nowMsAdapter } from "./runtime.adapter.js";
 import {
   cancelSignalDb,
   readWaitOutcome,
@@ -41,44 +44,54 @@ async function executeSingleTurn(
 ): Promise<DispatchCycleResult> {
   let budgetDebited = false;
   let inputSchema: SchemaNode | null = null;
-  const realStart = nowMsAdapter();
+  let vaultLiterals: readonly string[] = [];
+  const realStart = readNowMs();
   try {
-    const prep = prepareTurnExecution(store, bundleDir, sig, turnStart, limits, () => {
-      budgetDebited = true;
+    const prep = prepareTurnExecution({
+      store,
+      bundleDir,
+      sig,
+      turnStart,
+      limits,
+      markDebited: () => {
+        budgetDebited = true;
+      },
     });
     if (prep.kind === "staged") return prep.result;
     inputSchema = prep.turnCtx.inputSchema;
-    const output = await runColdCellWorker(
-      cellWorkerPath(bundleDir, targetCellIdOf(sig)),
-      prep.turnInput,
-      limits.timeout_ms,
-      prep.turnCtx.wireBytesCeiling,
-      prep.vaultLiterals,
-      prep.workerOpts,
-    );
-    return finalizeTurnExecution(
+    vaultLiterals = prep.vaultLiterals;
+    const output = await runColdCellWorker({
+      workerFile: cellWorkerPath(bundleDir, targetCellIdOf(sig)),
+      input: prep.turnInput,
+      timeoutMs: limits.timeout_ms,
+      maxEgressBytes: prep.turnCtx.wireBytesCeiling,
+      vaultLiterals: prep.vaultLiterals,
+      opts: prep.workerOpts,
+    });
+    return finalizeTurnExecution({
       store,
       sig,
-      prep.turnCtx,
-      prep.turnInput,
-      prep.prefetched,
-      prep.registry,
+      turnCtx: prep.turnCtx,
+      turnInput: prep.turnInput,
+      prefetched: prep.prefetched,
+      registry: prep.registry,
       output,
-      prep.vaultLiterals,
+      vaultLiterals: prep.vaultLiterals,
       turnStart,
-      nowMsAdapter() - realStart,
-    );
+      durationMs: readNowMs() - realStart,
+    });
   } catch (err) {
-    return recordTurnFailure(
+    return recordTurnFailure({
       store,
       sig,
-      extractFaultInfoCore(err instanceof Error ? err : null),
+      fault: extractFaultInfoCore(err instanceof Error ? err : null),
       turnStart,
       limits,
       budgetDebited,
       inputSchema,
-      nowMsAdapter() - realStart,
-    );
+      vaultLiterals,
+      durationMs: readNowMs() - realStart,
+    });
   }
 }
 
@@ -89,7 +102,7 @@ export async function runDispatchTick(
   limits?: SystemLimits,
   mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
 ): Promise<DispatchCycleResult & { readonly mirror?: MirrorLease | undefined }> {
-  const tickNow = nowMs ?? nowMsAdapter();
+  const tickNow = nowMs ?? readNowMs();
   const effectiveLimits = limits ?? readActiveRegistryJson(store)?.limits ?? DEFAULT_SYSTEM_LIMITS;
   const claimed = claimDispatchBatch(store, tickNow, effectiveLimits);
   const settled = await Promise.allSettled(claimed.map((sig) => executeSingleTurn(store, bundleDir, sig, tickNow, effectiveLimits)));
@@ -111,13 +124,12 @@ export async function runDispatchTick(
 }
 
 export const reclaimExpiredLeases = (store: EngineStoreHandle, nowMs?: number): number =>
-  reclaimExpiredLeasesDb(store, nowMs ?? nowMsAdapter(), "E_LEASE_RECLAIMED");
+  reclaimExpiredLeasesDb(store, nowMs ?? readNowMs(), DiagCode.E_LEASE_RECLAIMED);
 
 export const reclaimDeadEpochLeases = (store: EngineStoreHandle, prevHeartbeatTs: number, nowMs?: number): number =>
-  reclaimDeadEpochLeasesDb(store, nowMs ?? nowMsAdapter(), prevHeartbeatTs);
+  reclaimDeadEpochLeasesDb(store, nowMs ?? readNowMs(), prevHeartbeatTs);
 export const waitCorrSettled = (store: EngineStoreHandle, corrId: string, scopeKey: string, timeoutMs: number): Promise<WaitOutcome> =>
-  readWaitOutcome(store, corrId, scopeKey, timeoutMs, nowMsAdapter);
+  readWaitOutcome(store, corrId, scopeKey, timeoutMs, readNowMs);
 export const replayDlqSignal = (store: EngineStoreHandle, signalId: string, dryRun: boolean): AdmissionEmitResult =>
-  replayDlqSignalDb(store, signalId, dryRun, nowMsAdapter());
-export const cancelSignal = (store: EngineStoreHandle, cancelKey: string, scopeKey: string): number =>
-  cancelSignalDb(store, cancelKey, scopeKey);
+  replayDlqSignalDb(store, signalId, dryRun, readNowMs());
+export const cancelSignal: typeof cancelSignalDb = cancelSignalDb;

@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { extractCapcliShellArgs } from "@capcli/client";
-import { CapcliDomainError, type CapcliVerb, type DiagnosticCode, TRANSPORT_HEADERS } from "@capcli/protocol";
+import { CapcliDomainError, type CapcliVerb, DiagCode, type DiagnosticCode, TRANSPORT_HEADERS } from "@capcli/protocol";
 import type { JsonObject } from "@dyffr/contracts";
-import { assertTransportArgShapeCore, buildParsedCommandFromTransportCore } from "../src/dyffr-options.core.js";
+import { assertTransportArgShapeCore, buildParsedCommandFromTransport } from "../src/dyffr-options.core.js";
 
 type TransportCase = readonly [CapcliVerb, JsonObject] | readonly [CapcliVerb, JsonObject, Readonly<Record<string, string>>];
 type CorpusCase = readonly [string, readonly string[] | null, TransportCase | null, DiagnosticCode | null, string | null];
 
-const CONTRACT: DiagnosticCode = "E_CONTRACT_VIOLATION";
-const NEEDS: DiagnosticCode = "E_NEEDS_INPUT";
+const CONTRACT: DiagnosticCode = DiagCode.E_CONTRACT_VIOLATION;
+const NEEDS: DiagnosticCode = DiagCode.E_NEEDS_INPUT;
 
 const CASES: readonly CorpusCase[] = [
   [
@@ -252,7 +252,7 @@ function diagnosticOf(run: () => void): CapcliDomainError["diagnostic"] {
 function runTransport(transport: TransportCase): void {
   const [verb, args, headers] = transport;
   const input = { command: verb, args, headers: headers ?? {}, traceId: "corpus", sync: {} };
-  const parsed = buildParsedCommandFromTransportCore(verb, input);
+  const parsed = buildParsedCommandFromTransport(verb, input);
   assertTransportArgShapeCore(verb, input, parsed);
 }
 

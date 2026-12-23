@@ -1,4 +1,13 @@
-import { type RegistryViewColumn, type RegistryViewEntry, type SchemaNode, assertEntityId, cmpLex, hasOwn } from "@capcli/protocol";
+import {
+  type RegistryViewColumn,
+  type RegistryViewEntry,
+  type SchemaNode,
+  assertEntityId,
+  cmpLex,
+  fromEntries,
+  hasOwn,
+  objectValues,
+} from "@capcli/protocol";
 import type { ColType, Expr, ParseStep, Proj, ProvenSelect, SelectAst, Tok } from "./sql-ast.types.js";
 import { type CheckEnv, checkExprType } from "./sql-check.core.js";
 import { emitProvenSelectCore } from "./sql-emit.core.js";
@@ -112,26 +121,27 @@ const buildCols = (
     };
   });
 
-function proveSelectAt(
-  viewId: string,
-  toks: readonly Tok[],
-  startPos: number,
-  isOuter: boolean,
-  stateSchemas: Readonly<Record<string, SchemaNode>>,
-  directives: Readonly<Record<string, string>> = {},
-  initialCtes: CteMap = {},
-): ParseStep<ProvenSelect> {
+function proveSelectAt(input: {
+  readonly viewId: string;
+  readonly toks: readonly Tok[];
+  readonly startPos: number;
+  readonly isOuter: boolean;
+  readonly stateSchemas: Readonly<Record<string, SchemaNode>>;
+  readonly directives?: Readonly<Record<string, string>> | undefined;
+  readonly initialCtes?: CteMap | undefined;
+}): ParseStep<ProvenSelect> {
+  const { viewId, toks, startPos, isOuter, stateSchemas, directives = {}, initialCtes = {} } = input;
   const parsed = parseSelectAst(
     viewId,
     toks,
     startPos,
-    (pos, ctes) => proveSelectAt(viewId, toks, pos, false, stateSchemas, directives, ctes),
+    (pos, ctes) => proveSelectAt({ viewId, toks, startPos: pos, isOuter: false, stateSchemas, directives, initialCtes: ctes }),
     initialCtes,
   );
   const ast = parsed.value;
   const env: CheckEnv = { viewId, ...buildSourceEnv(viewId, ast) };
   const projEntries = buildProjEntries(viewId, ast, env);
-  const aliasEnv: CheckEnv = { ...env, aliases: Object.fromEntries(projEntries.map((e) => [e.proj.alias, e.type])) };
+  const aliasEnv: CheckEnv = { ...env, aliases: fromEntries(projEntries.map((e) => [e.proj.alias, e.type])) };
   assertOnWhereTypes(ast, env);
   const whereConj = ast.where === null ? [] : conjuncts(ast.where);
   assertScopeGuards(viewId, ast, env, whereConj);
@@ -158,7 +168,7 @@ function proveSelectAt(
     ast.sources.some(
       (src) => (!src.subProven && src.table !== null && ROOT_ONLY_TABLES.includes(src.table)) || src.sub?.rootOnly === true,
     ) ||
-    Object.values(parsed.ownCtes).some((c) => c.rootOnly) ||
+    objectValues(parsed.ownCtes).some((c) => c.rootOnly) ||
     cteList.some((c) => c.rootOnly);
   return {
     value: {
@@ -191,7 +201,7 @@ export function parseAndProveViewSqlDetailedCore(
   const toks = tokenizeSql(viewId, sqlText);
   if (toks.length === 0) sqlFail(viewId, "empty SQL");
   const directives = parseViewDirectivesCore(sqlText);
-  const proven = proveSelectAt(viewId, toks, 0, true, stateSchemas, directives);
+  const proven = proveSelectAt({ viewId, toks, startPos: 0, isOuter: true, stateSchemas, directives });
   if (proven.pos !== toks.length) sqlFail(viewId, `unexpected trailing token '${toks[proven.pos]?.raw ?? ""}'`);
   const resolved = resolveDirectivesCore(viewId, proven.value, directives);
   const directivePrefix = ["cell", "key", "priority", "optional", "fence-cols"]

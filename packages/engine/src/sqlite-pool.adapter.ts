@@ -1,9 +1,8 @@
 import { Database } from "bun:sqlite";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { CapcliDomainError, type EngineStoreHandle, type SqlScalar, createCapcliError } from "@capcli/protocol";
-import type { EngineRegistry } from "./engine-registry.types.js";
-import type { DbSession } from "./sqlite-row.types.js";
+import { CapcliDomainError, DiagCode, type EngineStoreHandle, type SqlScalar, createCapcliError, decodeUtf8Lossy } from "@capcli/protocol";
+import { closeSync, ensureDirSync, existsSync, nowMs, openSync, readSync, renamePathSync, statSync } from "@capcli/runtime";
+import type { DbSession, EngineRegistry } from "./driver.types.js";
 
 interface DbPair {
   readonly rw: Database;
@@ -14,23 +13,31 @@ const POOLS = new WeakMap<EngineStoreHandle, DbPair>();
 const LAZY = new WeakMap<EngineStoreHandle, () => void>();
 
 const mapSqliteErrorAdapter = (err: Error | null, dbPath: string): Error => {
-  if (err === null) return createCapcliError("E_SCHEMA_DRIFT", `unreadable database ${dbPath}`, "engine");
+  if (err === null) return createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `unreadable database ${dbPath}`, culprit: "engine" });
   if (err instanceof CapcliDomainError) return err;
   const msg = err.message;
   if (/SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked/i.test(msg))
-    return createCapcliError("E_TXN_TIMEOUT", `database locked at ${dbPath}; retry after the writer finishes`, "engine");
+    return createCapcliError({
+      code: DiagCode.E_TXN_TIMEOUT,
+      remedy: `database locked at ${dbPath}; retry after the writer finishes`,
+      culprit: "engine",
+    });
   if (/SQLITE_READONLY|readonly database|attempt to write a readonly/i.test(msg))
-    return createCapcliError(
-      "E_SCHEMA_DRIFT",
-      `database at ${dbPath} is read-only; fix file permissions or restore a writable copy`,
-      "engine",
-    );
+    return createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `database at ${dbPath} is read-only; fix file permissions or restore a writable copy`,
+      culprit: "engine",
+    });
   if (/SQLITE_CORRUPT|SQLITE_NOTADB|not a database|malformed|file is encrypted/i.test(msg))
-    return createCapcliError("E_SCHEMA_DRIFT", `corrupt database at ${dbPath}: ${msg}; restore from backup or mirror`, "engine");
+    return createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `corrupt database at ${dbPath}: ${msg}; restore from backup or mirror`,
+      culprit: "engine",
+    });
   if (/duplicate column|already exists|no such table|no such column/i.test(msg))
-    return createCapcliError("E_SCHEMA_DRIFT", `schema drift in database at ${dbPath}: ${msg}`, "engine");
+    return createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `schema drift in database at ${dbPath}: ${msg}`, culprit: "engine" });
   if (/SQLITE_CANTOPEN|unable to open database/i.test(msg))
-    return createCapcliError("E_SCHEMA_DRIFT", `cannot open database at ${dbPath}: ${msg}`, "engine");
+    return createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `cannot open database at ${dbPath}: ${msg}`, culprit: "engine" });
   return err;
 };
 
@@ -49,49 +56,45 @@ const assertDbFileShapeAdapter = (dbPath: string, mustExist: boolean): void => {
   if (!exists) {
     const wal = `${dbPath}-wal`;
     if (existsSync(wal) && statSync(wal).size > 0) {
-      const quarantine = `${dbPath}.orphan-wal-${Date.now()}`;
-      renameSync(wal, quarantine);
-      if (existsSync(`${dbPath}-shm`)) renameSync(`${dbPath}-shm`, `${quarantine}-shm`);
-      throw createCapcliError(
-        "E_SCHEMA_DRIFT",
-        `orphan WAL without database at ${dbPath}; quarantined to ${quarantine}; restore the database file or run capcli init in a fresh workspace`,
-        "engine",
-      );
+      const quarantine = `${dbPath}.orphan-wal-${nowMs()}`;
+      renamePathSync(wal, quarantine);
+      if (existsSync(`${dbPath}-shm`)) renamePathSync(`${dbPath}-shm`, `${quarantine}-shm`);
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `orphan WAL without database at ${dbPath}; quarantined to ${quarantine}; restore the database file or run capcli init in a fresh workspace`,
+        culprit: "engine",
+      });
     }
     if (mustExist)
-      throw createCapcliError(
-        "E_NEEDS_INPUT",
-        `workspace not initialized: no database at ${dbPath}; run capcli init`,
-        "caller",
-        undefined,
-        undefined,
-        "capcli init",
-      );
+      throw createCapcliError({
+        code: DiagCode.E_NEEDS_INPUT,
+        remedy: `workspace not initialized: no database at ${dbPath}; run capcli init`,
+        culprit: "caller",
+        nextCommand: "capcli init",
+      });
     return;
   }
   const size = statSync(dbPath).size;
   if (size === 0) {
     if (mustExist)
-      throw createCapcliError(
-        "E_NEEDS_INPUT",
-        `workspace not initialized: empty database at ${dbPath}; run capcli init`,
-        "caller",
-        undefined,
-        undefined,
-        "capcli init",
-      );
+      throw createCapcliError({
+        code: DiagCode.E_NEEDS_INPUT,
+        remedy: `workspace not initialized: empty database at ${dbPath}; run capcli init`,
+        culprit: "caller",
+        nextCommand: "capcli init",
+      });
     return;
   }
   const fd = openSync(dbPath, "r");
   try {
     const buf = new Uint8Array(16);
     const read = readSync(fd, buf, 0, 16, 0);
-    if (read !== 16 || new TextDecoder().decode(buf) !== SQLITE_MAGIC)
-      throw createCapcliError(
-        "E_SCHEMA_DRIFT",
-        `corrupt database at ${dbPath}: bad sqlite header; restore from backup or mirror`,
-        "engine",
-      );
+    if (read !== 16 || decodeUtf8Lossy(buf) !== SQLITE_MAGIC)
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `corrupt database at ${dbPath}: bad sqlite header; restore from backup or mirror`,
+        culprit: "engine",
+      });
   } finally {
     closeSync(fd);
   }
@@ -112,7 +115,7 @@ const getPair = (store: EngineStoreHandle): DbPair => {
     const opened = POOLS.get(store);
     if (opened !== undefined) return opened;
   }
-  throw createCapcliError("E_SCHEMA_DRIFT", "unregistered or closed store handle", "engine");
+  throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "unregistered or closed store handle", culprit: "engine" });
 };
 
 const toDbSession = (db: Database, dbPath: string): DbSession => ({
@@ -124,7 +127,7 @@ const toDbSession = (db: Database, dbPath: string): DbSession => ({
     guardSqliteAdapter(dbPath, () => db.query<T, SqlScalar[]>(sql).all(...params)),
 });
 
-export function withEngineDbAdapter<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "immediate", fn: (db: DbSession) => T): T {
+export function withEngineDb<T>(store: EngineStoreHandle, mode: "ro" | "rw" | "immediate", fn: (db: DbSession) => T): T {
   const pair = getPair(store);
   if (mode === "ro") return fn(toDbSession(pair.ro, store.dbPath));
   if (mode === "rw") return fn(toDbSession(pair.rw, store.dbPath));
@@ -132,16 +135,17 @@ export function withEngineDbAdapter<T>(store: EngineStoreHandle, mode: "ro" | "r
 }
 
 export function inImmediateTxn<T>(store: EngineStoreHandle, fn: (db: DbSession) => T): T {
-  return withEngineDbAdapter(store, "immediate", fn);
+  return withEngineDb(store, "immediate", fn);
 }
 
-export function disableWalAutocheckpointAdapter(store: EngineStoreHandle): void {
-  withEngineDbAdapter(store, "rw", (db) => db.exec("PRAGMA wal_autocheckpoint = 0;"));
+export function disableWalAutocheckpoint(store: EngineStoreHandle): void {
+  withEngineDb(store, "rw", (db) => db.exec("PRAGMA wal_autocheckpoint = 0;"));
 }
 
 export function countRows(db: DbSession, sql: string, params: readonly SqlScalar[] = []): number {
   const row = db.get<{ cnt: number }>(sql, params);
-  if (row === null) throw createCapcliError("E_SCHEMA_DRIFT", `count query returned no row: ${sql}`, "engine");
+  if (row === null)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `count query returned no row: ${sql}`, culprit: "engine" });
   return row.cnt;
 }
 
@@ -175,13 +179,13 @@ const closeHandle = (handle: EngineStoreHandle): void => {
 export function attachEngineDbAdapter(handle: EngineStoreHandle, mustExist: boolean): void {
   const dbPath = handle.dbPath;
   assertDbFileShapeAdapter(dbPath, mustExist);
-  if (!mustExist) mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  if (!mustExist) ensureDirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   let rw: Database | undefined;
   try {
     rw = guardSqliteAdapter(dbPath, () => new Database(dbPath, { create: !mustExist }));
-    guardSqliteAdapter(dbPath, () => rw?.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"));
+    guardSqliteAdapter(dbPath, () => rw?.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 500;"));
     const ro = guardSqliteAdapter(dbPath, () => new Database(dbPath, { readonly: true }));
-    guardSqliteAdapter(dbPath, () => ro.exec("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;"));
+    guardSqliteAdapter(dbPath, () => ro.exec("PRAGMA busy_timeout = 500; PRAGMA query_only = ON;"));
     POOLS.set(handle, { rw, ro });
   } catch (err) {
     try {
@@ -210,20 +214,20 @@ export function lazyEngineDbHandleAdapter(dbPath: string, materialize: (handle: 
 }
 
 export function assertDbIntegrityAdapter(store: EngineStoreHandle): void {
-  withEngineDbAdapter(store, "rw", (db) => {
+  withEngineDb(store, "rw", (db) => {
     const rows = db.all<{ quick_check: string }>("PRAGMA quick_check");
     if (rows.length !== 1 || rows[0]?.quick_check !== "ok")
-      throw createCapcliError(
-        "E_SCHEMA_DRIFT",
-        `corrupt database at ${store.dbPath}: quick_check ${rows.map((r) => r.quick_check).join("; ")}; restore from backup or mirror`,
-        "engine",
-      );
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `corrupt database at ${store.dbPath}: quick_check ${rows.map((r) => r.quick_check).join("; ")}; restore from backup or mirror`,
+        culprit: "engine",
+      });
   });
 }
 
 export function vacuumIntoFileAdapter(store: EngineStoreHandle, destDir: string, filePath: string): void {
-  mkdirSync(destDir, { recursive: true, mode: 0o700 });
-  withEngineDbAdapter(store, "rw", (db) => db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`));
+  ensureDirSync(destDir, { recursive: true, mode: 0o700 });
+  withEngineDb(store, "rw", (db) => db.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`));
 }
 
 const REGISTRY_CACHE_MAX = 4;

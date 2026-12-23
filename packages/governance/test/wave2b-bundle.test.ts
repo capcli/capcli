@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { normalizeArchiveEntriesCore } from "@capcli/protocol";
+import { normalizeArchiveEntries } from "@capcli/protocol";
 import { isRuntimeArchiveEntry, runtimeArchiveEntries } from "../src/bundle-seed.core.js";
 
 const entry = (path: string, text: string) => ({ path, bytes: new TextEncoder().encode(text) });
@@ -21,7 +21,7 @@ describe("bundle identity instance independence", () => {
     expect(a.map((e) => new TextDecoder().decode(e.bytes))).toEqual(b.map((e) => new TextDecoder().decode(e.bytes)));
   });
   test("normalized archive drops root instance config", () => {
-    const archive = normalizeArchiveEntriesCore([
+    const archive = normalizeArchiveEntries([
       entry(".capcli-root", '{"instance_id":"a"}'),
       entry("instance.json", "{}"),
       entry("cells/order/src/index.ts", "export default 1"),

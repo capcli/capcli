@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DiagCode } from "../packages/protocol/src/index.js";
 import { packageNames } from "./pack-packages.js";
 
 const verifyPackRootDir: string = resolve(import.meta.dir, "..");
@@ -62,7 +63,7 @@ export function checkPackedManifest(pkg: string, pkgJson: PackedManifest): void 
 export function checkBinImportFootgun(dir: string): void {
   writeFileSync(
     join(dir, "import-bin.mjs"),
-    `await import("./node_modules/@capcli/cli/dist/bin.wire.js");\nawait import("./node_modules/@capcli/client/dist/bin.wire.js");\nconsole.log("bin import inert");\n`,
+    `await import("./node_modules/@capcli/cli/dist/bin.wire.js");\nawait import("./node_modules/@capcli/cli/dist/remote-bin.wire.js");\nconsole.log("bin import inert");\n`,
   );
   const inert = run(["bun", "run", "import-bin.mjs"], dir);
   if (inert.code !== 0 || !inert.out.includes("bin import inert")) fail(`importing bin files must be inert: ${inert.out}`);
@@ -92,7 +93,7 @@ function checkSurfaceTamper(installDir: string, bin: string): void {
   try {
     writeFileSync(asset, `${original}\nexport const tampered = true;\n`);
     const init = run([bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: join(work, ".capcli") });
-    if (init.code === 0 || !init.out.includes("E_SCHEMA_DRIFT")) fail(`tampered surface asset must fail typed: ${init.out}`);
+    if (init.code === 0 || !init.out.includes(DiagCode.E_SCHEMA_DRIFT)) fail(`tampered surface asset must fail typed: ${init.out}`);
   } finally {
     writeFileSync(asset, original);
     rmSync(work, { recursive: true, force: true });
@@ -112,7 +113,7 @@ function checkTsLibCoTamper(installDir: string, bin: string, work: string, state
     manifest.files["lib.d.ts"] = createHash("sha256").update(tamperedLib).digest("hex");
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     const verify = run([bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
-    if (verify.code === 0 || !verify.out.includes("E_SCHEMA_DRIFT")) fail(`co-tampered ts-lib must fail typed: ${verify.out}`);
+    if (verify.code === 0 || !verify.out.includes(DiagCode.E_SCHEMA_DRIFT)) fail(`co-tampered ts-lib must fail typed: ${verify.out}`);
   } finally {
     writeFileSync(libPath, originalLib);
     writeFileSync(manifestPath, originalManifest);
@@ -129,7 +130,7 @@ function checkMissingTypescript(installDir: string, bin: string, work: string, s
     const help = run([bin, "--help"], work);
     if (help.code !== 0 || !help.out.includes("Usage: capcli")) fail(`--help without typescript: ${help.out}`);
     const verify = run([bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
-    if (verify.code === 0 || !verify.out.includes("E_IO_UPSTREAM") || !verify.out.includes("missing dependency"))
+    if (verify.code === 0 || !verify.out.includes(DiagCode.E_IO_UPSTREAM) || !verify.out.includes("missing dependency"))
       fail(`verify without typescript must fail typed missing dependency: ${verify.out}`);
   } finally {
     renameSync(`${tsDir}.bak`, tsDir);

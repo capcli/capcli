@@ -18,20 +18,20 @@ const statusOf = (raw: string): number => Number(/HTTP\/1\.1 (\d+)/.exec(raw)?.[
 describe("webhook and metrics host validation", () => {
   test("legit sender and metrics pass; evil host, origin, absent host, absolute-uri rejected", async () => {
     const seen: string[] = [];
-    const server = await startBunWebhookServerAdapter(
-      "127.0.0.1:0",
-      async (resourceId, input) => {
+    const server = await startBunWebhookServerAdapter({
+      addr: "127.0.0.1:0",
+      onWebhook: async (resourceId, input) => {
         seen.push(`${resourceId}:${input.rawBody}`);
         return { httpStatus: 202, signalId: "sig-1" };
       },
-      () => "capcli_test 1\n",
-      () => 1_048_576,
-      {
+      onMetrics: () => "capcli_test 1\n",
+      getMaxWebhookBytes: () => 1_048_576,
+      deps: {
         readCappedStream: async () => new Uint8Array(),
         nowMs: () => 1_700_000_000_000,
       },
-      { metricsBearerToken: "metrics-token" },
-    );
+      opts: { metricsBearerToken: "metrics-token" },
+    });
     try {
       const port = Number(server.addr.split(":").pop());
       const body = "{}";
@@ -80,14 +80,14 @@ describe("webhook and metrics host validation", () => {
 
   test("metrics token does not authorize non-loopback webhook bind", async () => {
     await expect(
-      startBunWebhookServerAdapter(
-        "0.0.0.0:0",
-        async () => ({ httpStatus: 202 }),
-        () => "",
-        () => 1_048_576,
-        { readCappedStream: async () => new Uint8Array(), nowMs: () => 0 },
-        { metricsBearerToken: "metrics-token" },
-      ),
+      startBunWebhookServerAdapter({
+        addr: "0.0.0.0:0",
+        onWebhook: async () => ({ httpStatus: 202 }),
+        onMetrics: () => "",
+        getMaxWebhookBytes: () => 1_048_576,
+        deps: { readCappedStream: async () => new Uint8Array(), nowMs: () => 0 },
+        opts: { metricsBearerToken: "metrics-token" },
+      }),
     ).rejects.toThrow("does not authorize a non-loopback webhook bind");
   });
 });

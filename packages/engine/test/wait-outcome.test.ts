@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { DiagCode } from "@capcli/protocol";
 import type { WaitOutcome } from "@capcli/protocol";
 import { type WaitSignalRow, classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
 
@@ -43,7 +44,7 @@ describe("wait outcome classification", () => {
     const outcome = classify([
       row("a", "dlq", {
         attempts: 3,
-        error_code: "E_CONTRACT_VIOLATION",
+        error_code: DiagCode.E_CONTRACT_VIOLATION,
         effects_json: '[{"kind":"Fail","terminal_reason":"insufficient funds"}]',
         logs_json: '["fallback log"]',
       }),
@@ -56,7 +57,7 @@ describe("wait outcome classification", () => {
           target: "a.go",
           signal_status: "dlq",
           attempts: 3,
-          error_code: "E_CONTRACT_VIOLATION",
+          error_code: DiagCode.E_CONTRACT_VIOLATION,
           reason: "insufficient funds",
         },
       ],
@@ -66,28 +67,42 @@ describe("wait outcome classification", () => {
   test("child dlq among committed still dead-letters with only the dlq failure", () => {
     const outcome = classify([
       row("parent", "committed"),
-      row("child", "dlq", { attempts: 2, error_code: "E_WORKER_CRASH", effects_json: "[]", logs_json: '["worker died"]' }),
+      row("child", "dlq", { attempts: 2, error_code: DiagCode.E_WORKER_CRASH, effects_json: "[]", logs_json: '["worker died"]' }),
       row("sibling", "committed"),
     ]);
     expect(outcome).toEqual({
       status: "dead_lettered",
       failures: [
-        { signal_id: "child", target: "child.go", signal_status: "dlq", attempts: 2, error_code: "E_WORKER_CRASH", reason: "worker died" },
+        {
+          signal_id: "child",
+          target: "child.go",
+          signal_status: "dlq",
+          attempts: 2,
+          error_code: DiagCode.E_WORKER_CRASH,
+          reason: "worker died",
+        },
       ],
     });
   });
 
   test("expired and cancelled_revoked are rejected with failures", () => {
     const outcome = classify([
-      row("a", "expired", { attempts: 1, error_code: "E_TXN_TIMEOUT", logs_json: '["deadline passed"]' }),
-      row("b", "cancelled_revoked", { error_code: "E_PERMIT_REVOKED" }),
+      row("a", "expired", { attempts: 1, error_code: DiagCode.E_TXN_TIMEOUT, logs_json: '["deadline passed"]' }),
+      row("b", "cancelled_revoked", { error_code: DiagCode.E_PERMIT_REVOKED }),
       row("c", "committed"),
     ]);
     expect(outcome).toEqual({
       status: "rejected",
       failures: [
-        { signal_id: "a", target: "a.go", signal_status: "expired", attempts: 1, error_code: "E_TXN_TIMEOUT", reason: "deadline passed" },
-        { signal_id: "b", target: "b.go", signal_status: "cancelled_revoked", attempts: 0, error_code: "E_PERMIT_REVOKED" },
+        {
+          signal_id: "a",
+          target: "a.go",
+          signal_status: "expired",
+          attempts: 1,
+          error_code: DiagCode.E_TXN_TIMEOUT,
+          reason: "deadline passed",
+        },
+        { signal_id: "b", target: "b.go", signal_status: "cancelled_revoked", attempts: 0, error_code: DiagCode.E_PERMIT_REVOKED },
       ],
     });
   });

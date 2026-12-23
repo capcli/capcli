@@ -1,5 +1,5 @@
 import { type JcsObject, type JcsValue, isPlainObject, parseJcs } from "@capcli/protocol";
-import { timingSafeTokenEq } from "./http-request.core.js";
+import { timingSafeTokenEq } from "@capcli/runtime";
 
 type FrameRecord = Record<string, JcsValue>;
 
@@ -33,7 +33,7 @@ function bindTransportFrame(frame: JcsObject, token: string): string | null {
   return JSON.stringify({ ...frame, input: { ...rawInput, authHeader } });
 }
 
-export function bindBearerToFrameCore(body: string, token: string | null): string | null {
+export function bindBearerToFrame(body: string, token: string | null): string | null {
   if (token === null) return body;
   let parsed: ReturnType<typeof parseJcs>;
   try {

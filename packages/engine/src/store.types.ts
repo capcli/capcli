@@ -1,9 +1,12 @@
 import type {
+  BlobRow,
+  BundleRow,
   CellStatus,
+  InspectCorrSignal,
   IoOutboxStatus,
   JournalOutcome,
-  Principal,
-  SignalPriority,
+  PermitSummary,
+  RuntimeMetaRow,
   SignalRecord,
   SignalStatus,
   Taint,
@@ -39,9 +42,8 @@ export interface SignalInsert extends Omit<SignalRow, "attempts" | "leased_until
   readonly leased_until?: number | null | undefined;
 }
 
-export interface IoOutboxRow {
+export type IoOutboxRow = Omit<InspectCorrSignal, "target" | "status"> & {
   readonly id: string;
-  readonly signal_id: string;
   readonly permit_id: string;
   readonly resource_id: string;
   readonly op: string;
@@ -49,14 +51,10 @@ export interface IoOutboxRow {
   readonly req_json: string;
   readonly reply_to: string;
   readonly idempotency_key: string;
-  readonly deliver_at: number;
-  readonly attempts: number;
-  readonly leased_until: number | null;
   readonly http_status: number | null;
   readonly error_code: string | null;
-  readonly created_at: number;
   readonly status: IoOutboxStatus;
-}
+};
 
 export interface IoOutboxInsert extends Omit<IoOutboxRow, "attempts" | "status" | "leased_until" | "http_status" | "error_code"> {
   readonly status: IoOutboxStatus;
@@ -69,20 +67,10 @@ export interface BlobRefRow {
   readonly ref_id: string;
 }
 
-export interface PermitRow {
-  readonly id: string;
-  readonly root_id: string;
+export type PermitRow = Omit<PermitSummary, "rights"> & {
   readonly token_hash: string;
-  readonly principal: Principal;
-  readonly taint: Taint;
-  readonly scope_key: string;
   readonly rights_json: string;
-  readonly webhook_resource: string | null;
-  readonly turn_budget: number;
-  readonly paused_until: number | null;
-  readonly expires_at: number | null;
-  readonly revoked_at: number | null;
-}
+};
 
 export interface JournalRow {
   readonly seq: number;
@@ -112,8 +100,6 @@ export interface JournalRow {
 
 export type JournalInsert = Omit<JournalRow, "seq">;
 
-export const SIGNAL_PRIORITIES: readonly SignalPriority[] = ["CONTROL", "OPS", "WORK"];
-
 export interface SchemaStateCore {
   readonly userVersion: number;
   readonly tableCount: number;
@@ -132,4 +118,29 @@ export interface MigrationPlanCore {
   readonly fromVersion: number;
   readonly toVersion: number;
   readonly steps: readonly MigrationStepCore[];
+}
+
+export type SqlRowOf<T> = {
+  readonly [K in keyof T]-?: T[K] extends string ? string : T[K] extends number ? number : Exclude<T[K], undefined>;
+};
+
+export type PermitSqlRow = SqlRowOf<PermitRow>;
+export type CellSqlRow = SqlRowOf<CellRow>;
+export type SignalSqlRow = SqlRowOf<Omit<SignalRow, "partition_key">>;
+export type JournalSqlRow = SqlRowOf<JournalRow>;
+export type IoOutboxSqlRow = SqlRowOf<IoOutboxRow>;
+export type BlobSqlRow = BlobRow;
+export type RuntimeMetaSqlRow = SqlRowOf<RuntimeMetaRow>;
+export type BundleSqlRow = BundleRow;
+
+export type CorrIdSqlRow = Pick<SignalSqlRow, "id" | "corr_id">;
+export type BlobScopeSqlRow = Pick<BlobRefRow, "scope_key">;
+export type SignalIdTargetSqlRow = Pick<SignalSqlRow, "id" | "target" | "schema_ver" | "payload_ref">;
+export type StaleSignalSqlRow = Pick<SignalSqlRow, "id" | "target" | "schema_ver">;
+
+export interface TransitionGroupSqlRow {
+  readonly target: string;
+  readonly from_status: string | null;
+  readonly to_status: string | null;
+  readonly cnt: number;
 }

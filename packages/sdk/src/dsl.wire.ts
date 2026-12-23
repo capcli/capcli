@@ -1,9 +1,8 @@
+import { sha256HexPure } from "@capcli/protocol";
 import type { EmptyViews, InitialCellPhase } from "./builder.phase.types.js";
 import type { CellBuilder, SchemaDsl } from "./builder.types.js";
 import { createCellBuilderCore } from "./cell-builder.core.js";
 import type { TurnRuntimeSink } from "./cell-runtime.core.js";
-import { sha256HexAdapter } from "./crypto.adapter.js";
-import type { ResourceBuilder, ScenarioBuilder } from "./resource-scenario.types.js";
 import { createResourceBuilderCore } from "./resource.core.js";
 import { createScenarioBuilderCore } from "./scenario.core.js";
 import { createIntCore, createSchemaCompositeCore, createSchemaNodeCore } from "./schema.core.js";
@@ -33,20 +32,14 @@ const createTurnSink = (): TurnRuntimeSink => {
   };
 };
 
-export function int(value: number): ReturnType<typeof createIntCore> {
-  return createIntCore(value);
-}
+export const int: typeof createIntCore = createIntCore;
 
 export function cell<const TId extends string>(
   id: TId,
 ): CellBuilder<TId, "partitioned", null, Readonly<Record<never, never>>, Readonly<Record<never, never>>, EmptyViews, InitialCellPhase> {
-  return createCellBuilderCore(id, sha256HexAdapter, createTurnSink);
+  return createCellBuilderCore(id, sha256HexPure, createTurnSink);
 }
 
-export function resource(id: string): ResourceBuilder {
-  return createResourceBuilderCore(id);
-}
+export const resource: typeof createResourceBuilderCore = createResourceBuilderCore;
 
-export function scenario(id: string): ScenarioBuilder {
-  return createScenarioBuilderCore(id);
-}
+export const scenario: typeof createScenarioBuilderCore = createScenarioBuilderCore;

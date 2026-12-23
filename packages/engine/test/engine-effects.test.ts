@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SchemaNode } from "@capcli/protocol";
-import { deriveRequiredRightCore } from "../src/dispatch-admission.core.js";
+import { deriveRequiredRightCore } from "@capcli/protocol";
 import { assertSignalEffectsAllowedCore } from "../src/dispatch-turn.core.js";
-import { redactSecrets } from "../src/privacy.core.js";
+import { redactSecrets } from "../src/privacy-leak.core.js";
 
 describe("cell rights enforcement", () => {
   test("empty required_rights denies Send and Io", () => {

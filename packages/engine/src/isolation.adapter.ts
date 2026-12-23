@@ -1,10 +1,22 @@
-import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type IsolationLevel, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { DiagCode, type IsolationLevel, createCapcliError, extractErrCode, utf8Bytes } from "@capcli/protocol";
+import {
+  afterMs,
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  removeTreeSync,
+  spawnProcess,
+  statSync,
+  whichExecutable,
+  writeBytesFileSync,
+} from "@capcli/runtime";
 import type { WorkerSandboxModeAdapter } from "./driver.types.js";
 
-export interface WorkerSpawnPlan {
+interface WorkerSpawnPlan {
   readonly cmd: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
@@ -28,7 +40,11 @@ export function detectIsolationLevelAdapter(dbPath: string): IsolationLevel {
 }
 
 const sandboxUnavailable = (reason: string): Error =>
-  createCapcliError("E_WORKER_CRASH", `E_SANDBOX_UNAVAILABLE: worker sandbox required but unavailable (${reason})`, "engine");
+  createCapcliError({
+    code: DiagCode.E_WORKER_CRASH,
+    remedy: `E_SANDBOX_UNAVAILABLE: worker sandbox required but unavailable (${reason})`,
+    culprit: "engine",
+  });
 
 const makeTempCwd = (): string => {
   const cwd = mkdtempSync(join(tmpdir(), "capcli-worker-"));
@@ -45,14 +61,14 @@ const prlimitArgs = (timeoutMs: number): readonly string[] => [
 
 const cooperativeCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: number): readonly string[] => {
   const bunCmd = [process.execPath, "--smol", "--no-install", "run", workerFile, ...(mode === "upcast" ? ["--upcast"] : [])];
-  const prlimit = process.platform === "linux" ? Bun.which("prlimit") : null;
+  const prlimit = process.platform === "linux" ? whichExecutable("prlimit") : null;
   return prlimit !== null ? [prlimit, ...prlimitArgs(timeoutMs), ...bunCmd] : bunCmd;
 };
 
 const linuxSandboxCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: number): readonly string[] => {
-  const bwrap = Bun.which("bwrap");
+  const bwrap = whichExecutable("bwrap");
   if (bwrap === null) throw sandboxUnavailable("bwrap not found");
-  const prlimit = Bun.which("prlimit");
+  const prlimit = whichExecutable("prlimit");
   const inner = [
     ...(prlimit !== null ? ["/prlimit", ...prlimitArgs(timeoutMs)] : []),
     "/bun",
@@ -107,7 +123,7 @@ const linuxSandboxCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs:
 };
 
 const macSandboxCmd = (workerFile: string, mode: "turn" | "upcast", cwd: string): readonly string[] => {
-  const sandboxExec = Bun.which("sandbox-exec");
+  const sandboxExec = whichExecutable("sandbox-exec");
   if (sandboxExec === null) throw sandboxUnavailable("sandbox-exec not found");
   const quote = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
   const profile = [
@@ -141,7 +157,7 @@ const sandboxCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: numb
 
 const probeScript = (sentinelPath: string): string =>
   [
-    'import { readFileSync } from "node:fs";',
+    'import { readFileSync } from "@capcli/runtime";',
     'import { createConnection } from "node:net";',
     "let read = false;",
     `try { read = readFileSync(${JSON.stringify(sentinelPath)}, "utf8").length > 0; } catch { read = false; }`,
@@ -163,16 +179,15 @@ const runSandboxProbe = async (): Promise<boolean> => {
   try {
     const sentinel = join(root, "sentinel.txt");
     const probeFile = join(root, "probe.js");
-    writeFileSync(sentinel, crypto.randomUUID(), { mode: 0o600 });
-    writeFileSync(probeFile, probeScript(sentinel), { mode: 0o600 });
-    const proc = Bun.spawn([...sandboxCmd(probeFile, "turn", 5_000, cwd)], {
-      stdin: new TextEncoder().encode("{}"),
-      stdout: "pipe",
-      stderr: "pipe",
+    writeBytesFileSync(sentinel, crypto.randomUUID(), { mode: 0o600 });
+    writeBytesFileSync(probeFile, probeScript(sentinel), { mode: 0o600 });
+    const proc = spawnProcess({
+      cmd: [...sandboxCmd(probeFile, "turn", 5_000, cwd)],
+      stdin: utf8Bytes("{}"),
       cwd,
       env: { BUN_BE_BUN: "1", HOME: cwd, TMPDIR: cwd },
     });
-    const timer = setTimeout(() => proc.kill(9), 5_000);
+    const timer = afterMs(5_000, () => proc.kill(9));
     try {
       const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
       if (code !== 0) return false;
@@ -181,13 +196,13 @@ const runSandboxProbe = async (): Promise<boolean> => {
     } catch {
       return false;
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
     }
   } catch {
     return false;
   } finally {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(cwd, { recursive: true, force: true });
+    removeTreeSync(root, { recursive: true, force: true });
+    removeTreeSync(cwd, { recursive: true, force: true });
   }
 };
 
@@ -206,7 +221,7 @@ export async function prepareWorkerSpawnAdapter(
   sandboxMode: WorkerSandboxModeAdapter,
 ): Promise<WorkerSpawnPlan> {
   const cwd = makeTempCwd();
-  const cleanup = (): void => rmSync(cwd, { recursive: true, force: true });
+  const cleanup = (): void => removeTreeSync(cwd, { recursive: true, force: true });
   try {
     if (sandboxMode === "required" && !(await probeWorkerSandboxAdapter())) {
       throw sandboxUnavailable("canary probe failed: sandbox could not prove filesystem and network denial");

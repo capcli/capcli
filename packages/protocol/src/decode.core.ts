@@ -1,89 +1,188 @@
-import { createCapcliErrorCore } from "./errors.core.js";
-import { isPlainObjectCore, pickOneOfCore } from "./primitives.core.js";
-import type { JcsObject } from "./wire.types.js";
+import { createCapcliError } from "./diagnostics.types.js";
+import { isArrayOf, isPlainObject, pickOneOf, suggestionSuffix } from "./primitives.core.js";
+import type { JcsObject, JcsValue } from "./wire.types.js";
 
-export function reqStrCore(rec: JcsObject, key: string): string {
+export function reqStr(rec: JcsObject, key: string): string {
   const value = rec[key];
-  if (typeof value !== "string") throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a string`);
+  if (typeof value !== "string") throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a string` });
   return value;
 }
 
-export function optStrCore(rec: JcsObject, key: string): string | undefined {
-  const value = rec[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "string") throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a string`);
-  return value;
-}
-
-export function reqNonEmptyStrCore(rec: JcsObject, key: string): string {
-  const value = reqStrCore(rec, key);
-  if (value.length === 0) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a non-empty string`);
-  return value;
-}
-
-export function reqNumCore(rec: JcsObject, key: string): number {
-  const value = rec[key];
-  if (typeof value !== "number" || !Number.isFinite(value) || Object.is(value, -0))
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a finite number`);
-  return value;
-}
-
-export function optNumCore(rec: JcsObject, key: string): number | undefined {
+export function optStr(rec: JcsObject, key: string): string | undefined {
   const value = rec[key];
   if (value === undefined) return undefined;
+  if (typeof value !== "string") throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a string` });
+  return value;
+}
+
+export function reqNonEmptyStr(rec: JcsObject, key: string): string {
+  const value = reqStr(rec, key);
+  if (value.length === 0) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a non-empty string` });
+  return value;
+}
+
+export function reqNum(rec: JcsObject, key: string): number {
+  const value = rec[key];
   if (typeof value !== "number" || !Number.isFinite(value) || Object.is(value, -0))
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a finite number`);
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a finite number` });
   return value;
 }
 
-export function reqPosIntCore(rec: JcsObject, key: string): number {
-  const value = reqNumCore(rec, key);
-  if (!Number.isSafeInteger(value) || value < 1) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a positive integer`);
+export function optNum(rec: JcsObject, key: string): number | undefined {
+  const value = rec[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || Object.is(value, -0))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a finite number` });
   return value;
 }
 
-export function reqNonNegIntCore(rec: JcsObject, key: string): number {
-  const value = reqNumCore(rec, key);
+export function reqPosInt(rec: JcsObject, key: string): number {
+  const value = reqNum(rec, key);
+  if (!Number.isSafeInteger(value) || value < 1)
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a positive integer` });
+  return value;
+}
+
+export function reqNonNegInt(rec: JcsObject, key: string): number {
+  const value = reqNum(rec, key);
   if (!Number.isSafeInteger(value) || value < 0)
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a non-negative integer`);
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a non-negative integer` });
   return value;
 }
 
-export function reqBoolCore(rec: JcsObject, key: string): boolean {
+export function reqBool(rec: JcsObject, key: string): boolean {
   const value = rec[key];
-  if (typeof value !== "boolean") throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a boolean`);
+  if (typeof value !== "boolean") throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a boolean` });
   return value;
 }
 
-export function reqStrArrCore(rec: JcsObject, key: string): readonly string[] {
+export function reqStrArr(rec: JcsObject, key: string): readonly string[] {
   const value = rec[key];
-  if (!Array.isArray(value) || !value.every((item): item is string => typeof item === "string"))
-    throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a string array`);
+  if (!isArrayOf(value) || !value.every((item): item is string => typeof item === "string"))
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a string array` });
   return value;
 }
 
-export function reqEnumCore<T extends string>(rec: JcsObject, key: string, values: readonly T[]): T {
-  const value = reqStrCore(rec, key);
-  const hit = pickOneOfCore(values, value);
-  if (hit === undefined) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be one of: ${values.join(", ")}`);
+export function reqEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[]): T {
+  const value = reqStr(rec, key);
+  const hit = pickOneOf(values, value);
+  if (hit === undefined) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be one of: ${values.join(", ")}` });
   return hit;
 }
 
-export function optEnumCore<T extends string>(rec: JcsObject, key: string, values: readonly T[]): T | undefined {
-  const value = optStrCore(rec, key);
+export function optEnum<T extends string>(rec: JcsObject, key: string, values: readonly T[]): T | undefined {
+  const value = optStr(rec, key);
   if (value === undefined) return undefined;
-  const hit = pickOneOfCore(values, value);
-  if (hit === undefined) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be one of: ${values.join(", ")}`);
+  const hit = pickOneOf(values, value);
+  if (hit === undefined) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be one of: ${values.join(", ")}` });
   return hit;
 }
 
-export function reqPlainObjCore(rec: JcsObject, key: string): JcsObject {
+export function reqPlainObj(rec: JcsObject, key: string): JcsObject {
   const value = rec[key];
-  if (!isPlainObjectCore(value)) throw createCapcliErrorCore("E_CONTRACT_VIOLATION", `${key} must be a plain object`);
+  if (!isPlainObject(value)) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `${key} must be a plain object` });
   return value;
 }
 
-export function optPlainObjCore(rec: JcsObject, key: string): JcsObject | undefined {
+export function optPlainObj(rec: JcsObject, key: string): JcsObject | undefined {
   if (rec[key] === undefined) return undefined;
-  return reqPlainObjCore(rec, key);
+  return reqPlainObj(rec, key);
+}
+
+export type DecodeFail = (message: string) => never;
+export type ClosedKeysStyle = "key" | "field" | "key-suggest" | "sig";
+
+export function assertClosedKeys(
+  obj: JcsObject,
+  allowed: readonly string[],
+  label: string,
+  fail: DecodeFail,
+  style: ClosedKeysStyle = "key",
+): void {
+  for (const key of Object.keys(obj)) {
+    if (allowed.includes(key)) continue;
+    if (style === "sig") fail(`${label} has unknown field ${JSON.stringify(key)}; closed schema allows only: ${allowed.join(", ")}`);
+    if (style === "field") fail(`unknown ${label} field ${JSON.stringify(key)}`);
+    if (style === "key-suggest") fail(`unknown ${label} key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`);
+    fail(`unknown ${label} key ${JSON.stringify(key)}`);
+  }
+}
+
+export function reqObjectValueCore(raw: JcsValue | undefined, label: string, fail: DecodeFail): JcsObject {
+  if (!isPlainObject(raw)) return fail(`${label} must be an object`);
+  return raw;
+}
+
+export function optObjectValueCore(raw: JcsValue | undefined, label: string, fail: DecodeFail): JcsObject | undefined {
+  if (raw === undefined) return undefined;
+  return reqObjectValueCore(raw, label, fail);
+}
+
+export interface ReqStrFieldOpts {
+  readonly nonEmpty?: boolean | undefined;
+  readonly article?: boolean | undefined;
+}
+
+export function reqStrField(rec: JcsObject, key: string, label: string, fail: DecodeFail, opts: ReqStrFieldOpts = {}): string {
+  const value = rec[key];
+  if (typeof value !== "string" || (opts.nonEmpty === true && value.length === 0))
+    return fail(`${label} must be ${opts.article === false ? "" : "a "}${opts.nonEmpty === true ? "non-empty " : ""}string`);
+  return value;
+}
+
+export interface OptStrFieldOpts {
+  readonly nonEmpty?: boolean | undefined;
+  readonly article?: boolean | undefined;
+  readonly nullable?: boolean | undefined;
+  readonly nullMessage?: string | undefined;
+}
+
+export function optStrField(rec: JcsObject, key: string, label: string, fail: DecodeFail, opts: OptStrFieldOpts = {}): string | undefined {
+  const value = rec[key];
+  if (value === undefined || (opts.nullable === true && value === null)) return undefined;
+  if (value === null && opts.nullMessage !== undefined) return fail(opts.nullMessage);
+  if (typeof value !== "string" || (opts.nonEmpty === true && value.length === 0))
+    return fail(`${label} must be ${opts.article === false ? "" : "a "}${opts.nonEmpty === true ? "non-empty " : ""}string`);
+  return value;
+}
+
+export function reqBoolField(rec: JcsObject, key: string, label: string, fail: DecodeFail, article = false): boolean {
+  const value = rec[key];
+  if (typeof value !== "boolean") return fail(`${label} must be ${article ? "a " : ""}boolean`);
+  return value;
+}
+
+export function optBoolField(rec: JcsObject, key: string, label: string, fail: DecodeFail, article = false): boolean | undefined {
+  if (rec[key] === undefined) return undefined;
+  return reqBoolField(rec, key, label, fail, article);
+}
+
+export function reqEnumField<T extends string>(rec: JcsObject, key: string, modes: readonly T[], label: string, fail: DecodeFail): T {
+  const raw = rec[key];
+  const hit = typeof raw === "string" ? pickOneOf(modes, raw) : undefined;
+  if (hit === undefined) return fail(`invalid ${label} ${JSON.stringify(raw)}; valid values: ${modes.join("|")}`);
+  return hit;
+}
+
+export function optNonNegNumField(rec: JcsObject, key: string, label: string, fail: DecodeFail): number | undefined {
+  const value = rec[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return fail(`${label} must be a non-negative number`);
+  return value;
+}
+
+const parseJsonTyped: (raw: string) => JcsValue = JSON.parse;
+
+export function parseJsonValue(raw: string): JcsValue {
+  return parseJsonTyped(raw);
+}
+
+export function assertJsonText(raw: string): void {
+  parseJsonTyped(raw);
+}
+
+export function parseJsonString(raw: string): string {
+  const value = parseJsonTyped(raw);
+  if (typeof value !== "string") throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "expected JSON string" });
+  return value;
 }

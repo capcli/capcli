@@ -8,6 +8,7 @@ import type {
   EffectLike,
   JcsObject,
   JcsValue,
+  MessageSpecCore,
   SchemaDef,
   SchemaNode,
   Taint,
@@ -86,14 +87,11 @@ export type PrefetchSlotAny<TPayload, TState> = {
   readonly [V in keyof ContractViewsMap & string]: readonly [V, PrefetchFn<TPayload, TState, ViewParamsOf<V>>];
 }[keyof ContractViewsMap & string];
 
-export interface CellMessageSpecBase {
+export type CellMessageSpecBase = Omit<MessageSpecCore, "schema" | "prefetch"> & {
   readonly schema: SchemaNodeCarrier;
   readonly prefetch?: Readonly<Record<string, PrefetchSlotEntry<never, never>>> | undefined;
-  readonly requireClean?: boolean | undefined;
-  readonly requireRight?: string | undefined;
-  readonly transitions?: readonly TransitionPair[] | undefined;
   readonly upcast?: ((u: MessageUpcastBuilder<never>) => MessageUpcastStep) | undefined;
-}
+};
 
 export interface CellMessageSpec<TPayload, TState = JcsValue> extends Omit<CellMessageSpecBase, "schema" | "prefetch" | "upcast"> {
   readonly schema: SchemaDef<TPayload>;

@@ -2,83 +2,54 @@ import {
   type AdmissionEmitInput,
   type AdmissionEmitResult,
   CapcliDomainError,
+  DIAGNOSTIC_CODE_SECRET_LEAK,
+  DiagCode,
   type EngineStoreHandle,
   FROZEN_LIMITS,
+  type RuntimeEnv,
   canonicalizeJcs,
   createCapcliError,
-  deriveTurnUuidCore,
+  deriveTurnUuid,
   parseSignalTarget,
-  validateSchemaNode,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter.js";
-import {
-  assertAdmissionQueueSpaceCore,
-  assertAdmissionTurnCeilingCore,
-  buildAdmissionContextCore,
-  buildDeniedJournalCore,
-} from "./dispatch-admission.core.js";
-import type { AdmissionContext } from "./driver.types.js";
-import type { EngineRegistry } from "./engine-registry.types.js";
-import { evaluateAdmissionFenceCore } from "./fence.core.js";
-import { readFreeDiskPctAdapter } from "./fs-safe.adapter.js";
-import { readInstanceConfig } from "./instance-sync.wire.js";
-import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKeyCore } from "./permit.core.js";
-import { assertNoVaultLeakCore } from "./privacy-leak.core.js";
-import { redactSecrets } from "./privacy.core.js";
+import { nowMs, readFreeDiskPct, sha256Hex } from "@capcli/runtime";
+import { validateAdmissionChecks } from "./admission-checks.core.js";
+import { buildAdmissionContextCore, buildDeniedJournalCore } from "./dispatch-admission.core.js";
+import type { DbSession } from "./driver.types.js";
+import { loadExecutionContext } from "./execution-context.wire.js";
+import { redactSecrets, redactVaultLiteralsCore, secretLeakConfidenceOfReasonCore } from "./privacy-leak.core.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
-import { nowMsAdapter } from "./runtime.adapter.js";
 import { inImmediateTxn } from "./sqlite-pool.adapter.js";
-import type { DbSession } from "./sqlite-row.types.js";
 import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire.js";
 import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals-write.wire.js";
-import { assertDiskMarginCore, deriveStateDirFromDbPathCore } from "./store.core.js";
-import { readActiveRegistry } from "./store.wire.js";
-import { resolveVaultSecrets } from "./vault.wire.js";
+import { assertDiskMarginCore } from "./store.core.js";
 
-function validateAdmissionChecks(
-  input: AdmissionEmitInput,
-  adm: AdmissionContext,
-  reg: EngineRegistry | null,
-  rawPayloadJson: string,
-  preVaultSet: ReadonlySet<string>,
-  preVaultLiterals: readonly string[],
-): void {
-  const requireClean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
-  if (!canSatisfyTaintCore(input.taint, requireClean)) {
-    throw createCapcliError("E_TAINT_REJECTED", `untrusted signal rejected by ${adm.resolvedTarget}`, "caller");
-  }
-  narrowScopeKeyCore(adm.permitScopeKey, input.scopeKey);
-  if (!matchPermitRightCore(adm.permitRights, adm.requiredRight)) {
-    throw createCapcliError("E_PERMISSION_DENIED", `missing right ${adm.requiredRight} for target ${adm.resolvedTarget}`, "caller");
-  }
-  const schemaErrors = validateSchemaNode(input.schema, input.payload, (rid, op) => reg?.resources[rid]?.operations[op]?.res);
-  if (schemaErrors.length > 0) throw createCapcliError("E_CONTRACT_VIOLATION", schemaErrors[0] ?? "schema mismatch", "caller");
-  assertAdmissionQueueSpaceCore(adm.queueFull);
-  assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
-  evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
-  if (adm.vaultRefs.length > 0) {
-    if (adm.vaultRefs.some((r) => !preVaultSet.has(r))) {
-      throw createCapcliError("E_CAS_DRIFT", "active bundle vault refs changed during admission; retry", "engine");
-    }
-    assertNoVaultLeakCore(rawPayloadJson, preVaultLiterals);
-  }
+interface AdmitInTxnInput {
+  readonly db: DbSession;
+  readonly env: RuntimeEnv;
+  readonly input: AdmissionEmitInput;
+  readonly rawPayloadJson: string;
+  readonly cellType: string;
+  readonly partitionKey: string;
+  readonly preVaultSet: ReadonlySet<string>;
+  readonly preVaultLiterals: readonly string[];
+  readonly leakScanText: string;
+  readonly now: number;
 }
 
-function admitInTxn(
-  db: DbSession,
-  env: ReturnType<typeof readInstanceConfig>["env"],
-  input: AdmissionEmitInput,
-  rawPayloadJson: string,
-  cellType: string,
-  partitionKey: string,
-  preVaultSet: ReadonlySet<string>,
-  preVaultLiterals: readonly string[],
-  now: number,
-): AdmissionEmitResult {
-  const rawAdm = readAdmissionRowsInTxn(db, cellType, partitionKey, input.scopeKey, input.permitId, input.corrId);
+function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
+  const { db, env, input, rawPayloadJson, cellType, partitionKey, preVaultSet, preVaultLiterals, leakScanText, now } = admit;
+  const rawAdm = readAdmissionRowsInTxn({
+    db,
+    cell: cellType,
+    pk: partitionKey,
+    scope: input.scopeKey,
+    permit: input.permitId,
+    corrId: input.corrId,
+  });
   const reg = rawAdm.registryJson !== null ? parseEngineRegistryCore(rawAdm.registryJson) : null;
   const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm);
-  validateAdmissionChecks(input, adm, reg, rawPayloadJson, preVaultSet, preVaultLiterals);
+  validateAdmissionChecks({ input, adm, reg, leakScanText, preVaultSet, preVaultLiterals });
   return insertAdmittedSignalInTxn(
     db,
     {
@@ -89,7 +60,8 @@ function admitInTxn(
       corrId: input.corrId ?? input.signalId,
       resolvedTarget: adm.resolvedTarget,
       auditPayloadJson: rawPayloadJson,
-      idempotencyKey: input.dedupKey ?? deriveTurnUuidCore(input.permitId, input.signalId, 0, sha256HexAdapter),
+      idempotencyKey: input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0, sha256Hex),
+      dedupGlobal: input.dedupGlobal ?? false,
       priority: input.priority ?? "WORK",
       schemaVer: cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1,
       preconditionJson: input.precondition !== undefined ? canonicalizeJcs(input.precondition) : null,
@@ -100,46 +72,83 @@ function admitInTxn(
   );
 }
 
-function admitSignalInner(store: EngineStoreHandle, input: AdmissionEmitInput, auditPayloadJson: string, now: number): AdmissionEmitResult {
-  assertDiskMarginCore(readFreeDiskPctAdapter(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
-  const config = readInstanceConfig(store);
+function admitSignalInner(
+  store: EngineStoreHandle,
+  input: AdmissionEmitInput,
+  auditPayloadJson: string,
+  now: number,
+  vaultLiterals: readonly string[],
+): AdmissionEmitResult {
+  assertDiskMarginCore(readFreeDiskPct(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
+  const exec = loadExecutionContext(store);
+  const config = exec.config();
   if (config.topology_mode === "sharded" && input.scopeKey === "*") {
-    throw createCapcliError("E_SCOPE_DENIED", "wildcard scope_key disabled in sharded mode", "caller");
+    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "wildcard scope_key disabled in sharded mode", culprit: "caller" });
   }
   const parsed = parseSignalTarget(input.target);
   const cellType = parsed.kind === "cell" ? parsed.cellId : "";
   const partitionKey = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
-  const preVaultRefs = parsed.kind === "io" ? (readActiveRegistry(store)?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
-  const preVaultLiterals =
-    preVaultRefs.length > 0
-      ? Object.values(resolveVaultSecrets(preVaultRefs, deriveStateDirFromDbPathCore(store.dbPath), now, { backend: config.vault.backend }))
-      : [];
+  const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
   return inImmediateTxn(store, (db) =>
-    admitInTxn(db, config.env, input, auditPayloadJson, cellType, partitionKey, new Set(preVaultRefs), preVaultLiterals, now),
+    admitInTxn({
+      db,
+      env: config.env,
+      input,
+      rawPayloadJson: auditPayloadJson,
+      cellType,
+      partitionKey,
+      preVaultSet: new Set(preVaultRefs),
+      preVaultLiterals: vaultLiterals,
+      leakScanText: [
+        auditPayloadJson,
+        input.target,
+        input.scopeKey,
+        input.signalId,
+        input.corrId ?? "",
+        input.dedupKey ?? "",
+        input.auditMetaJson ?? "",
+        input.precondition !== undefined ? canonicalizeJcs(input.precondition) : "",
+      ].join("\n"),
+      now,
+    }),
   );
 }
 
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
-  const now = input.nowMs ?? nowMsAdapter();
+  const now = input.nowMs ?? nowMs();
   const rawPayloadJson = canonicalizeJcs(input.payload);
+  let vaultLiterals: readonly string[] = [];
+  let literalsError: CapcliDomainError | null = null;
   try {
-    return admitSignalInner(store, input, rawPayloadJson, now);
+    vaultLiterals = loadExecutionContext(store).allVaultLiterals();
+  } catch (err) {
+    if (!(err instanceof CapcliDomainError)) throw err;
+    literalsError = err;
+  }
+  const redact = (text: string): string => (literalsError !== null ? "[REDACTED]" : redactVaultLiteralsCore(text, vaultLiterals).text);
+  try {
+    if (literalsError !== null) throw literalsError;
+    return admitSignalInner(store, input, rawPayloadJson, now, vaultLiterals);
   } catch (err) {
     if (err instanceof CapcliDomainError) {
-      const auditPayloadJson = canonicalizeJcs(redactSecrets(input.payload, input.schema));
-      const denied = buildDeniedJournalCore(
-        input.target,
-        input.scopeKey,
-        input.permitId,
-        input.corrId ?? input.signalId,
-        input.signalId,
-        err.diagnostic.code,
-        auditPayloadJson,
-        input.auditMetaJson ?? null,
-        now,
-        sha256HexAdapter,
-      );
-      insertDeniedJournal(store, denied);
+      const auditPayloadJson = redact(canonicalizeJcs(redactSecrets(input.payload, input.schema)));
+      const denied = buildDeniedJournalCore({
+        target: redact(input.target),
+        scopeKey: redact(input.scopeKey),
+        permitId: input.permitId,
+        corrId: redact(input.corrId ?? input.signalId),
+        signalId: redact(input.signalId),
+        errorCode: err.diagnostic.code,
+        inputJson: auditPayloadJson,
+        auditMetaJson: input.auditMetaJson !== undefined ? redact(input.auditMetaJson) : null,
+        nowMs: now,
+        sha256: sha256Hex,
+      });
+      const revokePermitId =
+        err.diagnostic.code === DIAGNOSTIC_CODE_SECRET_LEAK && secretLeakConfidenceOfReasonCore(err.diagnostic.remedy) === "high"
+          ? input.permitId
+          : null;
+      insertDeniedJournal(store, denied, revokePermitId, now);
       throw new CapcliDomainError(
         err.name,
         err.exitCode,

@@ -1,28 +1,26 @@
-import {
-  createBackupSnapshot,
-  getBlob,
-  narrowScopeKey,
-  reconcileAmbiguousIo,
-  repairQuarantinedCell,
-  restoreFromSnapshot,
-  unlinkFile,
-} from "@capcli/engine";
+import type { VerbResult } from "@capcli/client";
+import { createBackupSnapshot, getBlob, narrowScopeKey, reconcileAmbiguousIo, repairQuarantinedCell } from "@capcli/engine";
+import { restoreFromSnapshot } from "@capcli/engine";
+import { DiagCode, encodeBase64Bytes } from "@capcli/protocol";
 import {
   type DataSubcommand,
   type EngineStoreHandle,
   FROZEN_LIMITS,
   assertSafeRelativePath,
+  assertSubcommandFlagRulesCore,
   createCapcliError,
-  findDiagnosticCode,
-  parseJcs,
 } from "@capcli/protocol";
+import { findDiagnosticCode, parseJcs } from "@capcli/protocol";
+import { assertBlobMimeMatches } from "@capcli/protocol";
+import { fileExists } from "@capcli/runtime";
+import { readFileBytes, sha256Bytes } from "@capcli/runtime";
+import { writeBinaryFile } from "@capcli/runtime";
+import { unlinkFile } from "@capcli/runtime";
 import { assertSafeId } from "@dyffr/contracts";
 import { readWorkspaceBlobPolicy, readWorkspaceBlobSource, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
-import { assertBlobMimeMatchesCore } from "./blob-mime.core.js";
-import { encodeBase64Bytes, fileExistsAdapter, readFileBytesAdapter, sha256BytesAdapter, writeBinaryFileAdapter } from "./fs.adapter.js";
 import { resolveWorkspaceMirror } from "./runtime.wire.js";
-import type { SurfaceContext, VerbCommandOptions, VerbResult } from "./surface.types.js";
+import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
 
@@ -30,15 +28,15 @@ type BackupSnapshot = { readonly snapshotId: string; readonly filePath: string }
 
 const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly relOut: string; readonly b64: string } => {
   try {
-    const bytes = readFileBytesAdapter(snap.filePath);
+    const bytes = readFileBytes(snap.filePath);
     if (bytes.byteLength > MAX_INLINE_RPC_BYTES) {
-      throw createCapcliError(
-        "E_EGRESS_OVERFLOW",
-        `snapshot ${bytes.byteLength} bytes exceeds inline RPC limit; backup locally or via mirror`,
-        "engine",
-        bytes.byteLength,
-        MAX_INLINE_RPC_BYTES,
-      );
+      throw createCapcliError({
+        code: DiagCode.E_EGRESS_OVERFLOW,
+        remedy: `snapshot ${bytes.byteLength} bytes exceeds inline RPC limit; backup locally or via mirror`,
+        culprit: "engine",
+        measured: bytes.byteLength,
+        ceiling: MAX_INLINE_RPC_BYTES,
+      });
     }
     return { relOut: `${safeOutDir}/${snap.snapshotId}.db`, b64: encodeBase64Bytes(bytes) };
   } finally {
@@ -76,15 +74,20 @@ async function runDataRestoreVerb(
   target: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  if (!opts.dryRun && !opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data restore requires --dry-run or --confirm");
+  if (!opts.dryRun && !opts.confirm)
+    throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data restore requires --dry-run or --confirm" });
   const snapPath =
-    !fileExistsAdapter(target) && !target.includes("/") && !target.endsWith(".db")
+    !fileExists(target) && !target.includes("/") && !target.endsWith(".db")
       ? `${ctx.stateDir}/private/snapshots/${assertSafeId(target, "snapshot_id")}.db`
       : target;
   const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
   if (opts.dryRun) {
-    if (!fileExistsAdapter(snapPath))
-      throw createCapcliError("E_CONTRACT_VIOLATION", `snapshot ${target} not found at ${snapPath}`, "caller");
+    if (!fileExists(snapPath))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `snapshot ${target} not found at ${snapPath}`,
+        culprit: "caller",
+      });
     return {
       verb: "data",
       stateModified: false,
@@ -92,7 +95,8 @@ async function runDataRestoreVerb(
       nextCommand: `capcli data restore ${target} --confirm`,
     };
   }
-  if (ctx.endpoint !== undefined) throw createCapcliError("E_CONTRACT_VIOLATION", "stop daemon with capcli down before restore");
+  if (ctx.endpoint !== undefined)
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "stop daemon with capcli down before restore" });
   store.close();
   await restoreFromSnapshot(store.dbPath, snapPath, mirrorUri !== undefined ? { uri: mirrorUri } : undefined);
   return { verb: "data", stateModified: true, data: { restored: target }, nextCommand: "capcli up" };
@@ -105,14 +109,15 @@ function runDataBlobPutVerb(
   target: string,
   opts: VerbCommandOptions,
 ): VerbResult {
-  if (ctx.remoteMode && !opts.dryRun) throw createCapcliError("E_CONTRACT_VIOLATION", "remote blob-put must use control endpoint");
+  if (ctx.remoteMode && !opts.dryRun)
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "remote blob-put must use control endpoint" });
   const bytes = readWorkspaceBlobSource(ctx.workspaceDir, target);
-  assertBlobMimeMatchesCore(bytes, opts.mime ?? "application/octet-stream");
+  assertBlobMimeMatches(bytes, opts.mime ?? "application/octet-stream");
   if (opts.dryRun)
     return {
       verb: "data",
       stateModified: false,
-      data: { dry_run: true, sha256: sha256BytesAdapter(bytes), bytes: bytes.byteLength },
+      data: { dry_run: true, sha256: sha256Bytes(bytes), bytes: bytes.byteLength },
       nextCommand: "capcli data blob-put <file>",
     };
   const sha256 = uploadWorkspaceBlob(store, scopeKey, bytes, opts.mime ?? "application/octet-stream");
@@ -127,17 +132,15 @@ function runDataBlobGetVerb(
   opts: VerbCommandOptions,
 ): VerbResult {
   if (opts.out === undefined && !opts.dryRun)
-    throw createCapcliError(
-      "E_NEEDS_INPUT",
-      "missing --out <file> for data blob-get; usage: capcli data blob-get <sha256> --out <file>",
-      "caller",
-      undefined,
-      undefined,
-      "capcli data blob-get <sha256> --out <file>",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: "missing --out <file> for data blob-get; usage: capcli data blob-get <sha256> --out <file>",
+      culprit: "caller",
+      nextCommand: "capcli data blob-get <sha256> --out <file>",
+    });
   const policy = readWorkspaceBlobPolicy(store);
   const blob = getBlob(store, scopeKey, target, policy.strict_blob_isolation);
-  if (blob === null) throw createCapcliError("E_CONTRACT_VIOLATION", `blob ${target} not found`);
+  if (blob === null) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `blob ${target} not found` });
   if (opts.dryRun)
     return {
       verb: "data",
@@ -146,22 +149,22 @@ function runDataBlobGetVerb(
       nextCommand: "capcli data blob-get <sha256> --out <file>",
     };
   if (ctx.remoteMode && blob.bytes.byteLength > MAX_INLINE_RPC_BYTES) {
-    throw createCapcliError(
-      "E_EGRESS_OVERFLOW",
-      `blob ${blob.bytes.byteLength} bytes exceeds inline RPC limit`,
-      "caller",
-      blob.bytes.byteLength,
-      MAX_INLINE_RPC_BYTES,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `blob ${blob.bytes.byteLength} bytes exceeds inline RPC limit`,
+      culprit: "caller",
+      measured: blob.bytes.byteLength,
+      ceiling: MAX_INLINE_RPC_BYTES,
+    });
   }
   const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out ?? "") : (opts.out ?? "");
   const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Bytes(blob.bytes) } : undefined;
-  if (!ctx.remoteMode) writeBinaryFileAdapter(outPath, blob.bytes);
+  if (!ctx.remoteMode) writeBinaryFile(outPath, blob.bytes);
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };
 }
 
 function runDataRepairVerb(store: EngineStoreHandle, scopeKey: string, target: string, opts: VerbCommandOptions): VerbResult {
-  if (!opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data repair requires --confirm");
+  if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data repair requires --confirm" });
   const repaired = repairQuarantinedCell(store, scopeKey, target, Boolean(opts.dropPoison));
   return {
     verb: "data",
@@ -183,20 +186,21 @@ export async function runDataVerb(
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   if (sub === "blob-put") return runDataBlobPutVerb(store, ctx, scopeKey, target, opts);
   if (sub === "blob-get") return runDataBlobGetVerb(store, ctx, scopeKey, target, opts);
-  if (auth.principal !== "human") throw createCapcliError("E_SCOPE_DENIED", `data ${sub} requires human principal`);
+  if (auth.principal !== "human")
+    throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `data ${sub} requires human principal` });
   const handlers: Readonly<Record<Exclude<DataSubcommand, "blob-put" | "blob-get">, () => Promise<VerbResult> | VerbResult>> = {
     backup: () => {
-      if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data backup requires root scope");
+      if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "data backup requires root scope" });
       return runDataBackupVerb(store, ctx, target, opts);
     },
     restore: () => {
-      if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "data restore requires root scope");
+      if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "data restore requires root scope" });
       return runDataRestoreVerb(store, ctx, target, opts);
     },
     repair: () => runDataRepairVerb(store, scopeKey, target, opts),
     "reconcile-io": () => {
-      if (auth.scope_key !== "*") throw createCapcliError("E_SCOPE_DENIED", "reconcile-io requires root scope");
-      if (!opts.confirm) throw createCapcliError("E_NEEDS_INPUT", "data reconcile-io requires --confirm");
+      if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "reconcile-io requires root scope" });
+      if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data reconcile-io requires --confirm" });
       const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
       const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
       const reconciled =
@@ -208,14 +212,12 @@ export async function runDataVerb(
               ...(errCode !== undefined ? { errorCode: errCode } : {}),
             });
       if (!reconciled)
-        throw createCapcliError(
-          "E_CONTRACT_VIOLATION",
-          `ambiguous io ${JSON.stringify(target)} not found; run capcli inspect ambiguous`,
-          "caller",
-          undefined,
-          undefined,
-          "capcli inspect ambiguous",
-        );
+        throw createCapcliError({
+          code: DiagCode.E_CONTRACT_VIOLATION,
+          remedy: `ambiguous io ${JSON.stringify(target)} not found; run capcli inspect ambiguous`,
+          culprit: "caller",
+          nextCommand: "capcli inspect ambiguous",
+        });
       return { verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
     },
   };
@@ -224,14 +226,12 @@ export async function runDataVerb(
 
 function assertDataArgShape(sub: DataSubcommand, target: string, opts: VerbCommandOptions): void {
   if (sub !== "backup" && target.length === 0)
-    throw createCapcliError(
-      "E_NEEDS_INPUT",
-      `missing <arg> for data ${sub}; usage: capcli data ${sub} <arg>`,
-      "caller",
-      undefined,
-      undefined,
-      `capcli data ${sub} <arg>`,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: `missing <arg> for data ${sub}; usage: capcli data ${sub} <arg>`,
+      culprit: "caller",
+      nextCommand: `capcli data ${sub} <arg>`,
+    });
   const rules: readonly (readonly [readonly string[], boolean, string])[] = [
     [["blob-put"], opts.mime !== undefined, `--mime is invalid for data ${sub}; valid on data blob-put`],
     [["repair"], opts.dropPoison === true, `--drop-poison is invalid for data ${sub}; valid on data repair`],
@@ -239,7 +239,5 @@ function assertDataArgShape(sub: DataSubcommand, target: string, opts: VerbComma
     [["backup", "restore", "blob-put", "blob-get"], opts.dryRun === true, `--dry-run is invalid for data ${sub}; use --confirm`],
     [["restore", "repair", "reconcile-io"], opts.confirm === true, `--confirm is invalid for data ${sub}`],
   ];
-  for (const [allowed, present, message] of rules) {
-    if (present && !allowed.includes(sub)) throw createCapcliError("E_CONTRACT_VIOLATION", message, "caller");
-  }
+  assertSubcommandFlagRulesCore(sub, rules);
 }

@@ -1,4 +1,5 @@
 import {
+  DiagCode,
   type HashFn,
   type JcsObject,
   RESERVED_VIEW_PARAMS,
@@ -8,11 +9,13 @@ import {
   type ViewPagination,
   canonicalizeJcs,
   createCapcliError,
+  fromEntries,
+  objectEntries,
 } from "@capcli/protocol";
 
 export function buildViewDefinitionCore(viewId: string, sql: string, entry: RegistryViewEntry): ViewDefinition {
   if (viewId.length === 0 || sql.length === 0 || entry.key_col.length === 0) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `invalid view definition ${viewId}`, "engine");
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid view definition ${viewId}`, culprit: "engine" });
   }
   return {
     id: viewId,
@@ -45,18 +48,26 @@ const assertViewParam = (
   value: JcsObject[string],
 ): void => {
   if (value !== null && typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `view ${viewId} param ${key} must be primitive`, "caller");
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `view ${viewId} param ${key} must be primitive`,
+      culprit: "caller",
+    });
   }
   const spec = declared.get(key);
   if (strict && spec === undefined && !RESERVED_VIEW_PARAMS.includes(key)) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `view ${viewId} unknown param ${key}; declared params: ${[...declared.keys()].join(",") || "none"}`,
-      "caller",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `view ${viewId} unknown param ${key}; declared params: ${[...declared.keys()].join(",") || "none"}`,
+      culprit: "caller",
+    });
   }
   if (spec !== undefined && !paramTypeOk(spec.type, value)) {
-    throw createCapcliError("E_CONTRACT_VIOLATION", `view ${viewId} param ${key} must be ${spec.type}`, "caller");
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `view ${viewId} param ${key} must be ${spec.type}`,
+      culprit: "caller",
+    });
   }
 };
 
@@ -67,16 +78,21 @@ export function bindViewScopeParamsCore(
   declaredParams?: ViewDefinition["params"],
   viewId = "view",
 ): JcsObject {
-  if (Object.hasOwn(sqlParams, "__proto__")) throw createCapcliError("E_CONTRACT_VIOLATION", "forbidden __proto__ view param", "caller");
+  if (Object.hasOwn(sqlParams, "__proto__"))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "forbidden __proto__ view param", culprit: "caller" });
   const declared = new Map((declaredParams ?? []).map((p) => [p.name, p]));
-  for (const [k, v] of Object.entries(sqlParams)) assertViewParam(viewId, declared, declaredParams !== undefined, k, v);
+  for (const [k, v] of objectEntries(sqlParams)) assertViewParam(viewId, declared, declaredParams !== undefined, k, v);
   for (const spec of declaredParams ?? []) {
     if (!spec.optional && !Object.hasOwn(sqlParams, spec.name)) {
-      throw createCapcliError("E_CONTRACT_VIOLATION", `view ${viewId} missing required param ${spec.name}`, "caller");
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `view ${viewId} missing required param ${spec.name}`,
+        culprit: "caller",
+      });
     }
   }
   return {
-    ...Object.fromEntries(optionalParams.map((opt) => [opt, null])),
+    ...fromEntries(optionalParams.map((opt) => [opt, null])),
     ...sqlParams,
     scope_key: scopeKey,
   };
@@ -107,7 +123,8 @@ export function buildViewPaginationCore(
   keyCol: string,
   priorityCol?: string,
 ): { readonly items: readonly JcsObject[]; readonly pagination: ViewPagination } {
-  if (!Number.isInteger(limit) || limit <= 0) throw createCapcliError("E_CONTRACT_VIOLATION", "view limit must be positive int", "caller");
+  if (!Number.isInteger(limit) || limit <= 0)
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "view limit must be positive int", culprit: "caller" });
   const hasMore = rows.length > limit;
   const items = hasMore ? rows.slice(0, limit) : rows;
   const last = hasMore ? items[items.length - 1] : undefined;
@@ -124,21 +141,22 @@ export function computeViewResultHashCore(
   sha256Hex: HashFn,
 ): string {
   const vol = new Set(volatileCols);
-  const scrubbed = items.map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => !vol.has(k))));
+  const scrubbed = items.map((row) => fromEntries(objectEntries(row).filter(([k]) => !vol.has(k))));
   return sha256Hex(
     canonicalizeJcs({ items: scrubbed, pagination: { has_more: pagination.has_more, next_cursor: pagination.next_cursor } }),
   );
 }
 
-export function assembleViewEnvelopeCore(
-  def: ViewDefinition,
-  items: readonly JcsObject[],
-  pagination: ViewPagination,
-  resultSha256: string,
-  readEpoch: number,
-  staleSnapshot: boolean,
-  sha256Hex: HashFn,
-): ViewEnvelope {
+export function assembleViewEnvelopeCore(input: {
+  readonly def: ViewDefinition;
+  readonly items: readonly JcsObject[];
+  readonly pagination: ViewPagination;
+  readonly resultSha256: string;
+  readonly readEpoch: number;
+  readonly staleSnapshot: boolean;
+  readonly sha256Hex: HashFn;
+}): ViewEnvelope {
+  const { def, items, pagination, resultSha256, readEpoch, staleSnapshot, sha256Hex } = input;
   const view_sha256 = sha256Hex(canonicalizeJcs({ id: def.id, sql: def.sql, key_col: def.keyCol, result_sha256: resultSha256 }));
   return {
     items,

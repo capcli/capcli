@@ -1,14 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import { DiagCode } from "@capcli/protocol";
 import { serveMcpHttpAdapter } from "../src/mcp-stdio.wire.js";
-import { TRANSPORT_CAPABILITIES_CORE } from "../src/policy.core.js";
-import { deliverRemoteResult } from "../src/rpc-blob.wire.js";
+import { deliverRemoteResult } from "../src/output-delivery.wire.js";
 import { invokeRpcSocket } from "../src/rpc-client.wire.js";
 import { decodeTransportResult } from "../src/rpc-codec.core.js";
+import { TRANSPORT_CAPABILITIES } from "../src/transport-commands.core.js";
 
 const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
-const error = { code: "E_IO_UPSTREAM", retryable: false, trace_id: "t", hint: "boom" };
+const error = { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t", hint: "boom" };
 
 const rawHttpStatus = (port: number, request: string): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -63,7 +64,7 @@ describe("rpc transport response validation", () => {
         seen.push(req.headers.get("authorization"));
         const bodyText = await req.text();
         if (bodyText.includes('"permit_token":"bad"')) {
-          return Response.json({ outcome: "ERROR", exitCode: 1, error: { ...error, code: "E_PERMIT_INVALID" } }, { status: 401 });
+          return Response.json({ outcome: "ERROR", exitCode: 1, error: { ...error, code: DiagCode.E_PERMIT_INVALID } }, { status: 401 });
         }
         return Response.json({ state_modified: false, data: {} });
       },
@@ -73,7 +74,7 @@ describe("rpc transport response validation", () => {
       await invokeRpcSocket(url, JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: "permit-a" }));
       expect(seen[0]).toBe("Bearer permit-a");
       const typed = await invokeRpcSocket(url, JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: "bad" }));
-      expect(typed).toContain("E_PERMIT_INVALID");
+      expect(typed).toContain(DiagCode.E_PERMIT_INVALID);
       await invokeRpcSocket(
         url,
         JSON.stringify({ kind: "transport", input: { command: "status", args: {}, sync: {}, authHeader: "permit-b" } }),
@@ -89,7 +90,7 @@ describe("mcp http bind and auth policy", () => {
   const app = {
     name: "capcli",
     version: 1 as const,
-    capabilities: TRANSPORT_CAPABILITIES_CORE,
+    capabilities: TRANSPORT_CAPABILITIES,
     commands: [],
     invoke: async () => ({
       outcome: "OK" as const,
@@ -178,13 +179,13 @@ describe("capcli-remote down failure shape", () => {
           {
             outcome: "ERROR",
             exitCode: 1,
-            error: { code: "E_PERMIT_INVALID", retryable: false, trace_id: "t", hint: "missing permit token" },
+            error: { code: DiagCode.E_PERMIT_INVALID, retryable: false, trace_id: "t", hint: "missing permit token" },
           },
           { status: 401 },
         ),
     });
     try {
-      const binPath = join(import.meta.dir, "..", "src", "bin.wire.ts");
+      const binPath = join(import.meta.dir, "..", "..", "cli", "src", "remote-bin.wire.ts");
       const proc = Bun.spawn([process.execPath, binPath, "down", "--rpc-addr", `http://127.0.0.1:${server.port}/rpc`, "--format", "json"], {
         cwd: "/tmp",
         env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CAPCLI_ENDPOINT" && k !== "CAPCLI_PERMIT")),
@@ -197,7 +198,7 @@ describe("capcli-remote down failure shape", () => {
         proc.exited,
       ]);
       expect(exitCode).not.toBe(0);
-      expect(JSON.parse(stdout.trim()).code).toBe("E_PERMIT_INVALID");
+      expect(JSON.parse(stdout.trim()).code).toBe(DiagCode.E_PERMIT_INVALID);
       expect(stderr).not.toContain("at ");
     } finally {
       await server.stop(true);

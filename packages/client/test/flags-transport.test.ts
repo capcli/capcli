@@ -1,13 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { CapcliDomainError } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, parseMetaAction, scanOutputFormat } from "@capcli/protocol";
 import { normalizeBindAddr, normalizeRpcAddr } from "../src/addr.core.js";
-import { extractCapcliShellArgs, scanOutputFormat } from "../src/flags.core.js";
+import { extractCapcliShellArgs } from "../src/flags.core.js";
 import { buildCliHelpText } from "../src/help.core.js";
 import { prepareMcpToolCallCore, transformMcpToolsCore } from "../src/mcp-tools.core.js";
-import { parseMetaAction } from "../src/meta.core.js";
-import { buildTransportCommands } from "../src/policy.core.js";
 import { invokeRpcSocket } from "../src/rpc-client.wire.js";
 import { decodeTransportResult } from "../src/rpc-codec.core.js";
+import { buildTransportCommands } from "../src/transport-commands.core.js";
 
 const remedy = (fn: () => void): string => {
   try {
@@ -86,14 +85,7 @@ describe("mcp typed tools", () => {
   };
 
   test("tools/list schema honors format, paged help, and per-verb sync", () => {
-    const tools = transformMcpToolsCore(
-      commands,
-      commands.map((command) => ({
-        name: command.name,
-        description: command.description ?? command.name,
-        inputSchema: command.inputSchema,
-      })),
-    );
+    const tools = transformMcpToolsCore(commands);
     const status = tools.find((tool) => tool.name === "status");
     const emit = tools.find((tool) => tool.name === "emit");
     expect(status?.inputSchema.required).toBeUndefined();
@@ -127,7 +119,7 @@ describe("mcp typed tools", () => {
 
 describe("rpc response and connect typing", () => {
   const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
-  const error = { code: "E_IO_UPSTREAM", retryable: true, trace_id: "t", hint: "boom" };
+  const error = { code: DiagCode.E_IO_UPSTREAM, retryable: true, trace_id: "t", hint: "boom" };
 
   test("unknown response keys and loose error types reject", () => {
     expect(() => decodeTransportResult(JSON.stringify({ outcome: "OK", exitCode: 0, frame, bogus: 1 }))).toThrow("unknown");
@@ -156,7 +148,7 @@ describe("rpc response and connect typing", () => {
       caught = err;
     }
     expect(caught).toBeInstanceOf(CapcliDomainError);
-    expect(caught?.diagnostic.code).toBe("E_IO_UPSTREAM");
+    expect(caught?.diagnostic.code).toBe(DiagCode.E_IO_UPSTREAM);
     expect(caught?.diagnostic.retryable).toBe(true);
     expect(caught?.diagnostic.remedy).toContain("safe to retry");
   });

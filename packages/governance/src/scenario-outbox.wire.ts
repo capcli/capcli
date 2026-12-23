@@ -6,6 +6,7 @@ import {
   settleScenarioOutboxItem,
 } from "@capcli/engine";
 import {
+  DiagCode,
   type EngineStoreHandle,
   type IoDeliveryMode,
   type IoReply,
@@ -35,11 +36,11 @@ const settleFaultRow = (store: EngineStoreHandle, row: IoOutboxRow, fault: Scena
     row.id,
     {
       status: "failed",
-      error_code: "E_IO_UPSTREAM",
+      error_code: DiagCode.E_IO_UPSTREAM,
       ...(fault.status !== undefined ? { http_status: fault.status } : {}),
       reply_payload: {
         ok: false,
-        error_code: "E_IO_UPSTREAM",
+        error_code: DiagCode.E_IO_UPSTREAM,
         ...(fault.status !== undefined ? { http_status: fault.status } : {}),
         io_id: row.id,
       },
@@ -58,7 +59,7 @@ const resolveMockInput = (
   const queued = queue !== undefined && queue.length > 0 ? queue.shift() : undefined;
   const defBody = mocks.defaults.has(key) ? mocks.defaults.get(key) : artifacts.resources[row.resource_id]?.operations[row.op]?.simMock;
   if (queued === undefined && defBody === undefined) {
-    throw createCapcliError("E_VERIFY_SCENARIO", `missing mockIo for ${key}`, "cell");
+    throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `missing mockIo for ${key}`, culprit: "cell" });
   }
   return { queued, defBody };
 };
@@ -81,7 +82,7 @@ const mockReplyPayload = (
   if (base.status === "retry" || base.status === "ambiguous") return undefined;
   return {
     ok: false,
-    error_code: base.error_code ?? "E_IO_UPSTREAM",
+    error_code: base.error_code ?? DiagCode.E_IO_UPSTREAM,
     http_status: status,
     io_id: rowId,
   };

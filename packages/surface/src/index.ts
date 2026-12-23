@@ -4,67 +4,60 @@ export {
   isAgentHarnessEnv,
   resolveEffectiveTty,
   resolveSessionId,
-  buildParsedCommandFromTransport,
   pickJsonField,
   assertJcsObject,
-  buildSyncDbConfig,
-  decodeTransportInput,
-  enforceHeadlessBudget,
   hasRequestedOutFile,
   resolveStateDir,
   TRANSPORT_CAPABILITIES,
   buildWireTransportEnvelope,
   decodeTransportResult,
   mapTransportFailure,
-  renderSkillMd,
-  decodeBase64Surface,
-  encodeBase64BytesSurface,
-  fileExistsSurface,
-  materializeEmbeddedSdk,
-  materializeWorktreeSdkSurface,
-  readFileBytesSurface,
+  decodeBase64,
+  encodeBase64Bytes,
+  fileExists,
+  readFileBytes,
   readOptionalTextFile,
   readWorktreeBlobSafe,
   writeTextFile,
   assertBlobMimeMatches,
-  sha256BytesSurface,
-} from "./surface-exports.wire.js";
+  sha256Bytes,
+} from "@capcli/client";
+export { buildParsedCommandFromTransport } from "./dyffr-options.core.js";
 export {
-  newTraceId,
-  readEnvMap,
-  readEnvVar,
-  readHostUid,
-  registerShutdownHook,
-  resolveWorkspaceMirror,
-} from "./runtime.wire.js";
+  buildSyncDbConfig,
+  decodeTransportInput,
+  enforceHeadlessBudget,
+} from "./sync-options.core.js";
+export { SKILL_MD_FILE, renderSkillMd } from "./skill.core.js";
+export { syncSkillMd } from "./skill-sync.wire.js";
+export {
+  materializeEmbeddedSdk,
+  materializeWorktreeSdk,
+} from "./materialize.wire.js";
+export { newTraceId, readEnvMap, readEnvVar, readHostUid, registerShutdownHook } from "@capcli/client";
+export { resolveWorkspaceMirror } from "./runtime.wire.js";
 export {
   collectWorktreeArchive,
   decodeTransportArchive,
   encodeTransportArchive,
-  readWorkspaceBlobPolicy,
   resolveBlobRefsAsync,
   resolveClientPayloadInput,
-  uploadWorkspaceBlob,
-  writeBundleExportFiles,
   writeClientOutputFile,
-} from "./archive.wire.js";
+} from "@capcli/client";
+export { readWorkspaceBlobPolicy, uploadWorkspaceBlob, writeBundleExportFiles } from "./archive.wire.js";
 export {
   createMirrorLock,
   loadDaemonRuntime,
   runUpDaemon,
 } from "./daemon-boot.wire.js";
 export { handleDaemonControlVerb } from "./daemon-control.wire.js";
-export { isFatalMirrorFailure } from "./daemon-loop.wire.js";
+export { isFatalMirrorFailure } from "./mirror-controller.wire.js";
 export type {
   MirrorLock,
   WebhookEntry,
 } from "./daemon-boot.wire.js";
-export {
-  buildTransportDeps,
-  createCapcliTransportApp,
-  invokeCapcliTransportWithFiles,
-  mapSurfaceFailure,
-} from "./dyffr.wire.js";
+export { buildTransportDeps, createCapcliTransportApp, invokeCapcliTransportWithFiles } from "./dyffr.wire.js";
+export { mapSurfaceFailure } from "@capcli/client";
 export { executeTransportCommand } from "./dyffr-dispatch.wire.js";
 export type {
   CapcliTransportDeps,
@@ -73,62 +66,30 @@ export type {
   SyncDbHandle,
 } from "./dyffr.types.js";
 export {
-  buildDivergenceConflictCore,
-  buildTransportOkResultCore,
-  classifyErrorInstanceCore,
-  mapTransportFailureCore,
-  mapViewSigCodeCore,
-} from "./adapter-exports.wire.js";
+  buildDivergenceConflict,
+  buildTransportOkResult,
+  classifyErrorInstance,
+  mapViewSigCode,
+} from "@capcli/client";
 export {
   assertInspectFlagApplicabilityCore,
   assertSyncFlagsAllowedCore,
-  assertTokenCageCore,
-  buildTransportCommandsCore,
-  isAgentHarnessEnvCore,
   normalizeTurnsLimitCore,
   parseWithinDurationMsCore,
-  resolveEffectiveTtyCore,
   resolveMirrorUriCore,
-  resolveSessionIdCore,
-} from "./adapter-exports.wire.js";
+} from "./surface-policy.core.js";
+
+export { toJcsObjectCore } from "./jcs-payload.core.js";
+
 export {
-  pickJsonFieldCore,
-  toJcsObjectCore,
-} from "./adapter-exports.wire.js";
-export {
-  assertJcsObjectCore,
-  buildSyncDbConfigCore,
-  decodeTransportInputCore,
-  enforceHeadlessBudgetCore,
-  hasRequestedOutFileCore,
-  resolveStateDirCore,
-} from "./adapter-exports.wire.js";
-export { buildParsedCommandFromTransportCore } from "./adapter-exports.wire.js";
-export {
-  decodeBase64,
-  encodeBase64Bytes,
-  fileExistsAdapter,
-  materializeEmbeddedSdkAdapter,
-  materializeWorktreeSdk,
-  readExportedBundleDirAdapter,
-  readLatestBundleDirAdapter,
-  readOptionalTextFileAdapter,
-  readPayloadFileSafeAdapter,
-  readFileBytesAdapter,
-  readWorktreeBlobSafeAdapter,
-  resolveCanonicalPathAdapter,
-  walkWorktreeEntriesAdapter,
-  writeBinaryFileAdapter,
-  writeTextFileAdapter,
-} from "./adapter-exports.wire.js";
-export {
-  newTraceIdAdapter,
-  nowMsCliAdapter,
-  readEnvMapAdapter,
-  readEnvVarAdapter,
-  readHostUidAdapter,
-  registerShutdownHookAdapter,
-} from "./adapter-exports.wire.js";
+  readPayloadFileSafe,
+  resolveCanonicalPath,
+  walkWorktreeEntries,
+  writeBinaryFile,
+} from "@capcli/client";
+
+export { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
+
 export {
   createDaemonRpcLineHandler,
   resolveDaemonBindSocket,
@@ -136,64 +97,62 @@ export {
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
 export type { RpcRemoteResult } from "./rpc-server.wire.js";
+
 export {
-  buildWireTransportEnvelopeCore,
-  decodeTransportResultCore,
-} from "./adapter-exports.wire.js";
-export {
-  acceptedFlagsForVerbCore,
-  assertMirrorUriCore,
-  buildCliHelpTextCore,
-  normalizeBindAddrCore,
-  normalizeRpcAddrCore,
-  renderSkillMdCore,
-  suggestionSuffixCore,
-} from "./adapter-exports.wire.js";
+  acceptedFlagsForVerb,
+  assertMirrorUri,
+  buildCliHelpText,
+  normalizeBindAddr,
+  normalizeRpcAddr,
+  suggestionSuffix,
+} from "@capcli/client";
+
+export type {
+  CellCoverageSummary,
+  CoveragePermitInput,
+  DerivedRemedy,
+  InspectPermitResult,
+  InspectTargetResolution,
+} from "./projection.types.js";
 export type {
   CapsCellEntry,
   CapsCoverage,
   CapsResourceEntry,
   CapsResult,
-  CellCoverageSummary,
-  CoveragePermitInput,
-  DerivedRemedy,
   DriftEntry,
   FixtureDryRunResult,
   InspectCellResult,
   InspectCorrResult,
+  InspectCorrSignal,
   InspectHandleEntry,
-  InspectPermitResult,
   InspectResourceResult,
   InspectSessionResult,
-  InspectTargetResolution,
   InspectTurnResult,
   RegistryResourceEntry,
+  SurfacePresentation,
   VerifyPresentation,
-} from "./projection.types.js";
+} from "@capcli/protocol";
 export { runApplyVerb } from "./surface-apply.wire.js";
 export {
   runVerifyVerb,
   verifySurfaceConformance,
 } from "./surface-verify.wire.js";
+export type { CaughtFailure, VerbResult } from "@capcli/client";
 export type {
-  CaughtFailure,
   DaemonHandle,
   DaemonStartOptions,
   ParsedCommand,
   RpcServerHandle,
   SurfaceContext,
-  SurfacePresentation,
   SurfaceTextRenderer,
   VerbCommandOptions,
-  VerbResult,
 } from "./surface.types.js";
 export {
   buildSyncCryptoProvider,
   openSyncCacheDb,
 } from "./sync-cache.wire.js";
 export { dispatchControlVerb } from "./verbs.wire.js";
-export {
-  executeWorkspaceView,
-  runStatusVerb,
-} from "./views.wire.js";
+export { executeWorkspaceView } from "./view-exec.wire.js";
+export type { WorkspaceViewRequest } from "./view-exec.wire.js";
+export { runStatusVerb } from "./status-verb.wire.js";
 export type { SyncRebuildOutcome } from "./dyffr.types.js";

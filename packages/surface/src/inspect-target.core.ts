@@ -1,5 +1,5 @@
 import type { DefaultViewId, RegistryJson } from "@capcli/protocol";
-import { createCapcliError } from "@capcli/protocol";
+import { DiagCode, ENTITY_ID_RE, FROZEN_LIMITS, createCapcliError, parseCellRef } from "@capcli/protocol";
 import type { InspectTargetResolution } from "./projection.types.js";
 
 const STATIC_INSPECT_VIEWS: Readonly<Record<string, DefaultViewId>> = {
@@ -10,11 +10,29 @@ const STATIC_INSPECT_VIEWS: Readonly<Record<string, DefaultViewId>> = {
   pending_applies: "pending_applies",
 };
 
+const invalidInspectTarget = (target: string): Error =>
+  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid inspect target ${JSON.stringify(target)}` });
+
 function resolvePrefixedInspectTarget(target: string): InspectTargetResolution | null {
-  if (target.startsWith("resource:")) return { kind: "resource_meta", resourceId: target.slice(9) };
-  if (target.startsWith("view:")) return { kind: "view_meta", viewId: target.slice(5) };
-  if (target.startsWith("session:")) return { kind: "session", sessionId: target.slice(8) };
-  if (target.startsWith("perm_")) return { kind: "permit", permitId: target };
+  if (target.startsWith("resource:")) {
+    const resourceId = target.slice(9);
+    if (!ENTITY_ID_RE.test(resourceId)) throw invalidInspectTarget(target);
+    return { kind: "resource_meta", resourceId };
+  }
+  if (target.startsWith("view:")) {
+    const viewId = target.slice(5);
+    if (!ENTITY_ID_RE.test(viewId)) throw invalidInspectTarget(target);
+    return { kind: "view_meta", viewId };
+  }
+  if (target.startsWith("session:")) {
+    const sessionId = target.slice(8);
+    if (sessionId.length === 0 || sessionId.length > FROZEN_LIMITS.MAX_SESSION_ID_CHARS) throw invalidInspectTarget(target);
+    return { kind: "session", sessionId };
+  }
+  if (target.startsWith("perm_")) {
+    if (!/^perm_[A-Za-z0-9_-]{1,64}$/.test(target)) throw invalidInspectTarget(target);
+    return { kind: "permit", permitId: target };
+  }
   return null;
 }
 
@@ -22,7 +40,8 @@ function resolveCellStateInspectTarget(target: string, registry: RegistryJson | 
   const colonIdx = target.indexOf(":");
   if (colonIdx <= 0 || colonIdx >= target.length - 1 || registry === null) return null;
   if (!Object.hasOwn(registry.cells, target.slice(0, colonIdx))) return null;
-  const params = { cell_type: target.slice(0, colonIdx), partition_key: target.slice(colonIdx + 1) };
+  const parsed = parseCellRef(target);
+  const params = { cell_type: parsed.cellId, partition_key: parsed.partitionKey ?? "" };
   return { kind: "view", viewId: "cell_state", params };
 }
 
@@ -46,5 +65,5 @@ export function resolveInspectTargetCore(
   if (staticTarget !== null) return staticTarget;
   if (hasTurn) return { kind: "turn", turnId: target };
   if (hasCorr) return { kind: "corr", corrId: target };
-  throw createCapcliError("E_CONTRACT_VIOLATION", `unknown inspect target ${target}`);
+  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown inspect target ${target}` });
 }

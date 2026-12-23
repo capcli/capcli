@@ -1,5 +1,5 @@
 import {
-  type CellConcurrency,
+  DiagCode,
   type JcsObject,
   type JcsValue,
   type ParsedSignalTarget,
@@ -7,23 +7,19 @@ import {
   type PrefetchParamBinding,
   type SchemaNode,
   type ViewDefinition,
-  createCapcliError,
-  extractPartitionKeyFromPayload,
-  getDotPath,
-  isJcsObject,
-  parseJcs,
-  parseSignalTarget,
-} from "@capcli/protocol";
-import {
   cellModeOf,
   cellTypeOf,
-  parsePrecondition,
-  resolveRegistry,
-  resourceVaultRefsOf,
-  statusOfJson,
-} from "./dispatch-admission.core.js";
+  createCapcliError,
+  fromEntries,
+  getDotPath,
+  objectEntries,
+  parseJcs,
+  parseSignalTarget,
+  resolveTargetPartition,
+} from "@capcli/protocol";
+import { parsePrecondition, resolveRegistry, resourceVaultRefsOf, statusOfJson } from "./dispatch-target.core.js";
 import type { ClaimedPrefetchRequest, ClaimedTurnContext, RawTurnRows } from "./driver.types.js";
-import type { EngineRegistry } from "./engine-registry.types.js";
+import type { EngineRegistry } from "./driver.types.js";
 import { parseRightsJsonCore } from "./permit.core.js";
 import type { SignalRow } from "./store.types.js";
 
@@ -41,17 +37,17 @@ const collectTopologyMaps = (reg: EngineRegistry | null) => {
   const topicSubscribers: Record<string, string[]> = {};
   const partitionedByCell: Record<string, string> = {};
   const cellSchemaVers: Record<string, number> = {};
-  for (const [cid, entry] of Object.entries(reg?.cells ?? {})) {
+  for (const [cid, entry] of objectEntries(reg?.cells ?? {})) {
     cellSchemaVers[cid] = entry.schemaVer;
     if (entry.concurrency.mode === "partitioned") partitionedByCell[cid] = entry.concurrency.partition_by;
-    for (const [m, spec] of Object.entries(entry.messages)) outboundSchemas[`${cid}.${m}`] = spec.schema;
-    for (const [topic, sub] of Object.entries(entry.subscribes)) {
+    for (const [m, spec] of objectEntries(entry.messages)) outboundSchemas[`${cid}.${m}`] = spec.schema;
+    for (const [topic, sub] of objectEntries(entry.subscribes)) {
       topicSubscribers[topic] = [...(topicSubscribers[topic] ?? []), cid];
       outboundSchemas[topic] = outboundSchemas[topic] ?? sub.schema;
     }
   }
-  for (const [rid, res] of Object.entries(reg?.resources ?? {})) {
-    for (const [op, spec] of Object.entries(res.operations)) ioRequestSchemas[`${rid}.${op}`] = spec.req;
+  for (const [rid, res] of objectEntries(reg?.resources ?? {})) {
+    for (const [op, spec] of objectEntries(res.operations)) ioRequestSchemas[`${rid}.${op}`] = spec.req;
   }
   return { outboundSchemas, ioRequestSchemas, topicSubscribers, partitionedByCell, cellSchemaVers };
 };
@@ -68,19 +64,17 @@ const resolvePrefetchParam = (
   const hit = root === null ? { found: false as const } : getDotPath(root, binding.path);
   const value = hit.found ? hit.value : binding.fallback;
   if (value === undefined || (value !== null && typeof value === "object")) {
-    throw createCapcliError(
-      "E_CONTRACT_VIOLATION",
-      `prefetch ${slot} param ${key} unbound: ${binding.source}.${binding.path} did not resolve to a scalar`,
-      "cell",
-    );
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `prefetch ${slot} param ${key} unbound: ${binding.source}.${binding.path} did not resolve to a scalar`,
+      culprit: "cell",
+    });
   }
   return value;
 };
 
 const resolvePrefetchParamsCore = (slot: string, spec: PrefetchBindingSpec, payload: JcsValue, state: JcsValue | null): JcsObject =>
-  Object.fromEntries(
-    Object.entries(spec.params ?? {}).map(([key, binding]) => [key, resolvePrefetchParam(slot, key, binding, payload, state)]),
-  );
+  fromEntries(objectEntries(spec.params ?? {}).map(([key, binding]) => [key, resolvePrefetchParam(slot, key, binding, payload, state)]));
 
 const collectPrefetchDefs = (
   bindings: readonly (readonly [string, PrefetchBindingSpec])[],
@@ -94,16 +88,6 @@ const collectPrefetchDefs = (
     if (def !== null) out.push({ slot, def, params: resolvePrefetchParamsCore(slot, spec, payload, state) });
   }
   return out;
-};
-
-const resolveTurnPartitionKey = (parsed: ParsedSignalTarget, concurrency: CellConcurrency | undefined, payloadRef: string): string => {
-  if (parsed.kind === "cell" && parsed.partitionKey !== undefined) return parsed.partitionKey;
-  if (concurrency?.mode === "singleton") return "_singleton";
-  if (concurrency?.mode === "partitioned") {
-    const p = parseSignalPayloadRefCore(payloadRef);
-    return isJcsObject(p) ? (extractPartitionKeyFromPayload(concurrency, p) ?? "") : "";
-  }
-  return "";
 };
 
 const resolveTurnSpecs = (signal: SignalRow, parsed: ParsedSignalTarget, reg: EngineRegistry | null) => {
@@ -121,6 +105,7 @@ const cellContextFields = (specs: TurnSpecs, raw: RawTurnRows, preStateJson: str
   requiredRights: specs.activeCell?.requiredRights ?? [],
   requireClean: specs.msgSpec?.requireClean ?? specs.subSpec?.requireClean ?? false,
   inboundRequireRight: specs.msgSpec?.requireRight,
+  cellQuarantined: raw.cell?.status === "quarantined",
   cellTaint: raw.cell?.taint ?? "clean",
   cellLastTs: raw.cell?.last_ts ?? 0,
   preStateJson,
@@ -141,23 +126,30 @@ const permitContextFields = (raw: RawTurnRows) => ({
   rootBudget: raw.rootPermit !== null ? raw.rootPermit.turn_budget : (raw.permit?.turn_budget ?? 0),
 });
 
-const turnRoutingFields = (
-  signal: SignalRow,
-  parsed: ParsedSignalTarget,
-  specs: TurnSpecs,
-  pre: ReturnType<typeof parsePrecondition>,
-  reg: EngineRegistry | null,
-  resolveViewDef: (viewId: string) => ViewDefinition | null,
-  preStateJson: string | null,
-) => {
+const turnRoutingFields = (input: {
+  readonly signal: SignalRow;
+  readonly parsed: ParsedSignalTarget;
+  readonly specs: TurnSpecs;
+  readonly pre: ReturnType<typeof parsePrecondition>;
+  readonly reg: EngineRegistry | null;
+  readonly resolveViewDef: (viewId: string) => ViewDefinition | null;
+  readonly preStateJson: string | null;
+}) => {
+  const { signal, parsed, specs, pre, reg, resolveViewDef, preStateJson } = input;
   const bindings = [
-    ...Object.entries(specs.activeCell?.prefetch ?? {}),
-    ...(specs.msgSpec !== undefined ? Object.entries(specs.msgSpec.prefetch) : []),
+    ...objectEntries(specs.activeCell?.prefetch ?? {}),
+    ...(specs.msgSpec !== undefined ? objectEntries(specs.msgSpec.prefetch) : []),
   ];
   const cellTrans = parsed.kind === "cell" ? specs.cell?.transitions[parsed.msgName] : undefined;
   return {
     cellType: parsed.kind === "topic" ? (signal.target_cell ?? "") : cellTypeOf(parsed),
-    partitionKey: resolveTurnPartitionKey(parsed, specs.activeCell?.concurrency, signal.payload_ref),
+    partitionKey:
+      resolveTargetPartition({
+        policy: "turn",
+        parsed,
+        concurrency: specs.activeCell?.concurrency,
+        payload: () => parseSignalPayloadRefCore(signal.payload_ref),
+      }).partitionKey ?? "",
     fence: pre?.view_fence ?? null,
     expectedEpoch: pre?.expected_epoch,
     allowedTransitions: cellTrans ?? specs.msgSpec?.transitions ?? specs.subSpec?.transitions ?? [],
@@ -193,6 +185,6 @@ export function buildClaimedTurnContextCore(
     maxAttempts: limits.max_attempts,
     wireBytesCeiling: limits.max_call_egress_bytes,
     preStateStatus: statusOfJson(preStateJson),
-    ...turnRoutingFields(signal, parsed, specs, parsePrecondition(signal.precondition_json), reg, resolveViewDef, preStateJson),
+    ...turnRoutingFields({ signal, parsed, specs, pre: parsePrecondition(signal.precondition_json), reg, resolveViewDef, preStateJson }),
   };
 }

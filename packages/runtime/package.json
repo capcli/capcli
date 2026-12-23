@@ -1,0 +1,31 @@
+{
+  "name": "@capcli/runtime",
+  "version": "1.0.0",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "bun": ">=1.2.15"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/capcli/capcli.git",
+    "directory": "packages/runtime"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts runtime; fi"
+  },
+  "dependencies": {
+    "@capcli/protocol": "1.0.0"
+  },
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { createCapcliErrorCore } from "./errors.core.js";
+import { createCapcliError } from "./diagnostics.types.js";
 import { normalizeHostname } from "./url.core.js";
 import type { UrlConstructor } from "./url.types.js";
 
@@ -164,32 +164,34 @@ function assertEgressHostAllowed(host: string, egressHosts: readonly string[] | 
     const clean = normalizeHostname(entry);
     return clean.length > 0 && (host === clean || host.endsWith(`.${clean}`));
   });
-  if (!allowed) throw createCapcliErrorCore("E_IO_SSRF", `egress host ${JSON.stringify(host)} is not allowlisted`, "caller");
+  if (!allowed)
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: `egress host ${JSON.stringify(host)} is not allowlisted`, culprit: "caller" });
 }
 
 const parseEgressUrl = (urlStr: string): URL => {
   if (urlStr.length === 0 || /[\s\\\0\r\n]/.test(urlStr))
-    throw createCapcliErrorCore("E_IO_SSRF", "invalid egress url characters", "caller");
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: "invalid egress url characters", culprit: "caller" });
   try {
     return new URL(urlStr);
   } catch {
-    throw createCapcliErrorCore("E_IO_SSRF", "invalid egress url", "caller");
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: "invalid egress url", culprit: "caller" });
   }
 };
 
 function assertEgressProtocolAndCredentials(url: URL, httpsOnly: boolean): void {
   if (url.protocol !== "https:" && (httpsOnly || url.protocol !== "http:"))
-    throw createCapcliErrorCore("E_IO_SSRF", `blocked egress protocol ${url.protocol}`, "caller");
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
   if (url.username.length > 0 || url.password.length > 0)
-    throw createCapcliErrorCore("E_IO_SSRF", "egress url must not embed credentials", "caller");
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: "egress url must not embed credentials", culprit: "caller" });
 }
 
 const egressHostname = (url: URL): string => {
   const host = normalizeHostname(url.hostname);
   if (host.length === 0 || BLOCKED_HOSTS.includes(host) || BLOCKED_LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
-    throw createCapcliErrorCore("E_IO_SSRF", `blocked egress host ${JSON.stringify(host)}`, "caller");
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: `blocked egress host ${JSON.stringify(host)}`, culprit: "caller" });
   }
-  if (isBlockedIp(host)) throw createCapcliErrorCore("E_IO_SSRF", `blocked private egress ip ${JSON.stringify(host)}`, "caller");
+  if (isBlockedIp(host))
+    throw createCapcliError({ code: "E_IO_SSRF", remedy: `blocked private egress ip ${JSON.stringify(host)}`, culprit: "caller" });
   return host;
 };
 

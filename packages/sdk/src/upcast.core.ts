@@ -1,10 +1,12 @@
 import {
   type BuiltCellModule,
+  DiagCode,
   type JcsValue,
   type SchemaDef,
   type UpcastInputEnvelope,
   type UpcastOutputEnvelope,
   type UpcastStepFn,
+  applyWithArg,
   assertStrictJcs,
   createCapcliError,
   optStr,
@@ -32,13 +34,13 @@ export const finalizeSteps = (steps: readonly UpcastStep[], label: string): read
 
 export const runUpcastChain = (steps: readonly UpcastStep[], schemaVer: number, fromVer: number, value: JcsValue): JcsValue => {
   if (!Number.isInteger(fromVer) || fromVer < 1 || fromVer > schemaVer)
-    throw createCapcliError(
-      "E_SCHEMA_DRIFT",
-      `invalid upcast fromVer ${fromVer} for schema_ver ${schemaVer}`,
-      "caller",
-      fromVer,
-      schemaVer,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `invalid upcast fromVer ${fromVer} for schema_ver ${schemaVer}`,
+      culprit: "caller",
+      measured: fromVer,
+      ceiling: schemaVer,
+    });
   return steps.reduce((curr, step) => (step.fromVer >= fromVer ? step.upcast(curr) : curr), assertStrictJcs(value));
 };
 
@@ -47,12 +49,12 @@ export const makeUpcastFrom =
   <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn): MessageUpcastStep => {
     assertPosIntCore(fromVer, "upcast fromVer");
     if (!schema?.node || typeof fn !== "function") return fail("upcast requires SchemaDef and function");
-    const upcast: UpcastStepFn = (value) => assertStrictJcs(Reflect.apply(fn, undefined, [value]));
+    const upcast: UpcastStepFn = (value) => assertStrictJcs(applyWithArg(fn, value));
     const steps = Object.freeze([...prevSteps, { fromVer, upcast }]);
     return Object.freeze({ fromVer, schema: { node: schema.node }, upcast, steps, from: makeUpcastFrom(steps) });
   };
 
-export const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
+const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
   const obj = reqObj(raw, "upcast input");
   const kind = obj["kind"];
   if (kind !== "state" && kind !== "signal") return fail("upcast kind must be state or signal");
@@ -68,13 +70,13 @@ export const parseUpcastInput = (raw: JcsValue): UpcastInputEnvelope => {
 export function executeWorkerUpcastCore(cellModule: BuiltCellModule, raw: JcsValue): UpcastOutputEnvelope {
   const input = parseUpcastInput(raw);
   if (input.to_ver !== cellModule.manifest.schema_ver)
-    throw createCapcliError(
-      "E_SCHEMA_DRIFT",
-      `upcast to_ver ${input.to_ver} != schema_ver ${cellModule.manifest.schema_ver}`,
-      "caller",
-      input.to_ver,
-      cellModule.manifest.schema_ver,
-    );
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `upcast to_ver ${input.to_ver} != schema_ver ${cellModule.manifest.schema_ver}`,
+      culprit: "caller",
+      measured: input.to_ver,
+      ceiling: cellModule.manifest.schema_ver,
+    });
   if (input.from_ver === input.to_ver) return { value: assertStrictJcs(input.value) };
   if (input.kind === "state")
     return { value: assertStrictJcs(cellModule.upcastState ? cellModule.upcastState(input.from_ver, input.value) : input.value) };

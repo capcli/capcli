@@ -1,4 +1,5 @@
 import {
+  DiagCode,
   type EndpointRef,
   type JcsObject,
   type JcsValue,
@@ -8,10 +9,12 @@ import {
   type SchemaPrimitiveKind,
   type VaultRef,
   createCapcliError,
+  isArrayOf,
   isEndpointRef,
   isJcsObject,
   isPlainObject,
   isVaultRef,
+  objectEntries,
   pickOneOf,
   reqPlainObj,
   reqStr,
@@ -22,31 +25,33 @@ const META_BOOL_KEYS: readonly ("pii" | "secret" | "volatile" | "noise" | "index
 const META_STR_KEYS: readonly ("refCell" | "doc")[] = ["refCell", "doc"];
 
 export const reqRecordOf = (rec: JcsObject, key: string): readonly (readonly [string, JcsObject])[] =>
-  Object.entries(reqPlainObj(rec, key)).map(([k, v]) => {
-    if (!isPlainObject(v)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key}.${k} must be a plain object`);
+  objectEntries(reqPlainObj(rec, key)).map(([k, v]) => {
+    if (!isPlainObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key}.${k} must be a plain object` });
     return [k, v];
   });
 
 export const reqObjArr = (rec: JcsObject, key: string): readonly JcsObject[] => {
   const v = rec[key];
-  if (!Array.isArray(v) || !v.every(isPlainObject)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be object[]`);
+  if (!isArrayOf(v) || !v.every(isPlainObject))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key} must be object[]` });
   return v;
 };
 
 export const toVaultRef = (raw: string, label: string): VaultRef => {
-  if (!isVaultRef(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `${label} must be vault:// ref`);
+  if (!isVaultRef(raw)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${label} must be vault:// ref` });
   return raw;
 };
 
 export const reqEndpointRef = (rec: JcsObject, key: string): EndpointRef => {
   const raw = reqStr(rec, key);
-  if (!isEndpointRef(raw)) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} must be endpoint:// ref`);
+  if (!isEndpointRef(raw)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key} must be endpoint:// ref` });
   return raw;
 };
 
 const reqPrimitive = (v: string): SchemaPrimitiveKind => {
   const hit = pickOneOf(SCHEMA_PRIMITIVES, v);
-  if (hit === undefined) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt schema primitive ${v}`, "engine");
+  if (hit === undefined)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `corrupt schema primitive ${v}`, culprit: "engine" });
   return hit;
 };
 
@@ -64,29 +69,31 @@ const decodeMeta = (v: JcsValue | undefined): SchemaMeta => {
 
 const reqInnerNode = (v: JcsObject, key: string, label: string): SchemaNode => {
   const inner = v[key];
-  if (inner === undefined || inner === null) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt schema ${label}`, "engine");
+  if (inner === undefined || inner === null)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `corrupt schema ${label}`, culprit: "engine" });
   return decodeSchemaNode(inner);
 };
 
 const decodeEnumNode = (v: JcsObject): SchemaNode => {
   const rawValues = v["values"];
-  if (!Array.isArray(rawValues) || rawValues.length === 0 || !rawValues.every(isSchemaLit)) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt schema enum", "engine");
+  if (!isArrayOf(rawValues) || rawValues.length === 0 || !rawValues.every(isSchemaLit)) {
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt schema enum", culprit: "engine" });
   }
   const [head, ...tail] = rawValues;
-  if (head === undefined) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt schema enum", "engine");
+  if (head === undefined) throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt schema enum", culprit: "engine" });
   return { kind: "enum", values: [head, ...tail], meta: decodeMeta(v["meta"]) };
 };
 
 const decodeObjectNode = (v: JcsObject): SchemaNode => {
   const propsRaw = v["properties"];
   const requiredRaw = v["required"];
-  if (!isJcsObject(propsRaw) || !Array.isArray(requiredRaw) || !requiredRaw.every((r): r is string => typeof r === "string")) {
-    throw createCapcliError("E_SCHEMA_DRIFT", "corrupt schema object", "engine");
+  if (!isJcsObject(propsRaw) || !isArrayOf(requiredRaw) || !requiredRaw.every((r): r is string => typeof r === "string")) {
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt schema object", culprit: "engine" });
   }
   const properties: Record<string, SchemaNode> = {};
-  for (const [k, prop] of Object.entries(propsRaw)) {
-    if (prop === undefined || prop === null) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt schema object property", "engine");
+  for (const [k, prop] of objectEntries(propsRaw)) {
+    if (prop === undefined || prop === null)
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt schema object property", culprit: "engine" });
     properties[k] = decodeSchemaNode(prop);
   }
   return { kind: "object", properties, required: requiredRaw, additionalProperties: false, meta: decodeMeta(v["meta"]) };
@@ -95,14 +102,15 @@ const decodeObjectNode = (v: JcsObject): SchemaNode => {
 const SCHEMA_DECODERS: Readonly<Record<string, (v: JcsObject) => SchemaNode>> = {
   primitive: (v) => {
     const raw = v["primitive"];
-    if (typeof raw !== "string") throw createCapcliError("E_SCHEMA_DRIFT", `corrupt schema primitive ${String(raw)}`, "engine");
+    if (typeof raw !== "string")
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `corrupt schema primitive ${String(raw)}`, culprit: "engine" });
     return { kind: "primitive", primitive: reqPrimitive(raw), meta: decodeMeta(v["meta"]) };
   },
   enum: decodeEnumNode,
   literal: (v) => {
     const value = v["value"];
     if (value === undefined || value === null || !isSchemaLit(value))
-      throw createCapcliError("E_SCHEMA_DRIFT", "corrupt schema literal", "engine");
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt schema literal", culprit: "engine" });
     return { kind: "literal", value, meta: decodeMeta(v["meta"]) };
   },
   array: (v) => ({ kind: "array", items: reqInnerNode(v, "items", "array"), meta: decodeMeta(v["meta"]) }),
@@ -113,22 +121,23 @@ const SCHEMA_DECODERS: Readonly<Record<string, (v: JcsObject) => SchemaNode>> = 
     const resource = v["resource"];
     const op = v["op"];
     if (typeof resource !== "string" || typeof op !== "string")
-      throw createCapcliError("E_SCHEMA_DRIFT", "corrupt io_reply schema", "engine");
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt io_reply schema", culprit: "engine" });
     return { kind: "io_reply", resource, op, meta: decodeMeta(v["meta"]) };
   },
 };
 
 function decodeSchemaNode(v: JcsValue): SchemaNode {
-  if (!isJcsObject(v)) throw createCapcliError("E_SCHEMA_DRIFT", "schema node must be object", "engine");
+  if (!isJcsObject(v)) throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "schema node must be object", culprit: "engine" });
   const kind = v["kind"];
   const decoder = typeof kind === "string" && Object.hasOwn(SCHEMA_DECODERS, kind) ? SCHEMA_DECODERS[kind] : undefined;
-  if (decoder === undefined) throw createCapcliError("E_SCHEMA_DRIFT", `corrupt schema kind ${String(kind)}`, "engine");
+  if (decoder === undefined)
+    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `corrupt schema kind ${String(kind)}`, culprit: "engine" });
   return decoder(v);
 }
 
 export const reqSchema = (rec: JcsObject, key: string): SchemaNode => {
   const v = rec[key];
-  if (v === undefined) throw createCapcliError("E_CONTRACT_VIOLATION", `${key} is required`);
+  if (v === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key} is required` });
   return decodeSchemaNode(v);
 };
 

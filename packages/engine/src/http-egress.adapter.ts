@@ -1,24 +1,31 @@
 import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import { isIP } from "node:net";
-import { CapcliDomainError, assertSafeEgressUrlCore, createCapcliError } from "@capcli/protocol";
-import type { HttpTransportDeps, PinnedHttpRequest, PinnedHttpResponse, PinnedTransportOptions } from "./engine-registry.types.js";
+import {
+  CapcliDomainError,
+  DiagCode,
+  assertSafeEgressUrl,
+  createCapcliError,
+  fromEntries,
+  isArrayOf,
+  isLoopbackAddress,
+  isLoopbackHost,
+  objectEntries,
+} from "@capcli/protocol";
+import { afterMs, ipAddressFamily } from "@capcli/runtime";
+import type { HttpTransportDeps, PinnedHttpRequest, PinnedHttpResponse, PinnedTransportOptions } from "./driver.types.js";
 
 const FETCH_TIMEOUT_MS = 15_000;
 const FORBIDDEN_REQUEST_HEADERS: ReadonlySet<string> = new Set(
   "host content-length connection proxy-authorization proxy-connection transfer-encoding te trailer upgrade".split(" "),
 );
 const CONNECT_RETRY_CODES: ReadonlySet<string> = new Set("ECONNREFUSED ETIMEDOUT EHOSTUNREACH ENETUNREACH EAI_AGAIN".split(" "));
-const isLoopbackAddress = (address: string): boolean => address === "::1" || address.startsWith("127.");
-const isLoopbackHost = (hostname: string): boolean =>
-  hostname === "localhost" || hostname.endsWith(".localhost") || isLoopbackAddress(hostname.replace(/^\[|\]$/g, ""));
 const parseLoopbackUrl = (urlStr: string, egressHosts: readonly string[] | undefined, httpsOnly: boolean): URL => {
   let url: URL;
   try {
     url = new URL(urlStr);
   } catch {
-    throw createCapcliError("E_IO_SSRF", "invalid egress url", "caller");
+    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "invalid egress url", culprit: "caller" });
   }
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
@@ -26,11 +33,15 @@ const parseLoopbackUrl = (urlStr: string, egressHosts: readonly string[] | undef
     url.username.length > 0 ||
     url.password.length > 0
   ) {
-    throw createCapcliError("E_IO_SSRF", `blocked egress protocol ${url.protocol}`, "caller");
+    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
   }
   const host = url.hostname.toLowerCase();
   if (egressHosts !== undefined && !egressHosts.some((entry) => host === entry.toLowerCase() || host.endsWith(`.${entry.toLowerCase()}`))) {
-    throw createCapcliError("E_IO_SSRF", `egress host ${JSON.stringify(host)} is not allowlisted`, "caller");
+    throw createCapcliError({
+      code: DiagCode.E_IO_SSRF,
+      remedy: `egress host ${JSON.stringify(host)} is not allowlisted`,
+      culprit: "caller",
+    });
   }
   return url;
 };
@@ -39,7 +50,7 @@ const lookupAddresses = async (
   opts: PinnedTransportOptions,
 ): Promise<readonly { readonly address: string; readonly family: number }[]> => {
   if (opts.lookupFn !== undefined) return opts.lookupFn(hostname);
-  if (isIP(hostname) !== 0) return [{ address: hostname, family: isIP(hostname) }];
+  if (ipAddressFamily(hostname) !== 0) return [{ address: hostname, family: ipAddressFamily(hostname) }];
   return lookup(hostname, { all: true, verbatim: true });
 };
 const resolvePinnedAddresses = async (
@@ -50,24 +61,25 @@ const resolvePinnedAddresses = async (
   const loopback = opts.allowLoopback === true && (isLoopbackHost(new URL(req.url).hostname.toLowerCase()) || opts.lookupFn !== undefined);
   const url = loopback
     ? parseLoopbackUrl(req.url, req.egressHosts, req.httpsOnly)
-    : assertSafeEgressUrlCore(req.url, {
+    : assertSafeEgressUrl(req.url, {
         httpsOnly: req.httpsOnly,
         ...(req.egressHosts !== undefined ? { egressHosts: req.egressHosts } : {}),
       });
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   const addresses = await lookupAddresses(hostname, opts);
-  if (addresses.length === 0) throw createCapcliError("E_IO_UPSTREAM", `dns empty for ${hostname}`, "engine");
+  if (addresses.length === 0)
+    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `dns empty for ${hostname}`, culprit: "engine" });
   for (const entry of addresses) {
     if (loopback && !isLoopbackAddress(entry.address)) {
-      throw createCapcliError("E_IO_SSRF", `blocked non-loopback egress ip ${entry.address}`, "caller");
+      throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `blocked non-loopback egress ip ${entry.address}`, culprit: "caller" });
     }
     if (!loopback) deps.assertSafeIp(entry.address);
   }
   return { url, addresses };
 };
 const pinnedHeaders = (url: URL, headers: Readonly<Record<string, string>>, body: Uint8Array | undefined): Record<string, string> => {
-  const out: Record<string, string> = Object.fromEntries(
-    Object.entries(headers).filter(([name]) => !FORBIDDEN_REQUEST_HEADERS.has(name.toLowerCase())),
+  const out: Record<string, string> = fromEntries(
+    objectEntries(headers).filter(([name]) => !FORBIDDEN_REQUEST_HEADERS.has(name.toLowerCase())),
   );
   out["host"] = url.host;
   out["connection"] = "close";
@@ -97,7 +109,7 @@ const requestAtAddress = (
         headers: pinnedHeaders(url, req.headers, req.body),
         setHost: false,
         agent: false,
-        ...(isHttps ? { servername: isIP(hostname) === 0 ? hostname : undefined, rejectUnauthorized: true } : {}),
+        ...(isHttps ? { servername: ipAddressFamily(hostname) === 0 ? hostname : undefined, rejectUnauthorized: true } : {}),
       },
       (res) => {
         const chunks: Uint8Array[] = [];
@@ -107,23 +119,23 @@ const requestAtAddress = (
           if (total > req.maxBytes) {
             client.destroy();
             rejectPromise(
-              createCapcliError(
-                "E_EGRESS_OVERFLOW",
-                `response from ${url.origin} exceeded ${req.maxBytes} bytes`,
-                "engine",
-                total,
-                req.maxBytes,
-              ),
+              createCapcliError({
+                code: DiagCode.E_EGRESS_OVERFLOW,
+                remedy: `response from ${url.origin} exceeded ${req.maxBytes} bytes`,
+                culprit: "engine",
+                measured: total,
+                ceiling: req.maxBytes,
+              }),
             );
             return;
           }
           chunks.push(new Uint8Array(chunk));
         });
         res.on("end", () => {
-          clearTimeout(timer);
+          timer.cancel();
           const headers: Record<string, string> = {};
-          for (const [name, value] of Object.entries(res.headers)) {
-            if (value !== undefined) headers[name.toLowerCase()] = Array.isArray(value) ? value.join(", ") : value;
+          for (const [name, value] of objectEntries(res.headers)) {
+            if (value !== undefined) headers[name.toLowerCase()] = isArrayOf(value) ? value.join(", ") : value;
           }
           const body = new Uint8Array(total);
           let offset = 0;
@@ -136,11 +148,11 @@ const requestAtAddress = (
         res.on("error", rejectPromise);
       },
     );
-    const timer = setTimeout(() => {
+    const timer = afterMs(timeoutMs, () => {
       client.destroy(Object.assign(new Error(`egress request timed out after ${timeoutMs}ms`), { code: "ETIMEDOUT" }));
-    }, timeoutMs);
+    });
     client.on("error", (err) => {
-      clearTimeout(timer);
+      timer.cancel();
       rejectPromise(err);
     });
     if (req.body !== undefined && req.body.byteLength > 0) client.write(req.body);
@@ -164,5 +176,7 @@ export async function pinnedHttpRequestAdapter(
       if (!CONNECT_RETRY_CODES.has(errCodeOf(lastError))) throw lastError;
     }
   }
-  throw lastError ?? createCapcliError("E_IO_UPSTREAM", `egress connect failed for ${url.hostname}`, "engine");
+  throw (
+    lastError ?? createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `egress connect failed for ${url.hostname}`, culprit: "engine" })
+  );
 }

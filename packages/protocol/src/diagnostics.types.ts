@@ -1,4 +1,4 @@
-import type { Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode } from "./wire.types.js";
+import type { Culprit, Diagnostic, DiagnosticCode, DiagnosticDomain, ExitCode, SourceSpan } from "./wire.types.js";
 
 export class CapcliDomainError extends Error {
   public override readonly name: string;
@@ -86,6 +86,51 @@ export const DIAGNOSTIC_CODES: readonly DiagnosticCode[] = Object.freeze([
   "E_WAIT_PARKED",
 ]);
 
+export const DiagCode: { readonly [K in DiagnosticCode]: K } = Object.freeze({
+  E_PERMIT_INVALID: "E_PERMIT_INVALID",
+  E_PERMIT_REVOKED: "E_PERMIT_REVOKED",
+  E_BUDGET_EXHAUSTED: "E_BUDGET_EXHAUSTED",
+  E_SCOPE_DENIED: "E_SCOPE_DENIED",
+  E_PERMISSION_DENIED: "E_PERMISSION_DENIED",
+  E_TAINT_REJECTED: "E_TAINT_REJECTED",
+  E_CONTRACT_VIOLATION: "E_CONTRACT_VIOLATION",
+  E_THRASH_COOLDOWN: "E_THRASH_COOLDOWN",
+  E_HIDDEN_TARGET: "E_HIDDEN_TARGET",
+  E_FIELD_MASKED: "E_FIELD_MASKED",
+  E_STALE_FENCE: "E_STALE_FENCE",
+  E_VERIFY_COMPILE: "E_VERIFY_COMPILE",
+  E_VERIFY_AST: "E_VERIFY_AST",
+  E_VERIFY_DETERMINISM: "E_VERIFY_DETERMINISM",
+  E_VERIFY_VIEW: "E_VERIFY_VIEW",
+  E_VERIFY_SCENARIO: "E_VERIFY_SCENARIO",
+  E_VERIFY_RESOURCE: "E_VERIFY_RESOURCE",
+  E_VERIFY_SCOPE: "E_VERIFY_SCOPE",
+  E_TXN_TIMEOUT: "E_TXN_TIMEOUT",
+  E_DISK_MARGIN: "E_DISK_MARGIN",
+  E_PREFETCH_OVERFLOW: "E_PREFETCH_OVERFLOW",
+  E_QUEUE_FULL: "E_QUEUE_FULL",
+  E_SCHEMA_DRIFT: "E_SCHEMA_DRIFT",
+  E_MIRROR_FENCED: "E_MIRROR_FENCED",
+  E_MIRROR_IO: "E_MIRROR_IO",
+  E_IDENTITY_MISMATCH: "E_IDENTITY_MISMATCH",
+  E_WORKER_CRASH: "E_WORKER_CRASH",
+  E_WORKER_TIMEOUT: "E_WORKER_TIMEOUT",
+  E_EGRESS_OVERFLOW: "E_EGRESS_OVERFLOW",
+  E_SECRET_LEAK: "E_SECRET_LEAK",
+  E_LEASE_RECLAIMED: "E_LEASE_RECLAIMED",
+  E_IO_UPSTREAM: "E_IO_UPSTREAM",
+  E_IO_SSRF: "E_IO_SSRF",
+  E_IO_RATE_LIMIT: "E_IO_RATE_LIMIT",
+  E_IO_AMBIGUOUS: "E_IO_AMBIGUOUS",
+  E_MISSING_SECRET: "E_MISSING_SECRET",
+  E_BANNED_FLAG: "E_BANNED_FLAG",
+  E_NEEDS_INPUT: "E_NEEDS_INPUT",
+  E_CAS_DRIFT: "E_CAS_DRIFT",
+  E_ENV_MISMATCH: "E_ENV_MISMATCH",
+  E_APPROVAL_REQUIRED: "E_APPROVAL_REQUIRED",
+  E_WAIT_PARKED: "E_WAIT_PARKED",
+});
+
 const DIAGNOSTIC_DOMAIN_RANGES: readonly (readonly [number, DiagnosticDomain])[] = [
   [11, "policy"],
   [18, "verify"],
@@ -136,3 +181,48 @@ const buildDiagnosticMeta = (): Readonly<Record<DiagnosticCode, readonly [Diagno
 };
 
 export const DIAGNOSTIC_META: Readonly<Record<DiagnosticCode, readonly [DiagnosticDomain, ExitCode]>> = buildDiagnosticMeta();
+
+export interface DiagnosticOptions {
+  readonly culprit?: Culprit | undefined;
+  readonly measured?: number | undefined;
+  readonly ceiling?: number | undefined;
+  readonly nextCommand?: string | undefined;
+  readonly span?: SourceSpan | undefined;
+  readonly opId?: string | undefined;
+  readonly retryable?: boolean | undefined;
+}
+
+export type DiagnosticInput = { readonly code: DiagnosticCode; readonly remedy: string } & DiagnosticOptions;
+
+export function createDiagnostic(input: DiagnosticInput): Diagnostic {
+  const { code, remedy, culprit = "caller", measured, ceiling, nextCommand, span, opId, retryable } = input;
+  return Object.freeze({
+    code,
+    domain: DIAGNOSTIC_META[code][0],
+    culprit,
+    remedy,
+    ...(span !== undefined ? { span: Object.freeze({ ...span }) } : {}),
+    ...(measured !== undefined ? { measured } : {}),
+    ...(ceiling !== undefined ? { ceiling } : {}),
+    ...(nextCommand !== undefined ? { next_command: nextCommand } : {}),
+    ...(opId !== undefined ? { op_id: opId } : {}),
+    ...(retryable !== undefined ? { retryable } : {}),
+  });
+}
+
+export function createCapcliError(input: DiagnosticInput): CapcliDomainError {
+  const [, exitCode] = DIAGNOSTIC_META[input.code];
+  return new CapcliDomainError("CapcliDomainError", exitCode, createDiagnostic(input));
+}
+
+export function extractErrCode(err: Error | object | string | number | boolean | null | undefined): string | undefined {
+  if (err === null || typeof err !== "object") return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(err, "code");
+  const value: object | string | number | boolean | bigint | symbol | null | undefined = descriptor?.value;
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+export function isEnoent(err: Error | object | null | undefined): boolean {
+  const c = extractErrCode(err ?? undefined);
+  return c === "ENOENT" || c === "ENOTDIR";
+}

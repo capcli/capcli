@@ -1,0 +1,495 @@
+import { JOURNAL_OUTCOMES, OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./enums.types.js";
+import { FROZEN_LIMITS, MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./limits.types.js";
+import type { CliFlagSpec } from "./protocol.types.js";
+
+type FlagExtra = Omit<CliFlagSpec, "cliFlag" | "wireKey" | "kind" | "verbs" | "description">;
+
+const f = (input: {
+  readonly cliFlag: string;
+  readonly wireKey: string;
+  readonly kind: CliFlagSpec["kind"];
+  readonly verbs: CliFlagSpec["verbs"];
+  readonly description: string;
+  readonly extra?: FlagExtra | undefined;
+}): CliFlagSpec => {
+  const { cliFlag, wireKey, kind, verbs, description, extra } = input;
+  return Object.freeze({
+    cliFlag,
+    wireKey,
+    kind,
+    verbs: verbs === "universal" ? verbs : Object.freeze(verbs),
+    description,
+    ...extra,
+    ...(extra?.enumValues !== undefined ? { enumValues: Object.freeze(extra.enumValues) } : {}),
+    ...(extra?.universalVerbs !== undefined ? { universalVerbs: Object.freeze(extra.universalVerbs) } : {}),
+  });
+};
+
+const NO_MCP = ["init", "up", "down", "query", "inspect", "emit", "status", "verify", "apply", "permit", "data"] as const;
+const REMOTE_RPC_VERBS = ["down", "mcp", "query", "inspect", "emit", "status", "verify", "apply", "permit", "data"] as const;
+
+export const DYFFR_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
+  f({
+    cliFlag: "--format",
+    wireKey: "format",
+    kind: "string",
+    verbs: "universal",
+    description: "output format",
+    extra: {
+      enumValues: OUTPUT_FORMATS,
+      globalValue: true,
+    },
+  }),
+  f({
+    cliFlag: "--since",
+    wireKey: "since",
+    kind: "string",
+    verbs: ["status", "inspect", "query"],
+    description: "sync since cursor",
+    extra: { valueRule: "sync_token" },
+  }),
+  f({
+    cliFlag: "--have",
+    wireKey: "have",
+    kind: "string",
+    verbs: ["status", "inspect", "query"],
+    description: "sync have cursor",
+    extra: { valueRule: "sync_have" },
+  }),
+  f({
+    cliFlag: "--repair",
+    wireKey: "repair",
+    kind: "string",
+    verbs: ["status", "inspect", "query"],
+    description: "sync repair subtree prefix token",
+    extra: {
+      valueHint: "<prefix>",
+      valueRule: "sync_token",
+    },
+  }),
+  f({
+    cliFlag: "--fields",
+    wireKey: "fields",
+    kind: "string_list",
+    verbs: ["status", "inspect", "query"],
+    description: "selected fields",
+    extra: { valueRule: "fields_list" },
+  }),
+  f({
+    cliFlag: "--budget",
+    wireKey: "budget",
+    kind: "number",
+    verbs: ["status", "inspect", "query"],
+    description: "sync budget",
+    extra: {
+      integer: true,
+      min: 1,
+      max: MAX_BUDGET_TOKENS,
+    },
+  }),
+  f({
+    cliFlag: "--after",
+    wireKey: "after",
+    kind: "string",
+    verbs: ["status", "inspect", "query"],
+    description: "pagination after cursor",
+    extra: { valueRule: "after_cursor" },
+  }),
+  f({
+    cliFlag: "--if-state",
+    wireKey: "if_state",
+    kind: "string",
+    verbs: ["emit"],
+    description: "conditional state guard",
+    extra: { valueRule: "sync_token" },
+  }),
+]);
+
+export const VIEW_SYNC_FLAGS: readonly string[] = Object.freeze(
+  DYFFR_FLAG_SPECS.filter((spec) => spec.cliFlag !== "--format" && spec.cliFlag !== "--if-state").map((spec) => spec.cliFlag),
+);
+
+export const ALL_DYFFR_FLAGS: readonly string[] = Object.freeze(DYFFR_FLAG_SPECS.map((spec) => spec.cliFlag));
+
+export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
+  f({ cliFlag: "--permit", wireKey: "permit", kind: "string", verbs: "universal", description: "permit token" }),
+  f({
+    cliFlag: "--scope-key",
+    wireKey: "scope_key",
+    kind: "string",
+    verbs: "universal",
+    description: "tenant scope key",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.SCOPE,
+      universalVerbs: ["init", "query", "inspect", "emit", "status", "permit", "data"],
+      valueRule: "scope_key",
+    },
+  }),
+  f({
+    cliFlag: "--intent",
+    wireKey: "intent",
+    kind: "string",
+    verbs: "universal",
+    description: "audit intent",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.INTENT,
+      universalVerbs: ["emit", "apply"],
+      max: FROZEN_LIMITS.MAX_INTENT_CHARS,
+    },
+  }),
+  f({
+    cliFlag: "--corr",
+    wireKey: "corr",
+    kind: "string",
+    verbs: "universal",
+    description: "correlation id",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.CORR,
+      universalVerbs: ["emit"],
+      valueRule: "corr_id",
+    },
+  }),
+  f({
+    cliFlag: "--pick",
+    wireKey: "pick",
+    kind: "string",
+    verbs: "universal",
+    description: "json field path",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.PICK,
+      universalVerbs: NO_MCP,
+      valueRule: "pick_path",
+    },
+  }),
+  f({
+    cliFlag: "--out",
+    wireKey: "out",
+    kind: "string",
+    verbs: "universal",
+    description: "output file",
+    extra: { headerKey: TRANSPORT_HEADERS.OUT, universalVerbs: NO_MCP },
+  }),
+  f({
+    cliFlag: "--dry-run",
+    wireKey: "dry_run",
+    kind: "boolean",
+    verbs: "universal",
+    description: "dry run",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.DRY_RUN,
+      universalVerbs: ["init", "emit", "apply", "permit", "data"],
+    },
+  }),
+  f({
+    cliFlag: "--confirm",
+    wireKey: "confirm",
+    kind: "boolean",
+    verbs: "universal",
+    description: "confirm mutation",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.CONFIRM,
+      universalVerbs: ["emit", "permit", "data"],
+    },
+  }),
+  f({
+    cliFlag: "--env",
+    wireKey: "env",
+    kind: "string",
+    verbs: "universal",
+    description: "runtime environment",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.ENV,
+      enumValues: ["dev", "sim", "prod"],
+    },
+  }),
+  f({
+    cliFlag: "--quiet",
+    wireKey: "quiet",
+    kind: "boolean",
+    verbs: "universal",
+    description: "suppress output",
+    extra: { headerKey: TRANSPORT_HEADERS.QUIET },
+  }),
+  f({
+    cliFlag: "--no-color",
+    wireKey: "no_color",
+    kind: "boolean",
+    verbs: "universal",
+    description: "disable ANSI color",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.NO_COLOR,
+    },
+  }),
+  f({ cliFlag: "--help", wireKey: "help", kind: "boolean", verbs: "universal", description: "show help" }),
+  f({
+    cliFlag: "--slice",
+    wireKey: "slice",
+    kind: "string",
+    verbs: ["init", "status", "verify"],
+    description: "cell slice",
+    extra: {
+      valueRule: "cell_id",
+    },
+  }),
+  f({ cliFlag: "--seed", wireKey: "seed", kind: "boolean", verbs: ["init"], description: "seed starter workspace" }),
+  f({
+    cliFlag: "--mirror",
+    wireKey: "mirror",
+    kind: "string",
+    verbs: ["init", "up", "down"],
+    description: "s3 mirror uri",
+    extra: {
+      valueRule: "mirror_uri",
+    },
+  }),
+  f({ cliFlag: "--refresh-surface", wireKey: "refresh_surface", kind: "boolean", verbs: ["init"], description: "refresh surface files" }),
+  f({
+    cliFlag: "--from-corr",
+    wireKey: "from_corr",
+    kind: "string",
+    verbs: ["init"],
+    description: "scaffold from correlation id",
+    extra: {
+      valueRule: "id_token",
+      valueRuleHint: "expected a correlation id",
+    },
+  }),
+  f({ cliFlag: "--to-cell", wireKey: "to_cell", kind: "boolean", verbs: ["init"], description: "scaffold cell" }),
+  f({ cliFlag: "--to-scenario", wireKey: "to_scenario", kind: "boolean", verbs: ["init"], description: "scaffold scenario" }),
+  f({ cliFlag: "--to-fixture", wireKey: "to_fixture", kind: "boolean", verbs: ["init"], description: "scaffold fixture" }),
+  f({ cliFlag: "--to-mock", wireKey: "to_mock", kind: "boolean", verbs: ["init"], description: "scaffold mock" }),
+  f({ cliFlag: "--openapi", wireKey: "openapi", kind: "string", verbs: ["init"], description: "openapi spec source" }),
+  f({ cliFlag: "--ops", wireKey: "ops", kind: "string_list", verbs: ["init"], description: "selected openapi ops" }),
+  f({ cliFlag: "--fetch", wireKey: "fetch", kind: "boolean", verbs: ["init"], description: "fetch remote openapi" }),
+  f({ cliFlag: "--attention", wireKey: "attention", kind: "boolean", verbs: ["status"], description: "triage inbox" }),
+  f({ cliFlag: "--caps", wireKey: "caps", kind: "boolean", verbs: ["status"], description: "capabilities" }),
+  f({ cliFlag: "--drift", wireKey: "drift", kind: "boolean", verbs: ["status"], description: "bundle drift" }),
+  f({ cliFlag: "--receipt", wireKey: "receipt", kind: "boolean", verbs: ["status"], description: "last receipt" }),
+  f({ cliFlag: "--watch", wireKey: "watch", kind: "boolean", verbs: ["status"], description: "live refresh" }),
+  f({ cliFlag: "--fast", wireKey: "fast", kind: "boolean", verbs: ["verify"], description: "fast check" }),
+  f({ cliFlag: "--contracts-only", wireKey: "contracts_only", kind: "boolean", verbs: ["verify"], description: "contracts only" }),
+  f({ cliFlag: "--infer-rights", wireKey: "infer_rights", kind: "boolean", verbs: ["verify"], description: "infer rights" }),
+  f({ cliFlag: "--no-surface", wireKey: "no_surface", kind: "boolean", verbs: ["verify"], description: "skip surface" }),
+  f({ cliFlag: "--bundle-out", wireKey: "bundle_out", kind: "string", verbs: ["verify"], description: "export dir" }),
+  f({ cliFlag: "--stage", wireKey: "stage", kind: "boolean", verbs: ["apply"], description: "stage dry-run" }),
+  f({
+    cliFlag: "--approve",
+    wireKey: "approve",
+    kind: "string",
+    verbs: ["apply"],
+    description: "approval id",
+    extra: { valueRule: "id_token", valueRuleHint: "expected a pending apply id" },
+  }),
+  f({
+    cliFlag: "--reject",
+    wireKey: "reject",
+    kind: "string",
+    verbs: ["apply"],
+    description: "reject id",
+    extra: { valueRule: "id_token", valueRuleHint: "expected a pending apply id" },
+  }),
+  f({
+    cliFlag: "--session",
+    wireKey: "session",
+    kind: "string",
+    verbs: ["status", "inspect", "emit"],
+    description: "session audit label",
+    extra: {
+      headerKey: TRANSPORT_HEADERS.SESSION,
+      valueRule: "session_label",
+      max: FROZEN_LIMITS.MAX_SESSION_ID_CHARS,
+    },
+  }),
+  f({
+    cliFlag: "--for",
+    wireKey: "for",
+    kind: "string",
+    verbs: ["inspect"],
+    description: "target permit for coverage",
+    extra: {
+      valueRule: "id_token",
+      valueRuleHint: "expected a permit id",
+    },
+  }),
+  f({ cliFlag: "--turns", wireKey: "turns", kind: "boolean", verbs: ["inspect"], description: "list journal turns" }),
+  f({
+    cliFlag: "--within",
+    wireKey: "within",
+    kind: "string",
+    verbs: ["inspect"],
+    description: "journal lookback duration",
+    extra: {
+      valueRule: "within_duration",
+    },
+  }),
+  f({
+    cliFlag: "--outcome",
+    wireKey: "outcome",
+    kind: "string",
+    verbs: ["inspect"],
+    description: "filter turns by outcome",
+    extra: { enumValues: JOURNAL_OUTCOMES },
+  }),
+  f({
+    cliFlag: "--limit",
+    wireKey: "limit",
+    kind: "number",
+    verbs: ["inspect"],
+    description: "max rows returned",
+    extra: { integer: true, min: 1, max: MAX_LIMIT_ROWS },
+  }),
+  f({ cliFlag: "--target", wireKey: "target", kind: "string", verbs: ["emit"], description: "explicit target" }),
+  f({
+    cliFlag: "--expected-epoch",
+    wireKey: "expected_epoch",
+    kind: "number",
+    verbs: ["emit"],
+    description: "epoch guard",
+    extra: {
+      integer: true,
+      min: 0,
+      max: Number.MAX_SAFE_INTEGER,
+    },
+  }),
+  f({
+    cliFlag: "--dedup-key",
+    wireKey: "dedup_key",
+    kind: "string",
+    verbs: ["emit"],
+    description: "idempotency key",
+    extra: {
+      valueRule: "idempotency_key",
+    },
+  }),
+  f({ cliFlag: "--wait", wireKey: "wait", kind: "boolean", verbs: ["emit", "permit"], description: "wait for settle" }),
+  f({
+    cliFlag: "--replay-dlq",
+    wireKey: "replay_dlq",
+    kind: "string",
+    verbs: ["emit"],
+    description: "dlq signal id",
+    extra: { valueRule: "id_token", valueRuleHint: "expected a signal id" },
+  }),
+  f({
+    cliFlag: "--fixture",
+    wireKey: "fixture",
+    kind: "string",
+    verbs: ["emit"],
+    description: "cell fixture name",
+    extra: { valueRule: "id_token", valueRuleHint: "expected a fixture name" },
+  }),
+  f({ cliFlag: "--state", wireKey: "state", kind: "string", verbs: ["emit"], description: "dry-run pre-state json or @file" }),
+  f({
+    cliFlag: "--principal",
+    wireKey: "principal",
+    kind: "string",
+    verbs: ["permit"],
+    description: "principal class",
+    extra: { enumValues: ["human", "agent", "service"] },
+  }),
+  f({
+    cliFlag: "--taint",
+    wireKey: "taint",
+    kind: "string",
+    verbs: ["permit"],
+    description: "taint class",
+    extra: { enumValues: ["clean", "untrusted"] },
+  }),
+  f({ cliFlag: "--rights", wireKey: "rights", kind: "string_list", verbs: ["permit"], description: "comma-separated rights" }),
+  f({
+    cliFlag: "--turn-budget",
+    wireKey: "turn_budget",
+    kind: "number",
+    verbs: ["permit"],
+    description: "turn budget",
+    extra: { integer: true, min: 1, max: MAX_TURN_BUDGET },
+  }),
+  f({
+    cliFlag: "--webhook",
+    wireKey: "webhook",
+    kind: "string",
+    verbs: ["permit"],
+    description: "webhook resource",
+    extra: { valueRule: "cell_id", valueRuleHint: "expected a resource id" },
+  }),
+  f({ cliFlag: "--note", wireKey: "note", kind: "string", verbs: ["permit"], description: "approval note" }),
+  f({
+    cliFlag: "--mime",
+    wireKey: "mime",
+    kind: "string",
+    verbs: ["data"],
+    description: "blob mime",
+    extra: {
+      valueRule: "mime_type",
+    },
+  }),
+  f({ cliFlag: "--drop-poison", wireKey: "drop_poison", kind: "boolean", verbs: ["data"], description: "drop poisoned signal" }),
+  f({
+    cliFlag: "--resolution",
+    wireKey: "resolution",
+    kind: "string",
+    verbs: ["data"],
+    description: "reconcile resolution",
+    extra: { enumValues: ["ok", "fail"] },
+  }),
+  f({ cliFlag: "--payload", wireKey: "payload", kind: "string", verbs: ["data"], description: "reconcile payload" }),
+  f({ cliFlag: "--recovery", wireKey: "recovery", kind: "boolean", verbs: ["up"], description: "recovery readonly mode" }),
+  f({ cliFlag: "--webhook-addr", wireKey: "webhook_addr", kind: "string", verbs: ["up"], description: "webhook bind address" }),
+  f({ cliFlag: "--rpc-addr", wireKey: "rpc_addr", kind: "string", verbs: ["init", "up"], description: "rpc bind address" }),
+  f({
+    cliFlag: "--rpc-addr",
+    wireKey: "rpc_addr",
+    kind: "string",
+    verbs: REMOTE_RPC_VERBS,
+    description: "daemon rpc endpoint",
+    extra: { cliOnly: true },
+  }),
+  f({
+    cliFlag: "--rpc-tls-cert",
+    wireKey: "rpc_tls_cert",
+    kind: "string",
+    verbs: ["up"],
+    description: "rpc TLS certificate file or PEM",
+    extra: { cliOnly: true },
+  }),
+  f({
+    cliFlag: "--rpc-tls-key",
+    wireKey: "rpc_tls_key",
+    kind: "string",
+    verbs: ["up"],
+    description: "rpc TLS private key file or PEM",
+    extra: { cliOnly: true },
+  }),
+  f({
+    cliFlag: "--rpc-tls-ca",
+    wireKey: "rpc_tls_ca",
+    kind: "string",
+    verbs: ["up"],
+    description: "rpc TLS client CA file or PEM for mTLS",
+    extra: { cliOnly: true },
+  }),
+  f({
+    cliFlag: "--rpc-allow-plaintext-nonloopback",
+    wireKey: "rpc_allow_plaintext_nonloopback",
+    kind: "boolean",
+    verbs: ["up"],
+    description: "allow plaintext non-loopback rpc/webhook bind",
+    extra: {
+      cliOnly: true,
+    },
+  }),
+  f({ cliFlag: "--mcp-addr", wireKey: "mcp_addr", kind: "string", verbs: ["mcp"], description: "mcp streamable http bind address" }),
+  ...DYFFR_FLAG_SPECS,
+  f({
+    cliFlag: "--state-dir",
+    wireKey: "state_dir",
+    kind: "string",
+    verbs: "universal",
+    description: "state directory",
+    extra: {
+      valueHint: "<path>",
+      cliOnly: true,
+      globalValue: true,
+    },
+  }),
+]);

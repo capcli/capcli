@@ -1,7 +1,7 @@
-import { ENTITY_ID_RE, createCapcliError } from "@capcli/protocol";
+import { DiagCode, ENTITY_ID_RE, createCapcliError } from "@capcli/protocol";
 
 export const fail = (msg: string): never => {
-  throw createCapcliError("E_CONTRACT_VIOLATION", msg);
+  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: msg });
 };
 
 export const assertNonEmptyCore = (value: string, label: string): string =>

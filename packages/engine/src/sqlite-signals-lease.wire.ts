@@ -1,25 +1,26 @@
 import {
   type AdmissionEmitResult,
+  CapcliDomainError,
+  DiagCode,
   type EngineStoreHandle,
-  JOURNAL_OUTCOMES,
   type SchemaNode,
   type WaitOutcome,
   canonicalizeJcs,
   createCapcliError,
-  deriveTurnUuidCore,
+  deriveTurnUuid,
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { sha256HexAdapter } from "./crypto.adapter.js";
-import { safeParseTargetCellPartsCore } from "./dispatch-admission.core.js";
-import { redactSecrets } from "./privacy.core.js";
+import { safeTargetCellParts } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
+import { sleepMs } from "@capcli/runtime";
+import type { DbSession } from "./driver.types.js";
+import { redactSecrets } from "./privacy-leak.core.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
-import { sleepMsAdapter } from "./runtime.adapter.js";
-import { activeRegistryJson, bumpWriteSeq, inImmediateTxn, withEngineDbAdapter } from "./sqlite-pool.adapter.js";
+import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeSignalRow } from "./sqlite-row.core.js";
-import type { CorrIdSqlRow, DbSession, SignalSqlRow } from "./sqlite-row.types.js";
 import { insertJournalInTxn } from "./sqlite-signals-write.wire.js";
-import type { JournalInsert } from "./store.types.js";
+import type { CorrIdSqlRow, SignalSqlRow } from "./store.types.js";
 import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core.js";
 
 const reclaimSchemaOf = (
@@ -48,11 +49,11 @@ const reclaimSignalsInTxn = (
     if (db.run("UPDATE signals SET status = 'queued', leased_until = NULL WHERE id = ? AND status = 'leased'", [sig.id]).changes !== 1)
       continue;
     reclaimed += 1;
-    const { cellType, partitionKey } = safeParseTargetCellPartsCore(sig.target, sig.target_cell);
+    const { cellType, partitionKey } = safeTargetCellParts(sig.target, sig.target_cell);
     const schema = reclaimSchemaOf(registry, sig);
     const inputJson = schema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), schema)) : sig.payload_ref;
     insertJournalInTxn(db, {
-      turn_id: deriveTurnUuidCore(sig.permit_id, sig.id, sig.attempts, sha256HexAdapter),
+      turn_id: deriveTurnUuid(sig.permit_id, sig.id, sig.attempts, sha256Hex),
       signal_id: sig.id,
       corr_id: sig.corr_id,
       target: sig.target,
@@ -100,7 +101,7 @@ export function reclaimDeadEpochLeasesDb(store: EngineStoreHandle, nowMs: number
   return inImmediateTxn(store, (db) => {
     const regRaw = activeRegistryJson(db);
     const registry = regRaw !== null ? parseEngineRegistryCore(regRaw) : null;
-    const reclaimed = reclaimSignalsInTxn(db, nowMs, "E_LEASE_RECLAIMED", registry, true);
+    const reclaimed = reclaimSignalsInTxn(db, nowMs, DiagCode.E_LEASE_RECLAIMED, registry, true);
     if (reclaimed > 0) bumpWriteSeq(db);
     return reclaimed;
   });
@@ -122,7 +123,8 @@ export function replayDlqSignalDb(store: EngineStoreHandle, signalId: string, dr
       "SELECT id, corr_id FROM signals WHERE status = 'dlq' AND (id = ? OR target = ?) ORDER BY deliver_at DESC LIMIT 1",
       [signalId, signalId],
     );
-    if (row === null) throw createCapcliError("E_CONTRACT_VIOLATION", `dlq signal not found ${signalId}`, "caller");
+    if (row === null)
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `dlq signal not found ${signalId}`, culprit: "caller" });
     if (!dryRun) {
       db.run("UPDATE signals SET status = 'queued', attempts = 0, leased_until = NULL, deliver_at = ? WHERE id = ? AND status = 'dlq'", [
         nowMs,
@@ -155,25 +157,31 @@ export async function readWaitOutcome(
   const deadline = clockFn() + timeoutMs;
   for (;;) {
     const now = clockFn();
-    const snapshot = withEngineDbAdapter(store, "ro", (db) => ({
-      rows: db.all<WaitSignalRow>(
-        "SELECT s.id, s.target, s.status, s.attempts, s.deliver_at, s.leased_until, j.error_code, j.effects_json, j.logs_json FROM signals s LEFT JOIN journal j ON s.status IN ('dlq', 'expired', 'cancelled_revoked') AND j.seq = (SELECT MAX(j2.seq) FROM journal j2 WHERE j2.signal_id = s.id) WHERE s.corr_id = ? AND (? = '*' OR s.scope_key = ?)",
-        [corrId, scopeKey, scopeKey],
-      ),
-      ioStatuses: db
-        .all<{ status: string }>(
-          "SELECT status FROM io_outbox WHERE signal_id IN (SELECT id FROM signals WHERE corr_id = ? AND (? = '*' OR scope_key = ?))",
+    let snapshot: { readonly rows: readonly WaitSignalRow[]; readonly ioStatuses: readonly string[] };
+    try {
+      snapshot = withEngineDb(store, "ro", (db) => ({
+        rows: db.all<WaitSignalRow>(
+          "SELECT s.id, s.target, s.status, s.attempts, s.deliver_at, s.leased_until, j.error_code, j.effects_json, j.logs_json FROM signals s LEFT JOIN journal j ON s.status IN ('dlq', 'expired', 'cancelled_revoked') AND j.seq = (SELECT MAX(j2.seq) FROM journal j2 WHERE j2.signal_id = s.id) WHERE s.corr_id = ? AND (? = '*' OR s.scope_key = ?)",
           [corrId, scopeKey, scopeKey],
-        )
-        .map((r) => r.status),
-    }));
+        ),
+        ioStatuses: db
+          .all<{ status: string }>(
+            "SELECT status FROM io_outbox WHERE signal_id IN (SELECT id FROM signals WHERE corr_id = ? AND (? = '*' OR scope_key = ?))",
+            [corrId, scopeKey, scopeKey],
+          )
+          .map((r) => r.status),
+      }));
+    } catch (err) {
+      if (!(err instanceof CapcliDomainError) || err.diagnostic.code !== DiagCode.E_TXN_TIMEOUT) throw err;
+      if (clockFn() >= deadline) return { status: "timeout", failures: [], reason: "database_locked", retry_after_ms: 1_000 };
+      await sleepMs(25);
+      continue;
+    }
     const outcome = classifyWaitOutcomeCore(snapshot.rows, snapshot.ioStatuses, now, deadline);
     if (outcome !== null) return outcome;
-    await sleepMsAdapter(25);
+    await sleepMs(25);
   }
 }
 
-export function assertStagedJournalOutcome(row: JournalInsert): JournalInsert {
-  if (!JOURNAL_OUTCOMES.includes(row.outcome)) throw createCapcliError("E_SCHEMA_DRIFT", "corrupt journal outcome", "engine");
-  return row;
-}
+export const readLeasedTurnCount = (store: EngineStoreHandle): number =>
+  withEngineDb(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
