@@ -3,10 +3,11 @@ import type { VerbResult } from "@capcli/protocol";
 import { readEnvMap } from "@capcli/runtime";
 import { buildRemoteCliHelpText } from "./bin-meta.core.js";
 import { serveDyffrCli } from "./cli-serve.wire.js";
+import { emitControlResult } from "./control-emit.wire.js";
 import { resolveInlineJsonArg } from "./inline-json.wire.js";
-import { emitControlResult, resolveShellHeaders, runMcpServer, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
-import { createRemoteTransportApp, invokeRpcControlVerb } from "./rpc-client.wire.js";
+import { resolveShellHeaders, runMcpServer, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
 import { resolveRemoteEndpoint } from "./rpc-endpoint.wire.js";
+import { createRemoteTransportApp, invokeRpcControlVerb } from "./rpc-transport.wire.js";
 import { resolveEffectiveTty } from "./session-policy.core.js";
 import type { ExtractedShellArgs, RemoteClientContext } from "./shell.types.js";
 

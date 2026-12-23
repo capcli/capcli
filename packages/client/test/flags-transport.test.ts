@@ -4,8 +4,8 @@ import { buildCliHelpText } from "@capcli/protocol";
 import { normalizeBindAddr, normalizeRpcAddr } from "../src/addr.core.js";
 import { extractCapcliShellArgs } from "../src/flag-values.core.js";
 import { prepareMcpToolCallCore, transformMcpToolsCore } from "../src/mcp-tools.core.js";
-import { invokeRpcSocket } from "../src/rpc-client.wire.js";
 import { decodeTransportResult } from "../src/rpc-codec.core.js";
+import { invokeRpcSocket } from "../src/rpc-transport.wire.js";
 import { buildTransportCommands } from "../src/transport-commands.core.js";
 
 const remedy = (fn: () => void): string => {

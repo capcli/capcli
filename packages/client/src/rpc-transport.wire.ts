@@ -12,18 +12,16 @@ import {
   encodeBase64Pure,
   findDiagnosticCode,
   isJcsObject,
-  objectEntries,
   parseJcs,
   stripBearerPrefix,
   stripUndefined,
-  utf8Bytes,
 } from "@capcli/protocol";
-import { decodeBase64, newTraceId, readEnvMap, relativizeWorkspacePath, writeAtomicBytes, writeConfinedClientFile } from "@capcli/runtime";
+import { newTraceId, readEnvMap, relativizeWorkspacePath } from "@capcli/runtime";
 import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { normalizeRpcAddr } from "./addr.core.js";
 import { collectWorktreeArchive, encodeTransportArchive, resolveBlobRefsAsync, resolveClientPayloadInput } from "./archive.wire.js";
 import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
-import { deliverRemoteResult, isDryRunInput, writeRequestedOutFile } from "./output-delivery.wire.js";
+import { deliverRemoteResult, isDryRunInput } from "./output-delivery.wire.js";
 import { handleRemoteBlobPut, mimeFromPath } from "./rpc-blob.wire.js";
 import { RPC_WAIT_TIMEOUT_MS, invokeRpcUnixSocket } from "./rpc-client.adapter.js";
 import { buildWireTransportEnvelope } from "./rpc-codec.core.js";
@@ -32,6 +30,7 @@ import { READ_ONLY_COMMANDS, reconcileTransportFailure, withClientCorrId } from 
 import { invokeHttpRpc } from "./rpc-http-client.adapter.js";
 import { resolveSessionId } from "./session-policy.core.js";
 import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
+import { handleRemoteOkResult } from "./worktree-sync.wire.js";
 
 export async function invokeRpcSocket(
   endpoint: string,
@@ -109,42 +108,6 @@ async function uploadBlobB64(
   return sha;
 }
 
-async function syncRemoteWorktree(
-  endpoint: string,
-  permitToken: string | undefined,
-  workspaceDir: string,
-  bundleSha?: string,
-  refreshSkillMd = true,
-): Promise<void> {
-  const synced = await invokeRpcControlVerb(endpoint, "worktree_sync", bundleSha ? { bundle_sha: bundleSha } : {}, permitToken);
-
-  const dts = isJcsObject(synced.data) && typeof synced.data["contracts_dts"] === "string" ? synced.data["contracts_dts"] : "";
-  if (dts.length > 0) writeAtomicBytes(`${workspaceDir}/.capcli/worktree/contracts.d.ts`, utf8Bytes(dts), { mode: 0o644, dirMode: 0o755 });
-  const skillMd = refreshSkillMd && isJcsObject(synced.data) && typeof synced.data["skill_md"] === "string" ? synced.data["skill_md"] : "";
-  if (skillMd.length > 0) writeAtomicBytes(`${workspaceDir}/SKILL.md`, utf8Bytes(skillMd), { mode: 0o644, dirMode: 0o755 });
-}
-
-async function handleRemoteOkResult(args: {
-  readonly endpoint: string;
-  readonly reqToken: string | undefined;
-  readonly workspaceDir: string;
-  readonly input: TransportInvocationInput;
-  readonly res: TransportInvocationResult;
-  readonly clientFiles: Readonly<Record<string, string>>;
-}): Promise<void> {
-  const { endpoint, reqToken, workspaceDir, input, res, clientFiles } = args;
-  if ((input.command === "verify" || input.command === "apply") && res.frame !== undefined) {
-    const meta = parseJcs(res.frame.json);
-    const bundleSha = isJcsObject(meta) && typeof meta["bundle_sha256"] === "string" ? meta["bundle_sha256"] : undefined;
-    const keepSkillMd = input.args["contracts_only"] === true || input.args["no_surface"] === true;
-    await syncRemoteWorktree(endpoint, reqToken, workspaceDir, bundleSha, !keepSkillMd);
-  }
-  for (const [path, b64] of objectEntries(clientFiles)) {
-    writeConfinedClientFile(path, decodeBase64(b64), workspaceDir);
-  }
-  if (res.frame !== undefined) writeRequestedOutFile(input, res.frame.json, workspaceDir, clientFiles);
-}
-
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {
   return {
     name: "capcli",
@@ -171,7 +134,15 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
           waitDeadline ? { timeoutMs: RPC_WAIT_TIMEOUT_MS, waitDeadline: true } : undefined,
         );
         return await deliverRemoteResult(input, raw, workspaceDir, READ_ONLY_COMMANDS.includes(input.command), (res, clientFiles) =>
-          handleRemoteOkResult({ endpoint, reqToken, workspaceDir, input, res, clientFiles }),
+          handleRemoteOkResult({
+            invokeControlVerb: invokeRpcControlVerb,
+            endpoint,
+            reqToken,
+            workspaceDir,
+            input,
+            res,
+            clientFiles,
+          }),
         );
       } catch (error) {
         return mapSurfaceFailure(reconcileTransportFailure(error instanceof Error ? error : null, input), input.traceId || newTraceId());

@@ -14,11 +14,8 @@ export { assertJcsObject, hasRequestedOutFile } from "@capcli/protocol";
 export { pickJsonField } from "@capcli/protocol";
 export { TRANSPORT_CAPABILITIES } from "./transport-commands.core.js";
 
-export { classifyErrorInstance } from "./error-map.core.js";
-export { buildDivergenceConflict } from "./error-map.core.js";
-export { mapTransportFailure } from "./error-map.core.js";
-export { buildTransportOkResult, mapWaitFailure } from "./error-map.core.js";
-export { toRpcErrorLine } from "./error-map.core.js";
+export { classifyErrorInstance, mapWaitFailure } from "./error-classify.core.js";
+export { buildDivergenceConflict, buildTransportOkResult, mapTransportFailure, toRpcErrorLine } from "./error-frame.core.js";
 
 export { decodeTransportResult } from "./rpc-codec.core.js";
 export { buildWireTransportEnvelope } from "./rpc-codec.core.js";
@@ -57,8 +54,7 @@ export { writeTextFile } from "@capcli/runtime";
 export { writeAtomicBytes } from "@capcli/runtime";
 export { resolveCanonicalPath, pathExists } from "@capcli/runtime";
 
-export { createRemoteTransportApp } from "./rpc-client.wire.js";
-export { invokeRpcControlVerb, invokeRpcSocket } from "./rpc-client.wire.js";
+export { createRemoteTransportApp, invokeRpcControlVerb, invokeRpcSocket } from "./rpc-transport.wire.js";
 
 export { resolveRpcEndpoint, resolveRemoteEndpoint } from "./rpc-endpoint.wire.js";
 
@@ -113,5 +109,6 @@ export type { McpHttpAddr, McpHttpOptions, McpHttpServerHandle, ServeMcpOptions 
 export { runBinMain, startBinAdapter, startRemoteBinAdapter } from "./bin-main.wire.js";
 export { binEnv, binIsTty } from "./bin-main.wire.js";
 export type { BinSpec } from "./bin-main.wire.js";
-export { emitControlResult, resolveShellHeaders, runMcpServer, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
-export type { ControlEmitSpec, ShellMainSpec } from "./main-shell.wire.js";
+export { emitControlResult, type ControlEmitSpec } from "./control-emit.wire.js";
+export { resolveShellHeaders, runMcpServer, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
+export type { ShellMainSpec } from "./main-shell.wire.js";

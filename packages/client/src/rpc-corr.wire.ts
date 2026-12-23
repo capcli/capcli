@@ -1,7 +1,8 @@
 import { CapcliDomainError, DiagCode, createCapcliError } from "@capcli/protocol";
 import { newTraceId } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { classifyErrorInstance, mapTransportFailure } from "./error-map.core.js";
+import { classifyErrorInstance } from "./error-classify.core.js";
+import { mapTransportFailure } from "./error-frame.core.js";
 import { isDryRunInput } from "./output-delivery.wire.js";
 import { extractErrorInfo } from "./runtime.adapter.js";
 

@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { DiagCode } from "@capcli/protocol";
 import { serveMcpHttpAdapter } from "../src/mcp-http.wire.js";
 import { deliverRemoteResult } from "../src/output-delivery.wire.js";
-import { invokeRpcSocket } from "../src/rpc-client.wire.js";
 import { decodeTransportResult } from "../src/rpc-codec.core.js";
+import { invokeRpcSocket } from "../src/rpc-transport.wire.js";
 import { TRANSPORT_CAPABILITIES } from "../src/transport-commands.core.js";
 
 const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
