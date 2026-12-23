@@ -13,6 +13,7 @@ import {
 } from "@capcli/protocol";
 import { cpSync, ensureDirSync, existsSync, mkdtempSync, removeTreeSync } from "@capcli/runtime";
 import { pkgRootFromEntry, readOptionalTextFile, walkWorktreeEntries, writeAtomicBytes } from "@capcli/runtime";
+import { countCodeLoc, parseCellPath } from "./staging.core.js";
 import type { StagedSourceTexts } from "./verify.types.js";
 
 const STAGE_PREFIX = `${tmpdir()}/capcli-verify-`;
@@ -34,23 +35,6 @@ export const resolveRepoPackagesDirAdapter = (): string => {
   if (import.meta.dir.includes("$bunfs")) return join(dirname(process.execPath), "assets", "packages");
   return join(import.meta.dir, "..", "..");
 };
-
-function countCodeLoc(text: string): number {
-  let inBlock = false;
-  return text.split("\n").filter((line) => {
-    const t = line.trim();
-    if (inBlock) {
-      if (t.includes("*/")) inBlock = false;
-      return false;
-    }
-    if (t.length === 0 || t.startsWith("//")) return false;
-    if (t.startsWith("/*")) {
-      if (!t.includes("*/")) inBlock = true;
-      return false;
-    }
-    return true;
-  }).length;
-}
 
 const copyPackageParts = (srcRoot: string, destRoot: string): void => {
   ensureDirSync(destRoot, { recursive: true });
@@ -125,14 +109,6 @@ export const readDirectoryTsFilesAdapter = (dirPath: string): Readonly<Record<st
     out[entry.path] = decodeUtf8Lossy(entry.bytes);
   }
   return out;
-};
-
-const parseCellPath = (rel: string): { readonly cellId: string; readonly isEntry: boolean } => {
-  const sub = rel.slice(6);
-  const slash = sub.indexOf("/");
-  if (slash === -1) return { cellId: assertEntityId(sub.slice(0, -3), "cell id"), isEntry: true };
-  const cellId = assertEntityId(sub.slice(0, slash), "cell id");
-  return { cellId, isEntry: sub.slice(slash + 1) === "index.ts" };
 };
 
 interface StageAcc {
