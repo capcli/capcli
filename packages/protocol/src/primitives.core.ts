@@ -25,6 +25,8 @@ export function isJcsObject(
   return proto === Object.prototype || proto === null;
 }
 
+const MAX_JCS_DEPTH = 64;
+
 const LONE_SURROGATE_RE: RegExp = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 function isValidNode(

@@ -65,15 +65,6 @@ export function renameFile(fromPath: string, toPath: string): void {
 
 export const relativePath: typeof relative = relative;
 export const removePath = (targetPath: string): void => removeTreeSync(targetPath, { recursive: true, force: true });
-export function resolveWorkspaceDir(startDir: string = process.cwd()): string {
-  const base = resolve(startDir);
-  for (let cur = base; ; ) {
-    if (fsExists(resolve(cur, ".capcli-root"))) return cur;
-    const parent = dirname(cur);
-    if (parent === cur) return base;
-    cur = parent;
-  }
-}
 export const resolvePath = (base: string, raw: string): string => (isAbsolute(raw) ? raw : resolve(base, raw));
 export const listDir = (path: string): readonly string[] => (fsExists(path) ? readDirNamesSync(path) : []);
 

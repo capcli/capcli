@@ -25,15 +25,10 @@ import {
   statfsSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import {
-  ARCHIVE_LIMITS,
   DiagCode,
   type DiagnosticCode,
-  FROZEN_LIMITS,
-  type SourceArchiveEntry,
-  assertSafeRelativePath,
-  confinedTarget,
   createCapcliError,
   decodeUtf8,
   extractErrCode,
@@ -41,6 +36,7 @@ import {
   relativePathEscapes,
   utf8Bytes,
 } from "@capcli/protocol";
+import { readConfinedBytes } from "./worktree.adapter.js";
 
 export type { Dirent, Stats };
 
@@ -97,8 +93,7 @@ export const writeBytesFileSync: typeof writeFileSync = writeFileSync;
 export const ensureDirSync: typeof mkdirSync = mkdirSync;
 export const removeTreeSync: typeof rmSync = rmSync;
 export const readDirNamesSync: typeof readdirSync = readdirSync;
-export const readDirEntriesSync = (path: string, _opts?: { readonly withFileTypes: true }): Dirent[] =>
-  readdirSync(path, { withFileTypes: true });
+export const readDirEntriesSync = (path: string): Dirent[] => readdirSync(path, { withFileTypes: true });
 export const renamePathSync: typeof renameSync = renameSync;
 export const statPathSync: typeof nodeStatSync = nodeStatSync;
 export const lstatPathSync: typeof nodeLstatSync = nodeLstatSync;
@@ -135,42 +130,6 @@ export const writeSync: typeof nodeWriteSync = nodeWriteSync;
 const O_NOFOLLOW_RDONLY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const baseNameOf = (filePath: string): string => filePath.split(/[\\/]/).pop() ?? filePath;
 
-function readFdBytes(fd: number, size: number): Uint8Array {
-  const buf = new Uint8Array(size);
-  let read = 0;
-  while (read < size) {
-    const n = nodeReadSync(fd, buf, read, size - read, read);
-    if (n === 0) break;
-    read += n;
-  }
-  return read === size ? buf : buf.subarray(0, read);
-}
-
-export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes: number): Uint8Array {
-  const target = confinedTarget(resolve(rootDir), rawRelPath);
-  const fd = nodeOpenSync(target, O_NOFOLLOW_RDONLY);
-  try {
-    const st = nodeFstatSync(fd);
-    if (!st.isFile())
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `not a regular file: ${rawRelPath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
-        culprit: "caller",
-      });
-    if (st.size > maxBytes)
-      throw createCapcliError({
-        code: DiagCode.E_EGRESS_OVERFLOW,
-        remedy: `file ${rawRelPath} exceeds ${maxBytes} bytes`,
-        culprit: "engine",
-        measured: st.size,
-        ceiling: maxBytes,
-      });
-    return readFdBytes(fd, st.size);
-  } finally {
-    nodeCloseSync(fd);
-  }
-}
-
 export function readFileBytes(filePath: string, maxBytes: number = 64 * 1024 * 1024): Uint8Array {
   try {
     const stat = nodeLstatSync(filePath);
@@ -194,37 +153,6 @@ export function readOptionalTextFile(filePath: string): string | null {
   } catch (err) {
     if (isEnoent(err instanceof Error ? err : null)) return null;
     throw err;
-  }
-}
-
-export function readPayloadFileSafe(rawPath: string, worktreeDir: string): string {
-  try {
-    return decodeUtf8(readConfinedBytes(worktreeDir, assertSafeRelativePath(rawPath), FROZEN_LIMITS.MAX_RPC_BYTES));
-  } catch (err) {
-    throw wrapFsErr(err instanceof Error ? err : null, rawPath);
-  }
-}
-
-export function readWorktreeBlobSafe(rawPath: string, worktreeDir: string): Uint8Array {
-  try {
-    const clean = assertSafeRelativePath(rawPath);
-    if (clean === ".capcli" || clean.startsWith(".capcli/"))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `blob source ${JSON.stringify(rawPath)} is under .capcli and is rejected`,
-        culprit: "caller",
-      });
-    const realBase = realpathSync(worktreeDir);
-    const realTarget = realpathSync(join(realBase, clean));
-    if (relativePathEscapes(relative(realBase, realTarget), false))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `blob source ${JSON.stringify(rawPath)} escapes the workspace`,
-        culprit: "caller",
-      });
-    return readConfinedBytes(worktreeDir, clean, FROZEN_LIMITS.MAX_RPC_BYTES);
-  } catch (err) {
-    throw wrapFsErr(err instanceof Error ? err : null, rawPath);
   }
 }
 
@@ -257,36 +185,6 @@ export function isPathInsideDir(candidatePath: string, rootDir: string): boolean
   }
 }
 
-export function relativizeWorkspacePath(workspaceDir: string, target: string, opts?: { readonly realpathBase?: boolean }): string {
-  if (!isAbsolute(target)) return target;
-  let base = workspaceDir;
-  if (opts?.realpathBase === true) {
-    try {
-      base = realpathSync(workspaceDir);
-    } catch {
-      return target;
-    }
-    const rel = relative(base, target);
-    return rel.length > 0 && !relativePathEscapes(rel, false) ? rel : target;
-  }
-  const rel = relative(resolve(workspaceDir), resolve(target));
-  return rel.length > 0 && !relativePathEscapes(rel, false) ? rel : target;
-}
-
-export function pkgRootFromEntry(entryPath: string, pkgName: string): string | null {
-  let dir = dirname(entryPath);
-  for (;;) {
-    const manifestPath = join(dir, "package.json");
-    if (nodeExistsSync(manifestPath)) {
-      const match = /"name"\s*:\s*"([^"]+)"/.exec(nodeReadFileSync(manifestPath, "utf8"));
-      if (match?.[1] === pkgName) return dir;
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-}
-
 export function unlinkFile(filePath: string): void {
   try {
     nodeUnlinkSync(filePath);
@@ -314,47 +212,6 @@ export function readFreeDiskPct(path: string): number {
   }
   const st = statfsSync(probe);
   return st.blocks === 0 ? 0 : (Number(st.bavail) / Number(st.blocks)) * 100;
-}
-
-export function walkDirEntries(
-  rootDir: string,
-  opts?: { readonly skipDirs?: ReadonlySet<string>; readonly maxFiles?: number; readonly maxBytes?: number },
-): readonly SourceArchiveEntry[] {
-  const skip = opts?.skipDirs ?? ARCHIVE_LIMITS.SKIP_DIRS;
-  const maxFiles = opts?.maxFiles ?? ARCHIVE_LIMITS.MAX_FILES;
-  const maxBytes = opts?.maxBytes ?? ARCHIVE_LIMITS.MAX_BYTES;
-  const root = resolve(rootDir);
-  const out: SourceArchiveEntry[] = [];
-  let totalBytes = 0;
-  const lstatSafe = (p: string): Stats | null => {
-    try {
-      return nodeLstatSync(p);
-    } catch (err) {
-      if (isEnoent(err instanceof Error ? err : null)) return null;
-      throw err;
-    }
-  };
-  const walk = (dir: string, rel: string): void => {
-    for (const name of readdirSync(dir).sort()) {
-      if (out.length >= maxFiles) return;
-      const abs = `${dir}/${name}`;
-      const relPath = rel.length === 0 ? name : `${rel}/${name}`;
-      const st = lstatSafe(abs);
-      if (st === null || st.isSymbolicLink()) continue;
-      if (st.isDirectory()) {
-        if (!skip.has(name)) walk(abs, relPath);
-        continue;
-      }
-      if (!st.isFile()) continue;
-      const bytes = readConfinedBytes(root, relPath, maxBytes);
-      totalBytes += bytes.byteLength;
-      if (totalBytes > maxBytes)
-        throw createCapcliError({ code: DiagCode.E_EGRESS_OVERFLOW, remedy: `archive walk exceeded ${maxBytes} bytes`, culprit: "engine" });
-      out.push({ path: assertSafeRelativePath(relPath), bytes });
-    }
-  };
-  walk(root, "");
-  return out;
 }
 
 const O_ATOMIC_CREATE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
@@ -430,12 +287,3 @@ export function writeBinaryFile(outPath: string, bytes: Uint8Array): void {
 export function writeTextFile(filePath: string, content: string): void {
   writeBinaryFile(filePath, utf8Bytes(content));
 }
-
-export const skillMdPath = (workspaceDir: string): string => `${workspaceDir}/SKILL.md`;
-
-export function writeSkillMdFile(workspaceDir: string, content: string): void {
-  writeTextFile(skillMdPath(workspaceDir), content);
-}
-
-export const writeSecretFile = (filePath: string, content: string): void =>
-  writeAtomicBytes(filePath, utf8Bytes(content), { mode: 0o600, dirMode: 0o700 });
