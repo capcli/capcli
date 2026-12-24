@@ -21,13 +21,13 @@ export interface MirrorConfig {
 }
 
 export interface LifecycleSweepResult {
-  readonly tombstonesDeleted: number;
+  readonly tombstones_deleted: number;
   readonly blobsDeleted: number;
   readonly archivedJournalRows: number;
 }
 
 export interface SnapshotBackupResult {
-  readonly snapshotId: string;
+  readonly snapshot_id: string;
   readonly filePath: string;
 }
 
@@ -56,7 +56,7 @@ export interface AppliedBundleInput {
 }
 
 export interface BlobRefInput {
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly refKind: string;
   readonly refId: string;
 }
@@ -65,7 +65,7 @@ export interface SimulateTurnInput {
   readonly target: string;
   readonly payload: JcsValue;
   readonly permitId: string;
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly taint: Taint;
   readonly preStateOverride?: JcsValue | null | undefined;
   readonly preStateSource?: "fixture" | "override" | undefined;
@@ -98,8 +98,8 @@ export interface LiveCellSummary {
 export interface AttentionSnapshot {
   readonly quarantined: number;
   readonly dlq: number;
-  readonly ambiguousIo: number;
-  readonly awaitingApproval: number;
+  readonly ambiguous_io: number;
+  readonly awaiting_approval: number;
 }
 
 export interface ObservedTransition {
@@ -117,8 +117,8 @@ export interface SafeRetireMetrics {
 }
 
 export interface CellStateUpgrade {
-  readonly cellType: string;
-  readonly scopeKey: string;
+  readonly cell_type: string;
+  readonly scope_key: string;
   readonly partitionKey: string;
   readonly expectedEpoch: number;
   readonly toSchemaVer: number;
@@ -126,7 +126,7 @@ export interface CellStateUpgrade {
 }
 
 export interface SignalPayloadUpgrade {
-  readonly signalId: string;
+  readonly signal_id: string;
   readonly toSchemaVer: number;
   readonly nextPayloadRef: string;
 }

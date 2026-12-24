@@ -1,12 +1,10 @@
 import { findCliFlagSpec } from "./commands.core.js";
-import { createCapcliError } from "./diagnostics.core.js";
+import { contractError } from "./diagnostics.core.js";
 import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import { canonicalizeJcs } from "./jcs.core.js";
 import { isJcsObject, objectEntries, suggestionSuffix } from "./primitives.core.js";
 import type { CapcliVerb } from "./protocol.types.js";
 import type { JcsValue } from "./wire.types.js";
-
-const contractError = (message: string): Error => createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: message, culprit: "caller" });
 
 export const SYNC_ARG_KEYS_CORE: Readonly<Record<string, string>> = {
   format: "format",

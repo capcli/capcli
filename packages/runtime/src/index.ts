@@ -22,6 +22,7 @@ export {
   readFdTextSync,
   readFileBytes,
   readFileSize,
+  readConfinedBytes,
   readFreeDiskPct,
   readOptionalTextFile,
   readTextFileSync,
@@ -52,7 +53,6 @@ export {
 export type { AtomicWriteOptions, WrapFsErrOptions } from "./fs-safe.adapter.js";
 export {
   pkgRootFromEntry,
-  readConfinedBytes,
   readConfinedText,
   relativizeWorkspacePath,
   resolveWorkspaceDir,
@@ -105,7 +105,8 @@ export {
   verifyEd25519Adapter,
   verifyEd25519Sync,
 } from "./crypto.adapter.js";
-export { createSocketWriter, readCappedStream, startRawHttpServer } from "./http-server.adapter.js";
+export { createSocketWriter, startRawHttpServer } from "./http-server.adapter.js";
+export { readCappedStream } from "./stream.adapter.js";
 export type { SocketWriter, SocketWriterOptions } from "./http-server.adapter.js";
 export { loadTlsMaterial, materializeTlsOptions, readTlsEnvValues } from "./tls.adapter.js";
 export type { MaterializeTlsOptions, TlsEnvValues, TlsMaterialOptions } from "./tls.adapter.js";

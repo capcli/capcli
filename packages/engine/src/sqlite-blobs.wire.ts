@@ -11,7 +11,7 @@ export function putBlobRow(store: EngineStoreHandle, bytes: Uint8Array, mime: st
     db.run("INSERT OR IGNORE INTO blobs (sha256, bytes, mime, created_at) VALUES (?, ?, ?, ?)", [sha, bytes, mime, nowMs]);
     db.run("INSERT OR IGNORE INTO blob_refs (sha256, scope_key, ref_kind, ref_id) VALUES (?, ?, ?, ?)", [
       sha,
-      ref.scopeKey,
+      ref.scope_key,
       ref.refKind,
       ref.refId,
     ]);
@@ -33,7 +33,7 @@ export function attachBlobRefRow(store: EngineStoreHandle, sha256: string, ref: 
   inImmediateTxn(store, (db) => {
     db.run("INSERT OR IGNORE INTO blob_refs (sha256, scope_key, ref_kind, ref_id) VALUES (?, ?, ?, ?)", [
       sha256,
-      ref.scopeKey,
+      ref.scope_key,
       ref.refKind,
       ref.refId,
     ]);

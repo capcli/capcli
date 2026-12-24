@@ -3,8 +3,7 @@ import { createCapcliError } from "./diagnostics.core.js";
 import type { RawHttpParseResult, RawHttpRequest, RawHttpResponse } from "./http.types.js";
 import { hasCtrlChar, objectEntries } from "./primitives.core.js";
 import { isLoopbackHost, normalizeHostname } from "./url.core.js";
-import { decodeUtf8Lossy } from "./utf8.core.js";
-import { decodeUtf8, utf8Bytes } from "./utf8.core.js";
+import { decodeUtf8, decodeUtf8Lossy, utf8Bytes } from "./utf8.core.js";
 
 const MAX_HEADER_BYTES = 65_536;
 const MAX_HEADERS = 100;

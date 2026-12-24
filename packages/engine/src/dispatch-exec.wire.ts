@@ -138,7 +138,7 @@ async function simulateCellDryRun(args: {
   const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cell_schema_ver, now);
   const parsedTarget = parseSignalTarget(syntheticSig.target);
   const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
-  const rawAdm = readAdmissionRowsStore(store, cellId, partitionKey, input.scopeKey, input.permitId);
+  const rawAdm = readAdmissionRowsStore(store, cellId, partitionKey, input.scope_key, input.permitId);
   const adm = buildAdmissionContextCore(config.env, syntheticSig.target, input.payload, registry, rawAdm);
   const rawTurn = readTurnRows(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore({
@@ -164,10 +164,10 @@ async function simulateCellDryRun(args: {
   const schemaInvalid =
     validateSchemaNode(meta.schema, upcasted.payload, (rid, op) => registry?.resources[rid]?.operations[op]?.res).length > 0;
   const prefetched =
-    input.prefetchedOverride ?? executeTurnPrefetches(store, input.scopeKey, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes);
+    input.prefetchedOverride ?? executeTurnPrefetches(store, input.scope_key, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes);
   const fenceOk =
     input.viewFence === undefined ||
-    resolveFenceViewSha(store, bundleDir, input.viewFence, input.scopeKey, registry) === input.viewFence.expected_result_sha256;
+    resolveFenceViewSha(store, bundleDir, input.viewFence, input.scope_key, registry) === input.viewFence.expected_result_sha256;
   const wouldDeny = mergeSchemaViolation(
     evaluateDryRunWouldDenyCore({ input, adm, turnCtx, signal: syntheticSig, rawCell: rawTurn.cell, fenceMatch: fenceOk, nowMs: now }),
     schemaInvalid,
@@ -221,7 +221,7 @@ const ioDryRunWouldDeny = (args: {
           rootBudget: permit.turn_budget,
           continuation: false,
           permitScopeKey: adm.permitScopeKey,
-          scopeKey: input.scopeKey,
+          scopeKey: input.scope_key,
           requiredRight: deriveRequiredRightCore(adm.resolvedTarget),
           permitRights: adm.permitRights,
           taint: input.taint,
@@ -249,7 +249,7 @@ function simulateIoDryRun(
   if (parsed.kind !== "io" || opSpec === undefined)
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown io target ${input.target}`, culprit: "caller" });
   const config = exec.config();
-  const rawAdm = readAdmissionRowsStore(store, "", "", input.scopeKey, input.permitId);
+  const rawAdm = readAdmissionRowsStore(store, "", "", input.scope_key, input.permitId);
   const adm = buildAdmissionContextCore(config.env, input.target, input.payload, registry, rawAdm);
   const wouldDeny = ioDryRunWouldDeny({ config, adm, rawAdm, input, opSpec, now });
   return {

@@ -49,5 +49,3 @@ export function pickJsonField(data: JcsObject, pickPath: string | undefined): Jc
   if (!dot.found) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `pick path not found: ${pickPath}` });
   return dot.value;
 }
-
-// --- payload pick (from payload.core.ts) ---

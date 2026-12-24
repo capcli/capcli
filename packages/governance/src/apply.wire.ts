@@ -107,7 +107,7 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
     outcome,
     riskCard,
     pendingId: pending.id,
-    snapshotId: stageSnap.snapshotId,
+    snapshotId: stageSnap.snapshot_id,
   });
 }
 
@@ -164,7 +164,7 @@ export async function applyBundleCutover(
       bundle.registry,
       effectiveLimits.timeout_ms,
     );
-    snapshotId = createBackupSnapshot(store, options.snapshotDir).snapshotId;
+    snapshotId = createBackupSnapshot(store, options.snapshotDir).snapshot_id;
     commitCutoverFullAtomic(store, {
       bundle: {
         bundle_sha256: bundle.bundle_sha256,

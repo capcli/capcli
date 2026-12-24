@@ -190,7 +190,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
     const dir = mkdtempSync(join(tmpdir(), "capcli-bk-"));
     tmpRoots.push(dir);
     const snap = createBackupSnapshot(store, dir);
-    expect(snap.snapshotId).toMatch(/^snap_[0-9]+_[0-9a-f]{8}$/);
+    expect(snap.snapshot_id).toMatch(/^snap_[0-9]+_[0-9a-f]{8}$/);
     store.close();
   });
   test("quarantining order:1 does not freeze order:2; dlq counts match rows", () => {

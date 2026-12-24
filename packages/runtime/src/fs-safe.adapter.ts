@@ -29,6 +29,7 @@ import { dirname, relative, resolve } from "node:path";
 import {
   DiagCode,
   type DiagnosticCode,
+  confinedTarget,
   createCapcliError,
   decodeUtf8,
   extractErrCode,
@@ -36,7 +37,6 @@ import {
   relativePathEscapes,
   utf8Bytes,
 } from "@capcli/protocol";
-import { readConfinedBytes } from "./worktree.adapter.js";
 
 export type { Dirent, Stats };
 
@@ -129,6 +129,42 @@ export const writeSync: typeof nodeWriteSync = nodeWriteSync;
 
 const O_NOFOLLOW_RDONLY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const baseNameOf = (filePath: string): string => filePath.split(/[\\/]/).pop() ?? filePath;
+
+function readFdBytes(fd: number, size: number): Uint8Array {
+  const buf = new Uint8Array(size);
+  let read = 0;
+  while (read < size) {
+    const n = nodeReadSync(fd, buf, read, size - read, read);
+    if (n === 0) break;
+    read += n;
+  }
+  return read === size ? buf : buf.subarray(0, read);
+}
+
+export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes: number): Uint8Array {
+  const target = confinedTarget(resolve(rootDir), rawRelPath);
+  const fd = nodeOpenSync(target, O_NOFOLLOW_RDONLY);
+  try {
+    const st = nodeFstatSync(fd);
+    if (!st.isFile())
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `not a regular file: ${rawRelPath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
+        culprit: "caller",
+      });
+    if (st.size > maxBytes)
+      throw createCapcliError({
+        code: DiagCode.E_EGRESS_OVERFLOW,
+        remedy: `file ${rawRelPath} exceeds ${maxBytes} bytes`,
+        culprit: "engine",
+        measured: st.size,
+        ceiling: maxBytes,
+      });
+    return readFdBytes(fd, st.size);
+  } finally {
+    nodeCloseSync(fd);
+  }
+}
 
 export function readFileBytes(filePath: string, maxBytes: number = 64 * 1024 * 1024): Uint8Array {
   try {

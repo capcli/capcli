@@ -192,7 +192,7 @@ export function resolveOutboxEndpointCore(
     });
   const binding = endpoints[spec.http.baseUrlRef] ?? endpoints[spec.http.baseUrlRef.replace(/^endpoint:\/\//, "")];
   if (binding !== undefined) return { spec, binding };
-  if (simMode === "mock" || simMode === "dry-run") return { spec, binding: { baseUrl: "https://mock.invalid", egressHosts: [] } };
+  if (simMode === "mock" || simMode === "dry-run") return { spec, binding: { base_url: "https://mock.invalid", egress_hosts: [] } };
   throw createCapcliError({
     code: DiagCode.E_MISSING_SECRET,
     remedy: `missing endpoint binding ${spec.http.baseUrlRef}`,

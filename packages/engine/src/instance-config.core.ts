@@ -55,42 +55,43 @@ const reqObj = (raw: JcsValue | undefined, source: string, label: string): JcsOb
 const modeField = <T extends string>(obj: JcsObject, key: string, modes: readonly T[], source: string): T =>
   reqEnumField(obj, key, modes, key, srcFail(source));
 
-const parseEgressHosts = (name: string, egressHosts: JcsValue | undefined, source: string): readonly string[] => {
-  if (!isArrayOf(egressHosts) || egressHosts.length === 0) return fail(source, `endpoints.${name}.egressHosts must be a non-empty array`);
-  const hosts = egressHosts.map((h) => {
+const parseEgressHosts = (name: string, egress_hosts: JcsValue | undefined, source: string): readonly string[] => {
+  if (!isArrayOf(egress_hosts) || egress_hosts.length === 0)
+    return fail(source, `endpoints.${name}.egress_hosts must be a non-empty array`);
+  const hosts = egress_hosts.map((h) => {
     if (typeof h !== "string" || !HOST_RE.test(h.toLowerCase()))
-      return fail(source, `endpoints.${name}.egressHosts entry ${JSON.stringify(h)} is not a hostname`);
+      return fail(source, `endpoints.${name}.egress_hosts entry ${JSON.stringify(h)} is not a hostname`);
     return h.toLowerCase();
   });
-  if (new Set(hosts).size !== hosts.length) fail(source, `endpoints.${name}.egressHosts has duplicates`);
+  if (new Set(hosts).size !== hosts.length) fail(source, `endpoints.${name}.egress_hosts has duplicates`);
   return hosts;
 };
 
-const assertEndpointUrl = (name: string, baseUrl: string, hosts: readonly string[], allowHttp: boolean, source: string): void => {
+const assertEndpointUrl = (name: string, baseUrl: string, hosts: readonly string[], allow_http: boolean, source: string): void => {
   let url: URL;
   try {
     url = new URL(baseUrl);
   } catch {
-    fail(source, `endpoints.${name}.baseUrl ${JSON.stringify(baseUrl)} is not a valid URL`);
+    fail(source, `endpoints.${name}.base_url ${JSON.stringify(baseUrl)} is not a valid URL`);
     return;
   }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && allowHttp))
-    fail(source, `endpoints.${name}.baseUrl must be https (http requires allowHttp: true)`);
-  if (url.username.length > 0 || url.password.length > 0) fail(source, `endpoints.${name}.baseUrl must not carry credentials`);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && allow_http))
+    fail(source, `endpoints.${name}.base_url must be https (http requires allow_http: true)`);
+  if (url.username.length > 0 || url.password.length > 0) fail(source, `endpoints.${name}.base_url must not carry credentials`);
   const host = url.hostname.toLowerCase();
   if (!hosts.some((h) => host === h || host.endsWith(`.${h}`)))
-    fail(source, `endpoints.${name}.baseUrl host ${host} is not in egressHosts`);
+    fail(source, `endpoints.${name}.base_url host ${host} is not in egress_hosts`);
 };
 
 const parseEndpoint = (name: string, raw: JcsValue, source: string): InstanceConfig["endpoints"][string] => {
   if (!ENDPOINT_NAME_RE.test(name)) fail(source, `invalid endpoint name ${JSON.stringify(name)}`);
   const v = reqObj(raw, source, `endpoints.${name}`);
-  assertClosedKeys(v, ["baseUrl", "egressHosts", "allowHttp"], `endpoints.${name}`, srcFail(source), "field");
-  const baseUrl = reqStrField(v, "baseUrl", `endpoints.${name}.baseUrl`, srcFail(source), { nonEmpty: true });
-  const hosts = parseEgressHosts(name, v["egressHosts"], source);
-  const allowHttp = optBoolField(v, "allowHttp", `endpoints.${name}.allowHttp`, srcFail(source));
-  assertEndpointUrl(name, baseUrl, hosts, allowHttp === true, source);
-  return { baseUrl, egressHosts: hosts, ...(allowHttp === true ? { allowHttp: true } : {}) };
+  assertClosedKeys(v, ["base_url", "egress_hosts", "allow_http"], `endpoints.${name}`, srcFail(source), "field");
+  const baseUrl = reqStrField(v, "base_url", `endpoints.${name}.base_url`, srcFail(source), { nonEmpty: true });
+  const hosts = parseEgressHosts(name, v["egress_hosts"], source);
+  const allow_http = optBoolField(v, "allow_http", `endpoints.${name}.allow_http`, srcFail(source));
+  assertEndpointUrl(name, baseUrl, hosts, allow_http === true, source);
+  return { base_url: baseUrl, egress_hosts: hosts, ...(allow_http === true ? { allow_http: true } : {}) };
 };
 
 const parseEndpoints = (raw: JcsValue | undefined, source: string): InstanceConfig["endpoints"] => {

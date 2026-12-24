@@ -1,12 +1,9 @@
 import {
   type BundleTrustDeps,
   assertUnsignedBundleAllowedCore,
-
   parseRegistryJson,
   signBundleFilesCore,
-
   verifyBundleFilesCore,
-
 } from "@capcli/engine";
 import { DiagCode, fromEntries, objectEntries, objectValues, ownPropValue, utf8Bytes } from "@capcli/protocol";
 import {
@@ -27,7 +24,13 @@ import {
   createDiagnostic,
   normalizeArchiveEntries,
 } from "@capcli/protocol";
-import { deriveEd25519PublicKeySync, generateEd25519KeyPairSync, normalizeEd25519PublicKeySync, signEd25519Sync, verifyEd25519Sync } from "@capcli/runtime";
+import {
+  deriveEd25519PublicKeySync,
+  generateEd25519KeyPairSync,
+  normalizeEd25519PublicKeySync,
+  signEd25519Sync,
+  verifyEd25519Sync,
+} from "@capcli/runtime";
 import { assertPrivateKeyFileMode, sha256Bytes, sha256Hex, stderrLog } from "@capcli/runtime";
 import {
   localBundleSigningKeyPathAdapter,

@@ -122,7 +122,7 @@ async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
     target: effectiveTarget,
     payload,
     permitId: auth.id,
-    scopeKey,
+    scope_key: scopeKey,
     taint: fixResolved?.fixture.taint ?? auth.taint,
     preStateOverride,
     preStateSource,

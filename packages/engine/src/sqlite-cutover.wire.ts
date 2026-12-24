@@ -4,6 +4,7 @@ import {
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type FullCutoverCommitInput,
+  type SignalPayloadUpgrade,
   createCapcliError,
   objectEntries,
 } from "@capcli/protocol";
@@ -48,27 +49,24 @@ function upcastCellsInTxn(db: DbSession, upgrades: readonly CellStateUpgrade[]):
   for (const u of upgrades) {
     const res = db.run(
       "UPDATE cells SET schema_ver = ?, json_state = ?, state_epoch = state_epoch + 1 WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND state_epoch = ? AND deleted_at IS NULL",
-      [u.toSchemaVer, u.nextJsonState, u.cellType, u.scopeKey, u.partitionKey, u.expectedEpoch],
+      [u.toSchemaVer, u.nextJsonState, u.cell_type, u.scope_key, u.partitionKey, u.expectedEpoch],
     );
     if (res.changes !== 1)
       throw createCapcliError({
         code: DiagCode.E_CAS_DRIFT,
-        remedy: `cell upcast epoch drift ${u.cellType}:${u.partitionKey}`,
+        remedy: `cell upcast epoch drift ${u.cell_type}:${u.partitionKey}`,
         culprit: "caller",
       });
   }
 }
-function upcastSignalsInTxn(
-  db: DbSession,
-  upgrades: readonly { readonly signalId: string; readonly toSchemaVer: number; readonly nextPayloadRef: string }[],
-): void {
+function upcastSignalsInTxn(db: DbSession, upgrades: readonly SignalPayloadUpgrade[]): void {
   for (const s of upgrades) {
     const res = db.run(
       "UPDATE signals SET schema_ver = ?, payload_ref = ? WHERE id = ? AND schema_ver < ? AND status IN ('queued','leased')",
-      [s.toSchemaVer, s.nextPayloadRef, s.signalId, s.toSchemaVer],
+      [s.toSchemaVer, s.nextPayloadRef, s.signal_id, s.toSchemaVer],
     );
     if (res.changes !== 1)
-      throw createCapcliError({ code: DiagCode.E_CAS_DRIFT, remedy: `signal upcast drift ${s.signalId}`, culprit: "caller" });
+      throw createCapcliError({ code: DiagCode.E_CAS_DRIFT, remedy: `signal upcast drift ${s.signal_id}`, culprit: "caller" });
   }
 }
 function expireStaleQueuedSignalsInTxn(db: DbSession, targetSchemaVers?: Readonly<Record<string, number>>): number {

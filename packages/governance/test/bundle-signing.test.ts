@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { DiagCode, type JcsObject, type StagedBundleArtifact, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
+import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, signStagedBundle } from "../src/bundle.wire.js";
 import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
 

@@ -1,9 +1,14 @@
+import { type DecodeFail, assertClosedKeys, optStrField } from "./decode.core.js";
 import { createCapcliError } from "./diagnostics.core.js";
 import { parseJcs } from "./jcs.core.js";
 import { CAPCLI_VERSION, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.core.js";
 import { assertEntityId, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
 import type { CapcliRootConfig, SystemBlobConfig, SystemLimits, SystemManifest } from "./system.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
+
+const manifestFail: DecodeFail = (message: string): never => {
+  throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: message, culprit: "caller" });
+};
 
 export const STARTER_CONTRACTS_DTS: string = `export interface CellMessages {}
 
@@ -66,21 +71,10 @@ const LIMIT_KEYS: readonly string[] = [
 ];
 const BLOB_KEYS: readonly string[] = ["max_upload_bytes", "allowed_mime", "strict_blob_isolation"];
 
-const assertManifestKeys = (raw: JcsObject, allowed: readonly string[], label: string): void => {
-  for (const key of Object.keys(raw)) {
-    if (!allowed.includes(key))
-      throw createCapcliError({
-        code: "E_CONTRACT_VIOLATION",
-        remedy: `system.manifest unknown ${label} key ${JSON.stringify(key)}`,
-        culprit: "caller",
-      });
-  }
-};
-
 function parseLimits(raw: JcsValue): SystemLimits {
   if (!isJcsObject(raw))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest limits must be an object", culprit: "caller" });
-  assertManifestKeys(raw, LIMIT_KEYS, "limits");
+  assertClosedKeys(raw, LIMIT_KEYS, "system.manifest limits", manifestFail);
   return Object.freeze({
     timeout_ms: expectPosNum(raw, "timeout_ms"),
     lease_ttl_ms: expectPosNum(raw, "lease_ttl_ms"),
@@ -116,7 +110,7 @@ const parseAllowedMime = (raw: JcsObject): readonly string[] => {
 function parseBlobs(raw: JcsValue): SystemBlobConfig {
   if (!isJcsObject(raw))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest blobs must be an object", culprit: "caller" });
-  assertManifestKeys(raw, BLOB_KEYS, "blobs");
+  assertClosedKeys(raw, BLOB_KEYS, "system.manifest blobs", manifestFail);
   const maxUpload = parseMaxUploadBytes(raw);
   const allowedMime = parseAllowedMime(raw);
   const strictIsolation = raw["strict_blob_isolation"];
@@ -150,7 +144,7 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
   const doc = parseJcs(rawJson);
   if (!isJcsObject(doc))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest must be a JSON object", culprit: "caller" });
-  assertManifestKeys(doc, ["capcli_version", "limits", "blobs"], "top-level");
+  assertClosedKeys(doc, ["capcli_version", "limits", "blobs"], "system.manifest", manifestFail);
   const version = doc["capcli_version"];
   if (typeof version !== "string" || version.length === 0)
     throw createCapcliError({
@@ -178,22 +172,8 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
 const ROOT_CONFIG_KEYS: readonly string[] = ["instance_id", "mirror", "endpoint", "profiles"];
 
 function assertRootConfigKeys(doc: JcsObject): void {
-  for (const key of Object.keys(doc)) {
-    if (!ROOT_CONFIG_KEYS.includes(key))
-      throw createCapcliError({
-        code: "E_CONTRACT_VIOLATION",
-        remedy: `unknown .capcli-root key ${JSON.stringify(key)}`,
-        culprit: "caller",
-      });
-  }
+  assertClosedKeys(doc, ROOT_CONFIG_KEYS, ".capcli-root", manifestFail);
 }
-
-const optRootString = (doc: JcsObject, key: string): string | undefined => {
-  const value = doc[key];
-  if (value !== undefined && (typeof value !== "string" || value.length === 0))
-    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `.capcli-root ${key} must be a non-empty string`, culprit: "caller" });
-  return value;
-};
 
 function parseRootProfiles(raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined {
   if (raw === undefined) return undefined;
@@ -222,8 +202,8 @@ export function parseRootConfig(rawJson: string | null): CapcliRootConfig | null
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: ".capcli-root instance_id must be a string", culprit: "caller" });
   assertEntityId(instanceId, ".capcli-root instance_id");
   assertRootConfigKeys(doc);
-  const mirror = optRootString(doc, "mirror");
-  const endpoint = optRootString(doc, "endpoint");
+  const mirror = optStrField(doc, "mirror", ".capcli-root mirror", manifestFail, { nonEmpty: true });
+  const endpoint = optStrField(doc, "endpoint", ".capcli-root endpoint", manifestFail, { nonEmpty: true });
   const profiles = parseRootProfiles(doc["profiles"]);
   return Object.freeze({
     instance_id: instanceId,

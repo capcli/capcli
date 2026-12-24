@@ -199,7 +199,7 @@ const dryInput = (ctx: ClaimedTurnContext): SimulateTurnInput => ({
   target: "ledger.append",
   payload: {},
   permitId: "perm_leaf",
-  scopeKey: "tenant_acme",
+  scope_key: "tenant_acme",
   taint: ctx.signalTaint,
   expectedEpoch: 3,
 });

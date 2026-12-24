@@ -43,7 +43,7 @@ export function uploadWorkspaceBlob(
     allowedMime: policy.allowed_mime,
     maxBytes: policy.max_upload_bytes,
     ref: {
-      scopeKey,
+      scope_key: scopeKey,
       refKind: "workspace_upload",
       refId: "workspace",
     },

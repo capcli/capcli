@@ -279,7 +279,7 @@ describe("endpoint bindings reach io egress", () => {
     });
     servers.push(upstream);
     const base = `http://127.0.0.1:${upstream.port}`;
-    const binding = { probe_api: { baseUrl: base, egressHosts: ["127.0.0.1"], allowHttp: true } };
+    const binding = { probe_api: { base_url: base, egress_hosts: ["127.0.0.1"], allow_http: true } };
 
     const echo = seedOutbox(makeDir(), binding);
     try {
@@ -291,7 +291,7 @@ describe("endpoint bindings reach io egress", () => {
     }
 
     const ssrf = seedOutbox(makeDir(), {
-      probe_api: { baseUrl: "http://169.254.169.254", egressHosts: ["169.254.169.254"], allowHttp: true },
+      probe_api: { base_url: "http://169.254.169.254", egress_hosts: ["169.254.169.254"], allow_http: true },
     });
     try {
       await runIoOutboxTick(ssrf.store, { probe: spec("/echo") }, undefined, ssrf.now);

@@ -81,8 +81,8 @@ export async function collectPendingUpcasts(
       workerOpts,
     );
     return {
-      cellType: row.cellType,
-      scopeKey: row.scopeKey,
+      cell_type: row.cellType,
+      scope_key: row.scopeKey,
       partitionKey: row.partitionKey,
       expectedEpoch: row.stateEpoch,
       toSchemaVer: toVer,
@@ -99,7 +99,7 @@ export async function collectPendingUpcasts(
         timeoutMs,
         workerOpts,
       );
-      return { signalId: sig.signalId, toSchemaVer: toVer, nextPayloadRef: canonicalizeJcs(res.value) };
+      return { signal_id: sig.signalId, toSchemaVer: toVer, nextPayloadRef: canonicalizeJcs(res.value) };
     },
   );
   return { cellUpgrades, signalUpgrades };

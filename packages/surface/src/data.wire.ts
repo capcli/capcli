@@ -30,7 +30,7 @@ import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
 
-type BackupSnapshot = { readonly snapshotId: string; readonly filePath: string };
+type BackupSnapshot = { readonly snapshot_id: string; readonly filePath: string };
 
 const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly relOut: string; readonly b64: string } => {
   try {
@@ -44,7 +44,7 @@ const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly re
         ceiling: MAX_INLINE_RPC_BYTES,
       });
     }
-    return { relOut: `${safeOutDir}/${snap.snapshotId}.db`, b64: encodeBase64Pure(bytes) };
+    return { relOut: `${safeOutDir}/${snap.snapshot_id}.db`, b64: encodeBase64Pure(bytes) };
   } finally {
     unlinkFile(snap.filePath);
   }
@@ -61,7 +61,7 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
     return {
       verb: "data",
       stateModified: false,
-      data: { snapshot_id: snap.snapshotId, file_path: relOut },
+      data: { snapshot_id: snap.snapshot_id, file_path: relOut },
       clientFiles: { [relOut]: b64 },
       nextCommand: "capcli status",
     };
@@ -69,7 +69,7 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
   return {
     verb: "data",
     stateModified: false,
-    data: { snapshot_id: snap.snapshotId, file_path: snap.filePath },
+    data: { snapshot_id: snap.snapshot_id, file_path: snap.filePath },
     nextCommand: "capcli status",
   };
 }

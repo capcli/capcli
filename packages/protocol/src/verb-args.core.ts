@@ -2,7 +2,6 @@ import { CLI_FLAG_SPECS } from "./commands-spec.core.js";
 import {
   assertCombosCore,
   assertNoExtraPositionalCore,
-  contractErrorCore,
   flagNameForWireKeyCore,
   hasWireKeyCore,
   rejectFlagsForContextCore,
@@ -10,7 +9,7 @@ import {
   specAppliesToVerb,
   validateUpTls,
 } from "./commands.core.js";
-import { createCapcliError } from "./diagnostics.core.js";
+import { contractError, createCapcliError } from "./diagnostics.core.js";
 import { validateInitCore } from "./init-args.core.js";
 import type { CapcliVerb } from "./protocol.types.js";
 import { validateDataCore, validatePermitCore } from "./verb-subcommands.core.js";
@@ -24,7 +23,7 @@ function validateStatus(wire: JcsObject): void {
   const syncKeys = SYNC_KEYS.filter((key) => hasWireKeyCore(wire, key));
   const syncAllowed = hasWireKeyCore(wire, "caps") || hasWireKeyCore(wire, "attention");
   if (syncKeys.length > 0 && !syncAllowed)
-    throw contractErrorCore(
+    throw contractError(
       `flag ${flagNameForWireKeyCore(syncKeys[0] ?? "")} is invalid for bare status; sync flags require --caps or --attention`,
       usage,
     );
@@ -54,10 +53,10 @@ function validateInspect(positional: readonly string[], wire: JcsObject, lenient
   const target = positional[0] ?? "";
   if (!hasWireKeyCore(wire, "turns")) rejectFlagsForContextCore("inspect without --turns", wire, ["within", "outcome", "limit"], usage);
   if (hasWireKeyCore(wire, "for") && hasWireKeyCore(wire, "turns"))
-    throw contractErrorCore("--for is invalid with --turns; --for applies to inspect <cell>", usage);
+    throw contractError("--for is invalid with --turns; --for applies to inspect <cell>", usage);
   const syncKeys = SYNC_KEYS.filter((key) => hasWireKeyCore(wire, key));
   if (syncKeys.length > 0 && !isViewBackedTarget(target) && !hasWireKeyCore(wire, "turns"))
-    throw contractErrorCore(
+    throw contractError(
       `flag ${flagNameForWireKeyCore(syncKeys[0] ?? "")} is invalid for inspect ${target}; sync flags require a view-backed target or --turns`,
       usage,
     );
@@ -82,16 +81,16 @@ function validateVerify(positional: readonly string[], wire: JcsObject): void {
   assertNoExtraPositionalCore("verify", positional, 1, "capcli verify [<cell>]");
   const slice = wire["slice"];
   if (positional[0] !== undefined && typeof slice === "string" && slice !== positional[0])
-    throw contractErrorCore(
+    throw contractError(
       `positional slice ${JSON.stringify(positional[0])} conflicts with --slice ${JSON.stringify(slice)}`,
       "capcli verify [<cell>]",
     );
 }
 
 function assertEmitPositionalCore(positional: readonly string[], wire: JcsObject, usage: string): void {
-  if (positional.length > 2) throw contractErrorCore(`unexpected positional argument ${JSON.stringify(positional[2])} for emit`, usage);
+  if (positional.length > 2) throw contractError(`unexpected positional argument ${JSON.stringify(positional[2])} for emit`, usage);
   if (wire["target"] !== undefined && positional.length > 1 && positional[0] !== wire["target"])
-    throw contractErrorCore(`unexpected positional argument ${JSON.stringify(positional[1])} for emit`, usage);
+    throw contractError(`unexpected positional argument ${JSON.stringify(positional[1])} for emit`, usage);
 }
 
 const looksLikeEmitPayload = (value: string): boolean => value.startsWith("{") || value.startsWith("@") || value === "-";
@@ -133,17 +132,14 @@ function assertHelpOnlyCore(verb: CapcliVerb, positional: readonly string[], wir
   const extra = Object.keys(wire).filter((key) => key !== "help" && key !== "format" && hasWireKeyCore(wire, key));
   if (positional.length > 0 || extra.length > 0) {
     const offender = extra[0] !== undefined ? flagNameForWireKeyCore(extra[0]) : JSON.stringify(positional[0]);
-    throw contractErrorCore(
-      `--help must be the only action flag besides --format for ${verb}; remove ${offender}`,
-      `capcli ${verb} --help`,
-    );
+    throw contractError(`--help must be the only action flag besides --format for ${verb}; remove ${offender}`, `capcli ${verb} --help`);
   }
 }
 
 function assertUniversalApplicability(verb: CapcliVerb, wire: JcsObject): void {
   for (const spec of CLI_FLAG_SPECS) {
     if (spec.verbs !== "universal" || !hasWireKeyCore(wire, spec.wireKey)) continue;
-    if (!specAppliesToVerb(spec, verb)) throw contractErrorCore(`flag ${spec.cliFlag} is invalid for ${verb}`, `capcli ${verb} --help`);
+    if (!specAppliesToVerb(spec, verb)) throw contractError(`flag ${spec.cliFlag} is invalid for ${verb}`, `capcli ${verb} --help`);
   }
 }
 
@@ -157,7 +153,7 @@ export function validateVerbArgs(
   assertHelpOnlyCore(verb, positional, wire);
   if (wire["help"] === true) return;
   if (hasWireKeyCore(wire, "dry_run") && hasWireKeyCore(wire, "confirm"))
-    throw contractErrorCore("cannot supply both --dry-run and --confirm", `capcli ${verb} --help`);
+    throw contractError("cannot supply both --dry-run and --confirm", `capcli ${verb} --help`);
   assertUniversalApplicability(verb, wire);
   const validators: Readonly<Record<string, () => void>> = {
     permit: () => validatePermitCore(positional, wire, lenient),

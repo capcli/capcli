@@ -180,7 +180,7 @@ export {
   wantsJsonFormat,
   wantsVersion,
 } from "./argv-parse.core.js";
-export type { ArgvFlagValue, BinMetaAction, MetaAction, ShellInvocation, ShellParseOptions } from "./argv-parse.core.js";
+export type { ArgvFlagValue, MetaAction, ShellInvocation, ShellParseOptions } from "./argv-parse.core.js";
 export { SYNC_ARG_KEYS_CORE, allowedSyncWireKeysCore, mergeSyncArgsCore, validateSyncObjectCore } from "./sync-args.core.js";
 export { validatedSyncValueCore } from "./sync-args.core.js";
 export type { SyncObjectSpec } from "./sync-args.core.js";

@@ -169,10 +169,16 @@ async function executeIoRealCall(
     if (limited !== null) return { result: limited, mirror: mirror?.lease };
     const secrets = exec.vaultSecrets(spec.vault_refs);
     const secretValues = objectValues(secrets);
-    const targetUrl = resolveIoTargetUrlCore(binding.baseUrl, opSpec.path, parseIoReqParamsCore(record.row.req_json), binding.egressHosts, {
-      httpsOnly: binding.allowHttp !== true,
-      allowLoopback: binding.allowHttp === true,
-    });
+    const targetUrl = resolveIoTargetUrlCore(
+      binding.base_url,
+      opSpec.path,
+      parseIoReqParamsCore(record.row.req_json),
+      binding.egress_hosts,
+      {
+        httpsOnly: binding.allow_http !== true,
+        allowLoopback: binding.allow_http === true,
+      },
+    );
     assertNoVaultLeak(record.row.req_json, secretValues);
     const headers = buildIoRequestHeadersCore(spec.http.auth, secrets, opSpec.idempotencyHeader, record.row.idempotency_key, hmacSha256Hex);
     const nextLease = await advanceAtMostOnceLease(store, opSpec.delivery, nowMs, mirror);
@@ -185,13 +191,13 @@ async function executeIoRealCall(
           method: opSpec.method,
           headers,
           body,
-          httpsOnly: binding.allowHttp !== true,
-          egressHosts: binding.egressHosts,
+          httpsOnly: binding.allow_http !== true,
+          egressHosts: binding.egress_hosts,
           maxBytes: limits.max_call_egress_bytes,
           timeoutMs: limits.timeout_ms,
         },
         HTTP_DEPS,
-        { allowLoopback: binding.allowHttp === true },
+        { allowLoopback: binding.allow_http === true },
       );
     } catch (err) {
       if (err instanceof Error && isTerminalFetchError(err)) {

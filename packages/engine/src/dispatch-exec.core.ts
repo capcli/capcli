@@ -433,7 +433,7 @@ export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cell_sc
     payload_ref: canonicalizeJcs(input.payload),
     permit_id: input.permitId,
     root_id: input.permitId,
-    scope_key: input.scopeKey,
+    scope_key: input.scope_key,
     corr_id: "dry_run",
     causation_id: null,
     cancel_key: null,
@@ -479,7 +479,7 @@ export const evaluateDryRunWouldDenyCore = (deny: DryRunDenyInput): readonly Dia
   const policyInput = {
     ...preTurnPolicyInputCore(deny.turnCtx, deny.signal, deny.nowMs),
     permitScopeKey: deny.adm.permitScopeKey,
-    scopeKey: deny.input.scopeKey,
+    scopeKey: deny.input.scope_key,
     requiredRight: deny.adm.requiredRight,
     taint: deny.input.taint,
     target: deny.input.target,
