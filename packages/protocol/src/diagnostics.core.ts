@@ -210,10 +210,11 @@ export function isEnoent(err: Error | object | null | undefined): boolean {
   const c = extractErrCode(err ?? undefined);
   return c === "ENOENT" || c === "ENOTDIR";
 }
-export const contractError = (message: string, usage?: string): CapcliDomainError =>
-  createCapcliError({
+export function contractError(message: string, usage?: string): CapcliDomainError {
+  return createCapcliError({
     code: "E_CONTRACT_VIOLATION",
     remedy: message,
     culprit: "caller",
     ...(usage !== undefined ? { nextCommand: usage } : {}),
   });
+}

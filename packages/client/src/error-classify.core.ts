@@ -1,3 +1,4 @@
+import type { ClientFrameResult } from "./presentation.types.js";
 import {
   CapcliDomainError,
   DiagCode,
@@ -13,7 +14,6 @@ import type { CaughtFailure, VerbResult } from "@capcli/protocol";
 import type { DyffrErrorDetails, FramePayload, TransportInvocationResult } from "@dyffr/contracts";
 
 export type ClientCaughtFailure = CaughtFailure<DyffrErrorDetails>;
-type ClientVerbResult = VerbResult<FramePayload> | VerbResult;
 
 const DYFFR_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
   INVALID_FLAG: DiagCode.E_CONTRACT_VIOLATION,
@@ -60,7 +60,7 @@ export const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) 
 };
 
 export interface WaitFailureProjection {
-  readonly failure?: ClientVerbResult["failure"];
+  readonly failure?: ClientFrameResult["failure"];
   readonly error_code?: string | undefined;
   readonly reason?: string | undefined;
 }

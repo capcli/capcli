@@ -1,4 +1,3 @@
-import type { Database } from "bun:sqlite";
 import type { VerbResult } from "@capcli/protocol";
 import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
@@ -138,8 +137,3 @@ export type CommandRunOutcome =
   | { readonly kind: "ok"; readonly result: VerbResult; readonly opts: ParsedCommand["options"]; readonly effectiveTty: boolean }
   | { readonly kind: "conflict"; readonly result: TransportInvocationResult };
 
-export interface RawSyncCacheConnection {
-  readonly connection: Database;
-  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
-  readonly close: () => void;
-}

@@ -146,7 +146,7 @@ export async function executeTransportCommand(
 ): Promise<CommandRunOutcome> {
   const cmdSpec = resolveTransportCommandSpecCore(input.command);
   const parsedBase = buildParsedCommandFromTransport(cmdSpec.verb, input);
-  const sync = assertTransportArgShapeCore(cmdSpec.verb, input, parsedBase);
+  const sync = assertTransportArgShapeCore(cmdSpec.verb, input);
   const effectiveInput: TransportInvocationInput = { ...input, sync };
   if (deps.remoteMode === true) {
     const earlyToken = resolveTransportAuthTokenCore(true, effectiveInput.authHeader, parsedBase.options.permit, deps.permitToken);

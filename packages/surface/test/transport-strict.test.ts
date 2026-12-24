@@ -9,7 +9,7 @@ describe("strict transport arg shape", () => {
   const shape = (verb: CapcliVerb, args: Record<string, JcsValue>, sync: AxisFlags = {}, headers: Record<string, string> = {}) => {
     const input: TransportInvocationInput = { command: verb, args, headers, traceId: "t", sync };
     const parsed = buildParsedCommandFromTransport(verb, input);
-    return assertTransportArgShapeCore(verb, input, parsed);
+    return assertTransportArgShapeCore(verb, input);
   };
 
   test("exact types reject without coercion at every level", () => {

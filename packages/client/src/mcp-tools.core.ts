@@ -51,7 +51,8 @@ function syncSchema(verb: CapcliVerb, kind: TransportCommandSpec["kind"]): JsonS
 export function transformMcpToolsCore(commands: readonly TransportCommandSpec[]): readonly McpToolShape[] {
   return commands.map((cmd) => {
     const verb: CapcliVerb = resolveCommandSpec(cmd.name)?.verb ?? "query";
-    const properties: Record<string, JsonSchemaProperty> = { ...cmd.inputSchema.properties, _sync: syncSchema(verb, cmd.kind) };
+    const properties: Record<string, JsonSchemaProperty> = { ...cmd.inputSchema.properties };
+    properties["_sync"] = syncSchema(verb, cmd.kind);
     return {
       name: cmd.name,
       description: cmd.description ?? `${cmd.kind} ${cmd.name}`,

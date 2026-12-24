@@ -160,7 +160,7 @@ export function buildParsedCommandFromTransport(verb: CapcliVerb, input: Transpo
   return { verb, positional, options: buildOptionsFromInput(verb, input) };
 }
 
-export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportInvocationInput, _parsed: ParsedCommand): AxisFlags {
+export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportInvocationInput): AxisFlags {
   const sync = validateTransportArgsCore(verb, input);
   const str = (key: string): string | undefined => (typeof sync[key] === "string" ? sync[key] : undefined);
   const fields = sync["fields"];

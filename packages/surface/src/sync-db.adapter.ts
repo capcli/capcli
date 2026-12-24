@@ -16,7 +16,7 @@ import {
   withSqliteRebuildLock,
   writeBytesFileSync,
 } from "@capcli/runtime";
-import type { RawSyncCacheConnection, SyncRebuildOutcome } from "./dyffr.types.js";
+import type { SyncRebuildOutcome } from "./dyffr.types.js";
 const SYNC_SCHEMA_VER = 1;
 type SqlRecord = { readonly [columnName: string]: SqlScalar };
 const isCorruptDbErr = (err: Error | null): boolean =>
@@ -178,4 +178,10 @@ export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
     if (extractErrCode(err instanceof Error ? err : null) === "EEXIST") return readValidatedHmacKey(hmacKeyPath);
     throw err;
   }
+}
+
+export interface RawSyncCacheConnection {
+  readonly connection: Database;
+  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
+  readonly close: () => void;
 }

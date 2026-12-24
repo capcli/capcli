@@ -253,7 +253,7 @@ function runTransport(transport: TransportCase): void {
   const [verb, args, headers] = transport;
   const input = { command: verb, args, headers: headers ?? {}, traceId: "corpus", sync: {} };
   const parsed = buildParsedCommandFromTransport(verb, input);
-  assertTransportArgShapeCore(verb, input, parsed);
+  assertTransportArgShapeCore(verb, input);
 }
 
 describe("flag and verb-arg validation corpus", () => {

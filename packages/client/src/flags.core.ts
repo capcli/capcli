@@ -1,5 +1,4 @@
-import {
-  CLI_COMMAND_SPECS,
+import {CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,
   CapcliDomainError,
   type CapcliVerb,
@@ -21,8 +20,7 @@ import {
   shortFlagHintCore,
   suggestionSuffix,
   validateUpTls,
-  validateVerbArgs,
-} from "@capcli/protocol";
+  validateVerbArgs, contractError } from "@capcli/protocol";
 import type { JsonObject, JsonValue } from "@dyffr/contracts";
 import { normalizeFlagValue } from "./flag-values.core.js";
 import type { ExtractedShellArgs } from "./shell.types.js";
@@ -48,9 +46,6 @@ const EMPTY_ACC: ShellAcc = {
   rawOnly: false,
   seen: [],
 };
-
-const contractError = (message: string, usage?: string): Error =>
-  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller", nextCommand: usage });
 
 const specFor = findCliFlagSpec;
 

@@ -1,3 +1,4 @@
+import type { ClientFrameResult } from "./presentation.types.js";
 import {
   DiagCode,
   type DiagnosticCode,
@@ -11,7 +12,6 @@ import type { VerbResult } from "@capcli/protocol";
 import type { DyffrErrorDetails, FramePayload, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
 import { type ClientCaughtFailure, EXIT_OUTCOME_MAP, RETRYABLE_DIAGNOSTICS } from "./error-classify.core.js";
 
-type ClientVerbResult = VerbResult<FramePayload> | VerbResult;
 
 const buildErr = (
   code: string,
@@ -120,7 +120,7 @@ export function mapTransportFailure(failure: ClientCaughtFailure, traceId: strin
   return mapCapcliFailure(failure, traceId);
 }
 
-export function buildTransportOkResult(result: ClientVerbResult, renderedText: string, traceId?: string): TransportInvocationResult {
+export function buildTransportOkResult(result: ClientFrameResult, renderedText: string, traceId?: string): TransportInvocationResult {
   if (result.failure !== undefined) {
     const failure = result.failure;
     const error = buildErr(failure.code, failure.remedy, traceId ?? "", failure.retryable ?? RETRYABLE_DIAGNOSTICS.includes(failure.code));

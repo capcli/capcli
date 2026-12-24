@@ -58,7 +58,7 @@ function emitSurfaceAssets(rootDir: string): void {
   for (const rel of relFiles) files[rel] = sha256Hex(readFileSync(join(assetsRoot, rel)));
   const manifestText = `${JSON.stringify({ version: 1, files }, null, 2)}\n`;
   writeFileSync(join(assetsRoot, "manifest.json"), manifestText);
-  writeAnchor(join(packagesRoot, "surface", "src", "assets-anchor.types.ts"), "SURFACE_ASSETS_MANIFEST_SHA256", manifestText);
+  writeAnchor(join(packagesRoot, "surface", "src", "assets-anchor.core.ts"), "SURFACE_ASSETS_MANIFEST_SHA256", manifestText);
 }
 
 function emitGovernanceAssets(rootDir: string): void {
@@ -78,7 +78,7 @@ function emitGovernanceAssets(rootDir: string): void {
   }
   const manifestText = `${JSON.stringify({ version: ts.version, files }, null, 2)}\n`;
   writeFileSync(join(tsLibAssets, "manifest.json"), manifestText);
-  writeAnchor(join(packagesRoot, "governance", "src", "ts-lib-anchor.types.ts"), "TS_LIB_MANIFEST_SHA256", manifestText);
+  writeAnchor(join(packagesRoot, "governance", "src", "ts-lib-anchor.core.ts"), "TS_LIB_MANIFEST_SHA256", manifestText);
 }
 
 function collectTsSources(dir: string, out: string[]): void {
