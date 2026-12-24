@@ -3,7 +3,8 @@ export { renderPrometheusMetrics } from "./sqlite-metrics.wire.js";
 export { extractWebhookFields, formatWebhookTarget } from "./webhook.core.js";
 export { fetchWithHardenedRedirects } from "./http-egress.wire.js";
 export { parseRegistryJson } from "./registry.core.js";
-export { withEngineDb } from "./sqlite-pool.adapter.js";
+export { acquireVerifySlot, handleCaches, withEngineDb } from "./sqlite-pool.adapter.js";
+export type { EngineHandleCaches } from "./sqlite-pool.adapter.js";
 export {
   assertEnvMatch,
   assertWorkspaceSystemManifest,
@@ -60,7 +61,7 @@ export { executeReadonlyViewQuery } from "./sqlite-views.wire.js";
 export { readCellSummaries, readCellSummaryByType, readResourceAmbiguousCount } from "./sqlite-metrics.wire.js";
 export { claimPendingScenarioOutbox, settleScenarioOutboxItem } from "./sqlite-outbox.wire.js";
 export { markIoOutboxResult } from "./sqlite-outbox.wire.js";
-export { classifyIoResponse } from "./io.wire.js";
+export { classifyIoResponse } from "./io.core.js";
 export {
   checkpointSqliteTruncate,
   readDbInstanceId,
@@ -87,14 +88,8 @@ export { matchPermitRightCore, narrowScopeKey } from "./permit.core.js";
 export { inspectPermitRow, listPermitsRows } from "./sqlite-permits.wire.js";
 export { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "./vault.wire.js";
 export type { ResolvedVaultSecrets, VaultSecretSource } from "./driver.types.js";
-export {
-  assertVaultBackendReady,
-  ensureVaultKeyFile,
-  reloadVaultCache,
-  reloadVaultCacheDetailed,
-  rotateAllVaultSecrets,
-  rotateVaultSecrets,
-} from "./vault.wire.js";
+export { assertVaultBackendReady, reloadVaultCache, rotateVaultSecrets } from "./vault.wire.js";
+export { ensureVaultKeyFile } from "./vault-files.adapter.js";
 export type { ReloadVaultResult } from "./vault.wire.js";
 export { handleWebhookIngress, startWebhookServer } from "./webhook.wire.js";
 export {
@@ -135,10 +130,9 @@ export type {
   EngineRegistry,
   FaultInfo,
   HttpTransportResponse,
+  ResolvedViewEntry,
   S3GetObjectResult,
 } from "./driver.types.js";
-export type { DbSession } from "./driver.types.js";
-export type { CorrSignalRow } from "./sqlite-signals.wire.js";
 export type {
   BlobRefRow,
   CellRow,
@@ -157,11 +151,8 @@ export {
   assertBundleManifestMatchesCore,
   assertUnsignedBundleAllowedCore,
   buildBundleManifestCore,
-  bundleManifestJcsCore,
-  encodeBundleSigFileCore,
   signBundleFilesCore,
   verifyBundleFilesCore,
 } from "./bundle-manifest.core.js";
 export { parseBundleSigFileCore } from "./bundle-manifest-parse.core.js";
 export type { BundleFilesInput, BundleManifestFile, BundleManifestV2, BundleSigFile, BundleTrustDeps } from "./bundle-manifest.types.js";
-export { reqSqlBlob, reqSqlNum, reqSqlStr } from "./sqlite-row.core.js";

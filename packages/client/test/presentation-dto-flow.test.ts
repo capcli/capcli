@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import type { CapsResult, InspectCellResult, InspectCorrResult, JcsObject } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
+import { encodeTransportResult } from "@capcli/protocol";
 import { formatSurfaceResult } from "../src/format.core.js";
-import { decodeTransportResult, encodeTransportResult } from "../src/rpc-codec.core.js";
+import { decodeTransportResult } from "../src/transport-codec.core.js";
 
 const width = (text: string): number => text.length;
 
@@ -70,7 +71,6 @@ const corr: InspectCorrResult = {
       attempts: 2,
       deliver_at: 100,
       leased_until: null,
-      created_at: 90,
     },
   ],
   pending_signals: [
@@ -81,7 +81,6 @@ const corr: InspectCorrResult = {
       attempts: 2,
       deliver_at: 100,
       leased_until: null,
-      created_at: 90,
     },
   ],
 };

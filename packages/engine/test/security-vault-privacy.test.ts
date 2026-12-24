@@ -80,22 +80,17 @@ describe("vault encryption at rest", () => {
     });
   });
 
-  test("plaintext migrates once to encrypted and leaves no plaintext", () => {
+  test("plaintext backend reads plaintext; aes256gcm rejects a plaintext file without rewriting it", () => {
     const stateDir = makeStateDir();
     mkdirSync(join(stateDir, "private/vault"), { recursive: true });
-    writeFileSync(join(stateDir, "private/vault/legacy"), "legacy-plaintext-secret\n", { mode: 0o600 });
+    writeFileSync(join(stateDir, "private/vault/plain"), "plaintext-secret\n", { mode: 0o600 });
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("legacy")], stateDir, { backend: "plaintext" })["vault://legacy"]).toBe("legacy-plaintext-secret");
-      expect(existsSync(join(stateDir, "private/vault/.legacy-plaintext"))).toBe(true);
+      expect(resolveVaultSecrets([ref("plain")], stateDir, { backend: "plaintext" })["vault://plain"]).toBe("plaintext-secret");
+      expect(existsSync(join(stateDir, "private/vault/.legacy-plaintext"))).toBe(false);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(5), CAPCLI_VAULT_BACKEND: undefined }, () => {
-      const first = resolveVaultSecrets([ref("legacy")], stateDir, { backend: "aes256gcm" });
-      expect(first["vault://legacy"]).toBe("legacy-plaintext-secret");
-      const raw = readFileSync(join(stateDir, "private/vault/legacy"), "utf8");
-      expect(raw.includes("legacy-plaintext-secret")).toBe(false);
-      expect(raw.startsWith("CAPVLT01")).toBe(true);
-      expect(resolveVaultSecrets([ref("legacy")], stateDir)["vault://legacy"]).toBe("legacy-plaintext-secret");
-      expect(existsSync(join(stateDir, "private/vault/.legacy-plaintext"))).toBe(false);
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("plain")], stateDir, { backend: "aes256gcm" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+      expect(readFileSync(join(stateDir, "private/vault/plain"), "utf8")).toBe("plaintext-secret\n");
     });
   });
 
@@ -129,15 +124,24 @@ describe("vault encryption at rest", () => {
     });
   });
 
-  test("injective env key wins and legacy collision is an error", () => {
+  test("only the injective env key resolves; non-injective env names are ignored", () => {
     const stateDir = makeStateDir();
     const primary = `CAPCLI_SECRET_V2_${Buffer.from("api/key", "utf8").toString("hex").toUpperCase()}`;
-    withEnv({ [primary]: "primary-env-secret", CAPCLI_SECRET_API_KEY: "legacy-env-secret", CAPCLI_VAULT_KEY: undefined }, () => {
-      expect(resolveVaultSecrets([ref("api/key")], stateDir)["vault://api/key"]).toBe("primary-env-secret");
-    });
-    withEnv({ [primary]: undefined, CAPCLI_SECRET_API_KEY: "legacy-env-secret", CAPCLI_VAULT_KEY: undefined }, () => {
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key"), ref("api-key")], stateDir))).toBe(DiagCode.E_CONTRACT_VIOLATION);
-      expect(resolveVaultSecrets([ref("api/key")], stateDir)["vault://api/key"]).toBe("legacy-env-secret");
+    const primaryDash = `CAPCLI_SECRET_V2_${Buffer.from("api-key", "utf8").toString("hex").toUpperCase()}`;
+    withEnv(
+      {
+        [primary]: "primary-env-secret",
+        [primaryDash]: "dash-env-secret",
+        CAPCLI_SECRET_API_KEY: "ignored-env-secret",
+        CAPCLI_VAULT_KEY: undefined,
+      },
+      () => {
+        expect(resolveVaultSecrets([ref("api/key")], stateDir)["vault://api/key"]).toBe("primary-env-secret");
+        expect(resolveVaultSecrets([ref("api-key")], stateDir)["vault://api-key"]).toBe("dash-env-secret");
+      },
+    );
+    withEnv({ [primary]: undefined, CAPCLI_SECRET_API_KEY: "ignored-env-secret", CAPCLI_VAULT_KEY: undefined }, () => {
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key")], stateDir))).toBe(DiagCode.E_MISSING_SECRET);
     });
   });
 });

@@ -19,10 +19,10 @@ export type InferOpReq<TOp> = TOp extends { readonly req: SchemaDef<infer TReq> 
 
 export type InferOpRes<TOp> = TOp extends { readonly res: SchemaDef<infer TRes> } ? TRes : JcsValue;
 
-export type ResourceOpInput<TReq = JcsValue, TRes = JcsValue> = Omit<ResourceOpSpec, "req" | "res" | "simMock"> & {
+export type ResourceOpInput<TReq = JcsValue, TRes = JcsValue> = Omit<ResourceOpSpec, "req" | "res" | "sim_mock"> & {
   readonly req: SchemaDef<TReq>;
   readonly res: SchemaDef<TRes>;
-  readonly simMock?: NoInfer<TRes> | undefined;
+  readonly sim_mock?: NoInfer<TRes> | undefined;
 };
 
 export interface ResourceBuildPhase {

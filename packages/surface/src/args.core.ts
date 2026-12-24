@@ -5,7 +5,7 @@ import {
   type RegistryViewEntry,
   createCapcliError,
   findCliFlagSpec,
-  validateCliFlagValue,
+  validateCliFlagValueCore,
 } from "@capcli/protocol";
 
 const RIGHT_RE =
@@ -28,12 +28,8 @@ const specForFlag = (flag: string): CliFlagSpec => {
   return spec;
 };
 
-export function assertSyncTokenCore(flag: string, raw: string): void {
-  validateCliFlagValue(specForFlag(flag), raw);
-}
-
-export function assertAfterCursorCore(raw: string): void {
-  validateCliFlagValue(specForFlag("--after"), raw);
+function assertAfterCursorCore(raw: string): void {
+  validateCliFlagValueCore(specForFlag("--after"), raw);
 }
 
 export function parseAfterCursorCore(
@@ -64,11 +60,11 @@ export function parseAfterCursorCore(
 }
 
 export function assertBudgetCore(raw: number): void {
-  validateCliFlagValue(specForFlag("--budget"), raw);
+  validateCliFlagValueCore(specForFlag("--budget"), raw);
 }
 
 export function assertLimitCore(raw: number): void {
-  validateCliFlagValue(specForFlag("--limit"), raw);
+  validateCliFlagValueCore(specForFlag("--limit"), raw);
 }
 
 export function assertFieldsKnownCore(viewId: string, fields: readonly string[] | undefined, entry: RegistryViewEntry): void {

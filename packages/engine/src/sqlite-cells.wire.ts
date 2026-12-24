@@ -10,8 +10,7 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import type { EngineRegistry } from "./driver.types.js";
-import { parseEngineRegistryCore } from "./registry.core.js";
-import { countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
+import { cachedEngineRegistry, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeCellRow } from "./sqlite-row.core.js";
 import { readAppliedBundle, readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
 import type { CellSqlRow } from "./store.types.js";
@@ -45,7 +44,7 @@ export function repairQuarantinedCell(
 ): CellRepairResult {
   const meta = readRuntimeMeta(store);
   const bundle = meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null;
-  const registry: EngineRegistry | null = bundle !== null ? parseEngineRegistryCore(bundle.registry_json) : null;
+  const registry: EngineRegistry | null = cachedEngineRegistry(store, bundle?.registry_json ?? null, bundle?.bundle_sha256);
   const registryCellModeOf = (cellId: string): "stateless" | "singleton" | "partitioned" | undefined =>
     registry?.cells[cellId]?.concurrency.mode;
   const parsed = parseCellRef(cellTarget);

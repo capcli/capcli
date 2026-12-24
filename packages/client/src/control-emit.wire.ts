@@ -1,15 +1,13 @@
 import { CAPCLI_VERSION, type CapcliVerb, EXIT_CODES, type ExitCode, type OutputFormat, pickJsonField } from "@capcli/protocol";
 import { utf8Bytes } from "@capcli/protocol";
-import type { VerbResult } from "@capcli/protocol";
+import { type ShellInvocation, type VerbResult, assertTokenCage } from "@capcli/protocol";
 import { writeConfinedClientFile } from "@capcli/runtime";
 import { stringWidth } from "@capcli/runtime";
 import { newTraceId } from "@capcli/runtime";
 import type { FramePayload } from "@dyffr/contracts";
 import { formatControlResult } from "./format.core.js";
 import { mapSurfaceFailure } from "./rpc-corr.wire.js";
-import type { ExtractedShellArgs } from "./shell.types.js";
 import { writePrimaryFrame, writeStderrError } from "./stdio.adapter.js";
-import { assertTokenCage } from "./token-cage.core.js";
 
 export function emitVersion(format: OutputFormat | undefined): ExitCode {
   writePrimaryFrame(format === "json" ? JSON.stringify({ version: CAPCLI_VERSION }) : `capcli ${CAPCLI_VERSION}`);
@@ -38,7 +36,7 @@ export function handleShellFailure(error: Error | null, format: OutputFormat | u
 }
 
 export interface ControlEmitSpec {
-  readonly shell: ExtractedShellArgs;
+  readonly shell: ShellInvocation;
   readonly workspaceDir: string;
   readonly effectiveTty: boolean;
   readonly pick: string | undefined;

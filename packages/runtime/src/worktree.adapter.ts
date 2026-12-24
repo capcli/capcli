@@ -1,5 +1,3 @@
-import type { Stats } from "node:fs";
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   ARCHIVE_LIMITS,
@@ -11,7 +9,15 @@ import {
   isEnoent,
   relativePathEscapes,
 } from "@capcli/protocol";
-import { fsExists, readConfinedBytes } from "./fs-safe.adapter.js";
+import {
+  type Stats,
+  fsExists,
+  lstatPathSync,
+  readConfinedBytes,
+  readDirNamesSync,
+  readTextFileSync,
+  realpathSyncPath,
+} from "./fs-safe.adapter.js";
 
 export function readConfinedText(rootDir: string, rawRelPath: string, maxBytes: number): string {
   return decodeUtf8(readConfinedBytes(rootDir, rawRelPath, maxBytes));
@@ -22,7 +28,7 @@ export function relativizeWorkspacePath(workspaceDir: string, target: string, op
   let base = workspaceDir;
   if (opts?.realpathBase === true) {
     try {
-      base = realpathSync(workspaceDir);
+      base = realpathSyncPath(workspaceDir);
     } catch {
       return target;
     }
@@ -47,8 +53,8 @@ export function pkgRootFromEntry(entryPath: string, pkgName: string): string | n
   let dir = dirname(entryPath);
   for (;;) {
     const manifestPath = join(dir, "package.json");
-    if (existsSync(manifestPath)) {
-      const match = /"name"\s*:\s*"([^"]+)"/.exec(readFileSync(manifestPath, "utf8"));
+    if (fsExists(manifestPath)) {
+      const match = /"name"\s*:\s*"([^"]+)"/.exec(readTextFileSync(manifestPath));
       if (match?.[1] === pkgName) return dir;
     }
     const parent = dirname(dir);
@@ -69,14 +75,14 @@ export function walkWorktreeEntries(
   let totalBytes = 0;
   const lstatSafe = (p: string): Stats | null => {
     try {
-      return lstatSync(p);
+      return lstatPathSync(p);
     } catch (err) {
       if (isEnoent(err instanceof Error ? err : null)) return null;
       throw err;
     }
   };
   const walk = (dir: string, rel: string): void => {
-    for (const name of readdirSync(dir).sort()) {
+    for (const name of readDirNamesSync(dir).sort()) {
       if (out.length >= maxFiles) return;
       const abs = `${dir}/${name}`;
       const relPath = rel.length === 0 ? name : `${rel}/${name}`;

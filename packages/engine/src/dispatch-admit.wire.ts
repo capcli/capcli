@@ -12,18 +12,18 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { nowMs, readFreeDiskPct, sha256Hex } from "@capcli/runtime";
+import type { SqliteSession } from "@capcli/runtime";
 import { buildAdmissionContextCore, buildDeniedJournalCore, validateAdmissionChecks } from "./dispatch-admit.core.js";
-import type { DbSession } from "./driver.types.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
 import { redactSecrets, redactVaultLiteralsCore, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
-import { cachedEngineRegistryJsonAdapter, inImmediateTxn } from "./sqlite-pool.adapter.js";
+import { cachedEngineRegistry, inImmediateTxn } from "./sqlite-pool.adapter.js";
 import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire.js";
 import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
 
 interface AdmitInTxnInput {
   readonly store: EngineStoreHandle;
-  readonly db: DbSession;
+  readonly db: SqliteSession;
   readonly env: RuntimeEnv;
   readonly input: AdmissionEmitInput;
   readonly rawPayloadJson: string;
@@ -41,31 +41,31 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
     db,
     cell: cellType,
     pk: partitionKey,
-    scope: input.scopeKey,
-    permit: input.permitId,
-    corrId: input.corrId,
+    scope: input.scope_key,
+    permit: input.permit_id,
+    corrId: input.corr_id,
   });
-  const reg = cachedEngineRegistryJsonAdapter(store, rawAdm.registryJson);
+  const reg = cachedEngineRegistry(store, rawAdm.registryJson);
   const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm);
   validateAdmissionChecks({ input, adm, reg, leakScanText, preVaultSet, preVaultLiterals });
   return insertAdmittedSignalInTxn(
     store,
     db,
     {
-      signalId: input.signalId,
-      permitId: input.permitId,
+      signalId: input.signal_id,
+      permit_id: input.permit_id,
       rootId: adm.rootId,
-      scopeKey: input.scopeKey,
-      corrId: input.corrId ?? input.signalId,
+      scopeKey: input.scope_key,
+      corrId: input.corr_id ?? input.signal_id,
       resolvedTarget: adm.resolvedTarget,
       auditPayloadJson: rawPayloadJson,
-      idempotencyKey: input.dedupKey ?? deriveTurnUuid(input.permitId, input.signalId, 0, sha256Hex),
-      dedupGlobal: input.dedupGlobal ?? false,
+      idempotencyKey: input.dedup_key ?? deriveTurnUuid(input.permit_id, input.signal_id, 0, sha256Hex),
+      dedupGlobal: input.dedup_global ?? false,
       priority: input.priority ?? "WORK",
       schema_ver: cellType.length > 0 ? (reg?.cells[cellType]?.schema_ver ?? 1) : 1,
       preconditionJson: input.precondition !== undefined ? canonicalizeJcs(input.precondition) : null,
       taint: input.taint,
-      auditMetaJson: input.auditMetaJson ?? null,
+      auditMetaJson: input.audit_meta_json ?? null,
     },
     now,
   );
@@ -81,7 +81,7 @@ function admitSignalInner(
   assertDiskMarginCore(readFreeDiskPct(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
   const exec = loadExecutionContext(store);
   const config = exec.config();
-  if (config.topology_mode === "sharded" && input.scopeKey === "*") {
+  if (config.topology_mode === "sharded" && input.scope_key === "*") {
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "wildcard scope_key disabled in sharded mode", culprit: "caller" });
   }
   const parsed = parseSignalTarget(input.target);
@@ -102,11 +102,11 @@ function admitSignalInner(
       leakScanText: [
         auditPayloadJson,
         input.target,
-        input.scopeKey,
-        input.signalId,
-        input.corrId ?? "",
-        input.dedupKey ?? "",
-        input.auditMetaJson ?? "",
+        input.scope_key,
+        input.signal_id,
+        input.corr_id ?? "",
+        input.dedup_key ?? "",
+        input.audit_meta_json ?? "",
         input.precondition !== undefined ? canonicalizeJcs(input.precondition) : "",
       ].join("\n"),
       now,
@@ -115,7 +115,7 @@ function admitSignalInner(
 }
 
 export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
-  const now = input.nowMs ?? nowMs();
+  const now = input.now_ms ?? nowMs();
   const rawPayloadJson = canonicalizeJcs(input.payload);
   let vaultLiterals: readonly string[] = [];
   let literalsError: CapcliDomainError | null = null;
@@ -134,19 +134,19 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
       const auditPayloadJson = redact(canonicalizeJcs(redactSecrets(input.payload, input.schema)));
       const denied = buildDeniedJournalCore({
         target: redact(input.target),
-        scopeKey: redact(input.scopeKey),
-        permitId: input.permitId,
-        corrId: redact(input.corrId ?? input.signalId),
-        signalId: redact(input.signalId),
+        scopeKey: redact(input.scope_key),
+        permit_id: input.permit_id,
+        corrId: redact(input.corr_id ?? input.signal_id),
+        signalId: redact(input.signal_id),
         errorCode: err.diagnostic.code,
         inputJson: auditPayloadJson,
-        auditMetaJson: input.auditMetaJson !== undefined ? redact(input.auditMetaJson) : null,
+        auditMetaJson: input.audit_meta_json !== undefined ? redact(input.audit_meta_json) : null,
         nowMs: now,
         sha256: sha256Hex,
       });
       const revokePermitId =
         err.diagnostic.code === DiagCode.E_SECRET_LEAK && secretLeakConfidenceOfReasonCore(err.diagnostic.remedy) === "high"
-          ? input.permitId
+          ? input.permit_id
           : null;
       insertDeniedJournal(store, denied, revokePermitId, now);
       throw new CapcliDomainError(

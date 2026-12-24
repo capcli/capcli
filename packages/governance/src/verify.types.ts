@@ -13,16 +13,16 @@ export interface CellAstCheckResult {
 export interface StagedSourceTexts {
   readonly systemManifest: SystemManifest;
   readonly libFileLocs: readonly number[];
-  readonly libSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
-  readonly cellSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
-  readonly cellSupportSources: readonly { readonly cellId: string; readonly filePath: string; readonly sourceText: string }[];
-  readonly resourceSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
-  readonly scenarioSources: Readonly<Record<string, { readonly filePath: string; readonly sourceText: string }>>;
+  readonly libSources: Readonly<Record<string, { readonly file_path: string; readonly sourceText: string }>>;
+  readonly cellSources: Readonly<Record<string, { readonly file_path: string; readonly sourceText: string }>>;
+  readonly cellSupportSources: readonly { readonly cellId: string; readonly file_path: string; readonly sourceText: string }[];
+  readonly resourceSources: Readonly<Record<string, { readonly file_path: string; readonly sourceText: string }>>;
+  readonly scenarioSources: Readonly<Record<string, { readonly file_path: string; readonly sourceText: string }>>;
   readonly views: readonly StagedExtractedView[];
 }
 
 export interface StagedCellModuleEntry {
-  readonly filePath: string;
+  readonly file_path: string;
   readonly sourceText: string;
   readonly workerJsBytes: Uint8Array;
   readonly module: CellModuleDescriptor;

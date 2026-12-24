@@ -17,12 +17,12 @@ import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts } from "./verif
 export function commitStagedBundleCutover(input: {
   readonly store: EngineStoreHandle;
   readonly staged: StagedBundleArtifact;
-  readonly expectedBaseSha: string | null;
-  readonly cellUpgrades: FullCutoverCommitInput["cellUpgrades"];
-  readonly signalUpgrades: FullCutoverCommitInput["signalUpgrades"];
+  readonly expected_base_sha: string | null;
+  readonly cell_upgrades: FullCutoverCommitInput["cell_upgrades"];
+  readonly signal_upgrades: FullCutoverCommitInput["signal_upgrades"];
   readonly now: number;
 }): void {
-  const { store, staged, expectedBaseSha, cellUpgrades, signalUpgrades, now } = input;
+  const { store, staged, expected_base_sha, cell_upgrades, signal_upgrades, now } = input;
   commitCutoverFullAtomic(store, {
     bundle: {
       bundle_sha256: staged.bundle_sha256,
@@ -30,13 +30,13 @@ export function commitStagedBundleCutover(input: {
       contracts_dts: staged.contracts_dts,
       artifacts_zst: compressBundleCells(staged.cell_js_files),
     },
-    expectedBaseSha,
-    cellUpgrades,
-    signalUpgrades,
-    cellIndexes: fromEntries(objectEntries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
-    cellSchemaVers: fromEntries(objectEntries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver])),
-    maxIndexes: staged.registry.limits.max_indexes,
-    nowMs: now,
+    expected_base_sha,
+    cell_upgrades,
+    signal_upgrades,
+    cell_indexes: fromEntries(objectEntries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
+    cell_schema_vers: fromEntries(objectEntries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver])),
+    max_indexes: staged.registry.limits.max_indexes,
+    now_ms: now,
   });
 }
 
@@ -51,7 +51,7 @@ export function buildScenarioStorePath(
   const scenarioStore = openEngineStore(scenarioPath);
   try {
     initRuntimeMeta(scenarioStore, meta.instance_id, meta.instance_config_json);
-    commitStagedBundleCutover({ store: scenarioStore, staged, expectedBaseSha: null, cellUpgrades: [], signalUpgrades: [], now });
+    commitStagedBundleCutover({ store: scenarioStore, staged, expected_base_sha: null, cell_upgrades: [], signal_upgrades: [], now });
   } finally {
     scenarioStore.close();
   }

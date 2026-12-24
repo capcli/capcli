@@ -1,5 +1,5 @@
 import { ensureVaultKeyFile, grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@capcli/engine";
-import { DiagCode, STARTER_CONTRACTS_DTS, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, SKILL_MD_FILE, STARTER_CONTRACTS_DTS, createCapcliError, utf8Bytes } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { writeAtomicBytes } from "@capcli/runtime";
@@ -64,7 +64,7 @@ const writeInitFiles = (input: InitFilesInput): void => {
   materializeWorktreeSdk(`${workspaceDir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
   writeTextFile(track(`${workspaceDir}/system.manifest`), renderWorkspaceManifest());
   writeTextFile(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfig());
-  track(`${workspaceDir}/SKILL.md`);
+  track(`${workspaceDir}/${SKILL_MD_FILE}`);
   syncSkillMd(workspaceDir);
   if (seed) {
     writeTextFile(track(`${workspaceDir}/cells/starter.ts`), renderScaffoldTarget("cell", "starter"));

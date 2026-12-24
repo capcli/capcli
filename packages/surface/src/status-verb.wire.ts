@@ -2,6 +2,7 @@ import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
   detectStoreIsolation,
+  listPendingAppliesRows,
   narrowScopeKey,
   probeWorkerSandboxAdapter,
   readActiveRegistryJson,
@@ -11,7 +12,6 @@ import {
   resolveWorkerSandboxModeAdapter,
   syncInstanceConfigForStore,
 } from "@capcli/engine";
-import { listQueuedApplies } from "@capcli/governance";
 import type { VerbResult } from "@capcli/protocol";
 import { DiagCode, type EngineStoreHandle, assertCombosCore, createCapcliError } from "@capcli/protocol";
 import { nowMs, registerShutdownHook } from "@capcli/runtime";
@@ -70,7 +70,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   const buildView = () => {
     const meta = readRuntimeMeta(store);
     const snapshot = readAttentionSnapshot(store, scopeKey);
-    const pending = auth.scope_key === "*" ? listQueuedApplies(store, "pending") : [];
+    const pending = auth.scope_key === "*" ? listPendingAppliesRows(store, "pending") : [];
     const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint, meta.heartbeat_ts, sandboxUnavailable);
     return {
       principal: auth.principal,

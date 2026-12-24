@@ -1,5 +1,6 @@
 import {
   type CapcliVerb,
+  type CliFlagSpec,
   DiagCode,
   JOURNAL_OUTCOMES,
   type JcsValue,
@@ -13,7 +14,7 @@ import {
   pickOneOf,
   resolveCommandSpec,
   specForWireKeyCore,
-  validateCliFlagValue,
+  validateCliFlagValueCore,
   validateTransportArgsCore,
 } from "@capcli/protocol";
 import type { AxisFlags, TransportInvocationInput } from "@dyffr/contracts";
@@ -32,16 +33,25 @@ const posStrOpt = (key: string, val: JcsValue | undefined): string | undefined =
   return val;
 };
 
-function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput) {
+function decodeHeaderValue(spec: CliFlagSpec, raw: JcsValue): JcsValue {
+  if (typeof raw !== "string") return raw;
+  if (spec.kind === "boolean") return raw === "true";
+  if (spec.kind === "number") return Number(raw);
+  if (spec.kind === "string_list") return raw.split(",").map((item) => item.trim());
+  return raw;
+}
+
+function createOptionReader(verb: CapcliVerb, input: TransportInvocationInput, prevalidated: boolean) {
   const a = input.args;
   const h = input.headers ?? {};
   const read = (wireKey: string): JcsValue | undefined => {
     const spec = specForWireKeyCore(verb, wireKey, true);
     if (spec === undefined) return undefined;
     const argRaw = a[wireKey];
-    if (argRaw !== undefined) return validateCliFlagValue(spec, argRaw, verb, { strict: true });
+    if (argRaw !== undefined) return prevalidated ? argRaw : validateCliFlagValueCore(spec, argRaw, verb, { strict: true });
     const headerRaw = spec.headerKey !== undefined ? h[spec.headerKey] : undefined;
-    return headerRaw === undefined ? undefined : validateCliFlagValue(spec, headerRaw, verb);
+    if (headerRaw === undefined) return undefined;
+    return prevalidated ? decodeHeaderValue(spec, headerRaw) : validateCliFlagValueCore(spec, headerRaw, verb);
   };
   return {
     str: (k: string): string | undefined => {
@@ -83,8 +93,8 @@ function parseScaffoldKind(r: ReturnType<typeof createOptionReader>): ScaffoldTa
   return undefined;
 }
 
-function buildOptionsFromInput(verb: CapcliVerb, input: TransportInvocationInput): VerbCommandOptions {
-  const r = createOptionReader(verb, input);
+function buildOptionsFromInput(verb: CapcliVerb, input: TransportInvocationInput, prevalidated: boolean): VerbCommandOptions {
+  const r = createOptionReader(verb, input, prevalidated);
   return {
     env: r.strIn("env", RUNTIME_ENVS),
     permit: r.str("permit"),
@@ -150,21 +160,29 @@ function buildOptionsFromInput(verb: CapcliVerb, input: TransportInvocationInput
   };
 }
 
-export function buildParsedCommandFromTransport(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
+function buildParsedCommand(verb: CapcliVerb, input: TransportInvocationInput, prevalidated: boolean): ParsedCommand {
   const posKeys = resolveCommandSpec(verb)?.positionalKeys ?? [];
   const positional: string[] = [];
   for (const key of posKeys) {
     const v = posStrOpt(key, input.args[key]);
     if (v !== undefined) positional.push(v);
   }
-  return { verb, positional, options: buildOptionsFromInput(verb, input) };
+  return { verb, positional, options: buildOptionsFromInput(verb, input, prevalidated) };
 }
 
-export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportInvocationInput): AxisFlags {
+export function buildParsedCommandFromTransport(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
+  return buildParsedCommand(verb, input, false);
+}
+
+export function parseTransportInvocationCore(
+  verb: CapcliVerb,
+  input: TransportInvocationInput,
+): { readonly parsed: ParsedCommand; readonly sync: AxisFlags } {
   const sync = validateTransportArgsCore(verb, input);
+  const parsed = buildParsedCommand(verb, input, true);
   const str = (key: string): string | undefined => (typeof sync[key] === "string" ? sync[key] : undefined);
   const fields = sync["fields"];
-  return {
+  const axis: AxisFlags = {
     ...(str("since") !== undefined ? { since: str("since") } : {}),
     ...(str("have") !== undefined ? { have: str("have") } : {}),
     ...(str("repair") !== undefined ? { repair: str("repair") } : {}),
@@ -174,4 +192,5 @@ export function assertTransportArgShapeCore(verb: CapcliVerb, input: TransportIn
     ...(isOutputFormat(sync["format"]) ? { format: sync["format"] } : {}),
     ...(str("ifState") !== undefined ? { ifState: str("ifState") } : {}),
   };
+  return { parsed, sync: axis };
 }

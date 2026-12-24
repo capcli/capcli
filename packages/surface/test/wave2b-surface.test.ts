@@ -34,9 +34,8 @@ describe("inspect corr pending signals", () => {
         attempts: 1,
         deliver_at: 10,
         leased_until: 30010,
-        created_at: 5,
       },
-      { signal_id: "s2", target: "ledger:ord.commit", status: "queued", attempts: 0, deliver_at: 10, leased_until: null, created_at: 6 },
+      { signal_id: "s2", target: "ledger:ord.commit", status: "queued", attempts: 0, deliver_at: 10, leased_until: null },
     ]);
     expect(res.turns).toEqual([]);
     expect(res.pending_signals.map((s) => s.signal_id)).toEqual(["s1", "s2"]);

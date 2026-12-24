@@ -27,11 +27,10 @@ import {
   parseSignalTarget,
   toPrefetchedViewsMap,
 } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/runtime";
-import { resolveClientPayloadInput } from "./archive.wire.js";
+import { resolveClientPayloadInput, sha256Hex } from "@capcli/runtime";
 import { uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
-import { admitAndMaybeWait, waitFieldsOf } from "./emit-admit.wire.js";
+import { admitAndMaybeWait, projectAdmitData } from "./emit-admit.wire.js";
 import { type ResolvedFixtureTarget, fixtureViewIds, resolveFixtureTarget } from "./emit-fixture.wire.js";
 import { projectDryRunMatch } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
@@ -121,16 +120,16 @@ async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
   const sim = await simulateTurn(store, bundleDir, {
     target: effectiveTarget,
     payload,
-    permitId: auth.id,
+    permit_id: auth.id,
     scope_key: scopeKey,
     taint: fixResolved?.fixture.taint ?? auth.taint,
-    preStateOverride,
-    preStateSource,
-    prefetchedOverride:
+    pre_state_override: preStateOverride,
+    pre_state_source: preStateSource,
+    prefetched_override:
       fixResolved !== null ? toPrefetchedViewsMap(fixResolved.fixture.prefetched, sha256Hex, fixtureViewIds(fixResolved)) : undefined,
-    sourceSchemaVer: fixResolved?.fixture.schema_ver,
-    expectedEpoch: opts.expectedEpoch,
-    tsOverride: fixResolved?.fixture.ts,
+    source_schema_ver: fixResolved?.fixture.schema_ver,
+    expected_epoch: opts.expectedEpoch,
+    ts_override: fixResolved?.fixture.ts,
   });
   const outcome = fixResolved !== null ? projectDryRunMatch(fixResolved.fixture, sim) : sim;
   return {
@@ -184,15 +183,7 @@ async function runLiveEmit(emit: LiveEmitContext): Promise<VerbResult> {
   return {
     verb: "emit",
     stateModified: res.state_modified,
-    data: {
-      signal_id: res.signal_id,
-      corr_id: res.corr_id,
-      state_modified: res.state_modified,
-      deduplicated: res.deduplicated,
-      ...waitFieldsOf(res),
-      ...(res.error_code !== undefined ? { error_code: res.error_code } : {}),
-      ...(res.reason !== undefined ? { reason: res.reason } : {}),
-    },
+    data: projectAdmitData(res, { state_modified: res.state_modified }),
     ...(res.failure !== undefined ? { failure: res.failure } : {}),
     nextCommand: res.failure?.nextCommand ?? "capcli status --caps",
   };

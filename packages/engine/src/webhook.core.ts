@@ -86,28 +86,28 @@ export function buildWebhookSignaturePayloadCore(
 
 export function extractWebhookFields(
   rawBody: string,
-  scopeKey?: string,
-  scopeKeyFrom?: string,
-  partitionKeyFrom?: string,
-  payloadMap?: Readonly<Record<string, string>>,
+  scope_key?: string,
+  scope_key_from?: string,
+  partition_key_from?: string,
+  payload_map?: Readonly<Record<string, string>>,
 ): { readonly scopeKey: string; readonly partitionKey?: string | undefined; readonly payload: JcsObject } {
   const parsed = parseJcs(rawBody);
   if (!isJcsObject(parsed))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook body must be JSON object", culprit: "caller" });
-  const fromScope = scopeKeyFrom !== undefined ? coerceKey(getPath(parsed, scopeKeyFrom)) : undefined;
-  const partitionKey = partitionKeyFrom !== undefined ? coerceKey(getPath(parsed, partitionKeyFrom)) : undefined;
+  const fromScope = scope_key_from !== undefined ? coerceKey(getPath(parsed, scope_key_from)) : undefined;
+  const partitionKey = partition_key_from !== undefined ? coerceKey(getPath(parsed, partition_key_from)) : undefined;
   const payload: JcsObject =
-    payloadMap !== undefined
-      ? fromEntries(objectEntries(payloadMap).map(([outK, srcPath]) => [outK, getPath(parsed, srcPath) ?? null]))
+    payload_map !== undefined
+      ? fromEntries(objectEntries(payload_map).map(([outK, srcPath]) => [outK, getPath(parsed, srcPath) ?? null]))
       : parsed;
-  return { scopeKey: scopeKey ?? fromScope ?? "", ...(partitionKey !== undefined ? { partitionKey } : {}), payload };
+  return { scopeKey: scope_key ?? fromScope ?? "", ...(partitionKey !== undefined ? { partitionKey } : {}), payload };
 }
 
 interface WebhookVerifyInput {
   readonly headers: Readonly<Record<string, string>>;
   readonly signedPayload: string;
   readonly secrets: readonly string[];
-  readonly toleranceSeconds: number;
+  readonly tolerance_seconds: number;
   readonly nowMs: number;
   readonly deps: WebhookCryptoDeps;
 }
@@ -123,7 +123,7 @@ const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, SchemeVerifier>> = {
     const givenBytes = deps.decodeHex(given);
     return secrets.some((s) => deps.timingSafeEqBuf(deps.hmacSha256Bytes(utf8Bytes(s), signedPayload), givenBytes));
   },
-  stripe_v1: ({ headers, signedPayload, secrets, toleranceSeconds: tol, nowMs: now, deps }) => {
+  stripe_v1: ({ headers, signedPayload, secrets, tolerance_seconds: tol, nowMs: now, deps }) => {
     const { ts, v1s } = stripeParts(hdr(headers, "stripe-signature"));
     assertTs(ts, tol, now);
     return secrets.some((s) => {
@@ -131,7 +131,7 @@ const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, SchemeVerifier>> = {
       return v1s.some((v) => deps.timingSafeEqBuf(exp, utf8Bytes(v.toLowerCase())));
     });
   },
-  rfc_standard: ({ headers, signedPayload, secrets, toleranceSeconds: tol, nowMs: now, deps }) => {
+  rfc_standard: ({ headers, signedPayload, secrets, tolerance_seconds: tol, nowMs: now, deps }) => {
     assertTs(hdr(headers, "webhook-timestamp"), tol, now);
     const sigs = hdr(headers, "webhook-signature")
       .split(/\s+/)
@@ -143,7 +143,7 @@ const SCHEME_VERIFIERS: Readonly<Record<WebhookScheme, SchemeVerifier>> = {
       return sigs.some((sig) => deps.timingSafeEqBuf(exp, deps.decodeBase64(sig)));
     });
   },
-  ed25519: async ({ headers, signedPayload, secrets, toleranceSeconds: tol, nowMs: now, deps }) => {
+  ed25519: async ({ headers, signedPayload, secrets, tolerance_seconds: tol, nowMs: now, deps }) => {
     assertTs(hdr(headers, "x-signature-timestamp") || hdr(headers, "webhook-timestamp"), tol, now);
     const rawSig = hdr(headers, "x-signature-ed25519") || hdr(headers, "webhook-signature");
     if (rawSig.length === 0) return false;
@@ -158,14 +158,14 @@ export async function assertWebhookSignatureCore(input: {
   readonly headers: Readonly<Record<string, string>>;
   readonly signedPayload: string;
   readonly secrets: readonly string[];
-  readonly toleranceSeconds: number;
+  readonly tolerance_seconds: number;
   readonly nowMs: number;
   readonly deps: WebhookCryptoDeps;
 }): Promise<void> {
-  const { scheme, headers, signedPayload, secrets, toleranceSeconds, nowMs, deps } = input;
+  const { scheme, headers, signedPayload, secrets, tolerance_seconds, nowMs, deps } = input;
   if (secrets.length === 0)
     throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing webhook secret", culprit: "caller" });
-  const ok = await SCHEME_VERIFIERS[scheme]({ headers, signedPayload, secrets, toleranceSeconds, nowMs, deps });
+  const ok = await SCHEME_VERIFIERS[scheme]({ headers, signedPayload, secrets, tolerance_seconds, nowMs, deps });
   if (!ok) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "invalid webhook signature", culprit: "caller" });
 }
 

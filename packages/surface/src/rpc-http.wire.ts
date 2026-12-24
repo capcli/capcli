@@ -68,7 +68,7 @@ function validateHttpRpcReq(req: RawHttpRequest, policy: RpcReqPolicy, formatLin
   return null;
 }
 
-export function assertRpcBindPolicyAdapter(addr: string, opts?: RpcHttpOptions): { readonly hostname: string; readonly https: boolean } {
+export function assertRpcBindPolicy(addr: string, opts?: RpcHttpOptions): { readonly hostname: string; readonly https: boolean } {
   const https = addr.startsWith("https://");
   const { hostname } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
   assertHttpBindPolicy({
@@ -91,13 +91,19 @@ function mapRpcError(err: Error, formatLineError: LineErrorFormatter): RawHttpRe
   return jsonResp(formatLineError(err instanceof Error ? err.message : String(err)), 500);
 }
 
-export function startRpcHttpServerAdapter(
+function httpErrorCode(status: number): string | undefined {
+  if (status === 413) return DiagCode.E_EGRESS_OVERFLOW;
+  if (status === 401) return DiagCode.E_PERMIT_INVALID;
+  return undefined;
+}
+
+export function startRpcHttpServer(
   addr: string,
   onLine: (line: string) => Promise<string>,
   formatLineError: LineErrorFormatter,
   opts?: RpcHttpOptions,
 ): Promise<RpcServerHandle> {
-  const { https } = assertRpcBindPolicyAdapter(addr, opts);
+  const { https } = assertRpcBindPolicy(addr, opts);
   const { hostname, port, path } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
   const gate = createRpcGate(MAX_CONCURRENT_RPCS);
   const requireBearer = httpRequireBearer(hostname, opts?.tls !== undefined);
@@ -134,11 +140,7 @@ export function startRpcHttpServerAdapter(
         release();
       }
     },
-    (status, message) =>
-      jsonResp(
-        formatLineError(message, status === 413 ? DiagCode.E_EGRESS_OVERFLOW : status === 401 ? DiagCode.E_PERMIT_INVALID : undefined),
-        status,
-      ),
+    (status, message) => jsonResp(formatLineError(message, httpErrorCode(status)), status),
   );
   const hostFmt = hostname.includes(":") ? `[${hostname}]` : hostname;
   return Promise.resolve({

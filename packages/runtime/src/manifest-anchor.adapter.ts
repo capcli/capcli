@@ -1,4 +1,3 @@
-import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   DiagCode,
@@ -9,12 +8,12 @@ import {
   parseManifestAnchorCore,
 } from "@capcli/protocol";
 import { sha256Bytes } from "./crypto.adapter.js";
-import { fileExists, readFileBytes, realpathSyncPath } from "./fs-safe.adapter.js";
+import { fileExists, readDirEntriesSync, readFileBytes, realpathSyncPath } from "./fs-safe.adapter.js";
 
 export const MANIFEST_FILE_NAME = "manifest.json";
 
 const collectFiles = (dir: string, prefix: string, out: string[]): void => {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  for (const entry of readDirEntriesSync(dir)) {
     const rel = prefix.length === 0 ? entry.name : `${prefix}/${entry.name}`;
     if (entry.isSymbolicLink()) drift(`symlink forbidden: ${rel}`);
     if (entry.isDirectory()) collectFiles(join(dir, entry.name), rel, out);

@@ -9,3 +9,5 @@ packages/*/assets/
 *.tmp.*
 .DS_Store
 repomix.md
+/core
+/core.*

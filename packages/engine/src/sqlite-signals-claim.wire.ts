@@ -9,12 +9,10 @@ import {
   parseSignalTarget,
   resolveTargetPartition,
 } from "@capcli/protocol";
+import type { SqliteSession } from "@capcli/runtime";
 import type { RawAdmissionRows, RawTurnRows } from "./driver.types.js";
 import type { EngineRegistry } from "./driver.types.js";
-import type { DbSession } from "./driver.types.js";
-import { parseEngineRegistryCore } from "./registry.core.js";
-import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
-import { cachedEngineRegistryAdapter } from "./sqlite-pool.adapter.js";
+import { activeRegistryJson, bumpWriteSeq, cachedEngineRegistry, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeCellRow, decodePermitRow, decodeSignalRow } from "./sqlite-row.core.js";
 import type { CellSqlRow, PermitSqlRow, SignalSqlRow } from "./store.types.js";
 import type { SignalRow } from "./store.types.js";
@@ -42,7 +40,7 @@ const partOf = (
   return resolved.cellId === null || resolved.partitionKey === null ? null : { cellId: resolved.cellId, pk: resolved.partitionKey };
 };
 export function readAdmissionRowsInTxn(input: {
-  readonly db: DbSession;
+  readonly db: SqliteSession;
   readonly cell: string;
   readonly pk: string;
   readonly scope: string;
@@ -63,7 +61,7 @@ export function readAdmissionRowsInTxn(input: {
 export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTurnRows {
   return withEngineDb(store, "ro", (db) => {
     const registryRaw = activeRegistryJson(db);
-    const reg = registryRaw !== null ? parseEngineRegistryCore(registryRaw) : null;
+    const reg = cachedEngineRegistry(store, registryRaw);
     const part = partOf(signal.target, signal.target_cell, reg, signal.payload_ref, signal.partition_key);
     const cRow = part !== null ? db.get<CellSqlRow>(CELL_SQL, [part.cellId, signal.scope_key, part.pk]) : null;
     const pRow = db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [signal.permit_id]);
@@ -82,10 +80,6 @@ export function readTurnRows(store: EngineStoreHandle, signal: SignalRow): RawTu
 type KeyRow = Pick<SignalSqlRow, "id" | "scope_key" | "target" | "target_cell" | "payload_ref" | "partition_key">;
 type PlannedClaim = { readonly sig: SignalRow; readonly key: string; readonly part: TargetCellPart | null };
 type PoisonSignal = { readonly id: string; readonly auditMetaJson: string };
-const parseRegistryCached = (store: EngineStoreHandle, bundleSha: string | null, registryJson: string): EngineRegistry =>
-  bundleSha === null
-    ? parseEngineRegistryCore(registryJson)
-    : cachedEngineRegistryAdapter(store, bundleSha, () => parseEngineRegistryCore(registryJson));
 const busyKeyOf = (row: KeyRow, reg: EngineRegistry | null): string => {
   const part = partOf(row.target, row.target_cell, reg, row.payload_ref, row.partition_key);
   return part !== null ? `${row.scope_key}\0${part.cellId}\0${part.pk}` : `${row.scope_key}\0${row.target_cell ?? ""}\0${row.target}`;
@@ -97,7 +91,7 @@ const safeBusyKeyOf = (row: KeyRow, reg: EngineRegistry | null): string => {
     return `${row.scope_key}\0${row.target_cell ?? ""}\0${row.target}`;
   }
 };
-const isCellStatusBlocked = (db: DbSession, sig: SignalRow, part: TargetCellPart | null): boolean => {
+const isCellStatusBlocked = (db: SqliteSession, sig: SignalRow, part: TargetCellPart | null): boolean => {
   if (part === null) return false;
   const row = db.get<{ status: string }>(CELL_SQL, [part.cellId, sig.scope_key, part.pk]);
   return row !== null && (row.status === "quarantined" || row.status === "paused" || row.status === "retired");
@@ -131,9 +125,9 @@ type ClaimPhase1 = {
 const KEY_ROW_SQL = "SELECT id, scope_key, target, target_cell, payload_ref, partition_key FROM signals";
 const AMBIG_SQL =
   "SELECT s.id, s.scope_key, s.target, s.target_cell, s.payload_ref, s.partition_key FROM io_outbox i JOIN signals s ON s.id = i.signal_id WHERE i.status = 'ambiguous'";
-const keyMapOf = (db: DbSession, sql: string, reg: EngineRegistry | null): Map<string, string> =>
+const keyMapOf = (db: SqliteSession, sql: string, reg: EngineRegistry | null): Map<string, string> =>
   new Map(db.all<KeyRow>(sql).map((r) => [r.id, safeBusyKeyOf(r, reg)]));
-const deltaKeysOf = (db: DbSession, sql: string, known: ReadonlyMap<string, string>, reg: EngineRegistry | null): Set<string> =>
+const deltaKeysOf = (db: SqliteSession, sql: string, known: ReadonlyMap<string, string>, reg: EngineRegistry | null): Set<string> =>
   new Set(db.all<KeyRow>(sql).map((r) => known.get(r.id) ?? safeBusyKeyOf(r, reg)));
 function claimPhase1(store: EngineStoreHandle, limit: number, nowMs: number): ClaimPhase1 {
   return withEngineDb(store, "ro", (db) => {
@@ -143,7 +137,7 @@ function claimPhase1(store: EngineStoreHandle, limit: number, nowMs: number): Cl
     const regRow = db.get<{ active_bundle_sha: string | null; registry_json: string | null }>(
       "SELECT m.active_bundle_sha, b.registry_json FROM runtime_meta m LEFT JOIN applied_bundles b ON b.bundle_sha256 = m.active_bundle_sha WHERE m.id = 1",
     );
-    const registry = regRow?.registry_json ? parseRegistryCached(store, regRow.active_bundle_sha, regRow.registry_json) : null;
+    const registry = cachedEngineRegistry(store, regRow?.registry_json ?? null, regRow?.active_bundle_sha);
     const busyById = keyMapOf(db, `${KEY_ROW_SQL} WHERE status = 'leased'`, registry);
     const ambiguousById = keyMapOf(db, AMBIG_SQL, registry);
     const rows = db.all<SignalSqlRow>(

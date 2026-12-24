@@ -40,17 +40,17 @@ const isResourceOpInput = (v: object | null): v is ResourceOpInput<JcsValue, Jcs
   Object.hasOwn(v, "delivery") &&
   Object.hasOwn(v, "req") &&
   Object.hasOwn(v, "res");
-const assertVaultRef = (v: string): VaultRef => (isVaultRef(v) ? v : fail(`invalid vaultRef ${v}`));
+const assertVaultRef = (v: string): VaultRef => (isVaultRef(v) ? v : fail(`invalid vault_ref ${v}`));
 export const immutablePropCore = (value: object): PropertyDescriptor => ({ value, enumerable: true, writable: false, configurable: false });
 
 const freezeHttp = (spec: HttpTransportSpec): HttpTransportSpec =>
   Object.freeze({
-    baseUrlRef: spec.baseUrlRef,
-    auth: Object.freeze({ type: spec.auth.type, vaultRef: assertVaultRef(spec.auth.vaultRef) }),
-    rateLimit: Object.freeze({ callsPerMin: spec.rateLimit.callsPerMin, callsPerMonth: spec.rateLimit.callsPerMonth }),
+    base_url_ref: spec.base_url_ref,
+    auth: Object.freeze({ type: spec.auth.type, vault_ref: assertVaultRef(spec.auth.vault_ref) }),
+    rate_limit: Object.freeze({ calls_per_min: spec.rate_limit.calls_per_min, calls_per_month: spec.rate_limit.calls_per_month }),
   });
 const freezeLock = (spec: OpenApiLockSpec): OpenApiLockSpec =>
-  Object.freeze({ specSha256: spec.specSha256, ops: Object.freeze([...new Set(spec.ops)]) });
+  Object.freeze({ spec_sha256: spec.spec_sha256, ops: Object.freeze([...new Set(spec.ops)]) });
 const normalizeOps = <
   const TOps extends { readonly [K in keyof TOps]: ResourceOpInput<NoInfer<InferOpReq<TOps[K]>>, NoInfer<InferOpRes<TOps[K]>>> },
 >(
@@ -71,38 +71,38 @@ const normalizeOps = <
             delivery: rawOp.delivery,
             req: rawOp.req.node,
             res: rawOp.res.node,
-            ...(rawOp.idempotencyHeader !== undefined ? { idempotencyHeader: rawOp.idempotencyHeader } : {}),
-            ...(rawOp.simMock !== undefined ? { simMock: assertStrictJcs(rawOp.simMock) } : {}),
+            ...(rawOp.idempotency_header !== undefined ? { idempotency_header: rawOp.idempotency_header } : {}),
+            ...(rawOp.sim_mock !== undefined ? { sim_mock: assertStrictJcs(rawOp.sim_mock) } : {}),
           }),
         ];
       }),
     ),
   );
 };
-const extractWebhookRefs = (vaultRef: WebhookSpec["vaultRef"]): readonly VaultRef[] => {
-  if (typeof vaultRef === "string") return [assertVaultRef(vaultRef)];
-  if (isArrayOf(vaultRef) && vaultRef.length > 0) return Object.freeze(vaultRef.map(assertVaultRef));
-  return fail("webhook vaultRef must be vault:// string or non-empty array");
+const extractWebhookRefs = (vault_ref: WebhookSpec["vault_ref"]): readonly VaultRef[] => {
+  if (typeof vault_ref === "string") return [assertVaultRef(vault_ref)];
+  if (isArrayOf(vault_ref) && vault_ref.length > 0) return Object.freeze(vault_ref.map(assertVaultRef));
+  return fail("webhook vault_ref must be vault:// string or non-empty array");
 };
 
-const withWebhookScope = (base: Omit<WebhookSpec, "scopeKey" | "scopeKeyFrom">, spec: WebhookSpec): WebhookSpec => {
-  if (spec.scopeKey !== undefined) return { ...base, scopeKey: spec.scopeKey };
-  if (spec.scopeKeyFrom !== undefined) return { ...base, scopeKeyFrom: spec.scopeKeyFrom };
-  return fail("webhook requires scopeKey or scopeKeyFrom");
+const withWebhookScope = (base: Omit<WebhookSpec, "scope_key" | "scope_key_from">, spec: WebhookSpec): WebhookSpec => {
+  if (spec.scope_key !== undefined) return { ...base, scope_key: spec.scope_key };
+  if (spec.scope_key_from !== undefined) return { ...base, scope_key_from: spec.scope_key_from };
+  return fail("webhook requires scope_key or scope_key_from");
 };
 
 const freezeWebhook = (spec: WebhookSpec): { readonly webhook: WebhookSpec; readonly refs: readonly VaultRef[] } => {
-  const single = typeof spec.vaultRef === "string" ? assertVaultRef(spec.vaultRef) : undefined;
-  const refs = extractWebhookRefs(spec.vaultRef);
-  const payloadMap = spec.payloadMap !== undefined ? Object.freeze({ ...spec.payloadMap }) : undefined;
+  const single = typeof spec.vault_ref === "string" ? assertVaultRef(spec.vault_ref) : undefined;
+  const refs = extractWebhookRefs(spec.vault_ref);
+  const payload_map = spec.payload_map !== undefined ? Object.freeze({ ...spec.payload_map }) : undefined;
   const base = {
-    signatureHeader: spec.signatureHeader,
+    signature_header: spec.signature_header,
     scheme: spec.scheme,
-    vaultRef: single ?? refs,
-    toleranceSeconds: spec.toleranceSeconds,
+    vault_ref: single ?? refs,
+    tolerance_seconds: spec.tolerance_seconds,
     target: spec.target,
-    ...(spec.partitionKeyFrom !== undefined ? { partitionKeyFrom: spec.partitionKeyFrom } : {}),
-    ...(payloadMap !== undefined ? { payloadMap } : {}),
+    ...(spec.partition_key_from !== undefined ? { partition_key_from: spec.partition_key_from } : {}),
+    ...(payload_map !== undefined ? { payload_map } : {}),
   };
   return { webhook: Object.freeze(withWebhookScope(base, spec)), refs };
 };
@@ -114,7 +114,7 @@ const buildSpec = (id: string, state: ResourceState): ResourceSpec => {
     const unlocked = Object.keys(state.operations).find((op) => !locked.has(op));
     if (unlocked !== undefined) return fail(`operation ${id}.${unlocked} not in openapiLock`);
   }
-  const vault_refs = Object.freeze([...new Set<VaultRef>([state.http.auth.vaultRef, ...state.webhookRefs])].sort());
+  const vault_refs = Object.freeze([...new Set<VaultRef>([state.http.auth.vault_ref, ...state.webhookRefs])].sort());
   const spec: ResourceSpec = Object.freeze({
     id,
     http: state.http,

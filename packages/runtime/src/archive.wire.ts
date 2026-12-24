@@ -16,8 +16,9 @@ import {
   objectEntries,
   parseJcs,
 } from "@capcli/protocol";
-import { decodeBase64, walkWorktreeEntries } from "@capcli/runtime";
 import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.adapter.js";
+import { decodeBase64 } from "./crypto.adapter.js";
+import { walkWorktreeEntries } from "./worktree.adapter.js";
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
   return normalizeArchiveEntries(walkWorktreeEntries(worktreeDir), sliceCell);

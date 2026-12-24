@@ -1,9 +1,9 @@
-import { DiagCode, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
+import { DiagCode, TRANSPORT_HEADERS, type TransportInvocationResult, createCapcliError } from "@capcli/protocol";
 import { receiptOutFrame, utf8Bytes } from "@capcli/protocol";
 import { hasRequestedOutFile } from "@capcli/protocol";
 import { relativizeWorkspacePath, writeConfinedClientFile } from "@capcli/runtime";
-import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { decodeTransportResult } from "./rpc-codec.core.js";
+import type { FramePayload, TransportInvocationInput } from "@dyffr/contracts";
+import { decodeTransportResult } from "./transport-codec.core.js";
 
 export const isDryRunInput = (input: TransportInvocationInput): boolean =>
   input.args["dry_run"] === true ||
@@ -31,8 +31,8 @@ export async function deliverRemoteResult(
   raw: string,
   workspaceDir: string,
   readOnly: boolean,
-  onOk: (res: TransportInvocationResult, clientFiles: Readonly<Record<string, string>>) => Promise<void>,
-): Promise<TransportInvocationResult> {
+  onOk: (res: TransportInvocationResult<FramePayload>, clientFiles: Readonly<Record<string, string>>) => Promise<void>,
+): Promise<TransportInvocationResult<FramePayload>> {
   let decoded: ReturnType<typeof decodeTransportResult>;
   try {
     decoded = decodeTransportResult(raw);

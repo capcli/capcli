@@ -11,7 +11,8 @@ function failResource(msg: string): never {
   throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: msg, culprit: "caller" });
 }
 
-const assertVaultRef = (value: string): VaultRef => (isVaultRef(value) ? value : failResource(`invalid vaultRef ${JSON.stringify(value)}`));
+const assertVaultRef = (value: string): VaultRef =>
+  isVaultRef(value) ? value : failResource(`invalid vault_ref ${JSON.stringify(value)}`);
 
 function assertHeaderName(value: string, label: string): string {
   if (value.length === 0 || hasCtrlChar(value)) return failResource(`${label} must be a clean non-empty header name`);
@@ -21,20 +22,20 @@ function assertHeaderName(value: string, label: string): string {
 function webhookVaultRefs(resource: ResourceSpec): readonly VaultRef[] {
   const webhook = resource.webhook;
   if (webhook === undefined) return [];
-  const refs = typeof webhook.vaultRef === "string" ? [webhook.vaultRef] : webhook.vaultRef;
-  if (refs.length === 0) return failResource("webhook requires at least one vaultRef");
+  const refs = typeof webhook.vault_ref === "string" ? [webhook.vault_ref] : webhook.vault_ref;
+  if (refs.length === 0) return failResource("webhook requires at least one vault_ref");
   return refs;
 }
 
 function validateHttp(resource: ResourceSpec): void {
   assertEntityId(resource.id, "resource id");
-  if (!isEndpointRef(resource.http.baseUrlRef)) failResource(`invalid baseUrlRef ${JSON.stringify(resource.http.baseUrlRef)}`);
+  if (!isEndpointRef(resource.http.base_url_ref)) failResource(`invalid base_url_ref ${JSON.stringify(resource.http.base_url_ref)}`);
   if (!AUTH_TYPES.includes(resource.http.auth.type)) failResource(`invalid auth type ${resource.http.auth.type}`);
-  assertVaultRef(resource.http.auth.vaultRef);
-  if (!Number.isSafeInteger(resource.http.rateLimit.callsPerMin) || resource.http.rateLimit.callsPerMin < 1)
-    failResource("rateLimit.callsPerMin must be a positive integer");
-  if (!Number.isSafeInteger(resource.http.rateLimit.callsPerMonth) || resource.http.rateLimit.callsPerMonth < 1)
-    failResource("rateLimit.callsPerMonth must be a positive integer");
+  assertVaultRef(resource.http.auth.vault_ref);
+  if (!Number.isSafeInteger(resource.http.rate_limit.calls_per_min) || resource.http.rate_limit.calls_per_min < 1)
+    failResource("rate_limit.calls_per_min must be a positive integer");
+  if (!Number.isSafeInteger(resource.http.rate_limit.calls_per_month) || resource.http.rate_limit.calls_per_month < 1)
+    failResource("rate_limit.calls_per_month must be a positive integer");
 }
 
 const hasInvalidOpPath = (op: ResourceOpSpec): boolean =>
@@ -49,9 +50,9 @@ function validateOperation(name: string, op: ResourceOpSpec): void {
   assertEntityId(name, "operation name");
   if (!HTTP_METHODS.includes(op.method)) failResource(`invalid http method ${op.method} on ${name}`);
   if (hasInvalidOpPath(op)) failResource(`invalid path ${JSON.stringify(op.path)} on ${name}`);
-  if (op.idempotencyHeader !== undefined) assertHeaderName(op.idempotencyHeader, `${name}.idempotencyHeader`);
-  if (op.delivery === "idempotent" && (op.method === "POST" || op.method === "PATCH") && op.idempotencyHeader === undefined)
-    failResource(`idempotent ${op.method} ${name} requires idempotencyHeader`);
+  if (op.idempotency_header !== undefined) assertHeaderName(op.idempotency_header, `${name}.idempotency_header`);
+  if (op.delivery === "idempotent" && (op.method === "POST" || op.method === "PATCH") && op.idempotency_header === undefined)
+    failResource(`idempotent ${op.method} ${name} requires idempotency_header`);
 }
 
 function validateOperations(resource: ResourceSpec): void {
@@ -65,7 +66,7 @@ function validateOperations(resource: ResourceSpec): void {
 function validateOpenApiLock(resource: ResourceSpec): void {
   if (resource.openapi_lock === undefined) return;
   const lock = resource.openapi_lock;
-  assertSha256Hex(lock.specSha256);
+  assertSha256Hex(lock.spec_sha256);
   if (!isArrayOf(lock.ops) || lock.ops.length === 0) failResource("openapi_lock ops must be non-empty");
   for (const op of lock.ops) {
     assertEntityId(op, "openapi_lock op");
@@ -74,30 +75,30 @@ function validateOpenApiLock(resource: ResourceSpec): void {
 }
 
 function validateWebhookScope(webhook: WebhookSpec): void {
-  if ((webhook.scopeKey !== undefined) === (webhook.scopeKeyFrom !== undefined))
-    failResource("webhook requires exactly one of scopeKey or scopeKeyFrom");
-  if (webhook.scopeKey !== undefined) {
-    if (webhook.scopeKey.length === 0) failResource("webhook.scopeKey must be non-empty");
-    if (webhook.scopeKey === "*") failResource("webhook.scopeKey cannot be wildcard");
+  if ((webhook.scope_key !== undefined) === (webhook.scope_key_from !== undefined))
+    failResource("webhook requires exactly one of scope_key or scope_key_from");
+  if (webhook.scope_key !== undefined) {
+    if (webhook.scope_key.length === 0) failResource("webhook.scope_key must be non-empty");
+    if (webhook.scope_key === "*") failResource("webhook.scope_key cannot be wildcard");
   }
-  if (webhook.scopeKeyFrom !== undefined && webhook.scopeKeyFrom.length === 0) failResource("webhook.scopeKeyFrom must be non-empty");
-  if (webhook.partitionKeyFrom !== undefined && webhook.partitionKeyFrom.length === 0)
-    failResource("webhook.partitionKeyFrom must be non-empty");
+  if (webhook.scope_key_from !== undefined && webhook.scope_key_from.length === 0) failResource("webhook.scope_key_from must be non-empty");
+  if (webhook.partition_key_from !== undefined && webhook.partition_key_from.length === 0)
+    failResource("webhook.partition_key_from must be non-empty");
 }
 
 function validateWebhookPayloadMap(webhook: WebhookSpec): void {
-  if (webhook.payloadMap === undefined) return;
-  for (const [key, value] of objectEntries(webhook.payloadMap)) {
-    if (key.length === 0 || value.length === 0) failResource("webhook.payloadMap entries must be non-empty");
+  if (webhook.payload_map === undefined) return;
+  for (const [key, value] of objectEntries(webhook.payload_map)) {
+    if (key.length === 0 || value.length === 0) failResource("webhook.payload_map entries must be non-empty");
   }
 }
 
 function validateWebhook(resource: ResourceSpec): void {
   if (resource.webhook === undefined) return;
   const webhook = resource.webhook;
-  assertHeaderName(webhook.signatureHeader, "webhook.signatureHeader");
+  assertHeaderName(webhook.signature_header, "webhook.signature_header");
   if (!WEBHOOK_SCHEMES.includes(webhook.scheme)) failResource(`invalid webhook scheme ${webhook.scheme}`);
-  if (!Number.isFinite(webhook.toleranceSeconds) || webhook.toleranceSeconds <= 0) failResource("webhook.toleranceSeconds must be > 0");
+  if (!Number.isFinite(webhook.tolerance_seconds) || webhook.tolerance_seconds <= 0) failResource("webhook.tolerance_seconds must be > 0");
   if (parseSignalTarget(webhook.target).kind !== "cell") failResource("webhook.target must be a cell message");
   validateWebhookScope(webhook);
   validateWebhookPayloadMap(webhook);
@@ -105,7 +106,7 @@ function validateWebhook(resource: ResourceSpec): void {
 
 function validateDeclaredVaultRefs(resource: ResourceSpec): void {
   const declared = new Set<string>(resource.vault_refs);
-  for (const ref of [resource.http.auth.vaultRef, ...webhookVaultRefs(resource)]) {
+  for (const ref of [resource.http.auth.vault_ref, ...webhookVaultRefs(resource)]) {
     if (!declared.has(ref)) failResource(`vault_ref ${ref} missing from declared vault_refs`);
   }
 }

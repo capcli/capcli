@@ -136,4 +136,3 @@ export type EmitPreFlightResult =
 export type CommandRunOutcome =
   | { readonly kind: "ok"; readonly result: VerbResult; readonly opts: ParsedCommand["options"]; readonly effectiveTty: boolean }
   | { readonly kind: "conflict"; readonly result: TransportInvocationResult };
-

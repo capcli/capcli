@@ -4,7 +4,6 @@ import {
   type JcsObject,
   type RegistryCellEntry,
   type RegistryJson,
-  createDiagnostic,
   hasOwn,
   objectEntries,
   objectFields,
@@ -12,9 +11,7 @@ import {
   schemaAtPath,
   validateSchemaNode,
 } from "@capcli/protocol";
-
-const diag = (code: typeof DiagCode.E_VERIFY_COMPILE | typeof DiagCode.E_VERIFY_VIEW, msg: string): Diagnostic =>
-  createDiagnostic({ code, remedy: msg, culprit: "cell" });
+import { graphDiagCore } from "./graph-refs.core.js";
 
 const colValueOk = (type: string, value: JcsObject[string]): boolean => {
   if (value === null || type === "json") return true;
@@ -37,7 +34,7 @@ const checkFixturePrefetched = (
   return objectEntries(fixture.prefetched ?? {}).flatMap(([slot, data]) => {
     const binding = slots[slot];
     if (binding === undefined) {
-      return [diag(DiagCode.E_VERIFY_VIEW, `fixture ${cid}.${fixture.name} prefetched.${slot} is not a declared prefetch slot`)];
+      return [graphDiagCore(DiagCode.E_VERIFY_VIEW, `fixture ${cid}.${fixture.name} prefetched.${slot} is not a declared prefetch slot`)];
     }
     const view = registry.views[binding.view_id];
     if (view === undefined) return [];
@@ -48,11 +45,13 @@ const checkFixturePrefetched = (
       return [
         ...keys
           .filter((k) => !colNames.includes(k))
-          .map((k) => diag(DiagCode.E_VERIFY_VIEW, `${where}: row key ${k} is not a view column (${colNames.join(",")})`)),
-        ...colNames.filter((k) => !keys.includes(k)).map((k) => diag(DiagCode.E_VERIFY_VIEW, `${where}: row is missing view column ${k}`)),
+          .map((k) => graphDiagCore(DiagCode.E_VERIFY_VIEW, `${where}: row key ${k} is not a view column (${colNames.join(",")})`)),
+        ...colNames
+          .filter((k) => !keys.includes(k))
+          .map((k) => graphDiagCore(DiagCode.E_VERIFY_VIEW, `${where}: row is missing view column ${k}`)),
         ...view.columns
           .filter((c) => keys.includes(c.name) && !colValueOk(c.type, row[c.name] ?? null))
-          .map((c) => diag(DiagCode.E_VERIFY_VIEW, `${where}: column ${c.name} must be ${c.type}`)),
+          .map((c) => graphDiagCore(DiagCode.E_VERIFY_VIEW, `${where}: column ${c.name} must be ${c.type}`)),
       ];
     });
   });
@@ -68,7 +67,10 @@ const checkFixture = (
   const ver = fixture.schema_ver ?? cell.schema_ver;
   if (ver > cell.schema_ver) {
     diags.push(
-      diag(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} schemaVer ${ver} exceeds cell schema_ver ${cell.schema_ver}`),
+      graphDiagCore(
+        DiagCode.E_VERIFY_COMPILE,
+        `fixture ${cid}.${fixture.name} schemaVer ${ver} exceeds cell schema_ver ${cell.schema_ver}`,
+      ),
     );
     return diags;
   }
@@ -76,12 +78,12 @@ const checkFixture = (
   const msgSchema = cell.messages[fixture.message]?.schema ?? cell.subscribes[fixture.message]?.schema;
   if (msgSchema !== undefined) {
     for (const err of validateSchemaNode(msgSchema, fixture.payload)) {
-      diags.push(diag(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} payload ${err}`));
+      diags.push(graphDiagCore(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} payload ${err}`));
     }
   }
   if (cell.state_schema !== null && fixture.state !== null) {
     for (const err of validateSchemaNode(cell.state_schema, fixture.state)) {
-      diags.push(diag(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} state ${err}`));
+      diags.push(graphDiagCore(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} state ${err}`));
     }
   }
   return diags;
@@ -98,13 +100,13 @@ export const checkPartitionAndIndexesCore = (registry: RegistryJson): readonly D
       const inState = hasOwn(objectFields(cell.state_schema), key);
       const inPayload = objectValues(cell.messages).some((m) => hasOwn(objectFields(m.schema), key));
       if (!inState && !inPayload) {
-        diags.push(diag(DiagCode.E_VERIFY_COMPILE, `cell ${cid} partitioned("${key}") matches no state or message payload field`));
+        diags.push(graphDiagCore(DiagCode.E_VERIFY_COMPILE, `cell ${cid} partitioned("${key}") matches no state or message payload field`));
       }
     }
     for (const index of cell.indexes) {
       for (const path of typeof index === "string" ? [index] : index) {
         if (cell.state_schema !== null && schemaAtPath(cell.state_schema, path) === null) {
-          diags.push(diag(DiagCode.E_VERIFY_COMPILE, `cell ${cid} index path ${path} not in state schema`));
+          diags.push(graphDiagCore(DiagCode.E_VERIFY_COMPILE, `cell ${cid} index path ${path} not in state schema`));
         }
       }
     }

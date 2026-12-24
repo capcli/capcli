@@ -8,7 +8,7 @@ import {
   parseRegistryJson,
   readActiveBundle,
   readRuntimeMeta,
-  rotateAllVaultSecrets,
+  rotateVaultSecrets,
   syncInstanceConfigForStore,
   syncVaultBackendFromInstanceFile,
 } from "@capcli/engine";
@@ -43,18 +43,18 @@ export function loadDaemonRuntime(
   const journalArchiveDir = config.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
   const { meta, bundle } = readActiveBundle(store);
   if (meta.active_bundle_sha === null || bundle === null) {
-    rotateAllVaultSecrets(stateDir, { backend: config.vault.backend });
+    rotateVaultSecrets(null, stateDir, { backend: config.vault.backend });
     return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
   }
   hydrateBundleArtifacts(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
   const registry = parseRegistryJson(bundle.registry_json);
-  rotateAllVaultSecrets(stateDir, { backend: config.vault.backend });
+  rotateVaultSecrets(null, stateDir, { backend: config.vault.backend });
   const webhooks: WebhookEntry[] = [];
   for (const res of objectValues(registry.resources)) {
     if (res.webhook === undefined) continue;
     const parsed = parseSignalTarget(res.webhook.target);
     const msgSpec = parsed.kind === "cell" ? registry.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
-    if (msgSpec !== undefined) webhooks.push({ resource: res, targetSchema: msgSpec.schema, requireClean: msgSpec.require_clean });
+    if (msgSpec !== undefined) webhooks.push({ resource: res, targetSchema: msgSpec.schema, require_clean: msgSpec.require_clean });
   }
   return { activeBundleSha: meta.active_bundle_sha, journalArchiveDir, resources: registry.resources, webhooks };
 }

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
-import { startRemoteBinAdapter } from "@capcli/client";
+import { startRemoteBin } from "@capcli/client";
+import { readProcessArgv } from "./argv.adapter.js";
 
-startRemoteBinAdapter(import.meta.main, process.argv.slice(2));
+startRemoteBin(import.meta.main, readProcessArgv());

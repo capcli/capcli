@@ -47,14 +47,6 @@ export function assertMirrorIdentityCore(dbInstanceId: string, expectedInstanceI
   }
 }
 
-const mirrorField = <T>(fn: (o: JcsObject, k: string) => T, o: JcsObject, k: string): T => {
-  try {
-    return fn(o, k);
-  } catch {
-    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: `corrupt mirror head ${k}`, culprit: "engine" });
-  }
-};
-
 export const encodeMirrorHeadCore = (head: MirrorHead): Uint8Array => utf8Bytes(canonicalizeJcs(head));
 
 function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
@@ -70,15 +62,21 @@ function decodeMirrorHeadCore(bytes: Uint8Array): MirrorHead {
   }
   if (!isJcsObject(parsed))
     throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "mirror head must be object", culprit: "engine" });
-  return {
-    epoch: mirrorField(reqNonNegInt, parsed, "epoch"),
-    holder_id: mirrorField(reqNonEmptyStr, parsed, "holder_id"),
-    gen: mirrorField(reqNonNegInt, parsed, "gen"),
-    wal_bytes: mirrorField(reqNonNegInt, parsed, "wal_bytes"),
-    base_key: mirrorField(reqNonEmptyStr, parsed, "base_key"),
-    heartbeat_ts: mirrorField(reqNonNegInt, parsed, "heartbeat_ts"),
-  };
+  try {
+    return decodeMirrorHeadFields(parsed);
+  } catch {
+    throw createCapcliError({ code: DiagCode.E_MIRROR_IO, remedy: "corrupt mirror head field", culprit: "engine" });
+  }
 }
+
+const decodeMirrorHeadFields = (parsed: JcsObject): MirrorHead => ({
+  epoch: reqNonNegInt(parsed, "epoch"),
+  holder_id: reqNonEmptyStr(parsed, "holder_id"),
+  gen: reqNonNegInt(parsed, "gen"),
+  wal_bytes: reqNonNegInt(parsed, "wal_bytes"),
+  base_key: reqNonEmptyStr(parsed, "base_key"),
+  heartbeat_ts: reqNonNegInt(parsed, "heartbeat_ts"),
+});
 
 export interface MirrorWalChunkCore {
   readonly offset: number;
@@ -128,11 +126,14 @@ const optWalChunks = (o: JcsObject): readonly MirrorWalChunkCore[] => {
     for (const key of Object.keys(entry)) {
       if (!["offset", "bytes", "sha256"].includes(key)) return mirrorIo(`corrupt mirror head wal_chunks unknown key ${key}`);
     }
-    const offset = mirrorField(reqNonNegInt, entry, "offset");
-    const bytes = mirrorField(reqNonNegInt, entry, "bytes");
-    const sha256 = mirrorField(reqNonEmptyStr, entry, "sha256");
-    if (bytes === 0 || !SHA256_HEX_RE.test(sha256)) return mirrorIo("corrupt mirror head wal_chunks entry");
-    return { offset, bytes, sha256 };
+    let chunk: MirrorWalChunkCore;
+    try {
+      chunk = { offset: reqNonNegInt(entry, "offset"), bytes: reqNonNegInt(entry, "bytes"), sha256: reqNonEmptyStr(entry, "sha256") };
+    } catch {
+      return mirrorIo("corrupt mirror head wal_chunks entry");
+    }
+    if (chunk.bytes === 0 || !SHA256_HEX_RE.test(chunk.sha256)) return mirrorIo("corrupt mirror head wal_chunks entry");
+    return chunk;
   });
 };
 

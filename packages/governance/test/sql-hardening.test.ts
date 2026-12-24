@@ -148,15 +148,15 @@ describe("view execution scope enforcement", () => {
       raw.close();
       const signals = parseAndProveViewSqlDetailedCore("v_signals", SIGNALS_SQL, stateSchemas);
       const def = buildViewDefinition("v_signals", signals.canonicalSql, signals.entry);
-      expect(executeViewQuery(store, def, { scopeKey: "tenant_a", params: {} }).items.map((r) => r["id"])).toEqual(["sig_a"]);
-      expect(executeViewQuery(store, def, { scopeKey: "tenant_b", params: {} }).items.map((r) => r["id"])).toEqual(["sig_b"]);
+      expect(executeViewQuery(store, def, { scope_key: "tenant_a", params: {} }).items.map((r) => r["id"])).toEqual(["sig_a"]);
+      expect(executeViewQuery(store, def, { scope_key: "tenant_b", params: {} }).items.map((r) => r["id"])).toEqual(["sig_b"]);
       const pending = parseAndProveViewSqlDetailedCore("my_pending", PENDING_SQL, stateSchemas);
       const pendingDef = buildViewDefinition("my_pending", pending.canonicalSql, pending.entry);
-      expect(() => executeViewQuery(store, pendingDef, { scopeKey: "tenant_a", params: {} })).toThrow("root-only");
-      expect(executeViewQuery(store, pendingDef, { scopeKey: "*", params: {} }).items.map((r) => r["id"])).toEqual(["p1"]);
+      expect(() => executeViewQuery(store, pendingDef, { scope_key: "tenant_a", params: {} })).toThrow("root-only");
+      expect(executeViewQuery(store, pendingDef, { scope_key: "*", params: {} }).items.map((r) => r["id"])).toEqual(["p1"]);
       const literal = parseAndProveViewSqlDetailedCore("v_literal", LITERAL_SQL, stateSchemas);
       const literalDef = buildViewDefinition("v_literal", literal.canonicalSql, literal.entry);
-      const literalRows = executeViewQuery(store, literalDef, { scopeKey: "tenant_a", params: {} }).items;
+      const literalRows = executeViewQuery(store, literalDef, { scope_key: "tenant_a", params: {} }).items;
       expect(literalRows.map((r) => r["tag"])).toEqual(["queued:limit"]);
     } finally {
       store.close();

@@ -106,7 +106,7 @@ export const normalizeRights = (rights: readonly string[]): readonly string[] =>
 export const normalizeRequireRight = (right: string, label: string): string =>
   typeof right === "string" && REQUIRE_RIGHT_RE.test(right)
     ? right
-    : fail(`invalid requireRight ${label}: ${String(right)}; expected approve:|emit:|io:|view:<target>`);
+    : fail(`invalid require_right ${label}: ${String(right)}; expected approve:|emit:|io:|view:<target>`);
 
 export const normalizeIndex = (fields: string | readonly string[]): string | readonly string[] => {
   if (typeof fields === "string") return assertNonEmptyCore(fields, "index field");

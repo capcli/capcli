@@ -33,7 +33,7 @@ const CONFIG_JSON = JSON.stringify({
   journal_archive_mode: "disabled",
   sim: { mode: "mock" },
   endpoints: {},
-  vault: { backend: "env_or_host_store" },
+  vault: { backend: "plaintext" },
   max_workers: 2,
 });
 
@@ -206,14 +206,14 @@ describe("mirror ship and claim over fake s3", () => {
     openEngineStore(claimPath).close();
   });
 
-  test("legacy head without wal metadata still claims", async () => {
-    const { dbPath, store } = makeSourceDb("legacy");
-    const config = { uri: `http://127.0.0.1:${server?.port}/bucket/legacy` };
+  test("head without wal metadata still claims", async () => {
+    const { dbPath, store } = makeSourceDb("plain");
+    const config = { uri: `http://127.0.0.1:${server?.port}/bucket/plain` };
     let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000);
     writeHeartbeat(store, 777);
     lease = await shipWalChunks(config, dbPath, lease, 2_000);
     store.close();
-    const legacyHead = {
+    const plainHead = {
       epoch: lease.head.epoch,
       holder_id: lease.head.holder_id,
       gen: lease.head.gen,
@@ -221,9 +221,9 @@ describe("mirror ship and claim over fake s3", () => {
       base_key: lease.head.base_key,
       heartbeat_ts: lease.head.heartbeat_ts,
     };
-    const headBytes = encodeMirrorHeadCore(legacyHead);
-    objects.set("legacy/head.json", { bytes: headBytes, etag: etagOf(headBytes) });
-    const claimPath = join(makeDir("legacy-claim"), "capcli.db");
+    const headBytes = encodeMirrorHeadCore(plainHead);
+    objects.set("plain/head.json", { bytes: headBytes, etag: etagOf(headBytes) });
+    const claimPath = join(makeDir("plain-claim"), "capcli.db");
     await claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000);
     expect(readHeartbeat(claimPath)).toBe(777);
   });

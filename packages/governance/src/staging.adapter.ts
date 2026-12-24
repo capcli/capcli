@@ -114,13 +114,13 @@ export const readDirectoryTsFilesAdapter = (dirPath: string): Readonly<Record<st
 interface StageAcc {
   readonly stagingDir: string;
   readonly sliceCell: string | undefined;
-  readonly cellSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
-  readonly cellSupportSources: { readonly cellId: string; readonly filePath: string; readonly sourceText: string }[];
-  readonly resourceSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
-  readonly scenarioSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
+  readonly cellSources: Record<string, { readonly file_path: string; readonly sourceText: string }>;
+  readonly cellSupportSources: { readonly cellId: string; readonly file_path: string; readonly sourceText: string }[];
+  readonly resourceSources: Record<string, { readonly file_path: string; readonly sourceText: string }>;
+  readonly scenarioSources: Record<string, { readonly file_path: string; readonly sourceText: string }>;
   readonly views: { readonly id: string; readonly sql: string }[];
   readonly libFileLocs: number[];
-  readonly libSources: Record<string, { readonly filePath: string; readonly sourceText: string }>;
+  readonly libSources: Record<string, { readonly file_path: string; readonly sourceText: string }>;
 }
 
 const STAGE_HANDLERS: readonly {
@@ -131,7 +131,7 @@ const STAGE_HANDLERS: readonly {
     match: (r) => r.startsWith("lib/") && r.endsWith(".ts"),
     apply: (a, r, t) => {
       a.libFileLocs.push(countCodeLoc(t));
-      a.libSources[r] = { filePath: join(a.stagingDir, r), sourceText: t };
+      a.libSources[r] = { file_path: join(a.stagingDir, r), sourceText: t };
     },
   },
   {
@@ -140,24 +140,24 @@ const STAGE_HANDLERS: readonly {
       const { cellId, isEntry } = parseCellPath(r);
       if (a.sliceCell !== undefined && a.sliceCell.length > 0 && cellId !== a.sliceCell) return;
       if (!isEntry) {
-        a.cellSupportSources.push({ cellId, filePath: join(a.stagingDir, r), sourceText: t });
+        a.cellSupportSources.push({ cellId, file_path: join(a.stagingDir, r), sourceText: t });
         return;
       }
       if (Object.hasOwn(a.cellSources, cellId))
         throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `duplicate entrypoint for cell ${cellId}`, culprit: "cell" });
-      a.cellSources[cellId] = { filePath: join(a.stagingDir, r), sourceText: t };
+      a.cellSources[cellId] = { file_path: join(a.stagingDir, r), sourceText: t };
     },
   },
   {
     match: (r) => r.startsWith("resources/") && r.endsWith(".ts"),
     apply: (a, r, t) => {
-      a.resourceSources[assertEntityId(r.slice(10, -3), "resource id")] = { filePath: join(a.stagingDir, r), sourceText: t };
+      a.resourceSources[assertEntityId(r.slice(10, -3), "resource id")] = { file_path: join(a.stagingDir, r), sourceText: t };
     },
   },
   {
     match: (r) => r.startsWith("scenarios/") && r.endsWith(".ts"),
     apply: (a, r, t) => {
-      a.scenarioSources[assertEntityId(r.slice(10, -3), "scenario id")] = { filePath: join(a.stagingDir, r), sourceText: t };
+      a.scenarioSources[assertEntityId(r.slice(10, -3), "scenario id")] = { file_path: join(a.stagingDir, r), sourceText: t };
     },
   },
   {
@@ -217,6 +217,6 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
     extra[".capcli/worktree/sdk-ambient.d.ts"] =
       'declare const Bun: { readonly stdin: { readonly text: () => Promise<string> }; readonly stdout: object; readonly write: (dest: object, data: Uint8Array) => Promise<number>; readonly CryptoHasher: new (alg: "sha256") => { update(data: string, enc: string): { digest(fmt: "hex"): string } } };\ndeclare const process: { readonly argv: readonly string[] };\n';
   }
-  for (const sup of sources.cellSupportSources) extra[sup.filePath.slice(stagingDir.length + 1)] = sup.sourceText;
+  for (const sup of sources.cellSupportSources) extra[sup.file_path.slice(stagingDir.length + 1)] = sup.sourceText;
   return extra;
 }

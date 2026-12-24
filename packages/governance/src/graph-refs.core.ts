@@ -16,7 +16,8 @@ import {
 
 const isCellEdge = (edge: string): boolean => !edge.startsWith("io.") && !edge.startsWith("topic.");
 
-const diag = (msg: string): Diagnostic => createDiagnostic({ code: DiagCode.E_VERIFY_VIEW, remedy: msg, culprit: "cell" });
+export const graphDiagCore = (code: typeof DiagCode.E_VERIFY_COMPILE | typeof DiagCode.E_VERIFY_VIEW, msg: string): Diagnostic =>
+  createDiagnostic({ code, remedy: msg, culprit: "cell" });
 
 const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) => JcsValue>> = {
   primitive: (n) => (n.kind === "primitive" ? ["p", n.primitive] : null),
@@ -39,6 +40,21 @@ const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) =
 };
 
 const schemaShape = (node: SchemaNode): JcsValue => SCHEMA_SHAPE_MAP[node.kind](node);
+
+const checkPrefetchViews = (
+  registry: RegistryJson,
+  label: string,
+  prefetch: Readonly<Record<string, { readonly view_id: string }>> | undefined,
+): readonly Diagnostic[] =>
+  objectEntries(prefetch ?? {})
+    .filter(([, p]) => !hasOwn(registry.views, p.view_id))
+    .map(([slot, p]) =>
+      createDiagnostic({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `cell ${label} prefetch.${slot} references non-workspace view ${p.view_id}`,
+        culprit: "cell",
+      }),
+    );
 
 export const checkRefReachabilityCore = (registry: RegistryJson, sliced = false): readonly Diagnostic[] => [
   ...objectEntries(registry.cells).flatMap(([cid, cell]) => [
@@ -64,26 +80,8 @@ export const checkRefReachabilityCore = (registry: RegistryJson, sliced = false)
               culprit: "cell",
             }),
           )),
-    ...objectEntries(cell.prefetch ?? {})
-      .filter(([, p]) => !hasOwn(registry.views, p.view_id))
-      .map(([slot, p]) =>
-        createDiagnostic({
-          code: DiagCode.E_VERIFY_VIEW,
-          remedy: `cell ${cid} prefetch.${slot} references non-workspace view ${p.view_id}`,
-          culprit: "cell",
-        }),
-      ),
-    ...objectEntries(cell.messages).flatMap(([msg, spec]) =>
-      objectEntries(spec.prefetch ?? {})
-        .filter(([, p]) => !hasOwn(registry.views, p.view_id))
-        .map(([slot, p]) =>
-          createDiagnostic({
-            code: DiagCode.E_VERIFY_VIEW,
-            remedy: `cell ${cid}.${msg} prefetch.${slot} references non-workspace view ${p.view_id}`,
-            culprit: "cell",
-          }),
-        ),
-    ),
+    ...checkPrefetchViews(registry, cid, cell.prefetch),
+    ...objectEntries(cell.messages).flatMap(([msg, spec]) => checkPrefetchViews(registry, `${cid}.${msg}`, spec.prefetch)),
   ]),
   ...objectEntries(registry.views).flatMap(([vid, view]) =>
     view.key_cell !== undefined && !hasOwn(registry.cells, view.key_cell)
@@ -159,16 +157,25 @@ const checkPrefetchBinding = (input: {
   const diags: Diagnostic[] = [
     ...bound
       .filter((k) => !declared.includes(k))
-      .map((k) => diag(`${where}: param ${k} is not a view param (declared: ${declared.join(",") || "none"})`)),
+      .map((k) =>
+        graphDiagCore(DiagCode.E_VERIFY_VIEW, `${where}: param ${k} is not a view param (declared: ${declared.join(",") || "none"})`),
+      ),
     ...declared
       .filter((k) => !bound.includes(k))
-      .map((k) => diag(`${where}: view param ${k} is unbound; unbound params must not silently widen the view`)),
+      .map((k) =>
+        graphDiagCore(DiagCode.E_VERIFY_VIEW, `${where}: view param ${k} is unbound; unbound params must not silently widen the view`),
+      ),
   ];
   for (const [key, binding] of objectEntries(spec.params ?? {})) {
     if (binding.source === "const" || binding.path === undefined) continue;
     const root = binding.source === "payload" ? payloadSchema : cell.state_schema;
     if (root !== null && schemaAtPath(root, binding.path) === null) {
-      diags.push(diag(`${where}: param ${key} path ${binding.source}.${binding.path} not in ${binding.source} schema of ${cid}`));
+      diags.push(
+        graphDiagCore(
+          DiagCode.E_VERIFY_VIEW,
+          `${where}: param ${key} path ${binding.source}.${binding.path} not in ${binding.source} schema of ${cid}`,
+        ),
+      );
     }
   }
   return diags;

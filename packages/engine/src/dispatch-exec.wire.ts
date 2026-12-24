@@ -138,14 +138,14 @@ async function simulateCellDryRun(args: {
   const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cell_schema_ver, now);
   const parsedTarget = parseSignalTarget(syntheticSig.target);
   const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
-  const rawAdm = readAdmissionRowsStore(store, cellId, partitionKey, input.scope_key, input.permitId);
+  const rawAdm = readAdmissionRowsStore(store, cellId, partitionKey, input.scope_key, input.permit_id);
   const adm = buildAdmissionContextCore(config.env, syntheticSig.target, input.payload, registry, rawAdm);
   const rawTurn = readTurnRows(store, syntheticSig);
   const turnCtx = buildDryRunTurnContextCore({
     signal: syntheticSig,
     registry,
     raw: rawTurn,
-    preStateOverride: input.preStateOverride,
+    pre_state_override: input.pre_state_override,
     limits: effectiveLimits,
     resolveViewDef: resolveViewDefFromBundle(bundleDir, registry),
   });
@@ -153,7 +153,7 @@ async function simulateCellDryRun(args: {
   const workerFile = cellWorkerPath(bundleDir, cellId);
   const upcasted = await upcastFixtureInput({
     workerFile,
-    fromVer: input.sourceSchemaVer ?? meta.cell_schema_ver,
+    fromVer: input.source_schema_ver ?? meta.cell_schema_ver,
     toVer: meta.cell_schema_ver,
     message: meta.msgName,
     state: rawPreState,
@@ -164,10 +164,10 @@ async function simulateCellDryRun(args: {
   const schemaInvalid =
     validateSchemaNode(meta.schema, upcasted.payload, (rid, op) => registry?.resources[rid]?.operations[op]?.res).length > 0;
   const prefetched =
-    input.prefetchedOverride ?? executeTurnPrefetches(store, input.scope_key, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes);
+    input.prefetched_override ?? executeTurnPrefetches(store, input.scope_key, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes);
   const fenceOk =
-    input.viewFence === undefined ||
-    resolveFenceViewSha(store, bundleDir, input.viewFence, input.scope_key, registry) === input.viewFence.expected_result_sha256;
+    input.view_fence === undefined ||
+    resolveFenceViewSha(store, bundleDir, input.view_fence, input.scope_key, registry) === input.view_fence.expected_result_sha256;
   const wouldDeny = mergeSchemaViolation(
     evaluateDryRunWouldDenyCore({ input, adm, turnCtx, signal: syntheticSig, rawCell: rawTurn.cell, fenceMatch: fenceOk, nowMs: now }),
     schemaInvalid,
@@ -189,7 +189,7 @@ async function simulateCellDryRun(args: {
   const nextStatus = validateTurnOutputEffects(turnCtx, output, vaultLiterals, registry);
   return {
     pre_state: upcasted.state,
-    pre_state_source: input.preStateOverride !== undefined ? (input.preStateSource ?? "override") : "live",
+    pre_state_source: input.pre_state_override !== undefined ? (input.pre_state_source ?? "override") : "live",
     pre_status: turnCtx.preStateStatus,
     next_status: nextStatus,
     effects: output.effects,
@@ -222,7 +222,7 @@ const ioDryRunWouldDeny = (args: {
           continuation: false,
           permitScopeKey: adm.permitScopeKey,
           scopeKey: input.scope_key,
-          requiredRight: deriveRequiredRightCore(adm.resolvedTarget),
+          required_right: deriveRequiredRightCore(adm.resolvedTarget),
           permitRights: adm.permitRights,
           taint: input.taint,
           require_clean: true,
@@ -249,7 +249,7 @@ function simulateIoDryRun(
   if (parsed.kind !== "io" || opSpec === undefined)
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown io target ${input.target}`, culprit: "caller" });
   const config = exec.config();
-  const rawAdm = readAdmissionRowsStore(store, "", "", input.scope_key, input.permitId);
+  const rawAdm = readAdmissionRowsStore(store, "", "", input.scope_key, input.permit_id);
   const adm = buildAdmissionContextCore(config.env, input.target, input.payload, registry, rawAdm);
   const wouldDeny = ioDryRunWouldDeny({ config, adm, rawAdm, input, opSpec, now });
   return {
@@ -270,7 +270,7 @@ export async function simulateTurn(
   input: SimulateTurnInput,
   limits?: SystemLimits,
 ): Promise<SimulateTurnResult> {
-  const now = input.tsOverride ?? nowMs();
+  const now = input.ts_override ?? nowMs();
   const exec = loadExecutionContext(store);
   const registry = exec.registry();
   const effectiveLimits = limits ?? exec.registryJson()?.limits ?? DEFAULT_SYSTEM_LIMITS;

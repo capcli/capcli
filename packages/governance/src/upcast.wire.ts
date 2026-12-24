@@ -39,7 +39,7 @@ export async function collectPendingUpcasts(
   bundleDir: string,
   registry: RegistryJson,
   timeoutMs: number,
-): Promise<{ readonly cellUpgrades: readonly CellStateUpgrade[]; readonly signalUpgrades: readonly SignalPayloadUpgrade[] }> {
+): Promise<{ readonly cell_upgrades: readonly CellStateUpgrade[]; readonly signal_upgrades: readonly SignalPayloadUpgrade[] }> {
   const workerOpts = loadExecutionContext(store).workerOpts();
   const cellRows = readPendingUpcastCells(store).flatMap((row) => {
     const targetCell = registry.cells[row.cellType];
@@ -73,7 +73,7 @@ export async function collectPendingUpcasts(
     }
     return [{ sig, cellId: parsed.cellId, msgName: parsed.msgName, toVer: targetCell.schema_ver }];
   });
-  const cellUpgrades = await mapBounded(cellRows, FROZEN_LIMITS.DEFAULT_WORKERS, async ({ row, toVer }): Promise<CellStateUpgrade> => {
+  const cell_upgrades = await mapBounded(cellRows, FROZEN_LIMITS.DEFAULT_WORKERS, async ({ row, toVer }): Promise<CellStateUpgrade> => {
     const res = await runColdUpcastWorker(
       cellWorkerPath(bundleDir, row.cellType),
       { kind: "state", from_ver: row.schema_ver, to_ver: toVer, value: parseJcs(row.jsonState) },
@@ -83,13 +83,13 @@ export async function collectPendingUpcasts(
     return {
       cell_type: row.cellType,
       scope_key: row.scopeKey,
-      partitionKey: row.partitionKey,
-      expectedEpoch: row.stateEpoch,
-      toSchemaVer: toVer,
-      nextJsonState: canonicalizeJcs(res.value),
+      partition_key: row.partitionKey,
+      expected_epoch: row.stateEpoch,
+      to_schema_ver: toVer,
+      next_json_state: canonicalizeJcs(res.value),
     };
   });
-  const signalUpgrades = await mapBounded(
+  const signal_upgrades = await mapBounded(
     signalRows,
     FROZEN_LIMITS.DEFAULT_WORKERS,
     async ({ sig, cellId, msgName, toVer }): Promise<SignalPayloadUpgrade> => {
@@ -99,8 +99,8 @@ export async function collectPendingUpcasts(
         timeoutMs,
         workerOpts,
       );
-      return { signal_id: sig.signalId, toSchemaVer: toVer, nextPayloadRef: canonicalizeJcs(res.value) };
+      return { signal_id: sig.signalId, to_schema_ver: toVer, next_payload_ref: canonicalizeJcs(res.value) };
     },
   );
-  return { cellUpgrades, signalUpgrades };
+  return { cell_upgrades, signal_upgrades };
 }

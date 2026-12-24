@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type JcsValue, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
 import { readCappedStream } from "@capcli/runtime";
-import { fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
+import { fetchWithHardenedRedirects } from "../src/http-egress.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
 import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { assertMirrorHeadBaseKeyCore, buildMirrorBaseKeyCore, decodeMirrorHeadExtCore, encodeMirrorHeadCore } from "../src/mirror.core.js";
@@ -161,7 +161,8 @@ describe("store open integrity", () => {
     writeFileSync(`${dbPath}-wal`, "wal-bytes");
     expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(existsSync(dbPath)).toBe(false);
-    expect(readdirSync(dir).some((n) => n.includes("orphan-wal"))).toBe(true);
+    expect(existsSync(`${dbPath}-wal`)).toBe(false);
+    expect(readdirSync(dir).some((n) => n.includes(".corrupt-") && n.endsWith("-wal"))).toBe(true);
   });
   test("v1 db already containing v2 column fails typed before backup accumulation", () => {
     const dir = makeDir("migshape");
@@ -235,7 +236,7 @@ describe("egress redirects", () => {
       },
     });
     servers.push(server);
-    const res = await fetchWithHardenedRedirectsAdapter(
+    const res = await fetchWithHardenedRedirects(
       {
         url: `http://127.0.0.1:${server.port}/start`,
         method: "POST",
@@ -260,7 +261,7 @@ describe("egress redirects", () => {
     servers.push(server);
     let code = "NO_ERROR";
     try {
-      await fetchWithHardenedRedirectsAdapter(
+      await fetchWithHardenedRedirects(
         { url: `http://127.0.0.1:${server.port}/loop`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
         { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream },
         { allowLoopback: true },

@@ -1,8 +1,7 @@
 import { canonicalizeJcs, cmpLex, objectEntries } from "@capcli/protocol";
-import { parseBundleSigFileCore, sigContractFailCore, sigFailCore } from "./bundle-manifest-parse.core.js";
+import { BUNDLE_SIG_FILENAME, parseBundleSigFileCore, sigContractFailCore, sigFailCore } from "./bundle-manifest-parse.core.js";
 import type { BundleFilesInput, BundleManifestFile, BundleManifestV2, BundleSigFile, BundleTrustDeps } from "./bundle-manifest.types.js";
 
-const BUNDLE_SIG_FILENAME = "bundle.sig.json";
 const REQUIRED_SIGNED_FILES: readonly string[] = ["registry.json", "contracts.d.ts", "vault_refs.json"];
 
 export function buildBundleManifestCore(
@@ -25,10 +24,6 @@ export function buildBundleManifestCore(
   };
 }
 
-export const bundleManifestJcsCore: typeof canonicalizeJcs = canonicalizeJcs;
-
-export const encodeBundleSigFileCore: typeof canonicalizeJcs = canonicalizeJcs;
-
 const assertRequiredSignedFiles = (expected: BundleManifestV2): void => {
   for (const required of REQUIRED_SIGNED_FILES) {
     if (!expected.files.some((f) => f.path === required)) sigFailCore(`signed file missing from manifest: ${required}`);
@@ -37,7 +32,7 @@ const assertRequiredSignedFiles = (expected: BundleManifestV2): void => {
 
 export function assertBundleManifestMatchesCore(expected: BundleManifestV2, actual: BundleManifestV2): void {
   assertRequiredSignedFiles(expected);
-  if (bundleManifestJcsCore(expected) === bundleManifestJcsCore(actual)) return;
+  if (canonicalizeJcs(expected) === canonicalizeJcs(actual)) return;
   if (expected.bundle_sha256 !== actual.bundle_sha256) sigFailCore("bundle_sha256 mismatch");
   if (expected.registry_sha256 !== actual.registry_sha256) sigFailCore("registry.json hash mismatch");
   if (expected.contracts_sha256 !== actual.contracts_sha256) sigFailCore("contracts.d.ts hash mismatch");
@@ -92,10 +87,10 @@ export function signBundleFilesCore(input: BundleFilesInput, deps: BundleTrustDe
   const sig: BundleSigFile = {
     version: 2,
     manifest,
-    signature: deps.sign(privateKeyPem, bundleManifestJcsCore(manifest)),
+    signature: deps.sign(privateKeyPem, canonicalizeJcs(manifest)),
     public_key: publicKey,
   };
-  return encodeBundleSigFileCore(sig);
+  return canonicalizeJcs(sig);
 }
 
 const trustAnchor = (input: BundleFilesInput, deps: BundleTrustDeps): string | null => {
@@ -130,7 +125,7 @@ export function assertUnsignedBundleAllowedCore(
   if (!allowUnsigned) {
     sigContractFailCore(
       context === "hydrate"
-        ? "unsigned bundle rejected on hydrate; set CAPCLI_ALLOW_UNSIGNED_BUNDLE=1 to accept legacy unsigned artifacts"
+        ? "unsigned bundle rejected on hydrate; set CAPCLI_ALLOW_UNSIGNED_BUNDLE=1 to accept unsigned artifacts outside prod"
         : "unsigned bundle rejected; set CAPCLI_ALLOW_UNSIGNED_BUNDLE=1 to accept and re-sign on apply",
     );
   }
@@ -155,7 +150,7 @@ export function verifyBundleFilesCore(
     );
   }
   if (deps.normalizePublicKey(sig.public_key) !== anchor) sigContractFailCore("bundle signed by unpinned key");
-  if (!deps.verify(anchor, bundleManifestJcsCore(sig.manifest), sig.signature)) sigContractFailCore("Ed25519 signature invalid");
+  if (!deps.verify(anchor, canonicalizeJcs(sig.manifest), sig.signature)) sigContractFailCore("Ed25519 signature invalid");
   if (input.expectedRegistrySha256 !== undefined && sig.manifest.registry_sha256 !== input.expectedRegistrySha256)
     sigFailCore("registry_sha256 mismatch");
   if (input.expectedContractsSha256 !== undefined && sig.manifest.contracts_sha256 !== input.expectedContractsSha256)

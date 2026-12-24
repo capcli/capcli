@@ -15,7 +15,7 @@ import {
 } from "@capcli/protocol";
 import type { BundleManifestFile, BundleManifestV2, BundleSigFile } from "./bundle-manifest.types.js";
 
-const BUNDLE_SIG_FILENAME = "bundle.sig.json";
+export const BUNDLE_SIG_FILENAME = "bundle.sig.json";
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 export function sigFailCore(msg: string): never {
@@ -25,14 +25,6 @@ export function sigFailCore(msg: string): never {
 export function sigContractFailCore(msg: string): never {
   throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `bundle signature: ${msg}`, culprit: "caller" });
 }
-
-const reqSigStrCore = (obj: JcsObject, key: string): string => {
-  try {
-    return reqNonEmptyStr(obj, key);
-  } catch {
-    return sigContractFailCore(`missing ${key}`);
-  }
-};
 
 const reqSigSize = (obj: JcsObject, path: string): number => {
   try {
@@ -45,8 +37,8 @@ const reqSigSize = (obj: JcsObject, path: string): number => {
 const parseManifestFile = (raw: JcsValue | undefined): BundleManifestFile => {
   if (!isJcsObject(raw)) return sigContractFailCore("manifest file entry must be object");
   assertClosedKeys(raw, ["path", "sha256", "size"], "bundle.sig.json manifest file entry", sigContractFailCore, "sig");
-  const path = reqSigStrCore(raw, "path");
-  const sha256 = reqSigStrCore(raw, "sha256");
+  const path = reqNonEmptyStr(raw, "path");
+  const sha256 = reqNonEmptyStr(raw, "sha256");
   const size = reqSigSize(raw, path);
   if (!SHA256_HEX_RE.test(sha256)) sigContractFailCore(`manifest file ${path} sha256 invalid`);
   if (path.startsWith("/") || path.split("/").includes("..") || path.includes("\\") || path === BUNDLE_SIG_FILENAME) {
@@ -70,9 +62,9 @@ const parseManifest = (raw: JcsValue | undefined): BundleManifestV2 => {
     "sig",
   );
   if (obj["version"] !== 2) sigContractFailCore("manifest version must be 2");
-  const bundleSha = reqSigStrCore(obj, "bundle_sha256");
-  const registrySha = reqSigStrCore(obj, "registry_sha256");
-  const contractsSha = reqSigStrCore(obj, "contracts_sha256");
+  const bundleSha = reqNonEmptyStr(obj, "bundle_sha256");
+  const registrySha = reqNonEmptyStr(obj, "registry_sha256");
+  const contractsSha = reqNonEmptyStr(obj, "contracts_sha256");
   for (const [label, sha] of [
     ["bundle_sha256", bundleSha],
     ["registry_sha256", registrySha],
@@ -100,8 +92,8 @@ export function parseBundleSigFileCore(text: string): BundleSigFile {
   if (!isJcsObject(raw)) return sigContractFailCore("bundle.sig.json must be object");
   assertClosedKeys(raw, ["version", "manifest", "signature", "public_key"], "bundle.sig.json", sigContractFailCore, "sig");
   if (raw["version"] !== 2) sigContractFailCore("bundle.sig.json version must be 2; unsigned or v1 bundles are rejected");
-  const signature = reqSigStrCore(raw, "signature");
-  const publicKey = reqSigStrCore(raw, "public_key");
+  const signature = reqNonEmptyStr(raw, "signature");
+  const publicKey = reqNonEmptyStr(raw, "public_key");
   if (!BASE64_RE.test(signature) || !BASE64_RE.test(publicKey)) sigContractFailCore("signature/public_key must be base64");
   return { version: 2, manifest: parseManifest(raw["manifest"]), signature, public_key: publicKey };
 }

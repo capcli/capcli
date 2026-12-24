@@ -17,7 +17,7 @@ export function reconcileCellIndexes(
   return statements;
 }
 
-export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnapshot {
+export function readBootPragmas(store: EngineStoreHandle): BootPragmaSnapshot {
   return withEngineDb(store, "rw", (db) => {
     const jm = db.get<{ journal_mode: SqlScalar }>("PRAGMA journal_mode")?.journal_mode ?? null;
     const sync = db.get<{ synchronous: SqlScalar }>("PRAGMA synchronous")?.synchronous ?? null;
@@ -29,7 +29,7 @@ export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnap
   });
 }
 
-export function readSchemaStateAdapter(store: EngineStoreHandle): SchemaStateCore {
+export function readSchemaState(store: EngineStoreHandle): SchemaStateCore {
   return withEngineDb(store, "rw", (db) => {
     try {
       const ver = db.get<{ user_version: SqlScalar }>("PRAGMA user_version")?.user_version;
@@ -57,19 +57,18 @@ export function readSchemaStateAdapter(store: EngineStoreHandle): SchemaStateCor
   });
 }
 
-export function applyBootPragmasAdapter(store: EngineStoreHandle): void {
+export function applyBootPragmas(store: EngineStoreHandle): void {
   withEngineDb(store, "rw", (db) => db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;"));
 }
 
-export function applyMigrationStepAdapter(store: EngineStoreHandle, step: MigrationStepCore): void {
+export function applyMigrationStep(store: EngineStoreHandle, step: MigrationStepCore): void {
   inImmediateTxn(store, (db) => {
     for (const stmt of step.statements) db.exec(stmt);
-    for (const update of step.updates ?? []) db.run(update.sql, [...update.params]);
     db.exec(`PRAGMA user_version = ${step.toVersion};`);
   });
 }
 
-export function applyFreshSchemaAdapter(store: EngineStoreHandle, statements: readonly string[], version: number): void {
+export function applyFreshSchema(store: EngineStoreHandle, statements: readonly string[], version: number): void {
   inImmediateTxn(store, (db) => {
     for (const stmt of statements) db.exec(stmt);
     db.exec(`PRAGMA user_version = ${version};`);

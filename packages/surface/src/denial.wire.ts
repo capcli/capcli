@@ -1,10 +1,15 @@
 import { recordDenialAndCheckThrash } from "@capcli/governance";
-import { DiagCode, type DiagnosticCode, createCapcliError } from "@capcli/protocol";
+import {
+  DiagCode,
+  type DiagnosticCode,
+  classifyErrorInstance,
+  createCapcliError,
+  extractErrorInfo,
+  mapTransportFailure,
+} from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
-import { extractErrorInfo } from "./runtime.adapter.js";
-import { classifyErrorInstance, mapTransportFailure } from "./transport-error.core.js";
 
 export const DENIAL_CODES: readonly DiagnosticCode[] = [DiagCode.E_PERMISSION_DENIED, DiagCode.E_SCOPE_DENIED, DiagCode.E_TAINT_REJECTED];
 

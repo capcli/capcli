@@ -2,7 +2,6 @@ import type {
   BlobRow,
   BundleRow,
   CellStatus,
-  InspectCorrSignal,
   IoOutboxStatus,
   JournalOutcome,
   PermitSummary,
@@ -41,8 +40,9 @@ export interface SignalInsert extends Omit<SignalRow, "attempts" | "leased_until
   readonly leased_until?: number | null | undefined;
 }
 
-export type IoOutboxRow = Omit<InspectCorrSignal, "target" | "status"> & {
+export interface IoOutboxRow {
   readonly id: string;
+  readonly signal_id: string;
   readonly permit_id: string;
   readonly resource_id: string;
   readonly op: string;
@@ -50,10 +50,14 @@ export type IoOutboxRow = Omit<InspectCorrSignal, "target" | "status"> & {
   readonly req_json: string;
   readonly reply_to: string;
   readonly idempotency_key: string;
+  readonly deliver_at: number;
+  readonly attempts: number;
+  readonly leased_until: number | null;
   readonly http_status: number | null;
   readonly error_code: string | null;
+  readonly created_at: number;
   readonly status: IoOutboxStatus;
-};
+}
 
 export interface IoOutboxInsert extends Omit<IoOutboxRow, "attempts" | "status" | "leased_until" | "http_status" | "error_code"> {
   readonly status: IoOutboxStatus;
@@ -109,7 +113,6 @@ export interface MigrationStepCore {
   readonly fromVersion: number;
   readonly toVersion: number;
   readonly statements: readonly string[];
-  readonly updates?: readonly { readonly sql: string; readonly params: readonly (string | number | null)[] }[] | undefined;
 }
 
 export interface MigrationPlanCore {

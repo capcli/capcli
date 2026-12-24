@@ -16,7 +16,7 @@ export type ChangeClass = "additive_test" | "additive_surface" | "tightening" | 
 
 export type IsolationLevel = "host-confined" | "cooperative" | "required";
 
-export type VaultBackend = "plaintext" | "env_or_host_store" | "aes256gcm";
+export type VaultBackend = "plaintext" | "aes256gcm";
 
 export type WorkerSandboxMode = "required" | "cooperative";
 

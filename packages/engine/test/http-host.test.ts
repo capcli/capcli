@@ -21,8 +21,8 @@ describe("webhook and metrics host validation", () => {
     const server = await startBunWebhookServerAdapter({
       addr: "127.0.0.1:0",
       onWebhook: async (resourceId, input) => {
-        seen.push(`${resourceId}:${input.rawBody}`);
-        return { httpStatus: 202, signalId: "sig-1" };
+        seen.push(`${resourceId}:${input.raw_body}`);
+        return { http_status: 202, signal_id: "sig-1" };
       },
       onMetrics: () => "capcli_test 1\n",
       getMaxWebhookBytes: () => 1_048_576,
@@ -82,7 +82,7 @@ describe("webhook and metrics host validation", () => {
     await expect(
       startBunWebhookServerAdapter({
         addr: "0.0.0.0:0",
-        onWebhook: async () => ({ httpStatus: 202 }),
+        onWebhook: async () => ({ http_status: 202 }),
         onMetrics: () => "",
         getMaxWebhookBytes: () => 1_048_576,
         deps: { readCappedStream: async () => new Uint8Array(), nowMs: () => 0 },

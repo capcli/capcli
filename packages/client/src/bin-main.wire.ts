@@ -1,4 +1,5 @@
 import { CAPCLI_VERSION, type CapcliVerb, DiagCode, scanBinMetaCore, wantsJsonFormat } from "@capcli/protocol";
+import { binBunBeBun, binEnv, binIsTty, exitBin, writeBinStderr, writeBinStdout } from "./bin-io.adapter.js";
 import { buildRemoteCliHelpText } from "./bin-meta.core.js";
 import { loadResolveWorkspaceDir, loadRunRemoteMain } from "./remote-loader.adapter.js";
 
@@ -7,19 +8,6 @@ export interface BinSpec {
   readonly helpText: (verb: CapcliVerb | undefined) => string;
   readonly run: (argv: readonly string[]) => Promise<number>;
 }
-
-const writeBinStdout = (text: string): void => {
-  process.stdout.write(text);
-};
-const writeBinStderr = (text: string): void => {
-  process.stderr.write(text);
-};
-export const binEnv = (): Readonly<Record<string, string | undefined>> => process.env;
-export const binIsTty = (): boolean => Boolean(process.stdout.isTTY);
-const binBunBeBun = (): boolean => process.env["BUN_BE_BUN"] === "1";
-const exitBin = (code: number): void => {
-  process.exit(code);
-};
 
 const missingDepSpec = (error: Error | null): string | null => {
   const match = /Cannot find (?:module|package) ['"]([^'"]+)['"]/.exec(error?.message ?? "");
@@ -49,13 +37,13 @@ export async function runBinMain(argv: readonly string[], spec: BinSpec): Promis
   }
 }
 
-export function startBinAdapter(isMain: boolean, argv: readonly string[], spec: BinSpec): void {
+export function startBin(isMain: boolean, argv: readonly string[], spec: BinSpec): void {
   if (!isMain || binBunBeBun()) return;
   void runBinMain(argv, spec).then((code) => exitBin(code));
 }
 
-export function startRemoteBinAdapter(isMain: boolean, argv: readonly string[]): void {
-  startBinAdapter(isMain, argv, {
+export function startRemoteBin(isMain: boolean, argv: readonly string[]): void {
+  startBin(isMain, argv, {
     packageName: "@capcli/client",
     helpText: buildRemoteCliHelpText,
     run: async (argv) => {

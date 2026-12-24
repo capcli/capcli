@@ -20,7 +20,7 @@ import { readCappedStream } from "@capcli/runtime";
 import type { IoOutboxQuotaRecord } from "./driver.types.js";
 import type { HttpTransportResponse } from "./driver.types.js";
 import { type ExecutionContext, loadExecutionContext } from "./execution-context.wire.js";
-import { fetchWithHardenedRedirectsAdapter } from "./http-egress.wire.js";
+import { fetchWithHardenedRedirects } from "./http-egress.wire.js";
 import { executeIoSimCall } from "./io-sim.wire.js";
 import {
   assertIoRateQuotaCore,
@@ -60,12 +60,12 @@ function failOutbox(
 function checkUpstreamEchoLeak(input: {
   readonly store: EngineStoreHandle;
   readonly outboxId: string;
-  readonly permitId: string;
+  readonly permit_id: string;
   readonly response: HttpTransportResponse;
   readonly secretValues: readonly string[];
   readonly nowMs: number;
 }): IoExecutionResult | null {
-  const { store, outboxId, permitId, response, secretValues, nowMs } = input;
+  const { store, outboxId, permit_id: permitId, response, secretValues, nowMs } = input;
   const match = findVaultLeakCore(response.body, secretValues) ?? findVaultLeakCore(JSON.stringify(response.headers), secretValues);
   if (match === null) return null;
   if (match.confidence === "high") revokePermitRow(store, permitId, nowMs);
@@ -82,7 +82,7 @@ function checkRateQuota(input: {
 }): IoExecutionResult | null {
   const { store, outboxId, spec, minCount, monthCount, nowMs } = input;
   try {
-    assertIoRateQuotaCore(minCount, monthCount, spec.http.rateLimit.callsPerMin, spec.http.rateLimit.callsPerMonth);
+    assertIoRateQuotaCore(minCount, monthCount, spec.http.rate_limit.calls_per_min, spec.http.rate_limit.calls_per_month);
     return null;
   } catch (err) {
     if (!(err instanceof CapcliDomainError) || err.diagnostic.code !== DiagCode.E_IO_RATE_LIMIT) throw err;
@@ -180,12 +180,18 @@ async function executeIoRealCall(
       },
     );
     assertNoVaultLeak(record.row.req_json, secretValues);
-    const headers = buildIoRequestHeadersCore(spec.http.auth, secrets, opSpec.idempotencyHeader, record.row.idempotency_key, hmacSha256Hex);
+    const headers = buildIoRequestHeadersCore(
+      spec.http.auth,
+      secrets,
+      opSpec.idempotency_header,
+      record.row.idempotency_key,
+      hmacSha256Hex,
+    );
     const nextLease = await advanceAtMostOnceLease(store, opSpec.delivery, nowMs, mirror);
     const body = opSpec.method === "GET" || opSpec.method === "DELETE" ? undefined : record.row.req_json;
     let response: HttpTransportResponse;
     try {
-      response = await fetchWithHardenedRedirectsAdapter(
+      response = await fetchWithHardenedRedirects(
         {
           url: targetUrl,
           method: opSpec.method,
@@ -213,7 +219,7 @@ async function executeIoRealCall(
       markIoOutboxResult(store, outboxId, fault, nowMs);
       return { result: fault, mirror: nextLease };
     }
-    const leaked = checkUpstreamEchoLeak({ store, outboxId, permitId: record.permitId, response, secretValues, nowMs });
+    const leaked = checkUpstreamEchoLeak({ store, outboxId, permit_id: record.permit_id, response, secretValues, nowMs });
     return { result: leaked ?? finalizeIoResponse(store, outboxId, opSpec, response, nowMs), mirror: nextLease };
   } catch (err) {
     const result = failOutbox(store, outboxId, err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM, nowMs);

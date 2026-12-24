@@ -88,8 +88,8 @@ const makeStateBuilder = <TState extends JcsValue | object>(cfg: StateCfg, owner
 interface MessageInput {
   readonly schema: SchemaDef;
   readonly prefetch?: object;
-  readonly requireClean?: boolean;
-  readonly requireRight?: string;
+  readonly require_clean?: boolean;
+  readonly require_right?: string;
   readonly transitions?: readonly TransitionPair[];
   readonly upcast?: HandlerFnT;
 }
@@ -113,9 +113,9 @@ const buildMessages = (id: string, msgs: Readonly<Record<string, MessageInput>>)
       name,
       Object.freeze({
         schema: spec.schema.node,
-        require_clean: spec.requireClean === true,
+        require_clean: spec.require_clean === true,
         ...(spec.prefetch !== undefined ? { prefetch: normalizePrefetch(spec.prefetch, `${id}.${name}`) } : {}),
-        ...(spec.requireRight !== undefined ? { require_right: normalizeRequireRight(spec.requireRight, `${id}.${name}`) } : {}),
+        ...(spec.require_right !== undefined ? { require_right: normalizeRequireRight(spec.require_right, `${id}.${name}`) } : {}),
         ...(transitions !== undefined ? { transitions } : {}),
       }),
     ]);
@@ -125,7 +125,7 @@ const buildMessages = (id: string, msgs: Readonly<Record<string, MessageInput>>)
 
 interface SubscribeInput {
   readonly schema: SchemaDef;
-  readonly requireClean?: boolean;
+  readonly require_clean?: boolean;
   readonly transitions?: readonly TransitionPair[];
   readonly handle: HandlerFnT;
 }
@@ -144,7 +144,7 @@ const buildSubscribes = (subs: Readonly<Record<string, SubscribeInput>>) => {
       topic,
       Object.freeze({
         schema: spec.schema.node,
-        require_clean: spec.requireClean === true,
+        require_clean: spec.require_clean === true,
         ...(transitions !== undefined ? { transitions } : {}),
       }),
     ]);

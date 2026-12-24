@@ -9,21 +9,20 @@ import {
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
+  encodeTransportResult,
   findDiagnosticCode,
   getDiagnosticExitCode,
+  mapTransportFailure,
   parseJcs,
+  toRpcErrorLine,
 } from "@capcli/protocol";
-import { newTraceId } from "@capcli/runtime";
+import { decodeTransportArchive, newTraceId } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { decodeTransportArchive } from "./archive.wire.js";
 import { createRpcGate, drainActive } from "./rpc-gate.wire.js";
-import { assertRpcBindPolicyAdapter, startRpcHttpServerAdapter } from "./rpc-http.adapter.js";
+import { assertRpcBindPolicy, startRpcHttpServer } from "./rpc-http.wire.js";
 import { startRpcSocketServerAdapter } from "./rpc-socket.adapter.js";
 import type { RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
 import { decodeTransportInput } from "./sync-options.core.js";
-import { encodeTransportResult, mapTransportFailure, toRpcErrorLine } from "./transport-error.core.js";
-
-export type { RpcRemoteResult } from "@capcli/protocol";
 
 const formatRpcLineError = (msg: string, code?: string): string => {
   const diagCode = code !== undefined ? findDiagnosticCode(code) : undefined;
@@ -48,16 +47,12 @@ type TransportHandler = (
 ) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>;
 type ControlHandler = (verb: string, payload: JcsObject, permitToken: string | undefined) => Promise<RpcRemoteResult>;
 
-function assertRpcFrameKeys(raw: JcsObject, allowed: readonly string[]): void {
-  assertClosedKeys(raw, allowed, `RPC ${String(raw["kind"])} frame`, {
+async function handleTransportFrame(raw: JcsObject, onTransport: TransportHandler): Promise<string> {
+  assertClosedKeys(raw, ["kind", "input", "archive"], `RPC ${String(raw["kind"])} frame`, {
     code: DiagCode.E_CONTRACT_VIOLATION,
     culprit: "caller",
     remedy: "",
   });
-}
-
-async function handleTransportFrame(raw: JcsObject, onTransport: TransportHandler): Promise<string> {
-  assertRpcFrameKeys(raw, ["kind", "input", "archive"]);
   if (raw["input"] === undefined || raw["input"] === null)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "transport input must be an object", culprit: "caller" });
   const out = await onTransport(decodeTransportInput(raw["input"]), decodeTransportArchive(raw["archive"]));
@@ -65,7 +60,11 @@ async function handleTransportFrame(raw: JcsObject, onTransport: TransportHandle
 }
 
 async function handleControlFrame(raw: JcsObject, onControl: ControlHandler): Promise<string> {
-  assertRpcFrameKeys(raw, ["kind", "verb", "payload", "permit_token"]);
+  assertClosedKeys(raw, ["kind", "verb", "payload", "permit_token"], `RPC ${String(raw["kind"])} frame`, {
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    culprit: "caller",
+    remedy: "",
+  });
   const verb = raw["verb"];
   if (typeof verb !== "string" || verb.length === 0)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "control verb must be a non-empty string", culprit: "caller" });
@@ -115,9 +114,9 @@ export function startDaemonRpcHttpListener(
   onLine: (line: string) => Promise<string>,
   opts?: RpcHttpOptions,
 ): Promise<RpcServerHandle> {
-  return startRpcHttpServerAdapter(addr, onLine, formatRpcLineError, opts);
+  return startRpcHttpServer(addr, onLine, formatRpcLineError, opts);
 }
 
 export function assertDaemonHttpBindPolicy(addr: string, opts?: RpcHttpOptions): void {
-  assertRpcBindPolicyAdapter(addr, opts);
+  assertRpcBindPolicy(addr, opts);
 }

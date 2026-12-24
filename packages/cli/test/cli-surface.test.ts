@@ -3,6 +3,7 @@ import { extractCapcliShellArgs, formatControlResult, formatInspectTurn, formatS
 import {
   CapcliDomainError,
   DiagCode,
+  type InspectTurnResult,
   SYSTEM_MANIFEST_VERSION,
   TRANSPORT_HEADERS,
   type VerbResult,
@@ -17,13 +18,7 @@ import {
   wantsVersion,
 } from "@capcli/protocol";
 import { buildCliHelpText } from "@capcli/protocol";
-import {
-  type InspectTurnResult,
-  normalizeTurnsLimitCore,
-  renderScaffoldFromCorr,
-  renderWorkspaceManifest,
-  renderWorktreeTsconfig,
-} from "@capcli/surface";
+import { normalizeTurnsLimitCore, renderScaffoldFromCorr, renderWorkspaceManifest, renderWorktreeTsconfig } from "@capcli/surface";
 
 const noWidth = (): number => 1;
 

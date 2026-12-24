@@ -6,14 +6,12 @@ import {
   DiagCode,
   FROZEN_LIMITS,
   createCapcliError,
-  findCliFlagSpec,
   parseRootConfig,
   resolveCommandSpec,
   stripBearerPrefix,
-  validateCliFlagValue,
 } from "@capcli/protocol";
 import type { AxisFlags, JsonObject } from "@dyffr/contracts";
-import { assertAfterCursorCore, assertBudgetCore, assertLimitCore, assertSyncTokenCore } from "./args.core.js";
+import { assertLimitCore } from "./args.core.js";
 import type { CommandRunOutcome } from "./dyffr.types.js";
 import type { InspectTargetResolution } from "./projection.types.js";
 import type { ParsedCommand, VerbCommandOptions } from "./surface.types.js";
@@ -21,8 +19,6 @@ import type { ParsedCommand, VerbCommandOptions } from "./surface.types.js";
 const DURATION_UNIT_MS: Readonly<Record<string, number>> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS };
 
 export function parseWithinDurationMsCore(raw: string): number {
-  const spec = findCliFlagSpec("inspect", "--within");
-  if (spec !== undefined) validateCliFlagValue(spec, raw, "inspect");
   const match = /^([1-9]\d*)(ms|s|m|h|d)$/.exec(raw);
   if (match === null)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid --within duration ${raw}; expected <N>(ms|s|m|h|d)` });
@@ -54,11 +50,9 @@ export function assertSyncFlagsAllowedCore(
   inspectKind?: InspectTargetResolution["kind"],
 ): void {
   if (sync.ifState !== undefined) {
-    assertSyncTokenCore("--if-state", sync.ifState);
     if (verb !== "emit")
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `--if-state is invalid for ${verb}; valid on: emit` });
   }
-  assertSyncValues(sync);
   const hasViewSync = [sync.since, sync.have, sync.repair, sync.fields, sync.budget, sync.after].some((v) => v !== undefined);
   if (!hasViewSync) return;
   if (verb === "query") return;
@@ -68,18 +62,6 @@ export function assertSyncFlagsAllowedCore(
     code: DiagCode.E_CONTRACT_VIOLATION,
     remedy: `sync flags are invalid for ${verb}; valid on query, status --caps/--attention, view-backed inspect, inspect --turns`,
   });
-}
-
-function assertSyncValues(sync: AxisFlags): void {
-  if (sync.since !== undefined) assertSyncTokenCore("--since", sync.since);
-  if (sync.have !== undefined) assertSyncTokenCore("--have", sync.have);
-  if (sync.repair !== undefined) assertSyncTokenCore("--repair", sync.repair);
-  if (sync.after !== undefined) assertAfterCursorCore(sync.after);
-  if (sync.budget !== undefined) assertBudgetCore(sync.budget);
-  if (sync.fields !== undefined) {
-    const spec = findCliFlagSpec("query", "--fields");
-    if (spec !== undefined) validateCliFlagValue(spec, [...sync.fields]);
-  }
 }
 
 export function assertInspectFlagApplicabilityCore(

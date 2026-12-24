@@ -10,8 +10,8 @@ import {
 } from "@capcli/protocol";
 import { safeTargetCellParts } from "@capcli/protocol";
 import { nowMs, stderrLog } from "@capcli/runtime";
+import type { SqliteSession } from "@capcli/runtime";
 import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types.js";
-import type { DbSession } from "./driver.types.js";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeCellRow } from "./sqlite-row.core.js";
 import { readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
@@ -45,31 +45,31 @@ export function readPendingUpcastSignals(store: EngineStoreHandle): readonly Pen
       })),
   );
 }
-function upcastCellsInTxn(db: DbSession, upgrades: readonly CellStateUpgrade[]): void {
+function upcastCellsInTxn(db: SqliteSession, upgrades: readonly CellStateUpgrade[]): void {
   for (const u of upgrades) {
     const res = db.run(
       "UPDATE cells SET schema_ver = ?, json_state = ?, state_epoch = state_epoch + 1 WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND state_epoch = ? AND deleted_at IS NULL",
-      [u.toSchemaVer, u.nextJsonState, u.cell_type, u.scope_key, u.partitionKey, u.expectedEpoch],
+      [u.to_schema_ver, u.next_json_state, u.cell_type, u.scope_key, u.partition_key, u.expected_epoch],
     );
     if (res.changes !== 1)
       throw createCapcliError({
         code: DiagCode.E_CAS_DRIFT,
-        remedy: `cell upcast epoch drift ${u.cell_type}:${u.partitionKey}`,
+        remedy: `cell upcast epoch drift ${u.cell_type}:${u.partition_key}`,
         culprit: "caller",
       });
   }
 }
-function upcastSignalsInTxn(db: DbSession, upgrades: readonly SignalPayloadUpgrade[]): void {
+function upcastSignalsInTxn(db: SqliteSession, upgrades: readonly SignalPayloadUpgrade[]): void {
   for (const s of upgrades) {
     const res = db.run(
       "UPDATE signals SET schema_ver = ?, payload_ref = ? WHERE id = ? AND schema_ver < ? AND status IN ('queued','leased')",
-      [s.toSchemaVer, s.nextPayloadRef, s.signal_id, s.toSchemaVer],
+      [s.to_schema_ver, s.next_payload_ref, s.signal_id, s.to_schema_ver],
     );
     if (res.changes !== 1)
       throw createCapcliError({ code: DiagCode.E_CAS_DRIFT, remedy: `signal upcast drift ${s.signal_id}`, culprit: "caller" });
   }
 }
-function expireStaleQueuedSignalsInTxn(db: DbSession, targetSchemaVers?: Readonly<Record<string, number>>): number {
+function expireStaleQueuedSignalsInTxn(db: SqliteSession, targetSchemaVers?: Readonly<Record<string, number>>): number {
   const queued = db.all<StaleSignalSqlRow>("SELECT id, target, schema_ver FROM signals WHERE status = 'queued'");
   const cellVer = new Map<string, number>(
     targetSchemaVers !== undefined
@@ -92,41 +92,43 @@ function expireStaleQueuedSignalsInTxn(db: DbSession, targetSchemaVers?: Readonl
 }
 export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
   const activeSha = readRuntimeMeta(store).active_bundle_sha;
-  if (activeSha !== input.expectedBaseSha) {
+  if (activeSha !== input.expected_base_sha) {
     throw createCapcliError({
       code: DiagCode.E_CAS_DRIFT,
-      remedy: `cutover base ${activeSha ?? "none"} != ${input.expectedBaseSha ?? "none"}`,
+      remedy: `cutover base ${activeSha ?? "none"} != ${input.expected_base_sha ?? "none"}`,
       culprit: "caller",
     });
   }
-  for (const cellId of Object.keys(input.cellIndexes).sort()) {
-    const specs = input.cellIndexes[cellId];
-    if (specs !== undefined) reconcileCellIndexes(store, cellId, specs, input.maxIndexes);
+  for (const cellId of Object.keys(input.cell_indexes).sort()) {
+    const specs = input.cell_indexes[cellId];
+    if (specs !== undefined) reconcileCellIndexes(store, cellId, specs, input.max_indexes);
   }
   const start = nowMs();
   try {
     inImmediateTxn(store, (db) => {
       const base =
         db.get<{ active_bundle_sha: string | null }>("SELECT active_bundle_sha FROM runtime_meta WHERE id = 1")?.active_bundle_sha ?? null;
-      if (base !== input.expectedBaseSha)
+      if (base !== input.expected_base_sha)
         throw createCapcliError({
           code: DiagCode.E_CAS_DRIFT,
-          remedy: `cutover base ${base ?? "none"} != ${input.expectedBaseSha ?? "none"}`,
+          remedy: `cutover base ${base ?? "none"} != ${input.expected_base_sha ?? "none"}`,
           culprit: "caller",
         });
       db.run(
         "INSERT OR IGNORE INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, ?)",
-        [input.bundle.bundle_sha256, input.bundle.registry_json, input.bundle.contracts_dts, input.bundle.artifacts_zst, input.nowMs],
+        [input.bundle.bundle_sha256, input.bundle.registry_json, input.bundle.contracts_dts, input.bundle.artifacts_zst, input.now_ms],
       );
-      upcastCellsInTxn(db, input.cellUpgrades);
-      upcastSignalsInTxn(db, input.signalUpgrades);
-      expireStaleQueuedSignalsInTxn(db, input.cellSchemaVers);
-      if (input.approvePendingId !== undefined) {
-        const res = db.run("UPDATE pending_applies SET status = 'approved' WHERE id = ? AND status = 'pending'", [input.approvePendingId]);
+      upcastCellsInTxn(db, input.cell_upgrades);
+      upcastSignalsInTxn(db, input.signal_upgrades);
+      expireStaleQueuedSignalsInTxn(db, input.cell_schema_vers);
+      if (input.approve_pending_id !== undefined) {
+        const res = db.run("UPDATE pending_applies SET status = 'approved' WHERE id = ? AND status = 'pending'", [
+          input.approve_pending_id,
+        ]);
         if (res.changes !== 1)
           throw createCapcliError({
             code: DiagCode.E_CONTRACT_VIOLATION,
-            remedy: `pending apply not pending ${input.approvePendingId}`,
+            remedy: `pending apply not pending ${input.approve_pending_id}`,
             culprit: "caller",
           });
       }

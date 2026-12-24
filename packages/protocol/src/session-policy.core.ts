@@ -1,4 +1,6 @@
-import { DiagCode, FROZEN_LIMITS, type Principal, createCapcliError } from "@capcli/protocol";
+import { DiagCode, createCapcliError } from "./diagnostics.core.js";
+import { FROZEN_LIMITS } from "./limits.core.js";
+import type { Principal } from "./wire.types.js";
 
 function isAgentHarnessVar(key: string, val: string | undefined): boolean {
   return val !== undefined && val !== "" && (key.startsWith("CLAUDE_CODE_") || key.startsWith("CODEX_") || key === "CURSOR_AGENT");

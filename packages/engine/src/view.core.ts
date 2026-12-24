@@ -4,7 +4,6 @@ import {
   type JcsObject,
   RESERVED_VIEW_PARAMS,
   type RegistryViewEntry,
-  type ViewDefinition,
   type ViewEnvelope,
   type ViewPagination,
   canonicalizeJcs,
@@ -12,8 +11,9 @@ import {
   fromEntries,
   objectEntries,
 } from "@capcli/protocol";
+import type { ResolvedViewEntry } from "./driver.types.js";
 
-export function buildViewDefinitionCore(viewId: string, sql: string, entry: RegistryViewEntry): ViewDefinition {
+export function buildViewDefinitionCore(viewId: string, sql: string, entry: RegistryViewEntry): ResolvedViewEntry {
   if (viewId.length === 0 || sql.length === 0 || entry.key_col.length === 0) {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid view definition ${viewId}`, culprit: "engine" });
   }
@@ -42,7 +42,7 @@ const paramTypeOk = (type: string, v: string | number | boolean | null): boolean
 
 const assertViewParam = (
   viewId: string,
-  declared: ReadonlyMap<string, NonNullable<ViewDefinition["params"]>[number]>,
+  declared: ReadonlyMap<string, NonNullable<RegistryViewEntry["params"]>[number]>,
   strict: boolean,
   key: string,
   value: JcsObject[string],
@@ -75,7 +75,7 @@ export function bindViewScopeParamsCore(
   sqlParams: JcsObject,
   scopeKey: string,
   optionalParams: readonly string[],
-  declaredParams?: ViewDefinition["params"],
+  declaredParams?: RegistryViewEntry["params"],
   viewId = "view",
 ): JcsObject {
   if (Object.hasOwn(sqlParams, "__proto__"))
@@ -98,7 +98,7 @@ export function bindViewScopeParamsCore(
   };
 }
 
-export function convertViewRowTypesCore(rows: readonly JcsObject[], columns: ViewDefinition["columns"]): readonly JcsObject[] {
+export function convertViewRowTypesCore(rows: readonly JcsObject[], columns: RegistryViewEntry["columns"]): readonly JcsObject[] {
   const boolCols = (columns ?? []).filter((c) => c.type === "boolean").map((c) => c.name);
   if (boolCols.length === 0) return rows;
   return rows.map((row) => {
@@ -148,7 +148,7 @@ export function computeViewResultHashCore(
 }
 
 export function assembleViewEnvelopeCore(input: {
-  readonly def: ViewDefinition;
+  readonly def: ResolvedViewEntry;
   readonly items: readonly JcsObject[];
   readonly pagination: ViewPagination;
   readonly resultSha256: string;

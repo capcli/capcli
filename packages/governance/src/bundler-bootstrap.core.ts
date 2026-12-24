@@ -13,7 +13,7 @@ const out = { cells: [], resources: [], errors: {} };
 for (const p of request.cells) {
   try {
     const mod = pick(await import(p));
-    out.cells.push({ manifest: mod.manifest, fixtures: mod.fixtures, filePath: p });
+    out.cells.push({ manifest: mod.manifest, fixtures: mod.fixtures, file_path: p });
   } catch (e) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
@@ -22,7 +22,7 @@ for (const p of request.resources) {
   try {
     const mod = pickResource(await import(p));
     if (mod === undefined || typeof mod !== "object" || mod === null) throw new Error("invalid resource descriptor");
-    out.resources.push({ spec: mod, filePath: p });
+    out.resources.push({ spec: mod, file_path: p });
   } catch (e) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
@@ -38,7 +38,7 @@ const store = openEngineStore(request.snapPath);
 const out = [];
 for (const s of request.scenarios) {
   try {
-    const mod = await import(s.filePath);
+    const mod = await import(s.file_path);
     const spec = Object.hasOwn(mod, "default")
       ? mod.default
       : Object.values(mod).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "run") && Object.hasOwn(v, "scopeKey"));

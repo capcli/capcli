@@ -5,16 +5,13 @@ import {
   type RegistryCellEntry,
   type RegistryJson,
   type SchemaNode,
-  createDiagnostic,
   hasOwn,
   objectEntries,
   objectFields,
   rankApprovalGateMessage,
   unwrapSchema,
 } from "@capcli/protocol";
-
-const diag = (code: typeof DiagCode.E_VERIFY_COMPILE | typeof DiagCode.E_VERIFY_VIEW, msg: string): Diagnostic =>
-  createDiagnostic({ code, remedy: msg, culprit: "cell" });
+import { graphDiagCore } from "./graph-refs.core.js";
 
 const isStringSchema = (node: SchemaNode): boolean => {
   const u = unwrapSchema(node);
@@ -57,7 +54,7 @@ const checkApprovalSender = (cid: string, cell: RegistryCellEntry): readonly Dia
   if (spec === undefined) return [];
   const sender = `permit approve -> ${cid}.${hit.name}`;
   if (spec.schema.kind !== "object")
-    return [diag(DiagCode.E_VERIFY_COMPILE, `${sender}: approval payload schema must be an object schema`)];
+    return [graphDiagCore(DiagCode.E_VERIFY_COMPILE, `${sender}: approval payload schema must be an object schema`)];
   const partitionBy = cell.concurrency.mode === "partitioned" ? cell.concurrency.partition_by : null;
   const constructible = new Map<string, string>([
     ["gate_id", "string"],
@@ -68,7 +65,7 @@ const checkApprovalSender = (cid: string, cell: RegistryCellEntry): readonly Dia
   for (const field of spec.schema.required) {
     if (!constructible.has(field)) {
       diags.push(
-        diag(
+        graphDiagCore(
           DiagCode.E_VERIFY_COMPILE,
           `${sender}: required field ${field} is not constructible by permit approve (constructible: ${[...constructible.keys()].join(",")}); add a default, make it optional, or remove it`,
         ),
@@ -78,7 +75,7 @@ const checkApprovalSender = (cid: string, cell: RegistryCellEntry): readonly Dia
   for (const [field, kind] of constructible) {
     const fieldSchema = spec.schema.properties[field];
     if (fieldSchema !== undefined && !approvalFieldOk(fieldSchema, kind)) {
-      diags.push(diag(DiagCode.E_VERIFY_COMPILE, `${sender}: field ${field} schema does not accept the permit-approve value`));
+      diags.push(graphDiagCore(DiagCode.E_VERIFY_COMPILE, `${sender}: field ${field} schema does not accept the permit-approve value`));
     }
   }
   return diags;
@@ -87,20 +84,20 @@ const checkApprovalSender = (cid: string, cell: RegistryCellEntry): readonly Dia
 const checkWebhookSenders = (registry: RegistryJson): readonly Diagnostic[] =>
   objectEntries(registry.resources).flatMap(([rid, res]) => {
     const hook = res.webhook;
-    if (hook === undefined || hook.payloadMap === undefined) return [];
+    if (hook === undefined || hook.payload_map === undefined) return [];
     const [cellId, msgName] = [hook.target.split(".")[0] ?? "", hook.target.split(".").slice(1).join(".")];
     const spec = registry.cells[cellId]?.messages[msgName];
-    if (spec === undefined) return [diag(DiagCode.E_VERIFY_COMPILE, `webhook ${rid} -> ${hook.target}: unknown target message`)];
+    if (spec === undefined) return [graphDiagCore(DiagCode.E_VERIFY_COMPILE, `webhook ${rid} -> ${hook.target}: unknown target message`)];
     if (spec.schema.kind !== "object") return [];
-    const mapped = new Set(Object.keys(hook.payloadMap));
+    const mapped = new Set(Object.keys(hook.payload_map));
     const sender = `webhook ${rid} -> ${hook.target}`;
     return [
       ...spec.schema.required
         .filter((f) => !mapped.has(f))
-        .map((f) => diag(DiagCode.E_VERIFY_COMPILE, `${sender}: required field ${f} is not in payloadMap`)),
+        .map((f) => graphDiagCore(DiagCode.E_VERIFY_COMPILE, `${sender}: required field ${f} is not in payload_map`)),
       ...[...mapped]
         .filter((f) => !hasOwn(spec.schema.kind === "object" ? spec.schema.properties : {}, f))
-        .map((f) => diag(DiagCode.E_VERIFY_COMPILE, `${sender}: payloadMap field ${f} is not in target schema`)),
+        .map((f) => graphDiagCore(DiagCode.E_VERIFY_COMPILE, `${sender}: payload_map field ${f} is not in target schema`)),
     ];
   });
 
@@ -125,12 +122,12 @@ export const checkRightsVsSendsCore = (
     return [
       ...literal
         .filter((r) => !rightCovered(declared, r))
-        .map((r) => diag(DiagCode.E_VERIFY_COMPILE, `cell ${cid} handler uses right ${r} without declaring it in .rights([...])`)),
+        .map((r) => graphDiagCore(DiagCode.E_VERIFY_COMPILE, `cell ${cid} handler uses right ${r} without declaring it in .rights([...])`)),
       ...declared
         .filter((d) => !literal.some((r) => rightCovered([d], r)) && !dynamicPrefixes.some((p) => d.startsWith(p)))
-        .map((d) => diag(DiagCode.E_VERIFY_COMPILE, `cell ${cid} declares unused right ${d}; remove it from .rights([...])`)),
+        .map((d) => graphDiagCore(DiagCode.E_VERIFY_COMPILE, `cell ${cid} declares unused right ${d}; remove it from .rights([...])`)),
       ...(declared.includes("view:*") && !dynamicPrefixes.includes("view:")
-        ? [diag(DiagCode.E_VERIFY_COMPILE, `cell ${cid} declares wildcard view:*; declare explicit view:<id> rights`)]
+        ? [graphDiagCore(DiagCode.E_VERIFY_COMPILE, `cell ${cid} declares wildcard view:*; declare explicit view:<id> rights`)]
         : []),
     ];
   });

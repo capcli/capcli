@@ -22,7 +22,7 @@ import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-metrics.
 import { readIoOutboxItem } from "../src/sqlite-outbox.wire.js";
 import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
-import { reclaimExpiredLeasesDb } from "../src/sqlite-signals.wire.js";
+import { reclaimExpiredLeases } from "../src/sqlite-signals.wire.js";
 import { insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals.wire.js";
 import { commitTurnFaultPlan } from "../src/sqlite-turn-commit.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
@@ -212,7 +212,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
     expect(readCellSummaries(store, "s1").find((c) => c.cell_type === "order")?.dlq).toBe(2);
     store.close();
   });
-  test("reclaimExpiredLeasesAdapter marks at_most_once outbox rows ambiguous", () => {
+  test("reclaimExpiredLeases marks at_most_once outbox rows ambiguous", () => {
     const store = makeStore("amo");
     const reg = canonicalizeJcs({
       bundle_sha256: sha64,
@@ -224,9 +224,9 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
         r1: {
           id: "r1",
           http: {
-            baseUrlRef: "endpoint://r1",
-            auth: { type: "bearer", vaultRef: "vault://r1/k" },
-            rateLimit: { callsPerMin: 1, callsPerMonth: 10 },
+            base_url_ref: "endpoint://r1",
+            auth: { type: "bearer", vault_ref: "vault://r1/k" },
+            rate_limit: { calls_per_min: 1, calls_per_month: 10 },
           },
           operations: {
             charge: {
@@ -251,7 +251,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
         "INSERT INTO io_outbox (id, signal_id, permit_id, resource_id, op, scope_key, req_json, reply_to, idempotency_key, deliver_at, attempts, leased_until, status, created_at) VALUES ('io1','sig','p','r1','charge','s1','\"x\"','','k',1000,1,1000,'in_flight',1000)",
       );
     });
-    reclaimExpiredLeasesDb(store, 2_000, DiagCode.E_LEASE_RECLAIMED);
+    reclaimExpiredLeases(store, 2_000);
     const status = withEngineDb(store, "ro", (db) => db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'io1'")?.status);
     expect(status).toBe("ambiguous");
     store.close();
@@ -318,7 +318,7 @@ describe("io quota self-exclusion", () => {
     });
     const rec = readIoOutboxItem(store, "io_a", 1_000);
     expect(rec.row.id).toBe("io_a");
-    expect(rec.permitId).toBe("perm_1");
+    expect(rec.permit_id).toBe("perm_1");
     expect(rec.minCount).toBe(1);
     expect(rec.monthCount).toBe(2);
     store.close();

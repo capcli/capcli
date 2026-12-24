@@ -28,7 +28,7 @@ const f = (input: {
 const NO_MCP = ["init", "up", "down", "query", "inspect", "emit", "status", "verify", "apply", "permit", "data"] as const;
 const REMOTE_RPC_VERBS = ["down", "mcp", "query", "inspect", "emit", "status", "verify", "apply", "permit", "data"] as const;
 
-export const DYFFR_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
+const DYFFR_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f({
     cliFlag: "--format",
     wireKey: "format",
@@ -108,8 +108,6 @@ export const DYFFR_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
 export const VIEW_SYNC_FLAGS: readonly string[] = Object.freeze(
   DYFFR_FLAG_SPECS.filter((spec) => spec.cliFlag !== "--format" && spec.cliFlag !== "--if-state").map((spec) => spec.cliFlag),
 );
-
-export const ALL_DYFFR_FLAGS: readonly string[] = Object.freeze(DYFFR_FLAG_SPECS.map((spec) => spec.cliFlag));
 
 export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f({ cliFlag: "--permit", wireKey: "permit", kind: "string", verbs: "universal", description: "permit token" }),

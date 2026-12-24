@@ -1,12 +1,12 @@
 import { DiagCode, type EngineStoreHandle, type PermitGrantResult, type PermitSummary, createCapcliError } from "@capcli/protocol";
-import type { DbSession } from "./driver.types.js";
+import type { SqliteSession } from "@capcli/runtime";
 import { parseRightsJsonCore } from "./permit.core.js";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodePermitRow } from "./sqlite-row.core.js";
 import type { PermitSqlRow } from "./store.types.js";
 import type { PermitRow } from "./store.types.js";
 
-const insertPermitRowInTxn = (db: DbSession, row: PermitRow): void => {
+const insertPermitRowInTxn = (db: SqliteSession, row: PermitRow): void => {
   db.run(
     "INSERT INTO permits (id, root_id, token_hash, principal, taint, scope_key, rights_json, webhook_resource, turn_budget, paused_until, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
@@ -67,7 +67,7 @@ export function grantPermitFromGrantorRow(
     return insert.result;
   });
 }
-export function revokePermitRowInTxn(db: DbSession, permitId: string, nowMs: number): boolean {
+export function revokePermitRowInTxn(db: SqliteSession, permitId: string, nowMs: number): boolean {
   const res = db.run("UPDATE permits SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [nowMs, permitId]);
   if (res.changes === 0) return false;
   db.run("UPDATE signals SET status = 'cancelled_revoked' WHERE (permit_id = ? OR root_id = ?) AND status = 'queued'", [

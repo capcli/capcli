@@ -116,14 +116,14 @@ export function parseIoReqParamsCore(reqJson: string): JcsObject {
 export function buildIoRequestHeadersCore(
   auth: HttpAuthSpec,
   secrets: Readonly<Record<string, string>>,
-  idempotencyHeader: string | undefined,
+  idempotency_header: string | undefined,
   idempotencyKey: string,
   hmacSha256Hex: HmacFn,
 ): Readonly<Record<string, string>> {
-  const secret = secrets[auth.vaultRef];
+  const secret = secrets[auth.vault_ref];
   if (secret === undefined || secret.length === 0)
-    throw createCapcliError({ code: DiagCode.E_MISSING_SECRET, remedy: `missing vault secret ${auth.vaultRef}`, culprit: "caller" });
-  if (CRLF_RE.test(secret) || CRLF_RE.test(idempotencyKey) || (idempotencyHeader !== undefined && CRLF_RE.test(idempotencyHeader))) {
+    throw createCapcliError({ code: DiagCode.E_MISSING_SECRET, remedy: `missing vault secret ${auth.vault_ref}`, culprit: "caller" });
+  if (CRLF_RE.test(secret) || CRLF_RE.test(idempotencyKey) || (idempotency_header !== undefined && CRLF_RE.test(idempotency_header))) {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "CRLF forbidden in request headers", culprit: "caller" });
   }
   const authHdr: Readonly<Record<HttpAuthSpec["type"], Readonly<Record<string, string>>>> = {
@@ -134,7 +134,7 @@ export function buildIoRequestHeadersCore(
   return {
     "content-type": "application/json",
     ...authHdr[auth.type],
-    ...(idempotencyHeader !== undefined ? { [idempotencyHeader.toLowerCase()]: idempotencyKey } : {}),
+    ...(idempotency_header !== undefined ? { [idempotency_header.toLowerCase()]: idempotencyKey } : {}),
   };
 }
 
@@ -190,12 +190,12 @@ export function resolveOutboxEndpointCore(
       remedy: `unknown resource ${record.row.resource_id}`,
       culprit: "engine",
     });
-  const binding = endpoints[spec.http.baseUrlRef] ?? endpoints[spec.http.baseUrlRef.replace(/^endpoint:\/\//, "")];
+  const binding = endpoints[spec.http.base_url_ref] ?? endpoints[spec.http.base_url_ref.replace(/^endpoint:\/\//, "")];
   if (binding !== undefined) return { spec, binding };
   if (simMode === "mock" || simMode === "dry-run") return { spec, binding: { base_url: "https://mock.invalid", egress_hosts: [] } };
   throw createCapcliError({
     code: DiagCode.E_MISSING_SECRET,
-    remedy: `missing endpoint binding ${spec.http.baseUrlRef}`,
+    remedy: `missing endpoint binding ${spec.http.base_url_ref}`,
     culprit: "caller",
   });
 }

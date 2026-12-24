@@ -13,7 +13,6 @@ import {
   type TransitionPair,
   type TurnInputEnvelope,
   type TurnViewData,
-  type ViewDefinition,
   canonicalizeJcs,
   cellModeOf,
   cellTypeOf,
@@ -45,6 +44,7 @@ import type {
   EngineRegistry,
   FaultInfo,
   RawTurnRows,
+  ResolvedViewEntry,
 } from "./driver.types.js";
 import { matchPermitRightCore, parseRightsJsonCore } from "./permit.core.js";
 import { redactSecrets } from "./secret-leak.core.js";
@@ -105,7 +105,7 @@ const resolvePrefetchParamsCore = (slot: string, spec: PrefetchBindingSpec, payl
 
 const collectPrefetchDefs = (
   bindings: readonly (readonly [string, PrefetchBindingSpec])[],
-  resolveViewDef: (viewId: string) => ViewDefinition | null,
+  resolveViewDef: (viewId: string) => ResolvedViewEntry | null,
   payload: JcsValue,
   state: JcsValue | null,
 ): readonly ClaimedPrefetchRequest[] => {
@@ -164,7 +164,7 @@ const turnRoutingFields = (input: {
   readonly specs: TurnSpecs;
   readonly pre: ReturnType<typeof parsePrecondition>;
   readonly reg: EngineRegistry | null;
-  readonly resolveViewDef: (viewId: string) => ViewDefinition | null;
+  readonly resolveViewDef: (viewId: string) => ResolvedViewEntry | null;
   readonly preStateJson: string | null;
 }) => {
   const { signal, parsed, specs, pre, reg, resolveViewDef, preStateJson } = input;
@@ -179,7 +179,7 @@ const turnRoutingFields = (input: {
         payload: () => parseSignalPayloadRefCore(signal.payload_ref),
       }).partitionKey ?? "",
     fence: pre?.view_fence ?? null,
-    expectedEpoch: pre?.expected_epoch,
+    expected_epoch: pre?.expected_epoch,
     allowedTransitions: cellTrans ?? specs.msgSpec?.transitions ?? specs.subSpec?.transitions ?? [],
     prefetchDefs: collectPrefetchDefs(
       prefetchBindingsOf(specs),
@@ -196,7 +196,7 @@ export function buildClaimedTurnContextCore(
   registry: EngineRegistry | null,
   raw: RawTurnRows,
   limits: { readonly max_attempts: number; readonly max_call_egress_bytes: number },
-  resolveViewDef: (viewId: string) => ViewDefinition | null = () => null,
+  resolveViewDef: (viewId: string) => ResolvedViewEntry | null = () => null,
 ): ClaimedTurnContext {
   const reg = resolveRegistry(registry, raw.registryJson);
   const parsed = parseSignalTarget(signal.target);
@@ -323,13 +323,13 @@ export function preTurnPolicyInputCore(ctx: ClaimedTurnContext, signal: SignalRo
     continuation: signal.causation_id !== null && signal.permit_id !== signal.root_id,
     permitScopeKey: ctx.permitScopeKey,
     scopeKey: signal.scope_key,
-    requiredRight: ctx.inboundRequireRight,
+    required_right: ctx.inboundRequireRight,
     permitRights: ctx.permitRights,
     taint: ctx.signalTaint,
     require_clean: ctx.require_clean,
     target: signal.target,
     cellQuarantined: ctx.cellQuarantined,
-    expectedEpoch: ctx.expectedEpoch,
+    expected_epoch: ctx.expected_epoch,
     liveEpoch: ctx.liveEpoch,
     fenceViewId: ctx.fence?.view_id,
     nowMs,
@@ -419,10 +419,10 @@ export function resolveDryRunMessageMetaCore(
 
 export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cell_schema_ver: number, nowMs: number): SignalRow {
   const pre =
-    input.expectedEpoch !== undefined || input.viewFence !== undefined
+    input.expected_epoch !== undefined || input.view_fence !== undefined
       ? canonicalizeJcs({
-          ...(input.expectedEpoch !== undefined ? { expected_epoch: input.expectedEpoch } : {}),
-          ...(input.viewFence !== undefined ? { view_fence: input.viewFence } : {}),
+          ...(input.expected_epoch !== undefined ? { expected_epoch: input.expected_epoch } : {}),
+          ...(input.view_fence !== undefined ? { view_fence: input.view_fence } : {}),
         })
       : null;
   return {
@@ -431,8 +431,8 @@ export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cell_sc
     target_cell: null,
     partition_key: null,
     payload_ref: canonicalizeJcs(input.payload),
-    permit_id: input.permitId,
-    root_id: input.permitId,
+    permit_id: input.permit_id,
+    root_id: input.permit_id,
     scope_key: input.scope_key,
     corr_id: "dry_run",
     causation_id: null,
@@ -454,11 +454,11 @@ export function buildDryRunTurnContextCore(input: {
   readonly signal: SignalRow;
   readonly registry: EngineRegistry | null;
   readonly raw: RawTurnRows;
-  readonly preStateOverride: JcsValue | null | undefined;
+  readonly pre_state_override: JcsValue | null | undefined;
   readonly limits: { readonly max_attempts: number; readonly max_call_egress_bytes: number };
-  readonly resolveViewDef?: (viewId: string) => ViewDefinition | null | undefined;
+  readonly resolveViewDef?: (viewId: string) => ResolvedViewEntry | null | undefined;
 }): ClaimedTurnContext {
-  const { signal, registry, raw, preStateOverride, limits, resolveViewDef = () => null } = input;
+  const { signal, registry, raw, pre_state_override: preStateOverride, limits, resolveViewDef = () => null } = input;
   const base = buildClaimedTurnContextCore(signal, registry, raw, limits, (viewId) => resolveViewDef(viewId) ?? null);
   if (preStateOverride === undefined) return base;
   const preStateJson = preStateOverride === null ? null : canonicalizeJcs(preStateOverride);
@@ -480,12 +480,12 @@ export const evaluateDryRunWouldDenyCore = (deny: DryRunDenyInput): readonly Dia
     ...preTurnPolicyInputCore(deny.turnCtx, deny.signal, deny.nowMs),
     permitScopeKey: deny.adm.permitScopeKey,
     scopeKey: deny.input.scope_key,
-    requiredRight: deny.adm.requiredRight,
+    required_right: deny.adm.required_right,
     taint: deny.input.taint,
     target: deny.input.target,
     cellQuarantined: deny.rawCell?.status === "quarantined",
-    expectedEpoch: deny.input.expectedEpoch,
-    fenceViewId: deny.input.viewFence?.view_id,
+    expected_epoch: deny.input.expected_epoch,
+    fenceViewId: deny.input.view_fence?.view_id,
     fenceMatch: deny.fenceMatch,
   };
   const codes = [

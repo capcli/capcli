@@ -20,12 +20,16 @@ import {
   chmodSync,
   ensureDirSync,
   existsSync,
+  newTraceId,
   readEnvVarStrict,
+  readFileBytes,
+  readOptionalTextFile,
   removeTreeSync,
   renamePathSync,
+  walkWorktreeEntries,
+  writeAtomicBytes,
   writeBytesFileSync,
 } from "@capcli/runtime";
-import { newTraceId, readFileBytes, readOptionalTextFile, walkWorktreeEntries, writeAtomicBytes } from "@capcli/runtime";
 const bundleDirMatches = (dir: string, staged: StagedBundleArtifact): boolean => {
   try {
     const regText = readOptionalTextFile(join(dir, "registry.json"));
@@ -201,8 +205,6 @@ export function readInstanceEnvAdapter(stateDir: string | null): string | undefi
 export const localBundleSigningKeyPathAdapter = (stateDir: string): string => join(stateDir, "private", "keys", "bundle-signing.key");
 
 export const stateDirFromBundlesDirAdapter = (bundlesDir: string): string => dirname(dirname(bundlesDir));
-
-export const readBundleSigningKeyAdapter: typeof readOptionalTextFile = readOptionalTextFile;
 
 export function writeBundleSigningKeyAdapter(keyPath: string, privateKeyPem: string): void {
   ensureDirSync(dirname(keyPath), { recursive: true, mode: 0o700 });

@@ -23,7 +23,7 @@ import { grantPermit } from "../src/permit.wire.js";
 import { withEngineDb } from "../src/sqlite-pool.adapter.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
-import { reloadVaultCacheDetailed, writeVaultSecret } from "../src/vault.wire.js";
+import { reloadVaultCache, writeVaultSecret } from "../src/vault.wire.js";
 import { deriveWebhookDedupKeyCore } from "../src/webhook.core.js";
 import { handleWebhookIngress } from "../src/webhook.wire.js";
 
@@ -119,12 +119,12 @@ describe("vault leak scan on cell admission", () => {
             target: "starter.ping",
             payload: { id: value },
             schema: idSchema,
-            permitId,
-            signalId: `sig_${name}`,
-            corrId: `corr_${name}`,
+            permit_id: permitId,
+            signal_id: `sig_${name}`,
+            corr_id: `corr_${name}`,
             taint: "clean",
-            scopeKey: "tenant",
-            nowMs: 1_700_000_000_000 + seq,
+            scope_key: "tenant",
+            now_ms: 1_700_000_000_000 + seq,
           });
         let thrown: CapcliDomainError | null = null;
         try {
@@ -144,12 +144,12 @@ describe("vault leak scan on cell admission", () => {
         target: "starter.ping",
         payload: { id: "hello-123" },
         schema: idSchema,
-        permitId,
-        signalId: "sig_normal",
-        corrId: "corr_normal",
+        permit_id: permitId,
+        signal_id: "sig_normal",
+        corr_id: "corr_normal",
         taint: "clean",
-        scopeKey: "tenant",
-        nowMs: 1_700_000_000_100,
+        scope_key: "tenant",
+        now_ms: 1_700_000_000_100,
       });
       expect(normal.deduplicated).toBe(false);
       const shortPermit = grant(store);
@@ -157,12 +157,12 @@ describe("vault leak scan on cell admission", () => {
         target: "starter.ping",
         payload: { id: "abc123" },
         schema: idSchema,
-        permitId: shortPermit,
-        signalId: "sig_short",
-        corrId: "corr_short",
+        permit_id: shortPermit,
+        signal_id: "sig_short",
+        corr_id: "corr_short",
         taint: "clean",
-        scopeKey: "tenant",
-        nowMs: 1_700_000_000_101,
+        scope_key: "tenant",
+        now_ms: 1_700_000_000_101,
       });
       expect(short.deduplicated).toBe(false);
       const persisted = withEngineDb(store, "ro", (db) => ({
@@ -229,9 +229,9 @@ describe("endpoint bindings reach io egress", () => {
   const spec = (path: string): ResourceSpec => ({
     id: "probe",
     http: {
-      baseUrlRef: "endpoint://probe_api",
-      auth: { type: "bearer", vaultRef: "vault://probe/api_key" },
-      rateLimit: { callsPerMin: 600, callsPerMonth: 10_000 },
+      base_url_ref: "endpoint://probe_api",
+      auth: { type: "bearer", vault_ref: "vault://probe/api_key" },
+      rate_limit: { calls_per_min: 600, calls_per_month: 10_000 },
     },
     operations: {
       echo: { method: "POST", path, req: idSchema, res: idSchema, delivery: "idempotent" },
@@ -348,18 +348,18 @@ describe("webhook dedup precedence", () => {
       const resource: ResourceSpec = {
         id: "res1",
         http: {
-          baseUrlRef: "endpoint://res1",
-          auth: { type: "bearer", vaultRef: "vault://k" },
-          rateLimit: { callsPerMin: 60, callsPerMonth: 1000 },
+          base_url_ref: "endpoint://res1",
+          auth: { type: "bearer", vault_ref: "vault://k" },
+          rate_limit: { calls_per_min: 60, calls_per_month: 1000 },
         },
         operations: {},
         webhook: {
-          signatureHeader: "webhook-signature",
+          signature_header: "webhook-signature",
           scheme: "rfc_standard",
-          vaultRef: "vault://wh",
-          toleranceSeconds: 300,
+          vault_ref: "vault://wh",
+          tolerance_seconds: 300,
           target: "starter.ping",
-          scopeKey: "tenant",
+          scope_key: "tenant",
         },
         vault_refs: [],
       };
@@ -380,20 +380,20 @@ describe("webhook dedup precedence", () => {
               "webhook-timestamp": ts,
               "webhook-signature": `v1,${sig}`,
             },
-            rawBody: body,
-            nowMs: now,
+            raw_body: body,
+            now_ms: now,
           },
           secrets: [secret],
           targetSchema: idSchema,
-          requireClean: false,
+          require_clean: false,
         });
       };
       const first = await deliver("a");
       const second = await deliver("b");
-      expect(first.httpStatus).toBe(202);
-      expect(second.httpStatus).toBe(202);
+      expect(first.http_status).toBe(202);
+      expect(second.http_status).toBe(202);
       expect(second.deduplicated).toBe(true);
-      expect(second.signalId).toBe(first.signalId);
+      expect(second.signal_id).toBe(first.signal_id);
       const rows = withEngineDb(store, "ro", (db) => db.all<{ id: string }>("SELECT id FROM signals"));
       expect(rows).toHaveLength(1);
     } finally {
@@ -424,17 +424,13 @@ describe("vault key validation and migration coverage", () => {
     });
   });
 
-  test("reload migrates non-registry plaintext files and clears the marker", () => {
+  test("reload under aes256gcm rejects non-registry plaintext files", () => {
     const dir = makeDir();
     writeVaultSecret(dir, "vault://orphan", "orphan-plaintext-secret", { backend: "plaintext" });
-    expect(existsSync(join(dir, "private/vault/.legacy-plaintext"))).toBe(true);
-    withEnv({ CAPCLI_VAULT_KEY: keyB64(3), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      const result = reloadVaultCacheDetailed([], dir, { backend: "aes256gcm" });
-      expect(result.backend).toBe("aes256gcm");
-    });
-    const raw = readFileSync(join(dir, "private/vault/orphan"), "utf8");
-    expect(raw.includes("orphan-plaintext-secret")).toBe(false);
-    expect(raw.startsWith("CAPVLT01")).toBe(true);
     expect(existsSync(join(dir, "private/vault/.legacy-plaintext"))).toBe(false);
+    withEnv({ CAPCLI_VAULT_KEY: keyB64(3), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
+      expect(codeOf(() => reloadVaultCache([], dir, { backend: "aes256gcm" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    });
+    expect(readFileSync(join(dir, "private/vault/orphan"), "utf8")).toBe("orphan-plaintext-secret");
   });
 });

@@ -1,18 +1,11 @@
 import { DiagCode, type VaultRef, assertSafeRelativePath, createCapcliError, decodeUtf8 } from "@capcli/protocol";
 import { readConfinedBytes, readEnvVarStrict, writeAtomicBytes } from "@capcli/runtime";
 import type { VaultOptions } from "./driver.types.js";
-import { legacyVaultEnvKeyCore, primaryVaultEnvKeyCore } from "./vault-env.core.js";
-import {
-  clearLegacyMarkerIfMigratedAdapter,
-  decodeVaultKeyAdapter,
-  ensureLegacyPlaintextMarkerAdapter,
-  hasLegacyPlaintextMarkerAdapter,
-  readVaultKeyFileAdapter,
-} from "./vault-files.adapter.js";
+import { primaryVaultEnvKeyCore } from "./vault-env.core.js";
+import { decodeVaultKeyAdapter, readVaultKeyFileAdapter } from "./vault-files.adapter.js";
 import {
   type NormalizedVaultBackend,
   type VaultCache,
-  type VaultFileFingerprint,
   type VaultKeys,
   isEncryptedVaultBytesCore,
   normalizeVaultBackendCore,
@@ -22,7 +15,6 @@ import {
   decryptVaultSecretAdapter,
   encryptVaultSecretAdapter,
   fingerprintVaultFileAdapter,
-  readVaultEnvAdapter,
   readVaultEnvRawAdapter,
   vaultBackendFromEnvAdapter,
   vaultKeyMaterialAdapter,
@@ -34,17 +26,16 @@ export const MAX_VAULT_FILE_BYTES: number = MAX_SECRET_BYTES + 1_024;
 export const vaultRelPathOf = (ref: VaultRef): string => assertSafeRelativePath(ref.replace(/^vault:\/\//, ""));
 export const vaultRootOf = (stateDir: string): string => `${stateDir}/private/vault`;
 export const resolveEnvSecret = (rel: string, ref: VaultRef): string | undefined => {
-  for (const envKey of [primaryVaultEnvKeyCore(rel), legacyVaultEnvKeyCore(rel)]) {
-    const raw = readVaultEnvRawAdapter(envKey);
-    if (raw !== undefined && raw.length === 0) {
-      throw createCapcliError({
-        code: DiagCode.E_MISSING_SECRET,
-        remedy: `${envKey} is set but empty for ${ref}; set it to the secret value or unset it`,
-        culprit: "caller",
-      });
-    }
+  const envKey = primaryVaultEnvKeyCore(rel);
+  const raw = readVaultEnvRawAdapter(envKey);
+  if (raw !== undefined && raw.length === 0) {
+    throw createCapcliError({
+      code: DiagCode.E_MISSING_SECRET,
+      remedy: `${envKey} is set but empty for ${ref}; set it to the secret value or unset it`,
+      culprit: "caller",
+    });
   }
-  return readVaultEnvAdapter(primaryVaultEnvKeyCore(rel)) ?? readVaultEnvAdapter(legacyVaultEnvKeyCore(rel));
+  return raw;
 };
 
 export function loadVaultKeys(stateDir: string): VaultKeys | null {
@@ -115,7 +106,6 @@ export const rewriteEncryptedVaultSecret = (input: RewriteVaultSecretInput): str
   const filePath = `${vaultRootOf(stateDir)}/${rel}`;
   writeAtomicBytes(filePath, encrypted, { mode: 0o600 });
   cache.secrets.set(cacheKey, { value, fingerprint: fingerprintVaultFileAdapter(filePath, encrypted) });
-  clearLegacyMarkerIfMigratedAdapter(stateDir);
   return value;
 };
 
@@ -161,23 +151,13 @@ export const resolveVaultFileSecret = (input: ResolveVaultFileSecretInput): stri
     cache.secrets.set(cacheKey, { value: decrypted.value, fingerprint });
     return decrypted.value;
   }
-  return resolvePlaintextVaultSecret({ stateDir, ref, rel, backend, keys, bytes, cacheKey, fingerprint, cache });
-};
-
-interface PlaintextVaultSecretInput {
-  readonly stateDir: string;
-  readonly ref: VaultRef;
-  readonly rel: string;
-  readonly backend: NormalizedVaultBackend;
-  readonly keys: VaultKeys | null;
-  readonly bytes: Uint8Array;
-  readonly cacheKey: string;
-  readonly fingerprint: VaultFileFingerprint;
-  readonly cache: VaultCache;
-}
-
-const resolvePlaintextVaultSecret = (input: PlaintextVaultSecretInput): string => {
-  const { stateDir, ref, rel, backend, keys, bytes, cacheKey, fingerprint, cache } = input;
+  if (backend === "aes256gcm") {
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `plaintext vault secret ${ref} found under aes256gcm backend; refusing plaintext substitution. Re-provision it with capcli permit secret-set under the aes256gcm backend, or set vault.backend to plaintext`,
+      culprit: "engine",
+    });
+  }
   let value: string;
   try {
     value = decodeUtf8(bytes).replace(/\r?\n$/, "");
@@ -190,17 +170,6 @@ const resolvePlaintextVaultSecret = (input: PlaintextVaultSecretInput): string =
   }
   if (value.length === 0)
     throw createCapcliError({ code: DiagCode.E_MISSING_SECRET, remedy: `missing vault secret ${ref}`, culprit: "caller" });
-  if (backend === "aes256gcm" && keys !== null) {
-    if (!hasLegacyPlaintextMarkerAdapter(stateDir)) {
-      throw createCapcliError({
-        code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `plaintext vault secret ${ref} found under aes256gcm backend with no legacy plaintext marker; refusing possible plaintext substitution. For a genuine legacy plaintext vault, set vault.backend to plaintext, run capcli permit secret-reload, then set vault.backend to aes256gcm and run capcli permit secret-reload again to migrate`,
-        culprit: "engine",
-      });
-    }
-    return rewriteEncryptedVaultSecret({ stateDir, rel, value, keys, cacheKey, cache });
-  }
-  ensureLegacyPlaintextMarkerAdapter(stateDir);
   cache.secrets.set(cacheKey, { value, fingerprint });
   return value;
 };

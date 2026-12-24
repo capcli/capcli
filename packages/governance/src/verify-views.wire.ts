@@ -59,8 +59,8 @@ export function runViewsIsolationStage(
       const def = buildViewDefinition(viewId, typeof canonicalSql === "string" ? canonicalSql : viewSpec.sql, entry);
       const params = buildViewTestParamsCore(entry);
       const rootOnly = ownPropValue(entry, "root_only") === true;
-      const resA = executeViewQuery(snapStore, def, { scopeKey: rootOnly ? "*" : "tenant_a", params });
-      const resB = executeViewQuery(snapStore, def, { scopeKey: rootOnly ? "*" : "tenant_b", params });
+      const resA = executeViewQuery(snapStore, def, { scope_key: rootOnly ? "*" : "tenant_a", params });
+      const resB = executeViewQuery(snapStore, def, { scope_key: rootOnly ? "*" : "tenant_b", params });
       diagnostics.push(...assertViewTenantIsolationCore(viewId, resA.items, resB.items));
     } catch (err) {
       diagnostics.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), DiagCode.E_VERIFY_VIEW));

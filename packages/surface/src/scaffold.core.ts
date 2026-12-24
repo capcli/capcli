@@ -18,7 +18,7 @@ const FROM_CORR_RENDERERS: Readonly<Record<ScaffoldTargetKind, (name: string, pa
   {
     fixture: (name, payload, effectKinds) =>
       `export const fixture = { name: ${idLit(name)}, golden: true, state: null, message: "replay", payload: ${payload}, expectEffects: [${effectLits(effectKinds)}] };\n`,
-    mock: (name, payload) => `export const mock = { name: ${idLit(name)}, simMock: ${payload} };\n`,
+    mock: (name, payload) => `export const mock = { name: ${idLit(name)}, sim_mock: ${payload} };\n`,
     cell: (name, payload, effectKinds) =>
       `import { cell, s } from ${JSON.stringify(SDK_SPEC)};\nconst captured = ${payload};\nexport default cell(${idLit(name)}).doc("Scaffolded from corr").partitioned("id").state(s.object({ id: s.string(), captured: s.string() })).messages({ replay: { schema: s.object({ id: s.string(), captured: s.string() }) } }).handlers({ replay: ({ ctx, payload }) => [ctx.mutate(payload)] }).fixtures((f) => [f.turn({ name: "replay", golden: true, state: null, message: "replay", payload: { id: ${idLit(name)}, captured: JSON.stringify(captured) }, expectEffects: [${effectLits(effectKinds)}] })]).build();\n`,
     scenario: (name, payload) =>

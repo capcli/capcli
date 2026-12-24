@@ -31,8 +31,6 @@ const fixturePartitionKey = (
     fallbackName: fix.name,
   }).partitionKey ?? fix.name;
 
-const envWorkerOpts = (opts?: WorkerRunOptions): WorkerRunOptions => opts ?? {};
-
 async function runFixtureDeterminism(
   stagingDir: string,
   mod: StagedCellModuleEntry["module"],
@@ -111,9 +109,7 @@ export async function runDeterminismStage(
   const diagnostics: Diagnostic[] = [];
   for (const cellEntry of objectValues(artifacts.cellModules)) {
     for (const fix of cellEntry.module.fixtures) {
-      diagnostics.push(
-        ...(await runFixtureDeterminism(stagingDir, cellEntry.module, fix, artifacts.systemManifest.limits, envWorkerOpts(opts))),
-      );
+      diagnostics.push(...(await runFixtureDeterminism(stagingDir, cellEntry.module, fix, artifacts.systemManifest.limits, opts ?? {})));
     }
   }
   return { stage: "determinism", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics };

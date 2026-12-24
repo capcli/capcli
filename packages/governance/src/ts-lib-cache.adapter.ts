@@ -6,8 +6,6 @@ import { existsSync, readDirNamesSync, readFileSync, sha256Hex } from "@capcli/r
 
 const req = createRequire(import.meta.url);
 
-let cachedLibDir: string | null = null;
-
 export const bundledTsLibDirAdapter = (): string => fileURLToPath(new URL("../assets/ts-lib", import.meta.url));
 
 const tryBundledTsLib = (): string | null => {
@@ -26,13 +24,10 @@ const tryResolveTsLib = (): string | null => {
 };
 
 export const resolveTsLibDirAdapter = (): string => {
-  if (cachedLibDir === null) {
-    const found = tryBundledTsLib() ?? tryResolveTsLib();
-    if (found === null)
-      throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "typescript lib directory not found", culprit: "engine" });
-    cachedLibDir = found;
-  }
-  return cachedLibDir;
+  const found = tryBundledTsLib() ?? tryResolveTsLib();
+  if (found === null)
+    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: "typescript lib directory not found", culprit: "engine" });
+  return found;
 };
 
 const readTsLibFilesAdapter = (tsLibDir: string): Readonly<Record<string, string>> =>
@@ -46,7 +41,6 @@ const readTsLibFilesAdapter = (tsLibDir: string): Readonly<Record<string, string
 interface TsLibBundleAdapter {
   readonly files: Readonly<Record<string, string>>;
   readonly manifestText: string | null;
-  readonly manifestSha256: string | null;
   readonly fileHashes: Readonly<Record<string, string>>;
 }
 
@@ -57,7 +51,6 @@ export const readTsLibBundleAdapter = (tsLibDir: string): TsLibBundleAdapter => 
   return {
     files,
     manifestText,
-    manifestSha256: manifestText === null ? null : sha256Hex(manifestText),
     fileHashes: fromEntries(objectEntries(files).map(([name, text]) => [name, sha256Hex(text)])),
   };
 };

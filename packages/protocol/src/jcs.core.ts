@@ -93,7 +93,7 @@ const scanOpen = (st: JsonScanState, ch: string, pos: number): JsonScanStep => {
   return { st: { ...st, stack: [...st.stack, frame] }, pos: pos + 1 };
 };
 
-const scanClose = (st: JsonScanState, pos: number): JsonScanStep => {
+const scanClose = (st: JsonScanState, _ch: string, pos: number): JsonScanStep => {
   const stack = st.stack.slice(0, -1);
   return { st: { ...st, stack, path: st.path.length > stack.length ? st.path.slice(0, -1) : st.path }, pos: pos + 1 };
 };
@@ -109,8 +109,8 @@ const SCAN_HANDLERS: Readonly<Record<string, (st: JsonScanState, ch: string, pos
   '"': (st, _ch, pos) => scanStringToken(st, pos),
   "{": scanOpen,
   "[": scanOpen,
-  "}": (st, ch, pos) => scanClose(st, pos),
-  "]": (st, ch, pos) => scanClose(st, pos),
+  "}": scanClose,
+  "]": scanClose,
   ",": scanSep,
   ":": scanSep,
 };

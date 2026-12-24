@@ -1,25 +1,14 @@
-import { type EngineStoreHandle, FROZEN_LIMITS, parseJcs, parseSignalTarget, resolveTargetPartition } from "@capcli/protocol";
+import { type EngineStoreHandle, FROZEN_LIMITS } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import type { EngineRegistry } from "./driver.types.js";
-import { parseEngineRegistryCore } from "./registry.core.js";
 import { chmodPrivateFileAdapter, dbFileExistsAdapter, pruneMigrationBackupsAdapter } from "./sqlite-file.adapter.js";
 import {
   assertDbIntegrityAdapter,
   attachEngineDbAdapter,
-  cachedEngineRegistryAdapter,
   lazyEngineDbHandleAdapter,
   materializeLazyDbAdapter,
   vacuumIntoFileAdapter,
-  withEngineDb,
 } from "./sqlite-pool.adapter.js";
-import { readAppliedBundle, readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
-import {
-  applyBootPragmasAdapter,
-  applyFreshSchemaAdapter,
-  applyMigrationStepAdapter,
-  readBootPragmasAdapter,
-  readSchemaStateAdapter,
-} from "./sqlite-schema.wire.js";
+import { applyBootPragmas, applyFreshSchema, applyMigrationStep, readBootPragmas, readSchemaState } from "./sqlite-schema.wire.js";
 import { assertBootPragmaCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import {
   assertMigrationShapeCore,
@@ -29,54 +18,7 @@ import {
   buildJournalIndexDdlCore,
   planMigrationCore,
 } from "./store-schema.core.js";
-import type { MigrationStepCore } from "./store.types.js";
 
-interface BackfillSignalRow {
-  readonly id: string;
-  readonly target: string;
-  readonly target_cell: string | null;
-  readonly payload_ref: string;
-}
-const backfillPartitionKey = (row: BackfillSignalRow, registry: EngineRegistry | null): string | null => {
-  const parsed = parseSignalTarget(row.target);
-  const cellId = row.target_cell ?? (parsed.kind === "cell" ? parsed.cellId : null);
-  if (cellId === null) return null;
-  try {
-    return resolveTargetPartition({
-      policy: "backfill",
-      parsed,
-      targetCell: row.target_cell,
-      concurrency: registry?.cells[cellId]?.concurrency,
-      payload: () => parseJcs(row.payload_ref),
-    }).partitionKey;
-  } catch {
-    return null;
-  }
-};
-const withPartitionBackfill = (handle: EngineStoreHandle, step: MigrationStepCore): MigrationStepCore => {
-  if (step.fromVersion !== 1) return step;
-  let registry: EngineRegistry | null = null;
-  try {
-    const meta = readRuntimeMeta(handle);
-    const bundle = meta.active_bundle_sha !== null ? readAppliedBundle(handle, meta.active_bundle_sha) : null;
-    registry =
-      bundle !== null
-        ? cachedEngineRegistryAdapter(handle, bundle.bundle_sha256, () => parseEngineRegistryCore(bundle.registry_json))
-        : null;
-  } catch {
-    registry = null;
-  }
-  const rows = withEngineDb(handle, "ro", (db) =>
-    db.all<BackfillSignalRow>(
-      "SELECT id, target, target_cell, payload_ref FROM signals WHERE status IN ('queued','leased') ORDER BY id LIMIT 100000",
-    ),
-  );
-  const updates = rows.flatMap((row) => {
-    const key = backfillPartitionKey(row, registry);
-    return key === null ? [] : [{ sql: "UPDATE signals SET partition_key = ? WHERE id = ?", params: [key, row.id] as const }];
-  });
-  return { ...step, updates };
-};
 interface OpenEngineStoreOptions {
   readonly mustExist?: boolean;
   readonly lazy?: boolean;
@@ -87,12 +29,12 @@ function bootEngineStore(handle: EngineStoreHandle, safePath: string, mustExist:
   attachEngineDbAdapter(handle, mustExist);
   try {
     if (existed) assertDbIntegrityAdapter(handle);
-    const schemaState = readSchemaStateAdapter(handle);
+    const schemaState = readSchemaState(handle);
     const plan = planMigrationCore(schemaState, FROZEN_LIMITS.DB_SCHEMA_VERSION);
     if (plan.kind === "migrate") assertMigrationShapeCore(schemaState.schemaSql, plan.fromVersion);
-    applyBootPragmasAdapter(handle);
+    applyBootPragmas(handle);
     if (plan.kind === "fresh") {
-      applyFreshSchemaAdapter(handle, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()], plan.toVersion);
+      applyFreshSchema(handle, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()], plan.toVersion);
     } else if (plan.kind === "migrate") {
       const privateDir = `${deriveStateDirFromDbPathCore(safePath)}/private`;
       const backupPath = `${privateDir}/pre-migration-v${plan.fromVersion}-to-v${plan.toVersion}.db`;
@@ -102,11 +44,11 @@ function bootEngineStore(handle: EngineStoreHandle, safePath: string, mustExist:
       }
       pruneMigrationBackupsAdapter(privateDir, backupPath);
       pruneMigrationBackupsAdapter(deriveStateDirFromDbPathCore(safePath), backupPath);
-      for (const step of plan.steps) applyMigrationStepAdapter(handle, withPartitionBackfill(handle, step));
+      for (const step of plan.steps) applyMigrationStep(handle, step);
     }
-    const pragmas = readBootPragmasAdapter(handle);
+    const pragmas = readBootPragmas(handle);
     assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, FROZEN_LIMITS.DB_SCHEMA_VERSION);
-    assertSchemaFingerprintCore(readSchemaStateAdapter(handle).schemaSql, sha256Hex);
+    assertSchemaFingerprintCore(readSchemaState(handle).schemaSql, sha256Hex);
   } catch (err) {
     handle.close();
     throw err;

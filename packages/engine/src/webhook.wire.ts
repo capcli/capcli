@@ -61,7 +61,7 @@ export async function handleWebhookIngress(args: {
   readonly input: WebhookIngressInput;
   readonly secrets: readonly string[];
   readonly targetSchema: SchemaNode;
-  readonly requireClean: boolean;
+  readonly require_clean: boolean;
   readonly maxWebhookBytes?: number | undefined;
 }): Promise<WebhookIngressResult> {
   const {
@@ -70,49 +70,49 @@ export async function handleWebhookIngress(args: {
     input,
     secrets,
     targetSchema,
-    requireClean,
+    require_clean,
     maxWebhookBytes = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
   } = args;
-  if (resource.webhook === undefined) return { httpStatus: 400 };
-  if (utf8Bytes(input.rawBody).byteLength > maxWebhookBytes) return { httpStatus: 413 };
-  if (!isWebhookJsonContentTypeCore(input.headers)) return { httpStatus: 415 };
+  if (resource.webhook === undefined) return { http_status: 400 };
+  if (utf8Bytes(input.raw_body).byteLength > maxWebhookBytes) return { http_status: 413 };
+  if (!isWebhookJsonContentTypeCore(input.headers)) return { http_status: 415 };
   try {
-    const permit = assertPermitRowActiveCore(readWebhookPermit(store, resource.id), "webhook permit", input.nowMs);
-    const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.rawBody);
+    const permit = assertPermitRowActiveCore(readWebhookPermit(store, resource.id), "webhook permit", input.now_ms);
+    const signedPayload = buildWebhookSignaturePayloadCore(resource.webhook.scheme, input.headers, input.raw_body);
     await assertWebhookSignatureCore({
       scheme: resource.webhook.scheme,
       headers: input.headers,
       signedPayload,
       secrets,
-      toleranceSeconds: resource.webhook.toleranceSeconds,
-      nowMs: input.nowMs,
+      tolerance_seconds: resource.webhook.tolerance_seconds,
+      nowMs: input.now_ms,
       deps: WEBHOOK_CRYPTO,
     });
     const hook = resource.webhook;
-    const extracted = extractWebhookFields(input.rawBody, hook.scopeKey, hook.scopeKeyFrom, hook.partitionKeyFrom, hook.payloadMap);
+    const extracted = extractWebhookFields(input.raw_body, hook.scope_key, hook.scope_key_from, hook.partition_key_from, hook.payload_map);
     const target = formatWebhookTarget(hook.target, extracted.partitionKey);
     const admitted = admitSignal(store, {
       target,
       payload: extracted.payload,
       schema: targetSchema,
-      permitId: permit.id,
-      signalId: newTraceId(),
-      dedupKey: deriveWebhookDedupKeyCore(resource.id, input.headers, input.rawBody, sha256Hex),
-      dedupGlobal: true,
+      permit_id: permit.id,
+      signal_id: newTraceId(),
+      dedup_key: deriveWebhookDedupKeyCore(resource.id, input.headers, input.raw_body, sha256Hex),
+      dedup_global: true,
       taint: "untrusted",
-      requireClean,
-      scopeKey: validateWebhookScopeCore(extracted.scopeKey),
+      require_clean: require_clean,
+      scope_key: validateWebhookScopeCore(extracted.scopeKey),
     });
-    return { httpStatus: 202, signalId: admitted.signal_id, deduplicated: admitted.deduplicated };
+    return { http_status: 202, signal_id: admitted.signal_id, deduplicated: admitted.deduplicated };
   } catch (err) {
-    return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
+    return { http_status: mapWebhookErrorStatus(err instanceof Error ? err : null) };
   }
 }
 
 export function startWebhookServer(
   store: EngineStoreHandle,
   addr: string,
-  entries: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean }[],
+  entries: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly require_clean: boolean }[],
   maxWebhookBytes?: number,
   opts: WebhookServerOptions = {},
 ): Promise<WebhookServerHandle> {
@@ -123,9 +123,9 @@ export function startWebhookServer(
     addr,
     onWebhook: async (resourceId, input) => {
       const found = byId.get(resourceId);
-      if (found?.resource.webhook === undefined) return { httpStatus: 400 };
+      if (found?.resource.webhook === undefined) return { http_status: 400 };
       try {
-        const refs = isArrayOf(found.resource.webhook.vaultRef) ? found.resource.webhook.vaultRef : [found.resource.webhook.vaultRef];
+        const refs = isArrayOf(found.resource.webhook.vault_ref) ? found.resource.webhook.vault_ref : [found.resource.webhook.vault_ref];
         const secrets = objectValues(
           resolveVaultSecrets(
             refs,
@@ -140,11 +140,11 @@ export function startWebhookServer(
           input,
           secrets,
           targetSchema: found.targetSchema,
-          requireClean: found.requireClean,
+          require_clean: found.require_clean,
           maxWebhookBytes: getMaxBytes(),
         });
       } catch (err) {
-        return { httpStatus: mapWebhookErrorStatus(err instanceof Error ? err : null) };
+        return { http_status: mapWebhookErrorStatus(err instanceof Error ? err : null) };
       }
     },
     onMetrics: () => renderPrometheusMetrics(store),

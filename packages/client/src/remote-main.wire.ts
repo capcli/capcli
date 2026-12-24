@@ -1,19 +1,16 @@
-import { DiagCode, EXIT_CODES, type ExitCode, createCapcliError } from "@capcli/protocol";
+import { DiagCode, EXIT_CODES, type ExitCode, type ShellInvocation, createCapcliError, resolveEffectiveTty } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
 import { readEnvMap } from "@capcli/runtime";
 import { buildRemoteCliHelpText } from "./bin-meta.core.js";
 import { serveDyffrCli } from "./cli-serve.wire.js";
 import { emitControlResult } from "./control-emit.wire.js";
 import { resolveInlineJsonArg } from "./inline-json.wire.js";
-import { resolveShellHeaders, runMcpServer, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
+import { resolveShellHeaders, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
 import { resolveRemoteEndpoint } from "./rpc-endpoint.wire.js";
 import { createRemoteTransportApp, invokeRpcControlVerb } from "./rpc-transport.wire.js";
-import { resolveEffectiveTty } from "./session-policy.core.js";
-import type { ExtractedShellArgs, RemoteClientContext } from "./shell.types.js";
+import type { RemoteClientContext } from "./shell.types.js";
 
-export const runRemoteMcpServer: typeof runMcpServer = runMcpServer;
-
-function requireEndpoint(shell: ExtractedShellArgs, ctx: RemoteClientContext): string {
+function requireEndpoint(shell: ShellInvocation, ctx: RemoteClientContext): string {
   const endpoint =
     ctx.endpoint !== undefined && ctx.endpoint.length > 0
       ? resolveRemoteEndpoint(ctx.endpoint, ctx.workspaceDir, wireString(shell, "env"), ctx.env)
@@ -30,7 +27,7 @@ function requireEndpoint(shell: ExtractedShellArgs, ctx: RemoteClientContext): s
 }
 
 async function runRemoteDown(
-  shell: ExtractedShellArgs,
+  shell: ShellInvocation,
   ctx: RemoteClientContext,
   endpoint: string,
   permitToken: string | undefined,

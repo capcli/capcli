@@ -1,10 +1,6 @@
 import ts from "typescript";
+import { type SourceEntry, isExported } from "./ast-shared.js";
 import { type GateIssue, isProductSrc, isTestPath } from "./types.js";
-
-interface SourceEntry {
-  readonly rel: string;
-  readonly sf: ts.SourceFile;
-}
 
 interface SsotDefinitions {
   readonly codes: Set<string>;
@@ -37,10 +33,6 @@ const GENERIC_DTO_BASES: ReadonlySet<string> = new Set([
   "State",
   "Summary",
 ]);
-
-function isExported(node: ts.Node): boolean {
-  return ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false);
-}
 
 function collectSsotCodeNode(node: ts.Node, out: SsotDefinitions): void {
   if (ts.isStringLiteral(node) && CODE_RE.test(node.text)) out.codes.add(node.text);

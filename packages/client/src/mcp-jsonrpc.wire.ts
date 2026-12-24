@@ -3,17 +3,18 @@ import {
   DiagCode,
   type JcsObject,
   type JcsValue,
+  type TransportInvocationResult,
   assertClosedKeys,
   canonicalizeJcs,
   contractError,
   isJcsObject,
-  optObjectValue,
+  optObjectValueCore,
   optStrField,
   parseJcs,
   reqStrField,
   suggestionSuffix,
 } from "@capcli/protocol";
-import type { TransportApp, TransportInvocationResult } from "@dyffr/contracts";
+import type { FramePayload, TransportApp } from "@dyffr/contracts";
 import { mcpErrorPayloadCore, prepareMcpToolCallCore, transformMcpToolsCore } from "./mcp-tools.core.js";
 import type { ServeMcpOptions } from "./mcp.types.js";
 
@@ -28,7 +29,7 @@ const mcpErrorLine = (id: McpId, code: number, message: string): string =>
   canonicalizeJcs({ jsonrpc: "2.0", id, error: { code, message, data: { code: DiagCode.E_CONTRACT_VIOLATION, retryable: false } } });
 
 function assertMetaObject(params: JcsObject): void {
-  optObjectValue(params["_meta"], "_meta", fail);
+  optObjectValueCore(params["_meta"], "_meta", fail);
 }
 
 function toolErrorReply(reply: Reply, err: Error): string {
@@ -42,7 +43,7 @@ function toolErrorReply(reply: Reply, err: Error): string {
   );
 }
 
-function toolErrorParts(result: TransportInvocationResult): {
+function toolErrorParts(result: TransportInvocationResult<FramePayload>): {
   readonly errorPayload: Record<string, JcsValue>;
   readonly meta: Record<string, JcsValue>;
 } {
@@ -57,7 +58,7 @@ function toolErrorParts(result: TransportInvocationResult): {
   return { errorPayload, meta };
 }
 
-function toolResultReply(reply: Reply, result: TransportInvocationResult, format: string): string {
+function toolResultReply(reply: Reply, result: TransportInvocationResult<FramePayload>, format: string): string {
   if (result.outcome === "OK") {
     const text = format === "json" ? (result.frame?.json ?? "{}") : (result.frame?.text ?? "");
     return reply(
@@ -102,7 +103,7 @@ async function handleMcpToolCall(
           app.commands.map((candidate) => candidate.name),
         )}`,
       );
-    const rawArgs = optObjectValue(params["arguments"], "tools/call arguments", fail);
+    const rawArgs = optObjectValueCore(params["arguments"], "tools/call arguments", fail);
     const prepared = prepareMcpToolCallCore(cmd, rawArgs ?? {});
     const result = await app.invoke({
       command: name,
@@ -119,7 +120,7 @@ async function handleMcpToolCall(
 }
 
 function assertClientInfo(raw: JcsValue | undefined): void {
-  const clientInfo = optObjectValue(raw, "initialize clientInfo", fail);
+  const clientInfo = optObjectValueCore(raw, "initialize clientInfo", fail);
   if (clientInfo === undefined) return;
   for (const key of ["name", "version", "title"]) optStrField(clientInfo, key, `initialize clientInfo.${key}`, fail);
 }
@@ -134,7 +135,7 @@ function assertInitializeParams(params: JcsObject): string {
   );
   assertMetaObject(params);
   const protocolVersion = optStrField(params, "protocolVersion", "initialize protocolVersion", fail, { nonEmpty: true });
-  optObjectValue(params["capabilities"], "initialize capabilities", fail);
+  optObjectValueCore(params["capabilities"], "initialize capabilities", fail);
   assertClientInfo(params["clientInfo"]);
   return protocolVersion ?? "2024-11-05";
 }

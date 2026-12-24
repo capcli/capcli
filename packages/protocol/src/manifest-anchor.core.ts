@@ -1,8 +1,8 @@
 import { createCapcliError } from "./diagnostics.core.js";
 import { parseJcs } from "./jcs.core.js";
+import { SHA256_HEX_RE } from "./patterns.core.js";
 import { cmpLex, isJcsObject, objectEntries } from "./primitives.core.js";
-
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+import type { JcsObject } from "./wire.types.js";
 
 export interface ManifestAnchor {
   readonly version: string;
@@ -24,14 +24,18 @@ const validEntryPath = (rel: string, pattern: RegExp | undefined): boolean => {
   return pattern === undefined ? !rel.startsWith("/") : pattern.test(rel);
 };
 
-export function parseManifestAnchorCore(text: string, opts: ManifestAnchorParseOptions): ManifestAnchor {
+const parseManifestObject = (text: string, label: string): JcsObject => {
   let parsed: ReturnType<typeof parseJcs>;
   try {
     parsed = parseJcs(text);
   } catch {
-    return drift(opts.label, "manifest.json is corrupt");
+    return drift(label, "manifest.json is corrupt");
   }
-  if (!isJcsObject(parsed)) return drift(opts.label, "manifest must be an object");
+  if (!isJcsObject(parsed)) return drift(label, "manifest must be an object");
+  return parsed;
+};
+
+const manifestVersionOf = (parsed: JcsObject, opts: ManifestAnchorParseOptions): string => {
   const rawVersion = parsed["version"];
   if ((typeof rawVersion !== "string" && typeof rawVersion !== "number") || rawVersion === null)
     return drift(opts.label, "manifest missing version");
@@ -39,6 +43,10 @@ export function parseManifestAnchorCore(text: string, opts: ManifestAnchorParseO
   if (version.length === 0) return drift(opts.label, "manifest version is empty");
   if (opts.expectedVersion !== undefined && version !== opts.expectedVersion)
     return drift(opts.label, `manifest version ${version} != expected ${opts.expectedVersion}`);
+  return version;
+};
+
+const manifestFilesOf = (parsed: JcsObject, opts: ManifestAnchorParseOptions): Readonly<Record<string, string>> => {
   const filesRaw = parsed["files"];
   if (!isJcsObject(filesRaw)) return drift(opts.label, "manifest missing files");
   const entries = objectEntries(filesRaw);
@@ -50,7 +58,12 @@ export function parseManifestAnchorCore(text: string, opts: ManifestAnchorParseO
     }
     files[name] = hash;
   }
-  return { version, files: Object.freeze(files) };
+  return Object.freeze(files);
+};
+
+export function parseManifestAnchorCore(text: string, opts: ManifestAnchorParseOptions): ManifestAnchor {
+  const parsed = parseManifestObject(text, opts.label);
+  return { version: manifestVersionOf(parsed, opts), files: manifestFilesOf(parsed, opts) };
 }
 
 export function assertManifestHashesCore(

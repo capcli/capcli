@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildTransportCommands, buildTransportOkResult, classifyErrorInstance, mapTransportFailure, mapWaitFailure } from "@capcli/client";
+import {
+  buildTransportCommands,
+  buildTransportOkResult,
+  classifyErrorInstance,
+  mapTransportFailure,
+  mapWaitFailure,
+} from "@capcli/protocol";
 import { mapViewSigCode } from "@capcli/protocol";
 import { DiagCode, TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import { CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";

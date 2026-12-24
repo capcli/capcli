@@ -1,6 +1,6 @@
 import { findCliFlagSpec } from "./commands.core.js";
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
-import { validateCliFlagValueCore as validateCliFlagValue } from "./flag-validate.core.js";
+import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import type { UrlConstructor } from "./url.types.js";
 
 declare const URL: UrlConstructor;
@@ -77,23 +77,22 @@ export function parseBindAddr(
 
 const IPV4_LOOPBACK_RE = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
+const isLoopbackIpLiteral = (host: string): boolean => {
+  if (IPV4_LOOPBACK_RE.test(host)) return host.split(".").every((part) => Number(part) <= 255);
+  const groups = host.split(":");
+  if (groups.length < 3 || groups[groups.length - 1] !== "1") return false;
+  return groups.slice(0, -1).every((group) => group === "" || /^0+$/.test(group));
+};
+
 export function isLoopbackHost(rawHostname: string): boolean {
   const host = normalizeHostname(rawHostname);
   if (host === "localhost" || host.endsWith(".localhost")) return true;
-  if (IPV4_LOOPBACK_RE.test(host)) return host.split(".").every((part) => Number(part) <= 255);
   const expanded = host.replace(/^::ffff:(127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/, "$1");
-  if (expanded !== host) return isLoopbackHost(expanded);
-  const groups = host.split(":");
-  if (groups.length < 3 || groups[groups.length - 1] !== "1") return false;
-  return groups.slice(0, -1).every((group) => group === "" || /^0+$/.test(group));
+  return isLoopbackIpLiteral(expanded);
 }
 
 export function isLoopbackAddress(address: string): boolean {
-  const host = normalizeHostname(address);
-  if (IPV4_LOOPBACK_RE.test(host)) return host.split(".").every((part) => Number(part) <= 255);
-  const groups = host.split(":");
-  if (groups.length < 3 || groups[groups.length - 1] !== "1") return false;
-  return groups.slice(0, -1).every((group) => group === "" || /^0+$/.test(group));
+  return isLoopbackIpLiteral(normalizeHostname(address));
 }
 
 export const assertMirrorUri = (raw: string): string => {
@@ -104,6 +103,6 @@ export const assertMirrorUri = (raw: string): string => {
       remedy: `invalid --mirror ${JSON.stringify(raw)}; expected s3://<bucket>[/<prefix>] or none`,
       culprit: "caller",
     });
-  const validated = validateCliFlagValue(spec, raw);
+  const validated = validateCliFlagValueCore(spec, raw);
   return typeof validated === "string" ? validated : raw;
 };

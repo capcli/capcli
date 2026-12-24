@@ -1,6 +1,7 @@
-import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS } from "./commands-spec.core.js";
+import { CLI_COMMAND_SPECS } from "./commands-spec.core.js";
 import { contractError, createCapcliError } from "./diagnostics.core.js";
 import { OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./enums.core.js";
+import { CLI_FLAG_SPECS } from "./flag-specs.core.js";
 import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import { canonicalizeJcs } from "./jcs.core.js";
 import { isJcsObject, objectEntries, objectValues, pickOneOf, suggestionSuffix } from "./primitives.core.js";

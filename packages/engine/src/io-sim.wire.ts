@@ -24,17 +24,17 @@ export function executeIoSimCall(input: {
   readonly mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease } | undefined;
 }): { readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined } {
   const { store, record, spec, opSpec, simMode, nowMs, mirror } = input;
-  if (simMode === "mock" && opSpec.simMock === undefined)
+  if (simMode === "mock" && opSpec.sim_mock === undefined)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `missing simMock for ${spec.id}.${record.row.op} in mock mode`,
+      remedy: `missing sim_mock for ${spec.id}.${record.row.op} in mock mode`,
       culprit: "cell",
     });
-  const mockData = simMode === "mock" ? opSpec.simMock : undefined;
+  const mockData = simMode === "mock" ? opSpec.sim_mock : undefined;
   if (simMode === "mock") {
     const errs = validateSchemaNode(opSpec.res, mockData ?? null);
     if (errs.length > 0)
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: errs[0] ?? "simMock schema mismatch", culprit: "cell" });
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: errs[0] ?? "sim_mock schema mismatch", culprit: "cell" });
   }
   const dryRes: IoExecutionResult = {
     status: "done",

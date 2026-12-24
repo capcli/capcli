@@ -1,7 +1,5 @@
 import { DIAGNOSTIC_META, EXIT_CODES, type RegistryJson, objectEntries } from "@capcli/protocol";
 
-export const SKILL_MD_FILE = "SKILL.md";
-
 const EXIT_6_CODES = objectEntries(DIAGNOSTIC_META)
   .filter(([, [, exitCode]]) => exitCode === EXIT_CODES.PARKED)
   .map(([code]) => code)

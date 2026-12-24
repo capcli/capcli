@@ -8,7 +8,7 @@ import { readRuntimeMeta } from "../src/sqlite-runtime-meta.wire.js";
 import { clearHeartbeat, touchHeartbeat } from "../src/sqlite-schema.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
-import { readWaitOutcome } from "../src/wait.wire.js";
+import { waitCorrSettled } from "../src/wait.wire.js";
 
 const roots: string[] = [];
 const makeDir = (label: string): string => {
@@ -71,7 +71,7 @@ describe("locked database", () => {
   test("wait outcome for missing corr settles rejected without hanging", async () => {
     const store = openEngineStore(join(makeDir("wait"), "capcli.db"));
     initRuntimeMeta(store, "inst_waveb_wait", CONFIG_JSON);
-    const outcome = await readWaitOutcome(store, "corr_missing", "*", 300, () => Date.now());
+    const outcome = await waitCorrSettled(store, "corr_missing", "*", 300, () => Date.now());
     expect(outcome.status).toBe("rejected");
     store.close();
   });

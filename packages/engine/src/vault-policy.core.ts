@@ -27,10 +27,10 @@ export type NormalizedVaultBackend = "plaintext" | "aes256gcm";
 
 export function normalizeVaultBackendCore(raw: string, source: string): NormalizedVaultBackend {
   if (raw === "aes256gcm") return "aes256gcm";
-  if (raw === "plaintext" || raw === "env_or_host_store") return "plaintext";
+  if (raw === "plaintext") return "plaintext";
   throw createCapcliError({
     code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: `invalid vault backend in ${source}: ${JSON.stringify(raw)}; valid backends: aes256gcm, plaintext (legacy alias env_or_host_store)`,
+    remedy: `invalid vault backend in ${source}: ${JSON.stringify(raw)}; valid backends: aes256gcm, plaintext`,
     culprit: "caller",
   });
 }

@@ -1,5 +1,6 @@
-import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS, DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS, VIEW_SYNC_FLAGS } from "./commands-spec.core.js";
+import { CLI_COMMAND_SPECS, DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS } from "./commands-spec.core.js";
 import { specAppliesToVerb } from "./commands.core.js";
+import { CLI_FLAG_SPECS, VIEW_SYNC_FLAGS } from "./flag-specs.core.js";
 import { MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./limits.core.js";
 import type { CapcliVerb, CliFlagSpec } from "./protocol.types.js";
 

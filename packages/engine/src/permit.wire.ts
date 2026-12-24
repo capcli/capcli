@@ -74,9 +74,9 @@ export function findApprovalGate(
 ): {
   readonly target: string;
   readonly payload: JcsObject;
-  readonly expectedEpoch: number;
-  readonly scopeKey: string;
-  readonly requireRight: string;
+  readonly expected_epoch: number;
+  readonly scope_key: string;
+  readonly require_right: string;
 } | null {
   return findMatchingApprovalGateCore(readActiveCells(store, scopeKey), gateId, registry, note);
 }

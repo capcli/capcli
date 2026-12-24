@@ -238,23 +238,19 @@ const v2Raw = (entries: readonly Uint8Array[], count: number): Uint8Array =>
   concat([new TextEncoder().encode("CAPBNDL"), new Uint8Array([2]), u32(count), ...entries]);
 
 describe("bundle archive hardening", () => {
-  test("v2 roundtrip is sorted and flagged non-legacy", () => {
+  test("v2 roundtrip is sorted", () => {
     const packed = compressBundleCells({
       "cells/b.js": new TextEncoder().encode("b"),
       "cells/a.js": new TextEncoder().encode("a"),
     });
     const unpacked = unpackBundleZstAdapter(packed, "/tmp/bundle-out");
     expect(unpacked.format).toBe("v2");
-    expect(unpacked.legacy).toBe(false);
-    expect(unpacked.files.map((file) => file.filePath)).toEqual(["/tmp/bundle-out/cells/a.js", "/tmp/bundle-out/cells/b.js"]);
+    expect(unpacked.files.map((file) => file.file_path)).toEqual(["/tmp/bundle-out/cells/a.js", "/tmp/bundle-out/cells/b.js"]);
   });
 
-  test("legacy v1 is flagged and can be refused explicitly", () => {
-    const legacy = new Uint8Array(Bun.zstdCompressSync(concat([entry("cells/a.js", "a")])));
-    const unpacked = unpackBundleZstAdapter(legacy, "/tmp/bundle-out");
-    expect(unpacked.format).toBe("legacy-v1");
-    expect(unpacked.legacy).toBe(true);
-    expect(syncErrorCode(() => unpackBundleZstAdapter(legacy, "/tmp/bundle-out", { allowLegacy: false }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+  test("v1 archive without CAPBNDL magic is rejected", () => {
+    const v1 = new Uint8Array(Bun.zstdCompressSync(concat([entry("cells/a.js", "a")])));
+    expect(syncErrorCode(() => unpackBundleZstAdapter(v1, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("duplicate, unsorted, count-mismatch and trailing garbage archives are rejected", () => {

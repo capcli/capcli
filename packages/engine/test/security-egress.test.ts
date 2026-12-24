@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { CapcliDomainError, DiagCode, isBlockedIp } from "@capcli/protocol";
 import { readCappedStream } from "@capcli/runtime";
 import { assertRedirectAllowedCore } from "../src/http-egress.core.js";
-import { fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
+import { fetchWithHardenedRedirects } from "../src/http-egress.wire.js";
 import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { s3GetObject, s3PutObject } from "../src/s3.wire.js";
 
@@ -89,7 +89,7 @@ describe("pinned egress transport", () => {
       expect(hostname).toBe("rebind.test");
       return Promise.resolve(lookups === 1 ? [{ address: "127.0.0.1", family: 4 }] : [{ address: "169.254.169.254", family: 4 }]);
     };
-    const res = await fetchWithHardenedRedirectsAdapter(
+    const res = await fetchWithHardenedRedirects(
       { url: `http://rebind.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
       DEPS,
       { allowLoopback: true, lookupFn },
@@ -108,7 +108,7 @@ describe("pinned egress transport", () => {
     });
     const port = new URL(base).port;
     const code = await errorCode(
-      fetchWithHardenedRedirectsAdapter(
+      fetchWithHardenedRedirects(
         { url: `http://mixed.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
         DEPS,
         {
@@ -128,7 +128,7 @@ describe("pinned egress transport", () => {
   test("tries each validated address on connect refusal", async () => {
     const base = serve(() => new Response("second-address"));
     const port = new URL(base).port;
-    const res = await fetchWithHardenedRedirectsAdapter(
+    const res = await fetchWithHardenedRedirects(
       { url: `http://multi.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
       DEPS,
       {
@@ -153,7 +153,7 @@ describe("pinned egress transport", () => {
         ALL_PROXY: "http://127.0.0.1:1",
       },
       async () => {
-        const res = await fetchWithHardenedRedirectsAdapter(
+        const res = await fetchWithHardenedRedirects(
           { url: `${base}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
           DEPS,
           { allowLoopback: true },
@@ -166,11 +166,9 @@ describe("pinned egress transport", () => {
   test("httpsOnly refuses http even on loopback", async () => {
     const base = serve(() => new Response("ok"));
     const code = await errorCode(
-      fetchWithHardenedRedirectsAdapter(
-        { url: `${base}/`, method: "GET", headers: {}, httpsOnly: true, maxBytes: 4096, timeoutMs: 5_000 },
-        DEPS,
-        { allowLoopback: true },
-      ),
+      fetchWithHardenedRedirects({ url: `${base}/`, method: "GET", headers: {}, httpsOnly: true, maxBytes: 4096, timeoutMs: 5_000 }, DEPS, {
+        allowLoopback: true,
+      }),
     );
     expect(code).toBe(DiagCode.E_IO_SSRF);
   });
@@ -180,7 +178,7 @@ describe("redirect hardening", () => {
   test("redirect to cloud metadata address is refused", async () => {
     const base = serve(() => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data/" } }));
     const code = await errorCode(
-      fetchWithHardenedRedirectsAdapter(
+      fetchWithHardenedRedirects(
         { url: `${base}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
         DEPS,
         { allowLoopback: true },
@@ -193,7 +191,7 @@ describe("redirect hardening", () => {
     const target = serve(() => new Response("target"));
     const base = serve(() => new Response(null, { status: 302, headers: { location: `${target}/` } }));
     const code = await errorCode(
-      fetchWithHardenedRedirectsAdapter(
+      fetchWithHardenedRedirects(
         {
           url: `${base}/`,
           method: "GET",
@@ -231,7 +229,7 @@ describe("redirect hardening", () => {
       if (pathname === "/echo") return new Response(`auth=${req.headers.get("authorization") ?? "absent"}`);
       return new Response(null, { status: 302, headers: { location: `${target}/` } });
     });
-    const same = await fetchWithHardenedRedirectsAdapter(
+    const same = await fetchWithHardenedRedirects(
       {
         url: `${base}/same`,
         method: "GET",
@@ -244,7 +242,7 @@ describe("redirect hardening", () => {
       { allowLoopback: true },
     );
     expect(same.body).toBe("auth=Bearer keep-me");
-    const cross = await fetchWithHardenedRedirectsAdapter(
+    const cross = await fetchWithHardenedRedirects(
       { url: `${base}/cross`, method: "GET", headers: { "x-api-key": "" }, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
       DEPS,
       { allowLoopback: true },

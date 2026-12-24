@@ -13,13 +13,8 @@ const MAX_COMPRESSED_BYTES = MAX_DECOMPRESSED_BYTES + 1_048_576;
 
 interface UnpackedBundle {
   readonly root: string;
-  readonly files: readonly { readonly filePath: string; readonly bytes: Uint8Array }[];
-  readonly format: "v2" | "legacy-v1";
-  readonly legacy: boolean;
-}
-
-interface UnpackBundleOptions {
-  readonly allowLegacy?: boolean | undefined;
+  readonly files: readonly { readonly file_path: string; readonly bytes: Uint8Array }[];
+  readonly format: "v2";
 }
 
 const u32 = (n: number): Uint8Array => {
@@ -141,10 +136,10 @@ const decompressCapped = (artifactsZst: Uint8Array): Uint8Array => {
 const parseEntries = (
   raw: Uint8Array,
   startOff: number,
-  expectedCount: number | null,
+  expectedCount: number,
   root: string,
-): readonly { readonly filePath: string; readonly bytes: Uint8Array }[] => {
-  const files: { readonly filePath: string; readonly bytes: Uint8Array }[] = [];
+): readonly { readonly file_path: string; readonly bytes: Uint8Array }[] => {
+  const files: { readonly file_path: string; readonly bytes: Uint8Array }[] = [];
   const seen = new Set<string>();
   let off = startOff;
   let totalBytes = 0;
@@ -176,10 +171,10 @@ const parseEntries = (
     }
     seen.add(safeName);
     previousName = safeName;
-    files.push({ filePath: `${root}/${safeName}`, bytes: raw.slice(off, off + bodyLen) });
+    files.push({ file_path: `${root}/${safeName}`, bytes: raw.slice(off, off + bodyLen) });
     off += bodyLen;
   }
-  if (expectedCount !== null && files.length !== expectedCount) {
+  if (files.length !== expectedCount) {
     throw createCapcliError({
       code: DiagCode.E_SCHEMA_DRIFT,
       remedy: "bundle archive entry count mismatch or trailing garbage",
@@ -189,35 +184,35 @@ const parseEntries = (
   return files;
 };
 
-export function unpackBundleZstAdapter(artifactsZst: Uint8Array, destDir: string, opts: UnpackBundleOptions = {}): UnpackedBundle {
+export function unpackBundleZstAdapter(artifactsZst: Uint8Array, destDir: string): UnpackedBundle {
   const raw = decompressCapped(artifactsZst);
   const root = resolve(destDir);
   const isV2 = raw.byteLength >= BUNDLE_MAGIC.byteLength + 1 && BUNDLE_MAGIC.every((byte, i) => raw[i] === byte);
-  if (isV2) {
-    if (raw[BUNDLE_MAGIC.byteLength] !== BUNDLE_VERSION) {
-      throw createCapcliError({
-        code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `unsupported bundle archive version ${raw[BUNDLE_MAGIC.byteLength] ?? -1}`,
-        culprit: "engine",
-      });
-    }
-    const count = readU32(raw, BUNDLE_MAGIC.byteLength + 1);
-    if (count > ARCHIVE_LIMITS.MAX_FILES) {
-      throw createCapcliError({
-        code: DiagCode.E_EGRESS_OVERFLOW,
-        remedy: `bundle archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} entries`,
-        culprit: "engine",
-        measured: count,
-        ceiling: ARCHIVE_LIMITS.MAX_FILES,
-      });
-    }
-    const files = parseEntries(raw, BUNDLE_MAGIC.byteLength + 5, count, root);
-    return { root, files, format: "v2", legacy: false };
+  if (!isV2)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: "unsupported bundle archive format; expected CAPBNDL v2",
+      culprit: "engine",
+    });
+  if (raw[BUNDLE_MAGIC.byteLength] !== BUNDLE_VERSION) {
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `unsupported bundle archive version ${raw[BUNDLE_MAGIC.byteLength] ?? -1}`,
+      culprit: "engine",
+    });
   }
-  if (opts.allowLegacy === false)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "legacy bundle archive v1 refused", culprit: "engine" });
-  const files = parseEntries(raw, 0, null, root);
-  return { root, files, format: "legacy-v1", legacy: true };
+  const count = readU32(raw, BUNDLE_MAGIC.byteLength + 1);
+  if (count > ARCHIVE_LIMITS.MAX_FILES) {
+    throw createCapcliError({
+      code: DiagCode.E_EGRESS_OVERFLOW,
+      remedy: `bundle archive exceeds ${ARCHIVE_LIMITS.MAX_FILES} entries`,
+      culprit: "engine",
+      measured: count,
+      ceiling: ARCHIVE_LIMITS.MAX_FILES,
+    });
+  }
+  const files = parseEntries(raw, BUNDLE_MAGIC.byteLength + 5, count, root);
+  return { root, files, format: "v2" };
 }
 
 export function decompressZstAdapter(zstBytes: Uint8Array, maxOutputBytes = 2_147_483_647): Uint8Array {

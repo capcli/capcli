@@ -45,7 +45,6 @@ import {
   evaluateApplyGateMatrixCore,
 } from "./diff.core.js";
 import { collectPendingUpcasts } from "./upcast.wire.js";
-export const listQueuedApplies: typeof listPendingAppliesRows = listPendingAppliesRows;
 async function drainLeasedTurns(store: EngineStoreHandle, timeoutMs: number): Promise<void> {
   const maxPolls = Math.max(1, Math.ceil(timeoutMs / 50));
   for (let i = 0; i < maxPolls; i += 1) {
@@ -79,7 +78,7 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
   const stageSnap = createBackupSnapshot(store, options.snapshotDir);
   materializeStagedBundle(options.bundlesDir, bundle);
   if (options.stageOnly) {
-    const snapStore = openEngineStore(stageSnap.filePath);
+    const snapStore = openEngineStore(stageSnap.file_path);
     try {
       await collectPendingUpcasts(snapStore, bundle.bundle_dir, bundle.registry, timeoutMs);
     } finally {
@@ -158,7 +157,7 @@ export async function applyBundleCutover(
   setCutoverLocked(store, true, lockedAt);
   try {
     await drainLeasedTurns(store, effectiveLimits.timeout_ms);
-    const { cellUpgrades, signalUpgrades } = await collectPendingUpcasts(
+    const { cell_upgrades, signal_upgrades } = await collectPendingUpcasts(
       store,
       bundle.bundle_dir,
       bundle.registry,
@@ -172,14 +171,14 @@ export async function applyBundleCutover(
         contracts_dts: bundle.contracts_dts,
         artifacts_zst: compressBundleCells(bundleArtifactsWithSig(bundle)),
       },
-      expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
-      cellUpgrades,
-      signalUpgrades,
-      cellIndexes: fromEntries(objectEntries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
-      cellSchemaVers: fromEntries(objectEntries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver])),
-      maxIndexes: bundle.registry.limits.max_indexes,
-      ...(options.approvePendingId !== undefined ? { approvePendingId: options.approvePendingId } : {}),
-      nowMs: lockedAt,
+      expected_base_sha: prevRegistry?.bundle_sha256 ?? null,
+      cell_upgrades,
+      signal_upgrades,
+      cell_indexes: fromEntries(objectEntries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
+      cell_schema_vers: fromEntries(objectEntries(bundle.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver])),
+      max_indexes: bundle.registry.limits.max_indexes,
+      ...(options.approvePendingId !== undefined ? { approve_pending_id: options.approvePendingId } : {}),
+      now_ms: lockedAt,
     });
   } finally {
     setCutoverLocked(store, false, nowMs());

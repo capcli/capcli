@@ -14,8 +14,8 @@ export const checkSafeRetireCore = (
           return next === undefined || next.retired === true;
         })
         .flatMap((id) => {
-          const queued = liveMetrics.queuedSignalsByCell[id] ?? 0;
-          const pendingIo = liveMetrics.pendingIoByCell[id] ?? 0;
+          const queued = liveMetrics.queued_signals_by_cell[id] ?? 0;
+          const pendingIo = liveMetrics.pending_io_by_cell[id] ?? 0;
           const liveCells = liveCellsByCell[id] ?? 0;
           return [
             ...(liveCells > 0

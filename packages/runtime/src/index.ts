@@ -73,7 +73,6 @@ export {
 } from "./sqlite.adapter.js";
 export type { SqliteFileShapeOptions, SqlitePair, SqlitePragmas, SqliteSession } from "./sqlite.adapter.js";
 export { MANIFEST_FILE_NAME, parseAnchoredManifest, verifyAnchoredDirectory } from "./manifest-anchor.adapter.js";
-export type { ManifestAnchor } from "@capcli/protocol";
 export { startPolicyHttpServer } from "./http-server.wire.js";
 export type {
   PolicyHttpContext,
@@ -149,3 +148,11 @@ export {
   writeSync,
 } from "./fs-safe.adapter.js";
 export { fstatSync } from "./fs-safe.adapter.js";
+export { readPayloadText, readWorkspaceBlobSource, readWorktreeBlobBytes } from "./blob-source.adapter.js";
+export {
+  collectWorktreeArchive,
+  decodeTransportArchive,
+  encodeTransportArchive,
+  resolveBlobRefsAsync,
+  resolveClientPayloadInput,
+} from "./archive.wire.js";

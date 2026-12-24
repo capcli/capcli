@@ -1,12 +1,13 @@
 import {
   inspectPermitRow,
+  listPendingAppliesRows,
   matchPermitRightCore,
   readActiveRegistryJson,
   readCellSummaries,
   readResourceAmbiguousCount,
   readRuntimeMeta,
 } from "@capcli/engine";
-import { listQueuedApplies, loadStagedBundle } from "@capcli/governance";
+import { loadStagedBundle } from "@capcli/governance";
 import type { VerbResult } from "@capcli/protocol";
 import { type AuthenticatedPermit, type CapsResult, DiagCode, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
 import { projectCaps, projectDrift } from "./caps-projection.core.js";
@@ -47,7 +48,7 @@ export function buildCapsSnapshot(
   const registry = readActiveRegistryJson(store);
   const liveCells = readCellSummaries(store, scopeKey);
   const ambiguousByRes = readResourceAmbiguousCount(store, null, scopeKey);
-  const pending = auth.scope_key === "*" ? listQueuedApplies(store, "pending") : [];
+  const pending = auth.scope_key === "*" ? listPendingAppliesRows(store, "pending") : [];
   const caps = projectCaps({
     registry,
     permit: toCoveragePermit(auth),

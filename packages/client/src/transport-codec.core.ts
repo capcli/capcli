@@ -1,35 +1,34 @@
 import {
+  DiagCode,
+  EXIT_CODES,
+  type ExitCode,
   type JcsObject,
   type JcsValue,
   TRANSPORT_HEADERS,
+  type TransportErrorPayload,
+  type TransportInvocationResult,
   assertClosedKeys,
-  assertJcsObject,
   buildWireEnvelopeCore,
+  createCapcliError,
   decodeResultFrameCore,
-  encodeResultFrameCore,
-  fromEntries,
   isArrayOf,
   isJcsObject,
   objectEntries,
   optNonNegNumField,
-  optObjectValue,
+  optObjectValueCore,
   optStrField,
-  parseJcs,
   stripUndefined,
 } from "@capcli/protocol";
 import {
-  type ExitCode,
   type FramePayload,
   OUTCOME_TO_EXIT_CODE,
-  type TransportErrorPayload,
   type TransportFrameKind,
   type TransportInvocationInput,
-  type TransportInvocationResult,
   type TransportOutcome,
 } from "@dyffr/contracts";
 
 const invalidRpcResponse = (detail: string): never => {
-  throw new Error(detail);
+  throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: detail, culprit: "engine" });
 };
 
 const outcomeExitConsistent = (outcome: TransportOutcome, exitCode: ExitCode): boolean => {
@@ -42,6 +41,16 @@ const outcomeExitConsistent = (outcome: TransportOutcome, exitCode: ExitCode): b
 
 function isTransportOutcome(value: JcsValue | undefined): value is TransportOutcome {
   return typeof value === "string" && Object.hasOwn(OUTCOME_TO_EXIT_CODE, value);
+}
+
+function isExitCode(value: JcsValue | undefined): value is ExitCode {
+  return (
+    value === EXIT_CODES.OK ||
+    value === EXIT_CODES.ERROR ||
+    value === EXIT_CODES.CONFLICT ||
+    value === EXIT_CODES.GATE_OR_LEAK ||
+    value === EXIT_CODES.PARKED
+  );
 }
 
 function isFrameKind(value: JcsValue | undefined): value is TransportFrameKind {
@@ -58,7 +67,8 @@ function assertTransportErrorShape(
     invalidRpcResponse,
   );
   for (const key of ["code", "hint"]) {
-    if (typeof val[key] !== "string" || (val[key] as string).length === 0) invalidRpcResponse(`error.${key} must be a non-empty string`);
+    const field = val[key];
+    if (typeof field !== "string" || field.length === 0) invalidRpcResponse(`error.${key} must be a non-empty string`);
   }
   if (val["retryable"] !== true && val["retryable"] !== false) invalidRpcResponse("error.retryable must be a boolean");
   if (typeof val["trace_id"] !== "string") invalidRpcResponse("error.trace_id must be a string");
@@ -67,7 +77,7 @@ function assertTransportErrorShape(
 }
 
 function toTransportError(raw: JcsValue | undefined): TransportErrorPayload | undefined {
-  const val = optObjectValue(raw, "error", invalidRpcResponse);
+  const val = optObjectValueCore(raw, "error", invalidRpcResponse);
   if (val === undefined) return undefined;
   assertTransportErrorShape(val);
   const retryAfterMs = val["retry_after_ms"];
@@ -84,23 +94,27 @@ function toTransportError(raw: JcsValue | undefined): TransportErrorPayload | un
 }
 
 function toTransportFrame(raw: JcsValue | undefined): FramePayload | undefined {
-  const frameRaw = optObjectValue(raw, "frame", invalidRpcResponse);
+  const frameRaw = optObjectValueCore(raw, "frame", invalidRpcResponse);
   if (frameRaw === undefined) return undefined;
   assertClosedKeys(frameRaw, ["kind", "token", "text", "json"], "transport frame", invalidRpcResponse);
+  const kind = frameRaw["kind"];
+  const token = frameRaw["token"];
+  const text = frameRaw["text"];
+  const json = frameRaw["json"];
   if (
-    !isFrameKind(frameRaw["kind"]) ||
+    !isFrameKind(kind) ||
     !Object.hasOwn(frameRaw, "token") ||
-    (frameRaw["token"] !== null && typeof frameRaw["token"] !== "string") ||
-    typeof frameRaw["text"] !== "string" ||
-    typeof frameRaw["json"] !== "string"
+    (token !== null && typeof token !== "string") ||
+    typeof text !== "string" ||
+    typeof json !== "string"
   ) {
-    invalidRpcResponse("corrupt RPC transport frame");
+    return invalidRpcResponse("corrupt RPC transport frame");
   }
-  return { kind: frameRaw["kind"], token: frameRaw["token"], text: frameRaw["text"], json: frameRaw["json"] } as FramePayload;
+  return { kind, token, text, json };
 }
 
 export function decodeTransportResult(raw: string): {
-  readonly result: TransportInvocationResult;
+  readonly result: TransportInvocationResult<FramePayload>;
   readonly clientFiles: Readonly<Record<string, string>>;
 } {
   const obj = decodeResultFrameCore(raw, {
@@ -108,30 +122,31 @@ export function decodeTransportResult(raw: string): {
     label: "transport response",
     outcomeExitCodes: OUTCOME_TO_EXIT_CODE,
     fail: (detail) => invalidRpcResponse(`invalid RPC transport response: ${detail}`),
-  }) as JcsObject & { readonly outcome: TransportOutcome; readonly exitCode: ExitCode };
-  if (!isTransportOutcome(obj["outcome"])) invalidRpcResponse("missing or unknown outcome");
-  if (!outcomeExitConsistent(obj["outcome"], obj["exitCode"]))
-    invalidRpcResponse(`invalid RPC transport response: outcome ${obj["outcome"]} inconsistent with exitCode ${obj["exitCode"]}`);
+  });
+  const outcome = obj["outcome"];
+  const exitCode = obj["exitCode"];
+  if (!isTransportOutcome(outcome)) return invalidRpcResponse("missing or unknown outcome");
+  if (!isExitCode(exitCode) || !outcomeExitConsistent(outcome, exitCode))
+    return invalidRpcResponse(`invalid RPC transport response: outcome ${outcome} inconsistent with exitCode ${String(exitCode)}`);
   const error = toTransportError(obj["error"]);
   const frame = toTransportFrame(obj["frame"]);
-  if (obj["outcome"] === "OK" && frame === undefined) invalidRpcResponse("invalid RPC transport response: OK outcome carries no frame");
+  if (outcome === "OK" && frame === undefined) return invalidRpcResponse("invalid RPC transport response: OK outcome carries no frame");
   const entitiesRaw = obj["renderEntities"];
   const clientFilesRaw = obj["clientFiles"];
   const clientFiles: Record<string, string> = {};
   if (clientFilesRaw !== undefined) {
-    if (!isJcsObject(clientFilesRaw)) invalidRpcResponse("corrupt RPC transport clientFiles");
-    const cf = clientFilesRaw as JcsObject;
-    for (const [k, v] of objectEntries(cf)) {
-      if (typeof v !== "string") throw new Error(`corrupt clientFiles entry ${k}`);
+    if (!isJcsObject(clientFilesRaw)) return invalidRpcResponse("corrupt RPC transport clientFiles");
+    for (const [k, v] of objectEntries(clientFilesRaw)) {
+      if (typeof v !== "string") return invalidRpcResponse(`corrupt clientFiles entry ${k}`);
       clientFiles[k] = v;
     }
   }
   return {
     result: {
-      outcome: obj["outcome"],
-      exitCode: obj["exitCode"],
+      outcome,
+      exitCode,
       error,
-      renderEntities: isArrayOf(entitiesRaw) ? (entitiesRaw as readonly JcsObject[]) : undefined,
+      renderEntities: isArrayOf(entitiesRaw) ? entitiesRaw.filter(isJcsObject) : undefined,
       frame,
     },
     clientFiles,
@@ -167,20 +182,4 @@ export function buildWireTransportEnvelope(
     traceId: input.traceId,
     authHeader: input.authHeader ?? permitToken ?? null,
   });
-}
-
-export function encodeTransportResult(res: TransportInvocationResult, clientFiles?: Readonly<Record<string, string>>): JcsObject {
-  const error = res.error !== undefined ? assertStrictError(res.error) : undefined;
-  return encodeResultFrameCore({
-    outcome: res.outcome,
-    exitCode: res.exitCode,
-    ...(error !== undefined ? { error } : {}),
-    ...(res.renderEntities !== undefined ? { renderEntities: [...res.renderEntities] } : {}),
-    ...(res.frame !== undefined ? { frame: { ...res.frame } } : {}),
-    ...(clientFiles !== undefined ? { clientFiles: { ...clientFiles } } : {}),
-  });
-}
-
-function assertStrictError(err: TransportErrorPayload): JcsObject {
-  return assertJcsObject(parseJcs(JSON.stringify(fromEntries(objectEntries({ ...err }).filter(([, v]) => v !== undefined)))));
 }

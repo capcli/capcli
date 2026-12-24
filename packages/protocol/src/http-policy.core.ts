@@ -3,7 +3,10 @@ import { createCapcliError } from "./diagnostics.core.js";
 import type { RawHttpParseResult, RawHttpRequest, RawHttpResponse } from "./http.types.js";
 import { hasCtrlChar, objectEntries } from "./primitives.core.js";
 import { isLoopbackHost, normalizeHostname } from "./url.core.js";
+import type { UrlConstructor } from "./url.types.js";
 import { decodeUtf8, decodeUtf8Lossy, utf8Bytes } from "./utf8.core.js";
+
+declare const URL: UrlConstructor;
 
 const MAX_HEADER_BYTES = 65_536;
 const MAX_HEADERS = 100;
@@ -223,8 +226,6 @@ export function formatRawHttpResponse(res: RawHttpResponse, omitBody = false): U
   ];
   return concatBytes([utf8Bytes(lines.join("\r\n")), omitBody ? new Uint8Array() : body]);
 }
-
-// --- HTTP bind policy (from url.core.ts) ---
 
 export interface HttpBindPolicyOptions {
   readonly hostname: string;

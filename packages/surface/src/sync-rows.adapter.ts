@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { reqSqlNum, reqSqlStr } from "@capcli/engine";
-import type { SqlScalar } from "@capcli/protocol";
+import { type SqlScalar, reqSqlNum, reqSqlStr } from "@capcli/protocol";
 import type { CachedBaselineRecord, RawSyncDbHandle } from "./dyffr.types.js";
 
 type SqlRecord = { readonly [columnName: string]: SqlScalar };

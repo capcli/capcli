@@ -92,7 +92,7 @@ async function handleMcpHttpRequest(
   return { status: parseable ? 200 : 400, headers: { "content-type": "application/json; charset=utf-8" }, body: out };
 }
 
-export async function serveMcpHttpAdapter(app: TransportApp, options: McpHttpServeOptions): Promise<McpHttpServerHandle> {
+export async function serveMcpHttp(app: TransportApp, options: McpHttpServeOptions): Promise<McpHttpServerHandle> {
   const bind = resolveMcpBind(options);
   const server = startPolicyHttpServer(
     {

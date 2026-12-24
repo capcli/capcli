@@ -5,12 +5,11 @@ import {
   readActiveBundle,
   syncInstanceConfigForStore,
 } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
-import { STARTER_CONTRACTS_DTS, createCapcliError } from "@capcli/protocol";
+import { SKILL_MD_FILE, STARTER_CONTRACTS_DTS } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
 import { listDir, pathExists } from "@capcli/runtime";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-import { SKILL_MD_FILE } from "./skill.core.js";
+import { assertKnownSliceCore } from "./slice-policy.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 export function activeContracts(ctx: SurfaceContext): {
@@ -45,13 +44,7 @@ function knownCellIds(ctx: SurfaceContext): ReadonlySet<string> {
 
 export function assertKnownSlice(ctx: SurfaceContext, sliceCell: string): void {
   if (sliceCell.length === 0) return;
-  const known = knownCellIds(ctx);
-  if (!known.has(sliceCell))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unknown --slice cell ${JSON.stringify(sliceCell)}; known cells: ${[...known].sort().join(", ") || "(none)"}`,
-      culprit: "caller",
-    });
+  assertKnownSliceCore(knownCellIds(ctx), sliceCell);
 }
 
 function initModeOf(head: string | undefined, options: VerbCommandOptions): string {

@@ -4,6 +4,7 @@ import {
   DiagCode,
   type EngineStoreHandle,
   type JcsObject,
+  SKILL_MD_FILE,
   assertBundleSha64,
   createCapcliError,
   encodeBase64Pure,
@@ -15,7 +16,7 @@ import {
 import { decodeBase64 } from "@capcli/runtime";
 import { uploadWorkspaceBlob } from "./archive.wire.js";
 import { scheduleAfterReplyAdapter } from "./runtime.adapter.js";
-import { SKILL_MD_FILE, renderSkillMd } from "./skill.core.js";
+import { renderSkillMd } from "./skill.core.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 const CONTROL_PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {

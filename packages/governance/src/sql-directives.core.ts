@@ -49,5 +49,3 @@ export const resolveDirectivesCore = (
     params: proven.params.map((p) => ({ ...p, optional: optionalSet.has(p.name) })),
   };
 };
-
-export type { ResolvedDirectives };

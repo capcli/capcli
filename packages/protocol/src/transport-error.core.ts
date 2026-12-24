@@ -1,22 +1,32 @@
-import {
-  CapcliDomainError,
-  type CaughtFailure,
-  DiagCode,
-  type DiagnosticCode,
-  EXIT_CODES,
-  type ExitCode,
-  type JcsObject,
-  type JcsValue,
-  type VerbResult,
-  type WaitOutcome,
-  findDiagnosticCode,
-  getDiagnosticExitCode,
-  mapViewSigCode,
-  objectEntries,
-} from "@capcli/protocol";
-import type { DyffrErrorDetails, FramePayload, TransportErrorPayload, TransportInvocationResult } from "@dyffr/contracts";
+import { CapcliDomainError, DiagCode, EXIT_CODES } from "./diagnostics.core.js";
+import { findDiagnosticCode, getDiagnosticExitCode, mapViewSigCode } from "./errors.core.js";
+import type {
+  CaughtFailure,
+  FailureDetailsShape,
+  SnapshotFrame,
+  SyncFrameShape,
+  TransportErrorPayload,
+  TransportInvocationResult,
+  TransportOutcome,
+  VerbResult,
+} from "./presentation.types.js";
+import { objectEntries } from "./primitives.core.js";
+import { ownPropValue } from "./reflect.core.js";
+import type { WaitOutcome } from "./system.types.js";
+import type { DiagnosticCode, ExitCode, JcsObject, JcsValue } from "./wire.types.js";
 
-type SurfaceCaughtFailure = CaughtFailure<DyffrErrorDetails>;
+export interface DyffrErrorShape {
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly details: FailureDetailsShape;
+}
+
+export interface ExtractedErrorInfo {
+  readonly err: Error | null;
+  readonly message: string;
+  readonly isViewSig: boolean;
+  readonly dyffrError?: DyffrErrorShape | undefined;
+}
 
 const DYFFR_DIAG_MAP: Readonly<Record<string, DiagnosticCode>> = {
   INVALID_FLAG: DiagCode.E_CONTRACT_VIOLATION,
@@ -33,12 +43,55 @@ const RETRYABLE_DIAGNOSTICS: readonly DiagnosticCode[] = [
   DiagCode.E_TXN_TIMEOUT,
 ];
 
+const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) => TransportOutcome>> = {
+  [EXIT_CODES.OK]: () => "OK",
+  [EXIT_CODES.ERROR]: () => "ERROR",
+  [EXIT_CODES.CONFLICT]: () => "CONFLICT",
+  [EXIT_CODES.GATE_OR_LEAK]: (c) => (c === DiagCode.E_WORKER_TIMEOUT ? "GATE_TIMEOUT" : "ERROR"),
+  [EXIT_CODES.PARKED]: (c) => (c === DiagCode.E_IO_AMBIGUOUS ? "AMBIGUOUS_COMMIT" : "ERROR"),
+};
+
+const detailsShapeOf = (details: object): FailureDetailsShape => {
+  const retryAfterMs = ownPropValue(details, "retryAfterMs");
+  const hint = ownPropValue(details, "hint");
+  const expected = ownPropValue(details, "expected");
+  const actual = ownPropValue(details, "actual");
+  const opId = ownPropValue(details, "opId");
+  return {
+    ...(typeof retryAfterMs === "number" ? { retryAfterMs } : {}),
+    ...(typeof hint === "string" ? { hint } : {}),
+    ...(typeof expected === "string" ? { expected } : {}),
+    ...(typeof actual === "string" ? { actual } : {}),
+    ...(typeof opId === "string" ? { opId } : {}),
+  };
+};
+
+const dyffrErrorShapeOf = (error: Error): DyffrErrorShape | undefined => {
+  if (error instanceof CapcliDomainError) return undefined;
+  const code = ownPropValue(error, "code");
+  const retryable = ownPropValue(error, "retryable");
+  const details = ownPropValue(error, "details");
+  if (typeof code !== "string" || typeof retryable !== "boolean") return undefined;
+  if (typeof details !== "object" || details === null || Array.isArray(details)) return undefined;
+  return { code, retryable, details: detailsShapeOf(details) };
+};
+
+export function extractErrorInfo(error: Error): ExtractedErrorInfo {
+  const dyffrError = dyffrErrorShapeOf(error);
+  return {
+    err: error,
+    message: error.message,
+    isViewSig: dyffrError !== undefined && error.name === "ViewSigError",
+    dyffrError,
+  };
+}
+
 export function classifyErrorInstance(
   err: Error | null,
   fallbackMessage: string,
   isViewSig: boolean,
-  dyffrError?: { readonly code: string; readonly retryable: boolean; readonly details: DyffrErrorDetails },
-): SurfaceCaughtFailure {
+  dyffrError?: DyffrErrorShape,
+): CaughtFailure {
   if (err instanceof CapcliDomainError) return { kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode };
   if (dyffrError !== undefined) {
     const mappedCode = isViewSig ? mapViewSigCode(dyffrError.code) : (DYFFR_DIAG_MAP[dyffrError.code] ?? null);
@@ -59,7 +112,7 @@ const buildErr = (
   message: string,
   traceId: string,
   retryable: boolean,
-  details?: DyffrErrorDetails,
+  details?: FailureDetailsShape,
 ): TransportErrorPayload => ({
   code,
   retryable,
@@ -82,10 +135,7 @@ const formatErrLine = (
   return `! err=${code}${path} remedy=${JSON.stringify(fullRemedy)}`;
 };
 
-const failFrame = (
-  text: string,
-  err: TransportErrorPayload,
-): { readonly kind: "snapshot"; readonly token: null; readonly text: string; readonly json: string } => ({
+const failFrame = (text: string, err: TransportErrorPayload): SnapshotFrame => ({
   kind: "snapshot",
   token: null,
   text,
@@ -98,7 +148,7 @@ export function buildDivergenceConflict(
   divergenceText: string,
   nextToken: string | null,
   traceId: string,
-): TransportInvocationResult {
+): TransportInvocationResult<SnapshotFrame> {
   const remedy = nextToken !== null ? `${message}; retry with --if-state ${nextToken}` : message;
   const error = buildErr(code, remedy, traceId, RETRYABLE_DIAGNOSTICS.includes(code));
   const errLine = formatErrLine(code, remedy);
@@ -106,18 +156,10 @@ export function buildDivergenceConflict(
   return { outcome: "CONFLICT", exitCode: EXIT_CODES.CONFLICT, error, frame: failFrame(text, error) };
 }
 
-const EXIT_OUTCOME_MAP: Readonly<Record<ExitCode, (code: DiagnosticCode) => TransportInvocationResult["outcome"]>> = {
-  [EXIT_CODES.OK]: () => "OK",
-  [EXIT_CODES.ERROR]: () => "ERROR",
-  [EXIT_CODES.CONFLICT]: () => "CONFLICT",
-  [EXIT_CODES.GATE_OR_LEAK]: (c) => (c === DiagCode.E_WORKER_TIMEOUT ? "GATE_TIMEOUT" : "ERROR"),
-  [EXIT_CODES.PARKED]: (c) => (c === DiagCode.E_IO_AMBIGUOUS ? "AMBIGUOUS_COMMIT" : "ERROR"),
-};
+type DyffrFailure = Extract<CaughtFailure, { readonly kind: "dyffr" }>;
+type CapcliFailure = Extract<CaughtFailure, { readonly kind: "capcli" }>;
 
-type DyffrFailure = Extract<SurfaceCaughtFailure, { readonly kind: "dyffr" }>;
-type CapcliFailure = Extract<SurfaceCaughtFailure, { readonly kind: "capcli" }>;
-
-function mapDyffrFailure(failure: DyffrFailure, traceId: string): TransportInvocationResult {
+function mapDyffrFailure(failure: DyffrFailure, traceId: string): TransportInvocationResult<SnapshotFrame> {
   const exitCode = failure.mappedCode !== null ? getDiagnosticExitCode(failure.mappedCode) : EXIT_CODES.ERROR;
   const hint = failure.details.hint ?? failure.message;
   const error = buildErr(failure.code, hint, traceId, failure.retryable, failure.details);
@@ -129,7 +171,7 @@ function mapDyffrFailure(failure: DyffrFailure, traceId: string): TransportInvoc
   };
 }
 
-function mapOtherFailure(message: string, traceId: string): TransportInvocationResult {
+function mapOtherFailure(message: string, traceId: string): TransportInvocationResult<SnapshotFrame> {
   const error = buildErr(DiagCode.E_IO_UPSTREAM, message, traceId, false);
   return {
     outcome: "ERROR",
@@ -139,11 +181,11 @@ function mapOtherFailure(message: string, traceId: string): TransportInvocationR
   };
 }
 
-function mapCapcliFailure(failure: CapcliFailure, traceId: string): TransportInvocationResult {
+function mapCapcliFailure(failure: CapcliFailure, traceId: string): TransportInvocationResult<SnapshotFrame> {
   const nextCmd = failure.diagnostic.next_command;
   const isInspectNext = nextCmd !== undefined && (nextCmd.startsWith("capcli inspect ") || nextCmd.startsWith("inspect "));
   const hint = isInspectNext ? `${failure.diagnostic.remedy} (${nextCmd} for full trace)` : failure.diagnostic.remedy;
-  const details: DyffrErrorDetails = {
+  const details: FailureDetailsShape = {
     ...(failure.diagnostic.ceiling !== undefined ? { expected: String(failure.diagnostic.ceiling) } : {}),
     ...(failure.diagnostic.measured !== undefined ? { actual: String(failure.diagnostic.measured) } : {}),
     ...(failure.diagnostic.op_id !== undefined ? { opId: failure.diagnostic.op_id } : {}),
@@ -163,13 +205,17 @@ function mapCapcliFailure(failure: CapcliFailure, traceId: string): TransportInv
   return { outcome, exitCode: failure.exitCode, error: err, frame };
 }
 
-export function mapTransportFailure(failure: SurfaceCaughtFailure, traceId: string): TransportInvocationResult {
+export function mapTransportFailure(failure: CaughtFailure, traceId: string): TransportInvocationResult<SnapshotFrame> {
   if (failure.kind === "dyffr") return mapDyffrFailure(failure, traceId);
   if (failure.kind === "other") return mapOtherFailure(failure.message, traceId);
   return mapCapcliFailure(failure, traceId);
 }
 
-export function buildTransportOkResult(result: VerbResult, renderedText: string, traceId?: string): TransportInvocationResult {
+export function buildTransportOkResult<Frame extends SyncFrameShape = SyncFrameShape>(
+  result: VerbResult<Frame>,
+  renderedText: string,
+  traceId?: string,
+): TransportInvocationResult<Frame | SnapshotFrame> {
   if (result.failure !== undefined) {
     const failure = result.failure;
     const error = buildErr(failure.code, failure.remedy, traceId ?? "", failure.retryable ?? RETRYABLE_DIAGNOSTICS.includes(failure.code));
@@ -183,9 +229,9 @@ export function buildTransportOkResult(result: VerbResult, renderedText: string,
       renderEntities: result.entities,
     };
   }
-  const frame: FramePayload =
+  const frame: Frame | SnapshotFrame =
     result.syncFrame !== undefined
-      ? (result.syncFrame as FramePayload)
+      ? result.syncFrame
       : { kind: "snapshot", token: null, text: renderedText, json: JSON.stringify(result.data) };
   return {
     outcome: "OK",
@@ -195,7 +241,7 @@ export function buildTransportOkResult(result: VerbResult, renderedText: string,
   };
 }
 
-interface WaitFailureProjection {
+export interface WaitFailureProjection {
   readonly failure?: VerbResult["failure"];
   readonly error_code?: string | undefined;
   readonly reason?: string | undefined;
@@ -239,32 +285,28 @@ export function mapWaitFailure(outcome: WaitOutcome, signalId: string, corrId: s
   };
 }
 
-export function toRpcErrorLine(result: TransportInvocationResult): JcsObject {
-  const out: Record<string, JcsValue> = { outcome: result.outcome, exitCode: result.exitCode };
-  if (result.error !== undefined) {
-    const errOut: Record<string, JcsValue> = {};
-    for (const [k, v] of objectEntries(result.error)) {
-      if (v !== undefined) errOut[k] = v;
-    }
-    out["error"] = errOut;
+const errorObjectOf = (error: TransportErrorPayload): JcsObject => {
+  const errOut: Record<string, JcsValue> = {};
+  for (const [k, v] of objectEntries(error)) {
+    if (v !== undefined) errOut[k] = v;
   }
+  return errOut;
+};
+
+export function toRpcErrorLine<Frame extends SyncFrameShape>(result: TransportInvocationResult<Frame>): JcsObject {
+  const out: Record<string, JcsValue> = { outcome: result.outcome, exitCode: result.exitCode };
+  if (result.error !== undefined) out["error"] = errorObjectOf(result.error);
   return out;
 }
 
-export function encodeTransportResult(
-  res: TransportInvocationResult,
+export function encodeTransportResult<Frame extends SyncFrameShape>(
+  res: TransportInvocationResult<Frame>,
   clientFiles?: Readonly<Record<string, string>> | undefined,
 ): JcsObject {
   const out: Record<string, JcsValue> = { outcome: res.outcome, exitCode: res.exitCode };
-  if (res.error !== undefined) {
-    const errOut: Record<string, JcsValue> = {};
-    for (const [k, v] of objectEntries(res.error)) {
-      if (v !== undefined) errOut[k] = v;
-    }
-    out["error"] = errOut;
-  }
-  if (res.renderEntities !== undefined) out["renderEntities"] = [...(res.renderEntities as readonly JcsObject[])];
-  if (res.frame !== undefined) out["frame"] = { ...res.frame };
+  if (res.error !== undefined) out["error"] = errorObjectOf(res.error);
+  if (res.renderEntities !== undefined) out["renderEntities"] = [...res.renderEntities];
+  if (res.frame !== undefined) out["frame"] = { kind: res.frame.kind, token: res.frame.token, text: res.frame.text, json: res.frame.json };
   if (clientFiles !== undefined) out["clientFiles"] = { ...clientFiles };
   return out;
 }

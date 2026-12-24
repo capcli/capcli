@@ -47,7 +47,7 @@ import {
   reqStr,
   reqStrArr,
 } from "@capcli/protocol";
-import type { EngineRegistry, EngineRegistryCell, EngineRegistryOp, EngineRegistryResource, EngineRegistryView } from "./driver.types.js";
+import type { EngineRegistry, EngineRegistryCell, EngineRegistryResource, EngineRegistryView } from "./driver.types.js";
 import { optSchema, reqEndpointRef, reqObjArr, reqRecordOf, reqSchema, toVaultRef } from "./registry-schema.core.js";
 
 const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
@@ -176,14 +176,14 @@ const decodeFixture = (raw: JcsObject): RegistryFixtureEntry => {
 };
 
 const decodeMessage = (raw: JcsObject): CellMessageManifest => {
-  const requireRight = optStr(raw, "require_right");
+  const require_right = optStr(raw, "require_right");
   const prefetchRaw = raw["prefetch"];
   const transitions = raw["transitions"] !== undefined ? decodeTransitions(raw["transitions"], "transitions") : undefined;
   return {
     schema: reqSchema(raw, "schema"),
     require_clean: reqBool(raw, "require_clean"),
     ...(isJcsObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
-    ...(requireRight !== undefined ? { require_right: requireRight } : {}),
+    ...(require_right !== undefined ? { require_right } : {}),
     ...(transitions !== undefined ? { transitions } : {}),
   };
 };
@@ -259,67 +259,71 @@ export const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
 };
 
 const decodeWebhookVaultRef = (raw: JcsValue | undefined): VaultRef | readonly VaultRef[] => {
-  if (typeof raw === "string") return toVaultRef(raw, "vaultRef");
-  if (isArrayOf(raw) && raw.every((v): v is string => typeof v === "string")) return raw.map((v) => toVaultRef(v, "vaultRef"));
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook.vaultRef must be vault:// string or string[]" });
+  if (typeof raw === "string") return toVaultRef(raw, "vault_ref");
+  if (isArrayOf(raw) && raw.every((v): v is string => typeof v === "string")) return raw.map((v) => toVaultRef(v, "vault_ref"));
+  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook.vault_ref must be vault:// string or string[]" });
 };
 
 const decodePayloadMap = (raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined => {
   if (!isJcsObject(raw)) return undefined;
   return fromEntries(
     objectEntries(raw).map(([k, v]) => {
-      if (typeof v !== "string") throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payloadMap.${k} must be string` });
+      if (typeof v !== "string")
+        throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `payload_map.${k} must be string` });
       return [k, v];
     }),
   );
 };
 
 const decodeWebhook = (raw: JcsObject): WebhookSpec => {
-  const scopeKey = optStr(raw, "scopeKey");
-  const scopeKeyFrom = optStr(raw, "scopeKeyFrom");
-  if ((scopeKey === undefined) === (scopeKeyFrom === undefined))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook requires exactly one of scopeKey | scopeKeyFrom" });
-  const partitionKeyFrom = optStr(raw, "partitionKeyFrom");
-  const payloadMap = decodePayloadMap(raw["payloadMap"]);
+  const scope_key = optStr(raw, "scope_key");
+  const scope_key_from = optStr(raw, "scope_key_from");
+  if ((scope_key === undefined) === (scope_key_from === undefined))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "webhook requires exactly one of scope_key | scope_key_from" });
+  const partition_key_from = optStr(raw, "partition_key_from");
+  const payload_map = decodePayloadMap(raw["payload_map"]);
   const base = {
-    signatureHeader: reqStr(raw, "signatureHeader"),
+    signature_header: reqStr(raw, "signature_header"),
     scheme: reqEnum(raw, "scheme", WEBHOOK_SCHEMES),
-    vaultRef: decodeWebhookVaultRef(raw["vaultRef"]),
-    toleranceSeconds: reqNonNegInt(raw, "toleranceSeconds"),
+    vault_ref: decodeWebhookVaultRef(raw["vault_ref"]),
+    tolerance_seconds: reqNonNegInt(raw, "tolerance_seconds"),
     target: reqStr(raw, "target"),
-    ...(partitionKeyFrom !== undefined ? { partitionKeyFrom } : {}),
-    ...(payloadMap !== undefined ? { payloadMap } : {}),
+    ...(partition_key_from !== undefined ? { partition_key_from } : {}),
+    ...(payload_map !== undefined ? { payload_map } : {}),
   };
-  return scopeKey !== undefined ? { ...base, scopeKey } : { ...base, scopeKeyFrom: reqStr(raw, "scopeKeyFrom") };
+  return scope_key !== undefined ? { ...base, scope_key } : { ...base, scope_key_from: reqStr(raw, "scope_key_from") };
 };
 
 const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
   const http = reqPlainObj(raw, "http");
   const auth = reqPlainObj(http, "auth");
-  const rateLimit = reqPlainObj(http, "rateLimit");
+  const rate_limit = reqPlainObj(http, "rate_limit");
   const lockRaw = raw["openapi_lock"];
   const webhookRaw = raw["webhook"];
   return {
     id: reqStr(raw, "id"),
     http: {
-      baseUrlRef: reqEndpointRef(http, "baseUrlRef"),
-      auth: { type: reqEnum(auth, "type", AUTH_TYPES), vaultRef: toVaultRef(reqStr(auth, "vaultRef"), "auth.vaultRef") },
-      rateLimit: { callsPerMin: reqNonNegInt(rateLimit, "callsPerMin"), callsPerMonth: reqNonNegInt(rateLimit, "callsPerMonth") },
+      base_url_ref: reqEndpointRef(http, "base_url_ref"),
+      auth: { type: reqEnum(auth, "type", AUTH_TYPES), vault_ref: toVaultRef(reqStr(auth, "vault_ref"), "auth.vault_ref") },
+      rate_limit: {
+        calls_per_min: reqNonNegInt(rate_limit, "calls_per_min"),
+        calls_per_month: reqNonNegInt(rate_limit, "calls_per_month"),
+      },
     },
-    ...(isJcsObject(lockRaw) ? { openapi_lock: { specSha256: reqStr(lockRaw, "specSha256"), ops: reqStrArr(lockRaw, "ops") } } : {}),
+    ...(isJcsObject(lockRaw) ? { openapi_lock: { spec_sha256: reqStr(lockRaw, "spec_sha256"), ops: reqStrArr(lockRaw, "ops") } } : {}),
     operations: fromEntries(
       reqRecordOf(raw, "operations").map(([op, spec]): readonly [string, ResourceOpSpec] => {
-        const idempotencyHeader = optStr(spec, "idempotencyHeader");
+        const idempotency_header = optStr(spec, "idempotency_header");
         return [
           op,
           {
             method: reqEnum(spec, "method", HTTP_METHODS),
             path: reqStr(spec, "path"),
             delivery: reqEnum(spec, "delivery", DELIVERY_MODES),
-            ...(idempotencyHeader !== undefined ? { idempotencyHeader } : {}),
+            ...(idempotency_header !== undefined ? { idempotency_header } : {}),
             req: reqSchema(spec, "req"),
             res: reqSchema(spec, "res"),
-            ...(spec["simMock"] !== undefined ? { simMock: spec["simMock"] } : {}),
+            ...(spec["sim_mock"] !== undefined ? { sim_mock: spec["sim_mock"] } : {}),
           },
         ];
       }),
@@ -361,23 +365,7 @@ function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
   }
   const resources: Record<string, EngineRegistryResource> = {};
   for (const [rid, r] of objectEntries(reg.resources)) {
-    resources[rid] = {
-      vault_refs: r.vault_refs,
-      operations: fromEntries(
-        objectEntries(r.operations).map(([op, spec]): readonly [string, EngineRegistryOp] => [
-          op,
-          {
-            method: spec.method,
-            path: spec.path,
-            delivery: spec.delivery,
-            idempotency_header: spec.idempotencyHeader,
-            req: spec.req,
-            res: spec.res,
-            sim_mock: spec.simMock,
-          },
-        ]),
-      ),
-    };
+    resources[rid] = { vault_refs: r.vault_refs, operations: r.operations };
   }
   return { bundle_sha256: reg.bundle_sha256, cells, views, resources };
 }

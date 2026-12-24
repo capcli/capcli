@@ -1,4 +1,5 @@
 import {
+  type ResolvedViewEntry,
   admitSignal,
   buildViewDefinition,
   deriveWebhookDedupKey,
@@ -24,7 +25,6 @@ import {
   type ScenarioQueryResult,
   type SchemaNode,
   type Taint,
-  type ViewDefinition,
   canonicalizeJcs,
   createCapcliError,
   findDiagnosticCode,
@@ -60,7 +60,7 @@ const parseScenarioQueryOpts = (
   params: JcsObject,
   viewId: string,
   hasPriorityCol: boolean,
-): { readonly params: JcsObject; readonly limit?: number; readonly afterKey?: string } => {
+): { readonly params: JcsObject; readonly limit?: number; readonly after_key?: string } => {
   const limit = parseScenarioViewLimit(params["limit"], viewId);
   const rawCursor = params["cursor"];
   const afterKey = typeof rawCursor === "string" && rawCursor.length > 0 ? rawCursor : undefined;
@@ -69,7 +69,7 @@ const parseScenarioQueryOpts = (
   return {
     params: boundParams,
     ...(limit !== undefined ? { limit } : {}),
-    ...(afterKey !== undefined ? { afterKey } : {}),
+    ...(afterKey !== undefined ? { after_key: afterKey } : {}),
   };
 };
 
@@ -99,7 +99,7 @@ export function createScenarioHarness(
     turn_budget: 1_000_000,
   });
   const mocks: ScenarioMockState = { defaults: new Map(), queues: new Map(), faults: new Map() };
-  const viewCache = new Map<string, ViewDefinition>();
+  const viewCache = new Map<string, ResolvedViewEntry>();
   const stateSchemas: Readonly<Record<string, SchemaNode>> = fromEntries(
     objectEntries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
   );
@@ -109,13 +109,13 @@ export function createScenarioHarness(
     const opSpec = parsed.kind === "io" ? artifacts.resources[parsed.resourceId]?.operations[parsed.op] : undefined;
     const msgSpec = parsed.kind === "cell" ? artifacts.registryCells[parsed.cellId]?.messages[parsed.msgName] : undefined;
     let schema: SchemaNode;
-    let requireClean: boolean;
+    let require_clean: boolean;
     if (opSpec !== undefined) {
       schema = opSpec.req;
-      requireClean = true;
+      require_clean = true;
     } else if (msgSpec !== undefined) {
       schema = msgSpec.schema;
-      requireClean = msgSpec.require_clean ?? false;
+      require_clean = msgSpec.require_clean ?? false;
     } else {
       failScenario(`unknown scenario target ${target}`);
     }
@@ -124,14 +124,14 @@ export function createScenarioHarness(
       target,
       payload,
       schema,
-      permitId: taint === "clean" ? cleanPermit.permit_id : untrustedPermit.permit_id,
-      signalId: `scen_sig_${seq}`,
-      corrId: `scen_corr_${seq}`,
+      permit_id: taint === "clean" ? cleanPermit.permit_id : untrustedPermit.permit_id,
+      signal_id: `scen_sig_${seq}`,
+      corr_id: `scen_corr_${seq}`,
       taint,
-      requireClean,
-      scopeKey: activeScope,
-      nowMs: clock,
-      ...(dedupKey !== undefined ? { dedupKey, dedupGlobal: true } : {}),
+      require_clean,
+      scope_key: activeScope,
+      now_ms: clock,
+      ...(dedupKey !== undefined ? { dedup_key: dedupKey, dedup_global: true } : {}),
     });
   };
 
@@ -155,7 +155,7 @@ export function createScenarioHarness(
       viewCache.set(viewId, def);
     }
     const parsed = parseScenarioQueryOpts(params, viewId, def.priority_col !== undefined);
-    const env = executeViewQuery(store, def, { scopeKey: targetScope, ...parsed });
+    const env = executeViewQuery(store, def, { scope_key: targetScope, ...parsed });
     return {
       items: env.items,
       pagination: env.pagination,
@@ -212,8 +212,8 @@ export function createScenarioHarness(
       reconcileAmbiguousIo(
         store,
         resolution === "ok"
-          ? { ioId, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }
-          : { ioId, resolution: "fail", ...(errCode !== undefined ? { errorCode: errCode } : {}) },
+          ? { io_id: ioId, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }
+          : { io_id: ioId, resolution: "fail", ...(errCode !== undefined ? { error_code: errCode } : {}) },
         clock,
       );
     },
@@ -221,8 +221,8 @@ export function createScenarioHarness(
       const hook = artifacts.resources[resourceId]?.webhook;
       if (hook === undefined) failScenario(`resource ${resourceId} has no webhook`);
       const rawBody = canonicalizeJcs(body);
-      const extracted = extractWebhookFields(rawBody, hook.scopeKey, hook.scopeKeyFrom, hook.partitionKeyFrom, hook.payloadMap);
-      if (extracted.scopeKey.length === 0) failScenario(`webhook ${resourceId} missing scope_key at ${hook.scopeKeyFrom ?? "scopeKey"}`);
+      const extracted = extractWebhookFields(rawBody, hook.scope_key, hook.scope_key_from, hook.partition_key_from, hook.payload_map);
+      if (extracted.scopeKey.length === 0) failScenario(`webhook ${resourceId} missing scope_key at ${hook.scope_key_from ?? "scope_key"}`);
       const target = formatWebhookTarget(hook.target, extracted.partitionKey);
       emitTarget(target, extracted.payload, "untrusted", extracted.scopeKey, deriveWebhookDedupKey(resourceId, rawBody));
     },

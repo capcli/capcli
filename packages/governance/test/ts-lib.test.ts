@@ -110,7 +110,6 @@ describe("ts-lib resolution and manifest verification", () => {
   });
 
   test("bundled manifest matches the embedded anchor", () => {
-    const bundle = readTsLibBundleAdapter(bundledTsLibDirAdapter());
-    expect(bundle.manifestSha256).toBe(TS_LIB_MANIFEST_SHA256);
+    expect(Object.keys(verifyAnchoredDirectory(bundledTsLibDirAdapter(), TS_LIB_MANIFEST_SHA256, ts.version)).length).toBeGreaterThan(0);
   });
 });

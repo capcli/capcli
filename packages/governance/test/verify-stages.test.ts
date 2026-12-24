@@ -90,10 +90,10 @@ describe("duplicate cell definitions", () => {
     try {
       const cellSource = 'export default { manifest: { id: "escrow_order" }, fixtures: [], handle: () => [] };\n';
       const entryPaths = ["cells/escrow_order/index.ts", "cells/escrow_order_copy/index.ts"].map((rel) => {
-        const filePath = join(stagingDir, rel);
-        mkdirSync(dirname(filePath), { recursive: true });
-        writeFileSync(filePath, cellSource);
-        return filePath;
+        const file_path = join(stagingDir, rel);
+        mkdirSync(dirname(file_path), { recursive: true });
+        writeFileSync(file_path, cellSource);
+        return file_path;
       });
       mkdirSync(join(stagingDir, "node_modules", "@capcli"), { recursive: true });
       symlinkSync(join(import.meta.dir, "..", "..", "protocol"), join(stagingDir, "node_modules", "@capcli", "protocol"), "dir");
@@ -102,8 +102,8 @@ describe("duplicate cell definitions", () => {
         libFileLocs: [],
         libSources: {},
         cellSources: {
-          escrow_order: { filePath: entryPaths[0] ?? "", sourceText: cellSource },
-          escrow_order_copy: { filePath: entryPaths[1] ?? "", sourceText: cellSource },
+          escrow_order: { file_path: entryPaths[0] ?? "", sourceText: cellSource },
+          escrow_order_copy: { file_path: entryPaths[1] ?? "", sourceText: cellSource },
         },
         cellSupportSources: [],
         resourceSources: {},
@@ -131,12 +131,12 @@ describe("duplicate resource definitions", () => {
     const stagingDir = mkdtempSync(join(tmpdir(), "capcli-dup-resource-"));
     try {
       const resourceSource =
-        'export default { id: "stripe", http: { baseUrlRef: "endpoint://stripe", auth: { kind: "bearer", vaultRef: "vault://stripe_sk" }, rateLimit: { callsPerMin: 60 } }, operations: {}, vault_refs: ["vault://stripe_sk"] };\n';
+        'export default { id: "stripe", http: { base_url_ref: "endpoint://stripe", auth: { kind: "bearer", vault_ref: "vault://stripe_sk" }, rate_limit: { calls_per_min: 60 } }, operations: {}, vault_refs: ["vault://stripe_sk"] };\n';
       const entryPaths = ["resources/stripe.ts", "resources/stripe_copy.ts"].map((rel) => {
-        const filePath = join(stagingDir, rel);
-        mkdirSync(dirname(filePath), { recursive: true });
-        writeFileSync(filePath, resourceSource);
-        return filePath;
+        const file_path = join(stagingDir, rel);
+        mkdirSync(dirname(file_path), { recursive: true });
+        writeFileSync(file_path, resourceSource);
+        return file_path;
       });
       mkdirSync(join(stagingDir, "node_modules", "@capcli"), { recursive: true });
       symlinkSync(join(import.meta.dir, "..", "..", "protocol"), join(stagingDir, "node_modules", "@capcli", "protocol"), "dir");
@@ -147,8 +147,8 @@ describe("duplicate resource definitions", () => {
         cellSources: {},
         cellSupportSources: [],
         resourceSources: {
-          stripe: { filePath: entryPaths[0] ?? "", sourceText: resourceSource },
-          stripe_copy: { filePath: entryPaths[1] ?? "", sourceText: resourceSource },
+          stripe: { file_path: entryPaths[0] ?? "", sourceText: resourceSource },
+          stripe_copy: { file_path: entryPaths[1] ?? "", sourceText: resourceSource },
         },
         scenarioSources: {},
         views: [],

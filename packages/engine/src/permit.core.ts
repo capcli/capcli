@@ -154,9 +154,9 @@ const isApprovalGateMatch = (cell: CellRow, state: JcsObject, gateId: string): b
 interface ApprovalGateCandidate {
   readonly target: string;
   readonly payload: Record<string, JcsValue>;
-  readonly expectedEpoch: number;
-  readonly scopeKey: string;
-  readonly requireRight: string;
+  readonly expected_epoch: number;
+  readonly scope_key: string;
+  readonly require_right: string;
 }
 
 const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: string, note?: string): ApprovalGateCandidate | null => {
@@ -184,9 +184,9 @@ const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: strin
   return {
     target: `${cell.cell_type}:${cell.partition_key}.${msgName}`,
     payload,
-    expectedEpoch: cell.state_epoch,
-    scopeKey: cell.scope_key,
-    requireRight: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
+    expected_epoch: cell.state_epoch,
+    scope_key: cell.scope_key,
+    require_right: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
   };
 };
 

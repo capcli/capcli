@@ -1,14 +1,11 @@
 import {
-  type ExtractedShellArgs,
   createRemoteTransportApp,
   emitControlResult,
   formatSurfaceResult,
   invokeRpcControlVerb,
-  isAgentHarnessEnv,
   normalizeBindAddr,
   normalizeRpcAddr,
   parseMcpHttpAddr,
-  resolveEffectiveTty,
   resolveInlineJsonArg,
   resolveRpcEndpoint,
   resolveShellHeaders,
@@ -19,7 +16,17 @@ import {
   wireString,
   writePrimaryFrame,
 } from "@capcli/client";
-import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, buildCliHelpText, validateUpTls } from "@capcli/protocol";
+import {
+  EXIT_CODES,
+  type ExitCode,
+  FROZEN_LIMITS,
+  type ShellInvocation,
+  type VerbResult,
+  buildCliHelpText,
+  isAgentHarnessEnv,
+  resolveEffectiveTty,
+  validateUpTls,
+} from "@capcli/protocol";
 import { newTraceId, probeUnixSocket, readEnvMap, readEnvVar, readOptionalTextFile, resolvePath, stringWidth } from "@capcli/runtime";
 import {
   type UpBindPlan,
@@ -30,7 +37,7 @@ import {
   runUpCommand,
   withLocalTransportApp,
 } from "@capcli/surface";
-import { type SurfaceContext, type VerbCommandOptions, type VerbResult, buildParsedCommandFromTransport } from "@capcli/surface";
+import { type SurfaceContext, type VerbCommandOptions, buildParsedCommandFromTransport } from "@capcli/surface";
 
 const onCliWatchTick = (result: VerbResult): void => writePrimaryFrame(formatSurfaceResult(result, true, stringWidth));
 const readOptionalRootKey = (stateDir: string): string | undefined => {
@@ -80,7 +87,7 @@ const resolveUpBind = (opts: VerbCommandOptions, tlsOpts: ReturnType<typeof rpcT
 };
 
 async function runLifecycleCli(
-  shell: ExtractedShellArgs,
+  shell: ShellInvocation,
   ctx: SurfaceContext,
   effectiveTty: boolean,
   headers: Readonly<Record<string, string>>,
@@ -127,7 +134,7 @@ async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string, expl
 }
 
 async function runOfflineCli(input: {
-  readonly shell: ExtractedShellArgs;
+  readonly shell: ShellInvocation;
   readonly ctx: SurfaceContext;
   readonly headers: Readonly<Record<string, string>>;
   readonly effectiveTty: boolean;
@@ -145,7 +152,7 @@ async function runOfflineCli(input: {
 }
 
 async function dispatchCliCommand(input: {
-  readonly rawShell: ExtractedShellArgs;
+  readonly rawShell: ShellInvocation;
   readonly ctx: SurfaceContext;
   readonly headers: Readonly<Record<string, string>>;
   readonly effectiveTty: boolean;
@@ -176,7 +183,7 @@ async function dispatchCliCommand(input: {
   return runOfflineCli({ shell, ctx, headers, effectiveTty, localPermit, mcpAddr });
 }
 
-function withStateDirOverride(shell: ExtractedShellArgs, ctx: SurfaceContext): SurfaceContext {
+function withStateDirOverride(shell: ShellInvocation, ctx: SurfaceContext): SurfaceContext {
   const raw = shell.wireArgs["state_dir"];
   if (typeof raw !== "string") return ctx;
   const stateDir = resolvePath(ctx.workspaceDir, raw);

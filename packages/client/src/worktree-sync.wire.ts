@@ -1,11 +1,18 @@
-import { type JcsObject, type RpcRemoteResult, isJcsObject, objectEntries, parseJcs, utf8Bytes } from "@capcli/protocol";
+import {
+  type JcsObject,
+  type RpcRemoteResult,
+  SKILL_MD_FILE,
+  type TransportInvocationResult,
+  isJcsObject,
+  objectEntries,
+  parseJcs,
+  utf8Bytes,
+} from "@capcli/protocol";
 import { decodeBase64, writeAtomicBytes, writeConfinedClientFile } from "@capcli/runtime";
-import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import type { FramePayload, TransportInvocationInput } from "@dyffr/contracts";
 import { writeRequestedOutFile } from "./output-delivery.wire.js";
 
 type InvokeControlVerb = (endpoint: string, verb: string, payload: JcsObject, permitToken?: string) => Promise<RpcRemoteResult>;
-
-const SKILL_MD_PATH = "SKILL.md";
 
 async function syncRemoteWorktree(
   invokeControlVerb: InvokeControlVerb,
@@ -34,7 +41,7 @@ export async function handleRemoteOkResult(args: {
   readonly reqToken: string | undefined;
   readonly workspaceDir: string;
   readonly input: TransportInvocationInput;
-  readonly res: TransportInvocationResult;
+  readonly res: TransportInvocationResult<FramePayload>;
   readonly clientFiles: Readonly<Record<string, string>>;
 }): Promise<void> {
   const { invokeControlVerb, endpoint, reqToken, workspaceDir, input, res, clientFiles } = args;
@@ -44,7 +51,7 @@ export async function handleRemoteOkResult(args: {
     const keepSkillMd = input.args["contracts_only"] === true || input.args["no_surface"] === true;
     const syncedFiles = await syncRemoteWorktree(invokeControlVerb, endpoint, reqToken, workspaceDir, bundleSha);
     for (const [path, b64] of objectEntries(syncedFiles)) {
-      if (!keepSkillMd || path !== SKILL_MD_PATH) writeConfinedClientFile(path, decodeBase64(b64), workspaceDir);
+      if (!keepSkillMd || path !== SKILL_MD_FILE) writeConfinedClientFile(path, decodeBase64(b64), workspaceDir);
     }
   }
   for (const [path, b64] of objectEntries(clientFiles)) {

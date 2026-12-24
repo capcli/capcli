@@ -131,7 +131,6 @@ export interface InspectCorrSignal {
   readonly attempts: number;
   readonly deliver_at: number;
   readonly leased_until: number | null;
-  readonly created_at: number;
 }
 
 export interface InspectCorrResult {
@@ -167,10 +166,15 @@ export type SurfacePresentation =
   | { readonly kind: "verify"; readonly value: VerifyPresentation };
 
 export interface SyncFrameShape {
-  readonly kind: string;
+  readonly kind: "snapshot" | "delta" | "unchanged" | "plan" | "ambiguous";
   readonly token: string | null;
   readonly text: string;
   readonly json: string;
+}
+
+export interface SnapshotFrame extends SyncFrameShape {
+  readonly kind: "snapshot";
+  readonly token: null;
 }
 
 export interface VerbResult<SyncFrame extends SyncFrameShape = SyncFrameShape> {
@@ -216,4 +220,59 @@ export type CaughtFailure<Details extends FailureDetailsShape = FailureDetailsSh
 export interface RpcRemoteResult {
   readonly state_modified: boolean;
   readonly data: JcsValue;
+}
+
+export type TransportOutcome = "OK" | "ERROR" | "CONFLICT" | "GATE_TIMEOUT" | "AMBIGUOUS_COMMIT";
+
+export interface TransportErrorPayload {
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly retry_after_ms?: number | undefined;
+  readonly trace_id: string;
+  readonly hint?: string | undefined;
+  readonly expected?: string | undefined;
+  readonly actual?: string | undefined;
+  readonly op_id?: string | undefined;
+}
+
+export interface TransportInvocationResult<Frame extends SyncFrameShape = SyncFrameShape> {
+  readonly outcome: TransportOutcome;
+  readonly exitCode: ExitCode;
+  readonly frame?: Frame | undefined;
+  readonly renderEntities?: readonly JcsObject[] | undefined;
+  readonly error?: TransportErrorPayload | undefined;
+}
+
+export interface TransportCapabilities {
+  readonly baseline: boolean;
+  readonly merkle: boolean;
+  readonly wal: boolean;
+  readonly gate: boolean;
+}
+
+export interface JsonSchemaProperty {
+  readonly type?: string | undefined;
+  readonly enum?: readonly JcsValue[] | undefined;
+  readonly description?: string | undefined;
+  readonly items?: JsonSchemaProperty | undefined;
+  readonly properties?: Readonly<Record<string, JsonSchemaProperty>> | undefined;
+  readonly required?: readonly string[] | undefined;
+  readonly additionalProperties?: boolean | JsonSchemaProperty | undefined;
+}
+
+export interface JsonSchemaObject {
+  readonly $schema?: string | undefined;
+  readonly type: "object";
+  readonly properties: Readonly<Record<string, JsonSchemaProperty>>;
+  readonly required?: readonly string[] | undefined;
+  readonly additionalProperties?: boolean | undefined;
+}
+
+export interface TransportCommandSpec {
+  readonly name: string;
+  readonly kind: "query" | "mutate";
+  readonly description?: string | undefined;
+  readonly inputSchema: JsonSchemaObject;
+  readonly requireOpId: boolean;
+  readonly argKeys: readonly string[];
 }

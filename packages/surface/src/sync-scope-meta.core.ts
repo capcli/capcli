@@ -1,14 +1,5 @@
-import { DiagCode, createCapcliError, isJcsObject, objectEntries } from "@capcli/protocol";
-import {
-  type AuthzIdentity,
-  type JsonObject,
-  type JsonValue,
-  type ScopeMetadata,
-  findUniquePrefixHit,
-  isJsonArray,
-  isJsonObject,
-  parseJsonValue,
-} from "@dyffr/contracts";
+import { DiagCode, createCapcliError, isArrayOf, isJcsObject, objectEntries, parseJsonValue } from "@capcli/protocol";
+import { type AuthzIdentity, type JsonObject, type JsonValue, type ScopeMetadata, findUniquePrefixHit } from "@dyffr/contracts";
 import type { BaselineRowMeta } from "./dyffr.types.js";
 
 export function buildAuthzIdentityCore(principal: string, scopeKey: string): AuthzIdentity {
@@ -21,17 +12,22 @@ export function buildQueryFiltersCore(viewId: string, scopeKey: string, params: 
   return { view: viewId, scope_key: scopeKey, params };
 }
 function parseKnownFieldsCore(raw: JsonValue | undefined): Readonly<Record<string, readonly string[]>> | undefined {
-  if (raw === undefined || !isJsonObject(raw)) return undefined;
+  if (raw === undefined || !isJcsObject(raw)) return undefined;
   const out: Record<string, readonly string[]> = {};
   for (const [digest, list] of objectEntries(raw)) {
-    if (isJsonArray(list)) out[digest] = list.filter((item): item is string => typeof item === "string");
+    if (isArrayOf(list)) out[digest] = list.filter((item): item is string => typeof item === "string");
   }
   return out;
 }
 export function parseScopeMetadataCore(raw: string | null): ScopeMetadata | null {
   if (raw === null) return null;
-  const parsed = parseJsonValue(raw);
-  if (parsed === null || !isJsonObject(parsed)) return null;
+  let parsed: ReturnType<typeof parseJsonValue>;
+  try {
+    parsed = parseJsonValue(raw);
+  } catch {
+    return null;
+  }
+  if (parsed === null || !isJcsObject(parsed)) return null;
   const scope = parsed["scope"];
   const command = parsed["command"];
   const authz = parsed["authz_identity"];

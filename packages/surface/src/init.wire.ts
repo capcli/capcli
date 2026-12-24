@@ -8,7 +8,7 @@ import {
   synthesizePii,
 } from "@capcli/engine";
 import { fetchAndSyncOpenApiResource, syncOpenApiResource } from "@capcli/governance";
-import { DiagCode, decodeUtf8, isArrayOf } from "@capcli/protocol";
+import { DiagCode, assertSafeId, decodeUtf8, isArrayOf } from "@capcli/protocol";
 import {
   FROZEN_LIMITS,
   type JcsValue,
@@ -20,7 +20,6 @@ import {
 } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
 import { fileExists, hmacSha256Hex, isPathInsideDir, readConfinedBytes, relativePath, writeTextFile } from "@capcli/runtime";
-import { assertSafeId } from "@dyffr/contracts";
 import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";

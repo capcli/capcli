@@ -6,7 +6,6 @@ import {
   type JcsValue,
   type SystemLimits,
   type TurnViewData,
-  type ViewDefinition,
   type ViewFenceSpec,
   canonicalizeJcs,
   createCapcliError,
@@ -16,10 +15,10 @@ import {
 } from "@capcli/protocol";
 import { readFreeDiskPct, readOptionalTextFile, sha256Hex } from "@capcli/runtime";
 import { buildFenceViewDefCore, computeLeaseExpiryCore, computeWorkerBatchSizeCore } from "./dispatch-admit.core.js";
-import type { ClaimedPrefetchRequest, EngineRegistry } from "./driver.types.js";
+import type { ClaimedPrefetchRequest, EngineRegistry, ResolvedViewEntry } from "./driver.types.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
 import { claimNextSignals } from "./sqlite-signals-claim.wire.js";
-import { reclaimExpiredLeasesDb } from "./sqlite-signals.wire.js";
+import { reclaimExpiredLeases } from "./sqlite-signals.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
 import type { SignalRow } from "./store.types.js";
 import { computeViewResultHashCore } from "./view.core.js";
@@ -31,7 +30,7 @@ export function claimDispatchBatch(
   limits: SystemLimits,
   maxBatch?: number,
 ): readonly SignalRow[] {
-  reclaimExpiredLeasesDb(store, tickNow, DiagCode.E_LEASE_RECLAIMED);
+  reclaimExpiredLeases(store, tickNow);
   assertDiskMarginCore(readFreeDiskPct(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
   const batchSize = maxBatch ?? computeWorkerBatchSizeCore(loadExecutionContext(store).config().max_workers);
   return claimNextSignals(store, computeLeaseExpiryCore(tickNow, limits.lease_ttl_ms), batchSize, tickNow);
@@ -46,7 +45,7 @@ export function executeTurnPrefetches(
   const out: Record<string, TurnViewData> = {};
   let totalBytes = 0;
   for (const req of prefetchDefs) {
-    const res = executeViewQuery(store, req.def, { scopeKey, params: req.params });
+    const res = executeViewQuery(store, req.def, { scope_key: scopeKey, params: req.params });
     const entry: TurnViewData = { items: res.items, result_sha256: res.result_sha256, view_id: req.def.id, params: req.params };
     totalBytes += utf8Bytes(canonicalizeJcs(entry)).byteLength;
     if (totalBytes > maxPrefetchBytes) {
@@ -93,7 +92,12 @@ export function resolveFenceViewSha(
     });
   const def = buildFenceViewDefCore(viewId, sql, registry);
   const win = viewFence.window;
-  const envelope = executeViewQuery(store, def, { scopeKey, params: viewFence.params, afterKey: win?.after_key, cutKey: win?.cut_key });
+  const envelope = executeViewQuery(store, def, {
+    scope_key: scopeKey,
+    params: viewFence.params,
+    after_key: win?.after_key,
+    cut_key: win?.cut_key,
+  });
   if (win?.fields === undefined || win.fields.length === 0) return envelope.result_sha256;
   const wanted = new Set(win.fields);
   const projected: readonly JcsObject[] = envelope.items.map((row) => {
@@ -105,7 +109,7 @@ export function resolveFenceViewSha(
 }
 
 export const resolveViewDefFromBundle =
-  (bundleDir: string, registry: EngineRegistry | null): ((viewId: string) => ViewDefinition | null) =>
+  (bundleDir: string, registry: EngineRegistry | null): ((viewId: string) => ResolvedViewEntry | null) =>
   (viewId: string) => {
     const sql = readOptionalTextFile(`${bundleDir}/views/${viewId}.sql`);
     return sql === null || sql.length === 0 || registry?.views[viewId] === undefined ? null : buildFenceViewDefCore(viewId, sql, registry);

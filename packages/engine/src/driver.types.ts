@@ -8,17 +8,16 @@ import type {
   Culprit,
   DiagnosticCode,
   JcsObject,
-  JcsValue,
   PrefetchBindingSpec,
   RegistryJson,
+  RegistryViewEntry,
+  ResourceSpec,
   RuntimeEnv,
   SchemaNode,
-  SqlScalar,
   Taint,
   TransitionPair,
   VaultBackend,
   VaultRef,
-  ViewDefinition,
   ViewFenceSpec,
 } from "@capcli/protocol";
 import type { CellRow, IoOutboxInsert, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types.js";
@@ -41,7 +40,7 @@ export interface ScopedBlobRecord {
 
 export interface IoOutboxQuotaRecord {
   readonly row: IoOutboxRow;
-  readonly permitId: string;
+  readonly permit_id: string;
   readonly minCount: number;
   readonly monthCount: number;
 }
@@ -54,7 +53,7 @@ export interface ReadonlyViewRows {
 
 export interface ClaimedPrefetchRequest {
   readonly slot: string;
-  readonly def: ViewDefinition;
+  readonly def: ResolvedViewEntry;
   readonly params: JcsObject;
 }
 
@@ -76,7 +75,7 @@ export interface AdmissionContext {
   readonly targetKey: string;
   readonly permitScopeKey: string;
   readonly permitRights: readonly string[];
-  readonly requiredRight: string;
+  readonly required_right: string;
   readonly rootId: string;
   readonly corrTurnCount: number;
   readonly turn_budget_ceiling: number | null;
@@ -123,7 +122,7 @@ export interface ClaimedTurnContext {
   readonly wireBytesCeiling: number;
   readonly fence: ViewFenceSpec | null;
   readonly liveEpoch: number;
-  readonly expectedEpoch?: number | undefined;
+  readonly expected_epoch?: number | undefined;
   readonly preStateStatus: string | null;
   readonly allowedTransitions: readonly TransitionPair[];
   readonly prefetchDefs: readonly ClaimedPrefetchRequest[];
@@ -138,7 +137,7 @@ export interface TurnCellWritePlan {
   readonly scopeKey: string;
   readonly partitionKey: string;
   readonly mode: "set" | "delete";
-  readonly nextJsonState: string | null;
+  readonly next_json_state: string | null;
   readonly nextTaint: Taint;
   readonly nextEpoch: number;
   readonly schema_ver: number;
@@ -195,13 +194,13 @@ export interface PreTurnPolicyInput {
   readonly continuation: boolean;
   readonly permitScopeKey: string;
   readonly scopeKey: string;
-  readonly requiredRight?: string | undefined;
+  readonly required_right?: string | undefined;
   readonly permitRights: readonly string[];
   readonly taint: Taint;
   readonly require_clean: boolean;
   readonly target: string;
   readonly cellQuarantined?: boolean | undefined;
-  readonly expectedEpoch?: number | undefined;
+  readonly expected_epoch?: number | undefined;
   readonly liveEpoch: number;
   readonly fenceViewId?: string | undefined;
   readonly fenceMatch?: boolean | undefined;
@@ -238,24 +237,18 @@ export interface EngineRegistryCell {
   readonly turn_budget_ceiling: number | null;
 }
 
-export type EngineRegistryView = Omit<ViewDefinition, "id" | "sql"> & {
+export type EngineRegistryView = RegistryViewEntry & {
   readonly secret_cols: readonly string[];
+  readonly volatile_cols: readonly string[];
 };
 
-export interface EngineRegistryOp {
-  readonly method: string;
-  readonly path: string;
-  readonly delivery: "idempotent" | "at_most_once";
-  readonly idempotency_header?: string | undefined;
-  readonly req: SchemaNode;
-  readonly res: SchemaNode;
-  readonly sim_mock?: JcsValue | undefined;
-}
+export type ResolvedViewEntry = RegistryViewEntry & {
+  readonly id: string;
+  readonly sql: string;
+  readonly volatile_cols: readonly string[];
+};
 
-export interface EngineRegistryResource {
-  readonly vault_refs: readonly VaultRef[];
-  readonly operations: Readonly<Record<string, EngineRegistryOp>>;
-}
+export type EngineRegistryResource = Pick<ResourceSpec, "vault_refs" | "operations">;
 
 export type EngineRegistry = Omit<RegistryJson, "limits" | "blobs" | "cells" | "views" | "resources"> & {
   readonly cells: Readonly<Record<string, EngineRegistryCell>>;
@@ -344,13 +337,6 @@ export type PinnedTransportOptions = {
   readonly allowLoopback?: boolean | undefined;
   readonly lookupFn?: ((hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>) | undefined;
 };
-export interface DbSession {
-  readonly run: (sql: string, params?: readonly SqlScalar[]) => { readonly changes: number };
-  readonly exec: (sql: string) => void;
-  readonly get: <T>(sql: string, params?: readonly SqlScalar[]) => T | null;
-  readonly all: <T>(sql: string, params?: readonly SqlScalar[]) => readonly T[];
-}
-
 export interface VaultOptions {
   readonly backend?: VaultBackend | undefined;
 }

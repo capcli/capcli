@@ -1,20 +1,16 @@
 import { assertEntityId } from "@capcli/protocol";
 
 export function countCodeLoc(text: string): number {
-  let inBlock = false;
-  return text.split("\n").filter((line) => {
-    const t = line.trim();
-    if (inBlock) {
-      if (t.includes("*/")) inBlock = false;
-      return false;
-    }
-    if (t.length === 0 || t.startsWith("//")) return false;
-    if (t.startsWith("/*")) {
-      if (!t.includes("*/")) inBlock = true;
-      return false;
-    }
-    return true;
-  }).length;
+  return text.split("\n").reduce(
+    (acc: { readonly count: number; readonly inBlock: boolean }, line) => {
+      const t = line.trim();
+      if (acc.inBlock) return { count: acc.count, inBlock: !t.includes("*/") };
+      if (t.length === 0 || t.startsWith("//")) return acc;
+      if (t.startsWith("/*")) return { count: acc.count, inBlock: !t.includes("*/") };
+      return { count: acc.count + 1, inBlock: false };
+    },
+    { count: 0, inBlock: false },
+  ).count;
 }
 
 export const parseCellPath = (rel: string): { readonly cellId: string; readonly isEntry: boolean } => {

@@ -51,5 +51,3 @@ export const CLI_COMMAND_SPECS: readonly CliCommandSpec[] = Object.freeze([
   c("permit", "mutate", "permit subcommand", ["sub", "arg"], ["sub"]),
   c("data", "mutate", "data subcommand", ["sub", "arg"], ["sub"]),
 ]);
-
-export { ALL_DYFFR_FLAGS, CLI_FLAG_SPECS, DYFFR_FLAG_SPECS, VIEW_SYNC_FLAGS } from "./flag-specs.core.js";

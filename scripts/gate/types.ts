@@ -229,7 +229,7 @@ export const SINGLE_OWNER_MEMBER_READS: Readonly<Record<string, readonly string[
 };
 
 export const SINGLE_OWNER_LITERALS: Readonly<Record<string, readonly string[]>> = {
-  "SKILL.md": ["packages/surface/src/skill.core.ts"],
+  "SKILL.md": ["packages/protocol/src/limits.core.ts"],
 };
 
 const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set([

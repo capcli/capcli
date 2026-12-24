@@ -15,19 +15,11 @@ import {
 import type { InspectCorrSignal, SqlScalar } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import { nowMs } from "@capcli/runtime";
-import type { DbSession, EngineRegistry } from "./driver.types.js";
-import { parseEngineRegistryCore } from "./registry.core.js";
+import type { SqliteSession } from "@capcli/runtime";
+import type { EngineRegistry } from "./driver.types.js";
 import { redactSecrets, redactVaultLiteralsCore } from "./secret-leak.core.js";
 import { revokePermitRowInTxn } from "./sqlite-permits.wire.js";
-import {
-  activeRegistryJson,
-  bumpWriteSeq,
-  cachedEngineRegistryAdapter,
-  cachedEngineRegistryJsonAdapter,
-  countRows,
-  inImmediateTxn,
-  withEngineDb,
-} from "./sqlite-pool.adapter.js";
+import { activeRegistryJson, bumpWriteSeq, cachedEngineRegistry, countRows, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeSignalRow, reqSignalPriority } from "./sqlite-row.core.js";
 import type { CorrIdSqlRow, JournalInsert, SignalInsert, SignalSqlRow } from "./store.types.js";
 
@@ -38,24 +30,21 @@ const extractBlobShas = (jsonText: string): readonly string[] => {
   return [...new Set(shas)];
 };
 
-export const detachSignalBlobs = (db: DbSession, scopeKey: string, signalId: string): void => {
+export const detachSignalBlobs = (db: SqliteSession, scopeKey: string, signalId: string): void => {
   db.run("DELETE FROM blob_refs WHERE scope_key = ? AND ref_kind = 'signal' AND ref_id = ?", [scopeKey, signalId]);
 };
 
-const registryConcurrency = (store: EngineStoreHandle, db: DbSession, cellId: string) => {
+const registryConcurrency = (store: EngineStoreHandle, db: SqliteSession, cellId: string) => {
   const row = db.get<{ active_bundle_sha: string | null; registry_json: string | null }>(
     "SELECT m.active_bundle_sha AS active_bundle_sha, b.registry_json AS registry_json FROM runtime_meta m LEFT JOIN applied_bundles b ON b.bundle_sha256 = m.active_bundle_sha WHERE m.id = 1",
   );
   if (row === null || row.registry_json === null) return undefined;
-  const registry =
-    row.active_bundle_sha === null
-      ? parseEngineRegistryCore(row.registry_json)
-      : cachedEngineRegistryAdapter(store, row.active_bundle_sha, () => parseEngineRegistryCore(row.registry_json ?? ""));
-  return registry.cells[cellId]?.concurrency;
+  const registry = cachedEngineRegistry(store, row.registry_json, row.active_bundle_sha);
+  return registry?.cells[cellId]?.concurrency;
 };
 const deriveInsertPartition = (
   store: EngineStoreHandle,
-  db: DbSession,
+  db: SqliteSession,
   s: SignalInsert,
 ): { readonly targetCell: string | null; readonly partitionKey: string | null } => {
   let parsed: ReturnType<typeof parseSignalTarget> | null = null;
@@ -80,7 +69,7 @@ const deriveInsertPartition = (
   }
 };
 
-export function insertSignalInTxn(store: EngineStoreHandle, db: DbSession, s: SignalInsert): void {
+export function insertSignalInTxn(store: EngineStoreHandle, db: SqliteSession, s: SignalInsert): void {
   const derived = deriveInsertPartition(store, db, s);
   db.run(
     "INSERT OR IGNORE INTO signals (id, target, target_cell, payload_ref, permit_id, root_id, scope_key, corr_id, causation_id, cancel_key, deliver_at, idempotency_key, priority, schema_ver, precondition_json, taint, attempts, leased_until, status, audit_meta_json, partition_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -104,13 +93,13 @@ export function insertSignalInTxn(store: EngineStoreHandle, db: DbSession, s: Si
       s.attempts ?? 0,
       s.leased_until ?? null,
       s.status,
-      s.audit_meta_json ?? null,
+      s.audit_meta_json,
       derived.partitionKey,
     ],
   );
 }
 
-export function insertJournalInTxn(db: DbSession, row: JournalInsert, vaultLiterals: readonly string[] = []): void {
+export function insertJournalInTxn(db: SqliteSession, row: JournalInsert, vaultLiterals: readonly string[] = []): void {
   const redact = (text: string | null): string | null =>
     text === null || vaultLiterals.length === 0 ? text : redactVaultLiteralsCore(text, vaultLiterals).text;
   db.run(
@@ -144,7 +133,7 @@ export function insertJournalInTxn(db: DbSession, row: JournalInsert, vaultLiter
 
 interface EnqueueReplyInput {
   readonly store: EngineStoreHandle;
-  readonly db: DbSession;
+  readonly db: SqliteSession;
   readonly outboxId: string;
   readonly scopeKey: string;
   readonly replyTo: string;
@@ -186,10 +175,10 @@ export function enqueueReplyInTxn(input: EnqueueReplyInput): void {
 
 export function insertAdmittedSignalInTxn(
   store: EngineStoreHandle,
-  db: DbSession,
+  db: SqliteSession,
   input: {
     readonly signalId: string;
-    readonly permitId: string;
+    readonly permit_id: string;
     readonly rootId: string;
     readonly scopeKey: string;
     readonly corrId: string;
@@ -230,7 +219,7 @@ export function insertAdmittedSignalInTxn(
     target_cell: null,
     partition_key: null,
     payload_ref: input.auditPayloadJson,
-    permit_id: input.permitId,
+    permit_id: input.permit_id,
     root_id: input.rootId,
     scope_key: input.scopeKey,
     corr_id: input.corrId,
@@ -272,7 +261,7 @@ const reclaimSchemaOf = (registry: EngineRegistry | null, sig: ReturnType<typeof
 };
 
 const reclaimSignalsInTxn = (
-  db: DbSession,
+  db: SqliteSession,
   nowMs: number,
   leaseReclaimCode: string,
   registry: EngineRegistry | null,
@@ -318,7 +307,7 @@ const reclaimSignalsInTxn = (
   return reclaimed;
 };
 
-const reclaimStuckIoInTxn = (db: DbSession, nowMs: number, registry: ReturnType<typeof parseEngineRegistryCore> | null): number => {
+const reclaimStuckIoInTxn = (db: SqliteSession, nowMs: number, registry: EngineRegistry | null): number => {
   let reclaimed = 0;
   for (const row of db.all<{ id: string; resource_id: string; op: string }>(
     "SELECT id, resource_id, op FROM io_outbox WHERE status = 'in_flight' AND leased_until IS NOT NULL AND leased_until <= ?",
@@ -334,26 +323,26 @@ const reclaimStuckIoInTxn = (db: DbSession, nowMs: number, registry: ReturnType<
   return reclaimed;
 };
 
-export function reclaimDeadEpochLeasesDb(store: EngineStoreHandle, nowMs: number, prevHeartbeatTs: number): number {
-  if (prevHeartbeatTs <= 0 || nowMs - prevHeartbeatTs < 3_000) return 0;
+export function reclaimDeadEpochLeases(store: EngineStoreHandle, prevHeartbeatTs: number, atMs: number = nowMs()): number {
+  if (prevHeartbeatTs <= 0 || atMs - prevHeartbeatTs < 3_000) return 0;
   return inImmediateTxn(store, (db) => {
-    const registry = cachedEngineRegistryJsonAdapter(store, activeRegistryJson(db));
-    const reclaimed = reclaimSignalsInTxn(db, nowMs, DiagCode.E_LEASE_RECLAIMED, registry, true);
+    const registry = cachedEngineRegistry(store, activeRegistryJson(db));
+    const reclaimed = reclaimSignalsInTxn(db, atMs, DiagCode.E_LEASE_RECLAIMED, registry, true);
     if (reclaimed > 0) bumpWriteSeq(db);
     return reclaimed;
   });
 }
 
-export function reclaimExpiredLeasesDb(store: EngineStoreHandle, nowMs: number, leaseReclaimCode: string): number {
+export function reclaimExpiredLeases(store: EngineStoreHandle, atMs: number = nowMs()): number {
   return inImmediateTxn(store, (db) => {
-    const registry = cachedEngineRegistryJsonAdapter(store, activeRegistryJson(db));
-    const reclaimed = reclaimSignalsInTxn(db, nowMs, leaseReclaimCode, registry) + reclaimStuckIoInTxn(db, nowMs, registry);
+    const registry = cachedEngineRegistry(store, activeRegistryJson(db));
+    const reclaimed = reclaimSignalsInTxn(db, atMs, DiagCode.E_LEASE_RECLAIMED, registry) + reclaimStuckIoInTxn(db, atMs, registry);
     if (reclaimed > 0) bumpWriteSeq(db);
     return reclaimed;
   });
 }
 
-export function replayDlqSignalDb(store: EngineStoreHandle, signalId: string, dryRun: boolean, nowMs: number): AdmissionEmitResult {
+export function replayDlqSignal(store: EngineStoreHandle, signalId: string, dryRun: boolean, atMs: number = nowMs()): AdmissionEmitResult {
   return inImmediateTxn(store, (db) => {
     const row = db.get<CorrIdSqlRow>(
       "SELECT id, corr_id FROM signals WHERE status = 'dlq' AND (id = ? OR target = ?) ORDER BY deliver_at DESC LIMIT 1",
@@ -363,7 +352,7 @@ export function replayDlqSignalDb(store: EngineStoreHandle, signalId: string, dr
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `dlq signal not found ${signalId}`, culprit: "caller" });
     if (!dryRun) {
       db.run("UPDATE signals SET status = 'queued', attempts = 0, leased_until = NULL, deliver_at = ? WHERE id = ? AND status = 'dlq'", [
-        nowMs,
+        atMs,
         row.id,
       ]);
       bumpWriteSeq(db);
@@ -386,19 +375,9 @@ export const cancelSignal = (store: EngineStoreHandle, cancelKey: string, scopeK
 export const readLeasedTurnCount = (store: EngineStoreHandle): number =>
   withEngineDb(store, "ro", (db) => countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status = 'leased'"));
 
-export type CorrSignalRow = InspectCorrSignal;
-export function readSignalsByCorrScoped(store: EngineStoreHandle, corrId: string, scopeKey: string): readonly CorrSignalRow[] {
+export function readSignalsByCorrScoped(store: EngineStoreHandle, corrId: string, scopeKey: string): readonly InspectCorrSignal[] {
   const scoped = scopeKey !== "*";
-  const sql = `SELECT id AS signal_id, target, status, attempts, deliver_at, leased_until, deliver_at AS created_at FROM signals WHERE corr_id = ?${scoped ? " AND scope_key = ?" : ""} ORDER BY deliver_at ASC, id ASC`;
+  const sql = `SELECT id AS signal_id, target, status, attempts, deliver_at, leased_until FROM signals WHERE corr_id = ?${scoped ? " AND scope_key = ?" : ""} ORDER BY deliver_at ASC, id ASC`;
   const params: SqlScalar[] = scoped ? [corrId, scopeKey] : [corrId];
-  return withEngineDb(store, "ro", (db) => db.all<CorrSignalRow>(sql, params));
+  return withEngineDb(store, "ro", (db) => db.all<InspectCorrSignal>(sql, params));
 }
-
-export const reclaimExpiredLeases = (store: EngineStoreHandle, atMs?: number): number =>
-  reclaimExpiredLeasesDb(store, atMs ?? nowMs(), DiagCode.E_LEASE_RECLAIMED);
-
-export const reclaimDeadEpochLeases = (store: EngineStoreHandle, prevHeartbeatTs: number, atMs?: number): number =>
-  reclaimDeadEpochLeasesDb(store, atMs ?? nowMs(), prevHeartbeatTs);
-
-export const replayDlqSignal = (store: EngineStoreHandle, signalId: string, dryRun: boolean): AdmissionEmitResult =>
-  replayDlqSignalDb(store, signalId, dryRun, nowMs());

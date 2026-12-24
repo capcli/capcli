@@ -27,6 +27,12 @@ function buildTurnsViewParams(base: JcsObject, opts: VerbCommandOptions): JcsObj
   };
 }
 
+function turnsViewDispatch(auth: AuthenticatedPermit, base: JcsObject, opts: VerbCommandOptions): InspectProjectionDispatch {
+  if (!matchPermitRightCore(auth.rights, "view:turns"))
+    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
+  return { kind: "view", viewId: "turns", params: buildTurnsViewParams(base, opts), limit: normalizeTurnsLimitCore(opts.limit) };
+}
+
 export function dispatchCellInspect(input: {
   readonly store: EngineStoreHandle;
   readonly registry: RegistryJson | null;
@@ -39,16 +45,7 @@ export function dispatchCellInspect(input: {
   if (registry === null) throw createNoActiveBundleError(`inspect ${cellId}`);
   if (!matchPermitRightCore(auth.rights, `view:${cellId}`))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right view:${cellId}` });
-  if (opts.turns) {
-    if (!matchPermitRightCore(auth.rights, "view:turns"))
-      throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
-    return {
-      kind: "view",
-      viewId: "turns",
-      params: buildTurnsViewParams({ cell_type: cellId }, opts),
-      limit: normalizeTurnsLimitCore(opts.limit),
-    };
-  }
+  if (opts.turns) return turnsViewDispatch(auth, { cell_type: cellId }, opts);
   const permit = resolveForPermit(store, auth, opts.forPermit);
   const live = readCellSummaryByType(store, cellId, scopeKey);
   const observed = readCommittedTransitionCounts(store, cellId, scopeKey);
@@ -117,16 +114,7 @@ export function inspectPermitTarget(
   opts: VerbCommandOptions,
 ): InspectProjectionDispatch {
   const found = authorizePermitInspect(store, auth, permitId);
-  if (opts.turns) {
-    if (!matchPermitRightCore(auth.rights, "view:turns"))
-      throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
-    return {
-      kind: "view",
-      viewId: "turns",
-      params: buildTurnsViewParams({ permit_id: permitId }, opts),
-      limit: normalizeTurnsLimitCore(opts.limit),
-    };
-  }
+  if (opts.turns) return turnsViewDispatch(auth, { permit_id: permitId }, opts);
   const res = projectInspectPermit(found);
   return {
     kind: "result",

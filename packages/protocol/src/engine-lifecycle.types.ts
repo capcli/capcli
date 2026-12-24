@@ -22,13 +22,13 @@ export interface MirrorConfig {
 
 export interface LifecycleSweepResult {
   readonly tombstones_deleted: number;
-  readonly blobsDeleted: number;
-  readonly archivedJournalRows: number;
+  readonly blobs_deleted: number;
+  readonly archived_journal_rows: number;
 }
 
 export interface SnapshotBackupResult {
   readonly snapshot_id: string;
-  readonly filePath: string;
+  readonly file_path: string;
 }
 
 export interface CellRepairResult {
@@ -57,23 +57,23 @@ export interface AppliedBundleInput {
 
 export interface BlobRefInput {
   readonly scope_key: string;
-  readonly refKind: string;
-  readonly refId: string;
+  readonly ref_kind: string;
+  readonly ref_id: string;
 }
 
 export interface SimulateTurnInput {
   readonly target: string;
   readonly payload: JcsValue;
-  readonly permitId: string;
+  readonly permit_id: string;
   readonly scope_key: string;
   readonly taint: Taint;
-  readonly preStateOverride?: JcsValue | null | undefined;
-  readonly preStateSource?: "fixture" | "override" | undefined;
-  readonly prefetchedOverride?: Readonly<Record<string, TurnViewData>> | undefined;
-  readonly sourceSchemaVer?: number | undefined;
-  readonly expectedEpoch?: number | undefined;
-  readonly viewFence?: ViewFenceSpec | undefined;
-  readonly tsOverride?: number | undefined;
+  readonly pre_state_override?: JcsValue | null | undefined;
+  readonly pre_state_source?: "fixture" | "override" | undefined;
+  readonly prefetched_override?: Readonly<Record<string, TurnViewData>> | undefined;
+  readonly source_schema_ver?: number | undefined;
+  readonly expected_epoch?: number | undefined;
+  readonly view_fence?: ViewFenceSpec | undefined;
+  readonly ts_override?: number | undefined;
 }
 
 export interface SimulateTurnResult {
@@ -112,33 +112,33 @@ export interface ObservedTransition {
 export type IoOutboxStatus = "pending" | "in_flight" | "done" | "ambiguous" | "failed";
 
 export interface SafeRetireMetrics {
-  readonly queuedSignalsByCell: Readonly<Record<string, number>>;
-  readonly pendingIoByCell: Readonly<Record<string, number>>;
+  readonly queued_signals_by_cell: Readonly<Record<string, number>>;
+  readonly pending_io_by_cell: Readonly<Record<string, number>>;
 }
 
 export interface CellStateUpgrade {
   readonly cell_type: string;
   readonly scope_key: string;
-  readonly partitionKey: string;
-  readonly expectedEpoch: number;
-  readonly toSchemaVer: number;
-  readonly nextJsonState: string;
+  readonly partition_key: string;
+  readonly expected_epoch: number;
+  readonly to_schema_ver: number;
+  readonly next_json_state: string;
 }
 
 export interface SignalPayloadUpgrade {
   readonly signal_id: string;
-  readonly toSchemaVer: number;
-  readonly nextPayloadRef: string;
+  readonly to_schema_ver: number;
+  readonly next_payload_ref: string;
 }
 
 export interface FullCutoverCommitInput {
   readonly bundle: AppliedBundleInput;
-  readonly expectedBaseSha: string | null;
-  readonly cellUpgrades: readonly CellStateUpgrade[];
-  readonly signalUpgrades: readonly SignalPayloadUpgrade[];
-  readonly cellIndexes: Readonly<Record<string, readonly (string | readonly string[])[]>>;
-  readonly cellSchemaVers: Readonly<Record<string, number>>;
-  readonly maxIndexes: number;
-  readonly approvePendingId?: string | undefined;
-  readonly nowMs: number;
+  readonly expected_base_sha: string | null;
+  readonly cell_upgrades: readonly CellStateUpgrade[];
+  readonly signal_upgrades: readonly SignalPayloadUpgrade[];
+  readonly cell_indexes: Readonly<Record<string, readonly (string | readonly string[])[]>>;
+  readonly cell_schema_vers: Readonly<Record<string, number>>;
+  readonly max_indexes: number;
+  readonly approve_pending_id?: string | undefined;
+  readonly now_ms: number;
 }

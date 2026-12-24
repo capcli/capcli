@@ -1,12 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { basename, dirname } from "node:path";
-import { reqSqlNum, reqSqlStr } from "@capcli/engine";
-import { DiagCode, type SqlScalar, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { DiagCode, type SqlScalar, createCapcliError, extractErrCode, reqSqlNum, reqSqlStr } from "@capcli/protocol";
 import {
   ensureDirSync,
   existsSync,
   hasSqliteMagic,
   lstatSync,
+  mapSqliteError,
   openSqliteDatabase,
   quarantineCorruptDbFiles,
   readDirNamesSync,
@@ -19,8 +19,6 @@ import {
 import type { SyncRebuildOutcome } from "./dyffr.types.js";
 const SYNC_SCHEMA_VER = 1;
 type SqlRecord = { readonly [columnName: string]: SqlScalar };
-const isCorruptDbErr = (err: Error | null): boolean =>
-  err !== null && /(?:SQLITE_CORRUPT|SQLITE_NOTADB|not a database|malformed)/i.test(err.message);
 type OpenAttempt = { readonly db: Database; readonly reason: null } | { readonly db: null; readonly reason: string };
 function cacheIntegrityReason(db: Database, ddl: string): string | null {
   const quick = db.query<SqlRecord, string[]>("PRAGMA quick_check").all();
@@ -46,17 +44,9 @@ function cacheIntegrityReason(db: Database, ddl: string): string | null {
   return null;
 }
 function openAttemptFailure(err: Error | null, dbPath: string): OpenAttempt {
-  if (isCorruptDbErr(err)) return { db: null, reason: `corrupt: ${err?.message ?? "unknown"}` };
-  const msg = err?.message ?? "unknown";
-  if (/SQLITE_BUSY|SQLITE_LOCKED|database is locked/i.test(msg))
-    throw createCapcliError({ code: DiagCode.E_TXN_TIMEOUT, remedy: `sync cache database locked at ${dbPath}; retry`, culprit: "engine" });
-  if (/SQLITE_READONLY|readonly database/i.test(msg))
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `sync cache database at ${dbPath} is read-only; fix permissions`,
-      culprit: "engine",
-    });
-  throw err ?? createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `sync cache open failed at ${dbPath}`, culprit: "engine" });
+  const mapped = mapSqliteError(err, dbPath, "sync cache database");
+  if (mapped !== err && mapped.message.startsWith("corrupt ")) return { db: null, reason: `corrupt: ${err?.message ?? "unknown"}` };
+  throw mapped;
 }
 function cachePrecheckReason(dbPath: string): string | null {
   if (!existsSync(dbPath) && existsSync(`${dbPath}-wal`) && statSync(`${dbPath}-wal`).size > 0)
@@ -102,14 +92,19 @@ function openCacheDb(dbPath: string, ddl: string, allowRebuild: boolean): OpenCa
   return withSqliteRebuildLock(dbPath, () => {
     const retry = attemptOpenCacheDb(dbPath, ddl);
     if (retry.db !== null) return { db: retry.db, rebuiltFromCorruption: null };
-    const quarantinePath = quarantineDbFiles(dbPath);
+    const quarantinePath = quarantineCorruptDbFiles(dbPath);
+    pruneQuarantines(dbPath);
     const fresh = attemptOpenCacheDb(dbPath, ddl);
     if (fresh.db === null)
       throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `sync cache rebuild failed (${fresh.reason})`, culprit: "engine" });
     return { db: fresh.db, rebuiltFromCorruption: { quarantinePath, reason: retry.reason } };
   });
 }
-export function openRawSyncCacheDbAdapter(dbPath: string, ddl: string, allowRebuild = true): RawSyncCacheConnection {
+export function openRawSyncCacheDbAdapter(
+  dbPath: string,
+  ddl: string,
+  allowRebuild = true,
+): { readonly connection: Database; readonly rebuiltFromCorruption: SyncRebuildOutcome | null; readonly close: () => void } {
   ensureDirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const { db, rebuiltFromCorruption } = openCacheDb(dbPath, ddl, allowRebuild);
   return { connection: db, rebuiltFromCorruption, close: () => db.close() };
@@ -134,12 +129,6 @@ const pruneQuarantines = (dbPath: string): void => {
       }
     }
   }
-};
-
-const quarantineDbFiles = (dbPath: string): string => {
-  const quarantinePath = quarantineCorruptDbFiles(dbPath);
-  pruneQuarantines(dbPath);
-  return quarantinePath;
 };
 
 const readValidatedHmacKey = (hmacKeyPath: string): string => {
@@ -178,10 +167,4 @@ export function loadOrCreateHmacKeyAdapter(hmacKeyPath: string): string {
     if (extractErrCode(err instanceof Error ? err : null) === "EEXIST") return readValidatedHmacKey(hmacKeyPath);
     throw err;
   }
-}
-
-export interface RawSyncCacheConnection {
-  readonly connection: Database;
-  readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
-  readonly close: () => void;
 }

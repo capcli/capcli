@@ -1,4 +1,5 @@
 import {
+  acquireVerifySlot,
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
   matchPermitRightCore,
@@ -17,6 +18,7 @@ import {
   type EngineStoreHandle,
   FROZEN_LIMITS,
   type RegistryJson,
+  SKILL_MD_FILE,
   type SourceArchive,
   type StagedBundleArtifact,
   TOKEN_CAGE,
@@ -32,14 +34,14 @@ import {
   ownPropValue,
 } from "@capcli/protocol";
 import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { collectWorktreeArchive } from "./archive.wire.js";
+import { collectWorktreeArchive } from "@capcli/runtime";
 import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFilesAdapter } from "./fs.adapter.js";
-import { acquireVerifySlot } from "./handle-caches.adapter.js";
 import { readSkillMdFile } from "./skill.adapter.js";
-import { SKILL_MD_FILE, checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
+import { checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
+import { assertKnownSliceCore } from "./slice-policy.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 export function verifySurfaceConformance(
@@ -193,12 +195,7 @@ function assertKnownVerifySlice(store: EngineStoreHandle, archive: SourceArchive
     const match = /^cells\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(entry.path);
     if (match?.[1] !== undefined) known.add(match[1]);
   }
-  if (!known.has(sliceCell))
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unknown --slice cell ${JSON.stringify(sliceCell)}; known cells: ${[...known].sort().join(", ") || "(none)"}`,
-      culprit: "caller",
-    });
+  assertKnownSliceCore(known, sliceCell);
 }
 
 async function executeVerifyArchive(

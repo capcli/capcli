@@ -15,17 +15,8 @@ import {
   normalizeVaultBackendCore,
 } from "./vault-policy.core.js";
 
-export function readVaultEnvAdapter(envKey: string): string | undefined {
-  const val = process.env[envKey];
-  return val !== undefined && val.length > 0 ? val : undefined;
-}
-
 export function readVaultEnvRawAdapter(envKey: string): string | undefined {
   return process.env[envKey];
-}
-
-export function listVaultEnvKeysAdapter(prefix: string): readonly string[] {
-  return Object.keys(process.env).filter((name) => name.startsWith(prefix));
 }
 
 export function vaultBackendFromEnvAdapter(): NormalizedVaultBackend | null {

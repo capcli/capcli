@@ -8,13 +8,7 @@ import {
   signEd25519Sync,
   verifyEd25519Sync,
 } from "@capcli/runtime";
-import {
-  buildBundleManifestCore,
-  bundleManifestJcsCore,
-  encodeBundleSigFileCore,
-  signBundleFilesCore,
-  verifyBundleFilesCore,
-} from "../src/bundle-manifest.core.js";
+import { buildBundleManifestCore, signBundleFilesCore, verifyBundleFilesCore } from "../src/bundle-manifest.core.js";
 import type { BundleManifestV2, BundleTrustDeps } from "../src/bundle-manifest.types.js";
 
 const enc = new TextEncoder();
@@ -61,10 +55,10 @@ const verify = (
   );
 
 const resignManifest = (manifest: BundleManifestV2, publicKey = pair.publicKeyBase64, privateKeyPem = pair.privateKeyPem): string =>
-  encodeBundleSigFileCore({
+  canonicalizeJcs({
     version: 2,
     manifest,
-    signature: signEd25519Sync(privateKeyPem, bundleManifestJcsCore(manifest)),
+    signature: signEd25519Sync(privateKeyPem, canonicalizeJcs(manifest)),
     public_key: publicKey,
   });
 
@@ -175,7 +169,7 @@ describe("single bundle manifest verifier union", () => {
     expect(errorCode(() => verify(files, sigText))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
 
-  test("unsigned rejected by default and in prod, legacy accepted only with opt-in outside prod", () => {
+  test("unsigned rejected by default and in prod, accepted only with explicit opt-in outside prod", () => {
     const files = baseFiles();
     expect(errorCode(() => verify(files, null))).toBe(DiagCode.E_CONTRACT_VIOLATION);
     expect(errorCode(() => verify(files, null, { allowUnsigned: true, runtimeEnv: "prod" }))).toBe(DiagCode.E_CONTRACT_VIOLATION);

@@ -1,12 +1,11 @@
-import { DiagCode, type JcsObject, TRANSPORT_HEADERS } from "@capcli/protocol";
+import { DiagCode, type JcsObject, TRANSPORT_HEADERS, type TransportInvocationResult } from "@capcli/protocol";
 import { assertBlobMimeMatches } from "@capcli/protocol";
 import { receiptOutFrame } from "@capcli/protocol";
 import { createCapcliError } from "@capcli/protocol";
-import { sha256Bytes } from "@capcli/runtime";
+import { readWorktreeBlobBytes, sha256Bytes } from "@capcli/runtime";
 import { relativizeWorkspacePath } from "@capcli/runtime";
 import { stringWidth } from "@capcli/runtime";
-import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
+import type { FramePayload, TransportInvocationInput } from "@dyffr/contracts";
 import { formatControlResult } from "./format.core.js";
 import { isDryRunInput, requestedOutFile, writeRequestedOutFile } from "./output-delivery.wire.js";
 
@@ -44,7 +43,7 @@ export async function handleRemoteBlobPut(
   workspaceDir: string,
   input: TransportInvocationInput,
   filePath: string,
-): Promise<TransportInvocationResult> {
+): Promise<TransportInvocationResult<FramePayload>> {
   const scopeKey =
     input.headers?.[TRANSPORT_HEADERS.SCOPE] ?? (typeof input.args["scope_key"] === "string" ? input.args["scope_key"] : undefined);
   const mime = typeof input.args["mime"] === "string" && input.args["mime"].length > 0 ? input.args["mime"] : mimeFromPath(filePath);
@@ -61,7 +60,11 @@ export async function handleRemoteBlobPut(
     false,
     stringWidth,
   );
-  const result: TransportInvocationResult = { outcome: "OK", exitCode: 0, frame: { kind: "snapshot", token: null, text, json } };
+  const result: TransportInvocationResult<FramePayload> = {
+    outcome: "OK",
+    exitCode: 0,
+    frame: { kind: "snapshot", token: null, text, json },
+  };
   const outFile = requestedOutFile(input, workspaceDir);
   return outFile === undefined
     ? result

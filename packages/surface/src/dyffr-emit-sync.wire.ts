@@ -10,9 +10,9 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
+import { readPayloadText } from "@capcli/runtime";
 import { type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
 import { parseToken } from "@dyffr/viewsig";
-import { readPayloadText } from "./blob-source.adapter.js";
 import { runQueryCycle } from "./dyffr-sync.wire.js";
 import type { CapcliTransportDeps, EmitPreFlightResult } from "./dyffr.types.js";
 import { extractFenceTargetKeyCore } from "./fence-key.core.js";

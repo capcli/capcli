@@ -7,16 +7,18 @@ import {
   DiagCode,
   type SourceArchive,
   TRANSPORT_HEADERS,
+  buildDivergenceConflict,
+  extractErrorInfo,
+  resolveEffectiveTty,
+  resolveSessionId,
 } from "@capcli/protocol";
 import { readEnvMap, writeStderrJsonLog } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { DENIAL_CODES, recordDenialForFailure } from "./denial.wire.js";
 import { checkEmitPreFlight, runPostEmitSyncFrame } from "./dyffr-emit-sync.wire.js";
-import { assertTransportArgShapeCore, buildParsedCommandFromTransport } from "./dyffr-options.core.js";
+import { parseTransportInvocationCore } from "./dyffr-options.core.js";
 import type { CapcliTransportDeps, CommandRunOutcome } from "./dyffr.types.js";
 import { buildPagedHelpResultCore } from "./help-page.core.js";
-import { extractErrorInfo } from "./runtime.adapter.js";
-import { resolveEffectiveTty, resolveSessionId } from "./session-policy.core.js";
 import {
   assertSyncFlagsAllowedCore,
   okTransportOutcomeCore,
@@ -24,8 +26,8 @@ import {
   resolveTransportCommandSpecCore,
 } from "./surface-policy.core.js";
 import type { ParsedCommand, SurfaceContext } from "./surface.types.js";
-import { buildDivergenceConflict } from "./transport-error.core.js";
-import { dispatchControlVerb, dispatchVerbRoute } from "./verbs.wire.js";
+import { dispatchVerbRoute } from "./verb-route.wire.js";
+import { dispatchControlVerb } from "./verbs.wire.js";
 
 function buildTransportContext(
   deps: CapcliTransportDeps,
@@ -145,8 +147,7 @@ export async function executeTransportCommand(
   remoteArchive?: SourceArchive,
 ): Promise<CommandRunOutcome> {
   const cmdSpec = resolveTransportCommandSpecCore(input.command);
-  const parsedBase = buildParsedCommandFromTransport(cmdSpec.verb, input);
-  const sync = assertTransportArgShapeCore(cmdSpec.verb, input);
+  const { parsed: parsedBase, sync } = parseTransportInvocationCore(cmdSpec.verb, input);
   const effectiveInput: TransportInvocationInput = { ...input, sync };
   if (deps.remoteMode === true) {
     const earlyToken = resolveTransportAuthTokenCore(true, effectiveInput.authHeader, parsedBase.options.permit, deps.permitToken);

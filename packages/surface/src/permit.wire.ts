@@ -24,7 +24,7 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { authorizePermitInspect, resolveRequestPermit } from "./auth.wire.js";
-import { admitAndMaybeWait, waitFieldsOf } from "./emit-admit.wire.js";
+import { admitAndMaybeWait, projectAdmitData } from "./emit-admit.wire.js";
 import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 import { projectInspectPermit } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
@@ -88,8 +88,8 @@ async function runPermitApproveVerb(input: {
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
   if (match === null)
     throw createCapcliError({ code: DiagCode.E_HIDDEN_TARGET, remedy: `approval gate ${gateId} not found or already decided` });
-  if (!matchPermitRightCore(auth.rights, match.requireRight))
-    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right ${match.requireRight}` });
+  if (!matchPermitRightCore(auth.rights, match.require_right))
+    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right ${match.require_right}` });
   const parsedTarget = parseSignalTarget(match.target);
   const msgSpec = parsedTarget.kind === "cell" ? reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName] : undefined;
   if (msgSpec === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown target ${match.target}` });
@@ -100,8 +100,8 @@ async function runPermitApproveVerb(input: {
     permitId: auth.id,
     taint: auth.taint,
     requireClean: msgSpec.require_clean,
-    scopeKey: match.scopeKey,
-    expectedEpoch: match.expectedEpoch,
+    scopeKey: match.scope_key,
+    expectedEpoch: match.expected_epoch,
     dedupKey: opts.dedupKey,
     note: opts.note,
     offlineMsg: "daemon offline; start capcli up before permit approve --wait",
@@ -109,15 +109,7 @@ async function runPermitApproveVerb(input: {
   return {
     verb: "permit",
     stateModified: res.state_modified,
-    data: {
-      signal_id: res.signal_id,
-      corr_id: res.corr_id,
-      gate_id: gateId,
-      deduplicated: res.deduplicated,
-      ...waitFieldsOf(res),
-      ...(res.error_code !== undefined ? { error_code: res.error_code } : {}),
-      ...(res.reason !== undefined ? { reason: res.reason } : {}),
-    },
+    data: projectAdmitData(res, { gate_id: gateId }),
     ...(res.failure !== undefined ? { failure: res.failure } : {}),
     nextCommand: res.failure?.nextCommand ?? "capcli status",
   };
@@ -235,7 +227,7 @@ export async function runPermitVerb(
 const grantFlagPresent = (opts: VerbCommandOptions): boolean =>
   [opts.principal, opts.taint, opts.rights, opts.turnBudget, opts.webhook].some((value) => value !== undefined);
 
-export function assertPermitArgShape(sub: PermitSubcommand, target: string, opts: VerbCommandOptions): void {
+function assertPermitArgShape(sub: PermitSubcommand, target: string, opts: VerbCommandOptions): void {
   const required: readonly PermitSubcommand[] = ["inspect", "revoke", "secret-set", "approve"];
   if (required.includes(sub) && target.length === 0)
     throw createCapcliError({

@@ -12,10 +12,10 @@ import {
   type WaitStatus,
   canonicalizeJcs,
   createCapcliError,
+  mapWaitFailure,
 } from "@capcli/protocol";
 import { newTraceId } from "@capcli/runtime";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
-import { mapWaitFailure } from "./transport-error.core.js";
 
 interface EmitAdmitInput {
   readonly target: string;
@@ -62,7 +62,23 @@ const buildPrecondition = (input: EmitAdmitInput) =>
       }
     : undefined;
 
-export const waitFieldsOf = (res: EmitAdmitResult): Record<string, string | number> => ({
+export function projectAdmitData(
+  res: EmitAdmitResult,
+  extra: { readonly state_modified?: boolean | undefined; readonly gate_id?: string | undefined },
+): Record<string, string | number | boolean> {
+  return {
+    signal_id: res.signal_id,
+    corr_id: res.corr_id,
+    ...(extra.state_modified !== undefined ? { state_modified: extra.state_modified } : {}),
+    ...(extra.gate_id !== undefined ? { gate_id: extra.gate_id } : {}),
+    deduplicated: res.deduplicated,
+    ...waitFieldsOf(res),
+    ...(res.error_code !== undefined ? { error_code: res.error_code } : {}),
+    ...(res.reason !== undefined ? { reason: res.reason } : {}),
+  };
+}
+
+const waitFieldsOf = (res: EmitAdmitResult): Record<string, string | number> => ({
   ...(res.wait_status !== undefined ? { wait_status: res.wait_status } : {}),
   ...(res.wait_reason !== undefined ? { wait_reason: res.wait_reason } : {}),
   ...(res.retry_after_ms !== undefined ? { retry_after_ms: res.retry_after_ms } : {}),
@@ -83,15 +99,15 @@ export async function admitAndMaybeWait(
     target: input.target,
     payload: input.payload,
     schema: input.schema,
-    permitId: input.permitId,
-    signalId: newTraceId(),
-    corrId: input.corrId,
+    permit_id: input.permitId,
+    signal_id: newTraceId(),
+    corr_id: input.corrId,
     taint: input.taint,
-    requireClean: input.requireClean,
-    scopeKey: input.scopeKey,
-    dedupKey: input.dedupKey,
+    require_clean: input.requireClean,
+    scope_key: input.scopeKey,
+    dedup_key: input.dedupKey,
     precondition: buildPrecondition(input),
-    auditMetaJson: buildAuditMetaJson(opts, ctx, input.note),
+    audit_meta_json: buildAuditMetaJson(opts, ctx, input.note),
   });
   const timeoutMs = readActiveRegistryJson(store)?.limits.timeout_ms ?? DEFAULT_SYSTEM_LIMITS.timeout_ms;
   const outcome = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;

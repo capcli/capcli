@@ -25,11 +25,11 @@ export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOpt
   const start = nowMs();
   const diagnostics: readonly Diagnostic[] = [
     ...enforceLibCeilingsCore(sources.libFileLocs),
-    ...objectValues(sources.libSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText, options.sliceCell)),
-    ...objectValues(sources.cellSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText, options.sliceCell)),
-    ...sources.cellSupportSources.flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText, options.sliceCell)),
-    ...objectValues(sources.resourceSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText)),
-    ...objectValues(sources.scenarioSources).flatMap((e) => checkCellAstPurityCore(e.filePath, e.sourceText)),
+    ...objectValues(sources.libSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.sourceText, options.sliceCell)),
+    ...objectValues(sources.cellSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.sourceText, options.sliceCell)),
+    ...sources.cellSupportSources.flatMap((e) => checkCellAstPurityCore(e.file_path, e.sourceText, options.sliceCell)),
+    ...objectValues(sources.resourceSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.sourceText)),
+    ...objectValues(sources.scenarioSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.sourceText)),
   ];
   return { stage: "ast_purity", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics };
 }
@@ -56,12 +56,11 @@ export function runCompileStage(
   const stagedFiles = { ...readDirectoryTsFilesAdapter(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
   const explicitLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : null;
   const tsLibDir = explicitLib ?? resolveTsLibDirAdapter();
+  if (explicitLib === null) verifyAnchoredDirectory(tsLibDir, TS_LIB_MANIFEST_SHA256, ts.version);
   const bundle = readTsLibBundleAdapter(tsLibDir);
-  if (bundle.manifestText === null || bundle.manifestSha256 === null)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "ts-lib dir has no manifest.json", culprit: "engine" });
-  if (explicitLib === null) {
-    verifyAnchoredDirectory(tsLibDir, TS_LIB_MANIFEST_SHA256, ts.version);
-  } else {
+  if (explicitLib !== null) {
+    if (bundle.manifestText === null)
+      throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "ts-lib dir has no manifest.json", culprit: "engine" });
     const manifest = parseManifestAnchorCore(bundle.manifestText, { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ });
     assertManifestHashesCore(manifest, bundle.fileHashes, ts.version);
   }

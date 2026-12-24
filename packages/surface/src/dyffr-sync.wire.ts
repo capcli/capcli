@@ -1,7 +1,6 @@
 import { readActiveRegistryJson, readRuntimeMeta } from "@capcli/engine";
 import type { VerbResult } from "@capcli/protocol";
 import {
-  type AuthenticatedPermit,
   type CapcliTransportVerb,
   DiagCode,
   FROZEN_LIMITS,
@@ -16,13 +15,7 @@ import {
 } from "@capcli/protocol";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
-import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core.js";
-import { computeSnapshotShaCore } from "./dyffr-receipt.core.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
-import { toJcsObjectCore } from "./jcs-payload.core.js";
-import { buildCapsSnapshot } from "./registry-projection.wire.js";
-import { assertKnownStatusSlice } from "./status-verb.wire.js";
-import type { VerbCommandOptions } from "./surface.types.js";
 import { resolveRegisteredViewEntryCore } from "./sync-entity-policy.core.js";
 import { runEntitySyncCycle } from "./sync-entity.wire.js";
 import { executeWorkspaceView } from "./view-exec.wire.js";
@@ -142,44 +135,5 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
       };
     },
     buildData: (viewSha256, pagination) => ({ view: viewId, view_sha256: viewSha256, pagination: { ...pagination } }),
-  });
-}
-
-export function runCapsSyncCycle(args: {
-  readonly deps: CapcliTransportDeps;
-  readonly input: TransportInvocationInput;
-  readonly auth: AuthenticatedPermit;
-  readonly scopeKey: string;
-  readonly opts: VerbCommandOptions;
-  readonly effectiveTty: boolean;
-}): Promise<VerbResult> {
-  const { deps, input, auth, scopeKey, opts, effectiveTty } = args;
-  if (opts.sliceCell !== undefined) assertKnownStatusSlice(deps.store, opts.sliceCell);
-  const { caps, writeSeq, activeBundleSha } = buildCapsSnapshot(deps.store, auth, scopeKey, opts, Number.MAX_SAFE_INTEGER);
-  assertFieldsKnownCore("caps", input.sync.fields, CAPS_VIEW_ENTRY);
-  const params: JsonObject = {
-    attention: Boolean(opts.attention),
-    permit_id: auth.id,
-    ...(opts.sliceCell !== undefined ? { slice: opts.sliceCell } : {}),
-  };
-  return runEntitySyncCycle(deps, input, {
-    verb: "status",
-    viewId: "caps",
-    viewEntry: CAPS_VIEW_ENTRY,
-    params,
-    principal: auth.principal,
-    scopeKey,
-    writeSeq,
-    effectiveTty,
-    activeBundleSha,
-    maxBudgetDefault: TOKEN_CAGE.L2_CAPS_TOKENS,
-    nextCommand: caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify",
-    loadSnapshot: () => ({
-      items: toCapsSyncEntitiesCore(caps),
-      readEpoch: writeSeq,
-      viewSha256: computeSnapshotShaCore("caps", toCapsSyncEntitiesCore(caps)),
-      pagination: { has_more: false, next_cursor: null },
-    }),
-    buildData: () => toJcsObjectCore(caps),
   });
 }

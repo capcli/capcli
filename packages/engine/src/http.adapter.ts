@@ -55,12 +55,12 @@ async function handleWebhookPost(
   } catch {
     return typedHttpError(400, "invalid UTF-8 webhook payload");
   }
-  const out = await onWebhook(resourceId, { headers: req.headers, rawBody, nowMs: deps.nowMs() });
+  const out = await onWebhook(resourceId, { headers: req.headers, raw_body: rawBody, now_ms: deps.nowMs() });
   return {
-    status: out.httpStatus,
+    status: out.http_status,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(
-      out.signalId !== undefined ? { signal_id: out.signalId, deduplicated: out.deduplicated ?? false } : { status: out.httpStatus },
+      out.signal_id !== undefined ? { signal_id: out.signal_id, deduplicated: out.deduplicated ?? false } : { status: out.http_status },
     ),
   };
 }

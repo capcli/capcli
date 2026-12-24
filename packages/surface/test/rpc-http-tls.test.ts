@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startRpcHttpServerAdapter } from "../src/rpc-http.adapter.js";
-import { resolveTransportAuthTokenCore as resolveTransportAuthToken } from "../src/surface-policy.core.js";
+import { startRpcHttpServer } from "../src/rpc-http.wire.js";
+import { resolveTransportAuthTokenCore } from "../src/surface-policy.core.js";
 
 const formatError = (msg: string, code?: string): string => JSON.stringify({ error: msg, code: code ?? null });
 
@@ -86,13 +86,11 @@ const makeCerts = (): Certs => {
 
 describe("rpc http bind policy", () => {
   test("non-loopback plaintext bind is refused, loopback and explicit allow-plaintext work", async () => {
-    expect(() => startRpcHttpServerAdapter("http://0.0.0.0:0/rpc", async (line) => line, formatError)).toThrow(
+    expect(() => startRpcHttpServer("http://0.0.0.0:0/rpc", async (line) => line, formatError)).toThrow(
       "refusing plaintext non-loopback rpc bind",
     );
-    expect(() => startRpcHttpServerAdapter("https://127.0.0.1:0/rpc", async (line) => line, formatError)).toThrow(
-      "https rpc bind requires TLS",
-    );
-    const loopback = await startRpcHttpServerAdapter("http://127.0.0.1:0/rpc", async (line) => line, formatError);
+    expect(() => startRpcHttpServer("https://127.0.0.1:0/rpc", async (line) => line, formatError)).toThrow("https rpc bind requires TLS");
+    const loopback = await startRpcHttpServer("http://127.0.0.1:0/rpc", async (line) => line, formatError);
     try {
       const res = await postJson(loopback.endpoint, JSON.stringify({ kind: "control", verb: "status", permit_token: "tok" }));
       expect(res.status).toBe(200);
@@ -100,7 +98,7 @@ describe("rpc http bind policy", () => {
     } finally {
       await loopback.stop();
     }
-    const allowed = await startRpcHttpServerAdapter("http://0.0.0.0:0/rpc", async (line) => line, formatError, {
+    const allowed = await startRpcHttpServer("http://0.0.0.0:0/rpc", async (line) => line, formatError, {
       allowPlaintextNonLoopback: true,
     });
     try {
@@ -115,7 +113,7 @@ describe("rpc http bind policy", () => {
   });
 
   test("Origin and foreign Host headers are rejected on loopback", async () => {
-    const server = await startRpcHttpServerAdapter("http://127.0.0.1:0/rpc", async (line) => line, formatError);
+    const server = await startRpcHttpServer("http://127.0.0.1:0/rpc", async (line) => line, formatError);
     try {
       const origin = await postJson(server.endpoint, "{}", { origin: "https://evil.example" });
       expect(origin.status).toBe(403);
@@ -136,7 +134,7 @@ describe("rpc https with mTLS and bearer", () => {
   test("missing bearer is 401, mTLS without client cert fails handshake, with cert and bearer succeeds", async () => {
     const certs = makeCerts();
     const seen: string[] = [];
-    const server = await startRpcHttpServerAdapter(
+    const server = await startRpcHttpServer(
       "https://127.0.0.1:0/rpc",
       async (line) => {
         seen.push(line);
@@ -193,7 +191,7 @@ describe("rpc https with mTLS and bearer", () => {
 describe("rpc bearer binding and host hardening", () => {
   test("bearer must equal frame permit, strict grammar, malformed host is 403 typed", async () => {
     const seen: string[] = [];
-    const server = await startRpcHttpServerAdapter(
+    const server = await startRpcHttpServer(
       "http://0.0.0.0:0/rpc",
       async (line) => {
         seen.push(line);
@@ -256,7 +254,7 @@ describe("rpc bearer binding and host hardening", () => {
 
 describe("rpc absolute-uri target", () => {
   test("absolute-uri target is rejected even with a valid Host header", async () => {
-    const server = await startRpcHttpServerAdapter("http://127.0.0.1:0/rpc", async (line) => line, formatError);
+    const server = await startRpcHttpServer("http://127.0.0.1:0/rpc", async (line) => line, formatError);
     try {
       const port = Number(new URL(server.endpoint).port);
       const body = "{}";
@@ -303,10 +301,10 @@ describe("rpc absolute-uri target", () => {
 
 describe("daemon ambient permit", () => {
   test("remote mode never falls back to daemon permit token", () => {
-    expect(resolveTransportAuthToken(true, undefined, undefined, "root-token")).toBeUndefined();
-    expect(resolveTransportAuthToken(true, "", undefined, "root-token")).toBeUndefined();
-    expect(resolveTransportAuthToken(true, "Bearer agent-token", undefined, "root-token")).toBe("agent-token");
-    expect(resolveTransportAuthToken(true, undefined, "arg-token", "root-token")).toBe("arg-token");
-    expect(resolveTransportAuthToken(false, undefined, undefined, "local-token")).toBe("local-token");
+    expect(resolveTransportAuthTokenCore(true, undefined, undefined, "root-token")).toBeUndefined();
+    expect(resolveTransportAuthTokenCore(true, "", undefined, "root-token")).toBeUndefined();
+    expect(resolveTransportAuthTokenCore(true, "Bearer agent-token", undefined, "root-token")).toBe("agent-token");
+    expect(resolveTransportAuthTokenCore(true, undefined, "arg-token", "root-token")).toBe("arg-token");
+    expect(resolveTransportAuthTokenCore(false, undefined, undefined, "local-token")).toBe("local-token");
   });
 });

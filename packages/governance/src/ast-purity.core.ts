@@ -196,9 +196,9 @@ const checkNode = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
   return [...out, ...node.getChildren(ctx.sf).flatMap((child) => checkNode(ctx, child))];
 };
 
-export function checkCellAstPurityCore(filePath: string, sourceText: string, sliceCell?: string): readonly Diagnostic[] {
-  const sf = parseTsSource(filePath, sourceText);
-  const normFile = normPath(filePath);
+export function checkCellAstPurityCore(file_path: string, sourceText: string, sliceCell?: string): readonly Diagnostic[] {
+  const sf = parseTsSource(file_path, sourceText);
+  const normFile = normPath(file_path);
   const cellHit = CELL_PATH_RE.exec(normFile);
   const ctx: PurityCtx = {
     sf,
@@ -210,7 +210,7 @@ export function checkCellAstPurityCore(filePath: string, sourceText: string, sli
   };
   const sliceDiags =
     sliceCell !== undefined && sliceCell.length > 0 && cellHit !== null && cellHit[1] !== sliceCell
-      ? [diagAt(sf, sf, DiagCode.E_VERIFY_SCOPE, `slice ${sliceCell} excludes ${filePath}`)]
+      ? [diagAt(sf, sf, DiagCode.E_VERIFY_SCOPE, `slice ${sliceCell} excludes ${file_path}`)]
       : [];
   const aliasDiags = [...ctx.aliases.entries()]
     .filter(([, entry]) => entry.member === null && FORBIDDEN_GLOBALS.includes(entry.ns))

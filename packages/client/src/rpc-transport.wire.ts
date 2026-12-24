@@ -5,31 +5,40 @@ import {
   type JcsObject,
   type JcsValue,
   type RpcRemoteResult,
+  TRANSPORT_CAPABILITIES,
   TRANSPORT_HEADERS,
+  type TransportInvocationResult,
   assertJcsObject,
+  buildTransportCommands,
   canonicalizeJcs,
   createCapcliError,
   encodeBase64Pure,
   findDiagnosticCode,
   isJcsObject,
   parseJcs,
+  resolveSessionId,
   stripBearerPrefix,
   stripUndefined,
 } from "@capcli/protocol";
-import { newTraceId, readEnvMap, relativizeWorkspacePath } from "@capcli/runtime";
-import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import {
+  collectWorktreeArchive,
+  encodeTransportArchive,
+  newTraceId,
+  readEnvMap,
+  readWorktreeBlobBytes,
+  relativizeWorkspacePath,
+  resolveBlobRefsAsync,
+  resolveClientPayloadInput,
+} from "@capcli/runtime";
+import type { FramePayload, TransportApp, TransportInvocationInput } from "@dyffr/contracts";
 import { normalizeRpcAddr } from "./addr.core.js";
-import { collectWorktreeArchive, encodeTransportArchive, resolveBlobRefsAsync, resolveClientPayloadInput } from "./archive.wire.js";
-import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
 import { deliverRemoteResult, isDryRunInput } from "./output-delivery.wire.js";
 import { handleRemoteBlobPut, mimeFromPath } from "./rpc-blob.wire.js";
 import { RPC_WAIT_TIMEOUT_MS, invokeRpcUnixSocket } from "./rpc-client.adapter.js";
-import { buildWireTransportEnvelope } from "./rpc-codec.core.js";
 import { mapSurfaceFailure } from "./rpc-corr.wire.js";
 import { READ_ONLY_COMMANDS, reconcileTransportFailure, withClientCorrId } from "./rpc-corr.wire.js";
 import { invokeHttpRpc } from "./rpc-http-client.adapter.js";
-import { resolveSessionId } from "./session-policy.core.js";
-import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
+import { buildWireTransportEnvelope } from "./transport-codec.core.js";
 import { handleRemoteOkResult } from "./worktree-sync.wire.js";
 
 export async function invokeRpcSocket(
@@ -114,7 +123,7 @@ export function createRemoteTransportApp(endpoint: string, permitToken: string |
     version: FROZEN_LIMITS.PROTOCOL_VERSION,
     capabilities: TRANSPORT_CAPABILITIES,
     commands: buildTransportCommands(),
-    invoke: async (rawInput: TransportInvocationInput): Promise<TransportInvocationResult> => {
+    invoke: async (rawInput: TransportInvocationInput): Promise<TransportInvocationResult<FramePayload>> => {
       const input = withClientCorrId(rawInput);
       try {
         const reqToken = stripBearerPrefix(input.authHeader) ?? permitToken;
@@ -159,7 +168,7 @@ async function resolveClientJsonArg(
   scopeKey: string | undefined,
 ): Promise<string> {
   const parsed = resolveClientPayloadInput(rawArg, workspaceDir);
-  const resolved = await resolveBlobRefsAsync(parsed, (blobPath) =>
+  const resolved = await resolveBlobRefsAsync(parsed, (blobPath: string) =>
     uploadBlobB64(endpoint, permitToken, scopeKey, readWorktreeBlobBytes(blobPath, workspaceDir), mimeFromPath(blobPath)),
   );
   return canonicalizeJcs(resolved);

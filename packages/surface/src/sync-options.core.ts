@@ -13,7 +13,7 @@ import {
   objectValues,
   optStrField,
   reqStrField,
-  validateCliFlagValue,
+  validateCliFlagValueCore,
 } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
 import type { TransportInvocationInput } from "@dyffr/contracts";
@@ -48,16 +48,6 @@ const fail: DecodeFail = (message: string): never => {
   throw contractError(message);
 };
 
-const optSyncStrField = (rec: JcsObject, key: string, nullable = false): string | undefined =>
-  optStrField(rec, key, key, fail, { article: false, nullable, nullMessage: `${key} must not be null; omit it instead` });
-
-const optObjectField = (rec: JcsObject, key: string): JcsObject => {
-  const raw = rec[key];
-  if (raw === undefined) return {};
-  if (raw === null) throw contractError(`${key} must not be null; omit it instead`);
-  return assertJcsObject(raw);
-};
-
 function toStringRecord(value: JcsValue | undefined): Readonly<Record<string, string>> {
   if (value === undefined) return {};
   if (value === null) throw contractError("headers must not be null; omit it instead");
@@ -90,7 +80,7 @@ function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
     const [verb, flag] = SYNC_DECODE_SPECS[key] ?? ["query", "--format"];
     const spec = findCliFlagSpec(verb, flag);
     if (spec === undefined) throw contractError(`unknown sync key ${JSON.stringify(key)}`);
-    sync[key] = validateCliFlagValue(spec, raw, verb, { strict: true });
+    sync[key] = validateCliFlagValueCore(spec, raw, verb, { strict: true });
   }
   return sync;
 }
@@ -98,14 +88,24 @@ function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
 export function decodeTransportInput(value: JcsValue | undefined): TransportInvocationInput {
   const obj = assertJcsObject(value ?? null);
   assertClosedKeys(obj, ["command", "args", "headers", "traceId", "authHeader", "sync"], "transport input", fail, "key-suggest");
-  const command = optSyncStrField(obj, "command");
+  const command = optStrField(obj, "command", "command", fail, {
+    article: false,
+    nullMessage: "command must not be null; omit it instead",
+  });
   if (command === undefined || command.length === 0) throw contractError("command must be a non-empty string");
+  if (obj["args"] === null) throw contractError("args must not be null; omit it instead");
+  if (obj["sync"] === null) throw contractError("sync must not be null; omit it instead");
   return {
     command,
-    args: optObjectField(obj, "args"),
+    args: obj["args"] === undefined ? {} : assertJcsObject(obj["args"]),
     headers: toStringRecord(obj["headers"]),
-    traceId: optSyncStrField(obj, "traceId") ?? "",
-    authHeader: optSyncStrField(obj, "authHeader", true),
-    sync: decodeSyncInput(optObjectField(obj, "sync")),
+    traceId:
+      optStrField(obj, "traceId", "traceId", fail, { article: false, nullMessage: "traceId must not be null; omit it instead" }) ?? "",
+    authHeader: optStrField(obj, "authHeader", "authHeader", fail, {
+      article: false,
+      nullable: true,
+      nullMessage: "authHeader must not be null; omit it instead",
+    }),
+    sync: decodeSyncInput(obj["sync"] === undefined ? {} : assertJcsObject(obj["sync"])),
   };
 }

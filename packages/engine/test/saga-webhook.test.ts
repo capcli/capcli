@@ -69,7 +69,7 @@ describe("webhook ingress law", () => {
           headers,
           signedPayload: signed,
           secrets: ["whsec_x"],
-          toleranceSeconds: 300,
+          tolerance_seconds: 300,
           nowMs,
           deps: cryptoDeps,
         }),
@@ -84,7 +84,7 @@ describe("webhook ingress law", () => {
           headers,
           signedPayload: signed,
           secrets: ["whsec_x"],
-          toleranceSeconds: 300,
+          tolerance_seconds: 300,
           nowMs,
           deps: cryptoDeps,
         }),
@@ -106,7 +106,7 @@ describe("webhook ingress law", () => {
               headers,
               signedPayload: signed,
               secrets: ["whsec_x"],
-              toleranceSeconds: 300,
+              tolerance_seconds: 300,
               nowMs: clientMs + delayMs,
               deps: cryptoDeps,
             }),
@@ -121,7 +121,7 @@ describe("webhook ingress law", () => {
               headers,
               signedPayload: signed,
               secrets: ["whsec_x"],
-              toleranceSeconds: 300,
+              tolerance_seconds: 300,
               nowMs: clientMs + delayMs,
               deps: cryptoDeps,
             }),
@@ -219,7 +219,7 @@ describe("webhook server metrics and bind policy", () => {
     readCappedStream: async (stream: ReadableStream<Uint8Array> | null) => new Uint8Array(await new Response(stream).arrayBuffer()),
     nowMs: () => 1_000,
   };
-  const onWebhook = () => Promise.resolve({ httpStatus: 202 as const });
+  const onWebhook = () => Promise.resolve({ http_status: 202 as const });
   test("non-loopback metrics require bearer; loopback metrics are open", async () => {
     const server = await startBunWebhookServerAdapter({
       addr: "0.0.0.0:0",
@@ -301,7 +301,7 @@ describe("webhook and metrics host, origin, and bearer grammar", () => {
       addr: "127.0.0.1:0",
       onWebhook: async (resourceId) => {
         seen.push(resourceId);
-        return { httpStatus: 202 as const };
+        return { http_status: 202 as const };
       },
       onMetrics: () => "metric 1\n",
       getMaxWebhookBytes: () => 1024,

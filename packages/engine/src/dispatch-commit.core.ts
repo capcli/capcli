@@ -56,7 +56,7 @@ const makeChildSignal = (input: {
     precondition_json: e.precondition !== undefined ? canonicalizeJcs(e.precondition) : null,
     taint: nextTaint,
     status: "queued" as const,
-    audit_meta_json: signal.audit_meta_json ?? null,
+    audit_meta_json: signal.audit_meta_json,
   };
 };
 
@@ -142,7 +142,7 @@ const buildCellWritePlan = (input: {
       scopeKey: signal.scope_key,
       partitionKey: ctx.partitionKey,
       mode: mutate.mode,
-      nextJsonState: mutate.mode === "set" ? canonicalizeJcs(mutate.next_state) : null,
+      next_json_state: mutate.mode === "set" ? canonicalizeJcs(mutate.next_state) : null,
       nextTaint,
       nextEpoch: ctx.liveEpoch + 1,
       schema_ver: signal.schema_ver,
@@ -176,7 +176,7 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
     partition_key: ctx.partitionKey,
     scope_key: signal.scope_key,
     permit_id: signal.permit_id,
-    audit_meta_json: signal.audit_meta_json ?? null,
+    audit_meta_json: signal.audit_meta_json,
     input_json: redactedInputJson,
     pre_state_json: redactedPreStateJson,
     prefetched_json: redactedPrefetchedJson,
@@ -323,7 +323,7 @@ export function planTurnFaultCore(input: TurnFaultInput): TurnFaultPlan {
       partition_key: pk,
       scope_key: signal.scope_key,
       permit_id: signal.permit_id,
-      audit_meta_json: signal.audit_meta_json ?? null,
+      audit_meta_json: signal.audit_meta_json,
       input_json: redactedInputJson,
       pre_state_json: null,
       prefetched_json: null,

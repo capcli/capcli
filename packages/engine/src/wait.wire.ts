@@ -3,12 +3,12 @@ import { nowMs, sleepMs } from "@capcli/runtime";
 import { withEngineDb } from "./sqlite-pool.adapter.js";
 import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core.js";
 
-export async function readWaitOutcome(
+export async function waitCorrSettled(
   store: EngineStoreHandle,
   corrId: string,
   scopeKey: string,
   timeoutMs: number,
-  clockFn: () => number,
+  clockFn: () => number = nowMs,
 ): Promise<WaitOutcome> {
   const deadline = clockFn() + timeoutMs;
   for (;;) {
@@ -38,6 +38,3 @@ export async function readWaitOutcome(
     await sleepMs(25);
   }
 }
-
-export const waitCorrSettled = (store: EngineStoreHandle, corrId: string, scopeKey: string, timeoutMs: number): Promise<WaitOutcome> =>
-  readWaitOutcome(store, corrId, scopeKey, timeoutMs, nowMs);

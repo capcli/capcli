@@ -118,10 +118,10 @@ export function hydrateBundleArtifacts(store: EngineStoreHandle, bundleSha: stri
   verifyHydratedBundle(
     store,
     bundle,
-    new Map(unpacked.files.map((f) => [f.filePath.slice(unpacked.root.length + 1), f.bytes])),
+    new Map(unpacked.files.map((f) => [f.file_path.slice(unpacked.root.length + 1), f.bytes])),
     storedEnv,
     fileEnv,
   );
-  for (const file of unpacked.files) writeAtomicBytes(file.filePath, file.bytes, { mode: 0o600 });
+  for (const file of unpacked.files) writeAtomicBytes(file.file_path, file.bytes, { mode: 0o600 });
   return unpacked.root;
 }

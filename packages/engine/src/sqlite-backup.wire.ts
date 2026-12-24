@@ -12,7 +12,7 @@ export function vacuumBackup(store: EngineStoreHandle, destDir: string, snapshot
   }
   const filePath = `${destDir}/${assertSnapshotId(snapshotId)}.db`;
   vacuumIntoFileAdapter(store, destDir, filePath);
-  return { snapshot_id: snapshotId, filePath };
+  return { snapshot_id: snapshotId, file_path: filePath };
 }
 export function restoreSnapshotFile(dbPath: string, snapshotPath: string): void {
   const tmp = `${dbPath}.restore.tmp`;

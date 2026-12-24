@@ -11,7 +11,7 @@ export type {
 export type { CellNoTimeoutSpec, CellSendOptions, CellStatus, CellSubscribeManifest, CellTimeoutSpec, CellRight } from "./cell.types.js";
 export type { CellTurnHandlerArgs, CellViewSlot, EffectLike, ExpectedEffectSpec, PrefetchBindingSpec } from "./cell.types.js";
 export type { PrefetchParamBinding, TransitionPair, UpcastStepFn } from "./cell.types.js";
-export { ALL_DYFFR_FLAGS, CLI_FLAG_SPECS, DYFFR_FLAG_SPECS, VIEW_SYNC_FLAGS } from "./flag-specs.core.js";
+export { CLI_FLAG_SPECS, VIEW_SYNC_FLAGS } from "./flag-specs.core.js";
 export { BANNED_FLAGS, CLI_COMMAND_SPECS, DATA_SUBCOMMANDS, LIFECYCLE_VERBS, PERMIT_SUBCOMMANDS } from "./commands-spec.core.js";
 export { CapcliDomainError, DIAGNOSTIC_CODES, DIAGNOSTIC_META, DiagCode, EXIT_CODES, UnimplementedError } from "./diagnostics.core.js";
 export { contractError, createCapcliError, createDiagnostic } from "./diagnostics.core.js";
@@ -23,7 +23,7 @@ export type { MirrorConfig, MirrorHead, MirrorLease, ObservedTransition, Prometh
 export type { SafeRetireMetrics, SignalPayloadUpgrade, SimulateTurnInput, SimulateTurnResult } from "./engine-lifecycle.types.js";
 export type { SnapshotBackupResult } from "./engine-lifecycle.types.js";
 export type { AdmissionEmitInput, AdmissionEmitResult, BlobRow, BundleRow, DispatchCycleResult } from "./engine.types.js";
-export type { EngineStoreHandle, IoExecutionResult, ReconcileIoInput, RuntimeMetaRow, ViewDefinition } from "./engine.types.js";
+export type { EngineStoreHandle, IoExecutionResult, ReconcileIoInput, RuntimeMetaRow } from "./engine.types.js";
 export type { ViewEnvelope, ViewPagination, ViewQueryInput, WebhookIngressInput, WebhookIngressResult } from "./engine.types.js";
 export type { WebhookServerHandle } from "./engine.types.js";
 export { ARCHIVE_MODES, AUTH_TYPES, CELL_STATUSES, CHANGE_CLASSES, DELIVERY_MODES, EFFECT_KINDS, HTTP_METHODS } from "./enums.core.js";
@@ -39,15 +39,15 @@ export {
 } from "./enums.core.js";
 export { ARCHIVE_LIMITS, AWAITING_APPROVAL_STATUS, CAPCLI_VERSION, DAY_MS, DEFAULT_SYSTEM_BLOBS } from "./limits.core.js";
 export { DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./limits.core.js";
-export { RESERVED_VIEW_PARAMS, SYSTEM_MANIFEST_VERSION, TOKEN_CAGE } from "./limits.core.js";
-export { CRLF_RE, ENTITY_ID_RE, FIELD_PATH_RE, SHA256_HEX_RE, SNAPSHOT_ID_RE, TOPIC_RE } from "./patterns.core.js";
+export { RESERVED_VIEW_PARAMS, SKILL_MD_FILE, SYSTEM_MANIFEST_VERSION, TOKEN_CAGE } from "./limits.core.js";
+export { CRLF_RE, ENTITY_ID_RE, FIELD_PATH_RE, SHA256_HEX_RE, SNAPSHOT_ID_RE, TOPIC_RE, assertSafeId } from "./patterns.core.js";
 export { assertBundleSha64, assertEntityId } from "./primitives.core.js";
 export { assertFieldPath, assertSha256Hex } from "./primitives.core.js";
 export { assertSnapshotId, cmpLex, hasOwn } from "./primitives.core.js";
 export { isEndpointRef, isJcsObject, isVaultRef, pickOneOf } from "./primitives.core.js";
 export { assertSafeRelativePath, confinedTarget } from "./primitives.core.js";
 export { hasCtrlChar, relativePathEscapes, stripUndefined } from "./primitives.core.js";
-export { acceptedFlagsForVerb, coerceCliFlagValueCore as coerceCliFlagValue } from "./commands.core.js";
+export { acceptedFlagsForVerb, coerceCliFlagValueCore } from "./commands.core.js";
 export { resolveEmitPositionals } from "./commands.core.js";
 export { didYouMean } from "./primitives.core.js";
 export { specAppliesToVerb } from "./commands.core.js";
@@ -60,30 +60,23 @@ export { assertCombosCore } from "./commands.core.js";
 export { assertSubcommandFlagRulesCore } from "./commands.core.js";
 export { assertStrictJcs, canonicalizeJcs } from "./jcs.core.js";
 export { parseJcs } from "./jcs.core.js";
-export { isValidJcsValueCore as isValidJcsValue } from "./primitives.core.js";
+export { isValidJcsValueCore } from "./primitives.core.js";
 export { parseJcsTrusted } from "./jcs.core.js";
 export { deriveTurnUuid } from "./turn-id.core.js";
-export { validateCliFlagValueCore as validateCliFlagValue } from "./flag-validate.core.js";
+export { validateCliFlagValueCore } from "./flag-validate.core.js";
 export { validateVerbArgs } from "./verb-args.core.js";
 export { buildCliHelpText, HELP_ENV_LINES } from "./help.core.js";
 export { bindBearerToFrame } from "./rpc-frame.core.js";
-export {
-  buildWireEnvelopeCore,
-  decodeResultFrameCore,
-  encodeResultFrameCore,
-  parseWireEnvelopeCore,
-  toRpcErrorObjectCore,
-  wireEnvelopeFail,
-} from "./rpc-codec.core.js";
-export type { WireEnvelopeFail, WireEnvelopeInput, WireResultFields } from "./rpc-codec.core.js";
+export { buildWireEnvelopeCore, decodeResultFrameCore } from "./rpc-codec.core.js";
+export type { WireEnvelopeFail, WireEnvelopeInput } from "./rpc-codec.core.js";
 export { createNoActiveBundleError, findDiagnosticCode, mapViewSigCode } from "./errors.core.js";
 export { getDiagnosticExitCode, isDiagnosticCode } from "./errors.core.js";
 export type { ClosedKeysStyle, DecodeFail } from "./decode.core.js";
 export type { OptStrFieldOpts, ReqStrFieldOpts } from "./decode.core.js";
 export { assertClosedKeys, optBoolField } from "./decode.core.js";
-export { optNonNegNumField, optObjectValueCore as optObjectValue } from "./decode.core.js";
+export { optNonNegNumField, optObjectValueCore } from "./decode.core.js";
 export { optStrField, reqBoolField, reqEnumField } from "./decode.core.js";
-export { reqObjectValueCore as reqObjectValue, reqStrField, optEnum } from "./decode.core.js";
+export { optEnum, reqObjectValueCore, reqStrField } from "./decode.core.js";
 export { optNum, optPlainObj, optStr, reqBool } from "./decode.core.js";
 export { reqEnum, reqNonEmptyStr, reqNonNegInt } from "./decode.core.js";
 export { reqNum, reqPlainObj, reqPosInt, reqStr } from "./decode.core.js";
@@ -116,12 +109,12 @@ export {
   deriveRequiredRightCore,
   fixedPartitionKey,
   messageOfTarget,
-  partitionKeyFromPayloadValueCore as partitionKeyFromPayloadValue,
+  partitionKeyFromPayloadValueCore,
   resolveTargetPartition,
   safeTargetCellParts,
 } from "./partition.core.js";
 export { toPrefetchedViewsMap } from "./prefetch.core.js";
-export { getDotPath, pickJsonField } from "./dot-path.core.js";
+export { getDotPath, normalizeDotPath, pickJsonField } from "./dot-path.core.js";
 export { normalizeArchiveEntries, BUNDLE_FILE_RE, assertResolvedPayload } from "./archive.core.js";
 export { mapBlobRefs } from "./archive.core.js";
 export { assertMirrorUri, isLoopbackAddress, isLoopbackHost, normalizeHostname } from "./url.core.js";
@@ -171,7 +164,6 @@ export {
   beforeDashDashCore,
   flagNameOfCore,
   parseMetaAction,
-  parseShellInvocation,
   readArgvFlagValueCore,
   rejectBannedFlags,
   scanBinMetaCore,
@@ -180,7 +172,10 @@ export {
   wantsJsonFormat,
   wantsVersion,
 } from "./argv-parse.core.js";
-export type { ArgvFlagValue, MetaAction, ShellInvocation, ShellParseOptions } from "./argv-parse.core.js";
+export type { ArgvFlagValue, MetaAction } from "./argv-parse.core.js";
+export { parseShellInvocation } from "./shell-invocation.core.js";
+export type { ShellInvocation } from "./shell-invocation.core.js";
+export type { ShellParseOptions } from "./shell-fold.core.js";
 export { SYNC_ARG_KEYS_CORE, allowedSyncWireKeysCore, mergeSyncArgsCore, validateSyncObjectCore } from "./sync-args.core.js";
 export { validatedSyncValueCore } from "./sync-args.core.js";
 export type { SyncObjectSpec } from "./sync-args.core.js";
@@ -191,7 +186,19 @@ export type { CapsCellEntry, CapsCoverage, CapsResourceEntry, CapsResult, DriftE
 export type { InspectCellResult, InspectCorrResult, InspectCorrSignal, InspectHandleEntry } from "./presentation.types.js";
 export type { InspectResourceResult, InspectSessionResult, InspectTurnResult, RegistryResourceEntry } from "./presentation.types.js";
 export type { RpcRemoteResult, SurfacePresentation, VerifyPresentation, CaughtFailure } from "./presentation.types.js";
-export type { FailureDetailsShape, SyncFrameShape, VerbResult } from "./presentation.types.js";
+export type {
+  FailureDetailsShape,
+  JsonSchemaObject,
+  JsonSchemaProperty,
+  SnapshotFrame,
+  SyncFrameShape,
+  TransportCapabilities,
+  TransportCommandSpec,
+  TransportErrorPayload,
+  TransportInvocationResult,
+  TransportOutcome,
+  VerbResult,
+} from "./presentation.types.js";
 export { sha256HexPure } from "./sha256.core.js";
 export {
   isSqlIdentStart,
@@ -207,3 +214,18 @@ export {
 export type { SqlParamMatch, SqlStringLiteral } from "./sql-scan.core.js";
 export { assertManifestHashesCore, parseManifestAnchorCore } from "./manifest-anchor.core.js";
 export type { ManifestAnchor, ManifestAnchorParseOptions } from "./manifest-anchor.core.js";
+export { isAgentHarnessEnv, resolveEffectiveTty, resolveSessionId } from "./session-policy.core.js";
+export { assertTokenCage } from "./token-cage.core.js";
+export { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
+export {
+  buildDivergenceConflict,
+  buildTransportOkResult,
+  classifyErrorInstance,
+  encodeTransportResult,
+  extractErrorInfo,
+  mapTransportFailure,
+  mapWaitFailure,
+  toRpcErrorLine,
+} from "./transport-error.core.js";
+export type { DyffrErrorShape, ExtractedErrorInfo, WaitFailureProjection } from "./transport-error.core.js";
+export { reqSqlBlob, reqSqlNum, reqSqlStr } from "./sql-row.core.js";

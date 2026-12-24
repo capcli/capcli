@@ -5,9 +5,9 @@ import { pinnedHttpRequestAdapter } from "./http-egress.adapter.js";
 import { MAX_REDIRECTS, MAX_REDIRECT_HOPS, REDIRECT_STATUSES, nextRedirectStateCore } from "./http-egress.core.js";
 import { assertSafeIpLiteralCore } from "./io.core.js";
 
-export async function fetchWithHardenedRedirectsAdapter(
+export async function fetchWithHardenedRedirects(
   req: EgressFetchRequest,
-  deps: HttpTransportDeps,
+  deps: HttpTransportDeps = { assertSafeIp: assertSafeIpLiteralCore, readCappedStream },
   opts: PinnedTransportOptions = {},
 ): Promise<HttpTransportResponse> {
   let currUrl = req.url;
@@ -52,6 +52,3 @@ export async function fetchWithHardenedRedirectsAdapter(
   }
   throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "redirect limit exceeded", culprit: "caller" });
 }
-
-export const fetchWithHardenedRedirects = (req: EgressFetchRequest): Promise<HttpTransportResponse> =>
-  fetchWithHardenedRedirectsAdapter(req, { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream });

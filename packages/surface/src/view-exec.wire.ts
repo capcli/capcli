@@ -1,4 +1,4 @@
-import { buildViewDefinition, executeViewQuery, hydrateBundleArtifacts, readRuntimeMeta } from "@capcli/engine";
+import { buildViewDefinition, executeViewQuery, handleCaches, hydrateBundleArtifacts, readRuntimeMeta } from "@capcli/engine";
 import {
   DiagCode,
   type EngineStoreHandle,
@@ -6,20 +6,19 @@ import {
   RESERVED_VIEW_PARAMS,
   type RegistryViewEntry,
   type ViewEnvelope,
+  assertSafeId,
   createCapcliError,
   sqlParamNames,
 } from "@capcli/protocol";
 import { readOptionalTextFile } from "@capcli/runtime";
-import { assertSafeId } from "@dyffr/contracts";
 import { parseAfterCursorCore } from "./args.core.js";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
-import { viewSqlCacheOf } from "./handle-caches.adapter.js";
 
 const MAX_VIEW_SQL_CACHE = 256;
 function resolveViewSql(store: EngineStoreHandle, stateDir: string, safeId: string, activeBundleSha: string | null): string | null {
   if (activeBundleSha !== null) {
     const cacheKey = `${stateDir}\0${activeBundleSha}\0${safeId}`;
-    const viewSqlCache = viewSqlCacheOf(store);
+    const viewSqlCache = handleCaches(store).viewSql;
     const hit = viewSqlCache.get(cacheKey);
     if (hit !== undefined) return hit;
     const bundleDir = `${stateDir}/public/bundles/${activeBundleSha}`;
@@ -70,7 +69,7 @@ export function executeWorkspaceView(req: WorkspaceViewRequest): {
   const cursor = parseAfterCursorCore(viewId, entry, afterKey);
   const boundParams = cursor.priority !== undefined ? { ...params, cursor_priority: cursor.priority } : params;
   const def = buildViewDefinition(safeId, sql, safeId === "pending_applies" ? { ...entry, root_only: true } : entry);
-  const res = executeViewQuery(store, def, { scopeKey, params: boundParams, afterKey: cursor.key, limit });
+  const res = executeViewQuery(store, def, { scope_key: scopeKey, params: boundParams, after_key: cursor.key, limit });
   return { items: res.items, readEpoch: res.read_epoch, envelope: res };
 }
 function viewParamSets(

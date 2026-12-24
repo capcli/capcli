@@ -1,10 +1,6 @@
 import ts from "typescript";
+import { type SourceEntry, isExported } from "./ast-shared.js";
 import { type GateIssue, addNodeIssue, isProductSrc } from "./types.js";
-
-interface SourceEntry {
-  readonly rel: string;
-  readonly sf: ts.SourceFile;
-}
 
 interface OwnerRule {
   readonly pattern: RegExp;
@@ -58,7 +54,7 @@ const OWNER_RULES: readonly OwnerRule[] = [
     owners: ["packages/protocol/src/primitives.core.ts"],
     reason: "single control-char check",
   },
-  { pattern: /^reqSql(?:Str|Num)/, owners: ["packages/engine/src/sqlite-row.core.ts"], reason: "single SQL row decoder" },
+  { pattern: /^reqSql(?:Str|Num|Blob)/, owners: ["packages/protocol/src/sql-row.core.ts"], reason: "single SQL row decoder" },
 ];
 
 const REQUIRED_EDGES: readonly RequiredEdge[] = [
@@ -73,10 +69,6 @@ const REQUIRED_EDGES: readonly RequiredEdge[] = [
     reason: "single bundle manifest/signature verifier",
   },
 ];
-
-function isExported(node: ts.Node): boolean {
-  return ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false);
-}
 
 function checkOwnedExport(sf: ts.SourceFile, rel: string, node: ts.Node, name: string, issues: GateIssue[]): void {
   for (const rule of OWNER_RULES) {

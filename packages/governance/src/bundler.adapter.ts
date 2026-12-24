@@ -3,7 +3,7 @@ import { dirname, join, relative } from "node:path";
 import { DiagCode, decodeUtf8Lossy, isArrayOf, objectEntries, utf8Bytes } from "@capcli/protocol";
 import { type JcsValue, cmpLex, createCapcliError, isJcsObject, parseJcs } from "@capcli/protocol";
 import { chmodSync, existsSync, mkdtempSync, removeTreeSync, spawnProcess, spawnSyncProcess, unlinkSync } from "@capcli/runtime";
-import { readCappedStream, writeAtomicBytes as writeFileAtomic } from "@capcli/runtime";
+import { readCappedStream, writeAtomicBytes } from "@capcli/runtime";
 import { CELL_BOOTSTRAP, SCENARIO_BOOTSTRAP } from "./bundler-bootstrap.core.js";
 import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types.js";
 
@@ -73,7 +73,7 @@ async function spawnIsolatedLoader(
 }
 
 function writeBootstrapFile(stagingDir: string, relPath: string, contents: string): void {
-  writeFileAtomic(join(stagingDir, relPath), utf8Bytes(contents), { mode: 0o600 });
+  writeAtomicBytes(join(stagingDir, relPath), utf8Bytes(contents), { mode: 0o600 });
 }
 
 export async function loadStagedExportsAdapter(
@@ -140,7 +140,7 @@ export async function runScenarioBundleAdapter(input: {
       snapPath,
       startMs,
       artifacts: harnessArtifacts,
-      scenarios: scenarioFiles.map((filePath) => ({ id: filePath, filePath })),
+      scenarios: scenarioFiles.map((file_path) => ({ id: file_path, file_path })),
     }),
   );
   const outcome = await spawnIsolatedLoader(stagingDir, SCENARIO_BOOTSTRAP_PATH, SCENARIO_TIMEOUT_MS, false);
@@ -174,7 +174,7 @@ export function bundleCellWorkersAdapter(
   const out: Record<string, Uint8Array> = {};
   for (const [id, entryPath] of objectEntries(entryPaths).sort(([a], [b]) => cmpLex(a, b))) {
     const wrapper = join(dirname(entryPath), `.__worker_${id}.ts`);
-    writeFileAtomic(
+    writeAtomicBytes(
       wrapper,
       utf8Bytes(
         `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(`./${relativePosix(dirname(entryPath), entryPath)}`)};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures")) ?? (Object.hasOwn(ns, "manifest") && Object.hasOwn(ns, "handle") && Object.hasOwn(ns, "fixtures") ? { manifest: ns.manifest, handle: ns.handle, fixtures: ns.fixtures, upcastState: ns.upcastState, upcastSignal: ns.upcastSignal } : undefined);\nvoid runWorkerEntrypoint(mod);\n`,

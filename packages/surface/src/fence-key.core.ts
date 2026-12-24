@@ -3,11 +3,11 @@ import {
   type RegistryJson,
   type RegistryViewEntry,
   getDotPath,
+  normalizeDotPath,
   parseSignalTarget,
   parseTargetPrefix,
   resolveTargetPartition,
 } from "@capcli/protocol";
-import { normalizeDotPath } from "@dyffr/contracts";
 
 function resolvePayloadStringPath(payload: JcsObject, pathExpr: string): string | undefined {
   const clean = normalizeDotPath(pathExpr.startsWith("$.") ? pathExpr.slice(2) : pathExpr);

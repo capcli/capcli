@@ -163,8 +163,8 @@ const diffResource = (rid: string, p: ResourceSpec | undefined, n: ResourceSpec 
     return { ...EMPTY_DELTA, tightening: true, egress: [`-resource:${rid}`, ...p.vault_refs.map((v) => `-vault:${v}`)] };
   if (p === undefined || n === undefined) return EMPTY_DELTA;
   let acc = EMPTY_DELTA;
-  if (p.http.baseUrlRef !== n.http.baseUrlRef)
-    acc = mergeDelta(acc, { tightening: true, egress: [`endpoint:${rid}:${p.http.baseUrlRef}->${n.http.baseUrlRef}`] });
+  if (p.http.base_url_ref !== n.http.base_url_ref)
+    acc = mergeDelta(acc, { tightening: true, egress: [`endpoint:${rid}:${p.http.base_url_ref}->${n.http.base_url_ref}`] });
   acc = mergeDelta(acc, resourceSetDelta(rid, p, n));
   const webhook = resourceWebhookDelta(rid, p, n);
   return webhook !== null ? mergeDelta(acc, webhook) : acc;

@@ -1,4 +1,3 @@
-import { CLI_FLAG_SPECS } from "./commands-spec.core.js";
 import {
   assertCombosCore,
   assertNoExtraPositionalCore,
@@ -10,6 +9,7 @@ import {
   validateUpTls,
 } from "./commands.core.js";
 import { contractError, createCapcliError } from "./diagnostics.core.js";
+import { CLI_FLAG_SPECS } from "./flag-specs.core.js";
 import { validateInitCore } from "./init-args.core.js";
 import type { CapcliVerb } from "./protocol.types.js";
 import { validateDataCore, validatePermitCore } from "./verb-subcommands.core.js";

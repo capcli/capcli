@@ -1,6 +1,19 @@
-const UTF8_ENCODER: TextEncoder = new TextEncoder();
-const UTF8_FATAL_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
-const UTF8_LOSSY_DECODER: TextDecoder = new TextDecoder();
+interface TextEncoderLike {
+  encode(input?: string): Uint8Array<ArrayBuffer>;
+}
+
+interface TextDecoderLike {
+  decode(input?: Uint8Array, options?: { readonly stream?: boolean | undefined }): string;
+}
+
+declare const TextEncoder: { new (): TextEncoderLike };
+declare const TextDecoder: {
+  new (label?: string, options?: { readonly fatal?: boolean | undefined }): TextDecoderLike;
+};
+
+const UTF8_ENCODER: TextEncoderLike = new TextEncoder();
+const UTF8_FATAL_DECODER: TextDecoderLike = new TextDecoder("utf-8", { fatal: true });
+const UTF8_LOSSY_DECODER: TextDecoderLike = new TextDecoder();
 
 export function utf8Bytes(text: string): Uint8Array<ArrayBuffer> {
   return UTF8_ENCODER.encode(text);

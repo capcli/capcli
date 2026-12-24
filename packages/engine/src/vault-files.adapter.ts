@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { DiagCode, createCapcliError, decodeUtf8, decodeUtf8Lossy } from "@capcli/protocol";
+import { DiagCode, createCapcliError, decodeUtf8 } from "@capcli/protocol";
 import {
   assertPrivateKeyFileMode,
   chmodSync,
@@ -7,11 +7,8 @@ import {
   existsSync,
   readDirEntriesSync,
   readFileSync,
-  unlinkSync,
   writeBytesFileSync,
 } from "@capcli/runtime";
-
-const LEGACY_PLAINTEXT_MARKER = ".legacy-plaintext";
 
 export const decodeVaultKeyAdapter = (raw: string, label: string): Uint8Array => {
   const trimmed = raw.trim();
@@ -68,21 +65,6 @@ export function ensureVaultKeyFile(stateDir: string): string {
   return keyPath;
 }
 
-function legacyPlaintextMarkerPathAdapter(stateDir: string): string {
-  return `${stateDir}/private/vault/${LEGACY_PLAINTEXT_MARKER}`;
-}
-
-export function hasLegacyPlaintextMarkerAdapter(stateDir: string): boolean {
-  return existsSync(legacyPlaintextMarkerPathAdapter(stateDir));
-}
-
-export function ensureLegacyPlaintextMarkerAdapter(stateDir: string): void {
-  const marker = legacyPlaintextMarkerPathAdapter(stateDir);
-  if (existsSync(marker)) return;
-  ensureDirSync(dirname(marker), { recursive: true, mode: 0o700 });
-  writeBytesFileSync(marker, "plaintext vault existed under an explicitly configured plaintext backend\n", { mode: 0o600, flag: "wx" });
-}
-
 const listVaultFiles = (dir: string, prefix: string, out: string[]): void => {
   const entries = ((): readonly { readonly name: string; isDirectory(): boolean; isFile(): boolean }[] | null => {
     try {
@@ -99,25 +81,9 @@ const listVaultFiles = (dir: string, prefix: string, out: string[]): void => {
   for (const entry of entries) {
     const rel = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) listVaultFiles(`${dir}/${entry.name}`, rel, out);
-    else if (entry.isFile() && rel !== LEGACY_PLAINTEXT_MARKER) out.push(rel);
+    else if (entry.isFile()) out.push(rel);
   }
 };
-
-export function clearLegacyMarkerIfMigratedAdapter(stateDir: string): void {
-  const marker = legacyPlaintextMarkerPathAdapter(stateDir);
-  if (!existsSync(marker)) return;
-  const files: string[] = [];
-  listVaultFiles(`${stateDir}/private/vault`, "", files);
-  const remainingPlaintext = files.some((rel) => {
-    try {
-      const bytes = new Uint8Array(readFileSync(`${stateDir}/private/vault/${rel}`));
-      return decodeUtf8Lossy(bytes.subarray(0, 8)) !== "CAPVLT01";
-    } catch {
-      return true;
-    }
-  });
-  if (!remainingPlaintext) unlinkSync(marker);
-}
 
 export function listVaultFileRefsAdapter(stateDir: string): readonly string[] {
   const files: string[] = [];

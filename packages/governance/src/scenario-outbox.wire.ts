@@ -57,7 +57,7 @@ const resolveMockInput = (
   const key = ioKey(row.resource_id, row.op);
   const queue = mocks.queues.get(key);
   const queued = queue !== undefined && queue.length > 0 ? queue.shift() : undefined;
-  const defBody = mocks.defaults.has(key) ? mocks.defaults.get(key) : artifacts.resources[row.resource_id]?.operations[row.op]?.simMock;
+  const defBody = mocks.defaults.has(key) ? mocks.defaults.get(key) : artifacts.resources[row.resource_id]?.operations[row.op]?.sim_mock;
   if (queued === undefined && defBody === undefined) {
     throw createCapcliError({ code: DiagCode.E_VERIFY_SCENARIO, remedy: `missing mockIo for ${key}`, culprit: "cell" });
   }

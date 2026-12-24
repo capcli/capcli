@@ -1,5 +1,8 @@
-import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS, type CliFlagSpec, specAppliesToVerb } from "@capcli/protocol";
-import type { JsonSchemaObject, JsonSchemaProperty, TransportCapabilities, TransportCommandSpec } from "@dyffr/contracts";
+import { CLI_COMMAND_SPECS } from "./commands-spec.core.js";
+import { specAppliesToVerb } from "./commands.core.js";
+import { CLI_FLAG_SPECS } from "./flag-specs.core.js";
+import type { JsonSchemaObject, JsonSchemaProperty, TransportCapabilities, TransportCommandSpec } from "./presentation.types.js";
+import type { CliFlagSpec } from "./protocol.types.js";
 
 export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
 const KIND_TYPE_MAP: Readonly<Record<CliFlagSpec["kind"], string>> = {

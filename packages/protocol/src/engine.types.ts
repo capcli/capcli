@@ -1,7 +1,6 @@
 import type { AppliedBundleInput } from "./engine-lifecycle.types.js";
 import type { IoReply } from "./resource.types.js";
 import type { SchemaNode } from "./schema.types.js";
-import type { RegistryViewColumn, RegistryViewParam } from "./system.types.js";
 import type { DiagnosticCode, JcsObject, JcsValue, SignalPrecondition, SignalPriority, Taint } from "./wire.types.js";
 
 export interface EngineStoreHandle {
@@ -29,26 +28,12 @@ export interface RuntimeMetaRow {
   readonly heartbeat_ts: number;
 }
 
-export interface ViewDefinition {
-  readonly id: string;
-  readonly sql: string;
-  readonly key_col: string;
-  readonly key_cell?: string | undefined;
-  readonly priority_col?: string | undefined;
-  readonly optional_params: readonly string[];
-  readonly params?: readonly RegistryViewParam[] | undefined;
-  readonly columns?: readonly RegistryViewColumn[] | undefined;
-  readonly fence_cols: readonly string[];
-  readonly volatile_cols: readonly string[];
-  readonly root_only?: boolean | undefined;
-}
-
 export interface ViewQueryInput {
-  readonly scopeKey: string;
+  readonly scope_key: string;
   readonly params: JcsObject;
   readonly limit?: number | undefined;
-  readonly afterKey?: string | undefined;
-  readonly cutKey?: string | undefined;
+  readonly after_key?: string | undefined;
+  readonly cut_key?: string | undefined;
 }
 
 export interface ViewPagination {
@@ -69,18 +54,18 @@ export interface AdmissionEmitInput {
   readonly target: string;
   readonly payload: JcsValue;
   readonly schema: SchemaNode;
-  readonly permitId: string;
-  readonly signalId: string;
+  readonly permit_id: string;
+  readonly signal_id: string;
   readonly taint: Taint;
-  readonly requireClean?: boolean | undefined;
-  readonly scopeKey: string;
-  readonly corrId?: string | undefined;
-  readonly dedupKey?: string | undefined;
-  readonly dedupGlobal?: boolean | undefined;
+  readonly require_clean?: boolean | undefined;
+  readonly scope_key: string;
+  readonly corr_id?: string | undefined;
+  readonly dedup_key?: string | undefined;
+  readonly dedup_global?: boolean | undefined;
   readonly priority?: SignalPriority | undefined;
   readonly precondition?: SignalPrecondition | undefined;
-  readonly auditMetaJson?: string | undefined;
-  readonly nowMs?: number | undefined;
+  readonly audit_meta_json?: string | undefined;
+  readonly now_ms?: number | undefined;
 }
 
 export interface AdmissionEmitResult {
@@ -105,18 +90,18 @@ export interface IoExecutionResult {
 }
 
 export type ReconcileIoInput =
-  | { readonly ioId: string; readonly resolution: "ok"; readonly payload?: JcsValue | undefined }
-  | { readonly ioId: string; readonly resolution: "fail"; readonly errorCode?: DiagnosticCode | undefined };
+  | { readonly io_id: string; readonly resolution: "ok"; readonly payload?: JcsValue | undefined }
+  | { readonly io_id: string; readonly resolution: "fail"; readonly error_code?: DiagnosticCode | undefined };
 
 export interface WebhookIngressInput {
   readonly headers: Readonly<Record<string, string>>;
-  readonly rawBody: string;
-  readonly nowMs: number;
+  readonly raw_body: string;
+  readonly now_ms: number;
 }
 
 export interface WebhookIngressResult {
-  readonly httpStatus: 202 | 400 | 401 | 413 | 415 | 429;
-  readonly signalId?: string | undefined;
+  readonly http_status: 202 | 400 | 401 | 413 | 415 | 429;
+  readonly signal_id?: string | undefined;
   readonly deduplicated?: boolean | undefined;
 }
 

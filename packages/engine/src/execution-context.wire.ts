@@ -22,11 +22,8 @@ export function loadExecutionContext(store: EngineStoreHandle): ExecutionContext
   const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
   const caches = handleCaches(store);
   const loadConfig = (): InstanceConfig => {
-    if (!caches.configLoaded) {
-      caches.configValue = readInstanceConfig(store);
-      caches.configLoaded = true;
-    }
-    return caches.configValue as InstanceConfig;
+    if (caches.config === null) caches.config = readInstanceConfig(store);
+    return caches.config;
   };
   const vaultCache = caches.vaultCache;
   const vaultSecrets = (refs: readonly VaultRef[]): Readonly<Record<string, string>> =>

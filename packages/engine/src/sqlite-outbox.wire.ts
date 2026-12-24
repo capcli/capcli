@@ -109,7 +109,7 @@ export function readIoOutboxItem(store: EngineStoreHandle, outboxId: string, now
         : (db.get<{ permit_id: string }>("SELECT permit_id FROM signals WHERE id = ? LIMIT 1", [row.signal_id])?.permit_id ?? "");
     return {
       row,
-      permitId,
+      permit_id: permitId,
       minCount: countRows(db, "SELECT COUNT(*) AS cnt FROM io_outbox WHERE resource_id = ? AND id != ? AND created_at >= ?", [
         row.resource_id,
         outboxId,
@@ -169,18 +169,18 @@ export function reconcileAmbiguousIoRow(
   return inImmediateTxn(store, (db) => {
     const raw = db.get<{ signal_id: string; scope_key: string; reply_to: string }>(
       "SELECT signal_id, scope_key, reply_to FROM io_outbox WHERE id = ? AND status = 'ambiguous' LIMIT 1",
-      [input.ioId],
+      [input.io_id],
     );
     if (raw === null) return false;
     db.run("UPDATE io_outbox SET status = ?, leased_until = NULL WHERE id = ? AND status = 'ambiguous'", [
       input.resolution === "ok" ? "done" : "failed",
-      input.ioId,
+      input.io_id,
     ]);
     if (raw.reply_to.length > 0)
       enqueueReplyInTxn({
         store,
         db,
-        outboxId: input.ioId,
+        outboxId: input.io_id,
         scopeKey: raw.scope_key,
         replyTo: raw.reply_to,
         signalId: raw.signal_id,

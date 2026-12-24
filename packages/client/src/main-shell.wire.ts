@@ -1,19 +1,25 @@
-import { type CapcliVerb, type ExitCode, parseMetaAction, rejectBannedFlags, scanOutputFormat } from "@capcli/protocol";
+import {
+  type CapcliVerb,
+  type ExitCode,
+  type ShellInvocation,
+  parseMetaAction,
+  rejectBannedFlags,
+  resolveSessionId,
+  scanOutputFormat,
+} from "@capcli/protocol";
 import { TRANSPORT_HEADERS } from "@capcli/protocol";
 import { registerShutdownHook } from "@capcli/runtime";
 import type { TransportApp } from "@dyffr/contracts";
 import { emitHelp, emitVersion, handleShellFailure } from "./control-emit.wire.js";
 import { extractCapcliShellArgs, parseMcpHttpAddr } from "./flag-values.core.js";
-import { serveMcpHttpAdapter } from "./mcp-http.wire.js";
-import { serveMcpAdapter } from "./mcp-stdio.wire.js";
-import { resolveSessionId } from "./session-policy.core.js";
-import type { ExtractedShellArgs } from "./shell.types.js";
+import { serveMcpHttp } from "./mcp-http.wire.js";
+import { serveMcp } from "./mcp-stdio.wire.js";
 
-export const wireString = (shell: ExtractedShellArgs, key: string): string | undefined =>
+export const wireString = (shell: ShellInvocation, key: string): string | undefined =>
   typeof shell.wireArgs[key] === "string" && shell.wireArgs[key].length > 0 ? shell.wireArgs[key] : undefined;
 
 export function resolveShellHeaders(
-  shell: ExtractedShellArgs,
+  shell: ShellInvocation,
   effectiveTty: boolean,
   env: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string>> {
@@ -28,10 +34,8 @@ export function resolveShellHeaders(
   };
 }
 
-export const runMcpServer: typeof serveMcpAdapter = serveMcpAdapter;
-
 async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string, permitToken: string | undefined): Promise<void> {
-  const handle = await serveMcpHttpAdapter(app, { ...parseMcpHttpAddr(mcpAddr), permitToken });
+  const handle = await serveMcpHttp(app, { ...parseMcpHttpAddr(mcpAddr), permitToken });
   const { promise: stopped, resolve: resolveStopped } = Promise.withResolvers<void>();
   const detach = registerShutdownHook(async () => {
     try {
@@ -50,12 +54,12 @@ async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string, perm
 export async function runMcpWithApp(app: TransportApp, mcpAddr: string | undefined, permitToken: string | undefined): Promise<void> {
   if (mcpAddr !== undefined) parseMcpHttpAddr(mcpAddr);
   if (mcpAddr !== undefined) await serveMcpHttpUntilStopped(app, mcpAddr, permitToken);
-  else await runMcpServer(app, { transport: "stdio" });
+  else await serveMcp(app, { transport: "stdio" });
 }
 
 export interface ShellMainSpec {
   readonly helpText: (verb: CapcliVerb | undefined) => string;
-  readonly dispatch: (shell: ExtractedShellArgs, argv: readonly string[]) => Promise<ExitCode>;
+  readonly dispatch: (shell: ShellInvocation, argv: readonly string[]) => Promise<ExitCode>;
 }
 
 export async function runShellMain(argv: readonly string[], spec: ShellMainSpec): Promise<ExitCode> {

@@ -41,11 +41,20 @@ export function getDotPath(root: JcsValue, pathExpr: string): LookupResult<JcsVa
   return { found: true, value: current };
 }
 
-// --- payload pick (from payload.core.ts) ---
-
 export function pickJsonField(data: JcsObject, pickPath: string | undefined): JcsValue {
   if (pickPath === undefined || pickPath.length === 0) return data;
   const dot = getDotPath(data, pickPath);
   if (!dot.found) throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `pick path not found: ${pickPath}` });
   return dot.value;
+}
+
+const ARRAY_INDEX_SEG_RE = /^[0-9]+$/;
+
+export function normalizeDotPath(path: string, rejectArrayIndex = false): string {
+  const stripped = path.startsWith("/") ? path.slice(1) : path;
+  const normalized = stripped.replaceAll("/", ".");
+  if (rejectArrayIndex && normalized.split(".").some((seg) => ARRAY_INDEX_SEG_RE.test(seg))) {
+    throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `Array index path "${path}" is forbidden`, culprit: "caller" });
+  }
+  return normalized;
 }

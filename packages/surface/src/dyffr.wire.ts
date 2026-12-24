@@ -4,9 +4,16 @@ import {
   FROZEN_LIMITS,
   type JcsObject,
   type SourceArchive,
+  TRANSPORT_CAPABILITIES,
   assertSafeRelativePath,
+  assertTokenCage,
+  buildTransportCommands,
+  buildTransportOkResult,
   canonicalizeJcs,
+  classifyErrorInstance,
+  extractErrorInfo,
   isJcsObject,
+  mapTransportFailure,
   objectEntries,
   parseJcs,
   pickJsonField,
@@ -17,13 +24,9 @@ import type { TransportApp, TransportInvocationInput, TransportInvocationResult 
 import { executeTransportCommand } from "./dyffr-dispatch.wire.js";
 import { receiptOutResultCore } from "./dyffr-receipt.core.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
-import { extractErrorInfo } from "./runtime.adapter.js";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions } from "./surface.types.js";
 import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { buildSyncDbConfig } from "./sync-options.core.js";
-import { assertTokenCage } from "./token-cage.core.js";
-import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
-import { buildTransportOkResult, classifyErrorInstance, mapTransportFailure } from "./transport-error.core.js";
 
 export function buildTransportDeps(input: {
   readonly store: CapcliTransportDeps["store"];

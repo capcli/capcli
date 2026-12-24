@@ -1,4 +1,4 @@
-import { type CapcliVerb, type ShellInvocation, parseShellInvocation } from "@capcli/protocol";
+import { type CapcliVerb, type JcsValue, type ShellInvocation, parseShellInvocation } from "@capcli/protocol";
 import { parseBindAddr } from "@capcli/protocol";
 import { normalizeBindAddr, normalizeRpcAddr } from "./addr.core.js";
 import type { McpHttpAddr } from "./mcp.types.js";
@@ -10,7 +10,7 @@ const normalizers: Readonly<Record<string, (value: string) => string>> = {
   "--mcp-addr": (value) => normalizeBindAddr("--mcp-addr", value),
 };
 
-export function normalizeFlagValue(verb: CapcliVerb, spec: { readonly cliFlag: string }, value: string): string {
+function normalizeFlagValue(verb: CapcliVerb, spec: { readonly cliFlag: string }, value: string): string {
   void verb;
   const normalize = normalizers[spec.cliFlag];
   return normalize !== undefined ? normalize(value) : value;
@@ -29,10 +29,12 @@ export function parseMcpHttpAddr(rawAddr: string): McpHttpAddr {
   return { hostname: parsed.hostname, port: parsed.port };
 }
 
-const wireStr = (wire: Record<string, unknown>, key: string): string | undefined =>
-  typeof wire[key] === "string" && (wire[key] as string).length > 0 ? (wire[key] as string) : undefined;
+const wireStr = (wire: Readonly<Record<string, JcsValue>>, key: string): string | undefined => {
+  const value = wire[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+};
 
-export function rpcTlsOptionsFromWire(wire: Record<string, unknown>): RpcTlsFlagOptions | undefined {
+export function rpcTlsOptionsFromWire(wire: Readonly<Record<string, JcsValue>>): RpcTlsFlagOptions | undefined {
   const cert = wireStr(wire, "rpc_tls_cert");
   const key = wireStr(wire, "rpc_tls_key");
   const ca = wireStr(wire, "rpc_tls_ca");

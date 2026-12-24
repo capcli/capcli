@@ -1,8 +1,7 @@
-import type { BlobRefInput, EngineStoreHandle } from "@capcli/protocol";
+import { type BlobRefInput, type EngineStoreHandle, reqSqlBlob } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
 import type { ScopedBlobRecord } from "./driver.types.js";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
-import { reqSqlBlob } from "./sqlite-row.core.js";
 import type { BlobScopeSqlRow, BlobSqlRow } from "./store.types.js";
 
 export function putBlobRow(store: EngineStoreHandle, bytes: Uint8Array, mime: string, ref: BlobRefInput, nowMs: number): string {
@@ -12,8 +11,8 @@ export function putBlobRow(store: EngineStoreHandle, bytes: Uint8Array, mime: st
     db.run("INSERT OR IGNORE INTO blob_refs (sha256, scope_key, ref_kind, ref_id) VALUES (?, ?, ?, ?)", [
       sha,
       ref.scope_key,
-      ref.refKind,
-      ref.refId,
+      ref.ref_kind,
+      ref.ref_id,
     ]);
     bumpWriteSeq(db);
   });
@@ -34,8 +33,8 @@ export function attachBlobRefRow(store: EngineStoreHandle, sha256: string, ref: 
     db.run("INSERT OR IGNORE INTO blob_refs (sha256, scope_key, ref_kind, ref_id) VALUES (?, ?, ?, ?)", [
       sha256,
       ref.scope_key,
-      ref.refKind,
-      ref.refId,
+      ref.ref_kind,
+      ref.ref_id,
     ]);
     bumpWriteSeq(db);
   });

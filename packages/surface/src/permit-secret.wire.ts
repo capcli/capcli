@@ -1,4 +1,4 @@
-import { readActiveRegistryJson, reloadVaultCacheDetailed, syncVaultBackendFromInstanceFile, writeVaultSecret } from "@capcli/engine";
+import { readActiveRegistryJson, reloadVaultCache, syncVaultBackendFromInstanceFile, writeVaultSecret } from "@capcli/engine";
 import type { VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
@@ -23,7 +23,7 @@ export function runPermitSecretReloadVerb(
   const registry = readActiveRegistryJson(store);
   const refs: readonly VaultRef[] =
     target.length > 0 ? [`vault://${target}`] : objectValues(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
-  const reloaded = reloadVaultCacheDetailed(refs, ctx.stateDir, { backend: config.vault.backend });
+  const reloaded = reloadVaultCache(refs, ctx.stateDir, { backend: config.vault.backend });
   return {
     verb: "permit",
     stateModified: false,

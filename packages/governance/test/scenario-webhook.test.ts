@@ -38,20 +38,20 @@ const cellEntry: RegistryCellEntry = {
 const stripe: ResourceSpec = {
   id: "stripe",
   http: {
-    baseUrlRef: "endpoint://stripe",
-    auth: { type: "bearer", vaultRef: "vault://stripe_sk" },
-    rateLimit: { callsPerMin: 60, callsPerMonth: 10_000 },
+    base_url_ref: "endpoint://stripe",
+    auth: { type: "bearer", vault_ref: "vault://stripe_sk" },
+    rate_limit: { calls_per_min: 60, calls_per_month: 10_000 },
   },
   operations: {},
   webhook: {
-    signatureHeader: "stripe-signature",
+    signature_header: "stripe-signature",
     scheme: "stripe_v1",
-    vaultRef: "vault://stripe_whsec",
-    toleranceSeconds: 300,
+    vault_ref: "vault://stripe_whsec",
+    tolerance_seconds: 300,
     target: "escrow_order.stripe_webhook_captured",
-    scopeKeyFrom: "$.data.object.metadata.scope_key",
-    partitionKeyFrom: "$.data.object.metadata.order_id",
-    payloadMap: { order_id: "$.data.object.metadata.order_id" },
+    scope_key_from: "$.data.object.metadata.scope_key",
+    partition_key_from: "$.data.object.metadata.order_id",
+    payload_map: { order_id: "$.data.object.metadata.order_id" },
   },
   vault_refs: ["vault://stripe_sk", "vault://stripe_whsec"],
 };
@@ -71,7 +71,7 @@ const instanceConfigJson = JSON.stringify({
   journal_archive_mode: "disabled",
   sim: { mode: "mock" },
   endpoints: {},
-  vault: { backend: "env_or_host_store" },
+  vault: { backend: "plaintext" },
   max_workers: 2,
 });
 

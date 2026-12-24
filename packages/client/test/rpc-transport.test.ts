@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { DiagCode } from "@capcli/protocol";
-import { serveMcpHttpAdapter } from "../src/mcp-http.wire.js";
+import { TRANSPORT_CAPABILITIES } from "@capcli/protocol";
+import { serveMcpHttp } from "../src/mcp-http.wire.js";
 import { deliverRemoteResult } from "../src/output-delivery.wire.js";
-import { decodeTransportResult } from "../src/rpc-codec.core.js";
 import { invokeRpcSocket } from "../src/rpc-transport.wire.js";
-import { TRANSPORT_CAPABILITIES } from "../src/transport-commands.core.js";
+import { decodeTransportResult } from "../src/transport-codec.core.js";
 
 const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
 const error = { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t", hint: "boom" };
@@ -101,16 +101,16 @@ describe("mcp http bind and auth policy", () => {
   const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } });
 
   test("non-loopback plaintext bind is refused without opt-in", async () => {
-    await expect(serveMcpHttpAdapter(app, { hostname: "0.0.0.0", port: 0, permitToken: "permit-a" })).rejects.toThrow(
+    await expect(serveMcpHttp(app, { hostname: "0.0.0.0", port: 0, permitToken: "permit-a" })).rejects.toThrow(
       "refusing plaintext non-loopback mcp bind",
     );
-    await expect(serveMcpHttpAdapter(app, { hostname: "0.0.0.0", port: 0, allowPlaintextNonLoopback: true })).rejects.toThrow(
+    await expect(serveMcpHttp(app, { hostname: "0.0.0.0", port: 0, allowPlaintextNonLoopback: true })).rejects.toThrow(
       "requires a permit token",
     );
   });
 
   test("loopback rejects evil Host and Origin, accepts legit initialize", async () => {
-    const handle = await serveMcpHttpAdapter(app, { hostname: "127.0.0.1", port: 0 });
+    const handle = await serveMcpHttp(app, { hostname: "127.0.0.1", port: 0 });
     try {
       const ok = await fetch(handle.url, { method: "POST", headers: { "content-type": "application/json" }, body: initialize });
       expect(ok.status).toBe(200);
@@ -146,7 +146,7 @@ describe("mcp http bind and auth policy", () => {
   });
 
   test("non-loopback opt-in requires bearer equal to permit", async () => {
-    const handle = await serveMcpHttpAdapter(app, {
+    const handle = await serveMcpHttp(app, {
       hostname: "0.0.0.0",
       port: 0,
       permitToken: "permit-a",

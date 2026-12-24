@@ -111,11 +111,11 @@ export type CellMessageShape = Omit<CellMessageSpecBase, "upcast">;
 
 export interface CellSubscribeShape {
   readonly schema: SchemaNodeCarrier;
-  readonly requireClean?: boolean | undefined;
+  readonly require_clean?: boolean | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
 }
 
-export type InferHandlerTaint<TSpec> = TSpec extends { readonly requireClean: true } ? "clean" : Taint;
+export type InferHandlerTaint<TSpec> = TSpec extends { readonly require_clean: true } ? "clean" : Taint;
 
 export type PrefetchMap<TState = JcsValue> = Readonly<Record<string, PrefetchSlotAny<JcsObject, TState>>>;
 
@@ -151,7 +151,7 @@ export interface CellSubscribeSpec<
   TCellId extends string = string,
 > {
   readonly schema: SchemaDef<TPayload>;
-  readonly requireClean?: boolean | undefined;
+  readonly require_clean?: boolean | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
   readonly handle: (
     args: CellTurnHandlerArgs<TMode, TState, NoInfer<TPayload>, TViews, TSelfMsg, TTaint, ContractSendMap, ContractIoMap, TCellId>,

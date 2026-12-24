@@ -18,7 +18,6 @@ import { readInstanceConfig } from "./instance-sync.wire.js";
 import { executeIoOutboxRecord } from "./io-exec.wire.js";
 import { normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core.js";
 import { claimPendingIoOutboxIds, markIoOutboxResult, readIoOutboxItem, reconcileAmbiguousIoRow } from "./sqlite-outbox.wire.js";
-export { classifyIoResponse } from "./io.core.js";
 
 export async function executeIoOutboxItem(input: {
   readonly store: EngineStoreHandle;
@@ -111,12 +110,12 @@ export async function runIoOutboxTick(
 
 export function validateResourceSimMocks(spec: ResourceSpec): void {
   for (const [opName, op] of objectEntries(spec.operations)) {
-    if (op.simMock === undefined) continue;
-    const errors = validateSchemaNode(op.res, op.simMock);
+    if (op.sim_mock === undefined) continue;
+    const errors = validateSchemaNode(op.res, op.sim_mock);
     if (errors.length > 0) {
       throw createCapcliError({
         code: DiagCode.E_VERIFY_RESOURCE,
-        remedy: `resource ${spec.id}.${opName} simMock: ${errors[0] ?? "schema mismatch"}`,
+        remedy: `resource ${spec.id}.${opName} sim_mock: ${errors[0] ?? "schema mismatch"}`,
         culprit: "cell",
       });
     }
@@ -126,7 +125,7 @@ export function validateResourceSimMocks(spec: ResourceSpec): void {
 export function reconcileAmbiguousIo(store: EngineStoreHandle, input: ReconcileIoInput, nowMs: number = readNowMs()): boolean {
   const normalizedReply =
     input.resolution === "ok"
-      ? normalizeIoReplyCore(true, assertStrictJcs(input.payload ?? null), undefined, undefined, input.ioId)
-      : normalizeIoReplyCore(false, undefined, input.errorCode ?? DiagCode.E_IO_UPSTREAM, undefined, input.ioId);
+      ? normalizeIoReplyCore(true, assertStrictJcs(input.payload ?? null), undefined, undefined, input.io_id)
+      : normalizeIoReplyCore(false, undefined, input.error_code ?? DiagCode.E_IO_UPSTREAM, undefined, input.io_id);
   return reconcileAmbiguousIoRow(store, input, normalizedReply, nowMs);
 }

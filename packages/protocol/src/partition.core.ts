@@ -176,8 +176,6 @@ export function resolveTargetPartition(input: TargetPartitionInput): TargetParti
   return fencePartition(input);
 }
 
-// --- payload partition keys (from grammar.core.ts) ---
-
 export function extractPartitionKeyFromPayload(concurrency: CellConcurrency, payload: JcsObject): string | undefined {
   if (concurrency.mode !== "partitioned" || !Object.hasOwn(payload, concurrency.partition_by)) return undefined;
   const value = payload[concurrency.partition_by];

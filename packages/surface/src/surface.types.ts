@@ -165,5 +165,5 @@ export type InspectProjectionDispatch =
   | { readonly kind: "result"; readonly result: VerbResult }
   | { readonly kind: "view"; readonly viewId: string; readonly params: JcsObject; readonly limit?: number | undefined };
 
-export type WebhookEntry = { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly requireClean: boolean };
+export type WebhookEntry = { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly require_clean: boolean };
 export type MirrorLock = <T>(fn: () => Promise<T>) => Promise<T>;

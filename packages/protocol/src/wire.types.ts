@@ -115,7 +115,7 @@ export interface SignalPrecondition {
 export interface SignalRecord {
   readonly id: string;
   readonly target: string;
-  readonly target_cell?: string | null | undefined;
+  readonly target_cell: string | null;
   readonly partition_key: string | null;
   readonly payload_ref: string;
   readonly permit_id: string;
@@ -130,7 +130,7 @@ export interface SignalRecord {
   readonly schema_ver: number;
   readonly precondition: SignalPrecondition | null;
   readonly taint: Taint;
-  readonly audit_meta_json?: string | null | undefined;
+  readonly audit_meta_json: string | null;
 }
 
 export type Effect =

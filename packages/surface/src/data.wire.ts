@@ -13,6 +13,7 @@ import {
   type EngineStoreHandle,
   FROZEN_LIMITS,
   assertBlobMimeMatches,
+  assertSafeId,
   assertSafeRelativePath,
   assertSubcommandFlagRulesCore,
   createCapcliError,
@@ -20,21 +21,19 @@ import {
   findDiagnosticCode,
   parseJcs,
 } from "@capcli/protocol";
-import { fileExists, readFileBytes, sha256Bytes, unlinkFile, writeBinaryFile } from "@capcli/runtime";
-import { assertSafeId } from "@dyffr/contracts";
+import { fileExists, readFileBytes, readWorkspaceBlobSource, sha256Bytes, unlinkFile, writeBinaryFile } from "@capcli/runtime";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
-import { readWorkspaceBlobSource } from "./blob-source.adapter.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
 
-type BackupSnapshot = { readonly snapshot_id: string; readonly filePath: string };
+type BackupSnapshot = { readonly snapshot_id: string; readonly file_path: string };
 
 const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly relOut: string; readonly b64: string } => {
   try {
-    const bytes = readFileBytes(snap.filePath);
+    const bytes = readFileBytes(snap.file_path);
     if (bytes.byteLength > MAX_INLINE_RPC_BYTES) {
       throw createCapcliError({
         code: DiagCode.E_EGRESS_OVERFLOW,
@@ -46,7 +45,7 @@ const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly re
     }
     return { relOut: `${safeOutDir}/${snap.snapshot_id}.db`, b64: encodeBase64Pure(bytes) };
   } finally {
-    unlinkFile(snap.filePath);
+    unlinkFile(snap.file_path);
   }
 };
 
@@ -69,7 +68,7 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
   return {
     verb: "data",
     stateModified: false,
-    data: { snapshot_id: snap.snapshot_id, file_path: snap.filePath },
+    data: { snapshot_id: snap.snapshot_id, file_path: snap.file_path },
     nextCommand: "capcli status",
   };
 }
@@ -185,11 +184,11 @@ function runDataReconcileIoVerb(store: EngineStoreHandle, target: string, opts: 
   const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
   const reconciled =
     (opts.resolution ?? "ok") === "ok"
-      ? reconcileAmbiguousIo(store, { ioId: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) })
+      ? reconcileAmbiguousIo(store, { io_id: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) })
       : reconcileAmbiguousIo(store, {
-          ioId: target,
+          io_id: target,
           resolution: "fail",
-          ...(errCode !== undefined ? { errorCode: errCode } : {}),
+          ...(errCode !== undefined ? { error_code: errCode } : {}),
         });
   if (!reconciled)
     throw createCapcliError({

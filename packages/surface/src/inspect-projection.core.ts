@@ -1,4 +1,4 @@
-import type { CorrSignalRow, JournalRow } from "@capcli/engine";
+import type { JournalRow } from "@capcli/engine";
 import {
   CapcliDomainError,
   DiagCode,
@@ -6,6 +6,7 @@ import {
   type FixtureDryRunResult,
   type InspectCellResult,
   type InspectCorrResult,
+  type InspectCorrSignal,
   type InspectHandleEntry,
   type InspectResourceResult,
   type InspectSessionResult,
@@ -166,7 +167,7 @@ export function projectInspectCorr(
   corrId: string,
   rows: readonly JournalRow[],
   registry: RegistryJson | null,
-  signals: readonly CorrSignalRow[] = [],
+  signals: readonly InspectCorrSignal[] = [],
 ): InspectCorrResult {
   const pending = signals.filter((s) => s.status === "queued" || s.status === "leased");
   return { corr_id: corrId, turns: rows.map((r) => projectInspectTurn(r, registry)), signals, pending_signals: pending };
@@ -180,7 +181,7 @@ export function projectInspectResource(spec: ResourceSpec, ambiguous: number): I
     static: {
       id: spec.id,
       ops: Object.keys(spec.operations),
-      openapi_lock_sha: spec.openapi_lock?.specSha256 ?? null,
+      openapi_lock_sha: spec.openapi_lock?.spec_sha256 ?? null,
       vault_refs: spec.vault_refs,
       has_webhook: spec.webhook !== undefined,
     },

@@ -1,6 +1,7 @@
+import { SKILL_MD_FILE } from "@capcli/protocol";
 import { readOptionalTextFile, writeTextFile } from "@capcli/runtime";
 
-export const skillMdPath = (workspaceDir: string): string => `${workspaceDir}/SKILL.md`;
+const skillMdPath = (workspaceDir: string): string => `${workspaceDir}/${SKILL_MD_FILE}`;
 
 export function writeSkillMdFile(workspaceDir: string, content: string): void {
   writeTextFile(skillMdPath(workspaceDir), content);

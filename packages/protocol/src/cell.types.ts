@@ -47,8 +47,8 @@ export interface CellMessageManifest {
 export interface MessageSpecCore {
   readonly schema: SchemaNode;
   readonly prefetch?: Readonly<Record<string, PrefetchBindingSpec>> | undefined;
-  readonly requireClean?: boolean | undefined;
-  readonly requireRight?: string | undefined;
+  readonly require_clean?: boolean | undefined;
+  readonly require_right?: string | undefined;
   readonly transitions?: readonly TransitionPair[] | undefined;
 }
 

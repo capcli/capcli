@@ -31,13 +31,12 @@ import {
   signEd25519Sync,
   verifyEd25519Sync,
 } from "@capcli/runtime";
-import { assertPrivateKeyFileMode, sha256Bytes, sha256Hex, stderrLog } from "@capcli/runtime";
+import { assertPrivateKeyFileMode, readOptionalTextFile, sha256Bytes, sha256Hex, stderrLog } from "@capcli/runtime";
 import {
   localBundleSigningKeyPathAdapter,
   materializeBundleDirAdapter,
   readBundleDirFilesAdapter,
   readBundleSigTextAdapter,
-  readBundleSigningKeyAdapter,
   readBundleTrustEnvAdapter,
   readInstanceEnvAdapter,
   readStagedBundleDirAdapter,
@@ -66,7 +65,7 @@ const bundleTrustDeps = (stateDir?: string): BundleTrustDeps => {
     derivePublicKey: (pem) => deriveEd25519PublicKeySync(pem).publicKeyBase64,
     normalizePublicKey: normalizeEd25519PublicKeySync,
     generateKeyPair: generateEd25519KeyPairSync,
-    readKey: readBundleSigningKeyAdapter,
+    readKey: readOptionalTextFile,
     writeKey: writeBundleSigningKeyAdapter,
     assertKeyMode: (keyPath) => assertPrivateKeyFileMode(keyPath, "bundle signing key"),
     audit: (event, bundleSha256) => stderrLog(event, { bundle_sha256: bundleSha256 }),
@@ -177,8 +176,8 @@ export async function loadAndBundleArtifacts(
   sources: StagedSourceTexts,
   sliceCell?: string,
 ): Promise<ExtractedBundleArtifacts> {
-  const cellFilePaths = objectValues(sources.cellSources).map((s) => s.filePath);
-  const resourceFilePaths = objectValues(sources.resourceSources).map((s) => s.filePath);
+  const cellFilePaths = objectValues(sources.cellSources).map((s) => s.file_path);
+  const resourceFilePaths = objectValues(sources.resourceSources).map((s) => s.file_path);
   const loaded = await loadStagedExportsAdapter(stagingDir, cellFilePaths, resourceFilePaths);
   const firstError = objectEntries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined)
@@ -194,7 +193,7 @@ export async function loadAndBundleArtifacts(
     );
   }
   const bundled = bundleCellWorkersAdapter(stagingDir, entryPathsForCore(loadedCells, slice));
-  const sourceTextByPath = new Map<string, string>(objectValues(sources.cellSources).map((s) => [s.filePath, s.sourceText]));
+  const sourceTextByPath = new Map<string, string>(objectValues(sources.cellSources).map((s) => [s.file_path, s.sourceText]));
   const { cellModules, registryCells } = buildCellModulesCore(loadedCells, slice, sourceTextByPath, bundled);
   return {
     systemManifest: sources.systemManifest,
@@ -203,7 +202,7 @@ export async function loadAndBundleArtifacts(
     registryCells,
     views: fromEntries(sources.views.map((v) => [v.id, v])),
     resources: loadedResources,
-    scenarioFiles: objectValues(sources.scenarioSources).map((s) => s.filePath),
+    scenarioFiles: objectValues(sources.scenarioSources).map((s) => s.file_path),
   };
 }
 

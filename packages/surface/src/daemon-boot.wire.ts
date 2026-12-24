@@ -11,7 +11,7 @@ import {
   touchHeartbeat,
 } from "@capcli/engine";
 import { verifyHydratedBundleDir } from "@capcli/governance";
-import { assertMirrorUri, utf8Bytes } from "@capcli/protocol";
+import { assertMirrorUri } from "@capcli/protocol";
 import {
   DiagCode,
   type EngineStoreHandle,
@@ -23,8 +23,9 @@ import {
   parseBindAddr,
   resolveCommandSpec,
 } from "@capcli/protocol";
-import { nowMs, readEnvVar, sleepMs, unlinkFile, writeAtomicBytes, writeStderrJsonLog } from "@capcli/runtime";
+import { nowMs, readEnvVar, sleepMs, writeStderrJsonLog } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { removeDaemonDiscoveryAdapter, writeDaemonDiscoveryAdapter } from "./daemon-discovery.adapter.js";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
 import { bootDaemonStore, createDaemonHandle, loadDaemonRuntime, prepareDaemonBoot } from "./daemon-runtime.wire.js";
 import { type MirrorController, createMirrorController } from "./mirror-controller.wire.js";
@@ -38,9 +39,6 @@ import {
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
 import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
-
-export { createMirrorLock, loadDaemonRuntime };
-export type { MirrorLock, WebhookEntry };
 
 type TransportHandler = (
   input: TransportInvocationInput,
@@ -238,22 +236,4 @@ export async function runUpDaemon(
   });
   stopFnRef.current = handle.stop;
   return handle;
-}
-
-const daemonDiscoveryPathAdapter = (stateDir: string): string => `${stateDir}/public/daemon.json`;
-
-export function writeDaemonDiscoveryAdapter(stateDir: string, endpoint: string): void {
-  const path = daemonDiscoveryPathAdapter(stateDir);
-  writeAtomicBytes(path, utf8Bytes(`${JSON.stringify({ endpoint, pid: process.pid, started_at: nowMs() })}\n`), {
-    mode: 0o644,
-    dirMode: 0o755,
-  });
-}
-
-export function removeDaemonDiscoveryAdapter(stateDir: string): void {
-  try {
-    unlinkFile(daemonDiscoveryPathAdapter(stateDir));
-  } catch {
-    void 0;
-  }
 }

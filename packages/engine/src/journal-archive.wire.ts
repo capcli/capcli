@@ -26,7 +26,7 @@ export async function runLifecycleSweep(
   mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
   maxJournalHotDays?: number,
 ): Promise<LifecycleSweepResult> {
-  let archivedJournalRows = 0;
+  let archived_journal_rows = 0;
   if (journalArchiveDir !== null) {
     const hotDays =
       maxJournalHotDays ?? readActiveRegistryJson(store)?.limits.max_journal_hot_days ?? DEFAULT_SYSTEM_LIMITS.max_journal_hot_days;
@@ -46,25 +46,25 @@ export async function runLifecycleSweep(
             culprit: "engine",
           });
       }
-      archivedJournalRows = deleteArchivedJournalRows(store, seqs);
+      archived_journal_rows = deleteArchivedJournalRows(store, seqs);
     }
   }
   const swept = sweepLifecycleRows(store, nowMs);
-  return { ...swept, archivedJournalRows };
+  return { ...swept, archived_journal_rows };
 }
 
-export function sweepLifecycleRows(
+function sweepLifecycleRows(
   store: EngineStoreHandle,
   nowMs: number,
-): { readonly tombstones_deleted: number; readonly blobsDeleted: number } {
+): { readonly tombstones_deleted: number; readonly blobs_deleted: number } {
   return inImmediateTxn(store, (db) => {
     const tombstones_deleted = db.run("DELETE FROM cells WHERE deleted_at IS NOT NULL AND deleted_at <= ?", [
       nowMs - FROZEN_LIMITS.TOMBSTONE_GRACE_MS,
     ]).changes;
-    const blobsDeleted = db.run("DELETE FROM blobs WHERE created_at <= ? AND sha256 NOT IN (SELECT sha256 FROM blob_refs)", [
+    const blobs_deleted = db.run("DELETE FROM blobs WHERE created_at <= ? AND sha256 NOT IN (SELECT sha256 FROM blob_refs)", [
       nowMs - FROZEN_LIMITS.BLOB_GC_GRACE_MS,
     ]).changes;
-    if (tombstones_deleted + blobsDeleted > 0) bumpWriteSeq(db);
-    return { tombstones_deleted, blobsDeleted };
+    if (tombstones_deleted + blobs_deleted > 0) bumpWriteSeq(db);
+    return { tombstones_deleted, blobs_deleted };
   });
 }

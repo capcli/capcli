@@ -4,29 +4,20 @@ export {
   decodeTransportInput,
   enforceHeadlessBudget,
 } from "./sync-options.core.js";
-export { SKILL_MD_FILE, renderSkillMd } from "./skill.core.js";
+export { renderSkillMd } from "./skill.core.js";
 export { syncSkillMd } from "./skill.wire.js";
 export {
   materializeEmbeddedSdk,
   materializeWorktreeSdk,
 } from "./materialize.wire.js";
 export { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-export {
-  collectWorktreeArchive,
-  decodeTransportArchive,
-  resolveClientPayloadInput,
-  readWorkspaceBlobPolicy,
-  uploadWorkspaceBlob,
-  writeBundleExportFiles,
-} from "./archive.wire.js";
-export { loadDaemonRuntime, runUpDaemon } from "./daemon-boot.wire.js";
+export { readWorkspaceBlobPolicy, uploadWorkspaceBlob, writeBundleExportFiles } from "./archive.wire.js";
+export { runUpDaemon } from "./daemon-boot.wire.js";
+export { loadDaemonRuntime } from "./daemon-runtime.wire.js";
 export { createMirrorLock } from "./mirror-sync.wire.js";
 export { handleDaemonControlVerb } from "./daemon-control.wire.js";
 export { isFatalMirrorFailure } from "./mirror-controller.wire.js";
-export type {
-  MirrorLock,
-  WebhookEntry,
-} from "./daemon-boot.wire.js";
+export type { MirrorLock, WebhookEntry } from "./surface.types.js";
 export { buildTransportDeps, createCapcliTransportApp, invokeCapcliTransportWithFiles } from "./dyffr.wire.js";
 export { executeTransportCommand } from "./dyffr-dispatch.wire.js";
 export type {
@@ -35,15 +26,6 @@ export type {
   SurfaceSyncDbConfig,
   SyncDbHandle,
 } from "./dyffr.types.js";
-export {
-  buildDivergenceConflict,
-  buildTransportOkResult,
-  classifyErrorInstance,
-  encodeTransportResult,
-  mapTransportFailure,
-  mapWaitFailure,
-  toRpcErrorLine,
-} from "./transport-error.core.js";
 export {
   assertInspectFlagApplicabilityCore,
   assertSyncFlagsAllowedCore,
@@ -62,7 +44,6 @@ export {
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
-export type { RpcRemoteResult } from "./rpc-server.wire.js";
 
 export type {
   CellCoverageSummary,
@@ -71,25 +52,6 @@ export type {
   InspectPermitResult,
   InspectTargetResolution,
 } from "./projection.types.js";
-export type {
-  CapsCellEntry,
-  CapsCoverage,
-  CapsResourceEntry,
-  CapsResult,
-  DriftEntry,
-  FixtureDryRunResult,
-  InspectCellResult,
-  InspectCorrResult,
-  InspectCorrSignal,
-  InspectHandleEntry,
-  InspectResourceResult,
-  InspectSessionResult,
-  InspectTurnResult,
-  RegistryResourceEntry,
-  SurfacePresentation,
-  VerifyPresentation,
-} from "@capcli/protocol";
-export type { CaughtFailure, VerbResult } from "@capcli/protocol";
 export { runApplyVerb } from "./surface-apply.wire.js";
 export {
   runVerifyVerb,
@@ -113,12 +75,10 @@ export { executeWorkspaceView } from "./view-exec.wire.js";
 export type { WorkspaceViewRequest } from "./view-exec.wire.js";
 export { runStatusVerb } from "./status-verb.wire.js";
 export type { SyncRebuildOutcome } from "./dyffr.types.js";
-export { isAgentHarnessEnv, resolveEffectiveTty, resolveSessionId } from "./session-policy.core.js";
-export { assertTokenCage } from "./token-cage.core.js";
-export { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
 
 export { runInitVerb } from "./init.wire.js";
-export { assertCliEnvReady, assertOfflineDispatchAllowed, dispatchVerb, runUpCommand } from "./lifecycle.wire.js";
+export { assertCliEnvReady, assertOfflineDispatchAllowed, dispatchVerb } from "./lifecycle.wire.js";
+export { runUpCommand } from "./up-command.wire.js";
 export type { RemoteControlRpc, UpBindPlan, UpCommandEmit } from "./surface.types.js";
 export { withLocalTransportApp } from "./dyffr.wire.js";
 export {

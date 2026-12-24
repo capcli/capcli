@@ -12,15 +12,15 @@ import { toRegistryCell } from "./registry-mapper.core.js";
 import type { CellModuleDescriptor, StagedCellModuleEntry } from "./verify.types.js";
 
 interface LoadedCellDescriptor extends CellModuleDescriptor {
-  readonly filePath: string;
+  readonly file_path: string;
 }
 const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedCellDescriptor => {
-  if (!isJcsObject(v) || typeof v["filePath"] !== "string" || !isArrayOf(v["fixtures"])) return false;
+  if (!isJcsObject(v) || typeof v["file_path"] !== "string" || !isArrayOf(v["fixtures"])) return false;
   const manifest = v["manifest"];
   return isJcsObject(manifest) && typeof manifest["id"] === "string" && manifest["id"].length > 0;
 };
-const relativeToStaging = (stagingDir: string, filePath: string): string =>
-  filePath.startsWith(`${stagingDir}/`) ? filePath.slice(stagingDir.length + 1) : filePath;
+const relativeToStaging = (stagingDir: string, file_path: string): string =>
+  file_path.startsWith(`${stagingDir}/`) ? file_path.slice(stagingDir.length + 1) : file_path;
 export const parseLoadedCellsCore = (rawCells: readonly JcsValue[], stagingDir: string): Readonly<Record<string, LoadedCellDescriptor>> => {
   const cells: Record<string, LoadedCellDescriptor> = {};
   for (const raw of rawCells) {
@@ -31,7 +31,7 @@ export const parseLoadedCellsCore = (rawCells: readonly JcsValue[], stagingDir: 
     if (existing !== undefined) {
       throw createCapcliError({
         code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `duplicate cell definition for ${id}: ${relativeToStaging(stagingDir, existing.filePath)} and ${relativeToStaging(stagingDir, raw.filePath)}`,
+        remedy: `duplicate cell definition for ${id}: ${relativeToStaging(stagingDir, existing.file_path)} and ${relativeToStaging(stagingDir, raw.file_path)}`,
         culprit: "cell",
       });
     }
@@ -43,10 +43,10 @@ const isResourceSpecValue = (o: object): o is ResourceSpec =>
   Object.hasOwn(o, "id") && Object.hasOwn(o, "http") && Object.hasOwn(o, "operations") && Object.hasOwn(o, "vault_refs");
 interface LoadedResourceDescriptor {
   readonly spec: ResourceSpec;
-  readonly filePath: string;
+  readonly file_path: string;
 }
 const isLoadedResourceDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedResourceDescriptor => {
-  if (!isJcsObject(v) || typeof v["filePath"] !== "string") return false;
+  if (!isJcsObject(v) || typeof v["file_path"] !== "string") return false;
   const spec = v["spec"];
   return isJcsObject(spec) && isResourceSpecValue(spec) && typeof spec.id === "string" && spec.id.length > 0;
 };
@@ -57,18 +57,18 @@ export const parseLoadedResourcesCore = (rawResources: readonly JcsValue[], stag
     if (!isLoadedResourceDescriptor(raw))
       throw createCapcliError({
         code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `invalid staged resource descriptor: ${isJcsObject(raw) && typeof raw["filePath"] === "string" ? relativeToStaging(stagingDir, raw["filePath"]) : "unknown path"}`,
+        remedy: `invalid staged resource descriptor: ${isJcsObject(raw) && typeof raw["file_path"] === "string" ? relativeToStaging(stagingDir, raw["file_path"]) : "unknown path"}`,
         culprit: "cell",
       });
     const existingPath = pathById[raw.spec.id];
     if (existingPath !== undefined) {
       throw createCapcliError({
         code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `duplicate resource definition for ${raw.spec.id}: ${relativeToStaging(stagingDir, existingPath)} and ${relativeToStaging(stagingDir, raw.filePath)}`,
+        remedy: `duplicate resource definition for ${raw.spec.id}: ${relativeToStaging(stagingDir, existingPath)} and ${relativeToStaging(stagingDir, raw.file_path)}`,
         culprit: "cell",
       });
     }
-    pathById[raw.spec.id] = raw.filePath;
+    pathById[raw.spec.id] = raw.file_path;
     resources[raw.spec.id] = raw.spec;
   }
   return resources;
@@ -79,7 +79,7 @@ export const entryPathsForCore = (
 ): Record<string, string> => {
   const entryPaths: Record<string, string> = {};
   for (const [id, descriptor] of objectEntries(loadedCells)) {
-    if (slice === undefined || id === slice) entryPaths[id] = descriptor.filePath;
+    if (slice === undefined || id === slice) entryPaths[id] = descriptor.file_path;
   }
   return entryPaths;
 };
@@ -96,8 +96,8 @@ export const buildCellModulesCore = (
     registryCells[id] = toRegistryCell(module);
     if (slice !== undefined && id !== slice) continue;
     cellModules[id] = {
-      filePath: descriptor.filePath,
-      sourceText: sourceTextByPath.get(descriptor.filePath) ?? "",
+      file_path: descriptor.file_path,
+      sourceText: sourceTextByPath.get(descriptor.file_path) ?? "",
       workerJsBytes: bundled[id] ?? new Uint8Array(),
       module,
     };

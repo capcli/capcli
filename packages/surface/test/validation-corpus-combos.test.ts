@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { parseShellInvocation as extractCapcliShellArgs } from "@capcli/protocol";
+import { parseShellInvocation } from "@capcli/protocol";
 import { CapcliDomainError, type CapcliVerb, DiagCode, type DiagnosticCode, TRANSPORT_HEADERS } from "@capcli/protocol";
 import type { JsonObject } from "@dyffr/contracts";
-import { assertTransportArgShapeCore, buildParsedCommandFromTransport } from "../src/dyffr-options.core.js";
+import { parseTransportInvocationCore } from "../src/dyffr-options.core.js";
 
 type TransportCase = readonly [CapcliVerb, JsonObject] | readonly [CapcliVerb, JsonObject, Readonly<Record<string, string>>];
 type CorpusCase = readonly [string, readonly string[] | null, TransportCase | null, DiagnosticCode | null, string | null];
@@ -252,20 +252,19 @@ function diagnosticOf(run: () => void): CapcliDomainError["diagnostic"] {
 function runTransport(transport: TransportCase): void {
   const [verb, args, headers] = transport;
   const input = { command: verb, args, headers: headers ?? {}, traceId: "corpus", sync: {} };
-  const parsed = buildParsedCommandFromTransport(verb, input);
-  assertTransportArgShapeCore(verb, input);
+  parseTransportInvocationCore(verb, input);
 }
 
 describe("flag and verb-arg validation corpus", () => {
   for (const [name, shell, transport, code, remedy] of CASES) {
     test(name, () => {
       if (code === null) {
-        if (shell !== null) expect(() => extractCapcliShellArgs(shell)).not.toThrow();
+        if (shell !== null) expect(() => parseShellInvocation(shell)).not.toThrow();
         if (transport !== null) expect(() => runTransport(transport)).not.toThrow();
         return;
       }
       if (shell !== null) {
-        const diag = diagnosticOf(() => extractCapcliShellArgs(shell));
+        const diag = diagnosticOf(() => parseShellInvocation(shell));
         expect(diag.code).toBe(code);
         expect(diag.remedy).toBe(remedy ?? "");
       }

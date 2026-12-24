@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
 import ts from "typescript";
+import type { SourceEntry } from "./ast-shared.js";
 import { type GateIssue, isProductSrc } from "./types.js";
-
-interface SourceEntry {
-  readonly rel: string;
-  readonly sf: ts.SourceFile;
-}
 
 interface CodeUnit {
   readonly rel: string;

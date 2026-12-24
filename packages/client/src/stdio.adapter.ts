@@ -1,7 +1,17 @@
-import { createUtf8StreamDecoder } from "@capcli/protocol";
+import { type TransportErrorPayload, createUtf8StreamDecoder } from "@capcli/protocol";
 import { fstatSync, readFileSync, writeSync } from "@capcli/runtime";
-import type { TransportErrorPayload, TransportProgressEvent } from "@dyffr/contracts";
-import { type CliChannelOptions, CliFlagError } from "./transport-cli.core.js";
+import { DyffrDomainError, type TransportProgressEvent } from "@dyffr/contracts";
+
+interface CliChannelOptions {
+  readonly progressFd?: number | undefined;
+  readonly traceParent?: string | undefined;
+}
+
+export class CliFlagError extends DyffrDomainError {
+  public constructor(code: string, message: string, hint?: string) {
+    super("CliFlagError", code, message, { details: { hint } });
+  }
+}
 
 export function readStdinText(): string | null {
   if (process.stdin.isTTY) return null;

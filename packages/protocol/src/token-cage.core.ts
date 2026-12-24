@@ -1,4 +1,5 @@
-import { DiagCode, TOKEN_CAGE, createCapcliError } from "@capcli/protocol";
+import { DiagCode, createCapcliError } from "./diagnostics.core.js";
+import { TOKEN_CAGE } from "./limits.core.js";
 
 function enforceCage(tokens: number, tokenCeil: number, bytes: number, byteCeil: number, kind: string): void {
   if (tokens > tokenCeil)

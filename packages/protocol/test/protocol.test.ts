@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { DiagCode } from "../src/index.js";
 import {
-  ALL_DYFFR_FLAGS,
   BANNED_FLAGS,
   CLI_COMMAND_SPECS,
   CLI_FLAG_SPECS,
@@ -22,7 +21,7 @@ import {
   VIEW_SYNC_FLAGS,
   assertSafeRelativePath,
   assertSnapshotId,
-  coerceCliFlagValue,
+  coerceCliFlagValueCore,
   concatBytes,
   createCapcliError,
   createDiagnostic,
@@ -59,7 +58,6 @@ describe("protocol immutability and diagnostics", () => {
       BANNED_FLAGS,
       OUTPUT_FORMATS,
       VIEW_SYNC_FLAGS,
-      ALL_DYFFR_FLAGS,
       LIFECYCLE_VERBS,
       PERMIT_SUBCOMMANDS,
       DATA_SUBCOMMANDS,
@@ -200,24 +198,24 @@ describe("protocol command specs and coercion", () => {
     }
   });
 
-  test("coerceCliFlagValue validates numbers, lists, booleans, enums, and dist loads", async () => {
+  test("coerceCliFlagValueCore validates numbers, lists, booleans, enums, and dist loads", async () => {
     const limit = findCliFlagSpec("inspect", "--limit");
     const rights = findCliFlagSpec("permit", "--rights");
     const dryRun = findCliFlagSpec("emit", "--dry-run");
     const env = findCliFlagSpec("status", "--env");
     if (!limit || !rights || !dryRun || !env) throw new Error("missing flag specs");
-    expect(coerceCliFlagValue(limit, "20")).toBe(20);
+    expect(coerceCliFlagValueCore(limit, "20")).toBe(20);
     for (const bad of ["", "   ", "-0", -0, "0x10", "1e5", "1.5", "0", "-1", "999999999999999999999999999", Number.POSITIVE_INFINITY])
-      expect(() => coerceCliFlagValue(limit, bad)).toThrow();
-    const parsedRights = coerceCliFlagValue(rights, " view:a , emit:b ");
+      expect(() => coerceCliFlagValueCore(limit, bad)).toThrow();
+    const parsedRights = coerceCliFlagValueCore(rights, " view:a , emit:b ");
     expect(parsedRights).toEqual(["view:a", "emit:b"]);
     expect(typeof parsedRights === "object" && parsedRights !== null && Object.isFrozen(parsedRights)).toBe(true);
-    expect(() => coerceCliFlagValue(rights, "view:a,emit:b,")).toThrow(/without empty items/);
-    expect(() => coerceCliFlagValue(rights, ["ok", "ok"])).toThrow(/duplicate items/);
-    expect(() => coerceCliFlagValue(rights, ["ok", 1])).toThrow();
-    expect(coerceCliFlagValue(dryRun, "true")).toBe(true);
-    expect(() => coerceCliFlagValue(dryRun, "yes")).toThrow();
-    expect(() => coerceCliFlagValue(env, "staging")).toThrow();
+    expect(() => coerceCliFlagValueCore(rights, "view:a,emit:b,")).toThrow(/without empty items/);
+    expect(() => coerceCliFlagValueCore(rights, ["ok", "ok"])).toThrow(/duplicate items/);
+    expect(() => coerceCliFlagValueCore(rights, ["ok", 1])).toThrow();
+    expect(coerceCliFlagValueCore(dryRun, "true")).toBe(true);
+    expect(() => coerceCliFlagValueCore(dryRun, "yes")).toThrow();
+    expect(() => coerceCliFlagValueCore(env, "staging")).toThrow();
     expect(isOutputFormat("compact")).toBe(true);
     expect(isOutputFormat("xml")).toBe(false);
     expect(isOutputFormat(undefined)).toBe(false);

@@ -8,7 +8,7 @@ import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCod
 import { restoreFromSnapshot } from "../src/backup-snapshot.wire.js";
 import { deleteArchivedJournalRows } from "../src/sqlite-journal.wire.js";
 import { openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
-import { applyMigrationStepAdapter } from "../src/sqlite-schema.wire.js";
+import { applyMigrationStep } from "../src/sqlite-schema.wire.js";
 import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
@@ -32,7 +32,7 @@ const CONFIG_JSON = JSON.stringify({
   journal_archive_mode: "disabled",
   sim: { mode: "mock" },
   endpoints: {},
-  vault: { backend: "env_or_host_store" },
+  vault: { backend: "plaintext" },
   max_workers: 2,
 });
 const SHA64 = "b".repeat(64);
@@ -123,7 +123,7 @@ describe("schema migrations", () => {
     db.close();
   });
 
-  test("v1 fixture migrates to v2 with backfill, backup, intact data, idempotent reopen", () => {
+  test("v1 fixture migrates to v2 with backup, intact data, idempotent reopen", () => {
     const dir = makeDir("v1");
     const dbPath = join(dir, "capcli.db");
     buildV1Db(dbPath);
@@ -133,8 +133,8 @@ describe("schema migrations", () => {
     expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(2);
     const rows = db.query<{ id: string; partition_key: string | null }, []>("SELECT id, partition_key FROM signals ORDER BY id").all();
     expect(rows).toEqual([
-      { id: "sig_order", partition_key: "42" },
-      { id: "sig_solo", partition_key: "_singleton" },
+      { id: "sig_order", partition_key: null },
+      { id: "sig_solo", partition_key: null },
     ]);
     expect(db.query<{ instance_id: string }, []>("SELECT instance_id FROM runtime_meta WHERE id = 1").get()?.instance_id).toBe("inst_v1");
     db.close();
@@ -188,7 +188,7 @@ describe("schema migrations", () => {
     buildV1Db(dbPath);
     const handle = openEngineDbAdapter(dbPath);
     const code = errorCodeOf(() =>
-      applyMigrationStepAdapter(handle, {
+      applyMigrationStep(handle, {
         fromVersion: 1,
         toVersion: 2,
         statements: ["ALTER TABLE signals ADD COLUMN partition_key TEXT", "INSERT INTO missing_table VALUES (1)"],
@@ -227,9 +227,9 @@ describe("snapshot restore", () => {
     await restoreFromSnapshot(dbPath, snapPath);
     const db = new Database(dbPath, { readonly: true });
     expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(2);
-    expect(db.query<{ partition_key: string }, []>("SELECT partition_key FROM signals WHERE id = 'sig_order'").get()?.partition_key).toBe(
-      "42",
-    );
+    expect(
+      db.query<{ partition_key: string | null }, []>("SELECT partition_key FROM signals WHERE id = 'sig_order'").get()?.partition_key,
+    ).toBeNull();
     db.close();
     openEngineStore(dbPath).close();
   });

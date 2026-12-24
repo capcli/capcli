@@ -1,8 +1,8 @@
 import { DiagCode, type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
 
-export const parseTsSource = (filePath: string, sourceText: string): ts.SourceFile =>
-  ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
+export const parseTsSource = (file_path: string, sourceText: string): ts.SourceFile =>
+  ts.createSourceFile(file_path, sourceText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
 
 export const strLit = (node: ts.Expression | undefined): string | null =>
   node !== undefined && (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : null;

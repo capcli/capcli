@@ -10,7 +10,6 @@ import {
   type SchemaNode,
   type SignalPrecondition,
   type VaultRef,
-  type ViewDefinition,
   admittedTarget,
   cellTypeOf,
   createCapcliError,
@@ -32,11 +31,13 @@ import type {
   PreTurnPolicyInput,
   PreTurnPolicyStage,
   RawAdmissionRows,
+  ResolvedViewEntry,
 } from "./driver.types.js";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKey, parseRightsJsonCore } from "./permit.core.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
 import { assertNoVaultLeak } from "./secret-leak.core.js";
 import type { JournalRow } from "./store.types.js";
+import { buildViewDefinitionCore } from "./view.core.js";
 
 export type { PreTurnPolicyInput } from "./driver.types.js";
 
@@ -70,8 +71,8 @@ export const parsePrecondition = (raw: string | null): SignalPrecondition | null
   raw === null ? null : decodePrecondition(parseJcs(raw), "precondition_json", { code: DiagCode.E_SCHEMA_DRIFT, culprit: "engine" });
 
 export const fenceDenialsCore = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
-  input.expectedEpoch !== undefined && input.expectedEpoch !== input.liveEpoch
-    ? denial(DiagCode.E_STALE_FENCE, "epoch drifted: expected , live ", input.liveEpoch, input.expectedEpoch)
+  input.expected_epoch !== undefined && input.expected_epoch !== input.liveEpoch
+    ? denial(DiagCode.E_STALE_FENCE, "epoch drifted: expected , live ", input.liveEpoch, input.expected_epoch)
     : null,
   input.fenceMatch === false ? denial(DiagCode.E_CAS_DRIFT, `view fence ${input.fenceViewId ?? ""} drifted`) : null,
 ];
@@ -144,7 +145,7 @@ export function buildAdmissionContextCore(
     targetKey: partitionKey.length > 0 ? partitionKey : resolvedTarget,
     permitScopeKey: permit.scope_key,
     permitRights: parseRightsJsonCore(permit.rights_json),
-    requiredRight: msgSpec?.require_right ?? deriveRequiredRightCore(resolvedTarget),
+    required_right: msgSpec?.require_right ?? deriveRequiredRightCore(resolvedTarget),
     rootId: permit.root_id,
     corrTurnCount: raw.corrTurnCount,
     turn_budget_ceiling: cell?.turn_budget_ceiling ?? null,
@@ -156,7 +157,7 @@ export function buildAdmissionContextCore(
 interface DeniedJournalInput {
   readonly target: string;
   readonly scopeKey: string;
-  readonly permitId: string;
+  readonly permit_id: string;
   readonly corrId: string;
   readonly signalId: string;
   readonly errorCode: DiagnosticCode;
@@ -167,7 +168,7 @@ interface DeniedJournalInput {
 }
 
 export function buildDeniedJournalCore(input: DeniedJournalInput): Omit<JournalRow, "seq"> {
-  const { target, scopeKey, permitId, corrId, signalId, errorCode, inputJson, auditMetaJson, nowMs, sha256 } = input;
+  const { target, scopeKey, permit_id: permitId, corrId, signalId, errorCode, inputJson, auditMetaJson, nowMs, sha256 } = input;
   const { cellType, partitionKey } = safeTargetCellParts(target);
   return {
     turn_id: deriveTurnUuid(permitId, signalId, 0, sha256),
@@ -195,22 +196,11 @@ export function buildDeniedJournalCore(input: DeniedJournalInput): Omit<JournalR
   };
 }
 
-export function buildFenceViewDefCore(viewId: string, sql: string, registry: EngineRegistry | null): ViewDefinition {
+export function buildFenceViewDefCore(viewId: string, sql: string, registry: EngineRegistry | null): ResolvedViewEntry {
   const entry = registry?.views[viewId];
   if (entry === undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown fence view ${viewId}`, culprit: "caller" });
-  return {
-    id: viewId,
-    sql,
-    key_col: entry.key_col,
-    key_cell: entry.key_cell,
-    priority_col: entry.priority_col,
-    optional_params: entry.optional_params,
-    ...(entry.params !== undefined ? { params: entry.params } : {}),
-    ...(entry.columns !== undefined ? { columns: entry.columns } : {}),
-    fence_cols: entry.fence_cols,
-    volatile_cols: entry.volatile_cols,
-  };
+  return buildViewDefinitionCore(viewId, sql, entry);
 }
 
 export function computeLeaseExpiryCore(nowMs: number, leaseTtlMs: number): number {
@@ -272,8 +262,8 @@ const permitStateDenials = (input: PreTurnPolicyInput): readonly (PreTurnDenial 
 ];
 
 const contextDenials = (input: PreTurnPolicyInput): readonly (PreTurnDenial | null)[] => [
-  input.requiredRight !== undefined && !matchPermitRightCore(input.permitRights, input.requiredRight)
-    ? denial(DiagCode.E_PERMISSION_DENIED, `permit missing required right ${input.requiredRight}`)
+  input.required_right !== undefined && !matchPermitRightCore(input.permitRights, input.required_right)
+    ? denial(DiagCode.E_PERMISSION_DENIED, `permit missing required right ${input.required_right}`)
     : null,
   canSatisfyTaintCore(input.taint, input.require_clean)
     ? null
@@ -310,7 +300,7 @@ export function validateAdmissionChecks(args: {
   readonly preVaultLiterals: readonly string[];
 }): void {
   const { input, adm, reg, leakScanText, preVaultSet, preVaultLiterals } = args;
-  const require_clean = (input.requireClean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
+  const require_clean = (input.require_clean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
   if (!canSatisfyTaintCore(input.taint, require_clean)) {
     throw createCapcliError({
       code: DiagCode.E_TAINT_REJECTED,
@@ -318,11 +308,11 @@ export function validateAdmissionChecks(args: {
       culprit: "caller",
     });
   }
-  narrowScopeKey(adm.permitScopeKey, input.scopeKey);
-  if (!matchPermitRightCore(adm.permitRights, adm.requiredRight)) {
+  narrowScopeKey(adm.permitScopeKey, input.scope_key);
+  if (!matchPermitRightCore(adm.permitRights, adm.required_right)) {
     throw createCapcliError({
       code: DiagCode.E_PERMISSION_DENIED,
-      remedy: `missing right ${adm.requiredRight} for target ${adm.resolvedTarget}`,
+      remedy: `missing right ${adm.required_right} for target ${adm.resolvedTarget}`,
       culprit: "caller",
     });
   }
