@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { extractCapcliShellArgs, parseMetaAction } from "@capcli/client";
-import { CLI_COMMAND_SPECS, CapcliDomainError, type CapcliVerb, DiagCode } from "@capcli/protocol";
-import { acceptedFlagsForVerb, buildCliHelpText } from "@capcli/surface";
+import { extractCapcliShellArgs } from "@capcli/client";
+import { CLI_COMMAND_SPECS, CapcliDomainError, type CapcliVerb, DiagCode, parseMetaAction } from "@capcli/protocol";
+import { acceptedFlagsForVerb, buildCliHelpText } from "@capcli/protocol";
 
 const diag = (argv: readonly string[]): CapcliDomainError["diagnostic"] => {
   try {
@@ -16,8 +16,8 @@ const diag = (argv: readonly string[]): CapcliDomainError["diagnostic"] => {
 const helpFlags = (verb: CapcliVerb): readonly string[] =>
   buildCliHelpText(verb)
     .split("\n")
-    .filter((line) => line.startsWith("  --"))
-    .map((line) => (line.trim().split(" ")[0] ?? "").replace(/[<[].*$/, ""));
+    .filter((line: string) => line.startsWith("  --"))
+    .map((line: string) => (line.trim().split(" ")[0] ?? "").replace(/[<[].*$/, ""));
 
 describe("help flags == accepted flags per verb", () => {
   test("generated help lists exactly the accepted flag set", () => {

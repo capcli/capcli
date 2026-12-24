@@ -1,10 +1,18 @@
 import { readActiveRegistryJson, readRuntimeMeta } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
-import { type JcsObject, type RegistryJson, createCapcliError, isJcsObject, parseJcs, parseSignalTarget } from "@capcli/protocol";
-import { assertJcsObject } from "@capcli/protocol";
-import { readPayloadFileSafe } from "@capcli/runtime";
-import { type FramePayload, type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
+import {
+  DiagCode,
+  type JcsObject,
+  type RegistryJson,
+  type SyncFrameShape,
+  assertJcsObject,
+  createCapcliError,
+  isJcsObject,
+  parseJcs,
+  parseSignalTarget,
+} from "@capcli/protocol";
+import { type ScopeMetadata, type TransportInvocationInput, ViewSigError } from "@dyffr/contracts";
 import { parseToken } from "@dyffr/viewsig";
+import { readPayloadText } from "./blob-source.adapter.js";
 import { runQueryCycle } from "./dyffr-sync.wire.js";
 import type { CapcliTransportDeps, EmitPreFlightResult } from "./dyffr.types.js";
 import { extractFenceTargetKeyCore } from "./fence-key.core.js";
@@ -31,7 +39,7 @@ function resolveEmitFencePayload(input: {
         culprit: "caller",
       });
     }
-    const text = rawPayload.startsWith("@") ? readPayloadFileSafe(rawPayload.slice(1), workspaceDir) : rawPayload;
+    const text = rawPayload.startsWith("@") ? readPayloadText(rawPayload.slice(1), workspaceDir) : rawPayload;
     return assertJcsObject(parseJcs(text));
   }
   if (isJcsObject(rawPayload)) return rawPayload;
@@ -90,7 +98,7 @@ export async function checkEmitPreFlight(
     principal,
     scopeKey,
     params: scopedParams,
-    crypto: buildSyncCryptoProvider(deps.syncDb),
+    crypto: buildSyncCryptoProvider(deps.syncDbHandle),
     targetKey,
     requiredFields: scalarFenceColsCore(viewEntry),
     currentCas: String(meta.write_seq),
@@ -125,7 +133,7 @@ export async function runPostEmitSyncFrame(args: {
   readonly principal: string;
   readonly scopeKey: string;
   readonly effectiveTty: boolean;
-}): Promise<{ readonly syncFrame: FramePayload | undefined; readonly entities: readonly JcsObject[] | undefined }> {
+}): Promise<{ readonly syncFrame: SyncFrameShape | undefined; readonly entities: readonly JcsObject[] | undefined }> {
   const { deps, input, scopeMeta, principal, scopeKey, effectiveTty } = args;
   const viewId = scopeMeta.command;
   const nextInput: TransportInvocationInput = {

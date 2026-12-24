@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { runSerializedTurn as runRunnerTurn } from "../src/runner.wire.js";
+import { parseJcs } from "@capcli/protocol";
 import { cell, int, resource, runSerializedTurn, s, scenario } from "../src/worker.wire.js";
 
 const buildUpcastCell = () =>
@@ -42,11 +42,11 @@ describe("worker bundle entry", () => {
 });
 
 describe("worker turn runner", () => {
-  test("duplicate-key input accepted by worker parse and rejected by runner parse", () => {
+  test("duplicate-key input accepted by trusted worker parse and rejected by parseJcs", () => {
     const built = buildUpcastCell();
     const raw = '{"kind":"state","from_ver":3,"to_ver":3,"value":{"a":1,"a":2}}';
     expect(runSerializedTurn(built, "upcast", raw)).toBe('{"value":{"a":2}}');
-    expect(() => runRunnerTurn(built, "upcast", raw)).toThrow("duplicate JSON key");
+    expect(() => parseJcs(raw)).toThrow("duplicate JSON key");
   });
 
   test("state upcast chain applies every step from the source version", () => {
@@ -69,6 +69,5 @@ describe("worker turn runner", () => {
       ctx: { ts: 1, scope_key: "k", taint: "clean", corr_id: "c", epoch: 1, partition_key: "", permit_id: "p", signal_id: "s" },
     });
     expect(runSerializedTurn(built, "turn", raw)).toBe('{"effects":[],"logs":[]}');
-    expect(runRunnerTurn(built, "turn", raw)).toBe('{"effects":[],"logs":[]}');
   });
 });

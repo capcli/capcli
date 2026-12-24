@@ -81,9 +81,9 @@ export interface CapcliRootConfig {
 }
 
 export interface EndpointBinding {
-  readonly baseUrl: string;
-  readonly egressHosts: readonly string[];
-  readonly allowHttp?: boolean | undefined;
+  readonly base_url: string;
+  readonly egress_hosts: readonly string[];
+  readonly allow_http?: boolean | undefined;
 }
 
 export interface InstanceConfig {

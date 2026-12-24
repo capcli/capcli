@@ -2,15 +2,20 @@ import {
   type CellStateUpgrade,
   DiagCode,
   type EngineStoreHandle,
+  FROZEN_LIMITS,
   type FullCutoverCommitInput,
+  type SignalPayloadUpgrade,
   createCapcliError,
   objectEntries,
 } from "@capcli/protocol";
 import { safeTargetCellParts } from "@capcli/protocol";
+import { nowMs, stderrLog } from "@capcli/runtime";
 import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types.js";
 import type { DbSession } from "./driver.types.js";
 import { bumpWriteSeq, inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
 import { decodeCellRow } from "./sqlite-row.core.js";
+import { readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
+import { reconcileCellIndexes } from "./sqlite-schema.wire.js";
 import type { CellSqlRow, SignalIdTargetSqlRow, StaleSignalSqlRow } from "./store.types.js";
 
 export function readPendingUpcastCells(store: EngineStoreHandle): readonly PendingCellUpcastRow[] {
@@ -22,7 +27,7 @@ export function readPendingUpcastCells(store: EngineStoreHandle): readonly Pendi
         scopeKey: d.scope_key,
         partitionKey: d.partition_key,
         stateEpoch: d.state_epoch,
-        schemaVer: d.schema_ver,
+        schema_ver: d.schema_ver,
         jsonState: d.json_state,
       };
     }),
@@ -35,7 +40,7 @@ export function readPendingUpcastSignals(store: EngineStoreHandle): readonly Pen
       .map((r) => ({
         signalId: r.id,
         target: r.target,
-        schemaVer: r.schema_ver,
+        schema_ver: r.schema_ver,
         payloadRef: r.payload_ref,
       })),
   );
@@ -44,27 +49,24 @@ function upcastCellsInTxn(db: DbSession, upgrades: readonly CellStateUpgrade[]):
   for (const u of upgrades) {
     const res = db.run(
       "UPDATE cells SET schema_ver = ?, json_state = ?, state_epoch = state_epoch + 1 WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND state_epoch = ? AND deleted_at IS NULL",
-      [u.toSchemaVer, u.nextJsonState, u.cellType, u.scopeKey, u.partitionKey, u.expectedEpoch],
+      [u.toSchemaVer, u.nextJsonState, u.cell_type, u.scope_key, u.partitionKey, u.expectedEpoch],
     );
     if (res.changes !== 1)
       throw createCapcliError({
         code: DiagCode.E_CAS_DRIFT,
-        remedy: `cell upcast epoch drift ${u.cellType}:${u.partitionKey}`,
+        remedy: `cell upcast epoch drift ${u.cell_type}:${u.partitionKey}`,
         culprit: "caller",
       });
   }
 }
-function upcastSignalsInTxn(
-  db: DbSession,
-  upgrades: readonly { readonly signalId: string; readonly toSchemaVer: number; readonly nextPayloadRef: string }[],
-): void {
+function upcastSignalsInTxn(db: DbSession, upgrades: readonly SignalPayloadUpgrade[]): void {
   for (const s of upgrades) {
     const res = db.run(
       "UPDATE signals SET schema_ver = ?, payload_ref = ? WHERE id = ? AND schema_ver < ? AND status IN ('queued','leased')",
-      [s.toSchemaVer, s.nextPayloadRef, s.signalId, s.toSchemaVer],
+      [s.toSchemaVer, s.nextPayloadRef, s.signal_id, s.toSchemaVer],
     );
     if (res.changes !== 1)
-      throw createCapcliError({ code: DiagCode.E_CAS_DRIFT, remedy: `signal upcast drift ${s.signalId}`, culprit: "caller" });
+      throw createCapcliError({ code: DiagCode.E_CAS_DRIFT, remedy: `signal upcast drift ${s.signal_id}`, culprit: "caller" });
   }
 }
 function expireStaleQueuedSignalsInTxn(db: DbSession, targetSchemaVers?: Readonly<Record<string, number>>): number {
@@ -88,34 +90,54 @@ function expireStaleQueuedSignalsInTxn(db: DbSession, targetSchemaVers?: Readonl
   }
   return expired;
 }
-export function commitCutoverFullAtomicRaw(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
-  inImmediateTxn(store, (db) => {
-    const base =
-      db.get<{ active_bundle_sha: string | null }>("SELECT active_bundle_sha FROM runtime_meta WHERE id = 1")?.active_bundle_sha ?? null;
-    if (base !== input.expectedBaseSha)
-      throw createCapcliError({
-        code: DiagCode.E_CAS_DRIFT,
-        remedy: `cutover base ${base ?? "none"} != ${input.expectedBaseSha ?? "none"}`,
-        culprit: "caller",
-      });
-    db.run(
-      "INSERT OR IGNORE INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, ?)",
-      [input.bundle.bundle_sha256, input.bundle.registry_json, input.bundle.contracts_dts, input.bundle.artifacts_zst, input.nowMs],
-    );
-    upcastCellsInTxn(db, input.cellUpgrades);
-    upcastSignalsInTxn(db, input.signalUpgrades);
-    expireStaleQueuedSignalsInTxn(db, input.cellSchemaVers);
-    if (input.approvePendingId !== undefined) {
-      const res = db.run("UPDATE pending_applies SET status = 'approved' WHERE id = ? AND status = 'pending'", [input.approvePendingId]);
-      if (res.changes !== 1)
+export function commitCutoverFullAtomic(store: EngineStoreHandle, input: FullCutoverCommitInput): void {
+  const activeSha = readRuntimeMeta(store).active_bundle_sha;
+  if (activeSha !== input.expectedBaseSha) {
+    throw createCapcliError({
+      code: DiagCode.E_CAS_DRIFT,
+      remedy: `cutover base ${activeSha ?? "none"} != ${input.expectedBaseSha ?? "none"}`,
+      culprit: "caller",
+    });
+  }
+  for (const cellId of Object.keys(input.cellIndexes).sort()) {
+    const specs = input.cellIndexes[cellId];
+    if (specs !== undefined) reconcileCellIndexes(store, cellId, specs, input.maxIndexes);
+  }
+  const start = nowMs();
+  try {
+    inImmediateTxn(store, (db) => {
+      const base =
+        db.get<{ active_bundle_sha: string | null }>("SELECT active_bundle_sha FROM runtime_meta WHERE id = 1")?.active_bundle_sha ?? null;
+      if (base !== input.expectedBaseSha)
         throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `pending apply not pending ${input.approvePendingId}`,
+          code: DiagCode.E_CAS_DRIFT,
+          remedy: `cutover base ${base ?? "none"} != ${input.expectedBaseSha ?? "none"}`,
           culprit: "caller",
         });
+      db.run(
+        "INSERT OR IGNORE INTO applied_bundles (bundle_sha256, registry_json, contracts_dts, artifacts_zst, created_at) VALUES (?, ?, ?, ?, ?)",
+        [input.bundle.bundle_sha256, input.bundle.registry_json, input.bundle.contracts_dts, input.bundle.artifacts_zst, input.nowMs],
+      );
+      upcastCellsInTxn(db, input.cellUpgrades);
+      upcastSignalsInTxn(db, input.signalUpgrades);
+      expireStaleQueuedSignalsInTxn(db, input.cellSchemaVers);
+      if (input.approvePendingId !== undefined) {
+        const res = db.run("UPDATE pending_applies SET status = 'approved' WHERE id = ? AND status = 'pending'", [input.approvePendingId]);
+        if (res.changes !== 1)
+          throw createCapcliError({
+            code: DiagCode.E_CONTRACT_VIOLATION,
+            remedy: `pending apply not pending ${input.approvePendingId}`,
+            culprit: "caller",
+          });
+      }
+      db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = write_seq + 1 WHERE id = 1", [input.bundle.bundle_sha256]);
+    });
+  } finally {
+    const elapsed = nowMs() - start;
+    if (elapsed > FROZEN_LIMITS.TXN_CEILING_MS) {
+      stderrLog("txn_budget_exceeded", { op: "cutover", elapsed_ms: elapsed, ceiling_ms: FROZEN_LIMITS.TXN_CEILING_MS });
     }
-    db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = write_seq + 1 WHERE id = 1", [input.bundle.bundle_sha256]);
-  });
+  }
 }
 export function expireStaleSignals(store: EngineStoreHandle): number {
   return inImmediateTxn(store, (db) => {

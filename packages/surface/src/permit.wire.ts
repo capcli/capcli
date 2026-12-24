@@ -1,15 +1,15 @@
-import type { VerbResult } from "@capcli/client";
 import {
-  authorizeRight,
   findApprovalGate,
   grantPermit,
   grantPermitFromGrantor,
-  listPermits,
+  listPermitsRows,
+  matchPermitRightCore,
   narrowScopeKey,
   readActiveRegistryJson,
   revokePermit,
 } from "@capcli/engine";
 import { loadStagedBundle } from "@capcli/governance";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   DiagCode,
@@ -18,6 +18,7 @@ import {
   type PermitGrantInput,
   type PermitSubcommand,
   type RegistryJson,
+  assertSubcommandFlagRulesCore,
   createCapcliError,
   createNoActiveBundleError,
   parseSignalTarget,
@@ -27,7 +28,6 @@ import { admitAndMaybeWait, waitFieldsOf } from "./emit-admit.wire.js";
 import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 import { projectInspectPermit } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
-import { assertPermitArgShapeCore } from "./permit-args.core.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "./permit-secret.wire.js";
 import { assertGrantableRightsCore } from "./rights.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
@@ -36,7 +36,7 @@ function runPermitListVerb(store: EngineStoreHandle, auth: AuthenticatedPermit, 
   let scoped: string | undefined = auth.scope_key;
   if (opts.scopeKey !== undefined) scoped = narrowScopeKey(auth.scope_key, opts.scopeKey);
   else if (auth.scope_key === "*") scoped = undefined;
-  const permits = listPermits(store, scoped);
+  const permits = listPermitsRows(store, scoped);
   return {
     verb: "permit",
     stateModified: false,
@@ -88,7 +88,7 @@ async function runPermitApproveVerb(input: {
   const match = findApprovalGate(store, scopeKey, gateId, reg, opts.note);
   if (match === null)
     throw createCapcliError({ code: DiagCode.E_HIDDEN_TARGET, remedy: `approval gate ${gateId} not found or already decided` });
-  if (!authorizeRight(auth.rights, match.requireRight))
+  if (!matchPermitRightCore(auth.rights, match.requireRight))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right ${match.requireRight}` });
   const parsedTarget = parseSignalTarget(match.target);
   const msgSpec = parsedTarget.kind === "cell" ? reg.cells[parsedTarget.cellId]?.messages[parsedTarget.msgName] : undefined;
@@ -159,7 +159,7 @@ function runPermitGrantVerb(
 ): VerbResult {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const rights = opts.rights ?? [];
-  assertGrantableRightsCore(resolveGrantRegistry(store, ctx), auth.rights, rights, authorizeRight);
+  assertGrantableRightsCore(resolveGrantRegistry(store, ctx), auth.rights, rights, matchPermitRightCore);
   const turnBudget = resolveGrantTurnBudget(auth, opts);
   const taint = opts.taint ?? auth.taint;
   if (auth.taint === "untrusted" && taint === "clean")
@@ -214,7 +214,7 @@ export async function runPermitVerb(
   target: string,
   opts: VerbCommandOptions,
 ): Promise<VerbResult> {
-  assertPermitArgShapeCore(sub, target, opts);
+  assertPermitArgShape(sub, target, opts);
   const auth = resolveRequestPermit(store, ctx, opts);
   if (sub === "inspect" && (auth.principal === "human" || target === auth.id)) return runPermitInspectVerb(store, auth, target);
   if (auth.principal !== "human")
@@ -230,4 +230,31 @@ export async function runPermitVerb(
       runPermitApproveVerb({ store, ctx, auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scopeKey), gateId: target, opts }),
   };
   return handlers[sub]();
+}
+
+const grantFlagPresent = (opts: VerbCommandOptions): boolean =>
+  [opts.principal, opts.taint, opts.rights, opts.turnBudget, opts.webhook].some((value) => value !== undefined);
+
+export function assertPermitArgShape(sub: PermitSubcommand, target: string, opts: VerbCommandOptions): void {
+  const required: readonly PermitSubcommand[] = ["inspect", "revoke", "secret-set", "approve"];
+  if (required.includes(sub) && target.length === 0)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: `missing <arg> for permit ${sub}; usage: capcli permit ${sub} <arg>`,
+      culprit: "caller",
+      nextCommand: `capcli permit ${sub} <arg>`,
+    });
+  if (["list", "grant"].includes(sub) && target.length > 0)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unexpected positional argument ${JSON.stringify(target)} for permit ${sub}`,
+      culprit: "caller",
+    });
+  const rules: readonly (readonly [readonly string[], boolean, string])[] = [
+    [["grant"], grantFlagPresent(opts), `grant flags are invalid for permit ${sub}`],
+    [["approve"], opts.note !== undefined || opts.wait === true, `--note/--wait are invalid for permit ${sub}; valid on permit approve`],
+    [["grant", "revoke"], opts.dryRun === true, `--dry-run is invalid for permit ${sub}`],
+    [["revoke"], opts.confirm === true, `--confirm is invalid for permit ${sub}; valid on permit revoke`],
+  ];
+  assertSubcommandFlagRulesCore(sub, rules);
 }

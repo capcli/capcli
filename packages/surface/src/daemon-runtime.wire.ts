@@ -3,46 +3,31 @@ import {
   claimMirrorOnBoot,
   clearHeartbeat,
   disableWalAutocheckpoint,
-  flushMirrorCheckpoint,
   hydrateBundleArtifacts,
   openEngineStore,
   parseRegistryJson,
   readActiveBundle,
-  readInstanceConfig,
   readRuntimeMeta,
   rotateAllVaultSecrets,
-  shipWalChunks,
   syncInstanceConfigForStore,
   syncVaultBackendFromInstanceFile,
 } from "@capcli/engine";
-import { DiagCode, objectValues } from "@capcli/protocol";
 import {
+  DiagCode,
   type EngineStoreHandle,
   type MirrorLease,
   type ResourceSpec,
   type WebhookServerHandle,
   createCapcliError,
+  objectValues,
   parseRootConfig,
   parseSignalTarget,
 } from "@capcli/protocol";
 import { readOptionalTextFile, resolveCanonicalPath, writeTextFile } from "@capcli/runtime";
 import { materializeEmbeddedSdk } from "./materialize.wire.js";
 import type { MirrorController } from "./mirror-controller.wire.js";
+import { flushMirrorOnStop } from "./mirror-sync.wire.js";
 import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
-
-export const createMirrorLock = (): MirrorLock => {
-  const holder = { chain: Promise.resolve() };
-  return <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = holder.chain.then(fn, fn);
-    Object.assign(holder, {
-      chain: next.then(
-        () => undefined,
-        () => undefined,
-      ),
-    });
-    return next;
-  };
-};
 
 export function loadDaemonRuntime(
   store: EngineStoreHandle,
@@ -99,21 +84,6 @@ export async function bootDaemonStore(
   return { activeStore, mirrorLease };
 }
 
-export async function syncMirrorOnCommit(
-  store: EngineStoreHandle,
-  mirrorUri: string | undefined,
-  mirror: MirrorController,
-  withMirrorLock: MirrorLock,
-  force = false,
-): Promise<void> {
-  if (mirrorUri !== undefined && mirror.lease() !== undefined && (force || readInstanceConfig(store).mirror_sync)) {
-    await withMirrorLock(async () => {
-      const lease = mirror.lease();
-      if (lease !== undefined) mirror.setLease(await shipWalChunks({ uri: mirrorUri }, store.dbPath, lease));
-    });
-  }
-}
-
 interface DaemonHandleInput {
   readonly store: EngineStoreHandle;
   readonly activeStore: EngineStoreHandle;
@@ -131,10 +101,7 @@ interface DaemonHandleInput {
 export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
   const { store, activeStore, rpcEndpoint, webhookAddr, rpcStop, stopLoop, waitActive, webhookRef, mirrorUri, mirror, withMirrorLock } =
     input;
-  let resolveStopped: (() => void) | undefined;
-  const stoppedPromise = new Promise<void>((resolve) => {
-    resolveStopped = resolve;
-  });
+  const { promise: stoppedPromise, resolve: resolveStopped } = Promise.withResolvers<void>();
   let stopped = false;
   return {
     rpcEndpoint,
@@ -151,12 +118,7 @@ export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
         } catch (err) {
           if (err instanceof Error) tickErr = err;
         }
-        await withMirrorLock(async () => {
-          const lease = mirror.lease();
-          if (mirrorUri !== undefined && lease !== undefined && !mirror.hasFatalFailure()) {
-            mirror.setLease(await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease));
-          }
-        });
+        await flushMirrorOnStop(activeStore, mirrorUri, mirror, withMirrorLock);
       } finally {
         await webhookRef.current?.stop();
         try {
@@ -165,7 +127,7 @@ export function createDaemonHandle(input: DaemonHandleInput): DaemonHandle {
           void 0;
         }
         if (activeStore !== store) activeStore.close();
-        resolveStopped?.();
+        resolveStopped();
       }
       const failure = mirror.failure();
       if (failure !== undefined) {

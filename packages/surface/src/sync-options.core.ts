@@ -1,6 +1,5 @@
 import {
   type DecodeFail,
-  DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
@@ -8,7 +7,7 @@ import {
   TRANSPORT_HEADERS,
   assertClosedKeys,
   assertJcsObject,
-  createCapcliError,
+  contractError,
   findCliFlagSpec,
   objectEntries,
   objectValues,
@@ -45,17 +44,12 @@ export function buildSyncViewOptionsCore(sync: TransportInvocationInput["sync"])
   return { format: sync.format, repairPrefix: sync.repair, fields: sync.fields, budget: sync.budget, after: sync.after };
 }
 
-const contractError = (message: string): Error =>
-  createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" });
-const contractFail: DecodeFail = (message: string): never => {
+const fail: DecodeFail = (message: string): never => {
   throw contractError(message);
 };
 
-const assertKnownKeys = (rec: JcsObject, allowed: readonly string[], label: string): void =>
-  assertClosedKeys(rec, allowed, label, contractFail, "key-suggest");
-
 const optSyncStrField = (rec: JcsObject, key: string, nullable = false): string | undefined =>
-  optStrField(rec, key, key, contractFail, { article: false, nullable, nullMessage: `${key} must not be null; omit it instead` });
+  optStrField(rec, key, key, fail, { article: false, nullable, nullMessage: `${key} must not be null; omit it instead` });
 
 const optObjectField = (rec: JcsObject, key: string): JcsObject => {
   const raw = rec[key];
@@ -68,11 +62,11 @@ function toStringRecord(value: JcsValue | undefined): Readonly<Record<string, st
   if (value === undefined) return {};
   if (value === null) throw contractError("headers must not be null; omit it instead");
   const rec = assertJcsObject(value);
-  assertKnownKeys(rec, objectValues(TRANSPORT_HEADERS), "header");
+  assertClosedKeys(rec, objectValues(TRANSPORT_HEADERS), "header", fail, "key-suggest");
   const out: Record<string, string> = {};
   for (const k of Object.keys(rec)) {
     if (rec[k] === null) throw contractError(`header ${k} must not be null; omit it instead`);
-    out[k] = reqStrField(rec, k, `header ${k}`, contractFail, { article: false });
+    out[k] = reqStrField(rec, k, `header ${k}`, fail, { article: false });
   }
   return out;
 }
@@ -89,7 +83,7 @@ const SYNC_DECODE_SPECS: Readonly<Record<string, readonly ["query" | "emit", str
 };
 
 function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
-  assertKnownKeys(syncObj, Object.keys(SYNC_DECODE_SPECS), "sync");
+  assertClosedKeys(syncObj, Object.keys(SYNC_DECODE_SPECS), "sync", fail, "key-suggest");
   const sync: Record<string, JcsValue> = {};
   for (const [key, raw] of objectEntries(syncObj)) {
     if (raw === null) throw contractError(`sync.${key} must not be null; omit it instead`);
@@ -103,7 +97,7 @@ function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
 
 export function decodeTransportInput(value: JcsValue | undefined): TransportInvocationInput {
   const obj = assertJcsObject(value ?? null);
-  assertKnownKeys(obj, ["command", "args", "headers", "traceId", "authHeader", "sync"], "transport input");
+  assertClosedKeys(obj, ["command", "args", "headers", "traceId", "authHeader", "sync"], "transport input", fail, "key-suggest");
   const command = optSyncStrField(obj, "command");
   if (command === undefined || command.length === 0) throw contractError("command must be a non-empty string");
   return {

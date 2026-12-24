@@ -1,8 +1,21 @@
 import type { EngineStoreHandle, SqlScalar } from "@capcli/protocol";
 import { DiagCode, createCapcliError } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
 import type { BootPragmaSnapshot } from "./driver.types.js";
 import { inImmediateTxn, withEngineDb } from "./sqlite-pool.adapter.js";
+import { buildCellIndexDdlCore } from "./store-schema.core.js";
 import type { MigrationStepCore, SchemaStateCore } from "./store.types.js";
+
+export function reconcileCellIndexes(
+  store: EngineStoreHandle,
+  cellId: string,
+  indexes: readonly (string | readonly string[])[],
+  maxIndexes?: number,
+): readonly string[] {
+  const statements = buildCellIndexDdlCore(cellId, indexes, sha256Hex, maxIndexes);
+  execSqliteDdl(store, statements);
+  return statements;
+}
 
 export function readBootPragmasAdapter(store: EngineStoreHandle): BootPragmaSnapshot {
   return withEngineDb(store, "rw", (db) => {

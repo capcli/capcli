@@ -1,13 +1,19 @@
-import type { VerbResult } from "@capcli/client";
-import { authorizeRight, parseRegistryJson, readActiveBundle } from "@capcli/engine";
+import { matchPermitRightCore, parseRegistryJson, readActiveBundle } from "@capcli/engine";
 import { applyBundleCutover, loadStagedBundle, resolveQueuedApply } from "@capcli/governance";
-import { DiagCode } from "@capcli/protocol";
-import { type EngineStoreHandle, SHA256_HEX_RE, type StagedBundleArtifact, assertCombosCore, createCapcliError } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
+import {
+  DiagCode,
+  type EngineStoreHandle,
+  SHA256_HEX_RE,
+  type StagedBundleArtifact,
+  assertCombosCore,
+  createCapcliError,
+} from "@capcli/protocol";
 import { fileExists } from "@capcli/runtime";
 import { BUNDLE_ENTRY_RE } from "./archive.core.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
-import { syncSkillMd } from "./skill-sync.wire.js";
+import { syncSkillMd } from "./skill.wire.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 async function resolvePendingApplyVerb(input: {
@@ -70,7 +76,7 @@ export async function runApplyVerb(
   target = "",
 ): Promise<VerbResult> {
   const auth = resolveRequestPermit(store, ctx, opts);
-  if (!authorizeRight(auth.rights, "apply")) {
+  if (!matchPermitRightCore(auth.rights, "apply")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right apply" });
   }
   assertPendingApplyFlags(opts, auth.scope_key);

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
-import { invokeRpcSocket } from "../src/rpc-client.wire.js";
+import { invokeRpcSocket } from "../src/rpc-transport.wire.js";
 
 const roots: string[] = [];
 afterAll(() => {

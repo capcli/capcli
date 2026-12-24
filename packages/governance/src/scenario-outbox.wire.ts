@@ -17,7 +17,7 @@ import {
 } from "@capcli/protocol";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
-const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
+export const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
 
 export interface ScenarioMockState {
   readonly defaults: Map<string, JcsValue>;

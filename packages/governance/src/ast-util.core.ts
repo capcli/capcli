@@ -1,22 +1,5 @@
-import { DIAGNOSTIC_CODE_VERIFY_AST, type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
+import { DiagCode, type Diagnostic, type DiagnosticCode, type SourceSpan, createDiagnostic } from "@capcli/protocol";
 import ts from "typescript";
-
-export const normPath = (p: string): string => p.replace(/\\/g, "/").replace(/^\.\//, "");
-
-export const dirOfPath = (p: string): string => {
-  const i = p.lastIndexOf("/");
-  return i === -1 ? "" : p.slice(0, i);
-};
-
-export const joinPosix = (base: string, rel: string): string => {
-  const out: string[] = [];
-  for (const s of `${base}/${rel}`.split("/")) {
-    if (s === "" || s === ".") continue;
-    if (s === "..") out.pop();
-    else out.push(s);
-  }
-  return out.join("/");
-};
 
 export const parseTsSource = (filePath: string, sourceText: string): ts.SourceFile =>
   ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
@@ -52,8 +35,7 @@ const spanOf = (sf: ts.SourceFile, node: ts.Node): SourceSpan => {
 };
 export const diagAt = (sf: ts.SourceFile, node: ts.Node, code: DiagnosticCode, remedy: string): Diagnostic =>
   createDiagnostic({ code, remedy, culprit: "cell", span: spanOf(sf, node) });
-export const astDiagAt = (sf: ts.SourceFile, node: ts.Node, remedy: string): Diagnostic =>
-  diagAt(sf, node, DIAGNOSTIC_CODE_VERIFY_AST, remedy);
+export const astDiagAt = (sf: ts.SourceFile, node: ts.Node, remedy: string): Diagnostic => diagAt(sf, node, DiagCode.E_VERIFY_AST, remedy);
 export const hasAsyncMod = (node: ts.Node): boolean =>
   ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ?? false);
 const isInTypePos = (node: ts.Node): boolean => {

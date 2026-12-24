@@ -1,12 +1,6 @@
 import { DATA_SUBCOMMANDS, PERMIT_SUBCOMMANDS } from "./commands-spec.core.js";
-import {
-  assertNoExtraPositionalCore,
-  contractErrorCore,
-  hasWireKeyCore,
-  rejectFlagsForContextCore,
-  requireArgCore,
-  usageErrorCore,
-} from "./commands.core.js";
+import { assertNoExtraPositionalCore, hasWireKeyCore, rejectFlagsForContextCore, requireArgCore, usageErrorCore } from "./commands.core.js";
+import { contractError } from "./diagnostics.core.js";
 import { suggestionSuffix } from "./primitives.core.js";
 import type { JcsObject } from "./wire.types.js";
 
@@ -54,13 +48,13 @@ function validateSubcommand(verb: "permit" | "data", positional: readonly string
     throw usageErrorCore("missing <subcommand>", usage);
   }
   if (!config.subs.some((known) => known === sub))
-    throw contractErrorCore(
+    throw contractError(
       `unknown ${verb} subcommand ${JSON.stringify(sub)}${suggestionSuffix(sub, config.subs)}; valid subcommands: ${config.subs.join(", ")}`,
       usage,
     );
   assertNoExtraPositionalCore(verb, positional, 2, usage);
   if (config.noArg.includes(sub) && positional[1] !== undefined)
-    throw contractErrorCore(`unexpected positional argument ${JSON.stringify(positional[1])} for ${verb} ${sub}`, usage);
+    throw contractError(`unexpected positional argument ${JSON.stringify(positional[1])} for ${verb} ${sub}`, usage);
   if (!config.noArg.includes(sub) && !config.optionalArg.includes(sub))
     requireArgCore(`${verb} ${sub}`, positional[1], "<arg>", `capcli ${verb} ${sub} <arg>`, lenient);
   for (const [allowed, keys] of config.context) {

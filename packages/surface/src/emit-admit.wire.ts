@@ -1,11 +1,10 @@
-import { mapWaitFailure } from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
 import { admitSignal, readActiveRegistryJson, waitCorrSettled } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type AdmissionEmitResult,
   type AuthenticatedPermit,
   DEFAULT_SYSTEM_LIMITS,
+  DiagCode,
   type EngineStoreHandle,
   type JcsValue,
   type SchemaNode,
@@ -16,6 +15,7 @@ import {
 } from "@capcli/protocol";
 import { newTraceId } from "@capcli/runtime";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import { mapWaitFailure } from "./transport-error.core.js";
 
 interface EmitAdmitInput {
   readonly target: string;

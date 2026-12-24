@@ -1,12 +1,12 @@
 import {
   assertNoExtraPositionalCore,
-  contractErrorCore,
   flagNameForWireKeyCore,
   hasWireKeyCore,
   rejectFlagsForContextCore,
   requireArgCore,
   usageErrorCore,
 } from "./commands.core.js";
+import { contractError } from "./diagnostics.core.js";
 import { suggestionSuffix } from "./primitives.core.js";
 import type { JcsObject } from "./wire.types.js";
 
@@ -32,7 +32,7 @@ function validateInitTail(wire: JcsObject, toKindCount: number): void {
       INIT_MODE_KEYS.filter((k) => k !== "refresh_surface"),
       INIT_USAGE,
     );
-    if (toKindCount > 0) throw contractErrorCore("scaffold kind flags require init scaffold --from-corr", INIT_USAGE);
+    if (toKindCount > 0) throw contractError("scaffold kind flags require init scaffold --from-corr", INIT_USAGE);
     return;
   }
   if (hasWireKeyCore(wire, "from_corr")) {
@@ -45,23 +45,23 @@ function validateInitTail(wire: JcsObject, toKindCount: number): void {
     return;
   }
   rejectFlagsForContextCore("init", wire, ["openapi", "ops", "fetch"], INIT_USAGE);
-  if (toKindCount > 0) throw contractErrorCore("scaffold kind flags require --from-corr", INIT_USAGE);
+  if (toKindCount > 0) throw contractError("scaffold kind flags require --from-corr", INIT_USAGE);
 }
 
 function validateInitScaffold(positional: readonly string[], wire: JcsObject, toKindCount: number): void {
   assertNoExtraPositionalCore("init", positional, 3, INIT_USAGE);
   const kindPos = positional[1] === "cell" || positional[1] === "view" || positional[1] === "scenario";
   if (kindPos && positional[2] !== undefined && hasWireKeyCore(wire, "from_corr"))
-    throw contractErrorCore("init scaffold --from-corr takes no kind/name positional", INIT_USAGE);
+    throw contractError("init scaffold --from-corr takes no kind/name positional", INIT_USAGE);
   if (!kindPos && positional[2] !== undefined)
-    throw contractErrorCore(`unexpected positional argument ${JSON.stringify(positional[2])} for init scaffold`, INIT_USAGE);
+    throw contractError(`unexpected positional argument ${JSON.stringify(positional[2])} for init scaffold`, INIT_USAGE);
   rejectFlagsForContextCore(
     "init scaffold",
     wire,
     ["seed", "mirror", "rpc_addr", "slice", "refresh_surface", "openapi", "ops", "fetch"],
     INIT_USAGE,
   );
-  if (toKindCount > 0 && !hasWireKeyCore(wire, "from_corr")) throw contractErrorCore("scaffold kind flags require --from-corr", INIT_USAGE);
+  if (toKindCount > 0 && !hasWireKeyCore(wire, "from_corr")) throw contractError("scaffold kind flags require --from-corr", INIT_USAGE);
 }
 
 function validateInitResource(positional: readonly string[], wire: JcsObject, toKindCount: number, lenient: boolean): void {
@@ -70,7 +70,7 @@ function validateInitResource(positional: readonly string[], wire: JcsObject, to
   if (!hasWireKeyCore(wire, "openapi") && !lenient)
     throw usageErrorCore("missing --openapi <file|url> for init resource", "capcli init resource <id> --openapi <file|url>");
   rejectFlagsForContextCore("init resource", wire, ["seed", "mirror", "rpc_addr", "slice", "refresh_surface", "from_corr"], INIT_USAGE);
-  if (toKindCount > 0) throw contractErrorCore("scaffold kind flags require --from-corr", INIT_USAGE);
+  if (toKindCount > 0) throw contractError("scaffold kind flags require --from-corr", INIT_USAGE);
 }
 
 function validateInitWorktree(positional: readonly string[], wire: JcsObject, toKindCount: number): void {
@@ -81,16 +81,16 @@ function validateInitWorktree(positional: readonly string[], wire: JcsObject, to
     ["seed", "mirror", "rpc_addr", "refresh_surface", "from_corr", "openapi", "ops", "fetch"],
     INIT_USAGE,
   );
-  if (toKindCount > 0) throw contractErrorCore("scaffold kind flags require --from-corr", INIT_USAGE);
+  if (toKindCount > 0) throw contractError("scaffold kind flags require --from-corr", INIT_USAGE);
 }
 
 export function validateInitCore(positional: readonly string[], wire: JcsObject, lenient: boolean): void {
   const toKinds = ["to_cell", "to_scenario", "to_fixture", "to_mock"].filter((key) => hasWireKeyCore(wire, key));
   if (toKinds.length > 1)
-    throw contractErrorCore(`supply only one scaffold kind flag, got ${toKinds.map(flagNameForWireKeyCore).join(", ")}`, INIT_USAGE);
+    throw contractError(`supply only one scaffold kind flag, got ${toKinds.map(flagNameForWireKeyCore).join(", ")}`, INIT_USAGE);
   const head = positional[0];
   if (head !== undefined && !INIT_HEADS.includes(head))
-    throw contractErrorCore(
+    throw contractError(
       `unknown init target ${JSON.stringify(head)}${suggestionSuffix(head, INIT_HEADS)}; usage: ${INIT_USAGE}`,
       INIT_USAGE,
     );

@@ -13,11 +13,6 @@ import type { OutputFormat } from "./system.types.js";
 import { validateVerbArgs } from "./verb-args.core.js";
 import type { JcsValue } from "./wire.types.js";
 
-export type BinMetaAction =
-  | { readonly kind: "help"; readonly verb: CapcliVerb | undefined; readonly format: string | undefined }
-  | { readonly kind: "version"; readonly format: string | undefined }
-  | { readonly kind: "run" };
-
 export type MetaAction =
   | { readonly kind: "help"; readonly verb?: CapcliVerb | undefined; readonly format?: OutputFormat | undefined }
   | { readonly kind: "version"; readonly format?: OutputFormat | undefined }
@@ -123,7 +118,9 @@ export function readArgvFlagValueCore(
   return { val: next ?? "", step: 2 };
 }
 
-const extractBinFormat = (argv: readonly string[]): { readonly rest: readonly string[]; readonly format: string | undefined } | null => {
+const extractBinFormat = (
+  argv: readonly string[],
+): { readonly rest: readonly string[]; readonly format: OutputFormat | undefined } | null => {
   const isFormatToken = (token: string): boolean => token === "--format" || token.startsWith("--format=");
   const formatIdx = argv.findIndex(isFormatToken);
   if (formatIdx === -1) return { rest: argv, format: undefined };
@@ -140,15 +137,20 @@ const binVerbTokenOf = (rest: readonly string[]): string | undefined => {
   return ["--help", "-h"].includes(rest[1] ?? "") ? rest[0] : undefined;
 };
 
-export function scanBinMetaCore(argv: readonly string[]): BinMetaAction {
+/**
+ * Lenient (never-throw) meta scan used by compiled-bin entrypoints: unlike
+ * {@link parseMetaAction} it never raises on unexpected argv and instead falls
+ * through to `{ kind: "run", argv }` so the verb pipeline owns error reporting.
+ */
+export function scanBinMetaCore(argv: readonly string[]): MetaAction {
   const extracted = extractBinFormat(argv);
-  if (extracted === null) return { kind: "run" };
+  if (extracted === null) return { kind: "run", argv };
   const { rest, format } = extracted;
   const single = rest.length === 1 ? rest[0] : undefined;
   if (rest.length === 0 || ["--help", "-h", "help"].includes(single ?? "")) return { kind: "help", verb: undefined, format };
   if (["--version", "-V"].includes(single ?? "")) return { kind: "version", format };
   const verb = rest.length === 2 ? resolveCommandSpec(binVerbTokenOf(rest))?.verb : undefined;
-  return verb === undefined ? { kind: "run" } : { kind: "help", verb, format };
+  return verb === undefined ? { kind: "run", argv } : { kind: "help", verb, format };
 }
 
 // --- meta action parsing (from meta.core.ts) ---

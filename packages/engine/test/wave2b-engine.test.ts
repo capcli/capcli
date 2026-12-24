@@ -9,7 +9,8 @@ import { fetchWithHardenedRedirectsAdapter } from "../src/http-egress.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
 import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { assertMirrorHeadBaseKeyCore, buildMirrorBaseKeyCore, decodeMirrorHeadExtCore, encodeMirrorHeadCore } from "../src/mirror.core.js";
-import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
 import { classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
 
 const roots: string[] = [];
@@ -102,11 +103,11 @@ describe("instance config strict validation", () => {
     );
     expect(codeOf(() => parseRuntimeInstanceConfigCore("{nope", "instance.json"))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
-  test("endpoint egress host must cover baseUrl host", () => {
-    const bad = { ...CONFIG, endpoints: { stripe: { baseUrl: "https://api.stripe.com", egressHosts: ["example.com"] } } };
+  test("endpoint egress host must cover base_url host", () => {
+    const bad = { ...CONFIG, endpoints: { stripe: { base_url: "https://api.stripe.com", egress_hosts: ["example.com"] } } };
     expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify(bad), "instance.json"))).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    const good = { ...CONFIG, endpoints: { stripe: { baseUrl: "https://api.stripe.com", egressHosts: ["stripe.com"] } } };
-    expect(parseRuntimeInstanceConfigCore(JSON.stringify(good), "instance.json").endpoints["stripe"]?.baseUrl).toBe(
+    const good = { ...CONFIG, endpoints: { stripe: { base_url: "https://api.stripe.com", egress_hosts: ["stripe.com"] } } };
+    expect(parseRuntimeInstanceConfigCore(JSON.stringify(good), "instance.json").endpoints["stripe"]?.base_url).toBe(
       "https://api.stripe.com",
     );
   });

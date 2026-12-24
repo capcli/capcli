@@ -1,39 +1,82 @@
 import {
   type ExtractedShellArgs,
-  buildCliHelpText,
   createRemoteTransportApp,
   emitControlResult,
   formatSurfaceResult,
+  invokeRpcControlVerb,
   isAgentHarnessEnv,
+  normalizeBindAddr,
   normalizeRpcAddr,
-  probeUnixSocket,
-  registerCliEntrypoint,
+  parseMcpHttpAddr,
   resolveEffectiveTty,
   resolveInlineJsonArg,
-  resolvePath,
   resolveRpcEndpoint,
   resolveShellHeaders,
-  resolveWorkspaceDir,
   rpcTlsOptionsFromWire,
+  runMcpWithApp,
   runShellMain,
   serveDyffrCli,
-  stringWidth,
   wireString,
-  writeStdoutFrame,
+  writePrimaryFrame,
 } from "@capcli/client";
-import { assertRuntimeEnvConfig, detectStoreIsolation } from "@capcli/engine";
-import { DiagCode, type ExitCode, createCapcliError, resolveStateDir } from "@capcli/protocol";
-import { newTraceId, readEnvMap, readEnvVar, readHostUid, readOptionalTextFile } from "@capcli/runtime";
-import { resolveWorkspaceMirror } from "@capcli/surface";
-import { type SurfaceContext, type VerbResult, buildParsedCommandFromTransport } from "@capcli/surface";
-import { readProcessArgv } from "./argv.adapter.js";
-import { dispatchVerb, runUpCommand } from "./lifecycle.wire.js";
-import { runMcpVerb, withLocalTransportApp } from "./mcp-channel.wire.js";
+import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, buildCliHelpText, validateUpTls } from "@capcli/protocol";
+import { newTraceId, probeUnixSocket, readEnvMap, readEnvVar, readOptionalTextFile, resolvePath, stringWidth } from "@capcli/runtime";
+import {
+  type UpBindPlan,
+  assertCliEnvReady,
+  assertOfflineDispatchAllowed,
+  dispatchVerb,
+  resolveWorkspaceMirror,
+  runUpCommand,
+  withLocalTransportApp,
+} from "@capcli/surface";
+import { type SurfaceContext, type VerbCommandOptions, type VerbResult, buildParsedCommandFromTransport } from "@capcli/surface";
 
-const onCliWatchTick = (result: VerbResult): void => writeStdoutFrame(formatSurfaceResult(result, true, stringWidth));
+const onCliWatchTick = (result: VerbResult): void => writePrimaryFrame(formatSurfaceResult(result, true, stringWidth));
 const readOptionalRootKey = (stateDir: string): string | undefined => {
   const raw = readOptionalTextFile(`${stateDir}/private/keys/root.key`)?.trim();
   return raw !== undefined && raw.length > 0 ? raw : undefined;
+};
+
+const renderSurfaceText = (result: VerbResult, isTty: boolean): string => formatSurfaceResult(result, isTty, stringWidth);
+
+async function runMcpVerb(
+  ctx: SurfaceContext,
+  endpoint: string | undefined,
+  permitToken: string | undefined,
+  mcpAddr?: string,
+): Promise<ExitCode> {
+  if (mcpAddr !== undefined) parseMcpHttpAddr(mcpAddr);
+  if (endpoint !== undefined) await runMcpWithApp(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), mcpAddr, permitToken);
+  else
+    await withLocalTransportApp(
+      { ...ctx, endpoint },
+      { permitToken, headers: {}, isTty: false, renderText: renderSurfaceText },
+      async (local) => {
+        await runMcpWithApp(local, mcpAddr, permitToken);
+      },
+    );
+  return EXIT_CODES.OK;
+}
+
+const resolveUpBind = (opts: VerbCommandOptions, tlsOpts: ReturnType<typeof rpcTlsOptionsFromWire>): UpBindPlan => {
+  const rpcAddr =
+    opts.rpcAddr !== undefined
+      ? normalizeRpcAddr(opts.rpcAddr, opts.rpcAddr.startsWith("https://") && tlsOpts?.cert !== undefined ? "init" : "up")
+      : undefined;
+  validateUpTls({
+    ...(rpcAddr !== undefined ? { rpc_addr: rpcAddr } : {}),
+    ...(tlsOpts?.cert !== undefined ? { rpc_tls_cert: tlsOpts.cert } : {}),
+    ...(tlsOpts?.key !== undefined ? { rpc_tls_key: tlsOpts.key } : {}),
+    ...(tlsOpts?.ca !== undefined ? { rpc_tls_ca: tlsOpts.ca } : {}),
+    ...(tlsOpts?.allowPlaintextNonLoopback !== undefined ? { rpc_allow_plaintext_nonloopback: tlsOpts.allowPlaintextNonLoopback } : {}),
+  });
+  return {
+    webhookAddr: normalizeBindAddr("--webhook-addr", opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR),
+    rpcAddr,
+    tls: tlsOpts?.cert !== undefined && tlsOpts.key !== undefined ? { cert: tlsOpts.cert, key: tlsOpts.key, ca: tlsOpts.ca } : undefined,
+    allowPlaintextNonLoopback: tlsOpts?.allowPlaintextNonLoopback,
+  };
 };
 
 async function runLifecycleCli(
@@ -49,10 +92,20 @@ async function runLifecycleCli(
     traceId: newTraceId(),
     sync: { format: shell.format },
   });
+  const rpc = { invokeControlVerb: invokeRpcControlVerb };
   const result =
     parsed.verb === "up"
-      ? await runUpCommand({ ...ctx, isTty: effectiveTty }, parsed.options, shell.format, rpcTlsOptionsFromWire(shell.wireArgs))
-      : await dispatchVerb(ctx, parsed);
+      ? await runUpCommand(
+          { ...ctx, isTty: effectiveTty },
+          parsed.options,
+          shell.format,
+          resolveUpBind(parsed.options, rpcTlsOptionsFromWire(shell.wireArgs)),
+          {
+            render: renderSurfaceText,
+            writeLine: writePrimaryFrame,
+          },
+        )
+      : await dispatchVerb(ctx, parsed, rpc);
   return emitControlResult(result, {
     shell,
     workspaceDir: ctx.workspaceDir,
@@ -82,20 +135,11 @@ async function runOfflineCli(input: {
   readonly mcpAddr: string | undefined;
 }): Promise<ExitCode> {
   const { shell, ctx, headers, effectiveTty, localPermit, mcpAddr } = input;
-  if (detectStoreIsolation(ctx.storePath) === "host-confined" && shell.verb !== "verify") {
-    throw createCapcliError({
-      code: DiagCode.E_NEEDS_INPUT,
-      remedy: "daemon offline in host-confined mode; connect via CAPCLI_ENDPOINT or start capcli up",
-      culprit: "caller",
-      nextCommand: "capcli up",
-    });
-  }
+  assertOfflineDispatchAllowed(ctx.storePath, shell.verb);
   if (shell.verb === "mcp") return runMcpVerb(ctx, undefined, localPermit, mcpAddr);
   return withLocalTransportApp(
     { ...ctx, endpoint: undefined, permitToken: localPermit, onWatchTick: onCliWatchTick },
-    localPermit,
-    headers,
-    effectiveTty,
+    { permitToken: localPermit, headers, isTty: effectiveTty },
     (app) => serveDyffrCli(app, { argv: shell.passthroughArgv, isTty: effectiveTty, authHeader: localPermit, headers }),
   );
 }
@@ -109,7 +153,7 @@ async function dispatchCliCommand(input: {
   readonly rootKeyPermit: string | undefined;
 }): Promise<ExitCode> {
   const { rawShell, ctx, headers, effectiveTty, explicitPermit, rootKeyPermit } = input;
-  assertRuntimeEnvConfig();
+  assertCliEnvReady();
   resolveWorkspaceMirror(ctx.workspaceDir, wireString(rawShell, "mirror"));
   const shell = resolveInlineJsonArg(rawShell, ctx.workspaceDir);
   const localPermit = explicitPermit ?? rootKeyPermit;
@@ -162,9 +206,3 @@ export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): 
     },
   });
 }
-
-registerCliEntrypoint(readProcessArgv(), (argv, env, isTty) => {
-  const workspaceDir = resolveWorkspaceDir();
-  const stateDir = resolveStateDir(env["CAPCLI_STATE_DIR"], workspaceDir);
-  return runCliMain(argv, { workspaceDir, stateDir, storePath: `${stateDir}/private/capcli.db`, isTty, hostUid: readHostUid() });
-});

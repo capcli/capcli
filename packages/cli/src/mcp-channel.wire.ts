@@ -1,7 +1,8 @@
-import { formatSurfaceResult, parseMcpHttpAddr, runMcpServer, runMcpWithApp, stringWidth } from "@capcli/client";
+import { formatSurfaceResult, parseMcpHttpAddr, runMcpServer, runMcpWithApp } from "@capcli/client";
 import { createRemoteTransportApp } from "@capcli/client";
 import { openEngineStore } from "@capcli/engine";
 import { EXIT_CODES, type ExitCode } from "@capcli/protocol";
+import { stringWidth } from "@capcli/runtime";
 import {
   type SurfaceContext,
   type VerbResult,

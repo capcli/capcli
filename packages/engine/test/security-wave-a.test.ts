@@ -15,13 +15,14 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
-import { admitSignal } from "../src/admission.wire.js";
-import { validateTurnOutputEffects } from "../src/dispatch-finalize.wire.js";
+import { admitSignal } from "../src/dispatch-admit.wire.js";
+import { validateTurnOutputEffects } from "../src/dispatch-commit.core.js";
 import type { ClaimedTurnContext } from "../src/driver.types.js";
 import { runIoOutboxTick } from "../src/io.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { withEngineDb } from "../src/sqlite-pool.adapter.js";
-import { initRuntimeMeta, openEngineStore } from "../src/store.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
 import { reloadVaultCacheDetailed, writeVaultSecret } from "../src/vault.wire.js";
 import { deriveWebhookDedupKeyCore } from "../src/webhook.core.js";
 import { handleWebhookIngress } from "../src/webhook.wire.js";
@@ -187,15 +188,15 @@ describe("vault leak scan on cell output", () => {
       cellType: "starter",
       cellMode: "partitioned",
       partitionKey: "p1",
-      requiredRights: [],
-      requireClean: false,
+      required_rights: [],
+      require_clean: false,
       cellTaint: "clean",
       cellLastTs: 0,
       preStateJson: null,
-      stateSchema: null,
-      inputSchema: null,
-      outboundSchemas: {},
-      ioRequestSchemas: {},
+      state_schema: null,
+      input_schema: null,
+      outbound_schemas: {},
+      io_request_schemas: {},
       signalTaint: "clean",
       signalScopeKey: "tenant",
       permitScopeKey: "tenant",
@@ -207,7 +208,7 @@ describe("vault leak scan on cell output", () => {
       rootRevoked: false,
       rootBudget: 10,
       corrTurnCount: 0,
-      turnBudgetCeiling: null,
+      turn_budget_ceiling: null,
       maxAttempts: 3,
       wireBytesCeiling: 65_536,
       fence: null,
@@ -217,8 +218,8 @@ describe("vault leak scan on cell output", () => {
       prefetchDefs: [],
       topicSubscribers: {},
       partitionedByCell: {},
-      cellSchemaVers: {},
-      vaultRefs: [],
+      cell_schema_vers: {},
+      vault_refs: [],
     };
     expect(codeOf(() => validateTurnOutputEffects(ctx, output, [secret], null))).toBe("E_SECRET_LEAK");
   });
@@ -278,7 +279,7 @@ describe("endpoint bindings reach io egress", () => {
     });
     servers.push(upstream);
     const base = `http://127.0.0.1:${upstream.port}`;
-    const binding = { probe_api: { baseUrl: base, egressHosts: ["127.0.0.1"], allowHttp: true } };
+    const binding = { probe_api: { base_url: base, egress_hosts: ["127.0.0.1"], allow_http: true } };
 
     const echo = seedOutbox(makeDir(), binding);
     try {
@@ -290,7 +291,7 @@ describe("endpoint bindings reach io egress", () => {
     }
 
     const ssrf = seedOutbox(makeDir(), {
-      probe_api: { baseUrl: "http://169.254.169.254", egressHosts: ["169.254.169.254"], allowHttp: true },
+      probe_api: { base_url: "http://169.254.169.254", egress_hosts: ["169.254.169.254"], allow_http: true },
     });
     try {
       await runIoOutboxTick(ssrf.store, { probe: spec("/echo") }, undefined, ssrf.now);
@@ -331,13 +332,13 @@ describe("endpoint bindings reach io egress", () => {
 });
 
 describe("webhook dedup precedence", () => {
-  test("webhook-id wins over body id; payload hash ignores delivery timestamp", async () => {
-    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', "100.body", sha256Hex)).toBe(
-      deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', "200.body", sha256Hex),
+  test("webhook-id wins over body id; body id and hash fallback derive stable keys", async () => {
+    expect(deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"a"}', sha256Hex)).toBe(
+      deriveWebhookDedupKeyCore("res", { "webhook-id": "msg_1" }, '{"id":"b"}', sha256Hex),
     );
-    expect(deriveWebhookDedupKeyCore("res", {}, '{"data":{}}', "100.body", sha256Hex)).toBe(
-      deriveWebhookDedupKeyCore("res", {}, '{"data":{}}', "200.body", sha256Hex),
-    );
+    expect(deriveWebhookDedupKeyCore("res", {}, '{"id":"evt_9"}', sha256Hex)).toBe("wh:res:evt:evt_9");
+    expect(deriveWebhookDedupKeyCore("res", {}, '{"id":42}', sha256Hex)).toBe("wh:res:evt:42");
+    expect(deriveWebhookDedupKeyCore("res", {}, "not json at all", sha256Hex)).toBe(`wh:res:sig:${sha256Hex("not json at all")}`);
 
     const dir = makeDir();
     const store = openStore(dir);

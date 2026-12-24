@@ -73,15 +73,14 @@ const checkFixture = (
     return diags;
   }
   if (ver < cell.schema_ver) return diags;
-  const resolveIoRes = (rid: string, op: string) => registry.resources[rid]?.operations[op]?.res;
   const msgSchema = cell.messages[fixture.message]?.schema ?? cell.subscribes[fixture.message]?.schema;
   if (msgSchema !== undefined) {
-    for (const err of validateSchemaNode(msgSchema, fixture.payload, resolveIoRes)) {
+    for (const err of validateSchemaNode(msgSchema, fixture.payload)) {
       diags.push(diag(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} payload ${err}`));
     }
   }
   if (cell.state_schema !== null && fixture.state !== null) {
-    for (const err of validateSchemaNode(cell.state_schema, fixture.state, resolveIoRes)) {
+    for (const err of validateSchemaNode(cell.state_schema, fixture.state)) {
       diags.push(diag(DiagCode.E_VERIFY_COMPILE, `fixture ${cid}.${fixture.name} state ${err}`));
     }
   }

@@ -1,5 +1,5 @@
 import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS } from "./commands-spec.core.js";
-import { createCapcliError } from "./diagnostics.core.js";
+import { contractError, createCapcliError } from "./diagnostics.core.js";
 import { OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./enums.core.js";
 import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import { canonicalizeJcs } from "./jcs.core.js";
@@ -32,20 +32,18 @@ export const coerceCliFlagValueCore = (spec: CliFlagSpec, raw: JcsValue | undefi
 
 export const hasWireKeyCore = (wire: JcsObject, key: string): boolean => wire[key] !== undefined && wire[key] !== false;
 export const flagNameForWireKeyCore = (key: string): string => `--${key.replaceAll("_", "-")}`;
-export const contractErrorCore = (message: string, usage?: string): Error =>
-  createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: message, culprit: "caller", nextCommand: usage });
 export const usageErrorCore = (message: string, usage: string): Error =>
   createCapcliError({ code: "E_NEEDS_INPUT", remedy: `${message}; usage: ${usage}`, culprit: "caller", nextCommand: usage });
 
 export function assertNoExtraPositionalCore(verb: CapcliVerb, positional: readonly string[], max: number, usage: string): void {
   if (positional.length > max)
-    throw contractErrorCore(`unexpected positional argument ${JSON.stringify(positional[max])} for ${verb}; usage: ${usage}`, usage);
+    throw contractError(`unexpected positional argument ${JSON.stringify(positional[max])} for ${verb}; usage: ${usage}`, usage);
 }
 
 export function rejectFlagsForContextCore(context: string, wire: JcsObject, keys: readonly string[], usage: string): void {
   for (const key of keys) {
     if (hasWireKeyCore(wire, key))
-      throw contractErrorCore(`flag ${flagNameForWireKeyCore(key)} is invalid for ${context}; usage: ${usage}`, usage);
+      throw contractError(`flag ${flagNameForWireKeyCore(key)} is invalid for ${context}; usage: ${usage}`, usage);
   }
 }
 
@@ -55,7 +53,7 @@ export function requireArgCore(context: string, arg: string | undefined, label: 
 
 export function assertCombosCore(combos: readonly (readonly [boolean, string, (string | undefined)?])[], usage?: string): void {
   for (const [bad, message, comboUsage] of combos) {
-    if (bad) throw contractErrorCore(message, comboUsage ?? usage);
+    if (bad) throw contractError(message, comboUsage ?? usage);
   }
 }
 
@@ -66,7 +64,7 @@ export function resolveEmitPositionals(positional: readonly string[], wire: JcsO
   if (targetFlag === undefined) return positional;
   const first = positional[0];
   if (first === undefined || looksLikePayload(first)) return positional;
-  throw contractErrorCore(
+  throw contractError(
     `conflicting emit target: positional ${JSON.stringify(first)} and --target ${JSON.stringify(targetFlag)}; supply only one`,
     "capcli emit <target> [payload-json]",
   );
@@ -99,7 +97,7 @@ export function validateUpTls(wire: JcsObject): void {
 
 export function assertSubcommandFlagRulesCore(sub: string, rules: readonly (readonly [readonly string[], boolean, string])[]): void {
   for (const [allowed, present, message] of rules) {
-    if (present && !allowed.includes(sub)) throw contractErrorCore(message);
+    if (present && !allowed.includes(sub)) throw contractError(message);
   }
 }
 const headerSpecFor = (key: string): CliFlagSpec | undefined => CLI_FLAG_SPECS.find((spec) => spec.headerKey === key);
@@ -110,20 +108,20 @@ function validatedHeaderValue(
   raw: JcsValue,
   argsWire: Record<string, JcsValue>,
 ): readonly [string, JcsValue] | undefined {
-  if (raw === null) throw contractErrorCore(`header ${JSON.stringify(key)} must not be null; omit it instead`);
-  if (typeof raw !== "string") throw contractErrorCore(`header ${JSON.stringify(key)} must be a string`);
+  if (raw === null) throw contractError(`header ${JSON.stringify(key)} must not be null; omit it instead`);
+  if (typeof raw !== "string") throw contractError(`header ${JSON.stringify(key)} must be a string`);
   if (key === TRANSPORT_HEADERS.TTY || key === TRANSPORT_HEADERS.EXPLICIT_FORMAT) {
-    if (raw !== "0" && raw !== "1") throw contractErrorCore(`header ${JSON.stringify(key)} must be "0" or "1"`);
+    if (raw !== "0" && raw !== "1") throw contractError(`header ${JSON.stringify(key)} must be "0" or "1"`);
     return undefined;
   }
   const spec = headerSpecFor(key);
   if (spec === undefined)
-    throw contractErrorCore(`unknown header ${JSON.stringify(key)}${suggestionSuffix(key, objectValues(TRANSPORT_HEADERS))}`);
-  if (!specAppliesToVerb(spec, verb)) throw contractErrorCore(`flag ${spec.cliFlag} is invalid for ${verb}`);
+    throw contractError(`unknown header ${JSON.stringify(key)}${suggestionSuffix(key, objectValues(TRANSPORT_HEADERS))}`);
+  if (!specAppliesToVerb(spec, verb)) throw contractError(`flag ${spec.cliFlag} is invalid for ${verb}`);
   const value = validateCliFlagValueCore(spec, raw, verb);
   const argValue = argsWire[spec.wireKey];
   if (argValue !== undefined && canonicalizeJcs(argValue) !== canonicalizeJcs(value))
-    throw contractErrorCore(`conflicting ${spec.cliFlag} argument and ${key} header; supply only one value`);
+    throw contractError(`conflicting ${spec.cliFlag} argument and ${key} header; supply only one value`);
   return [spec.wireKey, value];
 }
 
@@ -133,7 +131,7 @@ export function validatedHeadersCore(
   argsWire: Record<string, JcsValue>,
 ): Record<string, JcsValue> {
   const rawHeaders: object = headers ?? {};
-  if (!isJcsObject(rawHeaders)) throw contractErrorCore("headers must be an object");
+  if (!isJcsObject(rawHeaders)) throw contractError("headers must be an object");
   const wire: Record<string, JcsValue> = {};
   for (const [key, raw] of objectEntries(rawHeaders)) {
     const entry = validatedHeaderValue(verb, key, raw, argsWire);

@@ -24,7 +24,7 @@ interface WorkerSpawnPlan {
   readonly cleanup: () => void;
 }
 
-export function detectIsolationLevelAdapter(dbPath: string): IsolationLevel {
+export function detectStoreIsolation(dbPath: string): IsolationLevel {
   if (process.env["CAPCLI_CONFINED"] === "1" || existsSync("/.dockerenv")) return "host-confined";
   try {
     if (existsSync("/proc/1/cgroup") && /(docker|containerd|kubepods|lxc)/.test(readFileSync("/proc/1/cgroup", "utf8"))) {

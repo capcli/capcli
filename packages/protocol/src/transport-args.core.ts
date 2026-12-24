@@ -1,6 +1,6 @@
 import { CLI_FLAG_SPECS } from "./commands-spec.core.js";
 import { resolveCommandSpec, specAppliesToVerb, validatedHeadersCore } from "./commands.core.js";
-import { createCapcliError } from "./diagnostics.core.js";
+import { contractError } from "./diagnostics.core.js";
 import { TRANSPORT_HEADERS } from "./enums.core.js";
 import { validateCliFlagValueCore } from "./flag-validate.core.js";
 import { isJcsObject, objectEntries, suggestionSuffix } from "./primitives.core.js";
@@ -8,8 +8,6 @@ import type { CapcliVerb, CliFlagSpec } from "./protocol.types.js";
 import { mergeSyncArgsCore, validateSyncObjectCore } from "./sync-args.core.js";
 import { validateVerbArgs } from "./verb-args.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
-
-const contractError = (message: string): Error => createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: message, culprit: "caller" });
 
 export const positionalKeysForCore = (verb: CapcliVerb): readonly string[] =>
   (resolveCommandSpec(verb)?.positionalKeys ?? []).filter(

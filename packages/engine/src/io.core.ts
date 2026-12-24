@@ -14,7 +14,7 @@ import {
   type SimMode,
   assertSafeEgressUrl,
   createCapcliError,
-  encodeBase64Bytes,
+  encodeBase64Pure,
   isBlockedIp,
   isJcsObject,
   isLoopbackHost,
@@ -128,7 +128,7 @@ export function buildIoRequestHeadersCore(
   }
   const authHdr: Readonly<Record<HttpAuthSpec["type"], Readonly<Record<string, string>>>> = {
     bearer: { authorization: `Bearer ${secret}` },
-    basic: { authorization: `Basic ${encodeBase64Bytes(utf8Bytes(secret))}` },
+    basic: { authorization: `Basic ${encodeBase64Pure(utf8Bytes(secret))}` },
     hmac: { "x-signature": hmacSha256Hex(secret, idempotencyKey) },
   };
   return {
@@ -192,7 +192,7 @@ export function resolveOutboxEndpointCore(
     });
   const binding = endpoints[spec.http.baseUrlRef] ?? endpoints[spec.http.baseUrlRef.replace(/^endpoint:\/\//, "")];
   if (binding !== undefined) return { spec, binding };
-  if (simMode === "mock" || simMode === "dry-run") return { spec, binding: { baseUrl: "https://mock.invalid", egressHosts: [] } };
+  if (simMode === "mock" || simMode === "dry-run") return { spec, binding: { base_url: "https://mock.invalid", egress_hosts: [] } };
   throw createCapcliError({
     code: DiagCode.E_MISSING_SECRET,
     remedy: `missing endpoint binding ${spec.http.baseUrlRef}`,
@@ -206,9 +206,8 @@ export function classifyIoTransportFaultCore(input: {
   readonly maxAttempts: number;
   readonly nowMs: number;
   readonly outboxId: string;
-  readonly _errMessage: string;
 }): IoExecutionResult {
-  const { delivery, attempts, maxAttempts, nowMs, outboxId, _errMessage } = input;
+  const { delivery, attempts, maxAttempts, nowMs, outboxId } = input;
   if (delivery === "at_most_once") {
     return {
       status: "ambiguous",

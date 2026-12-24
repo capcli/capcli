@@ -4,7 +4,7 @@ import {
   createCapcliError,
   decodeUtf8Lossy,
   extractErrCode,
-  isPlainObject,
+  isJcsObject,
   parseJcs,
   stripBearerPrefix,
 } from "@capcli/protocol";
@@ -97,15 +97,15 @@ const framePermitToken = (lineJson: string): string | undefined => {
   } catch {
     return undefined;
   }
-  if (!isPlainObject(parsed)) return undefined;
+  if (!isJcsObject(parsed)) return undefined;
   if (typeof parsed["permit_token"] === "string" && parsed["permit_token"].length > 0) {
     return stripBearerPrefix(parsed["permit_token"]);
   }
   const input = parsed["input"];
-  if (!isPlainObject(input)) return undefined;
+  if (!isJcsObject(input)) return undefined;
   if (typeof input["authHeader"] === "string" && input["authHeader"].length > 0) return stripBearerPrefix(input["authHeader"]);
   const args = input["args"];
-  if (isPlainObject(args) && typeof args["permit"] === "string" && args["permit"].length > 0) return args["permit"];
+  if (isJcsObject(args) && typeof args["permit"] === "string" && args["permit"].length > 0) return args["permit"];
   return undefined;
 };
 
@@ -132,7 +132,7 @@ const rpcClientTls = (endpoint: string): { readonly ca?: string; readonly cert?:
 const isTypedErrorBody = (body: string): boolean => {
   try {
     const parsed = parseJcs(body);
-    return isPlainObject(parsed) && typeof parsed["outcome"] === "string" && parsed["outcome"] !== "OK";
+    return isJcsObject(parsed) && typeof parsed["outcome"] === "string" && parsed["outcome"] !== "OK";
   } catch {
     return false;
   }

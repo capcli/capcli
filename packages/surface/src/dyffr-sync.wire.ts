@@ -1,5 +1,5 @@
-import type { VerbResult } from "@capcli/client";
 import { readActiveRegistryJson, readRuntimeMeta } from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type AuthenticatedPermit,
   type CapcliTransportVerb,
@@ -9,16 +9,15 @@ import {
   RESERVED_VIEW_PARAMS,
   TOKEN_CAGE,
   assertJcsObject,
-  canonicalizeJcs,
   createCapcliError,
   fromEntries,
   objectEntries,
   parseJcs,
 } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/runtime";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
 import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core.js";
+import { computeSnapshotShaCore } from "./dyffr-receipt.core.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { buildCapsSnapshot } from "./registry-projection.wire.js";
@@ -183,8 +182,4 @@ export function runCapsSyncCycle(args: {
     }),
     buildData: () => toJcsObjectCore(caps),
   });
-}
-
-function computeSnapshotShaCore(viewId: string, items: readonly JcsObject[]): string {
-  return sha256Hex(canonicalizeJcs({ view: viewId, items }));
 }

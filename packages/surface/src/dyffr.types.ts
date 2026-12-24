@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { VerbResult } from "@capcli/client";
+import type { VerbResult } from "@capcli/protocol";
 import type { DiagnosticCode, EngineStoreHandle, RegistryViewEntry, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type {
@@ -44,6 +44,7 @@ export interface RawSyncDbHandle {
 
 export interface SyncDbHandle {
   readonly rebuiltFromCorruption: SyncRebuildOutcome | null;
+  readonly hmacKey: () => string;
   readonly getBaseline: (scope: string, stateDigest: string) => CachedBaselineRecord | null;
   readonly getScopeMeta: (scopeOrPrefix: string) => ScopeMetadata | null;
   readonly putState: (meta: ScopeMetadata, record: CachedBaselineRecord) => void;

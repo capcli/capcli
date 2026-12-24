@@ -1,67 +1,17 @@
 import type { Stats } from "node:fs";
-import {
-  constants,
-  closeSync,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  realpathSync,
-} from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   ARCHIVE_LIMITS,
   DiagCode,
   type SourceArchiveEntry,
   assertSafeRelativePath,
-  confinedTarget,
   createCapcliError,
   decodeUtf8,
   isEnoent,
   relativePathEscapes,
 } from "@capcli/protocol";
-import { fsExists } from "./fs-safe.adapter.js";
-
-const O_NOFOLLOW_RDONLY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-
-function readFdBytes(fd: number, size: number): Uint8Array {
-  const buf = new Uint8Array(size);
-  let read = 0;
-  while (read < size) {
-    const n = readSync(fd, buf, read, size - read, read);
-    if (n === 0) break;
-    read += n;
-  }
-  return read === size ? buf : buf.subarray(0, read);
-}
-
-export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes: number): Uint8Array {
-  const target = confinedTarget(resolve(rootDir), rawRelPath);
-  const fd = openSync(target, O_NOFOLLOW_RDONLY);
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile())
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `not a regular file: ${rawRelPath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
-        culprit: "caller",
-      });
-    if (st.size > maxBytes)
-      throw createCapcliError({
-        code: DiagCode.E_EGRESS_OVERFLOW,
-        remedy: `file ${rawRelPath} exceeds ${maxBytes} bytes`,
-        culprit: "engine",
-        measured: st.size,
-        ceiling: maxBytes,
-      });
-    return readFdBytes(fd, st.size);
-  } finally {
-    closeSync(fd);
-  }
-}
+import { fsExists, readConfinedBytes } from "./fs-safe.adapter.js";
 
 export function readConfinedText(rootDir: string, rawRelPath: string, maxBytes: number): string {
   return decodeUtf8(readConfinedBytes(rootDir, rawRelPath, maxBytes));

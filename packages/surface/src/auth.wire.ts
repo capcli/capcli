@@ -1,6 +1,5 @@
-import { authenticatePermit, inspectPermit } from "@capcli/engine";
-import type { AuthenticatedPermit, EngineStoreHandle, PermitSummary } from "@capcli/protocol";
-import { DiagCode, createCapcliError } from "@capcli/protocol";
+import { authenticatePermit, inspectPermitRow } from "@capcli/engine";
+import { type AuthenticatedPermit, DiagCode, type EngineStoreHandle, type PermitSummary, createCapcliError } from "@capcli/protocol";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 export function resolveRequestPermit(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): AuthenticatedPermit {
@@ -12,7 +11,7 @@ export function authorizePermitInspect(store: EngineStoreHandle, auth: Authentic
   if (permitId !== auth.id && auth.principal !== "human") {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `permit ${permitId} inspection requires human principal` });
   }
-  const found = inspectPermit(store, permitId);
+  const found = inspectPermitRow(store, permitId);
   if (found === null) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `permit ${permitId} not found` });
   if (permitId !== auth.id && auth.scope_key !== "*" && found.scope_key !== auth.scope_key) {
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `permit ${permitId} outside scope` });

@@ -1,15 +1,14 @@
-import type { VerbResult } from "@capcli/client";
 import {
-  authorizeRight,
-  inspectPermit,
+  inspectPermitRow,
+  matchPermitRightCore,
   readActiveRegistryJson,
   readCellSummaries,
   readResourceAmbiguousCount,
   readRuntimeMeta,
 } from "@capcli/engine";
 import { listQueuedApplies, loadStagedBundle } from "@capcli/governance";
-import { type AuthenticatedPermit, DiagCode, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
-import type { CapsResult } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
+import { type AuthenticatedPermit, type CapsResult, DiagCode, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
 import { projectCaps, projectDrift } from "./caps-projection.core.js";
 import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
@@ -29,7 +28,7 @@ export function resolveForPermit(
   if (auth.principal !== "human") {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `--for ${forPermitId} requires human principal` });
   }
-  const row = inspectPermit(store, forPermitId);
+  const row = inspectPermitRow(store, forPermitId);
   if (row === null) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `permit ${forPermitId} not found` });
   if (auth.scope_key !== "*" && row.scope_key !== auth.scope_key) {
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: `permit ${forPermitId} outside scope` });
@@ -56,7 +55,7 @@ export function buildCapsSnapshot(
     ambiguousByResource: ambiguousByRes,
     pendingApplies: pending,
     opts: { attentionOnly: Boolean(opts.attention), sliceCell: opts.sliceCell, sessionId: opts.session, scopeKey, limit },
-    matchRight: authorizeRight,
+    matchRight: matchPermitRightCore,
   });
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };
 }
@@ -73,7 +72,7 @@ export function runCapsProjection(
 }
 
 export function runDriftProjection(store: EngineStoreHandle, stateDir: string, auth: AuthenticatedPermit): VerbResult {
-  if (!authorizeRight(auth.rights, "view:drift") && !authorizeRight(auth.rights, "verify"))
+  if (!matchPermitRightCore(auth.rights, "view:drift") && !matchPermitRightCore(auth.rights, "verify"))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:drift" });
   const active = readActiveRegistryJson(store);
   const bundlesDir = `${stateDir}/public/bundles`;

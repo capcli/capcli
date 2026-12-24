@@ -50,50 +50,48 @@ const srcFail =
   (msg: string): never =>
     fail(source, msg);
 
-const closedKeys = (obj: JcsObject, allowed: readonly string[], source: string, label: string): void =>
-  assertClosedKeys(obj, allowed, label, srcFail(source), "field");
-
 const reqObj = (raw: JcsValue | undefined, source: string, label: string): JcsObject => reqObjectValue(raw, label, srcFail(source));
 
 const modeField = <T extends string>(obj: JcsObject, key: string, modes: readonly T[], source: string): T =>
   reqEnumField(obj, key, modes, key, srcFail(source));
 
-const parseEgressHosts = (name: string, egressHosts: JcsValue | undefined, source: string): readonly string[] => {
-  if (!isArrayOf(egressHosts) || egressHosts.length === 0) return fail(source, `endpoints.${name}.egressHosts must be a non-empty array`);
-  const hosts = egressHosts.map((h) => {
+const parseEgressHosts = (name: string, egress_hosts: JcsValue | undefined, source: string): readonly string[] => {
+  if (!isArrayOf(egress_hosts) || egress_hosts.length === 0)
+    return fail(source, `endpoints.${name}.egress_hosts must be a non-empty array`);
+  const hosts = egress_hosts.map((h) => {
     if (typeof h !== "string" || !HOST_RE.test(h.toLowerCase()))
-      return fail(source, `endpoints.${name}.egressHosts entry ${JSON.stringify(h)} is not a hostname`);
+      return fail(source, `endpoints.${name}.egress_hosts entry ${JSON.stringify(h)} is not a hostname`);
     return h.toLowerCase();
   });
-  if (new Set(hosts).size !== hosts.length) fail(source, `endpoints.${name}.egressHosts has duplicates`);
+  if (new Set(hosts).size !== hosts.length) fail(source, `endpoints.${name}.egress_hosts has duplicates`);
   return hosts;
 };
 
-const assertEndpointUrl = (name: string, baseUrl: string, hosts: readonly string[], allowHttp: boolean, source: string): void => {
+const assertEndpointUrl = (name: string, baseUrl: string, hosts: readonly string[], allow_http: boolean, source: string): void => {
   let url: URL;
   try {
     url = new URL(baseUrl);
   } catch {
-    fail(source, `endpoints.${name}.baseUrl ${JSON.stringify(baseUrl)} is not a valid URL`);
+    fail(source, `endpoints.${name}.base_url ${JSON.stringify(baseUrl)} is not a valid URL`);
     return;
   }
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && allowHttp))
-    fail(source, `endpoints.${name}.baseUrl must be https (http requires allowHttp: true)`);
-  if (url.username.length > 0 || url.password.length > 0) fail(source, `endpoints.${name}.baseUrl must not carry credentials`);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && allow_http))
+    fail(source, `endpoints.${name}.base_url must be https (http requires allow_http: true)`);
+  if (url.username.length > 0 || url.password.length > 0) fail(source, `endpoints.${name}.base_url must not carry credentials`);
   const host = url.hostname.toLowerCase();
   if (!hosts.some((h) => host === h || host.endsWith(`.${h}`)))
-    fail(source, `endpoints.${name}.baseUrl host ${host} is not in egressHosts`);
+    fail(source, `endpoints.${name}.base_url host ${host} is not in egress_hosts`);
 };
 
 const parseEndpoint = (name: string, raw: JcsValue, source: string): InstanceConfig["endpoints"][string] => {
   if (!ENDPOINT_NAME_RE.test(name)) fail(source, `invalid endpoint name ${JSON.stringify(name)}`);
   const v = reqObj(raw, source, `endpoints.${name}`);
-  closedKeys(v, ["baseUrl", "egressHosts", "allowHttp"], source, `endpoints.${name}`);
-  const baseUrl = reqStrField(v, "baseUrl", `endpoints.${name}.baseUrl`, srcFail(source), { nonEmpty: true });
-  const hosts = parseEgressHosts(name, v["egressHosts"], source);
-  const allowHttp = optBoolField(v, "allowHttp", `endpoints.${name}.allowHttp`, srcFail(source));
-  assertEndpointUrl(name, baseUrl, hosts, allowHttp === true, source);
-  return { baseUrl, egressHosts: hosts, ...(allowHttp === true ? { allowHttp: true } : {}) };
+  assertClosedKeys(v, ["base_url", "egress_hosts", "allow_http"], `endpoints.${name}`, srcFail(source), "field");
+  const baseUrl = reqStrField(v, "base_url", `endpoints.${name}.base_url`, srcFail(source), { nonEmpty: true });
+  const hosts = parseEgressHosts(name, v["egress_hosts"], source);
+  const allow_http = optBoolField(v, "allow_http", `endpoints.${name}.allow_http`, srcFail(source));
+  assertEndpointUrl(name, baseUrl, hosts, allow_http === true, source);
+  return { base_url: baseUrl, egress_hosts: hosts, ...(allow_http === true ? { allow_http: true } : {}) };
 };
 
 const parseEndpoints = (raw: JcsValue | undefined, source: string): InstanceConfig["endpoints"] => {
@@ -103,7 +101,7 @@ const parseEndpoints = (raw: JcsValue | undefined, source: string): InstanceConf
 
 const parseVaultBackend = (raw: JcsValue | undefined, source: string): "plaintext" | "aes256gcm" => {
   const vault = reqObj(raw, source, "vault");
-  closedKeys(vault, ["backend"], source, "vault");
+  assertClosedKeys(vault, ["backend"], "vault", srcFail(source), "field");
   const backend = vault["backend"];
   if (backend === "aes256gcm") return "aes256gcm";
   if (backend === "plaintext" || backend === "env_or_host_store") return "plaintext";
@@ -116,7 +114,7 @@ const parseVaultBackend = (raw: JcsValue | undefined, source: string): "plaintex
 const parseBundle = (raw: JcsValue | undefined, source: string): InstanceConfig["bundle"] => {
   if (raw === undefined) return undefined;
   const bundle = reqObj(raw, source, "bundle");
-  closedKeys(bundle, ["public_key", "require_signature"], source, "bundle");
+  assertClosedKeys(bundle, ["public_key", "require_signature"], "bundle", srcFail(source), "field");
   const publicKey = optStrField(bundle, "public_key", "bundle.public_key", srcFail(source), { nonEmpty: true });
   if (publicKey !== undefined && publicKey.trim().length === 0) fail(source, "bundle.public_key must be a non-empty string");
   const requireSignature = optBoolField(bundle, "require_signature", "bundle.require_signature", srcFail(source));
@@ -129,7 +127,7 @@ const parseBundle = (raw: JcsValue | undefined, source: string): InstanceConfig[
 const parseWorker = (raw: JcsValue | undefined, source: string): InstanceConfig["worker"] => {
   if (raw === undefined) return undefined;
   const worker = reqObj(raw, source, "worker");
-  closedKeys(worker, ["sandbox"], source, "worker");
+  assertClosedKeys(worker, ["sandbox"], "worker", srcFail(source), "field");
   return { sandbox: reqEnumField(worker, "sandbox", ["required", "cooperative"], "worker.sandbox", srcFail(source)) };
 };
 
@@ -141,9 +139,9 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string, sourc
     return fail(source, `invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
   }
   const obj = reqObj(parsed, source, "instance config");
-  closedKeys(obj, TOP_KEYS, source, "instance config");
+  assertClosedKeys(obj, TOP_KEYS, "instance config", srcFail(source), "field");
   const sim = reqObj(obj["sim"], source, "sim");
-  closedKeys(sim, ["mode"], source, "sim");
+  assertClosedKeys(sim, ["mode"], "sim", srcFail(source), "field");
   const mirrorSync = reqBoolField(obj, "mirror_sync", "mirror_sync", srcFail(source));
   const maxWorkers = obj["max_workers"];
   if (typeof maxWorkers !== "number" || !Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 64)

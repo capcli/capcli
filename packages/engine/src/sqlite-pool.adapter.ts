@@ -3,6 +3,40 @@ import { dirname } from "node:path";
 import { CapcliDomainError, DiagCode, type EngineStoreHandle, type SqlScalar, createCapcliError, decodeUtf8Lossy } from "@capcli/protocol";
 import { closeSync, ensureDirSync, existsSync, nowMs, openSync, readSync, renamePathSync, statSync } from "@capcli/runtime";
 import type { DbSession, EngineRegistry } from "./driver.types.js";
+import { parseEngineRegistryCore as parseEngineRegistry } from "./registry.core.js";
+import { type VaultCache, createVaultCacheCore } from "./vault-policy.core.js";
+
+/** Per-handle cache slots; zero module-global singletons (WeakMap keyed by handle lifetime). */
+export interface EngineHandleCaches {
+  readonly registry: Map<string, EngineRegistry>;
+  configLoaded: boolean;
+  configValue: unknown;
+  registryJsonLoaded: boolean;
+  registryJsonValue: unknown;
+  readonly vaultCache: VaultCache;
+  readonly viewSql: Map<string, string>;
+  verifySlot: { readonly holder: symbol | null };
+}
+
+const CACHES = new WeakMap<EngineStoreHandle, EngineHandleCaches>();
+
+export function handleCaches(handle: EngineStoreHandle): EngineHandleCaches {
+  let c = CACHES.get(handle);
+  if (c === undefined) {
+    c = {
+      registry: new Map(),
+      configLoaded: false,
+      configValue: undefined,
+      registryJsonLoaded: false,
+      registryJsonValue: undefined,
+      vaultCache: createVaultCacheCore(),
+      viewSql: new Map(),
+      verifySlot: { holder: null },
+    };
+    CACHES.set(handle, c);
+  }
+  return c;
+}
 
 interface DbPair {
   readonly rw: Database;
@@ -231,13 +265,19 @@ export function vacuumIntoFileAdapter(store: EngineStoreHandle, destDir: string,
 }
 
 const REGISTRY_CACHE_MAX = 4;
-const registryCache = new Map<string, EngineRegistry>();
 
-export function cachedEngineRegistryAdapter(bundleSha: string, load: () => EngineRegistry): EngineRegistry {
-  const hit = registryCache.get(bundleSha);
+/** Per-handle LRU registry cache; `key` is the bundle sha when known, else the raw registry json. */
+export function cachedEngineRegistryAdapter(store: EngineStoreHandle, key: string, load: () => EngineRegistry): EngineRegistry {
+  const cache = handleCaches(store).registry;
+  const hit = cache.get(key);
   if (hit !== undefined) return hit;
   const parsed = load();
-  registryCache.set(bundleSha, parsed);
-  for (const oldest of registryCache.keys()) if (registryCache.size > REGISTRY_CACHE_MAX) registryCache.delete(oldest);
+  cache.set(key, parsed);
+  for (const oldest of cache.keys()) if (cache.size > REGISTRY_CACHE_MAX) cache.delete(oldest);
   return parsed;
+}
+
+export function cachedEngineRegistryJsonAdapter(store: EngineStoreHandle, registryJson: string | null): EngineRegistry | null {
+  if (registryJson === null) return null;
+  return cachedEngineRegistryAdapter(store, registryJson, () => parseEngineRegistry(registryJson));
 }

@@ -1,4 +1,3 @@
-import type { VerbResult } from "@capcli/client";
 import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
@@ -13,10 +12,9 @@ import {
   syncInstanceConfigForStore,
 } from "@capcli/engine";
 import { listQueuedApplies } from "@capcli/governance";
-import { DiagCode } from "@capcli/protocol";
-import { type EngineStoreHandle, assertCombosCore, createCapcliError } from "@capcli/protocol";
-import { registerShutdownHook } from "@capcli/runtime";
-import { nowMs } from "@capcli/runtime";
+import type { VerbResult } from "@capcli/protocol";
+import { DiagCode, type EngineStoreHandle, assertCombosCore, createCapcliError } from "@capcli/protocol";
+import { nowMs, registerShutdownHook } from "@capcli/runtime";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire.js";
 import { startDispatchIntervalAdapter } from "./runtime.adapter.js";
@@ -89,10 +87,10 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
       write_seq: meta.write_seq,
       heartbeat_ts: meta.heartbeat_ts,
       pending_applies: pending.length,
-      approval_gates: snapshot.awaitingApproval,
+      approval_gates: snapshot.awaiting_approval,
       quarantined: snapshot.quarantined,
       dlq: snapshot.dlq,
-      ambiguous_io: snapshot.ambiguousIo,
+      ambiguous_io: snapshot.ambiguous_io,
       ...(opts.sliceCell !== undefined ? { slice: opts.sliceCell } : {}),
       ...(lastRow !== null ? { receipt: { turn_id: lastRow.turn_id, outcome: lastRow.outcome, error_code: lastRow.error_code } } : {}),
     };

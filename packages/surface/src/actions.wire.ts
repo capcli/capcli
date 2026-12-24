@@ -1,14 +1,34 @@
-import { resolveClientPayloadInput } from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
-import { assertAgentIntent, assertEnvMatch, cellWorkerPath, hydrateBundleArtifacts, narrowScopeKey } from "@capcli/engine";
-import { parseRegistryJson, readActiveBundle, readInstanceConfig, replayDlqSignal, simulateTurn } from "@capcli/engine";
-import { upcastFixtureInput } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
-import type { AuthenticatedPermit, EngineStoreHandle, JcsValue, RegistryJson, RuntimeEnv } from "@capcli/protocol";
-import { type SchemaNode, createCapcliError, createNoActiveBundleError, parseJcs, parseSignalTarget } from "@capcli/protocol";
-import { toPrefetchedViewsMap } from "@capcli/protocol";
-import { assertResolvedPayload } from "@capcli/protocol";
+import {
+  assertAgentIntent,
+  assertEnvMatch,
+  cellWorkerPath,
+  hydrateBundleArtifacts,
+  narrowScopeKey,
+  parseRegistryJson,
+  readActiveBundle,
+  readInstanceConfig,
+  replayDlqSignal,
+  simulateTurn,
+  upcastFixtureInput,
+} from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
+import {
+  type AuthenticatedPermit,
+  DiagCode,
+  type EngineStoreHandle,
+  type JcsValue,
+  type RegistryJson,
+  type RuntimeEnv,
+  type SchemaNode,
+  assertResolvedPayload,
+  createCapcliError,
+  createNoActiveBundleError,
+  parseJcs,
+  parseSignalTarget,
+  toPrefetchedViewsMap,
+} from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
+import { resolveClientPayloadInput } from "./archive.wire.js";
 import { uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { admitAndMaybeWait, waitFieldsOf } from "./emit-admit.wire.js";
@@ -102,7 +122,7 @@ async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
     target: effectiveTarget,
     payload,
     permitId: auth.id,
-    scopeKey,
+    scope_key: scopeKey,
     taint: fixResolved?.fixture.taint ?? auth.taint,
     preStateOverride,
     preStateSource,

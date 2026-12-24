@@ -3,10 +3,10 @@ import { assertBlobMimeMatches } from "@capcli/protocol";
 import { receiptOutFrame } from "@capcli/protocol";
 import { createCapcliError } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
-import { readWorktreeBlobSafe } from "@capcli/runtime";
 import { relativizeWorkspacePath } from "@capcli/runtime";
 import { stringWidth } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
+import { readWorktreeBlobBytes } from "./blob-source.adapter.js";
 import { formatControlResult } from "./format.core.js";
 import { isDryRunInput, requestedOutFile, writeRequestedOutFile } from "./output-delivery.wire.js";
 
@@ -26,7 +26,7 @@ export const mimeFromPath = (filePath: string): string | undefined => {
 };
 function readBlobSourceClientBytes(relPath: string, workspaceDir: string): Uint8Array {
   try {
-    return readWorktreeBlobSafe(relPath, workspaceDir);
+    return readWorktreeBlobBytes(relPath, workspaceDir);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (message.includes("relative path"))

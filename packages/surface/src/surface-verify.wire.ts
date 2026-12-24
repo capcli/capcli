@@ -1,19 +1,18 @@
-import { collectWorktreeArchive } from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
 import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
-  authorizeRight,
+  matchPermitRightCore,
   parseRegistryJson,
   readActiveBundle,
   readActiveRegistryJson,
   syncInstanceConfigForStore,
 } from "@capcli/engine";
 import { materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
-import { DiagCode, encodeBase64Bytes, fromEntries, objectEntries, ownPropValue } from "@capcli/protocol";
+import type { VerbResult } from "@capcli/protocol";
 import {
   BUNDLE_FILE_RE,
   CapcliDomainError,
+  DiagCode,
   EXIT_CODES,
   type EngineStoreHandle,
   FROZEN_LIMITS,
@@ -27,35 +26,21 @@ import {
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
+  encodeBase64Pure,
+  fromEntries,
+  objectEntries,
+  ownPropValue,
 } from "@capcli/protocol";
-import { readOptionalTextFile } from "@capcli/runtime";
-import { decodeUtf8, encodeUtf8 } from "@dyffr/contracts";
+import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
+import { collectWorktreeArchive } from "./archive.wire.js";
 import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFilesAdapter } from "./fs.adapter.js";
-import { SKILL_MD_FILE } from "./skill.core.js";
-import { checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
+import { acquireVerifySlot } from "./handle-caches.adapter.js";
+import { readSkillMdFile } from "./skill.adapter.js";
+import { SKILL_MD_FILE, checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
-
-const MAX_CONCURRENT_VERIFY = 2;
-const verifyCounters = new WeakMap<object, number>();
-
-function acquireVerifySlot(store: object): () => void {
-  const cur = verifyCounters.get(store) ?? 0;
-  if (cur >= MAX_CONCURRENT_VERIFY) {
-    throw createCapcliError({
-      code: DiagCode.E_IO_RATE_LIMIT,
-      remedy: "verify concurrency limit reached; retry shortly",
-      culprit: "engine",
-    });
-  }
-  verifyCounters.set(store, cur + 1);
-  return () => {
-    const now = verifyCounters.get(store) ?? 0;
-    if (now > 0) verifyCounters.set(store, now - 1);
-  };
-}
 
 export function verifySurfaceConformance(
   workspaceDir: string,
@@ -75,7 +60,7 @@ export function verifySurfaceConformance(
       ceiling: FROZEN_LIMITS.MAX_SKILL_LINES,
     });
   }
-  const onDisk = actualSkillMd ?? readOptionalTextFile(`${workspaceDir}/SKILL.md`) ?? "";
+  const onDisk = actualSkillMd ?? readSkillMdFile(workspaceDir) ?? "";
   const drift = resolveSkillDrift(onDisk, expected, activeExpected);
   appendBannedFlagDrift(onDisk, drift);
   appendCageDrift(report, drift);
@@ -93,7 +78,7 @@ function appendBannedFlagDrift(onDisk: string, drift: string[]): void {
 }
 
 function appendCageDrift(report: VerifyReport, drift: string[]): void {
-  const summaryBytes = encodeUtf8(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 })).byteLength;
+  const summaryBytes = utf8Bytes(JSON.stringify({ ok: report.ok, bundle_sha256: report.bundle_sha256 })).byteLength;
   if (summaryBytes > TOKEN_CAGE.ENVELOPE_MAX_BYTES) drift.push("verify summary exceeds token cage");
   const rootPermit = { id: "verify", principal: "human" as const, taint: "clean" as const, scope_key: "*", rights: ["*"] };
   const caps = projectCaps({
@@ -103,9 +88,9 @@ function appendCageDrift(report: VerifyReport, drift: string[]): void {
     ambiguousByResource: {},
     pendingApplies: [],
     opts: { attentionOnly: false },
-    matchRight: authorizeRight,
+    matchRight: matchPermitRightCore,
   });
-  if (encodeUtf8(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
+  if (utf8Bytes(JSON.stringify(caps)).byteLength > TOKEN_CAGE.ENVELOPE_MAX_BYTES)
     drift.push("status --caps exceeds JSON envelope byte cage");
 }
 
@@ -151,10 +136,10 @@ export function exportVerifyClientFiles(
     });
   const exportFiles = {
     ...bundle.cell_js_files,
-    "registry.json": encodeUtf8(canonicalizeJcs(bundle.registry)),
-    "contracts.d.ts": encodeUtf8(bundle.contracts_dts),
-    "vault_refs.json": encodeUtf8(canonicalizeJcs(bundle.vault_refs)),
-    "bundle.sig.json": encodeUtf8(sigText),
+    "registry.json": utf8Bytes(canonicalizeJcs(bundle.registry)),
+    "contracts.d.ts": utf8Bytes(bundle.contracts_dts),
+    "vault_refs.json": utf8Bytes(canonicalizeJcs(bundle.vault_refs)),
+    "bundle.sig.json": utf8Bytes(sigText),
   };
   for (const key of Object.keys(exportFiles)) {
     if (assertSafeRelativePath(key) !== key || !BUNDLE_FILE_RE.test(key))
@@ -162,7 +147,7 @@ export function exportVerifyClientFiles(
   }
   if (remoteMode) {
     const safeOut = assertSafeRelativePath(bundleOut);
-    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Bytes(v)]));
+    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Pure(v)]));
   }
   writeBundleFilesAdapter(bundleOut, exportFiles);
   return undefined;
@@ -178,7 +163,7 @@ export async function runVerifyVerb(
   syncInstanceConfigForStore(store);
   if (remoteArchive === undefined) assertWorkspaceSystemManifest(ctx.workspaceDir);
   const auth = resolveRequestPermit(store, ctx, opts);
-  if (!authorizeRight(auth.rights, "verify")) {
+  if (!matchPermitRightCore(auth.rights, "verify")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right verify" });
   }
   const report = await executeVerifyArchive(store, ctx, opts, remoteArchive);

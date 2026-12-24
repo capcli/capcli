@@ -1,13 +1,5 @@
-import {
-  TRANSPORT_CAPABILITIES,
-  assertTokenCage,
-  buildTransportCommands,
-  buildTransportOkResult,
-  classifyErrorInstance,
-  extractErrorInfo,
-  mapTransportFailure,
-} from "@capcli/client";
-import type { VerbResult } from "@capcli/client";
+import { openEngineStore } from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import {
   FROZEN_LIMITS,
   type JcsObject,
@@ -18,14 +10,20 @@ import {
   objectEntries,
   parseJcs,
   pickJsonField,
-  receiptOutFrame,
+  utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64, newTraceId, writeConfinedFile } from "@capcli/runtime";
-import { type TransportApp, type TransportInvocationInput, type TransportInvocationResult, encodeUtf8 } from "@dyffr/contracts";
+import type { TransportApp, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { executeTransportCommand } from "./dyffr-dispatch.wire.js";
+import { receiptOutResultCore } from "./dyffr-receipt.core.js";
 import type { CapcliTransportDeps } from "./dyffr.types.js";
+import { extractErrorInfo } from "./runtime.adapter.js";
 import type { SurfaceContext, SurfaceTextRenderer, VerbCommandOptions } from "./surface.types.js";
+import { openSyncCacheDb } from "./sync-cache.wire.js";
 import { buildSyncDbConfig } from "./sync-options.core.js";
+import { assertTokenCage } from "./token-cage.core.js";
+import { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
+import { buildTransportOkResult, classifyErrorInstance, mapTransportFailure } from "./transport-error.core.js";
 
 export function buildTransportDeps(input: {
   readonly store: CapcliTransportDeps["store"];
@@ -54,6 +52,41 @@ export function buildTransportDeps(input: {
   };
 }
 
+export async function withLocalTransportApp<T>(
+  ctx: SurfaceContext,
+  channel: {
+    readonly permitToken?: string | undefined;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly isTty: boolean;
+    readonly renderText?: SurfaceTextRenderer | undefined;
+  },
+  fn: (app: TransportApp) => Promise<T>,
+): Promise<T> {
+  const store = openEngineStore(ctx.storePath, { lazy: true, mustExist: true });
+  try {
+    const syncDbHandle = openSyncCacheDb(buildSyncDbConfig(ctx.stateDir));
+    try {
+      return await fn(
+        createCapcliTransportApp(
+          buildTransportDeps({
+            store,
+            syncDbHandle,
+            ctx: { ...ctx, permitToken: channel.permitToken },
+            headers: channel.headers,
+            isTty: channel.isTty,
+            remoteMode: false,
+            renderText: channel.renderText,
+          }),
+        ),
+      );
+    } finally {
+      syncDbHandle.close();
+    }
+  } finally {
+    store.close();
+  }
+}
+
 export function createCapcliTransportApp(deps: CapcliTransportDeps): TransportApp {
   return {
     name: "capcli",
@@ -76,7 +109,7 @@ function persistClientOutputs(deps: CapcliTransportDeps, picked: VerbResult, opt
     const outJson =
       picked.syncFrame?.json ??
       (picked.entities !== undefined ? JSON.stringify({ ...picked.data, items: picked.entities }) : JSON.stringify(picked.data));
-    writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(opts.out), encodeUtf8(outJson));
+    writeConfinedFile(deps.workspaceDir, assertSafeRelativePath(opts.out), utf8Bytes(outJson));
   }
 }
 
@@ -154,17 +187,6 @@ export async function invokeCapcliTransportWithFiles(
   }
 }
 
-export function receiptOutResultCore(picked: VerbResult, opts: VerbCommandOptions, remoteMode: boolean): VerbResult {
-  if (remoteMode || opts.out === undefined || opts.out.length === 0 || picked.failure !== undefined) return picked;
-  return {
-    ...picked,
-    data: { out: opts.out },
-    entities: undefined,
-    presentation: undefined,
-    syncFrame: receiptOutFrame(opts.out, picked.syncFrame?.token ?? null),
-  };
-}
-
 type TokenCageKind = "status" | "caps" | "leaf";
 
 function hasSyncSurface(picked: VerbResult): boolean {
@@ -198,12 +220,12 @@ function assertRenderTokenCage(
   if (opts.quiet) return;
   if (opts.out !== undefined && opts.out.length > 0 && picked.failure === undefined) return;
   if (input.sync.format === "json") {
-    assertTokenCage("json", encodeUtf8(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
+    assertTokenCage("json", utf8Bytes(picked.syncFrame?.json ?? JSON.stringify(picked.data)).byteLength);
     return;
   }
   if (effectiveTty) return;
   const cageKind = resolveTokenCageKind(picked, opts);
-  if (cageKind !== null) assertTokenCage(cageKind, encodeUtf8(picked.syncFrame?.text ?? rendered).byteLength);
+  if (cageKind !== null) assertTokenCage(cageKind, utf8Bytes(picked.syncFrame?.text ?? rendered).byteLength);
 }
 
 function renderTransportOutput(args: {

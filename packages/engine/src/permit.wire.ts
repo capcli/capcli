@@ -13,7 +13,7 @@ import type {
 } from "@capcli/protocol";
 import { nowMs as readNowMs } from "@capcli/runtime";
 import { sha256Hex } from "@capcli/runtime";
-import { newUuid } from "@capcli/runtime";
+import { newTraceId } from "@capcli/runtime";
 import { refreshMirrorHeartbeat } from "./mirror.wire.js";
 import {
   assertActivePermitCore,
@@ -36,8 +36,8 @@ function buildGrantRecord(input: PermitGrantInput): {
   readonly result: PermitGrantResult;
 } {
   const scopedKey = narrowScopeKey(input.scope_key);
-  const permitId = `perm_${newUuid().replaceAll("-", "").slice(0, 12)}`;
-  const rawToken = `cap_${newUuid().replaceAll("-", "")}`;
+  const permitId = `perm_${newTraceId().replaceAll("-", "").slice(0, 12)}`;
+  const rawToken = `cap_${newTraceId().replaceAll("-", "")}`;
   return buildNewPermitRecordCore(input, scopedKey, permitId, rawToken, sha256Hex(rawToken));
 }
 

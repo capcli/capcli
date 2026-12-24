@@ -3,6 +3,13 @@ import {
   CapcliDomainError,
   DiagCode,
   type Effect,
+  type FixtureDryRunResult,
+  type InspectCellResult,
+  type InspectCorrResult,
+  type InspectHandleEntry,
+  type InspectResourceResult,
+  type InspectSessionResult,
+  type InspectTurnResult,
   type LiveCellSummary,
   type ObservedTransition,
   type PermitSummary,
@@ -14,15 +21,6 @@ import {
   createCapcliError,
   objectEntries,
   parseTargetPrefix,
-} from "@capcli/protocol";
-import type {
-  FixtureDryRunResult,
-  InspectCellResult,
-  InspectCorrResult,
-  InspectHandleEntry,
-  InspectResourceResult,
-  InspectSessionResult,
-  InspectTurnResult,
 } from "@capcli/protocol";
 import type { CellCoverageSummary, DerivedRemedy, InspectPermitResult } from "./projection.types.js";
 

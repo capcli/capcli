@@ -1,4 +1,3 @@
-import { classifyErrorInstance } from "@capcli/client";
 import {
   flushMirrorCheckpoint,
   readRuntimeMeta,
@@ -15,6 +14,7 @@ import { writeStderrJsonLog } from "@capcli/runtime";
 import { type MirrorController, isFatalMirrorFailure } from "./mirror-controller.wire.js";
 import { startDispatchIntervalAdapter } from "./runtime.adapter.js";
 import type { DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
+import { classifyErrorInstance } from "./transport-error.core.js";
 
 interface DaemonLoopInput {
   readonly activeStore: EngineStoreHandle;

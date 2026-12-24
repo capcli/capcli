@@ -1,7 +1,7 @@
-import { authorizeRight, readCellSummaryByType, readCommittedTransitionCounts, readResourceAmbiguousCount } from "@capcli/engine";
-import { DiagCode } from "@capcli/protocol";
+import { matchPermitRightCore, readCellSummaryByType, readCommittedTransitionCounts, readResourceAmbiguousCount } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
+  DiagCode,
   type EngineStoreHandle,
   type JcsObject,
   type RegistryJson,
@@ -37,10 +37,10 @@ export function dispatchCellInspect(input: {
 }): InspectProjectionDispatch {
   const { store, registry, auth, cellId, scopeKey, opts } = input;
   if (registry === null) throw createNoActiveBundleError(`inspect ${cellId}`);
-  if (!authorizeRight(auth.rights, `view:${cellId}`))
+  if (!matchPermitRightCore(auth.rights, `view:${cellId}`))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right view:${cellId}` });
   if (opts.turns) {
-    if (!authorizeRight(auth.rights, "view:turns"))
+    if (!matchPermitRightCore(auth.rights, "view:turns"))
       throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
     return {
       kind: "view",
@@ -54,7 +54,7 @@ export function dispatchCellInspect(input: {
   const observed = readCommittedTransitionCounts(store, cellId, scopeKey);
   const cellEntry = registry.cells[cellId];
   if (cellEntry === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown cell ${cellId}` });
-  const cov = summarizeCoverage(permit, cellId, cellEntry, authorizeRight, scopeKey);
+  const cov = summarizeCoverage(permit, cellId, cellEntry, matchPermitRightCore, scopeKey);
   const res = projectInspectCell({ registry, cellId, permitId: permit.id, cov, live, observed });
   const nextCommand = res.fixtures[0]
     ? `capcli emit ${cellId} --fixture ${res.fixtures[0].name} --dry-run`
@@ -79,7 +79,7 @@ export function inspectMetaTarget(
   scopeKey: string,
 ): InspectProjectionDispatch {
   if (resolved.kind === "view_meta") {
-    if (!authorizeRight(auth.rights, `view:${resolved.viewId}`))
+    if (!matchPermitRightCore(auth.rights, `view:${resolved.viewId}`))
       throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right view:${resolved.viewId}` });
     const entry = registry?.views[resolved.viewId];
     if (entry === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown view ${resolved.viewId}` });
@@ -91,7 +91,7 @@ export function inspectMetaTarget(
     };
     return { kind: "result", result: { verb: "inspect", stateModified: false, data, nextCommand: `capcli query ${resolved.viewId}` } };
   }
-  if (!authorizeRight(auth.rights, `view:resource:${resolved.resourceId}`))
+  if (!matchPermitRightCore(auth.rights, `view:resource:${resolved.resourceId}`))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `missing right view:resource:${resolved.resourceId}` });
   const spec = registry?.resources[resolved.resourceId];
   if (spec === undefined)
@@ -118,7 +118,7 @@ export function inspectPermitTarget(
 ): InspectProjectionDispatch {
   const found = authorizePermitInspect(store, auth, permitId);
   if (opts.turns) {
-    if (!authorizeRight(auth.rights, "view:turns"))
+    if (!matchPermitRightCore(auth.rights, "view:turns"))
       throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:turns" });
     return {
       kind: "view",

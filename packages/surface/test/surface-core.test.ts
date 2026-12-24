@@ -2,14 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  buildTransportCommands,
-  buildTransportOkResult,
-  classifyErrorInstance,
-  mapTransportFailure,
-  mapViewSigCode,
-  mapWaitFailure,
-} from "@capcli/client";
+import { buildTransportCommands, buildTransportOkResult, classifyErrorInstance, mapTransportFailure, mapWaitFailure } from "@capcli/client";
+import { mapViewSigCode } from "@capcli/protocol";
 import { DiagCode, TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import { CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
 import { hasRequestedOutFile, pickJsonField, resolveStateDir } from "@capcli/protocol";
@@ -37,7 +31,7 @@ describe("pickJsonFieldCore distinguishes missing key from literal null", () => 
   });
 });
 
-describe("error-map.core maps transport failures", () => {
+describe("error-frame.core maps transport failures", () => {
   test("unknown failures map to E_IO_UPSTREAM with ERROR outcome", () => {
     const res = mapTransportFailure({ kind: "other", message: "boom" }, "trace-1");
     expect(res.outcome).toBe("ERROR");

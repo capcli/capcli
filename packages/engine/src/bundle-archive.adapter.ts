@@ -58,7 +58,7 @@ const assertEntryCaps = (nameBytes: number, bodyBytes: number, totalBytes: numbe
   }
 };
 
-export function compressBytesMapZstAdapter(files: Readonly<Record<string, Uint8Array>>): Uint8Array {
+export function compressBundleCells(files: Readonly<Record<string, Uint8Array>>): Uint8Array {
   const names = Object.keys(files).sort();
   if (names.length > ARCHIVE_LIMITS.MAX_FILES) {
     throw createCapcliError({

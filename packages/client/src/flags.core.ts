@@ -24,7 +24,7 @@ import {
   validateVerbArgs,
 } from "@capcli/protocol";
 import type { JsonObject, JsonValue } from "@dyffr/contracts";
-import { validateFlagValue } from "./flag-values.core.js";
+import { normalizeFlagValue } from "./flag-values.core.js";
 import type { ExtractedShellArgs } from "./shell.types.js";
 
 interface ShellAcc {
@@ -78,7 +78,7 @@ function applyToken(verb: CapcliVerb, token: string, name: string, rawVal: strin
   const spec = specFor(verb, name);
   if (spec === undefined) throwUnknownFlag(verb, name);
   if (acc.seen.includes(name)) throw contractError(`repeated flag ${name}; supply it once`, `capcli ${verb} --help`);
-  const val = validateFlagValue(verb, spec, rawVal);
+  const val = normalizeFlagValue(verb, spec, rawVal);
   const wireVal = coerceCliFlagValue(spec, val) ?? val;
   const passthrough =
     spec.headerKey !== undefined || spec.cliFlag === "--permit" || spec.cliOnly === true

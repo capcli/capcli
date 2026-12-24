@@ -32,8 +32,8 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 import { nowMs, sleepMs } from "@capcli/runtime";
-import { bundleArtifactsWithSig, verifyReproveAndSignBundle } from "./apply-sign.wire.js";
 import { promotePublicSdkContractsAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter.js";
+import { bundleArtifactsWithSig, verifyReproveAndSignBundle } from "./bundle.wire.js";
 import { loadStagedBundle, materializeStagedBundle } from "./bundle.wire.js";
 import {
   assertBaseBundleCasCore,
@@ -107,14 +107,14 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
     outcome,
     riskCard,
     pendingId: pending.id,
-    snapshotId: stageSnap.snapshotId,
+    snapshotId: stageSnap.snapshot_id,
   });
 }
 
 function assertBundleVaultSecretsResolvable(store: EngineStoreHandle, bundle: StagedBundleArtifact, stateDir: string): void {
   if (bundle.vault_refs.length === 0) return;
   const config = syncVaultBackendFromInstanceFile(store, stateDir);
-  resolveVaultSecrets(bundle.vault_refs, stateDir, nowMs(), { backend: config.vault.backend });
+  resolveVaultSecrets(bundle.vault_refs, stateDir, { backend: config.vault.backend });
 }
 
 function materializeAppliedBundle(options: ApplyOptions, bundle: StagedBundleArtifact): void {
@@ -164,7 +164,7 @@ export async function applyBundleCutover(
       bundle.registry,
       effectiveLimits.timeout_ms,
     );
-    snapshotId = createBackupSnapshot(store, options.snapshotDir).snapshotId;
+    snapshotId = createBackupSnapshot(store, options.snapshotDir).snapshot_id;
     commitCutoverFullAtomic(store, {
       bundle: {
         bundle_sha256: bundle.bundle_sha256,

@@ -1,30 +1,29 @@
 import { describe, expect, test } from "bun:test";
-import {
-  extractCapcliShellArgs,
-  formatControlResult,
-  formatInspectTurn,
-  formatSurfaceResult,
-  parseMcpHttpAddr,
-  rejectBannedFlags,
-  renderScaffoldFromCorr,
-  renderWorkspaceManifest,
-  renderWorktreeTsconfig,
-  scanOutputFormat,
-  wantsVersion,
-} from "@capcli/client";
+import { extractCapcliShellArgs, formatControlResult, formatInspectTurn, formatSurfaceResult, parseMcpHttpAddr } from "@capcli/client";
 import {
   CapcliDomainError,
   DiagCode,
   SYSTEM_MANIFEST_VERSION,
   TRANSPORT_HEADERS,
+  type VerbResult,
+  isJcsObject,
   isOutputFormat,
-  isPlainObject,
   parseJcs,
+  rejectBannedFlags,
   reqPlainObj,
   reqStr,
   reqStrArr,
+  scanOutputFormat,
+  wantsVersion,
 } from "@capcli/protocol";
-import { type InspectTurnResult, type VerbResult, buildCliHelpText, normalizeTurnsLimitCore } from "@capcli/surface";
+import { buildCliHelpText } from "@capcli/protocol";
+import {
+  type InspectTurnResult,
+  normalizeTurnsLimitCore,
+  renderScaffoldFromCorr,
+  renderWorkspaceManifest,
+  renderWorktreeTsconfig,
+} from "@capcli/surface";
 
 const noWidth = (): number => 1;
 
@@ -41,7 +40,7 @@ const diagnosticOf = <T>(fn: () => T): CapcliDomainError["diagnostic"] => {
 describe("scaffold emits the flattened worktree layout", () => {
   test("tsconfig paths point at flattened sdk/protocol/contracts files", () => {
     const root = parseJcs(renderWorktreeTsconfig());
-    if (!isPlainObject(root)) throw new Error("expected tsconfig object");
+    if (!isJcsObject(root)) throw new Error("expected tsconfig object");
     const paths = reqPlainObj(reqPlainObj(root, "compilerOptions"), "paths");
     expect(reqStrArr(paths, "@capcli/sdk")).toEqual(["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"]);
     expect(reqStrArr(paths, "@capcli/protocol")).toEqual([
@@ -53,7 +52,7 @@ describe("scaffold emits the flattened worktree layout", () => {
   });
   test("workspace manifest stamps SYSTEM_MANIFEST_VERSION", () => {
     const manifest = parseJcs(renderWorkspaceManifest());
-    if (!isPlainObject(manifest)) throw new Error("expected manifest object");
+    if (!isJcsObject(manifest)) throw new Error("expected manifest object");
     expect(reqStr(manifest, "capcli_version")).toBe(SYSTEM_MANIFEST_VERSION);
     expect(reqStr(manifest, "capcli_version")).toBe("1");
   });

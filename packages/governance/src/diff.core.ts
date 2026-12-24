@@ -7,13 +7,13 @@ import {
   type RegistryJson,
   type RiskCard,
   type RuntimeEnv,
+  canonicalizeJcs,
   cmpLex,
   createCapcliError,
   createDiagnostic,
   hasOwn,
   objectEntries,
 } from "@capcli/protocol";
-import { jcsStr } from "./contracts-dts.core.js";
 import { analyzeDeltaCore, diffGoldenNamesCore } from "./diff-delta.core.js";
 
 export const checkGoldenDiffCore = (prevRegistry: RegistryJson | null, nextRegistry: RegistryJson): readonly Diagnostic[] =>
@@ -46,7 +46,7 @@ export const computeChangedCellIdsCore = (prevRegistry: RegistryJson | null, nex
   return [...new Set([...Object.keys(prevCells), ...Object.keys(nextRegistry.cells)])].sort(cmpLex).filter((id) => {
     const p = prevCells[id];
     const n = nextRegistry.cells[id];
-    return p === undefined || n === undefined || jcsStr(p) !== jcsStr(n);
+    return p === undefined || n === undefined || canonicalizeJcs(p) !== canonicalizeJcs(n);
   });
 };
 

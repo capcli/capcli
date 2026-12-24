@@ -1,5 +1,12 @@
-import type { DefaultViewId, RegistryJson } from "@capcli/protocol";
-import { DiagCode, ENTITY_ID_RE, FROZEN_LIMITS, createCapcliError, parseCellRef } from "@capcli/protocol";
+import {
+  type DefaultViewId,
+  DiagCode,
+  ENTITY_ID_RE,
+  FROZEN_LIMITS,
+  type RegistryJson,
+  createCapcliError,
+  parseCellRef,
+} from "@capcli/protocol";
 import type { InspectTargetResolution } from "./projection.types.js";
 
 const STATIC_INSPECT_VIEWS: Readonly<Record<string, DefaultViewId>> = {

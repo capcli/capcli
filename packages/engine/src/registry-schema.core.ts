@@ -12,7 +12,6 @@ import {
   isArrayOf,
   isEndpointRef,
   isJcsObject,
-  isPlainObject,
   isVaultRef,
   objectEntries,
   pickOneOf,
@@ -26,13 +25,13 @@ const META_STR_KEYS: readonly ("refCell" | "doc")[] = ["refCell", "doc"];
 
 export const reqRecordOf = (rec: JcsObject, key: string): readonly (readonly [string, JcsObject])[] =>
   objectEntries(reqPlainObj(rec, key)).map(([k, v]) => {
-    if (!isPlainObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key}.${k} must be a plain object` });
+    if (!isJcsObject(v)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key}.${k} must be a plain object` });
     return [k, v];
   });
 
 export const reqObjArr = (rec: JcsObject, key: string): readonly JcsObject[] => {
   const v = rec[key];
-  if (!isArrayOf(v) || !v.every(isPlainObject))
+  if (!isArrayOf(v) || !v.every(isJcsObject))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${key} must be object[]` });
   return v;
 };

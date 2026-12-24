@@ -1,30 +1,36 @@
-import type { VerbResult } from "@capcli/client";
-import { createBackupSnapshot, getBlob, narrowScopeKey, reconcileAmbiguousIo, repairQuarantinedCell } from "@capcli/engine";
-import { restoreFromSnapshot } from "@capcli/engine";
-import { DiagCode, encodeBase64Bytes } from "@capcli/protocol";
+import {
+  createBackupSnapshot,
+  getBlob,
+  narrowScopeKey,
+  reconcileAmbiguousIo,
+  repairQuarantinedCell,
+  restoreFromSnapshot,
+} from "@capcli/engine";
+import type { VerbResult } from "@capcli/protocol";
 import {
   type DataSubcommand,
+  DiagCode,
   type EngineStoreHandle,
   FROZEN_LIMITS,
+  assertBlobMimeMatches,
   assertSafeRelativePath,
   assertSubcommandFlagRulesCore,
   createCapcliError,
+  encodeBase64Pure,
+  findDiagnosticCode,
+  parseJcs,
 } from "@capcli/protocol";
-import { findDiagnosticCode, parseJcs } from "@capcli/protocol";
-import { assertBlobMimeMatches } from "@capcli/protocol";
-import { fileExists } from "@capcli/runtime";
-import { readFileBytes, sha256Bytes } from "@capcli/runtime";
-import { writeBinaryFile } from "@capcli/runtime";
-import { unlinkFile } from "@capcli/runtime";
+import { fileExists, readFileBytes, sha256Bytes, unlinkFile, writeBinaryFile } from "@capcli/runtime";
 import { assertSafeId } from "@dyffr/contracts";
-import { readWorkspaceBlobPolicy, readWorkspaceBlobSource, uploadWorkspaceBlob } from "./archive.wire.js";
+import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
-import { resolveWorkspaceMirror } from "./runtime.wire.js";
+import { readWorkspaceBlobSource } from "./blob-source.adapter.js";
+import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
 
-type BackupSnapshot = { readonly snapshotId: string; readonly filePath: string };
+type BackupSnapshot = { readonly snapshot_id: string; readonly filePath: string };
 
 const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly relOut: string; readonly b64: string } => {
   try {
@@ -38,7 +44,7 @@ const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly re
         ceiling: MAX_INLINE_RPC_BYTES,
       });
     }
-    return { relOut: `${safeOutDir}/${snap.snapshotId}.db`, b64: encodeBase64Bytes(bytes) };
+    return { relOut: `${safeOutDir}/${snap.snapshot_id}.db`, b64: encodeBase64Pure(bytes) };
   } finally {
     unlinkFile(snap.filePath);
   }
@@ -55,7 +61,7 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
     return {
       verb: "data",
       stateModified: false,
-      data: { snapshot_id: snap.snapshotId, file_path: relOut },
+      data: { snapshot_id: snap.snapshot_id, file_path: relOut },
       clientFiles: { [relOut]: b64 },
       nextCommand: "capcli status",
     };
@@ -63,7 +69,7 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
   return {
     verb: "data",
     stateModified: false,
-    data: { snapshot_id: snap.snapshotId, file_path: snap.filePath },
+    data: { snapshot_id: snap.snapshot_id, file_path: snap.filePath },
     nextCommand: "capcli status",
   };
 }
@@ -158,7 +164,7 @@ function runDataBlobGetVerb(
     });
   }
   const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out ?? "") : (opts.out ?? "");
-  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Bytes(blob.bytes) } : undefined;
+  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Pure(blob.bytes) } : undefined;
   if (!ctx.remoteMode) writeBinaryFile(outPath, blob.bytes);
   return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };
 }
@@ -172,6 +178,27 @@ function runDataRepairVerb(store: EngineStoreHandle, scopeKey: string, target: s
     data: { cell_type: repaired.cell_type, partition_key: repaired.partition_key },
     nextCommand: "capcli status",
   };
+}
+
+function runDataReconcileIoVerb(store: EngineStoreHandle, target: string, opts: VerbCommandOptions): VerbResult {
+  const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
+  const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
+  const reconciled =
+    (opts.resolution ?? "ok") === "ok"
+      ? reconcileAmbiguousIo(store, { ioId: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) })
+      : reconcileAmbiguousIo(store, {
+          ioId: target,
+          resolution: "fail",
+          ...(errCode !== undefined ? { errorCode: errCode } : {}),
+        });
+  if (!reconciled)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `ambiguous io ${JSON.stringify(target)} not found; run capcli inspect ambiguous`,
+      culprit: "caller",
+      nextCommand: "capcli inspect ambiguous",
+    });
+  return { verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
 }
 
 export async function runDataVerb(
@@ -201,24 +228,7 @@ export async function runDataVerb(
     "reconcile-io": () => {
       if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "reconcile-io requires root scope" });
       if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data reconcile-io requires --confirm" });
-      const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
-      const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
-      const reconciled =
-        (opts.resolution ?? "ok") === "ok"
-          ? reconcileAmbiguousIo(store, { ioId: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) })
-          : reconcileAmbiguousIo(store, {
-              ioId: target,
-              resolution: "fail",
-              ...(errCode !== undefined ? { errorCode: errCode } : {}),
-            });
-      if (!reconciled)
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `ambiguous io ${JSON.stringify(target)} not found; run capcli inspect ambiguous`,
-          culprit: "caller",
-          nextCommand: "capcli inspect ambiguous",
-        });
-      return { verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
+      return runDataReconcileIoVerb(store, target, opts);
     },
   };
   return handlers[sub]();

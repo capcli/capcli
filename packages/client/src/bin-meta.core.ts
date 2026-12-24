@@ -1,5 +1,4 @@
-import { CLI_COMMAND_SPECS, type CapcliVerb } from "@capcli/protocol";
-import { buildCliHelpText } from "./help.core.js";
+import { CLI_COMMAND_SPECS, type CapcliVerb, buildCliHelpText } from "@capcli/protocol";
 
 export function buildRemoteCliHelpText(verb?: CapcliVerb): string {
   if (verb === "init" || verb === "up") {

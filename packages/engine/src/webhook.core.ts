@@ -1,5 +1,4 @@
 import {
-  DIAGNOSTIC_CODE_PERMIT_INVALID,
   DiagCode,
   type JcsObject,
   type JcsValue,
@@ -32,7 +31,7 @@ export interface WebhookCryptoDeps {
 const assertTs = (rawTs: string, toleranceSeconds: number, nowMs: number): void => {
   const ts = Number(rawTs);
   if (!Number.isFinite(ts) || Math.abs(nowMs / 1_000 - ts) > toleranceSeconds) {
-    throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "webhook timestamp outside tolerance", culprit: "caller" });
+    throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "webhook timestamp outside tolerance", culprit: "caller" });
   }
 };
 
@@ -70,19 +69,18 @@ export function buildWebhookSignaturePayloadCore(
   if (scheme === "stripe_v1") {
     const { ts } = stripeParts(hdr(headers, "stripe-signature"));
     if (ts.length === 0)
-      throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "missing stripe timestamp", culprit: "caller" });
+      throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing stripe timestamp", culprit: "caller" });
     return `${ts}.${rawBody}`;
   }
   if (scheme === "rfc_standard") {
     const id = hdr(headers, "webhook-id");
     const ts = hdr(headers, "webhook-timestamp");
     if (id.length === 0 || ts.length === 0)
-      throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "missing standard webhook headers", culprit: "caller" });
+      throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing standard webhook headers", culprit: "caller" });
     return `${id}.${ts}.${rawBody}`;
   }
   const ts = hdr(headers, "x-signature-timestamp") || hdr(headers, "webhook-timestamp");
-  if (ts.length === 0)
-    throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "missing ed25519 timestamp", culprit: "caller" });
+  if (ts.length === 0) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing ed25519 timestamp", culprit: "caller" });
   return `${ts}.${rawBody}`;
 }
 
@@ -166,9 +164,9 @@ export async function assertWebhookSignatureCore(input: {
 }): Promise<void> {
   const { scheme, headers, signedPayload, secrets, toleranceSeconds, nowMs, deps } = input;
   if (secrets.length === 0)
-    throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "missing webhook secret", culprit: "caller" });
+    throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing webhook secret", culprit: "caller" });
   const ok = await SCHEME_VERIFIERS[scheme]({ headers, signedPayload, secrets, toleranceSeconds, nowMs, deps });
-  if (!ok) throw createCapcliError({ code: DIAGNOSTIC_CODE_PERMIT_INVALID, remedy: "invalid webhook signature", culprit: "caller" });
+  if (!ok) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "invalid webhook signature", culprit: "caller" });
 }
 
 export function isWebhookJsonContentTypeCore(headers: Readonly<Record<string, string>>): boolean {
@@ -180,7 +178,6 @@ export function deriveWebhookDedupKeyCore(
   resourceId: string,
   headers: Readonly<Record<string, string>>,
   rawBody: string,
-  _signedPayload: string,
   sha256Hex: (text: string) => string,
 ): string {
   const headerEventId = hdr(headers, "webhook-id").trim();

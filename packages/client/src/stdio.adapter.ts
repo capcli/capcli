@@ -1,19 +1,8 @@
 import { createUtf8StreamDecoder } from "@capcli/protocol";
-import type { ExitCode } from "@capcli/protocol";
 import { fstatSync, readFileSync, writeSync } from "@capcli/runtime";
 import type { TransportErrorPayload, TransportProgressEvent } from "@dyffr/contracts";
 import { type CliChannelOptions, CliFlagError } from "./transport-cli.core.js";
 
-export const writeStderrPayload = (payload: TransportErrorPayload): void => writeStderrError(payload);
-export function registerCliEntrypoint(
-  argv: readonly string[],
-  runner: (argv: readonly string[], env: Readonly<Record<string, string | undefined>>, isTty: boolean) => Promise<ExitCode>,
-  force = false,
-): void {
-  if ((force || import.meta.path.includes("$bunfs")) && process.env["BUN_BE_BUN"] !== "1") {
-    void runner(argv, process.env, Boolean(process.stdout.isTTY)).then((code) => process.exit(code));
-  }
-}
 export function readStdinText(): string | null {
   if (process.stdin.isTTY) return null;
   const text = readFileSync(0, "utf8").trim();

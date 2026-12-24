@@ -9,8 +9,18 @@ import {
   extractErrCode,
   utf8Bytes,
 } from "@capcli/protocol";
-import { afterMs, connectSocket, ensureDirSync, listenSocket, lstatSync, nowMs, unlinkSync } from "@capcli/runtime";
-import { type SocketWriter, type TimerHandle, createSocketWriter } from "@capcli/runtime";
+import {
+  type SocketWriter,
+  type TimerHandle,
+  afterMs,
+  connectSocket,
+  createSocketWriter,
+  ensureDirSync,
+  listenSocket,
+  lstatSync,
+  nowMs,
+  unlinkSync,
+} from "@capcli/runtime";
 import type { LineErrorFormatter, RpcGate, RpcServerHandle, RpcSocketDeps } from "./surface.types.js";
 
 interface SocketState {

@@ -1,4 +1,4 @@
-import type { VerbResult } from "@capcli/client";
+import type { VerbResult } from "@capcli/protocol";
 import { type CapcliTransportVerb, type JcsObject, type RegistryViewEntry, hasRequestedOutFile } from "@capcli/protocol";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
 import type { CapcliTransportDeps, SyncSnapshotPayload } from "./dyffr.types.js";
@@ -37,7 +37,7 @@ export async function runEntitySyncCycle(
       params: cfg.params,
       scopeKey: cfg.scopeKey,
       principal: cfg.principal,
-      crypto: buildSyncCryptoProvider(deps.syncDb),
+      crypto: buildSyncCryptoProvider(deps.syncDbHandle),
       syncDb: deps.syncDbHandle,
       protocolVer: deps.syncDb.protocolVer,
       currWriteSeq: cfg.writeSeq,

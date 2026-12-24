@@ -7,16 +7,13 @@ import {
   type WebhookIngressInput,
   type WebhookIngressResult,
   type WebhookServerHandle,
-  assertHttpBindPolicy,
   decodeUtf8,
-  formatRawHttpResponse,
   hostHeaderOk,
   isLoopbackHost,
   parseBindAddr,
-  parseRawHttpRequest,
   strictBearerToken,
 } from "@capcli/protocol";
-import { materializeTlsOptions, startRawHttpServer, timingSafeTokenEq } from "@capcli/runtime";
+import { startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
 import type { WebhookServerDeps } from "./driver.types.js";
 
 export interface WebhookTlsOptions {
@@ -41,15 +38,6 @@ const typedHttpError = (status: number, message: string): RawHttpResponse => ({
   headers: { "content-type": "application/json", ...(status === 401 ? { "www-authenticate": "Bearer" } : {}) },
   body: JSON.stringify({ error: message }),
 });
-const assertWebhookBindPolicy = (hostname: string, protocol: "http" | "https", opts: WebhookServerOptions): void =>
-  assertHttpBindPolicy({
-    hostname,
-    https: protocol === "https",
-    tlsPresent: opts.tls !== undefined,
-    allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
-    httpsMessage: "https webhook bind requires TLS cert/key options",
-    plaintextMessage: `refusing plaintext non-loopback webhook bind ${hostname}; configure TLS or explicit allow-plaintext; CAPCLI_METRICS_TOKEN authenticates /metrics only and does not authorize a non-loopback webhook bind`,
-  });
 
 type OnWebhook = (resourceId: string, input: WebhookIngressInput) => Promise<WebhookIngressResult>;
 async function handleWebhookPost(
@@ -87,21 +75,22 @@ export async function startBunWebhookServerAdapter(input: {
 }): Promise<WebhookServerHandle> {
   const { addr, onWebhook, onMetrics, getMaxWebhookBytes, deps, opts = {} } = input;
   const { hostname, port, protocol } = parseBindAddr(addr, { allowZeroPort: true, allowHttps: true });
-  assertWebhookBindPolicy(hostname, protocol, opts);
   const loopbackBind = isLoopbackHost(hostname);
-  const server = startRawHttpServer(
+  const server = startPolicyHttpServer(
     {
       hostname,
       port,
+      https: protocol === "https",
+      ...(opts.tls !== undefined ? { tls: opts.tls } : {}),
+      requireBearer: false,
+      allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+      httpsMessage: "https webhook bind requires TLS cert/key options",
+      plaintextMessage:
+        "refusing plaintext non-loopback webhook bind; configure TLS or explicit allow-plaintext; CAPCLI_METRICS_TOKEN authenticates /metrics only and does not authorize a non-loopback webhook bind",
       maxBodyBytes: FROZEN_LIMITS.MAX_RPC_BYTES,
       maxConnections: 32,
-      ...(opts.tls !== undefined
-        ? {
-            tls: materializeTlsOptions(opts.tls),
-          }
-        : {}),
     },
-    async (req, serverPort) => {
+    async ({ req, serverPort }) => {
       if (!hostHeaderOk(req.headers["host"], hostname, serverPort)) return typedHttpError(403, "host header rejected");
       if (req.headers["origin"] !== undefined) return typedHttpError(403, "browser origin rejected");
       if (req.method === "GET" && req.path === "/metrics") {
@@ -121,7 +110,6 @@ export async function startBunWebhookServerAdapter(input: {
       return typedHttpError(404, "not found");
     },
     (status, message) => typedHttpError(status, message),
-    { parse: parseRawHttpRequest, format: formatRawHttpResponse },
   );
   return { addr: `${server.hostname}:${server.port}`, stop: () => server.stop() };
 }
