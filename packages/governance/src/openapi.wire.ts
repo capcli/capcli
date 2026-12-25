@@ -1,8 +1,29 @@
-import type { OpenApiSyncInput, OpenApiSyncResult } from "@capcli/protocol";
+import { fetchWithHardenedRedirects } from "@capcli/engine";
+import { DiagCode, type OpenApiSyncInput, type OpenApiSyncResult, createCapcliError } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import { assertOpenApiServersSafeCore, assertOpenApiSsrfSafeCore, parseOpenApiJsonCore } from "./openapi-parse.core.js";
-import { fetchOpenApiTextAdapter } from "./openapi.adapter.js";
 import { renderResourceModuleTsCore } from "./resource-codegen.core.js";
+
+const MAX_OPENAPI_BYTES = 2_097_152;
+const FETCH_TIMEOUT_MS = 10_000;
+
+async function fetchOpenApiText(sourceUrl: string): Promise<string> {
+  const res = await fetchWithHardenedRedirects({
+    url: sourceUrl,
+    method: "GET",
+    headers: { accept: "application/json" },
+    httpsOnly: true,
+    maxBytes: MAX_OPENAPI_BYTES,
+    timeoutMs: FETCH_TIMEOUT_MS,
+  });
+  if (res.status < 200 || res.status >= 300)
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `OpenAPI fetch ${sourceUrl} returned HTTP ${res.status}`,
+      culprit: "engine",
+    });
+  return res.body;
+}
 
 export function syncOpenApiResource(input: OpenApiSyncInput, rawOpenApiJson: string): OpenApiSyncResult {
   if (input.fetch_remote) assertOpenApiSsrfSafeCore(input.source);
@@ -19,6 +40,6 @@ export function syncOpenApiResource(input: OpenApiSyncInput, rawOpenApiJson: str
 
 export async function fetchAndSyncOpenApiResource(input: OpenApiSyncInput): Promise<OpenApiSyncResult> {
   assertOpenApiSsrfSafeCore(input.source);
-  const rawJson = await fetchOpenApiTextAdapter(input.source);
+  const rawJson = await fetchOpenApiText(input.source);
   return syncOpenApiResource(input, rawJson);
 }

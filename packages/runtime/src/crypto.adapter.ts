@@ -1,37 +1,30 @@
 import {
   createCipheriv,
   createDecipheriv,
-  createHash,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
-  randomBytes,
+  randomBytes as nodeRandomBytes,
   sign,
+  timingSafeEqual,
   verify,
 } from "node:crypto";
-import {
-  type BearerAuthResult,
-  DiagCode,
-  createCapcliError,
-  decodeUtf8,
-  encodeBase64Pure,
-  strictBearerToken,
-  utf8Bytes,
-} from "@capcli/protocol";
+import { type BearerAuthResult, DiagCode, createCapcliError, strictBearerToken, utf8Bytes } from "@capcli/protocol";
 
-export { createCipheriv, createDecipheriv, createHash, randomBytes };
+export function randomBytes(length: number): Uint8Array {
+  return new Uint8Array(nodeRandomBytes(length));
+}
 
 export function timingSafeTokenEq(a: string, b: string): boolean {
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  return diff === 0;
+  // Compare fixed-length digests so neither length nor prefix leaks via timing.
+  const da = new Bun.CryptoHasher("sha256").update(a, "utf8").digest();
+  const db = new Bun.CryptoHasher("sha256").update(b, "utf8").digest();
+  return timingSafeEqual(da, db);
 }
 
 export function timingSafeEqBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
-  let diff = 0;
-  for (let i = 0; i < a.byteLength; i += 1) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
-  return diff === 0;
+  return timingSafeEqual(a, b);
 }
 
 export function classifyBearerAuth(
@@ -51,18 +44,48 @@ export function classifyBearerAuth(
   return { kind: "ok", token: bearer };
 }
 
-export const sha256Hex = (data: string): string => new Bun.CryptoHasher("sha256").update(data, "utf8").digest("hex");
+export const sha256Hex: (data: string) => string = (data) => new Bun.CryptoHasher("sha256").update(data, "utf8").digest("hex");
 
-export const sha256Bytes = (bytes: Uint8Array): string => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+export const sha256Bytes: (bytes: Uint8Array) => string = (bytes) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
-export const hmacSha256Hex = (key: string, message: string): string =>
+export const hmacSha256Hex: (key: string, message: string) => string = (key, message) =>
   new Bun.CryptoHasher("sha256", key).update(message, "utf8").digest("hex");
 
-export const hmacSha256Bytes = (keyBytes: Uint8Array, message: string): Uint8Array =>
+export const hmacSha256Bytes: (keyBytes: Uint8Array, message: string) => Uint8Array = (keyBytes, message) =>
   new Uint8Array(new Bun.CryptoHasher("sha256", keyBytes).update(message, "utf8").digest());
 
-export function encodeBase64(data: string): string {
-  return encodeBase64Pure(utf8Bytes(data));
+export interface Aes256GcmSealed {
+  readonly ciphertext: Uint8Array;
+  readonly authTag: Uint8Array;
+}
+
+export function aes256GcmEncrypt(
+  key: Uint8Array,
+  nonce: Uint8Array,
+  plaintext: Uint8Array,
+  opts?: { readonly aad?: Uint8Array | undefined; readonly authTagLength?: number | undefined },
+): Aes256GcmSealed {
+  const cipher = createCipheriv("aes-256-gcm", key, nonce, { authTagLength: opts?.authTagLength ?? 16 });
+  if (opts?.aad !== undefined) cipher.setAAD(opts.aad);
+  const ciphertext = new Uint8Array(Buffer.concat([cipher.update(plaintext), cipher.final()]));
+  return { ciphertext, authTag: new Uint8Array(cipher.getAuthTag()) };
+}
+
+export function aes256GcmDecrypt(
+  key: Uint8Array,
+  nonce: Uint8Array,
+  ciphertext: Uint8Array,
+  authTag: Uint8Array,
+  opts?: { readonly aad?: Uint8Array | undefined },
+): Uint8Array {
+  const decipher = createDecipheriv("aes-256-gcm", key, nonce, { authTagLength: authTag.byteLength });
+  if (opts?.aad !== undefined) decipher.setAAD(opts.aad);
+  decipher.setAuthTag(authTag);
+  return new Uint8Array(Buffer.concat([decipher.update(ciphertext), decipher.final()]));
+}
+
+export function encodeBase64(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64");
 }
 
 export function decodeBase64(encoded: string): Uint8Array<ArrayBuffer> {
@@ -75,10 +98,6 @@ export function decodeBase64(encoded: string): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
   return out;
-}
-
-export function decodeBase64Text(encoded: string): string {
-  return decodeUtf8(decodeBase64(encoded));
 }
 
 const HEX_RE = /^[0-9a-fA-F]*$/;
@@ -120,21 +139,11 @@ const privateKeyObject = (privateKeyPem: string): ReturnType<typeof createPrivat
   }
 };
 
-export async function verifyEd25519Adapter(publicKey: string, signedPayload: string, signature: Uint8Array): Promise<boolean> {
-  try {
-    const spki = decodeBase64(publicKey.replace(PEM_EDGE_RE, ""));
-    const key = await crypto.subtle.importKey("spki", new Uint8Array(spki), { name: "Ed25519" }, false, ["verify"]);
-    return await crypto.subtle.verify("Ed25519", key, new Uint8Array(signature), utf8Bytes(signedPayload));
-  } catch {
-    return false;
-  }
-}
-
 const pemToBase64Der = (pem: string): string => pem.replace(PEM_EDGE_RE, "");
 
 export function signEd25519Sync(privateKeyPem: string, payload: string): string {
   const key = privateKeyObject(privateKeyPem);
-  return encodeBase64Pure(new Uint8Array(sign(null, utf8Bytes(payload), key)));
+  return encodeBase64(new Uint8Array(sign(null, utf8Bytes(payload), key)));
 }
 
 const publicKeyObject = (publicKey: string): ReturnType<typeof createPublicKey> => {
@@ -166,11 +175,13 @@ export function verifyEd25519Sync(publicKey: string, payload: string, signatureB
   }
 }
 
-export function generateEd25519KeyPairSync(): {
+export interface Ed25519KeyPair {
   readonly privateKeyPem: string;
   readonly publicKeyPem: string;
   readonly publicKeyBase64: string;
-} {
+}
+
+export function generateEd25519KeyPairSync(): Ed25519KeyPair {
   const pair = generateKeyPairSync("ed25519");
   const privateKeyPem = pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString();
   const publicKeyPem = pair.publicKey.export({ format: "pem", type: "spki" }).toString();

@@ -1,30 +1,18 @@
-import { readActiveRegistryJson, reloadVaultCache, syncVaultBackendFromInstanceFile, writeVaultSecret } from "@capcli/engine";
-import type { VerbResult } from "@capcli/protocol";
-import {
-  type AuthenticatedPermit,
-  DiagCode,
-  type EngineStoreHandle,
-  type VaultRef,
-  createCapcliError,
-  fromEntries,
-  objectValues,
-} from "@capcli/protocol";
-import { readPipedStdinSyncAdapter } from "./runtime.adapter.js";
-import type { SurfaceContext } from "./surface.types.js";
+import { reloadVaultCache, syncInstanceConfigFromFile, writeVaultSecret } from "@capcli/engine";
+import { type AuthenticatedPermit, DiagCode, type VaultRef, createCapcliError, fromEntries, objectValues } from "@capcli/protocol";
+import { readPipedStdin } from "./dispatch-timer.wire.js";
+import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
+import type { SurfaceContext, VerbResult } from "./surface.types.js";
 
-export function runPermitSecretReloadVerb(
-  store: EngineStoreHandle,
-  auth: AuthenticatedPermit,
-  ctx: SurfaceContext,
-  target: string,
-): VerbResult {
+export function runPermitSecretReloadVerb(store: SurfaceStore, auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
   if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "secret reload requires root scope" });
-  const config = syncVaultBackendFromInstanceFile(store, ctx.stateDir);
+  const config = syncInstanceConfigFromFile(store, ctx.stateDir);
   const registry = readActiveRegistryJson(store);
   const refs: readonly VaultRef[] =
     target.length > 0 ? [`vault://${target}`] : objectValues(registry?.resources ?? {}).flatMap((res) => res.vault_refs);
-  const reloaded = reloadVaultCache(refs, ctx.stateDir, { backend: config.vault.backend });
+  const reloaded = reloadVaultCache(refs, ctx.stateDir, { backend: config.vault.backend }, store.caches.vaultCache);
   return {
+    ok: true,
     verb: "permit",
     stateModified: false,
     data: {
@@ -37,26 +25,22 @@ export function runPermitSecretReloadVerb(
   };
 }
 
-export function runPermitSecretSetVerb(
-  store: EngineStoreHandle,
-  auth: AuthenticatedPermit,
-  ctx: SurfaceContext,
-  target: string,
-): VerbResult {
+export function runPermitSecretSetVerb(store: SurfaceStore, auth: AuthenticatedPermit, ctx: SurfaceContext, target: string): VerbResult {
   if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "secret set requires root scope" });
-  if (ctx.remoteMode)
+  if (ctx.mode === "remote")
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: "permit secret set cannot read daemon stdin over remote RPC; run locally",
       culprit: "caller",
     });
   if (target.length === 0) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "vault_ref required" });
-  const secretValue = readPipedStdinSyncAdapter();
+  const secretValue = readPipedStdin();
   if (secretValue === null) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `pipe secret via stdin for ${target}` });
   const ref: VaultRef = target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`;
-  const config = syncVaultBackendFromInstanceFile(store, ctx.stateDir);
-  writeVaultSecret(ctx.stateDir, ref, secretValue, { backend: config.vault.backend });
+  const config = syncInstanceConfigFromFile(store, ctx.stateDir);
+  writeVaultSecret(ctx.stateDir, ref, secretValue, { backend: config.vault.backend }, store.caches.vaultCache);
   return {
+    ok: true,
     verb: "permit",
     stateModified: true,
     data: { vault_ref: ref, set: true, vault_backend: config.vault.backend, source: "vault_file" },

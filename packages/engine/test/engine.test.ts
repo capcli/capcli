@@ -2,38 +2,32 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  DEFAULT_SYSTEM_BLOBS,
-  DEFAULT_SYSTEM_LIMITS,
-  DiagCode,
-  type EngineStoreHandle,
-  canonicalizeJcs,
-  deriveTurnUuid,
-} from "@capcli/protocol";
-import { sha256Hex } from "@capcli/runtime";
+import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs, deriveTurnUuid } from "@capcli/protocol";
+import { hmacSha256Hex } from "@capcli/runtime";
 import { writeAtomicBytes as writeFileAtomicAdapter } from "@capcli/runtime";
 import { createBackupSnapshot } from "../src/backup-snapshot.wire.js";
 import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
 import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
 import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
-import { readJournalByCorrScoped } from "../src/sqlite-journal.wire.js";
-import { readCellSummaries, readCellSummaryByType } from "../src/sqlite-metrics.wire.js";
-import { readIoOutboxItem } from "../src/sqlite-outbox.wire.js";
-import { inImmediateTxn, openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
-import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
-import { reclaimExpiredLeases } from "../src/sqlite-signals.wire.js";
-import { insertDeniedJournal, insertSignalInTxn } from "../src/sqlite-signals.wire.js";
-import { commitTurnFaultPlan } from "../src/sqlite-turn-commit.wire.js";
+import { readJournalByCorrScoped } from "../src/journal.repo.js";
+import { readCellCountByType, readCellCounts } from "../src/metrics.repo.js";
+import { readIoOutboxItem } from "../src/outbox.repo.js";
+import { claimNextSignals } from "../src/signal-lifecycle.wire.js";
+import { reclaimExpiredLeases } from "../src/signal-lifecycle.wire.js";
+import { insertDeniedJournal, insertSignalInTxn } from "../src/signal-lifecycle.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
-import type { JournalInsert, SignalRow } from "../src/store.types.js";
+import { inImmediateTxn, withEngineDb } from "../src/store-txn.core.js";
+import type { EngineStore, JournalInsert, SignalRow } from "../src/store.types.js";
+import { commitTurnFaultPlan } from "../src/turn-commit.wire.js";
 
 const tmpRoots: string[] = [];
 
-const makeStore = (label: string): EngineStoreHandle => {
+const makeStore = (label: string): EngineStore => {
   const dir = mkdtempSync(join(tmpdir(), `capcli-engine-${label}-`));
   tmpRoots.push(dir);
-  const store = openEngineDbAdapter(join(dir, "capcli.db"));
+  const store = openEngineStore({ dbPath: join(dir, "capcli.db"), policy: { kind: "bootstrap" } });
   for (const ddl of [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]) withEngineDb(store, "rw", (db) => void db.exec(ddl));
   withEngineDb(store, "rw", (db) => db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'itest', '{}')"));
   return store;
@@ -149,12 +143,12 @@ describe("topic fan-out dispatch", () => {
       { cell: null, permit: null, rootPermit: null, corrTurnCount: 0, registryJson: registryWithSubscriber() },
       { max_attempts: 3, max_call_egress_bytes: 65_536 },
     );
-    expect(ctx.require_clean).toBe(true);
+    expect(ctx.requireClean).toBe(true);
     expect(ctx.cellMode).toBe("singleton");
     expect(ctx.partitionKey).toBe("_singleton");
-    expect(ctx.input_schema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
+    expect(ctx.inputSchema).toEqual({ kind: "primitive", primitive: "string", meta: {} });
     expect(ctx.topicSubscribers["topic.order.created"]).toEqual(["subscriber"]);
-    expect(ctx.cell_schema_vers["subscriber"]).toBe(3);
+    expect(ctx.cellSchemaVers["subscriber"]).toBe(3);
     const turnInput = buildTurnInputCore(signal, 1_000, ctx, {});
     expect(turnInput.message).toBe("topic.order.created");
     const plan = planTurnCommitCore({
@@ -166,7 +160,7 @@ describe("topic fan-out dispatch", () => {
       redactedPreStateJson: null,
       nowMs: 1_000,
       durationMs: 1,
-      sha256: sha256Hex,
+      hmac: hmacSha256Hex,
     });
     expect(plan.cellWrite?.cellType).toBe("subscriber");
     const sendPlan = planTurnCommitCore({
@@ -178,7 +172,7 @@ describe("topic fan-out dispatch", () => {
       redactedPreStateJson: null,
       nowMs: 1_000,
       durationMs: 1,
-      sha256: sha256Hex,
+      hmac: hmacSha256Hex,
     });
     expect(sendPlan.childSignals[0]?.idempotency_key).toBe("dedup_1");
   });
@@ -189,7 +183,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
     const store = makeStore("backup");
     const dir = mkdtempSync(join(tmpdir(), "capcli-bk-"));
     tmpRoots.push(dir);
-    const snap = createBackupSnapshot(store, dir);
+    const snap = createBackupSnapshot(store, dir, 2_000);
     expect(snap.snapshot_id).toMatch(/^snap_[0-9]+_[0-9a-f]{8}$/);
     store.close();
   });
@@ -208,8 +202,8 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       insertSignalInTxn(store, db, syntheticSignal({ id: "d2", target: "order:1.go", status: "dlq" }));
     });
     expect(claimNextSignals(store, 2_000, 10, 1_500).map((s) => s.id)).toEqual(["s_q2"]);
-    expect(readCellSummaryByType(store, "order", "s1").dlq).toBe(2);
-    expect(readCellSummaries(store, "s1").find((c) => c.cell_type === "order")?.dlq).toBe(2);
+    expect(readCellCountByType(store, "order", "s1").dlq).toBe(2);
+    expect(readCellCounts(store, "s1").find((c) => c.cellType === "order")?.dlq).toBe(2);
     store.close();
   });
   test("reclaimExpiredLeases marks at_most_once outbox rows ambiguous", () => {
@@ -267,10 +261,10 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       durationMs: 1,
       maxAttempts: 3,
       budgetDebited: false,
-      sha256: sha256Hex,
+      hmac: hmacSha256Hex,
     });
     expect(plan.refundBudgetPermitIds).toEqual([]);
-    expect(commitTurnFaultPlan(store, plan).claimed).toBe(0);
+    expect(commitTurnFaultPlan(store, plan, []).claimed).toBe(0);
     store.close();
   });
 });
@@ -318,7 +312,7 @@ describe("io quota self-exclusion", () => {
     });
     const rec = readIoOutboxItem(store, "io_a", 1_000);
     expect(rec.row.id).toBe("io_a");
-    expect(rec.permit_id).toBe("perm_1");
+    expect(rec.permitId).toBe("perm_1");
     expect(rec.minCount).toBe(1);
     expect(rec.monthCount).toBe(2);
     store.close();
@@ -328,7 +322,7 @@ describe("io quota self-exclusion", () => {
 describe("admission deny path atomicity", () => {
   test("deny journals, inserts nothing, bumps write_seq", () => {
     const store = makeStore("deny");
-    insertDeniedJournal(store, journalInsert({ turn_id: "turn_deny_1", corr_id: "corr_deny" }));
+    insertDeniedJournal(store, journalInsert({ turn_id: "turn_deny_1", corr_id: "corr_deny" }), null, 1_000);
     const rows = readJournalByCorrScoped(store, "corr_deny", "s1");
     expect(rows.length).toBe(1);
     expect(rows[0]?.outcome).toBe("denied");
@@ -341,10 +335,10 @@ describe("admission deny path atomicity", () => {
 
 describe("deterministic ids and atomic writer", () => {
   test("deriveTurnUuid is deterministic and input-sensitive", () => {
-    const a1 = deriveTurnUuid("perm_1", "sig_1", 0, sha256Hex);
-    const a2 = deriveTurnUuid("perm_1", "sig_1", 0, sha256Hex);
-    const b = deriveTurnUuid("perm_1", "sig_2", 0, sha256Hex);
-    const c = deriveTurnUuid("perm_1", "sig_1", 1, sha256Hex);
+    const a1 = deriveTurnUuid("perm_1", "sig_1", 0, hmacSha256Hex);
+    const a2 = deriveTurnUuid("perm_1", "sig_1", 0, hmacSha256Hex);
+    const b = deriveTurnUuid("perm_1", "sig_2", 0, hmacSha256Hex);
+    const c = deriveTurnUuid("perm_1", "sig_1", 1, hmacSha256Hex);
     expect(a1).toBe(a2);
     expect(a1).not.toBe(b);
     expect(a1).not.toBe(c);
@@ -358,9 +352,9 @@ describe("deterministic ids and atomic writer", () => {
     writeFileSync(existing, "keep");
     const link = join(dir, "link.txt");
     symlinkSync(existing, link);
-    expect(() => writeFileAtomicAdapter(link, new TextEncoder().encode("evil"))).toThrow();
+    expect(() => writeFileAtomicAdapter(link, new TextEncoder().encode("evil"), { mode: 0o600 })).toThrow();
     expect(readText(existing)).toBe("keep");
-    writeFileAtomicAdapter(join(dir, "fresh.txt"), new TextEncoder().encode("ok"));
+    writeFileAtomicAdapter(join(dir, "fresh.txt"), new TextEncoder().encode("ok"), { mode: 0o600 });
     expect(readText(join(dir, "fresh.txt"))).toBe("ok");
   });
 });

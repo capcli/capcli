@@ -6,7 +6,6 @@ import {
   type UpcastInputEnvelope,
   type UpcastOutputEnvelope,
   type UpcastStepFn,
-  applyWithArg,
   assertStrictJcs,
   createCapcliError,
   optStr,
@@ -14,9 +13,8 @@ import {
 } from "@capcli/protocol";
 import type { MessageUpcastStep } from "./builder.phase.types.js";
 import { reqObj } from "./cell-runtime.core.js";
-import { assertPosIntCore, fail } from "./fail.core.js";
-
-type UpcastFn = (input: never) => JcsValue;
+import { assertPosIntCore, checkedSchemaValue, fail, isUnknownFn } from "./fail.core.js";
+import { isSchemaNodeCarrier } from "./schema.core.js";
 
 export interface UpcastStep {
   readonly fromVer: number;
@@ -45,11 +43,14 @@ export const runUpcastChain = (steps: readonly UpcastStep[], schemaVer: number, 
 };
 
 export const makeUpcastFrom =
-  (prevSteps: readonly UpcastStep[] = []): (<TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn) => MessageUpcastStep) =>
-  <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: UpcastFn): MessageUpcastStep => {
+  (
+    prevSteps: readonly UpcastStep[] = [],
+  ): (<TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue) => MessageUpcastStep) =>
+  <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue): MessageUpcastStep => {
     assertPosIntCore(fromVer, "upcast fromVer");
-    if (!schema?.node || typeof fn !== "function") return fail("upcast requires SchemaDef and function");
-    const upcast: UpcastStepFn = (value) => assertStrictJcs(applyWithArg(fn, value));
+    if (!isSchemaNodeCarrier(schema) || !isUnknownFn(fn)) return fail("upcast requires SchemaDef and function");
+    // Wire value is validated against the old schema before fn sees it.
+    const upcast: UpcastStepFn = (value) => assertStrictJcs(fn(checkedSchemaValue(schema, value, "upcast input")));
     const steps = Object.freeze([...prevSteps, { fromVer, upcast }]);
     return Object.freeze({ fromVer, schema: { node: schema.node }, upcast, steps, from: makeUpcastFrom(steps) });
   };

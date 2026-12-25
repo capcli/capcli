@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createConnection } from "node:net";
-import { startBunWebhookServerAdapter } from "../src/http.adapter.js";
+import { startWebhookHttpServer } from "../src/webhook-http.wire.js";
 
 const rawHttp = (port: number, request: string): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -18,7 +18,7 @@ const statusOf = (raw: string): number => Number(/HTTP\/1\.1 (\d+)/.exec(raw)?.[
 describe("webhook and metrics host validation", () => {
   test("legit sender and metrics pass; evil host, origin, absent host, absolute-uri rejected", async () => {
     const seen: string[] = [];
-    const server = await startBunWebhookServerAdapter({
+    const server = await startWebhookHttpServer({
       addr: "127.0.0.1:0",
       onWebhook: async (resourceId, input) => {
         seen.push(`${resourceId}:${input.raw_body}`);
@@ -26,10 +26,7 @@ describe("webhook and metrics host validation", () => {
       },
       onMetrics: () => "capcli_test 1\n",
       getMaxWebhookBytes: () => 1_048_576,
-      deps: {
-        readCappedStream: async () => new Uint8Array(),
-        nowMs: () => 1_700_000_000_000,
-      },
+      deps: { nowMs: () => 1_700_000_000_000 },
       opts: { metricsBearerToken: "metrics-token" },
     });
     try {
@@ -80,12 +77,12 @@ describe("webhook and metrics host validation", () => {
 
   test("metrics token does not authorize non-loopback webhook bind", async () => {
     await expect(
-      startBunWebhookServerAdapter({
+      startWebhookHttpServer({
         addr: "0.0.0.0:0",
         onWebhook: async () => ({ http_status: 202 }),
         onMetrics: () => "",
         getMaxWebhookBytes: () => 1_048_576,
-        deps: { readCappedStream: async () => new Uint8Array(), nowMs: () => 0 },
+        deps: { nowMs: () => 0 },
         opts: { metricsBearerToken: "metrics-token" },
       }),
     ).rejects.toThrow("does not authorize a non-loopback webhook bind");

@@ -1,13 +1,14 @@
-import type { EngineStoreHandle, InstanceConfig, RuntimeEnv } from "@capcli/protocol";
+import type { InstanceConfig, RuntimeEnv } from "@capcli/protocol";
 import { DiagCode, canonicalizeJcs, createCapcliError, parseSystemManifest } from "@capcli/protocol";
 import { readOptionalTextFile } from "@capcli/runtime";
 import { stderrLog } from "@capcli/runtime";
 import { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
-import { withEngineDb } from "./sqlite-pool.adapter.js";
-import { readRuntimeMeta } from "./sqlite-runtime-meta.wire.js";
+import { readRuntimeMeta } from "./store-meta.repo.js";
 import { assertEnvMatchCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
+import { withEngineDb } from "./store-txn.core.js";
+import type { EngineStore } from "./store.types.js";
 
-export const readInstanceConfig = (store: EngineStoreHandle): InstanceConfig =>
+export const readInstanceConfig = (store: EngineStore): InstanceConfig =>
   parseRuntimeInstanceConfigCore(readRuntimeMeta(store).instance_config_json);
 
 export function readInstanceFileConfig(stateDir: string): InstanceConfig | null {
@@ -15,7 +16,7 @@ export function readInstanceFileConfig(stateDir: string): InstanceConfig | null 
   return text === null ? null : parseRuntimeInstanceConfigCore(text, "instance.json");
 }
 
-export function syncInstanceConfigFromFile(store: EngineStoreHandle, stateDir: string): InstanceConfig {
+export function syncInstanceConfigFromFile(store: EngineStore, stateDir: string): InstanceConfig {
   const stored = readInstanceConfig(store);
   const fileConfig = readInstanceFileConfig(stateDir);
   if (fileConfig === null) return stored;
@@ -37,11 +38,7 @@ export function syncInstanceConfigFromFile(store: EngineStoreHandle, stateDir: s
   return readInstanceConfig(store);
 }
 
-export function syncVaultBackendFromInstanceFile(store: EngineStoreHandle, stateDir: string): InstanceConfig {
-  return syncInstanceConfigFromFile(store, stateDir);
-}
-
-export const syncInstanceConfigForStore = (store: EngineStoreHandle): InstanceConfig =>
+export const syncInstanceConfigForStore = (store: EngineStore): InstanceConfig =>
   syncInstanceConfigFromFile(store, deriveStateDirFromDbPathCore(store.dbPath));
 
 export function assertWorkspaceSystemManifest(workspaceDir: string): void {
@@ -49,5 +46,5 @@ export function assertWorkspaceSystemManifest(workspaceDir: string): void {
   if (text !== null) parseSystemManifest(text);
 }
 
-export const assertEnvMatch = (store: EngineStoreHandle, requestedEnv?: RuntimeEnv): RuntimeEnv =>
+export const assertEnvMatch = (store: EngineStore, requestedEnv?: RuntimeEnv): RuntimeEnv =>
   assertEnvMatchCore(readInstanceConfig(store).env, requestedEnv);

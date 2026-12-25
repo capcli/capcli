@@ -9,8 +9,8 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { decodeBase64, writeAtomicBytes, writeConfinedClientFile } from "@capcli/runtime";
-import type { FramePayload, TransportInvocationInput } from "@dyffr/contracts";
 import { writeRequestedOutFile } from "./output-delivery.wire.js";
+import type { TransportInvocationInput } from "./transport.types.js";
 
 type InvokeControlVerb = (endpoint: string, verb: string, payload: JcsObject, permitToken?: string) => Promise<RpcRemoteResult>;
 
@@ -41,7 +41,7 @@ export async function handleRemoteOkResult(args: {
   readonly reqToken: string | undefined;
   readonly workspaceDir: string;
   readonly input: TransportInvocationInput;
-  readonly res: TransportInvocationResult<FramePayload>;
+  readonly res: TransportInvocationResult;
   readonly clientFiles: Readonly<Record<string, string>>;
 }): Promise<void> {
   const { invokeControlVerb, endpoint, reqToken, workspaceDir, input, res, clientFiles } = args;

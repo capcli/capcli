@@ -1,27 +1,21 @@
-import { DiagCode, EFFECT_KINDS, type Effect, type EffectLike, createCapcliError, hasOwn, isArrayOf, pickOneOf } from "@capcli/protocol";
+import { EFFECT_KINDS, type Effect, hasOwn, isArrayOf, pickOneOf } from "@capcli/protocol";
+import { fail, isRecord } from "./fail.core.js";
 
-const fail = (msg: string): never => {
-  throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: msg });
+const isEffect = (item: unknown): item is Effect => {
+  if (!isRecord(item) || !hasOwn(item, "kind")) return false;
+  const kind = item["kind"];
+  return typeof kind === "string" && pickOneOf(EFFECT_KINDS, kind) !== undefined;
 };
 
-const isValidEffectObj = (item: Effect): boolean => {
-  if (typeof item !== "object" || item === null || isArrayOf(item)) return false;
-  return hasOwn(item, "kind") && pickOneOf(EFFECT_KINDS, item.kind) !== undefined;
+const expandEffect = (item: unknown): readonly Effect[] => {
+  if (item === false || item === null || item === undefined) return [];
+  if (isArrayOf(item)) return item.map((nested) => (isEffect(nested) ? nested : fail("invalid nested effect")));
+  return isEffect(item) ? [item] : fail("invalid effect");
 };
 
-const expandEffect = (item: EffectLike): readonly Effect[] => {
-  if (!item) return [];
-  if (isArrayOf(item)) {
-    return item.map((nested) => (isValidEffectObj(nested) ? nested : fail("invalid nested effect")));
-  }
-  if ("kind" in item) return isValidEffectObj(item) ? [item] : fail("invalid effect");
-  return fail("invalid effect");
-};
-
-export function flattenEffects(raw: readonly EffectLike[] | object): readonly Effect[] {
+/** Handler return value narrowed from `unknown`: EffectLike[] only, never a promise. */
+export function flattenEffects(raw: unknown): readonly Effect[] {
   if (isArrayOf(raw)) return Object.freeze(raw.flatMap(expandEffect));
-  if (typeof raw === "object" && raw !== null && "then" in raw && typeof raw.then === "function") {
-    return fail("cell handlers must be synchronous and pure");
-  }
+  if (isRecord(raw) && typeof raw["then"] === "function") return fail("cell handlers must be synchronous and pure");
   return fail("cell handler must return EffectLike[]");
 }

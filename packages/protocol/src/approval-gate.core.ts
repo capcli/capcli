@@ -1,6 +1,6 @@
 import type { CellMessageManifest, TransitionPair } from "./cell.types.js";
 import { AWAITING_APPROVAL_STATUS } from "./limits.core.js";
-import { hasOwn } from "./primitives.core.js";
+import { hasOwn } from "./object.core.js";
 
 export function rankApprovalGateMessage(name: string, spec: CellMessageManifest, transitions: readonly TransitionPair[]): number {
   const hasGateId = spec.schema.kind === "object" && hasOwn(spec.schema.properties, "gate_id");

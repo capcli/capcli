@@ -9,7 +9,7 @@ import {
 } from "@capcli/protocol";
 
 const SDK_SPEC = "@capcli/sdk";
-const toJson = (value: object): string => `${JSON.stringify(value, null, 2)}\n`;
+const toJson = (value: Readonly<Record<string, unknown>>): string => `${JSON.stringify(value, null, 2)}\n`;
 const idLit = (name: string): string => JSON.stringify(name);
 
 const effectLits = (kinds: readonly string[]): string => kinds.map((k) => `{ kind: ${idLit(k)} }`).join(", ");
@@ -53,10 +53,9 @@ export const renderWorktreeTsconfig = (): string =>
       paths: {
         "@capcli/sdk": ["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"],
         "@capcli/protocol": ["./.capcli/worktree/protocol/index.d.ts", "./.capcli/worktree/protocol/index.ts"],
-        "@capcli/contracts": ["./.capcli/worktree/contracts.d.ts"],
       },
     },
-    include: ["cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts"],
+    include: ["cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", ".capcli/worktree/contracts.d.ts"],
   });
 
 export const renderScaffoldFromCorr = (

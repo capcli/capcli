@@ -1,19 +1,26 @@
-import { CapcliDomainError, DiagCode, type EngineStoreHandle, type WaitOutcome } from "@capcli/protocol";
-import { nowMs, sleepMs } from "@capcli/runtime";
-import { withEngineDb } from "./sqlite-pool.adapter.js";
+import { CapcliDomainError, type ClockFn, DiagCode, type WaitOutcome } from "@capcli/protocol";
+import { afterMs, nowMs } from "@capcli/runtime";
+import { readInFlightTurnCount, subscribeStoreCommit, withEngineDb } from "./store-txn.core.js";
+import type { EngineStore } from "./store.types.js";
 import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core.js";
 
+/**
+ * Wait for a corr to settle. Wakeup is commit-listener driven: every
+ * immediate txn on this store notifies, and dispatch turn end notifies.
+ * The 1s safety slice exists only because commits from another process
+ * cannot notify this process's listeners; it is not the fast path.
+ */
 export async function waitCorrSettled(
-  store: EngineStoreHandle,
+  store: EngineStore,
   corrId: string,
   scopeKey: string,
   timeoutMs: number,
-  clockFn: () => number = nowMs,
+  clockFn: ClockFn = nowMs,
 ): Promise<WaitOutcome> {
   const deadline = clockFn() + timeoutMs;
   for (;;) {
     const now = clockFn();
-    let snapshot: { readonly rows: readonly WaitSignalRow[]; readonly ioStatuses: readonly string[] };
+    let snapshot: { readonly rows: readonly WaitSignalRow[]; readonly ioStatuses: readonly string[] } | null = null;
     try {
       snapshot = withEngineDb(store, "ro", (db) => ({
         rows: db.all<WaitSignalRow>(
@@ -30,11 +37,54 @@ export async function waitCorrSettled(
     } catch (err) {
       if (!(err instanceof CapcliDomainError) || err.diagnostic.code !== DiagCode.E_TXN_TIMEOUT) throw err;
       if (clockFn() >= deadline) return { status: "timeout", failures: [], reason: "database_locked", retry_after_ms: 1_000 };
-      await sleepMs(25);
-      continue;
     }
-    const outcome = classifyWaitOutcomeCore(snapshot.rows, snapshot.ioStatuses, now, deadline);
-    if (outcome !== null) return outcome;
-    await sleepMs(25);
+    if (snapshot !== null) {
+      const outcome = classifyWaitOutcomeCore(snapshot.rows, snapshot.ioStatuses, now, deadline);
+      if (outcome !== null) return outcome;
+    }
+    const remaining = deadline - clockFn();
+    if (remaining <= 0) {
+      // classify once more at the deadline so timeout shape comes from the core
+      const rows = snapshot?.rows ?? [];
+      return (
+        classifyWaitOutcomeCore(rows, snapshot?.ioStatuses ?? [], clockFn(), deadline) ?? {
+          status: "timeout",
+          failures: [],
+          reason: "database_locked",
+          retry_after_ms: 1_000,
+        }
+      );
+    }
+    await waitForStoreCommit(store, Math.min(remaining, 1_000));
   }
+}
+
+function waitForStoreCommit(store: EngineStore, sliceMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      unsubscribe();
+      timer.cancel();
+      resolve();
+    };
+    const unsubscribe = subscribeStoreCommit(store, finish);
+    const timer = afterMs(sliceMs, finish);
+  });
+}
+
+/**
+ * Resolves true once no turn is executing in this process, false on timeout.
+ * Governance drainLeasedTurns combines this with readLeasedTurnCount: DB
+ * leases may belong to other processes, in-flight turns are this process.
+ */
+export async function waitForInFlightTurnsDrained(store: EngineStore, timeoutMs: number, clockFn: ClockFn = nowMs): Promise<boolean> {
+  const deadline = clockFn() + timeoutMs;
+  while (readInFlightTurnCount(store) > 0) {
+    const remaining = deadline - clockFn();
+    if (remaining <= 0) return false;
+    await waitForStoreCommit(store, Math.min(remaining, 250));
+  }
+  return true;
 }

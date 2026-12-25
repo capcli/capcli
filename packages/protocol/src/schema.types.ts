@@ -2,9 +2,8 @@ import type { JcsValue } from "./wire.types.js";
 
 export type SchemaPrimitiveKind = "string" | "int" | "number" | "boolean";
 
-declare const INT_BRAND: unique symbol;
-
-export type Int = number & { readonly [INT_BRAND]: "int" };
+/** Phantom brand: only the SDK `int()` constructor mints an `Int`. */
+export type Int = number & { readonly __capcliIntBrand: "int" };
 
 export type SchemaLiteral = string | number | boolean;
 

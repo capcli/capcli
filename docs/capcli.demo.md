@@ -93,12 +93,12 @@ escrow-system/
   },
   "endpoints": {
     "stripe_api": {
-      "baseUrl": "https://api.stripe.com/v1",
-      "egressHosts": ["api.stripe.com"]
+      "base_url": "https://api.stripe.com/v1",
+      "egress_hosts": ["api.stripe.com"]
     },
     "slack_api": {
-      "baseUrl": "https://slack.com/api",
-      "egressHosts": ["slack.com"]
+      "base_url": "https://slack.com/api",
+      "egress_hosts": ["slack.com"]
     }
   },
   "vault": {
@@ -129,14 +129,10 @@ escrow-system/
       "@capcli/sdk": [
         "./.capcli/worktree/sdk/index.ts",
         "./.capcli/public/sdk/index.ts"
-      ],
-      "@capcli/contracts": [
-        "./.capcli/worktree/contracts.d.ts",
-        "./.capcli/public/sdk/contracts.d.ts"
       ]
     }
   },
-  "include": ["lib/**/*.ts", "cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts"]
+  "include": ["lib/**/*.ts", "cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", "contracts.d.ts"]
 }
 ```
 
@@ -1245,42 +1241,48 @@ export default scenario('escrow_lifecycle_full')
 
 ### `.capcli/public/sdk/contracts.d.ts` (Generated Eden Type Surface)
 
+Generated `contracts.d.ts` augments `@capcli/sdk` (the five Eden interfaces live in `@capcli/sdk`); cells import `CellMessages`/`CellStates`/`TopicMessages`/`IoOperations`/`Views` from `@capcli/sdk`.
+
 ```ts
-export interface CellMessages {
-  'buyer_profile.upsert': { account_id: string; blocked: boolean; manual_review: boolean; tier: 'standard' | 'vip' };
-  'ledger.reserve': { order_id: string; amount_cents: number };
-  'ledger.commit': { order_id: string; settled_cents: number };
-  'ledger.release': { order_id: string };
-  'risk_policy.configure': { high_value_cents: number; freeze_captures: boolean };
-  'risk_policy.reset': Record<string, never>;
-  'escrow_order.ledger_reserved': { hold_id: string; ok: boolean };
-  'escrow_order.stripe_webhook_captured': { order_id: string; psp_intent_id: string; captured_cents: number; webhook_ts: number };
-  'escrow_order.stripe_refunded': { ok: boolean; data?: { id: string; status: string }; error_code?: string; http_status?: number };
+declare module "@capcli/sdk" {
+  interface CellMessages {
+    'buyer_profile.upsert': { account_id: string; blocked: boolean; manual_review: boolean; tier: 'standard' | 'vip' };
+    'ledger.reserve': { order_id: string; amount_cents: number };
+    'ledger.commit': { order_id: string; settled_cents: number };
+    'ledger.release': { order_id: string };
+    'risk_policy.configure': { high_value_cents: number; freeze_captures: boolean };
+    'risk_policy.reset': Record<string, never>;
+    'escrow_order.ledger_reserved': { hold_id: string; ok: boolean };
+    'escrow_order.stripe_webhook_captured': { order_id: string; psp_intent_id: string; captured_cents: number; webhook_ts: number };
+    'escrow_order.stripe_refunded': { ok: boolean; data?: { id: string; status: string }; error_code?: string; http_status?: number };
+  }
+  interface TopicMessages {
+    'topic.escrow_event': { account_id: string; kind: string; gate_id?: string };
+    'topic.fraud_flagged': Record<string, never>;
+  }
+  interface IoOperations {
+    stripe: {
+      create_intent: { req: { amount: number; currency: 'USD' }; res: { id: string; client_secret: string } };
+      capture: { req: { id: string; amount_to_capture: number }; res: { id: string; status: string } };
+      refund: { req: { payment_intent: string }; res: { id: string; status: string } };
+    };
+    slack: {
+      post_message: { req: { channel: string; text: string }; res: { ok: boolean; ts?: string } };
+    };
+  }
+  interface Views {
+    buyer_risk_profile: {
+      params: { account_id?: string; cursor?: string | null; limit?: number };
+      row: { account_id: string; blocked: number; manual_review: number; tier: string; row_epoch: number };
+    };
+    escrow_queue: {
+      params: { status_filter?: string; cursor_priority?: number | null; cursor?: string | null; limit?: number };
+      row: { order_id: string; risk_rank: number; status: string; buyer_account_id: string; gross_cents: number; row_epoch: number };
+    };
+  }
 }
-export interface TopicMessages {
-  'topic.escrow_event': { account_id: string; kind: string; gate_id?: string };
-  'topic.fraud_flagged': Record<string, never>;
-}
-export interface IoOperations {
-  stripe: {
-    create_intent: { req: { amount: number; currency: 'USD' }; res: { id: string; client_secret: string } };
-    capture: { req: { id: string; amount_to_capture: number }; res: { id: string; status: string } };
-    refund: { req: { payment_intent: string }; res: { id: string; status: string } };
-  };
-  slack: {
-    post_message: { req: { channel: string; text: string }; res: { ok: boolean; ts?: string } };
-  };
-}
-export interface Views {
-  buyer_risk_profile: {
-    params: { account_id?: string; cursor?: string | null; limit?: number };
-    row: { account_id: string; blocked: number; manual_review: number; tier: string; row_epoch: number };
-  };
-  escrow_queue: {
-    params: { status_filter?: string; cursor_priority?: number | null; cursor?: string | null; limit?: number };
-    row: { order_id: string; risk_rank: number; status: string; buyer_account_id: string; gross_cents: number; row_epoch: number };
-  };
-}
+
+export {};
 ```
 
 ---
@@ -1306,8 +1308,9 @@ capcli init worktree --slice escrow_order
 capcli permit secret set vault://stripe_sk
 # -> exit 6, stderr.code: "E_NEEDS_INPUT"
 printf 'sk_live_xxx' | capcli permit secret set vault://stripe_sk
-export CAPCLI_SECRET_STRIPE_WHSEC="whsec_xxx"
-export CAPCLI_SECRET_SLACK_BOT_TOKEN="xoxb_xxx"
+# Env secret names are CAPCLI_SECRET_V2_<hex of vault path>: stripe_whsec, slack_bot_token.
+export CAPCLI_SECRET_V2_7374726970655F7768736563="whsec_xxx"
+export CAPCLI_SECRET_V2_736C61636B5F626F745F746F6B656E="xoxb_xxx"
 capcli permit secret reload
 
 # 2b. Verify first: pre-apply, the staged bundle registry seeds known rights; unknown rights reject at grant

@@ -1,5 +1,5 @@
-import { isArrayOf, isJcsObject } from "./primitives.core.js";
-import { hasCtrlChar } from "./primitives.core.js";
+import { hasCtrlChar } from "./ids.core.js";
+import { isArrayOf, isJcsObject } from "./object.core.js";
 import type { SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 import type { JcsValue } from "./wire.types.js";
 

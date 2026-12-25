@@ -1,10 +1,16 @@
-export { deriveWebhookDedupKey } from "./webhook.wire.js";
-export { renderPrometheusMetrics } from "./sqlite-metrics.wire.js";
+export { deriveWebhookDedupKey, handleWebhookIngress, startWebhookServer } from "./webhook.wire.js";
+export type { StartWebhookServerOptions, WebhookServerEntry } from "./webhook.wire.js";
+export type { WebhookServerOptions } from "./webhook-http.wire.js";
 export { extractWebhookFields, formatWebhookTarget } from "./webhook.core.js";
 export { fetchWithHardenedRedirects } from "./http-egress.wire.js";
-export { parseRegistryJson } from "./registry.core.js";
-export { acquireVerifySlot, handleCaches, withEngineDb } from "./sqlite-pool.adapter.js";
-export type { EngineHandleCaches } from "./sqlite-pool.adapter.js";
+export { decodeResourceSpecCore, engineRegistryViewOf, parseEngineRegistryCore, parseRegistryJsonCore } from "./registry.core.js";
+export {
+  disableWalAutocheckpoint,
+  notifyStoreCommit,
+  readInFlightTurnCount,
+  subscribeStoreCommit,
+  withEngineDb,
+} from "./store-txn.core.js";
 export {
   assertEnvMatch,
   assertWorkspaceSystemManifest,
@@ -12,65 +18,58 @@ export {
   readInstanceFileConfig,
   syncInstanceConfigForStore,
   syncInstanceConfigFromFile,
-  syncVaultBackendFromInstanceFile,
 } from "./instance-sync.wire.js";
-export {
-  initRuntimeMeta,
-  readActiveBundle,
-  readActiveRegistry,
-  readActiveRegistryJson,
-  readActiveState,
-} from "./store.wire.js";
-export { commitCutoverFullAtomic } from "./sqlite-cutover.wire.js";
-export { repairQuarantinedCell } from "./sqlite-cells.wire.js";
-export { compressBundleCells } from "./bundle-archive.adapter.js";
-export { detectStoreIsolation } from "./isolation.adapter.js";
-export { disableWalAutocheckpoint } from "./sqlite-pool.adapter.js";
-export { hydrateBundleArtifacts, verifyHydratedBundle } from "./store-bundle.wire.js";
+export { initRuntimeMeta, readActiveBundle, readActiveRegistry, readActiveState } from "./store.wire.js";
+export { commitCutoverFullAtomic } from "./cutover.wire.js";
+export { repairQuarantinedCell } from "./cell-repair.wire.js";
+export { compressBundleCells, decompressZstBytes, unpackBundleZst } from "./bundle-archive.wire.js";
+export type { BundleArchiveFormat, UnpackedBundle, UnpackedBundleFile } from "./bundle-archive.wire.js";
+export { hydrateBundleArtifacts } from "./store-bundle.wire.js";
+export type { HydratedBundleVerificationInput, HydratedBundleVerifier } from "./store-bundle.wire.js";
 export { openEngineStore } from "./store-boot.wire.js";
-export { reconcileCellIndexes } from "./sqlite-schema.wire.js";
-export { assertRuntimeMetaSeeded, readAppliedBundle, readRuntimeMeta, setCutoverLocked } from "./sqlite-runtime-meta.wire.js";
-export { expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "./sqlite-cutover.wire.js";
-export { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "./sqlite-cells.wire.js";
-export { execSqliteDdl } from "./sqlite-schema.wire.js";
 export {
-  countPendingAppliesForRoot,
-  insertPendingApply,
-  listPendingAppliesRows,
-  updatePendingApplyStatus,
-} from "./sqlite-applies.wire.js";
-export { penalizePermit, recordDenialAndCount } from "./sqlite-denials.wire.js";
+  assertRuntimeMetaSeeded,
+  clearHeartbeat,
+  execSqliteDdl,
+  readAppliedBundle,
+  readRuntimeMeta,
+  reconcileCellIndexes,
+  setCutoverLocked,
+  touchHeartbeat,
+} from "./store-meta.repo.js";
+export { expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "./cutover.repo.js";
+export { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "./cell.repo.js";
+export { penalizePermit, recordDenialAndCount } from "./permit.repo.js";
+export { cancelSignal, readLeasedTurnCount, readSignalsByCorrScoped, replayDlqSignal } from "./signal.repo.js";
+export { reclaimDeadEpochLeases, reclaimExpiredLeases } from "./signal-lifecycle.wire.js";
 export {
-  cancelSignal,
-  readLeasedTurnCount,
-  readSignalsByCorrScoped,
-  reclaimDeadEpochLeases,
-  reclaimExpiredLeases,
-  replayDlqSignal,
-} from "./sqlite-signals.wire.js";
-export {
+  deleteArchivedJournalRows,
+  readColdJournalRows,
   readCommittedCellJournalRows,
   readCommittedTransitionCounts,
   readJournalByCorrScoped,
   readJournalTurnById,
   readLastJournalRow,
   readSessionJournalRows,
-} from "./sqlite-journal.wire.js";
-export { readAttentionSnapshot, readPrometheusDbCounts } from "./sqlite-metrics.wire.js";
-export { executeReadonlyViewQuery } from "./sqlite-views.wire.js";
-export { readCellSummaries, readCellSummaryByType, readResourceAmbiguousCount } from "./sqlite-metrics.wire.js";
-export { claimPendingScenarioOutbox, settleScenarioOutboxItem } from "./sqlite-outbox.wire.js";
-export { markIoOutboxResult } from "./sqlite-outbox.wire.js";
-export { classifyIoResponse } from "./io.core.js";
+} from "./journal.repo.js";
 export {
-  checkpointSqliteTruncate,
-  readDbInstanceId,
-} from "./sqlite-file.adapter.js";
-export { restoreSnapshotFile, vacuumBackup } from "./sqlite-backup.wire.js";
+  readAmbiguousIoCountsByResource,
+  readCellCountByType,
+  readCellCounts,
+  readEngineDbCounts,
+  readEngineScopedCounts,
+} from "./metrics.repo.js";
+export type { EngineDbCounts } from "./metrics.repo.js";
+export { readEngineMetricsSnapshot } from "./metrics.wire.js";
+export { executeReadonlyViewQuery } from "./view.repo.js";
+export { claimPendingScenarioOutbox } from "./outbox.repo.js";
+export { markIoOutboxResult, settleScenarioOutboxItem } from "./turn-commit.wire.js";
+export { classifyIoResponse } from "./io.core.js";
+export { checkpointSqliteTruncate, readDbInstanceId } from "./sqlite-file.wire.js";
+export { createBackupSnapshot, restoreFromSnapshot, restoreSnapshotFile, vacuumBackup } from "./backup-snapshot.wire.js";
 export { runLifecycleSweep } from "./journal-archive.wire.js";
-export { deleteArchivedJournalRows, readColdJournalRows } from "./sqlite-journal.wire.js";
 export { admitSignal } from "./dispatch-admit.wire.js";
-export { waitCorrSettled } from "./wait.wire.js";
+export { waitCorrSettled, waitForInFlightTurnsDrained } from "./wait.wire.js";
 export { loadExecutionContext } from "./execution-context.wire.js";
 export type { ExecutionContext } from "./execution-context.wire.js";
 export { runDispatchTick } from "./dispatch.wire.js";
@@ -79,19 +78,26 @@ export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateRes
 export {
   assertAgentIntent,
   authenticatePermit,
-  findApprovalGate,
+  findApprovalGateCandidates,
   grantPermit,
   grantPermitFromGrantor,
   revokePermit,
 } from "./permit.wire.js";
 export { matchPermitRightCore, narrowScopeKey } from "./permit.core.js";
-export { inspectPermitRow, listPermitsRows } from "./sqlite-permits.wire.js";
-export { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "./vault.wire.js";
+export { inspectPermitRow, listPermitsRows } from "./permit.repo.js";
+export {
+  assertVaultBackendReady,
+  createVaultCacheCore,
+  reloadVaultCache,
+  resolveAllVaultLiterals,
+  resolveVaultSecrets,
+  resolveVaultSecretsWithSources,
+  rotateVaultSecrets,
+  writeVaultSecret,
+} from "./vault.wire.js";
+export type { ReloadVaultResult, VaultCache } from "./vault.wire.js";
 export type { ResolvedVaultSecrets, VaultSecretSource } from "./driver.types.js";
-export { assertVaultBackendReady, reloadVaultCache, rotateVaultSecrets } from "./vault.wire.js";
-export { ensureVaultKeyFile } from "./vault-files.adapter.js";
-export type { ReloadVaultResult } from "./vault.wire.js";
-export { handleWebhookIngress, startWebhookServer } from "./webhook.wire.js";
+export { ensureVaultKeyFile } from "./vault-files.wire.js";
 export {
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
@@ -100,59 +106,70 @@ export {
   refreshMirrorHeartbeat,
   shipWalChunks,
 } from "./mirror.wire.js";
-export { s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
-export { assertNoVaultLeak } from "./secret-leak.core.js";
+export { readS3CredentialsFromEnv, s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
+export { assertNoVaultLeak, redactSecrets } from "./secret-leak.core.js";
 export { synthesizePii } from "./pii-synth.core.js";
-export { attachBlobRefRow, detachBlobRefsRow } from "./sqlite-blobs.wire.js";
+export { attachBlobRefRow, detachBlobRefsRow } from "./blob.repo.js";
 export { getBlob, putBlob } from "./blob-store.wire.js";
-export { createBackupSnapshot, restoreFromSnapshot } from "./backup-snapshot.wire.js";
-export { redactSecrets } from "./secret-leak.core.js";
 export { buildViewDefinition, executeViewQuery, viewSqlIsRootOnly } from "./view.wire.js";
-export { assertRuntimeEnvConfig, resolveWorkerSandboxModeAdapter } from "./runtime.adapter.js";
-export { probeWorkerSandboxAdapter } from "./isolation.adapter.js";
+export { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "./env-policy.wire.js";
 export { cellWorkerPath, runColdCellWorker, runColdUpcastWorker, upcastFixtureInput } from "./worker.wire.js";
+export type { UpcastFixtureInput, WorkerRunOptions } from "./worker.wire.js";
+export {
+  assertBundleManifestMatchesCore,
+  buildBundleManifestCore,
+  buildBundleManifestFromFilesCore,
+} from "./bundle-manifest.core.js";
+export { BUNDLE_SIG_FILENAME, parseBundleSigFileCore, sigContractFailCore, sigFailCore } from "./bundle-manifest-parse.core.js";
+export type { BundleFilesInput, BundleManifestFile, BundleManifestV2, BundleSigFile } from "./bundle-manifest.types.js";
 export type {
+  ApprovalGateCandidateFact,
   BootPragmaSnapshot,
   ClaimedPrefetchRequest,
   ClaimedTurnContext,
+  EgressFetchRequest,
+  EngineRegistry,
+  EngineRegistryCell,
+  EngineRegistryResource,
+  EngineRegistryView,
+  FaultInfo,
+  HttpTransportResponse,
   IoOutboxQuotaRecord,
+  MirrorBinding,
+  MirrorTarget,
   PendingCellUpcastRow,
   PendingSignalUpcastRow,
   RawAdmissionRows,
   RawTurnRows,
+  ResolvedViewEntry,
+  S3Credentials,
+  S3Deps,
+  S3GetObjectResult,
   ScopedBlobRecord,
   TurnCellWritePlan,
   TurnCommitPlan,
   TurnFaultPlan,
-} from "./driver.types.js";
-export type {
-  EgressFetchRequest,
-  EngineRegistry,
-  FaultInfo,
-  HttpTransportResponse,
-  ResolvedViewEntry,
-  S3GetObjectResult,
+  VaultOptions,
 } from "./driver.types.js";
 export type {
   BlobRefRow,
+  CellCountRecord,
   CellRow,
+  CorrSignalRecord,
+  EngineCaches,
+  EngineMetricsSnapshot,
+  EngineScopedCounts,
+  EngineStore,
   IoOutboxInsert,
   IoOutboxRow,
   JournalInsert,
   JournalRow,
+  OpenEngineStoreInput,
   PermitRow,
   SignalInsert,
   SignalRow,
+  StoreBootPolicy,
+  StoreSession,
+  StoreSessionMode,
+  TransitionCountRecord,
 } from "./store.types.js";
-export type { VaultOptions } from "./driver.types.js";
-export type { UpcastFixtureInput, WorkerRunOptions } from "./worker.wire.js";
-export { clearHeartbeat, touchHeartbeat } from "./sqlite-schema.wire.js";
-export {
-  assertBundleManifestMatchesCore,
-  assertUnsignedBundleAllowedCore,
-  buildBundleManifestCore,
-  signBundleFilesCore,
-  verifyBundleFilesCore,
-} from "./bundle-manifest.core.js";
-export { parseBundleSigFileCore } from "./bundle-manifest-parse.core.js";
-export type { BundleFilesInput, BundleManifestFile, BundleManifestV2, BundleSigFile, BundleTrustDeps } from "./bundle-manifest.types.js";

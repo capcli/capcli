@@ -18,18 +18,24 @@ export type RawHttpParseResult =
   | { readonly kind: "error"; readonly status: number; readonly message: string }
   | { readonly kind: "request"; readonly request: RawHttpRequest };
 
-export interface RawHttpTlsOptions {
+export interface TlsOptions {
   readonly cert: string;
   readonly key: string;
   readonly ca?: string | undefined;
   readonly requestCert?: boolean | undefined;
 }
 
+export interface TlsLabels {
+  readonly cert: string;
+  readonly key: string;
+  readonly ca: string;
+}
+
 export interface RawHttpServerOptions {
   readonly hostname: string;
   readonly port: number;
   readonly maxBodyBytes: number;
-  readonly tls?: RawHttpTlsOptions | undefined;
+  readonly tls?: TlsOptions | undefined;
   readonly idleTimeoutMs?: number | undefined;
   readonly maxConnections?: number | undefined;
 }

@@ -1,7 +1,6 @@
 import { hasOwn } from "@capcli/protocol";
 import type { ColType, Expr } from "./sql-ast.types.js";
-import { sqlFail } from "./sql-lex.core.js";
-import { ALLOWED_FUNCS, CMP_OPS, FUNC_ARITY } from "./sql-tables.core.js";
+import { ALLOWED_FUNCS, CMP_OPS, FUNC_ARITY, sqlFail } from "./sql-parse.core.js";
 
 export interface CheckEnv {
   readonly viewId: string;

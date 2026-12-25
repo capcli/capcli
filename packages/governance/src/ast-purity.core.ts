@@ -1,5 +1,6 @@
 import { DiagCode } from "@capcli/protocol";
 import type { Diagnostic } from "@capcli/protocol";
+import { dirOfPath, joinPosix, normPosix } from "@capcli/runtime";
 import ts from "typescript";
 import {
   ALLOWED_IMPORTS,
@@ -12,7 +13,6 @@ import {
   memberOfAliasedCall,
 } from "./ast-alias.core.js";
 import { astDiagAt, diagAt, hasAsyncMod, hasMutableContainer, isFuncLike, isNonRefIdent, parseTsSource } from "./ast-util.core.js";
-import { dirOfPath, joinPosix, normPath } from "./posix-path.core.js";
 
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;
@@ -198,7 +198,7 @@ const checkNode = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
 
 export function checkCellAstPurityCore(file_path: string, sourceText: string, sliceCell?: string): readonly Diagnostic[] {
   const sf = parseTsSource(file_path, sourceText);
-  const normFile = normPath(file_path);
+  const normFile = normPosix(file_path);
   const cellHit = CELL_PATH_RE.exec(normFile);
   const ctx: PurityCtx = {
     sf,

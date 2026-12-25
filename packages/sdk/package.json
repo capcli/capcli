@@ -19,7 +19,6 @@
     "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts sdk; fi"
   },
   "dependencies": {
-    "@capcli/contracts": "1.0.0",
     "@capcli/protocol": "1.0.0"
   },
   "exports": {

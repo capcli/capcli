@@ -1,7 +1,8 @@
 import { flushMirrorCheckpoint, readInstanceConfig, shipWalChunks } from "@capcli/engine";
-import { type EngineStoreHandle, assertMirrorUri } from "@capcli/protocol";
-import { readEnvVar, readOptionalTextFile } from "@capcli/runtime";
+import { assertMirrorUri } from "@capcli/protocol";
+import { nowMs, readEnvVar, readOptionalTextFile } from "@capcli/runtime";
 import type { MirrorController } from "./mirror-controller.wire.js";
+import type { SurfaceStore } from "./store.wire.js";
 import { resolveMirrorUriCore } from "./surface-policy.core.js";
 import type { MirrorLock } from "./surface.types.js";
 
@@ -24,7 +25,7 @@ export const createMirrorLock = (): MirrorLock => {
 };
 
 export async function syncMirrorOnCommit(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   mirrorUri: string | undefined,
   mirror: MirrorController,
   withMirrorLock: MirrorLock,
@@ -33,13 +34,13 @@ export async function syncMirrorOnCommit(
   if (mirrorUri !== undefined && mirror.lease() !== undefined && (force || readInstanceConfig(store).mirror_sync)) {
     await withMirrorLock(async () => {
       const lease = mirror.lease();
-      if (lease !== undefined) mirror.setLease(await shipWalChunks({ uri: mirrorUri }, store.dbPath, lease));
+      if (lease !== undefined) mirror.setLease(await shipWalChunks({ uri: mirrorUri }, store.dbPath, lease, nowMs(), mirror.s3Deps()));
     });
   }
 }
 
 export async function flushMirrorOnStop(
-  activeStore: EngineStoreHandle,
+  activeStore: SurfaceStore,
   mirrorUri: string | undefined,
   mirror: MirrorController,
   withMirrorLock: MirrorLock,
@@ -47,7 +48,7 @@ export async function flushMirrorOnStop(
   await withMirrorLock(async () => {
     const lease = mirror.lease();
     if (mirrorUri !== undefined && lease !== undefined && !mirror.hasFatalFailure()) {
-      mirror.setLease(await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease));
+      mirror.setLease(await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease, nowMs(), mirror.s3Deps()));
     }
   });
 }

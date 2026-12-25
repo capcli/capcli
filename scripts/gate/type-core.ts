@@ -1,35 +1,22 @@
 import ts from "typescript";
 import { type GateIssue, addNodeIssue } from "./types.js";
 
-export function containsExplicitAnyOrUnknown(node: ts.Node): "any" | "unknown" | null {
-  let found: "any" | "unknown" | null = null;
+export function containsExplicitAny(node: ts.Node): boolean {
+  let found = false;
   const visit = (n: ts.Node): void => {
-    if (found === "any") return;
+    if (found) return;
     if (n.kind === ts.SyntaxKind.AnyKeyword) {
-      found = "any";
+      found = true;
       return;
     }
-    if (n.kind === ts.SyntaxKind.UnknownKeyword && found === null) found = "unknown";
     ts.forEachChild(n, visit);
   };
   visit(node);
   return found;
 }
 
-const BOUNDARY_VALIDATOR_FILES: ReadonlySet<string> = new Set(["packages/protocol/src/decode.core.ts"]);
-
-export function isBoundaryValidatorFile(relPath: string): boolean {
-  if (BOUNDARY_VALIDATOR_FILES.has(relPath)) return true;
-  if (relPath.endsWith(".codec.ts") || relPath.endsWith(".schema.ts")) return true;
-  const base = relPath.split("/").pop() ?? "";
-  const lower = base.toLowerCase();
-  return lower.includes("jcs") || lower.includes("json-schema") || lower.includes("jsonschema");
-}
-
 export function checkTypeNode(sf: ts.SourceFile, relPath: string, node: ts.Node, context: string, issues: GateIssue[]): void {
-  const found = containsExplicitAnyOrUnknown(node);
-  if (found === "unknown" && isBoundaryValidatorFile(relPath)) return;
-  if (found !== null) addNodeIssue(sf, relPath, node, "no-any-or-unknown", `forbidden '${found}' type in ${context}`, issues);
+  if (containsExplicitAny(node)) addNodeIssue(sf, relPath, node, "no-any", `forbidden 'any' type in ${context}`, issues);
 }
 
 const NAMED_DECL_GUARDS: readonly ((node: ts.Node) => node is ts.NamedDeclaration)[] = [

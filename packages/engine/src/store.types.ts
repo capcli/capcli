@@ -1,15 +1,138 @@
 import type {
-  BlobRow,
-  BundleRow,
   CellStatus,
+  InstanceConfig,
   IoOutboxStatus,
   JournalOutcome,
   PermitSummary,
+  RuntimeEnv,
   RuntimeMetaRow,
   SignalRecord,
   SignalStatus,
   Taint,
 } from "@capcli/protocol";
+import type { SqlitePair, SqliteSession } from "@capcli/runtime";
+import type { EngineRegistry } from "./registry.types.js";
+
+export interface VaultFileFingerprint {
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeNs: string;
+  readonly sha256: string;
+}
+
+export interface VaultCachedSecret {
+  readonly value: string;
+  readonly fingerprint: VaultFileFingerprint;
+}
+
+/** Vault secret cache + logged-once set; owned by EngineStore.caches, never a module global. */
+export interface VaultCache {
+  readonly secrets: Map<string, VaultCachedSecret>;
+  readonly envSourceLogged: Set<string>;
+}
+
+/** Structural alias so pure cores can name the session without importing runtime values. */
+export type StoreSession = SqliteSession;
+
+export type StoreSessionMode = "ro" | "rw" | "immediate";
+
+/**
+ * Explicit per-store caches. Owned by the EngineStore value itself: no
+ * module-global WeakMap, no lazy handle pretending to be open. The single
+ * registry cache slot maps bundle sha (or raw registry json) to the one
+ * parsed EngineRegistry; there is no second RegistryJson cache.
+ */
+export interface EngineCaches {
+  readonly registry: Map<string, EngineRegistry>;
+  readonly vaultCache: VaultCache;
+  /** Config slot: written at boot/sync, read lazily by execution context. */
+  readonly readConfig: () => InstanceConfig | null;
+  readonly writeConfig: (config: InstanceConfig) => void;
+  /** Commit listeners: notified after immediate txns and turn end. */
+  readonly subscribeCommit: (listener: () => void) => () => void;
+  readonly notifyCommit: () => void;
+  /** In-flight turn counter for drain waits (this process only). */
+  readonly beginInFlightTurn: () => void;
+  readonly endInFlightTurn: () => void;
+  readonly readInFlightTurns: () => number;
+}
+
+/** Explicit open store: dbPath + caches + live sqlite pair + close. */
+export interface EngineStore {
+  readonly dbPath: string;
+  readonly caches: EngineCaches;
+  readonly session: SqlitePair;
+  readonly close: () => void;
+}
+
+/**
+ * Boot policy enforced atomically by openEngineStore.
+ * - bootstrap: fresh/init/scenario/snapshot-validation opens where
+ *   runtime_meta may not be seeded yet; schema boot only. If a config is
+ *   already seeded, topology is still checked (sharded fails loudly).
+ * - existing: a seeded store; config sync from instance.json, env match,
+ *   runtime env config, workspace manifest, and topology are all enforced
+ *   before the store is handed out, so callers cannot forget them.
+ */
+export type StoreBootPolicy =
+  | { readonly kind: "bootstrap" }
+  | {
+      readonly kind: "existing";
+      readonly requestedEnv?: RuntimeEnv | undefined;
+      readonly workspaceDir?: string | undefined;
+      readonly stateDir?: string | undefined;
+    };
+
+export interface OpenEngineStoreInput {
+  readonly dbPath: string;
+  readonly mustExist?: boolean | undefined;
+  readonly policy: StoreBootPolicy;
+}
+
+/** Neutral corr-signal record; surface projects it to InspectCorrSignal. */
+export interface CorrSignalRecord {
+  readonly signalId: string;
+  readonly target: string;
+  readonly status: string;
+  readonly attempts: number;
+  readonly deliverAt: number;
+  readonly leasedUntil: number | null;
+}
+
+/** Neutral transition count; surface projects it to ObservedTransition. */
+export interface TransitionCountRecord {
+  readonly message: string;
+  readonly fromStatus: string | null;
+  readonly toStatus: string;
+  readonly count: number;
+}
+
+/** Numeric per-cell counts; surface projects it to LiveCellSummary. */
+export interface CellCountRecord {
+  readonly cellType: string;
+  readonly rows: number;
+  readonly statusCounts: Readonly<Record<string, number>>;
+  readonly quarantined: number;
+  readonly dlq: number;
+}
+
+/** Pure numeric engine metrics; surface renders Prometheus text. */
+export interface EngineMetricsSnapshot {
+  readonly quarantinedCells: number;
+  readonly dlqDepth: number;
+  readonly ambiguousIo: number;
+  readonly secretLeaks: number;
+  readonly walBytes: number;
+  readonly freeDiskPct: number;
+}
+
+/** Scoped numeric counts; caller supplies the cell status value it cares about. */
+export interface EngineScopedCounts {
+  readonly quarantinedCells: number;
+  readonly dlqDepth: number;
+  readonly ambiguousIo: number;
+  readonly statusCells: number;
+}
 
 export interface CellRow {
   readonly cell_type: string;
@@ -115,8 +238,10 @@ export interface MigrationStepCore {
   readonly statements: readonly string[];
 }
 
+export type MigrationPlanKind = "fresh" | "current" | "migrate";
+
 export interface MigrationPlanCore {
-  readonly kind: "fresh" | "current" | "migrate";
+  readonly kind: MigrationPlanKind;
   readonly fromVersion: number;
   readonly toVersion: number;
   readonly steps: readonly MigrationStepCore[];
@@ -131,9 +256,7 @@ export type CellSqlRow = SqlRowOf<CellRow>;
 export type SignalSqlRow = SqlRowOf<SignalRow>;
 export type JournalSqlRow = SqlRowOf<JournalRow>;
 export type IoOutboxSqlRow = SqlRowOf<IoOutboxRow>;
-export type BlobSqlRow = BlobRow;
 export type RuntimeMetaSqlRow = SqlRowOf<RuntimeMetaRow>;
-export type BundleSqlRow = BundleRow;
 
 export type CorrIdSqlRow = Pick<SignalSqlRow, "id" | "corr_id">;
 export type BlobScopeSqlRow = Pick<BlobRefRow, "scope_key">;

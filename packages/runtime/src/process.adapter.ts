@@ -47,3 +47,82 @@ export function spawnSyncProcess(cmd: readonly string[], options?: SpawnSyncProc
 export function whichExecutable(name: string): string | null {
   return Bun.which(name);
 }
+
+export function nowMs(): number {
+  return Date.now();
+}
+
+export function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolveSleep) => {
+    setTimeout(resolveSleep, Math.max(0, ms));
+  });
+}
+
+export function newTraceId(): string {
+  return crypto.randomUUID();
+}
+
+export function readHostUid(): number | undefined {
+  return typeof process.getuid === "function" ? process.getuid() : undefined;
+}
+
+export function currentPid(): number {
+  return process.pid;
+}
+
+/** Terminate the process with `code`; the sole raw `process.exit` touchpoint. */
+export function exitProcess(code: number): never {
+  process.exit(code);
+}
+
+export function currentExecPath(): string {
+  return process.execPath;
+}
+
+export function currentPlatform(): string {
+  return process.platform;
+}
+
+export function currentCwd(): string {
+  return process.cwd();
+}
+
+export function registerShutdownHook(onSignal: () => Promise<void>): () => void {
+  let fired = false;
+  const handler = (): void => {
+    if (fired) return;
+    fired = true;
+    void onSignal().catch((err: Error) => {
+      process.stderr.write(
+        `${JSON.stringify({ event: "shutdown_error", ts: Date.now(), error: err instanceof Error ? err.message : String(err) })}\n`,
+      );
+    });
+  };
+  process.on("SIGINT", handler);
+  process.on("SIGTERM", handler);
+  return () => {
+    process.off("SIGINT", handler);
+    process.off("SIGTERM", handler);
+  };
+}
+
+export function stderrLog(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
+  process.stderr.write(`${JSON.stringify({ event, ...fields })}\n`);
+}
+
+export function writeStderrJsonLog(event: string, fields: Readonly<Record<string, string | number | boolean>>): void {
+  stderrLog(event, { ts: nowMs(), ...fields });
+}
+
+export interface TimerHandle {
+  readonly cancel: () => void;
+}
+
+export function afterMs(ms: number, fn: () => void): TimerHandle {
+  const timer = setTimeout(fn, ms);
+  return {
+    cancel: (): void => {
+      clearTimeout(timer);
+    },
+  };
+}

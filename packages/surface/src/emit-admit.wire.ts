@@ -1,11 +1,8 @@
-import { admitSignal, readActiveRegistryJson, waitCorrSettled } from "@capcli/engine";
-import type { VerbResult } from "@capcli/protocol";
+import { admitSignal, waitCorrSettled } from "@capcli/engine";
 import {
   type AdmissionEmitResult,
   type AuthenticatedPermit,
-  DEFAULT_SYSTEM_LIMITS,
   DiagCode,
-  type EngineStoreHandle,
   type JcsValue,
   type SchemaNode,
   type ViewFenceSpec,
@@ -14,8 +11,11 @@ import {
   createCapcliError,
   mapWaitFailure,
 } from "@capcli/protocol";
-import { newTraceId } from "@capcli/runtime";
-import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import { newTraceId, nowMs } from "@capcli/runtime";
+import type { SurfaceStore } from "./store.wire.js";
+import type { EmitCommandOptions, PermitCommandOptions, SurfaceContext, VerbFailure } from "./surface.types.js";
+
+type EmitAdmitOptions = EmitCommandOptions | PermitCommandOptions;
 
 interface EmitAdmitInput {
   readonly target: string;
@@ -31,6 +31,8 @@ interface EmitAdmitInput {
   readonly dedupKey?: string | undefined;
   readonly note?: string | undefined;
   readonly offlineMsg: string;
+  /** Wait timeout from the caller-parsed registry; registry parsed once per call. */
+  readonly timeoutMs: number;
 }
 
 type EmitAdmitResult = AdmissionEmitResult & {
@@ -41,10 +43,10 @@ type EmitAdmitResult = AdmissionEmitResult & {
   readonly retry_after_ms?: number | undefined;
   readonly lease_expires_at?: number | undefined;
   readonly next_deliver_at?: number | undefined;
-  readonly failure?: VerbResult["failure"];
+  readonly failure?: VerbFailure | undefined;
 };
 
-const buildAuditMetaJson = (opts: VerbCommandOptions, ctx: SurfaceContext, note?: string): string | undefined => {
+const buildAuditMetaJson = (opts: EmitAdmitOptions, ctx: SurfaceContext, note?: string): string | undefined => {
   const auditObj = {
     ...(opts.intent !== undefined ? { intent: opts.intent } : {}),
     ...(opts.session !== undefined ? { session_id: opts.session } : {}),
@@ -87,29 +89,33 @@ const waitFieldsOf = (res: EmitAdmitResult): Record<string, string | number> => 
 });
 
 export async function admitAndMaybeWait(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   ctx: SurfaceContext,
-  opts: VerbCommandOptions,
+  opts: EmitAdmitOptions,
   input: EmitAdmitInput,
 ): Promise<EmitAdmitResult> {
   if (opts.wait && ctx.endpoint === undefined) {
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: input.offlineMsg, culprit: "caller", nextCommand: "capcli up" });
   }
-  const emitted = admitSignal(store, {
-    target: input.target,
-    payload: input.payload,
-    schema: input.schema,
-    permit_id: input.permitId,
-    signal_id: newTraceId(),
-    corr_id: input.corrId,
-    taint: input.taint,
-    require_clean: input.requireClean,
-    scope_key: input.scopeKey,
-    dedup_key: input.dedupKey,
-    precondition: buildPrecondition(input),
-    audit_meta_json: buildAuditMetaJson(opts, ctx, input.note),
-  });
-  const timeoutMs = readActiveRegistryJson(store)?.limits.timeout_ms ?? DEFAULT_SYSTEM_LIMITS.timeout_ms;
+  const emitted = admitSignal(
+    store,
+    {
+      target: input.target,
+      payload: input.payload,
+      schema: input.schema,
+      permit_id: input.permitId,
+      signal_id: newTraceId(),
+      corr_id: input.corrId,
+      taint: input.taint,
+      require_clean: input.requireClean,
+      scope_key: input.scopeKey,
+      dedup_key: input.dedupKey,
+      precondition: buildPrecondition(input),
+      audit_meta_json: buildAuditMetaJson(opts, ctx, input.note),
+    },
+    nowMs(),
+  );
+  const timeoutMs = input.timeoutMs;
   const outcome = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;
   const projection = outcome !== undefined ? mapWaitFailure(outcome, emitted.signal_id, emitted.corr_id) : {};
   return {

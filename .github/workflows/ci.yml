@@ -42,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-bun
+      - run: bun run build
       - run: bun run test
 
   build:
@@ -69,12 +70,15 @@ jobs:
           test "$SIZE" -lt 167772160
           OUT=$(./dist/capcli --__capcli_invalid_flag__ 2>/tmp/capcli.err || echo "EXIT:$?")
           echo "$OUT" | grep -q "^EXIT:1$"
-          test -z "$(echo "$OUT" | sed '/^EXIT:/d')"
+          echo "$OUT" | sed '/^EXIT:/d' | grep -q "^! err="
           bun -e "const e = JSON.parse(await Bun.file('/tmp/capcli.err').text()); if (!e.code) process.exit(1);"
           BIN="$PWD/dist/capcli"
-          for verb in "init --seed" "verify" "status"; do
+          SEED_DIR=$(mktemp -d)
+          (cd "$SEED_DIR" && PATH="/usr/bin:/bin" "$BIN" init --seed >/tmp/smoke.out 2>/tmp/smoke.err)
+          test -d "$SEED_DIR/.capcli"
+          for verb in "verify" "status"; do
             OUT=$(cd "$(mktemp -d)" && PATH="/usr/bin:/bin" "$BIN" $verb 2>/tmp/smoke.err || echo "EXIT:$?")
             echo "$OUT" | grep -q "^EXIT:"
-            test -z "$(echo "$OUT" | sed '/^EXIT:/d')"
+            echo "$OUT" | sed '/^EXIT:/d' | grep -q "^! err="
             bun -e "const e = JSON.parse(await Bun.file('/tmp/smoke.err').text()); if (!e.code || !e.trace_id) process.exit(1)"
           done

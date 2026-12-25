@@ -1,5 +1,6 @@
+import { assertEntityId } from "./ids.core.js";
 import { canonicalizeJcs } from "./jcs.core.js";
-import { assertEntityId, fromEntries, objectEntries } from "./primitives.core.js";
+import { fromEntries, objectEntries } from "./object.core.js";
 import type { JcsObject, TurnViewData } from "./wire.types.js";
 
 export function toPrefetchedViewsMap(

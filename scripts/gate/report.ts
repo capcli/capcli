@@ -18,7 +18,6 @@ interface Buckets {
   importOrder: Set<string>;
   mutBag: Set<string>;
   tramp: string[];
-  arity: string[];
   fan: string[];
   ts: Set<string>;
   knip: Set<string>;
@@ -63,7 +62,7 @@ function factorPaths(items: readonly string[]): string {
   const buckets = new Map<string, string[]>();
   const plain: string[] = [];
   for (const item of items) {
-    const m = /^([^/]+\/)([^/:(]+)(\.(?:wire|core|adapter|types))$/.exec(item);
+    const m = /^([^/]+\/)([^/:(]+)(\.(?:wire|core|adapter|repo|types))$/.exec(item);
     if (m === null) {
       plain.push(item);
       continue;
@@ -98,7 +97,7 @@ function collectShadows(issues: readonly GateIssue[]): Shadows {
 
 function isShadowed(issue: GateIssue, shadows: Shadows): boolean {
   if (HOLLOW_SUPPRESSED.has(issue.rule) && shadows.hollowFiles.has(issue.file)) return true;
-  if (issue.rule === "no-any-or-unknown" && issue.message.startsWith("implicit 'any'")) {
+  if (issue.rule === "no-any" && issue.message.startsWith("implicit 'any'")) {
     return shadows.jsonParseSites.has(`${issue.file}:${issue.line}`);
   }
   if (issue.rule === "knip-dead-code") {
@@ -184,7 +183,7 @@ function routeOwnerOrSink(issue: GateIssue, shadows: Shadows, b: Buckets): boole
   if (issue.rule === "ssot-magic") {
     const m = /^(?:constant|diagnostic code) '([^']+)'/.exec(issue.message);
     if (m === null) return false;
-    addNestedSet(b.owner, "protocol|contracts", `${shortPath(issue.file)}:${issue.line}`, m[1] ?? "");
+    addNestedSet(b.owner, "protocol", `${shortPath(issue.file)}:${issue.line}`, m[1] ?? "");
     return true;
   }
   if (issue.rule === "single-owner-import" || issue.rule === "single-owner-sink") return routeSink(issue, shadows, b);
@@ -214,9 +213,6 @@ function routeTrimOrTool(issue: GateIssue, b: Buckets): boolean {
   if (issue.rule === "no-trampoline") {
     const callee = /wrapper around '([^']+)'/.exec(issue.message)?.[1] ?? "?";
     b.tramp.push(`${shortPath(issue.file)}:${issue.line}(${callee})`);
-  } else if (issue.rule === "max-params") {
-    const count = /has (\d+) params/.exec(issue.message)?.[1] ?? "?";
-    b.arity.push(`${shortPath(issue.file)}:${issue.line}(${count})`);
   } else if (issue.rule === "srp-fan-out") {
     const count = /imports (\d+) local/.exec(issue.message)?.[1] ?? "?";
     b.fan.push(`${shortPath(issue.file)}(${count})`);
@@ -247,7 +243,6 @@ function emptyBuckets(): Buckets {
     importOrder: new Set(),
     mutBag: new Set(),
     tramp: [],
-    arity: [],
     fan: [],
     ts: new Set(),
     knip: new Set(),
@@ -289,7 +284,7 @@ function renderTargetMap(map: ReadonlyMap<string, ReadonlyMap<string, ReadonlySe
 
 function countUnits(b: Buckets): number {
   let n = b.dag.size + b.hollow.length + b.dupFile.size + b.dupFn.size + b.dupDto.size + b.reqEdge.size;
-  n += b.importOrder.size + b.mutBag.size + b.tramp.length + b.arity.length + b.fan.length + b.ts.size + b.knip.size;
+  n += b.importOrder.size + b.mutBag.size + b.tramp.length + b.fan.length + b.ts.size + b.knip.size;
   for (const m of b.owner.values()) n += m.size;
   for (const m of b.sink.values()) n += m.size;
   for (const l of b.other.values()) n += l.length;
@@ -326,7 +321,6 @@ function renderWireRows(b: Buckets): string[] {
 function renderTrimRows(b: Buckets): string[] {
   const rows: string[] = [];
   if (b.tramp.length > 0) rows.push(`  tramp: ${b.tramp.toSorted().join(" ")}`);
-  if (b.arity.length > 0) rows.push(`  arity: ${b.arity.toSorted().join(" ")}`);
   if (b.fan.length > 0) rows.push(`  fan>10: ${b.fan.toSorted().join(" ")}`);
   return rows;
 }

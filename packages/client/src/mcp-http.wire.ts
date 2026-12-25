@@ -2,33 +2,34 @@ import {
   DiagCode,
   type RawHttpRequest,
   type RawHttpResponse,
-  type RawHttpTlsOptions,
+  type TlsLabels,
+  type TlsOptions,
   assertJsonText,
   createCapcliError,
   decodeUtf8Lossy,
   httpRequireBearer,
 } from "@capcli/protocol";
-import { materializeTlsOptions, readEnvMap, readEnvVar, readTlsEnvValues, startPolicyHttpServer } from "@capcli/runtime";
-import type { TransportApp } from "@dyffr/contracts";
+import { readEnvMap, readEnvVar, readTlsEnvValues, startPolicyHttpServer } from "@capcli/runtime";
 import { handleMcpLine } from "./mcp-jsonrpc.wire.js";
 import type { McpHttpOptions, McpHttpServerHandle } from "./mcp.types.js";
+import type { TransportApp } from "./transport.types.js";
 
 export interface McpHttpServeOptions extends McpHttpOptions {
   readonly permitToken?: string | undefined;
   readonly allowPlaintextNonLoopback?: boolean | undefined;
-  readonly tls?: RawHttpTlsOptions | undefined;
+  readonly tls?: TlsOptions | undefined;
 }
 
 interface McpBind {
   readonly hostname: string;
   readonly port: number;
   readonly path: string;
-  readonly tls: RawHttpTlsOptions | undefined;
+  readonly tls: TlsOptions | undefined;
   readonly permitToken: string | undefined;
   readonly requireBearer: boolean;
 }
 
-const TLS_LABELS = { cert: "CAPCLI_MCP_TLS_CERT", key: "CAPCLI_MCP_TLS_KEY", ca: "CAPCLI_MCP_TLS_CA" } as const;
+const TLS_LABELS: TlsLabels = { cert: "CAPCLI_MCP_TLS_CERT", key: "CAPCLI_MCP_TLS_KEY", ca: "CAPCLI_MCP_TLS_CA" };
 
 const jsonError = (status: number, message: string): RawHttpResponse => ({
   status,
@@ -36,7 +37,7 @@ const jsonError = (status: number, message: string): RawHttpResponse => ({
   body: JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message } }),
 });
 
-function envTls(): RawHttpTlsOptions | undefined {
+function envTls(): TlsOptions | undefined {
   const values = readTlsEnvValues(readEnvMap(), TLS_LABELS, {
     pairMessage: "CAPCLI_MCP_TLS_CERT and CAPCLI_MCP_TLS_KEY must be set together",
     allowCaOnly: false,
@@ -98,11 +99,7 @@ export async function serveMcpHttp(app: TransportApp, options: McpHttpServeOptio
     {
       hostname: bind.hostname,
       port: bind.port,
-      ...(bind.tls !== undefined
-        ? {
-            tls: materializeTlsOptions(bind.tls, { labels: TLS_LABELS, noFollow: true, requestCertWhenCa: true }),
-          }
-        : {}),
+      ...(bind.tls !== undefined ? { tls: bind.tls, tlsLabels: TLS_LABELS, requestCertWhenCa: true } : {}),
       permitToken: bind.permitToken,
       requireBearer: bind.requireBearer,
       allowPlaintextNonLoopback: allowPlaintext(options),

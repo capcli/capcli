@@ -1,30 +1,18 @@
-import {
-  inspectPermitRow,
-  listPendingAppliesRows,
-  matchPermitRightCore,
-  readActiveRegistryJson,
-  readCellSummaries,
-  readResourceAmbiguousCount,
-  readRuntimeMeta,
-} from "@capcli/engine";
-import { loadStagedBundle } from "@capcli/governance";
-import type { VerbResult } from "@capcli/protocol";
-import { type AuthenticatedPermit, type CapsResult, DiagCode, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
+import { inspectPermitRow, matchPermitRightCore, readAmbiguousIoCountsByResource, readCellCounts, readRuntimeMeta } from "@capcli/engine";
+import { loadStagedBundle, parseRegistryJsonCore } from "@capcli/governance";
+import { type AuthenticatedPermit, type CapsResult, DiagCode, createCapcliError } from "@capcli/protocol";
+import { readLatestBundleSha } from "./bundle.wire.js";
 import { projectCaps, projectDrift } from "./caps-projection.core.js";
-import { readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CoveragePermitInput } from "./projection.types.js";
-import type { VerbCommandOptions } from "./surface.types.js";
+import { type SurfaceStore, listPendingAppliesForSurface, readActiveRegistryJson } from "./store.wire.js";
+import type { StatusCommandOptions, VerbResult } from "./surface.types.js";
 
 function toCoveragePermit(auth: AuthenticatedPermit): CoveragePermitInput {
   return { id: auth.id, principal: auth.principal, taint: auth.taint, scope_key: auth.scope_key, rights: auth.rights };
 }
 
-export function resolveForPermit(
-  store: EngineStoreHandle,
-  auth: AuthenticatedPermit,
-  forPermitId: string | undefined,
-): CoveragePermitInput {
+export function resolveForPermit(store: SurfaceStore, auth: AuthenticatedPermit, forPermitId: string | undefined): CoveragePermitInput {
   if (forPermitId === undefined || forPermitId === auth.id) return toCoveragePermit(auth);
   if (auth.principal !== "human") {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `--for ${forPermitId} requires human principal` });
@@ -38,17 +26,17 @@ export function resolveForPermit(
 }
 
 export function buildCapsSnapshot(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   auth: AuthenticatedPermit,
   scopeKey: string,
-  opts: VerbCommandOptions,
+  opts: StatusCommandOptions,
   limit?: number,
 ): { readonly caps: CapsResult; readonly writeSeq: number; readonly activeBundleSha: string } {
   const meta = readRuntimeMeta(store);
   const registry = readActiveRegistryJson(store);
-  const liveCells = readCellSummaries(store, scopeKey);
-  const ambiguousByRes = readResourceAmbiguousCount(store, null, scopeKey);
-  const pending = auth.scope_key === "*" ? listPendingAppliesRows(store, "pending") : [];
+  const liveCells = readCellCounts(store, scopeKey);
+  const ambiguousByRes = readAmbiguousIoCountsByResource(store, null, scopeKey);
+  const pending = auth.scope_key === "*" ? listPendingAppliesForSurface(store) : [];
   const caps = projectCaps({
     registry,
     permit: toCoveragePermit(auth),
@@ -62,25 +50,33 @@ export function buildCapsSnapshot(
 }
 
 export function runCapsProjection(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   auth: AuthenticatedPermit,
   scopeKey: string,
-  opts: VerbCommandOptions,
+  opts: StatusCommandOptions,
 ): VerbResult {
   const { caps } = buildCapsSnapshot(store, auth, scopeKey, opts);
   const nextCommand = caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify";
-  return { verb: "status", stateModified: false, data: toJcsObjectCore(caps), presentation: { kind: "caps", value: caps }, nextCommand };
+  return {
+    ok: true,
+    verb: "status",
+    stateModified: false,
+    data: toJcsObjectCore(caps),
+    presentation: { kind: "caps", value: caps },
+    nextCommand,
+  };
 }
 
-export function runDriftProjection(store: EngineStoreHandle, stateDir: string, auth: AuthenticatedPermit): VerbResult {
+export function runDriftProjection(store: SurfaceStore, stateDir: string, auth: AuthenticatedPermit): VerbResult {
   if (!matchPermitRightCore(auth.rights, "view:drift") && !matchPermitRightCore(auth.rights, "verify"))
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right view:drift" });
   const active = readActiveRegistryJson(store);
   const bundlesDir = `${stateDir}/public/bundles`;
-  const latestSha = readLatestBundleDirAdapter(bundlesDir);
-  const candidate = latestSha !== null ? loadStagedBundle(bundlesDir, latestSha).registry : null;
+  const latestSha = readLatestBundleSha(bundlesDir);
+  const candidate = latestSha !== null ? loadStagedBundle(bundlesDir, latestSha, parseRegistryJsonCore).registry : null;
   const entries = projectDrift(candidate, active);
   return {
+    ok: true,
     verb: "status",
     stateModified: false,
     data: toJcsObjectCore({ entries }),

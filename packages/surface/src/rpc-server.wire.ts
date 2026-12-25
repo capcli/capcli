@@ -19,9 +19,9 @@ import {
 import { decodeTransportArchive, newTraceId } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
 import { createRpcGate, drainActive } from "./rpc-gate.wire.js";
-import { assertRpcBindPolicy, startRpcHttpServer } from "./rpc-http.wire.js";
-import { startRpcSocketServerAdapter } from "./rpc-socket.adapter.js";
-import type { RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
+import { startRpcHttpServer } from "./rpc-http.wire.js";
+import { startRpcSocketServer } from "./rpc-socket.wire.js";
+import type { RpcHttpOptions, RpcLineHandler, RpcServerHandle } from "./surface.types.js";
 import { decodeTransportInput } from "./sync-options.core.js";
 
 const formatRpcLineError = (msg: string, code?: string): string => {
@@ -41,29 +41,41 @@ export function resolveDaemonBindSocket(stateDir: string, rpcAddr?: string): str
   return rpcAddr ?? `${stateDir}/public/capcli.sock`;
 }
 
-type TransportHandler = (
+/** RPC handler contract; `Bound` inserts daemon-bound args (active store) before peerUid. */
+export type RpcTransportHandler<Bound extends readonly unknown[] = readonly []> = (
   input: TransportInvocationInput,
-  archive?: SourceArchive,
+  archive: SourceArchive | undefined,
+  ...rest: [...Bound, peerUid: number | null]
 ) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>;
-type ControlHandler = (verb: string, payload: JcsObject, permitToken: string | undefined) => Promise<RpcRemoteResult>;
+export type RpcControlHandler<Bound extends readonly unknown[] = readonly [], Result = RpcRemoteResult> = (
+  verb: string,
+  payload: JcsObject,
+  permitToken: string | undefined,
+  ...rest: [...Bound, peerUid: number | null]
+) => Promise<Result>;
 
-async function handleTransportFrame(raw: JcsObject, onTransport: TransportHandler): Promise<string> {
+/**
+ * Trusted uid for RPC auth: the kernel peer uid only. Any hostUid a client
+ * claims in a frame is rejected by closed-key decoding and never consulted;
+ * HTTP transport has no kernel peer, so no trusted uid.
+ */
+export function trustedUidFromPeer(peerUid: number | null | undefined): number | undefined {
+  return peerUid ?? undefined;
+}
+
+async function handleTransportFrame(raw: JcsObject, onTransport: RpcTransportHandler, peerUid: number | null): Promise<string> {
   assertClosedKeys(raw, ["kind", "input", "archive"], `RPC ${String(raw["kind"])} frame`, {
     code: DiagCode.E_CONTRACT_VIOLATION,
-    culprit: "caller",
-    remedy: "",
   });
   if (raw["input"] === undefined || raw["input"] === null)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "transport input must be an object", culprit: "caller" });
-  const out = await onTransport(decodeTransportInput(raw["input"]), decodeTransportArchive(raw["archive"]));
+  const out = await onTransport(decodeTransportInput(raw["input"]), decodeTransportArchive(raw["archive"]), peerUid);
   return canonicalizeJcs(encodeTransportResult(out.result, out.clientFiles));
 }
 
-async function handleControlFrame(raw: JcsObject, onControl: ControlHandler): Promise<string> {
+async function handleControlFrame(raw: JcsObject, onControl: RpcControlHandler, peerUid: number | null): Promise<string> {
   assertClosedKeys(raw, ["kind", "verb", "payload", "permit_token"], `RPC ${String(raw["kind"])} frame`, {
     code: DiagCode.E_CONTRACT_VIOLATION,
-    culprit: "caller",
-    remedy: "",
   });
   const verb = raw["verb"];
   if (typeof verb !== "string" || verb.length === 0)
@@ -78,15 +90,15 @@ async function handleControlFrame(raw: JcsObject, onControl: ControlHandler): Pr
   const permitRaw = raw["permit_token"];
   if (permitRaw !== undefined && permitRaw !== null && typeof permitRaw !== "string")
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "permit_token must be a string or null", culprit: "caller" });
-  const result = await onControl(verb, payload, typeof permitRaw === "string" ? permitRaw : undefined);
+  const result = await onControl(verb, payload, typeof permitRaw === "string" ? permitRaw : undefined, peerUid);
   return canonicalizeJcs({ state_modified: result.state_modified, data: result.data });
 }
 
-export function createDaemonRpcLineHandler(onTransport?: TransportHandler, onControl?: ControlHandler): (line: string) => Promise<string> {
-  return async (line) => {
+export function createDaemonRpcLineHandler(onTransport?: RpcTransportHandler, onControl?: RpcControlHandler): RpcLineHandler {
+  return async (line, peerUid) => {
     const raw = assertJcsObject(parseJcs(line));
-    if (raw["kind"] === "transport" && onTransport !== undefined) return handleTransportFrame(raw, onTransport);
-    if (raw["kind"] === "control" && onControl !== undefined) return handleControlFrame(raw, onControl);
+    if (raw["kind"] === "transport" && onTransport !== undefined) return handleTransportFrame(raw, onTransport, peerUid);
+    if (raw["kind"] === "control" && onControl !== undefined) return handleControlFrame(raw, onControl, peerUid);
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `unknown RPC frame kind ${JSON.stringify(raw["kind"])}; valid kinds: transport|control`,
@@ -97,26 +109,15 @@ export function createDaemonRpcLineHandler(onTransport?: TransportHandler, onCon
 
 export function startDaemonRpcListener(
   socketPath: string,
-  onTransport?: (
-    input: TransportInvocationInput,
-    archive?: SourceArchive,
-  ) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>,
-  onControl?: (verb: string, payload: JcsObject, permitToken: string | undefined) => Promise<RpcRemoteResult>,
+  onTransport?: RpcTransportHandler,
+  onControl?: RpcControlHandler,
 ): Promise<RpcServerHandle> {
-  return startRpcSocketServerAdapter(socketPath, createDaemonRpcLineHandler(onTransport, onControl), formatRpcLineError, {
+  return startRpcSocketServer(socketPath, createDaemonRpcLineHandler(onTransport, onControl), formatRpcLineError, {
     createGate: createRpcGate,
     drainActive,
   });
 }
 
-export function startDaemonRpcHttpListener(
-  addr: string,
-  onLine: (line: string) => Promise<string>,
-  opts?: RpcHttpOptions,
-): Promise<RpcServerHandle> {
+export function startDaemonRpcHttpListener(addr: string, onLine: RpcLineHandler, opts?: RpcHttpOptions): Promise<RpcServerHandle> {
   return startRpcHttpServer(addr, onLine, formatRpcLineError, opts);
-}
-
-export function assertDaemonHttpBindPolicy(addr: string, opts?: RpcHttpOptions): void {
-  assertRpcBindPolicy(addr, opts);
 }

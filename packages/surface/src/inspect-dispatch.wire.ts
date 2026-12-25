@@ -2,27 +2,20 @@ import {
   inspectPermitRow,
   matchPermitRightCore,
   narrowScopeKey,
-  readActiveRegistryJson,
   readJournalByCorrScoped,
   readJournalTurnById,
   readSessionJournalRows,
   readSignalsByCorrScoped,
 } from "@capcli/engine";
-import {
-  type AuthenticatedPermit,
-  DiagCode,
-  type EngineStoreHandle,
-  type JcsObject,
-  type RegistryJson,
-  createCapcliError,
-} from "@capcli/protocol";
+import { type AuthenticatedPermit, DiagCode, type JcsObject, type RegistryJson, createCapcliError } from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
 import { projectInspectCorr, projectInspectTurn, projectSessionSummary } from "./inspect-projection.core.js";
 import { resolveInspectTargetCore, resolveStaticInspectTargetCore } from "./inspect-target.core.js";
 import { dispatchCellInspect, inspectMetaTarget, inspectPermitTarget } from "./inspect-targets.wire.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
+import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
 import { assertInspectFlagApplicabilityCore } from "./surface-policy.core.js";
-import type { InspectProjectionDispatch, VerbCommandOptions } from "./surface.types.js";
+import type { InspectCommandOptions, InspectProjectionDispatch } from "./surface.types.js";
 
 function dispatchViewInspect(auth: AuthenticatedPermit, viewId: string, params: JcsObject): InspectProjectionDispatch {
   if (!matchPermitRightCore(auth.rights, `view:${viewId}`)) {
@@ -32,7 +25,7 @@ function dispatchViewInspect(auth: AuthenticatedPermit, viewId: string, params: 
 }
 
 function dispatchSessionInspect(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   registry: RegistryJson | null,
   auth: AuthenticatedPermit,
   sessionId: string,
@@ -45,6 +38,7 @@ function dispatchSessionInspect(
   return {
     kind: "result",
     result: {
+      ok: true,
       verb: "inspect",
       stateModified: false,
       data: toJcsObjectCore(summary),
@@ -55,7 +49,7 @@ function dispatchSessionInspect(
 }
 
 function dispatchTurnInspect(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   registry: RegistryJson | null,
   auth: AuthenticatedPermit,
   turnId: string,
@@ -73,6 +67,7 @@ function dispatchTurnInspect(
   return {
     kind: "result",
     result: {
+      ok: true,
       verb: "inspect",
       stateModified: false,
       data: toJcsObjectCore(res),
@@ -95,6 +90,7 @@ function dispatchCorrInspect(
   return {
     kind: "result",
     result: {
+      ok: true,
       verb: "inspect",
       stateModified: false,
       data: toJcsObjectCore(res),
@@ -105,7 +101,7 @@ function dispatchCorrInspect(
 }
 
 function readInspectRows(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   target: string,
   scopeKey: string,
   session: string | undefined,
@@ -125,10 +121,10 @@ function readInspectRows(
 }
 
 export function runInspectTargetProjection(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   auth: AuthenticatedPermit,
   target: string,
-  opts: VerbCommandOptions,
+  opts: InspectCommandOptions,
   sync?: AxisFlags,
 ): InspectProjectionDispatch {
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);

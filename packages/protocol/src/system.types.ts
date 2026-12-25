@@ -39,14 +39,36 @@ export interface WaitFailure {
   readonly reason?: string | undefined;
 }
 
-export interface WaitOutcome {
-  readonly status: WaitStatus;
-  readonly failures: readonly WaitFailure[];
+interface WaitParkedFields {
   readonly next_deliver_at?: number | undefined;
   readonly reason?: string | undefined;
   readonly retry_after_ms?: number | undefined;
   readonly lease_expires_at?: number | undefined;
 }
+
+export type WaitOutcome =
+  | {
+      readonly status: "settled";
+      readonly failures: readonly [];
+      readonly next_deliver_at?: undefined;
+      readonly reason?: undefined;
+      readonly retry_after_ms?: undefined;
+      readonly lease_expires_at?: undefined;
+    }
+  | ({ readonly status: "parked_gate"; readonly failures: readonly [] } & WaitParkedFields)
+  | ({ readonly status: "parked_backoff"; readonly failures: readonly []; readonly next_deliver_at: number } & Omit<
+      WaitParkedFields,
+      "next_deliver_at"
+    >)
+  | ({ readonly status: "timeout"; readonly failures: readonly WaitFailure[] } & WaitParkedFields)
+  | {
+      readonly status: "dead_lettered" | "rejected";
+      readonly failures: readonly WaitFailure[];
+      readonly next_deliver_at?: undefined;
+      readonly reason?: undefined;
+      readonly retry_after_ms?: undefined;
+      readonly lease_expires_at?: undefined;
+    };
 
 export interface SystemLimits {
   readonly timeout_ms: number;
@@ -133,17 +155,21 @@ export type RegistryCellEntry = Omit<CellManifest, "id" | "retired" | "limits"> 
   readonly fixtures: readonly RegistryFixtureEntry[];
 };
 
+export type RegistryColumnType = "string" | "int" | "number" | "boolean" | "json";
+
+export type RegistryFieldClass = "key" | "identity" | "semantic" | "volatile" | "secret" | "noise";
+
 export interface RegistryViewColumn {
   readonly name: string;
-  readonly type: "string" | "int" | "number" | "boolean" | "json";
-  readonly field_class: "key" | "identity" | "semantic" | "volatile" | "secret" | "noise";
+  readonly type: RegistryColumnType;
+  readonly field_class: RegistryFieldClass;
   readonly nullable?: boolean | undefined;
   readonly values?: readonly (string | number | boolean)[] | undefined;
 }
 
 export interface RegistryViewParam {
   readonly name: string;
-  readonly type: "string" | "int" | "number" | "boolean" | "json";
+  readonly type: RegistryColumnType;
   readonly optional: boolean;
 }
 

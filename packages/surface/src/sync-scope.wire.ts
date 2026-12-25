@@ -1,20 +1,18 @@
 import type { RegistryViewEntry } from "@capcli/protocol";
 import { type FrameResult, bindEntityPolicy, computeScope, createCodec } from "@dyffr/codec";
-import type { CryptoProvider, JsonObject, ProtocolVersion, ScopeMetadata } from "@dyffr/contracts";
-import type { CachedBaselineRecord, SyncDbHandle, SyncScopeMeta } from "./dyffr.types.js";
+import type { JsonObject, ScopeMetadata } from "@dyffr/contracts";
 import { compileEntityPolicyConfigCore } from "./sync-entity-policy.core.js";
 import { buildAuthzIdentityCore, buildQueryFiltersCore, mergeKnownFieldsCore } from "./sync-scope-meta.core.js";
+import type { CachedBaselineRecord, SyncScopeMeta, SyncSession } from "./transport.types.js";
 
 export function buildSyncScopeMeta(input: {
-  readonly protocolVer: ProtocolVersion;
+  readonly session: SyncSession;
   readonly entry: RegistryViewEntry;
   readonly viewId: string;
-  readonly principal: string;
-  readonly scopeKey: string;
   readonly params: JsonObject;
-  readonly crypto: CryptoProvider;
 }): SyncScopeMeta {
-  const { protocolVer, entry, viewId, principal, scopeKey, params, crypto } = input;
+  const { session, entry, viewId, params } = input;
+  const { protocolVer, principal, scopeKey, crypto } = session;
   const policyConfig = compileEntityPolicyConfigCore(entry);
   const policy = bindEntityPolicy(viewId, policyConfig, policyConfig.knownPaths);
   const codec = createCodec(policy, { crypto, protocolVer });
@@ -27,21 +25,20 @@ export function buildSyncScopeMeta(input: {
 export const isStaleBaseline = (record: CachedBaselineRecord, activeBundleSha: string): boolean => record.bundleSha !== activeBundleSha;
 
 interface SaveSyncStateInput {
-  readonly syncDb: SyncDbHandle;
+  readonly session: SyncSession;
   readonly scopeMeta: ScopeMetadata;
   readonly fieldsEntry: FrameResult["fieldsEntry"];
   readonly stateDigest: string;
   readonly cas: string;
   readonly entities: readonly JsonObject[];
   readonly readEpoch: number;
-  readonly bundleSha: string;
 }
 
 export function saveSyncState(input: SaveSyncStateInput): void {
-  const { syncDb, scopeMeta, fieldsEntry, stateDigest, cas, entities, readEpoch, bundleSha } = input;
+  const { session, scopeMeta, fieldsEntry, stateDigest, cas, entities, readEpoch } = input;
   const knownFields = mergeKnownFieldsCore(scopeMeta.known_fields, fieldsEntry);
-  syncDb.putState(
+  session.syncDb.putState(
     { ...scopeMeta, ...(knownFields !== undefined ? { known_fields: knownFields } : {}) },
-    { scope: scopeMeta.scope, stateDigest, cas, entities, readEpoch, bundleSha },
+    { scope: scopeMeta.scope, stateDigest, cas, entities, readEpoch, bundleSha: session.activeBundleSha },
   );
 }

@@ -81,13 +81,28 @@ export interface DispatchCycleResult {
   readonly failed: number;
 }
 
-export interface IoExecutionResult {
-  readonly status: "done" | "retry" | "ambiguous" | "failed";
-  readonly http_status?: number | undefined;
-  readonly error_code?: DiagnosticCode | undefined;
-  readonly next_deliver_at?: number | undefined;
-  readonly reply_payload?: IoReply | undefined;
-}
+export type IoExecutionResult =
+  | {
+      readonly status: "done";
+      readonly http_status?: number | undefined;
+      readonly error_code?: undefined;
+      readonly next_deliver_at?: undefined;
+      readonly reply_payload?: IoReply | undefined;
+    }
+  | {
+      readonly status: "retry";
+      readonly http_status?: number | undefined;
+      readonly error_code: DiagnosticCode;
+      readonly next_deliver_at: number;
+      readonly reply_payload?: IoReply | undefined;
+    }
+  | {
+      readonly status: "ambiguous" | "failed";
+      readonly http_status?: number | undefined;
+      readonly error_code: DiagnosticCode;
+      readonly next_deliver_at?: undefined;
+      readonly reply_payload?: IoReply | undefined;
+    };
 
 export type ReconcileIoInput =
   | { readonly io_id: string; readonly resolution: "ok"; readonly payload?: JcsValue | undefined }

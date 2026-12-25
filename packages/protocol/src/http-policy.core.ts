@@ -1,12 +1,10 @@
 import { concatBytes } from "./bytes.core.js";
 import { createCapcliError } from "./diagnostics.core.js";
 import type { RawHttpParseResult, RawHttpRequest, RawHttpResponse } from "./http.types.js";
-import { hasCtrlChar, objectEntries } from "./primitives.core.js";
-import { isLoopbackHost, normalizeHostname } from "./url.core.js";
-import type { UrlConstructor } from "./url.types.js";
+import { hasCtrlChar } from "./ids.core.js";
+import { objectEntries } from "./object.core.js";
+import { isLoopbackHost, normalizeHostname, parseUrl } from "./url.core.js";
 import { decodeUtf8, decodeUtf8Lossy, utf8Bytes } from "./utf8.core.js";
-
-declare const URL: UrlConstructor;
 
 const MAX_HEADER_BYTES = 65_536;
 const MAX_HEADERS = 100;
@@ -43,7 +41,7 @@ const incomplete = (expectContinue = false): RawHttpParseResult => ({ kind: "inc
 function hostParts(hostHeader: string): { readonly host: string; readonly port: string } | null {
   if (!/^[A-Za-z0-9._\-:\[\]]+$/.test(hostHeader)) return null;
   try {
-    const url = new URL(`http://${hostHeader}`);
+    const url = parseUrl(`http://${hostHeader}`);
     if (url.username.length > 0 || url.password.length > 0 || url.pathname !== "/" || url.search.length > 0) return null;
     return { host: normalizeHostname(url.hostname), port: url.port };
   } catch {

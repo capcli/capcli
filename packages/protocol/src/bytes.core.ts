@@ -1,3 +1,5 @@
+import { DiagCode, createCapcliError } from "./diagnostics.core.js";
+
 export function concatBytes(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
   const out = new Uint8Array(total);
@@ -30,4 +32,47 @@ export function encodeBase64Pure(bytes: Uint8Array): string {
   let out = "";
   for (let i = 0; i < bytes.byteLength; i += 3) out += encodeTriplet(bytes, i);
   return out;
+}
+
+/** Structural reader seam: adapters inject the platform stream reader; collect logic stays pure. */
+export interface CappedByteReader {
+  readonly read: () => Promise<{ readonly done: boolean; readonly value?: Uint8Array | undefined }>;
+  readonly cancel: () => Promise<unknown>;
+}
+
+/**
+ * Collect a byte stream up to `maxBytes`; overflow calls `onOverflow` (if any)
+ * then throws E_EGRESS_OVERFLOW with measured/ceiling. The reader is always
+ * cancelled on exit (done, overflow, or read failure); cancel errors are ignored.
+ */
+export async function collectCappedBytes(
+  reader: CappedByteReader,
+  maxBytes: number,
+  overflowMessage: string,
+  onOverflow?: () => void,
+): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        onOverflow?.();
+        throw createCapcliError({
+          code: DiagCode.E_EGRESS_OVERFLOW,
+          remedy: overflowMessage,
+          culprit: "engine",
+          measured: total,
+          ceiling: maxBytes,
+        });
+      }
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return concatBytes(chunks);
 }

@@ -1,8 +1,6 @@
-import type { VerbResult } from "@capcli/protocol";
 import {
   type CapcliVerb,
   type CliCommandSpec,
-  DAY_MS,
   DiagCode,
   FROZEN_LIMITS,
   createCapcliError,
@@ -12,21 +10,9 @@ import {
 } from "@capcli/protocol";
 import type { AxisFlags, JsonObject } from "@dyffr/contracts";
 import { assertLimitCore } from "./args.core.js";
-import type { CommandRunOutcome } from "./dyffr.types.js";
 import type { InspectTargetResolution } from "./projection.types.js";
-import type { ParsedCommand, VerbCommandOptions } from "./surface.types.js";
-
-const DURATION_UNIT_MS: Readonly<Record<string, number>> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS };
-
-export function parseWithinDurationMsCore(raw: string): number {
-  const match = /^([1-9]\d*)(ms|s|m|h|d)$/.exec(raw);
-  if (match === null)
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid --within duration ${raw}; expected <N>(ms|s|m|h|d)` });
-  const value = Number(match[1]) * (DURATION_UNIT_MS[match[2] ?? ""] ?? 0);
-  if (!Number.isFinite(value) || value <= 0)
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid --within duration ${raw}` });
-  return value;
-}
+import type { InspectCommandOptions, ParsedCommand, VerbResult } from "./surface.types.js";
+import type { CommandRunOutcome } from "./transport.types.js";
 
 export function normalizeTurnsLimitCore(raw: number | undefined): number {
   if (raw === undefined) return FROZEN_LIMITS.DEFAULT_INSPECT_TURNS_LIMIT;
@@ -66,7 +52,7 @@ export function assertSyncFlagsAllowedCore(
 
 export function assertInspectFlagApplicabilityCore(
   kind: InspectTargetResolution["kind"],
-  opts: VerbCommandOptions,
+  opts: InspectCommandOptions,
   sync?: AxisFlags,
 ): void {
   if (opts.forPermit !== undefined && kind !== "cell")
@@ -104,12 +90,12 @@ export function resolveMirrorUriCore(
 }
 
 export function resolveTransportAuthTokenCore(
-  remoteMode: boolean | undefined,
+  remote: boolean | undefined,
   authHeader: string | undefined,
   optionsPermit: string | undefined,
   depsPermitToken: string | undefined,
 ): string | undefined {
-  return stripBearerPrefix(authHeader) ?? optionsPermit ?? (remoteMode === true ? undefined : depsPermitToken);
+  return stripBearerPrefix(authHeader) ?? optionsPermit ?? (remote === true ? undefined : depsPermitToken);
 }
 
 export function resolveTransportCommandSpecCore(command: string): CliCommandSpec {
@@ -126,3 +112,13 @@ export const okTransportOutcomeCore = (result: VerbResult, parsed: ParsedCommand
   opts: parsed.options,
   effectiveTty,
 });
+
+/** Single slice validator; callers gather their known-cell set inline. */
+export function assertKnownSlice(known: ReadonlySet<string>, sliceCell: string): void {
+  if (sliceCell.length === 0 || known.has(sliceCell)) return;
+  throw createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `unknown --slice cell ${JSON.stringify(sliceCell)}; known cells: ${[...known].sort().join(", ") || "(none)"}`,
+    culprit: "caller",
+  });
+}

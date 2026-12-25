@@ -3,6 +3,7 @@ import {
   admitSignal,
   buildViewDefinition,
   deriveWebhookDedupKey,
+  engineRegistryViewOf,
   executeViewQuery,
   extractWebhookFields,
   formatWebhookTarget,
@@ -16,7 +17,6 @@ import {
   CapcliDomainError,
   DiagCode,
   type DiagnosticCode,
-  type EngineStoreHandle,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
@@ -33,6 +33,7 @@ import {
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
+import type { GovernanceStore } from "./engine-store.wire.js";
 import { type ScenarioMockState, ioKey, processScenarioOutbox } from "./scenario-outbox.wire.js";
 import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
@@ -74,7 +75,7 @@ const parseScenarioQueryOpts = (
 };
 
 export function createScenarioHarness(
-  store: EngineStoreHandle,
+  store: GovernanceStore,
   bundleDir: string,
   artifacts: ScenarioHarnessArtifacts,
   scopeKey: string,
@@ -120,19 +121,23 @@ export function createScenarioHarness(
       failScenario(`unknown scenario target ${target}`);
     }
     seq += 1;
-    admitSignal(store, {
-      target,
-      payload,
-      schema,
-      permit_id: taint === "clean" ? cleanPermit.permit_id : untrustedPermit.permit_id,
-      signal_id: `scen_sig_${seq}`,
-      corr_id: `scen_corr_${seq}`,
-      taint,
-      require_clean,
-      scope_key: activeScope,
-      now_ms: clock,
-      ...(dedupKey !== undefined ? { dedup_key: dedupKey, dedup_global: true } : {}),
-    });
+    admitSignal(
+      store,
+      {
+        target,
+        payload,
+        schema,
+        permit_id: taint === "clean" ? cleanPermit.permit_id : untrustedPermit.permit_id,
+        signal_id: `scen_sig_${seq}`,
+        corr_id: `scen_corr_${seq}`,
+        taint,
+        require_clean,
+        scope_key: activeScope,
+        now_ms: clock,
+        ...(dedupKey !== undefined ? { dedup_key: dedupKey, dedup_global: true } : {}),
+      },
+      clock,
+    );
   };
 
   const assertIoOp = (resourceId: string, op: string, body?: JcsValue): void => {
@@ -151,10 +156,10 @@ export function createScenarioHarness(
     if (def === undefined) {
       const view = artifacts.views[viewId];
       if (view === undefined) failScenario(`unknown scenario view ${viewId}`);
-      def = buildViewDefinition(viewId, view.sql, parseAndProveViewSqlCore(viewId, view.sql, stateSchemas));
+      def = buildViewDefinition(viewId, view.sql, engineRegistryViewOf(parseAndProveViewSqlCore(viewId, view.sql, stateSchemas)));
       viewCache.set(viewId, def);
     }
-    const parsed = parseScenarioQueryOpts(params, viewId, def.priority_col !== undefined);
+    const parsed = parseScenarioQueryOpts(params, viewId, def.priorityCol !== undefined);
     const env = executeViewQuery(store, def, { scope_key: targetScope, ...parsed });
     return {
       items: env.items,

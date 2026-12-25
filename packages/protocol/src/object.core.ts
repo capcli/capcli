@@ -1,0 +1,74 @@
+import type { JcsObject, JcsValue } from "./wire.types.js";
+
+export function hasOwn(obj: unknown, key: PropertyKey): boolean {
+  return (typeof obj === "object" && obj !== null) || typeof obj === "function" ? Object.prototype.hasOwnProperty.call(obj, key) : false;
+}
+
+export function cmpLex(a: string, b: string): number {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
+export function pickOneOf<T extends string>(values: readonly T[], raw: string): T | undefined {
+  return values.find((value) => value === raw);
+}
+
+export function isJcsObject(value: unknown): value is JcsObject {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto: unknown = Reflect.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+const MAX_JCS_DEPTH = 64;
+
+const LONE_SURROGATE_RE: RegExp = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function isValidNode(value: unknown, path: readonly WeakKey[], depth: number): value is JcsValue {
+  if (depth > MAX_JCS_DEPTH) return false;
+  if (value === null) return true;
+  if (typeof value === "string") return !LONE_SURROGATE_RE.test(value);
+  if (typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0);
+  if (typeof value !== "object" || path.includes(value)) return false;
+  const childPath: readonly WeakKey[] = [...path, value];
+  return isArrayOf<unknown>(value)
+    ? value.every((item) => isValidNode(item, childPath, depth + 1))
+    : isJcsObject(value) && objectEntries(value).every(([k, v]) => !LONE_SURROGATE_RE.test(k) && isValidNode(v, childPath, depth + 1));
+}
+
+/** Accepts `unknown`; cycle tracking is the immutable ancestor path, internal to the walk. */
+export function isValidJcsValueCore(value: unknown): value is JcsValue {
+  return isValidNode(value, [], 0);
+}
+
+export function stripUndefined<T extends Partial<Record<keyof T, unknown>>>(obj: T): JcsObject {
+  const out: Record<string, JcsValue> = {};
+  for (const [key, value] of objectEntries(obj)) {
+    if (value !== undefined && isValidJcsValueCore(value)) out[key] = value;
+  }
+  return out;
+}
+
+export function objectEntries<T>(obj: Readonly<Record<string, T>>): (readonly [string, T])[];
+export function objectEntries<T extends Partial<Record<keyof T, unknown>>>(obj: T): (readonly [string, T[keyof T]])[];
+export function objectEntries(obj: Readonly<Record<string, unknown>>): (readonly [string, unknown])[] {
+  return Object.entries(obj);
+}
+
+export function objectValues<T>(obj: Readonly<Record<string, T>>): T[];
+export function objectValues<T extends Partial<Record<keyof T, unknown>>>(obj: T): T[keyof T][];
+export function objectValues(obj: Readonly<Record<string, unknown>>): unknown[] {
+  return Object.values(obj);
+}
+
+export function fromEntries<T>(entries: Iterable<readonly [string, T]>): Record<string, T> {
+  return Object.fromEntries(entries);
+}
+
+export function isJcsArray(value: unknown): value is readonly JcsValue[] {
+  return Array.isArray(value);
+}
+
+export function isArrayOf<T>(value: unknown): value is readonly T[] {
+  return Array.isArray(value);
+}

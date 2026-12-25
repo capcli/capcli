@@ -1,29 +1,18 @@
-import {
-  type CapcliVerb,
-  type ExitCode,
-  type ShellInvocation,
-  parseMetaAction,
-  rejectBannedFlags,
-  resolveSessionId,
-  scanOutputFormat,
-} from "@capcli/protocol";
-import { TRANSPORT_HEADERS } from "@capcli/protocol";
+import { type CapcliVerb, type ExitCode, TRANSPORT_HEADERS, resolveSessionId } from "@capcli/protocol";
 import { registerShutdownHook } from "@capcli/runtime";
-import type { TransportApp } from "@dyffr/contracts";
+import { type ShellInvocation, parseMetaAction, rejectBannedFlags, scanOutputFormat, wireStr } from "./cli-parse.core.js";
 import { emitHelp, emitVersion, handleShellFailure } from "./control-emit.wire.js";
 import { extractCapcliShellArgs, parseMcpHttpAddr } from "./flag-values.core.js";
 import { serveMcpHttp } from "./mcp-http.wire.js";
-import { serveMcp } from "./mcp-stdio.wire.js";
-
-export const wireString = (shell: ShellInvocation, key: string): string | undefined =>
-  typeof shell.wireArgs[key] === "string" && shell.wireArgs[key].length > 0 ? shell.wireArgs[key] : undefined;
+import { serveMcpStdio } from "./mcp-stdio.wire.js";
+import type { TransportApp } from "./transport.types.js";
 
 export function resolveShellHeaders(
   shell: ShellInvocation,
   effectiveTty: boolean,
   env: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string>> {
-  const rawSession = shell.headers[TRANSPORT_HEADERS.SESSION] ?? wireString(shell, "session");
+  const rawSession = shell.headers[TRANSPORT_HEADERS.SESSION] ?? wireStr(shell.wireArgs, "session");
   const sessionId = resolveSessionId(rawSession, env);
   return {
     ...shell.headers,
@@ -51,10 +40,11 @@ async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string, perm
   }
 }
 
+/** Transport choice (stdio vs HTTP) routes here; mcp-stdio stays stdio-only. */
 export async function runMcpWithApp(app: TransportApp, mcpAddr: string | undefined, permitToken: string | undefined): Promise<void> {
   if (mcpAddr !== undefined) parseMcpHttpAddr(mcpAddr);
   if (mcpAddr !== undefined) await serveMcpHttpUntilStopped(app, mcpAddr, permitToken);
-  else await serveMcp(app, { transport: "stdio" });
+  else await serveMcpStdio(app, { transport: "stdio" });
 }
 
 export interface ShellMainSpec {

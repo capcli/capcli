@@ -19,13 +19,13 @@ const base: PreTurnPolicyInput = {
   continuation: false,
   permitScopeKey: "tenant_acme",
   scopeKey: "tenant_acme",
-  required_right: "emit:ledger.append",
+  requiredRight: "emit:ledger.append",
   permitRights: ["emit:ledger.append"],
   taint: "clean",
-  require_clean: true,
+  requireClean: true,
   target: "ledger.append",
   cellQuarantined: false,
-  expected_epoch: 3,
+  expectedEpoch: 3,
   liveEpoch: 3,
   fenceViewId: "ledger_queue",
   fenceMatch: true,
@@ -46,7 +46,7 @@ const scenarios: readonly { readonly label: string; readonly input: PreTurnPolic
   { label: "missing right", input: { ...base, permitRights: [] }, codes: [DiagCode.E_PERMISSION_DENIED] },
   { label: "taint", input: { ...base, taint: "untrusted" }, codes: [DiagCode.E_TAINT_REJECTED] },
   { label: "quarantined", input: { ...base, cellQuarantined: true }, codes: [DiagCode.E_CONTRACT_VIOLATION] },
-  { label: "epoch fence", input: { ...base, expected_epoch: 2 }, codes: [DiagCode.E_STALE_FENCE] },
+  { label: "epoch fence", input: { ...base, expectedEpoch: 2 }, codes: [DiagCode.E_STALE_FENCE] },
   { label: "view fence", input: { ...base, fenceMatch: false }, codes: [DiagCode.E_CAS_DRIFT] },
   {
     label: "continuation exempt from leaf expiry and budget",
@@ -70,7 +70,7 @@ const scenarios: readonly { readonly label: string; readonly input: PreTurnPolic
       permitRights: [],
       taint: "untrusted",
       cellQuarantined: true,
-      expected_epoch: 2,
+      expectedEpoch: 2,
       fenceMatch: false,
     },
     codes: [
@@ -119,7 +119,7 @@ describe("admission pre-turn policy parity", () => {
   });
 
   test("permit and fence stages partition the same ordered denial list", () => {
-    const input: PreTurnPolicyInput = { ...base, permitRevoked: true, expected_epoch: 2, fenceMatch: false };
+    const input: PreTurnPolicyInput = { ...base, permitRevoked: true, expectedEpoch: 2, fenceMatch: false };
     expect(collectPreTurnDenialsCore(input, "permit").map((d) => d.code)).toEqual([DiagCode.E_PERMIT_REVOKED]);
     expect(collectPreTurnDenialsCore(input, "fence").map((d) => d.code)).toEqual([DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT]);
     expect(thrown(() => assertPreTurnPolicyCore(input, "fence")).code).toBe(DiagCode.E_STALE_FENCE);
@@ -169,7 +169,7 @@ const turnCtx = (overrides: Partial<ClaimedTurnContext>): ClaimedTurnContext => 
     permitScopeKey: "tenant_acme",
     permitRights: ["emit:ledger.append"],
     inboundRequireRight: "emit:ledger.append",
-    require_clean: true,
+    requireClean: true,
     signalTaint: "clean",
     liveEpoch: 3,
     cellQuarantined: false,
@@ -183,16 +183,16 @@ const admissionCtx = (ctx: ClaimedTurnContext): AdmissionContext => ({
   cellType: "ledger",
   partitionKey: "",
   liveEpoch: ctx.liveEpoch,
-  fence_cols: [],
+  fenceCols: [],
   targetKey: "ledger.append",
   permitScopeKey: ctx.permitScopeKey,
   permitRights: ctx.permitRights,
-  required_right: ctx.inboundRequireRight ?? "emit:ledger.append",
+  requiredRight: ctx.inboundRequireRight ?? "emit:ledger.append",
   rootId: "perm_root",
   corrTurnCount: 0,
-  turn_budget_ceiling: null,
+  turnBudgetCeiling: null,
   queueFull: false,
-  vault_refs: [],
+  vaultRefs: [],
 });
 
 const dryInput = (ctx: ClaimedTurnContext): SimulateTurnInput => ({

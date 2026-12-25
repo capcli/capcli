@@ -1,22 +1,21 @@
-import { authenticatePermit, matchPermitRightCore, narrowScopeKey, parseRegistryJson, readActiveBundle } from "@capcli/engine";
-import { loadStagedBundle } from "@capcli/governance";
+import { authenticatePermit, matchPermitRightCore, narrowScopeKey, readActiveBundle } from "@capcli/engine";
+import { loadStagedBundle, parseRegistryJsonCore } from "@capcli/governance";
 import {
   DiagCode,
-  type EngineStoreHandle,
   type JcsObject,
   SKILL_MD_FILE,
   assertBundleSha64,
   createCapcliError,
-  encodeBase64Pure,
   objectEntries,
   stripBearerPrefix,
   suggestionSuffix,
   utf8Bytes,
 } from "@capcli/protocol";
-import { decodeBase64 } from "@capcli/runtime";
+import { decodeBase64, encodeBase64, nowMs } from "@capcli/runtime";
 import { uploadWorkspaceBlob } from "./archive.wire.js";
-import { scheduleAfterReplyAdapter } from "./runtime.adapter.js";
+import { scheduleAfterReply } from "./dispatch-timer.wire.js";
 import { renderSkillMd } from "./skill.core.js";
+import type { SurfaceStore } from "./store.wire.js";
 import type { SurfaceContext } from "./surface.types.js";
 
 const CONTROL_PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
@@ -57,7 +56,7 @@ function assertControlPayload(verb: string, payload: JcsObject): void {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "blob_put requires non-empty b64", culprit: "caller" });
 }
 
-function handleDaemonBlobPut(store: EngineStoreHandle, permitScope: string, payload: JcsObject): JcsObject {
+function handleDaemonBlobPut(store: SurfaceStore, permitScope: string, payload: JcsObject): JcsObject {
   const b64 = typeof payload["b64"] === "string" ? payload["b64"] : "";
   if (b64.length === 0)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "blob_put requires non-empty b64", culprit: "caller" });
@@ -74,19 +73,19 @@ function resolveWorktreeBundleSha(payload: JcsObject): string | undefined {
   return typeof rawSha === "string" && rawSha.length > 0 ? assertBundleSha64(rawSha, "caller") : undefined;
 }
 
-const handleWorktreeSync = (activeStore: EngineStoreHandle, ctx: SurfaceContext, authRights: readonly string[], payload: JcsObject) => {
+const handleWorktreeSync = (activeStore: SurfaceStore, ctx: SurfaceContext, authRights: readonly string[], payload: JcsObject) => {
   if (!matchPermitRightCore(authRights, "verify") && !matchPermitRightCore(authRights, "apply")) {
     throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: "missing right verify or apply for worktree_sync" });
   }
   const bundleSha = resolveWorktreeBundleSha(payload);
-  const staged = bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha) : null;
+  const staged = bundleSha !== undefined ? loadStagedBundle(`${ctx.stateDir}/public/bundles`, bundleSha, parseRegistryJsonCore) : null;
   const activeBundle = staged === null ? readActiveBundle(activeStore).bundle : null;
-  const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null);
+  const reg = staged?.registry ?? (activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null);
   return {
     state_modified: false,
     data: {
       contracts_dts: staged?.contracts_dts ?? activeBundle?.contracts_dts ?? "",
-      client_files: { [SKILL_MD_FILE]: encodeBase64Pure(utf8Bytes(renderSkillMd(reg))) },
+      client_files: { [SKILL_MD_FILE]: encodeBase64(utf8Bytes(renderSkillMd(reg))) },
     },
   };
 };
@@ -95,12 +94,12 @@ export async function handleDaemonControlVerb(input: {
   readonly verb: string;
   readonly payload: JcsObject;
   readonly token: string | undefined;
-  readonly activeStore: EngineStoreHandle;
+  readonly activeStore: SurfaceStore;
   readonly ctx: SurfaceContext;
   readonly stopFn: (() => Promise<void>) | undefined;
 }): Promise<{ readonly state_modified: boolean; readonly data: JcsObject }> {
   const { verb, payload, token, activeStore, ctx, stopFn } = input;
-  const auth = authenticatePermit(activeStore, { bearerToken: stripBearerPrefix(token), hostUid: ctx.hostUid });
+  const auth = authenticatePermit(activeStore, { bearerToken: stripBearerPrefix(token), hostUid: ctx.hostUid }, nowMs());
   assertControlPayload(verb, payload);
   const handlers: Readonly<Record<string, () => { readonly state_modified: boolean; readonly data: JcsObject }>> = {
     blob_put: () => {
@@ -114,7 +113,7 @@ export async function handleDaemonControlVerb(input: {
       if (auth.principal !== "human")
         throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "daemon shutdown requires human principal" });
       if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "daemon shutdown requires root scope" });
-      if (stopFn !== undefined) scheduleAfterReplyAdapter(stopFn);
+      if (stopFn !== undefined) scheduleAfterReply(stopFn);
       return { state_modified: false, data: { stopped: true } };
     },
   };

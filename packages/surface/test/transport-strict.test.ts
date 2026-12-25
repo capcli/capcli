@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { type CapcliVerb, type JcsValue, isJcsObject, parseJcs } from "@capcli/protocol";
 import type { AxisFlags, TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { parseTransportInvocationCore } from "../src/dyffr-options.core.js";
-import { buildPagedHelpResultCore } from "../src/help-page.core.js";
+import { buildPagedHelpResult } from "../src/help-page.core.js";
 import { createDaemonRpcLineHandler } from "../src/rpc-server.wire.js";
+import { parseTransportInvocationCore } from "../src/transport-options.core.js";
 
 describe("strict transport arg shape", () => {
   const shape = (verb: CapcliVerb, args: Record<string, JcsValue>, sync: AxisFlags = {}, headers: Record<string, string> = {}) => {
@@ -31,7 +31,7 @@ describe("strict transport arg shape", () => {
   });
 
   test("help pages by line offset and budget", () => {
-    const first = buildPagedHelpResultCore("query", { budget: 10 });
+    const first = buildPagedHelpResult("query", { budget: 10 });
     const firstJson = parseJcs(first.syncFrame?.json ?? "{}");
     if (!isJcsObject(firstJson)) throw new Error("help json must be an object");
     const nextOffset = firstJson["help_next_offset"];
@@ -40,9 +40,9 @@ describe("strict transport arg shape", () => {
     expect(first.syncFrame?.text).toContain("next page: sync.after=");
     expect(nextOffset).toBeGreaterThan(0);
     expect(totalLines).toBeGreaterThan(nextOffset);
-    const second = buildPagedHelpResultCore("query", { budget: 10, after: String(nextOffset) });
+    const second = buildPagedHelpResult("query", { budget: 10, after: String(nextOffset) });
     expect(second.syncFrame?.text).toContain(`help lines ${nextOffset}-`);
-    expect(() => buildPagedHelpResultCore("query", { after: "bogus" })).toThrow(/line offset/);
+    expect(() => buildPagedHelpResult("query", { after: "bogus" })).toThrow(/line offset/);
   });
 
   test("rpc envelope unknown keys and loose control frames reject", async () => {
@@ -62,15 +62,16 @@ describe("strict transport arg shape", () => {
           bogus: 1,
           input: { command: "status", args: {}, sync: {}, headers: {}, traceId: "t", authHeader: null },
         }),
+        null,
       ),
     ).rejects.toThrow(/unknown RPC transport frame key/);
-    await expect(handler(JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: null, bogus: 1 }))).rejects.toThrow(
-      /unknown RPC control frame key/,
-    );
-    await expect(handler(JSON.stringify({ kind: "control", verb: 5, payload: {}, permit_token: null }))).rejects.toThrow(
+    await expect(
+      handler(JSON.stringify({ kind: "control", verb: "down", payload: {}, permit_token: null, bogus: 1 }), null),
+    ).rejects.toThrow(/unknown RPC control frame key/);
+    await expect(handler(JSON.stringify({ kind: "control", verb: 5, payload: {}, permit_token: null }), null)).rejects.toThrow(
       /control verb must be a non-empty string/,
     );
-    await expect(handler(JSON.stringify({ kind: "control", verb: "down", payload: null, permit_token: null }))).rejects.toThrow(
+    await expect(handler(JSON.stringify({ kind: "control", verb: "down", payload: null, permit_token: null }), null)).rejects.toThrow(
       /must not be null/,
     );
     await expect(
@@ -80,6 +81,7 @@ describe("strict transport arg shape", () => {
           archive: { entries: [], sliceCell: null, bogus: 1 },
           input: { command: "verify", args: {}, sync: {}, headers: {}, traceId: "t", authHeader: null },
         }),
+        null,
       ),
     ).rejects.toThrow(/unknown archive key/);
   });

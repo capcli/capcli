@@ -1,5 +1,5 @@
 import { createCapcliError } from "./diagnostics.core.js";
-import { hasCtrlChar } from "./primitives.core.js";
+import { hasCtrlChar } from "./ids.core.js";
 
 const AUTH_SCHEME_RE = /^([A-Za-z][A-Za-z0-9!#$&^_.+-]*)(?:\s+(.*))?$/;
 

@@ -8,7 +8,19 @@ import {
   concatBytes,
   utf8Bytes,
 } from "@capcli/protocol";
-import { type TimerHandle, afterMs } from "./runtime.adapter.js";
+
+interface TimerHandle {
+  readonly cancel: () => void;
+}
+
+const afterMs = (ms: number, fn: () => void): TimerHandle => {
+  const timer = setTimeout(fn, ms);
+  return {
+    cancel: (): void => {
+      clearTimeout(timer);
+    },
+  };
+};
 
 interface ConnState {
   buffer: Uint8Array;
@@ -82,7 +94,7 @@ export function startRawHttpServer(
   formatError: RawHttpErrorFormatter,
   deps: RawHttpServerDeps,
 ): RawHttpServerHandle {
-  const states = new WeakMap<object, ConnState>();
+  const states = new WeakMap<WritableSocket, ConnState>();
   const active = new Set<Promise<void>>();
   let connections = 0;
   const maxConnections = options.maxConnections ?? 64;

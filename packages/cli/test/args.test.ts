@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { extractCapcliShellArgs } from "@capcli/client";
-import { CLI_COMMAND_SPECS, CapcliDomainError, type CapcliVerb, DiagCode, parseMetaAction } from "@capcli/protocol";
-import { acceptedFlagsForVerb, buildCliHelpText } from "@capcli/protocol";
+import { buildCliHelpText, parseMetaAction, parseShellInvocation } from "@capcli/client";
+import { CLI_COMMAND_SPECS, CapcliDomainError, type CapcliVerb, DiagCode, acceptedFlagsForVerb } from "@capcli/protocol";
 
 const diag = (argv: readonly string[]): CapcliDomainError["diagnostic"] => {
   try {
-    extractCapcliShellArgs(argv);
+    parseShellInvocation(argv);
   } catch (err) {
     if (err instanceof CapcliDomainError) return err.diagnostic;
     throw err;
@@ -32,7 +31,7 @@ describe("help flags == accepted flags per verb", () => {
       expect(diag(["status", flag, ...(flag === "--intent" || flag === "--corr" ? ["x"] : [])]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     }
     expect(diag(["status", "--since", "tok"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(extractCapcliShellArgs(["status", "--caps", "--since", "tok"]).verb).toBe("status");
+    expect(parseShellInvocation(["status", "--caps", "--since", "tok"]).verb).toBe("status");
   });
   test("global help documents env, exit-6 codes, bool/repeat policy", () => {
     const help = buildCliHelpText();
@@ -92,8 +91,8 @@ describe("init/permit/data/addr validation", () => {
       ["init", "scaffold", "cell", "x", "extra"],
     ])
       expect(diag(argv).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(extractCapcliShellArgs(["init", "--dry-run"]).wireArgs["dry_run"]).toBe(true);
-    expect(extractCapcliShellArgs(["init", "scaffold", "cell", "draft"]).verb).toBe("init");
+    expect(parseShellInvocation(["init", "--dry-run"]).wireArgs["dry_run"]).toBe(true);
+    expect(parseShellInvocation(["init", "scaffold", "cell", "draft"]).verb).toBe("init");
     expect(diag(["init", "--slice", "Bogus!"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     expect(diag(["init", "--mirror", "ftp://x"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
@@ -105,9 +104,9 @@ describe("init/permit/data/addr validation", () => {
       ["up", "--rpc-addr", "https://h:1"],
     ])
       expect(diag(argv).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(extractCapcliShellArgs(["up", "--rpc-addr", "127.0.0.1:8443"]).wireArgs["rpc_addr"]).toBe("http://127.0.0.1:8443");
-    expect(extractCapcliShellArgs(["up", "--webhook-addr", "127.0.0.1:0"]).wireArgs["webhook_addr"]).toBe("127.0.0.1:0");
-    expect(extractCapcliShellArgs(["mcp", "--mcp-addr", "127.0.0.1:0"]).wireArgs["mcp_addr"]).toBe("127.0.0.1:0");
+    expect(parseShellInvocation(["up", "--rpc-addr", "127.0.0.1:8443"]).wireArgs["rpc_addr"]).toBe("http://127.0.0.1:8443");
+    expect(parseShellInvocation(["up", "--webhook-addr", "127.0.0.1:0"]).wireArgs["webhook_addr"]).toBe("127.0.0.1:0");
+    expect(parseShellInvocation(["mcp", "--mcp-addr", "127.0.0.1:0"]).wireArgs["mcp_addr"]).toBe("127.0.0.1:0");
   });
   test("empty list values consistent; grant rights grammar at shell via surface", () => {
     expect(diag(["permit", "grant", "--rights", ""]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
@@ -124,10 +123,10 @@ describe("enum/numeric/bool/repeat/missing-value policy", () => {
     expect(diag(["status", "--caps", "--after", "bogus!!"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
   test("bool forms, repeats, missing value, intent --", () => {
-    const shell = extractCapcliShellArgs(["emit", "a.b", "--wait", "false", "{}"]);
+    const shell = parseShellInvocation(["emit", "a.b", "--wait", "false", "{}"]);
     expect(shell.wireArgs["wait"]).toBe(false);
     expect(shell.wireArgs["payload"]).toBe("{}");
-    expect(extractCapcliShellArgs(["status", "--caps=true"]).wireArgs["caps"]).toBe(true);
+    expect(parseShellInvocation(["status", "--caps=true"]).wireArgs["caps"]).toBe(true);
     expect(diag(["status", "--format", "json", "--format", "compact"]).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     expect(diag(["status", "--format"]).code).toBe(DiagCode.E_NEEDS_INPUT);
     expect(diag(["emit", "a.b", "--intent", "--"]).code).toBe(DiagCode.E_NEEDS_INPUT);
@@ -138,7 +137,7 @@ describe("enum/numeric/bool/repeat/missing-value policy", () => {
 describe("meta help/version strictness", () => {
   test("invalid parts error instead of help/version masking", () => {
     expect(parseMetaAction(["bogus", "--help"]).kind).toBe("run");
-    expect(() => extractCapcliShellArgs(["bogus", "--help"])).toThrow();
+    expect(() => parseShellInvocation(["bogus", "--help"])).toThrow();
     expect(() => parseMetaAction(["--version", "--format", "yaml"])).toThrow(/compact\|json\|human/);
     expect(() => parseMetaAction(["status", "--version"])).toThrow();
     expect(parseMetaAction(["help", "status"])).toEqual({ kind: "help", verb: "status", format: undefined });
@@ -150,7 +149,7 @@ describe("meta help/version strictness", () => {
 
 describe("registry-aligned flag specs", () => {
   test("state-dir is universal, cli-only in passthrough, and global before the verb", () => {
-    const shell = extractCapcliShellArgs(["status", "--state-dir", "/tmp/capcli-state"]);
+    const shell = parseShellInvocation(["status", "--state-dir", "/tmp/capcli-state"]);
     expect(shell.wireArgs["state_dir"]).toBe("/tmp/capcli-state");
     expect(shell.passthroughArgv.join(" ")).not.toContain("state_dir");
     expect(parseMetaAction(["--state-dir", "/tmp/capcli-state", "status"])).toEqual({
@@ -161,17 +160,17 @@ describe("registry-aligned flag specs", () => {
   });
 
   test("repair takes a string prefix token, not a boolean", () => {
-    const shell = extractCapcliShellArgs(["query", "ledger", "--repair", "subtree_1"]);
+    const shell = parseShellInvocation(["query", "ledger", "--repair", "subtree_1"]);
     expect(shell.wireArgs["repair"]).toBe("subtree_1");
     expect(diag(["query", "ledger", "--repair"]).code).toBe(DiagCode.E_NEEDS_INPUT);
     expect(buildCliHelpText("query")).toContain("--repair <prefix>");
   });
 
   test("dedup-key and mirror validate from their registry value rules", () => {
-    expect(extractCapcliShellArgs(["emit", "a.b", "{}", "--dedup-key", "ck_1"]).wireArgs["dedup_key"]).toBe("ck_1");
+    expect(parseShellInvocation(["emit", "a.b", "{}", "--dedup-key", "ck_1"]).wireArgs["dedup_key"]).toBe("ck_1");
     expect(diag(["emit", "a.b", "{}", "--dedup-key", "bad key!"]).remedy).toContain("expected an idempotency key");
-    expect(extractCapcliShellArgs(["init", "--mirror", "s3://bucket/prefix"]).wireArgs["mirror"]).toBe("s3://bucket/prefix");
-    expect(extractCapcliShellArgs(["init", "--mirror", "none"]).wireArgs["mirror"]).toBe("none");
+    expect(parseShellInvocation(["init", "--mirror", "s3://bucket/prefix"]).wireArgs["mirror"]).toBe("s3://bucket/prefix");
+    expect(parseShellInvocation(["init", "--mirror", "none"]).wireArgs["mirror"]).toBe("none");
     expect(diag(["init", "--mirror", "ftp://x"]).remedy).toContain("expected s3://<bucket>[/<prefix>] or none");
   });
 });

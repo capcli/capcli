@@ -8,11 +8,10 @@ import {
   hasOwn,
   isArrayOf,
   objectEntries,
-  ownPropValue,
 } from "@capcli/protocol";
 import type { SchemaNodeCarrier } from "./builder.phase.types.js";
-import type { SchemaCompositeArg } from "./builder.types.js";
-import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
+import type { SchemaCompositeArg, SchemaDsl } from "./builder.types.js";
+import { assertNonEmptyCore, assertSafeEntityIdCore, fail, isRecord } from "./fail.core.js";
 
 const PRIMITIVES: readonly SchemaPrimitiveKind[] = ["string", "int", "number", "boolean"];
 const EMPTY_META: SchemaMeta = Object.freeze({});
@@ -21,25 +20,16 @@ export const once = <T>(curr: T | undefined, label: string, next: T): T =>
 
 const isValidLit = (v: string | number | boolean): boolean =>
   typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0));
-type PropVal = object | string | number | boolean | bigint | symbol | null | undefined;
-const isNode = (v: PropVal): boolean => {
-  if (typeof v !== "object" || v === null || !hasOwn(v, "kind") || !hasOwn(v, "meta")) return false;
-  const meta = ownPropValue(v, "meta");
-  return typeof meta === "object" && meta !== null;
-};
-const isIoReplyArg = (arg: SchemaCompositeArg): arg is { readonly resource: string; readonly op: string } => {
-  if (typeof arg !== "object" || arg === null || isArrayOf(arg) || !hasOwn(arg, "resource") || !hasOwn(arg, "op")) return false;
-  return typeof ownPropValue(arg, "resource") === "string" && typeof ownPropValue(arg, "op") === "string";
-};
-const isSchemaCarrier = (arg: SchemaCompositeArg): arg is SchemaNodeCarrier => {
-  if (typeof arg !== "object" || arg === null || isArrayOf(arg) || isIoReplyArg(arg) || !hasOwn(arg, "node")) return false;
-  return isNode(ownPropValue(arg, "node"));
-};
+const isNode = (v: unknown): v is SchemaNode => isRecord(v) && typeof v["kind"] === "string" && hasOwn(v, "meta") && isRecord(v["meta"]);
+const isIoReplyArg = (arg: unknown): arg is { readonly resource: string; readonly op: string } =>
+  isRecord(arg) && typeof arg["resource"] === "string" && typeof arg["op"] === "string";
+/** Explicit narrowing for a SchemaDef arriving as `unknown` at builder boundaries. */
+export const isSchemaNodeCarrier = (arg: unknown): arg is SchemaNodeCarrier => isRecord(arg) && !isIoReplyArg(arg) && isNode(arg["node"]);
 const isShapeRecord = (arg: SchemaCompositeArg): arg is Readonly<Record<string, SchemaNodeCarrier>> =>
-  typeof arg === "object" && arg !== null && !isArrayOf(arg) && !isIoReplyArg(arg) && !isSchemaCarrier(arg);
+  isRecord(arg) && !isIoReplyArg(arg) && !isSchemaNodeCarrier(arg);
 const isOptionalNode = (node: SchemaNode): boolean => node.kind === "optional" || (node.kind === "nullable" && isOptionalNode(node.inner));
 const requireCarrier = (arg: SchemaCompositeArg, label: string): SchemaNodeCarrier =>
-  isSchemaCarrier(arg) ? arg : fail(`${label} requires SchemaDef`);
+  isSchemaNodeCarrier(arg) ? arg : fail(`${label} requires SchemaDef`);
 const wrapInner = (kind: "optional" | "nullable", arg: SchemaCompositeArg): SchemaNode => {
   const inner = requireCarrier(arg, kind).node;
   return inner.kind === kind ? inner : { kind, inner, meta: EMPTY_META };
@@ -62,7 +52,7 @@ const COMPOSITES: Readonly<Record<string, (arg: SchemaCompositeArg) => SchemaNod
     if (!isShapeRecord(arg)) return fail("object requires schema shape record");
     const entries = objectEntries(arg).map(([k, v]): readonly [string, SchemaNode] => {
       assertNonEmptyCore(k, "object property");
-      return isSchemaCarrier(v) ? [k, v.node] : fail(`invalid schema for property ${k}`);
+      return isSchemaNodeCarrier(v) ? [k, v.node] : fail(`invalid schema for property ${k}`);
     });
     const required = Object.freeze(entries.filter(([, n]) => !isOptionalNode(n)).map(([k]) => k));
     return {
@@ -106,15 +96,31 @@ function wrap<TOutput>(node: SchemaNode): SchemaDef<TOutput> {
   });
 }
 
-export const createSchemaNodeCore = <TOutput>(primitive: SchemaPrimitiveKind): SchemaDef<TOutput> =>
+const createSchemaNodeCore = <TOutput>(primitive: SchemaPrimitiveKind): SchemaDef<TOutput> =>
   PRIMITIVES.includes(primitive)
     ? wrap<TOutput>({ kind: "primitive", primitive, meta: EMPTY_META })
     : fail(`invalid primitive ${primitive}`);
 const isIntValue = (value: number): value is Int => Number.isSafeInteger(value) && !Object.is(value, -0);
-export const createIntCore = (value: number): Int => (isIntValue(value) ? value : fail(`int() requires a safe integer, got ${value}`));
+export const int = (value: number): Int => (isIntValue(value) ? value : fail(`int() requires a safe integer, got ${value}`));
 
-export function createSchemaCompositeCore<TOutput>(kind: string, arg: SchemaCompositeArg): SchemaDef<TOutput> {
+function createSchemaCompositeCore<TOutput>(kind: string, arg: SchemaCompositeArg): SchemaDef<TOutput> {
   if (!hasOwn(COMPOSITES, kind)) return fail(`unknown schema kind ${kind}`);
   const build = COMPOSITES[kind];
   return build !== undefined ? wrap<TOutput>(build(arg)) : fail(`unknown schema kind ${kind}`);
 }
+
+/** Guest schema DSL: primitive/composite constructors over the node builders above. */
+export const s: SchemaDsl = {
+  string: () => createSchemaNodeCore("string"),
+  int: () => createSchemaNodeCore("int"),
+  number: () => createSchemaNodeCore("number"),
+  boolean: () => createSchemaNodeCore("boolean"),
+  enum: (values) => createSchemaCompositeCore("enum", values),
+  literal: (value) => createSchemaCompositeCore("literal", value),
+  array: (items) => createSchemaCompositeCore("array", items),
+  object: (shape) => createSchemaCompositeCore("object", shape),
+  ref: (cellId) => createSchemaCompositeCore("ref", cellId),
+  ioReply: (resourceId, op) => createSchemaCompositeCore("io_reply", { resource: resourceId, op }),
+  optional: (inner) => createSchemaCompositeCore("optional", inner),
+  nullable: (inner) => createSchemaCompositeCore("nullable", inner),
+};

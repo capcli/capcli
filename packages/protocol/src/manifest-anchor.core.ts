@@ -1,7 +1,7 @@
 import { createCapcliError } from "./diagnostics.core.js";
+import { SHA256_HEX_RE } from "./ids.core.js";
 import { parseJcs } from "./jcs.core.js";
-import { SHA256_HEX_RE } from "./patterns.core.js";
-import { cmpLex, isJcsObject, objectEntries } from "./primitives.core.js";
+import { cmpLex, isJcsObject, objectEntries } from "./object.core.js";
 import type { JcsObject } from "./wire.types.js";
 
 export interface ManifestAnchor {

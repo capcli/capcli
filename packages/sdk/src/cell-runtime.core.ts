@@ -4,10 +4,11 @@ import {
   type CellAwaitSendOptions,
   type CellContext,
   type CellManifest,
+  type CellMode,
   type CellSendOptions,
+  type CellTurnHandlerArgs,
   type CellViewSlot,
   type Effect,
-  type EffectLike,
   type JcsObject,
   type JcsValue,
   TAINT_VALUES,
@@ -15,13 +16,14 @@ import {
   type TurnContextWire,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
+  type TurnViewData,
   type ViewFenceSpec,
-  applyWithArg,
   assertStrictJcs,
   decodePrecondition,
   decodeViewFenceWindow,
   deriveTurnUuid,
   fromEntries,
+  hmacSha256HexPure,
   isArrayOf,
   isJcsObject,
   objectEntries,
@@ -30,17 +32,43 @@ import {
   reqNum,
   reqStr,
 } from "@capcli/protocol";
-import type { TurnViewData } from "@capcli/protocol";
 import { flattenEffects } from "./effects.core.js";
 import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
 
-export type HandlerFnT = (input: never) => object | JcsValue | undefined;
+/**
+ * A stored turn handler. The builder's typed surface already checked the
+ * precise payload/state signature; storage erases to the default handler
+ * args and the return value is narrowed from `unknown` by flattenEffects.
+ */
+export type TurnHandlerFn = (args: CellTurnHandlerArgs<CellMode, JcsValue, JcsValue, Readonly<Record<string, CellViewSlot>>>) => unknown;
 
-export interface TurnRuntimeSink {
+interface TurnRuntimeSink {
   readonly nextSeq: () => number;
   readonly log: (message: string) => void;
   readonly readLogs: () => readonly string[];
 }
+
+/** Turn-scoped log/sequence accumulator; the one mutable cell in a turn. */
+class TurnSink implements TurnRuntimeSink {
+  private logs: readonly string[] = [];
+  private seq = 0;
+
+  nextSeq(): number {
+    const current = this.seq;
+    this.seq += 1;
+    return current;
+  }
+
+  log(message: string): void {
+    this.logs = [...this.logs, message];
+  }
+
+  readLogs(): readonly string[] {
+    return Object.freeze([...this.logs]);
+  }
+}
+
+const createTurnSink = (): TurnRuntimeSink => new TurnSink();
 
 const isTaint = (v: JcsValue | undefined): v is Taint => typeof v === "string" && pickOneOf(TAINT_VALUES, v) !== undefined;
 
@@ -94,16 +122,11 @@ const parseTurnInput = (raw: JcsValue): TurnInputEnvelope => {
 };
 
 export const buildHandle =
-  (
-    manifest: CellManifest,
-    dispatchMap: ReadonlyMap<string, HandlerFnT>,
-    sha256: (data: string) => string,
-    createSink: () => TurnRuntimeSink,
-  ) =>
+  (manifest: CellManifest, dispatchMap: ReadonlyMap<string, TurnHandlerFn>) =>
   (input: TurnInputEnvelope): TurnOutputEnvelope => {
     const fn = dispatchMap.get(input.message);
     if (fn === undefined) return fail(`unknown message ${input.message} on ${manifest.id}`);
-    const sink = createSink();
+    const sink = createTurnSink();
     const routeSelf = (target: string): string => {
       if (manifest.concurrency.mode !== "partitioned" || input.ctx.partition_key.length === 0) return target;
       const parsed = parseSignalTarget(target);
@@ -111,7 +134,7 @@ export const buildHandle =
         ? `${parsed.cellId}:${input.ctx.partition_key}.${parsed.msgName}`
         : target;
     };
-    const makeSend = (target: string, payload: JcsValue | object, opts?: CellSendOptions): Effect => {
+    const makeSend = (target: string, payload: unknown, opts?: CellSendOptions): Effect => {
       let resolved = target;
       if (opts?.partitionKey !== undefined) {
         const parsed = parseSignalTarget(target);
@@ -133,6 +156,9 @@ export const buildHandle =
           : {}),
       });
     };
+    // Cell payload defaults are `unknown` in protocol: every payload/state/
+    // request crossing into an effect is narrowed by assertStrictJcs here,
+    // the single runtime boundary, never by a reflection helper.
     const ctx: CellContext = Object.freeze({
       ts: input.ctx.ts,
       scopeKey: input.ctx.scope_key,
@@ -140,10 +166,12 @@ export const buildHandle =
       corrId: input.ctx.corr_id,
       epoch: input.ctx.epoch,
       partitionKey: input.ctx.partition_key,
-      uuid: () => deriveTurnUuid(input.ctx.permit_id, input.ctx.signal_id, sink.nextSeq(), sha256),
+      // Real HMAC-SHA256 (keyed by permit id), never the plain 1-arg hash:
+      // a HashFn is silently assignable to HmacFn, so name the HMAC explicitly.
+      uuid: () => deriveTurnUuid(input.ctx.permit_id, input.ctx.signal_id, sink.nextSeq(), hmacSha256HexPure),
       log: (message: string) => sink.log(String(message)),
       self: <TMsg extends string>(msg: TMsg): `${string}.${TMsg}` => `${manifest.id}.${msg}`,
-      mutate: (nextState: JcsValue | object) =>
+      mutate: (nextState: unknown) =>
         manifest.concurrency.mode === "stateless"
           ? fail("stateless cell cannot mutate")
           : Object.freeze({ kind: "Mutate", mode: "set", next_state: assertStrictJcs(nextState) }),
@@ -156,7 +184,7 @@ export const buildHandle =
         Object.freeze({ kind: "Cancel", match_kind: "cancel_key", match_value: assertNonEmptyCore(cancelKey, "cancelKey") }),
       cancelSelfCorr: (corrId?: string) =>
         Object.freeze({ kind: "Cancel", match_kind: "corr_id", match_value: assertNonEmptyCore(corrId ?? input.ctx.corr_id, "corrId") }),
-      io: (resourceId: string, op: string, request: JcsValue | object, replyTo: string) =>
+      io: (resourceId: string, op: string, request: unknown, replyTo: string) =>
         Object.freeze({
           kind: "Io",
           resource_id: assertSafeEntityIdCore(resourceId, "io resourceId"),
@@ -165,21 +193,21 @@ export const buildHandle =
           reply_to: routeSelf(replyTo),
         }),
       fail: (reason: string) => Object.freeze({ kind: "Fail", terminal_reason: assertNonEmptyCore(reason, "fail reason") }),
-      awaitTimeout: (slot: string, delayMs: number, onTimeout: string, payload: JcsValue | object) =>
+      awaitTimeout: (slot: string, delayMs: number, onTimeout: string, payload: unknown) =>
         Number.isFinite(delayMs) && delayMs >= 0
           ? Object.freeze([
               ctx.cancel(slot),
               makeSend(routeSelf(onTimeout), payload, { deliverAt: input.ctx.ts + delayMs, cancelKey: slot }),
             ])
           : fail("timeout delayMs must be >= 0"),
-      awaitIo: (resourceId: string, op: string, request: JcsValue | object, opts: CellAwaitIoOptions<`${string}.${string}`>) =>
+      awaitIo: (resourceId: string, op: string, request: unknown, opts: CellAwaitIoOptions<`${string}.${string}`>) =>
         Object.freeze([
           ctx.io(resourceId, op, request, opts.replyTo),
           ...(opts.timeoutSlot !== undefined
             ? ctx.awaitTimeout(opts.timeoutSlot, opts.timeoutMs, opts.onTimeout, opts.timeoutPayload)
             : []),
         ]),
-      awaitSend: (target: string, payload: JcsValue | object, opts: CellAwaitSendOptions<`${string}.${string}`>) =>
+      awaitSend: (target: string, payload: unknown, opts: CellAwaitSendOptions<`${string}.${string}`>) =>
         Object.freeze([
           makeSend(target, payload, opts),
           ...(opts.timeoutSlot !== undefined
@@ -205,15 +233,11 @@ export const buildHandle =
         ]),
       ),
     );
-    const effects = flattenEffects(
-      applyWithArg<readonly EffectLike[] | object>(fn, Object.freeze({ state: input.state, payload: input.payload, views, ctx })),
-    );
+    const effects = flattenEffects(fn(Object.freeze({ state: input.state, payload: input.payload, views, ctx })));
     return Object.freeze({ effects, logs: sink.readLogs() });
   };
 
 export function executeWorkerTurnCore(cellModule: BuiltCellModule, input: JcsValue): TurnOutputEnvelope {
   const out = cellModule.handle(parseTurnInput(input));
-  return typeof out === "object" && out !== null && isArrayOf(out.effects) && isArrayOf(out.logs)
-    ? out
-    : fail("corrupt TurnOutputEnvelope");
+  return isArrayOf(out.effects) && isArrayOf(out.logs) ? out : fail("corrupt TurnOutputEnvelope");
 }

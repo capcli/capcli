@@ -1,11 +1,10 @@
+import type { CellCountRecord } from "@capcli/engine";
 import {
-  AWAITING_APPROVAL_STATUS,
   type CapsCellEntry,
   type CapsResourceEntry,
   type CapsResult,
   type DriftEntry,
   FROZEN_LIMITS,
-  type LiveCellSummary,
   type QueuedApplyRow,
   type RegistryCellEntry,
   type RegistryJson,
@@ -66,10 +65,13 @@ function inCellSlice(registry: RegistryJson, cellId: string, sliceCell: string):
 
 const DEFAULT_CAPS_LIMIT = 5;
 
+/** Surface-owned UX status string; engine counts it as a caller-supplied value. */
+export const AWAITING_APPROVAL = "awaiting_approval";
+
 export function projectCaps(input: {
   readonly registry: RegistryJson | null;
   readonly permit: CoveragePermitInput;
-  readonly liveCells: readonly LiveCellSummary[];
+  readonly liveCells: readonly CellCountRecord[];
   readonly ambiguousByResource: Readonly<Record<string, number>>;
   readonly pendingApplies: readonly QueuedApplyRow[];
   readonly opts: {
@@ -82,7 +84,7 @@ export function projectCaps(input: {
   readonly matchRight: (grantedRights: readonly string[], requiredRight: string) => boolean;
 }): CapsResult {
   const { registry, permit, liveCells, ambiguousByResource, pendingApplies, opts, matchRight } = input;
-  const liveMap = new Map(liveCells.map((c) => [c.cell_type, c]));
+  const liveMap = new Map(liveCells.map((c) => [c.cellType, c]));
   const allCells: CapsCellEntry[] = objectEntries(registry?.cells ?? {})
     .sort(([a], [b]) => cmpLex(a, b))
     .map(([id, entry]): CapsCellEntry => {
@@ -94,14 +96,14 @@ export function projectCaps(input: {
         summary: resolveCellSummaryCore(entry),
         retired: Boolean(entry.retired),
         rows: live?.rows ?? 0,
-        status_counts: live?.status_counts ?? {},
+        status_counts: live?.statusCounts ?? {},
         quarantined: live?.quarantined ?? 0,
         dlq: live?.dlq ?? 0,
         can_invoke: { covered: cov.covered.length, total: cov.total },
         ...(opts.sliceCell !== undefined ? { in_slice: registry !== null && inCellSlice(registry, id, opts.sliceCell) } : {}),
       };
     })
-    .filter((c) => !opts.attentionOnly || c.quarantined > 0 || c.dlq > 0 || (c.status_counts[AWAITING_APPROVAL_STATUS] ?? 0) > 0);
+    .filter((c) => !opts.attentionOnly || c.quarantined > 0 || c.dlq > 0 || (c.status_counts[AWAITING_APPROVAL] ?? 0) > 0);
   const maxCells = opts.limit ?? DEFAULT_CAPS_LIMIT;
   const cells = allCells.slice(0, maxCells);
   const resources: CapsResourceEntry[] = objectEntries(registry?.resources ?? {})

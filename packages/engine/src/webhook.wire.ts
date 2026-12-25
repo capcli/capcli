@@ -2,7 +2,6 @@ import {
   CapcliDomainError,
   DEFAULT_SYSTEM_LIMITS,
   DiagCode,
-  type EngineStoreHandle,
   type ResourceSpec,
   type SchemaNode,
   type WebhookIngressInput,
@@ -12,19 +11,26 @@ import {
   objectValues,
 } from "@capcli/protocol";
 import { utf8Bytes } from "@capcli/protocol";
-import { decodeBase64, decodeHex, hmacSha256Bytes, hmacSha256Hex, sha256Hex, timingSafeEqBytes } from "@capcli/runtime";
+import {
+  decodeBase64,
+  decodeHex,
+  encodeBase64,
+  hmacSha256Bytes,
+  hmacSha256Hex,
+  sha256Hex,
+  timingSafeEqBytes,
+  verifyEd25519Sync,
+} from "@capcli/runtime";
 import { newTraceId, nowMs } from "@capcli/runtime";
-import { readCappedStream } from "@capcli/runtime";
-import { verifyEd25519Adapter } from "@capcli/runtime";
 import { admitSignal } from "./dispatch-admit.wire.js";
-import { type WebhookServerOptions, startBunWebhookServerAdapter } from "./http.adapter.js";
 import { readInstanceConfig } from "./instance-sync.wire.js";
 import { assertPermitRowActiveCore, validateWebhookScopeCore } from "./permit.core.js";
-import { renderPrometheusMetrics } from "./sqlite-metrics.wire.js";
-import { readWebhookPermit } from "./sqlite-permits.wire.js";
+import { readWebhookPermit } from "./permit.repo.js";
 import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
-import { readActiveRegistryJson } from "./store.wire.js";
-import { resolveVaultSecrets, vaultCacheOf } from "./vault.wire.js";
+import type { EngineStore } from "./store.types.js";
+import { readActiveRegistry } from "./store.wire.js";
+import { resolveVaultSecrets } from "./vault.wire.js";
+import { type WebhookServerOptions, startWebhookHttpServer } from "./webhook-http.wire.js";
 import {
   type WebhookCryptoDeps,
   assertWebhookSignatureCore,
@@ -41,7 +47,7 @@ const WEBHOOK_CRYPTO: WebhookCryptoDeps = {
   timingSafeEqBuf: timingSafeEqBytes,
   decodeBase64: decodeBase64,
   decodeHex: decodeHex,
-  verifyEd25519: verifyEd25519Adapter,
+  verifyEd25519: async (publicKey, signedPayload, signature) => verifyEd25519Sync(publicKey, signedPayload, encodeBase64(signature)),
 };
 
 function mapWebhookErrorStatus(err: Error | null): 400 | 401 | 429 {
@@ -56,12 +62,12 @@ export const deriveWebhookDedupKey = (resourceId: string, rawBody: string): stri
   deriveWebhookDedupKeyCore(resourceId, {}, rawBody, sha256Hex);
 
 export async function handleWebhookIngress(args: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly resource: ResourceSpec;
   readonly input: WebhookIngressInput;
   readonly secrets: readonly string[];
   readonly targetSchema: SchemaNode;
-  readonly require_clean: boolean;
+  readonly requireClean: boolean;
   readonly maxWebhookBytes?: number | undefined;
 }): Promise<WebhookIngressResult> {
   const {
@@ -70,7 +76,7 @@ export async function handleWebhookIngress(args: {
     input,
     secrets,
     targetSchema,
-    require_clean,
+    requireClean,
     maxWebhookBytes = DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
   } = args;
   if (resource.webhook === undefined) return { http_status: 400 };
@@ -84,42 +90,57 @@ export async function handleWebhookIngress(args: {
       headers: input.headers,
       signedPayload,
       secrets,
-      tolerance_seconds: resource.webhook.tolerance_seconds,
+      toleranceSeconds: resource.webhook.tolerance_seconds,
       nowMs: input.now_ms,
       deps: WEBHOOK_CRYPTO,
     });
     const hook = resource.webhook;
     const extracted = extractWebhookFields(input.raw_body, hook.scope_key, hook.scope_key_from, hook.partition_key_from, hook.payload_map);
     const target = formatWebhookTarget(hook.target, extracted.partitionKey);
-    const admitted = admitSignal(store, {
-      target,
-      payload: extracted.payload,
-      schema: targetSchema,
-      permit_id: permit.id,
-      signal_id: newTraceId(),
-      dedup_key: deriveWebhookDedupKeyCore(resource.id, input.headers, input.raw_body, sha256Hex),
-      dedup_global: true,
-      taint: "untrusted",
-      require_clean: require_clean,
-      scope_key: validateWebhookScopeCore(extracted.scopeKey),
-    });
+    const admitted = admitSignal(
+      store,
+      {
+        target,
+        payload: extracted.payload,
+        schema: targetSchema,
+        permit_id: permit.id,
+        signal_id: newTraceId(),
+        dedup_key: deriveWebhookDedupKeyCore(resource.id, input.headers, input.raw_body, sha256Hex),
+        dedup_global: true,
+        taint: "untrusted",
+        require_clean: requireClean,
+        scope_key: validateWebhookScopeCore(extracted.scopeKey),
+      },
+      input.now_ms,
+    );
     return { http_status: 202, signal_id: admitted.signal_id, deduplicated: admitted.deduplicated };
   } catch (err) {
     return { http_status: mapWebhookErrorStatus(err instanceof Error ? err : null) };
   }
 }
 
+export interface WebhookServerEntry {
+  readonly resource: ResourceSpec;
+  readonly targetSchema: SchemaNode;
+  readonly requireClean: boolean;
+}
+
+export interface StartWebhookServerOptions extends WebhookServerOptions {
+  readonly maxWebhookBytes?: number | undefined;
+  /** Surface-owned Prometheus rendering over engine numeric metrics. */
+  readonly renderMetrics: () => string;
+}
+
 export function startWebhookServer(
-  store: EngineStoreHandle,
+  store: EngineStore,
   addr: string,
-  entries: readonly { readonly resource: ResourceSpec; readonly targetSchema: SchemaNode; readonly require_clean: boolean }[],
-  maxWebhookBytes?: number,
-  opts: WebhookServerOptions = {},
+  entries: readonly WebhookServerEntry[],
+  opts: StartWebhookServerOptions,
 ): Promise<WebhookServerHandle> {
   const byId = new Map(entries.map((entry) => [entry.resource.id, entry]));
   const getMaxBytes = () =>
-    maxWebhookBytes ?? readActiveRegistryJson(store)?.limits.max_webhook_payload_bytes ?? DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes;
-  return startBunWebhookServerAdapter({
+    opts.maxWebhookBytes ?? readActiveRegistry(store)?.limits.max_webhook_payload_bytes ?? DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes;
+  return startWebhookHttpServer({
     addr,
     onWebhook: async (resourceId, input) => {
       const found = byId.get(resourceId);
@@ -131,7 +152,7 @@ export function startWebhookServer(
             refs,
             deriveStateDirFromDbPathCore(store.dbPath),
             { backend: readInstanceConfig(store).vault.backend },
-            vaultCacheOf(store),
+            store.caches.vaultCache,
           ),
         );
         return await handleWebhookIngress({
@@ -140,16 +161,16 @@ export function startWebhookServer(
           input,
           secrets,
           targetSchema: found.targetSchema,
-          require_clean: found.require_clean,
+          requireClean: found.requireClean,
           maxWebhookBytes: getMaxBytes(),
         });
       } catch (err) {
         return { http_status: mapWebhookErrorStatus(err instanceof Error ? err : null) };
       }
     },
-    onMetrics: () => renderPrometheusMetrics(store),
+    onMetrics: opts.renderMetrics,
     getMaxWebhookBytes: getMaxBytes,
-    deps: { readCappedStream: readCappedStream, nowMs: nowMs },
+    deps: { nowMs },
     opts,
   });
 }

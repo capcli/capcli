@@ -65,10 +65,40 @@ function compress(h: State, block: Uint8Array, offset: number): State {
   ];
 }
 
-export function sha256HexPure(data: string): string {
-  const blocks = paddedBlocks(utf8Bytes(data));
+function sha256Bytes(data: Uint8Array): Uint8Array {
+  const blocks = paddedBlocks(data);
   const initial: State = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
   const offsets = Array.from({ length: blocks.byteLength / 64 }, (_, i) => i * 64);
   const h = offsets.reduce<State>((state, off) => compress(state, blocks, off), initial);
-  return h.map((x) => x.toString(16).padStart(8, "0")).join("");
+  const out = new Uint8Array(32);
+  const view = new DataView(out.buffer);
+  h.forEach((word, i) => view.setUint32(i * 4, word));
+  return out;
+}
+
+const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+export function sha256HexPure(data: string): string {
+  return hexOf(sha256Bytes(utf8Bytes(data)));
+}
+
+/** RFC 2104 HMAC-SHA256 over UTF-8 key/message; matches `node:crypto` `createHmac("sha256", key)`. */
+export function hmacSha256HexPure(key: string, message: string): string {
+  const keyBytes = utf8Bytes(key);
+  const blockKey = keyBytes.byteLength > 64 ? sha256Bytes(keyBytes) : keyBytes;
+  const inner = new Uint8Array(64);
+  const outer = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) {
+    const b = blockKey[i] ?? 0;
+    inner[i] = b ^ 0x36;
+    outer[i] = b ^ 0x5c;
+  }
+  const messageBytes = utf8Bytes(message);
+  const innerData = new Uint8Array(64 + messageBytes.byteLength);
+  innerData.set(inner);
+  innerData.set(messageBytes, 64);
+  const outerData = new Uint8Array(64 + 32);
+  outerData.set(outer);
+  outerData.set(sha256Bytes(innerData), 64);
+  return hexOf(sha256Bytes(outerData));
 }

@@ -1,26 +1,27 @@
-import type { VerbResult } from "@capcli/protocol";
 import { type AuthenticatedPermit, TOKEN_CAGE } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
 import { CAPS_VIEW_ENTRY, toCapsSyncEntitiesCore } from "./caps-sync.core.js";
-import { computeSnapshotShaCore } from "./dyffr-receipt.core.js";
-import type { CapcliTransportDeps } from "./dyffr.types.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
+import { computeSnapshotSha } from "./receipt.core.js";
 import { buildCapsSnapshot } from "./registry-projection.wire.js";
-import { assertKnownStatusSlice } from "./status-verb.wire.js";
-import type { VerbCommandOptions } from "./surface.types.js";
+import { readActiveRegistryJson } from "./store.wire.js";
+import { assertKnownSlice } from "./surface-policy.core.js";
+import type { StatusCommandOptions, VerbResult } from "./surface.types.js";
 import { runEntitySyncCycle } from "./sync-entity.wire.js";
+import type { CapcliTransportDeps } from "./transport.types.js";
 
 export function runCapsSyncCycle(args: {
   readonly deps: CapcliTransportDeps;
   readonly input: TransportInvocationInput;
   readonly auth: AuthenticatedPermit;
   readonly scopeKey: string;
-  readonly opts: VerbCommandOptions;
+  readonly opts: StatusCommandOptions;
   readonly effectiveTty: boolean;
 }): Promise<VerbResult> {
   const { deps, input, auth, scopeKey, opts, effectiveTty } = args;
-  if (opts.sliceCell !== undefined) assertKnownStatusSlice(deps.store, opts.sliceCell);
+  if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistryJson(deps.store)?.cells ?? {})), opts.sliceCell);
   const { caps, writeSeq, activeBundleSha } = buildCapsSnapshot(deps.store, auth, scopeKey, opts, Number.MAX_SAFE_INTEGER);
   assertFieldsKnownCore("caps", input.sync.fields, CAPS_VIEW_ENTRY);
   const params: JsonObject = {
@@ -43,7 +44,7 @@ export function runCapsSyncCycle(args: {
     loadSnapshot: () => ({
       items: toCapsSyncEntitiesCore(caps),
       readEpoch: writeSeq,
-      viewSha256: computeSnapshotShaCore("caps", toCapsSyncEntitiesCore(caps)),
+      viewSha256: computeSnapshotSha("caps", toCapsSyncEntitiesCore(caps), sha256Hex),
       pagination: { has_more: false, next_cursor: null },
     }),
     buildData: () => toJcsObjectCore(caps),

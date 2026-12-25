@@ -103,14 +103,14 @@ async function runFixtureDeterminism(
 export async function runDeterminismStage(
   stagingDir: string,
   artifacts: ExtractedBundleArtifacts,
+  startMs: number,
   opts?: WorkerRunOptions,
 ): Promise<VerifyStageResult> {
-  const start = nowMs();
   const diagnostics: Diagnostic[] = [];
   for (const cellEntry of objectValues(artifacts.cellModules)) {
     for (const fix of cellEntry.module.fixtures) {
       diagnostics.push(...(await runFixtureDeterminism(stagingDir, cellEntry.module, fix, artifacts.systemManifest.limits, opts ?? {})));
     }
   }
-  return { stage: "determinism", ok: diagnostics.length === 0, duration_ms: nowMs() - start, diagnostics };
+  return { stage: "determinism", ok: diagnostics.length === 0, duration_ms: nowMs() - startMs, diagnostics };
 }

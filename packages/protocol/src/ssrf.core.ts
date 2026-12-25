@@ -1,8 +1,6 @@
 import { createCapcliError } from "./diagnostics.core.js";
-import { normalizeHostname } from "./url.core.js";
-import type { UrlConstructor } from "./url.types.js";
-
-declare const URL: UrlConstructor;
+import { normalizeHostname, parseUrl } from "./url.core.js";
+import type { UrlParts } from "./url.types.js";
 
 const STRICT_V4_RE = /^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/;
 const PURE_DECIMAL_RE = /^\d{1,10}$/;
@@ -168,24 +166,24 @@ function assertEgressHostAllowed(host: string, egressHosts: readonly string[] | 
     throw createCapcliError({ code: "E_IO_SSRF", remedy: `egress host ${JSON.stringify(host)} is not allowlisted`, culprit: "caller" });
 }
 
-const parseEgressUrl = (urlStr: string): URL => {
+const parseEgressUrl = (urlStr: string): UrlParts => {
   if (urlStr.length === 0 || /[\s\\\0\r\n]/.test(urlStr))
     throw createCapcliError({ code: "E_IO_SSRF", remedy: "invalid egress url characters", culprit: "caller" });
   try {
-    return new URL(urlStr);
+    return parseUrl(urlStr);
   } catch {
     throw createCapcliError({ code: "E_IO_SSRF", remedy: "invalid egress url", culprit: "caller" });
   }
 };
 
-function assertEgressProtocolAndCredentials(url: URL, httpsOnly: boolean): void {
+function assertEgressProtocolAndCredentials(url: UrlParts, httpsOnly: boolean): void {
   if (url.protocol !== "https:" && (httpsOnly || url.protocol !== "http:"))
     throw createCapcliError({ code: "E_IO_SSRF", remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
   if (url.username.length > 0 || url.password.length > 0)
     throw createCapcliError({ code: "E_IO_SSRF", remedy: "egress url must not embed credentials", culprit: "caller" });
 }
 
-const egressHostname = (url: URL): string => {
+const egressHostname = (url: UrlParts): string => {
   const host = normalizeHostname(url.hostname);
   if (host.length === 0 || BLOCKED_HOSTS.includes(host) || BLOCKED_LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
     throw createCapcliError({ code: "E_IO_SSRF", remedy: `blocked egress host ${JSON.stringify(host)}`, culprit: "caller" });
@@ -195,7 +193,10 @@ const egressHostname = (url: URL): string => {
   return host;
 };
 
-export function assertSafeEgressUrl(urlStr: string, opts: { readonly httpsOnly: boolean; readonly egressHosts?: readonly string[] }): URL {
+export function assertSafeEgressUrl(
+  urlStr: string,
+  opts: { readonly httpsOnly: boolean; readonly egressHosts?: readonly string[] },
+): UrlParts {
   const url = parseEgressUrl(urlStr);
   assertEgressProtocolAndCredentials(url, opts.httpsOnly);
   assertEgressHostAllowed(egressHostname(url), opts.egressHosts);

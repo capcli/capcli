@@ -8,7 +8,6 @@ import {
   objectEntries,
 } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
-import type { FramePayload } from "@dyffr/contracts";
 import {
   formatInspectCell,
   formatInspectCorr,
@@ -16,15 +15,11 @@ import {
   formatInspectSession,
   formatInspectTurn,
 } from "./format-inspect.core.js";
-import { formatEntriesTreeCore, formatLineCore, formatTreeLinesCore, truncateToWidthCore } from "./format-line.core.js";
+import { formatEntriesTree, formatLine, formatTreeLines, truncateToWidth } from "./format-line.core.js";
 
-export function formatControlResult(
-  result: VerbResult<FramePayload> | VerbResult,
-  isTty: boolean,
-  measureWidth: (text: string) => number,
-): string {
-  const body = formatEntriesTreeCore(result.data, isTty, measureWidth);
-  const footer = truncateToWidthCore(`> next: ${result.nextCommand}`, FROZEN_LIMITS.TTY_LINE_WIDTH, measureWidth);
+export function formatControlResult(result: VerbResult, isTty: boolean, measureWidth: (text: string) => number): string {
+  const body = formatEntriesTree(result.data, isTty, measureWidth);
+  const footer = truncateToWidth(`> next: ${result.nextCommand}`, FROZEN_LIMITS.TTY_LINE_WIDTH, measureWidth);
   return `${body}\n${footer}`;
 }
 
@@ -36,7 +31,7 @@ function formatCapsCellLine(c: CapsResult["cells"][number], w: (s: string) => nu
     .join(" ");
   const sliceTag = c.in_slice === true ? " [slice]" : "";
   const retiredTag = c.retired ? " RETIRED" : "";
-  return formatLineCore(
+  return formatLine(
     `  ${c.id}  ${ver}  ${c.summary}  ${c.rows} rows  can_invoke ${c.can_invoke.covered}/${c.can_invoke.total}${retiredTag}${sliceTag}${statusTags.length > 0 ? `  ${statusTags}` : ""}  quarantined ${c.quarantined}  dlq ${c.dlq}`,
     w,
   );
@@ -44,42 +39,42 @@ function formatCapsCellLine(c: CapsResult["cells"][number], w: (s: string) => nu
 
 export function formatCapsResult(caps: CapsResult, w: (s: string) => number, nextCommand: string): string {
   const out: string[] = [];
-  if (caps.session !== undefined) out.push(formatLineCore(`session: ${caps.session}`, w));
-  out.push(formatLineCore(`cells (${caps.cells_total})`, w));
+  if (caps.session !== undefined) out.push(formatLine(`session: ${caps.session}`, w));
+  out.push(formatLine(`cells (${caps.cells_total})`, w));
   for (const c of caps.cells) out.push(formatCapsCellLine(c, w));
-  if (caps.has_more) out.push(formatLineCore(`  ... ${caps.cells.length}/${caps.cells_total}`, w));
-  if (caps.views.length > 0 && !caps.attention_only) out.push(formatLineCore(`views (${caps.views.length}: ${caps.views.join(", ")})`, w));
+  if (caps.has_more) out.push(formatLine(`  ... ${caps.cells.length}/${caps.cells_total}`, w));
+  if (caps.views.length > 0 && !caps.attention_only) out.push(formatLine(`views (${caps.views.length}: ${caps.views.join(", ")})`, w));
   if (caps.resources.length > 0) {
-    out.push(formatLineCore(`resources (${caps.resources.length}: ${caps.resources.map((r) => r.id).join(", ")})`, w));
-    for (const r of caps.resources) out.push(formatLineCore(`  ${r.id}  ops ${r.ops_count}  ambiguous ${r.ambiguous}`, w));
+    out.push(formatLine(`resources (${caps.resources.length}: ${caps.resources.map((r) => r.id).join(", ")})`, w));
+    for (const r of caps.resources) out.push(formatLine(`  ${r.id}  ops ${r.ops_count}  ambiguous ${r.ambiguous}`, w));
   }
   for (const pa of caps.pending_applies)
     out.push(
-      formatLineCore(
+      formatLine(
         `pending_apply ${pa.id}  ${pa.status}  ${pa.change_class}  env=${pa.env}  by=${pa.proposed_by}  bundle=${pa.bundle_sha256.slice(0, 12)}`,
         w,
       ),
     );
-  out.push(formatLineCore(`> next: ${nextCommand}`, w));
+  out.push(formatLine(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
 export function formatDrift(entries: readonly DriftEntry[], w: (s: string) => number, nextCommand: string): string {
-  if (entries.length === 0) return [formatLineCore("drift: none", w), formatLineCore(`> next: ${nextCommand}`, w)].join("\n");
+  if (entries.length === 0) return [formatLine("drift: none", w), formatLine(`> next: ${nextCommand}`, w)].join("\n");
   return [
-    ...entries.map((e) => formatLineCore(`${e.kind} ${e.id}  ${e.change} (${e.detail})`, w)),
-    formatLineCore(`> next: ${nextCommand}`, w),
+    ...entries.map((e) => formatLine(`${e.kind} ${e.id}  ${e.change} (${e.detail})`, w)),
+    formatLine(`> next: ${nextCommand}`, w),
   ].join("\n");
 }
 
 export function formatDryRun(res: SimulateTurnResult | FixtureDryRunResult, w: (s: string) => number, nextCommand: string): string {
   const out = [
-    formatLineCore(`pre-state: ${res.pre_status ?? "none"} (${res.pre_state_source}) → next: ${res.next_status ?? "unchanged"}`, w),
-    formatLineCore(`effects: [${res.effects.map((e: { readonly kind: string }) => e.kind).join(", ")}]`, w),
+    formatLine(`pre-state: ${res.pre_status ?? "none"} (${res.pre_state_source}) → next: ${res.next_status ?? "unchanged"}`, w),
+    formatLine(`effects: [${res.effects.map((e: { readonly kind: string }) => e.kind).join(", ")}]`, w),
   ];
   if ("match" in res) {
     out.push(
-      formatLineCore(
+      formatLine(
         res.match
           ? "match: true  (expect_effects)"
           : `drift: expected [${res.drift.expected.join(", ")}] got [${res.drift.got.join(", ")}]`,
@@ -87,27 +82,27 @@ export function formatDryRun(res: SimulateTurnResult | FixtureDryRunResult, w: (
       ),
     );
   }
-  if (res.would_deny.length > 0) out.push(formatLineCore(`would_deny: ${res.would_deny.join(", ")}`, w));
-  if (res.logs.length > 0) out.push(formatLineCore(`logs: ${res.logs.join(" | ")}`, w));
-  out.push(formatLineCore("state_modified: false", w));
-  out.push(formatLineCore(`> next: ${nextCommand}`, w));
+  if (res.would_deny.length > 0) out.push(formatLine(`would_deny: ${res.would_deny.join(", ")}`, w));
+  if (res.logs.length > 0) out.push(formatLine(`logs: ${res.logs.join(" | ")}`, w));
+  out.push(formatLine("state_modified: false", w));
+  out.push(formatLine(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
 export function formatVerify(v: VerifyPresentation, w: (s: string) => number, nextCommand: string): string {
   const out = [
-    formatLineCore(`verify  bundle=${v.bundle_sha256.slice(0, 12)}`, w),
-    ...formatTreeLinesCore(
+    formatLine(`verify  bundle=${v.bundle_sha256.slice(0, 12)}`, w),
+    ...formatTreeLines(
       v.stages.map((st) => `${st.stage}  ${st.ok ? "ok" : "fail"}  (${st.duration_ms}ms)`),
       w,
     ),
   ];
-  if (v.inferred_rights !== undefined) out.push(formatLineCore(`inferred_rights: ${JSON.stringify(v.inferred_rights)}`, w));
-  out.push(formatLineCore(`> next: ${nextCommand}`, w));
+  if (v.inferred_rights !== undefined) out.push(formatLine(`inferred_rights: ${JSON.stringify(v.inferred_rights)}`, w));
+  out.push(formatLine(`> next: ${nextCommand}`, w));
   return out.join("\n");
 }
 
-export const formatSurfaceResult = (result: VerbResult<FramePayload> | VerbResult, isTty: boolean, w: (s: string) => number): string => {
+export const formatSurfaceResult = (result: VerbResult, isTty: boolean, w: (s: string) => number): string => {
   const presentation = result.presentation;
   if (presentation === undefined) return formatControlResult(result, isTty, w);
   switch (presentation.kind) {

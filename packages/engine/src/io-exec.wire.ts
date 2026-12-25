@@ -3,9 +3,7 @@ import {
   DEFAULT_SYSTEM_LIMITS,
   DiagCode,
   type EndpointBinding,
-  type EngineStoreHandle,
   type IoExecutionResult,
-  type MirrorConfig,
   type MirrorLease,
   type ResourceOpSpec,
   type ResourceSpec,
@@ -16,15 +14,13 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
-import { readCappedStream } from "@capcli/runtime";
-import type { IoOutboxQuotaRecord } from "./driver.types.js";
+import type { IoOutboxQuotaRecord, MirrorBinding } from "./driver.types.js";
 import type { HttpTransportResponse } from "./driver.types.js";
 import { type ExecutionContext, loadExecutionContext } from "./execution-context.wire.js";
 import { fetchWithHardenedRedirects } from "./http-egress.wire.js";
 import { executeIoSimCall } from "./io-sim.wire.js";
 import {
   assertIoRateQuotaCore,
-  assertSafeIpLiteralCore,
   buildIoRequestHeadersCore,
   classifyIoResponse,
   classifyIoTransportFaultCore,
@@ -33,15 +29,13 @@ import {
   resolveIoTargetUrlCore,
 } from "./io.core.js";
 import { refreshMirrorHeartbeat, shipWalChunks } from "./mirror.wire.js";
-import { parseDateMsAdapter } from "./runtime.adapter.js";
+import { revokePermitRow } from "./permit.repo.js";
 import { assertNoVaultLeak, findVaultLeakCore } from "./secret-leak.core.js";
-import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
-import { revokePermitRow } from "./sqlite-permits.wire.js";
-
-const HTTP_DEPS = { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream };
+import type { EngineStore } from "./store.types.js";
+import { markIoOutboxResult } from "./turn-commit.wire.js";
 
 function failOutbox(
-  store: EngineStoreHandle,
+  store: EngineStore,
   outboxId: string,
   errorCode: CapcliDomainError["diagnostic"]["code"],
   nowMs: number,
@@ -58,14 +52,14 @@ function failOutbox(
 }
 
 function checkUpstreamEchoLeak(input: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly outboxId: string;
-  readonly permit_id: string;
+  readonly permitId: string;
   readonly response: HttpTransportResponse;
   readonly secretValues: readonly string[];
   readonly nowMs: number;
 }): IoExecutionResult | null {
-  const { store, outboxId, permit_id: permitId, response, secretValues, nowMs } = input;
+  const { store, outboxId, permitId, response, secretValues, nowMs } = input;
   const match = findVaultLeakCore(response.body, secretValues) ?? findVaultLeakCore(JSON.stringify(response.headers), secretValues);
   if (match === null) return null;
   if (match.confidence === "high") revokePermitRow(store, permitId, nowMs);
@@ -73,7 +67,7 @@ function checkUpstreamEchoLeak(input: {
 }
 
 function checkRateQuota(input: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly outboxId: string;
   readonly spec: ResourceSpec;
   readonly minCount: number;
@@ -98,19 +92,13 @@ function checkRateQuota(input: {
 }
 
 function finalizeIoResponse(
-  store: EngineStoreHandle,
+  store: EngineStore,
   outboxId: string,
   opSpec: ResourceOpSpec,
   response: HttpTransportResponse,
   nowMs: number,
 ): IoExecutionResult {
-  const baseResult = classifyIoResponse(
-    response.status,
-    opSpec.delivery,
-    nowMs,
-    response.headers["retry-after"] ?? null,
-    parseDateMsAdapter,
-  );
+  const baseResult = classifyIoResponse(response.status, opSpec.delivery, nowMs, response.headers["retry-after"] ?? null);
   let parsedBody: ReturnType<typeof parseJcs> | undefined;
   if (baseResult.status === "done" && response.body.length > 0) {
     try {
@@ -125,37 +113,56 @@ function finalizeIoResponse(
       return failOutbox(store, outboxId, DiagCode.E_CONTRACT_VIOLATION, nowMs, response.status);
     }
   }
-  const result: IoExecutionResult = {
-    ...baseResult,
-    reply_payload: normalizeIoReplyCore(baseResult.status === "done", parsedBody, baseResult.error_code, response.status, outboxId),
-  };
+  let result: IoExecutionResult;
+  if (baseResult.status === "done") {
+    result = {
+      status: "done",
+      http_status: response.status,
+      reply_payload: normalizeIoReplyCore(true, parsedBody, undefined, response.status, outboxId),
+    };
+  } else if (baseResult.status === "retry") {
+    result = {
+      status: "retry",
+      http_status: response.status,
+      error_code: baseResult.error_code,
+      next_deliver_at: baseResult.next_deliver_at,
+      reply_payload: normalizeIoReplyCore(false, undefined, baseResult.error_code, response.status, outboxId),
+    };
+  } else {
+    result = {
+      status: baseResult.status,
+      http_status: response.status,
+      error_code: baseResult.error_code,
+      reply_payload: normalizeIoReplyCore(false, undefined, baseResult.error_code, response.status, outboxId),
+    };
+  }
   markIoOutboxResult(store, outboxId, result, nowMs);
   return result;
 }
 
 async function advanceAtMostOnceLease(
-  store: EngineStoreHandle,
+  store: EngineStore,
   delivery: ResourceOpSpec["delivery"],
   nowMs: number,
-  mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
+  mirror?: MirrorBinding,
 ): Promise<MirrorLease | undefined> {
   if (delivery !== "at_most_once" || mirror === undefined) return mirror?.lease;
-  const shipped = await shipWalChunks(mirror.config, store.dbPath, mirror.lease, nowMs);
-  return refreshMirrorHeartbeat(mirror.config, shipped, nowMs);
+  const shipped = await shipWalChunks(mirror.config, store.dbPath, mirror.lease, nowMs, mirror.s3);
+  return refreshMirrorHeartbeat(mirror.config, shipped, nowMs, mirror.s3);
 }
 
 const isTerminalFetchError = (err: Error): err is CapcliDomainError =>
   err instanceof CapcliDomainError && (err.diagnostic.code === DiagCode.E_IO_SSRF || err.diagnostic.code === DiagCode.E_EGRESS_OVERFLOW);
 
 interface IoRealCallInput {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly exec: ExecutionContext;
   readonly binding: EndpointBinding;
   readonly spec: ResourceSpec;
   readonly opSpec: ResourceOpSpec;
   readonly record: IoOutboxQuotaRecord;
   readonly nowMs: number;
-  readonly mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease } | undefined;
+  readonly mirror?: MirrorBinding | undefined;
 }
 
 async function executeIoRealCall(
@@ -163,7 +170,7 @@ async function executeIoRealCall(
 ): Promise<{ readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined }> {
   const { store, exec, binding, spec, opSpec, record, nowMs, mirror } = input;
   const outboxId = record.row.id;
-  const limits = exec.registryJson()?.limits ?? DEFAULT_SYSTEM_LIMITS;
+  const limits = exec.registry()?.limits ?? DEFAULT_SYSTEM_LIMITS;
   try {
     const limited = checkRateQuota({ store, outboxId, spec, minCount: record.minCount, monthCount: record.monthCount, nowMs });
     if (limited !== null) return { result: limited, mirror: mirror?.lease };
@@ -202,7 +209,6 @@ async function executeIoRealCall(
           maxBytes: limits.max_call_egress_bytes,
           timeoutMs: limits.timeout_ms,
         },
-        HTTP_DEPS,
         { allowLoopback: binding.allow_http === true },
       );
     } catch (err) {
@@ -219,7 +225,7 @@ async function executeIoRealCall(
       markIoOutboxResult(store, outboxId, fault, nowMs);
       return { result: fault, mirror: nextLease };
     }
-    const leaked = checkUpstreamEchoLeak({ store, outboxId, permit_id: record.permit_id, response, secretValues, nowMs });
+    const leaked = checkUpstreamEchoLeak({ store, outboxId, permitId: record.permitId, response, secretValues, nowMs });
     return { result: leaked ?? finalizeIoResponse(store, outboxId, opSpec, response, nowMs), mirror: nextLease };
   } catch (err) {
     const result = failOutbox(store, outboxId, err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM, nowMs);
@@ -228,13 +234,13 @@ async function executeIoRealCall(
 }
 
 export function executeIoOutboxRecord(input: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly record: IoOutboxQuotaRecord;
   readonly binding: EndpointBinding;
   readonly spec: ResourceSpec;
   readonly simMode: SimMode;
   readonly nowMs: number;
-  readonly mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease } | undefined;
+  readonly mirror?: MirrorBinding | undefined;
 }): Promise<{ readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined }> {
   const { store, record, binding, spec, simMode, nowMs, mirror } = input;
   const opSpec = spec.operations[record.row.op];

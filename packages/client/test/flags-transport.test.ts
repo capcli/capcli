@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { CapcliDomainError, DiagCode, parseMetaAction, scanOutputFormat } from "@capcli/protocol";
-import { buildCliHelpText } from "@capcli/protocol";
-import { buildTransportCommands } from "@capcli/protocol";
+import { CapcliDomainError, DiagCode, buildTransportCommands, decodeTransportResult } from "@capcli/protocol";
 import { normalizeBindAddr, normalizeRpcAddr } from "../src/addr.core.js";
+import { buildCliHelpText } from "../src/cli-help.core.js";
+import { parseMetaAction, scanOutputFormat } from "../src/cli-parse.core.js";
 import { extractCapcliShellArgs } from "../src/flag-values.core.js";
-import { prepareMcpToolCallCore, transformMcpToolsCore } from "../src/mcp-tools.core.js";
-import { invokeRpcSocket } from "../src/rpc-transport.wire.js";
-import { decodeTransportResult } from "../src/transport-codec.core.js";
+import { prepareMcpToolCall, transformMcpTools } from "../src/mcp-tools.core.js";
+import { invokeRpcSocket } from "../src/rpc-client.wire.js";
 
 const remedy = (fn: () => void): string => {
   try {
@@ -26,8 +25,8 @@ describe("flag and addr SSOT", () => {
   });
 
   test("help is only action flag besides format", () => {
-    expect(remedy(() => extractCapcliShellArgs(["status", "--caps", "--help"]))).toContain("remove --caps");
-    expect(remedy(() => extractCapcliShellArgs(["status", "--quiet", "--help"]))).toContain("remove --quiet");
+    expect(remedy(() => extractCapcliShellArgs(["status", "--caps", "--help"]))).toContain("remove caps");
+    expect(remedy(() => extractCapcliShellArgs(["status", "--quiet", "--help"]))).toContain("remove quiet");
     expect(extractCapcliShellArgs(["status", "--help", "--format", "json"]).verb).toBe("status");
   });
 
@@ -85,7 +84,7 @@ describe("mcp typed tools", () => {
   };
 
   test("tools/list schema honors format, paged help, and per-verb sync", () => {
-    const tools = transformMcpToolsCore(commands);
+    const tools = transformMcpTools(commands);
     const status = tools.find((tool) => tool.name === "status");
     const emit = tools.find((tool) => tool.name === "emit");
     expect(status?.inputSchema.required).toBeUndefined();
@@ -96,24 +95,24 @@ describe("mcp typed tools", () => {
   });
 
   test("tool format and _sync.format merge with conflict rejection", () => {
-    expect(prepareMcpToolCallCore(cmd("status"), { format: "json" }).format).toBe("json");
-    expect(prepareMcpToolCallCore(cmd("status"), { _sync: { format: "json" } }).sync.format).toBe("json");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("status"), { format: "json", _sync: { format: "compact" } }))).toContain(
+    expect(prepareMcpToolCall(cmd("status"), { format: "json" }).format).toBe("json");
+    expect(prepareMcpToolCall(cmd("status"), { _sync: { format: "json" } }).sync.format).toBe("json");
+    expect(remedy(() => prepareMcpToolCall(cmd("status"), { format: "json", _sync: { format: "compact" } }))).toContain(
       "conflicting format",
     );
   });
 
   test("exact types, unknown keys, and null reject without coercion", () => {
-    expect(remedy(() => prepareMcpToolCallCore(cmd("status"), { caps: "true" }))).toContain("valid values: true|false");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("status"), { caps: true, budget: "10" }))).toContain("integer 1..500");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("inspect"), { target: "cell", turns: true, limit: "5" }))).toContain("integer");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("query"), { view: "v", params: { limit: 5 } }))).toContain("non-empty string");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("query"), { view: "v", fields: "a,b" }))).toContain("string[]");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("status"), { caps: null }))).toContain("must not be null");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("query"), { view: 5 }))).toContain("non-empty string");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("status"), { bogus: 1 }))).toContain("unknown status argument");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("status"), { _sync: { bogus: 1 } }))).toContain("unknown _sync key");
-    expect(remedy(() => prepareMcpToolCallCore(cmd("status"), { _sync: { plan: true } }))).toContain("unsupported _sync key");
+    expect(remedy(() => prepareMcpToolCall(cmd("status"), { caps: "true" }))).toContain("valid values: true|false");
+    expect(remedy(() => prepareMcpToolCall(cmd("status"), { caps: true, budget: "10" }))).toContain("integer 1..500");
+    expect(remedy(() => prepareMcpToolCall(cmd("inspect"), { target: "cell", turns: true, limit: "5" }))).toContain("integer");
+    expect(remedy(() => prepareMcpToolCall(cmd("query"), { view: "v", params: { limit: 5 } }))).toContain("non-empty string");
+    expect(remedy(() => prepareMcpToolCall(cmd("query"), { view: "v", fields: "a,b" }))).toContain("string[]");
+    expect(remedy(() => prepareMcpToolCall(cmd("status"), { caps: null }))).toContain("must not be null");
+    expect(remedy(() => prepareMcpToolCall(cmd("query"), { view: 5 }))).toContain("non-empty string");
+    expect(remedy(() => prepareMcpToolCall(cmd("status"), { bogus: 1 }))).toContain("unknown status argument");
+    expect(remedy(() => prepareMcpToolCall(cmd("status"), { _sync: { bogus: 1 } }))).toContain("unknown _sync key");
+    expect(remedy(() => prepareMcpToolCall(cmd("status"), { _sync: { plan: true } }))).toContain("unsupported _sync key");
   });
 });
 

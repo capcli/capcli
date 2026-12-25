@@ -5,15 +5,28 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
+import { openSqlitePair } from "@capcli/runtime";
 import { restoreFromSnapshot } from "../src/backup-snapshot.wire.js";
-import { deleteArchivedJournalRows } from "../src/sqlite-journal.wire.js";
-import { openEngineDbAdapter, withEngineDb } from "../src/sqlite-pool.adapter.js";
-import { applyMigrationStep } from "../src/sqlite-schema.wire.js";
-import { claimNextSignals } from "../src/sqlite-signals-claim.wire.js";
-import { openEngineStore } from "../src/store-boot.wire.js";
+import { deleteArchivedJournalRows } from "../src/journal.repo.js";
+import { claimNextSignals } from "../src/signal-lifecycle.wire.js";
+import { createEngineCaches, openEngineStore } from "../src/store-boot.wire.js";
+import { applyMigrationStep } from "../src/store-meta.repo.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
+import { withEngineDb } from "../src/store-txn.core.js";
+import type { EngineStore } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
+
+// Raw pair without boot/migration, for exercising applyMigrationStep directly.
+const openRawStore = (dbPath: string): EngineStore => {
+  const session = openSqlitePair(dbPath);
+  return {
+    dbPath,
+    session,
+    caches: createEngineCaches(),
+    close: () => session.close(),
+  };
+};
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {
@@ -113,10 +126,10 @@ const buildV1Db = (dbPath: string): void => {
 describe("schema migrations", () => {
   test("fresh empty database opens at v2 and reopens", () => {
     const dbPath = join(makeDir("fresh"), "capcli.db");
-    const store = openEngineStore(dbPath);
+    const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     initRuntimeMeta(store, "inst_fresh", CONFIG_JSON);
     store.close();
-    const again = openEngineStore(dbPath);
+    const again = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     again.close();
     const db = new Database(dbPath, { readonly: true });
     expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(2);
@@ -127,7 +140,7 @@ describe("schema migrations", () => {
     const dir = makeDir("v1");
     const dbPath = join(dir, "capcli.db");
     buildV1Db(dbPath);
-    const store = openEngineStore(dbPath);
+    const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     store.close();
     const db = new Database(dbPath, { readonly: true });
     expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(2);
@@ -140,21 +153,21 @@ describe("schema migrations", () => {
     db.close();
     const backups = readdirSync(join(dir, "private")).filter((f) => f === "pre-migration-v1-to-v2.db");
     expect(backups.length).toBe(1);
-    const again = openEngineStore(dbPath);
+    const again = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     again.close();
     expect(readdirSync(join(dir, "private")).filter((f) => f.startsWith("pre-migration-")).length).toBe(1);
   });
 
   test("downgrade from future version refuses and leaves file untouched", () => {
     const dbPath = join(makeDir("future"), "capcli.db");
-    const store = openEngineStore(dbPath);
+    const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     initRuntimeMeta(store, "inst_future", CONFIG_JSON);
     store.close();
     const db = new Database(dbPath);
     db.exec("PRAGMA user_version = 99;");
     db.close();
     const before = fileHash(dbPath);
-    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(errorCodeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(fileHash(dbPath)).toBe(before);
   });
 
@@ -164,29 +177,29 @@ describe("schema migrations", () => {
     db.exec("CREATE TABLE foreign_thing (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO foreign_thing VALUES (1, 'keep me');");
     db.close();
     const before = fileHash(dbPath);
-    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(errorCodeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(fileHash(dbPath)).toBe(before);
   });
 
   test("schema fingerprint drift refuses; dynamic cell indexes are allowed", () => {
     const dbPath = join(makeDir("drift"), "capcli.db");
-    const store = openEngineStore(dbPath);
+    const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     initRuntimeMeta(store, "inst_drift", CONFIG_JSON);
     store.close();
     const db = new Database(dbPath);
     db.exec("CREATE INDEX idx_cell_order_abc123 ON cells(scope_key) WHERE cell_type = 'order' AND deleted_at IS NULL;");
     db.close();
-    openEngineStore(dbPath).close();
+    openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }).close();
     const db2 = new Database(dbPath);
     db2.exec("DROP INDEX idx_signals_corr;");
     db2.close();
-    expect(errorCodeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(errorCodeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("mid-step fault rolls back statements and user_version", () => {
     const dbPath = join(makeDir("fault"), "capcli.db");
     buildV1Db(dbPath);
-    const handle = openEngineDbAdapter(dbPath);
+    const handle = openRawStore(dbPath);
     const code = errorCodeOf(() =>
       applyMigrationStep(handle, {
         fromVersion: 1,
@@ -209,7 +222,7 @@ describe("schema migrations", () => {
 
 const makeClaimStore = (label: string): { dbPath: string; store: ReturnType<typeof openEngineStore> } => {
   const dbPath = join(makeDir(label), "capcli.db");
-  const store = openEngineStore(dbPath);
+  const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
   initRuntimeMeta(store, `inst_${label}`, CONFIG_JSON);
   const db = new Database(dbPath);
   seedRegistry(db);
@@ -224,14 +237,14 @@ describe("snapshot restore", () => {
     buildV1Db(snapPath);
     const dbPath = join(dir, "capcli.db");
     writeFileSync(dbPath, "previous local db");
-    await restoreFromSnapshot(dbPath, snapPath);
+    await restoreFromSnapshot(dbPath, snapPath, 2_000);
     const db = new Database(dbPath, { readonly: true });
     expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(2);
     expect(
       db.query<{ partition_key: string | null }, []>("SELECT partition_key FROM signals WHERE id = 'sig_order'").get()?.partition_key,
     ).toBeNull();
     db.close();
-    openEngineStore(dbPath).close();
+    openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }).close();
   });
 });
 
@@ -261,7 +274,7 @@ describe("claimNextSignals", () => {
     insertSignal(db, "sig_a2", "order.go", "order", canonicalizeJcs({ order_id: "7" }));
     insertSignal(db, "sig_b1", "order.go", "order", canonicalizeJcs({ order_id: "8" }));
     db.close();
-    const second = openEngineStore(dbPath);
+    const second = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     const firstClaim = claimNextSignals(store, 2_000, 10, 1_500);
     const secondClaim = claimNextSignals(second, 2_000, 10, 1_500);
     expect(firstClaim.map((s) => s.id).sort()).toEqual(["sig_a1", "sig_b1"]);

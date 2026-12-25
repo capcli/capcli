@@ -14,7 +14,6 @@ import {
   fromEntries,
   objectEntries,
   objectValues,
-  ownPropValue,
 } from "@capcli/protocol";
 import { sortRecord } from "./contracts-dts.core.js";
 
@@ -45,20 +44,16 @@ export const buildManifestSeedJsonCore = (input: {
     resources: sortRecord(resources),
   });
 };
-const registryViewEntry = (entry: RegistryViewEntry): RegistryViewEntry => {
-  const out: RegistryViewEntry = {
-    key_col: entry.key_col,
-    ...(entry.key_cell !== undefined ? { key_cell: entry.key_cell } : {}),
-    ...(entry.priority_col !== undefined ? { priority_col: entry.priority_col } : {}),
-    optional_params: entry.optional_params,
-    ...(entry.params !== undefined ? { params: entry.params } : {}),
-    fence_cols: entry.fence_cols,
-    columns: entry.columns,
-  };
-  const rootOnly = ownPropValue(entry, "root_only");
-  if (typeof rootOnly === "boolean") Object.assign(out, { root_only: rootOnly });
-  return out;
-};
+const registryViewEntry = (entry: RegistryViewEntry): RegistryViewEntry => ({
+  key_col: entry.key_col,
+  ...(entry.key_cell !== undefined ? { key_cell: entry.key_cell } : {}),
+  ...(entry.priority_col !== undefined ? { priority_col: entry.priority_col } : {}),
+  optional_params: entry.optional_params,
+  ...(entry.params !== undefined ? { params: entry.params } : {}),
+  fence_cols: entry.fence_cols,
+  ...(entry.root_only !== undefined ? { root_only: entry.root_only } : {}),
+  columns: entry.columns,
+});
 const registryViewsCore = (views: Readonly<Record<string, RegistryViewEntry>>): Readonly<Record<string, RegistryViewEntry>> =>
   fromEntries(
     objectEntries(views)

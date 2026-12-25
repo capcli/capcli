@@ -12,15 +12,17 @@ import {
   type JcsValue,
   type ResourceSpec,
   type SimMode,
+  type UrlParts,
   assertSafeEgressUrl,
   createCapcliError,
   encodeBase64Pure,
-  isBlockedIp,
   isJcsObject,
   isLoopbackHost,
   parseJcs,
+  parseUrl,
   utf8Bytes,
 } from "@capcli/protocol";
+import { parseHttpDateMsCore } from "./civil-date.core.js";
 import type { IoOutboxQuotaRecord } from "./driver.types.js";
 
 const hostMatchesAllowlist = (host: string, allow: readonly string[]): boolean =>
@@ -28,10 +30,6 @@ const hostMatchesAllowlist = (host: string, allow: readonly string[]): boolean =
     const norm = entry.toLowerCase();
     return norm.startsWith("*.") ? host.endsWith(norm.slice(1)) && host.length > norm.length - 1 : host === norm;
   });
-
-export function assertSafeIpLiteralCore(rawIp: string): void {
-  if (isBlockedIp(rawIp)) throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `blocked egress ip ${rawIp}`, culprit: "caller" });
-}
 
 const parseRetryAfterMs = (header: string | null, nowMs: number, parseHttpDate: (raw: string) => number): number => {
   if (header === null || header.trim().length === 0) return 5_000;
@@ -43,11 +41,11 @@ const parseRetryAfterMs = (header: string | null, nowMs: number, parseHttpDate: 
 const parseEgressBaseUrl = (
   baseUrl: string,
   opts: { readonly httpsOnly?: boolean | undefined; readonly allowLoopback?: boolean | undefined },
-): URL => {
+): UrlParts => {
   if (opts.allowLoopback === true) {
-    let url: URL | null = null;
+    let url: UrlParts | null = null;
     try {
-      url = new URL(baseUrl);
+      url = parseUrl(baseUrl);
     } catch {
       url = null;
     }
@@ -84,10 +82,10 @@ export function resolveIoTargetUrlCore(
       throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `unsafe path param ${key}`, culprit: "caller" });
     return encodeURIComponent(s);
   });
-  const resolved = new URL(`${base.pathname.replace(/\/+$/, "")}/${interpolated.replace(/^\/+/, "")}`, base.origin);
+  const resolved = parseUrl(`${base.pathname.replace(/\/+$/, "")}/${interpolated.replace(/^\/+/, "")}`, base.origin);
   if (resolved.origin !== base.origin)
     throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "resolved URL escaped base origin", culprit: "caller" });
-  return resolved.toString();
+  return resolved.href;
 }
 
 export function normalizeIoReplyCore(
@@ -116,14 +114,14 @@ export function parseIoReqParamsCore(reqJson: string): JcsObject {
 export function buildIoRequestHeadersCore(
   auth: HttpAuthSpec,
   secrets: Readonly<Record<string, string>>,
-  idempotency_header: string | undefined,
+  idempotencyHeader: string | undefined,
   idempotencyKey: string,
   hmacSha256Hex: HmacFn,
 ): Readonly<Record<string, string>> {
   const secret = secrets[auth.vault_ref];
   if (secret === undefined || secret.length === 0)
     throw createCapcliError({ code: DiagCode.E_MISSING_SECRET, remedy: `missing vault secret ${auth.vault_ref}`, culprit: "caller" });
-  if (CRLF_RE.test(secret) || CRLF_RE.test(idempotencyKey) || (idempotency_header !== undefined && CRLF_RE.test(idempotency_header))) {
+  if (CRLF_RE.test(secret) || CRLF_RE.test(idempotencyKey) || (idempotencyHeader !== undefined && CRLF_RE.test(idempotencyHeader))) {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "CRLF forbidden in request headers", culprit: "caller" });
   }
   const authHdr: Readonly<Record<HttpAuthSpec["type"], Readonly<Record<string, string>>>> = {
@@ -134,7 +132,7 @@ export function buildIoRequestHeadersCore(
   return {
     "content-type": "application/json",
     ...authHdr[auth.type],
-    ...(idempotency_header !== undefined ? { [idempotency_header.toLowerCase()]: idempotencyKey } : {}),
+    ...(idempotencyHeader !== undefined ? { [idempotencyHeader.toLowerCase()]: idempotencyKey } : {}),
   };
 }
 
@@ -143,7 +141,7 @@ export function classifyIoResponse(
   delivery: IoDeliveryMode,
   nowMs: number,
   retryAfterHeader: string | null,
-  parseHttpDate: (raw: string) => number = () => Number.NaN,
+  parseHttpDate: (raw: string) => number = parseHttpDateMsCore,
 ): IoExecutionResult {
   if (status >= 200 && status < 300) return { status: "done", http_status: status };
   if (status === 429)

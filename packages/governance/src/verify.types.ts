@@ -1,4 +1,12 @@
-import type { BuiltCellModule, CellManifest, Diagnostic, RegistryCellEntry, ResourceSpec, SystemManifest } from "@capcli/protocol";
+import type {
+  BuiltCellModule,
+  CellManifest,
+  Diagnostic,
+  RegistryCellEntry,
+  ResourceSpec,
+  StagedBundleArtifact,
+  SystemManifest,
+} from "@capcli/protocol";
 
 export interface CellModuleDescriptor {
   readonly manifest: BuiltCellModule["manifest"];
@@ -13,17 +21,17 @@ export interface CellAstCheckResult {
 export interface StagedSourceTexts {
   readonly systemManifest: SystemManifest;
   readonly libFileLocs: readonly number[];
-  readonly libSources: Readonly<Record<string, { readonly file_path: string; readonly sourceText: string }>>;
-  readonly cellSources: Readonly<Record<string, { readonly file_path: string; readonly sourceText: string }>>;
-  readonly cellSupportSources: readonly { readonly cellId: string; readonly file_path: string; readonly sourceText: string }[];
-  readonly resourceSources: Readonly<Record<string, { readonly file_path: string; readonly sourceText: string }>>;
-  readonly scenarioSources: Readonly<Record<string, { readonly file_path: string; readonly sourceText: string }>>;
+  readonly libSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
+  readonly cellSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
+  readonly cellSupportSources: readonly { readonly cell_id: string; readonly file_path: string; readonly source_text: string }[];
+  readonly resourceSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
+  readonly scenarioSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
   readonly views: readonly StagedExtractedView[];
 }
 
 export interface StagedCellModuleEntry {
   readonly file_path: string;
-  readonly sourceText: string;
+  readonly source_text: string;
   readonly workerJsBytes: Uint8Array;
   readonly module: CellModuleDescriptor;
 }
@@ -62,4 +70,15 @@ export interface ThrashCheckResult {
   readonly blocked: boolean;
   readonly denial_count: number;
   readonly paused_until: number | null;
+}
+
+/**
+ * Staged bundle plus its signature material, when known. Fields stay
+ * snake_case: they mirror the on-disk bundle directory entries.
+ */
+export interface SignedStagedBundle extends StagedBundleArtifact {
+  readonly bundle_sig_json?: string | null | undefined;
+  readonly bundle_registry_text?: string | undefined;
+  readonly bundle_dir_files?: Readonly<Record<string, Uint8Array>> | undefined;
+  readonly bundle_unsigned?: boolean | undefined;
 }

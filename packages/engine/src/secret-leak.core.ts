@@ -8,6 +8,8 @@ import {
   isArrayOf,
   isJcsObject,
   objectEntries,
+  objectFields,
+  unwrapSchema,
   utf8Bytes,
 } from "@capcli/protocol";
 
@@ -240,15 +242,13 @@ export function secretLeakConfidenceOfReasonCore(reason: string): SecretLeakConf
 
 function redactSecretsInner(value: JcsValue, schema: SchemaNode | null): JcsValue {
   if (schema === null || value === null) return value;
-  if (schema.meta.secret) return "[REDACTED]";
-  if (schema.kind === "optional" || schema.kind === "nullable") return redactSecretsInner(value, schema.inner);
-  if (schema.kind === "array" && isArrayOf(value)) return value.map((item) => redactSecretsInner(item, schema.items));
-  if (schema.kind === "object" && isJcsObject(value)) {
+  const unwrapped = unwrapSchema(schema);
+  if (schema.meta.secret || unwrapped.meta.secret) return "[REDACTED]";
+  if (unwrapped.kind === "array" && isArrayOf(value)) return value.map((item) => redactSecretsInner(item, unwrapped.items));
+  if (unwrapped.kind === "object" && isJcsObject(value)) {
+    const fields = objectFields(schema);
     return fromEntries(
-      objectEntries(value).map(([k, v]) => [
-        k,
-        redactSecretsInner(v, Object.hasOwn(schema.properties, k) ? (schema.properties[k] ?? null) : null),
-      ]),
+      objectEntries(value).map(([k, v]) => [k, redactSecretsInner(v, Object.hasOwn(fields, k) ? (fields[k] ?? null) : null)]),
     );
   }
   return value;

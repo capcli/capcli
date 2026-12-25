@@ -2,9 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { CapsResult, InspectCellResult, InspectCorrResult, JcsObject } from "@capcli/protocol";
 import { isJcsObject, parseJcs } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
-import { encodeTransportResult } from "@capcli/protocol";
+import { decodeTransportResult, encodeTransportResult } from "@capcli/protocol";
 import { formatSurfaceResult } from "../src/format.core.js";
-import { decodeTransportResult } from "../src/transport-codec.core.js";
 
 const width = (text: string): number => text.length;
 
@@ -115,6 +114,7 @@ describe("canonical presentation DTO field flow", () => {
     expect(data["live"]).toEqual(asData(inspectCell.live));
     expect(JSON.stringify(data["fixtures"])).toBe(JSON.stringify(inspectCell.fixtures));
     const result: VerbResult = {
+      ok: true,
       verb: "inspect",
       stateModified: false,
       data,
@@ -141,6 +141,7 @@ describe("canonical presentation DTO field flow", () => {
     const data = roundTripData(asData(caps));
     expect(JSON.stringify(data["pending_applies"])).toBe(JSON.stringify(caps.pending_applies));
     const result: VerbResult = {
+      ok: true,
       verb: "status",
       stateModified: false,
       data,
@@ -156,6 +157,7 @@ describe("canonical presentation DTO field flow", () => {
     expect(JSON.stringify(data["signals"])).toBe(JSON.stringify(corr.signals));
     expect(JSON.stringify(data["pending_signals"])).toBe(JSON.stringify(corr.pending_signals));
     const result: VerbResult = {
+      ok: true,
       verb: "inspect",
       stateModified: false,
       data,

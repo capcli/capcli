@@ -1,59 +1,46 @@
 import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
-  detectStoreIsolation,
-  listPendingAppliesRows,
   narrowScopeKey,
-  probeWorkerSandboxAdapter,
-  readActiveRegistryJson,
-  readAttentionSnapshot,
   readLastJournalRow,
   readRuntimeMeta,
-  resolveWorkerSandboxModeAdapter,
+  resolveWorkerSandboxMode,
   syncInstanceConfigForStore,
 } from "@capcli/engine";
-import type { VerbResult } from "@capcli/protocol";
-import { DiagCode, type EngineStoreHandle, assertCombosCore, createCapcliError } from "@capcli/protocol";
-import { nowMs, registerShutdownHook } from "@capcli/runtime";
+import { DiagCode, assertCombos, createCapcliError } from "@capcli/protocol";
+import { detectStoreIsolation, nowMs, probeWorkerSandbox, registerShutdownHook } from "@capcli/runtime";
 import { resolveRequestPermit } from "./auth.wire.js";
+import { startDispatchInterval } from "./dispatch-timer.wire.js";
 import { runCapsProjection, runDriftProjection } from "./registry-projection.wire.js";
-import { startDispatchIntervalAdapter } from "./runtime.adapter.js";
-import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import { listPendingAppliesForSurface, readActiveRegistryJson, readAttentionForSurface } from "./store.wire.js";
+import type { SurfaceStore } from "./store.wire.js";
+import { assertKnownSlice } from "./surface-policy.core.js";
+import type { StatusCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
 
 const WATCH_INTERVAL_MS = 1_000;
 const HEARTBEAT_FRESH_MS = 2_500;
 export function statusBlockingReasons(
   turnBudget: number,
   endpoint: string | undefined,
-  heartbeatTs = 0,
-  sandboxUnavailable = false,
-  now: number = nowMs(),
+  heartbeatTs: number,
+  sandboxUnavailable: boolean,
+  nowMs: number,
 ): readonly string[] {
   const blockingReasons: string[] = [];
   if (turnBudget <= 0) blockingReasons.push("turn_budget_exhausted");
-  const heartbeatFresh = heartbeatTs > 0 && now - heartbeatTs < HEARTBEAT_FRESH_MS;
+  const heartbeatFresh = heartbeatTs > 0 && nowMs - heartbeatTs < HEARTBEAT_FRESH_MS;
   if (endpoint === undefined && !heartbeatFresh) blockingReasons.push("dispatcher_offline");
   if (sandboxUnavailable) blockingReasons.push("sandbox_unavailable");
   return blockingReasons;
 }
-export function assertKnownStatusSlice(store: EngineStoreHandle, sliceCell: string): void {
-  const registry = readActiveRegistryJson(store);
-  if (registry !== null && registry.cells[sliceCell] !== undefined) return;
-  const known = registry === null ? "; no active bundle" : `; known cells: ${Object.keys(registry.cells).join(", ")}`;
-  throw createCapcliError({
-    code: DiagCode.E_CONTRACT_VIOLATION,
-    remedy: `unknown --slice cell ${JSON.stringify(sliceCell)}${known}`,
-    culprit: "caller",
-  });
-}
-export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContext, opts: VerbCommandOptions): Promise<VerbResult> {
+export async function runStatusVerb(store: SurfaceStore, ctx: SurfaceContext, opts: StatusCommandOptions): Promise<VerbResult> {
   if (opts.watch && !ctx.isTty)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "--watch requires interactive TTY" });
   assertStatusCombos(opts);
   assertRuntimeEnvConfig();
   const config = syncInstanceConfigForStore(store);
   assertWorkspaceSystemManifest(ctx.workspaceDir);
-  if (opts.sliceCell !== undefined) assertKnownStatusSlice(store, opts.sliceCell);
+  if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistryJson(store)?.cells ?? {})), opts.sliceCell);
   const auth = resolveRequestPermit(store, ctx, opts);
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const session = opts.session;
@@ -63,15 +50,15 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   if (opts.drift) {
     return runDriftProjection(store, ctx.stateDir, auth);
   }
-  const sandboxMode = resolveWorkerSandboxModeAdapter(config.worker?.sandbox, config.env);
-  const sandboxUnavailable = sandboxMode === "required" && !(await probeWorkerSandboxAdapter());
+  const sandboxMode = resolveWorkerSandboxMode(config.worker?.sandbox, config.env);
+  const sandboxUnavailable = sandboxMode === "required" && !(await probeWorkerSandbox());
   const lastRow = opts.receipt === true ? readLastJournalRow(store, scopeKey) : null;
   const nextCommand = ctx.endpoint === undefined ? "capcli up" : "capcli status --caps";
   const buildView = () => {
     const meta = readRuntimeMeta(store);
-    const snapshot = readAttentionSnapshot(store, scopeKey);
-    const pending = auth.scope_key === "*" ? listPendingAppliesRows(store, "pending") : [];
-    const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint, meta.heartbeat_ts, sandboxUnavailable);
+    const snapshot = readAttentionForSurface(store, scopeKey);
+    const pending = auth.scope_key === "*" ? listPendingAppliesForSurface(store) : [];
+    const blockingReasons = statusBlockingReasons(auth.turn_budget, ctx.endpoint, meta.heartbeat_ts, sandboxUnavailable, nowMs());
     return {
       principal: auth.principal,
       taint: auth.taint,
@@ -97,7 +84,7 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   };
   const buildResult = (): VerbResult => {
     const view = buildView();
-    return { verb: "status", stateModified: false, data: view, nextCommand };
+    return { ok: true, verb: "status", stateModified: false, data: view, nextCommand };
   };
   if (opts.watch) {
     let stopWatch: () => void = () => undefined;
@@ -109,12 +96,18 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
     const stopHook = registerShutdownHook(async () => {
       stopWatch();
     });
-    const stopTimer = startDispatchIntervalAdapter(
+    const stopTimer = startDispatchInterval(
       async () => {
         ctx.onWatchTick?.(buildResult());
       },
       WATCH_INTERVAL_MS,
-      (err, message) => failWatch(err ?? createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: message })),
+      (failure) =>
+        failWatch(
+          createCapcliError({
+            code: failure.kind === "capcli" ? failure.diagnostic.code : DiagCode.E_IO_UPSTREAM,
+            remedy: failure.kind === "capcli" ? failure.diagnostic.remedy : failure.message,
+          }),
+        ),
     );
     try {
       await stopped;
@@ -125,12 +118,12 @@ export async function runStatusVerb(store: EngineStoreHandle, ctx: SurfaceContex
   }
   return buildResult();
 }
-function assertStatusCombos(opts: VerbCommandOptions): void {
+function assertStatusCombos(opts: StatusCommandOptions): void {
   const selected = [opts.caps, opts.attention, opts.drift, opts.receipt, opts.watch].filter((flag) => flag === true);
   const combos: readonly (readonly [boolean, string])[] = [
     [opts.drift === true && selected.length > 1, "--drift cannot combine with --caps/--attention/--receipt/--watch"],
     [opts.watch === true && selected.length > 1, "--watch cannot combine with other status projections"],
     [opts.receipt === true && (opts.caps === true || opts.attention === true), "--receipt cannot combine with --caps/--attention"],
   ];
-  assertCombosCore(combos);
+  assertCombos(combos);
 }

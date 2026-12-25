@@ -25,7 +25,7 @@ export class UnimplementedError extends Error {
   }
 }
 
-const frozen = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
+const frozen = <const T extends Record<string, unknown>>(value: T): Readonly<T> => Object.freeze(value);
 
 export const EXIT_CODES: { readonly OK: 0; readonly ERROR: 1; readonly CONFLICT: 4; readonly GATE_OR_LEAK: 5; readonly PARKED: 6 } = frozen(
   {
@@ -66,6 +66,7 @@ export const DIAGNOSTIC_CODES: readonly DiagnosticCode[] = Object.freeze([
   "E_IDENTITY_MISMATCH",
   "E_WORKER_CRASH",
   "E_WORKER_TIMEOUT",
+  "E_SANDBOX_UNAVAILABLE",
   "E_EGRESS_OVERFLOW",
   "E_SECRET_LEAK",
   "E_LEASE_RECLAIMED",
@@ -111,6 +112,7 @@ export const DiagCode: { readonly [K in DiagnosticCode]: K } = Object.freeze({
   E_IDENTITY_MISMATCH: "E_IDENTITY_MISMATCH",
   E_WORKER_CRASH: "E_WORKER_CRASH",
   E_WORKER_TIMEOUT: "E_WORKER_TIMEOUT",
+  E_SANDBOX_UNAVAILABLE: "E_SANDBOX_UNAVAILABLE",
   E_EGRESS_OVERFLOW: "E_EGRESS_OVERFLOW",
   E_SECRET_LEAK: "E_SECRET_LEAK",
   E_LEASE_RECLAIMED: "E_LEASE_RECLAIMED",
@@ -131,14 +133,13 @@ const DIAGNOSTIC_DOMAIN_RANGES: readonly (readonly [number, DiagnosticDomain])[]
   [11, "policy"],
   [18, "verify"],
   [26, "store"],
-  [31, "worker"],
-  [36, "io"],
-  [38, "surface"],
-  [42, "apply"],
+  [32, "worker"],
+  [37, "io"],
+  [39, "surface"],
+  [43, "apply"],
 ];
 
 const DIAGNOSTIC_EXIT_OVERRIDES: Readonly<Partial<Record<DiagnosticCode, ExitCode>>> = {
-  E_SCOPE_DENIED: EXIT_CODES.CONFLICT,
   E_HIDDEN_TARGET: EXIT_CODES.CONFLICT,
   E_FIELD_MASKED: EXIT_CODES.CONFLICT,
   E_STALE_FENCE: EXIT_CODES.CONFLICT,
@@ -199,15 +200,14 @@ export function createCapcliError(input: DiagnosticInput): CapcliDomainError {
   return new CapcliDomainError("CapcliDomainError", exitCode, createDiagnostic(input));
 }
 
-export function extractErrCode(err: Error | object | string | number | boolean | null | undefined): string | undefined {
-  if (err === null || typeof err !== "object") return undefined;
-  const descriptor = Object.getOwnPropertyDescriptor(err, "code");
-  const value: object | string | number | boolean | bigint | symbol | null | undefined = descriptor?.value;
+export function extractErrCode(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null) return undefined;
+  const value: unknown = Object.getOwnPropertyDescriptor(err, "code")?.value;
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-export function isEnoent(err: Error | object | null | undefined): boolean {
-  const c = extractErrCode(err ?? undefined);
+export function isEnoent(err: unknown): boolean {
+  const c = extractErrCode(err);
   return c === "ENOENT" || c === "ENOTDIR";
 }
 export function contractError(message: string, usage?: string): CapcliDomainError {

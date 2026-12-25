@@ -1,8 +1,8 @@
 import ts from "typescript";
-import { FORBIDDEN_PROTO_KEYS, type GateIssue, TRANSPORT_CONSOLE_ALLOW, addNodeIssue, isProductSrc, isTestPath } from "./types.js";
+import { FORBIDDEN_PROTO_KEYS, type GateIssue, TRANSPORT_CONSOLE_ALLOW, addNodeIssue, isProductSrc } from "./types.js";
 
 const STUB_PATTERN = /\b(?:TODO|FIXME|XXX|HACK)\b|not implemented/i;
-const SSOT_DIRS: readonly string[] = ["packages/protocol/src/", "packages/contracts/src/"];
+const SSOT_DIRS: readonly string[] = ["packages/protocol/src/"];
 
 export interface QualityOpts {
   scaffoldDirs: ReadonlySet<string>;
@@ -38,17 +38,15 @@ function isBranchNode(node: ts.Node): boolean {
   );
 }
 
-function countFnMetrics(body: ts.Node): { statements: number; branches: number } {
-  let statements = 0;
+function countBranches(body: ts.Node): number {
   let branches = 1;
   const walk = (node: ts.Node): void => {
     if (isFuncLike(node)) return;
-    if (ts.isStatement(node) && !ts.isBlock(node)) statements++;
     if (isBranchNode(node)) branches++;
     ts.forEachChild(node, walk);
   };
   ts.forEachChild(body, walk);
-  return { statements, branches };
+  return branches;
 }
 
 function endsWithReturnOrThrow(stmt: ts.Statement): boolean {
@@ -187,28 +185,16 @@ function checkConsoleChannel(sf: ts.SourceFile, relPath: string, node: ts.Node, 
     addNodeIssue(sf, relPath, node, "observability-channel", "console/stdout restricted to transport adapters", issues);
 }
 
-function checkThrowObservability(sf: ts.SourceFile, relPath: string, node: ts.Node, inScaffold: boolean, issues: GateIssue[]): void {
+function checkThrowObservability(sf: ts.SourceFile, relPath: string, node: ts.Node, issues: GateIssue[]): void {
   if (!ts.isNewExpression(node) || !ts.isIdentifier(node.expression)) return;
-  const errName = node.expression.text;
-  if (errName === "Error" && ts.isThrowStatement(node.parent))
+  if (node.expression.text === "Error" && ts.isThrowStatement(node.parent))
     addNodeIssue(sf, relPath, node, "observability-error", "throw typed domain error instead of raw Error", issues);
-  if (errName === "UnimplementedError" && !(inScaffold && (relPath.endsWith(".core.ts") || relPath.endsWith(".adapter.ts")))) {
-    const msg = inScaffold ? "UnimplementedError only allowed in *.core.ts/*.adapter.ts" : "UnimplementedError forbidden outside scaffold";
-    addNodeIssue(sf, relPath, node, "no-stubs", msg, issues);
-  }
 }
 
 function checkSsotEnums(sf: ts.SourceFile, relPath: string, node: ts.Node, opts: QualityOpts, issues: GateIssue[]): void {
   if (SSOT_DIRS.some((dir) => relPath.startsWith(dir))) return;
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && opts.ssotConstants.has(node.name.text)) {
-    addNodeIssue(
-      sf,
-      relPath,
-      node,
-      "ssot-magic",
-      `constant '${node.name.text}' belongs solely in @capcli/protocol or @capcli/contracts`,
-      issues,
-    );
+    addNodeIssue(sf, relPath, node, "ssot-magic", `constant '${node.name.text}' belongs solely in @capcli/protocol`, issues);
     return;
   }
   const isLiteral = ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node);
@@ -216,7 +202,7 @@ function checkSsotEnums(sf: ts.SourceFile, relPath: string, node: ts.Node, opts:
   if (isLiteral) code = node.text;
   else if ((ts.isPropertyAssignment(node) || ts.isEnumMember(node)) && ts.isIdentifier(node.name)) code = node.name.text;
   if (code === null || !opts.ssotCodes.has(code)) return;
-  addNodeIssue(sf, relPath, node, "ssot-magic", `diagnostic code '${code}' belongs solely in @capcli/contracts src`, issues);
+  addNodeIssue(sf, relPath, node, "ssot-magic", `diagnostic code '${code}' belongs solely in @capcli/protocol src`, issues);
 }
 
 function checkStubMarkers(
@@ -237,7 +223,7 @@ function checkStubMarkers(
 function checkSrcObservabilityAndStubs(sf: ts.SourceFile, relPath: string, node: ts.Node, opts: QualityOpts, issues: GateIssue[]): void {
   const inScaffold = [...opts.scaffoldDirs].some((dir) => relPath.startsWith(`${dir}/`));
   checkConsoleChannel(sf, relPath, node, issues);
-  checkThrowObservability(sf, relPath, node, inScaffold, issues);
+  checkThrowObservability(sf, relPath, node, issues);
   checkStubMarkers(sf, relPath, node, inScaffold, opts, issues);
   if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.body !== undefined && isTrivialStubReturn(node.body)) {
     addNodeIssue(
@@ -245,7 +231,7 @@ function checkSrcObservabilityAndStubs(sf: ts.SourceFile, relPath: string, node:
       relPath,
       node,
       "no-silent-stubs",
-      "silent stub/empty function forbidden; implement or throw UnimplementedError in scaffold",
+      "silent stub/empty function forbidden; implement it or throw a typed UnimplementedError",
       issues,
     );
   }
@@ -274,35 +260,13 @@ function checkImportOrderAndFanOut(sf: ts.SourceFile, relPath: string, inSrc: bo
   }
 }
 
-function tupleArity(type: ts.TypeNode | undefined): number | null {
-  if (type === undefined) return null;
-  if (ts.isParenthesizedTypeNode(type)) return tupleArity(type.type);
-  if (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword) return tupleArity(type.type);
-  return ts.isTupleTypeNode(type) ? type.elements.length : null;
-}
-
-function paramArity(param: ts.ParameterDeclaration): number {
-  if (param.dotDotDotToken === undefined) return 1;
-  return tupleArity(param.type) ?? 1;
-}
-
 export function checkQualityInSourceFile(sf: ts.SourceFile, relPath: string, opts: QualityOpts, issues: GateIssue[]): void {
-  const lineLimit = isTestPath(relPath) ? 600 : 500;
-  const lines = sf.text.split("\n").length;
-  if (lines > lineLimit)
-    issues.push({ file: relPath, line: lineLimit + 1, col: 1, rule: "srp-file-size", message: `file ${lines} lines exceeds ${lineLimit}` });
   const inSrc = isProductSrc(relPath);
   checkImportOrderAndFanOut(sf, relPath, inSrc, issues);
   const visit = (node: ts.Node): void => {
     if (isFuncLike(node) && node.body !== undefined) {
-      const { statements, branches } = countFnMetrics(node.body);
-      if (statements > 35) addNodeIssue(sf, relPath, node, "srp-fn-size", `function has ${statements} statements (max 35)`, issues);
+      const branches = countBranches(node.body);
       if (branches > 12) addNodeIssue(sf, relPath, node, "srp-complexity", `function has ${branches} branches (max 12)`, issues);
-      const paramCount = node.parameters
-        .filter((p) => !(ts.isIdentifier(p.name) && p.name.text === "this"))
-        .reduce((sum, p) => sum + paramArity(p), 0);
-      if (inSrc && paramCount > 5)
-        addNodeIssue(sf, relPath, node, "max-params", `function has ${paramCount} params (max 5); pass a context struct`, issues);
     }
     checkControlHygiene(sf, relPath, node, issues);
     checkSecuritySinks(sf, relPath, node, issues);

@@ -1,7 +1,12 @@
-import { countLiveCellsByType, parseRegistryJson, readActiveBundle, readInstanceConfig, validateResourceSimMocks } from "@capcli/engine";
+import {
+  countLiveCellsByType,
+  parseRegistryJsonCore,
+  readActiveBundle,
+  readInstanceConfig,
+  validateResourceSimMocks,
+} from "@capcli/engine";
 import {
   DiagCode,
-  type EngineStoreHandle,
   type RegistryJson,
   type StagedBundleArtifact,
   type VerifyStageResult,
@@ -10,16 +15,17 @@ import {
   validateResourceSpec,
 } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
+import { commitStagedBundleCutover } from "./cutover.wire.js";
 import { checkGoldenDiffCore } from "./diff.core.js";
-import { readSafeRetireMetricsAdapter } from "./safe-retire.adapter.js";
+import type { GovernanceStore } from "./engine-store.wire.js";
 import { checkSafeRetireCore } from "./safe-retire.core.js";
-import { buildScenarioStorePath, commitStagedBundleCutover, runBundleScenarios } from "./scenario-store.wire.js";
+import { readSafeRetireMetrics } from "./safe-retire.wire.js";
+import { buildScenarioStorePath, runBundleScenarios } from "./scenario-store.wire.js";
 import { collectPendingUpcasts } from "./upcast.wire.js";
 import { toStageDiagnosticCore } from "./verify-report.core.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
 
-export function runResourcesStage(store: EngineStoreHandle, artifacts: ExtractedBundleArtifacts): VerifyStageResult {
-  const start = nowMs();
+export function runResourcesStage(store: GovernanceStore, artifacts: ExtractedBundleArtifacts, startMs: number): VerifyStageResult {
   try {
     const config = readInstanceConfig(store);
     for (const res of objectValues(artifacts.resources)) {
@@ -34,20 +40,20 @@ export function runResourcesStage(store: EngineStoreHandle, artifacts: Extracted
         });
       }
     }
-    return { stage: "resources", ok: true, duration_ms: nowMs() - start, diagnostics: [] };
+    return { stage: "resources", ok: true, duration_ms: nowMs() - startMs, diagnostics: [] };
   } catch (err) {
     return {
       stage: "resources",
       ok: false,
-      duration_ms: nowMs() - start,
+      duration_ms: nowMs() - startMs,
       diagnostics: [toStageDiagnosticCore(err instanceof Error ? err : String(err), DiagCode.E_VERIFY_RESOURCE)],
     };
   }
 }
 
 interface SnapshotTailInput {
-  readonly store: EngineStoreHandle;
-  readonly snapStore: EngineStoreHandle;
+  readonly store: GovernanceStore;
+  readonly snapStore: GovernanceStore;
   readonly stagingDir: string;
   readonly snapPath: string;
   readonly bundleDir: string;
@@ -56,11 +62,11 @@ interface SnapshotTailInput {
   readonly sliceCell?: string | undefined;
 }
 
-export async function runSnapshotAndTailStages(input: SnapshotTailInput): Promise<readonly VerifyStageResult[]> {
+export async function runSnapshotAndTailStages(input: SnapshotTailInput, startMs: number): Promise<readonly VerifyStageResult[]> {
   const { store, snapStore, stagingDir, snapPath, bundleDir, staged, artifacts, sliceCell } = input;
-  const snapStart = nowMs();
+  const snapStart = startMs;
   const { bundle: prevBundle } = readActiveBundle(store);
-  const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJson(prevBundle.registry_json) : null;
+  const prevRegistry: RegistryJson | null = prevBundle !== null ? parseRegistryJsonCore(prevBundle.registry_json) : null;
   const snapDiags =
     sliceCell !== undefined
       ? []
@@ -68,7 +74,7 @@ export async function runSnapshotAndTailStages(input: SnapshotTailInput): Promis
           ...checkSafeRetireCore(
             prevRegistry,
             staged.registry,
-            readSafeRetireMetricsAdapter(snapStore),
+            readSafeRetireMetrics(snapStore),
             countLiveCellsByType(snapStore, Object.keys(staged.registry.cells)),
           ),
         ];
@@ -82,10 +88,10 @@ export async function runSnapshotAndTailStages(input: SnapshotTailInput): Promis
     commitStagedBundleCutover({
       store: snapStore,
       staged,
-      expected_base_sha: prevRegistry?.bundle_sha256 ?? null,
-      cell_upgrades,
-      signal_upgrades,
-      now: snapStart,
+      expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
+      cellUpgrades: cell_upgrades,
+      signalUpgrades: signal_upgrades,
+      nowMs: snapStart,
     });
   } catch (err) {
     snapDiags.push(toStageDiagnosticCore(err instanceof Error ? err : String(err), DiagCode.E_VERIFY_AST));

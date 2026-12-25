@@ -1,24 +1,21 @@
-import { type DecodeFail, assertClosedKeys, optStrField } from "./decode.core.js";
+import { assertClosedKeys, optStrField } from "./decode.core.js";
 import { createCapcliError } from "./diagnostics.core.js";
+import { assertEntityId } from "./ids.core.js";
 import { parseJcs } from "./jcs.core.js";
 import { CAPCLI_VERSION, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, FROZEN_LIMITS, SYSTEM_MANIFEST_VERSION } from "./limits.core.js";
-import { assertEntityId, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
+import { isArrayOf, isJcsObject, objectEntries } from "./object.core.js";
 import type { CapcliRootConfig, SystemBlobConfig, SystemLimits, SystemManifest } from "./system.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
-const manifestFail: DecodeFail = (message: string): never => {
-  throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: message, culprit: "caller" });
-};
+export const STARTER_CONTRACTS_DTS: string = `declare module "@capcli/sdk" {
+  interface CellMessages {}
+  interface CellStates {}
+  interface TopicMessages {}
+  interface IoOperations {}
+  interface Views {}
+}
 
-export const STARTER_CONTRACTS_DTS: string = `export interface CellMessages {}
-
-export interface CellStates {}
-
-export interface TopicMessages {}
-
-export interface IoOperations {}
-
-export interface Views {}
+export {};
 `;
 
 const RFC_MIME_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
@@ -74,7 +71,7 @@ const BLOB_KEYS: readonly string[] = ["max_upload_bytes", "allowed_mime", "stric
 function parseLimits(raw: JcsValue): SystemLimits {
   if (!isJcsObject(raw))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest limits must be an object", culprit: "caller" });
-  assertClosedKeys(raw, LIMIT_KEYS, "system.manifest limits", manifestFail);
+  assertClosedKeys(raw, LIMIT_KEYS, "system.manifest limits");
   return Object.freeze({
     timeout_ms: expectPosNum(raw, "timeout_ms"),
     lease_ttl_ms: expectPosNum(raw, "lease_ttl_ms"),
@@ -110,7 +107,7 @@ const parseAllowedMime = (raw: JcsObject): readonly string[] => {
 function parseBlobs(raw: JcsValue): SystemBlobConfig {
   if (!isJcsObject(raw))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest blobs must be an object", culprit: "caller" });
-  assertClosedKeys(raw, BLOB_KEYS, "system.manifest blobs", manifestFail);
+  assertClosedKeys(raw, BLOB_KEYS, "system.manifest blobs");
   const maxUpload = parseMaxUploadBytes(raw);
   const allowedMime = parseAllowedMime(raw);
   const strictIsolation = raw["strict_blob_isolation"];
@@ -144,7 +141,7 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
   const doc = parseJcs(rawJson);
   if (!isJcsObject(doc))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest must be a JSON object", culprit: "caller" });
-  assertClosedKeys(doc, ["capcli_version", "limits", "blobs"], "system.manifest", manifestFail);
+  assertClosedKeys(doc, ["capcli_version", "limits", "blobs"], "system.manifest");
   const version = doc["capcli_version"];
   if (typeof version !== "string" || version.length === 0)
     throw createCapcliError({
@@ -172,7 +169,7 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
 const ROOT_CONFIG_KEYS: readonly string[] = ["instance_id", "mirror", "endpoint", "profiles"];
 
 function assertRootConfigKeys(doc: JcsObject): void {
-  assertClosedKeys(doc, ROOT_CONFIG_KEYS, ".capcli-root", manifestFail);
+  assertClosedKeys(doc, ROOT_CONFIG_KEYS, ".capcli-root");
 }
 
 function parseRootProfiles(raw: JcsValue | undefined): Readonly<Record<string, string>> | undefined {
@@ -202,8 +199,8 @@ export function parseRootConfig(rawJson: string | null): CapcliRootConfig | null
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: ".capcli-root instance_id must be a string", culprit: "caller" });
   assertEntityId(instanceId, ".capcli-root instance_id");
   assertRootConfigKeys(doc);
-  const mirror = optStrField(doc, "mirror", ".capcli-root mirror", manifestFail, { nonEmpty: true });
-  const endpoint = optStrField(doc, "endpoint", ".capcli-root endpoint", manifestFail, { nonEmpty: true });
+  const mirror = optStrField(doc, "mirror", ".capcli-root mirror", { nonEmpty: true });
+  const endpoint = optStrField(doc, "endpoint", ".capcli-root endpoint", { nonEmpty: true });
   const profiles = parseRootProfiles(doc["profiles"]);
   return Object.freeze({
     instance_id: instanceId,

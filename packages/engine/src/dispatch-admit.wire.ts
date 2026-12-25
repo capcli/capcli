@@ -3,7 +3,6 @@ import {
   type AdmissionEmitResult,
   CapcliDomainError,
   DiagCode,
-  type EngineStoreHandle,
   FROZEN_LIMITS,
   type RuntimeEnv,
   canonicalizeJcs,
@@ -11,19 +10,20 @@ import {
   deriveTurnUuid,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { nowMs, readFreeDiskPct, sha256Hex } from "@capcli/runtime";
-import type { SqliteSession } from "@capcli/runtime";
+import { hmacSha256Hex, readFreeDiskPct } from "@capcli/runtime";
 import { buildAdmissionContextCore, buildDeniedJournalCore, validateAdmissionChecks } from "./dispatch-admit.core.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
 import { redactSecrets, redactVaultLiteralsCore, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
-import { cachedEngineRegistry, inImmediateTxn } from "./sqlite-pool.adapter.js";
-import { readAdmissionRowsInTxn } from "./sqlite-signals-claim.wire.js";
-import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./sqlite-signals.wire.js";
+import { readAdmissionRowsInTxn } from "./signal-lifecycle.wire.js";
+import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./signal-lifecycle.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
+import { inImmediateTxn } from "./store-txn.core.js";
+import type { EngineStore, StoreSession } from "./store.types.js";
+import { cachedEngineRegistry } from "./store.wire.js";
 
 interface AdmitInTxnInput {
-  readonly store: EngineStoreHandle;
-  readonly db: SqliteSession;
+  readonly store: EngineStore;
+  readonly db: StoreSession;
   readonly env: RuntimeEnv;
   readonly input: AdmissionEmitInput;
   readonly rawPayloadJson: string;
@@ -53,16 +53,16 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
     db,
     {
       signalId: input.signal_id,
-      permit_id: input.permit_id,
+      permitId: input.permit_id,
       rootId: adm.rootId,
       scopeKey: input.scope_key,
       corrId: input.corr_id ?? input.signal_id,
       resolvedTarget: adm.resolvedTarget,
       auditPayloadJson: rawPayloadJson,
-      idempotencyKey: input.dedup_key ?? deriveTurnUuid(input.permit_id, input.signal_id, 0, sha256Hex),
+      idempotencyKey: input.dedup_key ?? deriveTurnUuid(input.permit_id, input.signal_id, 0, hmacSha256Hex),
       dedupGlobal: input.dedup_global ?? false,
       priority: input.priority ?? "WORK",
-      schema_ver: cellType.length > 0 ? (reg?.cells[cellType]?.schema_ver ?? 1) : 1,
+      schemaVer: cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1,
       preconditionJson: input.precondition !== undefined ? canonicalizeJcs(input.precondition) : null,
       taint: input.taint,
       auditMetaJson: input.audit_meta_json ?? null,
@@ -72,7 +72,7 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
 }
 
 function admitSignalInner(
-  store: EngineStoreHandle,
+  store: EngineStore,
   input: AdmissionEmitInput,
   auditPayloadJson: string,
   now: number,
@@ -87,7 +87,7 @@ function admitSignalInner(
   const parsed = parseSignalTarget(input.target);
   const cellType = parsed.kind === "cell" ? parsed.cellId : "";
   const partitionKey = parsed.kind === "cell" ? (parsed.partitionKey ?? "") : "";
-  const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vault_refs ?? []) : [];
+  const preVaultRefs = parsed.kind === "io" ? (exec.registry()?.resources[parsed.resourceId]?.vaultRefs ?? []) : [];
   return inImmediateTxn(store, (db) =>
     admitInTxn({
       store,
@@ -114,8 +114,7 @@ function admitSignalInner(
   );
 }
 
-export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput): AdmissionEmitResult {
-  const now = input.now_ms ?? nowMs();
+export function admitSignal(store: EngineStore, input: AdmissionEmitInput, now: number): AdmissionEmitResult {
   const rawPayloadJson = canonicalizeJcs(input.payload);
   let vaultLiterals: readonly string[] = [];
   let literalsError: CapcliDomainError | null = null;
@@ -135,14 +134,14 @@ export function admitSignal(store: EngineStoreHandle, input: AdmissionEmitInput)
       const denied = buildDeniedJournalCore({
         target: redact(input.target),
         scopeKey: redact(input.scope_key),
-        permit_id: input.permit_id,
+        permitId: input.permit_id,
         corrId: redact(input.corr_id ?? input.signal_id),
         signalId: redact(input.signal_id),
         errorCode: err.diagnostic.code,
         inputJson: auditPayloadJson,
         auditMetaJson: input.audit_meta_json !== undefined ? redact(input.audit_meta_json) : null,
         nowMs: now,
-        sha256: sha256Hex,
+        hmac: hmacSha256Hex,
       });
       const revokePermitId =
         err.diagnostic.code === DiagCode.E_SECRET_LEAK && secretLeakConfidenceOfReasonCore(err.diagnostic.remedy) === "high"

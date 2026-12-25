@@ -1,26 +1,27 @@
 import {
-  acquireVerifySlot,
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
   matchPermitRightCore,
-  parseRegistryJson,
   readActiveBundle,
-  readActiveRegistryJson,
   syncInstanceConfigForStore,
 } from "@capcli/engine";
-import { materializeStagedBundle, verifySystemArchive } from "@capcli/governance";
-import type { VerbResult } from "@capcli/protocol";
+import {
+  type SignedStagedBundle,
+  createVerifyGate,
+  materializeStagedBundle,
+  parseRegistryJsonCore,
+  runWithVerifySlot,
+  verifySystemArchive,
+} from "@capcli/governance";
 import {
   BUNDLE_FILE_RE,
   CapcliDomainError,
   DiagCode,
   EXIT_CODES,
-  type EngineStoreHandle,
   FROZEN_LIMITS,
   type RegistryJson,
   SKILL_MD_FILE,
   type SourceArchive,
-  type StagedBundleArtifact,
   TOKEN_CAGE,
   type VerifyReport,
   assertSafeRelativePath,
@@ -28,21 +29,22 @@ import {
   canonicalizeJcs,
   createCapcliError,
   createDiagnostic,
-  encodeBase64Pure,
   fromEntries,
   objectEntries,
-  ownPropValue,
 } from "@capcli/protocol";
 import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { collectWorktreeArchive } from "@capcli/runtime";
-import { assertSurfaceAssetsIntegrityAdapter } from "./assets-integrity.adapter.js";
+import { collectWorktreeArchive, encodeBase64, readOptionalTextFile } from "@capcli/runtime";
+import { assertSurfaceAssetsIntegrity } from "./assets-integrity.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
-import { writeBundleFilesAdapter } from "./fs.adapter.js";
-import { readSkillMdFile } from "./skill.adapter.js";
+import { writeBundleFiles } from "./materialize.wire.js";
 import { checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
-import { assertKnownSliceCore } from "./slice-policy.core.js";
-import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import { readSkillMdFile } from "./skill.wire.js";
+import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
+import { assertKnownSlice } from "./surface-policy.core.js";
+import type { SurfaceContext, VerbResult, VerifyCommandOptions } from "./surface.types.js";
+
+const verifyGate = createVerifyGate();
 
 export function verifySurfaceConformance(
   workspaceDir: string,
@@ -103,13 +105,13 @@ function resolveRemoteSkillText(remoteArchive: SourceArchive | undefined): strin
 }
 
 function assertNoSurfaceDrift(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   ctx: SurfaceContext,
   report: VerifyReport,
   remoteArchive: SourceArchive | undefined,
 ): void {
   const { bundle: activeBundle } = readActiveBundle(store);
-  const prevReg = activeBundle !== null ? parseRegistryJson(activeBundle.registry_json) : null;
+  const prevReg = activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null;
   const drift = verifySurfaceConformance(ctx.workspaceDir, report, resolveRemoteSkillText(remoteArchive), prevReg);
   if (drift.length === 0) return;
   const first = drift[0] ?? "SKILL.md drift";
@@ -125,11 +127,14 @@ function assertNoSurfaceDrift(
 }
 
 export function exportVerifyClientFiles(
-  bundle: StagedBundleArtifact,
+  bundle: SignedStagedBundle,
   bundleOut: string,
-  remoteMode: boolean,
+  remote: boolean,
 ): Record<string, string> | undefined {
-  const sigText = ownPropValue(bundle, "bundle_sig_json");
+  const sigText =
+    bundle.bundle_sig_json ??
+    readOptionalTextFile(`${bundle.bundle_dir}/bundle.sig.json`) ??
+    readOptionalTextFile(`${bundle.bundle_dir}/${bundle.bundle_sha256}/bundle.sig.json`);
   if (typeof sigText !== "string" || sigText.length === 0)
     throw createCapcliError({
       code: DiagCode.E_SCHEMA_DRIFT,
@@ -147,18 +152,18 @@ export function exportVerifyClientFiles(
     if (assertSafeRelativePath(key) !== key || !BUNDLE_FILE_RE.test(key))
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `disallowed bundle file ${key}`, culprit: "caller" });
   }
-  if (remoteMode) {
+  if (remote) {
     const safeOut = assertSafeRelativePath(bundleOut);
-    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64Pure(v)]));
+    return fromEntries(objectEntries(exportFiles).map(([k, v]) => [`${safeOut}/${k}`, encodeBase64(v)]));
   }
-  writeBundleFilesAdapter(bundleOut, exportFiles);
+  writeBundleFiles(bundleOut, exportFiles);
   return undefined;
 }
 
 export async function runVerifyVerb(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   ctx: SurfaceContext,
-  opts: VerbCommandOptions,
+  opts: VerifyCommandOptions,
   remoteArchive?: SourceArchive,
 ): Promise<VerbResult> {
   assertRuntimeEnvConfig();
@@ -178,38 +183,35 @@ export async function runVerifyVerb(
     );
   }
   if (!opts.noSurface) assertNoSurfaceDrift(store, ctx, report, remoteArchive);
-  if (report.staged_bundle !== undefined && (opts.sliceCell === undefined || opts.sliceCell.length === 0)) {
-    materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle);
-  }
+  const stagedBundle =
+    report.staged_bundle !== undefined && (opts.sliceCell === undefined || opts.sliceCell.length === 0)
+      ? materializeStagedBundle(`${ctx.stateDir}/public/bundles`, report.staged_bundle)
+      : report.staged_bundle;
   const clientFiles =
-    opts.bundleOut !== undefined && report.staged_bundle !== undefined
-      ? exportVerifyClientFiles(report.staged_bundle, opts.bundleOut, remoteArchive !== undefined)
+    opts.bundleOut !== undefined && stagedBundle !== undefined
+      ? exportVerifyClientFiles(stagedBundle, opts.bundleOut, remoteArchive !== undefined)
       : undefined;
   return buildVerifyVerbResult(report, clientFiles);
 }
 
-function assertKnownVerifySlice(store: EngineStoreHandle, archive: SourceArchive, sliceCell: string | undefined): void {
-  if (sliceCell === undefined || sliceCell.length === 0) return;
-  const known = new Set<string>(Object.keys(readActiveRegistryJson(store)?.cells ?? {}));
-  for (const entry of archive.entries) {
-    const match = /^cells\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(entry.path);
-    if (match?.[1] !== undefined) known.add(match[1]);
-  }
-  assertKnownSliceCore(known, sliceCell);
-}
-
 async function executeVerifyArchive(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   ctx: SurfaceContext,
-  opts: VerbCommandOptions,
+  opts: VerifyCommandOptions,
   remoteArchive: SourceArchive | undefined,
 ): Promise<VerifyReport> {
-  const release = acquireVerifySlot(store);
-  try {
-    assertSurfaceAssetsIntegrityAdapter();
+  return runWithVerifySlot(verifyGate, async () => {
+    assertSurfaceAssetsIntegrity();
     const archive = remoteArchive ?? collectWorktreeArchive(ctx.workspaceDir, opts.sliceCell);
-    assertKnownVerifySlice(store, archive, opts.sliceCell);
-    return await verifySystemArchive(store, archive, {
+    if (opts.sliceCell !== undefined && opts.sliceCell.length > 0) {
+      const known = new Set<string>(Object.keys(readActiveRegistryJson(store)?.cells ?? {}));
+      for (const entry of archive.entries) {
+        const match = /^cells\/([^/]+?)(?:\.ts|\/index\.ts)$/.exec(entry.path);
+        if (match?.[1] !== undefined) known.add(match[1]);
+      }
+      assertKnownSlice(known, opts.sliceCell);
+    }
+    return verifySystemArchive(store, archive, {
       fast: opts.fast,
       contractsOnly: opts.contractsOnly,
       inferRights: opts.inferRights,
@@ -217,14 +219,13 @@ async function executeVerifyArchive(
       worktreeDir: remoteArchive === undefined ? `${ctx.workspaceDir}/.capcli/worktree` : undefined,
       bundlesDir: undefined,
     });
-  } finally {
-    release();
-  }
+  });
 }
 
 function buildVerifyVerbResult(report: VerifyReport, clientFiles: Record<string, string> | undefined): VerbResult {
   const inferred = report.inferred_rights !== undefined ? { inferred_rights: report.inferred_rights } : {};
   return {
+    ok: true,
     verb: "verify",
     stateModified: false,
     data: {

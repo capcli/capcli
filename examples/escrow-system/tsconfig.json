@@ -14,9 +14,8 @@
         "./.capcli/public/protocol/index.ts",
         "../../packages/protocol/src/index.ts"
       ],
-      "@capcli/sdk": ["./.capcli/worktree/sdk/index.ts", "./.capcli/public/sdk/index.ts", "../../packages/sdk/src/index.ts"],
-      "@capcli/contracts": ["./.capcli/worktree/contracts.d.ts", "./.capcli/public/sdk/contracts.d.ts", "./contracts.d.ts"]
+      "@capcli/sdk": ["./.capcli/worktree/sdk/index.ts", "./.capcli/public/sdk/index.ts", "../../packages/sdk/src/index.ts"]
     }
   },
-  "include": ["lib/**/*.ts", "cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", "test/**/*.ts"]
+  "include": ["lib/**/*.ts", "cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", "test/**/*.ts", "contracts.d.ts"]
 }

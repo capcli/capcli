@@ -7,6 +7,8 @@ import {
   isArrayOf,
   isJcsObject,
   objectEntries,
+  objectFields,
+  unwrapSchema,
 } from "@capcli/protocol";
 
 const synthPiiScalar = (value: JcsValue, hashHex: string): JcsValue => {
@@ -18,14 +20,16 @@ const synthPiiScalar = (value: JcsValue, hashHex: string): JcsValue => {
 
 const synthAt = (value: JcsValue, schema: SchemaNode | null, seed: string, path: string, hmac: HmacFn): JcsValue => {
   if (schema === null || value === null) return value;
-  if (schema.meta.pii) return synthPiiScalar(value, hmac(seed, `${path}\0${canonicalizeJcs(value)}`));
-  if (schema.kind === "optional" || schema.kind === "nullable") return synthAt(value, schema.inner, seed, path, hmac);
-  if (schema.kind === "array" && isArrayOf(value)) return value.map((item, i) => synthAt(item, schema.items, seed, `${path}[${i}]`, hmac));
-  if (schema.kind === "object" && isJcsObject(value)) {
+  const unwrapped = unwrapSchema(schema);
+  if (schema.meta.pii || unwrapped.meta.pii) return synthPiiScalar(value, hmac(seed, `${path}\0${canonicalizeJcs(value)}`));
+  if (unwrapped.kind === "array" && isArrayOf(value))
+    return value.map((item, i) => synthAt(item, unwrapped.items, seed, `${path}[${i}]`, hmac));
+  if (unwrapped.kind === "object" && isJcsObject(value)) {
+    const fields = objectFields(schema);
     return fromEntries(
       objectEntries(value).map(([k, v]) => [
         k,
-        synthAt(v, Object.hasOwn(schema.properties, k) ? (schema.properties[k] ?? null) : null, seed, `${path}.${k}`, hmac),
+        synthAt(v, Object.hasOwn(fields, k) ? (fields[k] ?? null) : null, seed, `${path}.${k}`, hmac),
       ]),
     );
   }

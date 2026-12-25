@@ -1,20 +1,6 @@
-import {
-  type CellFixtureTurn,
-  type CellMessageManifest,
-  type CellSubscribeManifest,
-  FROZEN_LIMITS,
-  type JcsValue,
-  type SchemaDef,
-  type TransitionPair,
-  applyWithArg,
-  assertStrictJcs,
-  createWithDescriptors,
-  fromEntries,
-  isArrayOf,
-  objectEntries,
-} from "@capcli/protocol";
-import type { CellBuildPhase, EmptyViews, InitialCellPhase, MessageUpcastStep, StateConfigBuilder } from "./builder.phase.types.js";
-import type { CellBuilder, CellLimitsInput } from "./builder.types.js";
+import { type BuiltCellModule, FROZEN_LIMITS, type SchemaDef, assertStrictJcs, isArrayOf, objectEntries } from "@capcli/protocol";
+import type { EmptyViews, InitialCellPhase, StateConfigBuilder } from "./builder.phase.types.js";
+import type { CellBuilder } from "./builder.types.js";
 import {
   type CellState,
   type StateCfg,
@@ -22,16 +8,22 @@ import {
   normalizeFixture,
   normalizeIndex,
   normalizeLimits,
+  normalizeMessages,
   normalizePrefetch,
-  normalizeRequireRight,
   normalizeRights,
-  normalizeTransitions,
+  normalizeSubscribes,
 } from "./cell-normalize.core.js";
-import type { HandlerFnT, TurnRuntimeSink } from "./cell-runtime.core.js";
-import { assertNonEmptyCore, assertPosIntCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
-import { immutablePropCore } from "./resource.core.js";
-import { once } from "./schema.core.js";
-import { type UpcastStep, finalizeSteps, makeUpcastFrom } from "./upcast.core.js";
+import type { TurnHandlerFn } from "./cell-runtime.core.js";
+import {
+  assertNonEmptyCore,
+  assertPosIntCore,
+  assertSafeEntityIdCore,
+  checkedSchemaValue,
+  fail,
+  isRecord,
+  isUnknownFn,
+} from "./fail.core.js";
+import { isSchemaNodeCarrier, once } from "./schema.core.js";
 
 const EMPTY_CELL: CellState = {
   retired: false,
@@ -45,200 +37,192 @@ const EMPTY_CELL: CellState = {
   subHandlers: new Map(),
 };
 
-const STATE_CFG_BRAND: unique symbol = Symbol("capcli.stateCfg");
-
-interface StateCfgBrand {
-  readonly owner: object;
+/**
+ * State-config provenance without brand symbols or descriptor reflection:
+ * each builder this module mints is registered in a WeakMap keyed by the
+ * builder object itself, tagged with the owning cell builder's token.
+ * A configure callback returning anything else (or another cell's builder)
+ * is rejected; the config never travels on the public object.
+ */
+interface StateCfgEntry {
+  readonly owner: WeakKey;
   readonly cfg: StateCfg;
 }
 
-interface BrandedStateBuilder<TState> extends StateConfigBuilder<TState> {
-  readonly [STATE_CFG_BRAND]: StateCfgBrand;
+/** The single provenance table; mutation is encapsulated in its owner. */
+class StateCfgRegistry {
+  private readonly byBuilder = new WeakMap<WeakKey, StateCfgEntry>();
+
+  register(builder: WeakKey, entry: StateCfgEntry): void {
+    this.byBuilder.set(builder, entry);
+  }
+
+  lookup(builder: WeakKey): StateCfgEntry | undefined {
+    return this.byBuilder.get(builder);
+  }
 }
 
-const isStateCfgBrand = (value: object, owner: object): value is { readonly [STATE_CFG_BRAND]: StateCfgBrand } => {
-  if (!(STATE_CFG_BRAND in value)) return false;
-  const brand = value[STATE_CFG_BRAND];
-  if (typeof brand !== "object" || brand === null || !("owner" in brand) || !("cfg" in brand)) return false;
-  if (brand.owner !== owner) return false;
-  const cfg = brand.cfg;
-  return (
-    typeof cfg === "object" && cfg !== null && "indexes" in cfg && isArrayOf(cfg.indexes) && "upcasts" in cfg && isArrayOf(cfg.upcasts)
-  );
-};
+const stateCfgRegistry = new StateCfgRegistry();
 
-const makeStateBuilder = <TState extends JcsValue | object>(cfg: StateCfg, owner: object): BrandedStateBuilder<TState> =>
-  Object.freeze({
-    [STATE_CFG_BRAND]: Object.freeze({ owner, cfg }),
+const makeStateBuilder = <TState>(cfg: StateCfg, owner: WeakKey): StateConfigBuilder<TState> => {
+  const builder: StateConfigBuilder<TState> = Object.freeze({
     index: (fields: string | readonly string[]) =>
       makeStateBuilder<TState>({ ...cfg, indexes: Object.freeze([...cfg.indexes, normalizeIndex(fields)]) }, owner),
     upcast: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TState) => {
       assertPosIntCore(fromVer, "state upcast fromVer");
-      if (!schema?.node || typeof fn !== "function") return fail("upcast requires SchemaDef and function");
+      if (!isSchemaNodeCarrier(schema) || !isUnknownFn(fn)) return fail("upcast requires SchemaDef and function");
       return makeStateBuilder<TState>(
         {
           ...cfg,
-          upcasts: Object.freeze([...cfg.upcasts, { fromVer, upcast: (v) => assertStrictJcs(applyWithArg<JcsValue>(fn, v)) }]),
+          // Wire value is validated against the old schema before fn sees it.
+          upcasts: Object.freeze([
+            ...cfg.upcasts,
+            { fromVer, upcast: (v) => assertStrictJcs(fn(checkedSchemaValue(schema, v, "state upcast input"))) },
+          ]),
         },
         owner,
       );
     },
   });
+  stateCfgRegistry.register(builder, { owner, cfg });
+  return builder;
+};
 
-interface MessageInput {
-  readonly schema: SchemaDef;
-  readonly prefetch?: object;
-  readonly require_clean?: boolean;
-  readonly require_right?: string;
-  readonly transitions?: readonly TransitionPair[];
-  readonly upcast?: HandlerFnT;
+/** Unphased internal builder; every argument is narrowed from `unknown` in cell-normalize/fail guards. */
+interface CellBuilderCore {
+  readonly doc: (text: string) => CellBuilderCore;
+  readonly summary: (text: string) => CellBuilderCore;
+  readonly supersedes: (cellId: string) => CellBuilderCore;
+  readonly retired: () => CellBuilderCore;
+  readonly limits: (limits: unknown) => CellBuilderCore;
+  readonly rights: (rights: unknown) => CellBuilderCore;
+  readonly partitioned: (partitionBy: string) => CellBuilderCore;
+  readonly stateless: () => CellBuilderCore;
+  readonly singleton: () => CellBuilderCore;
+  readonly state: (schema: unknown, configure?: unknown) => CellBuilderCore;
+  readonly prefetch: (views: unknown) => CellBuilderCore;
+  readonly messages: (msgs: unknown) => CellBuilderCore;
+  readonly handlers: (handlers: unknown) => CellBuilderCore;
+  readonly subscribes: (subs: unknown) => CellBuilderCore;
+  readonly fixtures: (fn: unknown) => CellBuilderCore;
+  readonly build: () => BuiltCellModule;
 }
 
-const collectSignalUpcasts = (label: string, upcast: HandlerFnT): readonly UpcastStep[] => {
-  const finalStep: MessageUpcastStep = applyWithArg<MessageUpcastStep>(upcast, Object.freeze({ from: makeUpcastFrom([]) }));
-  return finalizeSteps(finalStep.steps ?? [{ fromVer: finalStep.fromVer, upcast: finalStep.upcast }], label);
-};
-
-const buildMessages = (id: string, msgs: Readonly<Record<string, MessageInput>>) => {
-  const entries = objectEntries(msgs);
-  if (entries.length === 0) return fail("messages must be non-empty");
-  const signalUpcasts = new Map<string, readonly UpcastStep[]>();
-  const msgEntries: (readonly [string, CellMessageManifest])[] = [];
-  for (const [name, spec] of entries) {
-    assertSafeEntityIdCore(name, "message name");
-    if (!spec?.schema?.node) return fail(`message ${id}.${name} missing schema`);
-    if (spec.upcast !== undefined) signalUpcasts.set(name, collectSignalUpcasts(`${id}.${name}`, spec.upcast));
-    const transitions = normalizeTransitions(spec.transitions, `${id}.${name}`);
-    msgEntries.push([
-      name,
-      Object.freeze({
-        schema: spec.schema.node,
-        require_clean: spec.require_clean === true,
-        ...(spec.prefetch !== undefined ? { prefetch: normalizePrefetch(spec.prefetch, `${id}.${name}`) } : {}),
-        ...(spec.require_right !== undefined ? { require_right: normalizeRequireRight(spec.require_right, `${id}.${name}`) } : {}),
-        ...(transitions !== undefined ? { transitions } : {}),
-      }),
-    ]);
-  }
-  return { messages: Object.freeze(fromEntries(msgEntries)), signalUpcasts };
-};
-
-interface SubscribeInput {
-  readonly schema: SchemaDef;
-  readonly require_clean?: boolean;
-  readonly transitions?: readonly TransitionPair[];
-  readonly handle: HandlerFnT;
-}
-
-const buildSubscribes = (subs: Readonly<Record<string, SubscribeInput>>) => {
-  const entries = objectEntries(subs);
-  if (entries.length === 0) return fail("subscribes must be non-empty");
-  const subHandlers = new Map<string, HandlerFnT>();
-  const subEntries: (readonly [string, CellSubscribeManifest])[] = [];
-  for (const [topic, spec] of entries) {
-    if (!topic.startsWith("topic.") || topic.length <= 6) return fail(`invalid topic ${topic}`);
-    if (!spec?.schema?.node || typeof spec.handle !== "function") return fail(`invalid subscribe spec ${topic}`);
-    subHandlers.set(topic, spec.handle);
-    const transitions = normalizeTransitions(spec.transitions, topic);
-    subEntries.push([
-      topic,
-      Object.freeze({
-        schema: spec.schema.node,
-        require_clean: spec.require_clean === true,
-        ...(transitions !== undefined ? { transitions } : {}),
-      }),
-    ]);
-  }
-  return { subscribes: Object.freeze(fromEntries(subEntries)), subHandlers };
-};
-
-const makeBuilder = <TId extends string, TPhase extends CellBuildPhase>(
-  id: string,
-  state: CellState,
-  sha256: (data: string) => string,
-  cfgOwner: object,
-  createSink: () => TurnRuntimeSink,
-): CellBuilder<TId, "partitioned", null, Readonly<Record<never, never>>, Readonly<Record<never, never>>, EmptyViews, TPhase> => {
-  const next = (patch: Partial<CellState>) => makeBuilder(id, { ...state, ...patch }, sha256, cfgOwner, createSink);
-  return createWithDescriptors({
-    doc: immutablePropCore((text: string) => next({ doc: once(state.doc, "doc", assertNonEmptyCore(text, "cell doc")) })),
-    summary: immutablePropCore((text: string) => {
+const makeBuilder = (id: string, state: CellState, cfgOwner: WeakKey): CellBuilderCore => {
+  const next = (patch: Partial<CellState>): CellBuilderCore => makeBuilder(id, { ...state, ...patch }, cfgOwner);
+  return Object.freeze({
+    doc: (text: string) => next({ doc: once(state.doc, "doc", assertNonEmptyCore(text, "cell doc")) }),
+    summary: (text: string) => {
       const clean = assertNonEmptyCore(text, "cell summary");
       return clean.length <= FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS
         ? next({ summary: clean })
         : fail(`cell summary exceeds ${FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS} chars`);
-    }),
-    supersedes: immutablePropCore((cellId: string) => next({ supersedes: assertSafeEntityIdCore(cellId, "supersedes cellId") })),
-    retired: immutablePropCore(() => next({ retired: true })),
-    limits: immutablePropCore((limits: CellLimitsInput) => next({ limits: normalizeLimits(limits) })),
-    rights: immutablePropCore((rights: readonly string[]) => next({ rights: normalizeRights(rights) })),
-    partitioned: immutablePropCore((partitionBy: string) =>
+    },
+    supersedes: (cellId: string) => next({ supersedes: assertSafeEntityIdCore(cellId, "supersedes cellId") }),
+    retired: () => next({ retired: true }),
+    limits: (limits: unknown) => next({ limits: normalizeLimits(limits) }),
+    rights: (rights: unknown) => next({ rights: normalizeRights(rights) }),
+    partitioned: (partitionBy: string) =>
       next({
         concurrency: once(
           state.concurrency,
           "mode",
-          Object.freeze({ mode: "partitioned", partition_by: assertSafeEntityIdCore(partitionBy, "partitionBy") }),
+          Object.freeze({ mode: "partitioned" as const, partition_by: assertSafeEntityIdCore(partitionBy, "partitionBy") }),
         ),
       }),
-    ),
-    stateless: immutablePropCore(() =>
+    stateless: () =>
       next({
-        concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "stateless" })),
+        concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "stateless" as const })),
         hasState: true,
         stateSchema: null,
       }),
-    ),
-    singleton: immutablePropCore(() => next({ concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "singleton" })) })),
-    state: immutablePropCore((schema: SchemaDef, configure?: HandlerFnT) => {
+    singleton: () => next({ concurrency: once(state.concurrency, "mode", Object.freeze({ mode: "singleton" as const })) }),
+    state: (schema: unknown, configure?: unknown) => {
       if (state.concurrency === undefined) return fail("call mode before .state()");
       if (state.hasState) return fail("state already configured");
-      if (!schema?.node) return fail("state requires SchemaDef");
+      if (!isSchemaNodeCarrier(schema)) return fail("state requires SchemaDef");
       const init = makeStateBuilder({ indexes: Object.freeze([]), upcasts: Object.freeze([]) }, cfgOwner);
-      const returned = configure !== undefined ? applyWithArg(configure, init) : init;
-      if (typeof returned !== "object" || returned === null) return fail("invalid StateConfigBuilder returned");
-      if (!isStateCfgBrand(returned, cfgOwner)) return fail("invalid StateConfigBuilder returned");
-      const cfg = returned[STATE_CFG_BRAND].cfg;
-      return next({ hasState: true, stateSchema: schema.node, indexes: cfg.indexes, stateUpcasts: cfg.upcasts });
-    }),
-    prefetch: immutablePropCore((views: object) =>
+      if (configure !== undefined && !isUnknownFn(configure)) return fail("state configure must be a function");
+      const returned: unknown = configure !== undefined ? configure(init) : init;
+      const entry = isRecord(returned) ? stateCfgRegistry.lookup(returned) : undefined;
+      if (entry === undefined || entry.owner !== cfgOwner) return fail("invalid StateConfigBuilder returned");
+      return next({ hasState: true, stateSchema: schema.node, indexes: entry.cfg.indexes, stateUpcasts: entry.cfg.upcasts });
+    },
+    prefetch: (views: unknown) =>
       state.hasState ? next({ prefetch: normalizePrefetch(views, id) }) : fail("call .state() before .prefetch()"),
-    ),
-    messages: immutablePropCore((msgs: Readonly<Record<string, MessageInput>>) => {
+    messages: (msgs: unknown) => {
       if (!state.hasState) return fail("call .state() before .messages()");
       if (state.messages !== undefined) return fail("messages already configured");
-      return next(buildMessages(id, msgs));
-    }),
-    handlers: immutablePropCore((handlers: Readonly<Record<string, HandlerFnT>>) => {
+      if (!isRecord(msgs)) return fail("messages must be an object");
+      return next(normalizeMessages(id, msgs));
+    },
+    handlers: (handlers: unknown) => {
       if (state.messages === undefined) return fail("call .messages() before .handlers()");
       if (state.handlers !== undefined) return fail("handlers already configured");
+      if (!isRecord(handlers)) return fail("handlers must be an object");
       const msgKeys = Object.keys(state.messages);
-      const map = new Map<string, HandlerFnT>(
-        objectEntries(handlers).map(([k, v]): readonly [string, HandlerFnT] =>
-          typeof v === "function" ? [k, v] : fail(`handler ${id}.${k} must be function`),
+      const map = new Map<string, TurnHandlerFn>(
+        objectEntries(handlers).map(([k, v]): readonly [string, TurnHandlerFn] =>
+          isUnknownFn(v) ? [k, (args) => v(args)] : fail(`handler ${id}.${k} must be function`),
         ),
       );
       if (map.size !== msgKeys.length || msgKeys.some((k) => !map.has(k))) return fail(`handlers on ${id} must match messages exactly`);
       return next({ handlers: map });
-    }),
-    subscribes: immutablePropCore((subs: Readonly<Record<string, SubscribeInput>>) => {
+    },
+    subscribes: (subs: unknown) => {
       if (!state.hasState) return fail("call .state() before .subscribes()");
       if (state.subscribes !== undefined) return fail("subscribes already configured");
-      return next(buildSubscribes(subs));
-    }),
-    fixtures: immutablePropCore((fn: HandlerFnT) => {
+      if (!isRecord(subs)) return fail("subscribes must be an object");
+      return next(normalizeSubscribes(subs));
+    },
+    fixtures: (fn: unknown) => {
       if (!state.hasState) return fail("call .state() before .fixtures()");
       if (state.fixtures !== undefined) return fail("fixtures already configured");
-      const rawList = applyWithArg<readonly CellFixtureTurn[]>(fn, Object.freeze({ turn: normalizeFixture }));
+      if (!isUnknownFn(fn)) return fail("fixtures requires a function");
+      const rawList: unknown = fn(Object.freeze({ turn: normalizeFixture }));
       if (!isArrayOf(rawList)) return fail("fixtures callback must return array");
       return next({ fixtures: Object.freeze(rawList.map(normalizeFixture)) });
-    }),
-    build: immutablePropCore(() => buildCellModule(id, state, sha256, createSink)),
+    },
+    build: () => buildCellModule(id, state),
   });
 };
 
-export const createCellBuilderCore = <const TId extends string>(
-  id: TId,
-  sha256: (data: string) => string,
-  createSink: () => TurnRuntimeSink,
-): CellBuilder<TId, "partitioned", null, Readonly<Record<never, never>>, Readonly<Record<never, never>>, EmptyViews, InitialCellPhase> =>
-  makeBuilder<TId, InitialCellPhase>(assertSafeEntityIdCore(id, "cell id"), EMPTY_CELL, sha256, Object.freeze({}), createSink);
+type InitialCellBuilder<TId extends string> = CellBuilder<
+  TId,
+  "partitioned",
+  null,
+  Readonly<Record<never, never>>,
+  Readonly<Record<never, never>>,
+  EmptyViews,
+  InitialCellPhase
+>;
+
+/**
+ * The phased public surface is compile-time only: the runtime object is
+ * the unphased core, whose build() validates readiness (assertReady).
+ * Narrowing checks the method shape actually present on the builder.
+ */
+const isPhasedCellBuilder = <TId extends string>(builder: CellBuilderCore): builder is CellBuilderCore & InitialCellBuilder<TId> =>
+  [
+    builder.doc,
+    builder.summary,
+    builder.supersedes,
+    builder.retired,
+    builder.limits,
+    builder.rights,
+    builder.partitioned,
+    builder.stateless,
+    builder.singleton,
+    builder.state,
+    builder.prefetch,
+    builder.messages,
+    builder.handlers,
+    builder.subscribes,
+    builder.fixtures,
+    builder.build,
+  ].every((fn) => typeof fn === "function");
+
+export const cell = <const TId extends string>(id: TId): InitialCellBuilder<TId> => {
+  const builder = makeBuilder(assertSafeEntityIdCore(id, "cell id"), EMPTY_CELL, Object.freeze({}));
+  return isPhasedCellBuilder<TId>(builder) ? builder : fail("cell builder shape corrupt");
+};

@@ -246,9 +246,10 @@ step secrets
 expect_rc 6 E_NEEDS_INPUT "$BIN" permit secret set vault://stripe_sk --format json
 printf 'sk_live_xxx' >"$WORK/.secret.in"
 "$BIN" permit secret set vault://stripe_sk <"$WORK/.secret.in" >/dev/null
-export CAPCLI_SECRET_STRIPE_WHSEC="whsec_xxx"
-export CAPCLI_SECRET_STRIPE_WHSEC_NEXT="whsec_next_xxx"
-export CAPCLI_SECRET_SLACK_BOT_TOKEN="xoxb_xxx"
+# Env secret names are CAPCLI_SECRET_V2_<hex of vault path>: stripe_whsec, stripe_whsec_next, slack_bot_token.
+export CAPCLI_SECRET_V2_7374726970655F7768736563="whsec_xxx"
+export CAPCLI_SECRET_V2_7374726970655F77687365635F6E657874="whsec_next_xxx"
+export CAPCLI_SECRET_V2_736C61636B5F626F745F746F6B656E="xoxb_xxx"
 "$BIN" permit secret reload >/dev/null
 step grants_pre_apply_unknown_right
 expect_rc 1 E_CONTRACT_VIOLATION "$BIN" permit grant --principal agent --scope-key tenant_acme --turn-budget 10 --rights "emit:nosuch.msg" --format json
@@ -456,7 +457,7 @@ while [ "$SYNC_TRY" -lt 5 ]; do
 done
 test "$SYNC_OK" -eq 1
 expect_rc 4 E_HIDDEN_TARGET "$BIN" emit escrow_order:ord_999.checkout_submitted '{"order_id":"ord_999","buyer_account_id":"acct_9","buyer_email":"nine@acme.io","buyer_tax_ref":"TX-909","gross_cents":5000,"merchants":[{"merchant_id":"m_1","bps":10000}],"invoice_pdf_blob":null}' --if-state "$SYNC_TOKEN" --format json
-expect_rc 4 E_SCOPE_DENIED "$BIN" query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_other --format json
+expect_rc 1 E_SCOPE_DENIED "$BIN" query buyer_risk_profile '{"account_id":"*"}' --scope-key tenant_other --format json
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query","arguments":{"view":"buyer_risk_profile","params":"{\"account_id\":\"*\"}","_sync":{"since":"%s","fields":["blocked","tier"],"budget":60}}}}\n' "$SYNC_TOKEN" >"$WORK/.mcp.in"
 "$BIN" mcp <"$WORK/.mcp.in" >"$TMP_OUT"
 bun -e 'const line=require("node:fs").readFileSync(process.argv[1],"utf8").trim().split("\n").pop(); const r=JSON.parse(line); if(r.error||String(r.result?._meta?.outcome??"").toLowerCase()!=="ok") process.exit(1);' "$TMP_OUT"

@@ -6,26 +6,34 @@ import {
   repairQuarantinedCell,
   restoreFromSnapshot,
 } from "@capcli/engine";
-import type { VerbResult } from "@capcli/protocol";
 import {
   type DataSubcommand,
   DiagCode,
-  type EngineStoreHandle,
   FROZEN_LIMITS,
   assertBlobMimeMatches,
   assertSafeId,
   assertSafeRelativePath,
-  assertSubcommandFlagRulesCore,
+  assertSubcommandFlagRules,
   createCapcliError,
-  encodeBase64Pure,
   findDiagnosticCode,
   parseJcs,
 } from "@capcli/protocol";
-import { fileExists, readFileBytes, readWorkspaceBlobSource, sha256Bytes, unlinkFile, writeBinaryFile } from "@capcli/runtime";
+import {
+  encodeBase64,
+  fileExists,
+  nowMs,
+  readFileBytes,
+  readWorkspaceBlobSource,
+  sha256Bytes,
+  unlinkFile,
+  writeBinaryFile,
+} from "@capcli/runtime";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
+import { createS3Deps } from "./mirror-controller.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import type { SurfaceStore } from "./store.wire.js";
+import type { DataCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
 
@@ -43,21 +51,28 @@ const backupTempSnap = (snap: BackupSnapshot, safeOutDir: string): { readonly re
         ceiling: MAX_INLINE_RPC_BYTES,
       });
     }
-    return { relOut: `${safeOutDir}/${snap.snapshot_id}.db`, b64: encodeBase64Pure(bytes) };
+    return { relOut: `${safeOutDir}/${snap.snapshot_id}.db`, b64: encodeBase64(bytes) };
   } finally {
     unlinkFile(snap.file_path);
   }
 };
 
-function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target: string, opts: VerbCommandOptions): VerbResult {
+function runDataBackupVerb(store: SurfaceStore, ctx: SurfaceContext, target: string, opts: DataCommandOptions): VerbResult {
   const outDir = target.length > 0 ? target : `${ctx.stateDir}/private/snapshots`;
-  const safeOutDir = ctx.remoteMode ? assertSafeRelativePath(outDir) : outDir;
+  const safeOutDir = ctx.mode === "remote" ? assertSafeRelativePath(outDir) : outDir;
   if (opts.dryRun)
-    return { verb: "data", stateModified: false, data: { dry_run: true, out_dir: safeOutDir }, nextCommand: "capcli data backup" };
-  const snap = createBackupSnapshot(store, ctx.remoteMode ? `${ctx.stateDir}/private/snapshots` : safeOutDir);
-  if (ctx.remoteMode) {
+    return {
+      ok: true,
+      verb: "data",
+      stateModified: false,
+      data: { dry_run: true, out_dir: safeOutDir },
+      nextCommand: "capcli data backup",
+    };
+  const snap = createBackupSnapshot(store, ctx.mode === "remote" ? `${ctx.stateDir}/private/snapshots` : safeOutDir, nowMs());
+  if (ctx.mode === "remote") {
     const { relOut, b64 } = backupTempSnap(snap, safeOutDir);
     return {
+      ok: true,
       verb: "data",
       stateModified: false,
       data: { snapshot_id: snap.snapshot_id, file_path: relOut },
@@ -66,6 +81,7 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
     };
   }
   return {
+    ok: true,
     verb: "data",
     stateModified: false,
     data: { snapshot_id: snap.snapshot_id, file_path: snap.file_path },
@@ -73,19 +89,14 @@ function runDataBackupVerb(store: EngineStoreHandle, ctx: SurfaceContext, target
   };
 }
 
-async function runDataRestoreVerb(
-  store: EngineStoreHandle,
-  ctx: SurfaceContext,
-  target: string,
-  opts: VerbCommandOptions,
-): Promise<VerbResult> {
+async function runDataRestoreVerb(store: SurfaceStore, ctx: SurfaceContext, target: string, opts: DataCommandOptions): Promise<VerbResult> {
   if (!opts.dryRun && !opts.confirm)
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data restore requires --dry-run or --confirm" });
   const snapPath =
     !fileExists(target) && !target.includes("/") && !target.endsWith(".db")
       ? `${ctx.stateDir}/private/snapshots/${assertSafeId(target, "snapshot_id")}.db`
       : target;
-  const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
+  const mirrorUri = resolveWorkspaceMirror(ctx.workspaceDir, undefined);
   if (opts.dryRun) {
     if (!fileExists(snapPath))
       throw createCapcliError({
@@ -94,6 +105,7 @@ async function runDataRestoreVerb(
         culprit: "caller",
       });
     return {
+      ok: true,
       verb: "data",
       stateModified: false,
       data: { dry_run: true, snapshot: target, snapshot_path: snapPath },
@@ -103,38 +115,44 @@ async function runDataRestoreVerb(
   if (ctx.endpoint !== undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "stop daemon with capcli down before restore" });
   store.close();
-  await restoreFromSnapshot(store.dbPath, snapPath, mirrorUri !== undefined ? { uri: mirrorUri } : undefined);
-  return { verb: "data", stateModified: true, data: { restored: target }, nextCommand: "capcli up" };
+  await restoreFromSnapshot(
+    store.dbPath,
+    snapPath,
+    nowMs(),
+    mirrorUri !== undefined ? { config: { uri: mirrorUri }, s3: createS3Deps() } : undefined,
+  );
+  return { ok: true, verb: "data", stateModified: true, data: { restored: target }, nextCommand: "capcli up" };
 }
 
 function runDataBlobPutVerb(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   ctx: SurfaceContext,
   scopeKey: string,
   target: string,
-  opts: VerbCommandOptions,
+  opts: DataCommandOptions,
 ): VerbResult {
-  if (ctx.remoteMode && !opts.dryRun)
+  if (ctx.mode === "remote" && !opts.dryRun)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "remote blob-put must use control endpoint" });
   const bytes = readWorkspaceBlobSource(ctx.workspaceDir, target);
   assertBlobMimeMatches(bytes, opts.mime ?? "application/octet-stream");
   if (opts.dryRun)
     return {
+      ok: true,
       verb: "data",
       stateModified: false,
       data: { dry_run: true, sha256: sha256Bytes(bytes), bytes: bytes.byteLength },
       nextCommand: "capcli data blob-put <file>",
     };
   const sha256 = uploadWorkspaceBlob(store, scopeKey, bytes, opts.mime ?? "application/octet-stream");
-  return { verb: "data", stateModified: true, data: { sha256 }, nextCommand: "capcli status" };
+  return { ok: true, verb: "data", stateModified: true, data: { sha256 }, nextCommand: "capcli status" };
 }
 
 function runDataBlobGetVerb(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   ctx: SurfaceContext,
   scopeKey: string,
   target: string,
-  opts: VerbCommandOptions,
+  opts: DataCommandOptions,
 ): VerbResult {
   if (opts.out === undefined && !opts.dryRun)
     throw createCapcliError({
@@ -148,12 +166,13 @@ function runDataBlobGetVerb(
   if (blob === null) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `blob ${target} not found` });
   if (opts.dryRun)
     return {
+      ok: true,
       verb: "data",
       stateModified: false,
       data: { dry_run: true, sha256: blob.sha256, bytes: blob.bytes.byteLength },
       nextCommand: "capcli data blob-get <sha256> --out <file>",
     };
-  if (ctx.remoteMode && blob.bytes.byteLength > MAX_INLINE_RPC_BYTES) {
+  if (ctx.mode === "remote" && blob.bytes.byteLength > MAX_INLINE_RPC_BYTES) {
     throw createCapcliError({
       code: DiagCode.E_EGRESS_OVERFLOW,
       remedy: `blob ${blob.bytes.byteLength} bytes exceeds inline RPC limit`,
@@ -162,16 +181,24 @@ function runDataBlobGetVerb(
       ceiling: MAX_INLINE_RPC_BYTES,
     });
   }
-  const outPath = ctx.remoteMode ? assertSafeRelativePath(opts.out ?? "") : (opts.out ?? "");
-  const clientFiles = ctx.remoteMode ? { [outPath]: encodeBase64Pure(blob.bytes) } : undefined;
-  if (!ctx.remoteMode) writeBinaryFile(outPath, blob.bytes);
-  return { verb: "data", stateModified: false, data: { sha256: blob.sha256, out: outPath }, clientFiles, nextCommand: "capcli status" };
+  const outPath = ctx.mode === "remote" ? assertSafeRelativePath(opts.out ?? "") : (opts.out ?? "");
+  const clientFiles = ctx.mode === "remote" ? { [outPath]: encodeBase64(blob.bytes) } : undefined;
+  if (ctx.mode !== "remote") writeBinaryFile(outPath, blob.bytes);
+  return {
+    ok: true,
+    verb: "data",
+    stateModified: false,
+    data: { sha256: blob.sha256, out: outPath },
+    clientFiles,
+    nextCommand: "capcli status",
+  };
 }
 
-function runDataRepairVerb(store: EngineStoreHandle, scopeKey: string, target: string, opts: VerbCommandOptions): VerbResult {
+function runDataRepairVerb(store: SurfaceStore, scopeKey: string, target: string, opts: DataCommandOptions): VerbResult {
   if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data repair requires --confirm" });
   const repaired = repairQuarantinedCell(store, scopeKey, target, Boolean(opts.dropPoison));
   return {
+    ok: true,
     verb: "data",
     stateModified: true,
     data: { cell_type: repaired.cell_type, partition_key: repaired.partition_key },
@@ -179,17 +206,21 @@ function runDataRepairVerb(store: EngineStoreHandle, scopeKey: string, target: s
   };
 }
 
-function runDataReconcileIoVerb(store: EngineStoreHandle, target: string, opts: VerbCommandOptions): VerbResult {
+function runDataReconcileIoVerb(store: SurfaceStore, target: string, opts: DataCommandOptions): VerbResult {
   const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
   const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
   const reconciled =
     (opts.resolution ?? "ok") === "ok"
-      ? reconcileAmbiguousIo(store, { io_id: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) })
-      : reconcileAmbiguousIo(store, {
-          io_id: target,
-          resolution: "fail",
-          ...(errCode !== undefined ? { error_code: errCode } : {}),
-        });
+      ? reconcileAmbiguousIo(store, { io_id: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }, nowMs())
+      : reconcileAmbiguousIo(
+          store,
+          {
+            io_id: target,
+            resolution: "fail",
+            ...(errCode !== undefined ? { error_code: errCode } : {}),
+          },
+          nowMs(),
+        );
   if (!reconciled)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
@@ -197,15 +228,15 @@ function runDataReconcileIoVerb(store: EngineStoreHandle, target: string, opts: 
       culprit: "caller",
       nextCommand: "capcli inspect ambiguous",
     });
-  return { verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
+  return { ok: true, verb: "data", stateModified: true, data: { io_id: target, reconciled: true }, nextCommand: "capcli status" };
 }
 
 export async function runDataVerb(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   ctx: SurfaceContext,
   sub: DataSubcommand,
   target: string,
-  opts: VerbCommandOptions,
+  opts: DataCommandOptions,
 ): Promise<VerbResult> {
   assertDataArgShape(sub, target, opts);
   const auth = resolveRequestPermit(store, ctx, opts);
@@ -233,7 +264,7 @@ export async function runDataVerb(
   return handlers[sub]();
 }
 
-function assertDataArgShape(sub: DataSubcommand, target: string, opts: VerbCommandOptions): void {
+function assertDataArgShape(sub: DataSubcommand, target: string, opts: DataCommandOptions): void {
   if (sub !== "backup" && target.length === 0)
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
@@ -248,5 +279,5 @@ function assertDataArgShape(sub: DataSubcommand, target: string, opts: VerbComma
     [["backup", "restore", "blob-put", "blob-get"], opts.dryRun === true, `--dry-run is invalid for data ${sub}; use --confirm`],
     [["restore", "repair", "reconcile-io"], opts.confirm === true, `--confirm is invalid for data ${sub}`],
   ];
-  assertSubcommandFlagRulesCore(sub, rules);
+  assertSubcommandFlagRules(sub, rules);
 }

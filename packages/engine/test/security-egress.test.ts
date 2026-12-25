@@ -1,12 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { CapcliDomainError, DiagCode, isBlockedIp } from "@capcli/protocol";
-import { readCappedStream } from "@capcli/runtime";
+import type { S3Deps } from "../src/driver.types.js";
 import { assertRedirectAllowedCore } from "../src/http-egress.core.js";
 import { fetchWithHardenedRedirects } from "../src/http-egress.wire.js";
-import { assertSafeIpLiteralCore } from "../src/io.core.js";
-import { s3GetObject, s3PutObject } from "../src/s3.wire.js";
+import { readS3CredentialsFromEnv, s3GetObject, s3PutObject } from "../src/s3.wire.js";
 
-const DEPS = { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream };
+const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), nowMs: () => 1_700_000_000_000 });
+
 const servers: ReturnType<typeof Bun.serve>[] = [];
 
 const serve = (handler: (req: Request) => Response | Promise<Response>): string => {
@@ -91,7 +91,6 @@ describe("pinned egress transport", () => {
     };
     const res = await fetchWithHardenedRedirects(
       { url: `http://rebind.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-      DEPS,
       { allowLoopback: true, lookupFn },
     );
     expect(res.status).toBe(200);
@@ -110,7 +109,6 @@ describe("pinned egress transport", () => {
     const code = await errorCode(
       fetchWithHardenedRedirects(
         { url: `http://mixed.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        DEPS,
         {
           allowLoopback: true,
           lookupFn: () =>
@@ -130,7 +128,6 @@ describe("pinned egress transport", () => {
     const port = new URL(base).port;
     const res = await fetchWithHardenedRedirects(
       { url: `http://multi.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-      DEPS,
       {
         allowLoopback: true,
         lookupFn: () =>
@@ -155,7 +152,6 @@ describe("pinned egress transport", () => {
       async () => {
         const res = await fetchWithHardenedRedirects(
           { url: `${base}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-          DEPS,
           { allowLoopback: true },
         );
         expect(res.body).toBe("direct");
@@ -166,9 +162,12 @@ describe("pinned egress transport", () => {
   test("httpsOnly refuses http even on loopback", async () => {
     const base = serve(() => new Response("ok"));
     const code = await errorCode(
-      fetchWithHardenedRedirects({ url: `${base}/`, method: "GET", headers: {}, httpsOnly: true, maxBytes: 4096, timeoutMs: 5_000 }, DEPS, {
-        allowLoopback: true,
-      }),
+      fetchWithHardenedRedirects(
+        { url: `${base}/`, method: "GET", headers: {}, httpsOnly: true, maxBytes: 4096, timeoutMs: 5_000 },
+        {
+          allowLoopback: true,
+        },
+      ),
     );
     expect(code).toBe(DiagCode.E_IO_SSRF);
   });
@@ -180,7 +179,6 @@ describe("redirect hardening", () => {
     const code = await errorCode(
       fetchWithHardenedRedirects(
         { url: `${base}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        DEPS,
         { allowLoopback: true },
       ),
     );
@@ -200,7 +198,6 @@ describe("redirect hardening", () => {
           maxBytes: 4096,
           timeoutMs: 5_000,
         },
-        DEPS,
         { allowLoopback: true },
       ),
     );
@@ -238,13 +235,11 @@ describe("redirect hardening", () => {
         maxBytes: 4096,
         timeoutMs: 5_000,
       },
-      DEPS,
       { allowLoopback: true },
     );
     expect(same.body).toBe("auth=Bearer keep-me");
     const cross = await fetchWithHardenedRedirects(
       { url: `${base}/cross`, method: "GET", headers: { "x-api-key": "" }, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-      DEPS,
       { allowLoopback: true },
     );
     expect(cross.body).toBe("auth=absent");
@@ -268,9 +263,9 @@ describe("s3 pinned transport", () => {
         : new Response(Buffer.from(bytes), { headers: { etag: '"abc"' } });
     });
     await withEnv({ AWS_ACCESS_KEY_ID: "test-access", AWS_SECRET_ACCESS_KEY: "test-secret" }, async () => {
-      const etag = await s3PutObject(`${base}/bucket/key.bin`, {}, new TextEncoder().encode("payload-bytes"));
+      const etag = await s3PutObject(`${base}/bucket/key.bin`, {}, new TextEncoder().encode("payload-bytes"), s3Deps());
       expect(etag).toBe('"abc"');
-      const got = await s3GetObject(`${base}/bucket/key.bin`);
+      const got = await s3GetObject(`${base}/bucket/key.bin`, {}, s3Deps());
       expect(new TextDecoder().decode(got?.bytes ?? new Uint8Array())).toBe("payload-bytes");
       expect(sawAuth.startsWith("AWS4-HMAC-SHA256")).toBe(true);
     });
@@ -279,7 +274,7 @@ describe("s3 pinned transport", () => {
   test("s3 redirect responses and public http endpoints are refused", async () => {
     const base = serve(() => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } }));
     await withEnv({ AWS_ACCESS_KEY_ID: "test-access", AWS_SECRET_ACCESS_KEY: "test-secret" }, async () => {
-      expect(await errorCode(s3GetObject(`${base}/bucket/key.bin`))).toBe(DiagCode.E_IO_SSRF);
+      expect(await errorCode(s3GetObject(`${base}/bucket/key.bin`, {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
     });
     await withEnv(
       {
@@ -289,8 +284,8 @@ describe("s3 pinned transport", () => {
         AWS_ENDPOINT_URL_S3: undefined,
       },
       async () => {
-        expect(await errorCode(s3GetObject("s3://bucket/key.bin"))).toBe(DiagCode.E_IO_SSRF);
-        expect(await errorCode(s3GetObject("http://storage.example.com/bucket/key.bin"))).toBe(DiagCode.E_IO_SSRF);
+        expect(await errorCode(s3GetObject("s3://bucket/key.bin", {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
+        expect(await errorCode(s3GetObject("http://storage.example.com/bucket/key.bin", {}, s3Deps()))).toBe(DiagCode.E_IO_SSRF);
       },
     );
   });

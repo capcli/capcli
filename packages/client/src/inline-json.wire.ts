@@ -1,6 +1,7 @@
-import { DiagCode, type ShellInvocation, canonicalizeJcs, createCapcliError, parseJcs } from "@capcli/protocol";
+import { DiagCode, canonicalizeJcs, createCapcliError, parseJcs } from "@capcli/protocol";
 import { resolveClientPayloadInput } from "@capcli/runtime";
-import { readStdinText } from "./stdio.adapter.js";
+import type { ShellInvocation } from "./cli-parse.core.js";
+import { readStdinText } from "./stdio.wire.js";
 
 export function resolveInlineJsonArg(shell: ShellInvocation, workspaceDir: string): ShellInvocation {
   const keyByVerb: Readonly<Record<string, string>> = { query: "params", emit: "payload" };

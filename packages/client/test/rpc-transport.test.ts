@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import { DiagCode } from "@capcli/protocol";
+import { DiagCode, decodeTransportResult } from "@capcli/protocol";
 import { TRANSPORT_CAPABILITIES } from "@capcli/protocol";
 import { serveMcpHttp } from "../src/mcp-http.wire.js";
 import { deliverRemoteResult } from "../src/output-delivery.wire.js";
-import { invokeRpcSocket } from "../src/rpc-transport.wire.js";
-import { decodeTransportResult } from "../src/transport-codec.core.js";
+import { invokeRpcSocket } from "../src/rpc-client.wire.js";
 
 const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
 const error = { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t", hint: "boom" };

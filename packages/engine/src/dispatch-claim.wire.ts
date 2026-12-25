@@ -1,6 +1,5 @@
 import {
   DiagCode,
-  type EngineStoreHandle,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
@@ -14,22 +13,17 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { readFreeDiskPct, readOptionalTextFile, sha256Hex } from "@capcli/runtime";
-import { buildFenceViewDefCore, computeLeaseExpiryCore, computeWorkerBatchSizeCore } from "./dispatch-admit.core.js";
+import { buildFenceViewDefCore, computeLeaseExpiryCore, computeWorkerBatchSizeCore } from "./dispatch-shared.core.js";
 import type { ClaimedPrefetchRequest, EngineRegistry, ResolvedViewEntry } from "./driver.types.js";
 import { loadExecutionContext } from "./execution-context.wire.js";
-import { claimNextSignals } from "./sqlite-signals-claim.wire.js";
-import { reclaimExpiredLeases } from "./sqlite-signals.wire.js";
+import { claimNextSignals } from "./signal-lifecycle.wire.js";
+import { reclaimExpiredLeases } from "./signal-lifecycle.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
-import type { SignalRow } from "./store.types.js";
+import type { EngineStore, SignalRow } from "./store.types.js";
 import { computeViewResultHashCore } from "./view.core.js";
 import { executeViewQuery } from "./view.wire.js";
 
-export function claimDispatchBatch(
-  store: EngineStoreHandle,
-  tickNow: number,
-  limits: SystemLimits,
-  maxBatch?: number,
-): readonly SignalRow[] {
+export function claimDispatchBatch(store: EngineStore, tickNow: number, limits: SystemLimits, maxBatch?: number): readonly SignalRow[] {
   reclaimExpiredLeases(store, tickNow);
   assertDiskMarginCore(readFreeDiskPct(store.dbPath), FROZEN_LIMITS.MIN_FREE_DISK_PCT);
   const batchSize = maxBatch ?? computeWorkerBatchSizeCore(loadExecutionContext(store).config().max_workers);
@@ -37,7 +31,7 @@ export function claimDispatchBatch(
 }
 
 export function executeTurnPrefetches(
-  store: EngineStoreHandle,
+  store: EngineStore,
   scopeKey: string,
   prefetchDefs: readonly ClaimedPrefetchRequest[],
   maxPrefetchBytes: number,
@@ -63,20 +57,20 @@ export function executeTurnPrefetches(
 }
 
 export const redactPrefetchedViews = (prefetched: Readonly<Record<string, TurnViewData>>, registry: EngineRegistry | null): string => {
-  const secretColsByView = new Map<string, readonly string[]>(objectEntries(registry?.views ?? {}).map(([id, v]) => [id, v.secret_cols]));
+  const secretColsByView = new Map<string, readonly string[]>(objectEntries(registry?.views ?? {}).map(([id, v]) => [id, v.secretCols]));
   const redacted: Record<string, TurnViewData> = {};
   for (const [slot, view] of objectEntries(prefetched)) {
-    const secret_cols = new Set(secretColsByView.get(view.view_id) ?? []);
+    const secretCols = new Set(secretColsByView.get(view.view_id) ?? []);
     redacted[slot] = {
       ...view,
-      items: view.items.map((row) => fromEntries(objectEntries(row).filter(([k]) => !secret_cols.has(k)))),
+      items: view.items.map((row) => fromEntries(objectEntries(row).filter(([k]) => !secretCols.has(k)))),
     };
   }
   return canonicalizeJcs(redacted);
 };
 
 export function resolveFenceViewSha(
-  store: EngineStoreHandle,
+  store: EngineStore,
   bundleDir: string,
   viewFence: ViewFenceSpec,
   scopeKey: string,
@@ -105,7 +99,7 @@ export function resolveFenceViewSha(
     for (const [k, v] of objectEntries(row)) if (wanted.has(k)) out[k] = v;
     return out;
   });
-  return computeViewResultHashCore(projected, envelope.pagination, def.volatile_cols, sha256Hex);
+  return computeViewResultHashCore(projected, envelope.pagination, def.volatileCols, sha256Hex);
 }
 
 export const resolveViewDefFromBundle =

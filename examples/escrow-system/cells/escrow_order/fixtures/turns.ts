@@ -1,5 +1,5 @@
-import type { Views } from "@capcli/contracts";
 import type { Effect } from "@capcli/protocol";
+import type { Views } from "@capcli/sdk";
 import { int } from "@capcli/sdk";
 import type { EscrowOrderState } from "../src/logic.js";
 

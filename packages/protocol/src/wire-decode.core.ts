@@ -1,7 +1,7 @@
 import { optStr, reqNonEmptyStr, reqNonNegInt, reqPlainObj, reqStrArr } from "./decode.core.js";
 import { createCapcliError } from "./diagnostics.core.js";
-import { SHA256_HEX_RE } from "./patterns.core.js";
-import { isJcsObject } from "./primitives.core.js";
+import { SHA256_HEX_RE } from "./ids.core.js";
+import { isJcsObject } from "./object.core.js";
 import type { JcsValue, PreconditionDecodeOpts, SignalPrecondition, ViewFenceSpec, ViewFenceWindow } from "./wire.types.js";
 
 const wrapDecode = <T>(opts: PreconditionDecodeOpts | undefined, fn: () => T): T => {

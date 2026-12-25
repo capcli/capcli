@@ -15,7 +15,7 @@ interface DtoEntry {
   readonly props: ReadonlySet<string>;
 }
 
-const SSOT_DIRS: readonly string[] = ["packages/protocol/src/", "packages/contracts/src/"];
+const SSOT_DIRS: readonly string[] = ["packages/protocol/src/"];
 const CODE_RE = /^E_[A-Z0-9_]{3,}$/;
 const CONST_RE = /^(?:MAX_[A-Z0-9_]+|SIGNAL_PRIORITIES)$/;
 const DTO_SUFFIX_RE = /(?:SqlRow|Row|Result|Presentation|Dto)$/;

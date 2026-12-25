@@ -1,6 +1,6 @@
 import type { SystemBlobConfig, SystemLimits } from "./system.types.js";
 
-const frozen = <const T extends object>(value: T): Readonly<T> => Object.freeze(value);
+const frozen = <const T extends Record<string, unknown>>(value: T): Readonly<T> => Object.freeze(value);
 
 export const DAY_MS = 86_400_000 as const;
 

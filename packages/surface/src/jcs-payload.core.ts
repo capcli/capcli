@@ -12,7 +12,7 @@ import {
   stripUndefined,
 } from "@capcli/protocol";
 
-export function toJcsObjectCore(value: object): JcsObject {
+export function toJcsObjectCore<T extends Partial<Record<keyof T, unknown>>>(value: T): JcsObject {
   const jcs: JcsValue = assertStrictJcs(stripUndefined(value));
   if (!isJcsObject(jcs)) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "expected JCS object payload" });
   return jcs;

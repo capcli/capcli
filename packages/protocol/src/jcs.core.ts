@@ -1,6 +1,6 @@
-import { parseJsonString, parseJsonValue } from "./decode.core.js";
+import { assertNoDuplicateJsonKeys, parseJsonValue } from "./decode.core.js";
 import { createCapcliError } from "./diagnostics.core.js";
-import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
+import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./object.core.js";
 import type { JcsValue } from "./wire.types.js";
 
 const MAX_JCS_DEPTH = 64;
@@ -12,18 +12,18 @@ const jcsFail = (msg: string, measured?: number, ceiling?: number): never => {
 const assertValidNum = (n: number): number => (Number.isFinite(n) && !Object.is(n, -0) ? n : jcsFail("invalid JCS number"));
 const assertValidStr = (s: string): string => (LONE_SURROGATE_RE.test(s) ? jcsFail("lone UTF-16 surrogate in JCS string") : s);
 
-const assertEnterContainer = (value: object, path: readonly object[], depth: number): void => {
+const assertEnterContainer = (value: WeakKey, path: readonly WeakKey[], depth: number): void => {
   if (depth > MAX_JCS_DEPTH) jcsFail(`JCS depth exceeds ${MAX_JCS_DEPTH}`, depth, MAX_JCS_DEPTH);
   if (path.includes(value)) jcsFail("cyclic JCS value");
 };
 
-function encodeNode(value: JcsValue | object, path: readonly object[], depth: number): string {
+function encodeNode(value: unknown, path: readonly WeakKey[], depth: number): string {
   if (value === null || typeof value === "boolean") return String(value);
   if (typeof value === "string") return JSON.stringify(assertValidStr(value));
   if (typeof value === "number") return JSON.stringify(assertValidNum(value));
   if (typeof value !== "object") return jcsFail(`unsupported JCS type ${typeof value}`);
   assertEnterContainer(value, path, depth);
-  const childPath: readonly object[] = [...path, value];
+  const childPath: readonly WeakKey[] = [...path, value];
   if (isArrayOf(value)) return `[${Array.from(value, (item) => encodeNode(item, childPath, depth + 1)).join(",")}]`;
   if (!isJcsObject(value)) return jcsFail("expected plain JCS object");
   return `{${objectEntries(value)
@@ -32,13 +32,13 @@ function encodeNode(value: JcsValue | object, path: readonly object[], depth: nu
     .join(",")}}`;
 }
 
-function normalizeNode(value: JcsValue | object, path: readonly object[], depth: number): JcsValue {
+function normalizeNode(value: unknown, path: readonly WeakKey[], depth: number): JcsValue {
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "string") return assertValidStr(value);
   if (typeof value === "number") return assertValidNum(value);
   if (typeof value !== "object") return jcsFail(`unsupported JCS type ${typeof value}`);
   assertEnterContainer(value, path, depth);
-  const childPath: readonly object[] = [...path, value];
+  const childPath: readonly WeakKey[] = [...path, value];
   if (isArrayOf(value)) return Array.from(value, (item) => normalizeNode(item, childPath, depth + 1));
   if (!isJcsObject(value)) return jcsFail("expected plain JCS object");
   return fromEntries(
@@ -46,90 +46,9 @@ function normalizeNode(value: JcsValue | object, path: readonly object[], depth:
   );
 }
 
-export const canonicalizeJcs = (value: JcsValue | object): string => encodeNode(value, [], 0);
+export const canonicalizeJcs = (value: unknown): string => encodeNode(value, [], 0);
 
-export const assertStrictJcs = (value: JcsValue | object): JcsValue => normalizeNode(value, [], 0);
-
-interface JsonFrame {
-  readonly keys: Set<string> | null;
-  expectKey: boolean;
-}
-
-const scanStringEnd = (raw: string, pos: number): number => {
-  if (pos >= raw.length) return jcsFail(`invalid JSON at ${pos}: unterminated string`);
-  const ch = raw[pos] ?? "";
-  if (ch === '"') return pos + 1;
-  if (ch === "\\") return scanStringEnd(raw, pos + 2);
-  if (ch < " ") return jcsFail(`invalid JSON at ${pos}: control character in string`);
-  return scanStringEnd(raw, pos + 1);
-};
-
-interface JsonScanState {
-  readonly raw: string;
-  readonly stack: readonly JsonFrame[];
-  readonly path: readonly string[];
-}
-
-interface JsonScanStep {
-  readonly st: JsonScanState;
-  readonly pos: number;
-}
-
-const topFrame = (st: JsonScanState): JsonFrame | undefined => st.stack[st.stack.length - 1];
-
-const scanStringToken = (st: JsonScanState, pos: number): JsonScanStep => {
-  const end = scanStringEnd(st.raw, pos + 1);
-  const top = topFrame(st);
-  if (top === undefined || top.keys === null || !top.expectKey) return { st, pos: end };
-  const key: string = parseJsonString(st.raw.slice(pos, end));
-  if (top.keys.has(key)) jcsFail(`duplicate JSON key $.${[...st.path, key].join(".")}`);
-  top.keys.add(key);
-  return { st: { ...st, path: [...st.path, key] }, pos: end };
-};
-
-const scanOpen = (st: JsonScanState, ch: string, pos: number): JsonScanStep => {
-  if (st.stack.length >= MAX_JCS_DEPTH) jcsFail(`invalid JSON: depth exceeds ${MAX_JCS_DEPTH}`);
-  const frame: JsonFrame = { keys: ch === "{" ? new Set<string>() : null, expectKey: ch === "{" };
-  return { st: { ...st, stack: [...st.stack, frame] }, pos: pos + 1 };
-};
-
-const scanClose = (st: JsonScanState, _ch: string, pos: number): JsonScanStep => {
-  const stack = st.stack.slice(0, -1);
-  return { st: { ...st, stack, path: st.path.length > stack.length ? st.path.slice(0, -1) : st.path }, pos: pos + 1 };
-};
-
-const scanSep = (st: JsonScanState, ch: string, pos: number): JsonScanStep => {
-  const top = topFrame(st);
-  if (top !== undefined && top.keys !== null) top.expectKey = ch === ",";
-  const path = ch === "," && st.path.length > st.stack.length ? st.path.slice(0, -1) : st.path;
-  return { st: { ...st, path }, pos: pos + 1 };
-};
-
-const SCAN_HANDLERS: Readonly<Record<string, (st: JsonScanState, ch: string, pos: number) => JsonScanStep>> = {
-  '"': (st, _ch, pos) => scanStringToken(st, pos),
-  "{": scanOpen,
-  "[": scanOpen,
-  "}": scanClose,
-  "]": scanClose,
-  ",": scanSep,
-  ":": scanSep,
-};
-
-const assertNoDuplicateKeys = (raw: string): void => {
-  let st: JsonScanState = { raw, stack: [], path: [] };
-  let pos = 0;
-  while (pos < raw.length) {
-    const ch = raw[pos] ?? "";
-    const handler = SCAN_HANDLERS[ch];
-    if (handler === undefined) {
-      pos += 1;
-    } else {
-      const step = handler(st, ch, pos);
-      st = step.st;
-      pos = step.pos;
-    }
-  }
-};
+export const assertStrictJcs = (value: unknown): JcsValue => normalizeNode(value, [], 0);
 
 const parseJsonNormalized = (raw: string): JcsValue => {
   if (typeof raw !== "string") return jcsFail("expected JSON string");
@@ -143,7 +62,7 @@ const parseJsonNormalized = (raw: string): JcsValue => {
 };
 
 export function parseJcs(raw: string): JcsValue {
-  if (typeof raw === "string") assertNoDuplicateKeys(raw);
+  if (typeof raw === "string") assertNoDuplicateJsonKeys(raw);
   return parseJsonNormalized(raw);
 }
 

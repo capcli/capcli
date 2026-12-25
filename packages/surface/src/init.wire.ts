@@ -1,7 +1,6 @@
 import {
   authenticatePermit,
   narrowScopeKey,
-  openEngineStore,
   readActiveRegistry,
   readJournalByCorrScoped,
   redactSecrets,
@@ -18,21 +17,22 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import type { VerbResult } from "@capcli/protocol";
-import { fileExists, hmacSha256Hex, isPathInsideDir, readConfinedBytes, relativePath, writeTextFile } from "@capcli/runtime";
-import { activeContracts, assertKnownSlice, dryRunPlan } from "./init-plan.wire.js";
+import { fileExists, hmacSha256Hex, isPathInsideDir, nowMs, readConfinedBytes, relative, writeTextFile } from "@capcli/runtime";
+import { activeContracts, dryRunPlan, knownCellIds } from "./init-plan.wire.js";
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
 import { renderScaffoldFromCorr, renderScaffoldTarget, renderWorktreeTsconfig } from "./scaffold.core.js";
 import { syncSkillMd } from "./skill.wire.js";
-import type { RemoteControlRpc } from "./surface.types.js";
-import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import { openSurfaceStore } from "./store.wire.js";
+import { assertKnownSlice } from "./surface-policy.core.js";
+import type { RemoteControlRpc, VerbResult } from "./surface.types.js";
+import type { InitCommandOptions, SurfaceContext } from "./surface.types.js";
 
 async function runInitResourceVerb(
   workspaceDir: string,
   resourceId: string,
   openapi: string,
-  options: VerbCommandOptions,
+  options: InitCommandOptions,
 ): Promise<VerbResult> {
   const safeId = assertSafeId(resourceId, "resource_id");
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
@@ -47,10 +47,11 @@ async function runInitResourceVerb(
     });
   const rawLocal = options.fetchRemote
     ? null
-    : decodeUtf8(readConfinedBytes(workspaceDir, relativePath(workspaceDir, localPath), FROZEN_LIMITS.MAX_RPC_BYTES));
+    : decodeUtf8(readConfinedBytes(workspaceDir, relative(workspaceDir, localPath), FROZEN_LIMITS.MAX_RPC_BYTES));
   const synced = rawLocal !== null ? syncOpenApiResource(input, rawLocal) : await fetchAndSyncOpenApiResource(input);
   writeTextFile(`${workspaceDir}/resources/${synced.resource_id}.ts`, synced.generated_ts);
   return {
+    ok: true,
     verb: "init",
     stateModified: true,
     data: { resource_id: synced.resource_id, spec_sha256: synced.spec_sha256 },
@@ -82,11 +83,17 @@ const effectKindsOf = (effects: JcsValue): readonly string[] =>
     ? effects.map((e) => (isJcsObject(e) && typeof e["kind"] === "string" && e["kind"].length > 0 ? e["kind"] : "Unknown"))
     : [];
 
-function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: VerbCommandOptions): VerbResult {
+function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: InitCommandOptions): VerbResult {
   if (fromCorr.length === 0) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "missing --from-corr value" });
-  const store = openEngineStore(ctx.storePath);
+  const store = openSurfaceStore({
+    dbPath: ctx.storePath,
+    mustExist: true,
+    policy: "existing",
+    workspaceDir: ctx.workspaceDir,
+    stateDir: ctx.stateDir,
+  });
   try {
-    const auth = authenticatePermit(store, { bearerToken: options.permit ?? ctx.permitToken, hostUid: ctx.hostUid });
+    const auth = authenticatePermit(store, { bearerToken: options.permit ?? ctx.permitToken, hostUid: ctx.hostUid }, nowMs());
     const registry = readActiveRegistry(store);
     if (registry === null)
       throw createCapcliError({
@@ -105,6 +112,7 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
     };
     const kind = options.toKind ?? "fixture";
     return {
+      ok: true,
       verb: "init",
       stateModified: false,
       data: { corr_id: fromCorr, kind, code: renderScaffoldFromCorr(scrubbed, kind, fromCorr, effectKindsOf(effects)) },
@@ -116,7 +124,7 @@ function runInitFromCorrVerb(ctx: SurfaceContext, fromCorr: string, options: Ver
 }
 
 async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string, rpc: RemoteControlRpc): Promise<VerbResult> {
-  assertKnownSlice(ctx, sliceCell);
+  assertKnownSlice(knownCellIds(ctx), sliceCell);
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
   const local = activeContracts(ctx);
   materializeWorktreeSdk(worktreeDir, local.dts);
@@ -126,6 +134,7 @@ async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string, rpc: 
     if (dts.length > 0) writeTextFile(`${worktreeDir}/contracts.d.ts`, dts);
   }
   return {
+    ok: true,
     verb: "init",
     stateModified: true,
     data: { worktree: worktreeDir, slice: sliceCell.length > 0 ? sliceCell : null, contracts_dts: `${worktreeDir}/contracts.d.ts` },
@@ -133,7 +142,7 @@ async function runInitWorktreeVerb(ctx: SurfaceContext, sliceCell: string, rpc: 
   };
 }
 
-function initScaffoldKind(positional: readonly string[], opts: VerbCommandOptions): "cell" | "view" | "scenario" {
+function initScaffoldKind(positional: readonly string[], opts: InitCommandOptions): "cell" | "view" | "scenario" {
   if (positional[1] === "cell" || positional[1] === "view" || positional[1] === "scenario") return positional[1];
   if (opts.toKind === "fixture" || opts.toKind === "mock")
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `--to-${opts.toKind} requires --from-corr` });
@@ -150,19 +159,25 @@ function runInitSurfaceRefreshVerb(ctx: SurfaceContext): VerbResult {
   const tsconfig = renderWorktreeTsconfig();
   writeTextFile(`${ctx.workspaceDir}/tsconfig.json`, tsconfig);
   syncSkillMd(ctx.workspaceDir, active.registry);
-  return { verb: "init", stateModified: true, data: { tsconfig, worktree: worktreeDir, slice: null }, nextCommand: "capcli status" };
+  return {
+    ok: true,
+    verb: "init",
+    stateModified: true,
+    data: { tsconfig, worktree: worktreeDir, slice: null },
+    nextCommand: "capcli status",
+  };
 }
 
 const runInitScaffoldVerb = (workspaceDir: string, kind: "cell" | "view" | "scenario", name: string): VerbResult => {
   const safeName = assertSafeId(name, "scaffold_name");
   const relPath = `${kind}s/${safeName}.${kind === "view" ? "sql" : "ts"}`;
   writeTextFile(`${workspaceDir}/${relPath}`, renderScaffoldTarget(kind, safeName));
-  return { verb: "init", stateModified: true, data: { file: relPath }, nextCommand: "capcli verify --fast" };
+  return { ok: true, verb: "init", stateModified: true, data: { file: relPath }, nextCommand: "capcli verify --fast" };
 };
 
 const isScaffoldKindPos = (value: string | undefined): boolean => value === "cell" || value === "view" || value === "scenario";
 
-const routeScaffoldSubVerb = (workspaceDir: string, options: VerbCommandOptions, positional: readonly string[]): VerbResult | undefined => {
+const routeScaffoldSubVerb = (workspaceDir: string, options: InitCommandOptions, positional: readonly string[]): VerbResult | undefined => {
   if (positional[0] !== "scaffold" || options.fromCorr !== undefined) return undefined;
   const name = isScaffoldKindPos(positional[1]) ? (positional[2] ?? "draft") : (positional[1] ?? "draft");
   return runInitScaffoldVerb(workspaceDir, initScaffoldKind(positional, options), name);
@@ -170,7 +185,7 @@ const routeScaffoldSubVerb = (workspaceDir: string, options: VerbCommandOptions,
 
 export async function runInitVerb(
   ctx: SurfaceContext,
-  options: VerbCommandOptions,
+  options: InitCommandOptions,
   positional: readonly string[],
   rpc: RemoteControlRpc,
 ): Promise<VerbResult> {

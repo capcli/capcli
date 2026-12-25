@@ -1,6 +1,6 @@
 import { canonicalizeJcs, cmpLex, objectEntries } from "@capcli/protocol";
-import { BUNDLE_SIG_FILENAME, parseBundleSigFileCore, sigContractFailCore, sigFailCore } from "./bundle-manifest-parse.core.js";
-import type { BundleFilesInput, BundleManifestFile, BundleManifestV2, BundleSigFile, BundleTrustDeps } from "./bundle-manifest.types.js";
+import { BUNDLE_SIG_FILENAME, sigContractFailCore, sigFailCore } from "./bundle-manifest-parse.core.js";
+import type { BundleFilesInput, BundleManifestFile, BundleManifestV2 } from "./bundle-manifest.types.js";
 
 const REQUIRED_SIGNED_FILES: readonly string[] = ["registry.json", "contracts.d.ts", "vault_refs.json"];
 
@@ -49,112 +49,16 @@ export function assertBundleManifestMatchesCore(expected: BundleManifestV2, actu
   sigFailCore("manifest mismatch");
 }
 
-const manifestFromFiles = (input: BundleFilesInput, deps: BundleTrustDeps): BundleManifestV2 => {
+/**
+ * Pure manifest build from bundle files with required-file checks.
+ * Signing, key loading, trust anchors, and unsigned policy are governance
+ * orchestration composed over this and assertBundleManifestMatchesCore.
+ */
+export function buildBundleManifestFromFilesCore(input: BundleFilesInput, sha256Bytes: (bytes: Uint8Array) => string): BundleManifestV2 {
   const registry = input.files["registry.json"];
   const contracts = input.files["contracts.d.ts"];
   if (registry === undefined) sigContractFailCore("bundle missing registry.json");
   if (contracts === undefined) sigContractFailCore("bundle missing contracts.d.ts");
   if (input.files["vault_refs.json"] === undefined) sigContractFailCore("bundle missing vault_refs.json");
-  return buildBundleManifestCore(input.bundleSha256, registry, contracts, input.files, deps.sha256Bytes);
-};
-
-const loadOrCreateSigningKey = (input: BundleFilesInput, deps: BundleTrustDeps): string => {
-  const keyPath = deps.signingKeyPath ?? input.localKeyPath;
-  if (keyPath === null) sigContractFailCore("no bundle signing key path configured");
-  const existing = deps.readKey(keyPath);
-  if (existing !== null) {
-    deps.assertKeyMode(keyPath);
-    return existing;
-  }
-  if (deps.signingKeyPath !== undefined) {
-    sigContractFailCore(
-      `bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path ${keyPath}; create it or unset CAPCLI_BUNDLE_SIGNING_KEY`,
-    );
-  }
-  const pair = deps.generateKeyPair();
-  deps.writeKey(keyPath, pair.privateKeyPem);
-  deps.assertKeyMode(keyPath);
-  return pair.privateKeyPem;
-};
-
-export function signBundleFilesCore(input: BundleFilesInput, deps: BundleTrustDeps): string {
-  const manifest = manifestFromFiles(input, deps);
-  const privateKeyPem = loadOrCreateSigningKey(input, deps);
-  const publicKey = deps.derivePublicKey(privateKeyPem);
-  if (deps.pinnedPublicKey !== undefined && deps.normalizePublicKey(deps.pinnedPublicKey) !== publicKey) {
-    sigContractFailCore("local signing key does not match CAPCLI_BUNDLE_PUBKEY pin");
-  }
-  const sig: BundleSigFile = {
-    version: 2,
-    manifest,
-    signature: deps.sign(privateKeyPem, canonicalizeJcs(manifest)),
-    public_key: publicKey,
-  };
-  return canonicalizeJcs(sig);
-}
-
-const trustAnchor = (input: BundleFilesInput, deps: BundleTrustDeps): string | null => {
-  if (deps.pinnedPublicKey !== undefined) return deps.normalizePublicKey(deps.pinnedPublicKey);
-  const keyPath = deps.signingKeyPath ?? input.localKeyPath;
-  if (keyPath === null) return null;
-  const privateKeyPem = deps.readKey(keyPath);
-  if (privateKeyPem === null) {
-    if (deps.signingKeyPath !== undefined) {
-      sigContractFailCore(
-        `bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path ${keyPath}; create it, unset CAPCLI_BUNDLE_SIGNING_KEY, or pin CAPCLI_BUNDLE_PUBKEY`,
-      );
-    }
-    return null;
-  }
-  deps.assertKeyMode(keyPath);
-  return deps.derivePublicKey(privateKeyPem);
-};
-
-export function assertUnsignedBundleAllowedCore(
-  runtimeEnv: string | undefined,
-  allowUnsigned: boolean,
-  context: "apply" | "hydrate",
-): void {
-  if (runtimeEnv === "prod") {
-    sigContractFailCore(
-      context === "hydrate"
-        ? "unsigned bundle rejected on hydrate in prod; CAPCLI_ALLOW_UNSIGNED_BUNDLE is not honored in prod"
-        : "unsigned bundle rejected in prod; CAPCLI_ALLOW_UNSIGNED_BUNDLE is not honored in prod",
-    );
-  }
-  if (!allowUnsigned) {
-    sigContractFailCore(
-      context === "hydrate"
-        ? "unsigned bundle rejected on hydrate; set CAPCLI_ALLOW_UNSIGNED_BUNDLE=1 to accept unsigned artifacts outside prod"
-        : "unsigned bundle rejected; set CAPCLI_ALLOW_UNSIGNED_BUNDLE=1 to accept and re-sign on apply",
-    );
-  }
-}
-
-export function verifyBundleFilesCore(
-  input: BundleFilesInput & { readonly sigText: string | null },
-  deps: BundleTrustDeps,
-): { readonly unsigned: boolean } {
-  if (input.sigText === null) {
-    assertUnsignedBundleAllowedCore(deps.runtimeEnv, deps.allowUnsigned, deps.unsignedContext ?? "apply");
-    deps.audit("bundle_unsigned_accepted", input.bundleSha256);
-    return { unsigned: true };
-  }
-  const sig = parseBundleSigFileCore(input.sigText);
-  const anchor = trustAnchor(input, deps);
-  if (anchor === null) {
-    sigContractFailCore(
-      deps.unsignedContext === "hydrate"
-        ? "no pinned bundle public key for hydrate verification (CAPCLI_BUNDLE_PUBKEY, CAPCLI_BUNDLE_SIGNING_KEY, or local private/keys/bundle-signing.key)"
-        : "no pinned bundle public key (CAPCLI_BUNDLE_PUBKEY, CAPCLI_BUNDLE_SIGNING_KEY, or local private/keys/bundle-signing.key)",
-    );
-  }
-  if (deps.normalizePublicKey(sig.public_key) !== anchor) sigContractFailCore("bundle signed by unpinned key");
-  if (!deps.verify(anchor, canonicalizeJcs(sig.manifest), sig.signature)) sigContractFailCore("Ed25519 signature invalid");
-  if (input.expectedRegistrySha256 !== undefined && sig.manifest.registry_sha256 !== input.expectedRegistrySha256)
-    sigFailCore("registry_sha256 mismatch");
-  if (input.expectedContractsSha256 !== undefined && sig.manifest.contracts_sha256 !== input.expectedContractsSha256)
-    sigFailCore("contracts_sha256 mismatch");
-  assertBundleManifestMatchesCore(sig.manifest, manifestFromFiles(input, deps));
-  return { unsigned: false };
+  return buildBundleManifestCore(input.bundleSha256, registry, contracts, input.files, sha256Bytes);
 }

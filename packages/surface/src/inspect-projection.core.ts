@@ -1,4 +1,4 @@
-import type { JournalRow } from "@capcli/engine";
+import type { CellCountRecord, CorrSignalRecord, JournalRow, TransitionCountRecord } from "@capcli/engine";
 import {
   CapcliDomainError,
   DiagCode,
@@ -11,8 +11,6 @@ import {
   type InspectResourceResult,
   type InspectSessionResult,
   type InspectTurnResult,
-  type LiveCellSummary,
-  type ObservedTransition,
   type PermitSummary,
   type RegistryFixtureEntry,
   type RegistryJson,
@@ -20,8 +18,8 @@ import {
   type SchemaNode,
   type SimulateTurnResult,
   createCapcliError,
+  messageOfTarget,
   objectEntries,
-  parseTargetPrefix,
 } from "@capcli/protocol";
 import type { CellCoverageSummary, DerivedRemedy, InspectPermitResult } from "./projection.types.js";
 
@@ -29,10 +27,9 @@ const FENCE_DRIFT_REMEDY: Readonly<Record<typeof DiagCode.E_STALE_FENCE, Derived
   [DiagCode.E_STALE_FENCE]: { remedy: "fence drifted; re-read view and retry with fresh token", next_command: "capcli status --caps" },
 };
 
-const cellMsgOf = (target: string): string => {
+const msgOfTarget = (target: string): string => {
   try {
-    const parsed = parseTargetPrefix(target);
-    return parsed.kind === "cell" ? parsed.msgName : "";
+    return messageOfTarget(target);
   } catch (err) {
     if (err instanceof CapcliDomainError) return target;
     throw err;
@@ -48,13 +45,13 @@ export function projectInspectCell(input: {
   readonly cellId: string;
   readonly permitId: string;
   readonly cov: CellCoverageSummary;
-  readonly live: LiveCellSummary | undefined;
-  readonly observed: readonly ObservedTransition[];
+  readonly live: CellCountRecord | undefined;
+  readonly observed: readonly TransitionCountRecord[];
 }): InspectCellResult {
   const { registry, cellId, permitId, cov, live, observed } = input;
   const entry = registry.cells[cellId];
   if (entry === undefined) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown cell ${cellId}` });
-  const obsIndex = new Map(observed.map((o) => [`${o.msg}\0${o.from_status ?? ""}\0${o.to_status}`, o.count]));
+  const obsIndex = new Map(observed.map((o) => [`${o.message}\0${o.fromStatus ?? ""}\0${o.toStatus}`, o.count]));
   const handles: InspectHandleEntry[] = objectEntries(entry.messages).map(([msg, spec]) => {
     const declared = entry.transitions[msg] ?? spec.transitions ?? [];
     const transitions = declared.map(([from, to]) => ({ from, to, observed: obsIndex.get(`${msg}\0${from}\0${to}`) ?? 0 }));
@@ -84,15 +81,18 @@ export function projectInspectCell(input: {
     can_invoke: { covered: cov.covered.length, total: cov.total },
     transitions_applicable: hasStatusFieldInSchemaCore(entry.state_schema),
     handles,
-    observed_transitions: observed,
+    observed_transitions: observed.map((o) => ({ msg: o.message, from_status: o.fromStatus, to_status: o.toStatus, count: o.count })),
     coverage: { covered: cov.covered, missing: cov.missing },
     fixtures: entry.fixtures.map((f) => ({ name: f.name, golden: f.golden, expect_effects: f.expect_effects })),
-    live: live ?? { cell_type: cellId, rows: 0, status_counts: {}, quarantined: 0, dlq: 0 },
+    live:
+      live === undefined
+        ? { cell_type: cellId, rows: 0, status_counts: {}, quarantined: 0, dlq: 0 }
+        : { cell_type: live.cellType, rows: live.rows, status_counts: live.statusCounts, quarantined: live.quarantined, dlq: live.dlq },
   };
 }
 
 function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRemedy {
-  const msgName = cellMsgOf(row.target);
+  const msgName = msgOfTarget(row.target);
   const reqRight = registry?.cells[row.cell_type]?.messages[msgName]?.require_right;
   const scopeFlag = row.scope_key !== "*" ? ` --scope-key ${row.scope_key}` : "";
   if (row.error_code === DiagCode.E_PERMISSION_DENIED && reqRight !== undefined) {
@@ -138,7 +138,7 @@ function deriveRemedy(row: JournalRow, registry: RegistryJson | null): DerivedRe
 
 export function projectInspectTurn(row: JournalRow, registry: RegistryJson | null, permit?: PermitSummary | null): InspectTurnResult {
   const derived = deriveRemedy(row, registry);
-  const msgName = cellMsgOf(row.target);
+  const msgName = msgOfTarget(row.target);
   const reqRight =
     row.error_code === DiagCode.E_PERMISSION_DENIED ? registry?.cells[row.cell_type]?.messages[msgName]?.require_right : undefined;
   return {
@@ -167,10 +167,18 @@ export function projectInspectCorr(
   corrId: string,
   rows: readonly JournalRow[],
   registry: RegistryJson | null,
-  signals: readonly InspectCorrSignal[] = [],
+  signals: readonly CorrSignalRecord[] = [],
 ): InspectCorrResult {
-  const pending = signals.filter((s) => s.status === "queued" || s.status === "leased");
-  return { corr_id: corrId, turns: rows.map((r) => projectInspectTurn(r, registry)), signals, pending_signals: pending };
+  const projected: InspectCorrSignal[] = signals.map((s) => ({
+    signal_id: s.signalId,
+    target: s.target,
+    status: s.status,
+    attempts: s.attempts,
+    deliver_at: s.deliverAt,
+    leased_until: s.leasedUntil,
+  }));
+  const pending = projected.filter((s) => s.status === "queued" || s.status === "leased");
+  return { corr_id: corrId, turns: rows.map((r) => projectInspectTurn(r, registry)), signals: projected, pending_signals: pending };
 }
 
 export const projectInspectPermit = (permit: PermitSummary): InspectPermitResult => ({ permit });

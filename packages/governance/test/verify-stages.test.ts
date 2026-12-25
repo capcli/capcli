@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { decodeResourceSpecCore } from "@capcli/engine";
 import type { RegistryJson, VerifyStageName, VerifyStageResult } from "@capcli/protocol";
 import {
   CapcliDomainError,
@@ -102,8 +103,8 @@ describe("duplicate cell definitions", () => {
         libFileLocs: [],
         libSources: {},
         cellSources: {
-          escrow_order: { file_path: entryPaths[0] ?? "", sourceText: cellSource },
-          escrow_order_copy: { file_path: entryPaths[1] ?? "", sourceText: cellSource },
+          escrow_order: { file_path: entryPaths[0] ?? "", source_text: cellSource },
+          escrow_order_copy: { file_path: entryPaths[1] ?? "", source_text: cellSource },
         },
         cellSupportSources: [],
         resourceSources: {},
@@ -112,7 +113,7 @@ describe("duplicate cell definitions", () => {
       };
       let caught: CapcliDomainError | undefined;
       try {
-        await loadAndBundleArtifacts(stagingDir, sources);
+        await loadAndBundleArtifacts(stagingDir, sources, undefined, decodeResourceSpecCore);
       } catch (err) {
         if (err instanceof CapcliDomainError) caught = err;
       }
@@ -131,7 +132,7 @@ describe("duplicate resource definitions", () => {
     const stagingDir = mkdtempSync(join(tmpdir(), "capcli-dup-resource-"));
     try {
       const resourceSource =
-        'export default { id: "stripe", http: { base_url_ref: "endpoint://stripe", auth: { kind: "bearer", vault_ref: "vault://stripe_sk" }, rate_limit: { calls_per_min: 60 } }, operations: {}, vault_refs: ["vault://stripe_sk"] };\n';
+        'export default { id: "stripe", http: { base_url_ref: "endpoint://stripe", auth: { type: "bearer", vault_ref: "vault://stripe_sk" }, rate_limit: { calls_per_min: 60, calls_per_month: 1000 } }, operations: { charge: { method: "POST", path: "/charge", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} }, res: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} } } }, vault_refs: ["vault://stripe_sk"] };\n';
       const entryPaths = ["resources/stripe.ts", "resources/stripe_copy.ts"].map((rel) => {
         const file_path = join(stagingDir, rel);
         mkdirSync(dirname(file_path), { recursive: true });
@@ -147,15 +148,15 @@ describe("duplicate resource definitions", () => {
         cellSources: {},
         cellSupportSources: [],
         resourceSources: {
-          stripe: { file_path: entryPaths[0] ?? "", sourceText: resourceSource },
-          stripe_copy: { file_path: entryPaths[1] ?? "", sourceText: resourceSource },
+          stripe: { file_path: entryPaths[0] ?? "", source_text: resourceSource },
+          stripe_copy: { file_path: entryPaths[1] ?? "", source_text: resourceSource },
         },
         scenarioSources: {},
         views: [],
       };
       let caught: CapcliDomainError | undefined;
       try {
-        await loadAndBundleArtifacts(stagingDir, sources);
+        await loadAndBundleArtifacts(stagingDir, sources, undefined, decodeResourceSpecCore);
       } catch (err) {
         if (err instanceof CapcliDomainError) caught = err;
       }

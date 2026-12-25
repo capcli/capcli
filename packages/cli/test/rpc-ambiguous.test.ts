@@ -2,9 +2,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRemoteTransportApp, invokeRpcSocket } from "@capcli/client";
+import { type TransportInvocationInput, createRemoteTransportApp, invokeRpcSocket } from "@capcli/client";
 import { DiagCode } from "@capcli/protocol";
-import type { TransportInvocationInput } from "@dyffr/contracts";
 
 const tmpRoots: string[] = [];
 

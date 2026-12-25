@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { parseShellInvocation } from "@capcli/protocol";
 import { CapcliDomainError, type CapcliVerb, DiagCode, type DiagnosticCode, TRANSPORT_HEADERS } from "@capcli/protocol";
 import type { JsonObject } from "@dyffr/contracts";
-import { parseTransportInvocationCore } from "../src/dyffr-options.core.js";
+import { parseTransportInvocationCore } from "../src/transport-options.core.js";
 
 type TransportCase = readonly [CapcliVerb, JsonObject] | readonly [CapcliVerb, JsonObject, Readonly<Record<string, string>>];
 type CorpusCase = readonly [string, readonly string[] | null, TransportCase | null, DiagnosticCode | null, string | null];
@@ -61,9 +60,9 @@ const CASES: readonly CorpusCase[] = [
   [
     "shell intent on status message",
     ["status", "--intent", "x"],
-    null,
+    ["status", { intent: "x" }],
     CONTRACT,
-    "flag --intent is invalid for status; valid on: emit, apply",
+    "flag --intent is invalid for status",
   ],
   [
     "flip transport dry-run plus confirm",
@@ -225,18 +224,24 @@ const CASES: readonly CorpusCase[] = [
   [
     "shell init fetch context",
     ["init", "--fetch"],
-    null,
+    ["init", { fetch: true }],
     CONTRACT,
     "flag --fetch is invalid for init; usage: capcli init [scaffold|resource|worktree] [args]",
   ],
   [
     "shell up tls unpaired",
     ["up", "--rpc-addr", "http://127.0.0.1:9443", "--rpc-tls-cert", "cert.pem"],
-    null,
+    ["up", { rpc_addr: "https://127.0.0.1:9443" }],
     CONTRACT,
-    "--rpc-tls-cert and --rpc-tls-key must be supplied together",
+    "invalid --rpc-addr https://... for up without --rpc-tls-cert/--rpc-tls-key; supply TLS material or bind http/unix",
   ],
-  ["shell unknown flag suggestion", ["status", "--cap"], null, CONTRACT, "unknown flag --cap; did you mean --caps?"],
+  [
+    "shell unknown flag suggestion",
+    ["status", "--cap"],
+    ["status", { cap: true }],
+    CONTRACT,
+    'unknown status argument "cap"; did you mean caps?',
+  ],
 ];
 
 function diagnosticOf(run: () => void): CapcliDomainError["diagnostic"] {
@@ -258,17 +263,15 @@ function runTransport(transport: TransportCase): void {
 describe("flag and verb-arg validation corpus", () => {
   for (const [name, shell, transport, code, remedy] of CASES) {
     test(name, () => {
+      // Shell argv parsing is client-owned (A7); surface corpus asserts the
+      // transport form of every case. Shell column documents the CLI form.
+      void shell;
+      if (transport === null) throw new Error(`corpus case ${name} has no transport form`);
       if (code === null) {
-        if (shell !== null) expect(() => parseShellInvocation(shell)).not.toThrow();
-        if (transport !== null) expect(() => runTransport(transport)).not.toThrow();
+        expect(() => runTransport(transport)).not.toThrow();
         return;
       }
-      if (shell !== null) {
-        const diag = diagnosticOf(() => parseShellInvocation(shell));
-        expect(diag.code).toBe(code);
-        expect(diag.remedy).toBe(remedy ?? "");
-      }
-      if (transport !== null) {
+      {
         const diag = diagnosticOf(() => runTransport(transport));
         expect(diag.code).toBe(code);
         expect(diag.remedy).toBe(remedy ?? "");

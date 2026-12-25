@@ -3,14 +3,19 @@ import {
   type CapcliVerb,
   DiagCode,
   type JcsObject,
+  type JcsValue,
+  type JsonSchemaObject,
+  type JsonSchemaProperty,
   type OutputFormat,
+  type TransportCommandSpec,
   allowedSyncWireKeysCore,
   contractError,
-  ownPropValue,
+  extractErrCode,
+  isArrayOf,
   resolveCommandSpec,
   validateMcpArgsCore,
 } from "@capcli/protocol";
-import type { AxisFlags, JsonObject, JsonSchemaObject, JsonSchemaProperty, TransportCommandSpec } from "@dyffr/contracts";
+import type { AxisFlags } from "./transport.types.js";
 
 interface McpToolShape {
   readonly name: string;
@@ -19,7 +24,7 @@ interface McpToolShape {
 }
 
 interface PreparedMcpCall {
-  readonly args: JsonObject;
+  readonly args: JcsObject;
   readonly sync: AxisFlags;
   readonly format: OutputFormat;
 }
@@ -48,7 +53,7 @@ function syncSchema(verb: CapcliVerb, kind: TransportCommandSpec["kind"]): JsonS
   return { type: "object", properties: props, additionalProperties: false };
 }
 
-export function transformMcpToolsCore(commands: readonly TransportCommandSpec[]): readonly McpToolShape[] {
+export function transformMcpTools(commands: readonly TransportCommandSpec[]): readonly McpToolShape[] {
   return commands.map((cmd) => {
     const verb: CapcliVerb = resolveCommandSpec(cmd.name)?.verb ?? "query";
     const properties: Record<string, JsonSchemaProperty> = { ...cmd.inputSchema.properties };
@@ -61,12 +66,31 @@ export function transformMcpToolsCore(commands: readonly TransportCommandSpec[])
   });
 }
 
-export function prepareMcpToolCallCore(cmd: TransportCommandSpec, rawArgs: JcsObject): PreparedMcpCall {
+const syncStr = (sync: Readonly<Record<string, JcsValue>>, key: string): string | undefined =>
+  typeof sync[key] === "string" ? sync[key] : undefined;
+
+/** Narrow the validated sync record into typed axis flags (closed key set). */
+function axisFlagsOf(sync: Readonly<Record<string, JcsValue>>, format: OutputFormat): AxisFlags {
+  const fieldsRaw = sync["fields"];
+  const budgetRaw = sync["budget"];
+  return {
+    format,
+    ...(syncStr(sync, "since") !== undefined ? { since: syncStr(sync, "since") } : {}),
+    ...(syncStr(sync, "have") !== undefined ? { have: syncStr(sync, "have") } : {}),
+    ...(syncStr(sync, "repair") !== undefined ? { repair: syncStr(sync, "repair") } : {}),
+    ...(isArrayOf<JcsValue>(fieldsRaw) ? { fields: fieldsRaw.filter((f): f is string => typeof f === "string") } : {}),
+    ...(typeof budgetRaw === "number" ? { budget: budgetRaw } : {}),
+    ...(syncStr(sync, "after") !== undefined ? { after: syncStr(sync, "after") } : {}),
+    ...(syncStr(sync, "ifState") !== undefined ? { ifState: syncStr(sync, "ifState") } : {}),
+  };
+}
+
+export function prepareMcpToolCall(cmd: TransportCommandSpec, rawArgs: JcsObject): PreparedMcpCall {
   const verb = resolveCommandSpec(cmd.name)?.verb;
   if (verb === undefined) throw contractError(`unknown tool ${JSON.stringify(cmd.name)}`);
   const { args, sync } = validateMcpArgsCore(verb, cmd.argKeys, cmd.kind, rawArgs);
   const format = sync["format"] === "json" || sync["format"] === "human" ? sync["format"] : "compact";
-  return { args, sync: { ...sync, format }, format };
+  return { args, sync: axisFlagsOf(sync, format), format };
 }
 
 interface McpErrorPayload {
@@ -78,7 +102,7 @@ interface McpErrorPayload {
 
 const RETRYABLE_CODES: readonly string[] = [DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT, DiagCode.E_IO_RATE_LIMIT, DiagCode.E_TXN_TIMEOUT];
 
-export function mcpErrorPayloadCore(err: Error): McpErrorPayload {
+export function mcpErrorPayload(err: unknown): McpErrorPayload {
   if (err instanceof CapcliDomainError) {
     return {
       code: err.diagnostic.code,
@@ -86,8 +110,7 @@ export function mcpErrorPayloadCore(err: Error): McpErrorPayload {
       retryable: err.diagnostic.retryable ?? RETRYABLE_CODES.includes(err.diagnostic.code),
     };
   }
-  const rawCode = ownPropValue(err, "code");
-  const code = typeof rawCode === "string" ? rawCode : undefined;
-  const message = err.message;
+  const code = extractErrCode(err);
+  const message = err instanceof Error ? err.message : String(err);
   return { code: code ?? DiagCode.E_CONTRACT_VIOLATION, message, retryable: false };
 }

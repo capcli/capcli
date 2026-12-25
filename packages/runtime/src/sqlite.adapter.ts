@@ -1,18 +1,7 @@
 import { Database } from "bun:sqlite";
+import { constants, closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { DiagCode, type SqlScalar, createCapcliError, decodeUtf8Lossy, extractErrCode } from "@capcli/protocol";
-import {
-  constants,
-  closeSync,
-  ensureDirSync,
-  existsSync,
-  openSync,
-  readSync,
-  renamePathSync,
-  statSync,
-  unlinkSync,
-} from "./fs-safe.adapter.js";
-import { nowMs } from "./runtime.adapter.js";
 
 const SQLITE_MAGIC = "SQLite format 3\0";
 
@@ -21,6 +10,8 @@ export interface SqliteSession {
   readonly exec: (sql: string) => void;
   readonly get: <T>(sql: string, params?: readonly SqlScalar[]) => T | null;
   readonly all: <T>(sql: string, params?: readonly SqlScalar[]) => readonly T[];
+  /** BEGIN IMMEDIATE transaction; rolls back on throw. */
+  readonly transaction: <T>(fn: () => T) => T;
 }
 
 export interface SqlitePragmas {
@@ -63,7 +54,7 @@ export function mapSqliteError(err: Error | null, dbPath: string, label = "datab
   return err;
 }
 
-export function guardSqlite<T>(dbPath: string, fn: () => T): T {
+function guardSqlite<T>(dbPath: string, fn: () => T): T {
   try {
     return fn();
   } catch (err) {
@@ -71,7 +62,7 @@ export function guardSqlite<T>(dbPath: string, fn: () => T): T {
   }
 }
 
-export function toSqliteSession(db: Database, dbPath: string): SqliteSession {
+function toSqliteSession(db: Database, dbPath: string): SqliteSession {
   return {
     run: (sql, params = []) => guardSqlite(dbPath, () => ({ changes: db.run(sql, [...params]).changes })),
     exec: (sql) => guardSqlite(dbPath, () => db.exec(sql)),
@@ -79,6 +70,7 @@ export function toSqliteSession(db: Database, dbPath: string): SqliteSession {
       guardSqlite(dbPath, () => db.query<T, SqlScalar[]>(sql).get(...params)),
     all: <T>(sql: string, params: readonly SqlScalar[] = []): readonly T[] =>
       guardSqlite(dbPath, () => db.query<T, SqlScalar[]>(sql).all(...params)),
+    transaction: <T>(fn: () => T): T => guardSqlite(dbPath, () => db.transaction(fn).immediate()),
   };
 }
 
@@ -139,10 +131,15 @@ export function assertSqliteFileShape(dbPath: string, opts?: SqliteFileShapeOpti
     });
 }
 
+export interface SqliteDatabase {
+  readonly session: SqliteSession;
+  readonly close: () => void;
+}
+
 export function openSqliteDatabase(
   dbPath: string,
   opts?: { readonly create?: boolean | undefined; readonly readonly?: boolean | undefined; readonly pragmas?: SqlitePragmas | undefined },
-): Database {
+): SqliteDatabase {
   const db = guardSqlite(dbPath, () => new Database(dbPath, { create: opts?.create === true, readonly: opts?.readonly === true }));
   const pragmas = opts?.pragmas;
   if (pragmas !== undefined) {
@@ -154,7 +151,12 @@ export function openSqliteDatabase(
     if (pragmas.synchronousNormal === true) statements.push("PRAGMA synchronous = NORMAL;");
     if (statements.length > 0) guardSqlite(dbPath, () => db.exec(statements.join(" ")));
   }
-  return db;
+  return {
+    session: toSqliteSession(db, dbPath),
+    close: () => {
+      db.close();
+    },
+  };
 }
 
 export interface SqlitePair {
@@ -165,20 +167,21 @@ export interface SqlitePair {
 
 export function openSqlitePair(dbPath: string, opts?: { readonly mustExist?: boolean | undefined }): SqlitePair {
   assertSqliteFileShape(dbPath, { mustExist: opts?.mustExist === true });
-  if (opts?.mustExist !== true) ensureDirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
-  let rw: Database | undefined;
+  if (opts?.mustExist !== true) mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  let rw: SqliteDatabase | undefined;
   try {
     rw = openSqliteDatabase(dbPath, {
       create: opts?.mustExist !== true,
       pragmas: { foreignKeys: true, busyTimeoutMs: 500 },
     });
     const ro = openSqliteDatabase(dbPath, { readonly: true, pragmas: { busyTimeoutMs: 500, queryOnly: true } });
+    const rwHandle = rw;
     return {
-      rw: toSqliteSession(rw, dbPath),
-      ro: toSqliteSession(ro, dbPath),
+      rw: rwHandle.session,
+      ro: ro.session,
       close: () => {
         ro.close();
-        rw?.close();
+        rwHandle.close();
       },
     };
   } catch (err) {
@@ -201,17 +204,25 @@ export function assertSqliteQuickCheck(dbPath: string, session: SqliteSession): 
     });
 }
 
+const PRAGMA_NAME_RE = /^[a-z_][a-z0-9_]*$/i;
+
+export function readPragma<T>(session: SqliteSession, pragma: string): T | null {
+  if (!PRAGMA_NAME_RE.test(pragma))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid pragma name: ${pragma}`, culprit: "caller" });
+  return session.get<T>(`PRAGMA ${pragma}`);
+}
+
 export function vacuumSqliteInto(session: SqliteSession, destDir: string, filePath: string): void {
-  ensureDirSync(destDir, { recursive: true, mode: 0o700 });
+  mkdirSync(destDir, { recursive: true, mode: 0o700 });
   session.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`);
 }
 
 export function quarantineCorruptDbFiles(dbPath: string): string {
-  let quarantinePath = `${dbPath}.corrupt-${nowMs()}`;
+  let quarantinePath = `${dbPath}.corrupt-${Date.now()}`;
   while (existsSync(quarantinePath)) quarantinePath = `${quarantinePath}-x`;
   for (const suffix of ["", "-wal", "-shm"]) {
     try {
-      renamePathSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
+      renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
     } catch (err) {
       if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
     }
@@ -246,7 +257,7 @@ export function withSqliteRebuildLock<T>(dbPath: string, fn: () => T): T {
     } catch (err) {
       if (extractErrCode(err instanceof Error ? err : null) !== "EEXIST") throw err;
       try {
-        if (nowMs() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) unlinkSync(lockPath);
+        if (Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS) unlinkSync(lockPath);
       } catch (raceErr) {
         if (extractErrCode(raceErr instanceof Error ? raceErr : null) !== "ENOENT") throw raceErr;
       }

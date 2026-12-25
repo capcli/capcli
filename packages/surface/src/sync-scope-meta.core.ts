@@ -1,6 +1,6 @@
 import { DiagCode, createCapcliError, isArrayOf, isJcsObject, objectEntries, parseJsonValue } from "@capcli/protocol";
 import { type AuthzIdentity, type JsonObject, type JsonValue, type ScopeMetadata, findUniquePrefixHit } from "@dyffr/contracts";
-import type { BaselineRowMeta } from "./dyffr.types.js";
+import type { BaselineRowMeta } from "./transport.types.js";
 
 export function buildAuthzIdentityCore(principal: string, scopeKey: string): AuthzIdentity {
   return { principal, scope: scopeKey };

@@ -5,6 +5,8 @@ import { checkFixturesCore, checkPartitionAndIndexesCore } from "../src/graph-fi
 import { checkPrefetchParamsCore } from "../src/graph-refs.core.js";
 import { checkInternalSendersCore, checkRightsVsSendsCore } from "../src/graph-security.core.js";
 import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
+import { bundledTsLibDir, readTsLibBundle } from "../src/ts-lib-cache.wire.js";
+import { runTypecheckFilesCore } from "../src/ts-typecheck.core.js";
 
 const str: SchemaNode = { kind: "primitive", primitive: "string", meta: {} };
 const int: SchemaNode = { kind: "primitive", primitive: "int", meta: {} };
@@ -273,10 +275,49 @@ describe("contracts dts generation", () => {
       },
     );
     const dts = emitContractsDtsCore(reg);
-    expect(dts).toContain("export interface CellStates");
+    expect(dts).toContain('declare module "@capcli/sdk"');
+    expect(dts).toContain("interface CellStates");
+    expect(dts).not.toContain("@capcli/contracts");
     expect(dts).toContain('"gross_cents": Int');
     expect(dts).toContain('"account_id"?: string | null | undefined');
     expect(dts).toContain('"blocked": boolean');
     expect(dts).not.toContain("JcsObject");
+  });
+
+  test("verify compile loads generated contracts.d.ts so Views augmentation merges into @capcli/sdk", () => {
+    const reg = registry(
+      { order: cellEntry() },
+      {
+        buyer_risk_profile: {
+          key_col: "account_id",
+          optional_params: ["account_id"],
+          params: [{ name: "account_id", type: "string", optional: true }],
+          fence_cols: ["blocked"],
+          columns: [
+            { name: "account_id", type: "string", field_class: "key" },
+            { name: "blocked", type: "int", field_class: "semantic" },
+            { name: "tier", type: "string", field_class: "semantic" },
+          ],
+        },
+      },
+    );
+    const dts = emitContractsDtsCore(reg);
+    expect(dts).toContain('"buyer_risk_profile"');
+    const staged: Record<string, string> = {
+      "cells/order/fixtures/turns.ts":
+        'import type { Views } from "@capcli/sdk";\n' +
+        'export const rows: readonly Views["buyer_risk_profile"]["row"][] = [];\n' +
+        'export const params: Views["buyer_risk_profile"]["params"] = { account_id: "acct_1" };\n',
+      "node_modules/@capcli/sdk/dist/index.d.ts": "export interface Views {\n  readonly _unaugmented?: true | undefined;\n}\n",
+      "node_modules/@capcli/protocol/dist/index.d.ts":
+        "export type Int = number;\nexport type JcsValue = unknown;\nexport type IoReply<T> = T;\n",
+    };
+    const tsLibFiles = readTsLibBundle(bundledTsLibDir()).files;
+    // Negative control: without the generated file in the program the
+    // unaugmented Views has no buyer_risk_profile (the escrow e2e failure).
+    const unaugmented = runTypecheckFilesCore(staged, tsLibFiles);
+    expect(unaugmented.map((d) => d.remedy).join("\n")).toContain("Property 'buyer_risk_profile' does not exist on type 'Views'");
+    const augmented = runTypecheckFilesCore({ ...staged, ".capcli/worktree/contracts.d.ts": dts }, tsLibFiles);
+    expect(augmented).toEqual([]);
   });
 });

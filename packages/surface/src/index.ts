@@ -1,50 +1,68 @@
-export { buildParsedCommandFromTransport } from "./dyffr-options.core.js";
-export {
-  buildSyncDbConfig,
-  decodeTransportInput,
-  enforceHeadlessBudget,
-} from "./sync-options.core.js";
+export { buildParsedCommandFromTransport } from "./transport-options.core.js";
+export { buildSyncDbConfig, decodeTransportInput, enforceHeadlessBudget } from "./sync-options.core.js";
 export { renderSkillMd } from "./skill.core.js";
-export { syncSkillMd } from "./skill.wire.js";
-export {
-  materializeEmbeddedSdk,
-  materializeWorktreeSdk,
-} from "./materialize.wire.js";
-export { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
+export { readSkillMdFile, syncSkillMd } from "./skill.wire.js";
+export { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
+export { createMirrorLock, resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 export { readWorkspaceBlobPolicy, uploadWorkspaceBlob, writeBundleExportFiles } from "./archive.wire.js";
 export { runUpDaemon } from "./daemon-boot.wire.js";
 export { loadDaemonRuntime } from "./daemon-runtime.wire.js";
-export { createMirrorLock } from "./mirror-sync.wire.js";
 export { handleDaemonControlVerb } from "./daemon-control.wire.js";
 export { isFatalMirrorFailure } from "./mirror-controller.wire.js";
-export type { MirrorLock, WebhookEntry } from "./surface.types.js";
-export { buildTransportDeps, createCapcliTransportApp, invokeCapcliTransportWithFiles } from "./dyffr.wire.js";
-export { executeTransportCommand } from "./dyffr-dispatch.wire.js";
+export { buildTransportDeps, createCapcliTransportApp, invokeCapcliTransportWithFiles, withLocalTransportApp } from "./transport.wire.js";
+export { executeTransportCommand } from "./transport-dispatch.wire.js";
 export type {
   CapcliTransportDeps,
   CachedBaselineRecord,
   SurfaceSyncDbConfig,
   SyncDbHandle,
-} from "./dyffr.types.js";
+  SyncRebuildOutcome,
+  SyncSession,
+} from "./transport.types.js";
 export {
   assertInspectFlagApplicabilityCore,
+  assertKnownSlice,
   assertSyncFlagsAllowedCore,
   normalizeTurnsLimitCore,
-  parseWithinDurationMsCore,
   resolveMirrorUriCore,
 } from "./surface-policy.core.js";
-
 export { toJcsObjectCore } from "./jcs-payload.core.js";
-
-export { readExportedBundleDirAdapter, readLatestBundleDirAdapter } from "./fs-bundle.adapter.js";
-
+export { readExportedBundleDir, readLatestBundleSha } from "./bundle.wire.js";
 export {
   createDaemonRpcLineHandler,
   resolveDaemonBindSocket,
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
+  trustedUidFromPeer,
 } from "./rpc-server.wire.js";
-
+export type {
+  CellCountRecord,
+  CorrSignalRecord,
+  EngineMetricsSnapshot,
+  EngineScopedCounts,
+  TransitionCountRecord,
+} from "@capcli/engine";
+export type {
+  AttentionSnapshot,
+  CapsCellEntry,
+  CapsCoverage,
+  CapsResourceEntry,
+  CapsResult,
+  DriftEntry,
+  FixtureDryRunResult,
+  InspectCellResult,
+  InspectCorrResult,
+  InspectCorrSignal,
+  InspectHandleEntry,
+  InspectResourceResult,
+  InspectSessionResult,
+  InspectTurnResult,
+  LiveCellSummary,
+  ObservedTransition,
+  RegistryResourceEntry,
+  SurfacePresentation,
+  VerifyPresentation,
+} from "@capcli/protocol";
 export type {
   CellCoverageSummary,
   CoveragePermitInput,
@@ -52,35 +70,61 @@ export type {
   InspectPermitResult,
   InspectTargetResolution,
 } from "./projection.types.js";
-export { runApplyVerb } from "./surface-apply.wire.js";
+export { projectAttentionSnapshot, renderPrometheusMetrics } from "./metrics.core.js";
+export { rankApprovalGateMessage } from "@capcli/protocol";
+export type { VerbFailure, VerbResult } from "@capcli/protocol";
+export { readEngineMetricsSnapshot as readMetricsSnapshot } from "@capcli/engine";
+export { classifySyncError, dyffrErrorShapeOf, isViewSigError, mapViewSigCode, type DyffrErrorShape } from "./sync-error.core.js";
+export { buildHelpText, buildPagedHelpResult } from "./help-page.core.js";
+export { computeSnapshotSha, receiptOutResult } from "./receipt.core.js";
 export {
-  runVerifyVerb,
-  verifySurfaceConformance,
-} from "./surface-verify.wire.js";
+  hydrateBundleDir,
+  listPendingAppliesForSurface,
+  openSurfaceStore,
+  readActiveRegistryJson,
+  readAttentionForSurface,
+  type OpenSurfaceStoreInput,
+  type SurfaceStore,
+} from "./store.wire.js";
+export { runApplyVerb } from "./surface-apply.wire.js";
+export { runVerifyVerb, verifySurfaceConformance } from "./surface-verify.wire.js";
 export type {
+  ApplyCommandOptions,
+  CommandOptions,
   DaemonHandle,
   DaemonStartOptions,
+  DataCommandOptions,
+  DownCommandOptions,
+  EmitCommandOptions,
+  InitCommandOptions,
+  InspectCommandOptions,
+  LocalSurfaceContext,
+  McpCommandOptions,
+  MirrorLock,
   ParsedCommand,
+  PermitCommandOptions,
+  QueryCommandOptions,
+  RemoteControlRpc,
+  RemoteSurfaceContext,
+  RpcLineHandler,
   RpcServerHandle,
+  SharedCommandOptions,
+  StatusCommandOptions,
   SurfaceContext,
   SurfaceTextRenderer,
-  VerbCommandOptions,
+  UpBindPlan,
+  UpCommandEmit,
+  UpCommandOptions,
+  VerifyCommandOptions,
+  WebhookEntry,
 } from "./surface.types.js";
-export {
-  buildSyncCryptoProvider,
-  openSyncCacheDb,
-} from "./sync-cache.wire.js";
+export { buildSyncCryptoProvider, openSyncCacheDb } from "./sync-cache.wire.js";
 export { dispatchControlVerb } from "./verbs.wire.js";
-export { executeWorkspaceView } from "./view-exec.wire.js";
-export type { WorkspaceViewRequest } from "./view-exec.wire.js";
+export { executeWorkspaceView, type WorkspaceViewRequest } from "./view-exec.wire.js";
 export { runStatusVerb } from "./status-verb.wire.js";
-export type { SyncRebuildOutcome } from "./dyffr.types.js";
-
 export { runInitVerb } from "./init.wire.js";
 export { assertCliEnvReady, assertOfflineDispatchAllowed, dispatchVerb } from "./lifecycle.wire.js";
 export { runUpCommand } from "./up-command.wire.js";
-export type { RemoteControlRpc, UpBindPlan, UpCommandEmit } from "./surface.types.js";
-export { withLocalTransportApp } from "./dyffr.wire.js";
 export {
   renderInstanceConfig,
   renderRootConfig,

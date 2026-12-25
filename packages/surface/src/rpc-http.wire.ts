@@ -4,7 +4,6 @@ import {
   FROZEN_LIMITS,
   type RawHttpRequest,
   type RawHttpResponse,
-  assertHttpBindPolicy,
   bindBearerToFrame,
   decodeUtf8,
   httpRequireBearer,
@@ -12,7 +11,7 @@ import {
 } from "@capcli/protocol";
 import { startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
 import { createRpcGate } from "./rpc-gate.wire.js";
-import type { LineErrorFormatter, RpcHttpOptions, RpcServerHandle } from "./surface.types.js";
+import type { LineErrorFormatter, RpcHttpOptions, RpcLineHandler, RpcServerHandle } from "./surface.types.js";
 
 const MAX_CONCURRENT_RPCS = 16;
 
@@ -68,20 +67,6 @@ function validateHttpRpcReq(req: RawHttpRequest, policy: RpcReqPolicy, formatLin
   return null;
 }
 
-export function assertRpcBindPolicy(addr: string, opts?: RpcHttpOptions): { readonly hostname: string; readonly https: boolean } {
-  const https = addr.startsWith("https://");
-  const { hostname } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
-  assertHttpBindPolicy({
-    hostname,
-    https,
-    tlsPresent: opts?.tls !== undefined,
-    allowPlaintextNonLoopback: opts?.allowPlaintextNonLoopback,
-    httpsMessage: "https rpc bind requires TLS cert/key options",
-    plaintextMessage: `refusing plaintext non-loopback rpc bind ${hostname}; configure TLS or explicit allow-plaintext`,
-  });
-  return { hostname, https };
-}
-
 function mapRpcError(err: Error, formatLineError: LineErrorFormatter): RawHttpResponse {
   if (err instanceof CapcliDomainError) {
     return jsonResp(formatLineError(err.diagnostic.remedy, err.diagnostic.code), DOMAIN_HTTP_STATUS[err.diagnostic.code] ?? 500);
@@ -99,11 +84,12 @@ function httpErrorCode(status: number): string | undefined {
 
 export function startRpcHttpServer(
   addr: string,
-  onLine: (line: string) => Promise<string>,
+  onLine: RpcLineHandler,
   formatLineError: LineErrorFormatter,
   opts?: RpcHttpOptions,
 ): Promise<RpcServerHandle> {
-  const { https } = assertRpcBindPolicy(addr, opts);
+  // Single bind-policy gate: runtime startPolicyHttpServer asserts below.
+  const https = addr.startsWith("https://");
   const { hostname, port, path } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
   const gate = createRpcGate(MAX_CONCURRENT_RPCS);
   const requireBearer = httpRequireBearer(hostname, opts?.tls !== undefined);
@@ -133,7 +119,7 @@ export function startRpcHttpServer(
         if (bound === null) {
           return jsonResp(formatLineError("Authorization Bearer token does not match frame permit token", DiagCode.E_PERMIT_INVALID), 401);
         }
-        return jsonResp(await onLine(bound));
+        return jsonResp(await onLine(bound, null));
       } catch (err) {
         return mapRpcError(err instanceof Error ? err : new Error(String(err)), formatLineError);
       } finally {

@@ -5,9 +5,9 @@
   "journal_archive_mode": "disabled",
   "sim": { "mode": "mock" },
   "endpoints": {
-    "stripe_api": { "baseUrl": "https://api.stripe.com/v1", "egressHosts": ["api.stripe.com"] },
-    "slack_api": { "baseUrl": "https://slack.com/api", "egressHosts": ["slack.com"] }
+    "stripe_api": { "base_url": "https://api.stripe.com/v1", "egress_hosts": ["api.stripe.com"] },
+    "slack_api": { "base_url": "https://slack.com/api", "egress_hosts": ["slack.com"] }
   },
-  "vault": { "backend": "env_or_host_store" },
+  "vault": { "backend": "aes256gcm" },
   "max_workers": 8
 }

@@ -1,4 +1,6 @@
 import {
+  type ShellInvocation,
+  buildCliHelpText,
   createRemoteTransportApp,
   emitControlResult,
   formatSurfaceResult,
@@ -12,32 +14,24 @@ import {
   rpcTlsOptionsFromWire,
   runMcpWithApp,
   runShellMain,
-  serveDyffrCli,
-  wireString,
+  serveTransportCli,
+  wireStr,
   writePrimaryFrame,
 } from "@capcli/client";
+import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, isAgentHarnessEnv, resolveEffectiveTty, validateUpTls } from "@capcli/protocol";
+import { newTraceId, probeUnixSocket, readEnvMap, readEnvVar, readOptionalTextFile, resolve, stringWidth } from "@capcli/runtime";
 import {
-  EXIT_CODES,
-  type ExitCode,
-  FROZEN_LIMITS,
-  type ShellInvocation,
-  type VerbResult,
-  buildCliHelpText,
-  isAgentHarnessEnv,
-  resolveEffectiveTty,
-  validateUpTls,
-} from "@capcli/protocol";
-import { newTraceId, probeUnixSocket, readEnvMap, readEnvVar, readOptionalTextFile, resolvePath, stringWidth } from "@capcli/runtime";
-import {
+  type SurfaceContext,
   type UpBindPlan,
+  type VerbResult,
   assertCliEnvReady,
   assertOfflineDispatchAllowed,
+  buildParsedCommandFromTransport,
   dispatchVerb,
   resolveWorkspaceMirror,
   runUpCommand,
   withLocalTransportApp,
 } from "@capcli/surface";
-import { type SurfaceContext, type VerbCommandOptions, buildParsedCommandFromTransport } from "@capcli/surface";
 
 const onCliWatchTick = (result: VerbResult): void => writePrimaryFrame(formatSurfaceResult(result, true, stringWidth));
 const readOptionalRootKey = (stateDir: string): string | undefined => {
@@ -46,6 +40,16 @@ const readOptionalRootKey = (stateDir: string): string | undefined => {
 };
 
 const renderSurfaceText = (result: VerbResult, isTty: boolean): string => formatSurfaceResult(result, isTty, stringWidth);
+
+type TransportApp = Parameters<typeof serveTransportCli>[0];
+
+const serveApp = (
+  app: TransportApp,
+  shell: ShellInvocation,
+  effectiveTty: boolean,
+  permitToken: string | undefined,
+  headers: Readonly<Record<string, string>>,
+): Promise<ExitCode> => serveTransportCli(app, { argv: shell.passthroughArgv, isTty: effectiveTty, authHeader: permitToken, headers });
 
 async function runMcpVerb(
   ctx: SurfaceContext,
@@ -66,10 +70,11 @@ async function runMcpVerb(
   return EXIT_CODES.OK;
 }
 
-const resolveUpBind = (opts: VerbCommandOptions, tlsOpts: ReturnType<typeof rpcTlsOptionsFromWire>): UpBindPlan => {
+const resolveUpBind = (shell: ShellInvocation, tlsOpts: ReturnType<typeof rpcTlsOptionsFromWire>): UpBindPlan => {
+  const rawRpcAddr = wireStr(shell.wireArgs, "rpc_addr");
   const rpcAddr =
-    opts.rpcAddr !== undefined
-      ? normalizeRpcAddr(opts.rpcAddr, opts.rpcAddr.startsWith("https://") && tlsOpts?.cert !== undefined ? "init" : "up")
+    rawRpcAddr !== undefined
+      ? normalizeRpcAddr(rawRpcAddr, rawRpcAddr.startsWith("https://") && tlsOpts?.cert !== undefined ? "init" : "up")
       : undefined;
   validateUpTls({
     ...(rpcAddr !== undefined ? { rpc_addr: rpcAddr } : {}),
@@ -79,7 +84,7 @@ const resolveUpBind = (opts: VerbCommandOptions, tlsOpts: ReturnType<typeof rpcT
     ...(tlsOpts?.allowPlaintextNonLoopback !== undefined ? { rpc_allow_plaintext_nonloopback: tlsOpts.allowPlaintextNonLoopback } : {}),
   });
   return {
-    webhookAddr: normalizeBindAddr("--webhook-addr", opts.webhookAddr ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR),
+    webhookAddr: normalizeBindAddr("--webhook-addr", wireStr(shell.wireArgs, "webhook_addr") ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR),
     rpcAddr,
     tls: tlsOpts?.cert !== undefined && tlsOpts.key !== undefined ? { cert: tlsOpts.cert, key: tlsOpts.key, ca: tlsOpts.ca } : undefined,
     allowPlaintextNonLoopback: tlsOpts?.allowPlaintextNonLoopback,
@@ -106,23 +111,14 @@ async function runLifecycleCli(
           { ...ctx, isTty: effectiveTty },
           parsed.options,
           shell.format,
-          resolveUpBind(parsed.options, rpcTlsOptionsFromWire(shell.wireArgs)),
+          resolveUpBind(shell, rpcTlsOptionsFromWire(shell.wireArgs)),
           {
             render: renderSurfaceText,
             writeLine: writePrimaryFrame,
           },
         )
       : await dispatchVerb(ctx, parsed, rpc);
-  return emitControlResult(result, {
-    shell,
-    workspaceDir: ctx.workspaceDir,
-    effectiveTty,
-    pick: parsed.options.pick,
-    out: parsed.options.out,
-    quiet: parsed.options.quiet === true,
-    noColor: parsed.options.noColor === true,
-    suppress: parsed.verb === "up",
-  });
+  return emitControlResult(result, { shell, workspaceDir: ctx.workspaceDir, effectiveTty, suppress: parsed.verb === "up" });
 }
 
 async function resolveActiveEndpoint(ctx: SurfaceContext, envName?: string, explicitEndpoint?: string): Promise<string | undefined> {
@@ -147,7 +143,7 @@ async function runOfflineCli(input: {
   return withLocalTransportApp(
     { ...ctx, endpoint: undefined, permitToken: localPermit, onWatchTick: onCliWatchTick },
     { permitToken: localPermit, headers, isTty: effectiveTty },
-    (app) => serveDyffrCli(app, { argv: shell.passthroughArgv, isTty: effectiveTty, authHeader: localPermit, headers }),
+    (app) => serveApp(app, shell, effectiveTty, localPermit, headers),
   );
 }
 
@@ -161,32 +157,26 @@ async function dispatchCliCommand(input: {
 }): Promise<ExitCode> {
   const { rawShell, ctx, headers, effectiveTty, explicitPermit, rootKeyPermit } = input;
   assertCliEnvReady();
-  resolveWorkspaceMirror(ctx.workspaceDir, wireString(rawShell, "mirror"));
+  resolveWorkspaceMirror(ctx.workspaceDir, wireStr(rawShell.wireArgs, "mirror"));
   const shell = resolveInlineJsonArg(rawShell, ctx.workspaceDir);
   const localPermit = explicitPermit ?? rootKeyPermit;
   if (shell.verb === "init" || shell.verb === "up")
     return runLifecycleCli(shell, { ...ctx, permitToken: localPermit }, effectiveTty, headers);
-  const envName = wireString(shell, "env");
-  const endpoint = await resolveActiveEndpoint(ctx, envName, wireString(shell, "rpc_addr"));
-  const mcpAddr = wireString(shell, "mcp_addr");
+  const envName = wireStr(shell.wireArgs, "env");
+  const endpoint = await resolveActiveEndpoint(ctx, envName, wireStr(shell.wireArgs, "rpc_addr"));
+  const mcpAddr = wireStr(shell.wireArgs, "mcp_addr");
   const permitForEndpoint = endpoint !== undefined && endpoint !== `${ctx.stateDir}/public/capcli.sock` ? explicitPermit : localPermit;
   if (shell.verb === "down") return runLifecycleCli(shell, { ...ctx, endpoint, permitToken: permitForEndpoint }, effectiveTty, headers);
   if (shell.verb === "mcp" && endpoint !== undefined) return runMcpVerb(ctx, endpoint, permitForEndpoint, mcpAddr);
-  if (endpoint !== undefined) {
-    return serveDyffrCli(createRemoteTransportApp(endpoint, explicitPermit, ctx.workspaceDir), {
-      argv: shell.passthroughArgv,
-      isTty: effectiveTty,
-      authHeader: explicitPermit,
-      headers,
-    });
-  }
+  if (endpoint !== undefined)
+    return serveApp(createRemoteTransportApp(endpoint, explicitPermit, ctx.workspaceDir), shell, effectiveTty, explicitPermit, headers);
   return runOfflineCli({ shell, ctx, headers, effectiveTty, localPermit, mcpAddr });
 }
 
 function withStateDirOverride(shell: ShellInvocation, ctx: SurfaceContext): SurfaceContext {
   const raw = shell.wireArgs["state_dir"];
   if (typeof raw !== "string") return ctx;
-  const stateDir = resolvePath(ctx.workspaceDir, raw);
+  const stateDir = resolve(ctx.workspaceDir, raw);
   return { ...ctx, stateDir, storePath: `${stateDir}/private/capcli.db` };
 }
 

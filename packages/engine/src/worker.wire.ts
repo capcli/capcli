@@ -1,28 +1,27 @@
 import {
+  DiagCode,
   FROZEN_LIMITS,
   type JcsValue,
-  type RuntimeEnv,
   type TurnInputEnvelope,
   type TurnOutputEnvelope,
   type UpcastInputEnvelope,
   type UpcastOutputEnvelope,
   assertEntityId,
   canonicalizeJcs,
+  createCapcliError,
+  decodeUtf8Lossy,
   parseJcs,
+  utf8Bytes,
 } from "@capcli/protocol";
-import { prepareWorkerSpawnAdapter } from "./isolation.adapter.js";
-
-import { utf8Bytes } from "@capcli/protocol";
-import { readCappedStream } from "@capcli/runtime";
-import { resolveWorkerSandboxModeAdapter } from "./runtime.adapter.js";
-import { assertNoVaultLeak, redactVaultLiteralsCore } from "./secret-leak.core.js";
-import { spawnBunWorkerAdapter } from "./worker.adapter.js";
+import { type WorkerSpawnPlan, afterMs, pathExists, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
+import type { WorkerMode, WorkerRunOptions } from "./driver.types.js";
+import { resolveWorkerSandboxMode } from "./env-policy.wire.js";
+import { type SecretLeakConfidence, assertNoVaultLeak, redactVaultLiteralsCore } from "./secret-leak.core.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
 
-export interface WorkerRunOptions {
-  readonly sandbox?: "required" | "cooperative" | undefined;
-  readonly env?: RuntimeEnv | undefined;
-}
+export type { WorkerRunOptions } from "./driver.types.js";
+
+const MAX_STDERR_BYTES = 8_192;
 
 export function cellWorkerPath(bundleDir: string, cellId: string): string {
   return `${bundleDir}/cells/${assertEntityId(cellId, "cell id")}.js`;
@@ -40,37 +39,116 @@ function decodeTurnWorkerOutput(rawOut: string, vaultLiterals: readonly string[]
   return decodeTurnOutputCore(parseJcs(rawOut));
 }
 
-const spawnWorker = async (input: {
+interface SpawnBunWorkerInput {
   readonly workerFile: string;
-  readonly mode: "turn" | "upcast";
+  readonly mode: WorkerMode;
+  readonly stdinJson: string;
+  readonly timeoutMs: number;
+  readonly maxEgressBytes: number;
+  readonly plan: WorkerSpawnPlan;
+  readonly redactStderr: (text: string) => {
+    readonly text: string;
+    readonly match: { readonly confidence: SecretLeakConfidence; readonly kind: string } | null;
+  };
+}
+
+async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
+  const { workerFile, mode, stdinJson, timeoutMs, maxEgressBytes, plan, redactStderr } = input;
+  if (!pathExists(workerFile))
+    throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: `missing worker ${workerFile}`, culprit: "engine" });
+  const proc = spawnProcess({
+    cmd: [...plan.cmd],
+    stdin: utf8Bytes(stdinJson),
+    cwd: plan.cwd,
+    env: { ...plan.env, CAPCLI_WORKER_MODE: mode },
+  });
+  let timedOut = false;
+  let stdoutOverflow = false;
+  const timer = afterMs(timeoutMs, () => {
+    timedOut = true;
+    proc.kill(9);
+  });
+  try {
+    const [out, err, code] = await Promise.all([
+      readCappedStream(proc.stdout, maxEgressBytes, "worker stdout", () => {
+        stdoutOverflow = true;
+        proc.kill(9);
+      }),
+      readCappedStream(proc.stderr, MAX_STDERR_BYTES, "worker stderr"),
+      proc.exited,
+    ]);
+    const stderrText = decodeUtf8Lossy(err).trim();
+    const redacted = redactStderr(stderrText);
+    if (redacted.match !== null) {
+      throw createCapcliError({
+        code: DiagCode.E_SECRET_LEAK,
+        remedy: `vault secret detected in worker stderr (confidence=${redacted.match.confidence} kind=${redacted.match.kind}): ${redacted.text.slice(0, 512)}`,
+        culprit: "cell",
+      });
+    }
+    if (timedOut)
+      throw createCapcliError({
+        code: DiagCode.E_WORKER_TIMEOUT,
+        remedy: `worker exceeded ${timeoutMs}ms`,
+        culprit: "cell",
+        measured: timeoutMs,
+        ceiling: timeoutMs,
+      });
+    if (stdoutOverflow) {
+      throw createCapcliError({
+        code: DiagCode.E_EGRESS_OVERFLOW,
+        remedy: `worker stdout exceeded ${maxEgressBytes} bytes`,
+        culprit: "cell",
+        measured: maxEgressBytes + 1,
+        ceiling: maxEgressBytes,
+      });
+    }
+    if (code !== 0)
+      throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: redacted.text || `worker exit ${code}`, culprit: "cell" });
+    return decodeUtf8Lossy(out).trim();
+  } finally {
+    timer.cancel();
+  }
+}
+
+type PrepareWorkerSpawnFn = typeof prepareWorkerSpawn;
+
+interface SpawnWorkerInput {
+  readonly workerFile: string;
+  readonly mode: WorkerMode;
   readonly encoded: string;
   readonly timeoutMs: number;
   readonly maxEgressBytes: number;
   readonly vaultLiterals: readonly string[];
   readonly opts: WorkerRunOptions;
-}): Promise<string> => {
+}
+
+/**
+ * Spawn with an injectable prepare step (unit-test seam). A required-sandbox
+ * failure from prepare (E_SANDBOX_UNAVAILABLE) propagates unchanged: engine
+ * never downgrades it to a generic worker crash or cooperative fallback.
+ */
+export async function spawnPreparedWorker(
+  input: SpawnWorkerInput,
+  prepareSpawn: PrepareWorkerSpawnFn = prepareWorkerSpawn,
+): Promise<string> {
   const { workerFile, mode, encoded, timeoutMs, maxEgressBytes, vaultLiterals, opts } = input;
-  const sandboxMode = resolveWorkerSandboxModeAdapter(opts.sandbox, opts.env);
-  const plan = await prepareWorkerSpawnAdapter(workerFile, mode, timeoutMs, sandboxMode);
+  const sandboxMode = resolveWorkerSandboxMode(opts.sandbox, opts.env);
+  const plan = await prepareSpawn(workerFile, mode, timeoutMs, sandboxMode);
   try {
-    return await spawnBunWorkerAdapter({
+    return await spawnBunWorker({
       workerFile,
       mode,
       stdinJson: encoded,
       timeoutMs,
       maxEgressBytes,
-      readCappedStream,
-      opts: {
-        cmd: plan.cmd,
-        cwd: plan.cwd,
-        env: plan.env,
-        redactStderr: (text) => redactVaultLiteralsCore(text, vaultLiterals),
-      },
+      plan,
+      redactStderr: (text) => redactVaultLiteralsCore(text, vaultLiterals),
     });
   } finally {
     plan.cleanup();
   }
-};
+}
 
 export async function runColdCellWorker(args: {
   readonly workerFile: string;
@@ -82,7 +160,7 @@ export async function runColdCellWorker(args: {
 }): Promise<TurnOutputEnvelope> {
   const { workerFile, input, timeoutMs, maxEgressBytes, vaultLiterals, opts = {} } = args;
   const encoded = encodeTurnWorkerInput(input, maxEgressBytes, vaultLiterals);
-  const rawOut = await spawnWorker({ workerFile, mode: "turn", encoded, timeoutMs, maxEgressBytes, vaultLiterals, opts });
+  const rawOut = await spawnPreparedWorker({ workerFile, mode: "turn", encoded, timeoutMs, maxEgressBytes, vaultLiterals, opts });
   return decodeTurnWorkerOutput(rawOut, vaultLiterals);
 }
 
@@ -94,7 +172,7 @@ export async function runColdUpcastWorker(
 ): Promise<UpcastOutputEnvelope> {
   const encoded = canonicalizeJcs(input);
   validateWorkerEgressCore(utf8Bytes(encoded).byteLength, FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES);
-  const rawOut = await spawnWorker({
+  const rawOut = await spawnPreparedWorker({
     workerFile,
     mode: "upcast",
     encoded,

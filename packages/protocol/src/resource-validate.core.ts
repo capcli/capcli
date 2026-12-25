@@ -1,18 +1,16 @@
 import { createCapcliError } from "./diagnostics.core.js";
 import { AUTH_TYPES, HTTP_METHODS, WEBHOOK_SCHEMES } from "./enums.core.js";
+import { CRLF_RE } from "./ids.core.js";
+import { assertEntityId, assertSha256Hex, isEndpointRef, isVaultRef } from "./ids.core.js";
+import { hasCtrlChar } from "./ids.core.js";
 import { FROZEN_LIMITS } from "./limits.core.js";
-import { CRLF_RE } from "./patterns.core.js";
-import { assertEntityId, assertSha256Hex, hasOwn, isArrayOf, isEndpointRef, isVaultRef, objectEntries } from "./primitives.core.js";
-import { hasCtrlChar } from "./primitives.core.js";
+import { hasOwn, isArrayOf, objectEntries } from "./object.core.js";
 import type { ResourceOpSpec, ResourceSpec, VaultRef, WebhookSpec } from "./resource.types.js";
 import { parseSignalTarget } from "./target.core.js";
 
 function failResource(msg: string): never {
   throw createCapcliError({ code: "E_VERIFY_RESOURCE", remedy: msg, culprit: "caller" });
 }
-
-const assertVaultRef = (value: string): VaultRef =>
-  isVaultRef(value) ? value : failResource(`invalid vault_ref ${JSON.stringify(value)}`);
 
 function assertHeaderName(value: string, label: string): string {
   if (value.length === 0 || hasCtrlChar(value)) return failResource(`${label} must be a clean non-empty header name`);
@@ -31,7 +29,7 @@ function validateHttp(resource: ResourceSpec): void {
   assertEntityId(resource.id, "resource id");
   if (!isEndpointRef(resource.http.base_url_ref)) failResource(`invalid base_url_ref ${JSON.stringify(resource.http.base_url_ref)}`);
   if (!AUTH_TYPES.includes(resource.http.auth.type)) failResource(`invalid auth type ${resource.http.auth.type}`);
-  assertVaultRef(resource.http.auth.vault_ref);
+  if (!isVaultRef(resource.http.auth.vault_ref)) failResource(`invalid vault_ref ${JSON.stringify(resource.http.auth.vault_ref)}`);
   if (!Number.isSafeInteger(resource.http.rate_limit.calls_per_min) || resource.http.rate_limit.calls_per_min < 1)
     failResource("rate_limit.calls_per_min must be a positive integer");
   if (!Number.isSafeInteger(resource.http.rate_limit.calls_per_month) || resource.http.rate_limit.calls_per_month < 1)

@@ -1,7 +1,7 @@
 import type { HttpMethod, VaultRef } from "./resource.types.js";
 import type { SchemaNode } from "./schema.types.js";
 import type { ChangeClass, RegistryJson, RiskCard, RuntimeEnv } from "./system.types.js";
-import type { Diagnostic, Principal, Taint } from "./wire.types.js";
+import type { Diagnostic, JcsValue, Principal, Taint } from "./wire.types.js";
 
 export interface SourceArchiveEntry {
   readonly path: string;
@@ -231,4 +231,38 @@ export interface CliCommandSpec {
   readonly description: string;
   readonly positionalKeys: readonly string[];
   readonly requiredWireKeys: readonly string[];
+}
+
+export interface TransportCapabilities {
+  readonly baseline: boolean;
+  readonly merkle: boolean;
+  readonly wal: boolean;
+  readonly gate: boolean;
+}
+
+export interface JsonSchemaProperty {
+  readonly type?: string | undefined;
+  readonly enum?: readonly JcsValue[] | undefined;
+  readonly description?: string | undefined;
+  readonly items?: JsonSchemaProperty | undefined;
+  readonly properties?: Readonly<Record<string, JsonSchemaProperty>> | undefined;
+  readonly required?: readonly string[] | undefined;
+  readonly additionalProperties?: boolean | JsonSchemaProperty | undefined;
+}
+
+export interface JsonSchemaObject {
+  readonly $schema?: string | undefined;
+  readonly type: "object";
+  readonly properties: Readonly<Record<string, JsonSchemaProperty>>;
+  readonly required?: readonly string[] | undefined;
+  readonly additionalProperties?: boolean | undefined;
+}
+
+export interface TransportCommandSpec {
+  readonly name: string;
+  readonly kind: "query" | "mutate";
+  readonly description?: string | undefined;
+  readonly inputSchema: JsonSchemaObject;
+  readonly requireOpId: boolean;
+  readonly argKeys: readonly string[];
 }

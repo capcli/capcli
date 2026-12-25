@@ -46,14 +46,16 @@ import {
   reqPosInt,
   reqStr,
   reqStrArr,
+  validateResourceSpec,
 } from "@capcli/protocol";
-import type { EngineRegistry, EngineRegistryCell, EngineRegistryResource, EngineRegistryView } from "./driver.types.js";
 import { optSchema, reqEndpointRef, reqObjArr, reqRecordOf, reqSchema, toVaultRef } from "./registry-schema.core.js";
+import type { EngineRegistry, EngineRegistryCell, EngineRegistryResource, EngineRegistryView } from "./registry.types.js";
 
 const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
 const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
 
-export function parseRegistryJson(rawJson: string): RegistryJson {
+/** Single registry_json decoder: full field-by-field validation into RegistryJson. */
+export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   const parsed = parseJcs(rawJson);
   if (!isJcsObject(parsed))
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "registry_json must be object", culprit: "engine" });
@@ -333,41 +335,54 @@ const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
   };
 };
 
+/**
+ * Single resource-spec decoder for unknown staged descriptors: structural
+ * decode (schema nodes, webhook, vault refs) plus the protocol semantic
+ * validator. Throws on any malformed field; callers map to their diagnostic.
+ */
+export function decodeResourceSpecCore(raw: unknown): ResourceSpec {
+  if (!isJcsObject(raw))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "resource spec must be object", culprit: "cell" });
+  const spec = decodeRegistryResource(raw);
+  validateResourceSpec(spec);
+  return spec;
+}
+
+export const engineRegistryViewOf = (v: RegistryViewEntry): EngineRegistryView => ({
+  keyCol: v.key_col,
+  keyCell: v.key_cell,
+  priorityCol: v.priority_col,
+  optionalParams: v.optional_params,
+  ...(v.params !== undefined ? { params: v.params } : {}),
+  columns: v.columns,
+  fenceCols: v.fence_cols,
+  volatileCols: v.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
+  secretCols: v.columns.filter((col) => col.field_class === "secret").map((col) => col.name),
+  rootOnly: v.root_only === true,
+});
+
 function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
   const cells: Record<string, EngineRegistryCell> = {};
   for (const [cid, c] of objectEntries(reg.cells)) {
     cells[cid] = {
-      schema_ver: c.schema_ver,
+      schemaVer: c.schema_ver,
       concurrency: c.concurrency,
-      required_rights: c.required_rights,
-      state_schema: c.state_schema,
+      requiredRights: c.required_rights,
+      stateSchema: c.state_schema,
       transitions: c.transitions,
       prefetch: c.prefetch ?? {},
-      turn_budget_ceiling: c.turn_budget_ceiling ?? null,
+      turnBudgetCeiling: c.turn_budget_ceiling ?? null,
       messages: c.messages,
       subscribes: c.subscribes,
     };
   }
   const views: Record<string, EngineRegistryView> = {};
-  for (const [vid, v] of objectEntries(reg.views)) {
-    views[vid] = {
-      key_col: v.key_col,
-      key_cell: v.key_cell,
-      priority_col: v.priority_col,
-      optional_params: v.optional_params,
-      ...(v.params !== undefined ? { params: v.params } : {}),
-      columns: v.columns,
-      fence_cols: v.fence_cols,
-      volatile_cols: v.columns.filter((col) => col.field_class === "volatile").map((col) => col.name),
-      secret_cols: v.columns.filter((col) => col.field_class === "secret").map((col) => col.name),
-      root_only: v.root_only === true,
-    };
-  }
+  for (const [vid, v] of objectEntries(reg.views)) views[vid] = engineRegistryViewOf(v);
   const resources: Record<string, EngineRegistryResource> = {};
   for (const [rid, r] of objectEntries(reg.resources)) {
-    resources[rid] = { vault_refs: r.vault_refs, operations: r.operations };
+    resources[rid] = { vaultRefs: r.vault_refs, operations: r.operations };
   }
-  return { bundle_sha256: reg.bundle_sha256, cells, views, resources };
+  return { bundleSha256: reg.bundle_sha256, limits: reg.limits, blobs: reg.blobs, cells, views, resources };
 }
 
-export const parseEngineRegistryCore = (rawJson: string): EngineRegistry => toEngineRegistryCore(parseRegistryJson(rawJson));
+export const parseEngineRegistryCore = (rawJson: string): EngineRegistry => toEngineRegistryCore(parseRegistryJsonCore(rawJson));

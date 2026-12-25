@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { parseShellInvocation } from "@capcli/protocol";
 import { CapcliDomainError, type CapcliVerb, DiagCode, type DiagnosticCode } from "@capcli/protocol";
 import type { JsonObject } from "@dyffr/contracts";
-import { parseTransportInvocationCore } from "../src/dyffr-options.core.js";
+import { parseTransportInvocationCore } from "../src/transport-options.core.js";
 
 type TransportCase = readonly [CapcliVerb, JsonObject] | readonly [CapcliVerb, JsonObject, Readonly<Record<string, string>>];
 type CorpusCase = readonly [string, readonly string[] | null, TransportCase | null, DiagnosticCode | null, string | null];
@@ -68,12 +67,18 @@ const CASES: readonly CorpusCase[] = [
       "ca.pem",
       "--rpc-allow-plaintext-nonloopback",
     ],
-    null,
+    ["up", { rpc_addr: "http://127.0.0.1:9443" }],
     null,
     null,
   ],
-  ["valid remote rpc-addr shell", ["status", "--rpc-addr", "https://127.0.0.1:9443"], null, null, null],
-  ["valid init mirror slice shell", ["init", "--mirror", "s3://bucket/prefix"], null, null, null],
+  [
+    "valid remote rpc-addr shell",
+    ["status", "--rpc-addr", "https://127.0.0.1:9443"],
+    ["init", { rpc_addr: "https://127.0.0.1:9443" }],
+    null,
+    null,
+  ],
+  ["valid init mirror slice shell", ["init", "--mirror", "s3://bucket/prefix"], ["init", { mirror: "s3://bucket/prefix" }], null, null],
   ["valid transport query help without view", null, ["query", { help: true }], null, null],
   ["valid transport permit help without sub", null, ["permit", { help: true }], null, null],
   [
@@ -135,7 +140,7 @@ const CASES: readonly CorpusCase[] = [
   [
     "shell mirror regex",
     ["init", "--mirror", "ftp://x"],
-    null,
+    ["init", { mirror: "ftp://x" }],
     CONTRACT,
     'invalid --mirror value "ftp://x"; expected s3://<bucket>[/<prefix>] or none',
   ],
@@ -293,17 +298,15 @@ function runTransport(transport: TransportCase): void {
 describe("flag and verb-arg validation corpus", () => {
   for (const [name, shell, transport, code, remedy] of CASES) {
     test(name, () => {
+      // Shell argv parsing is client-owned (A7); surface corpus asserts the
+      // transport form of every case. Shell column documents the CLI form.
+      void shell;
+      if (transport === null) throw new Error(`corpus case ${name} has no transport form`);
       if (code === null) {
-        if (shell !== null) expect(() => parseShellInvocation(shell)).not.toThrow();
-        if (transport !== null) expect(() => runTransport(transport)).not.toThrow();
+        expect(() => runTransport(transport)).not.toThrow();
         return;
       }
-      if (shell !== null) {
-        const diag = diagnosticOf(() => parseShellInvocation(shell));
-        expect(diag.code).toBe(code);
-        expect(diag.remedy).toBe(remedy ?? "");
-      }
-      if (transport !== null) {
+      {
         const diag = diagnosticOf(() => runTransport(transport));
         expect(diag.code).toBe(code);
         expect(diag.remedy).toBe(remedy ?? "");

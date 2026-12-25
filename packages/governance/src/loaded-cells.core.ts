@@ -19,9 +19,14 @@ const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsVa
   const manifest = v["manifest"];
   return isJcsObject(manifest) && typeof manifest["id"] === "string" && manifest["id"].length > 0;
 };
-const relativeToStaging = (stagingDir: string, file_path: string): string =>
-  file_path.startsWith(`${stagingDir}/`) ? file_path.slice(stagingDir.length + 1) : file_path;
-export const parseLoadedCellsCore = (rawCells: readonly JcsValue[], stagingDir: string): Readonly<Record<string, LoadedCellDescriptor>> => {
+
+/** Display-path relativizer injected by the wire layer (runtime path adapter). */
+type DisplayPath = (filePath: string) => string;
+
+export const parseLoadedCellsCore = (
+  rawCells: readonly JcsValue[],
+  displayPath: DisplayPath,
+): Readonly<Record<string, LoadedCellDescriptor>> => {
   const cells: Record<string, LoadedCellDescriptor> = {};
   for (const raw of rawCells) {
     if (!isLoadedCellDescriptor(raw))
@@ -31,7 +36,7 @@ export const parseLoadedCellsCore = (rawCells: readonly JcsValue[], stagingDir: 
     if (existing !== undefined) {
       throw createCapcliError({
         code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `duplicate cell definition for ${id}: ${relativeToStaging(stagingDir, existing.file_path)} and ${relativeToStaging(stagingDir, raw.file_path)}`,
+        remedy: `duplicate cell definition for ${id}: ${displayPath(existing.file_path)} and ${displayPath(raw.file_path)}`,
         culprit: "cell",
       });
     }
@@ -39,37 +44,54 @@ export const parseLoadedCellsCore = (rawCells: readonly JcsValue[], stagingDir: 
   }
   return cells;
 };
-const isResourceSpecValue = (o: object): o is ResourceSpec =>
-  Object.hasOwn(o, "id") && Object.hasOwn(o, "http") && Object.hasOwn(o, "operations") && Object.hasOwn(o, "vault_refs");
+
+/**
+ * Resource-spec decoder injected by the wire layer (engine
+ * decodeResourceSpecCore): structural + semantic validation of an unknown
+ * staged descriptor, throwing on any malformed field. Core stays pure and
+ * never imports the engine parser itself.
+ */
+export type ResourceSpecDecoder = (raw: unknown) => ResourceSpec;
+
 interface LoadedResourceDescriptor {
   readonly spec: ResourceSpec;
   readonly file_path: string;
 }
-const isLoadedResourceDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsValue>> & LoadedResourceDescriptor => {
-  if (!isJcsObject(v) || typeof v["file_path"] !== "string") return false;
-  const spec = v["spec"];
-  return isJcsObject(spec) && isResourceSpecValue(spec) && typeof spec.id === "string" && spec.id.length > 0;
+
+const decodeLoadedResource = (raw: JcsValue, decodeResource: ResourceSpecDecoder): LoadedResourceDescriptor | null => {
+  if (!isJcsObject(raw) || typeof raw["file_path"] !== "string") return null;
+  try {
+    return { spec: decodeResource(raw["spec"]), file_path: raw["file_path"] };
+  } catch {
+    return null;
+  }
 };
-export const parseLoadedResourcesCore = (rawResources: readonly JcsValue[], stagingDir: string): Readonly<Record<string, ResourceSpec>> => {
+
+export const parseLoadedResourcesCore = (
+  rawResources: readonly JcsValue[],
+  displayPath: DisplayPath,
+  decodeResource: ResourceSpecDecoder,
+): Readonly<Record<string, ResourceSpec>> => {
   const resources: Record<string, ResourceSpec> = {};
   const pathById: Record<string, string> = {};
   for (const raw of rawResources) {
-    if (!isLoadedResourceDescriptor(raw))
+    const descriptor = decodeLoadedResource(raw, decodeResource);
+    if (descriptor === null)
       throw createCapcliError({
         code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `invalid staged resource descriptor: ${isJcsObject(raw) && typeof raw["file_path"] === "string" ? relativeToStaging(stagingDir, raw["file_path"]) : "unknown path"}`,
+        remedy: `invalid staged resource descriptor: ${isJcsObject(raw) && typeof raw["file_path"] === "string" ? displayPath(raw["file_path"]) : "unknown path"}`,
         culprit: "cell",
       });
-    const existingPath = pathById[raw.spec.id];
+    const existingPath = pathById[descriptor.spec.id];
     if (existingPath !== undefined) {
       throw createCapcliError({
         code: DiagCode.E_VERIFY_COMPILE,
-        remedy: `duplicate resource definition for ${raw.spec.id}: ${relativeToStaging(stagingDir, existingPath)} and ${relativeToStaging(stagingDir, raw.file_path)}`,
+        remedy: `duplicate resource definition for ${descriptor.spec.id}: ${displayPath(existingPath)} and ${displayPath(descriptor.file_path)}`,
         culprit: "cell",
       });
     }
-    pathById[raw.spec.id] = raw.file_path;
-    resources[raw.spec.id] = raw.spec;
+    pathById[descriptor.spec.id] = descriptor.file_path;
+    resources[descriptor.spec.id] = descriptor.spec;
   }
   return resources;
 };
@@ -97,7 +119,7 @@ export const buildCellModulesCore = (
     if (slice !== undefined && id !== slice) continue;
     cellModules[id] = {
       file_path: descriptor.file_path,
-      sourceText: sourceTextByPath.get(descriptor.file_path) ?? "",
+      source_text: sourceTextByPath.get(descriptor.file_path) ?? "",
       workerJsBytes: bundled[id] ?? new Uint8Array(),
       module,
     };

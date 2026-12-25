@@ -1,6 +1,6 @@
 import { DiagCode, type Diagnostic, createDiagnostic, objectEntries } from "@capcli/protocol";
+import { dirOfPath, joinPosix, normPosix } from "@capcli/runtime";
 import ts from "typescript";
-import { dirOfPath, joinPosix, normPath } from "./posix-path.core.js";
 
 const PKG_ENTRY_MAP: Readonly<Record<string, readonly string[]>> = {
   "@capcli/sdk": [
@@ -15,7 +15,6 @@ const PKG_ENTRY_MAP: Readonly<Record<string, readonly string[]>> = {
     ".capcli/worktree/protocol/index.ts",
     "node_modules/@capcli/protocol/src/index.ts",
   ],
-  "@capcli/contracts": [".capcli/worktree/contracts.d.ts", "node_modules/@capcli/contracts/dist/index.d.ts"],
 };
 
 const baseOf = (p: string): string => {
@@ -28,9 +27,9 @@ export function runTypecheckFilesCore(
   tsLibFiles: Readonly<Record<string, string>>,
 ): readonly Diagnostic[] {
   const files = new Map<string, string>();
-  for (const [k, v] of objectEntries(stagedFiles)) files.set(normPath(k), v);
+  for (const [k, v] of objectEntries(stagedFiles)) files.set(normPosix(k), v);
   for (const [k, v] of objectEntries(tsLibFiles)) {
-    const n = normPath(k);
+    const n = normPosix(k);
     files.set(n, v);
     files.set(baseOf(n), v);
   }
@@ -53,15 +52,15 @@ export function runTypecheckFilesCore(
   };
   const host: ts.CompilerHost = {
     getSourceFile: (fileName, lang) => {
-      const txt = files.get(normPath(fileName));
+      const txt = files.get(normPosix(fileName));
       return txt === undefined ? undefined : ts.createSourceFile(fileName, txt, lang, true);
     },
     writeFile: () => undefined,
     getCurrentDirectory: () => "",
     getDirectories: () => [],
-    fileExists: (fileName) => files.has(normPath(fileName)),
-    readFile: (fileName) => files.get(normPath(fileName)),
-    getCanonicalFileName: (fileName) => normPath(fileName),
+    fileExists: (fileName) => files.has(normPosix(fileName)),
+    readFile: (fileName) => files.get(normPosix(fileName)),
+    getCanonicalFileName: (fileName) => normPosix(fileName),
     useCaseSensitiveFileNames: () => true,
     getNewLine: () => "\n",
     getDefaultLibFileName: (opts) => ts.getDefaultLibFileName(opts),
@@ -69,7 +68,8 @@ export function runTypecheckFilesCore(
       names.map((name) => {
         const pkgHit = PKG_ENTRY_MAP[name]?.find((c) => files.has(c));
         const hit =
-          pkgHit ?? (name.startsWith("./") || name.startsWith("../") ? resolveLocal(dirOfPath(normPath(containingFile)), name) : undefined);
+          pkgHit ??
+          (name.startsWith("./") || name.startsWith("../") ? resolveLocal(dirOfPath(normPosix(containingFile)), name) : undefined);
         return hit === undefined
           ? undefined
           : {
@@ -79,11 +79,15 @@ export function runTypecheckFilesCore(
             };
       }),
   };
+  // The generated contracts.d.ts only augments "@capcli/sdk" (declare module);
+  // nothing imports it, so it must be a root or the augmentation never merges
+  // into the sdk module identity cells resolve. Same for the sdk ambient shim.
   const roots = Object.keys(stagedFiles)
-    .map(normPath)
+    .map(normPosix)
     .filter(
       (f) =>
         (f.endsWith(".ts") && !f.endsWith(".d.ts") && !f.includes(".capcli/worktree/") && !f.startsWith("node_modules/")) ||
+        f === ".capcli/worktree/contracts.d.ts" ||
         f === ".capcli/worktree/sdk-ambient.d.ts",
     );
   const program = ts.createProgram(roots, options, host);

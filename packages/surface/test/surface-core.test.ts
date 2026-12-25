@@ -9,16 +9,17 @@ import {
   mapTransportFailure,
   mapWaitFailure,
 } from "@capcli/protocol";
-import { mapViewSigCode } from "@capcli/protocol";
 import { DiagCode, TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
 import { CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
-import { hasRequestedOutFile, pickJsonField, resolveStateDir } from "@capcli/protocol";
+import { pickJsonField, resolveStateDir } from "@capcli/protocol";
 import { assertBudgetCore, assertFieldsKnownCore } from "../src/args.core.js";
 import { CAPS_VIEW_ENTRY } from "../src/caps-sync.core.js";
 import { isFatalMirrorFailure } from "../src/mirror-controller.wire.js";
 import { assertGrantableRightsCore } from "../src/rights.core.js";
 import { checkSkillDriftCore, renderSkillMd } from "../src/skill.core.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
+import { hasRequestedOutFile } from "../src/sync-entity.wire.js";
+import { classifySyncError, mapViewSigCode } from "../src/sync-error.core.js";
 import { buildSyncDbConfig, decodeTransportInput, enforceHeadlessBudget } from "../src/sync-options.core.js";
 
 describe("pickJsonFieldCore distinguishes missing key from literal null", () => {
@@ -55,7 +56,7 @@ describe("error-frame.core maps transport failures", () => {
       measured: 10,
       ceiling: 5,
     });
-    const failure = classifyErrorInstance(err, "fallback", false);
+    const failure = classifyErrorInstance(err, "fallback");
     expect(failure.kind).toBe("capcli");
     const res = mapTransportFailure(failure, "trace-2");
     expect(res.exitCode).toBe(err.exitCode);
@@ -69,7 +70,7 @@ describe("error-frame.core maps transport failures", () => {
   });
   test("retryable diagnostics are marked retryable in the payload", () => {
     const err = createCapcliError({ code: DiagCode.E_TXN_TIMEOUT, remedy: "txn slow", culprit: "engine" });
-    const res = mapTransportFailure(classifyErrorInstance(err, "fb", false), "t");
+    const res = mapTransportFailure(classifyErrorInstance(err, "fb"), "t");
     expect(res.error?.retryable).toBe(true);
   });
 });
@@ -223,6 +224,7 @@ describe("buildTransportOkResultCore failure results", () => {
   test("failure exits nonzero with error payload and data json intact", () => {
     const res = buildTransportOkResult(
       {
+        ok: false,
         verb: "emit",
         stateModified: true,
         data,
@@ -255,6 +257,7 @@ describe("buildTransportOkResultCore failure results", () => {
   test("conflict and parked exits map outcomes; sync frame dropped on failure", () => {
     const conflict = buildTransportOkResult(
       {
+        ok: false,
         verb: "emit",
         stateModified: true,
         data,
@@ -279,6 +282,7 @@ describe("buildTransportOkResultCore failure results", () => {
     });
     const parked = buildTransportOkResult(
       {
+        ok: false,
         verb: "emit",
         stateModified: true,
         data: { ...data, wait_status: "parked_gate" },
@@ -293,19 +297,23 @@ describe("buildTransportOkResultCore failure results", () => {
     expect(parked.error?.retryable).toBe(false);
   });
   test("no failure stays OK exit 0", () => {
-    const res = buildTransportOkResult({ verb: "emit", stateModified: true, data, nextCommand: "capcli status --caps" }, "ok", "t");
+    const res = buildTransportOkResult(
+      { ok: true, verb: "emit", stateModified: true, data, nextCommand: "capcli status --caps" },
+      "ok",
+      "t",
+    );
     expect(res.outcome).toBe("OK");
     expect(res.exitCode).toBe(EXIT_CODES.OK);
     expect(res.error).toBeUndefined();
   });
 });
 
-describe("dyffr codes renamed into E_* registry", () => {
+describe("sync-edge codes renamed into E_* registry", () => {
   test("INVALID_FLAG/IO_ERROR/unknown never leak non-E_* codes", () => {
-    const classify = (code: string) => classifyErrorInstance(new Error("x"), "x", false, { code, retryable: false, details: {} });
-    expect(classify("INVALID_FLAG")).toMatchObject({ code: DiagCode.E_CONTRACT_VIOLATION });
-    expect(classify("IO_ERROR")).toMatchObject({ code: DiagCode.E_IO_UPSTREAM });
-    expect(classify("WHATEVER_NEW")).toMatchObject({ code: DiagCode.E_CONTRACT_VIOLATION });
+    const classify = (code: string) => classifySyncError({ code, retryable: false, details: {} }, "x");
+    expect(classify("INVALID_FLAG")).toMatchObject({ kind: "capcli", diagnostic: { code: DiagCode.E_CONTRACT_VIOLATION } });
+    expect(classify("IO_ERROR")).toMatchObject({ kind: "capcli", diagnostic: { code: DiagCode.E_IO_UPSTREAM } });
+    expect(classify("WHATEVER_NEW")).toMatchObject({ kind: "capcli", diagnostic: { code: DiagCode.E_CONTRACT_VIOLATION } });
   });
   test("budget max 500 and fields column validation", () => {
     expect(() => assertBudgetCore(500)).not.toThrow();

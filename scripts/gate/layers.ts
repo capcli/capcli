@@ -1,7 +1,7 @@
 import { extname, relative } from "node:path";
 import { CODE_EXTS, type GateIssue, isProductSrc } from "./types.js";
 
-type SrcRole = "index" | "types" | "wire" | "core" | "adapter";
+type SrcRole = "index" | "types" | "wire" | "core" | "adapter" | "repo";
 
 export function classifySrcRole(relPath: string): SrcRole | null {
   if (/^packages\/[^/]+\/src\/index\.ts$/.test(relPath)) return "index";
@@ -9,6 +9,7 @@ export function classifySrcRole(relPath: string): SrcRole | null {
   if (relPath.endsWith(".wire.ts")) return "wire";
   if (relPath.endsWith(".core.ts")) return "core";
   if (relPath.endsWith(".adapter.ts")) return "adapter";
+  if (relPath.endsWith(".repo.ts")) return "repo";
   return null;
 }
 
@@ -19,15 +20,17 @@ function pushLayerIssue(file: string, rule: string, message: string, issues: Gat
 const ALLOWED_ROLE_IMPORTS: Record<SrcRole, readonly SrcRole[]> = {
   types: ["types"],
   core: ["types", "core"],
-  adapter: ["types", "core", "adapter"],
-  wire: ["types", "core", "adapter", "wire"],
-  index: ["types", "core", "adapter", "wire"],
+  adapter: ["types"],
+  repo: ["types", "core"],
+  wire: ["types", "core", "adapter", "repo", "wire"],
+  index: ["types", "core", "adapter", "repo", "wire"],
 };
 
 const ROLE_RULE_MAP: Record<SrcRole, string> = {
   types: "layer-boundary",
   core: "core-isolation",
   adapter: "adapter-isolation",
+  repo: "layer-boundary",
   wire: "layer-boundary",
   index: "layer-boundary",
 };
@@ -66,7 +69,12 @@ export function checkLayerArchitecture(
   for (const relPath of productFiles) {
     const role = classifySrcRole(relPath);
     if (role === null) {
-      pushLayerIssue(relPath, "layer-naming", "src file must be src/index.ts, *.types.ts, *.wire.ts, *.core.ts, or *.adapter.ts", issues);
+      pushLayerIssue(
+        relPath,
+        "layer-naming",
+        "src file must be src/index.ts, *.types.ts, *.core.ts, *.adapter.ts, *.repo.ts, or *.wire.ts",
+        issues,
+      );
       continue;
     }
     checkRoleEdges(relPath, role, edges.get(relPath), issues);

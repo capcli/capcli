@@ -78,7 +78,7 @@ const instanceConfigJson = JSON.stringify({
 describe("scenario injectWebhook dedup", () => {
   test("duplicate event id injects one signal; distinct event injects another", () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-scenario-webhook-"));
-    const store = openEngineStore(join(dir, "capcli.db"));
+    const store = openEngineStore({ dbPath: join(dir, "capcli.db"), policy: { kind: "bootstrap" } });
     try {
       initRuntimeMeta(store, "inst_test", instanceConfigJson);
       const harness = createScenarioHarness(store, dir, artifacts, "tenant_acme", 1_700_000_000_000);

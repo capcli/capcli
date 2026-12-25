@@ -1,22 +1,23 @@
-import type { BlobRefInput, BlobRow, EngineStoreHandle } from "@capcli/protocol";
-import { nowMs as readNowMs } from "@capcli/runtime";
+import type { BlobRefInput, BlobRow } from "@capcli/protocol";
+import { sha256Bytes } from "@capcli/runtime";
 import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore } from "./blob-policy.core.js";
-import { getBlobRow, putBlobRow } from "./sqlite-blobs.wire.js";
+import { getBlobRow, putBlobRow } from "./blob.repo.js";
+import type { EngineStore } from "./store.types.js";
 
 export function putBlob(input: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly bytes: Uint8Array;
   readonly mime: string;
   readonly allowedMime: readonly string[];
   readonly maxBytes: number;
   readonly ref: BlobRefInput;
-  readonly nowMs?: number | undefined;
+  readonly nowMs: number;
 }): string {
-  const { store, bytes, mime, allowedMime, maxBytes, ref, nowMs = readNowMs() } = input;
+  const { store, bytes, mime, allowedMime, maxBytes, ref, nowMs } = input;
   assertBlobUploadPolicyCore(bytes.byteLength, mime, allowedMime, maxBytes);
-  return putBlobRow(store, bytes, mime, ref, nowMs);
+  return putBlobRow(store, sha256Bytes(bytes), bytes, mime, ref, nowMs);
 }
-export function getBlob(store: EngineStoreHandle, scopeKey: string, sha256: string, strictIsolation: boolean): BlobRow | null {
+export function getBlob(store: EngineStore, scopeKey: string, sha256: string, strictIsolation: boolean): BlobRow | null {
   const found = getBlobRow(store, sha256);
   if (found === null) return null;
   assertBlobScopeAccessCore(found.scopes, scopeKey, strictIsolation);

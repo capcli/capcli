@@ -12,7 +12,7 @@ export interface ScenarioIoFault {
   readonly status?: number | undefined;
 }
 
-export type ScenarioQueryResult<TRow extends object = JcsObject> = Omit<ViewEnvelope, "items" | "stale_snapshot"> & {
+export type ScenarioQueryResult<TRow = JcsObject> = Omit<ViewEnvelope, "items" | "stale_snapshot"> & {
   readonly items: readonly TRow[];
 };
 

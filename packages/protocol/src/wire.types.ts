@@ -37,6 +37,7 @@ export type DiagnosticCode =
   | "E_IDENTITY_MISMATCH"
   | "E_WORKER_CRASH"
   | "E_WORKER_TIMEOUT"
+  | "E_SANDBOX_UNAVAILABLE"
   | "E_EGRESS_OVERFLOW"
   | "E_SECRET_LEAK"
   | "E_LEASE_RECLAIMED"
@@ -217,4 +218,49 @@ export interface PreconditionDecodeOpts {
   readonly code?: DiagnosticCode | undefined;
   readonly culprit?: Culprit | undefined;
   readonly requireSha64?: boolean | undefined;
+}
+
+export type SyncFrameKind = "snapshot" | "delta" | "unchanged" | "plan" | "ambiguous";
+
+export interface SyncFrameShape {
+  readonly kind: SyncFrameKind;
+  readonly token: string | null;
+  readonly text: string;
+  readonly json: string;
+}
+
+export interface SnapshotFrame extends SyncFrameShape {
+  readonly kind: "snapshot";
+  readonly token: null;
+}
+
+export type TransportOutcome = "OK" | "ERROR" | "CONFLICT" | "GATE_TIMEOUT" | "AMBIGUOUS_COMMIT";
+
+/** `hint` is optional on encode and decode alike; `code` keeps unknown upstream codes lossless. */
+export interface TransportErrorPayload {
+  readonly code: DiagnosticCode | (string & {});
+  readonly retryable: boolean;
+  readonly retry_after_ms?: number | undefined;
+  readonly trace_id: string;
+  readonly hint?: string | undefined;
+  readonly expected?: string | undefined;
+  readonly actual?: string | undefined;
+  readonly op_id?: string | undefined;
+}
+
+export interface TransportInvocationResult<Frame extends SyncFrameShape = SyncFrameShape> {
+  readonly outcome: TransportOutcome;
+  readonly exitCode: ExitCode;
+  readonly frame?: Frame | undefined;
+  readonly renderEntities?: readonly JcsObject[] | undefined;
+  readonly error?: TransportErrorPayload | undefined;
+}
+
+export type CaughtFailure =
+  | { readonly kind: "capcli"; readonly diagnostic: Diagnostic; readonly exitCode: ExitCode }
+  | { readonly kind: "other"; readonly message: string };
+
+export interface RpcRemoteResult {
+  readonly state_modified: boolean;
+  readonly data: JcsValue;
 }

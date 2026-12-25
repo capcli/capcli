@@ -1,4 +1,5 @@
-import { DiagCode, concatBytes, createCapcliError } from "@capcli/protocol";
+import { fstatSync, readFileSync, writeSync } from "node:fs";
+import { collectCappedBytes, createUtf8StreamDecoder } from "@capcli/protocol";
 
 export async function readCappedStream(
   stream: ReadableStream<Uint8Array> | null,
@@ -8,29 +9,46 @@ export async function readCappedStream(
   opts?: { readonly overflowMessage?: string | undefined },
 ): Promise<Uint8Array> {
   if (stream === null) return new Uint8Array();
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  return collectCappedBytes(stream.getReader(), maxBytes, opts?.overflowMessage ?? `${label} exceeded ${maxBytes} bytes`, onOverflow);
+}
+
+/** Read an inherited fd (e.g. stdin fd 0) to EOF as UTF-8 text. */
+export function readFdText(fd: number): string {
+  return readFileSync(fd, "utf8");
+}
+
+export function writeFdText(fd: number, text: string): void {
+  writeSync(fd, text);
+}
+
+export function fdIsOpen(fd: number): boolean {
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value === undefined) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        onOverflow?.();
-        throw createCapcliError({
-          code: DiagCode.E_EGRESS_OVERFLOW,
-          remedy: opts?.overflowMessage ?? `${label} exceeded ${maxBytes} bytes`,
-          culprit: "engine",
-          measured: total,
-          ceiling: maxBytes,
-        });
-      }
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
+    fstatSync(fd);
+    return true;
+  } catch {
+    return false;
   }
-  return concatBytes(chunks);
+}
+
+/**
+ * Async stdin line stream for interactive stdio protocols (blocking
+ * `readFdText(0)` would deadlock them). Yields trimmed non-empty lines;
+ * a trailing partial line is yielded at EOF.
+ */
+export async function* readStdinLines(): AsyncGenerator<string> {
+  const decoder = createUtf8StreamDecoder();
+  let buf = "";
+  const stdinChunks: AsyncIterable<Uint8Array> = process.stdin;
+  for await (const chunk of stdinChunks) {
+    buf += decoder.decode(chunk);
+    let idx = buf.indexOf("\n");
+    while (idx >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line.length > 0) yield line;
+      idx = buf.indexOf("\n");
+    }
+  }
+  const tail = buf.trim();
+  if (tail.length > 0) yield tail;
 }

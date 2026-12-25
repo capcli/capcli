@@ -1,20 +1,21 @@
-import { DiagCode, EXIT_CODES, type ExitCode, type ShellInvocation, createCapcliError, resolveEffectiveTty } from "@capcli/protocol";
-import type { VerbResult } from "@capcli/protocol";
+import { DiagCode, EXIT_CODES, type ExitCode, type VerbResult, createCapcliError, resolveEffectiveTty } from "@capcli/protocol";
 import { readEnvMap } from "@capcli/runtime";
-import { buildRemoteCliHelpText } from "./bin-meta.core.js";
-import { serveDyffrCli } from "./cli-serve.wire.js";
+import { buildRemoteCliHelpText } from "./cli-help.core.js";
+import { type ShellInvocation, wireStr } from "./cli-parse.core.js";
+import { serveTransportCli } from "./cli-serve.wire.js";
 import { emitControlResult } from "./control-emit.wire.js";
 import { resolveInlineJsonArg } from "./inline-json.wire.js";
-import { resolveShellHeaders, runMcpWithApp, runShellMain, wireString } from "./main-shell.wire.js";
+import { resolveShellHeaders, runMcpWithApp, runShellMain } from "./main-shell.wire.js";
+import { createRemoteTransportApp } from "./remote-app.wire.js";
+import { invokeRpcControlVerb } from "./rpc-client.wire.js";
 import { resolveRemoteEndpoint } from "./rpc-endpoint.wire.js";
-import { createRemoteTransportApp, invokeRpcControlVerb } from "./rpc-transport.wire.js";
 import type { RemoteClientContext } from "./shell.types.js";
 
 function requireEndpoint(shell: ShellInvocation, ctx: RemoteClientContext): string {
   const endpoint =
     ctx.endpoint !== undefined && ctx.endpoint.length > 0
-      ? resolveRemoteEndpoint(ctx.endpoint, ctx.workspaceDir, wireString(shell, "env"), ctx.env)
-      : resolveRemoteEndpoint(wireString(shell, "rpc_addr"), ctx.workspaceDir, wireString(shell, "env"), ctx.env);
+      ? resolveRemoteEndpoint(ctx.endpoint, ctx.workspaceDir, wireStr(shell.wireArgs, "env"), ctx.env)
+      : resolveRemoteEndpoint(wireStr(shell.wireArgs, "rpc_addr"), ctx.workspaceDir, wireStr(shell.wireArgs, "env"), ctx.env);
   if (endpoint === undefined || endpoint.length === 0) {
     throw createCapcliError({
       code: DiagCode.E_NEEDS_INPUT,
@@ -35,21 +36,13 @@ async function runRemoteDown(
 ): Promise<ExitCode> {
   const remote = await invokeRpcControlVerb(endpoint, "down", { mirror: null }, permitToken);
   const result: VerbResult = {
+    ok: true,
     verb: "down",
     stateModified: remote.state_modified,
     data: { stopped: true },
     nextCommand: "capcli up",
   };
-  return emitControlResult(result, {
-    shell,
-    workspaceDir: ctx.workspaceDir,
-    effectiveTty,
-    pick: wireString(shell, "pick"),
-    out: wireString(shell, "out"),
-    quiet: shell.wireArgs["quiet"] === true,
-    noColor: shell.wireArgs["no_color"] === true,
-    suppress: false,
-  });
+  return emitControlResult(result, { shell, workspaceDir: ctx.workspaceDir, effectiveTty, suppress: false });
 }
 
 const assertRemoteVerb = (verb: string): void => {
@@ -75,10 +68,14 @@ export async function runRemoteMain(argv: readonly string[], ctx: RemoteClientCo
       const endpoint = requireEndpoint(shell, ctx);
       if (shell.verb === "down") return runRemoteDown(shell, ctx, endpoint, permitToken, effectiveTty);
       if (shell.verb === "mcp") {
-        await runMcpWithApp(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), wireString(shell, "mcp_addr"), permitToken);
+        await runMcpWithApp(
+          createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir),
+          wireStr(shell.wireArgs, "mcp_addr"),
+          permitToken,
+        );
         return EXIT_CODES.OK;
       }
-      return serveDyffrCli(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), {
+      return serveTransportCli(createRemoteTransportApp(endpoint, permitToken, ctx.workspaceDir), {
         argv: shell.passthroughArgv,
         isTty: effectiveTty,
         authHeader: permitToken,

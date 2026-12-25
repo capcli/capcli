@@ -19,33 +19,36 @@ capcli/
 ├── docs/
 │   ├── capcli.architecture.md     # Canonical v1.0 runtime & primitive spec
 │   ├── capcli.demo.md             # Reference E2E escrow workspace & 12-verb walkthrough
-│   └── capcli.project-structure.md # This document
-├── packages/                      # Workspaces (build order: protocol -> contracts -> sdk -> client -> engine -> governance -> surface -> cli)
-│   ├── protocol/                  # @capcli/protocol (Node >=18 + Bun >=1.2.15)
-│   ├── contracts/                 # @capcli/contracts (Eden surface only; Node >=18 + Bun >=1.2.15)
-│   ├── sdk/                       # @capcli/sdk (Bun only)
-│   ├── client/                    # @capcli/client (Bun only; remote client shell)
-│   ├── engine/                    # @capcli/engine (Bun only)
-│   ├── governance/                # @capcli/governance (Bun only; assets/ts-lib shipped)
-│   ├── surface/                   # @capcli/surface (Bun only; assets/{protocol,sdk,contracts} shipped)
-│   └── cli/                       # @capcli/cli (Bun only; capcli fat bin)
+│   ├── capcli.project-structure.md # This document
+│   ├── package-graph.md           # GENERATED packages/deps/file counts/DiagnosticCode table (scripts/gate/package-graph.ts)
+│   └── examples/escrow.md         # Escrow example-application rules (not platform law)
+├── packages/                      # 8 workspaces (DAG/build order: protocol -> runtime -> sdk -> engine -> governance -> surface -> client -> cli)
+│   ├── protocol/                  # @capcli/protocol (0 deps, pure; Node >=18 + Bun >=1.2.15)
+│   ├── runtime/                   # @capcli/runtime (protocol only; sole node:*/bun:* owner)
+│   ├── sdk/                       # @capcli/sdk (protocol only; Eden contracts interfaces + cell DSL)
+│   ├── engine/                    # @capcli/engine (protocol+runtime)
+│   ├── governance/                # @capcli/governance (protocol+runtime+engine+typescript; assets/ts-lib shipped)
+│   ├── surface/                   # @capcli/surface (protocol+runtime+engine+governance+sdk+@dyffr/*; assets/{protocol,sdk} shipped)
+│   ├── client/                    # @capcli/client (protocol+runtime+@dyffr/contracts; parser/RPC/MCP/formatters)
+│   └── cli/                       # @capcli/cli (protocol+runtime+client+surface, zero @dyffr; thin bins)
 ├── scripts/
 │   ├── gate/                      # Static AST, type, layer, purity, test, and scaffold gate modules
 │   │   ├── boundaries.ts          # DAG, cross-package, asset, wire, and pure-global boundaries
-│   │   ├── comments.ts            # Zero-comment enforcement across code and config
-│   │   ├── hash-comments.ts       # YAML/TOML/shell hash-comment lexer (preserves line-1 #! shebang)
+│   │   ├── comments.ts            # Shebang scope, standalone-string ban, JSON validity (comments allowed; brief JSDoc expected)
+│   │   ├── law-checks.ts          # §0 law: reflection bans, never/object types, clock law, governance bumpWriteSeq ban, dyffr-free packages, repo->runtime SqliteSession only, types zero-runtime
+│   │   ├── package-graph.ts       # Generates docs/package-graph.md from package.json + AST + protocol diagnostics
 │   │   ├── layer-contracts.ts     # Pure index barrels, anti-alias, anti-reexport, anti-passthrough checks
-│   │   ├── layers.ts              # File-role naming (index/types/core/wire), import matrix, dead-module reachability
+│   │   ├── layers.ts              # File-role naming (index/types/core/adapter/repo/wire), §0.1 import matrix
 │   │   ├── pure-checks.ts         # Immutability, zero module state, anti-branch-chain, anti-multi-file-switch
-│   │   ├── quality-checks.ts      # LOC/complexity ceilings, concise arrows, security sinks, SSOT, no stubs
+│   │   ├── quality-checks.ts      # Complexity/fan-out ceilings (no LOC/param caps), concise arrows, security sinks, SSOT, no stubs
 │   │   ├── scaffolds.ts           # package.json dep/scaffold validation, import cycle detection
 │   │   ├── test-checks.ts         # Anti-mock, anti-skip, anti-shallow/tautological test checks
-│   │   ├── type-checks.ts         # Zero any/unknown, zero non-const casts/!, zero floating promises
-│   │   ├── type-core.ts           # Recursive type-graph walker + boundary validator allowlist
+│   │   ├── type-checks.ts         # Zero any (unknown allowed with narrowing), zero non-const casts/!, zero floating promises
+│   │   ├── type-core.ts           # Explicit-any type-node walker + declaration-name guard
 │   │   └── types.ts               # Closed allowlists/denylists and package graph invariants
 │   ├── build-packages.ts          # Topological ESM + .d.ts build + shipped assets emitter
 │   ├── verify-pack.ts             # Packs all packages; smoke-installs tarballs outside the monorepo
-│   ├── gate.ts                    # Repo gate runner (`--fix-comments`, `--strict`)
+│   ├── gate.ts                    # Repo gate runner (`bun run gate`; `--strict`, `--full`)
 │   ├── shared.ts                  # Shared tsconfig.base.json parser
 │   ├── test-invariants.ts         # `deepFreeze`, `withTempDir`, `assertIdempotent`, `assertRoundTrip`
 │   └── test-preload.ts            # Sets TZ=UTC; fails exit if cwd, process.env, or tmpdir leaks
@@ -56,7 +59,7 @@ capcli/
 ├── bun.lock                       # Frozen Bun lockfile
 ├── bunfig.toml                    # `coverage=true`, `coverageThreshold=0.90`, `timeout=15000`, test-preload
 ├── knip.json                      # Dead-file/export/dep detector anchored on `packages/*/src/index.ts` & scripts
-├── package.json                   # Workspace root scripts (`lint`, `typecheck`, `test`, `build`, `verify:pack`, `compile`, `ci`)
+├── package.json                   # Workspace root scripts (`lint`, `gate`, `typecheck`, `test`, `build`, `verify:pack`, `compile`, `ci`)
 ├── README.md                      # Package/bin/security/CI final-state summary
 └── tsconfig.base.json             # `strict`, `isolatedDeclarations`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`
 ```
@@ -70,32 +73,31 @@ capcli/
 | Package | Workspace Name | Allowed `@capcli/*` & `@dyffr/*` Dependencies | External Runtime Allowances |
 |---|---|---|---|
 | `packages/protocol` | `@capcli/protocol` | `[]` (Zero dependencies) | None (100% pure across all `src/` files); Node `>=18` + Bun `>=1.2.15` |
-| `packages/contracts` | `@capcli/contracts` | `[]` (Zero dependencies) | None; Node `>=18` + Bun `>=1.2.15` |
-| `packages/sdk` | `@capcli/sdk` | `@capcli/protocol`, `@capcli/contracts` | Bun runtime (`crypto.adapter.ts`, `stdio.adapter.ts`), zero external npm deps; Bun only |
-| `packages/runtime` | `@capcli/runtime` | `@capcli/protocol` | Bun only; single-owner IO (fs, crypto, HTTP server, TLS, timers, env) |
+| `packages/sdk` | `@capcli/sdk` | `@capcli/protocol` | Owns the five Eden augmentation interfaces (`contracts.types.ts`); zero external npm deps; `tsconfig.worker.json` compiles the worker entry with `types: []` |
+| `packages/runtime` | `@capcli/runtime` | `@capcli/protocol` | Bun only; **sole `node:*`/`bun:*` owner** — only `src/*.adapter.ts` may import builtins, `bun:sqlite` only in `sqlite.adapter.ts` |
 | `packages/client` | `@capcli/client` | `@capcli/protocol`, `@capcli/runtime`, `@dyffr/contracts` | Bun only; no engine/governance/surface/sdk/typescript/`bun:sqlite` |
-| `packages/engine` | `@capcli/engine` | `@capcli/protocol`, `@capcli/runtime` | `bun:sqlite`, Bun/Web native APIs, `node:fs`, `node:path`, `node:dns/promises`; Bun only |
-| `packages/governance` | `@capcli/governance` | `@capcli/protocol`, `@capcli/contracts`, `@capcli/sdk`, `@capcli/runtime`, `@capcli/engine` | `typescript@5.9.3` exact-pinned + `assets/ts-lib/` (sha256 manifest), `node:fs`, `node:path`, `node:os`, `node:module`; Bun only |
-| `packages/surface` | `@capcli/surface` | `@capcli/client`, `@capcli/protocol`, `@capcli/contracts`, `@capcli/sdk`, `@capcli/runtime`, `@capcli/engine`, `@capcli/governance`, `@dyffr/{codec,contracts,merkle,viewsig}` | `bun:sqlite`, `node:fs`, `node:path`, `node:url`, Bun/Web native APIs; Bun only |
-| `packages/cli` | `@capcli/cli` | `@capcli/client`, `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, `@capcli/governance`, `@capcli/surface`, `@dyffr/contracts` | `node:fs`, `node:path`, Bun/Web native APIs; Bun only |
+| `packages/engine` | `@capcli/engine` | `@capcli/protocol`, `@capcli/runtime` | Zero direct `node:*`/`bun:*`; all I/O via `@capcli/runtime` adapters; Bun only |
+| `packages/governance` | `@capcli/governance` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine` | `typescript@5.9.3` exact-pinned + `assets/ts-lib/` (sha256 manifest); zero direct `node:*`; Bun only |
+| `packages/surface` | `@capcli/surface` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, `@capcli/governance`, `@capcli/sdk`, `@dyffr/{codec,contracts,merkle,viewsig}` | The `@dyffr` sync edge; zero direct `node:*`/`bun:sqlite`; Bun only |
+| `packages/cli` | `@capcli/cli` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/client`, `@capcli/surface` | Zero `@dyffr`, zero `node:*`/`bun:*`; thin `bin.wire.ts`/`remote-bin.wire.ts`/`channel.wire.ts`/`argv.adapter.ts`; Bun only |
 
-All packages: version `1.0.0`, `publishConfig.access: public`, repository `capcli/capcli`, `files: dist + src` (+ `assets` governance/surface), `prepack` rebuilds the package via `scripts/build-packages.ts` when present in the monorepo and is a no-op in an installed tree, exports `bun`→`src` / `default`→bundled ESM `dist` / `types`→`dist` d.ts (NodeNext specifiers); `@capcli/sdk` `worker` condition → `dist/worker.wire.js`. `@dyffr/*` exact-pinned `1.0.0` external scope; `@capcli/contracts` (augmentable app contracts) is distinct from `@dyffr/contracts` (transport/codec); scope unification requires upstream republish. No `LICENSE` file exists and no package carries a `license` field; licensing is an owner decision.
+All packages: version `1.0.0`, `publishConfig.access: public`, repository `capcli/capcli`, `files: dist + src` (+ `assets` governance/surface), `prepack` rebuilds the package via `scripts/build-packages.ts` when present in the monorepo and is a no-op in an installed tree, exports `bun`→`src` / `default`→bundled ESM `dist` / `types`→`dist` d.ts (NodeNext specifiers); `@capcli/sdk` `worker` condition → `dist/worker.wire.js`. `@dyffr/*` exact-pinned `1.0.0` external scope, isolated to `surface` (`@dyffr/{codec,contracts,merkle,viewsig}`) and `client` (`@dyffr/contracts`); augmentable app contracts live in `@capcli/sdk` and are shadowed by generated `contracts.d.ts` (`declare module "@capcli/sdk"`), distinct from `@dyffr/contracts` (transport/codec). Generated counts/graph: `docs/package-graph.md`. No `LICENSE` file exists and no package carries a `license` field; licensing is an owner decision.
 
 ### Hard Dependency & API Bans (Enforced by `scripts/gate/`)
 
-1. **Zero `@dyffr` / `cbor` / `blake3` leakage into core layers:** `@capcli/protocol`, `@capcli/sdk`, `@capcli/engine`, `@capcli/governance` fail gate on any `@dyffr/*`, `cbor*`, or `blake3*` import/dependency; `@capcli/protocol` additionally forbids all external/node/bun imports in `src/`.
-2. **Zero stateful `@dyffr` polyfills in Surface/CLI:** `@capcli/surface` and `@capcli/cli` fail gate on `@dyffr/store*`, `@dyffr/wal`, or `@dyffr/gate` (Engine owns SQLite durability and `deliver_at`).
+1. **Zero `dyffr` leakage into core layers:** `protocol`, `runtime`, `sdk`, `engine`, `governance` fail gate on any `dyffr` identifier/string in `src/` (not just imports), plus `cbor*`/`blake3*` dependencies; `@capcli/protocol` additionally forbids all external/node/bun imports in `src/`. Only `surface` + `client` may touch `@dyffr/*`; `cli` holds zero `@dyffr`.
+2. **Zero stateful `@dyffr` polyfills:** `@capcli/surface`/`@capcli/client`/`@capcli/cli` fail gate on `@dyffr/store*`, `@dyffr/wal`, or `@dyffr/gate` (Engine owns SQLite durability and `deliver_at`).
 3. **Subpath & self-import ban:** `@capcli/<pkg>/<subpath>` and self-package imports are forbidden; import only package root (`@capcli/<pkg>`).
 4. **Cross-package relative path ban:** Relative imports escaping `packages/<pkg>/` are forbidden.
 5. **Native-first bans (`BANNED_NPM_DEPS` & `NATIVE_REPLACED_NODE_IMPORTS`):**
-   - Banned Node modules in `packages/*/src/`: `node:buffer`, `node:child_process`, `node:crypto`, `node:http`, `node:https` (and bare equivalents) — use `Bun.CryptoHasher`, `crypto.subtle`, `Bun.spawn`, `Bun.serve`, `fetch`, `Uint8Array`, `Bun.zstdCompressSync`.
+   - Builtin confinement (`io-owner`): `node:*`/`bun:*` (and bare builtin equivalents) may be imported **only** by `packages/runtime/src/*.adapter.ts`; `bun:sqlite` only by `runtime/src/sqlite.adapter.ts`. Native-first additionally bans `node:buffer`/`node:child_process` (and bare equivalents) even there — use `Bun.spawn`, `Uint8Array`, `Bun.zstdCompressSync` via the owning runtime adapter.
    - Banned npm packages: `better-sqlite3`, `sqlite3`, `uuid`, `nanoid`, `axios`, `node-fetch`, `got`, `undici`, `ws`, `express`, `fastify`, `hono`, `koa`, `commander`, `yargs`, `minimist`, `dotenv`, `fs-extra`, `glob`, `fast-glob`, `rimraf`, `mkdirp`, `chokidar`, `lodash*`, `underscore`, `moment`, `dayjs`, `date-fns`, `chalk`, `kleur`, `ora`, `@aws-sdk/client-s3`, `redis`, `ioredis`.
 
 ---
 
 ## 3. Intra-Package FCIS Star Topology & File Roles
 
-Every non-test file under `packages/*/src/` **must** match one of five strict suffixes, enforced by `scripts/gate/layers.ts` and `scripts/gate/layer-contracts.ts`:
+Every non-test file under `packages/*/src/` **must** match exactly one of five strict suffixes (plus the `index.ts` barrel), enforced by `scripts/gate/layers.ts` and `scripts/gate/layer-contracts.ts`:
 
 ```text
 packages/<pkg>/
@@ -104,17 +106,18 @@ packages/<pkg>/
 │   ├── index.ts              # [index] Pure export barrel ONLY
 │   ├── *.types.ts            # [types] Closed TS types/interfaces/type-aliases ONLY
 │   ├── *.core.ts             # [core]  Pure stateless functional leaves ONLY
-│   ├── *.adapter.ts          # [adapter] Raw DB/FS/net/env/clock/spawn/stdio/asset I/O leaves ONLY
-│   └── *.wire.ts             # [wire]  Pure composition/orchestration shell (bridges core + adapter -> index.ts)
+│   ├── *.adapter.ts          # [adapter] Capability leaf; node:*/bun:* ONLY inside packages/runtime/src/*.adapter.ts
+│   ├── *.repo.ts             # [repo]    SQLite table owner; imports types/core + { SqliteSession } from @capcli/runtime only
+│   └── *.wire.ts             # [wire]    Composition/orchestration shell (types+core+adapter+repo+wire); zero raw node:*/bun:*
 ├── test/
 │   └── *.test.ts             # Unit/integration tests (isolated from src/ so build/assets never bundle tests)
-├── assets/                   # [gitignored] Build-emitted shipped assets (governance/assets/ts-lib, surface/assets/{protocol,sdk,contracts})
+├── assets/                   # [gitignored] Build-emitted shipped assets (governance/assets/ts-lib, surface/assets/{protocol,sdk})
 └── dist/                     # [gitignored] Built ESM bundle + .d.ts declarations
 ```
 
 ### Why Tests Live in `packages/<pkg>/test/*.test.ts` (Never `src/*.test.ts`)
 
-1. `scripts/build-packages.ts` recursively copies `packages/{protocol,sdk,contracts}/src/` into `packages/surface/assets/{protocol,sdk,contracts}/` — placing tests in `src/` would ship test files in surface assets and materialize them into user workspaces.
+1. `scripts/build-packages.ts` recursively copies `packages/{protocol,sdk}/src/` into `packages/surface/assets/{protocol,sdk}/` — placing tests in `src/` would ship test files in surface assets and materialize them into user workspaces.
 2. `scripts/build-packages.ts` recursively runs `tsc --emitDeclarationOnly` over all `.ts` files under `packages/*/src/` — placing tests in `src/` would pollute `packages/*/dist/` with test `.d.ts` files.
 3. `tsconfig.base.json`, `knip.json`, and `scripts/gate.ts` (`isTestPath`) fully include `packages/<pkg>/test/*.test.ts`.
 
@@ -122,16 +125,17 @@ packages/<pkg>/
 
 | Source Role | Allowed Local Product Imports | Statement / Export Rules | Purity Enforcement |
 |---|---|---|---|
-| `src/index.ts` (`index`) | `*.types.ts`, `*.wire.ts` | **ONLY** `ExportDeclaration` (`export { a } from './x.wire'`, `export type { T } from './x.types'`). Zero `export *`, zero aliases (`as`), zero direct `*.core.ts` exports. | Pure barrel only |
+| `src/index.ts` (`index`) | `*.types.ts`, `*.core.ts`, `*.adapter.ts`, `*.repo.ts`, `*.wire.ts` | **ONLY** `ExportDeclaration` re-exporting the public API. Zero `export *`, zero suffix-laundering aliases. Direct `*.core.ts`/`*.adapter.ts`/`*.repo.ts` exports are allowed (no index→core wrapper requirement). | Pure barrel only |
 | `*.types.ts` (`types`) | `*.types.ts` | Zero `export ... from`, zero aliases, zero pass-through `type A = B` / `interface A extends B {}`. | Pure in `@capcli/protocol` & `@capcli/sdk`; types-only everywhere |
 | `*.core.ts` (`core`) | `*.types.ts`, sibling `*.core.ts` | Cannot import `*.adapter.ts` or `*.wire.ts`. Must be reachable from `src/index.ts` via `valueEdges`. | Full purity (`pure-core-zero-io`, `pure-immutability`, `pure-no-module-state`) |
-| `*.adapter.ts` (`adapter`) | `*.types.ts` **ONLY** | **ONLY** files allowed to import `node:*`, `bun:*`, `fetch`, `Date`, `process`, `Bun.spawn`, `assets/**`, `console`. Must be reachable from `src/index.ts`. | Imperative I/O driver leaf; zero business logic |
-| `*.wire.ts` (`wire`) | `*.types.ts`, `*.core.ts`, `*.adapter.ts`, `*.wire.ts` | Composes `*.core.ts` + `*.adapter.ts` into exported symbols (cannot re-export imported identifiers directly or alias via `const x = imp`). Must be reachable from `src/index.ts`. | Zero raw I/O (`wire-zero-io`); zero module state |
+| `*.adapter.ts` (`adapter`) | `*.types.ts` **ONLY** (local) | No `*.core.ts`/`*.repo.ts`/`*.wire.ts`/sibling `*.adapter.ts` imports — composition promotes to `*.wire.ts`. `node:*`/`bun:*` allowed **only** in `packages/runtime/src/*.adapter.ts`; adapters elsewhere route I/O through `@capcli/runtime` and hold zero env/auth policy, schema decoding, or formatting. | Capability leaf; zero business logic |
+| `*.repo.ts` (`repo`) | `*.types.ts`, `*.core.ts` | Cross-package: `{ SqliteSession }` from `@capcli/runtime` only. Zero `bun:sqlite`, zero `nowMs()` (explicit `nowMs: number`), zero presentation DTOs/registry parsing/cross-table governance. `governance` repos never call `bumpWriteSeq`. | Table owner |
+| `*.wire.ts` (`wire`) | `*.types.ts`, `*.core.ts`, `*.adapter.ts`, `*.repo.ts`, `*.wire.ts` | Composes `*.core.ts` + `*.adapter.ts` into exported symbols (cannot re-export imported identifiers directly or alias via `const x = imp`). Must be reachable from `src/index.ts`. | Zero raw I/O (`wire-zero-io`); zero module state |
 
 ### Critical `*.core.ts` Coding Constraints
 
 1. **Same-function mutation only (`pure-immutability`):** A `*.core.ts` helper cannot mutate an array/map passed via parameter or captured from an outer function closure (e.g., nested AST visitor `walk(node)` doing `out.push(...)` fails). Use iterative `while (stack.length > 0)` loops with local `const out = []` or pure array spreads/returns.
-2. **Zero `JSON.parse()` `any` leakage:** Boundary inputs enter as `unknown` **only** on parameters in boundary-validator files (`packages/protocol/src/decode.core.ts`, `*.codec.ts`, `*.schema.ts`, or a basename containing `jcs` / `json-schema` / `jsonschema`; `isBoundaryValidatorFile` in `scripts/gate/type-core.ts`), validated into a closed `JcsValue` / typed union without `JSON.parse()` `any` inference or `as` type casts.
+2. **Zero `JSON.parse()` `any` leakage, `unknown` allowed:** Boundary inputs enter as `unknown` anywhere and are narrowed explicitly (protocol `decode.core.ts` decoders) into a closed `JcsValue` / typed union without `JSON.parse()` `any` inference or `as` type casts. Reflection smuggling is banned instead: `applyWithArg`, `ownPropValue`, `createWithDescriptors`, `(x: never) =>` parameters, `JcsValue | object` / bare `object` types, and `as any` fail gate (`law-checks.ts`, `type-checks.ts`).
 
 ---
 
@@ -139,13 +143,12 @@ packages/<pkg>/
 
 | Dimension | Hard Limit / Rule | Enforcer |
 |---|---|---|
-| **Comments** | **0 comments** anywhere (`.ts`, `.json`, `.yml`, `.toml`, `.sh`; line-1 `#!` shebang allowed only in `.sh`/hooks and bin entry files; standalone string statements banned) | `scripts/gate/comments.ts` |
-| **File length** | `≤ 500` lines (non-test); `≤ 600` lines (`*.test.ts`) | `scripts/gate/quality-checks.ts` |
-| **Function size & complexity** | `≤ 35` statements; `≤ 12` branches; `≤ 5` params (rest-tuple elements count individually); `≤ 36` exports per `*.core.ts`; no `4+` `if/else-if` chains; no discriminated-union `switch` duplicated across `2+` files | `quality-checks.ts`, `layer-contracts.ts`, `pure-checks.ts` |
+| **Comments** | Allowed; brief JSDoc explaining *why* an invariant exists is expected. Shebang only in bin entry files; standalone string statements banned; JSON must parse | `scripts/gate/comments.ts` |
+| **Complexity (no LOC/param caps)** | Cohesion over line counts: no file/function LOC caps, no param caps. Kept: `≤ 12` branches/function; `≤ 10` local imports/file; `≤ 36` exports per `*.core.ts`; no `4+` `if/else-if` chains; no discriminated-union `switch` duplicated across `2+` files | `quality-checks.ts`, `layer-contracts.ts`, `pure-checks.ts` |
 | **Control flow hygiene** | Concise arrows (`x => expr`, no `{ return expr; }`); no nested ternaries; no redundant `else` after `return`/`throw`; no single-use var immediately returned | `quality-checks.ts` |
-| **Type strictness** | Zero `any`; zero `unknown` outside boundary-validator params; zero `as` casts (except `as const`); zero `!` non-null assertions; zero floating Promises; `isolatedDeclarations` + `exactOptionalPropertyTypes` | `type-checks.ts`, `biome.json`, `tsconfig.base.json` |
+| **Type strictness** | Zero `any` (explicit, implicit/semantic, `as any`); `unknown` allowed with explicit narrowing; zero `(x: never) =>`, zero bare `object` types, zero reflection helpers; zero `as` casts (except `as const`); zero `!`; zero floating Promises; one `tsconfig.base.json` extended by all 8 packages (+ `sdk/tsconfig.worker.json`, `types: []`) | `type-checks.ts`, `law-checks.ts`, `biome.json`, `tsconfig.base.json` |
 | **Security sinks & SSOT** | Zero `eval`, `new Function`, dynamic `RegExp(x)`, `shell: true`, empty `catch`, `__proto__`/`constructor`/`prototype` keys, raw `throw new Error(...)`. Diagnostic codes SSOT lives strictly in `packages/protocol/src/` | `quality-checks.ts` |
-| **Console / stdout** | `console` and `process.stdout`/`Bun.stdout` **allowed only** in `packages/client/src/stdio.adapter.ts`, `packages/client/src/bin-io.adapter.ts`, `packages/sdk/src/stdio.adapter.ts` (plus `scripts/`); the `Bun` global itself is restricted to `packages/runtime/src/**` in product source | `biome.json`, `quality-checks.ts`, `boundaries.ts` |
+| **Console / stdout / IO globals** | `console`/`process.stdout`/`Bun.stdout` allowed only in `packages/sdk/src/stdio.adapter.ts` + `packages/runtime/src/terminal.adapter.ts` (plus `scripts/`). IO globals (`process`, `Date`, `fetch`, `console`, timers, `Bun`, `Math.random`, …) are forbidden in all product `src/` except `packages/runtime/src/*.adapter.ts` (narrow exceptions: `sdk/src/stdio.adapter.ts` + `cli/src/argv.adapter.ts` may read `process`; `process.argv` sole owner is `cli/src/argv.adapter.ts`). Clock law: only top-level `*.wire.ts` entrypoints call `nowMs()`; inner wire/repo require explicit `nowMs: number` | `biome.json`, `quality-checks.ts`, `boundaries.ts`, `law-checks.ts` |
 | **Stubs & dead code** | Zero `TODO`/`FIXME`/`HACK`/`not implemented`; zero empty/trivial stub returns; zero circular imports; zero unused exports/files (`knip`); zero copy-paste `≥ 50` tokens / `≥ 5` lines (`jscpd`) | `quality-checks.ts`, `scaffolds.ts`, `knip`, `jscpd` |
 | **Tests** | Coverage threshold `0.90` in `bunfig.toml` (ratchet prevents reduction in PRs) — **open red**: current coverage is below `0.90`; closing it needs in-process integration tests for surface/engine; zero `mock`/`spyOn`/`mock.module`; zero `.skip`/`.todo`/`.only`; zero weak matchers (`toBeDefined`, `toBeTruthy`, `toBeFalsy`, `toBeTypeOf`); zero literal/tautological `expect()`; zero `cwd`/`env`/`tmpdir` leaks | `test-checks.ts`, `test-preload.ts`, `ci.yml` |
 | **API stability** | Zero `export ... (V2\|Legacy\|Old\|Compat)` additions in `packages/*/src/**/*.ts` | `ci.yml` |
@@ -154,7 +157,7 @@ packages/<pkg>/
 
 ## 5. Production Package Layout (File-by-File Map)
 
-`packages/protocol` (29 files; includes `jcs.core.ts`, `commands.core.ts`, `manifest.core.ts`, `ssrf.core.ts`, `url-shim.d.ts`, `protocol-{core,net}.wire.ts`), `packages/sdk` (16 files; `crypto.adapter.ts` + `stdio.adapter.ts`, `"types": ["bun"]`), `packages/engine` (62 files; `dispatch-{admission,dryrun,plan,turn}.core.ts`, async-only workers/dispatch), `packages/governance` (39 files; 9-stage `verify-run.wire.ts`, async `scenario-run.wire.ts`), `packages/surface` (44 files; `TransportApp`, `surface_sync.db`, default views, daemon runtime/loop), `packages/cli` (13 files; shell flags, formatters, `init`, `lifecycle`, `mcp`, RPC client). Trees below list canonical module groups, not exhaustive file counts. All 9 packages enable `isolatedDeclarations: true`.
+File counts, declared dependencies, AST import edges, and the `DiagnosticCode` table are generated in `docs/package-graph.md` (`bun run scripts/gate/package-graph.ts`) — never hand-typed here. All 8 packages extend `tsconfig.base.json` (`isolatedDeclarations: true`); `sdk` adds `tsconfig.worker.json` (`types: []`). Trees below list canonical module groups, not exhaustive inventories.
 
 ### 5.1 `packages/protocol` (`@capcli/protocol`)
 
@@ -176,9 +179,13 @@ packages/protocol/
     └── protocol.test.ts
 ```
 
-### 5.2 `packages/sdk` (`@capcli/sdk`)
+### 5.2 `packages/runtime` (`@capcli/runtime`)
 
-Depends on `@capcli/protocol` and `@capcli/contracts` (zero external npm dependencies). Pure core across all `*.core.ts`; I/O leaves isolated to `crypto.adapter.ts` (`Bun.CryptoHasher` HMAC-SHA256) and `stdio.adapter.ts` (`console`-allowed). Sources under `src/` ship verbatim in `packages/surface/assets/sdk/` and materialize into user `.capcli/public/sdk/`.
+Depends on `@capcli/protocol` only. Sole owner of `node:*`/`bun:*`: `fs.adapter.ts` (atomic writes with mandatory `open(..., mode)`, confined I/O, `walkDir`), `crypto.adapter.ts`, `compress.adapter.ts`, `sqlite.adapter.ts` (sole `bun:sqlite`), `http-client.adapter.ts` (DNS + IP-pinned egress), `http-server.adapter.ts` + `http-server.wire.ts`, `socket.adapter.ts` (kernel `peerUid(): number | null`), `sandbox.adapter.ts`, `path.adapter.ts`, `module-loader.adapter.ts` (sole `node:module`/`node:url`), `process.adapter.ts`, `env.adapter.ts`, `stream.adapter.ts`, `terminal.adapter.ts`, `tls.adapter.ts`, plus `manifest-anchor.wire.ts`, `archive.wire.ts`, `blob-source.wire.ts`, `worktree.wire.ts`. Zero raw builtin re-exports; zero `adapter -> core`/`adapter -> adapter` imports.
+
+### 5.3 `packages/sdk` (`@capcli/sdk`)
+
+Depends on `@capcli/protocol` only (zero external npm dependencies). Owns the five Eden augmentation interfaces in `contracts.types.ts` (shadowed by generated `contracts.d.ts`). Pure core across all `*.core.ts`; worker stdio isolated to `stdio.adapter.ts` (`console`-allowed). Sources under `src/` ship verbatim in `packages/surface/assets/sdk/` and materialize into user `.capcli/public/sdk/`.
 
 ```text
 packages/sdk/
@@ -202,9 +209,9 @@ packages/sdk/
     └── runner.test.ts
 ```
 
-### 5.3 `packages/engine` (`@capcli/engine`)
+### 5.4 `packages/engine` (`@capcli/engine`)
 
-Depends on `@capcli/protocol` and `@capcli/client`. Owns `capcli.db`, worker sandbox (`isolation.adapter.ts`: `bwrap`/`sandbox-exec` deny-default + canary probe, `E_SANDBOX_UNAVAILABLE` refusal, cooperative hygiene mode), vault (`vault.adapter.ts`/`vault.wire.ts`: AES-256-GCM backend, key rotation, plaintext migration), bundle-signature verification, IP-pinned egress (`http-egress.adapter.ts`), closed JSON Schema validation, `Permit` verification, `View` RO pool, dispatcher/worker execution, `Io` HTTP driver, webhook ingress, privacy scrubbers, SQLite `blobs`, lifecycle/GC, and `WalMirror`. Holds zero UX copy, zero build tooling, zero `pending_applies` policy logic, zero `@dyffr` read-sync state.
+Depends on `@capcli/protocol` and `@capcli/runtime`. Owns `capcli.db` and neutral SQLite repos (`*.repo.ts`), dispatcher/worker execution, vault (`vault.wire.ts`: AES-256-GCM backend, key rotation), closed JSON Schema validation, `Permit` verification, `View` RO pool, `Io` HTTP driver (egress via `runtime/http-client.adapter.ts`), webhook ingress, privacy scrubbers, SQLite `blobs`, lifecycle/GC, and `WalMirror`. Worker sandbox (`bwrap`/`sandbox-exec`, `E_SANDBOX_UNAVAILABLE`) lives in `runtime/sandbox.adapter.ts`; bundle signing/trust lives in `governance`. `topology_mode: "sharded"` is unimplemented and fails loudly at store boot; only `"standalone"` runs. Holds zero UX copy, zero build tooling, zero `pending_applies` policy logic, zero `@dyffr` read-sync state.
 
 ```text
 packages/engine/
@@ -241,9 +248,9 @@ packages/engine/
     └── mirror.test.ts
 ```
 
-### 5.4 `packages/governance` (`@capcli/governance`)
+### 5.5 `packages/governance` (`@capcli/governance`)
 
-Depends on `@capcli/protocol`, `@capcli/contracts`, `@capcli/sdk`, and `@capcli/engine`. Owns offline `verify`, Ed25519 bundle signing (`bundle-manifest.core.ts`), SQL proof with canonical emission + apply-time re-proof (9 canonical `VerifyStageName` stages: `ast_purity`, `compile`, `determinism`, `resources`, `view_proof`, `view_isolation`, `snapshot`, `scenarios`, `surface_golden`), OpenAPI 3.0/3.1 build-time sync, `pending_applies` repository (writes without bumping `runtime_meta.write_seq`), `apply` cutover matrix, and the 5-denial thrash circuit-breaker.
+Depends on `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, and `typescript`. Owns offline `verify`, Ed25519 bundle trust/signing (`bundle-trust.wire.ts`, closed `BundleTrustPolicy`), `pending_applies` repo (never `bumpWriteSeq`), verify concurrency gate, SQL proof with canonical emission + apply-time re-proof (9 canonical `VerifyStageName` stages: `ast_purity`, `compile`, `determinism`, `resources`, `view_proof`, `view_isolation`, `snapshot`, `scenarios`, `surface_golden`), OpenAPI 3.0/3.1 build-time sync, `pending_applies` repository (writes without bumping `runtime_meta.write_seq`), `apply` cutover matrix, and the 5-denial thrash circuit-breaker.
 
 ```text
 packages/governance/
@@ -273,9 +280,9 @@ packages/governance/
     └── apply-thrash.test.ts
 ```
 
-### 5.5 `packages/surface` (`@capcli/surface`)
+### 5.6 `packages/surface` (`@capcli/surface`)
 
-Depends on `@capcli/client`, `@capcli/protocol`, `@capcli/contracts`, `@capcli/sdk`, `@capcli/engine`, `@capcli/governance`, and external `@dyffr/{codec,contracts,merkle,viewsig}`. Owns `TransportApp`, `surface_sync.db` (corrupt cache quarantined + rebuilt, typed outcome + log, `allowRebuild` opt-out), default operational SQL views, shipped `assets/{protocol,sdk,contracts}` materialization, RPC server bind policy (loopback/unix plaintext; non-loopback TLS `--rpc-tls-cert`/`--rpc-tls-key`/`--rpc-tls-ca` + bearer or `--rpc-allow-plaintext-nonloopback`; `Origin` rejected, `Host` validated), `SKILL.md` generation + `surface_golden` Surface conformance, and the daemon runtime/loop.
+Depends on `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, `@capcli/governance`, `@capcli/sdk`, and external `@dyffr/{codec,contracts,merkle,viewsig}` (the `@dyffr` sync edge; zero `dyffr*` filenames — `transport.wire.ts`, `transport-dispatch.wire.ts`, `emit-sync.wire.ts`, `query-sync.wire.ts`, `transport.types.ts`). Owns `TransportApp`, `surface_sync.db` (corrupt cache quarantined + rebuilt, typed outcome + log, `allowRebuild` opt-out), default operational SQL views, shipped `assets/{protocol,sdk,contracts}` materialization, RPC server bind policy (loopback/unix plaintext; non-loopback TLS `--rpc-tls-cert`/`--rpc-tls-key`/`--rpc-tls-ca` + bearer or `--rpc-allow-plaintext-nonloopback`; `Origin` rejected, `Host` validated), `SKILL.md` generation + `surface_golden` Surface conformance, and the daemon runtime/loop.
 
 ```text
 packages/surface/
@@ -290,29 +297,29 @@ packages/surface/
 │   ├── default-views.core.ts    # Surface-shipped SQL + `RegistryViewEntry` definitions (`subsequences`, `inbox`, `dlq`, `quarantined`, `ambiguous`, `pending_applies`, `cell_state`, `turns`) + `caps` `@dyffr` entity policy (`toCapsSyncEntitiesCore`, `toTurnSyncEntitiesCore`)
 │   ├── registry-projection.core.ts # Pure projections over (registry.json, live counts, journal rows, permit row): `summarizeCoverage(permit, cellRegistryEntry)` (message `covered` iff require_right ⊆ permit.rights (wildcard `.*`); require_clean → permit.taint === 'clean'; permit.scope_key === '*' OR === signal.scope_key; subscribes excluded) → `{ covered: string[]; missing: { msg, missing_right }[]; total }`, `projectCaps` (per-cell `can_invoke` from `summarizeCoverage`; resource line gains `ambiguous` count only — `last_error` deferred to v2), `projectInspectCell` (gains `projectObservedTransitions(committedJournalRows)` → `ObservedTransition[]`; cells with no `status` field in state schema render `transitions: not applicable`; coverage via `summarizeCoverage`; accepts optional permit override for `--for <permit_id>`), `projectInspectCellTurns(journalRows, { within_ms?, outcome?, limit = 20 }); cap 200`, `projectInspectTurn`, `projectInspectResource(registry, ioOutboxRows)` (returns `{ static, ambiguous }` — no `last_error`), `projectInspectPermit(permitRow, journalSummary)`, `projectSessionSummary(journalRows)`, `projectDryRunMatch(fixture, effects, would_deny)` → `FixtureDryRunResult`, `projectDryRunOutcome(effects, would_deny)` → `{ effects, would_deny, match? }`, `projectDrift`, `deriveRemedy` (journal row + registry → `{ remedy, next_command }`, read-time only, no stored column)
 │   ├── registry-projection.wire.ts # Fetches registry.json from `bundles` table / `<state>/public/bundles/<sha>/`; direct parameterized SQL on `{ readonly: true }` pool for live counts, `permits` (`--for`), `io_outbox`, and `journal`; dispatches `pending_applies` as a `View` and `--turns` as `sync_entities` for `@dyffr` deltaing via `dyffr-sync.wire.ts`; delegates shape to `registry-projection.core.ts`, text to `format.core.ts`
-│   ├── dyffr.types.ts           # SurfaceSyncDbConfig, CachedBaselineRecord, SyncScopeMeta, CapcliTransportDeps, DyffrHmacConfig
+│   ├── transport.types.ts           # SurfaceSyncDbConfig, CachedBaselineRecord, SyncScopeMeta, CapcliTransportDeps, DyffrHmacConfig
 │   ├── sync-cache.core.ts        # EntityPolicyConfig compilation from RegistryViewEntry.columns, ScopeMetadata, stale-baseline invalidation
 │   ├── format.core.ts           # `Bun.stringWidth()` renderers (span+caret, Unicode tree, receipt, sliced doc; zero `|`), `> next:` / `! err=` footers, `status --caps` map renderer (cell line: `<id> <v> <summary?> <rows> [covered/M] [quarantined N] [dlq N]`; resource line: `<id> [ambiguous N]`; optional `session: <id>` header), `inspect <cell>` registry drill renderer (handle line: `<msg> <from> → <to> [declared | observed N] [covered]` or `[missing: <right>]`; `--for <permit_id>` header), `inspect <cell> --turns` tabular rows, `inspect <turn_id>` journal+remedy renderer, `inspect <resource:id>` renderer (static block + live `ambiguous`), `inspect session:<id>` summary renderer, `status --drift` registry delta renderer, `emit --dry-run` `Effect[]` diff renderer (with `match: true` line or `drift: expected <…> got <…>` when `--fixture`), fixture dry-run `match`/`drift` line
 │   ├── scaffold.core.ts         # `init scaffold` & `--from-corr` (with `synthesizePii`) -> Cell/Scenario/Fixture/Mock, `init resource` emitter
 │   ├── skill.core.ts            # `<= 30`-line `SKILL.md` generator & drift detector
 │   ├── sync-cache.wire.ts       # `<state>/private/surface_sync.db`, `dyffr_hmac.key`, `@dyffr/{codec,viewsig,merkle}` framing, `O(1)` `read_epoch` skip, `active_bundle_sha`-only baseline invalidation, scoped View re-evaluation + divergence delta on `--if-state`
-│   ├── dyffr.wire.ts            # Exports `TransportApp` (`baseline: true, merkle: true, wal: false, gate: false`) wired to the client transport CLI, sync flag enforcement, `status --caps`/`--turns` `@dyffr` routing, and `--wait --if-state` post-emit delta
+│   ├── transport.wire.ts            # Exports `TransportApp` (`baseline: true, merkle: true, wal: false, gate: false`) wired to the client transport CLI, sync flag enforcement, `status --caps`/`--turns` `@dyffr` routing, and `--wait --if-state` post-emit delta
 │   ├── surface-verify.wire.ts   # `surface_golden` Surface conformance check (`SKILL.md` drift, token cage, banned flags, registry-projection completeness — every cell/view/resource present in `status --caps`, every handle with declared transitions, every fixture invocable via `emit --fixture`, every fixture carrying `expect_effects`, `.summary()` values when declared `≤ 60` chars and non-empty, `CAPCLI_SESSION` env precedence honored)
 │   └── verbs.wire.ts            # transport verb handlers (`status --caps|--attention|--drift|--slice` + optional `--session <id>`, `inspect <cell|turn_id|corr|cell:key|inbox|dlq|quarantined|ambiguous|pending_applies|resource:<id>|view:<id>|permit_id|session:<id>> --session [--for <permit_id>] [--turns [--within <dur>] [--outcome <o>] [--limit N]]`, `emit --fixture <name> [--dry-run] [--state @file] [--session <id>]` — `--session` falls back to `CAPCLI_SESSION`; `--dry-run --fixture` returns `FixtureDryRunResult`; `inspect <permit_id>` delegates to `permit inspect`; `inspect session:<id>` aggregates journal) + `up`/`down` daemon orchestrator
 └── test/
     ├── flags-cage.test.ts
     ├── sync-cache.test.ts
     ├── scaffold-skill.test.ts
-    ├── dyffr-mcp.test.ts
+    ├── transport-mcp.test.ts
     ├── archive-rpc.test.ts
     └── cli-e2e.test.ts
 ```
 
-### 5.6 `packages/cli` (`@capcli/cli`)
+### 5.7 `packages/cli` (`@capcli/cli`)
 
-Depends on `@capcli/client`, `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, `@capcli/governance`, `@capcli/surface`, and external `@dyffr/contracts`. Bins `capcli` (local + remote) and `capcli-remote` (remote only): local lifecycle (`init`/`up`/`down`) over the shared client shell in `@capcli/client`, plus the `bun build --compile` target (`src/index.ts` → `dist/capcli`).
+Depends on `@capcli/protocol`, `@capcli/runtime`, `@capcli/client`, and `@capcli/surface` (zero `@dyffr`, zero `node:*`/`bun:*`). Thin set only: `bin.wire.ts`, `remote-bin.wire.ts`, `channel.wire.ts`, `argv.adapter.ts` (sole `process.argv` owner); `package.json` `bin` → `./dist/bin.wire.js` + `./dist/remote-bin.wire.js`. Bins `capcli` (local + remote) and `capcli-remote` (remote only): local lifecycle (`init`/`up`/`down`) over the shared client shell in `@capcli/client`, plus the `bun build --compile` target (`src/index.ts` → `dist/capcli`).
 
-### 5.7 `packages/client` (`@capcli/client`)
+### 5.8 `packages/client` (`@capcli/client`)
 
 Depends on `@capcli/protocol`, `@capcli/runtime`, and external `@dyffr/contracts` only. Remote verbs require `--rpc-addr`/`CAPCLI_ENDPOINT`/`.capcli-root` endpoint or profile; `init`/`up` rejected. Owns shell flag parsing (`--format compact|json|human`; no `--json`), RPC client (unix/http/https; ssh unsupported), MCP stdio/HTTP adapter, workspace archival (`lstat`/`O_NOFOLLOW`), and formatters. Install graph contains no engine/governance/surface/sdk/typescript/`bun:sqlite` (asserted by `verify:pack`).
 
@@ -323,9 +330,9 @@ Depends on `@capcli/protocol`, `@capcli/runtime`, and external `@dyffr/contracts
 ```text
 scripts/build-packages.ts
   1. Topological Bun.build (ESM, packages: "external", external sourcemaps) + tsc --emitDeclarationOnly:
-       packages/protocol -> packages/contracts -> packages/sdk -> packages/client -> packages/engine -> packages/governance -> packages/surface -> packages/cli
+       packages/protocol -> packages/runtime -> packages/sdk -> packages/engine -> packages/governance -> packages/surface -> packages/client -> packages/cli
   2. Emit shipped assets:
-       packages/{protocol,sdk,contracts}/src/**/*       -> packages/surface/assets/{protocol,sdk,contracts}/
+       packages/{protocol,sdk}/src/**/*                 -> packages/surface/assets/{protocol,sdk}/
        node_modules/typescript/lib/lib.*.d.ts           -> packages/governance/assets/ts-lib/ (+ sha256 manifest.json)
   3. `bun build packages/cli/src/index.ts --compile --outfile dist/capcli`
 ```

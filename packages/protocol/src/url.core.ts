@@ -1,9 +1,12 @@
-import { findCliFlagSpec } from "./commands.core.js";
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
-import { validateCliFlagValueCore } from "./flag-validate.core.js";
-import type { UrlConstructor } from "./url.types.js";
+import type { UrlParts } from "./url.types.js";
 
-declare const URL: UrlConstructor;
+declare const URL: { new (url: string, base?: string): UrlParts };
+
+/** Parses with the host URL implementation, exposed only as structural parts. Throws on invalid input. */
+export function parseUrl(raw: string, base?: string): UrlParts {
+  return base === undefined ? new URL(raw) : new URL(raw, base);
+}
 
 const HOST_SUFFIX_RE = /\.$/;
 const IPV6_BRACKET_RE = /^\[(.*)\]$/;
@@ -22,15 +25,15 @@ const bindUrlWithScheme = (rawAddr: string): string => {
   return `http://${rawAddr}`;
 };
 
-const parseBindUrl = (rawAddr: string): URL => {
+const parseBindUrl = (rawAddr: string): UrlParts => {
   try {
-    return new URL(bindUrlWithScheme(rawAddr));
+    return parseUrl(bindUrlWithScheme(rawAddr));
   } catch {
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `invalid bind address ${JSON.stringify(rawAddr)}`, culprit: "caller" });
   }
 };
 
-function assertBindProtocolAndCredentials(url: URL, allowHttps: boolean): void {
+function assertBindProtocolAndCredentials(url: UrlParts, allowHttps: boolean): void {
   if (url.protocol !== "http:" && !(allowHttps && url.protocol === "https:"))
     throw createCapcliError({
       code: "E_CONTRACT_VIOLATION",
@@ -47,7 +50,7 @@ function assertBindProtocolAndCredentials(url: URL, allowHttps: boolean): void {
     });
 }
 
-const parseBindPort = (url: URL, rawAddr: string, allowZeroPort: boolean): number => {
+const parseBindPort = (url: UrlParts, rawAddr: string, allowZeroPort: boolean): number => {
   const port = Number(url.port);
   if (!Number.isInteger(port) || port < 0 || port > 65_535 || Object.is(port, -0))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: `invalid rpc port in ${rawAddr}`, culprit: "caller" });
@@ -95,14 +98,14 @@ export function isLoopbackAddress(address: string): boolean {
   return isLoopbackIpLiteral(normalizeHostname(address));
 }
 
+const MIRROR_URI_RE = /^(?:none|s3:\/\/[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](?:\/[^\s?#]*)?)$/;
+
 export const assertMirrorUri = (raw: string): string => {
-  const spec = findCliFlagSpec("init", "--mirror");
-  if (spec === undefined || raw.length === 0)
+  if (!MIRROR_URI_RE.test(raw))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `invalid --mirror ${JSON.stringify(raw)}; expected s3://<bucket>[/<prefix>] or none`,
       culprit: "caller",
     });
-  const validated = validateCliFlagValueCore(spec, raw);
-  return typeof validated === "string" ? validated : raw;
+  return raw;
 };

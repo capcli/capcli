@@ -1,5 +1,5 @@
-import { DiagCode, type RawHttpTlsOptions, createCapcliError, decodeUtf8 } from "@capcli/protocol";
-import { closeFdSync, fsConstants, fstatFdSync, openFdSync, readFdSync, readTextFileSync } from "./fs-safe.adapter.js";
+import { constants, closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { DiagCode, type TlsLabels, type TlsOptions, createCapcliError, decodeUtf8 } from "@capcli/protocol";
 
 export interface TlsMaterialOptions {
   readonly label?: string | undefined;
@@ -11,10 +11,10 @@ export interface TlsMaterialOptions {
 const MAX_TLS_MATERIAL_BYTES = 64 * 1024 * 1024;
 
 function readTlsFileCapped(path: string, noFollow: boolean): string {
-  const flags = fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | (noFollow ? fsConstants.O_NOFOLLOW : 0);
-  const fd = openFdSync(path, flags);
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK | (noFollow ? constants.O_NOFOLLOW : 0);
+  const fd = openSync(path, flags);
   try {
-    const st = fstatFdSync(fd);
+    const st = fstatSync(fd);
     if (!st.isFile())
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `not a regular file: ${path}`, culprit: "caller" });
     if (st.size > MAX_TLS_MATERIAL_BYTES)
@@ -28,19 +28,19 @@ function readTlsFileCapped(path: string, noFollow: boolean): string {
     const buf = new Uint8Array(st.size);
     let read = 0;
     while (read < st.size) {
-      const n = readFdSync(fd, buf, read, st.size - read, read);
+      const n = readSync(fd, buf, read, st.size - read, read);
       if (n === 0) break;
       read += n;
     }
     return decodeUtf8(read === st.size ? buf : buf.subarray(0, read));
   } finally {
-    closeFdSync(fd);
+    closeSync(fd);
   }
 }
 
 export function loadTlsMaterial(value: string, opts?: TlsMaterialOptions): string {
   if (value.includes("-----BEGIN")) return value;
-  if (opts?.label === undefined) return readTextFileSync(value);
+  if (opts?.label === undefined) return readFileSync(value, "utf8");
   let read: string;
   try {
     read = readTlsFileCapped(value, opts.noFollow === true);
@@ -58,12 +58,12 @@ export function loadTlsMaterial(value: string, opts?: TlsMaterialOptions): strin
 }
 
 export interface MaterializeTlsOptions {
-  readonly labels?: { readonly cert: string; readonly key: string; readonly ca: string } | undefined;
+  readonly labels?: TlsLabels | undefined;
   readonly noFollow?: boolean | undefined;
   readonly requestCertWhenCa?: boolean | undefined;
 }
 
-export function materializeTlsOptions(tls: RawHttpTlsOptions, opts?: MaterializeTlsOptions): RawHttpTlsOptions {
+export function materializeTlsOptions(tls: TlsOptions, opts?: MaterializeTlsOptions): TlsOptions {
   const material = (value: string, label: string | undefined): string =>
     loadTlsMaterial(value, {
       ...(label !== undefined ? { label, rejectEmpty: true } : {}),

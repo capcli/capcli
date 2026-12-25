@@ -1,64 +1,19 @@
-import { DiagCode, createCapcliError, fromEntries, objectEntries } from "@capcli/protocol";
+import { DiagCode, type UrlParts, createCapcliError, fromEntries, objectEntries, parseUrl } from "@capcli/protocol";
 import type { RedirectState } from "./driver.types.js";
 
-export const EGRESS_FETCH_TIMEOUT_MS = 15_000;
 export const MAX_REDIRECTS = 3;
 export const MAX_REDIRECT_HOPS = 10;
 export const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 const CROSS_ORIGIN_STRIPPED_HEADERS: readonly string[] = "authorization cookie x-signature x-api-key idempotency-key".split(" ");
-const FORBIDDEN_REQUEST_HEADERS: readonly string[] =
-  "host content-length connection proxy-authorization proxy-connection transfer-encoding te trailer upgrade".split(" ");
-export const CONNECT_RETRY_CODES: readonly string[] = "ECONNREFUSED ETIMEDOUT EHOSTUNREACH ENETUNREACH EAI_AGAIN".split(" ");
 
-export function parseLoopbackUrlCore(urlStr: string, egressHosts: readonly string[] | undefined, httpsOnly: boolean): URL {
-  let url: URL;
-  try {
-    url = new URL(urlStr);
-  } catch {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: "invalid egress url", culprit: "caller" });
-  }
-  if (
-    (url.protocol !== "http:" && url.protocol !== "https:") ||
-    (httpsOnly && url.protocol !== "https:") ||
-    url.username.length > 0 ||
-    url.password.length > 0
-  ) {
-    throw createCapcliError({ code: DiagCode.E_IO_SSRF, remedy: `blocked egress protocol ${url.protocol}`, culprit: "caller" });
-  }
-  const host = url.hostname.toLowerCase();
-  if (egressHosts !== undefined && !egressHosts.some((entry) => host === entry.toLowerCase() || host.endsWith(`.${entry.toLowerCase()}`))) {
-    throw createCapcliError({
-      code: DiagCode.E_IO_SSRF,
-      remedy: `egress host ${JSON.stringify(host)} is not allowlisted`,
-      culprit: "caller",
-    });
-  }
-  return url;
-}
-
-export function pinnedHeadersCore(
-  url: URL,
-  headers: Readonly<Record<string, string>>,
-  body: Uint8Array | undefined,
-): Record<string, string> {
-  const out: Record<string, string> = fromEntries(
-    objectEntries(headers).filter(([name]) => !FORBIDDEN_REQUEST_HEADERS.includes(name.toLowerCase())),
-  );
-  out["host"] = url.host;
-  out["connection"] = "close";
-  if (!Object.keys(out).some((name) => name.toLowerCase() === "accept-encoding")) out["accept-encoding"] = "identity";
-  if (body !== undefined) out["content-length"] = String(body.byteLength);
-  return out;
-}
-
-export const defaultEgressPortCore = (isHttps: boolean): number => (isHttps ? 443 : 80);
-
-export const egressErrCodeOfCore = (err: object | null): string =>
-  err !== null && "code" in err && typeof err.code === "string" ? err.code : "";
-
+/**
+ * Redirect policy only: DNS pinning, IP validation, and transport live in
+ * runtime pinnedHttpRequest. Cross-origin redirects carrying auth or a body
+ * are refused outright; https->http downgrade is refused.
+ */
 export function assertRedirectAllowedCore(
-  parsed: URL,
-  next: URL,
+  parsed: UrlParts,
+  next: UrlParts,
   status: number,
   headers: Readonly<Record<string, string>>,
   body: string | undefined,
@@ -79,7 +34,7 @@ export function assertRedirectAllowedCore(
 }
 
 export function nextRedirectStateCore(input: {
-  readonly parsed: URL;
+  readonly parsed: UrlParts;
   readonly loc: string;
   readonly status: number;
   readonly method: string;
@@ -87,12 +42,12 @@ export function nextRedirectStateCore(input: {
   readonly body: string | undefined;
 }): RedirectState {
   const { parsed, loc, status, method, headers, body } = input;
-  const next = new URL(loc, parsed.toString());
+  const next = parseUrl(loc, parsed.href);
   const dropBody = status === 303 || ((status === 301 || status === 302) && method === "POST");
   const nextHeaders = assertRedirectAllowedCore(parsed, next, status, headers, dropBody ? undefined : body);
-  if (!dropBody) return { url: next.toString(), method, headers: nextHeaders, body };
+  if (!dropBody) return { url: next.href, method, headers: nextHeaders, body };
   for (const name of Object.keys(nextHeaders)) {
     if (["content-type", "content-length"].includes(name.toLowerCase())) delete nextHeaders[name];
   }
-  return { url: next.toString(), method: "GET", headers: nextHeaders, body: undefined };
+  return { url: next.href, method: "GET", headers: nextHeaders, body: undefined };
 }

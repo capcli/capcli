@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import { runInitVerb } from "../src/init.wire.js";
-import type { RemoteControlRpc } from "../src/surface.types.js";
+import type { LocalSurfaceContext, RemoteControlRpc } from "../src/surface.types.js";
 
 const noRpc: RemoteControlRpc = {
   invokeControlVerb: async () => {
@@ -37,7 +37,8 @@ const spec = JSON.stringify({
     },
   },
 });
-const ctxFor = (workspaceDir: string) => ({
+const ctxFor = (workspaceDir: string): LocalSurfaceContext => ({
+  mode: "local",
   workspaceDir,
   stateDir: join(workspaceDir, ".capcli"),
   storePath: join(workspaceDir, ".capcli", "private", "capcli.db"),

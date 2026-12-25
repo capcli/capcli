@@ -1,4 +1,4 @@
-import { DiagCode, type RuntimeEnv, createCapcliError } from "@capcli/protocol";
+import { DiagCode, type RuntimeEnv, type TopologyMode, UnimplementedError, createCapcliError } from "@capcli/protocol";
 
 export function assertBootPragmaCore(journalMode: string, synchronous: number, userVersion: number, expectedVersion: number): void {
   if (journalMode.toLowerCase() !== "wal")
@@ -56,4 +56,9 @@ export function buildJournalArchiveFilenameCore(fromSeq: number, toSeq: number):
     });
   }
   return `journal-${String(fromSeq).padStart(16, "0")}-${String(toSeq).padStart(16, "0")}.json.zst`;
+}
+
+/** Sharded topology has no engine implementation; fail loudly at boot, never silently degrade. */
+export function assertTopologySupportedCore(topologyMode: TopologyMode): void {
+  if (topologyMode === "sharded") throw new UnimplementedError("topology_mode sharded");
 }

@@ -9,14 +9,15 @@ import {
   syncInstanceConfigForStore,
   touchHeartbeat,
 } from "@capcli/engine";
-import { type EngineStoreHandle, FROZEN_LIMITS, type ResourceSpec, classifyErrorInstance } from "@capcli/protocol";
+import { FROZEN_LIMITS, type ResourceSpec } from "@capcli/protocol";
 import { writeStderrJsonLog } from "@capcli/runtime";
+import { startDispatchInterval } from "./dispatch-timer.wire.js";
 import { type MirrorController, isFatalMirrorFailure } from "./mirror-controller.wire.js";
-import { startDispatchIntervalAdapter } from "./runtime.adapter.js";
+import type { SurfaceStore } from "./store.wire.js";
 import type { DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
 interface DaemonLoopInput {
-  readonly activeStore: EngineStoreHandle;
+  readonly activeStore: SurfaceStore;
   readonly opts: DaemonStartOptions;
   readonly bundlesDir: string;
   readonly journalArchiveDir: string | null;
@@ -54,7 +55,7 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
   let lastConfigSync = 0;
   let lastSweep = 0;
   const rt = { bundleSha: initialBundleSha, resources: initialResources, activeTick: Promise.resolve() };
-  const stopTimer = startDispatchIntervalAdapter(
+  const stopTimer = startDispatchInterval(
     async (now) => {
       const tick = (async () => {
         if (now - lastConfigSync >= 5000) {
@@ -82,22 +83,22 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
           await withMirrorLock(async () => {
             const m = activeMirror();
             if (m !== undefined) {
-              const ioRes = await runIoOutboxTick(activeStore, rt.resources, m, now);
+              const ioRes = await runIoOutboxTick(activeStore, rt.resources, now, m);
               mirror.adoptLease(ioRes.mirror);
             }
             let lease = mirror.lease();
             if (lease === undefined) return;
-            lease = await shipWalChunks({ uri: mirrorUri }, activeStore.dbPath, lease, now);
+            lease = await shipWalChunks({ uri: mirrorUri }, activeStore.dbPath, lease, now, mirror.s3Deps());
             if (lease.head.wal_bytes >= FROZEN_LIMITS.WAL_CHECKPOINT_TARGET_BYTES)
-              lease = await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease, now);
+              lease = await flushMirrorCheckpoint({ uri: mirrorUri }, activeStore.dbPath, lease, now, mirror.s3Deps());
             if (now - lastHeartbeat >= FROZEN_LIMITS.MIRROR_HEARTBEAT_MS) {
-              lease = await refreshMirrorHeartbeat({ uri: mirrorUri }, lease, now);
+              lease = await refreshMirrorHeartbeat({ uri: mirrorUri }, lease, now, mirror.s3Deps());
               lastHeartbeat = now;
             }
             mirror.setLease(lease);
           });
         } else {
-          await runIoOutboxTick(activeStore, rt.resources, undefined, now);
+          await runIoOutboxTick(activeStore, rt.resources, now, undefined);
         }
         if (now - lastSweep >= 60_000) {
           if (mirrorUri !== undefined && mirror.lease() !== undefined) {
@@ -114,23 +115,24 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
       await tick;
     },
     FROZEN_LIMITS.DISPATCH_INTERVAL_MS,
-    (err, message, isViewSig, dyffrError) => {
-      const failure = classifyErrorInstance(err, message, isViewSig, dyffrError);
+    (failure) => {
       mirror.recordFailure(failure);
       writeStderrJsonLog("daemon_tick_error", {
         code: failure.kind === "capcli" ? failure.diagnostic.code : failure.kind,
-        message,
+        message: failure.kind === "capcli" ? failure.diagnostic.remedy : failure.message,
       });
       if (isFatalMirrorFailure(failure)) onFatal();
     },
   );
-  const stopHeartbeat = startDispatchIntervalAdapter(
+  const stopHeartbeat = startDispatchInterval(
     async (now) => {
       touchHeartbeat(activeStore, now);
     },
     1_000,
-    (err, message) => {
-      writeStderrJsonLog("daemon_heartbeat_error", { message: err instanceof Error ? err.message : message });
+    (failure) => {
+      writeStderrJsonLog("daemon_heartbeat_error", {
+        message: failure.kind === "capcli" ? failure.diagnostic.remedy : failure.message,
+      });
     },
   );
   return {

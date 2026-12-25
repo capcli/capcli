@@ -1,24 +1,16 @@
-import { createBackupSnapshot, loadExecutionContext, openEngineStore, syncInstanceConfigForStore } from "@capcli/engine";
-import { DiagCode, decodeUtf8Lossy, fromEntries, objectEntries, objectValues, utf8Bytes } from "@capcli/protocol";
-import type {
-  EngineStoreHandle,
-  RegistryViewEntry,
-  SourceArchive,
-  StagedBundleArtifact,
-  VerifyOptions,
-  VerifyReport,
-  VerifyStageResult,
-} from "@capcli/protocol";
-import { createDiagnostic } from "@capcli/protocol";
-import { materializeBundleDirAdapter, writeContractsDtsAdapter } from "./bundle-fs.adapter.js";
+import { decodeResourceSpecCore, syncInstanceConfigForStore } from "@capcli/engine";
+import { fromEntries, objectEntries, objectValues, utf8Bytes } from "@capcli/protocol";
+import type { SourceArchive, StagedBundleArtifact, VerifyOptions, VerifyReport } from "@capcli/protocol";
+import { join, nowMs } from "@capcli/runtime";
+import { materializeBundleDir, writeContractsDts } from "./bundle-fs.wire.js";
 import { buildBundleMetadata, loadAndBundleArtifacts, stageArchiveToDir } from "./bundle.wire.js";
-import { runDeterminismStage } from "./determinism.wire.js";
-import { checkRegistryGraphDiagsCore } from "./registry-graph.core.js";
-import { cleanupStagingDirAdapter, readStagedSourceTextsAdapter } from "./staging.adapter.js";
-import { runAstPurityStage, runCompileStage } from "./verify-compile.wire.js";
+import type { GovernanceStore } from "./engine-store.wire.js";
+import type { ProvenViewEntry } from "./sql-ast.types.js";
+import { cleanupStagingDir, readStagedSourceTexts } from "./staging.wire.js";
+import { mergedCompileStageOf, runAstPurityStage, runCompileStage } from "./verify-compile.wire.js";
+import { executeFullVerify } from "./verify-full.wire.js";
 import { assembleVerifyReportCore } from "./verify-report.core.js";
-import { runResourcesStage, runSnapshotAndTailStages } from "./verify-tail.wire.js";
-import { proveWorkspaceViews, runViewsIsolationStage } from "./verify-views.wire.js";
+import { proveWorkspaceViews } from "./verify-views.wire.js";
 import type { ExtractedBundleArtifacts } from "./verify.types.js";
 
 function collectBundleFiles(artifacts: ExtractedBundleArtifacts): Readonly<Record<string, Uint8Array>> {
@@ -31,7 +23,7 @@ function buildStagedBundle(
   archive: SourceArchive,
   stagingDir: string,
   artifacts: ExtractedBundleArtifacts,
-  provenViews: Readonly<Record<string, RegistryViewEntry>>,
+  provenViews: Readonly<Record<string, ProvenViewEntry>>,
 ): StagedBundleArtifact {
   return buildBundleMetadata({
     archive,
@@ -46,108 +38,28 @@ function buildStagedBundle(
 }
 
 function writeWorktreeContractsDts(options: VerifyOptions, staged: StagedBundleArtifact): void {
-  if (options.worktreeDir !== undefined) writeContractsDtsAdapter(`${options.worktreeDir}/contracts.d.ts`, staged.contracts_dts);
+  if (options.worktreeDir !== undefined) writeContractsDts(join(options.worktreeDir, "contracts.d.ts"), staged.contracts_dts);
 }
-
-const starterDriftDiags = (archive: SourceArchive, staged: StagedBundleArtifact) => {
-  const starter = archive.entries.find((e) => e.path === "contracts.d.ts");
-  if (starter === undefined) return [];
-  const text = decodeUtf8Lossy(starter.bytes);
-  const normalize = (dts: string): string =>
-    dts
-      .replace(/import[^;]+;/, "")
-      .replace(/"([A-Za-z_$][A-Za-z0-9_$]*)"(\??:)/g, "$1$2")
-      .replace(/;/g, "")
-      .replace(/,([\]}])/g, "$1")
-      .replace(/\(\{/g, "{")
-      .replace(/\}\)/g, "}")
-      .replace(/\(([A-Za-z_$][A-Za-z0-9_$]*)\)/g, "$1")
-      .replace(/\s+/g, "");
-  return normalize(text) === normalize(staged.contracts_dts)
-    ? []
-    : [
-        createDiagnostic({
-          code: DiagCode.E_VERIFY_COMPILE,
-          remedy:
-            "committed contracts.d.ts starter is stale vs generated contracts; regenerate it (capcli verify writes .capcli/worktree/contracts.d.ts) and commit the result",
-          culprit: "cell",
-        }),
-      ];
-};
 
 export async function materializeContractsDtsFromArchive(archive: SourceArchive): Promise<string> {
   const stagingDir = stageArchiveToDir(archive);
   try {
-    const sources = readStagedSourceTextsAdapter(stagingDir);
-    const artifacts = await loadAndBundleArtifacts(stagingDir, sources);
-    const { provenViews } = proveWorkspaceViews(artifacts);
+    const sources = readStagedSourceTexts(stagingDir);
+    const artifacts = await loadAndBundleArtifacts(stagingDir, sources, undefined, decodeResourceSpecCore);
+    const { provenViews } = proveWorkspaceViews(artifacts, nowMs());
     const staged = buildStagedBundle(archive, stagingDir, artifacts, provenViews);
     return staged.contracts_dts;
   } finally {
-    cleanupStagingDirAdapter(stagingDir);
+    cleanupStagingDir(stagingDir);
   }
 }
 
-interface FullVerifyInput {
-  readonly store: EngineStoreHandle;
-  readonly stagingDir: string;
-  readonly staged: StagedBundleArtifact;
-  readonly artifacts: ExtractedBundleArtifacts;
-  readonly compileStage: VerifyStageResult;
-  readonly provenViews: Readonly<Record<string, RegistryViewEntry>>;
-  readonly viewProofStage: VerifyStageResult;
-  readonly inferredRights: Readonly<Record<string, readonly string[]>> | undefined;
-  readonly sliceCell?: string | undefined;
-}
-
-async function executeFullVerify(input: FullVerifyInput): Promise<VerifyReport> {
-  const { store, stagingDir, staged, artifacts, compileStage, provenViews, viewProofStage, inferredRights, sliceCell } = input;
-  materializeBundleDirAdapter(stagingDir, staged);
-  const bundleDir = `${stagingDir}/${staged.bundle_sha256}`;
-  const detStage = await runDeterminismStage(bundleDir, artifacts, loadExecutionContext(store).workerOpts());
-  const resStage = runResourcesStage(store, artifacts);
-  const snap = createBackupSnapshot(store, stagingDir);
-  const snapStore = openEngineStore(snap.file_path);
-  try {
-    const viewStage = runViewsIsolationStage(snapStore, provenViews, viewProofStage, artifacts);
-    const tailStages = await runSnapshotAndTailStages({
-      store,
-      snapStore,
-      stagingDir,
-      snapPath: snap.file_path,
-      bundleDir,
-      staged,
-      artifacts,
-      sliceCell,
-    });
-    return assembleVerifyReportCore(staged, [compileStage, detStage, resStage, viewStage, ...tailStages], inferredRights);
-  } finally {
-    snapStore.close();
-  }
-}
-
-function mergedCompileStageOf(
-  archive: SourceArchive,
-  staged: ReturnType<typeof buildBundleMetadata>,
-  options: VerifyOptions,
-  compiled: ReturnType<typeof runCompileStage>,
-): VerifyStageResult {
-  const diagnostics = options.contractsOnly
-    ? compiled.stage.diagnostics
-    : [
-        ...compiled.stage.diagnostics,
-        ...checkRegistryGraphDiagsCore(staged, options.sliceCell, compiled.inferredRights),
-        ...starterDriftDiags(archive, staged),
-      ];
-  return { stage: "compile", ok: diagnostics.length === 0, duration_ms: compiled.stage.duration_ms, diagnostics };
-}
-
-export async function verifySystemArchive(store: EngineStoreHandle, archive: SourceArchive, options: VerifyOptions): Promise<VerifyReport> {
+export async function verifySystemArchive(store: GovernanceStore, archive: SourceArchive, options: VerifyOptions): Promise<VerifyReport> {
   syncInstanceConfigForStore(store);
   const stagingDir = stageArchiveToDir(archive);
   try {
-    const sources = readStagedSourceTextsAdapter(stagingDir, options.sliceCell);
-    const astStage = runAstPurityStage(sources, options);
+    const sources = readStagedSourceTexts(stagingDir, options.sliceCell);
+    const astStage = runAstPurityStage(sources, options, nowMs());
     if (!astStage.ok) {
       const emptyStaged = buildBundleMetadata({
         archive,
@@ -161,14 +73,13 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
       });
       return assembleVerifyReportCore(emptyStaged, [astStage]);
     }
-    const fullSources =
-      options.sliceCell !== undefined && options.sliceCell.length > 0 ? readStagedSourceTextsAdapter(stagingDir) : sources;
-    const artifacts = await loadAndBundleArtifacts(stagingDir, fullSources, options.sliceCell);
-    const { provenViews, stage: viewProofStage } = proveWorkspaceViews(artifacts);
+    const fullSources = options.sliceCell !== undefined && options.sliceCell.length > 0 ? readStagedSourceTexts(stagingDir) : sources;
+    const artifacts = await loadAndBundleArtifacts(stagingDir, fullSources, options.sliceCell, decodeResourceSpecCore);
+    const { provenViews, stage: viewProofStage } = proveWorkspaceViews(artifacts, nowMs());
     const staged = buildStagedBundle(archive, stagingDir, artifacts, provenViews);
     if (!viewProofStage.ok) return assembleVerifyReportCore(staged, [astStage, viewProofStage]);
-    writeContractsDtsAdapter(`${stagingDir}/.capcli/worktree/contracts.d.ts`, staged.contracts_dts);
-    const compiled = runCompileStage(stagingDir, sources, artifacts, options);
+    writeContractsDts(join(stagingDir, ".capcli", "worktree", "contracts.d.ts"), staged.contracts_dts);
+    const compiled = runCompileStage(stagingDir, sources, artifacts, options, nowMs());
     const mergedCompileStage = mergedCompileStageOf(archive, staged, options, compiled);
     const inferred = options.inferRights ? compiled.inferredRights : undefined;
     if (!mergedCompileStage.ok) return assembleVerifyReportCore(staged, [astStage, mergedCompileStage], inferred);
@@ -194,9 +105,9 @@ export async function verifySystemArchive(store: EngineStoreHandle, archive: Sou
     const fullStages = [astStage, ...report.stages];
     const fullReport = assembleVerifyReportCore(staged, fullStages, inferred);
     writeWorktreeContractsDts(options, staged);
-    if (fullReport.ok && options.bundlesDir !== undefined) materializeBundleDirAdapter(options.bundlesDir, staged);
+    if (fullReport.ok && options.bundlesDir !== undefined) materializeBundleDir(options.bundlesDir, staged);
     return fullReport;
   } finally {
-    cleanupStagingDirAdapter(stagingDir);
+    cleanupStagingDir(stagingDir);
   }
 }

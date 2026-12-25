@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { cell, s } from "../src/dsl.wire.js";
+import { cell } from "../src/cell-builder.core.js";
+import { s } from "../src/schema.core.js";
 
 describe("partitioned key static typing", () => {
   test("payload-only partition key builds", () => {
@@ -64,5 +65,60 @@ describe("partitioned key static typing", () => {
       ])
       .build();
     expect(built.manifest.concurrency).toEqual({ mode: "partitioned", partition_by: "order_id" });
+  });
+});
+
+describe("partitioned key subscribes parity", () => {
+  test("subscribe-payload-only partition key builds (subscribes-only cell)", () => {
+    const built = cell("sub_keyed")
+      .doc("sub keyed")
+      .partitioned("order_id")
+      .state(s.object({ status: s.string() }))
+      .subscribes({
+        "topic.order_event": {
+          schema: s.object({ order_id: s.string() }),
+          requireClean: true,
+          handle: () => [],
+        },
+      })
+      .fixtures((f) => [
+        f.turn({ name: "evt", golden: true, state: null, message: "topic.order_event", payload: { order_id: "ord_1" }, expectEffects: [] }),
+      ])
+      .build();
+    expect(built.manifest.concurrency).toEqual({ mode: "partitioned", partition_by: "order_id" });
+    expect(built.manifest.subscribes["topic.order_event"]?.require_clean).toBe(true);
+  });
+
+  test("subscribe payload satisfies key that state and messages lack", () => {
+    const built = cell("sub_rescues")
+      .doc("sub rescues")
+      .partitioned("order_id")
+      .state(s.object({ status: s.string() }))
+      .messages({ ping: { schema: s.object({ note: s.string() }) } })
+      .handlers({ ping: () => [] })
+      .subscribes({
+        "topic.order_event": { schema: s.object({ order_id: s.string() }), handle: () => [] },
+      })
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: { note: "hi" }, expectEffects: [] })])
+      .build();
+    expect(built.manifest.id).toBe("sub_rescues");
+  });
+
+  test("partition key in neither state, messages, nor subscribes makes build never and throws at runtime", () => {
+    const bad = cell("sub_unkeyed")
+      .doc("sub unkeyed")
+      .partitioned("order_id")
+      .state(s.object({ status: s.string() }))
+      .subscribes({
+        "topic.order_event": { schema: s.object({ note: s.string() }), handle: () => [] },
+      })
+      .fixtures((f) => [
+        f.turn({ name: "evt", golden: true, state: null, message: "topic.order_event", payload: { note: "hi" }, expectEffects: [] }),
+      ]);
+    const buildIsNever: typeof bad.build extends never ? true : false = true;
+    expect(buildIsNever).toBe(true);
+    const build: unknown = bad.build;
+    if (typeof build !== "function") throw new Error("build must be a function at runtime");
+    expect(() => build()).toThrow("partition_by order_id");
   });
 });

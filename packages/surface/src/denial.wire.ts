@@ -1,15 +1,8 @@
 import { recordDenialAndCheckThrash } from "@capcli/governance";
-import {
-  DiagCode,
-  type DiagnosticCode,
-  classifyErrorInstance,
-  createCapcliError,
-  extractErrorInfo,
-  mapTransportFailure,
-} from "@capcli/protocol";
+import { DiagCode, type DiagnosticCode, classifyErrorInstance, createCapcliError, mapTransportFailure } from "@capcli/protocol";
 import { nowMs } from "@capcli/runtime";
 import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import type { CapcliTransportDeps } from "./dyffr.types.js";
+import type { CapcliTransportDeps } from "./transport.types.js";
 
 export const DENIAL_CODES: readonly DiagnosticCode[] = [DiagCode.E_PERMISSION_DENIED, DiagCode.E_SCOPE_DENIED, DiagCode.E_TAINT_REJECTED];
 
@@ -29,6 +22,5 @@ export function recordDenialForFailure(
     remedy: `permit ${permitId} paused after repeated denials`,
     culprit: "caller",
   });
-  const info = extractErrorInfo(cooldown);
-  return mapTransportFailure(classifyErrorInstance(info.err, info.message, info.isViewSig), traceId);
+  return mapTransportFailure(classifyErrorInstance(cooldown, cooldown.message), traceId);
 }

@@ -1,85 +1,92 @@
-import type { VerbResult } from "@capcli/protocol";
-import { suggestionSuffix } from "@capcli/protocol";
 import {
   DATA_SUBCOMMANDS,
   DiagCode,
-  type EngineStoreHandle,
   PERMIT_SUBCOMMANDS,
   type SourceArchive,
   createCapcliError,
   pickOneOf,
+  suggestionSuffix,
 } from "@capcli/protocol";
-import { runEmitVerb } from "./actions.wire.js";
 import { runDataVerb } from "./data.wire.js";
+import { runEmitVerb } from "./emit.wire.js";
 import { runPermitVerb } from "./permit.wire.js";
 import { runStatusVerb } from "./status-verb.wire.js";
+import type { SurfaceStore } from "./store.wire.js";
 import { runApplyVerb } from "./surface-apply.wire.js";
 import { runVerifyVerb } from "./surface-verify.wire.js";
-import type { ParsedCommand, SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import type { ParsedCommand, SurfaceContext, VerbResult } from "./surface.types.js";
 
-type ControlRouteVerb = "status" | "emit" | "verify" | "apply" | "permit" | "data";
+function assertPositionalLimit(parsed: ParsedCommand): void {
+  const maxByVerb: Readonly<Record<string, number>> = { status: 0, permit: 2, data: 2, emit: 2 };
+  const maxPositional = maxByVerb[parsed.verb] ?? 1;
+  if (parsed.positional.length > maxPositional)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unexpected positional argument ${JSON.stringify(parsed.positional[maxPositional])} for ${parsed.verb}`,
+      culprit: "caller",
+    });
+}
 
-function localVerbRoutes(
-  store: EngineStoreHandle,
+function dispatchPermitVerb(
+  store: SurfaceStore,
   ctx: SurfaceContext,
-  opts: VerbCommandOptions,
-  positional: readonly string[],
-  remoteArchive?: SourceArchive,
-): Readonly<Record<ControlRouteVerb, () => Promise<VerbResult> | VerbResult>> {
-  const target = positional[0] ?? "";
-  const arg2 = positional[1] ?? "";
-  const emitPayload = positional[1] ?? "";
-  return {
-    status: () => runStatusVerb(store, ctx, opts),
-    emit: () => runEmitVerb(store, target, emitPayload, ctx, opts),
-    verify: () =>
-      runVerifyVerb(store, ctx, { ...opts, sliceCell: opts.sliceCell ?? (target.length > 0 ? target : undefined) }, remoteArchive),
-    apply: () => runApplyVerb(store, ctx, opts, target),
-    permit: () => {
-      const sub = pickOneOf(PERMIT_SUBCOMMANDS, target);
-      if (sub === undefined)
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `unknown permit subcommand ${JSON.stringify(target)}${suggestionSuffix(target, PERMIT_SUBCOMMANDS)}; valid subcommands: ${PERMIT_SUBCOMMANDS.join(", ")}`,
-        });
-      return runPermitVerb(store, ctx, sub, arg2, opts);
-    },
-    data: () => {
-      const sub = pickOneOf(DATA_SUBCOMMANDS, target);
-      if (sub === undefined)
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `unknown data subcommand ${JSON.stringify(target)}${suggestionSuffix(target, DATA_SUBCOMMANDS)}; valid subcommands: ${DATA_SUBCOMMANDS.join(", ")}`,
-        });
-      return runDataVerb(store, ctx, sub, arg2, opts);
-    },
-  };
+  parsed: Extract<ParsedCommand, { verb: "permit" }>,
+  target: string,
+  arg2: string,
+): Promise<VerbResult> | VerbResult {
+  const sub = pickOneOf(PERMIT_SUBCOMMANDS, target);
+  if (sub === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unknown permit subcommand ${JSON.stringify(target)}${suggestionSuffix(target, PERMIT_SUBCOMMANDS)}; valid subcommands: ${PERMIT_SUBCOMMANDS.join(", ")}`,
+    });
+  return runPermitVerb(store, ctx, sub, arg2, parsed.options);
+}
+
+function dispatchDataVerb(
+  store: SurfaceStore,
+  ctx: SurfaceContext,
+  parsed: Extract<ParsedCommand, { verb: "data" }>,
+  target: string,
+  arg2: string,
+): Promise<VerbResult> | VerbResult {
+  const sub = pickOneOf(DATA_SUBCOMMANDS, target);
+  if (sub === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unknown data subcommand ${JSON.stringify(target)}${suggestionSuffix(target, DATA_SUBCOMMANDS)}; valid subcommands: ${DATA_SUBCOMMANDS.join(", ")}`,
+    });
+  return runDataVerb(store, ctx, sub, arg2, parsed.options);
 }
 
 export function dispatchControlVerb(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   ctx: SurfaceContext,
   parsed: ParsedCommand,
   remoteArchive?: SourceArchive,
 ): Promise<VerbResult> | VerbResult {
-  const routeVerb = parsed.verb;
-  if (
-    routeVerb === "init" ||
-    routeVerb === "up" ||
-    routeVerb === "down" ||
-    routeVerb === "mcp" ||
-    routeVerb === "query" ||
-    routeVerb === "inspect"
-  ) {
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${routeVerb} is not a control verb` });
+  assertPositionalLimit(parsed);
+  const target = parsed.positional[0] ?? "";
+  const arg2 = parsed.positional[1] ?? "";
+  switch (parsed.verb) {
+    case "status":
+      return runStatusVerb(store, ctx, parsed.options);
+    case "emit":
+      return runEmitVerb(store, target, arg2, ctx, parsed.options);
+    case "verify":
+      return runVerifyVerb(
+        store,
+        ctx,
+        { ...parsed.options, sliceCell: parsed.options.sliceCell ?? (target.length > 0 ? target : undefined) },
+        remoteArchive,
+      );
+    case "apply":
+      return runApplyVerb(store, ctx, parsed.options, target);
+    case "permit":
+      return dispatchPermitVerb(store, ctx, parsed, target, arg2);
+    case "data":
+      return dispatchDataVerb(store, ctx, parsed, target, arg2);
+    default:
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${parsed.verb} is not a control verb` });
   }
-  const maxByVerb: Readonly<Record<string, number>> = { status: 0, permit: 2, data: 2, emit: 2 };
-  const maxPositional = maxByVerb[routeVerb] ?? 1;
-  if (parsed.positional.length > maxPositional)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unexpected positional argument ${JSON.stringify(parsed.positional[maxPositional])} for ${routeVerb}`,
-      culprit: "caller",
-    });
-  return localVerbRoutes(store, ctx, parsed.options, parsed.positional, remoteArchive)[routeVerb]();
 }

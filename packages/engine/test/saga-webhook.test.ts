@@ -2,14 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { createConnection } from "node:net";
 import { DiagCode } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/runtime";
+import { hmacSha256Hex, sha256Hex } from "@capcli/runtime";
 import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
 import { assertPreTurnPermitCore } from "../src/dispatch-exec.core.js";
-import { startBunWebhookServerAdapter } from "../src/http.adapter.js";
 import { resolveIoTargetUrlCore } from "../src/io.core.js";
 import { decodeRegistryView } from "../src/registry.core.js";
 import type { SignalRow } from "../src/store.types.js";
+import { startWebhookHttpServer } from "../src/webhook-http.wire.js";
 import {
   type WebhookCryptoDeps,
   assertWebhookSignatureCore,
@@ -69,7 +69,7 @@ describe("webhook ingress law", () => {
           headers,
           signedPayload: signed,
           secrets: ["whsec_x"],
-          tolerance_seconds: 300,
+          toleranceSeconds: 300,
           nowMs,
           deps: cryptoDeps,
         }),
@@ -84,7 +84,7 @@ describe("webhook ingress law", () => {
           headers,
           signedPayload: signed,
           secrets: ["whsec_x"],
-          tolerance_seconds: 300,
+          toleranceSeconds: 300,
           nowMs,
           deps: cryptoDeps,
         }),
@@ -106,7 +106,7 @@ describe("webhook ingress law", () => {
               headers,
               signedPayload: signed,
               secrets: ["whsec_x"],
-              tolerance_seconds: 300,
+              toleranceSeconds: 300,
               nowMs: clientMs + delayMs,
               deps: cryptoDeps,
             }),
@@ -121,7 +121,7 @@ describe("webhook ingress law", () => {
               headers,
               signedPayload: signed,
               secrets: ["whsec_x"],
-              tolerance_seconds: 300,
+              toleranceSeconds: 300,
               nowMs: clientMs + delayMs,
               deps: cryptoDeps,
             }),
@@ -196,7 +196,7 @@ describe("budget continuation law", () => {
       durationMs: 1,
       maxAttempts: 3,
       budgetDebited: true,
-      sha256: sha256Hex,
+      hmac: hmacSha256Hex,
     });
     expect(plan.refundBudgetPermitIds).toEqual(["perm_root"]);
     const externalPlan = planTurnFaultCore({
@@ -208,7 +208,7 @@ describe("budget continuation law", () => {
       durationMs: 1,
       maxAttempts: 3,
       budgetDebited: true,
-      sha256: sha256Hex,
+      hmac: hmacSha256Hex,
     });
     expect(externalPlan.refundBudgetPermitIds).toEqual(["perm_leaf", "perm_root"]);
   });
@@ -221,7 +221,7 @@ describe("webhook server metrics and bind policy", () => {
   };
   const onWebhook = () => Promise.resolve({ http_status: 202 as const });
   test("non-loopback metrics require bearer; loopback metrics are open", async () => {
-    const server = await startBunWebhookServerAdapter({
+    const server = await startWebhookHttpServer({
       addr: "0.0.0.0:0",
       onWebhook,
       onMetrics: () => "metric 1\n",
@@ -241,7 +241,7 @@ describe("webhook server metrics and bind policy", () => {
     } finally {
       await server.stop();
     }
-    const loopback = await startBunWebhookServerAdapter({
+    const loopback = await startWebhookHttpServer({
       addr: "127.0.0.1:0",
       onWebhook,
       onMetrics: () => "metric 2\n",
@@ -256,10 +256,10 @@ describe("webhook server metrics and bind policy", () => {
   });
   test("plaintext non-loopback and https without TLS are refused", async () => {
     await expect(
-      startBunWebhookServerAdapter({ addr: "0.0.0.0:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024, deps }),
+      startWebhookHttpServer({ addr: "0.0.0.0:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024, deps }),
     ).rejects.toThrow("refusing plaintext non-loopback webhook bind");
     await expect(
-      startBunWebhookServerAdapter({ addr: "https://127.0.0.1:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024, deps }),
+      startWebhookHttpServer({ addr: "https://127.0.0.1:0", onWebhook, onMetrics: () => "", getMaxWebhookBytes: () => 1024, deps }),
     ).rejects.toThrow("requires TLS");
   });
 });
@@ -297,7 +297,7 @@ describe("webhook and metrics host, origin, and bearer grammar", () => {
     });
   test("evil Host and Origin are 403, legit webhook sender passes, metrics token is strict", async () => {
     const seen: string[] = [];
-    const server = await startBunWebhookServerAdapter({
+    const server = await startWebhookHttpServer({
       addr: "127.0.0.1:0",
       onWebhook: async (resourceId) => {
         seen.push(resourceId);

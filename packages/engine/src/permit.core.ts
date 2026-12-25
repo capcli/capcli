@@ -1,6 +1,6 @@
 import {
-  AWAITING_APPROVAL_STATUS,
   type AuthenticatedPermit,
+  type CellMessageManifest,
   DiagCode,
   FROZEN_LIMITS,
   type JcsObject,
@@ -9,7 +9,6 @@ import {
   type PermitGrantInput,
   type PermitGrantResult,
   type Principal,
-  type RegistryJson,
   type RuntimeEnv,
   type Taint,
   canonicalizeJcs,
@@ -19,8 +18,9 @@ import {
   isJcsObject,
   objectEntries,
   parseJcs,
-  rankApprovalGateMessage,
 } from "@capcli/protocol";
+import type { ApprovalGateCandidateFact } from "./driver.types.js";
+import type { EngineRegistry, EngineRegistryCell } from "./registry.types.js";
 import type { CellRow, PermitRow } from "./store.types.js";
 
 export function parseRightsJsonCore(rightsJson: string): readonly string[] {
@@ -151,27 +151,22 @@ const isApprovalGateMatch = (cell: CellRow, state: JcsObject, gateId: string): b
   );
 };
 
-interface ApprovalGateCandidate {
-  readonly target: string;
-  readonly payload: Record<string, JcsValue>;
-  readonly expected_epoch: number;
-  readonly scope_key: string;
-  readonly require_right: string;
-}
-
-const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: string, note?: string): ApprovalGateCandidate | null => {
-  const entry = registry.cells[cell.cell_type];
-  if (entry === undefined) return null;
-  const msgHit = objectEntries(entry.messages)
-    .map((entryPair) => ({
-      entryPair,
-      rank: rankApprovalGateMessage(entryPair[0], entryPair[1], entry.transitions[entryPair[0]] ?? entryPair[1].transitions ?? []),
-    }))
-    .filter(({ rank }) => rank >= 0)
-    .sort((a, b) => b.rank - a.rank)[0]?.entryPair;
-  if (msgHit === undefined) return null;
-  const [msgName, msgSpec] = msgHit;
-  const partBy = entry.concurrency.mode === "partitioned" ? entry.concurrency.partition_by : null;
+/**
+ * Approval-gate candidate facts: one per (gate-matching active cell, message).
+ * Engine does not rank or filter by awaiting-approval status; surface filters
+ * stateStatus, ranks with protocol rankApprovalGateMessage, and picks.
+ */
+const approvalFactForMessage = (input: {
+  readonly cell: CellRow;
+  readonly state: JcsObject;
+  readonly gateId: string;
+  readonly entry: EngineRegistryCell;
+  readonly partBy: string | null;
+  readonly msgName: string;
+  readonly msgSpec: CellMessageManifest;
+  readonly note?: string | undefined;
+}): ApprovalGateCandidateFact => {
+  const { cell, state, gateId, entry, partBy, msgName, msgSpec, note } = input;
   const candidates: Record<string, JcsValue> = {
     gate_id: gateId,
     decision: "approve",
@@ -184,25 +179,39 @@ const buildGateCandidate = (cell: CellRow, registry: RegistryJson, gateId: strin
   return {
     target: `${cell.cell_type}:${cell.partition_key}.${msgName}`,
     payload,
-    expected_epoch: cell.state_epoch,
-    scope_key: cell.scope_key,
-    require_right: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
+    expectedEpoch: cell.state_epoch,
+    scopeKey: cell.scope_key,
+    requireRight: msgSpec.require_right ?? `emit:${cell.cell_type}.${msgName}`,
+    messageName: msgName,
+    messageSpec: msgSpec,
+    transitions: entry.transitions[msgName] ?? msgSpec.transitions ?? [],
+    stateStatus: typeof state["status"] === "string" ? state["status"] : null,
   };
 };
 
-export function findMatchingApprovalGateCore(
+const approvalFactsForCell = (
+  cell: CellRow,
+  gateId: string,
+  registry: EngineRegistry,
+  note?: string,
+): readonly ApprovalGateCandidateFact[] => {
+  if (cell.deleted_at !== null || cell.status !== "active") return [];
+  const state = parseJcs(cell.json_state);
+  if (!isJcsObject(state) || !isApprovalGateMatch(cell, state, gateId)) return [];
+  const entry = registry.cells[cell.cell_type];
+  if (entry === undefined) return [];
+  const partBy = entry.concurrency.mode === "partitioned" ? entry.concurrency.partition_by : null;
+  return objectEntries(entry.messages).map(([msgName, msgSpec]) =>
+    approvalFactForMessage({ cell, state, gateId, entry, partBy, msgName, msgSpec, note }),
+  );
+};
+
+export function findApprovalGateCandidatesCore(
   cells: readonly CellRow[],
   gateId: string,
-  registry: RegistryJson | null,
+  registry: EngineRegistry | null,
   note?: string,
-): ApprovalGateCandidate | null {
-  if (registry === null) return null;
-  for (const cell of cells) {
-    if (cell.deleted_at !== null || cell.status !== "active") continue;
-    const state = parseJcs(cell.json_state);
-    if (!isJcsObject(state) || state["status"] !== AWAITING_APPROVAL_STATUS || !isApprovalGateMatch(cell, state, gateId)) continue;
-    const hit = buildGateCandidate(cell, registry, gateId, note);
-    if (hit !== null) return hit;
-  }
-  return null;
+): readonly ApprovalGateCandidateFact[] {
+  if (registry === null) return [];
+  return cells.flatMap((cell) => approvalFactsForCell(cell, gateId, registry, note));
 }

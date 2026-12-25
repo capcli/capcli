@@ -1,11 +1,11 @@
-import { ensureVaultKeyFile, grantPermit, initMirrorSeed, initRuntimeMeta, openEngineStore } from "@capcli/engine";
+import { ensureVaultKeyFile, grantPermit, initMirrorSeed, initRuntimeMeta } from "@capcli/engine";
 import { DiagCode, SKILL_MD_FILE, STARTER_CONTRACTS_DTS, createCapcliError, utf8Bytes } from "@capcli/protocol";
-import type { VerbResult } from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { writeAtomicBytes } from "@capcli/runtime";
-import { removePath } from "@capcli/runtime";
+import { nowMs, removeTree } from "@capcli/runtime";
 import { fileExists, newTraceId, writeTextFile } from "@capcli/runtime";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
+import { createS3Deps } from "./mirror-controller.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import {
   renderInstanceConfig,
@@ -15,7 +15,8 @@ import {
   renderWorktreeTsconfig,
 } from "./scaffold.core.js";
 import { syncSkillMd } from "./skill.wire.js";
-import type { SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import { type SurfaceStore, openSurfaceStore } from "./store.wire.js";
+import type { InitCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
 
 export function ensureBundleSigningKey(stateDir: string): string {
   const keyPath = `${stateDir}/private/keys/bundle-signing.key`;
@@ -33,7 +34,7 @@ const createTracker = () => {
   return {
     track,
     rollback: () => {
-      for (const p of createdPaths.reverse()) removePath(p);
+      for (const p of createdPaths.reverse()) removeTree(p);
     },
   };
 };
@@ -74,7 +75,7 @@ const writeInitFiles = (input: InitFilesInput): void => {
   writeTextFile(track(`${workspaceDir}/.capcli-root`), renderRootConfig(instanceId, mirrorUri, rpcAddr));
 };
 
-export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCommandOptions): Promise<VerbResult> {
+export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: InitCommandOptions): Promise<VerbResult> {
   const { workspaceDir, stateDir } = ctx;
   const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
   if (fileExists(ctx.storePath) || fileExists(`${workspaceDir}/.capcli-root`)) {
@@ -103,12 +104,12 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCom
     `${stateDir}/public/contracts.d.ts`,
   ])
     tracker.track(p);
-  let store: ReturnType<typeof openEngineStore> | undefined;
+  let store: SurfaceStore | undefined;
   try {
-    store = openEngineStore(ctx.storePath);
+    store = openSurfaceStore({ dbPath: ctx.storePath, policy: "bootstrap" });
     try {
       initRuntimeMeta(store, instanceId, instanceConfigJson);
-      if (mirrorUri !== undefined) await initMirrorSeed({ uri: mirrorUri }, store.dbPath, instanceId);
+      if (mirrorUri !== undefined) await initMirrorSeed({ uri: mirrorUri }, store.dbPath, instanceId, nowMs(), createS3Deps());
       const granted = grantPermit(store, {
         root_id: "root",
         principal: "human",
@@ -141,6 +142,7 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: VerbCom
         track: tracker.track,
       });
       return {
+        ok: true,
         verb: "init",
         stateModified: true,
         data: {

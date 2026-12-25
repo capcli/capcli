@@ -1,29 +1,30 @@
-import { objectValues } from "@capcli/protocol";
-import type { EngineStoreHandle, InstanceConfig, RegistryJson, RuntimeEnv, VaultRef } from "@capcli/protocol";
-import type { EngineRegistry } from "./driver.types.js";
+import { type InstanceConfig, type VaultRef, objectValues } from "@capcli/protocol";
+import type { EngineRegistry, WorkerRunOptions } from "./driver.types.js";
 import { readInstanceConfig } from "./instance-sync.wire.js";
-import { handleCaches } from "./sqlite-pool.adapter.js";
 import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
-import { readActiveRegistry, readActiveRegistryJson } from "./store.wire.js";
+import type { EngineStore } from "./store.types.js";
+import { readActiveRegistry } from "./store.wire.js";
 import { resolveAllVaultLiterals, resolveVaultSecrets } from "./vault.wire.js";
 
 export interface ExecutionContext {
   readonly stateDir: string;
   readonly config: () => InstanceConfig;
   readonly registry: () => EngineRegistry | null;
-  readonly registryJson: () => RegistryJson | null;
   readonly vaultSecrets: (refs: readonly VaultRef[]) => Readonly<Record<string, string>>;
   readonly vaultLiterals: (refs: readonly VaultRef[]) => readonly string[];
   readonly allVaultLiterals: () => readonly string[];
-  readonly workerOpts: () => { readonly sandbox?: "required" | "cooperative" | undefined; readonly env: RuntimeEnv };
+  readonly workerOpts: () => WorkerRunOptions;
 }
 
-export function loadExecutionContext(store: EngineStoreHandle): ExecutionContext {
+export function loadExecutionContext(store: EngineStore): ExecutionContext {
   const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
-  const caches = handleCaches(store);
+  const caches = store.caches;
   const loadConfig = (): InstanceConfig => {
-    if (caches.config === null) caches.config = readInstanceConfig(store);
-    return caches.config;
+    const cached = caches.readConfig();
+    if (cached !== null) return cached;
+    const loaded = readInstanceConfig(store);
+    caches.writeConfig(loaded);
+    return loaded;
   };
   const vaultCache = caches.vaultCache;
   const vaultSecrets = (refs: readonly VaultRef[]): Readonly<Record<string, string>> =>
@@ -32,13 +33,12 @@ export function loadExecutionContext(store: EngineStoreHandle): ExecutionContext
     stateDir,
     config: loadConfig,
     registry: () => readActiveRegistry(store),
-    registryJson: () => readActiveRegistryJson(store),
     vaultSecrets,
     vaultLiterals: (refs) => objectValues(vaultSecrets(refs)),
     allVaultLiterals: () =>
       resolveAllVaultLiterals(
         stateDir,
-        objectValues(readActiveRegistry(store)?.resources ?? {}).flatMap((resource) => resource.vault_refs),
+        objectValues(readActiveRegistry(store)?.resources ?? {}).flatMap((resource) => resource.vaultRefs),
         { backend: loadConfig().vault.backend },
         vaultCache,
       ),

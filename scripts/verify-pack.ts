@@ -177,12 +177,9 @@ function checkInstalledImports(dir: string, tarballs: ReadonlyMap<string, string
   writeFileSync(join(dir, "import-all.mjs"), `${importScript}\n`);
   const imported = run(["bun", "run", "import-all.mjs"], dir);
   if (imported.code !== 0) fail(`bun import installed: ${imported.out}`);
-  writeFileSync(
-    join(dir, "import-node.mjs"),
-    `import "@capcli/protocol";\nimport "@capcli/contracts";\nconsole.log("node protocol+contracts ok");\n`,
-  );
+  writeFileSync(join(dir, "import-node.mjs"), `import "@capcli/protocol";\nimport "@capcli/sdk";\nconsole.log("node protocol+sdk ok");\n`);
   const nodeImported = run(["node", "import-node.mjs"], dir);
-  if (nodeImported.code !== 0) fail(`node import protocol/contracts: ${nodeImported.out}`);
+  if (nodeImported.code !== 0) fail(`node import protocol/sdk: ${nodeImported.out}`);
 }
 
 function smokeInstall(tarballs: ReadonlyMap<string, string>): void {
@@ -226,7 +223,7 @@ function checkRemoteHelp(dir: string, bin: string): void {
 function checkEngineGraph(tarballs: ReadonlyMap<string, string>): void {
   const dir = mkdtempSync(join(tmpdir(), "capcli-engine-smoke-"));
   const deps: Record<string, string> = {};
-  for (const pkg of ["protocol", "contracts", "sdk", "runtime", "engine"]) {
+  for (const pkg of ["protocol", "sdk", "runtime", "engine"]) {
     const tgz = tarballs.get(pkg);
     if (tgz !== undefined) deps[`@capcli/${pkg}`] = `file:${tgz}`;
   }

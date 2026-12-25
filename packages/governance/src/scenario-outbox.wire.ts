@@ -7,7 +7,6 @@ import {
 } from "@capcli/engine";
 import {
   DiagCode,
-  type EngineStoreHandle,
   type IoDeliveryMode,
   type IoReply,
   type JcsValue,
@@ -15,6 +14,7 @@ import {
   type ScenarioIoSequenceStep,
   createCapcliError,
 } from "@capcli/protocol";
+import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ScenarioHarnessArtifacts } from "./verify.types.js";
 
 export const ioKey = (resourceId: string, op: string): string => `${resourceId}.${op}`;
@@ -25,7 +25,7 @@ export interface ScenarioMockState {
   readonly faults: Map<string, ScenarioIoFault>;
 }
 
-const settleFaultRow = (store: EngineStoreHandle, row: IoOutboxRow, fault: ScenarioIoFault, clock: number): void => {
+const settleFaultRow = (store: GovernanceStore, row: IoOutboxRow, fault: ScenarioIoFault, clock: number): void => {
   const ambiguous = fault.kind === "timeout_post_egress" || (fault.kind === "upstream_status" && (fault.status ?? 500) >= 500);
   if (ambiguous) {
     settleScenarioOutboxItem(store, row.id, "ambiguous", null, clock);
@@ -89,7 +89,7 @@ const mockReplyPayload = (
 };
 
 const settleMockRow = (
-  store: EngineStoreHandle,
+  store: GovernanceStore,
   row: IoOutboxRow,
   artifacts: ScenarioHarnessArtifacts,
   mocks: ScenarioMockState,
@@ -111,7 +111,7 @@ const settleMockRow = (
 };
 
 export function processScenarioOutbox(
-  store: EngineStoreHandle,
+  store: GovernanceStore,
   hold: ReadonlySet<string>,
   artifacts: ScenarioHarnessArtifacts,
   mocks: ScenarioMockState,

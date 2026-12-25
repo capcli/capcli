@@ -3,7 +3,6 @@ import {
   DiagCode,
   type DiagnosticCode,
   type DispatchCycleResult,
-  type EngineStoreHandle,
   type InstanceConfig,
   type ParsedSignalTarget,
   type SchemaNode,
@@ -19,7 +18,6 @@ import {
   resolveTargetPartition,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { nowMs } from "@capcli/runtime";
 import {
   assertAdmissionTurnCeilingCore,
   assertCellTurnBudgetCore,
@@ -39,11 +37,11 @@ import {
   preTurnPolicyInputCore,
   resolveDryRunMessageMetaCore,
 } from "./dispatch-exec.core.js";
-import type { ClaimedTurnContext, EngineRegistry, RawAdmissionRows } from "./driver.types.js";
+import type { ClaimedTurnContext, EngineRegistry, RawAdmissionRows, WorkerRunOptions } from "./driver.types.js";
 import { type ExecutionContext, loadExecutionContext } from "./execution-context.wire.js";
-import { stageIoProbeOutbox } from "./sqlite-outbox.wire.js";
-import { preDebitPermitBudget, readAdmissionRowsStore, readTurnRows } from "./sqlite-signals-claim.wire.js";
-import type { SignalRow } from "./store.types.js";
+import { preDebitPermitBudget, readAdmissionRowsStore, readTurnRows } from "./signal-lifecycle.wire.js";
+import type { EngineStore, SignalRow } from "./store.types.js";
+import { stageIoProbeOutbox } from "./turn-commit.wire.js";
 import { cellWorkerPath, runColdCellWorker, upcastFixtureInput } from "./worker.wire.js";
 
 type PreparedTurn =
@@ -55,11 +53,11 @@ type PreparedTurn =
       readonly prefetched: Readonly<Record<string, TurnViewData>>;
       readonly registry: EngineRegistry | null;
       readonly vaultLiterals: readonly string[];
-      readonly workerOpts: { readonly sandbox?: "required" | "cooperative" | undefined; readonly env: "dev" | "sim" | "prod" };
+      readonly workerOpts: WorkerRunOptions;
     };
 
 export function prepareTurnExecution(input: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly bundleDir: string;
   readonly sig: SignalRow;
   readonly turnStart: number;
@@ -78,7 +76,7 @@ export function prepareTurnExecution(input: {
   );
   assertPreTurnPermitCore(turnCtx, sig, turnStart);
   assertCellTurnBudgetCore(sig.attempts, turnCtx.maxAttempts);
-  assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turn_budget_ceiling);
+  assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turnBudgetCeiling);
   if (!sig.target.startsWith("io.")) {
     const fenceSha = turnCtx.fence !== null ? resolveFenceViewSha(store, bundleDir, turnCtx.fence, sig.scope_key, registry) : "";
     assertPreTurnPolicyCore(
@@ -123,7 +121,7 @@ const mergeSchemaViolation = (base: readonly DiagnosticCode[], invalid: boolean)
   invalid && !base.includes(DiagCode.E_CONTRACT_VIOLATION) ? [...base, DiagCode.E_CONTRACT_VIOLATION] : base;
 
 async function simulateCellDryRun(args: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly bundleDir: string;
   readonly input: SimulateTurnInput;
   readonly now: number;
@@ -135,7 +133,7 @@ async function simulateCellDryRun(args: {
   const config = exec.config();
   const workerOpts = exec.workerOpts();
   const meta = resolveDryRunMessageMetaCore(registry, input.target);
-  const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cell_schema_ver, now);
+  const syntheticSig = buildSyntheticDryRunSignalCore(input, meta.cellSchemaVer, now);
   const parsedTarget = parseSignalTarget(syntheticSig.target);
   const { cellId, partitionKey } = cellPartsOf(parsedTarget, registry, input.payload);
   const rawAdm = readAdmissionRowsStore(store, cellId, partitionKey, input.scope_key, input.permit_id);
@@ -145,7 +143,7 @@ async function simulateCellDryRun(args: {
     signal: syntheticSig,
     registry,
     raw: rawTurn,
-    pre_state_override: input.pre_state_override,
+    preStateOverride: input.pre_state_override,
     limits: effectiveLimits,
     resolveViewDef: resolveViewDefFromBundle(bundleDir, registry),
   });
@@ -153,8 +151,8 @@ async function simulateCellDryRun(args: {
   const workerFile = cellWorkerPath(bundleDir, cellId);
   const upcasted = await upcastFixtureInput({
     workerFile,
-    fromVer: input.source_schema_ver ?? meta.cell_schema_ver,
-    toVer: meta.cell_schema_ver,
+    fromVer: input.source_schema_ver ?? meta.cellSchemaVer,
+    toVer: meta.cellSchemaVer,
     message: meta.msgName,
     state: rawPreState,
     payload: input.payload,
@@ -222,10 +220,10 @@ const ioDryRunWouldDeny = (args: {
           continuation: false,
           permitScopeKey: adm.permitScopeKey,
           scopeKey: input.scope_key,
-          required_right: deriveRequiredRightCore(adm.resolvedTarget),
+          requiredRight: deriveRequiredRightCore(adm.resolvedTarget),
           permitRights: adm.permitRights,
           taint: input.taint,
-          require_clean: true,
+          requireClean: true,
           target: adm.resolvedTarget,
           liveEpoch: adm.liveEpoch,
           nowMs: now,
@@ -238,7 +236,7 @@ const ioDryRunWouldDeny = (args: {
 };
 
 function simulateIoDryRun(
-  store: EngineStoreHandle,
+  store: EngineStore,
   input: SimulateTurnInput,
   registry: EngineRegistry | null,
   now: number,
@@ -265,15 +263,15 @@ function simulateIoDryRun(
 }
 
 export async function simulateTurn(
-  store: EngineStoreHandle,
+  store: EngineStore,
   bundleDir: string,
   input: SimulateTurnInput,
+  now: number,
   limits?: SystemLimits,
 ): Promise<SimulateTurnResult> {
-  const now = input.ts_override ?? nowMs();
   const exec = loadExecutionContext(store);
   const registry = exec.registry();
-  const effectiveLimits = limits ?? exec.registryJson()?.limits ?? DEFAULT_SYSTEM_LIMITS;
+  const effectiveLimits = limits ?? registry?.limits ?? DEFAULT_SYSTEM_LIMITS;
   if (input.target.startsWith("io.")) return simulateIoDryRun(store, input, registry, now, exec);
   return simulateCellDryRun({ store, bundleDir, input, now, exec, registry, effectiveLimits });
 }

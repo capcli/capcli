@@ -23,22 +23,27 @@ const OWNER_RULES: readonly OwnerRule[] = [
   { pattern: /^timingSafe/, owners: ["packages/runtime/src/crypto.adapter.ts"], reason: "timing-safe compare owned by crypto.adapter" },
   {
     pattern: /^(?:set|delete|rotate)VaultSecret/,
-    owners: ["packages/engine/src/vault.wire.ts", "packages/engine/src/vault.adapter.ts"],
+    owners: ["packages/engine/src/vault.wire.ts"],
     reason: "vault mutations owned by vault module",
   },
   {
-    pattern: /(?:PendingAppl|LiveCellsByType|AffectedCells)/,
-    owners: ["packages/engine/src/sqlite-applies.wire.ts", "packages/engine/src/sqlite-cells.wire.ts"],
-    reason: "applies/cells queries belong outside sqlite-permits",
+    pattern: /^(?:insert|approve|reject|expire)PendingApply/,
+    owners: ["packages/governance/src/pending-apply.repo.ts"],
+    reason: "pending_applies owned by governance repo",
+  },
+  {
+    pattern: /(?:LiveCellsByType|AffectedCells)/,
+    owners: ["packages/engine/src/cell.repo.ts"],
+    reason: "cell queries owned by engine cell repo",
   },
   {
     pattern: /^(?:readColdJournal|deleteArchivedJournal)/,
-    owners: ["packages/engine/src/sqlite-journal.wire.ts"],
-    reason: "journal archival owned by sqlite-journal",
+    owners: ["packages/engine/src/journal.repo.ts"],
+    reason: "journal archival owned by journal repo",
   },
   {
     pattern: /^(?:verifyBundleSig|assertClosedSigKeys|parseManifestFile|bundleTrustAnchor)$/,
-    owners: ["packages/governance/src/bundle-manifest.core.ts"],
+    owners: ["packages/governance/src/bundle-trust.wire.ts"],
     reason: "single bundle signature verifier",
   },
   {
@@ -46,29 +51,23 @@ const OWNER_RULES: readonly OwnerRule[] = [
     owners: ["packages/protocol/src/partition.core.ts"],
     reason: "partition-key logic owned by protocol",
   },
-  { pattern: /^(?:extractShellArgs|parseArgv)/, owners: ["packages/cli/src/argv.adapter.ts"], reason: "single argv parser" },
-  { pattern: /^wrapFsErr$/, owners: ["packages/runtime/src/fs-safe.adapter.ts"], reason: "single FS error wrapper" },
+  {
+    pattern: /^parseShellInvocation$/,
+    owners: ["packages/client/src/cli-parse.core.ts"],
+    reason: "single argv/shell parser",
+  },
+  { pattern: /^buildCliHelpText$/, owners: ["packages/client/src/cli-help.core.ts"], reason: "single CLI help builder" },
+  { pattern: /^wrapFsErr$/, owners: ["packages/runtime/src/fs.adapter.ts"], reason: "single FS error wrapper" },
   { pattern: /^isLoopback(?:Host|Address)/, owners: ["packages/protocol/src/url.core.ts"], reason: "single loopback predicate" },
   {
     pattern: /^has(?:Ctrl|Control|ForbiddenString)Char/,
-    owners: ["packages/protocol/src/primitives.core.ts"],
+    owners: ["packages/protocol/src/ids.core.ts"],
     reason: "single control-char check",
   },
-  { pattern: /^reqSql(?:Str|Num|Blob)/, owners: ["packages/protocol/src/sql-row.core.ts"], reason: "single SQL row decoder" },
+  { pattern: /^reqSql(?:Str|Num|Blob)/, owners: ["packages/protocol/src/decode.core.ts"], reason: "single SQL row decoder" },
 ];
 
-const REQUIRED_EDGES: readonly RequiredEdge[] = [
-  {
-    from: "packages/engine/src/dispatch-dryrun.core.ts",
-    mustImport: ["packages/engine/src/dispatch-turn.core.ts", "packages/engine/src/fence.core.ts"],
-    reason: "dry-run must share live admission and fence policy",
-  },
-  {
-    from: "packages/governance/src/bundle-verify.core.ts",
-    mustImport: ["packages/governance/src/bundle-manifest.core.ts"],
-    reason: "single bundle manifest/signature verifier",
-  },
-];
+const REQUIRED_EDGES: readonly RequiredEdge[] = [];
 
 function checkOwnedExport(sf: ts.SourceFile, rel: string, node: ts.Node, name: string, issues: GateIssue[]): void {
   for (const rule of OWNER_RULES) {

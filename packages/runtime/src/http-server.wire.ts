@@ -4,7 +4,8 @@ import {
   type RawHttpErrorFormatter,
   type RawHttpRequest,
   type RawHttpResponse,
-  type RawHttpTlsOptions,
+  type TlsLabels,
+  type TlsOptions,
   assertHttpBindPolicy,
   createCapcliError,
   formatRawHttpResponse,
@@ -16,18 +17,12 @@ import { classifyBearerAuth } from "./crypto.adapter.js";
 import { startRawHttpServer } from "./http-server.adapter.js";
 import { materializeTlsOptions } from "./tls.adapter.js";
 
-export interface PolicyHttpTlsLabels {
-  readonly cert: string;
-  readonly key: string;
-  readonly ca: string;
-}
-
 export interface PolicyHttpServerOptions {
   readonly hostname: string;
   readonly port: number;
   readonly https?: boolean | undefined;
-  readonly tls?: RawHttpTlsOptions | undefined;
-  readonly tlsLabels?: PolicyHttpTlsLabels | undefined;
+  readonly tls?: TlsOptions | undefined;
+  readonly tlsLabels?: TlsLabels | undefined;
   readonly requestCertWhenCa?: boolean | undefined;
   readonly permitToken?: string | undefined;
   readonly requireBearer?: boolean | undefined;

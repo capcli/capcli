@@ -1,5 +1,11 @@
 import type { AuthenticatedPermit, JcsObject, PermitSummary } from "@capcli/protocol";
 
+/**
+ * Surface-only projection DTOs. CLI-view DTOs are canonical in protocol
+ * (cli-view.types / engine-lifecycle.types) and neutral engine records in
+ * @capcli/engine; import those from their owners directly.
+ */
+
 export type CoveragePermitInput = Pick<AuthenticatedPermit, "id" | "principal" | "taint" | "scope_key" | "rights">;
 
 export interface CellCoverageSummary {

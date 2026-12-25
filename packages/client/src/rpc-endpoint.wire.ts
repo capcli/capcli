@@ -1,6 +1,5 @@
 import { CapcliDomainError, DiagCode, createCapcliError, isJcsObject, parseJcs, parseRootConfig } from "@capcli/protocol";
-import { readOptionalTextFile } from "@capcli/runtime";
-import { readEnvVar } from "@capcli/runtime";
+import { readEnvVar, readOptionalTextFile } from "@capcli/runtime";
 import { normalizeRpcAddr } from "./addr.core.js";
 
 function readWorkspaceEndpoint(workspaceDir?: string, envName?: string): string | undefined {

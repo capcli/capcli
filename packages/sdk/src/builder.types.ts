@@ -25,9 +25,9 @@ import type {
   EmptyViews,
   FixtureFactory,
   InitialCellPhase,
-  MessagePayloadBound,
   PartitionKeyIn,
   PartitionKeyInMessages,
+  PartitionKeyInSubscribes,
   PrefetchMap,
   SchemaNodeCarrier,
   SetPhase,
@@ -153,7 +153,7 @@ export interface CellBuilder<
       : never
     : never;
   readonly prefetch: TPhase["hasState"] extends true
-    ? <const TNextViews extends PrefetchMap<TState>>(
+    ? <const TNextViews extends PrefetchMap>(
         views: TNextViews,
       ) => CellBuilder<
         TCellId,
@@ -168,7 +168,7 @@ export interface CellBuilder<
     : never;
   readonly messages: TPhase["hasState"] extends true
     ? TPhase["hasMessages"] extends false
-      ? <const TNextMsgs extends Readonly<Record<string, CellMessageSpec<MessagePayloadBound, TState>>>>(
+      ? <const TNextMsgs extends Readonly<Record<string, CellMessageSpec<unknown>>>>(
           messages: TNextMsgs,
         ) => CellBuilder<
           TCellId,
@@ -214,7 +214,17 @@ export interface CellBuilder<
           TMsgs,
           { readonly [K in keyof TSubPayloads & TopicKey]: { readonly schema: SchemaDef<TSubPayloads[K]> } },
           TViews,
-          SetPhase<TPhase, { readonly hasSubscribes: true }>,
+          SetPhase<
+            TPhase,
+            {
+              readonly hasSubscribes: true;
+              readonly partitionKeySatisfied: TMode extends "partitioned"
+                ? TPhase["partitionKeySatisfied"] extends true
+                  ? true
+                  : PartitionKeyInSubscribes<TSubPayloads, TPartitionBy>
+                : true;
+            }
+          >,
           TPartitionBy
         >
       : never

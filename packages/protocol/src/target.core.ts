@@ -1,6 +1,6 @@
 import { createCapcliError } from "./diagnostics.core.js";
-import { ENTITY_ID_RE, TOPIC_RE } from "./patterns.core.js";
-import { isPartitionKeyCore } from "./primitives.core.js";
+import { ENTITY_ID_RE, TOPIC_RE } from "./ids.core.js";
+import { isPartitionKeyCore } from "./ids.core.js";
 import type { ParsedSignalTarget } from "./wire.types.js";
 
 export function parseCellRef(cellRef: string): { readonly cellId: string; readonly partitionKey?: string | undefined } {

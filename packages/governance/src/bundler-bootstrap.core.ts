@@ -34,7 +34,7 @@ export const SCENARIO_BOOTSTRAP = `import { createScenarioHarness } from "@capcl
 import { openEngineStore } from "@capcli/engine";
 import { canonicalizeJcs, parseJcs } from "@capcli/protocol";
 const request = parseJcs(await Bun.file(new URL("./scenarios.request.json", import.meta.url)).text());
-const store = openEngineStore(request.snapPath);
+const store = openEngineStore({ dbPath: request.snapPath, policy: { kind: "bootstrap" } });
 const out = [];
 for (const s of request.scenarios) {
   try {

@@ -8,7 +8,7 @@ import { DiagCode, assertBlobMimeMatches } from "@capcli/protocol";
 import { readFileBytes, readWorktreeBlobBytes } from "@capcli/runtime";
 import { parseAfterCursorCore } from "../src/args.core.js";
 import { getDefaultViewEntryCore } from "../src/default-views.core.js";
-import { receiptOutResultCore } from "../src/dyffr-receipt.core.js";
+import { receiptOutResult } from "../src/receipt.core.js";
 import { mergeFenceFieldsCore, scalarFenceColsCore } from "../src/sync-entity-policy.core.js";
 
 const enc = new TextEncoder();
@@ -107,6 +107,7 @@ describe("after cursor validation", () => {
 
 describe("out receipt replaces delivered payload locally", () => {
   const result = {
+    ok: true as const,
     verb: "inspect" as const,
     stateModified: false,
     data: { view: "cell_state" },
@@ -115,16 +116,16 @@ describe("out receipt replaces delivered payload locally", () => {
     nextCommand: "capcli status",
   };
   test("local out delivers receipt only, preserving sync token in json", () => {
-    const receipt = receiptOutResultCore(result, { out: "big.json" }, false);
+    const receipt = receiptOutResult(result, { out: "big.json" }, false);
     expect(receipt.data).toEqual({ out: "big.json" });
     expect(receipt.entities).toBeUndefined();
     expect(receipt.syncFrame?.text).toBe('out="big.json"');
     expect(JSON.parse(receipt.syncFrame?.json ?? "{}")).toEqual({ out: "big.json", token: "tok:1" });
   });
   test("remote mode and failures keep the full frame for transport/stdout error handling", () => {
-    expect(receiptOutResultCore(result, { out: "big.json" }, true)).toBe(result);
-    const failed = { ...result, failure: { code: DiagCode.E_WAIT_PARKED, exitCode: 6 as const, remedy: "parked" } };
-    expect(receiptOutResultCore(failed, { out: "big.json" }, false)).toBe(failed);
-    expect(receiptOutResultCore(result, {}, false)).toBe(result);
+    expect(receiptOutResult(result, { out: "big.json" }, true)).toBe(result);
+    const failed = { ...result, ok: false as const, failure: { code: DiagCode.E_WAIT_PARKED, exitCode: 6 as const, remedy: "parked" } };
+    expect(receiptOutResult(failed, { out: "big.json" }, false)).toBe(failed);
+    expect(receiptOutResult(result, {}, false)).toBe(result);
   });
 });

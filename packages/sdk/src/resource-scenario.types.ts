@@ -1,9 +1,10 @@
 import type {
   DiagnosticCode,
-  HttpTransportSpec,
+  EndpointRef,
+  HttpAuthType,
+  HttpMethod,
+  IoDeliveryMode,
   JcsValue,
-  OpenApiLockSpec,
-  ResourceOpSpec,
   ResourceSpec,
   ScenarioHarness,
   ScenarioIoFault,
@@ -11,7 +12,8 @@ import type {
   ScenarioQueryResult,
   ScenarioSpec,
   SchemaDef,
-  WebhookSpec,
+  VaultRef,
+  WebhookScheme,
 } from "@capcli/protocol";
 import type { ContractCellStates, ContractIoMap, ContractIoRes, ContractSendMap, ContractViewsMap } from "./builder.phase.types.js";
 
@@ -19,11 +21,43 @@ export type InferOpReq<TOp> = TOp extends { readonly req: SchemaDef<infer TReq> 
 
 export type InferOpRes<TOp> = TOp extends { readonly res: SchemaDef<infer TRes> } ? TRes : JcsValue;
 
-export type ResourceOpInput<TReq = JcsValue, TRes = JcsValue> = Omit<ResourceOpSpec, "req" | "res" | "sim_mock"> & {
+/**
+ * Builder-facing resource inputs: camelCase throughout. Normalization to
+ * the snake_case manifest spec happens once, in `resource.core.ts`.
+ */
+export interface HttpTransportInput {
+  readonly baseUrlRef: EndpointRef;
+  readonly auth: { readonly type: HttpAuthType; readonly vaultRef: VaultRef };
+  readonly rateLimit: { readonly callsPerMin: number; readonly callsPerMonth: number };
+}
+
+export interface OpenApiLockInput {
+  readonly specSha256: string;
+  readonly ops: readonly string[];
+}
+
+export interface ResourceOpInput<TReq = JcsValue, TRes = JcsValue> {
+  readonly method: HttpMethod;
+  readonly path: string;
+  readonly delivery: IoDeliveryMode;
+  readonly idempotencyHeader?: string | undefined;
   readonly req: SchemaDef<TReq>;
   readonly res: SchemaDef<TRes>;
-  readonly sim_mock?: NoInfer<TRes> | undefined;
-};
+  readonly simMock?: NoInfer<TRes> | undefined;
+}
+
+export type WebhookInput = {
+  readonly signatureHeader: string;
+  readonly scheme: WebhookScheme;
+  readonly vaultRef: VaultRef | readonly VaultRef[];
+  readonly toleranceSeconds: number;
+  readonly target: string;
+  readonly partitionKeyFrom?: string | undefined;
+  readonly payloadMap?: Readonly<Record<string, string>> | undefined;
+} & (
+  | { readonly scopeKey: string; readonly scopeKeyFrom?: never | undefined }
+  | { readonly scopeKey?: never | undefined; readonly scopeKeyFrom: string }
+);
 
 export interface ResourceBuildPhase {
   readonly hasHttp: boolean;
@@ -48,10 +82,10 @@ type SetResourcePhase<TPhase extends ResourceBuildPhase, TPatch extends Partial<
 
 export interface ResourceBuilder<TPhase extends ResourceBuildPhase = InitialResourcePhase> {
   readonly http: TPhase["hasHttp"] extends false
-    ? (spec: HttpTransportSpec) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasHttp: true }>>
+    ? (spec: HttpTransportInput) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasHttp: true }>>
     : never;
   readonly openapiLock: TPhase["hasLock"] extends false
-    ? (spec: OpenApiLockSpec) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasLock: true }>>
+    ? (spec: OpenApiLockInput) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasLock: true }>>
     : never;
   readonly operations: TPhase["hasOps"] extends false
     ? <
@@ -63,7 +97,7 @@ export interface ResourceBuilder<TPhase extends ResourceBuildPhase = InitialReso
       ) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasOps: true }>>
     : never;
   readonly webhook: TPhase["hasWebhook"] extends false
-    ? (spec: WebhookSpec) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasWebhook: true }>>
+    ? (spec: WebhookInput) => ResourceBuilder<SetResourcePhase<TPhase, { readonly hasWebhook: true }>>
     : never;
   readonly build: TPhase["hasHttp"] extends true ? (TPhase["hasOps"] extends true ? () => ResourceSpec : never) : never;
 }

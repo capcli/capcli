@@ -7,7 +7,6 @@ import {
   type SourceArchive,
   assertClosedKeys,
   createCapcliError,
-  encodeBase64Pure,
   fromEntries,
   isArrayOf,
   isJcsObject,
@@ -16,9 +15,9 @@ import {
   objectEntries,
   parseJcs,
 } from "@capcli/protocol";
-import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.adapter.js";
-import { decodeBase64 } from "./crypto.adapter.js";
-import { walkWorktreeEntries } from "./worktree.adapter.js";
+import { readPayloadText, readWorktreeBlobBytes } from "./blob-source.wire.js";
+import { decodeBase64, encodeBase64 } from "./crypto.adapter.js";
+import { walkWorktreeEntries } from "./worktree.wire.js";
 
 export function collectWorktreeArchive(worktreeDir: string, sliceCell?: string): SourceArchive {
   return normalizeArchiveEntries(walkWorktreeEntries(worktreeDir), sliceCell);
@@ -39,16 +38,14 @@ export async function resolveBlobRefsAsync(value: JcsValue, readAndUpload: (blob
 export function encodeTransportArchive(archive: SourceArchive): JcsObject {
   return {
     sliceCell: archive.sliceCell ?? null,
-    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64Pure(e.bytes) })),
+    entries: archive.entries.map((e) => ({ path: e.path, b64: encodeBase64(e.bytes) })),
   };
 }
 
 function assertArchiveShape(rawArchive: JcsValue): asserts rawArchive is JcsObject & { readonly entries: readonly JcsValue[] } {
   if (!isJcsObject(rawArchive) || !isArrayOf(rawArchive["entries"]))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "invalid transport archive", culprit: "caller" });
-  assertClosedKeys(rawArchive, ["sliceCell", "entries"], "archive", (msg) => {
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: msg, culprit: "caller" });
-  });
+  assertClosedKeys(rawArchive, ["sliceCell", "entries"], "archive");
   const rawSlice = rawArchive["sliceCell"];
   if (rawSlice !== undefined && rawSlice !== null && typeof rawSlice !== "string")
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "invalid transport archive sliceCell", culprit: "caller" });
@@ -78,9 +75,7 @@ export function decodeTransportArchive(rawArchive: JcsValue | undefined): Source
     if (!isJcsObject(e) || typeof e["path"] !== "string" || e["path"].length === 0 || typeof e["b64"] !== "string") {
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "corrupt transport archive entry", culprit: "caller" });
     }
-    assertClosedKeys(e, ["path", "b64"], "archive entry", (msg) => {
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: msg, culprit: "caller" });
-    });
+    assertClosedKeys(e, ["path", "b64"], "archive entry");
     totalB64 += e["b64"].length;
     if (totalB64 > FROZEN_LIMITS.MAX_RPC_BYTES)
       throw createCapcliError({

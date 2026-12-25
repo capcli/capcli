@@ -1,4 +1,4 @@
-import type { RegistryViewColumn, RegistryViewParam } from "@capcli/protocol";
+import type { RegistryViewColumn, RegistryViewEntry, RegistryViewParam } from "@capcli/protocol";
 
 export type ColType = RegistryViewColumn["type"];
 export type FieldClass = RegistryViewColumn["field_class"];
@@ -32,12 +32,31 @@ export interface Proj {
   readonly alias: string;
 }
 
-export interface TableSrc {
-  readonly alias: string | null;
-  readonly table: string | null;
-  readonly cols: Readonly<Record<string, ColType>>;
-  readonly subProven: boolean;
-  readonly sub?: ProvenSelect | undefined;
+export type TableSrc =
+  | {
+      readonly kind: "table";
+      readonly alias: string | null;
+      readonly table: string;
+      readonly cols: Readonly<Record<string, ColType>>;
+    }
+  | {
+      readonly kind: "cte";
+      readonly alias: string | null;
+      readonly table: string;
+      readonly cols: Readonly<Record<string, ColType>>;
+      readonly sub: ProvenSelect;
+    }
+  | {
+      readonly kind: "subquery";
+      readonly alias: string | null;
+      readonly cols: Readonly<Record<string, ColType>>;
+      readonly sub: ProvenSelect;
+    };
+
+/** Registry view entry carrying its proven canonical SQL and root-only flag. */
+export interface ProvenViewEntry extends RegistryViewEntry {
+  readonly root_only: boolean;
+  readonly canonical_sql: string;
 }
 
 export interface OrderItem {

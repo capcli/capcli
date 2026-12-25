@@ -1,5 +1,9 @@
 import { DiagCode, type HashFn, cmpLex, createCapcliError, isLoopbackHost, objectEntries, utf8Bytes } from "@capcli/protocol";
-import type { S3SigningCreds } from "./driver.types.js";
+import type { S3Credentials } from "./driver.types.js";
+
+export interface S3SigningCreds extends S3Credentials {
+  readonly amzDate: string;
+}
 
 export const S3_TIMEOUT_MS = 15_000;
 export const S3_SMALL_RESPONSE_BYTES = 1_048_576;

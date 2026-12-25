@@ -12,14 +12,16 @@ import {
   canonicalizeJcs,
 } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
-import { generateEd25519KeyPairSync, signEd25519Sync } from "@capcli/runtime";
-import { compressBundleCells, unpackBundleZstAdapter } from "../src/bundle-archive.adapter.js";
-import { probeWorkerSandboxAdapter } from "../src/isolation.adapter.js";
-import { resolveWorkerSandboxModeAdapter } from "../src/runtime.adapter.js";
-import { inImmediateTxn } from "../src/sqlite-pool.adapter.js";
-import { insertSignalInTxn } from "../src/sqlite-signals.wire.js";
+import { generateEd25519KeyPairSync, signEd25519Sync, verifyEd25519Sync } from "@capcli/runtime";
+import { probeWorkerSandbox } from "@capcli/runtime";
+import { compressBundleCells, unpackBundleZst } from "../src/bundle-archive.wire.js";
+import { parseBundleSigFileCore } from "../src/bundle-manifest-parse.core.js";
+import { assertBundleManifestMatchesCore, buildBundleManifestFromFilesCore } from "../src/bundle-manifest.core.js";
+import { resolveWorkerSandboxMode } from "../src/env-policy.wire.js";
+import { insertSignalInTxn } from "../src/signal-lifecycle.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { hydrateBundleArtifacts } from "../src/store-bundle.wire.js";
+import { type HydratedBundleVerifier, hydrateBundleArtifacts } from "../src/store-bundle.wire.js";
+import { inImmediateTxn } from "../src/store-txn.core.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
 const roots: string[] = [];
@@ -96,18 +98,18 @@ afterAll(() => {
 describe("worker sandbox modes", () => {
   test("defaults and env tightening never downgrade prod or configured required", () => {
     withEnv({ CAPCLI_WORKER_SANDBOX: undefined, CAPCLI_ENV: undefined }, () => {
-      expect(resolveWorkerSandboxModeAdapter(undefined, "prod")).toBe("required");
-      expect(resolveWorkerSandboxModeAdapter(undefined, "dev")).toBe("cooperative");
-      expect(resolveWorkerSandboxModeAdapter(undefined, "sim")).toBe("cooperative");
-      expect(resolveWorkerSandboxModeAdapter("cooperative", "prod")).toBe("cooperative");
+      expect(resolveWorkerSandboxMode(undefined, "prod")).toBe("required");
+      expect(resolveWorkerSandboxMode(undefined, "dev")).toBe("cooperative");
+      expect(resolveWorkerSandboxMode(undefined, "sim")).toBe("cooperative");
+      expect(resolveWorkerSandboxMode("cooperative", "prod")).toBe("cooperative");
     });
     withEnv({ CAPCLI_WORKER_SANDBOX: "cooperative", CAPCLI_ENV: undefined }, () => {
-      expect(resolveWorkerSandboxModeAdapter(undefined, "prod")).toBe("required");
-      expect(resolveWorkerSandboxModeAdapter("required", "dev")).toBe("required");
+      expect(resolveWorkerSandboxMode(undefined, "prod")).toBe("required");
+      expect(resolveWorkerSandboxMode("required", "dev")).toBe("required");
     });
     withEnv({ CAPCLI_WORKER_SANDBOX: "required", CAPCLI_ENV: undefined }, () => {
-      expect(resolveWorkerSandboxModeAdapter(undefined, "dev")).toBe("required");
-      expect(resolveWorkerSandboxModeAdapter("cooperative", "dev")).toBe("required");
+      expect(resolveWorkerSandboxMode(undefined, "dev")).toBe("required");
+      expect(resolveWorkerSandboxMode("cooperative", "dev")).toBe("required");
     });
   });
 
@@ -163,7 +165,7 @@ describe("worker sandbox modes", () => {
         "console.log(JSON.stringify({ effects: [], logs: [`read=${read}`, `net=${net}`] }));",
       ].join("\n"),
     );
-    const probeOk = await probeWorkerSandboxAdapter();
+    const probeOk = await probeWorkerSandbox();
     if (!probeOk) {
       const info = await errorInfo(
         runColdCellWorker({
@@ -175,8 +177,7 @@ describe("worker sandbox modes", () => {
           opts: { sandbox: "required", env: "prod" },
         }),
       );
-      expect(info.code).toBe(DiagCode.E_WORKER_CRASH);
-      expect(info.message.includes("E_SANDBOX_UNAVAILABLE")).toBe(true);
+      expect(info.code).toBe(DiagCode.E_SANDBOX_UNAVAILABLE);
       return;
     }
     const out = await runColdCellWorker({
@@ -243,28 +244,28 @@ describe("bundle archive hardening", () => {
       "cells/b.js": new TextEncoder().encode("b"),
       "cells/a.js": new TextEncoder().encode("a"),
     });
-    const unpacked = unpackBundleZstAdapter(packed, "/tmp/bundle-out");
+    const unpacked = unpackBundleZst(packed, "/tmp/bundle-out");
     expect(unpacked.format).toBe("v2");
-    expect(unpacked.files.map((file) => file.file_path)).toEqual(["/tmp/bundle-out/cells/a.js", "/tmp/bundle-out/cells/b.js"]);
+    expect(unpacked.files.map((file) => file.filePath)).toEqual(["/tmp/bundle-out/cells/a.js", "/tmp/bundle-out/cells/b.js"]);
   });
 
   test("v1 archive without CAPBNDL magic is rejected", () => {
     const v1 = new Uint8Array(Bun.zstdCompressSync(concat([entry("cells/a.js", "a")])));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(v1, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(syncErrorCode(() => unpackBundleZst(v1, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("duplicate, unsorted, count-mismatch and trailing garbage archives are rejected", () => {
     const duplicate = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("a.js", "1"), entry("a.js", "2")], 2)));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(duplicate, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(syncErrorCode(() => unpackBundleZst(duplicate, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const unsorted = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("b.js", "1"), entry("a.js", "2")], 2)));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(unsorted, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(syncErrorCode(() => unpackBundleZst(unsorted, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const trailing = new Uint8Array(Bun.zstdCompressSync(concat([v2Raw([entry("a.js", "1")], 1), new Uint8Array([9, 9, 9])])));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(trailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(syncErrorCode(() => unpackBundleZst(trailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const packed = compressBundleCells({ "a.js": new TextEncoder().encode("a") });
     const frameTrailing = concat([packed, new Uint8Array([1, 2, 3])]);
-    expect(syncErrorCode(() => unpackBundleZstAdapter(frameTrailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(syncErrorCode(() => unpackBundleZst(frameTrailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const countMismatch = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("a.js", "1")], 2)));
-    expect(syncErrorCode(() => unpackBundleZstAdapter(countMismatch, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(syncErrorCode(() => unpackBundleZst(countMismatch, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("zstd bomb and oversized entries hit decompressed caps", () => {
@@ -280,18 +281,18 @@ describe("bundle archive hardening", () => {
     ]);
     const bomb = new Uint8Array(Bun.zstdCompressSync(bombRaw));
     expect(bomb.byteLength < 1_000_000).toBe(true);
-    expect(syncErrorCode(() => unpackBundleZstAdapter(bomb, "/tmp/bundle-out"))).toBe(DiagCode.E_EGRESS_OVERFLOW);
+    expect(syncErrorCode(() => unpackBundleZst(bomb, "/tmp/bundle-out"))).toBe(DiagCode.E_EGRESS_OVERFLOW);
     expect(syncErrorCode(() => compressBundleCells({ "a.js": new Uint8Array(33_554_433) }))).toBe(DiagCode.E_EGRESS_OVERFLOW);
   });
 });
 
 describe("hydrate bundle signature verification", () => {
-  test("signed artifacts hydrate, tampered and unsigned artifacts are rejected before writing", () => {
+  test("injected verifier runs before writing; tampered and unsigned artifacts are rejected", () => {
     const stateDir = makeDir();
     mkdirSync(join(stateDir, "private", "keys"), { recursive: true });
     const pair = generateEd25519KeyPairSync();
     writeFileSync(join(stateDir, "private", "keys", "bundle-signing.key"), pair.privateKeyPem, { mode: 0o600 });
-    const store = openEngineStore(join(stateDir, "private", "capcli.db"));
+    const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
     const enc = new TextEncoder();
     const sha = "a".repeat(64);
     const registry = canonicalizeJcs({ bundle_sha256: sha });
@@ -328,10 +329,26 @@ describe("hydrate bundle signature verification", () => {
         db.close();
       }
     };
+    // Governance-owned trust composition over engine pure pieces: parse the
+    // sig file, verify Ed25519, compare manifest to hydrated files.
+    const verify: HydratedBundleVerifier = ({ bundle, files: hydrated }) => {
+      const sigBytes = hydrated.get("bundle.sig.json");
+      if (sigBytes === undefined) throw new Error("unsigned bundle rejected");
+      const parsed = parseBundleSigFileCore(new TextDecoder().decode(sigBytes));
+      if (!verifyEd25519Sync(parsed.public_key, canonicalizeJcs(parsed.manifest), parsed.signature))
+        throw new Error("bundle signature invalid");
+      const record: Record<string, Uint8Array> = {};
+      for (const [path, bytes] of hydrated) if (path !== "bundle.sig.json") record[path] = bytes;
+      assertBundleManifestMatchesCore(
+        parsed.manifest,
+        buildBundleManifestFromFilesCore({ bundleSha256: parsed.manifest.bundle_sha256, files: record }, sha256Bytes),
+      );
+      expect(bundle.bundle_sha256.length).toBe(64);
+    };
     try {
       insertBundle(sha, { ...files, "bundle.sig.json": enc.encode(sig) });
       const dest = join(stateDir, "public", "bundles", sha);
-      hydrateBundleArtifacts(store, sha, dest);
+      hydrateBundleArtifacts(store, sha, dest, verify);
       expect(readFileSync(join(dest, "cells", "order.js"), "utf8")).toContain("order = 1");
       const tamperedSha = "b".repeat(64);
       insertBundle(tamperedSha, {
@@ -340,17 +357,12 @@ describe("hydrate bundle signature verification", () => {
         "bundle.sig.json": enc.encode(sig),
       });
       const tamperedDest = join(stateDir, "public", "bundles", tamperedSha);
-      expect(() => hydrateBundleArtifacts(store, tamperedSha, tamperedDest)).toThrow("bundle signature");
+      expect(() => hydrateBundleArtifacts(store, tamperedSha, tamperedDest, verify)).toThrow();
       expect(existsSync(join(tamperedDest, "cells", "order.js"))).toBe(false);
       const unsignedSha = "c".repeat(64);
       insertBundle(unsignedSha, files);
-      withEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: undefined }, () => {
-        expect(() => hydrateBundleArtifacts(store, unsignedSha, join(stateDir, "unsigned"))).toThrow("unsigned bundle rejected");
-      });
-      withEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: "1" }, () => {
-        hydrateBundleArtifacts(store, unsignedSha, join(stateDir, "unsigned"));
-      });
-      expect(existsSync(join(stateDir, "unsigned", "cells", "order.js"))).toBe(true);
+      expect(() => hydrateBundleArtifacts(store, unsignedSha, join(stateDir, "unsigned"), verify)).toThrow("unsigned bundle rejected");
+      expect(existsSync(join(stateDir, "unsigned", "cells", "order.js"))).toBe(false);
     } finally {
       store.close();
     }
@@ -361,7 +373,7 @@ describe("signal insert partition_key", () => {
   test("embedded, payload-derived, and singleton partition keys are written at insert", () => {
     const stateDir = makeDir();
     mkdirSync(join(stateDir, "private"), { recursive: true });
-    const store = openEngineStore(join(stateDir, "private", "capcli.db"));
+    const store = openEngineStore({ dbPath: join(stateDir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
     const sha = "d".repeat(64);
     const cell = (concurrency: object) => ({
       schema_ver: 1,

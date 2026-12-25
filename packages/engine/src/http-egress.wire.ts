@@ -1,13 +1,10 @@
-import { DiagCode, createCapcliError, decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { readCappedStream } from "@capcli/runtime";
-import type { EgressFetchRequest, HttpTransportDeps, HttpTransportResponse, PinnedTransportOptions } from "./driver.types.js";
-import { pinnedHttpRequestAdapter } from "./http-egress.adapter.js";
+import { DiagCode, createCapcliError, decodeUtf8, parseUrl, utf8Bytes } from "@capcli/protocol";
+import { type PinnedTransportOptions, pinnedHttpRequest } from "@capcli/runtime";
+import type { EgressFetchRequest, HttpTransportResponse } from "./driver.types.js";
 import { MAX_REDIRECTS, MAX_REDIRECT_HOPS, REDIRECT_STATUSES, nextRedirectStateCore } from "./http-egress.core.js";
-import { assertSafeIpLiteralCore } from "./io.core.js";
 
 export async function fetchWithHardenedRedirects(
   req: EgressFetchRequest,
-  deps: HttpTransportDeps = { assertSafeIp: assertSafeIpLiteralCore, readCappedStream },
   opts: PinnedTransportOptions = {},
 ): Promise<HttpTransportResponse> {
   let currUrl = req.url;
@@ -16,9 +13,9 @@ export async function fetchWithHardenedRedirects(
   let currBody = req.body;
   const maxRedirects = Math.min(Math.max(req.maxRedirects ?? MAX_REDIRECTS, 0), MAX_REDIRECT_HOPS);
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
-    const parsed = new URL(currUrl);
+    const parsed = parseUrl(currUrl);
     const sendBody = currBody !== undefined && currMethod !== "GET" && currMethod !== "HEAD" ? utf8Bytes(currBody) : undefined;
-    const res = await pinnedHttpRequestAdapter(
+    const res = await pinnedHttpRequest(
       {
         url: currUrl,
         method: currMethod,
@@ -29,7 +26,6 @@ export async function fetchWithHardenedRedirects(
         maxBytes: req.maxBytes,
         timeoutMs: req.timeoutMs,
       },
-      deps,
       opts,
     );
     if (!REDIRECT_STATUSES.includes(res.status)) return { status: res.status, headers: res.headers, body: decodeUtf8(res.body) };

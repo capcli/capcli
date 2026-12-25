@@ -1,0 +1,176 @@
+import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, objectEntries, utf8Bytes } from "@capcli/protocol";
+import {
+  chmodPath,
+  currentExecPath,
+  dirname,
+  join,
+  mkdtemp,
+  pathExists,
+  readCappedStream,
+  readEnvVar,
+  relativePosix,
+  removeTree,
+  spawnProcess,
+  spawnSyncProcess,
+  tmpDir,
+  unlinkFile,
+  writeAtomicBytes,
+} from "@capcli/runtime";
+import { CELL_BOOTSTRAP, SCENARIO_BOOTSTRAP } from "./bundler-bootstrap.core.js";
+import { type StagedLoadResult, parseLoadResult, parseScenarioOutcomes } from "./bundler.core.js";
+import type { ScenarioHarnessArtifacts, ScenarioRunOutcome } from "./verify.types.js";
+
+const CELL_BOOTSTRAP_PATH = ".capcli/load-bootstrap.ts";
+const CELL_REQUEST_PATH = ".capcli/descriptors.request.json";
+const SCENARIO_BOOTSTRAP_PATH = ".capcli/scenario-runner.ts";
+const SCENARIO_REQUEST_PATH = ".capcli/scenarios.request.json";
+const MAX_DESCRIPTOR_BYTES = 64 * 1024 * 1024;
+const LOAD_TIMEOUT_MS = 60_000;
+const SCENARIO_TIMEOUT_MS = 120_000;
+
+interface SpawnOutcome {
+  readonly code: number;
+  readonly stdout: Uint8Array;
+  readonly stderr: Uint8Array;
+}
+
+const scrubbedEnv = (home: string): Record<string, string> => {
+  const path = readEnvVar("PATH");
+  return {
+    BUN_BE_BUN: "1",
+    HOME: home,
+    TMPDIR: home,
+    ...(path !== undefined ? { PATH: path } : {}),
+  };
+};
+
+const assertLoaderSandboxPolicy = (): void => {
+  if (readEnvVar("CAPCLI_ENV") === "prod" || readEnvVar("CAPCLI_WORKER_SANDBOX") === "required")
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: "descriptor/scenario loader sandbox required but unavailable; refusing unsandboxed staged-code execution in prod",
+      culprit: "engine",
+    });
+};
+
+async function spawnIsolatedLoader(
+  stagingDir: string,
+  bootstrapPath: string,
+  timeoutMs: number,
+  killOnOverflow: boolean,
+): Promise<SpawnOutcome> {
+  assertLoaderSandboxPolicy();
+  const bootstrapFile = join(stagingDir, bootstrapPath);
+  const cwd = mkdtemp(join(tmpDir(), "capcli-loader-"));
+  chmodPath(cwd, 0o700);
+  try {
+    const proc = spawnProcess({
+      cmd: [currentExecPath(), "--smol", "--no-install", "run", bootstrapFile],
+      cwd,
+      env: scrubbedEnv(cwd),
+      timeoutMs,
+    });
+    const [outBytes, errBytes, code] = await Promise.all([
+      readCappedStream(proc.stdout, MAX_DESCRIPTOR_BYTES, "staged descriptor stdout", killOnOverflow ? () => proc.kill() : undefined),
+      readCappedStream(proc.stderr, 1_048_576, "staged descriptor stderr"),
+      proc.exited,
+    ]);
+    return { code, stdout: outBytes, stderr: errBytes };
+  } finally {
+    removeTree(cwd);
+  }
+}
+
+function writeBootstrapFile(stagingDir: string, relPath: string, contents: string): void {
+  writeAtomicBytes(join(stagingDir, relPath), utf8Bytes(contents), { mode: 0o600 });
+}
+
+export async function loadStagedExports(
+  stagingDir: string,
+  cellFilePaths: readonly string[],
+  resourceFilePaths: readonly string[],
+): Promise<StagedLoadResult> {
+  writeBootstrapFile(stagingDir, CELL_BOOTSTRAP_PATH, CELL_BOOTSTRAP);
+  writeBootstrapFile(stagingDir, CELL_REQUEST_PATH, JSON.stringify({ cells: cellFilePaths, resources: resourceFilePaths }));
+  const outcome = await spawnIsolatedLoader(stagingDir, CELL_BOOTSTRAP_PATH, LOAD_TIMEOUT_MS, true);
+  if (outcome.code !== 0)
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_COMPILE,
+      remedy: `staged module loader exited ${outcome.code}: ${decodeUtf8Lossy(outcome.stderr).slice(0, 2000)}`,
+      culprit: "cell",
+    });
+  try {
+    return parseLoadResult(decodeUtf8Lossy(outcome.stdout));
+  } catch {
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_COMPILE,
+      remedy: `descriptor loader output invalid: stdout=${decodeUtf8Lossy(outcome.stdout).slice(0, 500)} stderr=${decodeUtf8Lossy(outcome.stderr).slice(0, 1500)}`,
+      culprit: "cell",
+    });
+  }
+}
+
+export async function runScenarioBundle(input: {
+  readonly stagingDir: string;
+  readonly bundleDir: string;
+  readonly snapPath: string;
+  readonly scenarioFiles: readonly string[];
+  readonly harnessArtifacts: ScenarioHarnessArtifacts;
+  readonly startMs: number;
+}): Promise<readonly ScenarioRunOutcome[]> {
+  const { stagingDir, bundleDir, snapPath, scenarioFiles, harnessArtifacts, startMs } = input;
+  if (scenarioFiles.length === 0) return [];
+  writeBootstrapFile(stagingDir, SCENARIO_BOOTSTRAP_PATH, SCENARIO_BOOTSTRAP);
+  writeBootstrapFile(
+    stagingDir,
+    SCENARIO_REQUEST_PATH,
+    JSON.stringify({
+      bundleDir,
+      snapPath,
+      startMs,
+      artifacts: harnessArtifacts,
+      scenarios: scenarioFiles.map((file_path) => ({ id: file_path, file_path })),
+    }),
+  );
+  const outcome = await spawnIsolatedLoader(stagingDir, SCENARIO_BOOTSTRAP_PATH, SCENARIO_TIMEOUT_MS, false);
+  const outcomes = outcome.code === 0 ? parseScenarioOutcomes(decodeUtf8Lossy(outcome.stdout)) : null;
+  if (outcomes !== null) return outcomes;
+  return [
+    {
+      id: "scenario-runner",
+      ok: false,
+      code: DiagCode.E_VERIFY_SCENARIO,
+      message: `scenario runner exited ${outcome.code}: ${decodeUtf8Lossy(outcome.stderr).slice(0, 2000)}`,
+    },
+  ];
+}
+
+export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Record<string, string>>): Readonly<Record<string, Uint8Array>> {
+  const out: Record<string, Uint8Array> = {};
+  for (const [id, entryPath] of objectEntries(entryPaths).sort(([a], [b]) => cmpLex(a, b))) {
+    const wrapper = join(dirname(entryPath), `.__worker_${id}.ts`);
+    writeAtomicBytes(
+      wrapper,
+      utf8Bytes(
+        `import { runWorkerEntrypoint } from "@capcli/sdk";\nimport * as ns from ${JSON.stringify(relativePosix(dirname(entryPath), entryPath))};\nconst mod = Object.hasOwn(ns, "default") ? ns.default : Object.values(ns).find((v) => typeof v === "object" && v !== null && Object.hasOwn(v, "manifest") && Object.hasOwn(v, "handle") && Object.hasOwn(v, "fixtures")) ?? (Object.hasOwn(ns, "manifest") && Object.hasOwn(ns, "handle") && Object.hasOwn(ns, "fixtures") ? { manifest: ns.manifest, handle: ns.handle, fixtures: ns.fixtures, upcastState: ns.upcastState, upcastSignal: ns.upcastSignal } : undefined);\nvoid runWorkerEntrypoint(mod, { readStdin: async () => { let text = ""; process.stdin.setEncoding("utf8"); for await (const chunk of process.stdin) text += chunk; return text; }, readMode: () => (process.env["CAPCLI_WORKER_MODE"] === "upcast" ? "upcast" : "turn"), writeLine: async (line) => { await new Promise((resolve, reject) => { process.stdout.write(line + "\\n", (err) => (err ? reject(err) : resolve())); }); } });\n`,
+      ),
+      { mode: 0o600 },
+    );
+    try {
+      const res = spawnSyncProcess(
+        [currentExecPath(), "--smol", "--no-install", "build", "--target=bun", "--conditions=worker", "--minify", "--format=esm", wrapper],
+        { cwd: stagingDir, env: scrubbedEnv(stagingDir) },
+      );
+      if (res.exitCode !== 0)
+        throw createCapcliError({
+          code: DiagCode.E_VERIFY_COMPILE,
+          remedy: `bundle failed for ${id}: ${decodeUtf8Lossy(res.stderr).slice(0, 2000)}`,
+          culprit: "cell",
+        });
+      out[id] = res.stdout;
+    } finally {
+      if (pathExists(wrapper)) unlinkFile(wrapper);
+    }
+  }
+  return out;
+}

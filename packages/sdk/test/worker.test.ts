@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { parseJcs } from "@capcli/protocol";
-import { cell, int, resource, runSerializedTurn, s, scenario } from "../src/worker.wire.js";
+import { deriveTurnUuid, hmacSha256HexPure, isJcsArray, isJcsObject, parseJcs, sha256HexPure } from "@capcli/protocol";
+import { cell, int, resource, runSerializedTurn, runWorkerEntrypoint, s, scenario } from "../src/worker.wire.js";
 
 const buildUpcastCell = () =>
   cell("worker_probe")
@@ -69,5 +69,55 @@ describe("worker turn runner", () => {
       ctx: { ts: 1, scope_key: "k", taint: "clean", corr_id: "c", epoch: 1, partition_key: "", permit_id: "p", signal_id: "s" },
     });
     expect(runSerializedTurn(built, "turn", raw)).toBe('{"effects":[],"logs":[]}');
+  });
+});
+
+describe("worker IO injection and HMAC turn uuid", () => {
+  test("runWorkerEntrypoint uses only injected IO", async () => {
+    const built = buildUpcastCell();
+    const lines: string[] = [];
+    const code = await runWorkerEntrypoint(built, {
+      readStdin: async () =>
+        JSON.stringify({
+          state: null,
+          message: "ping",
+          payload: {},
+          prefetched_views: {},
+          ctx: { ts: 1, scope_key: "k", taint: "clean", corr_id: "c", epoch: 1, partition_key: "", permit_id: "p", signal_id: "s" },
+        }),
+      readMode: () => "turn",
+      writeLine: async (line) => void lines.push(line),
+    });
+    expect(code).toBe(0);
+    expect(lines).toEqual(['{"effects":[],"logs":[]}']);
+  });
+
+  test("ctx.uuid is HMAC-SHA256 keyed by permit, not a plain hash", () => {
+    // RFC 2104 / well-known HMAC-SHA256 vector for the pure implementation.
+    expect(hmacSha256HexPure("key", "The quick brown fox jumps over the lazy dog")).toBe(
+      "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+    );
+    const built = cell("uuid_probe")
+      .doc("uuid probe")
+      .singleton()
+      .state(s.object({ status: s.string() }))
+      .messages({ ping: { schema: s.object({}) } })
+      .handlers({ ping: ({ ctx }) => [ctx.fail(ctx.uuid())] })
+      .fixtures((f) => [f.turn({ name: "ping", golden: true, state: null, message: "ping", payload: {}, expectEffects: [] })])
+      .build();
+    const raw = JSON.stringify({
+      state: null,
+      message: "ping",
+      payload: {},
+      prefetched_views: {},
+      ctx: { ts: 1, scope_key: "k", taint: "clean", corr_id: "c", epoch: 1, partition_key: "", permit_id: "permit_1", signal_id: "sig_1" },
+    });
+    const out = parseJcs(runSerializedTurn(built, "turn", raw));
+    if (!isJcsObject(out) || !isJcsArray(out["effects"])) throw new Error("turn output must carry an effects array");
+    const first = out["effects"][0];
+    const terminalReason = isJcsObject(first) ? first["terminal_reason"] : undefined;
+    expect(terminalReason).toBe(deriveTurnUuid("permit_1", "sig_1", 0, hmacSha256HexPure));
+    // The 1-arg plain hash is silently assignable to HmacFn; prove we did not pass it.
+    expect(terminalReason).not.toBe(deriveTurnUuid("permit_1", "sig_1", 0, (_key, message) => sha256HexPure(message)));
   });
 });

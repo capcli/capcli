@@ -1,6 +1,6 @@
 import ts from "typescript";
 
-export const ALLOWED_IMPORTS: readonly string[] = Object.freeze(["@capcli/sdk", "@capcli/protocol", "@capcli/contracts"]);
+export const ALLOWED_IMPORTS: readonly string[] = Object.freeze(["@capcli/sdk", "@capcli/protocol"]);
 export const FORBIDDEN_GLOBALS: readonly string[] = Object.freeze(
   (
     "eval,Function,globalThis,global,window,self,process,Bun,Deno,Node,fetch,Request,Response,WebSocket," +

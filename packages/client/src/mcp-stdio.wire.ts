@@ -1,22 +1,13 @@
-import { stripBearerPrefix } from "@capcli/protocol";
-import type { TransportApp } from "@dyffr/contracts";
-import { serveMcpHttp } from "./mcp-http.wire.js";
+import { readStdinLines } from "@capcli/runtime";
 import { handleMcpLine } from "./mcp-jsonrpc.wire.js";
-import type { McpHttpServerHandle, ServeMcpOptions } from "./mcp.types.js";
-import { readStdinLines, writePrimaryFrame } from "./stdio.adapter.js";
+import type { ServeMcpOptions } from "./mcp.types.js";
+import { writePrimaryFrame } from "./stdio.wire.js";
+import type { TransportApp } from "./transport.types.js";
 
-export async function serveMcp(app: TransportApp, options?: ServeMcpOptions): Promise<McpHttpServerHandle | undefined> {
-  if (options?.transport === "http") {
-    return serveMcpHttp(app, {
-      hostname: options.hostname,
-      port: options.port,
-      path: options.path,
-      permitToken: stripBearerPrefix(options.authHeader),
-    });
-  }
+/** Stdio MCP only; HTTP routing lives in `main-shell.wire.ts`. */
+export async function serveMcpStdio(app: TransportApp, options?: ServeMcpOptions): Promise<void> {
   for await (const line of readStdinLines()) {
     const out = await handleMcpLine(app, options, line);
     if (out !== null) writePrimaryFrame(out);
   }
-  return undefined;
 }

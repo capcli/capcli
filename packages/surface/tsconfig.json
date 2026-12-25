@@ -1,27 +1,18 @@
 {
+  "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "lib": ["ES2022"],
-    "types": ["bun"],
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "isolatedDeclarations": true,
-    "declaration": true,
-    "noImplicitOverride": true,
-    "noImplicitReturns": true,
-    "noFallthroughCasesInSwitch": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "verbatimModuleSyntax": true,
-    "isolatedModules": true,
-    "allowUnreachableCode": false,
-    "allowUnusedLabels": false,
-    "skipLibCheck": true,
     "outDir": "./dist",
-    "rootDir": "./src"
+    "rootDir": "./src",
+    "paths": {
+      "@dyffr/codec": ["./node_modules/@dyffr/codec/dist/index.d.ts"],
+      "@dyffr/contracts": ["./node_modules/@dyffr/contracts/dist/index.d.ts"],
+      "@dyffr/merkle": ["./node_modules/@dyffr/merkle/dist/index.d.ts"],
+      "@dyffr/viewsig": ["./node_modules/@dyffr/viewsig/dist/index.d.ts"]
+    }
   },
   "include": ["src/**/*.ts"]
 }

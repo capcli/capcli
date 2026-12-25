@@ -1,31 +1,19 @@
-import type {
-  AuthenticatedPermit,
-  EngineStoreHandle,
-  JcsObject,
-  MirrorConfig,
-  MirrorLease,
-  PermitAuthContext,
-  PermitGrantInput,
-  PermitGrantResult,
-  Principal,
-  RegistryJson,
-  RuntimeEnv,
-} from "@capcli/protocol";
-import { nowMs as readNowMs } from "@capcli/runtime";
-import { sha256Hex } from "@capcli/runtime";
-import { newTraceId } from "@capcli/runtime";
+import type { AuthenticatedPermit, PermitAuthContext, PermitGrantInput, PermitGrantResult, Principal, RuntimeEnv } from "@capcli/protocol";
+import { newTraceId, sha256Hex } from "@capcli/runtime";
+import { readActiveCells } from "./cell.repo.js";
+import type { ApprovalGateCandidateFact, EngineRegistry, MirrorBinding } from "./driver.types.js";
 import { refreshMirrorHeartbeat } from "./mirror.wire.js";
 import {
   assertActivePermitCore,
   assertAgentIntentCore,
   buildNewPermitRecordCore,
-  findMatchingApprovalGateCore,
+  findApprovalGateCandidatesCore,
   narrowScopeKey,
 } from "./permit.core.js";
-import { readActiveCells } from "./sqlite-cells.wire.js";
-import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRow } from "./sqlite-permits.wire.js";
+import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRow } from "./permit.repo.js";
+import type { EngineStore } from "./store.types.js";
 
-export function authenticatePermit(store: EngineStoreHandle, ctx: PermitAuthContext, nowMs: number = readNowMs()): AuthenticatedPermit {
+export function authenticatePermit(store: EngineStore, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
   const hash = ctx.bearerToken !== undefined && ctx.bearerToken.length > 0 ? sha256Hex(ctx.bearerToken) : "";
   const row = hash.length > 0 ? readPermitByHash(store, hash) : null;
   return assertActivePermitCore(row, ctx, nowMs);
@@ -41,23 +29,19 @@ function buildGrantRecord(input: PermitGrantInput): {
   return buildNewPermitRecordCore(input, scopedKey, permitId, rawToken, sha256Hex(rawToken));
 }
 
-export function grantPermit(store: EngineStoreHandle, input: PermitGrantInput): PermitGrantResult {
+export function grantPermit(store: EngineStore, input: PermitGrantInput): PermitGrantResult {
   const built = buildGrantRecord(input);
   return insertPermit(store, built.row, built.result);
 }
 
-export function grantPermitFromGrantor(store: EngineStoreHandle, grantorPermitId: string, input: PermitGrantInput): PermitGrantResult {
+export function grantPermitFromGrantor(store: EngineStore, grantorPermitId: string, input: PermitGrantInput): PermitGrantResult {
   const built = buildGrantRecord(input);
   return grantPermitFromGrantorRow(store, grantorPermitId, built);
 }
 
-export async function revokePermit(
-  store: EngineStoreHandle,
-  permitId: string,
-  mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
-): Promise<boolean> {
-  const revoked = revokePermitRow(store, permitId, readNowMs());
-  if (revoked && mirror !== undefined) await refreshMirrorHeartbeat(mirror.config, mirror.lease);
+export async function revokePermit(store: EngineStore, permitId: string, nowMs: number, mirror?: MirrorBinding): Promise<boolean> {
+  const revoked = revokePermitRow(store, permitId, nowMs);
+  if (revoked && mirror !== undefined) await refreshMirrorHeartbeat(mirror.config, mirror.lease, nowMs, mirror.s3);
   return revoked;
 }
 
@@ -65,18 +49,13 @@ export function assertAgentIntent(principal: Principal, env: RuntimeEnv, intent:
   assertAgentIntentCore(principal, env, intent, requireInNonDev);
 }
 
-export function findApprovalGate(
-  store: EngineStoreHandle,
+/** Candidate facts only; surface filters awaiting status, ranks, and picks. */
+export function findApprovalGateCandidates(
+  store: EngineStore,
   scopeKey: string,
   gateId: string,
-  registry: RegistryJson | null,
+  registry: EngineRegistry | null,
   note?: string,
-): {
-  readonly target: string;
-  readonly payload: JcsObject;
-  readonly expected_epoch: number;
-  readonly scope_key: string;
-  readonly require_right: string;
-} | null {
-  return findMatchingApprovalGateCore(readActiveCells(store, scopeKey), gateId, registry, note);
+): readonly ApprovalGateCandidateFact[] {
+  return findApprovalGateCandidatesCore(readActiveCells(store, scopeKey), gateId, registry, note);
 }

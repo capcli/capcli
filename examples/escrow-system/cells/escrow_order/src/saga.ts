@@ -1,5 +1,5 @@
-import type { CellMessages, IoOperations } from "@capcli/contracts";
 import type { Effect, Int, SignalPrecondition } from "@capcli/protocol";
+import type { CellMessages, IoOperations } from "@capcli/sdk";
 import { computePlatformSplits, isValidCheckoutBuyer, isValidMerchantSplits } from "../../../lib/escrow_math.js";
 import {
   type BuyerRiskRow,

@@ -10,6 +10,7 @@ import {
   type PrefetchParamBinding,
   type SchemaNode,
   type SimulateTurnInput,
+  type SystemLimits,
   type TransitionPair,
   type TurnInputEnvelope,
   type TurnViewData,
@@ -27,22 +28,15 @@ import {
   parseSignalTarget,
   resolveTargetPartition,
 } from "@capcli/protocol";
-import {
-  type PreTurnPolicyInput,
-  assertPreTurnPolicyCore,
-  collectPreTurnDenialsCore,
-  fenceDenialsCore,
-  parsePrecondition,
-  resolveRegistry,
-  resourceVaultRefsOf,
-  statusOfJson,
-} from "./dispatch-admit.core.js";
+import { assertPreTurnPolicyCore, collectPreTurnDenialsCore, fenceDenialsCore } from "./dispatch-admit.core.js";
+import { parsePrecondition, resolveRegistry, resourceVaultRefsOf, statusOfJson } from "./dispatch-shared.core.js";
 import type {
   AdmissionContext,
   ClaimedPrefetchRequest,
   ClaimedTurnContext,
   EngineRegistry,
   FaultInfo,
+  PreTurnPolicyInput,
   RawTurnRows,
   ResolvedViewEntry,
 } from "./driver.types.js";
@@ -59,24 +53,24 @@ const parseSignalPayloadRefCore = (ref: string): JcsValue => {
 };
 
 const collectTopologyMaps = (reg: EngineRegistry | null) => {
-  const outbound_schemas: Record<string, SchemaNode> = {};
-  const io_request_schemas: Record<string, SchemaNode> = {};
+  const outboundSchemas: Record<string, SchemaNode> = {};
+  const ioRequestSchemas: Record<string, SchemaNode> = {};
   const topicSubscribers: Record<string, string[]> = {};
   const partitionedByCell: Record<string, string> = {};
-  const cell_schema_vers: Record<string, number> = {};
+  const cellSchemaVers: Record<string, number> = {};
   for (const [cid, entry] of objectEntries(reg?.cells ?? {})) {
-    cell_schema_vers[cid] = entry.schema_ver;
+    cellSchemaVers[cid] = entry.schemaVer;
     if (entry.concurrency.mode === "partitioned") partitionedByCell[cid] = entry.concurrency.partition_by;
-    for (const [m, spec] of objectEntries(entry.messages)) outbound_schemas[`${cid}.${m}`] = spec.schema;
+    for (const [m, spec] of objectEntries(entry.messages)) outboundSchemas[`${cid}.${m}`] = spec.schema;
     for (const [topic, sub] of objectEntries(entry.subscribes)) {
       topicSubscribers[topic] = [...(topicSubscribers[topic] ?? []), cid];
-      outbound_schemas[topic] = outbound_schemas[topic] ?? sub.schema;
+      outboundSchemas[topic] = outboundSchemas[topic] ?? sub.schema;
     }
   }
   for (const [rid, res] of objectEntries(reg?.resources ?? {})) {
-    for (const [op, spec] of objectEntries(res.operations)) io_request_schemas[`${rid}.${op}`] = spec.req;
+    for (const [op, spec] of objectEntries(res.operations)) ioRequestSchemas[`${rid}.${op}`] = spec.req;
   }
-  return { outbound_schemas, io_request_schemas, topicSubscribers, partitionedByCell, cell_schema_vers };
+  return { outboundSchemas, ioRequestSchemas, topicSubscribers, partitionedByCell, cellSchemaVers };
 };
 
 const resolvePrefetchParam = (
@@ -129,16 +123,16 @@ const resolveTurnSpecs = (signal: SignalRow, parsed: ReturnType<typeof parseSign
 type TurnSpecs = ReturnType<typeof resolveTurnSpecs>;
 
 const cellContextFields = (specs: TurnSpecs, raw: RawTurnRows, preStateJson: string | null) => ({
-  required_rights: specs.activeCell?.required_rights ?? [],
-  require_clean: specs.msgSpec?.require_clean ?? specs.subSpec?.require_clean ?? false,
+  requiredRights: specs.activeCell?.requiredRights ?? [],
+  requireClean: specs.msgSpec?.require_clean ?? specs.subSpec?.require_clean ?? false,
   inboundRequireRight: specs.msgSpec?.require_right,
   cellQuarantined: raw.cell?.status === "quarantined",
   cellTaint: raw.cell?.taint ?? "clean",
   cellLastTs: raw.cell?.last_ts ?? 0,
   preStateJson,
-  state_schema: specs.activeCell?.state_schema ?? null,
-  input_schema: specs.msgSpec?.schema ?? specs.subSpec?.schema ?? null,
-  turn_budget_ceiling: specs.activeCell?.turn_budget_ceiling ?? null,
+  stateSchema: specs.activeCell?.stateSchema ?? null,
+  inputSchema: specs.msgSpec?.schema ?? specs.subSpec?.schema ?? null,
+  turnBudgetCeiling: specs.activeCell?.turnBudgetCeiling ?? null,
   liveEpoch: raw.cell?.state_epoch ?? 0,
 });
 
@@ -179,7 +173,7 @@ const turnRoutingFields = (input: {
         payload: () => parseSignalPayloadRefCore(signal.payload_ref),
       }).partitionKey ?? "",
     fence: pre?.view_fence ?? null,
-    expected_epoch: pre?.expected_epoch,
+    expectedEpoch: pre?.expected_epoch,
     allowedTransitions: cellTrans ?? specs.msgSpec?.transitions ?? specs.subSpec?.transitions ?? [],
     prefetchDefs: collectPrefetchDefs(
       prefetchBindingsOf(specs),
@@ -187,7 +181,7 @@ const turnRoutingFields = (input: {
       parseSignalPayloadRefCore(signal.payload_ref),
       preStateJson !== null ? parseJcs(preStateJson) : null,
     ),
-    vault_refs: resourceVaultRefsOf(reg, signal.target),
+    vaultRefs: resourceVaultRefsOf(reg, signal.target),
   };
 };
 
@@ -195,7 +189,7 @@ export function buildClaimedTurnContextCore(
   signal: SignalRow,
   registry: EngineRegistry | null,
   raw: RawTurnRows,
-  limits: { readonly max_attempts: number; readonly max_call_egress_bytes: number },
+  limits: Pick<SystemLimits, "max_attempts" | "max_call_egress_bytes">,
   resolveViewDef: (viewId: string) => ResolvedViewEntry | null = () => null,
 ): ClaimedTurnContext {
   const reg = resolveRegistry(registry, raw.registryJson);
@@ -280,13 +274,13 @@ const isSelfTarget = (target: string, selfCellId: string, selfPartitionKey: stri
   return targetPk === selfPartitionKey;
 };
 
-const assertRightForEffect = (e: Effect, required_rights: readonly string[], selfCellId: string, selfPartitionKey: string): void => {
+const assertRightForEffect = (e: Effect, requiredRights: readonly string[], selfCellId: string, selfPartitionKey: string): void => {
   let req: string | null = null;
   if (e.kind === "Send") {
     if (isSelfTarget(e.target, selfCellId, selfPartitionKey)) return;
     req = deriveRequiredRightCore(e.target);
   } else if (e.kind === "Io") req = `io:${e.resource_id}.${e.op}`;
-  if (req !== null && !matchPermitRightCore(required_rights, req)) {
+  if (req !== null && !matchPermitRightCore(requiredRights, req)) {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `cell missing declared right ${req}`, culprit: "cell" });
   }
 };
@@ -294,7 +288,7 @@ const assertRightForEffect = (e: Effect, required_rights: readonly string[], sel
 export function assertSignalEffectsAllowedCore(
   effects: readonly Effect[],
   cellMode: CellMode,
-  required_rights: readonly string[],
+  requiredRights: readonly string[],
   selfCellId: string,
   selfPartitionKey: string,
 ): void {
@@ -308,7 +302,7 @@ export function assertSignalEffectsAllowedCore(
         throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "at most one Mutate effect per turn", culprit: "cell" });
       continue;
     }
-    assertRightForEffect(e, required_rights, selfCellId, selfPartitionKey);
+    assertRightForEffect(e, requiredRights, selfCellId, selfPartitionKey);
   }
 }
 
@@ -323,13 +317,13 @@ export function preTurnPolicyInputCore(ctx: ClaimedTurnContext, signal: SignalRo
     continuation: signal.causation_id !== null && signal.permit_id !== signal.root_id,
     permitScopeKey: ctx.permitScopeKey,
     scopeKey: signal.scope_key,
-    required_right: ctx.inboundRequireRight,
+    requiredRight: ctx.inboundRequireRight,
     permitRights: ctx.permitRights,
     taint: ctx.signalTaint,
-    require_clean: ctx.require_clean,
+    requireClean: ctx.requireClean,
     target: signal.target,
     cellQuarantined: ctx.cellQuarantined,
-    expected_epoch: ctx.expected_epoch,
+    expectedEpoch: ctx.expectedEpoch,
     liveEpoch: ctx.liveEpoch,
     fenceViewId: ctx.fence?.view_id,
     nowMs,
@@ -342,20 +336,20 @@ export function assertPreTurnPermitCore(ctx: ClaimedTurnContext, signal: SignalR
 
 export function extractEffectOutputChecksCore(
   effects: readonly Effect[],
-  state_schema: SchemaNode | null,
-  outbound_schemas: Readonly<Record<string, SchemaNode>>,
-  io_request_schemas: Readonly<Record<string, SchemaNode>> = {},
+  stateSchema: SchemaNode | null,
+  outboundSchemas: Readonly<Record<string, SchemaNode>>,
+  ioRequestSchemas: Readonly<Record<string, SchemaNode>> = {},
 ): readonly { readonly schema: SchemaNode; readonly value: JcsValue; readonly label: string }[] {
   return effects.flatMap((e) => {
-    if (e.kind === "Mutate" && e.mode === "set" && state_schema !== null)
-      return [{ schema: state_schema, value: e.next_state, label: "mutate.state" }];
+    if (e.kind === "Mutate" && e.mode === "set" && stateSchema !== null)
+      return [{ schema: stateSchema, value: e.next_state, label: "mutate.state" }];
     if (e.kind === "Send") {
       const p = parseSignalTarget(e.target);
-      const schema = outbound_schemas[e.target] ?? (p.kind === "cell" ? outbound_schemas[`${p.cellId}.${p.msgName}`] : undefined);
+      const schema = outboundSchemas[e.target] ?? (p.kind === "cell" ? outboundSchemas[`${p.cellId}.${p.msgName}`] : undefined);
       if (schema !== undefined) return [{ schema, value: e.payload, label: `send.${e.target}` }];
     }
     if (e.kind === "Io") {
-      const schema = io_request_schemas[`${e.resource_id}.${e.op}`];
+      const schema = ioRequestSchemas[`${e.resource_id}.${e.op}`];
       if (schema === undefined)
         throw createCapcliError({
           code: DiagCode.E_CONTRACT_VIOLATION,
@@ -369,16 +363,16 @@ export function extractEffectOutputChecksCore(
 }
 
 const redactEffect = (e: Effect, ctx: ClaimedTurnContext): Effect => {
-  if (e.kind === "Mutate" && e.mode === "set" && ctx.state_schema !== null) {
-    return { kind: "Mutate", mode: "set", next_state: redactSecrets(e.next_state, ctx.state_schema) };
+  if (e.kind === "Mutate" && e.mode === "set" && ctx.stateSchema !== null) {
+    return { kind: "Mutate", mode: "set", next_state: redactSecrets(e.next_state, ctx.stateSchema) };
   }
   if (e.kind === "Send") {
     const p = parseSignalTarget(e.target);
-    const schema = ctx.outbound_schemas[e.target] ?? (p.kind === "cell" ? ctx.outbound_schemas[`${p.cellId}.${p.msgName}`] : undefined);
+    const schema = ctx.outboundSchemas[e.target] ?? (p.kind === "cell" ? ctx.outboundSchemas[`${p.cellId}.${p.msgName}`] : undefined);
     return schema !== undefined ? { ...e, payload: redactSecrets(e.payload, schema) } : e;
   }
   if (e.kind === "Io") {
-    const schema = ctx.io_request_schemas[`${e.resource_id}.${e.op}`];
+    const schema = ctx.ioRequestSchemas[`${e.resource_id}.${e.op}`];
     return schema !== undefined ? { ...e, request: redactSecrets(e.request, schema) } : e;
   }
   return e;
@@ -396,9 +390,9 @@ export function extractFaultInfoCore(err: CapcliDomainError | Error | null | und
 }
 
 export function assertAllSettledCore<T>(settled: readonly PromiseSettledResult<T>[], label: string): void {
-  const reasons: readonly (Error | object | string | number | boolean | null | undefined)[] = settled
+  const reasons: readonly unknown[] = settled
     .filter((r): r is PromiseRejectedResult => r.status === "rejected")
-    .map((r): Error | object | string | number | boolean | null | undefined => r.reason);
+    .map((r): unknown => r.reason);
   if (reasons.length === 1) throw reasons[0];
   if (reasons.length > 1) throw new AggregateError(reasons, `${reasons.length} ${label} failures`);
 }
@@ -406,7 +400,7 @@ export function assertAllSettledCore<T>(settled: readonly PromiseSettledResult<T
 export function resolveDryRunMessageMetaCore(
   registry: EngineRegistry | null,
   target: string,
-): { readonly schema: SchemaNode; readonly cell_schema_ver: number; readonly msgName: string } {
+): { readonly schema: SchemaNode; readonly cellSchemaVer: number; readonly msgName: string } {
   const p = parseSignalTarget(target);
   if (p.kind !== "cell")
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown dry-run target ${target}`, culprit: "caller" });
@@ -414,10 +408,10 @@ export function resolveDryRunMessageMetaCore(
   const msg = cell?.messages[p.msgName];
   if (cell === undefined || msg === undefined)
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `unknown dry-run target ${target}`, culprit: "caller" });
-  return { schema: msg.schema, cell_schema_ver: cell.schema_ver, msgName: p.msgName };
+  return { schema: msg.schema, cellSchemaVer: cell.schemaVer, msgName: p.msgName };
 }
 
-export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cell_schema_ver: number, nowMs: number): SignalRow {
+export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cellSchemaVer: number, nowMs: number): SignalRow {
   const pre =
     input.expected_epoch !== undefined || input.view_fence !== undefined
       ? canonicalizeJcs({
@@ -440,7 +434,7 @@ export function buildSyntheticDryRunSignalCore(input: SimulateTurnInput, cell_sc
     deliver_at: nowMs,
     idempotency_key: "dry_run",
     priority: "WORK",
-    schema_ver: cell_schema_ver,
+    schema_ver: cellSchemaVer,
     precondition_json: pre,
     taint: input.taint,
     attempts: 1,
@@ -454,11 +448,11 @@ export function buildDryRunTurnContextCore(input: {
   readonly signal: SignalRow;
   readonly registry: EngineRegistry | null;
   readonly raw: RawTurnRows;
-  readonly pre_state_override: JcsValue | null | undefined;
-  readonly limits: { readonly max_attempts: number; readonly max_call_egress_bytes: number };
+  readonly preStateOverride: JcsValue | null | undefined;
+  readonly limits: Pick<SystemLimits, "max_attempts" | "max_call_egress_bytes">;
   readonly resolveViewDef?: (viewId: string) => ResolvedViewEntry | null | undefined;
 }): ClaimedTurnContext {
-  const { signal, registry, raw, pre_state_override: preStateOverride, limits, resolveViewDef = () => null } = input;
+  const { signal, registry, raw, preStateOverride, limits, resolveViewDef = () => null } = input;
   const base = buildClaimedTurnContextCore(signal, registry, raw, limits, (viewId) => resolveViewDef(viewId) ?? null);
   if (preStateOverride === undefined) return base;
   const preStateJson = preStateOverride === null ? null : canonicalizeJcs(preStateOverride);
@@ -480,11 +474,11 @@ export const evaluateDryRunWouldDenyCore = (deny: DryRunDenyInput): readonly Dia
     ...preTurnPolicyInputCore(deny.turnCtx, deny.signal, deny.nowMs),
     permitScopeKey: deny.adm.permitScopeKey,
     scopeKey: deny.input.scope_key,
-    required_right: deny.adm.required_right,
+    requiredRight: deny.adm.requiredRight,
     taint: deny.input.taint,
     target: deny.input.target,
     cellQuarantined: deny.rawCell?.status === "quarantined",
-    expected_epoch: deny.input.expected_epoch,
+    expectedEpoch: deny.input.expected_epoch,
     fenceViewId: deny.input.view_fence?.view_id,
     fenceMatch: deny.fenceMatch,
   };

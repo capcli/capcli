@@ -1,23 +1,21 @@
-import { mapViewSigCode } from "@capcli/protocol";
 import { DiagCode, type DiagnosticCode, type RegistryViewEntry, type ViewFenceSpec } from "@capcli/protocol";
 import type { ViewOptions } from "@dyffr/codec";
 import {
   type CompiledEntityPolicy,
-  type CryptoProvider,
   type EntityRecord,
   type FieldsRegistry,
   type JsonObject,
   type ParsedToken,
-  type ProtocolVersion,
   type ScopeMetadata,
   ViewSigError,
 } from "@dyffr/contracts";
 import { assertScopeCompatible, assertVisible, createFieldsRegistry, decodeFieldsTag } from "@dyffr/viewsig";
 import { isDefaultViewIdCore } from "./default-views.core.js";
-import type { CachedBaselineRecord, EmitPreFlightResult, SyncDbHandle, SyncScopeMeta, SyncSnapshotPayload } from "./dyffr.types.js";
 import { mergeFenceFieldsCore } from "./sync-entity-policy.core.js";
+import { mapViewSigCode } from "./sync-error.core.js";
 import { buildAuthzIdentityKeyCore, buildQueryFiltersCore } from "./sync-scope-meta.core.js";
 import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
+import type { CachedBaselineRecord, EmitPreFlightResult, SyncScopeMeta, SyncSession, SyncSnapshotPayload } from "./transport.types.js";
 
 function resolveWindowVisible(
   meta: SyncScopeMeta,
@@ -61,31 +59,16 @@ interface DivergenceInput {
   readonly currState: string;
   readonly currentCas: string;
   readonly readEpoch: number;
-  readonly activeBundleSha: string;
-  readonly syncDb: SyncDbHandle;
+  readonly session: SyncSession;
   readonly code: DiagnosticCode;
   readonly message: string;
 }
 
 function buildDivergenceResult(input: DivergenceInput): EmitPreFlightResult {
-  const {
-    meta,
-    tok,
-    scopeMeta,
-    entry,
-    fieldsRegistry,
-    prevRecord,
-    currItems,
-    currState,
-    currentCas,
-    readEpoch,
-    activeBundleSha,
-    syncDb,
-    code,
-    message,
-  } = input;
+  const { meta, tok, scopeMeta, entry, fieldsRegistry, prevRecord, currItems, currState, currentCas, readEpoch, session, code, message } =
+    input;
   const prev =
-    prevRecord !== null && !isStaleBaseline(prevRecord, activeBundleSha) && tok.viewSig !== null
+    prevRecord !== null && !isStaleBaseline(prevRecord, session.activeBundleSha) && tok.viewSig !== null
       ? { state: tok.state, cas: tok.cas, entities: prevRecord.entities, viewSig: tok.viewSig, fieldsRegistry }
       : null;
   const view: ViewOptions = {
@@ -107,14 +90,13 @@ function buildDivergenceResult(input: DivergenceInput): EmitPreFlightResult {
     hasAttestation: false,
   });
   saveSyncState({
-    syncDb,
+    session,
     scopeMeta,
     fieldsEntry: divFrame.fieldsEntry,
     stateDigest: currState,
     cas: currentCas,
     entities: currItems,
     readEpoch,
-    bundleSha: activeBundleSha,
   });
   return { ok: false, code, message, divergenceText: divFrame.text, nextToken: divFrame.token };
 }
@@ -163,47 +145,28 @@ function resolveDivergenceCodeMessage(input: {
 }
 
 interface CheckEmitIfStateInput {
-  readonly protocolVer: ProtocolVersion;
+  readonly session: SyncSession;
   readonly tok: ParsedToken;
   readonly scopeMeta: ScopeMetadata;
   readonly entry: RegistryViewEntry;
-  readonly principal: string;
-  readonly scopeKey: string;
   readonly params: JsonObject;
-  readonly crypto: CryptoProvider;
   readonly targetKey: string;
   readonly requiredFields: readonly string[];
   readonly currentCas: string;
-  readonly activeBundleSha: string;
-  readonly syncDb: SyncDbHandle;
   readonly loadSnapshot: () => SyncSnapshotPayload;
 }
 
 export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<EmitPreFlightResult> {
-  const {
-    protocolVer,
-    tok,
-    scopeMeta,
-    entry,
-    principal,
-    scopeKey,
-    params,
-    crypto,
-    targetKey,
-    requiredFields,
-    currentCas,
-    activeBundleSha,
-    syncDb,
-    loadSnapshot,
-  } = input;
-  const meta = buildSyncScopeMeta({ protocolVer, entry, viewId: scopeMeta.command, principal, scopeKey, params, crypto });
+  const { session, tok, scopeMeta, entry, params, targetKey, requiredFields, currentCas, loadSnapshot } = input;
+  const { protocolVer, principal, scopeKey, syncDb } = session;
+  const meta = buildSyncScopeMeta({ session, entry, viewId: scopeMeta.command, params });
   await assertScopeCompatible({
     tokenScope: tok.scope,
     defaultReadScope: meta.scope,
     expectedWriteScopeFilters: buildQueryFiltersCore(scopeMeta.command, scopeKey, params),
     expectedAuthzIdentity: buildAuthzIdentityKeyCore(principal, scopeKey),
     expectedSchemaHash: meta.codec.schemaHash,
-    resolveScopeMeta: (s) => syncDb.getScopeMeta(s),
+    resolveScopeMeta: (s: string) => syncDb.getScopeMeta(s),
   });
   const fieldsRegistry = createFieldsRegistry(scopeMeta.known_fields);
   const prevRecord = syncDb.getBaseline(scopeMeta.scope, tok.state);
@@ -228,8 +191,7 @@ export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<Em
     currState,
     currentCas,
     readEpoch: snap.readEpoch,
-    activeBundleSha,
-    syncDb,
+    session,
     code,
     message,
   });

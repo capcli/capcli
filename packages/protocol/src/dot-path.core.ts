@@ -1,5 +1,5 @@
 import { createCapcliError } from "./diagnostics.core.js";
-import { isJcsObject } from "./primitives.core.js";
+import { isJcsObject } from "./object.core.js";
 import type { JcsObject, JcsValue, LookupResult } from "./wire.types.js";
 
 const BLOCKED_SEGMENT_RE = /^(?:__proto__|constructor|prototype)$/;

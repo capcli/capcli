@@ -1,57 +1,35 @@
-import { commitCutoverFullAtomic, compressBundleCells, initRuntimeMeta, openEngineStore, readRuntimeMeta } from "@capcli/engine";
+import { ensureVaultKeyFile, initRuntimeMeta, openEngineStore, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
 import {
   DiagCode,
   type Diagnostic,
-  type EngineStoreHandle,
-  type FullCutoverCommitInput,
   type StagedBundleArtifact,
-  canonicalizeJcs,
   createDiagnostic,
   findDiagnosticCode,
   fromEntries,
   objectEntries,
 } from "@capcli/protocol";
-import { runScenarioBundleAdapter } from "./bundler.adapter.js";
+import { runScenarioBundle } from "./bundler.wire.js";
+import { commitStagedBundleCutover } from "./cutover.wire.js";
+import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts } from "./verify.types.js";
-
-export function commitStagedBundleCutover(input: {
-  readonly store: EngineStoreHandle;
-  readonly staged: StagedBundleArtifact;
-  readonly expected_base_sha: string | null;
-  readonly cell_upgrades: FullCutoverCommitInput["cell_upgrades"];
-  readonly signal_upgrades: FullCutoverCommitInput["signal_upgrades"];
-  readonly now: number;
-}): void {
-  const { store, staged, expected_base_sha, cell_upgrades, signal_upgrades, now } = input;
-  commitCutoverFullAtomic(store, {
-    bundle: {
-      bundle_sha256: staged.bundle_sha256,
-      registry_json: canonicalizeJcs(staged.registry),
-      contracts_dts: staged.contracts_dts,
-      artifacts_zst: compressBundleCells(staged.cell_js_files),
-    },
-    expected_base_sha,
-    cell_upgrades,
-    signal_upgrades,
-    cell_indexes: fromEntries(objectEntries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.indexes])),
-    cell_schema_vers: fromEntries(objectEntries(staged.registry.cells).map(([cellId, cellEntry]) => [cellId, cellEntry.schema_ver])),
-    max_indexes: staged.registry.limits.max_indexes,
-    now_ms: now,
-  });
-}
 
 export function buildScenarioStorePath(
   stagingDir: string,
-  snapStore: EngineStoreHandle,
+  snapStore: GovernanceStore,
   staged: StagedBundleArtifact,
-  now: number,
+  nowMs: number,
 ): string {
   const scenarioPath = `${stagingDir}/scenario.db`;
+  // The scenario store is ephemeral and carries the copied instance config;
+  // under aes256gcm its derived state dir (stagingDir) needs a vault key or
+  // every vault resolve in dispatch rejects E_MISSING_SECRET. Provision an
+  // ephemeral key like init does; no real vault files or key are copied in.
+  if (readInstanceConfig(snapStore).vault.backend === "aes256gcm") ensureVaultKeyFile(stagingDir);
   const meta = readRuntimeMeta(snapStore);
-  const scenarioStore = openEngineStore(scenarioPath);
+  const scenarioStore = openEngineStore({ dbPath: scenarioPath, policy: { kind: "bootstrap" } });
   try {
     initRuntimeMeta(scenarioStore, meta.instance_id, meta.instance_config_json);
-    commitStagedBundleCutover({ store: scenarioStore, staged, expected_base_sha: null, cell_upgrades: [], signal_upgrades: [], now });
+    commitStagedBundleCutover({ store: scenarioStore, staged, expectedBaseSha: null, cellUpgrades: [], signalUpgrades: [], nowMs });
   } finally {
     scenarioStore.close();
   }
@@ -76,7 +54,7 @@ export async function runBundleScenarios(
   artifacts: ExtractedBundleArtifacts,
   startMs: number,
 ): Promise<readonly Diagnostic[]> {
-  const outcomes = await runScenarioBundleAdapter({
+  const outcomes = await runScenarioBundle({
     stagingDir,
     bundleDir,
     snapPath,

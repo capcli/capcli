@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { extractCapcliShellArgs, formatControlResult, formatInspectTurn, formatSurfaceResult, parseMcpHttpAddr } from "@capcli/client";
+import {
+  buildCliHelpText,
+  formatControlResult,
+  formatInspectTurn,
+  formatSurfaceResult,
+  parseMcpHttpAddr,
+  parseShellInvocation,
+  rejectBannedFlags,
+  scanOutputFormat,
+  wantsVersion,
+} from "@capcli/client";
 import {
   CapcliDomainError,
   DiagCode,
@@ -10,14 +20,10 @@ import {
   isJcsObject,
   isOutputFormat,
   parseJcs,
-  rejectBannedFlags,
   reqPlainObj,
   reqStr,
   reqStrArr,
-  scanOutputFormat,
-  wantsVersion,
 } from "@capcli/protocol";
-import { buildCliHelpText } from "@capcli/protocol";
 import { normalizeTurnsLimitCore, renderScaffoldFromCorr, renderWorkspaceManifest, renderWorktreeTsconfig } from "@capcli/surface";
 
 const noWidth = (): number => 1;
@@ -33,7 +39,7 @@ const diagnosticOf = <T>(fn: () => T): CapcliDomainError["diagnostic"] => {
 };
 
 describe("scaffold emits the flattened worktree layout", () => {
-  test("tsconfig paths point at flattened sdk/protocol/contracts files", () => {
+  test("tsconfig paths point at flattened sdk/protocol files, no contracts package", () => {
     const root = parseJcs(renderWorktreeTsconfig());
     if (!isJcsObject(root)) throw new Error("expected tsconfig object");
     const paths = reqPlainObj(reqPlainObj(root, "compilerOptions"), "paths");
@@ -42,7 +48,8 @@ describe("scaffold emits the flattened worktree layout", () => {
       "./.capcli/worktree/protocol/index.d.ts",
       "./.capcli/worktree/protocol/index.ts",
     ]);
-    expect(reqStrArr(paths, "@capcli/contracts")).toEqual(["./.capcli/worktree/contracts.d.ts"]);
+    expect(paths["@capcli/contracts"]).toBeUndefined();
+    expect(JSON.stringify(paths)).not.toContain("@capcli/contracts");
     expect(JSON.stringify(paths)).not.toContain("sdk/sdk");
   });
   test("workspace manifest stamps SYSTEM_MANIFEST_VERSION", () => {
@@ -72,6 +79,7 @@ describe("format.core keeps non-TTY output lossless", () => {
   const longToken = "tok".repeat(60);
   test("non-TTY control result never truncates JSON values", () => {
     const result: VerbResult = {
+      ok: true,
       verb: "permit",
       stateModified: false,
       data: { token: longToken },
@@ -120,7 +128,7 @@ describe("format.core keeps non-TTY output lossless", () => {
       remedy: "r",
       next_command: "capcli status",
     };
-    const base: VerbResult = { verb: "inspect", stateModified: false, data: {}, nextCommand: "capcli status" };
+    const base: VerbResult = { ok: true, verb: "inspect", stateModified: false, data: {}, nextCommand: "capcli status" };
     expect(formatSurfaceResult({ ...base, presentation: { kind: "inspect_turn", value: turn } }, false, noWidth)).toContain(
       "outcome: committed",
     );
@@ -136,8 +144,8 @@ describe("format.core keeps non-TTY output lossless", () => {
 });
 
 describe("shell flag parsing and banned flags", () => {
-  test("extractCapcliShellArgsCore coerces typed flags and maps positionals", () => {
-    const shell = extractCapcliShellArgs(["inspect", "ledger", "--turns", "--limit", "7", "--format", "json"]);
+  test("parseShellInvocationCore coerces typed flags and maps positionals", () => {
+    const shell = parseShellInvocation(["inspect", "ledger", "--turns", "--limit", "7", "--format", "json"]);
     expect(shell.verb).toBe("inspect");
     expect(shell.wireArgs["turns"]).toBe(true);
     expect(shell.wireArgs["limit"]).toBe(7);
@@ -173,8 +181,8 @@ describe("help text comes from generated surface help", () => {
       expect(help).toContain(verb);
   });
   test("bare help shell no longer fabricates a {help:true} stub", () => {
-    expect(() => extractCapcliShellArgs(["--help"])).toThrow();
-    const fmtShell = extractCapcliShellArgs(["status", "--format", "json"]);
+    expect(() => parseShellInvocation(["--help"])).toThrow();
+    const fmtShell = parseShellInvocation(["status", "--format", "json"]);
     expect(fmtShell.headers[TRANSPORT_HEADERS.EXPLICIT_FORMAT]).toBe("1");
     expect(fmtShell.wireArgs["format"]).toBe("json");
   });
@@ -189,7 +197,7 @@ describe("help text comes from generated surface help", () => {
 
 describe("shell misuse classification and required args", () => {
   test("unknown verb is E_CONTRACT_VIOLATION listing valid verbs", () => {
-    const diag = diagnosticOf(() => extractCapcliShellArgs(["bogus"]));
+    const diag = diagnosticOf(() => parseShellInvocation(["bogus"]));
     expect(diag.code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     expect(diag.remedy).toContain("unknown verb");
     expect(diag.remedy).toContain("query");
@@ -197,11 +205,11 @@ describe("shell misuse classification and required args", () => {
     expect(diag.next_command).toBe("capcli --help");
   });
   test("unknown/wrong-verb flags are E_CONTRACT_VIOLATION; only genuinely banned stay E_BANNED_FLAG", () => {
-    expect(diagnosticOf(() => extractCapcliShellArgs(["status", "--bogus"])).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(diagnosticOf(() => extractCapcliShellArgs(["status", "-x"])).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
-    expect(diagnosticOf(() => extractCapcliShellArgs(["query", "ledger", "--if-state", "tok"])).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(diagnosticOf(() => parseShellInvocation(["status", "--bogus"])).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(diagnosticOf(() => parseShellInvocation(["status", "-x"])).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(diagnosticOf(() => parseShellInvocation(["query", "ledger", "--if-state", "tok"])).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
     expect(diagnosticOf(() => rejectBannedFlags(["status", "--force"])).code).toBe(DiagCode.E_BANNED_FLAG);
-    expect(diagnosticOf(() => extractCapcliShellArgs(["emit", "cell.msg", "--since", "v:1"])).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(diagnosticOf(() => parseShellInvocation(["emit", "cell.msg", "--since", "v:1"])).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
   test("missing required positionals are E_NEEDS_INPUT with user-facing usage", () => {
     const cases: readonly (readonly [readonly string[], string])[] = [
@@ -212,16 +220,16 @@ describe("shell misuse classification and required args", () => {
       [["emit"], "capcli emit <target> [payload-json]"],
     ];
     for (const [argv, usage] of cases) {
-      const diag = diagnosticOf(() => extractCapcliShellArgs(argv));
+      const diag = diagnosticOf(() => parseShellInvocation(argv));
       expect(diag.code).toBe(DiagCode.E_NEEDS_INPUT);
       expect(diag.remedy).toContain(usage);
     }
   });
   test("emit target alternatives satisfy the emit usage check", () => {
-    expect(extractCapcliShellArgs(["emit", "cell.msg"]).verb).toBe("emit");
-    expect(extractCapcliShellArgs(["emit", "--target", "cell.msg"]).wireArgs["target"]).toBe("cell.msg");
-    expect(extractCapcliShellArgs(["emit", "--fixture", "seed"]).wireArgs["fixture"]).toBe("seed");
-    expect(extractCapcliShellArgs(["emit", "--replay-dlq", "sig-1"]).wireArgs["replay_dlq"]).toBe("sig-1");
+    expect(parseShellInvocation(["emit", "cell.msg"]).verb).toBe("emit");
+    expect(parseShellInvocation(["emit", "--target", "cell.msg"]).wireArgs["target"]).toBe("cell.msg");
+    expect(parseShellInvocation(["emit", "--fixture", "seed"]).wireArgs["fixture"]).toBe("seed");
+    expect(parseShellInvocation(["emit", "--replay-dlq", "sig-1"]).wireArgs["replay_dlq"]).toBe("sig-1");
   });
   test("format scan and version scan run before shell parse", () => {
     expect(scanOutputFormat(["status", "--format", "json"])).toBe("json");

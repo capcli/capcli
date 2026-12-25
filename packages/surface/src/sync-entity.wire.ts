@@ -1,11 +1,18 @@
-import type { VerbResult } from "@capcli/protocol";
-import { type CapcliTransportVerb, type JcsObject, type RegistryViewEntry, hasRequestedOutFile } from "@capcli/protocol";
+import { type CapcliTransportVerb, type JcsObject, type RegistryViewEntry, TRANSPORT_HEADERS } from "@capcli/protocol";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
-import type { CapcliTransportDeps, SyncSnapshotPayload } from "./dyffr.types.js";
 import { mergeBoundaryPaginationCore, withCursorFooterCore, withFrameMetaCore } from "./jcs-payload.core.js";
+import type { VerbResult } from "./surface.types.js";
 import { buildSyncCryptoProvider } from "./sync-cache.wire.js";
 import { buildSyncViewOptionsCore, enforceHeadlessBudget } from "./sync-options.core.js";
 import { runSyncReadCycle } from "./sync-read.wire.js";
+import type { CapcliTransportDeps, SyncSnapshotPayload } from "./transport.types.js";
+
+/** Out-file requested via args.out or the TRANSPORT_HEADERS.OUT header. */
+export function hasRequestedOutFile(input: TransportInvocationInput): boolean {
+  return (
+    (typeof input.args["out"] === "string" && input.args["out"].length > 0) || (input.headers?.[TRANSPORT_HEADERS.OUT]?.length ?? 0) > 0
+  );
+}
 
 export async function runEntitySyncCycle(
   deps: CapcliTransportDeps,
@@ -33,15 +40,17 @@ export async function runEntitySyncCycle(
   };
   const cycle = await runSyncReadCycle(
     {
+      session: {
+        protocolVer: deps.syncDb.protocolVer,
+        principal: cfg.principal,
+        scopeKey: cfg.scopeKey,
+        crypto: buildSyncCryptoProvider(deps.syncDbHandle),
+        syncDb: deps.syncDbHandle,
+        activeBundleSha: cfg.activeBundleSha,
+      },
       viewId: cfg.viewId,
       params: cfg.params,
-      scopeKey: cfg.scopeKey,
-      principal: cfg.principal,
-      crypto: buildSyncCryptoProvider(deps.syncDbHandle),
-      syncDb: deps.syncDbHandle,
-      protocolVer: deps.syncDb.protocolVer,
       currWriteSeq: cfg.writeSeq,
-      activeBundleSha: cfg.activeBundleSha,
       view: viewOpts,
       sinceToken: input.sync.since,
       haveToken: input.sync.have,
@@ -52,6 +61,7 @@ export async function runEntitySyncCycle(
   const pagination = mergeBoundaryPaginationCore(cycle.frame.json, cycle.pagination, cfg.viewEntry.priority_col, cfg.viewEntry.key_col);
   const data = cfg.buildData ? cfg.buildData(cycle.viewSha256, pagination) : { view: cfg.viewId };
   return {
+    ok: true,
     verb: cfg.verb,
     stateModified: false,
     data,

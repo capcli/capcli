@@ -4,10 +4,8 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type JcsValue, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
-import { readCappedStream } from "@capcli/runtime";
 import { fetchWithHardenedRedirects } from "../src/http-egress.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
-import { assertSafeIpLiteralCore } from "../src/io.core.js";
 import { assertMirrorHeadBaseKeyCore, buildMirrorBaseKeyCore, decodeMirrorHeadExtCore, encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
@@ -133,33 +131,25 @@ describe("instance config strict validation", () => {
 });
 
 describe("store open integrity", () => {
-  test("lazy must-exist read creates no files and throws typed uninitialized", () => {
+  test("eager must-exist open creates no files and throws typed uninitialized at open", () => {
     const dir = makeDir("lazy");
     const dbPath = join(dir, "private", "capcli.db");
-    const store = openEngineStore(dbPath, { lazy: true, mustExist: true });
-    expect(existsSync(dbPath)).toBe(false);
-    expect(
-      codeOf(() => {
-        initRuntimeMeta(store, "inst", JSON.stringify(CONFIG));
-        return undefined;
-      }),
-    ).toBe(DiagCode.E_NEEDS_INPUT);
+    expect(codeOf(() => openEngineStore({ dbPath, mustExist: true, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_NEEDS_INPUT);
     expect(existsSync(dbPath)).toBe(false);
     expect(existsSync(join(dir, "private"))).toBe(false);
-    store.close();
   });
   test("corrupt main store header is typed E_SCHEMA_DRIFT and file preserved", () => {
     const dir = makeDir("corrupt");
     const dbPath = join(dir, "capcli.db");
     writeFileSync(dbPath, "garbage-not-sqlite-at-all........");
-    expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(existsSync(dbPath)).toBe(true);
   });
   test("orphan WAL is quarantined and typed, no fresh db created over it", () => {
     const dir = makeDir("orphan");
     const dbPath = join(dir, "capcli.db");
     writeFileSync(`${dbPath}-wal`, "wal-bytes");
-    expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     expect(existsSync(dbPath)).toBe(false);
     expect(existsSync(`${dbPath}-wal`)).toBe(false);
     expect(readdirSync(dir).some((n) => n.includes(".corrupt-") && n.endsWith("-wal"))).toBe(true);
@@ -167,27 +157,27 @@ describe("store open integrity", () => {
   test("v1 db already containing v2 column fails typed before backup accumulation", () => {
     const dir = makeDir("migshape");
     const dbPath = join(dir, "private", "capcli.db");
-    const seed = openEngineStore(dbPath);
+    const seed = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     initRuntimeMeta(seed, "inst", JSON.stringify(CONFIG));
     seed.close();
     const raw = new Database(dbPath);
     raw.exec("PRAGMA user_version = 1;");
     raw.close();
-    expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
-    expect(codeOf(() => openEngineStore(dbPath))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const priv = join(dir, "private");
     expect(readdirSync(priv).filter((n) => n.startsWith("pre-migration"))).toEqual([]);
   });
   test("migration backup is deterministic under private with 0600", () => {
     const dir = makeDir("migbackup");
     const dbPath = join(dir, "private", "capcli.db");
-    const seed = openEngineStore(dbPath);
+    const seed = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     initRuntimeMeta(seed, "inst", JSON.stringify(CONFIG));
     seed.close();
     const raw = new Database(dbPath);
     raw.exec("DROP INDEX IF EXISTS idx_signals_partition; ALTER TABLE signals DROP COLUMN partition_key; PRAGMA user_version = 1;");
     raw.close();
-    const migrated = openEngineStore(dbPath);
+    const migrated = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     migrated.close();
     const backup = join(dir, "private", "pre-migration-v1-to-v2.db");
     expect(existsSync(backup)).toBe(true);
@@ -246,7 +236,6 @@ describe("egress redirects", () => {
         maxBytes: 4096,
         timeoutMs: 5_000,
       },
-      { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream },
       { allowLoopback: true },
     );
     expect(res.body).toBe("done");
@@ -263,7 +252,6 @@ describe("egress redirects", () => {
     try {
       await fetchWithHardenedRedirects(
         { url: `http://127.0.0.1:${server.port}/loop`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        { assertSafeIp: assertSafeIpLiteralCore, readCappedStream: readCappedStream },
         { allowLoopback: true },
       );
     } catch (err) {

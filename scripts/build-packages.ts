@@ -4,7 +4,7 @@ import { basename, extname, join, resolve } from "node:path";
 import ts from "typescript";
 import { loadBaseTsConfig } from "./shared.js";
 
-const BUILD_ORDER: readonly string[] = ["protocol", "contracts", "sdk", "runtime", "engine", "governance", "client", "surface", "cli"];
+const BUILD_ORDER: readonly string[] = ["protocol", "runtime", "sdk", "engine", "governance", "surface", "client", "cli"];
 
 const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
   sdk: ["worker.wire.ts"],
@@ -46,7 +46,7 @@ function emitSurfaceAssets(rootDir: string): void {
   const packagesRoot = resolve(rootDir, "packages");
   const assetsRoot = join(packagesRoot, "surface", "assets");
   rmSync(assetsRoot, { recursive: true, force: true });
-  for (const pkg of ["protocol", "sdk", "contracts"]) {
+  for (const pkg of ["protocol", "sdk"]) {
     const srcDir = join(packagesRoot, pkg, "src");
     if (!existsSync(srcDir)) throw new Error(`build-packages: missing ${srcDir} for surface assets`);
     copyDir(srcDir, join(assetsRoot, pkg));

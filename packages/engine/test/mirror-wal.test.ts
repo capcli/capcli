@@ -6,15 +6,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type MirrorLease } from "@capcli/protocol";
 import { zstdCompressBytes } from "@capcli/runtime";
-import { decompressZstAdapter } from "../src/bundle-archive.adapter.js";
+import { decompressZstBytes } from "../src/bundle-archive.wire.js";
+import type { S3Deps } from "../src/driver.types.js";
 import { decodeMirrorHeadExtCore, encodeMirrorHeadCore, planMirrorWalClaimCore } from "../src/mirror.core.js";
 import { claimMirrorOnBoot, initMirrorSeed, shipWalChunks } from "../src/mirror.wire.js";
-import { checkpointSqliteTruncate } from "../src/sqlite-file.adapter.js";
-import { withEngineDb } from "../src/sqlite-pool.adapter.js";
-import { disableWalAutocheckpoint } from "../src/sqlite-pool.adapter.js";
+import { readS3CredentialsFromEnv } from "../src/s3.wire.js";
+import { checkpointSqliteTruncate } from "../src/sqlite-file.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
+import { disableWalAutocheckpoint, withEngineDb } from "../src/store-txn.core.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { scanWalCore } from "../src/wal.core.js";
+
+const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), nowMs: () => 1_700_000_000_000 });
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {
@@ -104,7 +107,7 @@ const errorCodeOfAsync = async (fn: () => Promise<MirrorLease>): Promise<string>
 
 const makeSourceDb = (label: string): { dbPath: string; store: ReturnType<typeof openEngineStore> } => {
   const dbPath = join(makeDir(label), "capcli.db");
-  const store = openEngineStore(dbPath);
+  const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
   initRuntimeMeta(store, "inst_mirror", CONFIG_JSON);
   disableWalAutocheckpoint(store);
   return { dbPath, store };
@@ -186,12 +189,12 @@ describe("mirror ship and claim over fake s3", () => {
   test("seed, ship committed wal twice, claim restores latest state", async () => {
     const { dbPath, store } = makeSourceDb("happy");
     const config = { uri: `http://127.0.0.1:${server?.port}/bucket/happy` };
-    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000);
+    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000, s3Deps());
     writeHeartbeat(store, 111);
-    lease = await shipWalChunks(config, dbPath, lease, 2_000);
+    lease = await shipWalChunks(config, dbPath, lease, 2_000, s3Deps());
     expect(lease.head.wal_bytes).toBeGreaterThan(0);
     writeHeartbeat(store, 222);
-    lease = await shipWalChunks(config, dbPath, lease, 3_000);
+    lease = await shipWalChunks(config, dbPath, lease, 3_000, s3Deps());
     const head = headOf("happy");
     expect(head.wal_chunks.length).toBe(2);
     expect(/^[0-9a-f]{8}-[0-9a-f]{8}$/.test(head.wal_salt ?? "")).toBe(true);
@@ -199,19 +202,19 @@ describe("mirror ship and claim over fake s3", () => {
     store.close();
     const claimPath = join(makeDir("happy-claim"), "capcli.db");
     writeFileSync(claimPath, "stale local bytes");
-    const claimed = await claimMirrorOnBoot(config, claimPath, "inst_mirror", 4_000);
+    const claimed = await claimMirrorOnBoot(config, claimPath, "inst_mirror", 4_000, s3Deps());
     expect(readHeartbeat(claimPath)).toBe(222);
     expect(claimed.head.epoch).toBe(head.epoch + 1);
     expect(claimed.head.wal_bytes).toBe(0);
-    openEngineStore(claimPath).close();
+    openEngineStore({ dbPath: claimPath, policy: { kind: "bootstrap" } }).close();
   });
 
   test("head without wal metadata still claims", async () => {
     const { dbPath, store } = makeSourceDb("plain");
     const config = { uri: `http://127.0.0.1:${server?.port}/bucket/plain` };
-    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000);
+    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000, s3Deps());
     writeHeartbeat(store, 777);
-    lease = await shipWalChunks(config, dbPath, lease, 2_000);
+    lease = await shipWalChunks(config, dbPath, lease, 2_000, s3Deps());
     store.close();
     const plainHead = {
       epoch: lease.head.epoch,
@@ -224,90 +227,90 @@ describe("mirror ship and claim over fake s3", () => {
     const headBytes = encodeMirrorHeadCore(plainHead);
     objects.set("plain/head.json", { bytes: headBytes, etag: etagOf(headBytes) });
     const claimPath = join(makeDir("plain-claim"), "capcli.db");
-    await claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000);
+    await claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000, s3Deps());
     expect(readHeartbeat(claimPath)).toBe(777);
   });
 
   test("chunk beyond wal_bytes is ignored on claim", async () => {
     const { dbPath, store } = makeSourceDb("beyond");
     const config = { uri: `http://127.0.0.1:${server?.port}/bucket/beyond` };
-    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000);
+    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000, s3Deps());
     writeHeartbeat(store, 333);
-    lease = await shipWalChunks(config, dbPath, lease, 2_000);
+    lease = await shipWalChunks(config, dbPath, lease, 2_000, s3Deps());
     const beyondKey = `beyond/wal/0000000000/${String(lease.head.wal_bytes + 999_999).padStart(16, "0")}.wal.zst`;
     objects.set(beyondKey, { bytes: zstdCompressBytes(new Uint8Array([1, 2, 3])), etag: '"x"' });
     store.close();
     const claimPath = join(makeDir("beyond-claim"), "capcli.db");
-    await claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000);
+    await claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000, s3Deps());
     expect(readHeartbeat(claimPath)).toBe(333);
   });
 
   test("missing middle chunk fails loudly and leaves local untouched", async () => {
     const { dbPath, store } = makeSourceDb("missing");
     const config = { uri: `http://127.0.0.1:${server?.port}/bucket/missing` };
-    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000);
+    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000, s3Deps());
     writeHeartbeat(store, 111);
-    lease = await shipWalChunks(config, dbPath, lease, 2_000);
+    lease = await shipWalChunks(config, dbPath, lease, 2_000, s3Deps());
     writeHeartbeat(store, 222);
-    lease = await shipWalChunks(config, dbPath, lease, 3_000);
+    lease = await shipWalChunks(config, dbPath, lease, 3_000, s3Deps());
     store.close();
     const firstChunkKey = [...objects.keys()].find((k) => k.startsWith("missing/wal/") && k.includes("0000000000000000"));
     if (firstChunkKey === undefined) throw new Error("chunk key not found");
     objects.delete(firstChunkKey);
     const claimPath = join(makeDir("missing-claim"), "capcli.db");
     writeFileSync(claimPath, "local must survive");
-    expect(await errorCodeOfAsync(() => claimMirrorOnBoot(config, claimPath, "inst_mirror", 4_000))).toBe(DiagCode.E_MIRROR_IO);
+    expect(await errorCodeOfAsync(() => claimMirrorOnBoot(config, claimPath, "inst_mirror", 4_000, s3Deps()))).toBe(DiagCode.E_MIRROR_IO);
     expect(readFileSync(claimPath, "utf8")).toBe("local must survive");
   });
 
   test("bit-flipped chunk is rejected by sha and leaves local untouched", async () => {
     const { dbPath, store } = makeSourceDb("flip");
     const config = { uri: `http://127.0.0.1:${server?.port}/bucket/flip` };
-    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000);
+    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000, s3Deps());
     writeHeartbeat(store, 444);
-    lease = await shipWalChunks(config, dbPath, lease, 2_000);
+    lease = await shipWalChunks(config, dbPath, lease, 2_000, s3Deps());
     store.close();
     const chunkKey = [...objects.keys()].find((k) => k.startsWith("flip/wal/"));
     if (chunkKey === undefined) throw new Error("chunk key not found");
     const stored = objects.get(chunkKey);
     if (stored === undefined) throw new Error("chunk missing");
-    const raw = Uint8Array.from(decompressZstAdapter(stored.bytes));
+    const raw = Uint8Array.from(decompressZstBytes(stored.bytes));
     raw[raw.byteLength - 5] = (raw[raw.byteLength - 5] ?? 0) ^ 0xff;
     objects.set(chunkKey, { bytes: zstdCompressBytes(raw), etag: '"y"' });
     const claimPath = join(makeDir("flip-claim"), "capcli.db");
     writeFileSync(claimPath, "local must survive");
-    expect(await errorCodeOfAsync(() => claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000))).toBe(DiagCode.E_MIRROR_IO);
+    expect(await errorCodeOfAsync(() => claimMirrorOnBoot(config, claimPath, "inst_mirror", 3_000, s3Deps()))).toBe(DiagCode.E_MIRROR_IO);
     expect(readFileSync(claimPath, "utf8")).toBe("local must survive");
   });
 
   test("divergent chunk at next offset fences the shipper", async () => {
     const { dbPath, store } = makeSourceDb("divergent");
     const config = { uri: `http://127.0.0.1:${server?.port}/bucket/divergent` };
-    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000);
+    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000, s3Deps());
     writeHeartbeat(store, 111);
-    lease = await shipWalChunks(config, dbPath, lease, 2_000);
+    lease = await shipWalChunks(config, dbPath, lease, 2_000, s3Deps());
     const nextKey = `divergent/wal/0000000000/${String(lease.head.wal_bytes).padStart(16, "0")}.wal.zst`;
     objects.set(nextKey, { bytes: zstdCompressBytes(new Uint8Array([9, 9, 9, 9])), etag: '"z"' });
     writeHeartbeat(store, 222);
-    expect(await errorCodeOfAsync(() => shipWalChunks(config, dbPath, lease, 3_000))).toBe(DiagCode.E_MIRROR_FENCED);
+    expect(await errorCodeOfAsync(() => shipWalChunks(config, dbPath, lease, 3_000, s3Deps()))).toBe(DiagCode.E_MIRROR_FENCED);
     store.close();
   });
 
   test("salt reset forces checkpoint resync to a new generation", async () => {
     const { dbPath, store } = makeSourceDb("salt");
     const config = { uri: `http://127.0.0.1:${server?.port}/bucket/salt` };
-    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000);
+    let lease = await initMirrorSeed(config, dbPath, "inst_mirror", 1_000, s3Deps());
     writeHeartbeat(store, 111);
-    lease = await shipWalChunks(config, dbPath, lease, 2_000);
+    lease = await shipWalChunks(config, dbPath, lease, 2_000, s3Deps());
     const genBefore = lease.head.gen;
     checkpointSqliteTruncate(dbPath);
     writeHeartbeat(store, 555);
-    lease = await shipWalChunks(config, dbPath, lease, 3_000);
+    lease = await shipWalChunks(config, dbPath, lease, 3_000, s3Deps());
     expect(lease.head.gen).toBe(genBefore + 1);
     expect(lease.head.wal_bytes).toBe(0);
     store.close();
     const claimPath = join(makeDir("salt-claim"), "capcli.db");
-    await claimMirrorOnBoot(config, claimPath, "inst_mirror", 4_000);
+    await claimMirrorOnBoot(config, claimPath, "inst_mirror", 4_000, s3Deps());
     expect(readHeartbeat(claimPath)).toBe(555);
   });
 });

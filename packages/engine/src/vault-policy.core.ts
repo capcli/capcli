@@ -1,4 +1,7 @@
-import { DiagCode, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, type VaultBackend, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import type { VaultCache, VaultFileFingerprint } from "./store.types.js";
+
+export type { VaultCache, VaultFileFingerprint } from "./store.types.js";
 
 export const VAULT_MAGIC: Uint8Array = utf8Bytes("CAPVLT01");
 export const KEY_ID_BYTES = 16;
@@ -16,16 +19,7 @@ export interface VaultKeys {
   readonly previous?: VaultKeyMaterial | undefined;
 }
 
-export interface VaultFileFingerprint {
-  readonly ino: number;
-  readonly size: number;
-  readonly mtimeNs: string;
-  readonly sha256: string;
-}
-
-export type NormalizedVaultBackend = "plaintext" | "aes256gcm";
-
-export function normalizeVaultBackendCore(raw: string, source: string): NormalizedVaultBackend {
+export function normalizeVaultBackendCore(raw: string, source: string): VaultBackend {
   if (raw === "aes256gcm") return "aes256gcm";
   if (raw === "plaintext") return "plaintext";
   throw createCapcliError({
@@ -37,17 +31,6 @@ export function normalizeVaultBackendCore(raw: string, source: string): Normaliz
 
 export function isEncryptedVaultBytesCore(bytes: Uint8Array): boolean {
   return bytes.byteLength >= VAULT_MAGIC.byteLength && VAULT_MAGIC.every((byte, i) => bytes[i] === byte);
-}
-
-export interface VaultCachedSecret {
-  readonly value: string;
-  readonly fingerprint: VaultFileFingerprint;
-}
-
-/** Per-handle vault secret cache + logged-once set; owned by the store handle, never a module global. */
-export interface VaultCache {
-  readonly secrets: Map<string, VaultCachedSecret>;
-  readonly envSourceLogged: Set<string>;
 }
 
 export function createVaultCacheCore(): VaultCache {

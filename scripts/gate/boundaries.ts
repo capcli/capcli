@@ -19,11 +19,14 @@ import {
   isNoIoProductTarget,
   isPackageAsset,
   isProductSrc,
+  isRuntimeAdapterPath,
 } from "./types.js";
 
-const SDK_STDIO_ADAPTER_PATH = "packages/sdk/src/stdio.adapter.ts";
-const SDK_ADAPTER_FORBIDDEN_GLOBALS: ReadonlySet<string> = new Set(["Date", "crypto", "fetch"]);
-const SDK_ADAPTER_FORBIDDEN_IMPORTS: ReadonlySet<string> = new Set(["crypto", "node:crypto"]);
+const IO_GLOBAL_ALLOW: Readonly<Record<string, ReadonlySet<string>>> = {
+  "packages/sdk/src/stdio.adapter.ts": new Set(["process"]),
+  "packages/cli/src/argv.adapter.ts": new Set(["process"]),
+};
+const RUNTIME_ADAPTER_SINK_KEYS: ReadonlySet<string> = new Set(["Date.now", "setTimeout", "randomUUID"]);
 
 export interface BoundaryGraph {
   rootDir: string;
@@ -46,10 +49,6 @@ interface BoundaryCtx {
 
 function ioViolationRule(relPath: string): string {
   return relPath.endsWith(".wire.ts") ? "wire-zero-io" : "pure-core-zero-io";
-}
-
-function isSdkStdioAdapter(relPath: string): boolean {
-  return relPath === SDK_STDIO_ADAPTER_PATH;
 }
 
 function isTypeOnlyPosition(node: ts.Node): boolean {
@@ -134,10 +133,6 @@ function checkPkgExternalRule(ctx: BoundaryCtx, pkgKey: string, specNode: ts.Nod
     addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", reason, ctx.issues);
     return true;
   }
-  if (ctx.inSrc && pkgKey === "@capcli/contracts") {
-    addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `@capcli/contracts must not import '${specifier}'`, ctx.issues);
-    return true;
-  }
   return false;
 }
 
@@ -151,21 +146,39 @@ function checkSingleOwnerImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: 
 }
 
 function checkNativeFirst(ctx: BoundaryCtx, specNode: ts.Node, specifier: string): void {
-  if (!ctx.inSrc || !NATIVE_REPLACED_NODE_IMPORTS.has(specifier)) return;
+  if (!ctx.inSrc || isRuntimeAdapterPath(ctx.relPath) || !NATIVE_REPLACED_NODE_IMPORTS.has(specifier)) return;
   addNodeIssue(ctx.sf, ctx.relPath, specNode, "native-first", `use native Bun/Web API instead of '${specifier}'`, ctx.issues);
+}
+
+function isBuiltinSpecifier(specifier: string): boolean {
+  return specifier.startsWith("node:") || specifier === "bun" || specifier.startsWith("bun:") || FORBIDDEN_NODE_BARE.has(specifier);
 }
 
 function validatePackageImport(ctx: BoundaryCtx, specNode: ts.Node, specifier: string): void {
   if (ctx.pkg !== null && checkPkgExternalRule(ctx, ctx.pkg.key, specNode, specifier)) return;
-  if (isNoIoProductTarget(ctx.pkg, ctx.relPath)) {
-    const isNodeOrBun = specifier.startsWith("node:") || specifier === "bun" || specifier.startsWith("bun:");
-    if (isNodeOrBun || FORBIDDEN_NODE_BARE.has(specifier)) {
-      addNodeIssue(ctx.sf, ctx.relPath, specNode, ioViolationRule(ctx.relPath), `forbidden I/O import '${specifier}'`, ctx.issues);
+  if (ctx.inSrc && isBuiltinSpecifier(specifier)) {
+    if (specifier === "bun:sqlite" && ctx.relPath !== "packages/runtime/src/sqlite.adapter.ts") {
+      addNodeIssue(
+        ctx.sf,
+        ctx.relPath,
+        specNode,
+        "io-owner",
+        "'bun:sqlite' restricted to packages/runtime/src/sqlite.adapter.ts",
+        ctx.issues,
+      );
       return;
     }
-  }
-  if (isSdkStdioAdapter(ctx.relPath) && SDK_ADAPTER_FORBIDDEN_IMPORTS.has(specifier)) {
-    addNodeIssue(ctx.sf, ctx.relPath, specNode, "pure-core-zero-io", `forbidden import '${specifier}' in sdk stdio adapter`, ctx.issues);
+    if (!isRuntimeAdapterPath(ctx.relPath)) {
+      addNodeIssue(
+        ctx.sf,
+        ctx.relPath,
+        specNode,
+        "io-owner",
+        `builtin import '${specifier}' restricted to packages/runtime/src/*.adapter.ts; route via @capcli/runtime`,
+        ctx.issues,
+      );
+      return;
+    }
   }
   if (checkSingleOwnerImport(ctx, specNode, specifier)) return;
   checkNativeFirst(ctx, specNode, specifier);
@@ -178,9 +191,17 @@ function validateSpecifier(ctx: BoundaryCtx, specNode: ts.Node, specifier: strin
 }
 
 function forbiddenGlobalSet(ctx: BoundaryCtx): ReadonlySet<string> | null {
-  if (isNoIoProductTarget(ctx.pkg, ctx.relPath)) return FORBIDDEN_PURE_GLOBALS;
-  if (isSdkStdioAdapter(ctx.relPath)) return SDK_ADAPTER_FORBIDDEN_GLOBALS;
-  return null;
+  if (!ctx.inSrc || isRuntimeAdapterPath(ctx.relPath)) return null;
+  const allowed = IO_GLOBAL_ALLOW[ctx.relPath];
+  if (allowed === undefined) return FORBIDDEN_PURE_GLOBALS;
+  return new Set([...FORBIDDEN_PURE_GLOBALS].filter((name) => !allowed.has(name)));
+}
+
+function isLocalDeclaration(ctx: BoundaryCtx, node: ts.Identifier, checker: ts.TypeChecker): boolean {
+  const pkg = ctx.pkg;
+  if (pkg === null) return false;
+  const decls = checker.getSymbolAtLocation(node)?.getDeclarations() ?? [];
+  return decls.some((d) => !relative(pkg.root, d.getSourceFile().fileName).replaceAll("\\", "/").startsWith(".."));
 }
 
 function checkGlobalIdentifier(ctx: BoundaryCtx, node: ts.Identifier, checker: ts.TypeChecker): void {
@@ -188,19 +209,16 @@ function checkGlobalIdentifier(ctx: BoundaryCtx, node: ts.Identifier, checker: t
   const forbidden = forbiddenGlobalSet(ctx);
   const isForbiddenGlobal = forbidden?.has(node.text) ?? false;
   if (!isForbiddenGlobal && node.text !== "Buffer") return;
-  const decls = checker.getSymbolAtLocation(node)?.getDeclarations();
-  const pkg = ctx.pkg;
-  const isLocal =
-    pkg !== null && (decls?.some((d) => !relative(pkg.root, d.getSourceFile().fileName).replaceAll("\\", "/").startsWith("..")) ?? false);
-  if (!isLocal) {
-    const rule = forbidden !== null ? ioViolationRule(ctx.relPath) : "native-first";
-    addNodeIssue(ctx.sf, ctx.relPath, node, rule, `forbidden global '${node.text}'`, ctx.issues);
-  }
+  if (node.text === "Buffer" && isRuntimeAdapterPath(ctx.relPath)) return;
+  if (isLocalDeclaration(ctx, node, checker)) return;
+  const rule = forbidden !== null ? ioViolationRule(ctx.relPath) : "native-first";
+  addNodeIssue(ctx.sf, ctx.relPath, node, rule, `forbidden global '${node.text}'`, ctx.issues);
 }
 
 function checkSingleOwnerKey(ctx: BoundaryCtx, node: ts.Node, table: Readonly<Record<string, readonly string[]>>, key: string): void {
   const owners = table[key];
   if (!ctx.inSrc || owners === undefined || owners.includes(ctx.relPath)) return;
+  if (isRuntimeAdapterPath(ctx.relPath) && RUNTIME_ADAPTER_SINK_KEYS.has(key)) return;
   addNodeIssue(ctx.sf, ctx.relPath, node, "single-owner-sink", `'${key}' restricted to ${owners.join(", ")}`, ctx.issues);
 }
 
@@ -254,7 +272,7 @@ function isGlobalBunAccess(node: ts.Node): boolean {
 }
 
 function checkBunGlobal(ctx: BoundaryCtx, node: ts.Node, checker: ts.TypeChecker): void {
-  if (!ctx.inSrc || ctx.relPath.startsWith("packages/runtime/src/")) return;
+  if (!ctx.inSrc || isRuntimeAdapterPath(ctx.relPath)) return;
   const message = "'Bun' global restricted to @capcli/runtime; route via runtime owner";
   if (isBunIdentifierNode(node)) {
     if (!isLocalBunShadow(ctx, node, checker)) addNodeIssue(ctx.sf, ctx.relPath, node, "single-owner-sink", message, ctx.issues);
@@ -277,8 +295,8 @@ function checkDynamicLoad(ctx: BoundaryCtx, node: ts.CallExpression): void {
 function checkMathRandomInPure(ctx: BoundaryCtx, node: ts.Node): boolean {
   if (!ts.isPropertyAccessExpression(node) || !ts.isIdentifier(node.expression)) return false;
   if (node.expression.text !== "Math" || node.name.text !== "random") return false;
-  if (isNoIoProductTarget(ctx.pkg, ctx.relPath) || isSdkStdioAdapter(ctx.relPath)) {
-    addNodeIssue(ctx.sf, ctx.relPath, node, ioViolationRule(ctx.relPath), "Math.random forbidden", ctx.issues);
+  if (ctx.inSrc && !isRuntimeAdapterPath(ctx.relPath)) {
+    addNodeIssue(ctx.sf, ctx.relPath, node, ioViolationRule(ctx.relPath), "Math.random forbidden outside runtime adapters", ctx.issues);
   }
   return true;
 }

@@ -1,10 +1,8 @@
-import type { CellMessages } from "@capcli/contracts";
-import { cell } from "@capcli/sdk";
+import { bind, cell } from "@capcli/sdk";
 import { isValidWebhookReplayWindow } from "../../lib/escrow_math.js";
 import { fraudRefundFixture, highValueApprovalFixture, v1CheckoutFixture } from "./fixtures/turns.js";
 import {
   type BuyerRiskRow,
-  type EscrowOrderState,
   type EscrowStatus,
   type JcsRow,
   captureCommitEffects,
@@ -63,7 +61,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     checkout_submitted: {
       schema: checkoutSchema,
       prefetch: {
-        risk: ["buyer_risk_profile", (p: CellMessages["escrow_order.checkout_submitted"]) => ({ account_id: p.buyer_account_id })],
+        risk: ["buyer_risk_profile", { account_id: bind.payload("buyer_account_id") }],
       },
       requireClean: true,
       transitions: [
@@ -81,13 +79,8 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell("e
     stripe_intent_ready: {
       schema: intentSchema,
       prefetch: {
-        risk: [
-          "buyer_risk_profile",
-          (_p: CellMessages["escrow_order.stripe_intent_ready"], state: EscrowOrderState | null) => ({
-            account_id: state?.buyer.account_id ?? "",
-          }),
-        ],
-        policy: ["risk_policy_current", () => ({})],
+        risk: ["buyer_risk_profile", { account_id: bind.state("buyer.account_id", "") }],
+        policy: ["risk_policy_current", {}],
       },
       requireClean: false,
       transitions: tr("awaiting_approval", ["reserved"]).concat(tr("failed", ["reserved"])),

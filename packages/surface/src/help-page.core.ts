@@ -1,12 +1,41 @@
-import type { VerbResult } from "@capcli/protocol";
-import { buildCliHelpText } from "@capcli/protocol";
-import { type CapcliVerb, DiagCode, TOKEN_CAGE, createCapcliError, utf8Bytes } from "@capcli/protocol";
+import {
+  CLI_COMMAND_SPECS,
+  CLI_FLAG_SPECS,
+  type CapcliVerb,
+  DiagCode,
+  TOKEN_CAGE,
+  createCapcliError,
+  specAppliesToVerb,
+  utf8Bytes,
+} from "@capcli/protocol";
 import type { AxisFlags } from "@dyffr/contracts";
+import type { VerbResult } from "./surface.types.js";
 
 const byteLength = (text: string): number => utf8Bytes(text).byteLength;
 
-export function buildPagedHelpResultCore(verb: CapcliVerb, sync: AxisFlags): VerbResult {
-  const lines = buildCliHelpText(verb).trimEnd().split("\n");
+/**
+ * Local pure help builder from the protocol command contract. Client owns
+ * argv help rendering; surface help pages derive from the same flag specs
+ * without importing client or protocol help.
+ */
+export function buildHelpText(verb: CapcliVerb): string {
+  const spec = CLI_COMMAND_SPECS.find((entry) => entry.verb === verb);
+  const lines: string[] = [`capcli ${verb} — ${spec?.description ?? verb}`];
+  const positionals = spec?.positionalKeys ?? [];
+  if (positionals.length > 0) lines.push(`usage: capcli ${verb} ${positionals.map((key) => `<${key}>`).join(" ")} [flags]`);
+  else lines.push(`usage: capcli ${verb} [flags]`);
+  if ((spec?.requiredWireKeys.length ?? 0) > 0) lines.push(`required: ${(spec?.requiredWireKeys ?? []).join(", ")}`);
+  lines.push("flags:");
+  for (const flag of CLI_FLAG_SPECS) {
+    if (!specAppliesToVerb(flag, verb)) continue;
+    const value = flag.kind === "boolean" ? "" : ` <${flag.enumValues !== undefined ? flag.enumValues.join("|") : flag.kind}>`;
+    lines.push(`  ${flag.cliFlag}${value} — ${flag.description}`);
+  }
+  return lines.join("\n");
+}
+
+export function buildPagedHelpResult(verb: CapcliVerb, sync: AxisFlags): VerbResult {
+  const lines = buildHelpText(verb).trimEnd().split("\n");
   const after = sync.after ?? "0";
   if (!/^(0|[1-9]\d*)$/.test(after))
     throw createCapcliError({
@@ -38,6 +67,7 @@ export function buildPagedHelpResultCore(verb: CapcliVerb, sync: AxisFlags): Ver
     : `[help lines ${offset}-${nextOffset} of ${lines.length}; end]`;
   const help = page.join("\n");
   return {
+    ok: true,
     verb,
     stateModified: false,
     data: { verb, help_offset: offset, help_next_offset: hasMore ? nextOffset : null, help_total_lines: lines.length },

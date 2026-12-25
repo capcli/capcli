@@ -3,11 +3,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type VaultRef } from "@capcli/protocol";
-import { sha256Hex } from "@capcli/runtime";
+import { hmacSha256Hex } from "@capcli/runtime";
 import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
 import { assertNoVaultLeak, findVaultLeakCore, redactVaultLiteralsCore } from "../src/secret-leak.core.js";
 import type { SignalRow } from "../src/store.types.js";
+import { createVaultCacheCore } from "../src/vault-policy.core.js";
 import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
+
+const vaultCache = createVaultCacheCore();
 
 const roots: string[] = [];
 const ref = (path: string): VaultRef => `vault://${path}`;
@@ -51,32 +54,32 @@ describe("vault encryption at rest", () => {
   test("aes256gcm write is encrypted, resolves, and tamper or swap fails closed", () => {
     const stateDir = makeStateDir();
     withEnv({ CAPCLI_VAULT_KEY: keyB64(7), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      writeVaultSecret(stateDir, ref("api/key"), "super-secret-value-123", { backend: "aes256gcm" });
-      writeVaultSecret(stateDir, ref("api/other"), "other-secret-value-456", { backend: "aes256gcm" });
+      writeVaultSecret(stateDir, ref("api/key"), "super-secret-value-123", { backend: "aes256gcm" }, vaultCache);
+      writeVaultSecret(stateDir, ref("api/other"), "other-secret-value-456", { backend: "aes256gcm" }, vaultCache);
       const raw = readFileSync(join(stateDir, "private/vault/api/key"));
       expect(new TextDecoder().decode(raw).includes("super-secret-value-123")).toBe(false);
       expect(new TextDecoder().decode(raw.subarray(0, 8))).toBe("CAPVLT01");
-      expect(resolveVaultSecrets([ref("api/key")], stateDir)["vault://api/key"]).toBe("super-secret-value-123");
+      expect(resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache)["vault://api/key"]).toBe("super-secret-value-123");
       const other = readFileSync(join(stateDir, "private/vault/api/other"));
       writeFileSync(join(stateDir, "private/vault/api/key"), other);
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key")], stateDir))).toBe(DiagCode.E_SCHEMA_DRIFT);
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache))).toBe(DiagCode.E_SCHEMA_DRIFT);
       const tampered = new Uint8Array(other);
       tampered[tampered.byteLength - 1] = (tampered[tampered.byteLength - 1] ?? 0) ^ 1;
       writeFileSync(join(stateDir, "private/vault/api/other"), tampered);
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/other")], stateDir))).toBe(DiagCode.E_SCHEMA_DRIFT);
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/other")], stateDir, {}, vaultCache))).toBe(DiagCode.E_SCHEMA_DRIFT);
     });
   });
 
   test("encrypted secret with no key or wrong key is a hard error with no plaintext fallback", () => {
     const stateDir = makeStateDir();
     withEnv({ CAPCLI_VAULT_KEY: keyB64(3), CAPCLI_VAULT_BACKEND: undefined }, () => {
-      writeVaultSecret(stateDir, ref("token"), "encrypted-token-value", { backend: "aes256gcm" });
+      writeVaultSecret(stateDir, ref("token"), "encrypted-token-value", { backend: "aes256gcm" }, vaultCache);
     });
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("token")], stateDir))).toBe(DiagCode.E_MISSING_SECRET);
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("token")], stateDir, {}, vaultCache))).toBe(DiagCode.E_MISSING_SECRET);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(9), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("token")], stateDir))).toBe(DiagCode.E_MISSING_SECRET);
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("token")], stateDir, {}, vaultCache))).toBe(DiagCode.E_MISSING_SECRET);
     });
   });
 
@@ -85,11 +88,13 @@ describe("vault encryption at rest", () => {
     mkdirSync(join(stateDir, "private/vault"), { recursive: true });
     writeFileSync(join(stateDir, "private/vault/plain"), "plaintext-secret\n", { mode: 0o600 });
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("plain")], stateDir, { backend: "plaintext" })["vault://plain"]).toBe("plaintext-secret");
+      expect(resolveVaultSecrets([ref("plain")], stateDir, { backend: "plaintext" }, vaultCache)["vault://plain"]).toBe("plaintext-secret");
       expect(existsSync(join(stateDir, "private/vault/.legacy-plaintext"))).toBe(false);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(5), CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("plain")], stateDir, { backend: "aes256gcm" }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("plain")], stateDir, { backend: "aes256gcm" }, vaultCache))).toBe(
+        DiagCode.E_SCHEMA_DRIFT,
+      );
       expect(readFileSync(join(stateDir, "private/vault/plain"), "utf8")).toBe("plaintext-secret\n");
     });
   });
@@ -97,14 +102,14 @@ describe("vault encryption at rest", () => {
   test("previous key decrypts during rotation and new writes use the current key", () => {
     const stateDir = makeStateDir();
     withEnv({ CAPCLI_VAULT_KEY: keyB64(1), CAPCLI_VAULT_BACKEND: undefined }, () => {
-      writeVaultSecret(stateDir, ref("rot"), "rotation-secret-value", { backend: "aes256gcm" });
+      writeVaultSecret(stateDir, ref("rot"), "rotation-secret-value", { backend: "aes256gcm" }, vaultCache);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: keyB64(1), CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("rot")], stateDir)["vault://rot"]).toBe("rotation-secret-value");
-      writeVaultSecret(stateDir, ref("rot"), "rotated-secret-value", { backend: "aes256gcm" });
+      expect(resolveVaultSecrets([ref("rot")], stateDir, {}, vaultCache)["vault://rot"]).toBe("rotation-secret-value");
+      writeVaultSecret(stateDir, ref("rot"), "rotated-secret-value", { backend: "aes256gcm" }, vaultCache);
     });
     withEnv({ CAPCLI_VAULT_KEY: keyB64(2), CAPCLI_VAULT_KEY_PREVIOUS: undefined, CAPCLI_VAULT_BACKEND: undefined }, () => {
-      expect(resolveVaultSecrets([ref("rot")], stateDir)["vault://rot"]).toBe("rotated-secret-value");
+      expect(resolveVaultSecrets([ref("rot")], stateDir, {}, vaultCache)["vault://rot"]).toBe("rotated-secret-value");
     });
   });
 
@@ -115,12 +120,14 @@ describe("vault encryption at rest", () => {
     writeFileSync(keyPath, keyB64(11), { mode: 0o644 });
     chmodSync(keyPath, 0o644);
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: "aes256gcm" }, () => {
-      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value"))).toBe(DiagCode.E_PERMISSION_DENIED);
+      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value", {}, vaultCache))).toBe(
+        DiagCode.E_PERMISSION_DENIED,
+      );
       chmodSync(keyPath, 0o600);
-      writeVaultSecret(stateDir, ref("k"), "key-file-secret-value");
-      expect(resolveVaultSecrets([ref("k")], stateDir)["vault://k"]).toBe("key-file-secret-value");
-      writeVaultSecret(stateDir, ref("k"), "key-file-secret-v2");
-      expect(resolveVaultSecrets([ref("k")], stateDir)["vault://k"]).toBe("key-file-secret-v2");
+      writeVaultSecret(stateDir, ref("k"), "key-file-secret-value", {}, vaultCache);
+      expect(resolveVaultSecrets([ref("k")], stateDir, {}, vaultCache)["vault://k"]).toBe("key-file-secret-value");
+      writeVaultSecret(stateDir, ref("k"), "key-file-secret-v2", {}, vaultCache);
+      expect(resolveVaultSecrets([ref("k")], stateDir, {}, vaultCache)["vault://k"]).toBe("key-file-secret-v2");
     });
   });
 
@@ -136,12 +143,12 @@ describe("vault encryption at rest", () => {
         CAPCLI_VAULT_KEY: undefined,
       },
       () => {
-        expect(resolveVaultSecrets([ref("api/key")], stateDir)["vault://api/key"]).toBe("primary-env-secret");
-        expect(resolveVaultSecrets([ref("api-key")], stateDir)["vault://api-key"]).toBe("dash-env-secret");
+        expect(resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache)["vault://api/key"]).toBe("primary-env-secret");
+        expect(resolveVaultSecrets([ref("api-key")], stateDir, {}, vaultCache)["vault://api-key"]).toBe("dash-env-secret");
       },
     );
     withEnv({ [primary]: undefined, CAPCLI_SECRET_API_KEY: "ignored-env-secret", CAPCLI_VAULT_KEY: undefined }, () => {
-      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key")], stateDir))).toBe(DiagCode.E_MISSING_SECRET);
+      expect(syncErrorCode(() => resolveVaultSecrets([ref("api/key")], stateDir, {}, vaultCache))).toBe(DiagCode.E_MISSING_SECRET);
     });
   });
 });
@@ -220,7 +227,7 @@ describe("privacy leak forms", () => {
       durationMs: 1,
       maxAttempts: 3,
       budgetDebited: true,
-      sha256: sha256Hex,
+      hmac: hmacSha256Hex,
     });
     expect(lowPlan.revokePermitId).toBe(null);
     expect(lowPlan.pauseEngineDispatch).toBe(false);
@@ -233,7 +240,7 @@ describe("privacy leak forms", () => {
       durationMs: 1,
       maxAttempts: 3,
       budgetDebited: true,
-      sha256: sha256Hex,
+      hmac: hmacSha256Hex,
     });
     expect(highPlan.revokePermitId).toBe("perm_1");
     expect(highPlan.pauseEngineDispatch).toBe(true);

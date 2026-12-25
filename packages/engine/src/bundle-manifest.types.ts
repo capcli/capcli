@@ -19,28 +19,8 @@ export interface BundleSigFile {
   readonly public_key: string;
 }
 
-export interface BundleTrustDeps {
-  readonly sha256Bytes: (bytes: Uint8Array) => string;
-  readonly sign: (privateKeyPem: string, payload: string) => string;
-  readonly verify: (publicKey: string, payload: string, signatureBase64: string) => boolean;
-  readonly derivePublicKey: (privateKeyPem: string) => string;
-  readonly normalizePublicKey: (publicKey: string) => string;
-  readonly generateKeyPair: () => { readonly privateKeyPem: string; readonly publicKeyBase64: string };
-  readonly readKey: (keyPath: string) => string | null;
-  readonly writeKey: (keyPath: string, privateKeyPem: string) => void;
-  readonly assertKeyMode: (keyPath: string) => void;
-  readonly audit: (event: string, bundleSha256: string) => void;
-  readonly pinnedPublicKey: string | undefined;
-  readonly signingKeyPath: string | undefined;
-  readonly allowUnsigned: boolean;
-  readonly runtimeEnv?: string | undefined;
-  readonly unsignedContext?: "apply" | "hydrate" | undefined;
-}
-
+/** Pure manifest input; signing/trust orchestration lives in governance (A5). */
 export interface BundleFilesInput {
   readonly bundleSha256: string;
   readonly files: Readonly<Record<string, Uint8Array>>;
-  readonly localKeyPath: string | null;
-  readonly expectedRegistrySha256?: string | undefined;
-  readonly expectedContractsSha256?: string | undefined;
 }

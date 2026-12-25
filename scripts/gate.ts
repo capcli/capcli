@@ -3,7 +3,8 @@ import { join, relative } from "node:path";
 import ts from "typescript";
 import { type BoundaryGraph, checkBoundariesInSourceFile } from "./gate/boundaries.js";
 import { checkDuplicateCode } from "./gate/clones.js";
-import { checkExtraTsComments, checkNonTsComments, checkSourceFileComments, fixRepoComments } from "./gate/comments.js";
+import { checkExtraTsComments, checkNonTsComments, checkSourceFileComments } from "./gate/comments.js";
+import { checkLawInSourceFile } from "./gate/law-checks.js";
 import { checkLayerContracts } from "./gate/layer-contracts.js";
 import { checkLayerArchitecture, collectProductSrcFiles } from "./gate/layers.js";
 import { checkOwnersAndRequiredEdges } from "./gate/owners.js";
@@ -98,6 +99,7 @@ interface GateContext {
 
 function checkSourceFile(ctx: GateContext, rel: string, sf: ts.SourceFile, issues: GateIssue[]): void {
   checkSourceFileComments(sf, rel, issues);
+  checkLawInSourceFile(sf, rel, issues);
   checkLayerContracts(sf, ctx.boundary.rootDir, rel, ctx.checker, issues);
   checkTypesAndPromises(sf, rel, ctx.checker, ctx.typeCache, issues);
   checkBoundariesInSourceFile(sf, rel, ctx.checker, ctx.boundary, issues);
@@ -122,7 +124,8 @@ function runPreEmitDiagnostics(rootDir: string, program: ts.Program, issues: Gat
 }
 
 function runKnipCheck(rootDir: string, issues: GateIssue[]): void {
-  const proc = Bun.spawnSync(["bunx", "--no-install", "knip", "--reporter", "compact"], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
+  const knipBin = join(rootDir, "node_modules", ".bin", "knip");
+  const proc = Bun.spawnSync([knipBin, "--reporter", "compact"], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
   if (proc.exitCode === 0) return;
   const out = `${proc.stdout.toString()}${proc.stderr.toString()}`.trim();
   for (const line of out.split("\n").filter((l) => l.length > 0)) {
@@ -143,7 +146,7 @@ function runProgramChecks(rootDir: string, allFiles: readonly string[], meta: Pa
   const ssot = collectSsotDefinitions(activeSfs);
   const ctx: GateContext = {
     checker,
-    typeCache: new Map<ts.Type, "any" | "unknown" | "clean">(),
+    typeCache: new Map<ts.Type, "any" | "clean">(),
     boundary: { rootDir, edges: new Map(), pkgEdges: meta.pkgEdges, pkgExports: meta.pkgExports },
     pure: { rootDir, checker, unionSwitches: new Map(), bagMutations: new Map() },
     quality: { scaffoldDirs: meta.scaffoldDirs, ssotCodes: ssot.codes, ssotConstants: ssot.constants },
@@ -174,23 +177,14 @@ function reportIssues(issues: readonly GateIssue[], full = false): void {
   console.error(formatBulkReport(issues));
 }
 
-function runFixCommentsMode(rootDir: string, allFiles: readonly string[], issues: GateIssue[], full: boolean): number {
-  const cleaned = fixRepoComments(rootDir, allFiles, issues);
-  console.log(`comments:clean removed comments from ${cleaned} file(s)`);
-  reportIssues(issues, full);
-  return issues.length > 0 ? 1 : 0;
-}
-
 function runGate(): number {
   const rootDir = process.cwd();
-  const fixComments = process.argv.includes("--fix-comments");
   const strictMode = process.argv.includes("--strict");
   const fullMode = process.argv.includes("--full");
   const allFiles: string[] = [];
   collectFiles(rootDir, rootDir, allFiles);
   const issues: GateIssue[] = [];
   checkBunRuntime(issues);
-  if (fixComments) return runFixCommentsMode(rootDir, allFiles, issues, fullMode);
   checkNonTsComments(rootDir, allFiles, issues);
   const meta = collectPackageMetadata(rootDir, allFiles, strictMode, issues);
   checkKnipIgnoreOnlyScaffolds(rootDir, meta.scaffoldDirs, issues);

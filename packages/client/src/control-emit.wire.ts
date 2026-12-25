@@ -1,13 +1,19 @@
-import { CAPCLI_VERSION, type CapcliVerb, EXIT_CODES, type ExitCode, type OutputFormat, pickJsonField } from "@capcli/protocol";
-import { utf8Bytes } from "@capcli/protocol";
-import { type ShellInvocation, type VerbResult, assertTokenCage } from "@capcli/protocol";
-import { writeConfinedClientFile } from "@capcli/runtime";
-import { stringWidth } from "@capcli/runtime";
-import { newTraceId } from "@capcli/runtime";
-import type { FramePayload } from "@dyffr/contracts";
+import {
+  CAPCLI_VERSION,
+  type CapcliVerb,
+  EXIT_CODES,
+  type ExitCode,
+  type OutputFormat,
+  type VerbResult,
+  assertTokenCage,
+  pickJsonField,
+  utf8Bytes,
+} from "@capcli/protocol";
+import { newTraceId, stringWidth, writeConfinedClientFile } from "@capcli/runtime";
+import { type ShellInvocation, wireStr } from "./cli-parse.core.js";
 import { formatControlResult } from "./format.core.js";
 import { mapSurfaceFailure } from "./rpc-corr.wire.js";
-import { writePrimaryFrame, writeStderrError } from "./stdio.adapter.js";
+import { writePrimaryFrame, writeStderrError } from "./stdio.wire.js";
 
 export function emitVersion(format: OutputFormat | undefined): ExitCode {
   writePrimaryFrame(format === "json" ? JSON.stringify({ version: CAPCLI_VERSION }) : `capcli ${CAPCLI_VERSION}`);
@@ -39,33 +45,30 @@ export interface ControlEmitSpec {
   readonly shell: ShellInvocation;
   readonly workspaceDir: string;
   readonly effectiveTty: boolean;
-  readonly pick: string | undefined;
-  readonly out: string | undefined;
-  readonly quiet: boolean;
-  readonly noColor: boolean;
   readonly suppress: boolean;
 }
 
-export function emitControlResult(result: VerbResult<FramePayload> | VerbResult, spec: ControlEmitSpec): ExitCode {
-  const picked = spec.pick !== undefined ? { picked: pickJsonField(result.data, spec.pick) } : result.data;
+/** Pick/out/quiet/no-color derive from the shell wire args; callers pass only shell + context. */
+export function emitControlResult(result: VerbResult, spec: ControlEmitSpec): ExitCode {
+  const pick = wireStr(spec.shell.wireArgs, "pick");
+  const out = wireStr(spec.shell.wireArgs, "out");
+  const quiet = spec.shell.wireArgs["quiet"] === true;
+  const noColor = spec.shell.wireArgs["no_color"] === true;
+  const picked = pick !== undefined ? { picked: pickJsonField(result.data, pick) } : result.data;
   const jsonText = JSON.stringify(picked);
-  if (spec.out !== undefined) writeConfinedClientFile(spec.out, utf8Bytes(jsonText), spec.workspaceDir);
-  if (!spec.quiet && !spec.suppress) {
+  if (out !== undefined) writeConfinedClientFile(out, utf8Bytes(jsonText), spec.workspaceDir);
+  if (!quiet && !spec.suppress) {
     const isJson = spec.shell.format === "json";
-    if (spec.out !== undefined) {
-      writePrimaryFrame(isJson ? JSON.stringify({ out: spec.out }) : `out=${JSON.stringify(spec.out)}`);
+    if (out !== undefined) {
+      writePrimaryFrame(isJson ? JSON.stringify({ out }) : `out=${JSON.stringify(out)}`);
     } else {
       if (isJson) assertTokenCage("json", utf8Bytes(jsonText).byteLength);
       writePrimaryFrame(
         isJson
           ? jsonText
-          : formatControlResult(
-              { ...result, data: picked },
-              spec.effectiveTty && spec.shell.format !== "compact" && !spec.noColor,
-              stringWidth,
-            ),
+          : formatControlResult({ ...result, data: picked }, spec.effectiveTty && spec.shell.format !== "compact" && !noColor, stringWidth),
       );
     }
   }
-  return EXIT_CODES.OK;
+  return result.ok ? EXIT_CODES.OK : result.failure.exitCode;
 }

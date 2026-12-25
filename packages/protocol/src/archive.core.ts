@@ -1,7 +1,8 @@
 import { createCapcliError } from "./diagnostics.core.js";
+import { assertEntityId } from "./ids.core.js";
 import { ARCHIVE_LIMITS } from "./limits.core.js";
-import { assertEntityId, cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./primitives.core.js";
-import { assertSafeRelativePath } from "./primitives.core.js";
+import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./object.core.js";
+import { assertSafeRelativePath } from "./path.core.js";
 import type { SourceArchive, SourceArchiveEntry } from "./protocol.types.js";
 import type { JcsValue } from "./wire.types.js";
 

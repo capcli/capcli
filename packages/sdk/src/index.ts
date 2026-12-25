@@ -22,7 +22,13 @@ export type {
   MessageUpcastStep,
   PartitionKeyIn,
   PartitionKeyInMessages,
-  PrefetchFn,
+  PartitionKeyInSubscribes,
+  ConstPrefetchBinding,
+  PayloadPrefetchBinding,
+  PrefetchBind,
+  PrefetchParams,
+  PrefetchScalar,
+  StatePrefetchBinding,
   PrefetchMap,
   PrefetchSlotAny,
   PrefetchSlotEntry,
@@ -41,9 +47,11 @@ export type {
   SchemaDsl,
 } from "./builder.types.js";
 export type {
+  HttpTransportInput,
   InferOpReq,
   InferOpRes,
   InitialResourcePhase,
+  OpenApiLockInput,
   ResourceBuildPhase,
   ResourceBuilder,
   ResourceOpInput,
@@ -54,6 +62,13 @@ export type {
   ScenarioScopedBuilder,
   TypedScenarioHarness,
   TypedScenarioScopeView,
+  WebhookInput,
 } from "./resource-scenario.types.js";
-export { cell, int, resource, s, scenario } from "./dsl.wire.js";
+export type { CellMessages, CellStates, IoOperations, TopicMessages, Views } from "./contracts.types.js";
+export { cell } from "./cell-builder.core.js";
+export { resource } from "./resource.core.js";
+export { scenario } from "./scenario.core.js";
+export { int, s } from "./schema.core.js";
+export { bind } from "./prefetch-bind.core.js";
+export type { WorkerIo, WorkerMode } from "./worker.types.js";
 export { runSerializedTurn, runWorkerEntrypoint, runWorkerProcess } from "./worker.wire.js";

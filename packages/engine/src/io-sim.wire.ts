@@ -1,8 +1,6 @@
 import {
   DiagCode,
-  type EngineStoreHandle,
   type IoExecutionResult,
-  type MirrorConfig,
   type MirrorLease,
   type ResourceOpSpec,
   type ResourceSpec,
@@ -10,18 +8,19 @@ import {
   createCapcliError,
   validateSchemaNode,
 } from "@capcli/protocol";
-import type { IoOutboxQuotaRecord } from "./driver.types.js";
+import type { IoOutboxQuotaRecord, MirrorBinding } from "./driver.types.js";
 import { normalizeIoReplyCore } from "./io.core.js";
-import { markIoOutboxResult } from "./sqlite-outbox.wire.js";
+import type { EngineStore } from "./store.types.js";
+import { markIoOutboxResult } from "./turn-commit.wire.js";
 
 export function executeIoSimCall(input: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly record: IoOutboxQuotaRecord;
   readonly spec: ResourceSpec;
   readonly opSpec: ResourceOpSpec;
   readonly simMode: SimMode;
   readonly nowMs: number;
-  readonly mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease } | undefined;
+  readonly mirror?: MirrorBinding | undefined;
 }): { readonly result: IoExecutionResult; readonly mirror?: MirrorLease | undefined } {
   const { store, record, spec, opSpec, simMode, nowMs, mirror } = input;
   if (simMode === "mock" && opSpec.sim_mock === undefined)

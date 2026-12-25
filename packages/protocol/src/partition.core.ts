@@ -1,6 +1,7 @@
 import type { CellConcurrency, CellMode } from "./cell.types.js";
 import { createCapcliError } from "./diagnostics.core.js";
-import { hasOwn, isJcsObject, isPartitionKeyCore } from "./primitives.core.js";
+import { isPartitionKeyCore } from "./ids.core.js";
+import { hasOwn, isJcsObject } from "./object.core.js";
 import { parseSignalTarget, parseTargetPrefix } from "./target.core.js";
 import type { JcsObject, JcsValue, ParsedSignalTarget } from "./wire.types.js";
 

@@ -3,16 +3,14 @@ import {
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
   authenticatePermit,
-  detectStoreIsolation,
-  openEngineStore,
   syncInstanceConfigForStore,
 } from "@capcli/engine";
-import { DiagCode, type EngineStoreHandle, createCapcliError } from "@capcli/protocol";
-import type { VerbResult } from "@capcli/protocol";
-import { fileExists } from "@capcli/runtime";
+import { DiagCode, createCapcliError } from "@capcli/protocol";
+import { detectStoreIsolation, fileExists, nowMs } from "@capcli/runtime";
 import { runInitVerb } from "./init.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-import type { ParsedCommand, RemoteControlRpc, SurfaceContext, VerbCommandOptions } from "./surface.types.js";
+import { type SurfaceStore, openSurfaceStore } from "./store.wire.js";
+import type { ParsedCommand, RemoteControlRpc, SurfaceContext, VerbResult } from "./surface.types.js";
 import { dispatchControlVerb } from "./verbs.wire.js";
 
 export function assertCliEnvReady(): void {
@@ -29,28 +27,37 @@ export function assertOfflineDispatchAllowed(storePath: string, verb: string): v
   });
 }
 
+const TRANSPORT_ONLY_VERBS: readonly string[] = Object.freeze(["up", "mcp", "query", "inspect"]);
+
+async function routeDownVerb(
+  ctx: SurfaceContext,
+  parsed: Extract<ParsedCommand, { verb: "down" }>,
+  permitToken: string | undefined,
+  rpc: RemoteControlRpc,
+): Promise<VerbResult> {
+  if (ctx.endpoint === undefined)
+    return { ok: true, verb: "down", stateModified: false, data: { stopped: false }, nextCommand: "capcli up" };
+  const mirror = resolveWorkspaceMirror(ctx.workspaceDir, parsed.options.mirror);
+  try {
+    const remote = await rpc.invokeControlVerb(ctx.endpoint, "down", { mirror: mirror ?? null }, permitToken);
+    return { ok: true, verb: "down", stateModified: remote.state_modified, data: { stopped: true }, nextCommand: "capcli up" };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/unreachable; request not sent|ECONNREFUSED|ENOENT/.test(msg))
+      return { ok: true, verb: "down", stateModified: false, data: { stopped: false }, nextCommand: "capcli up" };
+    throw err;
+  }
+}
+
 async function routeRemoteLifecycleVerb(
   ctx: SurfaceContext,
   parsed: ParsedCommand,
-  opts: VerbCommandOptions,
   permitToken: string | undefined,
   rpc: RemoteControlRpc,
 ): Promise<VerbResult | undefined> {
-  if (parsed.verb === "init") return runInitVerb(ctx, opts, parsed.positional, rpc);
-  if (parsed.verb === "down") {
-    if (ctx.endpoint === undefined) return { verb: "down", stateModified: false, data: { stopped: false }, nextCommand: "capcli up" };
-    const mirror = resolveWorkspaceMirror(ctx.workspaceDir, opts.mirror);
-    try {
-      const remote = await rpc.invokeControlVerb(ctx.endpoint, "down", { mirror: mirror ?? null }, permitToken);
-      return { verb: "down", stateModified: remote.state_modified, data: { stopped: true }, nextCommand: "capcli up" };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/unreachable; request not sent|ECONNREFUSED|ENOENT/.test(msg))
-        return { verb: "down", stateModified: false, data: { stopped: false }, nextCommand: "capcli up" };
-      throw err;
-    }
-  }
-  if (parsed.verb === "up" || parsed.verb === "mcp" || parsed.verb === "query" || parsed.verb === "inspect") {
+  if (parsed.verb === "init") return runInitVerb(ctx, parsed.options, parsed.positional, rpc);
+  if (parsed.verb === "down") return routeDownVerb(ctx, parsed, permitToken, rpc);
+  if (TRANSPORT_ONLY_VERBS.includes(parsed.verb)) {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `${parsed.verb} routes through daemon/TransportApp` });
   }
   return undefined;
@@ -58,7 +65,7 @@ async function routeRemoteLifecycleVerb(
 
 const isRestoreVerb = (parsed: ParsedCommand): boolean => parsed.verb === "data" && parsed.positional[0] === "restore";
 
-function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand, store: EngineStoreHandle): void {
+function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand, store: SurfaceStore): void {
   if (!isRestoreVerb(parsed)) {
     assertRuntimeEnvConfig();
     syncInstanceConfigForStore(store);
@@ -70,7 +77,7 @@ function assertExistingStoreDispatch(ctx: SurfaceContext, parsed: ParsedCommand,
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "stop daemon with capcli down before restore" });
 }
 
-function syncLocalStoreConfig(ctx: SurfaceContext, parsed: ParsedCommand, store: EngineStoreHandle): void {
+function syncLocalStoreConfig(ctx: SurfaceContext, parsed: ParsedCommand, store: SurfaceStore): void {
   assertRuntimeEnvConfig();
   syncInstanceConfigForStore(store);
   assertWorkspaceSystemManifest(ctx.workspaceDir);
@@ -81,22 +88,31 @@ export async function dispatchVerb(
   ctx: SurfaceContext,
   parsed: ParsedCommand,
   rpc: RemoteControlRpc,
-  existingStore?: EngineStoreHandle,
+  existingStore?: SurfaceStore,
 ): Promise<VerbResult> {
   const permitToken = ctx.permitToken ?? parsed.options.permit;
-  const routed = await routeRemoteLifecycleVerb(ctx, parsed, parsed.options, permitToken, rpc);
+  const routed = await routeRemoteLifecycleVerb(ctx, parsed, permitToken, rpc);
   if (routed !== undefined) return routed;
   if (existingStore !== undefined) {
     assertExistingStoreDispatch(ctx, parsed, existingStore);
     return dispatchControlVerb(existingStore, { ...ctx, permitToken }, parsed);
   }
-  const store = openEngineStore(ctx.storePath, { lazy: true, mustExist: true });
+  const restore = isRestoreVerb(parsed);
+  const store = openSurfaceStore({
+    dbPath: ctx.storePath,
+    mustExist: true,
+    // Restore is a recovery path: bootstrap policy avoids manifest/config
+    // enforcement before auth + close + snapshot swap.
+    policy: restore ? "bootstrap" : "existing",
+    workspaceDir: ctx.workspaceDir,
+    stateDir: ctx.stateDir,
+    requestedEnv: parsed.options.env,
+  });
   let storeOpen = true;
   let preAuth = ctx.preAuth;
   try {
-    const isRestore = parsed.verb === "data" && parsed.positional[0] === "restore";
-    if (isRestore) {
-      preAuth = authenticatePermit(store, { bearerToken: permitToken, hostUid: ctx.hostUid });
+    if (restore) {
+      preAuth = authenticatePermit(store, { bearerToken: permitToken, hostUid: ctx.hostUid }, nowMs());
       storeOpen = false;
       store.close();
     } else if (fileExists(ctx.storePath)) {

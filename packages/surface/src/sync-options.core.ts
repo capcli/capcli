@@ -1,5 +1,4 @@
 import {
-  type DecodeFail,
   FROZEN_LIMITS,
   type JcsObject,
   type JcsValue,
@@ -18,12 +17,12 @@ import {
 import type { ViewOptions } from "@dyffr/codec";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { assertBudgetCore } from "./args.core.js";
-import type { SurfaceSyncDbConfig } from "./dyffr.types.js";
+import type { SurfaceSyncDbConfig } from "./transport.types.js";
 
 export function buildSyncDbConfig(stateDir: string): SurfaceSyncDbConfig {
   return {
     dbPath: `${stateDir}/private/surface_sync.db`,
-    hmacKeyPath: `${stateDir}/private/keys/dyffr_hmac.key`,
+    hmacKeyPath: `${stateDir}/private/keys/sync_hmac.key`,
     protocolVer: FROZEN_LIMITS.PROTOCOL_VERSION,
     maxBaselinesPerScope: FROZEN_LIMITS.MAX_SYNC_BASELINES,
   };
@@ -44,19 +43,15 @@ export function buildSyncViewOptionsCore(sync: TransportInvocationInput["sync"])
   return { format: sync.format, repairPrefix: sync.repair, fields: sync.fields, budget: sync.budget, after: sync.after };
 }
 
-const fail: DecodeFail = (message: string): never => {
-  throw contractError(message);
-};
-
 function toStringRecord(value: JcsValue | undefined): Readonly<Record<string, string>> {
   if (value === undefined) return {};
   if (value === null) throw contractError("headers must not be null; omit it instead");
   const rec = assertJcsObject(value);
-  assertClosedKeys(rec, objectValues(TRANSPORT_HEADERS), "header", fail, "key-suggest");
+  assertClosedKeys(rec, objectValues(TRANSPORT_HEADERS), "header", { style: "key-suggest" });
   const out: Record<string, string> = {};
   for (const k of Object.keys(rec)) {
     if (rec[k] === null) throw contractError(`header ${k} must not be null; omit it instead`);
-    out[k] = reqStrField(rec, k, `header ${k}`, fail, { article: false });
+    out[k] = reqStrField(rec, k, `header ${k}`, { article: false });
   }
   return out;
 }
@@ -73,7 +68,7 @@ const SYNC_DECODE_SPECS: Readonly<Record<string, readonly ["query" | "emit", str
 };
 
 function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
-  assertClosedKeys(syncObj, Object.keys(SYNC_DECODE_SPECS), "sync", fail, "key-suggest");
+  assertClosedKeys(syncObj, Object.keys(SYNC_DECODE_SPECS), "sync", { style: "key-suggest" });
   const sync: Record<string, JcsValue> = {};
   for (const [key, raw] of objectEntries(syncObj)) {
     if (raw === null) throw contractError(`sync.${key} must not be null; omit it instead`);
@@ -87,8 +82,8 @@ function decodeSyncInput(syncObj: JcsObject): TransportInvocationInput["sync"] {
 
 export function decodeTransportInput(value: JcsValue | undefined): TransportInvocationInput {
   const obj = assertJcsObject(value ?? null);
-  assertClosedKeys(obj, ["command", "args", "headers", "traceId", "authHeader", "sync"], "transport input", fail, "key-suggest");
-  const command = optStrField(obj, "command", "command", fail, {
+  assertClosedKeys(obj, ["command", "args", "headers", "traceId", "authHeader", "sync"], "transport input", { style: "key-suggest" });
+  const command = optStrField(obj, "command", "command", {
     article: false,
     nullMessage: "command must not be null; omit it instead",
   });
@@ -99,9 +94,8 @@ export function decodeTransportInput(value: JcsValue | undefined): TransportInvo
     command,
     args: obj["args"] === undefined ? {} : assertJcsObject(obj["args"]),
     headers: toStringRecord(obj["headers"]),
-    traceId:
-      optStrField(obj, "traceId", "traceId", fail, { article: false, nullMessage: "traceId must not be null; omit it instead" }) ?? "",
-    authHeader: optStrField(obj, "authHeader", "authHeader", fail, {
+    traceId: optStrField(obj, "traceId", "traceId", { article: false, nullMessage: "traceId must not be null; omit it instead" }) ?? "",
+    authHeader: optStrField(obj, "authHeader", "authHeader", {
       article: false,
       nullable: true,
       nullMessage: "authHeader must not be null; omit it instead",

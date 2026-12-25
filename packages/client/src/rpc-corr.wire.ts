@@ -4,12 +4,11 @@ import {
   type TransportInvocationResult,
   classifyErrorInstance,
   createCapcliError,
-  extractErrorInfo,
   mapTransportFailure,
 } from "@capcli/protocol";
 import { newTraceId } from "@capcli/runtime";
-import type { FramePayload, TransportInvocationInput } from "@dyffr/contracts";
 import { isDryRunInput } from "./output-delivery.wire.js";
+import type { TransportInvocationInput } from "./transport.types.js";
 
 export const READ_ONLY_COMMANDS: readonly string[] = ["status", "query", "inspect", "help"];
 
@@ -49,8 +48,7 @@ export function reconcileTransportFailure(error: Error | null, input: TransportI
   return createCapcliError({ code: DiagCode.E_IO_AMBIGUOUS, remedy, culprit: "engine", nextCommand: next });
 }
 
-export function mapSurfaceFailure(error: Error | null, traceId: string): TransportInvocationResult<FramePayload> {
+export function mapSurfaceFailure(error: Error | null, traceId: string): TransportInvocationResult {
   if (error === null) return mapTransportFailure({ kind: "other", message: "unknown error" }, traceId);
-  const info = extractErrorInfo(error);
-  return mapTransportFailure(classifyErrorInstance(info.err, info.message, info.isViewSig, info.dyffrError), traceId);
+  return mapTransportFailure(classifyErrorInstance(error, error.message), traceId);
 }

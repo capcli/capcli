@@ -3,6 +3,7 @@ import {
   assertWorkspaceSystemManifest,
   clearHeartbeat,
   readActiveBundle,
+  readEngineMetricsSnapshot,
   reclaimDeadEpochLeases,
   reclaimExpiredLeases,
   runDispatchTick,
@@ -10,58 +11,69 @@ import {
   startWebhookServer,
   touchHeartbeat,
 } from "@capcli/engine";
-import { verifyHydratedBundleDir } from "@capcli/governance";
-import { assertMirrorUri } from "@capcli/protocol";
+import { parseRegistryJsonCore, verifyHydratedBundleDir } from "@capcli/governance";
+import { assertMirrorUri, utf8Bytes } from "@capcli/protocol";
 import {
   DiagCode,
-  type EngineStoreHandle,
   type JcsObject,
   type SourceArchive,
   type WebhookServerHandle,
-  assertHttpBindPolicy,
   createCapcliError,
-  parseBindAddr,
   resolveCommandSpec,
 } from "@capcli/protocol";
-import { nowMs, readEnvVar, sleepMs, writeStderrJsonLog } from "@capcli/runtime";
-import type { TransportInvocationInput, TransportInvocationResult } from "@dyffr/contracts";
-import { removeDaemonDiscoveryAdapter, writeDaemonDiscoveryAdapter } from "./daemon-discovery.adapter.js";
+import { currentPid, nowMs, readEnvVar, sleepMs, unlinkFile, writeAtomicBytes, writeStderrJsonLog } from "@capcli/runtime";
+import type { TransportInvocationInput } from "@dyffr/contracts";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
 import { bootDaemonStore, createDaemonHandle, loadDaemonRuntime, prepareDaemonBoot } from "./daemon-runtime.wire.js";
+import { renderPrometheusMetrics } from "./metrics.core.js";
 import { type MirrorController, createMirrorController } from "./mirror-controller.wire.js";
 import { createMirrorLock, syncMirrorOnCommit } from "./mirror-sync.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import {
-  assertDaemonHttpBindPolicy,
+  type RpcControlHandler,
+  type RpcTransportHandler,
   createDaemonRpcLineHandler,
   resolveDaemonBindSocket,
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
+import type { SurfaceStore } from "./store.wire.js";
 import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
-type TransportHandler = (
-  input: TransportInvocationInput,
-  archive?: SourceArchive,
-  activeStore?: EngineStoreHandle,
-) => Promise<{ readonly result: TransportInvocationResult; readonly clientFiles?: Readonly<Record<string, string>> | undefined }>;
-type ControlHandler = (
-  verb: string,
-  payload: JcsObject,
-  permitToken: string | undefined,
-  activeStore: EngineStoreHandle,
-) => Promise<{ readonly state_modified: boolean; readonly data: JcsObject }>;
+/** peerUid is the kernel peer credential on unix RPC; null on HTTP. */
+type DaemonTransportHandler = RpcTransportHandler<readonly [activeStore: SurfaceStore | undefined]>;
+type DaemonControlHandler = RpcControlHandler<
+  readonly [activeStore: SurfaceStore],
+  { readonly state_modified: boolean; readonly data: JcsObject }
+>;
+
+const daemonDiscoveryPath = (stateDir: string): string => `${stateDir}/public/daemon.json`;
+
+function writeDaemonDiscovery(stateDir: string, endpoint: string): void {
+  writeAtomicBytes(daemonDiscoveryPath(stateDir), utf8Bytes(`${JSON.stringify({ endpoint, pid: currentPid(), started_at: nowMs() })}\n`), {
+    mode: 0o644,
+    dirMode: 0o755,
+  });
+}
+
+function removeDaemonDiscovery(stateDir: string): void {
+  try {
+    unlinkFile(daemonDiscoveryPath(stateDir));
+  } catch {
+    void 0;
+  }
+}
 
 function buildTransportCallback(
-  onTransport: TransportHandler | undefined,
-  activeStore: EngineStoreHandle,
+  onTransport: DaemonTransportHandler | undefined,
+  activeStore: SurfaceStore,
   mirrorUri: string | undefined,
   mirror: MirrorController,
   withMirrorLock: MirrorLock,
-): ((input: TransportInvocationInput, archive?: SourceArchive) => ReturnType<TransportHandler>) | undefined {
+): RpcTransportHandler | undefined {
   if (onTransport === undefined) return undefined;
-  return async (input: TransportInvocationInput, archive?: SourceArchive) => {
-    const out = await onTransport(input, archive, activeStore);
+  return async (input: TransportInvocationInput, archive: SourceArchive | undefined, peerUid: number | null) => {
+    const out = await onTransport(input, archive, activeStore, peerUid);
     if (out.result.outcome === "OK" && resolveCommandSpec(input.command)?.kind === "mutate") {
       const forceFlush = input.command === "permit" && input.args["sub"] === "revoke";
       await syncMirrorOnCommit(activeStore, mirrorUri, mirror, withMirrorLock, forceFlush);
@@ -71,22 +83,22 @@ function buildTransportCallback(
 }
 
 function buildControlCallback(
-  onControl: ControlHandler | undefined,
-  activeStore: EngineStoreHandle,
+  onControl: DaemonControlHandler | undefined,
+  activeStore: SurfaceStore,
   mirrorUri: string | undefined,
   mirror: MirrorController,
   withMirrorLock: MirrorLock,
-): ((verb: string, payload: JcsObject, token: string | undefined) => ReturnType<ControlHandler>) | undefined {
+): RpcControlHandler | undefined {
   if (onControl === undefined) return undefined;
-  return async (verb: string, payload: JcsObject, token: string | undefined) => {
-    const out = await onControl(verb, payload, token, activeStore);
+  return async (verb: string, payload: JcsObject, token: string | undefined, peerUid: number | null) => {
+    const out = await onControl(verb, payload, token, activeStore, peerUid);
     if (out.state_modified) await syncMirrorOnCommit(activeStore, mirrorUri, mirror, withMirrorLock);
     return out;
   };
 }
 
 async function runFirstDaemonTicks(input: {
-  readonly activeStore: EngineStoreHandle;
+  readonly activeStore: SurfaceStore;
   readonly bundlesDir: string;
   readonly activeBundleSha: string | null;
   readonly resources: Readonly<Record<string, ReturnType<typeof loadDaemonRuntime>["resources"][string]>>;
@@ -95,8 +107,8 @@ async function runFirstDaemonTicks(input: {
   readonly prevHeartbeatTs: number;
 }): Promise<void> {
   const { activeStore, bundlesDir, activeBundleSha, resources, mirror, mirrorUri, prevHeartbeatTs } = input;
-  reclaimDeadEpochLeases(activeStore, prevHeartbeatTs);
-  reclaimExpiredLeases(activeStore);
+  reclaimDeadEpochLeases(activeStore, prevHeartbeatTs, nowMs());
+  reclaimExpiredLeases(activeStore, nowMs());
   const firstDisp = await runDispatchTick(
     activeStore,
     activeBundleSha !== null ? `${bundlesDir}/${activeBundleSha}` : bundlesDir,
@@ -105,42 +117,32 @@ async function runFirstDaemonTicks(input: {
     mirror.activeMirror(mirrorUri),
   );
   mirror.adoptLease(firstDisp.mirror);
-  const firstIo = await runIoOutboxTick(activeStore, resources, mirror.activeMirror(mirrorUri), nowMs());
+  const firstIo = await runIoOutboxTick(activeStore, resources, nowMs(), mirror.activeMirror(mirrorUri));
   mirror.adoptLease(firstIo.mirror);
 }
 
 function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
   assertRuntimeEnvConfig();
   assertWorkspaceSystemManifest(opts.workspaceDir);
-  const webhookHost = parseBindAddr(opts.webhookAddr, { allowZeroPort: true }).hostname;
-  assertHttpBindPolicy({
-    hostname: webhookHost,
-    tlsPresent: opts.tls !== undefined,
-    allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
-    httpsMessage: "https webhook bind requires TLS cert/key options",
-    plaintextMessage: `refusing plaintext non-loopback webhook bind ${webhookHost}; configure TLS or explicit allow-plaintext; CAPCLI_METRICS_TOKEN authenticates /metrics only and does not authorize a non-loopback webhook bind`,
-  });
-  const rpcAddr = opts.rpcAddr;
-  if (rpcAddr?.startsWith("https://") || rpcAddr?.startsWith("http://")) {
-    assertDaemonHttpBindPolicy(rpcAddr, { tls: opts.tls, allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback });
-  }
+  // Bind policy is gated once by runtime startPolicyHttpServer at server
+  // start (webhook + RPC HTTP); no preflight duplicate here.
   if (opts.mirrorUri !== undefined) assertMirrorUri(opts.mirrorUri);
   return resolveWorkspaceMirror(opts.workspaceDir, opts.mirrorUri);
 }
 
-function verifyActiveBundleSignature(store: EngineStoreHandle, bundlesDir: string, activeBundleSha: string | null): void {
+function verifyActiveBundleSignature(store: SurfaceStore, bundlesDir: string, activeBundleSha: string | null): void {
   if (activeBundleSha === null) return;
   const { bundle } = readActiveBundle(store);
   if (bundle === null)
     throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `active bundle ${activeBundleSha} missing`, culprit: "engine" });
-  verifyHydratedBundleDir(bundlesDir, activeBundleSha, bundle.registry_json, bundle.contracts_dts);
+  verifyHydratedBundleDir(bundlesDir, activeBundleSha, bundle.registry_json, bundle.contracts_dts, parseRegistryJsonCore);
 }
 
 export async function runUpDaemon(
-  store: EngineStoreHandle,
+  store: SurfaceStore,
   opts: DaemonStartOptions,
-  onTransport?: TransportHandler,
-  onControl?: ControlHandler,
+  onTransport?: DaemonTransportHandler,
+  onControl?: DaemonControlHandler,
 ): Promise<DaemonHandle> {
   const bundlesDir = `${opts.stateDir}/public/bundles`;
   const { prevHeartbeatTs, mirrorUri, effectiveOpts } = prepareDaemonBoot(store, opts, validateDaemonBootAddrs(opts));
@@ -154,10 +156,11 @@ export async function runUpDaemon(
   let loop: ReturnType<typeof startDaemonLoop> | undefined;
   const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
   const startHooks = (entries: readonly WebhookEntry[], addr: string = opts.webhookAddr) =>
-    startWebhookServer(activeStore, addr, entries, undefined, {
+    startWebhookServer(activeStore, addr, entries, {
       tls: opts.tls,
       allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
       metricsBearerToken: readEnvVar("CAPCLI_METRICS_TOKEN"),
+      renderMetrics: () => renderPrometheusMetrics(readEngineMetricsSnapshot(activeStore)),
     });
   try {
     const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
@@ -170,7 +173,7 @@ export async function runUpDaemon(
           })
         : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
     webhookRef.current = await startHooks(webhooks);
-    writeDaemonDiscoveryAdapter(opts.stateDir, rpc.endpoint);
+    writeDaemonDiscovery(opts.stateDir, rpc.endpoint);
     touchHeartbeat(activeStore, nowMs());
     const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
       const prev = webhookRef.current;
@@ -224,7 +227,7 @@ export async function runUpDaemon(
     rpcEndpoint: rpc.endpoint,
     webhookAddr: webhookRef.current.addr,
     rpcStop: async () => {
-      removeDaemonDiscoveryAdapter(opts.stateDir);
+      removeDaemonDiscovery(opts.stateDir);
       await rpc.stop();
     },
     stopLoop: () => loop?.stop(),

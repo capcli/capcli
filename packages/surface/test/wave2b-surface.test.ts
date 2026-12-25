@@ -2,10 +2,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SurfaceSyncDbConfig } from "../src/dyffr.types.js";
 import { projectInspectCorr } from "../src/inspect-projection.core.js";
 import { mergeBoundaryPaginationCore } from "../src/jcs-payload.core.js";
 import { openSyncCacheDb } from "../src/sync-cache.wire.js";
+import type { SurfaceSyncDbConfig } from "../src/transport.types.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -28,14 +28,14 @@ describe("inspect corr pending signals", () => {
   test("admitted-unturned corr projects pending signals with no turns", () => {
     const res = projectInspectCorr("corr_1", [], null, [
       {
-        signal_id: "s1",
+        signalId: "s1",
         target: "escrow_order:ord.checkout_submitted",
         status: "leased",
         attempts: 1,
-        deliver_at: 10,
-        leased_until: 30010,
+        deliverAt: 10,
+        leasedUntil: 30010,
       },
-      { signal_id: "s2", target: "ledger:ord.commit", status: "queued", attempts: 0, deliver_at: 10, leased_until: null },
+      { signalId: "s2", target: "ledger:ord.commit", status: "queued", attempts: 0, deliverAt: 10, leasedUntil: null },
     ]);
     expect(res.turns).toEqual([]);
     expect(res.pending_signals.map((s) => s.signal_id)).toEqual(["s1", "s2"]);

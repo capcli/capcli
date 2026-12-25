@@ -1,9 +1,7 @@
 import { CapcliDomainError, DiagCode, objectEntries } from "@capcli/protocol";
 import {
   type EndpointBinding,
-  type EngineStoreHandle,
   type IoExecutionResult,
-  type MirrorConfig,
   type MirrorLease,
   type ReconcileIoInput,
   type ResourceSpec,
@@ -12,29 +10,31 @@ import {
   createCapcliError,
   validateSchemaNode,
 } from "@capcli/protocol";
-import { nowMs as readNowMs } from "@capcli/runtime";
-import { computeWorkerBatchSizeCore } from "./dispatch-admit.core.js";
+import { computeWorkerBatchSizeCore } from "./dispatch-shared.core.js";
+import type { MirrorBinding } from "./driver.types.js";
 import { readInstanceConfig } from "./instance-sync.wire.js";
 import { executeIoOutboxRecord } from "./io-exec.wire.js";
 import { normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core.js";
-import { claimPendingIoOutboxIds, markIoOutboxResult, readIoOutboxItem, reconcileAmbiguousIoRow } from "./sqlite-outbox.wire.js";
+import { claimPendingIoOutboxIds, readIoOutboxItem } from "./outbox.repo.js";
+import type { EngineStore } from "./store.types.js";
+import { markIoOutboxResult, reconcileAmbiguousIoRow } from "./turn-commit.wire.js";
 
 export async function executeIoOutboxItem(input: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly outboxId: string;
   readonly binding: EndpointBinding;
   readonly spec: ResourceSpec;
   readonly simMode: SimMode;
-  readonly mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease } | undefined;
-  readonly nowMs?: number | undefined;
+  readonly mirror?: MirrorBinding | undefined;
+  readonly nowMs: number;
 }): Promise<IoExecutionResult> {
-  const { store, outboxId, binding, spec, simMode, mirror, nowMs = readNowMs() } = input;
+  const { store, outboxId, binding, spec, simMode, mirror, nowMs } = input;
   return (await executeIoOutboxRecord({ store, record: readIoOutboxItem(store, outboxId, nowMs), binding, spec, simMode, nowMs, mirror }))
     .result;
 }
 
 const resolveOutboxTarget = (input: {
-  readonly store: EngineStoreHandle;
+  readonly store: EngineStore;
   readonly outboxId: string;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly endpoints: Readonly<Record<string, EndpointBinding>>;
@@ -46,7 +46,7 @@ const resolveOutboxTarget = (input: {
   return { record, ...resolveOutboxEndpointCore(record, resources, endpoints, simMode) };
 };
 
-const markOutboxRetry = (store: EngineStoreHandle, outboxId: string, err: Error, nowMs: number): void => {
+const markOutboxRetry = (store: EngineStore, outboxId: string, err: Error, nowMs: number): void => {
   const errorCode = err instanceof CapcliDomainError ? err.diagnostic.code : DiagCode.E_IO_UPSTREAM;
   let attempts = 1;
   try {
@@ -68,17 +68,14 @@ const markOutboxRetry = (store: EngineStoreHandle, outboxId: string, err: Error,
 };
 
 export async function runIoOutboxTick(
-  store: EngineStoreHandle,
+  store: EngineStore,
   resources: Readonly<Record<string, ResourceSpec>>,
-  mirror?: { readonly config: MirrorConfig; readonly lease: MirrorLease },
-  nowMs: number = readNowMs(),
+  nowMs: number,
+  mirror?: MirrorBinding,
 ): Promise<{ readonly processed: number; readonly mirror?: MirrorLease | undefined }> {
   const config = readInstanceConfig(store);
   const ids = claimPendingIoOutboxIds(store, nowMs, computeWorkerBatchSizeCore(config.max_workers));
-  const runOne = async (
-    id: string,
-    activeMirror: { readonly config: MirrorConfig; readonly lease: MirrorLease } | undefined,
-  ): Promise<MirrorLease | undefined> => {
+  const runOne = async (id: string, activeMirror: MirrorBinding | undefined): Promise<MirrorLease | undefined> => {
     try {
       const item = resolveOutboxTarget({ store, outboxId: id, resources, endpoints: config.endpoints, simMode: config.sim.mode, nowMs });
       const res = await executeIoOutboxRecord({
@@ -102,7 +99,7 @@ export async function runIoOutboxTick(
   }
   let lease = mirror.lease;
   for (const id of ids) {
-    const next = await runOne(id, { config: mirror.config, lease });
+    const next = await runOne(id, { config: mirror.config, lease, s3: mirror.s3 });
     if (next !== undefined) lease = next;
   }
   return { processed: ids.length, mirror: lease };
@@ -122,7 +119,7 @@ export function validateResourceSimMocks(spec: ResourceSpec): void {
   }
 }
 
-export function reconcileAmbiguousIo(store: EngineStoreHandle, input: ReconcileIoInput, nowMs: number = readNowMs()): boolean {
+export function reconcileAmbiguousIo(store: EngineStore, input: ReconcileIoInput, nowMs: number): boolean {
   const normalizedReply =
     input.resolution === "ok"
       ? normalizeIoReplyCore(true, assertStrictJcs(input.payload ?? null), undefined, undefined, input.io_id)
