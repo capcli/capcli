@@ -12,7 +12,7 @@
     "lint:gate": "bun run scripts/gate.ts",
     "gate": "bun run scripts/gate.ts",
     "lint:dead": "knip --no-progress",
-    "lint:dry": "jscpd --config .jscpd.json",
+    "lint:dry": "jscpd --config .jscpd.json .",
     "lint": "bun run lint:biome && bun run lint:gate && bun run lint:dead && bun run lint:dry",
     "build": "bun run scripts/build-packages.ts",
     "compile": "bun run scripts/build-packages.ts && bun run scripts/compile.ts",
