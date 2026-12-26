@@ -61,11 +61,14 @@ const artifacts: ScenarioHarnessArtifacts = {
   registryCells: { escrow_order: cellEntry },
   views: {},
   resources: { stripe },
+  externalViews: {},
   cellManifests: {},
 };
 
 const instanceConfigJson = JSON.stringify({
   env: "sim",
+  profile: "embedded",
+  servers: [],
   mirror_sync: false,
   topology_mode: "standalone",
   journal_archive_mode: "disabled",
@@ -76,7 +79,7 @@ const instanceConfigJson = JSON.stringify({
 });
 
 describe("scenario injectWebhook dedup", () => {
-  test("duplicate event id injects one signal; distinct event injects another", () => {
+  test("duplicate event id injects one signal; distinct event injects another", async () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-scenario-webhook-"));
     const store = openEngineStore({ dbPath: join(dir, "capcli.db"), policy: { kind: "bootstrap" } });
     try {
@@ -90,6 +93,9 @@ describe("scenario injectWebhook dedup", () => {
       harness.injectWebhook("stripe", body("evt_1"));
       harness.injectWebhook("stripe", body("evt_1"));
       harness.injectWebhook("stripe", body("evt_2"));
+      // Admission is async (vault.scan seam) and queued by the harness;
+      // drain() flushes it in scenario runs, a macrotask suffices here.
+      await new Promise((resolve) => setTimeout(resolve, 0));
       const rows = withEngineDb(store, "ro", (db) =>
         db.all<{ readonly target: string; readonly idempotency_key: string }>(
           "SELECT target, idempotency_key FROM signals ORDER BY idempotency_key",

@@ -1,7 +1,6 @@
-import { canonicalizeJcs, cmpLex, objectEntries } from "@capcli/protocol";
+import { canonicalizeJcs, cmpLex, isPortableRelativePathCore, objectEntries, pathFoldKeyCore } from "@capcli/protocol";
 import { BUNDLE_SIG_FILENAME, sigContractFailCore, sigFailCore } from "./bundle-manifest-parse.core.js";
 import type { BundleFilesInput, BundleManifestFile, BundleManifestV2 } from "./bundle-manifest.types.js";
-import { isPortableRelativePathCore, pathFoldKeyCore } from "./portable-path.core.js";
 
 const REQUIRED_SIGNED_FILES: readonly string[] = ["registry.json", "contracts.d.ts", "vault_refs.json"];
 

@@ -31,6 +31,18 @@ export function parseRightsJsonCore(rightsJson: string): readonly string[] {
   return parsed;
 }
 
+/**
+ * Kernel IPC rights in the single grant grammar: `view:journal` (changefeed),
+ * `view:<provider>.<view>` (external/SQL view query), `outbox:claim:<resource>`
+ * (io-server claim), `bundle:swap` (governance cutover). Wildcards follow the
+ * same `:*` / `.*` prefix rule as cell rights; exact grants never widen.
+ */
+export const isKernelRightCore = (right: string): boolean =>
+  right === "view:journal" ||
+  right === "bundle:swap" ||
+  /^view:[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/.test(right) ||
+  /^outbox:claim:[a-z][a-z0-9_-]*$/.test(right);
+
 export function matchPermitRightCore(grantedRights: readonly string[], requiredRight: string): boolean {
   for (const granted of grantedRights) {
     if (granted === "*" || granted === requiredRight) return true;
@@ -65,17 +77,6 @@ export function narrowScopeKey(permitScope: string, requestedScope?: string): st
 }
 
 export const canSatisfyTaintCore = (signalTaint: Taint, requireClean: boolean): boolean => !requireClean || signalTaint === "clean";
-
-export function validateWebhookScopeCore(resolvedScope: string): string {
-  if (resolvedScope.length === 0 || resolvedScope === "*") {
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "webhook scope_key cannot be empty or wildcard",
-      culprit: "caller",
-    });
-  }
-  return resolvedScope;
-}
 
 export function assertActivePermitCore(row: PermitRow | null, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
   if (!ctx.bearerToken) throw createCapcliError({ code: DiagCode.E_PERMIT_INVALID, remedy: "missing permit token", culprit: "caller" });

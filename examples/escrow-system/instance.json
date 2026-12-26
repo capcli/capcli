@@ -1,5 +1,7 @@
 {
   "env": "sim",
+  "profile": "embedded",
+  "servers": [],
   "mirror_sync": false,
   "topology_mode": "standalone",
   "journal_archive_mode": "disabled",

@@ -1,4 +1,4 @@
-import { fetchWithHardenedRedirects } from "@capcli/engine";
+import { fetchWithHardenedRedirects } from "@capcli/io-server";
 import { DiagCode, type OpenApiSyncInput, type OpenApiSyncResult, createCapcliError } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import { assertOpenApiServersSafeCore, assertOpenApiSsrfSafeCore, parseOpenApiJsonCore } from "./openapi-parse.core.js";

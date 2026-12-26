@@ -2,7 +2,7 @@
 # `capcli` — Complete End-to-End Reference Demo (`v1.0`)
 
 Single-node Escrow Settlement System built on `capcli` (`Bun` + `bun:sqlite` + pure TypeScript fluent SDK).  
-Full-coverage reference covering all 5 primitives, all 5 effects, all Cell modes/formats, upcasters, priority views, `Io`/webhooks, blobs, failure/recovery paths, all 10 CLI verbs, MCP, and all 5 exit codes (`0, 1, 4, 5, 6`) under `docs/capcli.architecture.md`.
+Full-coverage reference covering all 5 primitives, all 5 effects, all Cell modes/formats, upcasters, priority views, `Io`/webhooks, blobs, failure/recovery paths, all 12 CLI verbs, MCP, and all 5 exit codes (`0, 1, 4, 5, 6`) under `docs/capcli.architecture.md`.
 
 ---
 
@@ -13,7 +13,7 @@ escrow-system/
 ├── .capcli-root
 ├── system.manifest
 ├── tsconfig.json
-├── SKILL.md                          # Auto-generated ≤30-line bootstrap card; checked via `verify`
+├── SKILL.md                          # Auto-generated <=500-token bootstrap card; checked via `verify`
 ├── lib/
 │   └── escrow_math.ts                # Pure stateless domain helpers (≤ 300 LOC)
 ├── resources/
@@ -32,14 +32,15 @@ escrow-system/
 │       │   └── logic.ts              # Pure upcasters, split/state builders, terminal effect helpers
 │       └── fixtures/
 │           └── turns.ts              # Golden fixtures (incl. schemaVer: 1 migration replay)
+├── contracts/views/                  # [optional] ExternalView descriptors (empty in pure-SQL escrow demo)
 ├── views/
 │   ├── buyer_risk_profile.sql        # Scoped View (@cell, @key, @optional, @fence-cols, @volatile)
 │   └── escrow_queue.sql              # Priority keyset View (@priority, :cursor_priority, :cursor)
 ├── scenarios/
 │   └── escrow_e2e.ts                 # Deterministic E2E scenario (clock, 429, ambiguous Io, taint, isolation)
 └── .capcli/                          # Daemon-owned, .gitignore'd (relocatable via CAPCLI_STATE_DIR)
-    ├── private/                      # POSIX 0700 capcli:capcli (instance.json, capcli.db, keys/, snapshots/)
-    └── public/                       # 0755 capcli:capcli (bundles/<sha>/, sdk/contracts.d.ts, capcli.sock)
+    ├── private/                      # POSIX 0700 capcli:capcli (instance.json, capcli.db, keys/, servers/<id>/, snapshots/)
+    └── public/                       # 0755 capcli:capcli (bundles/<sha>/, sdk/{GUIDE.md,examples/minimal.cell.ts,contracts.d.ts}, capcli.sock)
 ```
 
 ---
@@ -85,6 +86,7 @@ escrow-system/
 ```json
 {
   "env": "sim",
+  "profile": "embedded",
   "mirror_sync": false,
   "topology_mode": "standalone",
   "journal_archive_mode": "disabled",
@@ -1241,7 +1243,7 @@ export default scenario('escrow_lifecycle_full')
 
 ### `.capcli/public/sdk/contracts.d.ts` (Generated Eden Type Surface)
 
-Generated `contracts.d.ts` augments `@capcli/sdk` (the five Eden interfaces live in `@capcli/sdk`); cells import `CellMessages`/`CellStates`/`TopicMessages`/`IoOperations`/`Views` from `@capcli/sdk`.
+Generated `contracts.d.ts` augments `@capcli/sdk` (the six Eden interfaces live in `@capcli/sdk`); cells import `CellMessages`/`CellStates`/`TopicMessages`/`IoOperations`/`Views` from `@capcli/sdk` (`ExternalViews` holds `ViewServer` overlays and is banned from `Cell.prefetch[]`).
 
 ```ts
 declare module "@capcli/sdk" {
@@ -1280,6 +1282,9 @@ declare module "@capcli/sdk" {
       row: { order_id: string; risk_rank: number; status: string; buyer_account_id: string; gross_cents: number; row_epoch: number };
     };
   }
+  interface ExternalViews {
+    // Empty when no contracts/views/*.ts descriptors are declared
+  }
 }
 
 export {};
@@ -1287,7 +1292,7 @@ export {};
 
 ---
 
-## 9. Complete Operator & Agent Walkthrough (All 10 Verbs, All 5 Exit Codes, MCP)
+## 9. Complete Operator & Agent Walkthrough (All 12 Verbs, All 5 Exit Codes, MCP)
 
 ### Step A — Initialize, OpenAPI Sync, Secrets & Permits (`init`, `permit`)
 
@@ -1303,6 +1308,7 @@ capcli init resource stripe \
 # 1c. Refresh generated surface & initialize sliced worktree
 capcli init --refresh-surface
 capcli init worktree --slice escrow_order
+# (syncs sdk/GUIDE.md, sdk/examples/minimal.cell.ts, and local contracts.d.ts)
 
 # 2. Secret provisioning (stdin or CAPCLI_VAULT_* env; non-interactive without stdin exits 6: E_NEEDS_INPUT)
 capcli permit secret set vault://stripe_sk
@@ -1636,4 +1642,37 @@ capcli inspect session:sess_abc123
 capcli permit revoke perm_agt_81f2 --dry-run
 capcli permit revoke perm_agt_81f2 --confirm
 capcli down
+```
+
+### Step E — Optional External `ViewServer` Peer (`profile: "isolated"`, Zero Escrow Changes)
+
+```json
+// system.manifest (adds portable logical provider ID)
+{ "view_providers": ["graph"] }
+
+// .capcli/private/instance.json (deployment-specific; excluded from bundle_sha256)
+{
+  "profile": "isolated",
+  "servers": [
+    {
+      "id": "graph",
+      "kind": "view",
+      "bin": "/opt/ext/capcli-graph",
+      "bin_sha256": "<sha256>",
+      "data_dir": "private/servers/graph",
+      "read_after_write": true,
+      "max_restart_attempts": 5
+    }
+  ]
+}
+```
+
+```bash
+# Grant pull-only changefeed + query rights (one grammar)
+capcli permit grant --principal service --scope-key tenant_acme --rights "view:journal,view:graph.impact"
+
+# Query routes via query.route (waits on commit_seq; capcli re-hashes rows, checks taint/degraded, enforces <=500 tok cage)
+capcli query graph.impact '{"root":"n1"}' --scope-key tenant_acme --format json
+capcli status --caps                  # includes server lag_commit_seq, quarantined, degraded
+capcli data repair graph              # rebuild or inspect/replay quarantine.ndjson (survives rebuild)
 ```

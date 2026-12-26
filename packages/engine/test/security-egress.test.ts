@@ -1,8 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { CapcliDomainError, DiagCode, isBlockedIp } from "@capcli/protocol";
 import type { S3Deps } from "../src/driver.types.js";
-import { assertRedirectAllowedCore } from "../src/http-egress.core.js";
-import { fetchWithHardenedRedirects } from "../src/http-egress.wire.js";
 import { readS3CredentialsFromEnv, s3GetObject, s3PutObject } from "../src/s3.wire.js";
 
 const s3Deps = (): S3Deps => ({ credentials: readS3CredentialsFromEnv(), nowMs: () => 1_700_000_000_000 });
@@ -18,15 +16,6 @@ const serve = (handler: (req: Request) => Response | Promise<Response>): string 
 const errorCode = async <T>(promise: Promise<T>): Promise<string> => {
   try {
     await promise;
-    return "NO_ERROR";
-  } catch (err) {
-    return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
-  }
-};
-
-const syncErrorCode = <T>(fn: () => T): string => {
-  try {
-    fn();
     return "NO_ERROR";
   } catch (err) {
     return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
@@ -72,177 +61,6 @@ describe("ssrf ip ranges", () => {
     ];
     expect(blocked.filter((ip) => !isBlockedIp(ip))).toEqual([]);
     expect(["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"].filter((ip) => isBlockedIp(ip))).toEqual([]);
-  });
-});
-
-describe("pinned egress transport", () => {
-  test("dns rebinding sequence cannot change the pinned address", async () => {
-    let hits = 0;
-    let lookups = 0;
-    const base = serve((req) => {
-      hits += 1;
-      return new Response(`host=${req.headers.get("host")}`);
-    });
-    const port = new URL(base).port;
-    const lookupFn = (hostname: string): Promise<readonly { readonly address: string; readonly family: number }[]> => {
-      lookups += 1;
-      expect(hostname).toBe("rebind.test");
-      return Promise.resolve(lookups === 1 ? [{ address: "127.0.0.1", family: 4 }] : [{ address: "169.254.169.254", family: 4 }]);
-    };
-    const res = await fetchWithHardenedRedirects(
-      { url: `http://rebind.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-      { allowLoopback: true, lookupFn },
-    );
-    expect(res.status).toBe(200);
-    expect(res.body).toBe(`host=rebind.test:${port}`);
-    expect(hits).toBe(1);
-    expect(lookups).toBe(1);
-  });
-
-  test("mixed dns answers with one private address are refused before connecting", async () => {
-    let hits = 0;
-    const base = serve(() => {
-      hits += 1;
-      return new Response("ok");
-    });
-    const port = new URL(base).port;
-    const code = await errorCode(
-      fetchWithHardenedRedirects(
-        { url: `http://mixed.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        {
-          allowLoopback: true,
-          lookupFn: () =>
-            Promise.resolve([
-              { address: "127.0.0.1", family: 4 },
-              { address: "169.254.169.254", family: 4 },
-            ]),
-        },
-      ),
-    );
-    expect(code).toBe(DiagCode.E_IO_SSRF);
-    expect(hits).toBe(0);
-  });
-
-  test("tries each validated address on connect refusal", async () => {
-    const base = serve(() => new Response("second-address"));
-    const port = new URL(base).port;
-    const res = await fetchWithHardenedRedirects(
-      { url: `http://multi.test:${port}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-      {
-        allowLoopback: true,
-        lookupFn: () =>
-          Promise.resolve([
-            { address: "127.0.0.2", family: 4 },
-            { address: "127.0.0.1", family: 4 },
-          ]),
-      },
-    );
-    expect(res.body).toBe("second-address");
-  });
-
-  test("proxy environment is ignored by construction", async () => {
-    const base = serve(() => new Response("direct"));
-    await withEnv(
-      {
-        HTTP_PROXY: "http://127.0.0.1:1",
-        HTTPS_PROXY: "http://127.0.0.1:1",
-        http_proxy: "http://127.0.0.1:1",
-        ALL_PROXY: "http://127.0.0.1:1",
-      },
-      async () => {
-        const res = await fetchWithHardenedRedirects(
-          { url: `${base}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-          { allowLoopback: true },
-        );
-        expect(res.body).toBe("direct");
-      },
-    );
-  });
-
-  test("httpsOnly refuses http even on loopback", async () => {
-    const base = serve(() => new Response("ok"));
-    const code = await errorCode(
-      fetchWithHardenedRedirects(
-        { url: `${base}/`, method: "GET", headers: {}, httpsOnly: true, maxBytes: 4096, timeoutMs: 5_000 },
-        {
-          allowLoopback: true,
-        },
-      ),
-    );
-    expect(code).toBe(DiagCode.E_IO_SSRF);
-  });
-});
-
-describe("redirect hardening", () => {
-  test("redirect to cloud metadata address is refused", async () => {
-    const base = serve(() => new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data/" } }));
-    const code = await errorCode(
-      fetchWithHardenedRedirects(
-        { url: `${base}/`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        { allowLoopback: true },
-      ),
-    );
-    expect(code).toBe(DiagCode.E_IO_SSRF);
-  });
-
-  test("cross-origin redirect carrying auth headers is refused", async () => {
-    const target = serve(() => new Response("target"));
-    const base = serve(() => new Response(null, { status: 302, headers: { location: `${target}/` } }));
-    const code = await errorCode(
-      fetchWithHardenedRedirects(
-        {
-          url: `${base}/`,
-          method: "GET",
-          headers: { authorization: "Bearer secret-token-value" },
-          httpsOnly: false,
-          maxBytes: 4096,
-          timeoutMs: 5_000,
-        },
-        { allowLoopback: true },
-      ),
-    );
-    expect(code).toBe(DiagCode.E_IO_SSRF);
-  });
-
-  test("cross-origin redirect carrying a body is refused and downgrade is refused", () => {
-    expect(
-      syncErrorCode(() => assertRedirectAllowedCore(new URL("https://a.example/"), new URL("https://b.example/"), 307, {}, "payload")),
-    ).toBe(DiagCode.E_IO_SSRF);
-    expect(
-      syncErrorCode(() => assertRedirectAllowedCore(new URL("https://a.example/"), new URL("http://a.example/"), 302, {}, undefined)),
-    ).toBe(DiagCode.E_IO_SSRF);
-    expect(
-      syncErrorCode(() =>
-        assertRedirectAllowedCore(new URL("https://a.example/"), new URL("https://b.example/"), 302, { cookie: "session=abc" }, undefined),
-      ),
-    ).toBe(DiagCode.E_IO_SSRF);
-  });
-
-  test("same-origin redirect preserves auth and cross-origin GET without auth proceeds stripped", async () => {
-    const target = serve((req) => new Response(`auth=${req.headers.get("authorization") ?? "absent"}`));
-    const base = serve((req) => {
-      const { pathname } = new URL(req.url);
-      if (pathname === "/same") return new Response(null, { status: 302, headers: { location: "/echo" } });
-      if (pathname === "/echo") return new Response(`auth=${req.headers.get("authorization") ?? "absent"}`);
-      return new Response(null, { status: 302, headers: { location: `${target}/` } });
-    });
-    const same = await fetchWithHardenedRedirects(
-      {
-        url: `${base}/same`,
-        method: "GET",
-        headers: { authorization: "Bearer keep-me" },
-        httpsOnly: false,
-        maxBytes: 4096,
-        timeoutMs: 5_000,
-      },
-      { allowLoopback: true },
-    );
-    expect(same.body).toBe("auth=Bearer keep-me");
-    const cross = await fetchWithHardenedRedirects(
-      { url: `${base}/cross`, method: "GET", headers: { "x-api-key": "" }, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-      { allowLoopback: true },
-    );
-    expect(cross.body).toBe("auth=absent");
   });
 });
 

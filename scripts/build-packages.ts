@@ -4,7 +4,19 @@ import { basename, extname, join, resolve } from "node:path";
 import ts from "typescript";
 import { loadBaseTsConfig } from "./shared.js";
 
-const BUILD_ORDER: readonly string[] = ["protocol", "runtime", "sdk", "engine", "governance", "surface", "client", "cli"];
+const BUILD_ORDER: readonly string[] = [
+  "protocol",
+  "runtime",
+  "sdk",
+  "wire",
+  "engine",
+  "io-server",
+  "sql-view-server",
+  "governance",
+  "surface",
+  "client",
+  "cli",
+];
 
 const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
   sdk: ["worker.wire.ts"],
@@ -51,6 +63,10 @@ function emitSurfaceAssets(rootDir: string): void {
     if (!existsSync(srcDir)) throw new Error(`build-packages: missing ${srcDir} for surface assets`);
     copyDir(srcDir, join(assetsRoot, pkg));
   }
+  const sdkGuideSrc = join(packagesRoot, "surface", "assets-src", "sdk");
+  if (!existsSync(join(sdkGuideSrc, "GUIDE.md")) || !existsSync(join(sdkGuideSrc, "examples", "minimal.cell.ts")))
+    throw new Error("build-packages: missing surface assets-src/sdk GUIDE.md or examples/minimal.cell.ts");
+  copyDir(sdkGuideSrc, join(assetsRoot, "sdk"));
   const relFiles: string[] = [];
   collectFiles(assetsRoot, "", relFiles);
   relFiles.sort();

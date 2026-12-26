@@ -70,6 +70,8 @@ export const renderScaffoldTarget = (kind: "cell" | "view" | "scenario", name: s
 export const renderInstanceConfig = (env: RuntimeEnv): string =>
   toJson({
     env,
+    profile: env === "prod" ? "isolated" : "embedded",
+    servers: [],
     mirror_sync: false,
     topology_mode: "standalone",
     journal_archive_mode: "disabled",

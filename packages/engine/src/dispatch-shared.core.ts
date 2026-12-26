@@ -1,5 +1,6 @@
 import {
   DiagCode,
+  type ResolvedViewEntry,
   type SchemaNode,
   type SignalPrecondition,
   type VaultRef,
@@ -9,9 +10,8 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import type { EngineRegistry, ResolvedViewEntry } from "./driver.types.js";
+import type { EngineRegistry } from "./driver.types.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
-import { buildViewDefinitionCore } from "./view.core.js";
 
 type IoResSchemaResolver = (resourceId: string, op: string) => SchemaNode | undefined;
 
@@ -41,7 +41,9 @@ export function buildFenceViewDefCore(viewId: string, sql: string, registry: Eng
   const entry = registry?.views[viewId];
   if (entry === undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `unknown fence view ${viewId}`, culprit: "caller" });
-  return buildViewDefinitionCore(viewId, sql, entry);
+  if (viewId.length === 0 || sql.length === 0 || entry.keyCol.length === 0)
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid view definition ${viewId}`, culprit: "engine" });
+  return { id: viewId, sql, ...entry };
 }
 
 export function computeLeaseExpiryCore(nowMs: number, leaseTtlMs: number): number {

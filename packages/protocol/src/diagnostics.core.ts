@@ -63,6 +63,7 @@ export const DIAGNOSTIC_CODES: readonly DiagnosticCode[] = Object.freeze([
   "E_SCHEMA_DRIFT",
   "E_MIRROR_FENCED",
   "E_MIRROR_IO",
+  "E_CURSOR_EXPIRED",
   "E_IDENTITY_MISMATCH",
   "E_WORKER_CRASH",
   "E_WORKER_TIMEOUT",
@@ -109,6 +110,7 @@ export const DiagCode: { readonly [K in DiagnosticCode]: K } = Object.freeze({
   E_SCHEMA_DRIFT: "E_SCHEMA_DRIFT",
   E_MIRROR_FENCED: "E_MIRROR_FENCED",
   E_MIRROR_IO: "E_MIRROR_IO",
+  E_CURSOR_EXPIRED: "E_CURSOR_EXPIRED",
   E_IDENTITY_MISMATCH: "E_IDENTITY_MISMATCH",
   E_WORKER_CRASH: "E_WORKER_CRASH",
   E_WORKER_TIMEOUT: "E_WORKER_TIMEOUT",
@@ -132,11 +134,11 @@ export const DiagCode: { readonly [K in DiagnosticCode]: K } = Object.freeze({
 const DIAGNOSTIC_DOMAIN_RANGES: readonly (readonly [number, DiagnosticDomain])[] = [
   [11, "policy"],
   [18, "verify"],
-  [26, "store"],
-  [32, "worker"],
-  [37, "io"],
-  [39, "surface"],
-  [43, "apply"],
+  [27, "store"],
+  [33, "worker"],
+  [38, "io"],
+  [40, "surface"],
+  [44, "apply"],
 ];
 
 const DIAGNOSTIC_EXIT_OVERRIDES: Readonly<Partial<Record<DiagnosticCode, ExitCode>>> = {
@@ -144,9 +146,11 @@ const DIAGNOSTIC_EXIT_OVERRIDES: Readonly<Partial<Record<DiagnosticCode, ExitCod
   E_FIELD_MASKED: EXIT_CODES.CONFLICT,
   E_STALE_FENCE: EXIT_CODES.CONFLICT,
   E_CAS_DRIFT: EXIT_CODES.CONFLICT,
+  E_CURSOR_EXPIRED: EXIT_CODES.CONFLICT,
   E_WORKER_TIMEOUT: EXIT_CODES.GATE_OR_LEAK,
   E_SECRET_LEAK: EXIT_CODES.GATE_OR_LEAK,
   E_IO_AMBIGUOUS: EXIT_CODES.PARKED,
+  E_IO_UPSTREAM: EXIT_CODES.GATE_OR_LEAK,
   E_MISSING_SECRET: EXIT_CODES.PARKED,
   E_NEEDS_INPUT: EXIT_CODES.PARKED,
   E_APPROVAL_REQUIRED: EXIT_CODES.PARKED,
@@ -192,6 +196,7 @@ export function createDiagnostic(input: DiagnosticInput): Diagnostic {
     ...(nextCommand !== undefined ? { next_command: nextCommand } : {}),
     ...(opId !== undefined ? { op_id: opId } : {}),
     ...(retryable !== undefined ? { retryable } : {}),
+    ...(retryable === undefined && code === "E_CURSOR_EXPIRED" ? { retryable: false } : {}),
   });
 }
 

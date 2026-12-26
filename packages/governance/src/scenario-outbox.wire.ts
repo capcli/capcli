@@ -1,10 +1,5 @@
-import {
-  type IoOutboxRow,
-  claimPendingScenarioOutbox,
-  classifyIoResponse,
-  markIoOutboxResult,
-  settleScenarioOutboxItem,
-} from "@capcli/engine";
+import { type IoOutboxRow, claimPendingScenarioOutbox, markIoOutboxResult, settleScenarioOutboxItem } from "@capcli/engine";
+import { classifyIoResponse } from "@capcli/io-server";
 import {
   DiagCode,
   type IoDeliveryMode,

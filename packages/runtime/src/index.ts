@@ -1,4 +1,6 @@
 export {
+  appendBytesFile,
+  appendTextFile,
   assertPrivateKeyFileMode,
   chmodPath,
   copyFile,
@@ -102,10 +104,25 @@ export { startPolicyHttpServer } from "./http-server.wire.js";
 export type { PolicyHttpContext, PolicyHttpHandler, PolicyHttpServerHandle, PolicyHttpServerOptions } from "./http-server.wire.js";
 export { loadTlsMaterial, materializeTlsOptions, readTlsEnvValues } from "./tls.adapter.js";
 export type { MaterializeTlsOptions, TlsEnvValues, TlsMaterialOptions } from "./tls.adapter.js";
-export { connectSocket, isIP as ipAddressFamily, listenSocket, probeUnixSocket } from "./socket.adapter.js";
-export type { RuntimeConnectOptions, RuntimeListener, RuntimeSocket, RuntimeSocketHandlers } from "./socket.adapter.js";
-export { detectStoreIsolation, prepareWorkerSpawn, probeWorkerSandbox } from "./sandbox.adapter.js";
-export type { WorkerSandboxMode, WorkerSpawnPlan } from "./sandbox.adapter.js";
+export {
+  connectSocket,
+  ensurePrivateSocketDir,
+  isIP as ipAddressFamily,
+  listenSocket,
+  namedPipePath,
+  probeUnixSocket,
+} from "./socket.adapter.js";
+export { createIpcSocketTransport, ipcSocketRequest, kernelSocketTransport, serveIpcSocket } from "./ipc-transport.wire.js";
+export type { IpcServeHandle, IpcSocketTransportOptions } from "./ipc-transport.wire.js";
+export type {
+  RuntimeConnectOptions,
+  RuntimeListenOptions,
+  RuntimeListener,
+  RuntimeSocket,
+  RuntimeSocketHandlers,
+} from "./socket.adapter.js";
+export { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeWorkerSandbox } from "./sandbox.adapter.js";
+export type { ServerSpawnInput, ServerSpawnPlan, WorkerSandboxMode, WorkerSpawnPlan } from "./sandbox.adapter.js";
 export {
   afterMs,
   currentCwd,

@@ -73,14 +73,29 @@ const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol"): 
   });
 };
 
+/** Shipped authoring docs copied with the sdk tree (public/sdk + worktree/sdk). */
+const SDK_GUIDE_REL_PATH = "sdk/GUIDE.md";
+const SDK_MINIMAL_CELL_REL_PATH = "sdk/examples/minimal.cell.ts";
+
 /**
- * Materialize sdk + protocol into the worktree. `contracts.d.ts` is the
- * `@capcli/sdk` module augmentation (starter shape; a generated bundle
- * contracts.d.ts overrides it via materializeWorktreeSdk).
+ * Materialize sdk + protocol into the target dir (`<state>/public` or
+ * `.capcli/worktree`): sdk sources plus `sdk/GUIDE.md` and
+ * `sdk/examples/minimal.cell.ts` from verified shipped assets.
+ * `contracts.d.ts` is the `@capcli/sdk` module augmentation (starter shape;
+ * a generated bundle contracts.d.ts overrides it via materializeWorktreeSdk).
  */
 export function materializeEmbeddedSdk(worktreeDir: string): void {
   try {
     assertSurfaceAssetsIntegrity();
+    const sdkAssets = embeddedAssetsDir("sdk");
+    for (const rel of [SDK_GUIDE_REL_PATH, SDK_MINIMAL_CELL_REL_PATH]) {
+      if (!fileExists(join(sdkAssets, rel.slice("sdk/".length))))
+        throw createCapcliError({
+          code: DiagCode.E_IO_UPSTREAM,
+          remedy: `surface assets missing ${rel}; run \`bun run build\` in the capcli checkout`,
+          culprit: "engine",
+        });
+    }
     materializeOneEmbedded(worktreeDir, "sdk");
     materializeOneEmbedded(worktreeDir, "protocol");
     writeAtomicBytes(join(worktreeDir, "contracts.d.ts"), utf8Bytes(STARTER_CONTRACTS_DTS), { mode: 0o644 });

@@ -1,0 +1,32 @@
+{
+  "name": "@capcli/io-server",
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/capcli/capcli.git",
+    "directory": "packages/io-server"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts io-server; fi"
+  },
+  "dependencies": {
+    "@capcli/protocol": "1.0.0",
+    "@capcli/runtime": "1.0.0",
+    "@capcli/wire": "1.0.0"
+  },
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  }
+}

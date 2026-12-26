@@ -26,6 +26,7 @@ const SCHEMA_TS_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode, reg:
   array: (n, reg) => (n.kind === "array" ? `readonly (${schemaTs(n.items, reg)})[]` : "never"),
   optional: (n, reg) => (n.kind === "optional" ? `(${schemaTs(n.inner, reg)}) | undefined` : "never"),
   nullable: (n, reg) => (n.kind === "nullable" ? `(${schemaTs(n.inner, reg)}) | null` : "never"),
+  opaque: () => "JcsObject",
   io_reply: (n, reg) => {
     if (n.kind !== "io_reply") return "never";
     const res = reg.resources[n.resource]?.operations[n.op]?.res;
@@ -102,12 +103,24 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
               .join("; ")} }`;
       return `    readonly ${JSON.stringify(vid)}: { readonly params: ${params}; readonly row: ${row} };`;
     });
+  // ExternalViews is the 6th interface, strictly separate from SQL Views:
+  // keys are `<provider>.<view>`, params/row come from the declared schemas.
+  const externalViewLines = objectEntries(registry.external_views ?? {})
+    .sort(([a], [b]) => cmpLex(a, b))
+    .map(
+      ([key, spec]) =>
+        `    readonly ${JSON.stringify(key)}: { readonly params: ${schemaTs(spec.params, registry)}; readonly row: ${schemaTs(spec.row, registry)} };`,
+    );
   const blocks = [
     ifaceBlock("CellMessages", cellLines),
     ifaceBlock("CellStates", stateLines),
     ifaceBlock("TopicMessages", topicLines),
     ifaceBlock("IoOperations", ioLines),
     ifaceBlock("Views", viewLines),
+    ifaceBlock("ExternalViews", externalViewLines),
   ].join("\n");
-  return `import type { Int, IoReply, JcsValue } from "@capcli/protocol";\n\ndeclare module "@capcli/sdk" {\n${blocks}\n}\n\nexport {};\n`;
+  const used = ["Int", "IoReply", "JcsObject", "JcsValue"].filter((name) => blocks.includes(name));
+  const header = used.length > 0 ? `import type { ${used.join(", ")} } from "@capcli/protocol";\n\n` : "";
+  const footer = used.length > 0 ? "" : "\nexport {};\n";
+  return `${header}declare module "@capcli/sdk" {\n${blocks}\n}\n${footer}`;
 }

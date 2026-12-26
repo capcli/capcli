@@ -1,4 +1,5 @@
 import type { CapsResult, JcsObject, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
+import type { CapsServerEntry } from "./caps-projection.core.js";
 
 export const CAPS_VIEW_ENTRY: RegistryViewEntry = {
   key_col: "id",
@@ -25,7 +26,7 @@ function capsCol(name: string, type: RegistryViewColumn["type"], field_class: Re
   return { name, type, field_class };
 }
 
-export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
+export function toCapsSyncEntitiesCore(caps: CapsResult, servers: readonly CapsServerEntry[] = []): readonly JcsObject[] {
   const cells: readonly JcsObject[] = caps.cells.map((c) => ({
     id: `cell:${c.id}`,
     kind: "cell",
@@ -86,5 +87,20 @@ export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
     can_invoke: "-",
     in_slice: false,
   }));
-  return [...cells, ...resources, ...views, ...applies];
+  const serverEntities: readonly JcsObject[] = servers.map((s) => ({
+    id: `server:${s.id}`,
+    kind: "server",
+    name: s.id,
+    schema_ver: 0,
+    summary: `${s.status} lag=${s.lag_commit_seq} quarantined=${s.quarantined_count}${s.degraded ? " degraded" : ""}`,
+    retired: false,
+    rows: 0,
+    awaiting_approval: 0,
+    quarantined: s.quarantined_count,
+    dlq: 0,
+    ambiguous: 0,
+    can_invoke: "-",
+    in_slice: false,
+  }));
+  return [...cells, ...resources, ...views, ...applies, ...serverEntities];
 }

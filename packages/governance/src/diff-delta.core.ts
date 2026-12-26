@@ -1,4 +1,5 @@
 import {
+  type ExternalViewSpec,
   type RegistryCellEntry,
   type RegistryJson,
   type ResourceSpec,
@@ -190,8 +191,58 @@ const diffSystemManifest = (prev: RegistryJson | null, next: RegistryJson): Delt
   return { authority, egress: [], loosening, tightening, additiveSurface: false };
 };
 
+const externalViewProviders = (registry: RegistryJson | null): readonly string[] =>
+  [...new Set(objectEntries(registry?.external_views ?? {}).map(([, spec]) => spec.provider))].sort(cmpLex);
+
+const diffExternalViewSpec = (key: string, p: ExternalViewSpec, n: ExternalViewSpec): DeltaAcc => {
+  // doc/sim_mock-only edits are test-surface changes: no authority delta.
+  const authorityShape = (spec: ExternalViewSpec): string =>
+    canonicalizeJcs({ provider: spec.provider, view: spec.view, taint_policy: spec.taint_policy, params: spec.params, row: spec.row });
+  if (authorityShape(p) === authorityShape(n)) return EMPTY_DELTA;
+  const paramsChange = classifySchemaChangeCore(p.params, n.params);
+  const rowChange = classifySchemaChangeCore(p.row, n.row);
+  const loosening = paramsChange === "loosening" || rowChange === "loosening";
+  return mergeDelta(EMPTY_DELTA, {
+    loosening,
+    tightening: paramsChange === "tightening" || rowChange === "tightening" || p.taint_policy !== n.taint_policy,
+    authority: [`external_view_changed:${key}`],
+  });
+};
+
+/**
+ * `view_providers` has no RegistryJson field (frozen seam), so providers
+ * are derived from `external_views[].provider`: a provider appearing is a
+ * new authority surface, disappearing is tightening.
+ */
+const diffExternalViews = (prev: RegistryJson | null, next: RegistryJson): DeltaAcc => {
+  let acc = EMPTY_DELTA;
+  const prevProviders = externalViewProviders(prev);
+  const nextProviders = externalViewProviders(next);
+  const providerDelta = setDelta(prevProviders, nextProviders);
+  acc = mergeDelta(acc, {
+    loosening: providerDelta.added.length > 0,
+    tightening: providerDelta.removed.length > 0,
+    additiveSurface: providerDelta.added.length > 0,
+    authority: [
+      ...providerDelta.added.map((provider) => `+view_provider:${provider}`),
+      ...providerDelta.removed.map((provider) => `-view_provider:${provider}`),
+    ],
+  });
+  const prevViews = prev?.external_views ?? {};
+  const nextViews = next.external_views ?? {};
+  for (const key of [...new Set([...Object.keys(prevViews), ...Object.keys(nextViews)])].sort(cmpLex)) {
+    const p = prevViews[key];
+    const n = nextViews[key];
+    if (p === undefined && n !== undefined)
+      acc = mergeDelta(acc, { additiveSurface: true, loosening: true, authority: [`+external_view:${key}`] });
+    else if (p !== undefined && n === undefined) acc = mergeDelta(acc, { tightening: true, authority: [`-external_view:${key}`] });
+    else if (p !== undefined && n !== undefined) acc = mergeDelta(acc, diffExternalViewSpec(key, p, n));
+  }
+  return acc;
+};
+
 export function analyzeDeltaCore(prev: RegistryJson | null, next: RegistryJson): DeltaAcc {
-  let acc = mergeDelta(diffViews(prev, next), diffSystemManifest(prev, next));
+  let acc = mergeDelta(mergeDelta(diffViews(prev, next), diffSystemManifest(prev, next)), diffExternalViews(prev, next));
   for (const [cid, nCell] of objectEntries(next.cells).sort(([a], [b]) => cmpLex(a, b))) {
     acc = mergeDelta(acc, diffCell(cid, prev?.cells[cid], nCell));
   }

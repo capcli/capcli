@@ -3,6 +3,8 @@ import { nowMs as readNowMs } from "@capcli/runtime";
 import { finalizeTurnExecution, recordTurnFailure } from "./dispatch-commit.wire.js";
 import { extractFaultInfoCore } from "./dispatch-exec.core.js";
 import { prepareTurnExecution } from "./dispatch-exec.wire.js";
+import type { EngineHandleOptions } from "./driver.types.js";
+import { assertVaultScanAvailable, loadExecutionContext } from "./execution-context.wire.js";
 import { beginInFlightTurn, endInFlightTurn } from "./store-txn.core.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { cellWorkerPath, runColdCellWorker } from "./worker.wire.js";
@@ -14,26 +16,30 @@ export async function executeSingleTurn(
   sig: SignalRow,
   turnStart: number,
   limits: SystemLimits,
+  options: EngineHandleOptions = {},
 ): Promise<DispatchCycleResult> {
   let budgetDebited = false;
   let inputSchema: SchemaNode | null = null;
-  let vaultLiterals: readonly string[] = [];
   const realStart = readNowMs();
   beginInFlightTurn(store);
   try {
-    const prep = prepareTurnExecution({
+    const prep = await prepareTurnExecution({
       store,
       bundleDir,
       sig,
       turnStart,
       limits,
+      options,
       markDebited: () => {
         budgetDebited = true;
       },
     });
     if (prep.kind === "staged") return prep.result;
     inputSchema = prep.turnCtx.inputSchema;
-    vaultLiterals = prep.vaultLiterals;
+    // Fail-closed gate: required vault scanning with no io-server callback
+    // refuses the turn before any worker sees unscanned input.
+    const exec = loadExecutionContext(store, options);
+    assertVaultScanAvailable(exec);
     const output = await runColdCellWorker({
       workerFile: cellWorkerPath(
         bundleDir,
@@ -47,7 +53,7 @@ export async function executeSingleTurn(
       input: prep.turnInput,
       timeoutMs: limits.timeout_ms,
       maxEgressBytes: prep.turnCtx.wireBytesCeiling,
-      vaultLiterals: prep.vaultLiterals,
+      vaultScan: options.vaultScan,
       opts: prep.workerOpts,
     });
     return finalizeTurnExecution({
@@ -58,7 +64,6 @@ export async function executeSingleTurn(
       prefetched: prep.prefetched,
       registry: prep.registry,
       output,
-      vaultLiterals: prep.vaultLiterals,
       turnStart,
       durationMs: readNowMs() - realStart,
     });
@@ -71,7 +76,7 @@ export async function executeSingleTurn(
       limits,
       budgetDebited,
       inputSchema,
-      vaultLiterals,
+      options,
       durationMs: readNowMs() - realStart,
     });
   } finally {

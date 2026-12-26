@@ -175,8 +175,9 @@ const POSITIONAL_HELP: Readonly<Record<CapcliVerb, readonly string[]>> = {
     "--format/--quiet/--no-color are accepted on mcp and do not alter the MCP protocol stream.",
   ],
   query: [
-    "Usage: capcli query <view> [params-json]",
-    "<view> is required. [params-json] is a JSON object, @file, or - for stdin; unknown param keys are rejected;",
+    "Usage: capcli query <view|provider.view> [params-json]",
+    "<view> is a SQL view id or <provider>.<view> external ViewServer overlay (right view:<provider>.<view>).",
+    "[params-json] is a JSON object, @file, or - for stdin; unknown param keys are rejected;",
     `params.limit is an integer 1..${MAX_LIMIT_ROWS}. Reserved params cursor/cursor_priority/offset/after/scope_key/cut_key are rejected; paginate with --after.`,
   ],
   inspect: [
@@ -217,7 +218,7 @@ const POSITIONAL_HELP: Readonly<Record<CapcliVerb, readonly string[]>> = {
     "  restore <snapshot-id|path>  arg required; daemon must be down; --dry-run validates only",
     "  blob-put <file>       arg required; --mime applies here only; --dry-run hashes only",
     "  blob-get <sha256>     arg required; --out <file> required unless --dry-run",
-    "  repair <cell>:<key>   arg required; --drop-poison applies here only",
+    "  repair <cell>[:<key>]|<provider>   arg required; provider rebuilds its view (quarantine.ndjson preserved); --drop-poison applies here only",
     "  reconcile-io <io_id>  arg required; unknown io id is an error; --resolution/--payload apply here only",
   ],
 };

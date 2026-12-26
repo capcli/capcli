@@ -1,5 +1,7 @@
 import type { CellManifest, ExpectedEffectSpec, TransitionPair } from "./cell.types.js";
+import type { ExternalViewSpec } from "./external-view.types.js";
 import type { ResourceSpec } from "./resource.types.js";
+import type { SchemaMetaMap } from "./schema.types.js";
 import type { JcsObject, JcsValue, Taint } from "./wire.types.js";
 
 export type RuntimeEnv = "dev" | "sim" | "prod";
@@ -15,6 +17,21 @@ export type OutputFormat = "compact" | "json" | "human";
 export type ChangeClass = "additive_test" | "additive_surface" | "tightening" | "loosening" | "golden_edit" | "retire";
 
 export type IsolationLevel = "host-confined" | "cooperative" | "required";
+
+/** Declared enforcement tier: `embedded` is hygiene only; `isolated` is real OS separation. */
+export type IsolationProfile = "embedded" | "isolated";
+
+export type ServerKind = "view" | "io" | "sql_view" | "gov" | "surface";
+
+export interface ServerConfig {
+  readonly id: string;
+  readonly kind: ServerKind;
+  readonly bin?: string | undefined;
+  readonly bin_sha256?: string | undefined;
+  readonly data_dir: string;
+  readonly read_after_write: boolean;
+  readonly max_restart_attempts: number;
+}
 
 export type VaultBackend = "plaintext" | "aes256gcm";
 
@@ -91,6 +108,7 @@ export interface SystemBlobConfig {
 
 export interface SystemManifest {
   readonly capcli_version: string;
+  readonly view_providers?: readonly string[] | undefined;
   readonly limits: SystemLimits;
   readonly blobs: SystemBlobConfig;
 }
@@ -110,6 +128,8 @@ export interface EndpointBinding {
 
 export interface InstanceConfig {
   readonly env: RuntimeEnv;
+  readonly profile: IsolationProfile;
+  readonly servers: readonly ServerConfig[];
   readonly mirror_sync: boolean;
   readonly topology_mode: TopologyMode;
   readonly journal_archive_mode: JournalArchiveMode;
@@ -149,6 +169,7 @@ export interface RegistryFixtureEntry {
 export type RegistryCellEntry = Omit<CellManifest, "id" | "retired" | "limits"> & {
   readonly retired?: boolean | undefined;
   readonly turn_budget_ceiling?: number | undefined;
+  readonly meta?: SchemaMetaMap | undefined;
   readonly refs: readonly RegistryRefEdge[];
   readonly outbound_edges: readonly string[];
   readonly transitions: Readonly<Record<string, readonly TransitionPair[]>>;
@@ -191,4 +212,5 @@ export interface RegistryJson {
   readonly cells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, RegistryViewEntry>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
+  readonly external_views?: Readonly<Record<string, ExternalViewSpec>> | undefined;
 }

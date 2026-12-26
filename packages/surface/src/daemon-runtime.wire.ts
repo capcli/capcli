@@ -5,7 +5,6 @@ import {
   disableWalAutocheckpoint,
   readActiveBundle,
   readRuntimeMeta,
-  rotateVaultSecrets,
   syncInstanceConfigForStore,
   syncInstanceConfigFromFile,
 } from "@capcli/engine";
@@ -42,13 +41,13 @@ export function loadDaemonRuntime(
   const config = syncInstanceConfigFromFile(store, stateDir);
   const journalArchiveDir = config.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
   const { meta, bundle } = readActiveBundle(store);
+  // Vault rotation is io-server's boot job (sole vault.key owner); surface never touches vault files.
+  void config;
   if (meta.active_bundle_sha === null || bundle === null) {
-    rotateVaultSecrets(null, stateDir, { backend: config.vault.backend }, store.caches.vaultCache);
     return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };
   }
   hydrateBundleDir(store, meta.active_bundle_sha, `${bundlesDir}/${meta.active_bundle_sha}`);
   const registry = parseRegistryJsonCore(bundle.registry_json);
-  rotateVaultSecrets(null, stateDir, { backend: config.vault.backend }, store.caches.vaultCache);
   const webhooks: WebhookEntry[] = [];
   for (const res of objectValues(registry.resources)) {
     if (res.webhook === undefined) continue;

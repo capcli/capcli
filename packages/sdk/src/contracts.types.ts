@@ -26,3 +26,8 @@ export interface IoOperations {
 export interface Views {
   readonly _unaugmented?: true | undefined;
 }
+
+/** Polyglot provider views keyed `<provider>.<view>`; strictly disjoint from SQL `Views`, banned from prefetch. */
+export interface ExternalViews {
+  readonly _unaugmented?: true | undefined;
+}

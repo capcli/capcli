@@ -5,7 +5,17 @@ import { IS_WINDOWS } from "./shared.js";
 const rootDir = resolve(import.meta.dir, "..");
 const distDir = join(rootDir, "dist");
 const assetsDir = join(distDir, "assets");
-const STAGED_PACKAGES: readonly string[] = ["sdk", "protocol", "runtime", "client", "engine", "governance"];
+const STAGED_PACKAGES: readonly string[] = [
+  "sdk",
+  "protocol",
+  "runtime",
+  "wire",
+  "client",
+  "engine",
+  "io-server",
+  "sql-view-server",
+  "governance",
+];
 
 function requirePath(path: string): string {
   if (!existsSync(path)) throw new Error(`compile: missing ${path}; run bun run build first`);
@@ -38,7 +48,14 @@ function stageTypescript(): void {
 }
 
 function stageDyffrContracts(): void {
-  const srcDir = join(rootDir, "packages", "client", "node_modules", "@dyffr", "contracts");
+  // Install layout varies by bun version: isolated puts deps under the
+  // package, hoisted installs put them at the root.
+  const candidates = [
+    join(rootDir, "packages", "client", "node_modules", "@dyffr", "contracts"),
+    join(rootDir, "node_modules", "@dyffr", "contracts"),
+  ];
+  const srcDir = candidates.find((candidate) => existsSync(candidate));
+  if (!srcDir) throw new Error(`compile: missing @dyffr/contracts (looked in ${candidates.join(", ")}); run bun install first`);
   const destDir = join(assetsDir, "packages", "dyffr-contracts");
   const parts = ["package.json", "dist", "src"];
   if (parts.every((part) => existsSync(join(srcDir, part)))) {

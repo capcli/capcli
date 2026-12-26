@@ -23,8 +23,10 @@
       },
       "dependencies": {
         "@capcli/client": "1.0.0",
+        "@capcli/io-server": "1.0.0",
         "@capcli/protocol": "1.0.0",
         "@capcli/runtime": "1.0.0",
+        "@capcli/sql-view-server": "1.0.0",
         "@capcli/surface": "1.0.0",
       },
     },
@@ -50,9 +52,20 @@
       "version": "1.0.0",
       "dependencies": {
         "@capcli/engine": "1.0.0",
+        "@capcli/io-server": "1.0.0",
         "@capcli/protocol": "1.0.0",
         "@capcli/runtime": "1.0.0",
+        "@capcli/sql-view-server": "1.0.0",
         "typescript": "5.9.3",
+      },
+    },
+    "packages/io-server": {
+      "name": "@capcli/io-server",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "1.0.0",
+        "@capcli/runtime": "1.0.0",
+        "@capcli/wire": "1.0.0",
       },
     },
     "packages/protocol": {
@@ -73,19 +86,38 @@
         "@capcli/protocol": "1.0.0",
       },
     },
+    "packages/sql-view-server": {
+      "name": "@capcli/sql-view-server",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "1.0.0",
+        "@capcli/runtime": "1.0.0",
+        "@capcli/wire": "1.0.0",
+      },
+    },
     "packages/surface": {
       "name": "@capcli/surface",
       "version": "1.0.0",
       "dependencies": {
         "@capcli/engine": "1.0.0",
         "@capcli/governance": "1.0.0",
+        "@capcli/io-server": "1.0.0",
         "@capcli/protocol": "1.0.0",
         "@capcli/runtime": "1.0.0",
         "@capcli/sdk": "1.0.0",
+        "@capcli/sql-view-server": "1.0.0",
+        "@capcli/wire": "1.0.0",
         "@dyffr/codec": "1.0.0",
         "@dyffr/contracts": "1.0.0",
         "@dyffr/merkle": "1.0.0",
         "@dyffr/viewsig": "1.0.0",
+      },
+    },
+    "packages/wire": {
+      "name": "@capcli/wire",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "1.0.0",
       },
     },
   },
@@ -124,13 +156,19 @@
 
     "@capcli/governance": ["@capcli/governance@workspace:packages/governance"],
 
+    "@capcli/io-server": ["@capcli/io-server@workspace:packages/io-server"],
+
     "@capcli/protocol": ["@capcli/protocol@workspace:packages/protocol"],
 
     "@capcli/runtime": ["@capcli/runtime@workspace:packages/runtime"],
 
     "@capcli/sdk": ["@capcli/sdk@workspace:packages/sdk"],
 
+    "@capcli/sql-view-server": ["@capcli/sql-view-server@workspace:packages/sql-view-server"],
+
     "@capcli/surface": ["@capcli/surface@workspace:packages/surface"],
+
+    "@capcli/wire": ["@capcli/wire@workspace:packages/wire"],
 
     "@colors/colors": ["@colors/colors@1.5.0", "", {}, "sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ=="],
 

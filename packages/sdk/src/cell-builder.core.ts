@@ -23,7 +23,7 @@ import {
   isRecord,
   isUnknownFn,
 } from "./fail.core.js";
-import { isSchemaNodeCarrier, once } from "./schema.core.js";
+import { isSchemaNodeCarrier, mergeMeta, once } from "./schema.core.js";
 
 const EMPTY_CELL: CellState = {
   retired: false,
@@ -92,6 +92,7 @@ const makeStateBuilder = <TState>(cfg: StateCfg, owner: WeakKey): StateConfigBui
 interface CellBuilderCore {
   readonly doc: (text: string) => CellBuilderCore;
   readonly summary: (text: string) => CellBuilderCore;
+  readonly meta: (key: unknown, value: unknown) => CellBuilderCore;
   readonly supersedes: (cellId: string) => CellBuilderCore;
   readonly retired: () => CellBuilderCore;
   readonly limits: (limits: unknown) => CellBuilderCore;
@@ -118,6 +119,7 @@ const makeBuilder = (id: string, state: CellState, cfgOwner: WeakKey): CellBuild
         ? next({ summary: clean })
         : fail(`cell summary exceeds ${FROZEN_LIMITS.MAX_CELL_SUMMARY_CHARS} chars`);
     },
+    meta: (key: unknown, value: unknown) => next({ meta: mergeMeta(state.meta, key, value, `cell ${id}`) }),
     supersedes: (cellId: string) => next({ supersedes: assertSafeEntityIdCore(cellId, "supersedes cellId") }),
     retired: () => next({ retired: true }),
     limits: (limits: unknown) => next({ limits: normalizeLimits(limits) }),
@@ -206,6 +208,7 @@ const isPhasedCellBuilder = <TId extends string>(builder: CellBuilderCore): buil
   [
     builder.doc,
     builder.summary,
+    builder.meta,
     builder.supersedes,
     builder.retired,
     builder.limits,

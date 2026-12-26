@@ -1,12 +1,16 @@
 import {
   createBackupSnapshot,
   getBlob,
+  markIoOutboxResult,
   narrowScopeKey,
-  reconcileAmbiguousIo,
+  readInstanceConfig,
+  reconcileAmbiguousIoRow,
   repairQuarantinedCell,
   restoreFromSnapshot,
 } from "@capcli/engine";
+import { reconcileAmbiguousIo } from "@capcli/io-server";
 import {
+  DEFAULT_SYSTEM_LIMITS,
   type DataSubcommand,
   DiagCode,
   FROZEN_LIMITS,
@@ -30,9 +34,11 @@ import {
 } from "@capcli/runtime";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
+import { createKernelBusClient } from "./bus-client.wire.js";
 import { createS3Deps } from "./mirror-controller.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-import type { SurfaceStore } from "./store.wire.js";
+import { getActiveSupervisor } from "./server-supervisor.wire.js";
+import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
 import type { DataCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
 
 const MAX_INLINE_RPC_BYTES = Math.floor((FROZEN_LIMITS.MAX_RPC_BYTES * 3) / 4) - 65_536;
@@ -194,7 +200,42 @@ function runDataBlobGetVerb(
   };
 }
 
-function runDataRepairVerb(store: SurfaceStore, scopeKey: string, target: string, opts: DataCommandOptions): VerbResult {
+function isProviderRepairTarget(store: SurfaceStore, target: string): boolean {
+  if (target.includes(":") || target.includes(".")) return false;
+  const registry = readActiveRegistryJson(store);
+  if (registry?.cells[target] !== undefined) return false;
+  if (Object.keys(registry?.external_views ?? {}).some((id) => id.startsWith(`${target}.`))) return true;
+  try {
+    return readInstanceConfig(store).servers.some((server) => server.id === target);
+  } catch {
+    return false;
+  }
+}
+
+async function runDataRepairVerb(
+  store: SurfaceStore,
+  ctx: SurfaceContext,
+  scopeKey: string,
+  target: string,
+  opts: DataCommandOptions,
+): Promise<VerbResult> {
+  if (isProviderRepairTarget(store, target)) {
+    // Provider rebuild via bus `repair` RPC; quarantine.ndjson survives rebuild.
+    const supervisor = getActiveSupervisor(ctx.stateDir);
+    const result =
+      supervisor !== undefined
+        ? await supervisor.repair(target, opts.dropPoison)
+        : {
+            ...(await createKernelBusClient(ctx.stateDir).repair({ provider: target, ...(opts.dropPoison ? { drop_poison: true } : {}) })),
+          };
+    return {
+      ok: true,
+      verb: "data",
+      stateModified: true,
+      data: { provider: target, ...result },
+      nextCommand: "capcli status --caps",
+    };
+  }
   if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data repair requires --confirm" });
   const repaired = repairQuarantinedCell(store, scopeKey, target, Boolean(opts.dropPoison));
   return {
@@ -206,14 +247,26 @@ function runDataRepairVerb(store: SurfaceStore, scopeKey: string, target: string
   };
 }
 
-function runDataReconcileIoVerb(store: SurfaceStore, target: string, opts: DataCommandOptions): VerbResult {
+async function runDataReconcileIoVerb(store: SurfaceStore, target: string, opts: DataCommandOptions): Promise<VerbResult> {
   const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
   const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
+  const config = readInstanceConfig(store);
+  const host = {
+    settle: (ioId: string, result: Parameters<typeof markIoOutboxResult>[2], atMs: number) => markIoOutboxResult(store, ioId, result, atMs),
+    reconcileAmbiguous: async (
+      input: Parameters<typeof reconcileAmbiguousIoRow>[1],
+      reply: Parameters<typeof reconcileAmbiguousIoRow>[2],
+      atMs: number,
+    ) => reconcileAmbiguousIoRow(store, input, reply, atMs),
+    vaultSecrets: () => ({}),
+    limits: () => DEFAULT_SYSTEM_LIMITS,
+    env: () => config.env,
+  };
   const reconciled =
     (opts.resolution ?? "ok") === "ok"
-      ? reconcileAmbiguousIo(store, { io_id: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }, nowMs())
-      : reconcileAmbiguousIo(
-          store,
+      ? await reconcileAmbiguousIo(host, { io_id: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }, nowMs())
+      : await reconcileAmbiguousIo(
+          host,
           {
             io_id: target,
             resolution: "fail",
@@ -254,7 +307,7 @@ export async function runDataVerb(
       if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "data restore requires root scope" });
       return runDataRestoreVerb(store, ctx, target, opts);
     },
-    repair: () => runDataRepairVerb(store, scopeKey, target, opts),
+    repair: () => runDataRepairVerb(store, ctx, scopeKey, target, opts),
     "reconcile-io": () => {
       if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "reconcile-io requires root scope" });
       if (!opts.confirm) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "data reconcile-io requires --confirm" });

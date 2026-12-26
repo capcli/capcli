@@ -1,0 +1,191 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodeIpcFrame, encodeIpcFrame, isJcsObject } from "@capcli/protocol";
+import { connectSocket } from "@capcli/runtime";
+import { type SurfaceContext, runInitVerb } from "@capcli/surface";
+import { SVC_NAMES, readSvcEnv, runSvcMain } from "../src/svc.wire.js";
+
+const roots: string[] = [];
+let ws = "";
+let ctx: SurfaceContext;
+
+const SVC_ENV_KEYS = [
+  "CAPCLI_CHAN_SOCKET",
+  "CAPCLI_CHAN_TOKEN",
+  "CAPCLI_SERVER_DATA_DIR",
+  "CAPCLI_KERNEL_SOCKET",
+  "CAPCLI_STATE_DIR",
+  "CAPCLI_SERVER_ID",
+  "CAPCLI_WEBHOOK_ADDR",
+] as const;
+const savedEnv = new Map<string, string | undefined>();
+const setEnv = (key: string, value: string | undefined): void => {
+  if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
+  if (value === undefined) Reflect.deleteProperty(process.env, key);
+  else process.env[key] = value;
+};
+const restoreEnv = (): void => {
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) Reflect.deleteProperty(process.env, key);
+    else process.env[key] = value;
+  }
+  savedEnv.clear();
+};
+
+beforeAll(async () => {
+  ws = mkdtempSync(join(tmpdir(), "capcli-cov2svc-"));
+  roots.push(ws);
+  ctx = {
+    mode: "local",
+    workspaceDir: ws,
+    stateDir: join(ws, ".capcli"),
+    storePath: join(ws, ".capcli", "private", "capcli.db"),
+    isTty: false,
+    hostUid: process.getuid?.(),
+  };
+  const init = await runInitVerb(ctx, { seed: true }, [], {
+    invokeControlVerb: async () => {
+      throw new Error("no rpc in coverage2 svc test");
+    },
+  });
+  expect(init.ok).toBe(true);
+});
+
+afterAll(() => {
+  restoreEnv();
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+const waitForFile = async (path: string): Promise<void> => {
+  const deadline = Date.now() + 10_000;
+  while (!existsSync(path)) {
+    if (Date.now() > deadline) throw new Error(`timeout waiting for socket ${path}`);
+    await Bun.sleep(10);
+  }
+};
+
+interface FrameReply {
+  readonly ok: boolean;
+  readonly result: unknown;
+  readonly errorMessage: string;
+}
+
+const callChan = async (socketPath: string, method: string, chanValue: string): Promise<FrameReply> => {
+  const frame = encodeIpcFrame({ id: "1", method, token: chanValue, params: {} });
+  const chunks: Uint8Array[] = [];
+  let notify: () => void = () => undefined;
+  const arrived = new Promise<void>((resolvePromise) => {
+    notify = resolvePromise;
+  });
+  const sock = await connectSocket({
+    unix: socketPath,
+    socket: {
+      data: (_sock, chunk) => {
+        chunks.push(chunk);
+        notify();
+      },
+    },
+  });
+  sock.write(frame);
+  await Promise.race([arrived, Bun.sleep(5_000)]);
+  sock.terminate();
+  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const decoded = decodeIpcFrame(merged);
+  if (decoded === null || !isJcsObject(decoded.value)) throw new Error("undecodable chan reply");
+  const error = decoded.value["error"];
+  return {
+    ok: decoded.value["ok"] === true,
+    result: decoded.value["result"] ?? null,
+    errorMessage: isJcsObject(error) && typeof error["message"] === "string" ? error["message"] : "",
+  };
+};
+
+const startSvc = async (name: string): Promise<{ chanSocket: string; chanValue: string }> => {
+  const chanSocket = join(ws, `${name}-chan.sock`);
+  const dataDir = join(ws, `${name}-data`);
+  mkdirSync(dataDir, { recursive: true });
+  const chanValue = `chan-${name}-value`;
+  setEnv("CAPCLI_CHAN_SOCKET", chanSocket);
+  setEnv("CAPCLI_CHAN_TOKEN", chanValue);
+  setEnv("CAPCLI_SERVER_DATA_DIR", dataDir);
+  setEnv("CAPCLI_KERNEL_SOCKET", join(ws, "no-kernel.sock"));
+  setEnv("CAPCLI_STATE_DIR", ctx.stateDir);
+  setEnv("CAPCLI_SERVER_ID", name);
+  setEnv("CAPCLI_WEBHOOK_ADDR", "127.0.0.1:0");
+  const running = runSvcMain(["__svc", name], ctx);
+  void running.catch(() => undefined);
+  await waitForFile(chanSocket);
+  await Bun.sleep(150);
+  return { chanSocket, chanValue };
+};
+
+describe("svc env and dispatch gates", () => {
+  test("readSvcEnv defaults and overrides", () => {
+    for (const key of SVC_ENV_KEYS) setEnv(key, undefined);
+    expect(readSvcEnv("/state/here")).toEqual({
+      chanSocket: "",
+      chanToken: "",
+      dataDir: "",
+      kernelSocket: "",
+      stateDir: "/state/here",
+      serverId: "",
+    });
+    setEnv("CAPCLI_CHAN_SOCKET", "/tmp/chan.sock");
+    setEnv("CAPCLI_SERVER_ID", "io-1");
+    setEnv("CAPCLI_STATE_DIR", "/other/state");
+    const env = readSvcEnv("/state/here");
+    expect(env.chanSocket).toBe("/tmp/chan.sock");
+    expect(env.serverId).toBe("io-1");
+    expect(env.stateDir).toBe("/other/state");
+    restoreEnv();
+  });
+  test("unknown and surface svc names exit with error code", async () => {
+    expect(SVC_NAMES).toEqual(["io", "view", "gov", "surface"]);
+    expect(await runSvcMain(["__svc", "nope"], ctx)).not.toBe(0);
+    expect(await runSvcMain(["__svc"], ctx)).not.toBe(0);
+    expect(await runSvcMain(["__svc", "surface"], ctx)).not.toBe(0);
+  });
+});
+
+describe("svc peers serve health on their channel", () => {
+  test("gov peer health ok, other methods rejected", async () => {
+    const { chanSocket, chanValue } = await startSvc("gov");
+    try {
+      const health = await callChan(chanSocket, "health", chanValue);
+      expect(health.ok).toBe(true);
+      const other = await callChan(chanSocket, "vault.scan", chanValue);
+      expect(other.ok).toBe(false);
+      expect(other.errorMessage).toContain("gov peer does not serve");
+      const wrongValue = await callChan(chanSocket, "health", "wrong-value");
+      expect(wrongValue.ok).toBe(false);
+    } finally {
+      restoreEnv();
+    }
+  });
+  test("io peer health ok", async () => {
+    const { chanSocket, chanValue } = await startSvc("io");
+    try {
+      const health = await callChan(chanSocket, "health", chanValue);
+      expect(health.ok).toBe(true);
+    } finally {
+      restoreEnv();
+    }
+  });
+  test("view peer health ok", async () => {
+    const { chanSocket, chanValue } = await startSvc("view");
+    try {
+      const health = await callChan(chanSocket, "health", chanValue);
+      expect(health.ok).toBe(true);
+    } finally {
+      restoreEnv();
+    }
+  });
+});

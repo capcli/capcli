@@ -1,35 +1,21 @@
 import type {
   CellStatus,
   InstanceConfig,
+  IoOutboxRowLike,
   IoOutboxStatus,
+  IpcOutboxLease,
   JournalOutcome,
   PermitSummary,
   RuntimeEnv,
   RuntimeMetaRow,
+  ServerConfig,
+  ServerHealth,
   SignalRecord,
   SignalStatus,
   Taint,
 } from "@capcli/protocol";
 import type { SqlitePair, SqliteSession } from "@capcli/runtime";
 import type { EngineRegistry } from "./registry.types.js";
-
-export interface VaultFileFingerprint {
-  readonly ino: number;
-  readonly size: number;
-  readonly mtimeNs: string;
-  readonly sha256: string;
-}
-
-export interface VaultCachedSecret {
-  readonly value: string;
-  readonly fingerprint: VaultFileFingerprint;
-}
-
-/** Vault secret cache + logged-once set; owned by EngineStore.caches, never a module global. */
-export interface VaultCache {
-  readonly secrets: Map<string, VaultCachedSecret>;
-  readonly envSourceLogged: Set<string>;
-}
 
 /** Structural alias so pure cores can name the session without importing runtime values. */
 export type StoreSession = SqliteSession;
@@ -44,7 +30,6 @@ export type StoreSessionMode = "ro" | "rw" | "immediate";
  */
 export interface EngineCaches {
   readonly registry: Map<string, EngineRegistry>;
-  readonly vaultCache: VaultCache;
   /** Config slot: written at boot/sync, read lazily by execution context. */
   readonly readConfig: () => InstanceConfig | null;
   readonly writeConfig: (config: InstanceConfig) => void;
@@ -163,18 +148,9 @@ export interface SignalInsert extends Omit<SignalRow, "attempts" | "leased_until
   readonly leased_until?: number | null | undefined;
 }
 
-export interface IoOutboxRow {
-  readonly id: string;
-  readonly signal_id: string;
+export interface IoOutboxRow extends IoOutboxRowLike {
   readonly permit_id: string;
-  readonly resource_id: string;
-  readonly op: string;
-  readonly scope_key: string;
-  readonly req_json: string;
-  readonly reply_to: string;
-  readonly idempotency_key: string;
   readonly deliver_at: number;
-  readonly attempts: number;
   readonly leased_until: number | null;
   readonly http_status: number | null;
   readonly error_code: string | null;
@@ -222,9 +198,41 @@ export interface JournalRow {
   readonly effects_json: string;
   readonly logs_json: string;
   readonly ingest_ts: number;
+  /** Changefeed sequence; non-null only for cell mutate/delete and bundle_changed rows. */
+  readonly commit_seq: number | null;
+  readonly state_epoch: number;
+  readonly schema_ver: number;
+  readonly taint: Taint;
+  readonly deleted_at: number | null;
+  /** Zstd of the redacted post-mutation state JSON; null for delete/non-mutating rows. */
+  readonly post_state_zst: Uint8Array | null;
 }
 
-export type JournalInsert = Omit<JournalRow, "seq">;
+/** Journal insert: changefeed columns default at insert (commit_seq assigned in the commit txn). */
+export type JournalInsert = Omit<
+  JournalRow,
+  "seq" | "commit_seq" | "state_epoch" | "schema_ver" | "taint" | "deleted_at" | "post_state_zst"
+> & {
+  readonly commit_seq?: number | null | undefined;
+  readonly state_epoch?: number | undefined;
+  readonly schema_ver?: number | undefined;
+  readonly taint?: Taint | undefined;
+  readonly deleted_at?: number | null | undefined;
+  readonly post_state_zst?: Uint8Array | null | undefined;
+};
+
+/** Outbox lease handed to io-server via outbox.claim (permit id never crosses). */
+export type OutboxLease = IpcOutboxLease;
+
+/** Registered peer server in the kernel bus table. */
+export interface ServerEntry {
+  readonly config: ServerConfig;
+  readonly status: "up" | "down" | "degraded" | "rebuilding";
+  readonly health: ServerHealth | null;
+  readonly registeredAtMs: number | null;
+  readonly restartAttempts: number;
+  readonly views: readonly string[];
+}
 
 export interface SchemaStateCore {
   readonly userVersion: number;

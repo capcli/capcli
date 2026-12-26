@@ -11,6 +11,7 @@ export function readRuntimeMeta(store: EngineStore): RuntimeMetaRow {
     id: 1,
     instance_id: row.instance_id,
     write_seq: row.write_seq,
+    commit_seq: row.commit_seq,
     active_bundle_sha: row.active_bundle_sha,
     instance_config_json: row.instance_config_json,
     mirror_epoch: row.mirror_epoch,

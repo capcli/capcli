@@ -1,42 +1,44 @@
 # capcli
 
-Single-node durable state-transition engine: pure TypeScript `Cell` reducers, explicit capability `Permit`s, transactional execution journal in one SQLite file (`capcli.db`, `bun:sqlite`). Canonical spec: [docs/capcli.architecture.md](docs/capcli.architecture.md). Layout and gate rules: [docs/capcli.project-structure.md](docs/capcli.project-structure.md). Reference system: [docs/capcli.demo.md](docs/capcli.demo.md), `examples/escrow-system/`.
+Single-node userspace microkernel (`capcli-k` + multi-call default servers + polyglot capability IPC): pure TypeScript `Cell` reducers, explicit capability `Permit`s, transactional execution journal in one SQLite file (`capcli.db`, `bun:sqlite`). Canonical spec: [docs/capcli.architecture.md](docs/capcli.architecture.md). Layout and gate rules: [docs/capcli.project-structure.md](docs/capcli.project-structure.md). Reference system: [docs/capcli.demo.md](docs/capcli.demo.md), `examples/escrow-system/`.
 
 ## Packages
 
-Nine workspace packages, all `1.0.0`, `publishConfig.access: public`, `repository: capcli/capcli`, `files: dist + src` (plus `assets` for governance and surface). Internal `@capcli/*` dependencies are exact-pinned `1.0.0`; Bun links the workspace copies in the monorepo and packed manifests resolve from the registry. The only published script is `prepack`, which rebuilds the package inside the monorepo and is a no-op in an installed tree. No `LICENSE` file exists and no package carries a `license` field; licensing is an owner decision.
+Eleven workspace packages, all `1.0.0`, `publishConfig.access: public`, `repository: capcli/capcli`, `files: dist + src` (plus `assets` for governance and surface). Internal `@capcli/*` dependencies are exact-pinned `1.0.0`; Bun links the workspace copies in the monorepo and packed manifests resolve from the registry. The only published script is `prepack`, which rebuilds the package inside the monorepo and is a no-op in an installed tree. No `LICENSE` file exists and no package carries a `license` field; licensing is an owner decision.
 
 | Package | Runtime | Role |
 |---|---|---|
-| `@capcli/protocol` | Node `>=18`, Bun `>=1.2.15` | Zero-dependency wire/schema/cell/resource/scenario/system contracts, diagnostic and exit-code SSOT |
-| `@capcli/contracts` | Node `>=18`, Bun `>=1.2.15` | User-augmentable Eden map interfaces (`CellMessages`, `CellStates`, `TopicMessages`, `IoOperations`, `Views`) |
-| `@capcli/sdk` | Bun `>=1.2.15` | `cell()`/`resource()`/`scenario()` builders, `s.*` schema DSL, cold-worker runner |
-| `@capcli/runtime` | Bun `>=1.2.15` | Single-owner IO: filesystem, crypto, HTTP server, TLS, timers, env |
-| `@capcli/client` | Bun `>=1.2.15` | Remote client shell: transport CLI, MCP, RPC client, formatters |
-| `@capcli/engine` | Bun `>=1.2.15` | `capcli.db`, dispatcher, worker sandbox, `Io` egress, vault, `WalMirror` |
-| `@capcli/governance` | Bun `>=1.2.15` | `verify` stages, SQL proof, bundle signing, `apply` matrix, `pending_applies` |
-| `@capcli/surface` | Bun `>=1.2.15` | Daemon, RPC server, `TransportApp`, default views, `@dyffr` sync cache |
-| `@capcli/cli` | Bun `>=1.2.15` | Fat client (local + remote); `capcli` and `capcli-remote` bins |
+| `@capcli/protocol` | Node `>=18`, Bun `>=1.4.4` | Zero-dependency wire/IPC/schema/cell/resource/scenario/system contracts, diagnostic and exit-code SSOT |
+| `@capcli/runtime` | Bun `>=1.4.4` | Single-owner IO: filesystem, crypto, HTTP server, TLS, timers, env, sandbox, sockets/pipes |
+| `@capcli/sdk` | Node `>=18`, Bun `>=1.4.4` | `cell()`/`resource()`/`scenario()`/`externalView()` builders, `s.*` schema DSL (incl. `s.opaque()`), Eden contracts interfaces, cold-worker runner |
+| `@capcli/wire` | Node `>=18`, Bun `>=1.4.4` | Pure transport-injected IPC client/server, cursor/quarantine codecs |
+| `@capcli/engine` | Bun `>=1.4.4` | `capcli-k` kernel: `capcli.db` (schema v3), dispatcher, permits, log.snapshot/tail, IPC bus, `WalMirror` |
+| `@capcli/io-server` | Bun `>=1.4.4` | Sole `vault.key` owner, HTTP/SSRF egress, webhooks, `/metrics`, outbox claim/complete |
+| `@capcli/sql-view-server` | Bun `>=1.4.4` | Read-only SQLite SQL view pool, sole `Cell.prefetch[]` backend |
+| `@capcli/governance` | Bun `>=1.4.4` | `gov-server`: `verify` stages, SQL proof, bundle signing, `apply` matrix, `pending_applies`, `bundle.swap` |
+| `@capcli/surface` | Bun `>=1.4.4` | `surface-server`: daemon, RPC server, `TransportApp`, default views, `@dyffr` sync cache, `SKILL.md` |
+| `@capcli/client` | Bun `>=1.4.4` | Remote client shell: transport CLI, MCP, RPC client, formatters |
+| `@capcli/cli` | Bun `>=1.4.4` | Multi-call `capcli` (`__svc io|view|gov|surface`) + `capcli-remote` bins |
 
-Node support is exactly `@capcli/protocol` and `@capcli/contracts`. Every other package is Bun-only.
+Node support is exactly `@capcli/protocol`, `@capcli/sdk`, and `@capcli/wire` (pure, `types: []`, zero `node:*`/`bun:*` imports). Every other package is Bun-only.
 
 Exports per package: `bun` condition → `src/index.ts`; `default` → bundled ESM `dist/index.js`; `types` → `dist/index.d.ts` with NodeNext (`.js`) relative specifiers. `@capcli/sdk` adds a `worker` condition → `dist/worker.wire.js` (slim worker entry). Bins are not library exports; importing a bin file is inert and execution requires the file to be the main module.
 
-Surface materializes `protocol`/`sdk`/`contracts` sources from its shipped `assets/` into the workspace. The assets carry a sha256 `manifest.json`; the manifest hash is embedded in surface code at build time and verified before materialization and at `verify`, with `E_SCHEMA_DRIFT` on any mismatch. Governance ships `assets/ts-lib/` (`lib.*.d.ts` from the exact-pinned `typescript@5.9.3`, with a sha256 `manifest.json` whose hash is likewise embedded in governance code and verified at `verify`). Accidental corruption of assets, manifest, or both fails typed. A local attacker with write access to both the assets and the code carrying the embedded hash is out of scope. `@capcli/governance` declares `@capcli/contracts` and `@capcli/surface` declares `@capcli/sdk` + `@capcli/contracts` because verify staging and surface materialization resolve those installed packages at runtime; the declarations are load-bearing, not import-graph edges.
+Surface materializes `protocol`/`sdk` sources (plus `sdk/GUIDE.md` and `sdk/examples/minimal.cell.ts`) from its shipped `assets/` into the workspace. The assets carry a sha256 `manifest.json`; the manifest hash is embedded in surface code at build time and verified before materialization and at `verify`, with `E_SCHEMA_DRIFT` on any mismatch. Governance ships `assets/ts-lib/` (`lib.*.d.ts` from the exact-pinned `typescript@5.9.3`, with a sha256 `manifest.json` whose hash is likewise embedded in governance code and verified at `verify`). Accidental corruption of assets, manifest, or both fails typed. A local attacker with write access to both the assets and the code carrying the embedded hash is out of scope. `@capcli/surface` declares `@capcli/sdk` because verify staging and surface materialization resolve those installed packages at runtime; the declarations are load-bearing, not import-graph edges.
 
-`@dyffr/*` dependencies are exact-pinned `1.0.0` from the external `@dyffr` scope. `@capcli/contracts` (augmentable app contracts) and `@dyffr/contracts` (transport/codec contracts) are distinct packages. Scope unification requires an upstream republish.
+`@dyffr/*` dependencies are exact-pinned `1.0.0` from the external `@dyffr` scope. Augmentable app contracts live in `@capcli/sdk`; `@dyffr/contracts` is the external transport/codec contract.
 
-`bun run verify:pack` builds, packs every package, checks tarball exports/bin targets, declared bare imports, absence of `workspace:` ranges and `devDependencies`, published scripts, and tarball file modes (`644` files, `755` dirs and bins), and checks `npm pack` manifests carry no `workspace:` ranges. It then smoke-installs the tarballs outside the monorepo: Bun imports all packages, Node imports `@capcli/protocol` + `@capcli/contracts`, `capcli --version`/`--help` run, installed `init --seed` + `verify` pass, tampered surface assets and co-tampered ts-lib file+manifest fail `E_SCHEMA_DRIFT`, `--version`/`--help` work with `typescript` removed while `verify` fails typed `E_IO_UPSTREAM` naming the missing dependency, a client-only install proves `@capcli/client` pulls in no engine/governance/surface/cli/typescript and no `@dyffr/cli`/`@dyffr/mcp`, and `capcli-remote --help` lists remote verbs only.
+`bun run verify:pack` builds, packs every package, checks tarball exports/bin targets, declared bare imports, absence of `workspace:` ranges and `devDependencies`, published scripts, and tarball file modes (`644` files, `755` dirs and bins), and checks `npm pack` manifests carry no `workspace:` ranges. It then smoke-installs the tarballs outside the monorepo: Bun imports all packages, Node imports `@capcli/protocol` + `@capcli/sdk` + `@capcli/wire`, `capcli --version`/`--help` run, installed `init --seed` + `verify` pass, tampered surface assets and co-tampered ts-lib file+manifest fail `E_SCHEMA_DRIFT`, `--version`/`--help` work with `typescript` removed while `verify` fails typed `E_IO_UPSTREAM` naming the missing dependency, a client-only install proves `@capcli/client` pulls in no engine/governance/surface/cli/typescript and no `@dyffr/cli`/`@dyffr/mcp`, and `capcli-remote --help` lists remote verbs only.
 
 ## Publishing
 
-`bun run pack:packages` builds every package and writes mode-normalized tarballs to `dist/tarballs/` (staging copies are chmodded `644`/`755` before packing, so tarball modes do not depend on the packer's umask). Publish the tarballs, in dependency order (`protocol`, `contracts`, `sdk`, `runtime`, `engine`, `governance`, `client`, `surface`, `cli`): `bun publish dist/tarballs/capcli-<pkg>-1.0.0.tgz`. The tarballs are also safe under `npm publish <tarball>` and `npm pack`: packed manifests carry exact `1.0.0` internal dependencies, no `workspace:` ranges, and no dead scripts. `bun run verify:pack` is the pre-publish gate.
+`bun run pack:packages` builds every package and writes mode-normalized tarballs to `dist/tarballs/` (staging copies are chmodded `644`/`755` before packing, so tarball modes do not depend on the packer's umask). Publish the tarballs, in dependency order (`protocol`, `runtime`, `sdk`, `wire`, `engine`, `io-server`, `sql-view-server`, `governance`, `surface`, `client`, `cli`): `bun publish dist/tarballs/capcli-<pkg>-1.0.0.tgz`. The tarballs are also safe under `npm publish <tarball>` and `npm pack`: packed manifests carry exact `1.0.0` internal dependencies, no `workspace:` ranges, and no dead scripts. `bun run verify:pack` is the pre-publish gate.
 
-`bun run compile` emits `dist/capcli` (`dist/capcli.exe` on Windows) plus `dist/assets/` (surface sdk/protocol/contracts sources, governance `ts-lib`, staged package trees for verify). The compiled binary and its `assets/` directory ship together.
+`bun run compile` emits `dist/capcli` (`dist/capcli.exe` on Windows) plus `dist/assets/` (surface sdk/protocol sources, governance `ts-lib`, staged package trees for verify). The compiled binary and its `assets/` directory ship together.
 
 ## Binaries
 
-- `capcli` (fat): local lifecycle (`init`, `up`, `down`) plus every remote verb.
+- `capcli` (multi-call): local lifecycle (`init`, `up`, `down`) plus every remote verb; hidden `__svc io|view|gov|surface` server entrypoints (not in public help).
 - `capcli-remote`: remote-only entrypoint in `@capcli/cli` over the `@capcli/client` shell (`@capcli/protocol` + `@capcli/runtime` + `@dyffr/contracts`). Remote verbs require an endpoint: `--rpc-addr <endpoint>`, `CAPCLI_ENDPOINT`, or a `.capcli-root` endpoint/profile (`--env <name>` selects `profiles.<name>`). `init` and `up` are rejected; use `capcli`.
 
 Output format is `--format compact|json|human` on all 12 verbs, including `mcp` (where `--format`/`--quiet`/`--no-color` do not alter the MCP protocol stream). There is no `--json` flag. MCP tool `format`/`_sync.format` is honored, and MCP `help: true` pages with `_sync.after`/`_sync.budget`. RPC endpoints are `host:port[/path]`, `http://host:port[/path]`, `https://host:port[/path]`, `unix://<socket-path>`, or `<dir>/<name>.sock`; `ssh://` is unsupported.
@@ -110,7 +112,7 @@ Windows has no POSIX file modes. Every `0600`/`0700` in this README and the arch
 
 `bun run compile` emits `dist/capcli.exe` plus `dist/assets/`; they ship together.
 
-If `biome check .` exits 53 with no output on Windows, the native Biome executable or its shim died before printing; that is not a lint finding. Diagnose in order: `bunx biome --version`, `.\node_modules\.bin\biome.exe check .`, `.\node_modules\@biomejs\cli-win32-x64\biome.exe --version`, then `bun install --force` and retry. If the direct executable also dies silently, check antivirus quarantine/history for `biome.exe`. `git check-attr text eol -- biome.json` confirms checkout line-ending handling, and temporarily setting `vcs.enabled` to `false` in `biome.json` isolates the git-ignore integration; neither is a fix to commit without evidence.
+On Windows, `biome.exe` imports `VCRUNTIME140.dll` from the Microsoft Visual C++ 2015-2022 x64 redistributable. Without it, Windows kills Biome before it prints anything and `bun run lint:biome` exits 53 with no output; that is a missing toolchain runtime, not a lint finding. Check `Test-Path C:\Windows\System32\VCRUNTIME140.dll`; if absent, install it with `winget install Microsoft.VCRedist.2015+.x64` or from https://aka.ms/vs/17/release/vc_redist.x64.exe. If the DLL is present and Biome still dies silently, run `bun install --force` and check antivirus quarantine history for `biome.exe`. The lint wrapper prints this diagnosis itself when Biome dies silently.
 
 ## CI and open items
 

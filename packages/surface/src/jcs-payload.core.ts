@@ -18,11 +18,12 @@ export function toJcsObjectCore<T extends Partial<Record<keyof T, unknown>>>(val
   return jcs;
 }
 
-export function withFrameMetaCore(json: string, viewId: string, pagination: ViewPagination): string {
+export function withFrameMetaCore(json: string, viewId: string, pagination: ViewPagination, meta: JcsObject = {}): string {
   try {
     const parsed = parseJcs(json);
     if (isJcsObject(parsed)) {
       return canonicalizeJcs({
+        ...meta,
         ...parsed,
         ...(isArrayOf(parsed["entities"]) && parsed["items"] === undefined ? { items: parsed["entities"] } : {}),
         view: viewId,

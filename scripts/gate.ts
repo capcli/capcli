@@ -28,7 +28,7 @@ import { binCommand, loadBaseTsConfig } from "./shared.js";
 const SKIP_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "coverage", ".turbo", ".capcli"]);
 
 function isSkippedRelDir(rel: string): boolean {
-  return rel === "docs" || rel.startsWith("docs/") || /^packages\/[^/]+\/assets(?:\/|$)/.test(rel);
+  return rel === "docs" || rel.startsWith("docs/") || /^packages\/[^/]+\/assets(?:-src)?(?:\/|$)/.test(rel);
 }
 
 function collectFiles(rootDir: string, currentDir: string, out: string[]): void {
@@ -49,15 +49,15 @@ function collectFiles(rootDir: string, currentDir: string, out: string[]): void 
 function checkBunRuntime(issues: GateIssue[]): void {
   const bunVer = process.versions.bun;
   if (bunVer === undefined) {
-    issues.push({ file: "package.json", line: 1, col: 1, rule: "bun-version-required", message: "must run under Bun >=1.2.15, not Node" });
+    issues.push({ file: "package.json", line: 1, col: 1, rule: "bun-version-required", message: "must run under Bun >=1.4.4, not Node" });
     return;
   }
   const [majStr, minStr, patchStr] = bunVer.split(".");
   const major = Number(majStr ?? "0");
   const minor = Number(minStr ?? "0");
   const patch = Number(patchStr ?? "0");
-  if (major < 1 || (major === 1 && (minor < 2 || (minor === 2 && patch < 15)))) {
-    issues.push({ file: "package.json", line: 1, col: 1, rule: "bun-version-required", message: `Bun ${bunVer} requires >=1.2.15` });
+  if (major < 1 || (major === 1 && (minor < 4 || (minor === 4 && patch < 4)))) {
+    issues.push({ file: "package.json", line: 1, col: 1, rule: "bun-version-required", message: `Bun ${bunVer} requires >=1.4.4` });
   }
 }
 
@@ -111,6 +111,7 @@ function checkSourceFile(ctx: GateContext, rel: string, sf: ts.SourceFile, issue
 function runPreEmitDiagnostics(rootDir: string, program: ts.Program, issues: GateIssue[]): void {
   for (const diag of ts.getPreEmitDiagnostics(program)) {
     const file = diag.file !== undefined ? relative(rootDir, diag.file.fileName).replaceAll("\\", "/") : "tsconfig.base.json";
+    if (isSkippedRelDir(file)) continue;
     const pos =
       diag.file !== undefined && diag.start !== undefined ? diag.file.getLineAndCharacterOfPosition(diag.start) : { line: 0, character: 0 };
     issues.push({

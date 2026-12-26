@@ -1,4 +1,5 @@
-import { ensureVaultKeyFile, initRuntimeMeta, openEngineStore, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
+import { initRuntimeMeta, openEngineStore, readInstanceConfig, readRuntimeMeta } from "@capcli/engine";
+import { ensureVaultKeyFile } from "@capcli/io-server";
 import {
   DiagCode,
   type Diagnostic,
@@ -43,6 +44,7 @@ function buildScenarioHarnessArtifacts(artifacts: ExtractedBundleArtifacts): Sce
     registryCells: artifacts.registryCells,
     views: artifacts.views,
     resources: artifacts.resources,
+    externalViews: artifacts.externalViews,
     cellManifests,
   };
 }

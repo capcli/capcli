@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, kernel]
   pull_request:
-    branches: [main, dev]
+    branches: [main, dev, kernel]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -24,6 +24,9 @@ jobs:
       - run: bun audit --audit-level=high
       - run: bun run lint
       - run: bun run typecheck
+      - run: bun run build
+      - run: bun run compile
+      - run: bun run scripts/ci-minimal-verify.ts
       - if: github.event_name == 'pull_request'
         run: |
           BASE="origin/${{ github.base_ref }}"

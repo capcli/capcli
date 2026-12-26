@@ -10,7 +10,7 @@ import {
   mapWaitFailure,
 } from "@capcli/protocol";
 import { DiagCode, TOKEN_CAGE, TRANSPORT_HEADERS, createCapcliError } from "@capcli/protocol";
-import { CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
+import { BANNED_FLAGS, CLI_FLAG_SPECS, EXIT_CODES } from "@capcli/protocol";
 import { pickJsonField, resolveStateDir } from "@capcli/protocol";
 import { assertBudgetCore, assertFieldsKnownCore } from "../src/args.core.js";
 import { CAPS_VIEW_ENTRY } from "../src/caps-sync.core.js";
@@ -127,7 +127,8 @@ describe("sync-options transport parsing", () => {
 });
 
 describe("skill.md and CLI flags stay aligned", () => {
-  const knownFlags: ReadonlySet<string> = new Set(CLI_FLAG_SPECS.map((s) => s.cliFlag));
+  // The constant card names banned flags in its Hard Bans section.
+  const knownFlags: ReadonlySet<string> = new Set([...CLI_FLAG_SPECS.map((s) => s.cliFlag), ...BANNED_FLAGS]);
   test("every --flag documented in SKILL.md exists in the protocol flag specs", () => {
     const md = renderSkillMd(null);
     const documented = [...md.matchAll(/--[a-z][a-z0-9-]*/g)].map((m) => m[0]);

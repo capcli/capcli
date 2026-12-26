@@ -12,6 +12,7 @@ import {
   hasOwn,
   objectEntries,
   objectValues,
+  schemaContainsOpaque,
   unwrapSchemaTracked,
 } from "@capcli/protocol";
 import type {
@@ -238,8 +239,14 @@ function assertJsonExtractPathsCore(viewId: string, ast: SelectAst, cellId: stri
     if (cellSchema === undefined) {
       sqlFail(viewId, `json_extract(json_state, '${path}') requires a known @cell/cell_type state schema`);
     }
-    if (schemaLookupAt(cellSchema, path) === null) {
+    const lookup = schemaLookupAt(cellSchema, path);
+    if (lookup === null) {
       sqlFail(viewId, `json_extract path '${path}' not in state schema of cell ${cellId ?? "unknown"}`);
+    }
+    // s.opaque() is a data-defined blob: banned from SQL projection and
+    // json_extract, including nested under object/array fields.
+    if (schemaContainsOpaque(lookup.node)) {
+      sqlFail(viewId, `json_extract path '${path}' touches s.opaque() field; opaque fields are banned from SQL projection`);
     }
   }
 }

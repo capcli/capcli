@@ -27,7 +27,7 @@ import {
   walkWorktreeEntries,
   writeAtomicBytes,
 } from "@capcli/runtime";
-import { countCodeLoc, parseCellPath } from "./staging.core.js";
+import { countCodeLoc, externalViewSourceId, isExternalViewSourcePath, parseCellPath } from "./staging.core.js";
 import type { StagedSourceTexts } from "./verify.types.js";
 
 const stagePrefix = (): string => join(tmpDir(), "capcli-verify-");
@@ -60,7 +60,7 @@ export function stageSourceArchive(archive: SourceArchive, repoPackagesDir: stri
   }
   const nmDir = join(dir, "node_modules", "@capcli");
   ensureDir(nmDir);
-  for (const pkg of ["sdk", "protocol", "runtime", "client", "engine", "governance"]) {
+  for (const pkg of ["sdk", "protocol", "runtime", "wire", "client", "engine", "io-server", "sql-view-server", "governance"]) {
     const scoped = join(repoPackagesDir, pkg);
     const srcRoot = pathExists(join(scoped, "package.json")) ? scoped : resolveInstalledPkgRoot(`@capcli/${pkg}`);
     if (srcRoot === null || !pathExists(join(srcRoot, "package.json")))
@@ -111,6 +111,7 @@ interface StageAcc {
   readonly cellSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
   readonly cellSupportSources: { readonly cell_id: string; readonly file_path: string; readonly source_text: string }[];
   readonly resourceSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
+  readonly externalViewSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
   readonly scenarioSources: Record<string, { readonly file_path: string; readonly source_text: string }>;
   readonly views: { readonly id: string; readonly sql: string }[];
   readonly libFileLocs: number[];
@@ -149,6 +150,12 @@ const STAGE_HANDLERS: readonly {
     },
   },
   {
+    match: (r) => isExternalViewSourcePath(r),
+    apply: (a, r, t) => {
+      a.externalViewSources[externalViewSourceId(r)] = { file_path: join(a.stagingDir, r), source_text: t };
+    },
+  },
+  {
     match: (r) => r.startsWith("scenarios/") && r.endsWith(".ts"),
     apply: (a, r, t) => {
       a.scenarioSources[assertEntityId(r.slice(10, -3), "scenario id")] = { file_path: join(a.stagingDir, r), source_text: t };
@@ -170,6 +177,7 @@ export function readStagedSourceTexts(stagingDir: string, sliceCell?: string): S
     sliceCell,
     cellSources: {},
     resourceSources: {},
+    externalViewSources: {},
     scenarioSources: {},
     views: [],
     libFileLocs: [],
@@ -187,6 +195,7 @@ export function readStagedSourceTexts(stagingDir: string, sliceCell?: string): S
     cellSources: acc.cellSources,
     cellSupportSources: acc.cellSupportSources,
     resourceSources: acc.resourceSources,
+    externalViewSources: acc.externalViewSources,
     scenarioSources: acc.scenarioSources,
     views: acc.views,
   };

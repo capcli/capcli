@@ -8,6 +8,7 @@ import {
   type JcsValue,
   type PrefetchBindingSpec,
   type PrefetchParamBinding,
+  type ResolvedViewEntry,
   type SchemaNode,
   type SimulateTurnInput,
   type SystemLimits,
@@ -38,7 +39,6 @@ import type {
   FaultInfo,
   PreTurnPolicyInput,
   RawTurnRows,
-  ResolvedViewEntry,
 } from "./driver.types.js";
 import { matchPermitRightCore, parseRightsJsonCore } from "./permit.core.js";
 import { redactSecrets } from "./secret-leak.core.js";

@@ -7,6 +7,8 @@ import {
   type JcsValue,
   RUNTIME_ENVS,
   SIM_MODES,
+  type ServerConfig,
+  type ServerKind,
   TOPOLOGY_MODES,
   type VaultBackend,
   type WorkerSandboxMode,
@@ -27,6 +29,8 @@ import {
 
 const TOP_KEYS: readonly string[] = [
   "env",
+  "profile",
+  "servers",
   "mirror_sync",
   "topology_mode",
   "journal_archive_mode",
@@ -115,6 +119,58 @@ const parseWorker = (raw: JcsValue | undefined): InstanceConfig["worker"] => {
   return { sandbox: reqEnumField(worker, "sandbox", WORKER_SANDBOX_MODES, "worker.sandbox") };
 };
 
+const SERVER_KINDS: readonly ServerKind[] = ["view", "io", "sql_view", "gov", "surface"];
+const SERVER_ID_RE = /^[a-z][a-z0-9_-]*$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+const parseServerBin = (
+  v: JcsObject,
+  id: string,
+  profile: string,
+  fail: ConfigFail,
+): { readonly bin?: string; readonly binSha?: string } => {
+  const bin = optStrField(v, "bin", "servers[].bin", { nonEmpty: true });
+  const binSha = optStrField(v, "bin_sha256", "servers[].bin_sha256", { nonEmpty: true });
+  if (binSha !== undefined && !SHA256_HEX_RE.test(binSha)) fail(`servers[${id}].bin_sha256 must be 64 lowercase hex chars`);
+  if (profile === "isolated" && bin !== undefined && binSha === undefined)
+    fail(`servers[${id}].bin requires bin_sha256 under profile isolated`);
+  return { ...(bin !== undefined ? { bin } : {}), ...(binSha !== undefined ? { binSha } : {}) };
+};
+
+const parseServer = (raw: JcsValue, profile: string, fail: ConfigFail): ServerConfig => {
+  const v = reqObjectValueCore(raw, "servers[]");
+  assertClosedKeys(v, ["id", "kind", "bin", "bin_sha256", "data_dir", "read_after_write", "max_restart_attempts"], "servers[]", {
+    style: "field",
+  });
+  const id = reqStrField(v, "id", "servers[].id", { nonEmpty: true });
+  if (!SERVER_ID_RE.test(id)) fail(`servers[].id ${JSON.stringify(id)} must match ${SERVER_ID_RE.source}`);
+  const { bin, binSha } = parseServerBin(v, id, profile, fail);
+  const dataDir = reqStrField(v, "data_dir", "servers[].data_dir", { nonEmpty: true });
+  const maxRestart = v["max_restart_attempts"];
+  if (typeof maxRestart !== "number" || !Number.isInteger(maxRestart) || maxRestart < 0 || maxRestart > 100)
+    fail(`servers[${id}].max_restart_attempts must be an integer 0..100`);
+  return {
+    id,
+    kind: reqEnumField(v, "kind", SERVER_KINDS, "servers[].kind"),
+    ...(bin !== undefined ? { bin } : {}),
+    ...(binSha !== undefined ? { bin_sha256: binSha } : {}),
+    data_dir: dataDir,
+    read_after_write: reqBoolField(v, "read_after_write", "servers[].read_after_write"),
+    max_restart_attempts: typeof maxRestart === "number" ? maxRestart : 0,
+  };
+};
+
+const parseServers = (raw: JcsValue | undefined, profile: string, fail: ConfigFail): readonly ServerConfig[] => {
+  if (!isArrayOf(raw)) return fail("servers must be an array");
+  const servers = raw.map((entry) => parseServer(entry, profile, fail));
+  const ids = new Set<string>();
+  for (const server of servers) {
+    if (ids.has(server.id)) fail(`duplicate servers[].id ${server.id}`);
+    ids.add(server.id);
+  }
+  return servers;
+};
+
 const assembleInstanceConfig = (obj: JcsObject, fail: ConfigFail): InstanceConfig => {
   assertClosedKeys(obj, TOP_KEYS, "instance config", { style: "field" });
   const sim = reqObjectValueCore(obj["sim"], "sim");
@@ -125,8 +181,11 @@ const assembleInstanceConfig = (obj: JcsObject, fail: ConfigFail): InstanceConfi
     fail(`max_workers must be an integer 1..64 (got ${JSON.stringify(maxWorkers)})`);
   const bundle = parseBundle(obj["bundle"], fail);
   const worker = parseWorker(obj["worker"]);
+  const profile = reqEnumField(obj, "profile", ["embedded", "isolated"] as const, "profile");
   return {
     env: modeField(obj, "env", RUNTIME_ENVS),
+    profile,
+    servers: parseServers(obj["servers"], profile, fail),
     mirror_sync: mirrorSync,
     topology_mode: modeField(obj, "topology_mode", TOPOLOGY_MODES),
     journal_archive_mode: modeField(obj, "journal_archive_mode", ARCHIVE_MODES),

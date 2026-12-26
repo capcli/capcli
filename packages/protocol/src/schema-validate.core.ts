@@ -1,5 +1,5 @@
 import { hasCtrlChar } from "./ids.core.js";
-import { isArrayOf, isJcsObject } from "./object.core.js";
+import { isArrayOf, isJcsObject, isValidJcsValueCore } from "./object.core.js";
 import type { SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 import type { JcsValue } from "./wire.types.js";
 
@@ -98,6 +98,10 @@ const VALIDATORS: Readonly<
     n.kind === "array" && isArrayOf(v) ? v.flatMap((item, i) => validateAt(n.items, item, `${p}[${i}]`, r)) : [`${p}: expected array`],
   object: (n, v, p, r) => (n.kind === "object" ? validateObject(n, v, p, r) : []),
   io_reply: (n, v, p, r) => (n.kind === "io_reply" ? validateIoReply(n, v, p, r) : []),
+  opaque: (n, v, p) =>
+    n.kind === "opaque" && isJcsObject(v) && !Object.hasOwn(v, "__proto__") && isValidJcsValueCore(v)
+      ? []
+      : [`${p}: expected opaque JCS object`],
 };
 
 const validateAt = (node: SchemaNode, value: JcsValue, path: string, resolveIoRes?: IoResSchemaResolver): readonly string[] =>

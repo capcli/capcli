@@ -3,13 +3,9 @@ import {
   CapcliDomainError,
   DiagCode,
   EXIT_CODES,
-  type RegistryCellEntry,
   type RegistryJson,
-  type RegistryViewEntry,
-  type ResourceSpec,
   type RuntimeEnv,
   type SourceArchive,
-  type SystemManifest,
   type VaultRef,
   canonicalizeJcs,
   cmpLex,
@@ -34,7 +30,13 @@ import {
   stateDirFromBundlesDir,
   writeBundleSig,
 } from "./bundle-fs.wire.js";
-import { assembleStagedBundleCore, buildManifestSeedJsonCore, collectVaultRefsCore, emitRegistryJsonCore } from "./bundle-seed.core.js";
+import {
+  type BundleSeedInput,
+  assembleStagedBundleCore,
+  buildManifestSeedJsonCore,
+  collectVaultRefsCore,
+  emitRegistryJsonCore,
+} from "./bundle-seed.core.js";
 import { assertUnsignedBundleAllowed, resolveBundleTrust, signBundleFiles, verifyBundleFiles } from "./bundle-trust.wire.js";
 import { reproveBundleViewsCore } from "./bundle-views-reprove.core.js";
 import { bundleCellWorkers, loadStagedExports } from "./bundler.wire.js";
@@ -44,6 +46,7 @@ import {
   buildCellModulesCore,
   entryPathsForCore,
   parseLoadedCellsCore,
+  parseLoadedExternalViewsCore,
   parseLoadedResourcesCore,
 } from "./loaded-cells.core.js";
 import { resolveRepoPackagesDir, stageSourceArchive } from "./staging.wire.js";
@@ -164,7 +167,8 @@ export async function loadAndBundleArtifacts(
 ): Promise<ExtractedBundleArtifacts> {
   const cellFilePaths = objectValues(sources.cellSources).map((s) => s.file_path);
   const resourceFilePaths = objectValues(sources.resourceSources).map((s) => s.file_path);
-  const loaded = await loadStagedExports(stagingDir, cellFilePaths, resourceFilePaths);
+  const externalViewFilePaths = objectValues(sources.externalViewSources).map((s) => s.file_path);
+  const loaded = await loadStagedExports(stagingDir, cellFilePaths, resourceFilePaths, externalViewFilePaths);
   const firstError = objectEntries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined)
     throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `${firstError[0]}: ${firstError[1]}`, culprit: "cell" });
@@ -173,6 +177,7 @@ export async function loadAndBundleArtifacts(
   const displayPath = (filePath: string): string => normPosix(relativizeWorkspacePath(stagingDir, filePath));
   const loadedCells = parseLoadedCellsCore(loaded.rawCells, displayPath);
   const loadedResources = parseLoadedResourcesCore(loaded.rawResources, displayPath, decodeResource);
+  const loadedExternalViews = parseLoadedExternalViewsCore(loaded.rawExternalViews, displayPath);
   const slice = sliceCell !== undefined && sliceCell.length > 0 ? sliceCell : undefined;
   if (slice !== undefined && !Object.hasOwn(loadedCells, slice)) {
     throw new CapcliDomainError(
@@ -191,25 +196,21 @@ export async function loadAndBundleArtifacts(
     registryCells,
     views: fromEntries(sources.views.map((v) => [v.id, v])),
     resources: loadedResources,
+    externalViews: loadedExternalViews,
     scenarioFiles: objectValues(sources.scenarioSources).map((s) => s.file_path),
   };
 }
 
-export interface BundleMetadataInput {
-  readonly archive: SourceArchive;
+export type BundleMetadataInput = Omit<BundleSeedInput, "sha256Bytes"> & {
   readonly bundleDir: string;
-  readonly systemManifest: SystemManifest;
-  readonly cells: Readonly<Record<string, RegistryCellEntry>>;
-  readonly views: Readonly<Record<string, RegistryViewEntry>>;
-  readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly cellJsFiles: Readonly<Record<string, Uint8Array>>;
   readonly vaultRefs: readonly VaultRef[];
-}
+};
 
 export function buildBundleMetadata(input: BundleMetadataInput): SignedStagedBundle {
-  const { archive, bundleDir, systemManifest, cells, views, resources, cellJsFiles, vaultRefs } = input;
-  const bundleSha = sha256Hex(buildManifestSeedJsonCore({ archive, systemManifest, cells, views, resources, sha256Bytes }));
-  const registry = emitRegistryJsonCore(bundleSha, systemManifest, cells, views, resources);
+  const { archive, bundleDir, systemManifest, cells, views, resources, externalViews, cellJsFiles, vaultRefs } = input;
+  const bundleSha = sha256Hex(buildManifestSeedJsonCore({ archive, systemManifest, cells, views, resources, externalViews, sha256Bytes }));
+  const registry = emitRegistryJsonCore(bundleSha, systemManifest, cells, views, resources, externalViews);
   const canonicalFiles: Record<string, Uint8Array> = { ...cellJsFiles };
   for (const [viewId, entry] of objectEntries(views)) {
     if ("canonical_sql" in entry && typeof entry.canonical_sql === "string")

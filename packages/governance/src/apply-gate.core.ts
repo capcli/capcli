@@ -21,17 +21,24 @@ export function assertBaseBundleCasCore(actualBaseSha: string | null, expectedBa
   }
 }
 
+const additiveGateDecision = (changeClass: ChangeClass, env: RuntimeEnv, humanSandbox: boolean): ApplyGateDecision => {
+  if (changeClass === "additive_test" || changeClass === "tightening") return "auto";
+  if (changeClass === "additive_surface") return env === "prod" && !humanSandbox ? "confirm" : "auto";
+  return humanSandbox ? "auto" : "confirm";
+};
+
 export function evaluateApplyGateMatrixCore(
   changeClass: ChangeClass,
   env: RuntimeEnv,
   principal: Principal,
   hasAuthorityOrEgressDelta: boolean,
 ): ApplyGateDecision {
+  // Human steward in dev/sim (mock egress, no prod authority) applies
+  // directly; agent applies and prod applies still confirm on delta.
+  const humanSandbox = principal === "human" && (env === "dev" || env === "sim");
   if (changeClass === "loosening" && hasAuthorityOrEgressDelta) return "confirm";
-  if (hasAuthorityOrEgressDelta && !(env === "dev" && principal === "human")) return "confirm";
-  if (changeClass === "additive_test" || changeClass === "tightening") return "auto";
-  if (changeClass === "additive_surface") return env === "prod" ? "confirm" : "auto";
-  return env === "dev" && principal === "human" ? "auto" : "confirm";
+  if (hasAuthorityOrEgressDelta && !humanSandbox) return "confirm";
+  return additiveGateDecision(changeClass, env, humanSandbox);
 }
 
 export const buildApplyDecisionCore = (input: {

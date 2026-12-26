@@ -172,32 +172,55 @@ export const PACKAGE_TIER_RANK: Readonly<Record<string, number>> = {
   "@capcli/protocol": 0,
   "@capcli/runtime": 1,
   "@capcli/sdk": 2,
-  "@capcli/engine": 3,
-  "@capcli/governance": 4,
-  "@capcli/surface": 5,
-  "@capcli/client": 6,
-  "@capcli/cli": 7,
+  "@capcli/wire": 3,
+  "@capcli/engine": 4,
+  "@capcli/io-server": 5,
+  "@capcli/sql-view-server": 5,
+  "@capcli/governance": 6,
+  "@capcli/surface": 7,
+  "@capcli/client": 8,
+  "@capcli/cli": 9,
 };
 
 export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   "@capcli/protocol": [],
   "@capcli/runtime": ["@capcli/protocol"],
   "@capcli/sdk": ["@capcli/protocol"],
+  "@capcli/wire": ["@capcli/protocol"],
   "@capcli/engine": ["@capcli/protocol", "@capcli/runtime"],
-  "@capcli/governance": ["@capcli/protocol", "@capcli/runtime", "@capcli/engine", "typescript"],
+  "@capcli/io-server": ["@capcli/protocol", "@capcli/runtime", "@capcli/wire"],
+  "@capcli/sql-view-server": ["@capcli/protocol", "@capcli/runtime", "@capcli/wire"],
+  "@capcli/governance": [
+    "@capcli/protocol",
+    "@capcli/runtime",
+    "@capcli/engine",
+    "@capcli/io-server",
+    "@capcli/sql-view-server",
+    "typescript",
+  ],
   "@capcli/surface": [
     "@capcli/protocol",
     "@capcli/runtime",
     "@capcli/engine",
     "@capcli/governance",
     "@capcli/sdk",
+    "@capcli/wire",
+    "@capcli/io-server",
+    "@capcli/sql-view-server",
     "@dyffr/codec",
     "@dyffr/contracts",
     "@dyffr/merkle",
     "@dyffr/viewsig",
   ],
   "@capcli/client": ["@capcli/protocol", "@capcli/runtime", "@dyffr/contracts"],
-  "@capcli/cli": ["@capcli/protocol", "@capcli/runtime", "@capcli/client", "@capcli/surface"],
+  "@capcli/cli": [
+    "@capcli/protocol",
+    "@capcli/runtime",
+    "@capcli/client",
+    "@capcli/surface",
+    "@capcli/io-server",
+    "@capcli/sql-view-server",
+  ],
 };
 
 export const SINGLE_OWNER_IMPORTS: Readonly<Record<string, readonly string[]>> = {
@@ -237,12 +260,15 @@ const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set([
   "@capcli/protocol",
   "@capcli/runtime",
   "@capcli/sdk",
+  "@capcli/wire",
   "@capcli/engine",
+  "@capcli/io-server",
+  "@capcli/sql-view-server",
   "@capcli/governance",
 ]);
 
 const FORBIDDEN_CORE_DEP_RE: RegExp = /^(?:@dyffr\/|cbor|blake3)/;
-const FORBIDDEN_CLI_DEP_RE: RegExp = /^@dyffr\/(?:store[^/]*|wal|gate)$/;
+const FORBIDDEN_CLI_DEP_RE: RegExp = /^@dyffr\//;
 
 export function isPackageAsset(relPath: string): boolean {
   return /^packages\/[^/]+\/assets\//.test(relPath);

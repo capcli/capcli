@@ -1,4 +1,5 @@
 import {
+  type ExternalViewSpec,
   type RegistryCellEntry,
   type RegistryJson,
   type RegistryViewEntry,
@@ -24,24 +25,43 @@ export const isRuntimeArchiveEntry = (entryPath: string): boolean =>
   !NON_RUNTIME_FILE_RE.test(entryPath) && !NON_RUNTIME_DIR_RE.test(entryPath) && !INSTANCE_CONFIG_RE.test(entryPath);
 export const runtimeArchiveEntries = (archive: SourceArchive): readonly SourceArchiveEntry[] =>
   archive.entries.filter((e) => isRuntimeArchiveEntry(e.path));
-export const buildManifestSeedJsonCore = (input: {
+export interface BundleSeedInput {
   readonly archive: SourceArchive;
   readonly systemManifest: SystemManifest;
   readonly cells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, RegistryViewEntry>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
+  readonly externalViews: Readonly<Record<string, ExternalViewSpec>>;
   readonly sha256Bytes: (bytes: Uint8Array) => string;
-}): string => {
-  const { archive, systemManifest, cells, views, resources, sha256Bytes } = input;
+}
+
+type RegistrySeedFields = Pick<BundleSeedInput, "cells" | "views" | "resources" | "externalViews"> & {
+  readonly systemManifest: SystemManifest;
+};
+
+const registrySeedFields = (input: RegistrySeedFields) => ({
+  limits: input.systemManifest.limits,
+  blobs: input.systemManifest.blobs,
+  cells: sortRecord(input.cells),
+  views: registryViewsCore(input.views),
+  resources: sortRecord(input.resources),
+  ...(Object.keys(input.externalViews).length > 0 ? { external_views: sortRecord(input.externalViews) } : {}),
+});
+
+export const buildManifestSeedJsonCore = (input: BundleSeedInput): string => {
+  const { archive, systemManifest, cells, views, resources, externalViews, sha256Bytes } = input;
+  // `contracts/views/*.ts` are runtime archive entries, so their bytes are
+  // hashed into bundle_sha256 via `entries`; the decoded specs and the
+  // declared providers are seeded explicitly as well. Both are omitted
+  // when empty so bundles without external views keep their seed shape.
   return canonicalizeJcs({
     entries: runtimeArchiveEntries(archive)
       .map((e) => ({ path: assertSafeRelativePath(e.path), sha256: sha256Bytes(e.bytes) }))
       .sort((a, b) => cmpLex(a.path, b.path)),
-    limits: systemManifest.limits,
-    blobs: systemManifest.blobs,
-    cells: sortRecord(cells),
-    views: registryViewsCore(views),
-    resources: sortRecord(resources),
+    ...registrySeedFields({ systemManifest, cells, views, resources, externalViews }),
+    ...(systemManifest.view_providers !== undefined && systemManifest.view_providers.length > 0
+      ? { view_providers: [...systemManifest.view_providers].sort(cmpLex) }
+      : {}),
   });
 };
 const registryViewEntry = (entry: RegistryViewEntry): RegistryViewEntry => ({
@@ -68,13 +88,10 @@ export const emitRegistryJsonCore = (
   cells: Readonly<Record<string, RegistryCellEntry>>,
   views: Readonly<Record<string, RegistryViewEntry>>,
   resources: Readonly<Record<string, ResourceSpec>>,
+  externalViews: Readonly<Record<string, ExternalViewSpec>>,
 ): RegistryJson => ({
   bundle_sha256: bundleSha,
-  limits: systemManifest.limits,
-  blobs: systemManifest.blobs,
-  cells: sortRecord(cells),
-  views: registryViewsCore(views),
-  resources: sortRecord(resources),
+  ...registrySeedFields({ systemManifest, cells, views, resources, externalViews }),
 });
 
 export const assembleStagedBundleCore = (input: {

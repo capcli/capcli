@@ -29,8 +29,7 @@ import type {
   RawAdmissionRows,
 } from "./driver.types.js";
 import { canSatisfyTaintCore, matchPermitRightCore, narrowScopeKey, parseRightsJsonCore } from "./permit.core.js";
-import { assertNoVaultLeak } from "./secret-leak.core.js";
-import type { JournalRow } from "./store.types.js";
+import type { JournalInsert } from "./store.types.js";
 
 export type { PreTurnPolicyInput } from "./driver.types.js";
 
@@ -141,7 +140,7 @@ interface DeniedJournalInput {
   readonly hmac: HmacFn;
 }
 
-export function buildDeniedJournalCore(input: DeniedJournalInput): Omit<JournalRow, "seq"> {
+export function buildDeniedJournalCore(input: DeniedJournalInput): JournalInsert {
   const { target, scopeKey, permitId, corrId, signalId, errorCode, inputJson, auditMetaJson, nowMs, hmac } = input;
   const { cellType, partitionKey } = safeTargetCellParts(target);
   return {
@@ -167,6 +166,10 @@ export function buildDeniedJournalCore(input: DeniedJournalInput): Omit<JournalR
     effects_json: "[]",
     logs_json: "[]",
     ingest_ts: nowMs,
+    state_epoch: 0,
+    schema_ver: 1,
+    taint: "clean",
+    deleted_at: null,
   };
 }
 
@@ -253,11 +256,9 @@ export function validateAdmissionChecks(args: {
   readonly input: AdmissionEmitInput;
   readonly adm: AdmissionContext;
   readonly reg: EngineRegistry | null;
-  readonly leakScanText: string;
   readonly preVaultSet: ReadonlySet<string>;
-  readonly preVaultLiterals: readonly string[];
 }): void {
-  const { input, adm, reg, leakScanText, preVaultSet, preVaultLiterals } = args;
+  const { input, adm, reg, preVaultSet } = args;
   const requireClean = (input.require_clean ?? false) || (adm.instanceEnv === "prod" && adm.resolvedTarget.startsWith("io."));
   if (!canSatisfyTaintCore(input.taint, requireClean)) {
     throw createCapcliError({
@@ -287,5 +288,6 @@ export function validateAdmissionChecks(args: {
       culprit: "engine",
     });
   }
-  assertNoVaultLeak(leakScanText, preVaultLiterals);
+  // Literal vault-leak scanning runs in dispatch-admit.wire via the injected
+  // io-server vault.scan callback before this transaction opens.
 }

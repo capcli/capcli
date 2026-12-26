@@ -3,9 +3,12 @@ import {
   type DriftEntry,
   FROZEN_LIMITS,
   type FixtureDryRunResult,
+  type ServerHealth,
   type SimulateTurnResult,
   type VerifyPresentation,
+  isJcsObject,
   objectEntries,
+  unknownArrayOf,
 } from "@capcli/protocol";
 import type { VerbResult } from "@capcli/protocol";
 import {
@@ -37,7 +40,16 @@ function formatCapsCellLine(c: CapsResult["cells"][number], w: (s: string) => nu
   );
 }
 
-export function formatCapsResult(caps: CapsResult, w: (s: string) => number, nextCommand: string): string {
+type CapsServerLine = {
+  readonly [K in "id" | "status" | "lag_commit_seq" | "quarantined_count" | "degraded"]-?: NonNullable<ServerHealth[K]>;
+};
+
+export function formatCapsResult(
+  caps: CapsResult,
+  w: (s: string) => number,
+  nextCommand: string,
+  servers: readonly CapsServerLine[] = [],
+): string {
   const out: string[] = [];
   if (caps.session !== undefined) out.push(formatLine(`session: ${caps.session}`, w));
   out.push(formatLine(`cells (${caps.cells_total})`, w));
@@ -47,6 +59,16 @@ export function formatCapsResult(caps: CapsResult, w: (s: string) => number, nex
   if (caps.resources.length > 0) {
     out.push(formatLine(`resources (${caps.resources.length}: ${caps.resources.map((r) => r.id).join(", ")})`, w));
     for (const r of caps.resources) out.push(formatLine(`  ${r.id}  ops ${r.ops_count}  ambiguous ${r.ambiguous}`, w));
+  }
+  if (servers.length > 0) {
+    out.push(formatLine(`servers (${servers.length})`, w));
+    for (const server of servers)
+      out.push(
+        formatLine(
+          `  ${server.id}  ${server.status}  lag_commit_seq ${server.lag_commit_seq}  quarantined ${server.quarantined_count}${server.degraded ? "  degraded" : ""}`,
+          w,
+        ),
+      );
   }
   for (const pa of caps.pending_applies)
     out.push(
@@ -102,12 +124,31 @@ export function formatVerify(v: VerifyPresentation, w: (s: string) => number, ne
   return out.join("\n");
 }
 
+function capsServersOf(data: VerbResult["data"]): readonly CapsServerLine[] {
+  const raw = unknownArrayOf(data["servers"]);
+  const out: CapsServerLine[] = [];
+  for (const entry of raw) {
+    if (!isJcsObject(entry)) continue;
+    const id: unknown = entry["id"];
+    const status: unknown = entry["status"];
+    if (typeof id !== "string" || (status !== "up" && status !== "down" && status !== "degraded" && status !== "rebuilding")) continue;
+    out.push({
+      id,
+      status,
+      lag_commit_seq: typeof entry["lag_commit_seq"] === "number" ? entry["lag_commit_seq"] : 0,
+      quarantined_count: typeof entry["quarantined_count"] === "number" ? entry["quarantined_count"] : 0,
+      degraded: entry["degraded"] === true,
+    });
+  }
+  return out;
+}
+
 export const formatSurfaceResult = (result: VerbResult, isTty: boolean, w: (s: string) => number): string => {
   const presentation = result.presentation;
   if (presentation === undefined) return formatControlResult(result, isTty, w);
   switch (presentation.kind) {
     case "caps":
-      return formatCapsResult(presentation.value, w, result.nextCommand);
+      return formatCapsResult(presentation.value, w, result.nextCommand, capsServersOf(result.data));
     case "drift":
       return formatDrift(presentation.value, w, result.nextCommand);
     case "inspect_cell":

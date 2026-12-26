@@ -133,6 +133,7 @@ describe("duplicate cell definitions", () => {
         },
         cellSupportSources: [],
         resourceSources: {},
+        externalViewSources: {},
         scenarioSources: {},
         views: [],
       };
@@ -177,6 +178,7 @@ describe("duplicate resource definitions", () => {
           stripe: { file_path: entryPaths[0] ?? "", source_text: resourceSource },
           stripe_copy: { file_path: entryPaths[1] ?? "", source_text: resourceSource },
         },
+        externalViewSources: {},
         scenarioSources: {},
         views: [],
       };

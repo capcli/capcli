@@ -15,7 +15,14 @@ import type {
   VaultRef,
   WebhookScheme,
 } from "@capcli/protocol";
-import type { ContractCellStates, ContractIoMap, ContractIoRes, ContractSendMap, ContractViewsMap } from "./builder.phase.types.js";
+import type {
+  ContractCellStates,
+  ContractExternalViewsMap,
+  ContractIoMap,
+  ContractIoRes,
+  ContractSendMap,
+  ContractViewsMap,
+} from "./builder.phase.types.js";
 
 export type InferOpReq<TOp> = TOp extends { readonly req: SchemaDef<infer TReq> } ? TReq : JcsValue;
 
@@ -120,11 +127,13 @@ export type ScenarioIoPair = {
   }[keyof ContractIoMap[R] & string];
 }[keyof ContractIoMap & string];
 
+type QueryableViewsMap = ContractViewsMap & ContractExternalViewsMap;
+
 export interface TypedScenarioScopeView {
-  readonly query: <V extends keyof ContractViewsMap & string>(
+  readonly query: <V extends keyof QueryableViewsMap & string>(
     viewId: V,
-    params: ContractViewsMap[V]["params"] & { readonly limit?: number | undefined; readonly cursor?: string | undefined },
-  ) => ScenarioQueryResult<ContractViewsMap[V]["row"]>;
+    params: QueryableViewsMap[V]["params"] & { readonly limit?: number | undefined; readonly cursor?: string | undefined },
+  ) => ScenarioQueryResult<QueryableViewsMap[V]["row"]>;
 }
 
 export type TypedScenarioHarness = Omit<

@@ -12,7 +12,7 @@ import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
 import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
 import { readJournalByCorrScoped } from "../src/journal.repo.js";
 import { readCellCountByType, readCellCounts } from "../src/metrics.repo.js";
-import { readIoOutboxItem } from "../src/outbox.repo.js";
+import { readIoOutboxItem } from "../src/outbox.wire.js";
 import { claimNextSignals } from "../src/signal-lifecycle.wire.js";
 import { reclaimExpiredLeases } from "../src/signal-lifecycle.wire.js";
 import { insertDeniedJournal, insertSignalInTxn } from "../src/signal-lifecycle.wire.js";
@@ -264,7 +264,7 @@ describe("regressions: backup, partition quarantine, dlq count, at_most_once, fa
       hmac: hmacSha256Hex,
     });
     expect(plan.refundBudgetPermitIds).toEqual([]);
-    expect(commitTurnFaultPlan(store, plan, []).claimed).toBe(0);
+    expect(commitTurnFaultPlan(store, plan).claimed).toBe(0);
     store.close();
   });
 });

@@ -12,6 +12,7 @@ import {
   mapWaitFailure,
 } from "@capcli/protocol";
 import { newTraceId, nowMs } from "@capcli/runtime";
+import { engineOptionsFor } from "./engine-options.wire.js";
 import type { SurfaceStore } from "./store.wire.js";
 import type { EmitCommandOptions, PermitCommandOptions, SurfaceContext, VerbFailure } from "./surface.types.js";
 
@@ -97,7 +98,7 @@ export async function admitAndMaybeWait(
   if (opts.wait && ctx.endpoint === undefined) {
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: input.offlineMsg, culprit: "caller", nextCommand: "capcli up" });
   }
-  const emitted = admitSignal(
+  const emitted = await admitSignal(
     store,
     {
       target: input.target,
@@ -114,6 +115,7 @@ export async function admitAndMaybeWait(
       audit_meta_json: buildAuditMetaJson(opts, ctx, input.note),
     },
     nowMs(),
+    engineOptionsFor(store, ctx.stateDir),
   );
   const timeoutMs = input.timeoutMs;
   const outcome = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;

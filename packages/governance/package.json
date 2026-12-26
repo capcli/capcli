@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "type": "module",
   "engines": {
-    "bun": ">=1.2.15"
+    "bun": ">=1.4.4"
   },
   "repository": {
     "type": "git",
@@ -19,8 +19,10 @@
   },
   "dependencies": {
     "@capcli/engine": "1.0.0",
+    "@capcli/io-server": "1.0.0",
     "@capcli/protocol": "1.0.0",
     "@capcli/runtime": "1.0.0",
+    "@capcli/sql-view-server": "1.0.0",
     "typescript": "5.9.3"
   },
   "exports": {

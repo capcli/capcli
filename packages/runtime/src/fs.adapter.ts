@@ -506,6 +506,17 @@ export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: Atom
   }
 }
 
+/** Append bytes with fsync, creating the file at mode 0600 (POSIX) when absent. Quarantine NDJSON sink. */
+export function appendBytesFile(filePath: string, bytes: Uint8Array): void {
+  mkdirSync(dirname(resolve(filePath)), { recursive: true, mode: 0o700 });
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW;
+  writeBytesFsyncClose(openSync(filePath, flags, 0o600), bytes, 0o600);
+}
+
+export function appendTextFile(filePath: string, content: string): void {
+  appendBytesFile(filePath, utf8Bytes(content));
+}
+
 export function writeBinaryFile(outPath: string, bytes: Uint8Array): void {
   writeAtomicBytes(outPath, bytes, { mode: privateAwareFileMode(outPath), dirMode: privateAwareDirMode(outPath) });
 }

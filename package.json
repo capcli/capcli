@@ -2,13 +2,13 @@
   "name": "capcli-monorepo",
   "private": true,
   "engines": {
-    "bun": ">=1.2.15"
+    "bun": ">=1.4.4"
   },
   "workspaces": ["packages/*"],
   "scripts": {
     "test": "bun run scripts/test.ts",
-    "typecheck": "tsc --noEmit -p packages/protocol/tsconfig.json && tsc --noEmit -p packages/runtime/tsconfig.json && tsc --noEmit -p packages/sdk/tsconfig.json && tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p packages/governance/tsconfig.json && tsc --noEmit -p packages/surface/tsconfig.json && tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json && tsc --noEmit -p packages/sdk/tsconfig.worker.json",
-    "lint:biome": "biome check .",
+    "typecheck": "tsc --noEmit -p packages/protocol/tsconfig.json && tsc --noEmit -p packages/runtime/tsconfig.json && tsc --noEmit -p packages/sdk/tsconfig.json && tsc --noEmit -p packages/wire/tsconfig.json && tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p packages/io-server/tsconfig.json && tsc --noEmit -p packages/sql-view-server/tsconfig.json && tsc --noEmit -p packages/governance/tsconfig.json && tsc --noEmit -p packages/surface/tsconfig.json && tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json && tsc --noEmit -p packages/sdk/tsconfig.worker.json",
+    "lint:biome": "bun run scripts/lint-biome.ts",
     "lint:gate": "bun run scripts/gate.ts",
     "gate": "bun run scripts/gate.ts",
     "lint:dead": "knip --no-progress",

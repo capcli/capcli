@@ -16,6 +16,8 @@ const ENV_KEYS = ["CAPCLI_BUNDLE_PUBKEY", "CAPCLI_BUNDLE_SIGNING_KEY", "CAPCLI_A
 
 const INSTANCE_CONFIG = JSON.stringify({
   env: "dev",
+  profile: "embedded",
+  servers: [],
   mirror_sync: false,
   topology_mode: "standalone",
   journal_archive_mode: "disabled",
@@ -48,6 +50,7 @@ describe("apply vault ordering", () => {
         cells: {},
         views,
         resources: {},
+        externalViews: {},
         cellJsFiles: { "cells/order.js": enc.encode("export {};\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
         vaultRefs: ["vault://missing_secret"],
       });

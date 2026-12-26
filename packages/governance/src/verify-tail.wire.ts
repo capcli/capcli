@@ -1,10 +1,5 @@
-import {
-  countLiveCellsByType,
-  parseRegistryJsonCore,
-  readActiveBundle,
-  readInstanceConfig,
-  validateResourceSimMocks,
-} from "@capcli/engine";
+import { countLiveCellsByType, parseRegistryJsonCore, readActiveBundle, readInstanceConfig } from "@capcli/engine";
+import { validateResourceSimMocks } from "@capcli/io-server";
 import {
   DiagCode,
   type RegistryJson,
@@ -18,6 +13,7 @@ import { nowMs } from "@capcli/runtime";
 import { commitStagedBundleCutover } from "./cutover.wire.js";
 import { checkGoldenDiffCore } from "./diff.core.js";
 import type { GovernanceStore } from "./engine-store.wire.js";
+import { validateExternalViewSpecCore } from "./external-view.core.js";
 import { checkSafeRetireCore } from "./safe-retire.core.js";
 import { readSafeRetireMetrics } from "./safe-retire.wire.js";
 import { buildScenarioStorePath, runBundleScenarios } from "./scenario-store.wire.js";
@@ -28,6 +24,11 @@ import type { ExtractedBundleArtifacts } from "./verify.types.js";
 export function runResourcesStage(store: GovernanceStore, artifacts: ExtractedBundleArtifacts, startMs: number): VerifyStageResult {
   try {
     const config = readInstanceConfig(store);
+    for (const spec of objectValues(artifacts.externalViews)) {
+      const diags = validateExternalViewSpecCore(spec, artifacts.systemManifest.view_providers ?? []);
+      const first = diags[0];
+      if (first !== undefined) throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: first.remedy, culprit: "cell" });
+    }
     for (const res of objectValues(artifacts.resources)) {
       validateResourceSpec(res);
       validateResourceSimMocks(res);

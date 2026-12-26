@@ -102,3 +102,26 @@ export function confinedTarget(absRootDir: string, rawRelPath: string): string {
   const rootSegments = normalizeSegments(posixRoot.slice(prefix.length).split("/"), floor, prefix.length > 0);
   return `${prefix}${[...rootSegments, ...clean.split("/")].join("/")}`;
 }
+
+const WINDOWS_DEVICE_STEM_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const WINDOWS_FORBIDDEN_CHARS_RE = /[<>:"|?*]/;
+
+/**
+ * Portable relative paths (bundle entries, vault refs) are POSIX-form on the
+ * wire and materialize on every supported filesystem: no segment is a
+ * Windows device name, ends in a dot, or carries a character Windows forbids
+ * in file names (`:` also opens an NTFS alternate data stream).
+ */
+export const isPortableRelativePathCore = (path: string): boolean =>
+  path
+    .split("/")
+    .every(
+      (segment) =>
+        segment.length > 0 &&
+        !segment.endsWith(".") &&
+        !WINDOWS_FORBIDDEN_CHARS_RE.test(segment) &&
+        !WINDOWS_DEVICE_STEM_RE.test(segment.split(".")[0] ?? ""),
+    );
+
+/** Case-folded uniqueness key: folded duplicates collide on case-insensitive filesystems. */
+export const pathFoldKeyCore = (path: string): string => path.toLowerCase();

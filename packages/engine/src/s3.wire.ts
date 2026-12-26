@@ -1,6 +1,5 @@
 import { DiagCode, createCapcliError, decodeUtf8 } from "@capcli/protocol";
 import { hmacSha256Bytes, pinnedHttpRequest, readEnvVar, sha256Bytes, sha256Hex } from "@capcli/runtime";
-import { formatAmzDateCore } from "./civil-date.core.js";
 import type { S3Credentials, S3Deps, S3GetObjectResult, S3TransportFn, S3TransportResponse } from "./driver.types.js";
 import {
   type S3SigningCreds,
@@ -11,6 +10,7 @@ import {
   S3_TIMEOUT_MS,
   assertS3HttpUrlAllowedCore,
   assertS3StatusOkCore,
+  formatAmzDateCore,
   parseS3ListXmlCore,
   resolveS3UrlCore,
   signS3RequestCore,

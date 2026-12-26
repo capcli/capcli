@@ -42,6 +42,7 @@ const makeFixture = (cellJs: string): Fixture => {
     cells: {},
     views: views,
     resources: {},
+    externalViews: {},
     cellJsFiles: { "cells/order.js": enc.encode(cellJs), "views/v_signals.sql": enc.encode(VIEW_SQL) },
     vaultRefs: [],
   });

@@ -33,6 +33,7 @@ describe("exported bundle signature verification", () => {
           },
         },
         resources: {},
+        externalViews: {},
         cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
         vaultRefs: [],
       });
@@ -80,6 +81,7 @@ describe("exported bundle signature verification", () => {
           },
         },
         resources: {},
+        externalViews: {},
         cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
         vaultRefs: [],
       });
@@ -123,6 +125,7 @@ describe("exported bundle missing files", () => {
             },
           },
           resources: {},
+          externalViews: {},
           cellJsFiles: { "cells/order.js": enc.encode("export const order = 1;\n"), "views/v_signals.sql": enc.encode(VIEW_SQL) },
           vaultRefs: [],
         });

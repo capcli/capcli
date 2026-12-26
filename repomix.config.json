@@ -27,16 +27,7 @@
       "includeLogsCount": 50
     }
   },
-  "include": [
-      //  "examples/", 
-        "packages/",
-   //     "docs/",
-    //    "scripts/",
- //       "docs/capcli.project-structure.md",
- //       "docs/capcli.architecture.md",
- //       "docs/capcli.demo.md",
-    //    "examples/"
-        ],
+  "include": ["packages/"],
   "ignore": {
     "useGitignore": true,
     "useDotIgnore": true,
@@ -50,4 +41,3 @@
     "encoding": "o200k_base"
   }
 }
-    

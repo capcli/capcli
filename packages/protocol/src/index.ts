@@ -46,21 +46,27 @@ export {
   assertCombos,
   assertSubcommandFlagRules,
   validateCliFlagValueCore,
-  bannedFlagsInText,
+  isDataRepairTargetCore,
+  isQueryTargetCore,
+  parseExternalViewTargetCore,
+} from "./command-contract.core.js";
+export type { ExternalViewTarget } from "./command-contract.core.js";
+export {
   SYNC_ARG_KEYS_CORE,
   allowedSyncWireKeysCore,
-  mergeSyncArgsCore,
-  validateSyncObjectCore,
-  validatedSyncValueCore,
   assertHelpOnlyWireCore,
+  bannedFlagsInText,
+  mergeSyncArgsCore,
   positionalKeysForCore,
   specForWireKeyCore,
   validateMcpArgsCore,
+  validateSyncObjectCore,
   validateTransportArgs,
   validateWireArgsCore,
-} from "./command-contract.core.js";
+  validatedSyncValueCore,
+} from "./command-wire.core.js";
 export { TRANSPORT_CAPABILITIES, buildTransportCommands } from "./transport-commands.core.js";
-export type { SyncObjectSpec, HelpOnlySpec, McpArgsResult, TransportArgsInput, WireArgsSpec } from "./command-contract.core.js";
+export type { SyncObjectSpec, HelpOnlySpec, McpArgsResult, TransportArgsInput, WireArgsSpec } from "./command-wire.core.js";
 export {
   CapcliDomainError,
   DIAGNOSTIC_CODES,
@@ -102,8 +108,14 @@ export type {
   BlobRow,
   BundleRow,
   DispatchCycleResult,
+  EngineRegistryView,
   EngineStoreHandle,
+  HttpTransportResponse,
   IoExecutionResult,
+  IoOutboxQuotaRecord,
+  IoOutboxRowLike,
+  ReadonlyViewRows,
+  ResolvedViewEntry,
   ReconcileIoInput,
   RuntimeMetaRow,
   ViewEnvelope,
@@ -175,6 +187,8 @@ export {
   isJcsObject,
   pickOneOf,
   stripUndefined,
+  toJcsValue,
+  unknownArrayOf,
   fromEntries,
   isArrayOf,
   isJcsArray,
@@ -182,9 +196,9 @@ export {
   objectValues,
   isValidJcsValueCore,
 } from "./object.core.js";
-export { assertSafeRelativePath, confinedTarget, relativePathEscapes } from "./path.core.js";
+export { assertSafeRelativePath, confinedTarget, isPortableRelativePathCore, pathFoldKeyCore, relativePathEscapes } from "./path.core.js";
 export { didYouMean, suggestionSuffix, editDistance } from "./suggest.core.js";
-export { assertStrictJcs, canonicalizeJcs, parseJcs, parseJcsTrusted } from "./jcs.core.js";
+export { assertStrictJcs, canonicalizeJcs, computeViewResultHashCore, parseJcs, parseJcsTrusted } from "./jcs.core.js";
 export { deriveTurnUuid, deriveIoIdempotencyKey } from "./turn-id.core.js";
 export {
   bindBearerToFrame,
@@ -242,9 +256,18 @@ export {
 } from "./decode.core.js";
 export type { ClosedKeysStyle, OptStrFieldOpts, ReqStrFieldOpts, AssertClosedKeysOptions } from "./decode.core.js";
 export { validateSchemaNode } from "./schema-validate.core.js";
-export { isNullableSchema, objectFields, schemaAtPath, unwrapOptional, unwrapSchema, unwrapSchemaTracked } from "./schema-traverse.core.js";
+export { decodeSchemaNodeCore, type SchemaDecodeFail } from "./schema-decode.core.js";
+export {
+  isNullableSchema,
+  objectFields,
+  schemaAtPath,
+  schemaContainsOpaque,
+  unwrapOptional,
+  unwrapSchema,
+  unwrapSchemaTracked,
+} from "./schema-traverse.core.js";
 export type { SchemaLookupCore } from "./schema-traverse.core.js";
-export { validateResourceSpec } from "./resource-validate.core.js";
+export { validateResourceSpec, validateWebhookScopeCore } from "./resource-validate.core.js";
 export { STARTER_CONTRACTS_DTS, parseRootConfig, parseSystemManifest } from "./manifest.core.js";
 export { assertSafeEgressUrl, isBlockedIp } from "./ssrf.core.js";
 export { collectCappedBytes, concatBytes, encodeBase64Pure } from "./bytes.core.js";
@@ -359,13 +382,85 @@ export type {
   ScenarioScopeView,
   ScenarioSpec,
 } from "./scenario.types.js";
-export type { InferSchema, Int, SchemaDef, SchemaLiteral, SchemaMeta, SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
+export type {
+  InferSchema,
+  Int,
+  SchemaDef,
+  SchemaLiteral,
+  SchemaMeta,
+  SchemaMetaMap,
+  SchemaNode,
+  SchemaPrimitiveKind,
+} from "./schema.types.js";
+export type { ExternalViewSpec, TaintPolicy } from "./external-view.types.js";
+export {
+  IPC_METHODS,
+  IPC_REQUEST_KEYS,
+  assertIpcRequestParams,
+  decodeIpcFrame,
+  decodeIpcFrames,
+  decodeIpcRequestFrame,
+  decodeIpcResponseFrame,
+  outboxCompleteRequestCore,
+  queryRouteRequestOfParamsCore,
+  quotaRecordOfLeaseCore,
+  serverHealthOfRawCore,
+  encodeIpcFrame,
+} from "./ipc-codec.core.js";
+export type { IpcFrameDecode, IpcFramesDecode } from "./ipc-codec.core.js";
+export type {
+  BundleSwapRequest,
+  BundleSwapResponse,
+  ChangefeedBundleChangedEntry,
+  ChangefeedEntry,
+  ChangefeedRowEntry,
+  HealthRequest,
+  HealthResponse,
+  IpcErrorPayload,
+  IpcMethod,
+  IpcOutboxLease,
+  IpcRequestFrame,
+  IpcRequestMap,
+  IpcResponseFrame,
+  IpcResponseMap,
+  IpcRight,
+  LogMode,
+  LogSnapshotRequest,
+  LogSnapshotResponse,
+  LogTailRequest,
+  LogTailResponse,
+  OutboxClaimRequest,
+  OutboxClaimResponse,
+  OutboxCompleteRequest,
+  OutboxCompleteResponse,
+  QueryRouteRequest,
+  QueryRouteResult,
+  RepairRequest,
+  RepairResponse,
+  ServerHealth,
+  ServerRegisterRequest,
+  ServerRegisterResponse,
+  ServerStatus,
+  VaultReloadRequest,
+  VaultReloadResponse,
+  VaultScanRequest,
+  VaultScanResponse,
+  VaultSecretSetRequest,
+  VaultSecretSetResponse,
+  WebhookAdmitRequest,
+  WebhookAdmitResponse,
+  WireServerHandle,
+  WireTransport,
+} from "./ipc.types.js";
 export type {
   CapcliRootConfig,
   ChangeClass,
   EndpointBinding,
   InstanceConfig,
   IsolationLevel,
+  IsolationProfile,
+  ServerConfig,
+  ServerKind,
   VaultBackend,
   VaultConfig,
   WorkerConfig,

@@ -74,7 +74,6 @@ async function runFixtureDeterminism(
       input,
       timeoutMs: limits.timeout_ms,
       maxEgressBytes: limits.max_call_egress_bytes,
-      vaultLiterals: [],
       opts: workerOpts,
     });
     const runB = await runColdCellWorker({
@@ -82,7 +81,6 @@ async function runFixtureDeterminism(
       input,
       timeoutMs: limits.timeout_ms,
       maxEgressBytes: limits.max_call_egress_bytes,
-      vaultLiterals: [],
       opts: workerOpts,
     });
     if (canonicalizeJcs(runA) !== canonicalizeJcs(runB)) {

@@ -47,6 +47,8 @@ const CONFIG_JSON = JSON.stringify({
   endpoints: {},
   vault: { backend: "plaintext" },
   max_workers: 2,
+  profile: "embedded",
+  servers: [],
 });
 const SHA64 = "b".repeat(64);
 
@@ -112,8 +114,16 @@ const buildV1Db = (dbPath: string): void => {
   const db = new Database(dbPath, { create: true });
   db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
   const v1Ddl = [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()]
-    .filter((sql) => !sql.includes("idx_signals_partition"))
-    .map((sql) => sql.replace(", partition_key TEXT)", ")"));
+    .filter((sql) => !sql.includes("idx_signals_partition") && !sql.includes("idx_journal_commit_seq"))
+    .map((sql) =>
+      sql
+        .replace(", partition_key TEXT)", ")")
+        .replace(", commit_seq INTEGER NOT NULL DEFAULT 0)", ")")
+        .replace(
+          ", commit_seq INTEGER, state_epoch INTEGER NOT NULL DEFAULT 0, schema_ver INTEGER NOT NULL DEFAULT 1, taint TEXT NOT NULL DEFAULT 'clean' CHECK (taint IN ('clean','untrusted')), deleted_at INTEGER, post_state_zst BLOB)",
+          ")",
+        ),
+    );
   for (const sql of v1Ddl) db.exec(sql);
   db.run("INSERT INTO runtime_meta (id, instance_id, instance_config_json) VALUES (1, 'inst_v1', ?)", [CONFIG_JSON]);
   seedRegistry(db);
@@ -124,7 +134,7 @@ const buildV1Db = (dbPath: string): void => {
 };
 
 describe("schema migrations", () => {
-  test("fresh empty database opens at v2 and reopens", () => {
+  test("fresh empty database opens at v3 and reopens", () => {
     const dbPath = join(makeDir("fresh"), "capcli.db");
     const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     initRuntimeMeta(store, "inst_fresh", CONFIG_JSON);
@@ -132,18 +142,18 @@ describe("schema migrations", () => {
     const again = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     again.close();
     const db = new Database(dbPath, { readonly: true });
-    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(2);
+    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(3);
     db.close();
   });
 
-  test("v1 fixture migrates to v2 with backup, intact data, idempotent reopen", () => {
+  test("v1 fixture migrates to v3 with backup, intact data, idempotent reopen", () => {
     const dir = makeDir("v1");
     const dbPath = join(dir, "capcli.db");
     buildV1Db(dbPath);
     const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     store.close();
     const db = new Database(dbPath, { readonly: true });
-    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(2);
+    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(3);
     const rows = db.query<{ id: string; partition_key: string | null }, []>("SELECT id, partition_key FROM signals ORDER BY id").all();
     expect(rows).toEqual([
       { id: "sig_order", partition_key: null },
@@ -151,7 +161,7 @@ describe("schema migrations", () => {
     ]);
     expect(db.query<{ instance_id: string }, []>("SELECT instance_id FROM runtime_meta WHERE id = 1").get()?.instance_id).toBe("inst_v1");
     db.close();
-    const backups = readdirSync(join(dir, "private")).filter((f) => f === "pre-migration-v1-to-v2.db");
+    const backups = readdirSync(join(dir, "private")).filter((f) => f === "pre-migration-v1-to-v3.db");
     expect(backups.length).toBe(1);
     const again = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     again.close();
@@ -239,7 +249,7 @@ describe("snapshot restore", () => {
     writeFileSync(dbPath, "previous local db");
     await restoreFromSnapshot(dbPath, snapPath, 2_000);
     const db = new Database(dbPath, { readonly: true });
-    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(2);
+    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(3);
     expect(
       db.query<{ partition_key: string | null }, []>("SELECT partition_key FROM signals WHERE id = 'sig_order'").get()?.partition_key,
     ).toBeNull();
@@ -371,14 +381,12 @@ describe("cold cell worker isolation", () => {
       input: envelope({ secret: "scope-secret-value" }),
       timeoutMs: 10_000,
       maxEgressBytes: 65_536,
-      vaultLiterals: [],
     });
     const turn2 = await runColdCellWorker({
       workerFile,
       input: envelope({}),
       timeoutMs: 10_000,
       maxEgressBytes: 65_536,
-      vaultLiterals: [],
     });
     expect(turn1.logs).toEqual(["counter=1", "secret=scope-secret-value"]);
     expect(turn2.logs).toEqual(["counter=1", "secret=null"]);

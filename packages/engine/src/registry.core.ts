@@ -6,7 +6,9 @@ import {
   DELIVERY_MODES,
   DiagCode,
   EFFECT_KINDS,
+  type EngineRegistryView,
   type ExpectedEffectSpec,
+  type ExternalViewSpec,
   HTTP_METHODS,
   type JcsObject,
   type JcsValue,
@@ -48,8 +50,16 @@ import {
   reqStrArr,
   validateResourceSpec,
 } from "@capcli/protocol";
-import { optSchema, reqEndpointRef, reqObjArr, reqRecordOf, reqSchema, toVaultRef } from "./registry-schema.core.js";
-import type { EngineRegistry, EngineRegistryCell, EngineRegistryResource, EngineRegistryView } from "./registry.types.js";
+import {
+  decodeSchemaMetaMapCore,
+  optSchema,
+  reqEndpointRef,
+  reqObjArr,
+  reqRecordOf,
+  reqSchema,
+  toVaultRef,
+} from "./registry-schema.core.js";
+import type { EngineRegistry, EngineRegistryCell, EngineRegistryResource } from "./registry.types.js";
 
 const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
 const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
@@ -74,8 +84,36 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
     cells: fromEntries(reqRecordOf(parsed, "cells").map(([id, cell]) => [id, decodeRegistryCell(cell)])),
     views: fromEntries(reqRecordOf(parsed, "views").map(([id, view]) => [id, decodeRegistryView(view)])),
     resources: fromEntries(reqRecordOf(parsed, "resources").map(([id, res]) => [id, decodeRegistryResource(res)])),
+    ...(parsed["external_views"] !== undefined
+      ? {
+          external_views: fromEntries(reqRecordOf(parsed, "external_views").map(([id, spec]) => [id, decodeExternalViewSpec(id, spec)])),
+        }
+      : {}),
   };
 }
+
+const decodeExternalViewSpec = (id: string, raw: JcsObject): ExternalViewSpec => {
+  const provider = reqStr(raw, "provider");
+  const view = reqStr(raw, "view");
+  if (id !== `${provider}.${view}`)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `external_views key ${id} != ${provider}.${view}`,
+      culprit: "engine",
+    });
+  const simMockRaw = raw["sim_mock"];
+  if (!isArrayOf(simMockRaw) || !simMockRaw.every(isJcsObject))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `external_views.${id}.sim_mock must be object[]` });
+  return {
+    provider,
+    view,
+    doc: reqStr(raw, "doc"),
+    taint_policy: reqEnum(raw, "taint_policy", ["aggregate", "clean_only"] as const),
+    params: reqSchema(raw, "params"),
+    row: reqSchema(raw, "row"),
+    sim_mock: simMockRaw,
+  };
+};
 
 const decodeConcurrency = (rec: JcsObject): CellConcurrency => {
   const raw = reqPlainObj(rec, "concurrency");
@@ -209,6 +247,7 @@ const decodeRegistryCell = (raw: JcsObject): RegistryCellEntry => {
     ...(supersedes !== undefined ? { supersedes } : {}),
     ...(raw["retired"] === true ? { retired: true } : {}),
     ...(turnBudgetCeiling !== undefined ? { turn_budget_ceiling: turnBudgetCeiling } : {}),
+    ...(decodeSchemaMetaMapCore(raw["meta"]) !== undefined ? { meta: decodeSchemaMetaMapCore(raw["meta"]) } : {}),
     required_rights: reqStrArr(raw, "required_rights"),
     ...(isJcsObject(prefetchRaw) ? { prefetch: decodePrefetch(prefetchRaw) } : {}),
     indexes: decodeIndexes(raw),
@@ -255,6 +294,10 @@ export const decodeRegistryView = (raw: JcsObject): RegistryViewEntry => {
         name: reqStr(c, "name"),
         type: reqEnum(c, "type", VIEW_COLUMN_TYPES),
         field_class: reqEnum(c, "field_class", VIEW_FIELD_CLASSES),
+        ...(typeof c["nullable"] === "boolean" ? { nullable: c["nullable"] } : {}),
+        ...(isArrayOf(c["values"]) && c["values"].every((v) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+          ? { values: c["values"] }
+          : {}),
       }),
     ),
   };
@@ -374,15 +417,28 @@ function toEngineRegistryCore(reg: RegistryJson): EngineRegistry {
       turnBudgetCeiling: c.turn_budget_ceiling ?? null,
       messages: c.messages,
       subscribes: c.subscribes,
+      ...(c.meta !== undefined ? { meta: c.meta } : {}),
     };
   }
   const views: Record<string, EngineRegistryView> = {};
   for (const [vid, v] of objectEntries(reg.views)) views[vid] = engineRegistryViewOf(v);
   const resources: Record<string, EngineRegistryResource> = {};
   for (const [rid, r] of objectEntries(reg.resources)) {
-    resources[rid] = { vaultRefs: r.vault_refs, operations: r.operations };
+    resources[rid] = {
+      vaultRefs: r.vault_refs,
+      operations: r.operations,
+      rateLimit: { callsPerMin: r.http.rate_limit.calls_per_min, callsPerMonth: r.http.rate_limit.calls_per_month },
+    };
   }
-  return { bundleSha256: reg.bundle_sha256, limits: reg.limits, blobs: reg.blobs, cells, views, resources };
+  return {
+    bundleSha256: reg.bundle_sha256,
+    limits: reg.limits,
+    blobs: reg.blobs,
+    cells,
+    views,
+    resources,
+    externalViews: reg.external_views ?? {},
+  };
 }
 
 export const parseEngineRegistryCore = (rawJson: string): EngineRegistry => toEngineRegistryCore(parseRegistryJsonCore(rawJson));

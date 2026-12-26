@@ -1,10 +1,18 @@
-import { inspectPermitRow, matchPermitRightCore, readAmbiguousIoCountsByResource, readCellCounts, readRuntimeMeta } from "@capcli/engine";
+import {
+  inspectPermitRow,
+  matchPermitRightCore,
+  readAmbiguousIoCountsByResource,
+  readCellCounts,
+  readInstanceConfig,
+  readRuntimeMeta,
+} from "@capcli/engine";
 import { loadStagedBundle, parseRegistryJsonCore } from "@capcli/governance";
 import { type AuthenticatedPermit, type CapsResult, DiagCode, createCapcliError } from "@capcli/protocol";
 import { readLatestBundleSha } from "./bundle.wire.js";
-import { projectCaps, projectDrift } from "./caps-projection.core.js";
+import { type CapsServerEntry, projectCaps, projectDrift } from "./caps-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CoveragePermitInput } from "./projection.types.js";
+import { getActiveSupervisor } from "./server-supervisor.wire.js";
 import { type SurfaceStore, listPendingAppliesForSurface, readActiveRegistryJson } from "./store.wire.js";
 import type { StatusCommandOptions, VerbResult } from "./surface.types.js";
 
@@ -47,6 +55,34 @@ export function buildCapsSnapshot(
     matchRight: matchPermitRightCore,
   });
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };
+}
+
+/** Per-server `{id,status,lag_commit_seq,quarantined_count,degraded}` for caps. */
+export async function readServerProjections(store: SurfaceStore, stateDir?: string): Promise<readonly CapsServerEntry[]> {
+  const supervisor = getActiveSupervisor(stateDir);
+  if (supervisor !== undefined) return supervisor.projections();
+  const meta = readRuntimeMeta(store);
+  let configured: readonly { readonly id: string }[] = [];
+  try {
+    configured = readInstanceConfig(store).servers;
+  } catch {
+    configured = [];
+  }
+  return [
+    { id: "io", status: "down", lag_commit_seq: meta.commit_seq, quarantined_count: 0, degraded: false },
+    { id: "sql_view", status: "down", lag_commit_seq: meta.commit_seq, quarantined_count: 0, degraded: false },
+    { id: "gov", status: "down", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
+    { id: "surface", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
+    ...configured.map(
+      (server): CapsServerEntry => ({
+        id: server.id,
+        status: "down",
+        lag_commit_seq: meta.commit_seq,
+        quarantined_count: 0,
+        degraded: false,
+      }),
+    ),
+  ];
 }
 
 export function runCapsProjection(

@@ -43,19 +43,19 @@ import type {
 } from "../src/index.js";
 
 describe("diagnostic ABI", () => {
-  test("43 codes including E_SANDBOX_UNAVAILABLE, scope denial exits 1, conflicts exit 4", () => {
-    expect(DIAGNOSTIC_CODES).toHaveLength(43);
-    expect(new Set(DIAGNOSTIC_CODES).size).toBe(43);
+  test("44 codes including E_SANDBOX_UNAVAILABLE, scope denial exits 1, conflicts exit 4", () => {
+    expect(DIAGNOSTIC_CODES).toHaveLength(44);
+    expect(new Set(DIAGNOSTIC_CODES).size).toBe(44);
     expect(DIAGNOSTIC_CODES).toContain(DiagCode.E_SANDBOX_UNAVAILABLE);
     expect(DIAGNOSTIC_META[DiagCode.E_SANDBOX_UNAVAILABLE][0]).toBe("worker");
     expect(getDiagnosticExitCode(DiagCode.E_SCOPE_DENIED)).toBe(1);
     for (const code of [DiagCode.E_STALE_FENCE, DiagCode.E_CAS_DRIFT, DiagCode.E_HIDDEN_TARGET, DiagCode.E_FIELD_MASKED])
       expect(getDiagnosticExitCode(code), code).toBe(EXIT_CODES.CONFLICT);
     const conflictCodes = DIAGNOSTIC_CODES.filter((code) => getDiagnosticExitCode(code) === EXIT_CODES.CONFLICT);
-    expect(conflictCodes.sort()).toEqual(["E_CAS_DRIFT", "E_FIELD_MASKED", "E_HIDDEN_TARGET", "E_STALE_FENCE"]);
+    expect(conflictCodes.sort()).toEqual(["E_CAS_DRIFT", "E_CURSOR_EXPIRED", "E_FIELD_MASKED", "E_HIDDEN_TARGET", "E_STALE_FENCE"]);
   });
 
-  test("canonical row shapes: SignalRecord 18, RuntimeMetaRow 8, SystemLimits without max_journal_bytes", () => {
+  test("canonical row shapes: SignalRecord 18, RuntimeMetaRow 9, SystemLimits without max_journal_bytes", () => {
     const signal: SignalRecord = {
       id: "sig_1",
       target: "cell.msg",
@@ -81,13 +81,14 @@ describe("diagnostic ABI", () => {
       id: 1,
       instance_id: "inst_1",
       write_seq: 0,
+      commit_seq: 0,
       active_bundle_sha: null,
       instance_config_json: "{}",
       mirror_epoch: 0,
       mirror_gen: 0,
       heartbeat_ts: 0,
     };
-    expect(Object.keys(meta)).toHaveLength(8);
+    expect(Object.keys(meta)).toHaveLength(9);
     const limits: SystemLimits = DEFAULT_SYSTEM_LIMITS;
     expect(Object.keys(limits)).not.toContain("max_journal_bytes");
     expect(limits.max_journal_hot_days).toBe(30);

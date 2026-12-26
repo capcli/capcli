@@ -1,4 +1,4 @@
-import type { SchemaNode } from "./schema.types.js";
+import type { SchemaMetaMap, SchemaNode } from "./schema.types.js";
 import type {
   Effect,
   JcsObject,
@@ -71,6 +71,7 @@ export interface CellManifest {
   readonly state_schema: SchemaNode | null;
   readonly required_rights: readonly string[];
   readonly limits: CellLimits;
+  readonly meta?: SchemaMetaMap | undefined;
   readonly messages: Readonly<Record<string, CellMessageManifest>>;
   readonly subscribes: Readonly<Record<string, CellSubscribeManifest>>;
 }

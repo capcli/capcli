@@ -1,4 +1,5 @@
-import { ensureVaultKeyFile, grantPermit, initMirrorSeed, initRuntimeMeta } from "@capcli/engine";
+import { grantPermit, initMirrorSeed, initRuntimeMeta } from "@capcli/engine";
+import { ensureVaultKeyFile } from "@capcli/io-server";
 import { DiagCode, SKILL_MD_FILE, STARTER_CONTRACTS_DTS, createCapcliError, utf8Bytes } from "@capcli/protocol";
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { writeAtomicBytes } from "@capcli/runtime";
@@ -52,12 +53,12 @@ interface InitFilesInput {
   readonly track: (p: string) => string;
 }
 
-const writeInitFiles = (input: InitFilesInput): void => {
+const writeInitFiles = (input: InitFilesInput): string => {
   const { workspaceDir, stateDir, instanceId, instanceConfigJson, rootToken, agentToken, mirrorUri, rpcAddr, seed, track } = input;
   writeAtomicBytes(`${stateDir}/private/instance.json`, utf8Bytes(instanceConfigJson), { mode: 0o600, dirMode: 0o700 });
   writeAtomicBytes(`${stateDir}/private/keys/root.key`, utf8Bytes(rootToken), { mode: 0o600, dirMode: 0o700 });
   ensureBundleSigningKey(stateDir);
-  ensureVaultKeyFile(stateDir);
+  const vaultKeyPath = ensureVaultKeyFile(stateDir);
   if (agentToken !== null) writeAtomicBytes(`${stateDir}/private/keys/agent.key`, utf8Bytes(agentToken), { mode: 0o600, dirMode: 0o700 });
   materializeEmbeddedSdk(`${stateDir}/public`);
   writeTextFile(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
@@ -73,6 +74,7 @@ const writeInitFiles = (input: InitFilesInput): void => {
     writeTextFile(track(`${workspaceDir}/scenarios/starter.ts`), renderScaffoldTarget("scenario", "starter"));
   }
   writeTextFile(track(`${workspaceDir}/.capcli-root`), renderRootConfig(instanceId, mirrorUri, rpcAddr));
+  return vaultKeyPath;
 };
 
 export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: InitCommandOptions): Promise<VerbResult> {
@@ -129,7 +131,7 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: InitCom
               turn_budget: 1_000,
             })
           : null;
-      writeInitFiles({
+      const vaultKeyPath = writeInitFiles({
         workspaceDir,
         stateDir,
         instanceId,
@@ -151,7 +153,7 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: InitCom
           root_permit_id: granted.permit_id,
           root_key_path: join(stateDir, "private", "keys", "root.key"),
           bundle_signing_key_path: join(stateDir, "private", "keys", "bundle-signing.key"),
-          vault_key_path: join(stateDir, "private", "keys", "vault.key"),
+          vault_key_path: vaultKeyPath,
           vault_backend: "aes256gcm",
         },
         nextCommand: "capcli status",

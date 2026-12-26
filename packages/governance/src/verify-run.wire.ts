@@ -32,6 +32,7 @@ function buildStagedBundle(
     cells: artifacts.registryCells,
     views: provenViews,
     resources: artifacts.resources,
+    externalViews: artifacts.externalViews,
     cellJsFiles: collectBundleFiles(artifacts),
     vaultRefs: objectValues(artifacts.resources).flatMap((r) => r.vault_refs),
   });
@@ -68,6 +69,7 @@ export async function verifySystemArchive(store: GovernanceStore, archive: Sourc
         cells: {},
         views: {},
         resources: {},
+        externalViews: {},
         cellJsFiles: {},
         vaultRefs: [],
       });

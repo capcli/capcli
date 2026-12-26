@@ -73,7 +73,7 @@ export async function runEntitySyncCycle(
             kind: cycle.frame.kind,
             token: cycle.frame.token,
             text: withCursorFooterCore(cycle.frame.text, pagination),
-            json: withFrameMetaCore(cycle.frame.json, cfg.viewId, pagination),
+            json: withFrameMetaCore(cycle.frame.json, cfg.viewId, pagination, data),
           },
     nextCommand: cfg.nextCommand,
   };

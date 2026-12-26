@@ -4,6 +4,7 @@ import type { ScenarioRunOutcome } from "./verify.types.js";
 export interface StagedLoadResult {
   readonly rawCells: readonly JcsValue[];
   readonly rawResources: readonly JcsValue[];
+  readonly rawExternalViews: readonly JcsValue[];
   readonly errors: Readonly<Record<string, string>>;
 }
 
@@ -19,9 +20,16 @@ export function parseLoadResult(text: string): StagedLoadResult {
     throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "descriptor loader cells must be an array", culprit: "cell" });
   if (!isArrayOf(doc["resources"]))
     throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: "descriptor loader resources must be an array", culprit: "cell" });
+  if (!isArrayOf(doc["externalViews"]))
+    throw createCapcliError({
+      code: DiagCode.E_VERIFY_COMPILE,
+      remedy: "descriptor loader externalViews must be an array",
+      culprit: "cell",
+    });
   const rawCells: readonly JcsValue[] = doc["cells"];
   const rawResources: readonly JcsValue[] = doc["resources"];
-  return { rawCells, rawResources, errors: parseRawErrors(doc["errors"]) };
+  const rawExternalViews: readonly JcsValue[] = doc["externalViews"];
+  return { rawCells, rawResources, rawExternalViews, errors: parseRawErrors(doc["errors"]) };
 }
 
 /** Pure decoder for the scenario runner's stdout document; null when malformed. */

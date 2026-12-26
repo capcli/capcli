@@ -1,0 +1,26 @@
+{
+  "endpoints": {},
+  "env": "sim",
+  "journal_archive_mode": "disabled",
+  "max_workers": 4,
+  "mirror_sync": false,
+  "profile": "isolated",
+  "servers": [
+    {
+      "bin": "./dist/graph-server",
+      "bin_sha256": "REPLACE_WITH_COMPILED_BIN_SHA256",
+      "data_dir": "private/servers/graph",
+      "id": "graph",
+      "kind": "view",
+      "max_restart_attempts": 5,
+      "read_after_write": true
+    }
+  ],
+  "sim": {
+    "mode": "mock"
+  },
+  "topology_mode": "standalone",
+  "vault": {
+    "backend": "aes256gcm"
+  }
+}

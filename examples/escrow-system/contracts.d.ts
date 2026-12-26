@@ -136,4 +136,6 @@ declare module "@capcli/sdk" {
       readonly row: { readonly policy_key: string; readonly high_value_cents: Int; readonly freeze_captures: Int; readonly row_epoch: Int };
     };
   }
+
+  interface ExternalViews {}
 }

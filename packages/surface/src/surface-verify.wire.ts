@@ -18,7 +18,6 @@ import {
   CapcliDomainError,
   DiagCode,
   EXIT_CODES,
-  FROZEN_LIMITS,
   type RegistryJson,
   SKILL_MD_FILE,
   type SourceArchive,
@@ -34,7 +33,7 @@ import {
 } from "@capcli/protocol";
 import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
 import { collectWorktreeArchive, encodeBase64, join, readOptionalTextFile } from "@capcli/runtime";
-import { assertSurfaceAssetsIntegrity } from "./assets-integrity.wire.js";
+import { assertSurfaceAssetsIntegrity, embeddedAssetsDir } from "./assets-integrity.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
 import { writeBundleFiles } from "./materialize.wire.js";
@@ -52,23 +51,61 @@ export function verifySurfaceConformance(
   actualSkillMd?: string,
   prevRegistry?: RegistryJson | null,
 ): readonly string[] {
-  const baseLineCount = renderSkillMd().trimEnd().split("\n").length;
   const expected = renderSkillMd(report.registry);
   const activeExpected = prevRegistry !== undefined ? renderSkillMd(prevRegistry) : null;
-  if (baseLineCount > FROZEN_LIMITS.MAX_SKILL_LINES) {
+  assertSkillTokenCage(expected);
+  const onDisk = actualSkillMd ?? readSkillMdFile(workspaceDir) ?? "";
+  assertSkillTokenCage(onDisk);
+  const drift = resolveSkillDrift(onDisk, expected, activeExpected);
+  appendBannedFlagDrift(onDisk, expected, drift);
+  appendCageDrift(report, drift);
+  appendMinimalCellDrift(drift);
+  return drift;
+}
+
+/** SKILL.md cage: <= TOKEN_CAGE.SKILL_MD_TOKENS tokens (ceil(bytes/4)), <= 2000 bytes. */
+function skillTokenCount(skillMd: string): number {
+  return Math.ceil(utf8Bytes(skillMd).byteLength / 4);
+}
+
+function assertSkillTokenCage(skillMd: string): void {
+  const bytes = utf8Bytes(skillMd).byteLength;
+  const tokens = skillTokenCount(skillMd);
+  if (tokens > TOKEN_CAGE.SKILL_MD_TOKENS || bytes > TOKEN_CAGE.L3_LEAF_BYTES) {
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `SKILL.md exceeds ${FROZEN_LIMITS.MAX_SKILL_LINES} lines`,
+      remedy: `SKILL.md exceeds ${TOKEN_CAGE.SKILL_MD_TOKENS} tokens / ${TOKEN_CAGE.L3_LEAF_BYTES} bytes (measured ${tokens} tokens, ${bytes} bytes)`,
       culprit: "engine",
-      measured: baseLineCount,
-      ceiling: FROZEN_LIMITS.MAX_SKILL_LINES,
+      measured: tokens,
+      ceiling: TOKEN_CAGE.SKILL_MD_TOKENS,
     });
   }
-  const onDisk = actualSkillMd ?? readSkillMdFile(workspaceDir) ?? "";
-  const drift = resolveSkillDrift(onDisk, expected, activeExpected);
-  appendBannedFlagDrift(onDisk, drift);
-  appendCageDrift(report, drift);
-  return drift;
+}
+
+const MINIMAL_CELL_MARKERS: readonly string[] = [".partitioned(", "prefetch:", "transitions:", "upcast(", "golden: true"];
+
+/**
+ * Shipped sdk/examples/minimal.cell.ts must exist in verified assets and keep
+ * its partitioned+prefetch+transitions+upcast+golden shape. Full compile +
+ * `capcli verify` of the example runs in CI (scripts/ci-minimal-verify.ts).
+ */
+function appendMinimalCellDrift(drift: string[]): void {
+  let minimal: string | null;
+  try {
+    minimal = readOptionalTextFile(join(embeddedAssetsDir("sdk"), "examples", "minimal.cell.ts"));
+  } catch {
+    drift.push("sdk/examples/minimal.cell.ts missing from shipped surface assets; run bun run build");
+    return;
+  }
+  if (minimal === null) {
+    drift.push("sdk/examples/minimal.cell.ts missing from shipped surface assets; run bun run build");
+    return;
+  }
+  for (const marker of MINIMAL_CELL_MARKERS) {
+    if (!minimal.includes(marker)) drift.push(`sdk/examples/minimal.cell.ts missing ${marker}`);
+  }
+  const guide = readOptionalTextFile(join(embeddedAssetsDir("sdk"), "GUIDE.md"));
+  if (guide === null || guide.length === 0) drift.push("sdk/GUIDE.md missing from shipped surface assets; run bun run build");
 }
 
 function resolveSkillDrift(onDisk: string, expected: string, activeExpected: string | null): string[] {
@@ -77,8 +114,13 @@ function resolveSkillDrift(onDisk: string, expected: string, activeExpected: str
   return driftCand.length <= driftActive.length ? [...driftCand] : [...driftActive];
 }
 
-function appendBannedFlagDrift(onDisk: string, drift: string[]): void {
-  for (const flag of bannedFlagsInText(onDisk)) drift.push(`SKILL.md contains banned flag ${flag}`);
+function appendBannedFlagDrift(onDisk: string, expected: string, drift: string[]): void {
+  // The constant card names banned flags in its Hard Bans section; only
+  // flags beyond the expected card are drift.
+  const expectedFlags = new Set(bannedFlagsInText(expected));
+  for (const flag of bannedFlagsInText(onDisk)) {
+    if (!expectedFlags.has(flag)) drift.push(`SKILL.md contains banned flag ${flag}`);
+  }
 }
 
 function appendCageDrift(report: VerifyReport, drift: string[]): void {

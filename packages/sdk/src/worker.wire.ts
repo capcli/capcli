@@ -21,6 +21,8 @@ export const bind: typeof bindDsl = bindDsl;
 
 export const resource = (id: string): never => fail(`resource ${id} not available in worker bundle`);
 export const scenario = (id: string): never => fail(`scenario ${id} not available in worker bundle`);
+export const externalView = (provider: string, view: string): never =>
+  fail(`externalView ${provider}.${view} not available in worker bundle`);
 
 /**
  * Serialized worker job. Input arrives from the trusted host over the

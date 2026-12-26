@@ -2,7 +2,88 @@ import ts from "typescript";
 import { type GateIssue, addNodeIssue, isProductSrc } from "./types.js";
 
 const BANNED_REFLECTION_IDENTIFIERS: ReadonlySet<string> = new Set(["applyWithArg", "ownPropValue", "createWithDescriptors"]);
-const DYFFR_FREE_PACKAGES: ReadonlySet<string> = new Set(["protocol", "runtime", "sdk", "engine", "governance"]);
+const DYFFR_FREE_PACKAGES: ReadonlySet<string> = new Set([
+  "protocol",
+  "runtime",
+  "sdk",
+  "wire",
+  "engine",
+  "io-server",
+  "sql-view-server",
+  "governance",
+]);
+
+const ENGINE_FORBIDDEN_IMPORT_RE = /(?:^|\/)(?:vault|io|webhook|view)(?:-|\.)/;
+const VAULT_KEY_LITERAL_PACKAGES: ReadonlySet<string> = new Set([
+  "protocol",
+  "runtime",
+  "sdk",
+  "wire",
+  "engine",
+  "sql-view-server",
+  "governance",
+  "surface",
+]);
+
+function checkKernelImport(sf: ts.SourceFile, relPath: string, pkg: string, node: ts.Node, issues: GateIssue[]): void {
+  if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) return;
+  const specifier = node.moduleSpecifier.text;
+  if (pkg === "wire" && (specifier.startsWith("node:") || specifier.startsWith("bun:")))
+    addNodeIssue(sf, relPath, node, "wire-pure", `packages/wire is pure: zero node:*/bun:* imports, got '${specifier}'`, issues);
+  if (pkg === "engine" && ENGINE_FORBIDDEN_IMPORT_RE.test(specifier))
+    addNodeIssue(
+      sf,
+      relPath,
+      node,
+      "kernel-isolation",
+      `capcli-k (engine) holds zero vault/io/webhook/view imports, got '${specifier}'`,
+      issues,
+    );
+  if (pkg === "engine" && (specifier === "@capcli/io-server" || specifier === "@capcli/sql-view-server"))
+    addNodeIssue(sf, relPath, node, "kernel-isolation", `capcli-k (engine) must not import '${specifier}'`, issues);
+}
+
+function checkKernelLiteral(sf: ts.SourceFile, relPath: string, pkg: string, node: ts.Node, issues: GateIssue[]): void {
+  if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text.includes("vault.key")) {
+    if (VAULT_KEY_LITERAL_PACKAGES.has(pkg))
+      addNodeIssue(sf, relPath, node, "vault-key-owner", "io-server is the sole vault.key owner; literal forbidden here", issues);
+  }
+  if (pkg === "sql-view-server" && ts.isPropertyAssignment(node) && node.name.getText(sf) === "readonly") {
+    if (node.initializer.kind === ts.SyntaxKind.FalseKeyword)
+      addNodeIssue(sf, relPath, node, "sql-view-ro", "sql-view-server opens capcli.db { readonly: true } only", issues);
+  }
+}
+
+function checkKernelIsolation(sf: ts.SourceFile, relPath: string, issues: GateIssue[]): void {
+  const pkg = relPath.split("/")[1] ?? "";
+  const visit = (node: ts.Node): void => {
+    checkKernelImport(sf, relPath, pkg, node, issues);
+    checkKernelLiteral(sf, relPath, pkg, node, issues);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+
+function checkDiagnosticCodeCount(sf: ts.SourceFile, relPath: string, issues: GateIssue[]): void {
+  if (relPath !== "packages/protocol/src/diagnostics.core.ts") return;
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "DIAGNOSTIC_CODES" &&
+      node.initializer !== undefined
+    ) {
+      const arr = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
+      if (arr !== undefined && ts.isArrayLiteralExpression(arr)) {
+        const count = arr.elements.filter(ts.isStringLiteral).length;
+        if (count !== 44)
+          addNodeIssue(sf, relPath, node, "diagnostic-count", `DIAGNOSTIC_CODES must hold exactly 44 codes, got ${count}`, issues);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
 
 function checkDyffrFree(sf: ts.SourceFile, relPath: string, issues: GateIssue[]): void {
   const pkg = relPath.split("/")[1] ?? "";
@@ -104,6 +185,8 @@ function checkClockCall(sf: ts.SourceFile, relPath: string, node: ts.Node, issue
 export function checkLawInSourceFile(sf: ts.SourceFile, relPath: string, issues: GateIssue[]): void {
   if (!isProductSrc(relPath)) return;
   checkDyffrFree(sf, relPath, issues);
+  checkKernelIsolation(sf, relPath, issues);
+  checkDiagnosticCodeCount(sf, relPath, issues);
   checkTypesRuntimeValues(sf, relPath, issues);
   const pkg = relPath.split("/")[1] ?? "";
   const visit = (node: ts.Node): void => {

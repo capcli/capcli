@@ -1,4 +1,4 @@
-import { createCapcliError } from "./diagnostics.core.js";
+import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import { AUTH_TYPES, HTTP_METHODS, WEBHOOK_SCHEMES } from "./enums.core.js";
 import { CRLF_RE } from "./ids.core.js";
 import { assertEntityId, assertSha256Hex, isEndpointRef, isVaultRef } from "./ids.core.js";
@@ -115,4 +115,16 @@ export function validateResourceSpec(resource: ResourceSpec): void {
   validateOpenApiLock(resource);
   validateWebhook(resource);
   validateDeclaredVaultRefs(resource);
+}
+
+/** Webhook scope must resolve to a concrete scope key; empty/wildcard never admits. */
+export function validateWebhookScopeCore(resolvedScope: string): string {
+  if (resolvedScope.length === 0 || resolvedScope === "*") {
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "webhook scope_key cannot be empty or wildcard",
+      culprit: "caller",
+    });
+  }
+  return resolvedScope;
 }

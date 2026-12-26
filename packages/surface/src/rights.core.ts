@@ -14,7 +14,18 @@ const DEFAULT_VIEW_RIGHTS: readonly string[] = [
 ];
 
 function knownRights(registry: RegistryJson | null): ReadonlySet<string> {
-  const known = new Set<string>(["verify", "apply", "blob:put", "emit:*", "io:*", "view:*", "approve:*", ...DEFAULT_VIEW_RIGHTS]);
+  const known = new Set<string>([
+    "verify",
+    "apply",
+    "blob:put",
+    "bundle:swap",
+    "view:journal",
+    "emit:*",
+    "io:*",
+    "view:*",
+    "approve:*",
+    ...DEFAULT_VIEW_RIGHTS,
+  ]);
   if (registry === null) return known;
   for (const [cellId, cell] of objectEntries(registry.cells)) {
     known.add(`view:${cellId}`);
@@ -26,8 +37,10 @@ function knownRights(registry: RegistryJson | null): ReadonlySet<string> {
     }
   }
   for (const viewId of Object.keys(registry.views)) known.add(`view:${viewId}`);
+  for (const externalId of Object.keys(registry.external_views ?? {})) known.add(`view:${externalId}`);
   for (const [resourceId, resource] of objectEntries(registry.resources)) {
     known.add(`view:resource:${resourceId}`);
+    known.add(`outbox:claim:${resourceId}`);
     for (const op of Object.keys(resource.operations)) known.add(`io:${resourceId}.${op}`);
   }
   return known;

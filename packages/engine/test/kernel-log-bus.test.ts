@@ -1,0 +1,414 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CapcliDomainError, DiagCode, type JcsObject, type ServerConfig, utf8Bytes } from "@capcli/protocol";
+import { zstdCompressBytes } from "@capcli/runtime";
+import { assertServerDataDirCore } from "../src/bus.core.js";
+import { createKernelBus } from "../src/bus.wire.js";
+import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
+import { insertBundleChangedInTxn, insertJournalInTxn } from "../src/journal.repo.js";
+import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
+import { claimOutboxLeases, settleOutboxFromServer } from "../src/outbox.wire.js";
+import { isKernelRightCore, matchPermitRightCore } from "../src/permit.core.js";
+import { grantPermit } from "../src/permit.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { bumpCommitSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.core.js";
+import type { EngineStore, JournalInsert } from "../src/store.types.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
+
+const roots: string[] = [];
+const makeDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "capcli-kernel-"));
+  roots.push(dir);
+  return dir;
+};
+afterAll(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+const CONFIG = JSON.stringify({
+  env: "sim",
+  mirror_sync: false,
+  topology_mode: "standalone",
+  journal_archive_mode: "disabled",
+  sim: { mode: "mock" },
+  endpoints: {},
+  vault: { backend: "plaintext" },
+  max_workers: 2,
+  profile: "embedded",
+  servers: [],
+});
+const openStore = (dir: string): EngineStore => {
+  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  initRuntimeMeta(store, "inst_kernel", CONFIG);
+  return store;
+};
+const codeOf = (fn: () => unknown): string => {
+  try {
+    fn();
+    return "NO_ERROR";
+  } catch (err) {
+    return err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`;
+  }
+};
+const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
+  turn_id: "turn_1",
+  signal_id: "sig_1",
+  corr_id: "corr_1",
+  target: "order.go",
+  cell_type: "order",
+  partition_key: "ord_1",
+  scope_key: "tenant",
+  permit_id: "perm_1",
+  audit_meta_json: null,
+  input_json: "{}",
+  pre_state_json: null,
+  prefetched_json: null,
+  ctx_ts: 1_000,
+  outcome: "committed",
+  duration_ms: 1,
+  attempts: 1,
+  budget_spent: 1,
+  error_code: null,
+  state_diff_json: null,
+  effects_json: "[]",
+  logs_json: "[]",
+  ingest_ts: 1_000,
+  ...over,
+});
+const commitCell = (store: EngineStore, over: Partial<JournalInsert>, postState: string | null): number =>
+  inImmediateTxn(store, (db) => {
+    const seq = bumpCommitSeq(db);
+    insertJournalInTxn(db, {
+      ...journalRow(over),
+      commit_seq: seq,
+      post_state_zst: postState === null ? null : zstdCompressBytes(utf8Bytes(postState)),
+    });
+    return seq;
+  });
+
+describe("log snapshot/tail changefeed", () => {
+  test("tail high_water advances on zero matches; snapshot state vs history; bundle_changed in tail", () => {
+    const store = openStore(makeDir());
+    try {
+      const s1 = commitCell(store, { turn_id: "t1" }, JSON.stringify({ total: 1 }));
+      const s2 = commitCell(store, { turn_id: "t2" }, JSON.stringify({ total: 2 }));
+      const s3 = inImmediateTxn(store, (db) => {
+        const seq = bumpCommitSeq(db);
+        insertBundleChangedInTxn(
+          db,
+          seq,
+          { fromSha: "a".repeat(64), toSha: "b".repeat(64), direction: "forward", schemaHash: "c".repeat(64) },
+          2_000,
+        );
+        return seq;
+      });
+      expect([s1, s2, s3]).toEqual([1, 2, 3]);
+
+      const zero = handleLogTail(store, { after_seq: 0, limit: 10, outcomes: ["expired"], mode: "state" });
+      expect(zero.entries).toEqual([]);
+      expect(zero.high_water_commit_seq).toBe(3);
+
+      const tail = handleLogTail(store, { after_seq: 1, limit: 10, mode: "state" });
+      expect(tail.high_water_commit_seq).toBe(3);
+      expect(tail.entries.map((e) => e.kind)).toEqual(["row", "bundle_changed"]);
+      const bundle = tail.entries[1];
+      if (bundle?.kind !== "bundle_changed") throw new Error("expected bundle_changed entry");
+      expect(bundle.direction).toBe("forward");
+      expect(bundle.to_sha).toBe("b".repeat(64));
+
+      const state = handleLogSnapshot(store, { mode: "state" });
+      expect(state.snapshot_commit_seq).toBe(3);
+      expect(state.entries).toHaveLength(1);
+      expect(state.entries[0]?.post_state).toEqual({ total: 2 });
+      const history = handleLogSnapshot(store, { mode: "history" });
+      expect(history.entries).toHaveLength(2);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("cursor expired for future and pruned cursors, live at retention floor", () => {
+    const store = openStore(makeDir());
+    try {
+      commitCell(store, { turn_id: "t1" }, "{}");
+      commitCell(store, { turn_id: "t2" }, "{}");
+      commitCell(store, { turn_id: "t3" }, "{}");
+      // Prune the first two feed rows: retained floor becomes commit_seq 3.
+      withEngineDb(store, "immediate", (db) => db.run("DELETE FROM journal WHERE commit_seq < 3"));
+      expect(codeOf(() => handleLogTail(store, { after_seq: 1, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);
+      expect(codeOf(() => handleLogTail(store, { after_seq: 99, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);
+      const live = handleLogTail(store, { after_seq: 2, limit: 10, mode: "state" });
+      expect(live.entries).toHaveLength(1);
+      expect(live.high_water_commit_seq).toBe(3);
+      const fromStart = handleLogTail(store, { after_seq: 0, limit: 10, mode: "state" });
+      expect(fromStart.entries).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("deleted cell snapshot entry carries null post_state and deleted_at", () => {
+    const store = openStore(makeDir());
+    try {
+      commitCell(store, { turn_id: "t1" }, JSON.stringify({ total: 1 }));
+      commitCell(store, { turn_id: "t2", deleted_at: 5_000 }, null);
+      const state = handleLogSnapshot(store, { mode: "state" });
+      expect(state.entries).toHaveLength(1);
+      expect(state.entries[0]?.post_state).toBeNull();
+      expect(state.entries[0]?.deleted_at).toBe(5_000);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("outbox claim/settle kernel side", () => {
+  const seedOutbox = (store: EngineStore, permitId: string, now: number): void => {
+    withEngineDb(store, "immediate", (db) => {
+      db.run(
+        "INSERT INTO signals (id,target,payload_ref,permit_id,root_id,scope_key,corr_id,idempotency_key,priority,schema_ver,taint,attempts,status,partition_key,deliver_at) VALUES ('sig1','io.probe.echo','{}',?,'root','tenant','corr1','idem1','WORK',1,'clean',0,'queued','',?)",
+        [permitId, now],
+      );
+      db.run(
+        "INSERT INTO io_outbox (id,signal_id,permit_id,resource_id,op,scope_key,req_json,reply_to,idempotency_key,deliver_at,attempts,status,created_at) VALUES ('out1','sig1',?,'probe','echo','tenant','{\"id\":\"hello\"}','','idem1',?,0,'pending',?)",
+        [permitId, now, now],
+      );
+    });
+  };
+  const grant = (store: EngineStore): string =>
+    grantPermit(store, { root_id: "root", principal: "human", taint: "clean", scope_key: "tenant", rights: ["*"], turn_budget: 100 })
+      .permit_id;
+
+  test("claim leases without permit id; quota skips; at_most_once flush precedes claim commit", async () => {
+    const store = openStore(makeDir());
+    try {
+      const now = 1_700_000_000_000;
+      seedOutbox(store, grant(store), now);
+      const quotaSkipped = await claimOutboxLeases(store, ["probe"], 10, now, {
+        rateLimitOf: () => ({ callsPerMin: 1, callsPerMonth: 100 }),
+      });
+      expect(quotaSkipped).toEqual([]);
+      let statusDuringFlush: string | undefined;
+      const leases = await claimOutboxLeases(store, ["probe"], 10, now, {
+        deliveryOf: () => "at_most_once",
+        flushMirror: async () => {
+          statusDuringFlush = withEngineDb(store, "ro", (db) =>
+            db.get<{ status: string }>("SELECT status FROM io_outbox WHERE id = 'out1'"),
+          )?.status;
+        },
+      });
+      expect(statusDuringFlush).toBe("pending");
+      expect(leases).toHaveLength(1);
+      expect(leases[0]?.io_id).toBe("out1");
+      expect(leases[0]?.request).toEqual({ id: "hello" });
+      expect(JSON.stringify(leases[0]).includes("permit")).toBe(false);
+      const again = await claimOutboxLeases(store, ["probe"], 10, now);
+      expect(again).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("E_SECRET_LEAK settle revokes owning permit; unknown row settles false", async () => {
+    const store = openStore(makeDir());
+    try {
+      const now = 1_700_000_000_000;
+      const permitId = grant(store);
+      seedOutbox(store, permitId, now);
+      await claimOutboxLeases(store, ["probe"], 10, now);
+      expect(settleOutboxFromServer(store, { io_id: "nope", status: "done" }, now)).toBe(false);
+      expect(settleOutboxFromServer(store, { io_id: "out1", status: "failed", error_code: DiagCode.E_SECRET_LEAK }, now + 1)).toBe(true);
+      const row = withEngineDb(store, "ro", (db) => ({
+        outbox: db.get<{ status: string; error_code: string | null }>("SELECT status, error_code FROM io_outbox WHERE id = 'out1'"),
+        permit: db.get<{ revoked_at: number | null }>("SELECT revoked_at FROM permits WHERE id = ?", [permitId]),
+      }));
+      expect(row.outbox).toEqual({ status: "failed", error_code: DiagCode.E_SECRET_LEAK });
+      expect(row.permit?.revoked_at).not.toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("kernel bus rights, query route, containment", () => {
+  const graphServer: ServerConfig = {
+    id: "graph",
+    kind: "view",
+    data_dir: "private/servers/graph",
+    read_after_write: true,
+    max_restart_attempts: 3,
+  };
+
+  test("rights enforced per method and per claimed resource", async () => {
+    const dir = makeDir();
+    const store = openStore(dir);
+    try {
+      const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
+      const denied = await bus.handle("log.tail", { after_seq: 0, limit: 1, mode: "state" }, { rights: [] }).then(
+        () => "NO_ERROR",
+        (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
+      );
+      expect(denied).toBe(DiagCode.E_PERMISSION_DENIED);
+      const ok = await bus.handle("log.tail", { after_seq: 0, limit: 1, mode: "state" }, { rights: ["view:journal"] });
+      expect(ok).toMatchObject({ entries: [], high_water_commit_seq: 0 });
+      const claimDenied = await bus
+        .handle("outbox.claim", { resource_ids: ["probe", "other"], limit: 1 }, { rights: ["outbox:claim:probe"] })
+        .then(
+          () => "NO_ERROR",
+          (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
+        );
+      expect(claimDenied).toBe(DiagCode.E_PERMISSION_DENIED);
+      const ioKind = await bus.handle("outbox.claim", { resource_ids: ["probe"], limit: 1 }, { serverId: "graph" }).then(
+        () => "NO_ERROR",
+        (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
+      );
+      expect(ioKind).toBe(DiagCode.E_PERMISSION_DENIED);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("query.route propagates min_commit_seq, rejects taint, unknown provider is E_IO_UPSTREAM", async () => {
+    const dir = makeDir();
+    const store = openStore(dir);
+    try {
+      commitCell(store, { turn_id: "t1" }, "{}");
+      const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
+      const seen: { params: JcsObject | null } = { params: null };
+      bus.registerEmbedded("graph", async (_method, params) => {
+        seen.params = params;
+        return { items: [{ id: "n1" }], pagination: { has_more: false, next_cursor: null }, read_epoch: 1, taint: "clean" };
+      });
+      const result = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {} });
+      expect(result.read_epoch).toBe(1);
+      expect(seen.params?.["min_commit_seq"]).toBe(1);
+
+      bus.registerEmbedded("graph", async () => ({
+        items: [],
+        pagination: { has_more: false, next_cursor: null },
+        read_epoch: 1,
+        taint: "untrusted",
+      }));
+      const taint = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {}, max_taint: "clean" }).then(
+        () => "NO_ERROR",
+        (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
+      );
+      expect(taint).toBe(DiagCode.E_TAINT_REJECTED);
+
+      const unknown = await bus.queryRoute({ provider: "ghost", view: "nodes", scope_key: "tenant", params: {} }).then(
+        () => "NO_ERROR",
+        (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
+      );
+      expect(unknown).toBe(DiagCode.E_IO_UPSTREAM);
+
+      bus.registerEmbedded("graph", async () => {
+        throw new Error("boom");
+      });
+      const upstream = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {} }).then(
+        () => "NO_ERROR",
+        (err: unknown) => (err instanceof CapcliDomainError ? err.diagnostic.code : "RAW"),
+      );
+      expect(upstream).toBe(DiagCode.E_IO_UPSTREAM);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("data_dir containment law and symlinked component rejection at start", async () => {
+    expect(assertServerDataDirCore("graph", "private/servers/graph")).toEqual(["private", "servers", "graph"]);
+    expect(assertServerDataDirCore("graph", "private/servers/graph/data")).toEqual(["private", "servers", "graph", "data"]);
+    for (const bad of [
+      "",
+      "/abs",
+      "../escape",
+      "private/servers/other",
+      "private/servers/graph/../x",
+      "private\\servers\\graph",
+      ".",
+      "data",
+    ])
+      expect(codeOf(() => assertServerDataDirCore("graph", bad))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+
+    const dir = makeDir();
+    const store = openStore(dir);
+    try {
+      mkdirSync(join(dir, "private", "servers"), { recursive: true });
+      const outside = makeDir();
+      symlinkSync(outside, join(dir, "private", "servers", "graph"));
+      const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
+      bus.registerEmbedded("graph", async () => ({ ok: true, high_water_commit_seq: 0 }));
+      const started = await bus.start().then(
+        () => "NO_ERROR",
+        (err: unknown) =>
+          err instanceof CapcliDomainError ? err.diagnostic.code : `RAW:${err instanceof Error ? err.message : String(err)}`,
+      );
+      expect(started).toBe(DiagCode.E_CONTRACT_VIOLATION);
+      await bus.stop();
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("instance config profile/servers and kernel rights", () => {
+  const base = {
+    env: "sim",
+    mirror_sync: false,
+    topology_mode: "standalone",
+    journal_archive_mode: "disabled",
+    sim: { mode: "mock" },
+    endpoints: {},
+    vault: { backend: "plaintext" },
+    max_workers: 2,
+  };
+  test("profile and servers required; isolated bin needs valid sha; duplicates rejected", () => {
+    expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify(base)))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    const good = parseRuntimeInstanceConfigCore(
+      JSON.stringify({
+        ...base,
+        profile: "isolated",
+        servers: [
+          {
+            id: "graph",
+            kind: "view",
+            bin: "bin/graph-server",
+            bin_sha256: "a".repeat(64),
+            data_dir: "private/servers/graph",
+            read_after_write: true,
+            max_restart_attempts: 3,
+          },
+        ],
+      }),
+    );
+    expect(good.profile).toBe("isolated");
+    expect(good.servers[0]?.id).toBe("graph");
+    const noSha = {
+      ...base,
+      profile: "isolated",
+      servers: [
+        { id: "graph", kind: "view", bin: "bin/g", data_dir: "private/servers/graph", read_after_write: true, max_restart_attempts: 1 },
+      ],
+    };
+    expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify(noSha)))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    const dup = {
+      ...base,
+      profile: "embedded",
+      servers: [
+        { id: "io", kind: "io", data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 1 },
+        { id: "io", kind: "io", data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 1 },
+      ],
+    };
+    expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify(dup)))).toBe(DiagCode.E_SCHEMA_DRIFT);
+  });
+
+  test("kernel rights recognized and matched exactly", () => {
+    for (const right of ["view:journal", "view:graph.nodes", "outbox:claim:probe", "bundle:swap"])
+      expect(isKernelRightCore(right)).toBe(true);
+    expect(isKernelRightCore("cell:order.go")).toBe(false);
+    expect(matchPermitRightCore(["view:graph.nodes"], "view:graph.nodes")).toBe(true);
+    expect(matchPermitRightCore(["view:graph.nodes"], "view:graph.edges")).toBe(false);
+    expect(matchPermitRightCore(["outbox:claim:*"], "outbox:claim:probe")).toBe(true);
+  });
+});

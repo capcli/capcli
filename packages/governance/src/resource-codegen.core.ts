@@ -9,6 +9,7 @@ const SCHEMA_DSL_MAP: Readonly<Record<OpenApiOpLock["req"]["kind"], (node: OpenA
   optional: (n) => (n.kind === "optional" ? `s.optional(${renderSchemaDsl(n.inner)})` : ""),
   nullable: (n) => (n.kind === "nullable" ? `s.nullable(${renderSchemaDsl(n.inner)})` : ""),
   io_reply: (n) => (n.kind === "io_reply" ? `s.ioReply(${JSON.stringify(n.resource)}, ${JSON.stringify(n.op)})` : ""),
+  opaque: (n) => (n.kind === "opaque" ? "s.opaque()" : ""),
   object: (n) => {
     if (n.kind !== "object") return "";
     const req = new Set(n.required);

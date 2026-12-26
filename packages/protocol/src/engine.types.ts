@@ -1,6 +1,7 @@
 import type { AppliedBundleInput } from "./engine-lifecycle.types.js";
 import type { IoReply } from "./resource.types.js";
 import type { SchemaNode } from "./schema.types.js";
+import type { RegistryViewColumn, RegistryViewParam } from "./system.types.js";
 import type { DiagnosticCode, JcsObject, JcsValue, SignalPrecondition, SignalPriority, Taint } from "./wire.types.js";
 
 export interface EngineStoreHandle {
@@ -21,6 +22,7 @@ export interface RuntimeMetaRow {
   readonly id: 1;
   readonly instance_id: string;
   readonly write_seq: number;
+  readonly commit_seq: number;
   readonly active_bundle_sha: string | null;
   readonly instance_config_json: string;
   readonly mirror_epoch: number;
@@ -48,6 +50,9 @@ export interface ViewEnvelope {
   readonly result_sha256: string;
   readonly read_epoch: number;
   readonly stale_snapshot?: boolean | undefined;
+  readonly degraded?: boolean | undefined;
+  readonly quarantined_count?: number | undefined;
+  readonly taint?: Taint | undefined;
 }
 
 export interface AdmissionEmitInput {
@@ -123,4 +128,56 @@ export interface WebhookIngressResult {
 export interface WebhookServerHandle {
   readonly addr: string;
   readonly stop: () => Promise<void>;
+}
+
+/** Parsed view-definition projection executed by sql-view-server; kernel registry carries the same form. */
+export interface EngineRegistryView {
+  readonly keyCol: string;
+  readonly keyCell?: string | undefined;
+  readonly priorityCol?: string | undefined;
+  readonly optionalParams: readonly string[];
+  readonly params?: readonly RegistryViewParam[] | undefined;
+  readonly columns: readonly RegistryViewColumn[];
+  readonly fenceCols: readonly string[];
+  readonly volatileCols: readonly string[];
+  readonly secretCols: readonly string[];
+  readonly rootOnly: boolean;
+}
+
+export interface ResolvedViewEntry extends EngineRegistryView {
+  readonly id: string;
+  readonly sql: string;
+}
+
+export interface ReadonlyViewRows {
+  readonly items: readonly JcsObject[];
+  readonly readEpoch: number;
+  readonly staleSnapshot: boolean;
+}
+
+export interface HttpTransportResponse {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+}
+
+/** Outbox row projection io-server executes; mirrors the kernel lease fields it needs. */
+export interface IoOutboxRowLike {
+  readonly id: string;
+  readonly signal_id: string;
+  readonly resource_id: string;
+  readonly op: string;
+  readonly scope_key: string;
+  readonly req_json: string;
+  readonly reply_to: string;
+  readonly idempotency_key: string;
+  readonly attempts: number;
+}
+
+export interface IoOutboxQuotaRecord {
+  readonly row: IoOutboxRowLike;
+  /** Kernel permit that owns the row; empty over IPC (kernel revokes on secret-leak settle). */
+  readonly permitId: string;
+  readonly minCount: number;
+  readonly monthCount: number;
 }

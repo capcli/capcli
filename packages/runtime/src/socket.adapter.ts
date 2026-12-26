@@ -1,6 +1,8 @@
 import { FFIType, dlopen, ptr } from "bun:ffi";
-import { lstatSync, unlinkSync } from "node:fs";
-import { isIP } from "node:net";
+import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { type Server, type Socket, createConnection, createServer, isIP } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DiagCode, FROZEN_LIMITS, createCapcliError, extractErrCode, utf8Bytes } from "@capcli/protocol";
 
 const IS_WIN32 = process.platform === "win32";
@@ -30,7 +32,12 @@ export interface RuntimeSocketHandlers {
 
 export type RuntimeConnectOptions =
   | { readonly unix: string; readonly socket: RuntimeSocketHandlers }
+  | { readonly pipe: string; readonly socket: RuntimeSocketHandlers }
   | { readonly hostname: string; readonly port: number; readonly socket: RuntimeSocketHandlers };
+
+export type RuntimeListenOptions =
+  | { readonly unix: string; readonly socket: RuntimeSocketHandlers }
+  | { readonly pipe: string; readonly socket: RuntimeSocketHandlers };
 
 export interface RuntimeListener {
   readonly stop: (closeActiveConnections?: boolean) => Promise<void>;
@@ -151,6 +158,7 @@ function assertUnixPathFits(path: string): void {
 }
 
 export async function connectSocket(options: RuntimeConnectOptions): Promise<RuntimeSocket> {
+  if ("pipe" in options) return connectNamedPipe(options.pipe, options.socket);
   const socket = definedHandlers(options.socket);
   if ("unix" in options) {
     const path = normalizeUnixPath(options.unix);
@@ -160,10 +168,18 @@ export async function connectSocket(options: RuntimeConnectOptions): Promise<Run
   return wrapSocket(await Bun.connect({ hostname: options.hostname, port: options.port, socket }));
 }
 
-export function listenSocket(options: { readonly unix: string; readonly socket: RuntimeSocketHandlers }): RuntimeListener {
+export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
+  if ("pipe" in options) return listenNamedPipe(options.pipe, options.socket);
   const path = normalizeUnixPath(options.unix);
   assertUnixPathFits(path);
   const listener = Bun.listen({ unix: path, socket: definedHandlers(options.socket) });
+  if (!IS_WIN32) {
+    try {
+      chmodSync(path, 0o600);
+    } catch (err) {
+      if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+    }
+  }
   // Identity of the socket file we bound, so stop() unlinks only our own
   // stale file (Windows and POSIX both leave it behind) and never a
   // successor's or an unrelated file.
@@ -228,4 +244,176 @@ export async function probeUnixSocket(socketPath: string): Promise<boolean> {
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+const PIPE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * Platform address for a named channel: a Windows Named Pipe
+ * (`\\.\pipe\capcli-<name>`, owner-only DACL applied at listen time) or,
+ * on POSIX, a Unix socket inside a private per-uid tmp dir. Prefer an
+ * explicit `unix` path inside the server data dir on POSIX; `pipe` is the
+ * portable name form.
+ */
+export function namedPipePath(name: string): string {
+  if (!PIPE_NAME_RE.test(name) || name.includes(".."))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid pipe name ${JSON.stringify(name)}`,
+      culprit: "caller",
+    });
+  if (IS_WIN32) return `\\\\.\\pipe\\capcli-${name}`;
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  return join(tmpdir(), `capcli-pipes-${uid}`, `${name}.sock`);
+}
+
+/** Create (or tighten) a socket directory to owner-only 0700; symlinks are rejected. */
+export function ensurePrivateSocketDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory())
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `socket dir must be a real directory: ${dir}`,
+      culprit: "engine",
+    });
+  if (!IS_WIN32) chmodSync(dir, 0o700);
+}
+
+const wrapNetSocket = (raw: Socket): RuntimeSocket => ({
+  // node:net buffers the whole chunk; byteLength means "accepted", drain
+  // still signals backpressure release to createSocketWriter callers.
+  write: (bytes) => {
+    raw.write(bytes);
+    return bytes.byteLength;
+  },
+  end: () => {
+    raw.end();
+  },
+  terminate: () => {
+    raw.destroy();
+  },
+  // Named pipes have no peer-uid credential; never fabricate one.
+  peerUid: () => null,
+});
+
+const wireNetSocket = (raw: Socket, handlers: RuntimeSocketHandlers): RuntimeSocket => {
+  const socket = wrapNetSocket(raw);
+  raw.on("data", (chunk: Buffer) => handlers.data?.(socket, new Uint8Array(chunk)));
+  raw.on("drain", () => handlers.drain?.(socket));
+  raw.on("error", (err: Error) => handlers.error?.(socket, err));
+  raw.on("close", () => handlers.close?.(socket));
+  return socket;
+};
+
+/**
+ * Windows only, reasoned-from-spec (unverified on this VM): replace the
+ * pipe's DACL with a protected owner+SYSTEM-only DACL via advapi32
+ * (SDDL `D:P(A;;GA;;;OW)(A;;GA;;;SY)`). Failure is a typed hard error:
+ * the pipe is never served under the default DACL.
+ */
+const requireFfiPointer = (ok: number, value: bigint | undefined, fail: () => never): bigint => {
+  if (ok === 0 || value === undefined || value === 0n) fail();
+  return value ?? 0n;
+};
+
+function applyOwnerOnlyPipeDacl(pipePath: string): void {
+  const failDacl = (reason: string): never => {
+    throw createCapcliError({
+      code: DiagCode.E_SANDBOX_UNAVAILABLE,
+      remedy: `named pipe owner-only DACL unavailable (${reason}); refusing to serve ${pipePath} under the default DACL`,
+      culprit: "engine",
+    });
+  };
+  try {
+    const advapi = dlopen("advapi32.dll", {
+      ConvertStringSecurityDescriptorToSecurityDescriptorW: {
+        args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.i32,
+      },
+      GetSecurityDescriptorDacl: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      SetNamedSecurityInfoW: {
+        args: [FFIType.ptr, FFIType.i32, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
+        returns: FFIType.u32,
+      },
+    });
+    const kernel = dlopen("kernel32.dll", { LocalFree: { args: [FFIType.ptr], returns: FFIType.ptr } });
+    const utf16 = (text: string): Buffer => Buffer.from(`${text}\0`, "utf16le");
+    const sdOut = new BigUint64Array(1);
+    const sizeOut = new Uint32Array(1);
+    const converted = advapi.symbols.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+      ptr(utf16("D:P(A;;GA;;;OW)(A;;GA;;;SY)")),
+      1,
+      ptr(sdOut),
+      ptr(sizeOut),
+    );
+    const sd = requireFfiPointer(converted, sdOut[0], () => failDacl("SDDL conversion failed"));
+    try {
+      const present = new Int32Array(1);
+      const daclOut = new BigUint64Array(1);
+      const defaulted = new Int32Array(1);
+      const got = advapi.symbols.GetSecurityDescriptorDacl(sd, ptr(present), ptr(daclOut), ptr(defaulted));
+      const dacl = requireFfiPointer(got === 0 || present[0] === 0 ? 0 : 1, daclOut[0], () => failDacl("DACL extraction failed"));
+      const SE_KERNEL_OBJECT = 6;
+      const DACL_SECURITY_INFORMATION = 0x00000004;
+      const PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
+      const rc = advapi.symbols.SetNamedSecurityInfoW(
+        ptr(utf16(pipePath)),
+        SE_KERNEL_OBJECT,
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        null,
+        null,
+        dacl,
+        null,
+      );
+      if (rc !== 0) failDacl(`SetNamedSecurityInfoW rc=${rc}`);
+    } finally {
+      kernel.symbols.LocalFree(sd);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === "CapcliDomainError") throw err;
+    failDacl(err instanceof Error ? err.message : String(err));
+  }
+}
+
+function listenNamedPipe(name: string, handlers: RuntimeSocketHandlers): RuntimeListener {
+  const pipePath = namedPipePath(name);
+  if (!IS_WIN32) {
+    ensurePrivateSocketDir(join(tmpdir(), `capcli-pipes-${typeof process.getuid === "function" ? process.getuid() : 0}`));
+    return listenSocket({ unix: pipePath, socket: handlers });
+  }
+  const active = new Set<Socket>();
+  const server: Server = createServer((raw) => {
+    active.add(raw);
+    raw.on("close", () => active.delete(raw));
+    const socket = wireNetSocket(raw, handlers);
+    handlers.open?.(socket);
+  });
+  server.listen(pipePath);
+  try {
+    applyOwnerOnlyPipeDacl(pipePath);
+  } catch (err) {
+    server.close();
+    throw err;
+  }
+  return {
+    stop: async (closeActiveConnections?: boolean): Promise<void> => {
+      if (closeActiveConnections === true) for (const raw of active) raw.destroy();
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()));
+    },
+  };
+}
+
+async function connectNamedPipe(name: string, handlers: RuntimeSocketHandlers): Promise<RuntimeSocket> {
+  const pipePath = namedPipePath(name);
+  if (!IS_WIN32) return connectSocket({ unix: pipePath, socket: handlers });
+  return new Promise<RuntimeSocket>((resolvePromise, rejectPromise) => {
+    const raw = createConnection(pipePath);
+    const socket = wireNetSocket(raw, handlers);
+    raw.once("connect", () => {
+      handlers.open?.(socket);
+      resolvePromise(socket);
+    });
+    raw.once("error", rejectPromise);
+  });
 }

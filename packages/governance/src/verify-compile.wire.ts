@@ -5,22 +5,22 @@ import {
   type StagedBundleArtifact,
   type VerifyOptions,
   type VerifyStageResult,
-  createCapcliError,
   createDiagnostic,
   decodeUtf8Lossy,
   fromEntries,
   objectEntries,
   objectValues,
 } from "@capcli/protocol";
-import { nowMs, sha256Hex, verifyAnchoredDirectory } from "@capcli/runtime";
+import { nowMs } from "@capcli/runtime";
 import ts from "typescript";
 import { computeModuleComplexitiesCore, enforceLibCeilingsCore, enforceVerifyCeilingsCore } from "./ast-metrics.core.js";
 import { checkCellAstPurityCore } from "./ast-purity.core.js";
 import { inferCellRightsCore } from "./ast-rights.core.js";
+import { validateExternalViewSpecCore } from "./external-view.core.js";
+import { checkExternalViewProvidersCore } from "./graph-refs.core.js";
 import { checkRegistryGraphDiagsCore } from "./registry-graph.core.js";
 import { collectTypecheckSupportFiles, readDirectoryTsFiles } from "./staging.wire.js";
-import { TS_LIB_MANIFEST_SHA256 } from "./ts-lib-anchor.core.js";
-import { readTsLibBundle, resolveTsLibDir } from "./ts-lib-cache.wire.js";
+import { loadVerifiedTsLib } from "./ts-lib-cache.wire.js";
 import { runTypecheckFilesCore } from "./ts-typecheck.core.js";
 import type { ExtractedBundleArtifacts, StagedSourceTexts } from "./verify.types.js";
 
@@ -31,6 +31,7 @@ export function runAstPurityStage(sources: StagedSourceTexts, options: VerifyOpt
     ...objectValues(sources.cellSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text, options.sliceCell)),
     ...sources.cellSupportSources.flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text, options.sliceCell)),
     ...objectValues(sources.resourceSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text)),
+    ...objectValues(sources.externalViewSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text)),
     ...objectValues(sources.scenarioSources).flatMap((e) => checkCellAstPurityCore(e.file_path, e.source_text)),
   ];
   return { stage: "ast_purity", ok: diagnostics.length === 0, duration_ms: nowMs() - startMs, diagnostics };
@@ -58,18 +59,19 @@ export function runCompileStage(
   });
   const stagedFiles = { ...readDirectoryTsFiles(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
   const explicitLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : null;
-  const tsLibDir = explicitLib ?? resolveTsLibDir();
-  const bundle = readTsLibBundle(tsLibDir);
-  if (bundle.manifestText === null)
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: `ts-lib dir ${tsLibDir} has no manifest.json; run \`bun run build\` from the repo root to generate the bundled ts-lib assets, or point the ts-lib option at a complete anchored ts-lib directory`,
-      culprit: "engine",
-    });
-  // Single anchored-directory verification for both the bundled lib (pinned
-  // manifest hash) and an explicit lib dir (its own manifest hash).
-  verifyAnchoredDirectory(tsLibDir, explicitLib === null ? TS_LIB_MANIFEST_SHA256 : sha256Hex(bundle.manifestText), ts.version);
-  const diagnostics = [...runTypecheckFilesCore(stagedFiles, bundle.files), ...results.flatMap(([, res]) => res.diagnostics)];
+  const bundle = loadVerifiedTsLib(explicitLib, ts.version);
+  // Offline ExternalViewSpec validation: sim_mock vs row schema, zero
+  // @secret in row/params, taint_policy, provider declared in
+  // system.manifest.view_providers[]. No provider binary is spawned.
+  const externalViewDiags = [
+    ...objectValues(artifacts.externalViews).flatMap((spec) => validateExternalViewSpecCore(spec)),
+    ...checkExternalViewProvidersCore(artifacts.externalViews, sources.systemManifest.view_providers),
+  ];
+  const diagnostics = [
+    ...runTypecheckFilesCore(stagedFiles, bundle.files),
+    ...results.flatMap(([, res]) => res.diagnostics),
+    ...externalViewDiags,
+  ];
   const inferredRights = fromEntries(results.map(([id, res]) => [id, res.inferredRights]));
   return {
     stage: { stage: "compile", ok: diagnostics.length === 0, duration_ms: nowMs() - startMs, diagnostics },
@@ -84,6 +86,7 @@ const starterDriftDiags = (archive: SourceArchive, staged: StagedBundleArtifact)
   const normalize = (dts: string): string =>
     dts
       .replace(/import[^;]+;/, "")
+      .replace(/export\s*\{\}\s*;/, "")
       .replace(/"([A-Za-z_$][A-Za-z0-9_$]*)"(\??:)/g, "$1$2")
       .replace(/;/g, "")
       .replace(/,([\]}])/g, "$1")

@@ -194,7 +194,7 @@ poll_order_status() {
   POLL_DEADLINE=$(($(date +%s) + 30))
   while :; do
     if ORDER_JSON=$("$BIN" inspect "escrow_order:$1" --format json 2>"$TMP_ERR"); then
-      ORDER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; if(!r) process.exit(1); console.log(JSON.parse(r.json_state).status);' "$ORDER_JSON")
+      ORDER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; if(!r) process.exit(1); console.log(r.json_state.status);' "$ORDER_JSON")
       if [ "$ORDER_STATUS" = "$2" ]; then
         return 0
       fi
@@ -281,6 +281,7 @@ test "$(jget "$(cat "$TMP_OUT")" can_invoke_now)" = "true"
 test "$(file_bytes "$TMP_OUT")" -le 800
 "$BIN" status --caps >"$TMP_OUT"
 test "$(file_bytes "$TMP_OUT")" -le 600
+test "$(file_bytes "$WORK/SKILL.md")" -le 2000
 "$BIN" status --drift --format json >/dev/null
 "$BIN" query subsequences --format json >/dev/null
 step limit_validation
@@ -366,7 +367,7 @@ GATE_DEADLINE=$(($(date +%s) + 30))
 GATE_ID=""
 while [ -z "$GATE_ID" ]; do
   ORDER_JSON=$("$BIN" inspect escrow_order:ord_900 --format json)
-  GATE_ID=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; const gate=r?JSON.parse(r.json_state).approval_gate:null; console.log(gate?.gate_id??"");' "$ORDER_JSON")
+  GATE_ID=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; const gate=r?r.json_state.approval_gate:null; console.log(gate?.gate_id??"");' "$ORDER_JSON")
   if [ -z "$GATE_ID" ]; then
     if [ "$(date +%s)" -ge "$GATE_DEADLINE" ]; then
       printf '%s\n' "approval_gate never appeared for ord_900" >&2
@@ -413,7 +414,7 @@ FRAUD_JSON=$(CAPCLI_PERMIT="$ROOT_TOKEN" "$BIN" emit escrow_order:ord_fraud_900.
 assert_field "$FRAUD_JSON" wait_status settled
 poll_order_status ord_fraud_900 disputed
 LEDGER_JSON=$("$BIN" inspect ledger:ord_fraud_900 --format json)
-LEDGER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; console.log(r?JSON.parse(r.json_state).status:"");' "$LEDGER_JSON")
+LEDGER_STATUS=$(bun -e 'const d=JSON.parse(process.argv[1]); const r=d.items[0]; console.log(r?r.json_state.status:"");' "$LEDGER_JSON")
 test "$LEDGER_STATUS" = "refunded"
 expect_rc 1 E_CONTRACT_VIOLATION env CAPCLI_PERMIT="$ROOT_TOKEN" "$BIN" emit topic.fraud_flagged '{"order_id":"ord_fraud_900","reason":"chargeback"}' --format json
 bun -e 'const e=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); if(!String(e.hint??"").toLowerCase().includes("internal")) process.exit(1);' "$TMP_OUT"

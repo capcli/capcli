@@ -1,18 +1,23 @@
 import {
-  type ResolvedViewEntry,
-  admitSignal,
-  buildViewDefinition,
-  deriveWebhookDedupKey,
+  type EngineHandleOptions,
+  admitSignalSync,
+  deriveStateDirFromDbPathCore,
   engineRegistryViewOf,
-  executeViewQuery,
-  extractWebhookFields,
-  formatWebhookTarget,
   grantPermit,
+  markIoOutboxResult,
   readCellJsonState,
-  reconcileAmbiguousIo,
+  readInstanceConfig,
   runDispatchTick,
   withEngineDb,
 } from "@capcli/engine";
+import {
+  createIoVaultContext,
+  deriveWebhookDedupKey,
+  extractWebhookFields,
+  formatWebhookTarget,
+  normalizeIoReplyCore,
+  vaultScanText,
+} from "@capcli/io-server";
 import {
   CapcliDomainError,
   DiagCode,
@@ -33,6 +38,8 @@ import {
   parseSignalTarget,
   validateSchemaNode,
 } from "@capcli/protocol";
+import { sha256Hex } from "@capcli/runtime";
+import { type ResolvedViewEntry, buildViewDefinition, executeSqlViewQueryInput, executeViewQuery } from "@capcli/sql-view-server";
 import type { GovernanceStore } from "./engine-store.wire.js";
 import { type ScenarioMockState, ioKey, processScenarioOutbox } from "./scenario-outbox.wire.js";
 import { parseAndProveViewSqlCore } from "./sql-proof.core.js";
@@ -100,10 +107,27 @@ export function createScenarioHarness(
     turn_budget: 1_000_000,
   });
   const mocks: ScenarioMockState = { defaults: new Map(), queues: new Map(), faults: new Map() };
+  const emittedSignalIds: string[] = [];
+  const pendingDenials: { readonly signalIds: readonly string[]; readonly expectedCode: DiagnosticCode }[] = [];
   const viewCache = new Map<string, ResolvedViewEntry>();
   const stateSchemas: Readonly<Record<string, SchemaNode>> = fromEntries(
     objectEntries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
   );
+
+  // Governance composes the io/sql handles for the scenario store itself:
+  // vault scan over the staging state dir (ephemeral key, no copied secrets)
+  // and read-only SQL view execution. Admission is synchronous, so a denial
+  // throws from emit/emitUntrusted and assertDenied catches it directly.
+  const vault = createIoVaultContext({
+    stateDir: deriveStateDirFromDbPathCore(store.dbPath),
+    backend: readInstanceConfig(store).vault.backend,
+    vaultRefs: () => Object.values(artifacts.resources).flatMap((resource) => resource.vault_refs ?? []),
+  });
+  const engineOptions: EngineHandleOptions = {
+    vaultScanSync: (text: string) => vaultScanText(vault, text),
+    vaultScan: async (text: string) => vaultScanText(vault, text),
+    sqlViewQuery: async (input) => withEngineDb(store, "ro", (db) => executeSqlViewQueryInput(db, input)),
+  };
 
   const emitTarget = (target: string, payload: JcsValue, taint: Taint, activeScope: string, dedupKey?: string): void => {
     const parsed = parseSignalTarget(target);
@@ -121,7 +145,8 @@ export function createScenarioHarness(
       failScenario(`unknown scenario target ${target}`);
     }
     seq += 1;
-    admitSignal(
+    emittedSignalIds.push(`scen_sig_${seq}`);
+    admitSignalSync(
       store,
       {
         target,
@@ -137,6 +162,7 @@ export function createScenarioHarness(
         ...(dedupKey !== undefined ? { dedup_key: dedupKey, dedup_global: true } : {}),
       },
       clock,
+      engineOptions,
     );
   };
 
@@ -151,7 +177,35 @@ export function createScenarioHarness(
 
   const processOutbox = (hold: ReadonlySet<string>): number => processScenarioOutbox(store, hold, artifacts, mocks, clock);
 
+  // External views are served offline from sim_mock; no provider binary,
+  // no bus, no network. Params are validated against the declared schema
+  // (limit/cursor are harness pagination, not provider params).
+  const queryExternalView = (viewId: string, params: JcsObject): ScenarioQueryResult | null => {
+    const spec = artifacts.externalViews[viewId];
+    if (spec === undefined) return null;
+    const parsed = parseScenarioQueryOpts(params, viewId, false);
+    const errs = validateSchemaNode(spec.params, parsed.params);
+    if (errs.length > 0) failScenario(`external view ${viewId} params invalid: ${errs.join("; ")}`);
+    const offset = parsed.after_key !== undefined ? Number(parsed.after_key) : 0;
+    if (!Number.isSafeInteger(offset) || offset < 0) failScenario(`invalid cursor for external view ${viewId}`);
+    const limit = parsed.limit ?? spec.sim_mock.length;
+    const items = spec.sim_mock.slice(offset, offset + limit);
+    const nextOffset = offset + items.length;
+    return {
+      items,
+      pagination: {
+        has_more: nextOffset < spec.sim_mock.length,
+        next_cursor: nextOffset < spec.sim_mock.length ? String(nextOffset) : null,
+      },
+      view_sha256: sha256Hex(canonicalizeJcs(spec)),
+      result_sha256: sha256Hex(canonicalizeJcs(items)),
+      read_epoch: 0,
+    };
+  };
+
   const queryScoped = (targetScope: string, viewId: string, params: JcsObject): ScenarioQueryResult => {
+    const external = queryExternalView(viewId, params);
+    if (external !== null) return external;
     let def = viewCache.get(viewId);
     if (def === undefined) {
       const view = artifacts.views[viewId];
@@ -160,7 +214,7 @@ export function createScenarioHarness(
       viewCache.set(viewId, def);
     }
     const parsed = parseScenarioQueryOpts(params, viewId, def.priorityCol !== undefined);
-    const env = executeViewQuery(store, def, { scope_key: targetScope, ...parsed });
+    const env = withEngineDb(store, "ro", (db) => executeViewQuery(db, def, { scope_key: targetScope, ...parsed }));
     return {
       items: env.items,
       pagination: env.pagination,
@@ -168,6 +222,29 @@ export function createScenarioHarness(
       result_sha256: env.result_sha256,
       read_epoch: env.read_epoch,
     };
+  };
+
+  // Admission denials throw synchronously from emit; dispatch denials
+  // (cell Fail -> dlq with the diagnostic code) only settle at drain.
+  // assertDenied records those and drain flushes the expectation.
+  const verifyPendingDenials = (): void => {
+    for (const pending of pendingDenials.splice(0)) {
+      const rows = withEngineDb(store, "ro", (db) =>
+        pending.signalIds.map((id) =>
+          db.get<{ readonly status: string; readonly error_code: string | null }>(
+            "SELECT s.status AS status, j.error_code AS error_code FROM signals s LEFT JOIN journal j ON j.signal_id = s.id WHERE s.id = ? ORDER BY j.seq DESC LIMIT 1",
+            [id],
+          ),
+        ),
+      );
+      const denied = rows.some(
+        (row) => row !== null && row !== undefined && row.status !== "committed" && row.error_code === pending.expectedCode,
+      );
+      if (!denied)
+        failScenario(
+          `expected denial ${pending.expectedCode}, got ${rows.map((row) => `${row?.status ?? "missing"}:${row?.error_code ?? "none"}`).join(",")}`,
+        );
+    }
   };
 
   return {
@@ -178,9 +255,12 @@ export function createScenarioHarness(
       for (const [r, o] of opts?.holdIo ?? []) assertIoOp(r, o);
       const hold = new Set((opts?.holdIo ?? []).map(([r, o]) => ioKey(r, o)));
       for (let cycle = 0; cycle < MAX_DRAIN_CYCLES; cycle += 1) {
-        const batch = await runDispatchTick(store, bundleDir, clock, artifacts.systemManifest.limits);
+        const batch = await runDispatchTick(store, bundleDir, clock, artifacts.systemManifest.limits, undefined, engineOptions);
         const ioCount = processOutbox(hold);
-        if (batch.claimed === 0 && ioCount === 0) return;
+        if (batch.claimed === 0 && ioCount === 0) {
+          verifyPendingDenials();
+          return;
+        }
       }
       failScenario(`drain exceeded ${MAX_DRAIN_CYCLES} cycles`);
     },
@@ -214,11 +294,21 @@ export function createScenarioHarness(
       });
       if (ioId === null) failScenario(`no ambiguous io_outbox row for ${ioKey(resourceId, op)}`);
       const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
-      reconcileAmbiguousIo(
+      // Embedded scenario settle: kernel-side markIoOutboxResult with the
+      // io-server reply normalization (isolated reconcile goes over IPC).
+      markIoOutboxResult(
         store,
+        ioId,
         resolution === "ok"
-          ? { io_id: ioId, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }
-          : { io_id: ioId, resolution: "fail", ...(errCode !== undefined ? { error_code: errCode } : {}) },
+          ? {
+              status: "done",
+              reply_payload: normalizeIoReplyCore(true, payload === undefined ? null : payload, undefined, undefined, ioId),
+            }
+          : {
+              status: "failed",
+              error_code: errCode ?? DiagCode.E_IO_UPSTREAM,
+              reply_payload: normalizeIoReplyCore(false, undefined, errCode ?? DiagCode.E_IO_UPSTREAM, undefined, ioId),
+            },
         clock,
       );
     },
@@ -234,16 +324,19 @@ export function createScenarioHarness(
     assertCell: (cellId, partitionKey, pred) => {
       if (artifacts.registryCells[cellId] === undefined) failScenario(`unknown scenario cell ${cellId}`);
       const state = readCellJsonState(store, cellId, scopeKey, partitionKey);
-      if (!pred(state)) failScenario(`assertCell failed for ${cellId}:${partitionKey}`);
+      if (!pred(state)) failScenario(`assertCell failed for ${cellId}:${partitionKey}: state=${canonicalizeJcs(state)}`);
     },
     assertDenied: (fn, expectedCode: DiagnosticCode) => {
+      const before = emittedSignalIds.length;
       try {
         fn();
       } catch (err) {
         if (err instanceof CapcliDomainError && err.diagnostic.code === expectedCode) return;
         failScenario(`expected denial ${expectedCode}, got ${err instanceof Error ? err.message : String(err)}`);
       }
-      failScenario(`expected denial ${expectedCode}, but call succeeded`);
+      const signalIds = emittedSignalIds.slice(before);
+      if (signalIds.length === 0) failScenario(`expected denial ${expectedCode}, but call succeeded without emitting`);
+      pendingDenials.push({ signalIds, expectedCode });
     },
     assert: (cond, message) => {
       if (!cond) failScenario(message);

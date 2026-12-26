@@ -1,6 +1,7 @@
 import {
   DiagCode,
   type Diagnostic,
+  type ExternalViewSpec,
   type JcsValue,
   type RegistryCellEntry,
   type RegistryFixtureEntry,
@@ -37,6 +38,7 @@ const SCHEMA_SHAPE_MAP: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) =
   optional: (n) => (n.kind === "optional" ? ["?", schemaShape(n.inner)] : null),
   nullable: (n) => (n.kind === "nullable" ? ["n", schemaShape(n.inner)] : null),
   io_reply: (n) => (n.kind === "io_reply" ? ["io", n.resource, n.op] : null),
+  opaque: (n) => (n.kind === "opaque" ? ["opaque"] : null),
 };
 
 const schemaShape = (node: SchemaNode): JcsValue => SCHEMA_SHAPE_MAP[node.kind](node);
@@ -51,12 +53,45 @@ const checkPrefetchViews = (
     .map(([slot, p]) =>
       createDiagnostic({
         code: DiagCode.E_VERIFY_VIEW,
-        remedy: `cell ${label} prefetch.${slot} references non-workspace view ${p.view_id}`,
+        remedy:
+          registry.external_views !== undefined && hasOwn(registry.external_views, p.view_id)
+            ? `cell ${label} prefetch.${slot} references external view ${p.view_id}; Cell.prefetch[] accepts SQL Views only, ExternalViews are banned from prefetch`
+            : `cell ${label} prefetch.${slot} references non-workspace view ${p.view_id}`,
         culprit: "cell",
       }),
     );
 
+/**
+ * Registry-level external view invariants: record key is exactly
+ * `<provider>.<view>` and no external view shadows a SQL view id.
+ * Provider declaration against `system.manifest.view_providers[]` is
+ * checked where the manifest is available (verify compile/resources
+ * stages via `checkExternalViewProvidersCore`).
+ */
+const checkExternalViewRegistryCore = (registry: RegistryJson): readonly Diagnostic[] =>
+  objectEntries(registry.external_views ?? {}).flatMap(([key, spec]) => [
+    ...(key === `${spec.provider}.${spec.view}`
+      ? []
+      : [
+          createDiagnostic({
+            code: DiagCode.E_VERIFY_VIEW,
+            remedy: `external view registry key ${key} does not match ${spec.provider}.${spec.view}`,
+            culprit: "cell",
+          }),
+        ]),
+    ...(hasOwn(registry.views, key)
+      ? [
+          createDiagnostic({
+            code: DiagCode.E_VERIFY_VIEW,
+            remedy: `external view ${key} shadows SQL view ${key}; Views and ExternalViews are disjoint`,
+            culprit: "cell",
+          }),
+        ]
+      : []),
+  ]);
+
 export const checkRefReachabilityCore = (registry: RegistryJson, sliced = false): readonly Diagnostic[] => [
+  ...checkExternalViewRegistryCore(registry),
   ...objectEntries(registry.cells).flatMap(([cid, cell]) => [
     ...(sliced
       ? []
@@ -192,3 +227,23 @@ export const checkPrefetchParamsCore = (registry: RegistryJson): readonly Diagno
       ),
     ),
   ]);
+
+/**
+ * Every `contracts/views/*.ts` provider must be declared in
+ * `system.manifest.view_providers[]` (absent list declares none).
+ */
+export const checkExternalViewProvidersCore = (
+  externalViews: Readonly<Record<string, ExternalViewSpec>>,
+  viewProviders: readonly string[] | undefined,
+): readonly Diagnostic[] =>
+  objectEntries(externalViews).flatMap(([, spec]) =>
+    viewProviders?.includes(spec.provider) === true
+      ? []
+      : [
+          createDiagnostic({
+            code: DiagCode.E_VERIFY_VIEW,
+            remedy: `external view ${spec.provider}.${spec.view} provider ${spec.provider} is not listed in system.manifest.view_providers[]`,
+            culprit: "cell",
+          }),
+        ],
+  );

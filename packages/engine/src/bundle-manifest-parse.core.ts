@@ -9,13 +9,14 @@ import {
   createCapcliError,
   isArrayOf,
   isJcsObject,
+  isPortableRelativePathCore,
   parseJcs,
+  pathFoldKeyCore,
   reqNonEmptyStr,
   reqNonNegInt,
   reqPlainObj,
 } from "@capcli/protocol";
 import type { BundleManifestFile, BundleManifestV2, BundleSigFile } from "./bundle-manifest.types.js";
-import { isPortableRelativePathCore, pathFoldKeyCore } from "./portable-path.core.js";
 
 export const BUNDLE_SIG_FILENAME = "bundle.sig.json";
 

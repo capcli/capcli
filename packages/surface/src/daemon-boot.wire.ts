@@ -1,30 +1,39 @@
 import {
+  admitSignal,
+  assertPermitRowActiveCore,
   assertRuntimeEnvConfig,
   assertWorkspaceSystemManifest,
+  claimOutboxLeases,
   clearHeartbeat,
+  markIoOutboxResult,
   readActiveBundle,
+  readActiveRegistry,
   readEngineMetricsSnapshot,
+  readInstanceConfig,
+  readRuntimeMeta,
+  readWebhookPermit,
   reclaimDeadEpochLeases,
   reclaimExpiredLeases,
   runDispatchTick,
-  runIoOutboxTick,
-  startWebhookServer,
   touchHeartbeat,
 } from "@capcli/engine";
 import { parseRegistryJsonCore, verifyHydratedBundleDir } from "@capcli/governance";
-import { assertMirrorUri, utf8Bytes } from "@capcli/protocol";
+import { createIoVaultContext, createVaultCacheCore, resolveVaultSecrets, startIoServer, startWebhookServer } from "@capcli/io-server";
+import { DEFAULT_SYSTEM_LIMITS, assertMirrorUri, utf8Bytes } from "@capcli/protocol";
 import {
   DiagCode,
   type JcsObject,
   type SourceArchive,
   type WebhookServerHandle,
   createCapcliError,
+  quotaRecordOfLeaseCore,
   resolveCommandSpec,
 } from "@capcli/protocol";
 import { currentPid, nowMs, readEnvVar, sleepMs, unlinkFile, writeAtomicBytes, writeStderrJsonLog } from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
 import { bootDaemonStore, createDaemonHandle, loadDaemonRuntime, prepareDaemonBoot } from "./daemon-runtime.wire.js";
+import { engineOptionsFor } from "./engine-options.wire.js";
 import { renderPrometheusMetrics } from "./metrics.core.js";
 import { type MirrorController, createMirrorController } from "./mirror-controller.wire.js";
 import { createMirrorLock, syncMirrorOnCommit } from "./mirror-sync.wire.js";
@@ -37,6 +46,7 @@ import {
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
+import { type ServerSupervisor, startServerSupervisor } from "./server-supervisor.wire.js";
 import type { SurfaceStore } from "./store.wire.js";
 import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
@@ -99,6 +109,7 @@ function buildControlCallback(
 
 async function runFirstDaemonTicks(input: {
   readonly activeStore: SurfaceStore;
+  readonly stateDir: string;
   readonly bundlesDir: string;
   readonly activeBundleSha: string | null;
   readonly resources: Readonly<Record<string, ReturnType<typeof loadDaemonRuntime>["resources"][string]>>;
@@ -106,7 +117,7 @@ async function runFirstDaemonTicks(input: {
   readonly mirrorUri: string | undefined;
   readonly prevHeartbeatTs: number;
 }): Promise<void> {
-  const { activeStore, bundlesDir, activeBundleSha, resources, mirror, mirrorUri, prevHeartbeatTs } = input;
+  const { activeStore, stateDir, bundlesDir, activeBundleSha, resources, mirror, mirrorUri, prevHeartbeatTs } = input;
   reclaimDeadEpochLeases(activeStore, prevHeartbeatTs, nowMs());
   reclaimExpiredLeases(activeStore, nowMs());
   const firstDisp = await runDispatchTick(
@@ -115,10 +126,11 @@ async function runFirstDaemonTicks(input: {
     nowMs(),
     undefined,
     mirror.activeMirror(mirrorUri),
+    engineOptionsFor(activeStore, stateDir),
   );
   mirror.adoptLease(firstDisp.mirror);
-  const firstIo = await runIoOutboxTick(activeStore, resources, nowMs(), mirror.activeMirror(mirrorUri));
-  mirror.adoptLease(firstIo.mirror);
+  void resources;
+  void mirrorUri;
 }
 
 function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
@@ -154,14 +166,29 @@ export async function runUpDaemon(
   let rpc: Awaited<ReturnType<typeof startDaemonRpcListener>> | undefined;
   const webhookRef: { current: WebhookServerHandle | undefined } = { current: undefined };
   let loop: ReturnType<typeof startDaemonLoop> | undefined;
+  let supervisor: ServerSupervisor | undefined;
   const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
+  const stopIoRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
+  const vaultCache = createVaultCacheCore();
   const startHooks = (entries: readonly WebhookEntry[], addr: string = opts.webhookAddr) =>
-    startWebhookServer(activeStore, addr, entries, {
-      tls: opts.tls,
-      allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
-      metricsBearerToken: readEnvVar("CAPCLI_METRICS_TOKEN"),
-      renderMetrics: () => renderPrometheusMetrics(readEngineMetricsSnapshot(activeStore)),
-    });
+    startWebhookServer(
+      {
+        resolveWebhookPermit: async (resourceId, atMs) =>
+          assertPermitRowActiveCore(readWebhookPermit(activeStore, resourceId), "webhook permit", atMs).id,
+        admit: (input, atMs) => admitSignal(activeStore, input, atMs, engineOptionsFor(activeStore, opts.stateDir)),
+        vaultSecrets: (refs) =>
+          resolveVaultSecrets(refs, opts.stateDir, { backend: readInstanceConfig(activeStore).vault.backend }, vaultCache),
+        maxWebhookBytes: () => DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
+      },
+      addr,
+      entries,
+      {
+        tls: opts.tls,
+        allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+        metricsBearerToken: readEnvVar("CAPCLI_METRICS_TOKEN"),
+        renderMetrics: () => renderPrometheusMetrics(readEngineMetricsSnapshot(activeStore)),
+      },
+    );
   try {
     const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
     verifyActiveBundleSignature(activeStore, bundlesDir, activeBundleSha);
@@ -173,6 +200,48 @@ export async function runUpDaemon(
           })
         : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
     webhookRef.current = await startHooks(webhooks);
+    const instanceConfig = readInstanceConfig(activeStore);
+    const supervisedServers = [
+      { id: "io", kind: "io" as const, data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 5 },
+      ...instanceConfig.servers.filter((server) => server.id !== "io"),
+    ];
+    // Live resources: apply/cutover reloads swap the holder so the embedded
+    // io-server never claims/executes against boot-time (pre-apply) resources.
+    const liveResources: { current: typeof resources } = { current: resources };
+    const ioServer = await startIoServer({
+      vault: createIoVaultContext({
+        stateDir: opts.stateDir,
+        backend: () => readInstanceConfig(activeStore).vault.backend,
+        vaultRefs: () => Object.values(readActiveRegistry(activeStore)?.resources ?? {}).flatMap((r) => r.vaultRefs),
+      }),
+      resourcesOf: () => liveResources.current,
+      endpointsOf: () => readInstanceConfig(activeStore).endpoints,
+      simModeOf: () => readInstanceConfig(activeStore).sim.mode,
+      envOf: () => readInstanceConfig(activeStore).env,
+      maxWorkersOf: () => readInstanceConfig(activeStore).max_workers,
+      claim: async (limit, atMs) => {
+        const registry = readActiveRegistry(activeStore);
+        const leases = await claimOutboxLeases(activeStore, Object.keys(liveResources.current), limit, atMs, {
+          deliveryOf: (resourceId, op) => registry?.resources[resourceId]?.operations[op]?.delivery,
+          rateLimitOf: (resourceId) => registry?.resources[resourceId]?.rateLimit,
+        });
+        return leases.map(quotaRecordOfLeaseCore);
+      },
+      host: {
+        settle: (ioId, result, atMs) => markIoOutboxResult(activeStore, ioId, result, atMs),
+      },
+    });
+    stopIoRef.current = () => ioServer.stop();
+    supervisor = await startServerSupervisor({
+      stateDir: opts.stateDir,
+      workspaceDir: opts.workspaceDir,
+      profile: instanceConfig.profile,
+      servers: supervisedServers,
+      spawnDefaults: false,
+      store: activeStore,
+      commitSeq: () => readRuntimeMeta(activeStore).commit_seq,
+      vaultHandler: (method, params) => ioServer.handleVault(method, params),
+    });
     writeDaemonDiscovery(opts.stateDir, rpc.endpoint);
     touchHeartbeat(activeStore, nowMs());
     const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
@@ -191,7 +260,16 @@ export async function runUpDaemon(
       }
     };
     if (opts.recovery !== true) {
-      await runFirstDaemonTicks({ activeStore, bundlesDir, activeBundleSha, resources, mirror, mirrorUri, prevHeartbeatTs });
+      await runFirstDaemonTicks({
+        activeStore,
+        stateDir: opts.stateDir,
+        bundlesDir,
+        activeBundleSha,
+        resources,
+        mirror,
+        mirrorUri,
+        prevHeartbeatTs,
+      });
     }
     loop = startDaemonLoop({
       activeStore,
@@ -202,7 +280,11 @@ export async function runUpDaemon(
       initialResources: resources,
       mirror,
       withMirrorLock,
-      reloadRuntime: () => loadDaemonRuntime(activeStore, opts.stateDir),
+      reloadRuntime: () => {
+        const runtime = loadDaemonRuntime(activeStore, opts.stateDir);
+        liveResources.current = runtime.resources;
+        return runtime;
+      },
       onReloadWebhooks: reloadWebhooks,
       onFatal: () =>
         void stopFnRef
@@ -211,6 +293,7 @@ export async function runUpDaemon(
     });
   } catch (err) {
     loop?.stop();
+    await supervisor?.stop();
     await webhookRef.current?.stop();
     await rpc?.stop();
     try {
@@ -228,6 +311,8 @@ export async function runUpDaemon(
     webhookAddr: webhookRef.current.addr,
     rpcStop: async () => {
       removeDaemonDiscovery(opts.stateDir);
+      await supervisor?.stop();
+      await stopIoRef.current?.();
       await rpc.stop();
     },
     stopLoop: () => loop?.stop(),

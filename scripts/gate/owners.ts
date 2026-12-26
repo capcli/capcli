@@ -23,8 +23,8 @@ const OWNER_RULES: readonly OwnerRule[] = [
   { pattern: /^timingSafe/, owners: ["packages/runtime/src/crypto.adapter.ts"], reason: "timing-safe compare owned by crypto.adapter" },
   {
     pattern: /^(?:set|delete|rotate)VaultSecret/,
-    owners: ["packages/engine/src/vault.wire.ts"],
-    reason: "vault mutations owned by vault module",
+    owners: ["packages/io-server/src/vault.wire.ts"],
+    reason: "vault mutations owned by io-server vault module",
   },
   {
     pattern: /^(?:insert|approve|reject|expire)PendingApply/,

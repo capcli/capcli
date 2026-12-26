@@ -1,6 +1,7 @@
-import { buildViewDefinition, executeViewQuery, readRuntimeMeta } from "@capcli/engine";
+import { readRuntimeMeta } from "@capcli/engine";
 import {
   DiagCode,
+  type EngineRegistryView,
   type JcsObject,
   RESERVED_VIEW_PARAMS,
   type RegistryViewEntry,
@@ -12,6 +13,7 @@ import {
   sqlParamNames,
 } from "@capcli/protocol";
 import { readOptionalTextFile } from "@capcli/runtime";
+import { buildViewDefinition, executeViewQuery } from "@capcli/sql-view-server";
 import { parseAfterCursorCore } from "./args.core.js";
 import { getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
 import { type SurfaceStore, hydrateBundleDir } from "./store.wire.js";
@@ -53,7 +55,7 @@ export interface WorkspaceViewRequest {
  * (bindViewScopeParamsCore via executeViewQuery) enforces unknown/missing
  * params exactly once; surface keeps no second validator.
  */
-function toEngineViewEntry(entry: RegistryViewEntry, sql: string, rootOnly: boolean) {
+export function toEngineViewEntry(entry: RegistryViewEntry, sql: string, rootOnly: boolean): EngineRegistryView {
   const declared =
     entry.params !== undefined && entry.params.length > 0
       ? entry.params
@@ -89,6 +91,7 @@ export function executeWorkspaceView(req: WorkspaceViewRequest): {
   const definedParams = fromEntries(objectEntries(params).filter(([, value]) => value !== undefined));
   const boundParams = cursor.priority !== undefined ? { ...definedParams, cursor_priority: cursor.priority } : definedParams;
   const def = buildViewDefinition(safeId, sql, toEngineViewEntry(entry, sql, safeId === "pending_applies"));
-  const res = executeViewQuery(store, def, { scope_key: scopeKey, params: boundParams, after_key: cursor.key, limit });
+  // SQL views execute on the sql-view-server RO session only, never the kernel RW handle.
+  const res = executeViewQuery(store.session.ro, def, { scope_key: scopeKey, params: boundParams, after_key: cursor.key, limit });
   return { items: res.items, readEpoch: res.read_epoch, envelope: res };
 }

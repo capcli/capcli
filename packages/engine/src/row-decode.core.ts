@@ -117,6 +117,12 @@ export function decodeJournalRow(row: JournalSqlRow): JournalRow {
     effects_json: row.effects_json,
     logs_json: row.logs_json,
     ingest_ts: row.ingest_ts,
+    commit_seq: row.commit_seq,
+    state_epoch: row.state_epoch,
+    schema_ver: row.schema_ver,
+    taint: reqTaint(row.taint),
+    deleted_at: row.deleted_at,
+    post_state_zst: row.post_state_zst,
   };
 }
 

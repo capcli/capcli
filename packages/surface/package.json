@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "type": "module",
   "engines": {
-    "bun": ">=1.2.15"
+    "bun": ">=1.4.4"
   },
   "repository": {
     "type": "git",
@@ -20,9 +20,12 @@
   "dependencies": {
     "@capcli/engine": "1.0.0",
     "@capcli/governance": "1.0.0",
+    "@capcli/io-server": "1.0.0",
     "@capcli/protocol": "1.0.0",
     "@capcli/runtime": "1.0.0",
     "@capcli/sdk": "1.0.0",
+    "@capcli/sql-view-server": "1.0.0",
+    "@capcli/wire": "1.0.0",
     "@dyffr/codec": "1.0.0",
     "@dyffr/contracts": "1.0.0",
     "@dyffr/merkle": "1.0.0",

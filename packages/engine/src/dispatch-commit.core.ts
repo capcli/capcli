@@ -26,7 +26,7 @@ import {
 } from "./dispatch-exec.core.js";
 import { ioResResolverOf } from "./dispatch-shared.core.js";
 import type { ClaimedTurnContext, EngineRegistry, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
-import { type SecretLeakConfidence, assertNoVaultLeak, redactSecrets, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
+import { type SecretLeakConfidence, redactSecrets, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
 import type { SignalInsert, SignalRow } from "./store.types.js";
 
 const makeChildSignal = (input: {
@@ -166,6 +166,24 @@ interface TurnCommitInput {
   readonly hmac: HmacFn;
 }
 
+const stateDiffJsonOf = (
+  cellWrite: TurnCellWritePlan | null,
+  redactedPreStateJson: string | null,
+  redactedMutateState: ReturnType<typeof buildCellWritePlan>["redactedMutateState"],
+): string | null =>
+  cellWrite !== null
+    ? canonicalizeJcs({ before: redactedPreStateJson !== null ? parseJcs(redactedPreStateJson) : null, after: redactedMutateState })
+    : null;
+
+const postStateJsonOf = (
+  cellWrite: TurnCellWritePlan | null,
+  redactedMutateState: ReturnType<typeof buildCellWritePlan>["redactedMutateState"],
+): string | null =>
+  cellWrite !== null && cellWrite.mode === "set" && redactedMutateState !== null ? canonicalizeJcs(redactedMutateState) : null;
+
+const nextTaintOf = (ctx: ClaimedTurnContext): Taint =>
+  ctx.signalTaint === "untrusted" || ctx.cellTaint === "untrusted" ? "untrusted" : "clean";
+
 export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
   const { signal, ctx, output, redactedInputJson, redactedPrefetchedJson, redactedPreStateJson, nowMs, durationMs, hmac } = input;
   const activeCellType = signal.target_cell ?? cellTypeOf(parseSignalTarget(signal.target));
@@ -189,9 +207,14 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
     effects_json: canonicalizeJcs(redactTurnEffectsCore(output.effects, ctx)),
     logs_json: canonicalizeJcs(output.logs),
     ingest_ts: nowMs,
+    state_epoch: ctx.liveEpoch,
+    schema_ver: signal.schema_ver,
+    taint: nextTaintOf(ctx),
+    deleted_at: null,
   };
   if (output.effects.some((e) => e.kind === "Fail")) {
     return {
+      postStateJson: null,
       signalId: signal.id,
       terminalStatus: "dlq",
       cancelTargetPrefix: "",
@@ -202,18 +225,16 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
       journalRow: { ...baseJournal, outcome: "dlq", error_code: DiagCode.E_CONTRACT_VIOLATION, state_diff_json: null },
     };
   }
-  const nextTaint: Taint = ctx.signalTaint === "untrusted" || ctx.cellTaint === "untrusted" ? "untrusted" : "clean";
+  const nextTaint: Taint = nextTaintOf(ctx);
   const { cellWrite, redactedMutateState } = buildCellWritePlan({ effects: output.effects, activeCellType, signal, ctx, nextTaint, nowMs });
   const cancelMatches = output.effects.flatMap((e) =>
     e.kind === "Cancel" ? [{ matchKind: e.match_kind, matchValue: e.match_value }] : [],
   );
   const cancelTargetPrefix =
     ctx.cellMode === "partitioned" && ctx.partitionKey.length > 0 ? `${activeCellType}:${ctx.partitionKey}.` : `${activeCellType}.`;
-  const state_diff_json =
-    cellWrite !== null
-      ? canonicalizeJcs({ before: redactedPreStateJson !== null ? parseJcs(redactedPreStateJson) : null, after: redactedMutateState })
-      : null;
+  const state_diff_json = stateDiffJsonOf(cellWrite, redactedPreStateJson, redactedMutateState);
   return {
+    postStateJson: postStateJsonOf(cellWrite, redactedMutateState),
     signalId: signal.id,
     terminalStatus: "committed",
     cancelTargetPrefix,
@@ -335,6 +356,10 @@ export function planTurnFaultCore(input: TurnFaultInput): TurnFaultPlan {
       effects_json: "[]",
       logs_json: canonicalizeJcs([reason]),
       ingest_ts: nowMs,
+      state_epoch: 0,
+      schema_ver: signal.schema_ver,
+      taint: signal.taint,
+      deleted_at: null,
     },
   };
 }
@@ -342,10 +367,10 @@ export function planTurnFaultCore(input: TurnFaultInput): TurnFaultPlan {
 export function validateTurnOutputEffects(
   turnCtx: ClaimedTurnContext,
   output: TurnOutputEnvelope,
-  vaultLiterals: readonly string[],
   registry: EngineRegistry | null,
 ): string | null {
-  assertNoVaultLeak(canonicalizeJcs(output), vaultLiterals);
+  // Literal vault-leak scanning of worker output happens in worker.wire via
+  // the injected io-server vault.scan callback before this validation.
   assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
   for (const check of extractEffectOutputChecksCore(
     output.effects,

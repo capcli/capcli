@@ -72,3 +72,19 @@ export function isJcsArray(value: unknown): value is readonly JcsValue[] {
 export function isArrayOf<T>(value: unknown): value is readonly T[] {
   return Array.isArray(value);
 }
+
+/** Deep-convert to JCS: undefined object fields drop at every depth; invalid leaves become null. */
+export function toJcsValue(value: unknown): JcsValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0) ? value : null;
+  if (isArrayOf<unknown>(value)) return value.map((item) => toJcsValue(item));
+  if (!isJcsObject(value)) return null;
+  const out: Record<string, JcsValue> = {};
+  for (const [key, entry] of objectEntries(value)) {
+    if (entry !== undefined) out[key] = toJcsValue(entry);
+  }
+  return out;
+}
+
+/** Unknown array narrowing without implicit-any elements. */
+export const unknownArrayOf = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);

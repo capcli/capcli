@@ -1,6 +1,15 @@
-import { ARCHIVE_LIMITS, DiagCode, assertSafeRelativePath, concatBytes, createCapcliError, decodeUtf8, utf8Bytes } from "@capcli/protocol";
+import {
+  ARCHIVE_LIMITS,
+  DiagCode,
+  assertSafeRelativePath,
+  concatBytes,
+  createCapcliError,
+  decodeUtf8,
+  isPortableRelativePathCore,
+  pathFoldKeyCore,
+  utf8Bytes,
+} from "@capcli/protocol";
 import { join, resolve, zstdCompressBytes, zstdDecompressBytes } from "@capcli/runtime";
-import { isPortableRelativePathCore, pathFoldKeyCore } from "./portable-path.core.js";
 
 const BUNDLE_MAGIC = utf8Bytes("CAPBNDL");
 const BUNDLE_VERSION = 2;

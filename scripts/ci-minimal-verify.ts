@@ -1,0 +1,65 @@
+/**
+ * CI check: `capcli verify` passes on the shipped minimal.cell example.
+ * Copies assets-src/sdk/examples/minimal.cell.ts (+ its prefetch view) into a
+ * fresh temp workspace, inits, and verifies. Workflow wiring is coordinator-owned;
+ * this script is the check itself. CAPCLI_BIN overrides dist/capcli.
+ */
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const rootDir = resolve(import.meta.dir, "..");
+const bin = process.env["CAPCLI_BIN"] ?? join(rootDir, "dist", "capcli");
+const minimalSrc = join(rootDir, "packages", "surface", "assets-src", "sdk", "examples", "minimal.cell.ts");
+const guideSrc = join(rootDir, "packages", "surface", "assets-src", "sdk", "GUIDE.md");
+
+function fail(message: string): never {
+  console.error(`ci-minimal-verify: ${message}`);
+  process.exit(1);
+}
+
+if (!existsSync(bin)) fail(`capcli binary not found at ${bin}; build+compile first (or set CAPCLI_BIN)`);
+if (!existsSync(minimalSrc)) fail(`minimal.cell.ts missing at ${minimalSrc}`);
+if (!existsSync(guideSrc)) fail(`GUIDE.md missing at ${guideSrc}`);
+
+const work = mkdtempSync(join(tmpdir(), "capcli-minimal-"));
+try {
+  const run = (args: readonly string[]): { status: number; stdout: string; stderr: string } => {
+    const env = { ...process.env };
+    env["CAPCLI_ENDPOINT"] = undefined;
+    const result = spawnSync(bin, [...args], { cwd: work, encoding: "utf8", env });
+    return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  };
+  const init = run(["init"]);
+  if (init.status !== 0) fail(`capcli init failed (${init.status}): ${init.stderr || init.stdout}`);
+  mkdirSync(join(work, "cells"), { recursive: true });
+  mkdirSync(join(work, "views"), { recursive: true });
+  copyFileSync(minimalSrc, join(work, "cells", "minimal.ts"));
+  writeFileSync(
+    join(work, "views", "minimal_peers.sql"),
+    [
+      "-- @cell minimal",
+      "-- @key id",
+      "-- @optional id",
+      "SELECT partition_key AS id, json_extract(json_state, '$.status') AS status, state_epoch AS row_epoch",
+      "FROM cells",
+      "WHERE cell_type = 'minimal' AND deleted_at IS NULL",
+      "  AND (:scope_key = '*' OR scope_key = :scope_key)",
+      "  AND (:id IS NULL OR partition_key = :id)",
+      "  AND (:cursor IS NULL OR partition_key > :cursor)",
+      "ORDER BY id ASC",
+      "LIMIT :limit;",
+      "",
+    ].join("\n"),
+  );
+  const skillBytes = readFileSync(join(work, "SKILL.md")).length;
+  if (skillBytes > 2000) fail(`SKILL.md is ${skillBytes} bytes, cage is 2000`);
+  process.env["CAPCLI_PERMIT"] = readFileSync(join(work, ".capcli", "private", "keys", "root.key"), "utf8").trim();
+  const verify = run(["verify"]);
+  process.env["CAPCLI_PERMIT"] = undefined;
+  if (verify.status !== 0) fail(`capcli verify failed on minimal.cell (${verify.status}): ${verify.stderr || verify.stdout}`);
+  console.log(`ci-minimal-verify: capcli verify passed on minimal.cell (SKILL.md ${skillBytes} bytes)`);
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}

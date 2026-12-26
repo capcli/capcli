@@ -38,6 +38,8 @@ const CONFIG_JSON = JSON.stringify({
   endpoints: {},
   vault: { backend: "plaintext" },
   max_workers: 2,
+  profile: "embedded",
+  servers: [],
 });
 
 interface FakeObject {

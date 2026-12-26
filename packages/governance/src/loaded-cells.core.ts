@@ -1,5 +1,6 @@
 import {
   DiagCode,
+  type ExternalViewSpec,
   type JcsValue,
   type RegistryCellEntry,
   type ResourceSpec,
@@ -8,6 +9,7 @@ import {
   isJcsObject,
   objectEntries,
 } from "@capcli/protocol";
+import { decodeExternalViewSpecCore, externalViewKeyCore } from "./external-view.core.js";
 import { toRegistryCell } from "./registry-mapper.core.js";
 import type { CellModuleDescriptor, StagedCellModuleEntry } from "./verify.types.js";
 
@@ -125,4 +127,43 @@ export const buildCellModulesCore = (
     };
   }
   return { cellModules, registryCells };
+};
+
+/**
+ * Decode staged `contracts/views/*.ts` descriptors into specs keyed
+ * `<provider>.<view>`. Offline data validation only; no provider process
+ * is ever spawned here or in the descriptor loader.
+ */
+export const parseLoadedExternalViewsCore = (
+  rawExternalViews: readonly JcsValue[],
+  displayPath: DisplayPath,
+): Readonly<Record<string, ExternalViewSpec>> => {
+  const externalViews: Record<string, ExternalViewSpec> = {};
+  const pathByKey: Record<string, string> = {};
+  for (const raw of rawExternalViews) {
+    if (!isJcsObject(raw) || typeof raw["file_path"] !== "string")
+      throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy: "invalid staged external view descriptor", culprit: "cell" });
+    const filePath = raw["file_path"];
+    let spec: ExternalViewSpec;
+    try {
+      spec = decodeExternalViewSpecCore(raw["spec"]);
+    } catch (err) {
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `${displayPath(filePath)}: ${err instanceof Error ? err.message : String(err)}`,
+        culprit: "cell",
+      });
+    }
+    const key = externalViewKeyCore(spec);
+    const existingPath = pathByKey[key];
+    if (existingPath !== undefined)
+      throw createCapcliError({
+        code: DiagCode.E_VERIFY_VIEW,
+        remedy: `duplicate external view definition for ${key}: ${displayPath(existingPath)} and ${displayPath(filePath)}`,
+        culprit: "cell",
+      });
+    pathByKey[key] = filePath;
+    externalViews[key] = spec;
+  }
+  return externalViews;
 };

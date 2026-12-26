@@ -13,6 +13,7 @@ export const STARTER_CONTRACTS_DTS: string = `declare module "@capcli/sdk" {
   interface TopicMessages {}
   interface IoOperations {}
   interface Views {}
+  interface ExternalViews {}
 }
 
 export {};
@@ -124,6 +125,24 @@ function parseBlobs(raw: JcsValue): SystemBlobConfig {
   });
 }
 
+function parseViewProviders(raw: JcsValue | undefined): readonly string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!isArrayOf(raw) || !raw.every((item): item is string => typeof item === "string"))
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: "system.manifest view_providers must be a string array",
+      culprit: "caller",
+    });
+  const providers = raw.map((provider) => assertEntityId(provider, "system.manifest view_providers entry"));
+  if (new Set(providers).size !== providers.length)
+    throw createCapcliError({
+      code: "E_CONTRACT_VIOLATION",
+      remedy: "system.manifest view_providers must be unique",
+      culprit: "caller",
+    });
+  return Object.freeze(providers);
+}
+
 export function parseSystemManifest(rawJson: string | null): SystemManifest {
   if (rawJson === null) {
     return Object.freeze({
@@ -141,7 +160,7 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
   const doc = parseJcs(rawJson);
   if (!isJcsObject(doc))
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest must be a JSON object", culprit: "caller" });
-  assertClosedKeys(doc, ["capcli_version", "limits", "blobs"], "system.manifest");
+  assertClosedKeys(doc, ["capcli_version", "view_providers", "limits", "blobs"], "system.manifest");
   const version = doc["capcli_version"];
   if (typeof version !== "string" || version.length === 0)
     throw createCapcliError({
@@ -159,8 +178,10 @@ export function parseSystemManifest(rawJson: string | null): SystemManifest {
   const blobsRaw = doc["blobs"];
   if (limitsRaw === undefined || blobsRaw === undefined)
     throw createCapcliError({ code: "E_CONTRACT_VIOLATION", remedy: "system.manifest requires limits and blobs", culprit: "caller" });
+  const viewProviders = parseViewProviders(doc["view_providers"]);
   return Object.freeze({
     capcli_version: version,
+    ...(viewProviders !== undefined ? { view_providers: viewProviders } : {}),
     limits: parseLimits(limitsRaw),
     blobs: parseBlobs(blobsRaw),
   });

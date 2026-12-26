@@ -8,7 +8,7 @@
     "outDir": "./dist",
     "rootDir": "./src",
     "paths": {
-      "@dyffr/contracts": ["./node_modules/@dyffr/contracts/dist/index.d.ts"]
+      "@dyffr/contracts": ["./node_modules/@dyffr/contracts/dist/index.d.ts", "../../node_modules/@dyffr/contracts/dist/index.d.ts"]
     }
   },
   "include": ["src/**/*.ts"]

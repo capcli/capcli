@@ -1,4 +1,4 @@
-import { FROZEN_LIMITS, type InstanceConfig } from "@capcli/protocol";
+import type { InstanceConfig } from "@capcli/protocol";
 import { assertSqliteFileShape, assertSqliteQuickCheck, openSqlitePair, sha256Hex, stderrLog, vacuumSqliteInto } from "@capcli/runtime";
 import { assertRuntimeEnvConfig } from "./env-policy.wire.js";
 import {
@@ -19,6 +19,7 @@ import {
 } from "./store-meta.repo.js";
 import { assertBootPragmaCore, assertTopologySupportedCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import {
+  ENGINE_SCHEMA_VERSION,
   assertMigrationShapeCore,
   assertSafeDbPathCore,
   assertSchemaFingerprintCore,
@@ -27,7 +28,6 @@ import {
   planMigrationCore,
 } from "./store-schema.core.js";
 import type { EngineCaches, EngineStore, OpenEngineStoreInput } from "./store.types.js";
-import { createVaultCacheCore } from "./vault-policy.core.js";
 
 /**
  * Per-store mutable state encapsulated behind controller methods: config
@@ -51,7 +51,6 @@ export function createEngineCaches(): EngineCaches {
   };
   return {
     registry: new Map(),
-    vaultCache: createVaultCacheCore(),
     readConfig: () => config,
     writeConfig: (next) => {
       config = next;
@@ -107,7 +106,7 @@ export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
   try {
     if (existed) assertSqliteQuickCheck(safePath, session.rw);
     const schemaState = readSchemaState(store);
-    const plan = planMigrationCore(schemaState, FROZEN_LIMITS.DB_SCHEMA_VERSION);
+    const plan = planMigrationCore(schemaState, ENGINE_SCHEMA_VERSION);
     if (plan.kind === "migrate") assertMigrationShapeCore(schemaState.schemaSql, plan.fromVersion);
     applyBootPragmas(store);
     if (plan.kind === "fresh") {
@@ -124,7 +123,7 @@ export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
       for (const step of plan.steps) applyMigrationStep(store, step);
     }
     const pragmas = readBootPragmas(store);
-    assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, FROZEN_LIMITS.DB_SCHEMA_VERSION);
+    assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, ENGINE_SCHEMA_VERSION);
     assertSchemaFingerprintCore(readSchemaState(store).schemaSql, sha256Hex);
     enforceBootPolicy(store, input);
     return store;

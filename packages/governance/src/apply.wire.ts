@@ -7,12 +7,12 @@ import {
   parseRegistryJsonCore,
   readActiveBundle,
   readLeasedTurnCount,
-  resolveVaultSecrets,
   setCutoverLocked,
   subscribeStoreCommit,
   syncInstanceConfigFromFile,
   withEngineDb,
 } from "@capcli/engine";
+import { createVaultCacheCore, resolveVaultSecrets } from "@capcli/io-server";
 import {
   type ApplyOptions,
   type ApplyResult,
@@ -30,7 +30,7 @@ import { join, nowMs, sleepMs } from "@capcli/runtime";
 import { assertBaseBundleCasCore, assertQueuedApplyQuota, buildApplyDecisionCore, evaluateApplyGateMatrixCore } from "./apply-gate.core.js";
 import { promotePublicSdkContracts, writeContractsDts } from "./bundle-fs.wire.js";
 import { bundleArtifactsWithSig, loadStagedBundle, materializeStagedBundle, verifyReproveAndSignBundle } from "./bundle.wire.js";
-import { commitStagedBundleCutover } from "./cutover.wire.js";
+import { type BundleSwapCallback, commitStagedBundleCutoverViaSwap } from "./cutover.wire.js";
 import { buildSemanticRiskCardCore, classifyBundleDiffCore, computeChangedCellIdsCore } from "./diff.core.js";
 import type { GovernanceStore } from "./engine-store.wire.js";
 import { countPendingAppliesForRoot, insertPendingApply, listPendingApplies, transitionPendingApply } from "./pending-apply.repo.js";
@@ -130,13 +130,18 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
 export function assertBundleVaultSecretsResolvable(store: GovernanceStore, bundle: SignedStagedBundle, stateDir: string): void {
   if (bundle.vault_refs.length === 0) return;
   const config = syncInstanceConfigFromFile(store, stateDir);
-  resolveVaultSecrets(bundle.vault_refs, stateDir, { backend: config.vault.backend }, store.caches.vaultCache);
+  resolveVaultSecrets(bundle.vault_refs, stateDir, { backend: config.vault.backend }, createVaultCacheCore());
 }
 
 function materializeAppliedBundle(options: ApplyOptions, bundle: SignedStagedBundle): void {
   materializeStagedBundle(options.bundlesDir, bundle);
   promotePublicSdkContracts(options.bundlesDir, bundle.contracts_dts);
   if (options.worktreeDir !== undefined) writeContractsDts(join(options.worktreeDir, "contracts.d.ts"), bundle.contracts_dts);
+}
+
+export interface ApplyBundleSwapSeam {
+  readonly bundleSwap?: BundleSwapCallback | undefined;
+  readonly direction?: "forward" | "rollback" | undefined;
 }
 
 async function applyBundleCutoverAt(
@@ -146,6 +151,7 @@ async function applyBundleCutoverAt(
   options: ApplyOptions,
   limits: SystemLimits | undefined,
   startMs: number,
+  seam: ApplyBundleSwapSeam = {},
 ): Promise<ApplyResult> {
   const env = assertEnvMatch(store, options.env);
   const verifiedBundle = verifyReproveAndSignBundle(bundle, options, env);
@@ -185,7 +191,9 @@ async function applyBundleCutoverAt(
     );
     snapshotId = createBackupSnapshot(store, options.snapshotDir, startMs).snapshot_id;
     const artifacts = bundleArtifactsWithSig(verifiedBundle);
-    commitStagedBundleCutover({
+    // Cutover lock is held across the whole bundle.swap seam: reads stay
+    // quiesced inside the callback until it settles on the new bundle.
+    await commitStagedBundleCutoverViaSwap({
       store,
       staged: verifiedBundle,
       expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
@@ -195,6 +203,8 @@ async function applyBundleCutoverAt(
       artifacts,
       registryJson: decodeUtf8Lossy(artifacts["registry.json"] ?? new Uint8Array()),
       nowMs: startMs,
+      bundleSwap: seam.bundleSwap,
+      direction: seam.direction,
     });
   } finally {
     setCutoverLocked(store, false, nowMs());
@@ -216,8 +226,9 @@ export async function applyBundleCutover(
   prevRegistry: RegistryJson | null,
   options: ApplyOptions,
   limits?: SystemLimits,
+  seam: ApplyBundleSwapSeam = {},
 ): Promise<ApplyResult> {
-  return applyBundleCutoverAt(store, bundle, prevRegistry, options, limits, nowMs());
+  return applyBundleCutoverAt(store, bundle, prevRegistry, options, limits, nowMs(), seam);
 }
 
 export type QueuedApplyAction = "approve" | "reject";
@@ -231,10 +242,12 @@ export interface ResolveQueuedApplyInput {
   readonly bundlesDir: string;
   readonly snapshotDir: string;
   readonly limits?: SystemLimits | undefined;
+  readonly bundleSwap?: BundleSwapCallback | undefined;
+  readonly direction?: "forward" | "rollback" | undefined;
 }
 
 export async function resolveQueuedApply(input: ResolveQueuedApplyInput): Promise<ApplyResult> {
-  const { store, pendingId, action, principal, stateDir, bundlesDir, snapshotDir, limits } = input;
+  const { store, pendingId, action, principal, stateDir, bundlesDir, snapshotDir, limits, bundleSwap, direction } = input;
   const startMs = nowMs();
   if (principal !== "human")
     throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "pending apply resolution requires human principal" });
@@ -272,5 +285,6 @@ export async function resolveQueuedApply(input: ResolveQueuedApplyInput): Promis
     },
     limits,
     startMs,
+    { bundleSwap, direction },
   );
 }

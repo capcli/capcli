@@ -2,11 +2,12 @@ import type {
   CellConcurrency,
   CellMessageManifest,
   CellSubscribeManifest,
+  EngineRegistryView,
+  ExternalViewSpec,
   PrefetchBindingSpec,
   RegistryJson,
-  RegistryViewColumn,
-  RegistryViewParam,
   ResourceSpec,
+  SchemaMetaMap,
   SchemaNode,
   TransitionPair,
   VaultRef,
@@ -27,29 +28,13 @@ export interface EngineRegistryCell {
   readonly subscribes: Readonly<Record<string, CellSubscribeManifest>>;
   readonly prefetch: Readonly<Record<string, PrefetchBindingSpec>>;
   readonly turnBudgetCeiling: number | null;
-}
-
-export interface EngineRegistryView {
-  readonly keyCol: string;
-  readonly keyCell?: string | undefined;
-  readonly priorityCol?: string | undefined;
-  readonly optionalParams: readonly string[];
-  readonly params?: readonly RegistryViewParam[] | undefined;
-  readonly columns: readonly RegistryViewColumn[];
-  readonly fenceCols: readonly string[];
-  readonly volatileCols: readonly string[];
-  readonly secretCols: readonly string[];
-  readonly rootOnly: boolean;
-}
-
-export interface ResolvedViewEntry extends EngineRegistryView {
-  readonly id: string;
-  readonly sql: string;
+  readonly meta?: SchemaMetaMap | undefined;
 }
 
 export interface EngineRegistryResource {
   readonly vaultRefs: readonly VaultRef[];
   readonly operations: ResourceSpec["operations"];
+  readonly rateLimit: { readonly callsPerMin: number; readonly callsPerMonth: number };
 }
 
 /**
@@ -57,9 +42,11 @@ export interface EngineRegistryResource {
  * unchanged; bundle sha and cell/view/resource entries are camelCase
  * projections, so no second RegistryJson cache exists.
  */
-export interface EngineRegistry extends Omit<RegistryJson, "bundle_sha256" | "cells" | "views" | "resources"> {
+export interface EngineRegistry extends Omit<RegistryJson, "bundle_sha256" | "cells" | "views" | "resources" | "external_views"> {
   readonly bundleSha256: string;
   readonly cells: Readonly<Record<string, EngineRegistryCell>>;
   readonly views: Readonly<Record<string, EngineRegistryView>>;
   readonly resources: Readonly<Record<string, EngineRegistryResource>>;
+  /** External view specs keyed `<provider>.<view>`; empty when bundle declares none. */
+  readonly externalViews: Readonly<Record<string, ExternalViewSpec>>;
 }

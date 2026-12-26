@@ -74,6 +74,7 @@ export interface SchemaDsl {
     resourceId: TResource,
     op: TOp,
   ) => SchemaDef<IoReply<TData>>;
+  readonly opaque: () => SchemaDef<JcsObject>;
   readonly optional: <TInner>(inner: SchemaDef<TInner>) => SchemaDef<TInner | undefined>;
   readonly nullable: <TInner>(inner: SchemaDef<TInner>) => SchemaDef<TInner | null>;
 }
@@ -96,6 +97,10 @@ export interface CellBuilder<
     ? (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, SetPhase<TPhase, { readonly hasDoc: true }>, TPartitionBy>
     : never;
   readonly summary: (text: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
+  readonly meta: (
+    key: string,
+    value: string | number | boolean,
+  ) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly supersedes: (cellId: string) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly retired: () => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;
   readonly limits: (limits: CellLimitsInput) => CellBuilder<TCellId, TMode, TState, TMsgs, TSubs, TViews, TPhase, TPartitionBy>;

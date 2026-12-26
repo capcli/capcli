@@ -1,7 +1,8 @@
 import { assertNoDuplicateJsonKeys, parseJsonValue } from "./decode.core.js";
 import { createCapcliError } from "./diagnostics.core.js";
+import type { ViewPagination } from "./engine.types.js";
 import { cmpLex, fromEntries, isArrayOf, isJcsObject, objectEntries } from "./object.core.js";
-import type { JcsValue } from "./wire.types.js";
+import type { HashFn, JcsObject, JcsValue } from "./wire.types.js";
 
 const MAX_JCS_DEPTH = 64;
 const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -68,4 +69,18 @@ export function parseJcs(raw: string): JcsValue {
 
 export function parseJcsTrusted(raw: string): JcsValue {
   return parseJsonNormalized(raw);
+}
+
+/** View result hash over scrubbed items + pagination; fence projection and sql-view agree byte-for-byte. */
+export function computeViewResultHashCore(
+  items: readonly JcsObject[],
+  pagination: ViewPagination,
+  volatileCols: readonly string[],
+  sha256Hex: HashFn,
+): string {
+  const vol = new Set(volatileCols);
+  const scrubbed = items.map((row) => fromEntries(objectEntries(row).filter(([k]) => !vol.has(k))));
+  return sha256Hex(
+    canonicalizeJcs({ items: scrubbed, pagination: { has_more: pagination.has_more, next_cursor: pagination.next_cursor } }),
+  );
 }

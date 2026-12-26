@@ -1,0 +1,106 @@
+# capcli SDK Guide
+
+Version-locked with the shipped `@capcli/sdk` sources beside this file.
+Working example: `examples/minimal.cell.ts` (partitioned + prefetch +
+transitions + upcast + golden fixtures), verified in CI.
+
+## Mental model
+
+- A **cell** is a pure sync state machine: `(state, msg, views) -> effects[]`.
+- The kernel owns durability, permits, leases, retries, secrets, and IO.
+- Handlers never touch FS, network, env, `Date.now`, or `Math.random`.
+- Reads go through SQL `views/*.sql`; writes go through `emit` signals.
+- `Permit` bounds `scope_key`, `rights`, `taint`, and `turn_budget`.
+- Webhook and external-peer input is `untrusted`; `requireClean: true`
+  messages reject it.
+
+## Authoring a cell
+
+```ts
+import { bind, cell, s } from "@capcli/sdk";
+
+export const { manifest, handle, fixtures } = cell("order")
+  .doc("One durable order per order_id")
+  .summary("Order")
+  .partitioned("order_id")            // or .singleton() / .stateless()
+  .state(s.object({ order_id: s.string(), status: s.enum(["open", "closed"]) }))
+  .rights(["view:order_peers"])       // rights this cell's turns may use
+  .messages({
+    open: {
+      schema: s.object({ order_id: s.string() }),
+      prefetch: { peers: ["order_peers", { order_id: bind.payload("order_id") }] },
+      requireClean: true,
+      transitions: [["null", "open"]],
+    },
+  })
+  .handlers({
+    open: ({ payload, ctx }) =>
+      payload.order_id !== ctx.partitionKey
+        ? [ctx.fail("partition_key_mismatch")]
+        : [ctx.mutate({ order_id: payload.order_id, status: "open" })],
+  })
+  .fixtures((f) => [
+    f.turn({
+      name: "open_order", golden: true, state: null, message: "open",
+      payload: { order_id: "o1" }, prefetched: { peers: { items: [] } },
+      expectEffects: [{ kind: "Mutate" }],
+    }),
+  ])
+  .build();
+```
+
+- Export exactly `{ manifest, handle, fixtures }` from `cells/<id>.ts`.
+- `.doc()` and `.summary()` are mandatory; summaries feed `status --caps`.
+- `transitions` lists allowed `[from, to]` status pairs (`"null"` = create).
+- State evolution: `.state(schema, (st) => st.upcast(1, v1Schema, fn))`.
+  Message evolution: `upcast: (u) => u.from(1, v1Schema, fn)`.
+- Golden fixtures lock behavior; retiring one needs approval in prod.
+
+## Schemas (`s.*`)
+
+`s.string() s.int() s.number() s.boolean() s.enum([...]) s.literal(v)`
+`s.array(t) s.object({...}) s.ref("cell") s.ioReply(...) s.opaque()`,
+modifiers `.optional() .nullable() .index() .pii() .secret() .volatile()`
+`.noise() .doc(text) .meta(key, value)`. Objects are closed
+(`additionalProperties: false`) except bounded `s.opaque()` blobs, which
+are banned from SQL projection and `view_fence`; validate opaque payloads
+in the handler against a data-defined schema cell. `.meta(k, v)` is static
+passthrough into `registry.json` with zero kernel semantics. Cell-level
+`.meta(k, v)` tags the manifest (e.g. changefeed `meta_tags` filters).
+
+## Views and prefetch
+
+- SQL views live in `views/<id>.sql`: single SELECT, `-- @cell`, `-- @key`,
+  `:scope_key` bind, keyset `LIMIT :limit`. Only SQL `Views` may appear in
+  `Cell.prefetch[]`; prefetch rows arrive raw under `views.<slot>.items`.
+- External read overlays are declared in `contracts/views/<id>.ts` with
+  `externalView(provider, view)` and exposed as `ExternalViews`. They are
+  banned from `prefetch[]` and queried as `capcli query <provider>.<view>`.
+- Generated `contracts.d.ts` augments `@capcli/sdk` with six interfaces:
+  `CellMessages`, `CellStates`, `TopicMessages`, `IoOperations`, `Views`,
+  `ExternalViews`. Never hand-edit it or `SKILL.md`.
+
+## Effects and IO
+
+Handlers return effects only: `ctx.mutate(state)`, `ctx.fail(reason)`,
+`ctx.send(target, payload)`, `ctx.io(resource, op, payload, replyTo)`,
+`ctx.awaitIo(...)` / `ctx.awaitSend(...)` in saga handlers. Resources are
+declared in `resources/<id>.ts` with `resource()`; the io-server executes
+HTTP with vault secrets — cells never see secret values. Mark secret-bearing
+reply fields `.secret()` so redaction and leak scans cover them.
+
+## Workflow
+
+1. `capcli status --caps` → `capcli inspect <cell>` → `capcli help <verb>`.
+2. `capcli init worktree --slice <cell>`; edit `cells/ views/ resources/`.
+3. `capcli verify --fast` → `capcli verify` → `capcli apply --intent "<why>"`.
+4. Emit with `--dedup-key`, `--if-state <tok>`, `--intent`, `--wait`.
+5. Poll reads with `--since <tok>`; on exit 4 refetch and retry fresh.
+6. Exit 6 means stop and escalate `op_id`; never guess secrets or approvals.
+
+## Hard bans
+
+- No direct `.capcli/` or SQLite access; no hand-edited generated files.
+- No retry loops on `E_PERMISSION_DENIED`; no re-emit on `E_IO_AMBIGUOUS`
+  (run `data reconcile-io` first); no external `topic.*`/`io_reply` emits.
+- No banned flags (`--force`); follow stdout `> next:` / `! err=` remedies.

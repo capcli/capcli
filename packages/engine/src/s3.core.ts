@@ -129,3 +129,25 @@ export function parseS3ListXmlCore(xml: string): S3ListPageXml {
   const rawToken = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1];
   return { keys, continuationToken: truncated && rawToken !== undefined ? unescXml(rawToken) : null };
 }
+
+const floorDivCore = (a: number, b: number): number => Math.floor(a / b);
+
+/** AWS SigV4 x-amz-date stamp (YYYYMMDDTHHMMSSZ) from injected epoch ms (civil-from-days). */
+export function formatAmzDateCore(nowMs: number): string {
+  const days = floorDivCore(nowMs, 86_400_000);
+  const dayMs = nowMs - days * 86_400_000;
+  const z = days + 719_468;
+  const era = floorDivCore(z, 146_097);
+  const doe = z - era * 146_097;
+  const yoe = floorDivCore(doe - floorDivCore(doe, 1_460) + floorDivCore(doe, 36_524) - floorDivCore(doe, 146_096), 365);
+  const doy = doe - (365 * yoe + floorDivCore(yoe, 4) - floorDivCore(yoe, 100));
+  const mp = floorDivCore(5 * doy + 2, 153);
+  const day = doy - floorDivCore(153 * mp + 2, 5) + 1;
+  const month = mp < 10 ? mp + 3 : mp - 9;
+  const year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+  const pad2 = (n: number): string => String(n).padStart(2, "0");
+  const hour = floorDivCore(dayMs, 3_600_000);
+  const minute = floorDivCore(dayMs - hour * 3_600_000, 60_000);
+  const second = floorDivCore(dayMs - hour * 3_600_000 - minute * 60_000, 1_000);
+  return `${String(year).padStart(4, "0")}${pad2(month)}${pad2(day)}T${pad2(hour)}${pad2(minute)}${pad2(second)}Z`;
+}

@@ -24,6 +24,7 @@ export function toRegistryCell(mod: CellModuleDescriptor): RegistryCellEntry {
     doc: m.doc,
     ...(m.summary !== undefined ? { summary: m.summary } : {}),
     ...(m.supersedes !== undefined ? { supersedes: m.supersedes } : {}),
+    ...(m.meta !== undefined ? { meta: m.meta } : {}),
     schema_ver: m.schema_ver,
     concurrency: m.concurrency,
     ...(m.retired ? { retired: true } : {}),

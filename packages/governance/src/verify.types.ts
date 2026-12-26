@@ -2,6 +2,7 @@ import type {
   BuiltCellModule,
   CellManifest,
   Diagnostic,
+  ExternalViewSpec,
   RegistryCellEntry,
   ResourceSpec,
   StagedBundleArtifact,
@@ -25,6 +26,7 @@ export interface StagedSourceTexts {
   readonly cellSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
   readonly cellSupportSources: readonly { readonly cell_id: string; readonly file_path: string; readonly source_text: string }[];
   readonly resourceSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
+  readonly externalViewSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
   readonly scenarioSources: Readonly<Record<string, { readonly file_path: string; readonly source_text: string }>>;
   readonly views: readonly StagedExtractedView[];
 }
@@ -48,16 +50,13 @@ export interface ExtractedBundleArtifacts {
   readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
   readonly views: Readonly<Record<string, StagedExtractedView>>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
+  readonly externalViews: Readonly<Record<string, ExternalViewSpec>>;
   readonly scenarioFiles: readonly string[];
 }
 
-export interface ScenarioHarnessArtifacts {
-  readonly systemManifest: SystemManifest;
-  readonly registryCells: Readonly<Record<string, RegistryCellEntry>>;
-  readonly views: Readonly<Record<string, StagedExtractedView>>;
-  readonly resources: Readonly<Record<string, ResourceSpec>>;
+export type ScenarioHarnessArtifacts = Omit<ExtractedBundleArtifacts, "libFileLocs" | "cellModules" | "scenarioFiles"> & {
   readonly cellManifests: Readonly<Record<string, CellManifest>>;
-}
+};
 
 export interface ScenarioRunOutcome {
   readonly id: string;

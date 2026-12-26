@@ -16,6 +16,7 @@ import { astDiagAt, diagAt, hasAsyncMod, hasMutableContainer, isFuncLike, isNonR
 
 const CELL_PATH_RE = /(?:^|\/)cells\/([^/]+)(?:\.ts|\/.*\.ts)$/;
 const NON_CELL_RE = /(?:^|\/)(?:resources|scenarios)\/[^/]+\.ts$/;
+const CONTRACTS_VIEW_RE = /(?:^|\/)contracts\/views\/[^/]+\.ts$/;
 
 interface PurityCtx {
   readonly sf: ts.SourceFile;
@@ -24,6 +25,7 @@ interface PurityCtx {
   readonly cellName: string | undefined;
   readonly sliceCell: string | undefined;
   readonly aliases: ReadonlyMap<string, AliasEntry>;
+  readonly sdkNamespaces: ReadonlySet<string>;
 }
 
 const checkModuleSpec = (ctx: PurityCtx, node: ts.Node, spec: string): readonly Diagnostic[] => {
@@ -35,7 +37,7 @@ const checkModuleSpec = (ctx: PurityCtx, node: ts.Node, spec: string): readonly 
   if (ctx.sliceCell !== undefined && ctx.sliceCell.length > 0 && targetCell !== undefined && targetCell !== ctx.sliceCell) {
     out.push(diagAt(ctx.sf, node, DiagCode.E_VERIFY_SCOPE, `slice ${ctx.sliceCell} cannot import cell ${targetCell}`));
   }
-  if (ctx.isCell && /(?:^|\/)(?:cells|resources|scenarios)\//.test(resolved) && targetCell !== ctx.cellName) {
+  if (ctx.isCell && /(?:^|\/)(?:cells|resources|scenarios|contracts)\//.test(resolved) && targetCell !== ctx.cellName) {
     out.push(astDiagAt(ctx.sf, node, `cell cannot import ${spec}`));
   }
   return out;
@@ -137,6 +139,42 @@ const checkCellSyntax = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] =
   return out;
 };
 
+/**
+ * `externalView` may only be imported under `contracts/views/`; importing
+ * it in cells/ (or anywhere else) is rejected. Covers named imports
+ * (including aliases), namespace member access, and re-exports.
+ */
+const sdkImportDiags = (ctx: PurityCtx, node: ts.Node, remedy: string): readonly Diagnostic[] | null => {
+  if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier) || node.moduleSpecifier.text !== "@capcli/sdk")
+    return null;
+  const clause = node.importClause;
+  if (clause?.namedBindings === undefined || !ts.isNamedImports(clause.namedBindings)) return [];
+  return clause.namedBindings.elements
+    .filter((el) => (el.propertyName?.text ?? el.name.text) === "externalView")
+    .map((el) => astDiagAt(ctx.sf, el, remedy));
+};
+
+const externalViewImportDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
+  if (CONTRACTS_VIEW_RE.test(ctx.normFile)) return [];
+  const remedy = "externalView import only allowed under contracts/views/";
+  const sdkDiags = sdkImportDiags(ctx, node, remedy);
+  if (sdkDiags !== null) return sdkDiags;
+  if (ts.isExportDeclaration(node) && node.exportClause !== undefined && ts.isNamedExports(node.exportClause)) {
+    return node.exportClause.elements
+      .filter((el) => (el.propertyName?.text ?? el.name.text) === "externalView")
+      .map((el) => astDiagAt(ctx.sf, el, remedy));
+  }
+  if (
+    ts.isPropertyAccessExpression(node) &&
+    node.name.text === "externalView" &&
+    ts.isIdentifier(node.expression) &&
+    ctx.sdkNamespaces.has(node.expression.text)
+  ) {
+    return [astDiagAt(ctx.sf, node, remedy)];
+  }
+  return [];
+};
+
 const importExportDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
   const out: Diagnostic[] = [];
   if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier))
@@ -188,7 +226,7 @@ const forbiddenPropDiags = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[
 };
 
 const checkNode = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] => {
-  const out: Diagnostic[] = [...importExportDiags(ctx, node)];
+  const out: Diagnostic[] = [...importExportDiags(ctx, node), ...externalViewImportDiags(ctx, node)];
   if (ts.isCallExpression(node)) out.push(...checkCallNode(ctx, node));
   out.push(...forbiddenPropDiags(ctx, node));
   if (ts.isObjectLiteralExpression(node)) out.push(...checkProtoKey(ctx.sf, node));
@@ -200,6 +238,18 @@ export function checkCellAstPurityCore(file_path: string, sourceText: string, sl
   const sf = parseTsSource(file_path, sourceText);
   const normFile = normPosix(file_path);
   const cellHit = CELL_PATH_RE.exec(normFile);
+  const sdkNamespaces = new Set<string>();
+  for (const stmt of sf.statements) {
+    if (
+      ts.isImportDeclaration(stmt) &&
+      ts.isStringLiteral(stmt.moduleSpecifier) &&
+      stmt.moduleSpecifier.text === "@capcli/sdk" &&
+      stmt.importClause?.namedBindings !== undefined &&
+      ts.isNamespaceImport(stmt.importClause.namedBindings)
+    ) {
+      sdkNamespaces.add(stmt.importClause.namedBindings.name.text);
+    }
+  }
   const ctx: PurityCtx = {
     sf,
     normFile,
@@ -207,6 +257,7 @@ export function checkCellAstPurityCore(file_path: string, sourceText: string, sl
     cellName: cellHit?.[1],
     sliceCell,
     aliases: collectAliasEntries(sf),
+    sdkNamespaces,
   };
   const sliceDiags =
     sliceCell !== undefined && sliceCell.length > 0 && cellHit !== null && cellHit[1] !== sliceCell

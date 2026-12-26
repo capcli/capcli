@@ -10,7 +10,10 @@ import {
   readOptionalTextFile,
   resolve,
   sha256Bytes,
+  sha256Hex,
+  verifyAnchoredDirectory,
 } from "@capcli/runtime";
+import { TS_LIB_MANIFEST_SHA256 } from "./ts-lib-anchor.core.js";
 
 export const bundledTsLibDir = (): string => resolve(dirname(fileUrlToPath(import.meta.url)), "..", "assets", "ts-lib");
 
@@ -65,4 +68,22 @@ export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
     manifestText: readOptionalTextFile(join(tsLibDir, "manifest.json")),
     fileHashes: fromEntries(objectEntries(bytesByName).map(([name, bytes]) => [name, sha256Bytes(bytes)])),
   };
+};
+
+/**
+ * Load + anchor-verify the ts-lib bundle: bundled lib pinned by the embedded
+ * manifest hash, explicit lib dir by its own manifest hash. Single
+ * anchored-directory verification for both.
+ */
+export const loadVerifiedTsLib = (explicitLib: string | null, tsVersion: string): TsLibBundle => {
+  const tsLibDir = explicitLib ?? resolveTsLibDir();
+  const bundle = readTsLibBundle(tsLibDir);
+  if (bundle.manifestText === null)
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `ts-lib dir ${tsLibDir} has no manifest.json; run \`bun run build\` from the repo root to generate the bundled ts-lib assets, or point the ts-lib option at a complete anchored ts-lib directory`,
+      culprit: "engine",
+    });
+  verifyAnchoredDirectory(tsLibDir, explicitLib === null ? TS_LIB_MANIFEST_SHA256 : sha256Hex(bundle.manifestText), tsVersion);
+  return bundle;
 };

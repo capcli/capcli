@@ -11,6 +11,7 @@ import {
 import { nowMs, resolveClientPayloadInput, sha256Hex } from "@capcli/runtime";
 import { uploadWorkspaceBlob } from "./archive.wire.js";
 import { type ResolvedFixtureTarget, fixtureViewIds } from "./emit-fixture.wire.js";
+import { engineOptionsFor } from "./engine-options.wire.js";
 import { projectDryRunMatch } from "./inspect-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { type SurfaceStore, hydrateBundleDir } from "./store.wire.js";
@@ -77,6 +78,8 @@ export async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
       ts_override: fixResolved?.fixture.ts,
     },
     nowMs(),
+    undefined,
+    engineOptionsFor(store, ctx.stateDir),
   );
   const outcome = fixResolved !== null ? projectDryRunMatch(fixResolved.fixture, sim) : sim;
   return {

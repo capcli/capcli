@@ -8,6 +8,9 @@ export type {
   CellSubscribeSpec,
   ContractCellId,
   ContractCellStates,
+  ContractExternalViewsMap,
+  ExternalViewParamsOf,
+  ExternalViewRowOf,
   ContractIoMap,
   ContractSendMap,
   ContractViewsMap,
@@ -64,8 +67,10 @@ export type {
   TypedScenarioScopeView,
   WebhookInput,
 } from "./resource-scenario.types.js";
-export type { CellMessages, CellStates, IoOperations, TopicMessages, Views } from "./contracts.types.js";
+export type { CellMessages, CellStates, ExternalViews, IoOperations, TopicMessages, Views } from "./contracts.types.js";
 export { cell } from "./cell-builder.core.js";
+export { externalView } from "./external-view.core.js";
+export type { ExternalViewBuilder, ExternalViewBuildPhase, InitialExternalViewPhase } from "./external-view.types.js";
 export { resource } from "./resource.core.js";
 export { scenario } from "./scenario.core.js";
 export { int, s } from "./schema.core.js";

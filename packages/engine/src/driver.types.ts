@@ -9,26 +9,21 @@ import type {
   JcsObject,
   MirrorConfig,
   MirrorLease,
+  ResolvedViewEntry,
   RuntimeEnv,
   SchemaNode,
   Taint,
   TransitionPair,
-  VaultBackend,
   VaultRef,
+  ViewEnvelope,
   ViewFenceSpec,
+  ViewQueryInput,
   WorkerSandboxMode,
 } from "@capcli/protocol";
 import type { PinnedHttpRequest, PinnedHttpResponse } from "@capcli/runtime";
-import type { ResolvedViewEntry } from "./registry.types.js";
-import type { CellRow, IoOutboxInsert, IoOutboxRow, JournalInsert, PermitRow, SignalInsert } from "./store.types.js";
+import type { CellRow, IoOutboxInsert, JournalInsert, PermitRow, SignalInsert } from "./store.types.js";
 
-export type {
-  EngineRegistry,
-  EngineRegistryCell,
-  EngineRegistryResource,
-  EngineRegistryView,
-  ResolvedViewEntry,
-} from "./registry.types.js";
+export type { EngineRegistry, EngineRegistryCell, EngineRegistryResource } from "./registry.types.js";
 
 export interface BootPragmaSnapshot {
   readonly journalMode: string;
@@ -39,19 +34,6 @@ export interface BootPragmaSnapshot {
 export interface ScopedBlobRecord {
   readonly blob: BlobRow;
   readonly scopes: readonly string[];
-}
-
-export interface IoOutboxQuotaRecord {
-  readonly row: IoOutboxRow;
-  readonly permitId: string;
-  readonly minCount: number;
-  readonly monthCount: number;
-}
-
-export interface ReadonlyViewRows {
-  readonly items: readonly JcsObject[];
-  readonly readEpoch: number;
-  readonly staleSnapshot: boolean;
 }
 
 export interface ClaimedPrefetchRequest {
@@ -158,6 +140,8 @@ export interface CancelMatchFact {
 }
 
 export interface TurnCommitPlan {
+  /** Redacted post-mutation state JSON for journal post_state_zst; null on delete/no-mutate. */
+  readonly postStateJson: string | null;
   readonly signalId: string;
   readonly terminalStatus: TurnTerminalStatus;
   readonly cancelTargetPrefix: string;
@@ -233,21 +217,10 @@ export interface PreTurnDenial {
 
 export type PreTurnPolicyStage = "permit" | "fence" | "all";
 
-export interface HttpTransportResponse {
-  readonly status: number;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body: string;
-}
-
 export interface S3GetObjectResult {
   readonly bytes: Uint8Array;
   readonly etag: string | null;
 }
-
-export type EgressFetchRequest = Omit<PinnedHttpRequest, "body"> & {
-  readonly body?: string | undefined;
-  readonly maxRedirects?: number | undefined;
-};
 
 export type IoSettleStatus = "done" | "failed" | "ambiguous";
 
@@ -291,22 +264,6 @@ export interface MirrorBinding extends MirrorTarget {
   readonly lease: MirrorLease;
 }
 
-export type RedirectState = Pick<PinnedHttpRequest, "url" | "method"> & {
-  readonly headers: Record<string, string>;
-  readonly body: string | undefined;
-};
-
-export interface VaultOptions {
-  readonly backend?: VaultBackend | undefined;
-}
-
-export type VaultSecretSource = "env" | "vault_file";
-
-export interface ResolvedVaultSecrets {
-  readonly values: Readonly<Record<string, string>>;
-  readonly sources: Readonly<Record<string, VaultSecretSource>>;
-}
-
 export type WorkerMode = "turn" | "upcast";
 
 export interface WorkerRunOptions {
@@ -328,4 +285,40 @@ export interface ApprovalGateCandidateFact {
   readonly messageSpec: CellMessageManifest;
   readonly transitions: readonly TransitionPair[];
   readonly stateStatus: string | null;
+}
+
+/** Literal vault-secret scan verdict from io-server (vault.scan); plaintext never crosses. */
+export interface VaultScanResult {
+  readonly leaked: boolean;
+  readonly redacted?: string | undefined;
+  readonly confidence?: "high" | "low" | undefined;
+  readonly kind?: string | undefined;
+}
+
+export type VaultScanFn = (text: string) => Promise<VaultScanResult>;
+
+/** Synchronous vault scan for embedded in-process io-server (scenario harness). */
+export type VaultScanSyncFn = (text: string) => VaultScanResult;
+
+export type SqlViewQueryInput = ViewQueryInput & {
+  readonly def: ResolvedViewEntry;
+};
+
+/** SQL view execution via sql-view-server (embedded in-proc handle or bus query.route). */
+export type SqlViewQueryFn = (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
+
+/**
+ * Kernel handle options injected by the embedding process (surface daemon).
+ * - vaultScan: io-server vault.scan RPC (isolated) or in-proc io-server scan
+ *   (embedded). Required fail-closed whenever the active registry declares
+ *   vault refs (or requireVaultScan is set): without it dispatch refuses to
+ *   admit/commit rather than risk persisting a leaked secret.
+ * - sqlViewQuery: sql-view-server handle; prefetch/fence fail typed
+ *   E_IO_UPSTREAM when absent (kernel never runs view SQL itself).
+ */
+export interface EngineHandleOptions {
+  readonly vaultScan?: VaultScanFn | undefined;
+  readonly vaultScanSync?: VaultScanSyncFn | undefined;
+  readonly sqlViewQuery?: SqlViewQueryFn | undefined;
+  readonly requireVaultScan?: boolean | undefined;
 }

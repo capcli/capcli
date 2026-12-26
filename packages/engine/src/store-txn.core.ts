@@ -55,3 +55,18 @@ export function activeRegistryJson(db: StoreSession): string | null {
   );
   return row?.registry_json ?? null;
 }
+
+/**
+ * Advance the changefeed sequence. Called ONLY for cell mutate/delete and
+ * bundle_changed commits; ordinary writes advance write_seq alone, so
+ * log.tail cursors never observe non-mutating journal rows.
+ */
+export function bumpCommitSeq(db: StoreSession): number {
+  db.run("UPDATE runtime_meta SET commit_seq = commit_seq + 1 WHERE id = 1");
+  const row = db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1");
+  return row?.commit_seq ?? 0;
+}
+
+export function readCommitSeq(db: StoreSession): number {
+  return db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1")?.commit_seq ?? 0;
+}

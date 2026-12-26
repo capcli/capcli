@@ -8,7 +8,7 @@ export const CAPCLI_VERSION = "1.0.0" as const;
 export const SKILL_MD_FILE = "SKILL.md" as const;
 
 export const FROZEN_LIMITS: Readonly<{
-  DB_SCHEMA_VERSION: 2;
+  DB_SCHEMA_VERSION: 3;
   MAX_UPCAST_EGRESS_BYTES: number;
   MAX_RPC_BYTES: number;
   RPC_TIMEOUT_MS: number;
@@ -44,7 +44,7 @@ export const FROZEN_LIMITS: Readonly<{
   DEFAULT_INSPECT_TURNS_LIMIT: number;
   MAX_RELATIVE_PATH_CHARS: number;
 }> = frozen({
-  DB_SCHEMA_VERSION: 2,
+  DB_SCHEMA_VERSION: 3,
   MAX_UPCAST_EGRESS_BYTES: 1_048_576,
   MAX_RPC_BYTES: 16_777_216,
   RPC_TIMEOUT_MS: 30_000,
@@ -90,6 +90,7 @@ export const TOKEN_CAGE: Readonly<{
   L3_LEAF_TOKENS: number;
   L3_LEAF_BYTES: number;
   ENVELOPE_MAX_BYTES: number;
+  SKILL_MD_TOKENS: number;
 }> = frozen({
   L1_STATUS_TOKENS: 200,
   L1_STATUS_BYTES: 800,
@@ -99,6 +100,7 @@ export const TOKEN_CAGE: Readonly<{
   L3_LEAF_TOKENS: 500,
   L3_LEAF_BYTES: 2_000,
   ENVELOPE_MAX_BYTES: 16_384,
+  SKILL_MD_TOKENS: 500,
 });
 
 export const DEFAULT_SYSTEM_LIMITS: SystemLimits = Object.freeze({

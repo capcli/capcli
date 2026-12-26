@@ -37,8 +37,8 @@ import {
   preTurnPolicyInputCore,
   resolveDryRunMessageMetaCore,
 } from "./dispatch-exec.core.js";
-import type { ClaimedTurnContext, EngineRegistry, RawAdmissionRows, WorkerRunOptions } from "./driver.types.js";
-import { type ExecutionContext, loadExecutionContext } from "./execution-context.wire.js";
+import type { ClaimedTurnContext, EngineHandleOptions, EngineRegistry, RawAdmissionRows, WorkerRunOptions } from "./driver.types.js";
+import { type ExecutionContext, assertVaultScanAvailable, loadExecutionContext } from "./execution-context.wire.js";
 import { preDebitPermitBudget, readAdmissionRowsStore, readTurnRows } from "./signal-lifecycle.wire.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { stageIoProbeOutbox } from "./turn-commit.wire.js";
@@ -52,20 +52,21 @@ type PreparedTurn =
       readonly turnInput: TurnInputEnvelope;
       readonly prefetched: Readonly<Record<string, TurnViewData>>;
       readonly registry: EngineRegistry | null;
-      readonly vaultLiterals: readonly string[];
       readonly workerOpts: WorkerRunOptions;
     };
 
-export function prepareTurnExecution(input: {
+export async function prepareTurnExecution(input: {
   readonly store: EngineStore;
   readonly bundleDir: string;
   readonly sig: SignalRow;
   readonly turnStart: number;
   readonly limits: SystemLimits;
   readonly markDebited: () => void;
-}): PreparedTurn {
+  readonly options?: EngineHandleOptions | undefined;
+}): Promise<PreparedTurn> {
   const { store, bundleDir, sig, turnStart, limits, markDebited } = input;
-  const exec = loadExecutionContext(store);
+  const options = input.options ?? {};
+  const exec = loadExecutionContext(store, options);
   const registry = exec.registry();
   const turnCtx = buildClaimedTurnContextCore(
     sig,
@@ -78,7 +79,7 @@ export function prepareTurnExecution(input: {
   assertCellTurnBudgetCore(sig.attempts, turnCtx.maxAttempts);
   assertAdmissionTurnCeilingCore(turnCtx.corrTurnCount, turnCtx.turnBudgetCeiling);
   if (!sig.target.startsWith("io.")) {
-    const fenceSha = turnCtx.fence !== null ? resolveFenceViewSha(store, bundleDir, turnCtx.fence, sig.scope_key, registry) : "";
+    const fenceSha = turnCtx.fence !== null ? await resolveFenceViewSha(options, bundleDir, turnCtx.fence, sig.scope_key, registry) : "";
     assertPreTurnPolicyCore(
       {
         ...preTurnPolicyInputCore(turnCtx, sig, turnStart),
@@ -90,15 +91,13 @@ export function prepareTurnExecution(input: {
   preDebitPermitBudget(store, sig.permit_id, sig.root_id, 1, sig.causation_id === null || sig.permit_id === sig.root_id);
   markDebited();
   if (sig.target.startsWith("io.")) return { kind: "staged", result: stageIoProbeOutbox(store, sig, turnStart) };
-  const prefetched = executeTurnPrefetches(store, sig.scope_key, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
-  const vaultLiterals = exec.allVaultLiterals();
+  const prefetched = await executeTurnPrefetches(options, sig.scope_key, turnCtx.prefetchDefs, limits.max_prefetch_bytes);
   return {
     kind: "worker",
     turnCtx,
     turnInput: buildTurnInputCore(sig, turnStart, turnCtx, prefetched),
     prefetched,
     registry,
-    vaultLiterals,
     workerOpts: exec.workerOpts(),
   };
 }
@@ -128,8 +127,10 @@ async function simulateCellDryRun(args: {
   readonly exec: ExecutionContext;
   readonly registry: EngineRegistry | null;
   readonly effectiveLimits: SystemLimits;
+  readonly options: EngineHandleOptions;
 }): Promise<SimulateTurnResult> {
-  const { store, bundleDir, input, now, exec, registry, effectiveLimits } = args;
+  const { store, bundleDir, input, now, exec, registry, effectiveLimits, options } = args;
+  assertVaultScanAvailable(exec);
   const config = exec.config();
   const workerOpts = exec.workerOpts();
   const meta = resolveDryRunMessageMetaCore(registry, input.target);
@@ -162,15 +163,16 @@ async function simulateCellDryRun(args: {
   const schemaInvalid =
     validateSchemaNode(meta.schema, upcasted.payload, (rid, op) => registry?.resources[rid]?.operations[op]?.res).length > 0;
   const prefetched =
-    input.prefetched_override ?? executeTurnPrefetches(store, input.scope_key, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes);
+    input.prefetched_override ??
+    (await executeTurnPrefetches(options, input.scope_key, turnCtx.prefetchDefs, effectiveLimits.max_prefetch_bytes));
   const fenceOk =
     input.view_fence === undefined ||
-    resolveFenceViewSha(store, bundleDir, input.view_fence, input.scope_key, registry) === input.view_fence.expected_result_sha256;
+    (await resolveFenceViewSha(options, bundleDir, input.view_fence, input.scope_key, registry)) ===
+      input.view_fence.expected_result_sha256;
   const wouldDeny = mergeSchemaViolation(
     evaluateDryRunWouldDenyCore({ input, adm, turnCtx, signal: syntheticSig, rawCell: rawTurn.cell, fenceMatch: fenceOk, nowMs: now }),
     schemaInvalid,
   );
-  const vaultLiterals = exec.allVaultLiterals();
   const turnInput: TurnInputEnvelope = {
     ...buildTurnInputCore(syntheticSig, now, turnCtx, prefetched),
     state: upcasted.state,
@@ -181,10 +183,10 @@ async function simulateCellDryRun(args: {
     input: turnInput,
     timeoutMs: effectiveLimits.timeout_ms,
     maxEgressBytes: turnCtx.wireBytesCeiling,
-    vaultLiterals,
+    vaultScan: options.vaultScan,
     opts: workerOpts,
   });
-  const nextStatus = validateTurnOutputEffects(turnCtx, output, vaultLiterals, registry);
+  const nextStatus = validateTurnOutputEffects(turnCtx, output, registry);
   return {
     pre_state: upcasted.state,
     pre_state_source: input.pre_state_override !== undefined ? (input.pre_state_source ?? "override") : "live",
@@ -268,10 +270,11 @@ export async function simulateTurn(
   input: SimulateTurnInput,
   now: number,
   limits?: SystemLimits,
+  options: EngineHandleOptions = {},
 ): Promise<SimulateTurnResult> {
-  const exec = loadExecutionContext(store);
+  const exec = loadExecutionContext(store, options);
   const registry = exec.registry();
   const effectiveLimits = limits ?? registry?.limits ?? DEFAULT_SYSTEM_LIMITS;
   if (input.target.startsWith("io.")) return simulateIoDryRun(store, input, registry, now, exec);
-  return simulateCellDryRun({ store, bundleDir, input, now, exec, registry, effectiveLimits });
+  return simulateCellDryRun({ store, bundleDir, input, now, exec, registry, effectiveLimits, options });
 }

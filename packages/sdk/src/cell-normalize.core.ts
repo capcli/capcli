@@ -11,6 +11,7 @@ import {
   type JcsObject,
   type JcsValue,
   type PrefetchBindingSpec,
+  type SchemaMetaMap,
   type SchemaNode,
   TAINT_VALUES,
   type Taint,
@@ -41,6 +42,7 @@ export interface StateCfg {
 
 export interface CellState {
   readonly doc?: string;
+  readonly meta?: SchemaMetaMap;
   readonly summary?: string;
   readonly supersedes?: string;
   readonly retired: boolean;
@@ -351,6 +353,7 @@ const buildCellManifest = (id: string, state: CellState, schemaVer: number): Cel
     ...(state.summary !== undefined ? { summary: state.summary } : {}),
     ...(state.supersedes !== undefined ? { supersedes: state.supersedes } : {}),
     ...(state.prefetch !== undefined ? { prefetch: state.prefetch } : {}),
+    ...(state.meta !== undefined ? { meta: state.meta } : {}),
   });
 
 export const buildCellModule = (id: string, state: CellState): BuiltCellModule => {

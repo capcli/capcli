@@ -1,0 +1,233 @@
+import { describe, expect, test } from "bun:test";
+import { type JcsValue, decodeIpcFrame, decodeIpcRequestFrame, encodeIpcFrame } from "@capcli/protocol";
+import {
+  WireRpcError,
+  countQuarantineEntries,
+  createWireClient,
+  createWireServer,
+  encodeCursor,
+  encodeQuarantineEntry,
+  handleWireFrame,
+  parseCursor,
+  parseQuarantine,
+} from "../src/index.js";
+import type { WireTransport } from "../src/index.js";
+
+interface MemoryState {
+  cursor: string | null;
+  quarantine: string;
+  requests: { method: string; params: unknown; token?: string }[];
+}
+
+const memoryTransport = (
+  state: MemoryState,
+  kernel: (method: string, params: Record<string, unknown>) => JcsValue,
+  token?: string,
+): WireTransport => ({
+  request: async (frame) => {
+    const decoded = decodeIpcFrame(frame);
+    if (decoded === null) throw new Error("partial frame");
+    const req = decodeIpcRequestFrame(decoded.value);
+    state.requests.push({ method: req.method, params: req.params, ...(req.token !== undefined ? { token: req.token } : {}) });
+    try {
+      const result = kernel(req.method, { ...req.params });
+      return encodeIpcFrame({ id: req.id, ok: true, result });
+    } catch (err) {
+      const code = err instanceof WireRpcError ? err.code : "E_IO_UPSTREAM";
+      return encodeIpcFrame({
+        id: req.id,
+        ok: false,
+        error: { code, message: err instanceof Error ? err.message : String(err), retryable: false },
+      });
+    }
+  },
+  serve: async () => ({ stop: async () => undefined }),
+  loadCursor: async () => state.cursor,
+  saveCursorAtomic: async (text) => {
+    state.cursor = text;
+  },
+  appendQuarantine: async (line) => {
+    state.quarantine += line;
+  },
+  countQuarantine: async () => countQuarantineEntries(state.quarantine),
+  sleep: async () => undefined,
+  ...(token !== undefined ? { token } : {}),
+});
+
+describe("cursor + quarantine codecs", () => {
+  test("cursor round-trip and strict decode", () => {
+    expect(parseCursor(null)).toBeNull();
+    expect(parseCursor("")).toBeNull();
+    const text = encodeCursor({ after_seq: 42, bundle_sha: "abc" });
+    expect(parseCursor(text)).toEqual({ after_seq: 42, bundle_sha: "abc" });
+    expect(() => parseCursor('{"after_seq":-1,"bundle_sha":"x"}')).toThrow("non-negative");
+    expect(() => parseCursor('{"after_seq":1,"bundle_sha":"x","extra":1}')).toThrow("unknown cursor key");
+    expect(() => encodeCursor({ after_seq: 1.5, bundle_sha: "x" })).toThrow("non-negative integer");
+  });
+  test("quarantine NDJSON round-trip and count", () => {
+    const text =
+      encodeQuarantineEntry({ commit_seq: 7, reason: "bad_row", cell_type: "item", partition_key: "n1", scope_key: "*" }) +
+      encodeQuarantineEntry({ commit_seq: 8, reason: "bad_title" });
+    expect(countQuarantineEntries(text)).toBe(2);
+    expect(countQuarantineEntries("")).toBe(0);
+    expect(parseQuarantine(text)).toEqual([
+      { commit_seq: 7, reason: "bad_row", cell_type: "item", partition_key: "n1", scope_key: "*" },
+      { commit_seq: 8, reason: "bad_title" },
+    ]);
+    expect(() => parseQuarantine('{"commit_seq":1}\n')).toThrow("reason");
+    expect(() => encodeQuarantineEntry({ commit_seq: 1, reason: "" })).toThrow("non-empty");
+  });
+});
+
+describe("wire client", () => {
+  test("log snapshot/tail, register, cursor + quarantine persistence via transport", async () => {
+    const state: MemoryState = { cursor: null, quarantine: "", requests: [] };
+    const client = createWireClient(
+      memoryTransport(
+        state,
+        (method) => {
+          if (method === "log.snapshot") return { entries: [], snapshot_commit_seq: 5, bundle_sha: "sha1" };
+          if (method === "log.tail") return { entries: [], high_water_commit_seq: 9 };
+          if (method === "server.register") return { registered: true, commit_seq: 9 };
+          if (method === "vault.scan") return { leaked: false };
+          throw new Error(`unexpected ${method}`);
+        },
+        "chan-token",
+      ),
+    );
+    const snap = await client.logSnapshot({ cell_types: ["item"], mode: "state" });
+    expect(snap.snapshot_commit_seq).toBe(5);
+    const page = await client.logTail({ after_seq: 5, limit: 128, outcomes: ["committed"], meta_tags: { role: "node" }, mode: "state" });
+    expect(page.high_water_commit_seq).toBe(9);
+    expect((await client.serverRegister({ id: "graph", kind: "view", views: ["impact"] })).registered).toBe(true);
+    expect((await client.vaultScan({ text: "hello" })).leaked).toBe(false);
+    expect(state.requests.map((r) => r.method)).toEqual(["log.snapshot", "log.tail", "server.register", "vault.scan"]);
+    expect(state.requests.every((r) => r.token === "chan-token")).toBe(true);
+    expect(await client.loadCursor()).toBeNull();
+    await client.saveCursorAtomic({ after_seq: 9, bundle_sha: "sha1" });
+    expect(await client.loadCursor()).toEqual({ after_seq: 9, bundle_sha: "sha1" });
+    await client.appendQuarantine({ commit_seq: 9, reason: "bad_row" });
+    expect(await client.countQuarantine()).toBe(1);
+  });
+
+  test("error frames surface as WireRpcError with preserved code", async () => {
+    const state: MemoryState = { cursor: null, quarantine: "", requests: [] };
+    const client = createWireClient(
+      memoryTransport(state, () => {
+        throw new WireRpcError("E_CURSOR_EXPIRED", "cursor expired", false);
+      }),
+    );
+    const err: unknown = await client.logTail({ after_seq: 1, limit: 1, mode: "state" }).catch((e: unknown) => e);
+    expect(err instanceof WireRpcError).toBe(true);
+    if (err instanceof WireRpcError) {
+      expect(err.code).toBe("E_CURSOR_EXPIRED");
+      expect(err.retryable).toBe(false);
+    }
+  });
+});
+
+describe("wire server", () => {
+  test("health/repair/query dispatch, token check, error frames", async () => {
+    const handler = async (req: { method: string }) => {
+      if (req.method === "health") return { ok: true, high_water_commit_seq: 9, quarantined_count: 1, degraded: true };
+      if (req.method === "repair") return { rebuilt: true, high_water_commit_seq: 9, quarantined_count: 1 };
+      return {
+        items: [{ id: "n2", depth: 1, title: "Downstream" }],
+        pagination: { has_more: false, next_cursor: null },
+        read_epoch: 9,
+        taint: "untrusted",
+      };
+    };
+    const queryFrame = encodeIpcFrame({
+      id: "q1",
+      method: "query.route",
+      token: "tok",
+      params: { provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 9 },
+    });
+    const ok = decodeIpcFrame(await handleWireFrame(queryFrame, handler, { token: "tok" }));
+    expect(ok?.value).toMatchObject({ id: "q1", ok: true });
+    const denied = decodeIpcFrame(await handleWireFrame(queryFrame, handler, { token: "wrong" }));
+    expect(denied?.value).toMatchObject({ id: "q1", ok: false, error: { code: "E_PERMISSION_DENIED" } });
+    const health = decodeIpcFrame(await handleWireFrame(encodeIpcFrame({ id: "h1", method: "health", params: {} }), handler));
+    expect(health?.value).toMatchObject({ ok: true, result: { ok: true, high_water_commit_seq: 9 } });
+    const unsupported = decodeIpcFrame(
+      await handleWireFrame(encodeIpcFrame({ id: "x1", method: "log.tail", params: { after_seq: 0, limit: 1, mode: "state" } }), handler),
+    );
+    expect(unsupported?.value).toMatchObject({ ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
+  });
+
+  test("createWireServer delegates to transport.serve", async () => {
+    const state: MemoryState = { cursor: null, quarantine: "", requests: [] };
+    const transport = memoryTransport(state, () => ({}));
+    let served: ((frame: Uint8Array) => Promise<Uint8Array>) | undefined;
+    const handle = await createWireServer(
+      {
+        ...transport,
+        serve: async (h) => {
+          served = h;
+          return { stop: async () => undefined };
+        },
+      },
+      async () => ({ ok: true, high_water_commit_seq: 0 }),
+    );
+    expect(typeof served).toBe("function");
+    const res = served === undefined ? undefined : decodeIpcFrame(await served(encodeIpcFrame({ id: "h", method: "health", params: {} })));
+    expect(res?.value).toMatchObject({ ok: true });
+    await handle.stop();
+  });
+});
+
+describe("wire client method surface", () => {
+  test("every RPC method frames through the transport", async () => {
+    const state: MemoryState = { cursor: null, quarantine: "", requests: [] };
+    const client = createWireClient(memoryTransport(state, () => ({})));
+    await client.outboxClaim({ resource_ids: ["stripe"], limit: 1 });
+    await client.outboxComplete({ io_id: "io1", status: "done", http_status: 200 });
+    await client.bundleSwap({ bundle_sha256: "a".repeat(64), direction: "forward", schema_hash: "b".repeat(64) });
+    await client.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" }, min_commit_seq: 3 });
+    await client.health();
+    await client.health({ server_id: "graph" });
+    await client.repair({ provider: "graph" });
+    await client.vaultSecretSet({ vault_ref: "vault://stripe/key", secret: "s3cr3t" });
+    await client.vaultReload({ vault_refs: ["vault://stripe/key"] });
+    await client.sleep(1);
+    expect(state.requests.map((r) => r.method)).toEqual([
+      "outbox.claim",
+      "outbox.complete",
+      "bundle.swap",
+      "query.route",
+      "health",
+      "health",
+      "repair",
+      "vault.secret_set",
+      "vault.reload",
+    ]);
+  });
+
+  test("repair dispatch and handler error codes survive framing", async () => {
+    const repair = decodeIpcFrame(
+      await handleWireFrame(
+        encodeIpcFrame({ id: "r", method: "repair", params: { provider: "graph", drop_poison: true } }),
+        async (req) => ({ rebuilt: req.method === "repair", high_water_commit_seq: 1, quarantined_count: 0 }),
+      ),
+    );
+    expect(repair?.value).toMatchObject({ ok: true, result: { rebuilt: true } });
+    const boom = decodeIpcFrame(
+      await handleWireFrame(encodeIpcFrame({ id: "h", method: "health", params: {} }), async () => {
+        throw new WireRpcError("E_IO_UPSTREAM", "down", true);
+      }),
+    );
+    expect(boom?.value).toMatchObject({ ok: false, error: { code: "E_IO_UPSTREAM", retryable: true } });
+    const badTaint = decodeIpcFrame(
+      await handleWireFrame(
+        encodeIpcFrame({
+          id: "q",
+          method: "query.route",
+          params: { provider: "graph", view: "impact", scope_key: "*", params: {}, max_taint: "bogus" },
+        }),
+        async () => ({}),
+      ),
+    );
+    expect(badTaint?.value).toMatchObject({ ok: false, error: { code: "E_CONTRACT_VIOLATION" } });
+  });
+});

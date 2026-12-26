@@ -89,6 +89,13 @@ export function checkInstalledSeedVerify(installDir: string, bin: readonly strin
 }
 
 function checkSurfaceTamper(installDir: string, bin: readonly string[]): void {
+  for (const rel of [
+    ["sdk", "GUIDE.md"],
+    ["sdk", "examples", "minimal.cell.ts"],
+  ]) {
+    const shipped = join(installDir, "node_modules", "@capcli", "surface", "assets", ...rel);
+    if (!existsSync(shipped) || readFileSync(shipped, "utf8").length === 0) fail(`surface assets missing shipped ${rel.join("/")}`);
+  }
   const asset = join(installDir, "node_modules", "@capcli", "surface", "assets", "sdk", "index.ts");
   const original = readFileSync(asset, "utf8");
   const work = mkdtempSync(join(tmpdir(), "capcli-pack-tamper-"));

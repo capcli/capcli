@@ -1,7 +1,7 @@
 import { DAY_MS, type SqlScalar, messageOfTarget } from "@capcli/protocol";
+import { BUNDLE_CHANGED_TARGET } from "./log.core.js";
 import { whereSqlOf, withScopeClauseCore } from "./query-scope.core.js";
 import { decodeJournalRow } from "./row-decode.core.js";
-import { redactVaultLiteralsCore } from "./secret-leak.core.js";
 import { withEngineDb } from "./store-txn.core.js";
 import type {
   EngineStore,
@@ -82,35 +82,159 @@ export function deleteArchivedJournalRows(store: EngineStore, seqs: readonly num
   });
 }
 
-/** Raw journal insert; vault literals are redacted from every text field except permit_id. */
-export function insertJournalInTxn(db: StoreSession, row: JournalInsert, vaultLiterals: readonly string[]): void {
-  const redact = (text: string | null): string | null =>
-    text === null || vaultLiterals.length === 0 ? text : redactVaultLiteralsCore(text, vaultLiterals).text;
+/**
+ * Raw journal insert. Rows arrive pre-redacted by construction: schema
+ * redaction in dispatch plus the injected vault.scan gate on admit/worker
+ * output; the kernel holds no vault literals to redact with.
+ */
+export function insertJournalInTxn(db: StoreSession, row: JournalInsert): void {
   db.run(
-    "INSERT OR IGNORE INTO journal (turn_id, signal_id, corr_id, target, cell_type, partition_key, scope_key, permit_id, audit_meta_json, input_json, pre_state_json, prefetched_json, ctx_ts, outcome, duration_ms, attempts, budget_spent, error_code, state_diff_json, effects_json, logs_json, ingest_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT OR IGNORE INTO journal (turn_id, signal_id, corr_id, target, cell_type, partition_key, scope_key, permit_id, audit_meta_json, input_json, pre_state_json, prefetched_json, ctx_ts, outcome, duration_ms, attempts, budget_spent, error_code, state_diff_json, effects_json, logs_json, ingest_ts, commit_seq, state_epoch, schema_ver, taint, deleted_at, post_state_zst) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
-      redact(row.turn_id),
-      redact(row.signal_id),
-      redact(row.corr_id),
-      redact(row.target),
-      redact(row.cell_type),
-      redact(row.partition_key),
-      redact(row.scope_key),
+      row.turn_id,
+      row.signal_id,
+      row.corr_id,
+      row.target,
+      row.cell_type,
+      row.partition_key,
+      row.scope_key,
       row.permit_id,
-      redact(row.audit_meta_json),
-      redact(row.input_json),
-      redact(row.pre_state_json),
-      redact(row.prefetched_json),
+      row.audit_meta_json,
+      row.input_json,
+      row.pre_state_json,
+      row.prefetched_json,
       row.ctx_ts,
       row.outcome,
       row.duration_ms,
       row.attempts,
       row.budget_spent,
       row.error_code,
-      redact(row.state_diff_json),
-      redact(row.effects_json),
-      redact(row.logs_json),
+      row.state_diff_json,
+      row.effects_json,
+      row.logs_json,
       row.ingest_ts,
+      row.commit_seq ?? null,
+      row.state_epoch ?? 0,
+      row.schema_ver ?? 1,
+      row.taint ?? "clean",
+      row.deleted_at ?? null,
+      row.post_state_zst ?? null,
     ],
   );
+}
+
+export interface JournalSnapshotFilter {
+  readonly cellTypes?: readonly string[] | undefined;
+  readonly scopeKeys?: readonly string[] | undefined;
+}
+
+/**
+ * Latest changefeed row per cell (state snapshot): the mutating journal row
+ * with the greatest commit_seq for each (cell_type, scope_key, partition_key).
+ */
+export function readJournalSnapshotRows(store: EngineStore, filter: JournalSnapshotFilter): readonly JournalRow[] {
+  const clauses: string[] = ["j.commit_seq IS NOT NULL", "j.cell_type != ''"];
+  const params: SqlScalar[] = [];
+  if (filter.cellTypes !== undefined && filter.cellTypes.length > 0) {
+    clauses.push(`j.cell_type IN (${filter.cellTypes.map(() => "?").join(", ")})`);
+    params.push(...filter.cellTypes);
+  }
+  if (filter.scopeKeys !== undefined && filter.scopeKeys.length > 0) {
+    clauses.push(`j.scope_key IN (${filter.scopeKeys.map(() => "?").join(", ")})`);
+    params.push(...filter.scopeKeys);
+  }
+  const sql = `SELECT j.* FROM journal j JOIN (SELECT cell_type, scope_key, partition_key, MAX(commit_seq) AS max_seq FROM journal WHERE commit_seq IS NOT NULL AND cell_type != '' GROUP BY cell_type, scope_key, partition_key) latest ON j.cell_type = latest.cell_type AND j.scope_key = latest.scope_key AND j.partition_key = latest.partition_key AND j.commit_seq = latest.max_seq WHERE ${clauses.join(" AND ")} ORDER BY j.commit_seq ASC`;
+  return withEngineDb(store, "ro", (db) => db.all<JournalSqlRow>(sql, params).map(decodeJournalRow));
+}
+
+export interface JournalTailFilter {
+  readonly afterSeq: number;
+  readonly limit: number;
+  readonly cellTypes?: readonly string[] | undefined;
+  readonly scopeKeys?: readonly string[] | undefined;
+  readonly outcomes?: readonly string[] | undefined;
+}
+
+/** Changefeed rows (mutate/delete + bundle_changed) after a commit_seq cursor, ascending. */
+export function readJournalTailRows(store: EngineStore, filter: JournalTailFilter): readonly JournalRow[] {
+  const clauses: string[] = ["commit_seq IS NOT NULL", "commit_seq > ?"];
+  const params: SqlScalar[] = [filter.afterSeq];
+  if (filter.cellTypes !== undefined && filter.cellTypes.length > 0) {
+    clauses.push(`(cell_type IN (${filter.cellTypes.map(() => "?").join(", ")}) OR cell_type = '')`);
+    params.push(...filter.cellTypes);
+  }
+  if (filter.scopeKeys !== undefined && filter.scopeKeys.length > 0) {
+    clauses.push(`(scope_key IN (${filter.scopeKeys.map(() => "?").join(", ")}) OR scope_key = '')`);
+    params.push(...filter.scopeKeys);
+  }
+  if (filter.outcomes !== undefined && filter.outcomes.length > 0) {
+    clauses.push(`outcome IN (${filter.outcomes.map(() => "?").join(", ")})`);
+    params.push(...filter.outcomes);
+  }
+  params.push(filter.limit);
+  return withEngineDb(store, "ro", (db) =>
+    db
+      .all<JournalSqlRow>(`SELECT * FROM journal WHERE ${clauses.join(" AND ")} ORDER BY commit_seq ASC LIMIT ?`, params)
+      .map(decodeJournalRow),
+  );
+}
+
+/** Smallest retained changefeed commit_seq, or null when the feed is empty. */
+export function readMinRetainedCommitSeq(store: EngineStore): number | null {
+  return withEngineDb(
+    store,
+    "ro",
+    (db) =>
+      db.get<{ min_seq: number | null }>("SELECT MIN(commit_seq) AS min_seq FROM journal WHERE commit_seq IS NOT NULL")?.min_seq ?? null,
+  );
+}
+
+export interface BundleChangedFact {
+  readonly fromSha: string | null;
+  readonly toSha: string;
+  readonly direction: "forward" | "rollback";
+  readonly schemaHash: string;
+}
+
+/**
+ * Insert the bundle_changed changefeed row inside the cutover transaction.
+ * The fact rides in state_diff_json; log.core decodes it back to the
+ * ChangefeedEntry union. Caller bumps commit_seq in the same txn.
+ */
+export function insertBundleChangedInTxn(db: StoreSession, commitSeq: number, fact: BundleChangedFact, nowMs: number): void {
+  insertJournalInTxn(db, {
+    turn_id: `bundle_changed_${commitSeq}`,
+    signal_id: "",
+    corr_id: "",
+    target: BUNDLE_CHANGED_TARGET,
+    cell_type: "",
+    partition_key: "",
+    scope_key: "",
+    permit_id: "",
+    audit_meta_json: null,
+    input_json: "{}",
+    pre_state_json: null,
+    prefetched_json: null,
+    ctx_ts: nowMs,
+    outcome: "committed",
+    duration_ms: 0,
+    attempts: 0,
+    budget_spent: 0,
+    error_code: null,
+    state_diff_json: JSON.stringify({
+      from_sha: fact.fromSha,
+      to_sha: fact.toSha,
+      direction: fact.direction,
+      schema_hash: fact.schemaHash,
+    }),
+    effects_json: "[]",
+    logs_json: "[]",
+    ingest_ts: nowMs,
+    commit_seq: commitSeq,
+    state_epoch: 0,
+    schema_ver: 1,
+    taint: "clean",
+    deleted_at: null,
+    post_state_zst: null,
+  });
 }

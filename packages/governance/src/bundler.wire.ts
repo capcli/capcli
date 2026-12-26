@@ -102,9 +102,14 @@ export async function loadStagedExports(
   stagingDir: string,
   cellFilePaths: readonly string[],
   resourceFilePaths: readonly string[],
+  externalViewFilePaths: readonly string[],
 ): Promise<StagedLoadResult> {
   writeBootstrapFile(stagingDir, CELL_BOOTSTRAP_PATH, CELL_BOOTSTRAP);
-  writeBootstrapFile(stagingDir, CELL_REQUEST_PATH, JSON.stringify({ cells: cellFilePaths, resources: resourceFilePaths }));
+  writeBootstrapFile(
+    stagingDir,
+    CELL_REQUEST_PATH,
+    JSON.stringify({ cells: cellFilePaths, resources: resourceFilePaths, externalViews: externalViewFilePaths }),
+  );
   const outcome = await spawnIsolatedLoader(stagingDir, CELL_BOOTSTRAP_PATH, LOAD_TIMEOUT_MS, true);
   if (outcome.code !== 0)
     throw createCapcliError({

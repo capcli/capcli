@@ -14,9 +14,10 @@ import {
 } from "@capcli/protocol";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
+import { runExternalQueryCycle } from "./external-query.wire.js";
 import { readActiveRegistryJson } from "./store.wire.js";
 import type { VerbResult } from "./surface.types.js";
-import { resolveRegisteredViewEntryCore } from "./sync-entity-policy.core.js";
+import { parseExternalViewTargetCore, resolveRegisteredViewEntryCore } from "./sync-entity-policy.core.js";
 import { runEntitySyncCycle } from "./sync-entity.wire.js";
 import type { CapcliTransportDeps } from "./transport.types.js";
 import { executeWorkspaceView } from "./view-exec.wire.js";
@@ -98,6 +99,18 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
       culprit: "caller",
     });
   const resolved = resolveQueryParams(explicitParams, verb, limit);
+  if (verb === "query" && parseExternalViewTargetCore(viewId) !== null) {
+    return runExternalQueryCycle({
+      deps,
+      input,
+      target: viewId,
+      params: { ...resolved.params, ...inspectParams },
+      principal,
+      scopeKey,
+      effectiveTty,
+      limit: resolved.limit,
+    });
+  }
   const meta = readRuntimeMeta(deps.store);
   const registry = readActiveRegistryJson(deps.store);
   const viewEntry = resolveRegisteredViewEntryCore(registry, viewId);

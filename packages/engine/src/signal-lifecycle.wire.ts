@@ -190,7 +190,7 @@ export function insertAdmittedSignalInTxn(
 
 export function insertDeniedJournal(store: EngineStore, row: JournalInsert, revokePermitId: string | null, nowMs: number): void {
   inImmediateTxn(store, (db) => {
-    insertJournalInTxn(db, row, []);
+    insertJournalInTxn(db, row);
     if (revokePermitId !== null) revokePermitRowInTxn(db, revokePermitId, nowMs);
     bumpWriteSeq(db);
   });
@@ -222,34 +222,30 @@ const reclaimSignalsInTxn = (
     const { cellType, partitionKey } = safeTargetCellParts(sig.target, sig.target_cell);
     const schema = reclaimSchemaOf(registry, sig);
     const inputJson = schema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), schema)) : sig.payload_ref;
-    insertJournalInTxn(
-      db,
-      {
-        turn_id: deriveTurnUuid(sig.permit_id, sig.id, sig.attempts, hmacSha256Hex),
-        signal_id: sig.id,
-        corr_id: sig.corr_id,
-        target: sig.target,
-        cell_type: cellType,
-        partition_key: partitionKey,
-        scope_key: sig.scope_key,
-        permit_id: sig.permit_id,
-        audit_meta_json: sig.audit_meta_json,
-        input_json: inputJson,
-        pre_state_json: null,
-        prefetched_json: null,
-        ctx_ts: nowMs,
-        outcome: "cell_fault",
-        duration_ms: 0,
-        attempts: sig.attempts,
-        budget_spent: 1,
-        error_code: leaseReclaimCode,
-        state_diff_json: null,
-        effects_json: "[]",
-        logs_json: canonicalizeJcs([`lease expired and reclaimed for ${sig.target}`]),
-        ingest_ts: nowMs,
-      },
-      [],
-    );
+    insertJournalInTxn(db, {
+      turn_id: deriveTurnUuid(sig.permit_id, sig.id, sig.attempts, hmacSha256Hex),
+      signal_id: sig.id,
+      corr_id: sig.corr_id,
+      target: sig.target,
+      cell_type: cellType,
+      partition_key: partitionKey,
+      scope_key: sig.scope_key,
+      permit_id: sig.permit_id,
+      audit_meta_json: sig.audit_meta_json,
+      input_json: inputJson,
+      pre_state_json: null,
+      prefetched_json: null,
+      ctx_ts: nowMs,
+      outcome: "cell_fault",
+      duration_ms: 0,
+      attempts: sig.attempts,
+      budget_spent: 1,
+      error_code: leaseReclaimCode,
+      state_diff_json: null,
+      effects_json: "[]",
+      logs_json: canonicalizeJcs([`lease expired and reclaimed for ${sig.target}`]),
+      ingest_ts: nowMs,
+    });
   }
   return reclaimed;
 };

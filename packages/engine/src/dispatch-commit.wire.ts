@@ -16,7 +16,8 @@ import {
 import { hmacSha256Hex, nowMs, stderrLog } from "@capcli/runtime";
 import { redactPrefetchedViews } from "./dispatch-claim.wire.js";
 import { planTurnCommitCore, planTurnFaultCore, validateTurnOutputEffects } from "./dispatch-commit.core.js";
-import type { ClaimedTurnContext, EngineRegistry } from "./driver.types.js";
+import type { ClaimedTurnContext, EngineHandleOptions, EngineRegistry } from "./driver.types.js";
+import { loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
 import { type SecretLeakConfidence, redactSecrets } from "./secret-leak.core.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { commitTurnFaultPlan, commitTurnPlan } from "./turn-commit.wire.js";
@@ -29,14 +30,13 @@ interface FinalizeTurnInput {
   readonly prefetched: Readonly<Record<string, TurnViewData>>;
   readonly registry: EngineRegistry | null;
   readonly output: TurnOutputEnvelope;
-  readonly vaultLiterals: readonly string[];
   readonly turnStart: number;
   readonly durationMs: number;
 }
 
 export function finalizeTurnExecution(input: FinalizeTurnInput): DispatchCycleResult {
-  const { store, sig, turnCtx, turnInput, prefetched, registry, output, vaultLiterals, turnStart, durationMs } = input;
-  validateTurnOutputEffects(turnCtx, output, vaultLiterals, registry);
+  const { store, sig, turnCtx, turnInput, prefetched, registry, output, turnStart, durationMs } = input;
+  validateTurnOutputEffects(turnCtx, output, registry);
   const rawPreState = turnCtx.preStateJson !== null ? parseJcs(turnCtx.preStateJson) : null;
   const redactedState = rawPreState !== null && turnCtx.stateSchema !== null ? redactSecrets(rawPreState, turnCtx.stateSchema) : null;
   const redactedInput = canonicalizeJcs({
@@ -56,7 +56,7 @@ export function finalizeTurnExecution(input: FinalizeTurnInput): DispatchCycleRe
     hmac: hmacSha256Hex,
   });
   const txnStart = nowMs();
-  const committed = commitTurnPlan(store, plan, vaultLiterals);
+  const committed = commitTurnPlan(store, plan);
   const elapsed = nowMs() - txnStart;
   if (elapsed > FROZEN_LIMITS.TXN_CEILING_MS) {
     stderrLog("txn_budget_exceeded", {
@@ -84,19 +84,26 @@ interface RecordTurnFailureInput {
   readonly budgetDebited: boolean;
   readonly inputSchema?: SchemaNode | null | undefined;
   readonly durationMs?: number | undefined;
-  readonly vaultLiterals?: readonly string[] | undefined;
+  readonly options?: EngineHandleOptions | undefined;
 }
 
-export function recordTurnFailure(input: RecordTurnFailureInput): DispatchCycleResult {
+export async function recordTurnFailure(input: RecordTurnFailureInput): Promise<DispatchCycleResult> {
   const { store, sig, fault, turnStart, limits, budgetDebited } = input;
   const inputSchema = input.inputSchema ?? null;
   const durationMs = input.durationMs ?? 0;
   const redactedInputJson = inputSchema !== null ? canonicalizeJcs(redactSecrets(parseJcs(sig.payload_ref), inputSchema)) : sig.payload_ref;
+  const exec = loadExecutionContext(store, input.options ?? {});
+  let reason = fault.reason;
+  try {
+    reason = await redactVaultText(exec, fault.reason);
+  } catch {
+    reason = "[REDACTED]";
+  }
   const plan = planTurnFaultCore({
     signal: sig,
     errorCode: fault.code,
     culprit: fault.culprit,
-    reason: fault.reason,
+    reason,
     nowMs: turnStart,
     durationMs,
     maxAttempts: limits.max_attempts,
@@ -105,7 +112,7 @@ export function recordTurnFailure(input: RecordTurnFailureInput): DispatchCycleR
     redactedInputJson,
     leakConfidence: fault.leakConfidence ?? undefined,
   });
-  const res = commitTurnFaultPlan(store, plan, input.vaultLiterals ?? []);
+  const res = commitTurnFaultPlan(store, plan);
   if (plan.pauseEngineDispatch)
     throw fault.domainError ?? createCapcliError({ code: fault.code, remedy: fault.reason, culprit: fault.culprit });
   return res;

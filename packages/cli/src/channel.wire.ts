@@ -190,6 +190,11 @@ function withStateDirOverride(shell: ShellInvocation, ctx: SurfaceContext): Surf
 }
 
 export async function runCliMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
+  // Hidden multi-call server entrypoints; never reaches the public parser/help.
+  if (argv[0] === "__svc") {
+    const { runSvcMain } = await import("./svc.wire.js");
+    return runSvcMain(argv, ctx);
+  }
   return runShellMain(argv, {
     helpText: buildCliHelpText,
     dispatch: async (shell) => {

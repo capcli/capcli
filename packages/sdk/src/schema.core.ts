@@ -1,7 +1,9 @@
 import {
   type Int,
+  type JcsObject,
   type SchemaDef,
   type SchemaMeta,
+  type SchemaMetaMap,
   type SchemaNode,
   type SchemaPrimitiveKind,
   fromEntries,
@@ -27,6 +29,25 @@ const isIoReplyArg = (arg: unknown): arg is { readonly resource: string; readonl
 export const isSchemaNodeCarrier = (arg: unknown): arg is SchemaNodeCarrier => isRecord(arg) && !isIoReplyArg(arg) && isNode(arg["node"]);
 const isShapeRecord = (arg: SchemaCompositeArg): arg is Readonly<Record<string, SchemaNodeCarrier>> =>
   isRecord(arg) && !isIoReplyArg(arg) && !isSchemaNodeCarrier(arg);
+/** Validate one `.meta(k, v)` entry; last write wins per key. */
+const normalizeMetaEntry = (key: unknown, value: unknown, label: string): readonly [string, string | number | boolean] => {
+  if (typeof key !== "string") return fail(`${label} meta key must be a string`);
+  assertNonEmptyCore(key, `${label} meta key`);
+  if (key === "__proto__") return fail(`${label} meta key __proto__ is forbidden`);
+  if (
+    typeof value !== "string" &&
+    typeof value !== "boolean" &&
+    !(typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0))
+  )
+    return fail(`${label} meta value for ${key} must be a string, finite number, or boolean`);
+  return [key, value];
+};
+
+export const mergeMeta = (current: SchemaMetaMap | undefined, key: unknown, value: unknown, label: string): SchemaMetaMap => {
+  const [k, v] = normalizeMetaEntry(key, value, label);
+  return Object.freeze({ ...current, [k]: v });
+};
+
 const isOptionalNode = (node: SchemaNode): boolean => node.kind === "optional" || (node.kind === "nullable" && isOptionalNode(node.inner));
 const requireCarrier = (arg: SchemaCompositeArg, label: string): SchemaNodeCarrier =>
   isSchemaNodeCarrier(arg) ? arg : fail(`${label} requires SchemaDef`);
@@ -93,6 +114,7 @@ function wrap<TOutput>(node: SchemaNode): SchemaDef<TOutput> {
     volatile: () => patch({ volatile: true }),
     noise: () => patch({ noise: true }),
     doc: (text: string) => patch({ doc: assertNonEmptyCore(text, "schema doc") }),
+    meta: (key: string, value: string | number | boolean) => patch({ tags: mergeMeta(frozen.meta.tags, key, value, "schema") }),
   });
 }
 
@@ -121,6 +143,7 @@ export const s: SchemaDsl = {
   object: (shape) => createSchemaCompositeCore("object", shape),
   ref: (cellId) => createSchemaCompositeCore("ref", cellId),
   ioReply: (resourceId, op) => createSchemaCompositeCore("io_reply", { resource: resourceId, op }),
+  opaque: (): SchemaDef<JcsObject> => wrap<JcsObject>({ kind: "opaque", meta: EMPTY_META }),
   optional: (inner) => createSchemaCompositeCore("optional", inner),
   nullable: (inner) => createSchemaCompositeCore("nullable", inner),
 };

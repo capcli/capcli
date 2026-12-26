@@ -4,7 +4,6 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type JcsValue, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
-import { fetchWithHardenedRedirects } from "../src/http-egress.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
 import { assertMirrorHeadBaseKeyCore, buildMirrorBaseKeyCore, decodeMirrorHeadExtCore, encodeMirrorHeadCore } from "../src/mirror.core.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
@@ -40,6 +39,8 @@ const CONFIG = {
   endpoints: {},
   vault: { backend: "plaintext" },
   max_workers: 2,
+  profile: "embedded",
+  servers: [],
 };
 
 describe("wait leased stranded", () => {
@@ -176,11 +177,13 @@ describe("store open integrity", () => {
     initRuntimeMeta(seed, "inst", JSON.stringify(CONFIG));
     seed.close();
     const raw = new Database(dbPath);
-    raw.exec("DROP INDEX IF EXISTS idx_signals_partition; ALTER TABLE signals DROP COLUMN partition_key; PRAGMA user_version = 1;");
+    raw.exec(
+      "DROP INDEX IF EXISTS idx_signals_partition; DROP INDEX IF EXISTS idx_journal_commit_seq; ALTER TABLE signals DROP COLUMN partition_key; ALTER TABLE runtime_meta DROP COLUMN commit_seq; ALTER TABLE journal DROP COLUMN commit_seq; ALTER TABLE journal DROP COLUMN state_epoch; ALTER TABLE journal DROP COLUMN schema_ver; ALTER TABLE journal DROP COLUMN taint; ALTER TABLE journal DROP COLUMN deleted_at; ALTER TABLE journal DROP COLUMN post_state_zst; PRAGMA user_version = 1;",
+    );
     raw.close();
     const migrated = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     migrated.close();
-    const backup = join(dir, "private", "pre-migration-v1-to-v2.db");
+    const backup = join(dir, "private", "pre-migration-v1-to-v3.db");
     expect(existsSync(backup)).toBe(true);
     if (!isWin32) expect(statSync(backup).mode & 0o777).toBe(0o600);
     expect(readFileSync(backup).subarray(0, 15).toString("utf8")).toBe("SQLite format 3");
@@ -211,54 +214,5 @@ describe("mirror head validation", () => {
     if (!isJcsObject(parsed)) throw new Error("head not object");
     const obj: Record<string, JcsValue> = { ...parsed, bogus: 1 };
     expect(codeOf(() => decodeMirrorHeadExtCore(new TextEncoder().encode(JSON.stringify(obj))))).toBe(DiagCode.E_MIRROR_IO);
-  });
-});
-
-describe("egress redirects", () => {
-  test("301 POST becomes GET and drops body same-origin", async () => {
-    const seen: string[] = [];
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: async (req) => {
-        const url = new URL(req.url);
-        seen.push(`${req.method} ${url.pathname} body=${await req.text()}`);
-        if (url.pathname === "/start") return new Response(null, { status: 301, headers: { location: "/end" } });
-        return new Response("done");
-      },
-    });
-    servers.push(server);
-    const res = await fetchWithHardenedRedirects(
-      {
-        url: `http://127.0.0.1:${server.port}/start`,
-        method: "POST",
-        headers: { "content-type": "text/plain" },
-        body: "secret-body",
-        httpsOnly: false,
-        maxBytes: 4096,
-        timeoutMs: 5_000,
-      },
-      { allowLoopback: true },
-    );
-    expect(res.body).toBe("done");
-    expect(seen).toEqual(["POST /start body=secret-body", "GET /end body="]);
-  });
-  test("redirect loop hits limit typed", async () => {
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response(null, { status: 302, headers: { location: "/loop" } }),
-    });
-    servers.push(server);
-    let code = "NO_ERROR";
-    try {
-      await fetchWithHardenedRedirects(
-        { url: `http://127.0.0.1:${server.port}/loop`, method: "GET", headers: {}, httpsOnly: false, maxBytes: 4096, timeoutMs: 5_000 },
-        { allowLoopback: true },
-      );
-    } catch (err) {
-      code = err instanceof CapcliDomainError ? err.diagnostic.code : "RAW";
-    }
-    expect(code).toBe(DiagCode.E_IO_SSRF);
   });
 });

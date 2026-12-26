@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "exactOptionalPropertyTypes": true,
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@capcli/protocol": [
+        "./.capcli/worktree/protocol/index.ts",
+        "./.capcli/public/protocol/index.ts",
+        "../../packages/protocol/src/index.ts"
+      ],
+      "@capcli/sdk": ["./.capcli/worktree/sdk/index.ts", "./.capcli/public/sdk/index.ts", "../../packages/sdk/src/index.ts"]
+    },
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ESNext"
+  },
+  "include": ["cells/**/*.ts", "contracts/**/*.ts", "scenarios/**/*.ts", "contracts.d.ts"]
+}

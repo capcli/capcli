@@ -15,9 +15,9 @@ import {
   utf8Bytes,
 } from "@capcli/protocol";
 import { type WorkerSpawnPlan, afterMs, pathExists, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
-import type { WorkerMode, WorkerRunOptions } from "./driver.types.js";
+import type { VaultScanFn, WorkerMode, WorkerRunOptions } from "./driver.types.js";
 import { resolveWorkerSandboxMode } from "./env-policy.wire.js";
-import { type SecretLeakConfidence, assertNoVaultLeak, redactVaultLiteralsCore } from "./secret-leak.core.js";
+import type { SecretLeakConfidence } from "./secret-leak.core.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
 
 export type { WorkerRunOptions } from "./driver.types.js";
@@ -28,15 +28,30 @@ export function cellWorkerPath(bundleDir: string, cellId: string): string {
   return `${bundleDir}/cells/${assertEntityId(cellId, "cell id")}.js`;
 }
 
-function encodeTurnWorkerInput(input: TurnInputEnvelope, maxEgressBytes: number, vaultLiterals: readonly string[]): string {
+const assertScanClean = async (vaultScan: VaultScanFn | undefined, text: string): Promise<void> => {
+  if (vaultScan === undefined) return;
+  const result = await vaultScan(text);
+  if (result.leaked)
+    throw createCapcliError({
+      code: DiagCode.E_SECRET_LEAK,
+      remedy: `vault secret detected in payload (confidence=${result.confidence ?? "high"} kind=${result.kind ?? "raw"})`,
+      culprit: "cell",
+    });
+};
+
+async function encodeTurnWorkerInput(
+  input: TurnInputEnvelope,
+  maxEgressBytes: number,
+  vaultScan: VaultScanFn | undefined,
+): Promise<string> {
   const encoded = canonicalizeJcs(input);
   validateWorkerEgressCore(utf8Bytes(encoded).byteLength, maxEgressBytes);
-  assertNoVaultLeak(encoded, vaultLiterals);
+  await assertScanClean(vaultScan, encoded);
   return encoded;
 }
 
-function decodeTurnWorkerOutput(rawOut: string, vaultLiterals: readonly string[]): TurnOutputEnvelope {
-  assertNoVaultLeak(rawOut, vaultLiterals);
+async function decodeTurnWorkerOutput(rawOut: string, vaultScan: VaultScanFn | undefined): Promise<TurnOutputEnvelope> {
+  await assertScanClean(vaultScan, rawOut);
   return decodeTurnOutputCore(parseJcs(rawOut));
 }
 
@@ -47,10 +62,10 @@ interface SpawnBunWorkerInput {
   readonly timeoutMs: number;
   readonly maxEgressBytes: number;
   readonly plan: WorkerSpawnPlan;
-  readonly redactStderr: (text: string) => {
+  readonly redactStderr: (text: string) => Promise<{
     readonly text: string;
     readonly match: { readonly confidence: SecretLeakConfidence; readonly kind: string } | null;
-  };
+  }>;
 }
 
 async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
@@ -89,7 +104,7 @@ async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
       proc.exited,
     ]);
     const stderrText = decodeUtf8Lossy(err).trim();
-    const redacted = redactStderr(stderrText);
+    const redacted = await redactStderr(stderrText);
     if (redacted.match !== null) {
       throw createCapcliError({
         code: DiagCode.E_SECRET_LEAK,
@@ -130,7 +145,7 @@ interface SpawnWorkerInput {
   readonly encoded: string;
   readonly timeoutMs: number;
   readonly maxEgressBytes: number;
-  readonly vaultLiterals: readonly string[];
+  readonly vaultScan?: VaultScanFn | undefined;
   readonly opts: WorkerRunOptions;
 }
 
@@ -143,7 +158,7 @@ export async function spawnPreparedWorker(
   input: SpawnWorkerInput,
   prepareSpawn: PrepareWorkerSpawnFn = prepareWorkerSpawn,
 ): Promise<string> {
-  const { workerFile, mode, encoded, timeoutMs, maxEgressBytes, vaultLiterals, opts } = input;
+  const { workerFile, mode, encoded, timeoutMs, maxEgressBytes, vaultScan, opts } = input;
   const sandboxMode = resolveWorkerSandboxMode(opts.sandbox, opts.env);
   const plan = await prepareSpawn(workerFile, mode, timeoutMs, sandboxMode);
   try {
@@ -154,7 +169,16 @@ export async function spawnPreparedWorker(
       timeoutMs,
       maxEgressBytes,
       plan,
-      redactStderr: (text) => redactVaultLiteralsCore(text, vaultLiterals),
+      redactStderr: async (text) => {
+        if (vaultScan === undefined) return { text, match: null };
+        const result = await vaultScan(text);
+        return result.leaked
+          ? {
+              text: result.redacted ?? "[REDACTED]",
+              match: { confidence: result.confidence ?? "high", kind: result.kind ?? "raw" },
+            }
+          : { text, match: null };
+      },
     });
   } finally {
     plan.cleanup();
@@ -166,13 +190,13 @@ export async function runColdCellWorker(args: {
   readonly input: TurnInputEnvelope;
   readonly timeoutMs: number;
   readonly maxEgressBytes: number;
-  readonly vaultLiterals: readonly string[];
+  readonly vaultScan?: VaultScanFn | undefined;
   readonly opts?: WorkerRunOptions | undefined;
 }): Promise<TurnOutputEnvelope> {
-  const { workerFile, input, timeoutMs, maxEgressBytes, vaultLiterals, opts = {} } = args;
-  const encoded = encodeTurnWorkerInput(input, maxEgressBytes, vaultLiterals);
-  const rawOut = await spawnPreparedWorker({ workerFile, mode: "turn", encoded, timeoutMs, maxEgressBytes, vaultLiterals, opts });
-  return decodeTurnWorkerOutput(rawOut, vaultLiterals);
+  const { workerFile, input, timeoutMs, maxEgressBytes, vaultScan, opts = {} } = args;
+  const encoded = await encodeTurnWorkerInput(input, maxEgressBytes, vaultScan);
+  const rawOut = await spawnPreparedWorker({ workerFile, mode: "turn", encoded, timeoutMs, maxEgressBytes, vaultScan, opts });
+  return decodeTurnWorkerOutput(rawOut, vaultScan);
 }
 
 export async function runColdUpcastWorker(
@@ -189,7 +213,6 @@ export async function runColdUpcastWorker(
     encoded,
     timeoutMs,
     maxEgressBytes: FROZEN_LIMITS.MAX_UPCAST_EGRESS_BYTES,
-    vaultLiterals: [],
     opts,
   });
   return decodeUpcastOutputCore(parseJcs(rawOut));

@@ -8,12 +8,46 @@ import {
   type QueuedApplyRow,
   type RegistryCellEntry,
   type RegistryJson,
+  type ServerHealth,
   canonicalizeJcs,
   cmpLex,
   objectEntries,
 } from "@capcli/protocol";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CellCoverageSummary, CoveragePermitInput } from "./projection.types.js";
+
+/** Per-server status projected into `status --caps` (`data.servers`). */
+export type CapsServerEntry = {
+  readonly [K in "id" | "status" | "lag_commit_seq" | "quarantined_count" | "degraded"]-?: NonNullable<ServerHealth[K]>;
+};
+
+export function projectServersCore(
+  health: readonly {
+    readonly id: string;
+    readonly ok: boolean;
+    readonly high_water_commit_seq: number;
+    readonly quarantined_count?: number | undefined;
+    readonly degraded?: boolean | undefined;
+    readonly rebuilding?: boolean | undefined;
+  }[],
+  commitSeq: number,
+): readonly CapsServerEntry[] {
+  return health.map((entry) => {
+    const quarantined = entry.quarantined_count ?? 0;
+    const degraded = entry.degraded === true || quarantined > 0;
+    let status: CapsServerEntry["status"] = "up";
+    if (!entry.ok) status = "down";
+    else if (entry.rebuilding === true) status = "rebuilding";
+    else if (degraded) status = "degraded";
+    return {
+      id: entry.id,
+      status,
+      lag_commit_seq: Math.max(0, commitSeq - entry.high_water_commit_seq),
+      quarantined_count: quarantined,
+      degraded,
+    };
+  });
+}
 
 function firstSentenceCore(doc: string): string {
   const trimmed = doc.trim().replace(/\s+/g, " ");

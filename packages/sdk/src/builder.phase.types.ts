@@ -14,7 +14,7 @@ import type {
   TransitionPair,
   UpcastStepFn,
 } from "@capcli/protocol";
-import type { CellMessages, CellStates, IoOperations, TopicMessages, Views } from "./contracts.types.js";
+import type { CellMessages, CellStates, ExternalViews, IoOperations, TopicMessages, Views } from "./contracts.types.js";
 
 export type ResolveAugmentedMap<TMap, TFallback> = Exclude<keyof TMap, "_unaugmented"> extends never
   ? TFallback
@@ -36,6 +36,23 @@ export type ContractViewsMap = ResolveAugmentedMap<
   Readonly<Record<string, { readonly params: JcsObject; readonly row: JcsObject }>>
 >;
 
+/**
+ * External provider views, disjoint from `ContractViewsMap` by construction:
+ * any key also declared as a SQL view is stripped here, and
+ * `PrefetchSlotAny` ranges over `ContractViewsMap` only.
+ */
+export type ContractExternalViewsMap = Omit<
+  ResolveAugmentedMap<ExternalViews, Readonly<Record<`${string}.${string}`, { readonly params: JcsObject; readonly row: JcsObject }>>>,
+  Exclude<keyof Views, "_unaugmented">
+>;
+
+export type ExternalViewRowOf<TViewName extends string> = TViewName extends keyof ContractExternalViewsMap
+  ? ContractExternalViewsMap[TViewName]["row"]
+  : JcsObject;
+export type ExternalViewParamsOf<TViewName extends string> = TViewName extends keyof ContractExternalViewsMap
+  ? ContractExternalViewsMap[TViewName]["params"]
+  : JcsObject;
+
 export type ContractCellStates = ResolveAugmentedMap<CellStates, Readonly<Record<string, JcsValue>>>;
 
 export type ContractCellId = Exclude<keyof CellStates, "_unaugmented"> extends never
@@ -45,7 +62,8 @@ export type ContractCellId = Exclude<keyof CellStates, "_unaugmented"> extends n
 export type TypedCellRight =
   | `emit:${keyof ContractSendMap & string}`
   | { readonly [R in keyof ContractIoMap & string]: `io:${R}.${keyof ContractIoMap[R] & string}` }[keyof ContractIoMap & string]
-  | `view:${keyof ContractViewsMap & string}`;
+  | `view:${keyof ContractViewsMap & string}`
+  | `view:${keyof ContractExternalViewsMap & string}`;
 
 export type EmptyViews = Readonly<Record<never, CellViewSlot>>;
 

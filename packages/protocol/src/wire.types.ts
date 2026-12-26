@@ -34,6 +34,7 @@ export type DiagnosticCode =
   | "E_SCHEMA_DRIFT"
   | "E_MIRROR_FENCED"
   | "E_MIRROR_IO"
+  | "E_CURSOR_EXPIRED"
   | "E_IDENTITY_MISMATCH"
   | "E_WORKER_CRASH"
   | "E_WORKER_TIMEOUT"

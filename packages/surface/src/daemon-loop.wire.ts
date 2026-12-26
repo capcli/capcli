@@ -3,7 +3,6 @@ import {
   readRuntimeMeta,
   refreshMirrorHeartbeat,
   runDispatchTick,
-  runIoOutboxTick,
   runLifecycleSweep,
   shipWalChunks,
   syncInstanceConfigForStore,
@@ -12,6 +11,7 @@ import {
 import { FROZEN_LIMITS, type ResourceSpec } from "@capcli/protocol";
 import { writeStderrJsonLog } from "@capcli/runtime";
 import { startDispatchInterval } from "./dispatch-timer.wire.js";
+import { engineOptionsFor } from "./engine-options.wire.js";
 import { type MirrorController, isFatalMirrorFailure } from "./mirror-controller.wire.js";
 import type { SurfaceStore } from "./store.wire.js";
 import type { DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
@@ -78,14 +78,10 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
         const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
         const mirrorUri = opts.mirrorUri;
         const activeMirror = () => mirror.activeMirror(mirrorUri);
-        await runDispatchTick(activeStore, bundleDir, now);
+        await runDispatchTick(activeStore, bundleDir, now, undefined, undefined, engineOptionsFor(activeStore, opts.stateDir));
         if (mirrorUri !== undefined && mirror.lease() !== undefined) {
           await withMirrorLock(async () => {
-            const m = activeMirror();
-            if (m !== undefined) {
-              const ioRes = await runIoOutboxTick(activeStore, rt.resources, now, m);
-              mirror.adoptLease(ioRes.mirror);
-            }
+            // io-server claims outbox rows over the bus; kernel loop only ships mirror chunks.
             let lease = mirror.lease();
             if (lease === undefined) return;
             lease = await shipWalChunks({ uri: mirrorUri }, activeStore.dbPath, lease, now, mirror.s3Deps());
@@ -97,8 +93,6 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
             }
             mirror.setLease(lease);
           });
-        } else {
-          await runIoOutboxTick(activeStore, rt.resources, now, undefined);
         }
         if (now - lastSweep >= 60_000) {
           if (mirrorUri !== undefined && mirror.lease() !== undefined) {

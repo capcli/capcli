@@ -83,7 +83,7 @@ describe("rpc unknown outcome law", () => {
     const endpoint = closingServer();
     const app = createRemoteTransportApp(endpoint, "token_x", tmpdir());
     const result = await app.invoke(invocation("status", {}));
-    expect(result.exitCode).toBe(1);
+    expect(result.exitCode).toBe(5);
     expect(result.error?.code).toBe(DiagCode.E_IO_UPSTREAM);
     expect(result.error?.hint).toContain("safe to retry");
   });

@@ -7,7 +7,8 @@
         "scripts/gate.ts",
         "scripts/gate/package-graph.ts",
         "scripts/compile-smoke.ts",
-        "scripts/test-preload.ts"
+        "scripts/test-preload.ts",
+        "scripts/ci-minimal-verify.ts"
       ],
       "project": ["scripts/**/*.ts"]
     },
@@ -16,5 +17,5 @@
       "entry": ["src/index.ts", "test/**/*.test.ts"]
     }
   },
-  "ignoreDependencies": ["@capcli/sdk", "@capcli/protocol"]
+  "ignoreDependencies": ["@biomejs/biome", "@capcli/sdk", "@capcli/protocol"]
 }

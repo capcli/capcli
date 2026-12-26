@@ -1,6 +1,19 @@
 export { buildParsedCommandFromTransport } from "./transport-options.core.js";
 export { buildSyncDbConfig, decodeTransportInput, enforceHeadlessBudget } from "./sync-options.core.js";
-export { renderSkillMd } from "./skill.core.js";
+export { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "./skill.core.js";
+export { busSocketPath, createBusClient, createKernelBusClient, createSocketWireTransport } from "./bus-client.wire.js";
+export {
+  getActiveSupervisor,
+  setActiveSupervisor,
+  startServerSupervisor,
+  type KernelBusHandler,
+  type ServerProjection,
+  type ServerSupervisor,
+  type SupervisorInput,
+} from "./server-supervisor.wire.js";
+export { runExternalQueryCycle } from "./external-query.wire.js";
+export { projectServersCore, type CapsServerEntry } from "./caps-projection.core.js";
+export { readServerProjections } from "./registry-projection.wire.js";
 export { readSkillMdFile, syncSkillMd } from "./skill.wire.js";
 export { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
 export { createMirrorLock, resolveWorkspaceMirror } from "./mirror-sync.wire.js";
@@ -133,3 +146,5 @@ export {
   renderWorkspaceManifest,
   renderWorktreeTsconfig,
 } from "./scaffold.core.js";
+
+export { loadSvcRuntime, type SvcRuntime, type SvcWebhookEntry } from "./svc-runtime.wire.js";

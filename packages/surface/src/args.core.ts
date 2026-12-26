@@ -9,13 +9,13 @@ import {
 } from "@capcli/protocol";
 
 const RIGHT_RE =
-  /^(verify|apply|blob:put|(emit|io):[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*|\.\*)?|(emit|io|view|approve):\*|view:([a-z][a-z0-9_]*|resource:[a-z][a-z0-9_]*)|approve:[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*)$/;
+  /^(verify|apply|blob:put|bundle:swap|(emit|io):[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*|\.\*)?|(emit|io|view|approve):\*|view:([a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?|resource:[a-z][a-z0-9_]*)|outbox:claim:[a-z][a-z0-9_]*|approve:[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*)$/;
 
 export function assertRightGrammarCore(right: string): void {
   if (!RIGHT_RE.test(right))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `invalid right ${JSON.stringify(right)}; expected verify, apply, blob:put, emit:<cell>.<msg|*>, io:<resource>.<op>, view:<view>, view:resource:<id>, or approve:<name>[.<name>]; bare * is root-only and not grantable`,
+      remedy: `invalid right ${JSON.stringify(right)}; expected verify, apply, blob:put, bundle:swap, emit:<cell>.<msg|*>, io:<resource>.<op>, view:<view>, view:<provider>.<view>, view:journal, view:resource:<id>, outbox:claim:<resource>, or approve:<name>[.<name>]; bare * is root-only and not grantable`,
       culprit: "caller",
     });
 }

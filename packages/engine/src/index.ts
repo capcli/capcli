@@ -1,8 +1,3 @@
-export { deriveWebhookDedupKey, handleWebhookIngress, startWebhookServer } from "./webhook.wire.js";
-export type { StartWebhookServerOptions, WebhookServerEntry } from "./webhook.wire.js";
-export type { WebhookServerOptions } from "./webhook-http.wire.js";
-export { extractWebhookFields, formatWebhookTarget } from "./webhook.core.js";
-export { fetchWithHardenedRedirects } from "./http-egress.wire.js";
 export { decodeResourceSpecCore, engineRegistryViewOf, parseEngineRegistryCore, parseRegistryJsonCore } from "./registry.core.js";
 export {
   disableWalAutocheckpoint,
@@ -19,6 +14,7 @@ export {
   syncInstanceConfigForStore,
   syncInstanceConfigFromFile,
 } from "./instance-sync.wire.js";
+export { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 export { initRuntimeMeta, readActiveBundle, readActiveRegistry, readActiveState } from "./store.wire.js";
 export { commitCutoverFullAtomic } from "./cutover.wire.js";
 export { repairQuarantinedCell } from "./cell-repair.wire.js";
@@ -37,7 +33,7 @@ export {
   setCutoverLocked,
   touchHeartbeat,
 } from "./store-meta.repo.js";
-export { expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "./cutover.repo.js";
+export { expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "./cutover-commit.wire.js";
 export { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "./cell.repo.js";
 export { penalizePermit, recordDenialAndCount } from "./permit.repo.js";
 export { cancelSignal, readLeasedTurnCount, readSignalsByCorrScoped, replayDlqSignal } from "./signal.repo.js";
@@ -61,20 +57,17 @@ export {
 } from "./metrics.repo.js";
 export type { EngineDbCounts } from "./metrics.repo.js";
 export { readEngineMetricsSnapshot } from "./metrics.wire.js";
-export { executeReadonlyViewQuery } from "./view.repo.js";
-export { claimPendingScenarioOutbox } from "./outbox.repo.js";
-export { markIoOutboxResult, settleScenarioOutboxItem } from "./turn-commit.wire.js";
-export { classifyIoResponse } from "./io.core.js";
+export { claimPendingScenarioOutbox } from "./outbox.wire.js";
+export { markIoOutboxResult, reconcileAmbiguousIoRow, settleScenarioOutboxItem } from "./turn-commit.wire.js";
 export { checkpointSqliteTruncate, readDbInstanceId } from "./sqlite-file.wire.js";
 export { createBackupSnapshot, restoreFromSnapshot, restoreSnapshotFile, vacuumBackup } from "./backup-snapshot.wire.js";
 export { runLifecycleSweep } from "./journal-archive.wire.js";
-export { admitSignal } from "./dispatch-admit.wire.js";
+export { admitSignal, admitSignalSync } from "./dispatch-admit.wire.js";
 export { waitCorrSettled, waitForInFlightTurnsDrained } from "./wait.wire.js";
 export { loadExecutionContext } from "./execution-context.wire.js";
 export type { ExecutionContext } from "./execution-context.wire.js";
 export { runDispatchTick } from "./dispatch.wire.js";
 export { simulateTurn } from "./dispatch-exec.wire.js";
-export { executeIoOutboxItem, reconcileAmbiguousIo, runIoOutboxTick, validateResourceSimMocks } from "./io.wire.js";
 export {
   assertAgentIntent,
   authenticatePermit,
@@ -86,19 +79,6 @@ export {
 export { matchPermitRightCore, narrowScopeKey } from "./permit.core.js";
 export { inspectPermitRow, listPermitsRows } from "./permit.repo.js";
 export {
-  assertVaultBackendReady,
-  createVaultCacheCore,
-  reloadVaultCache,
-  resolveAllVaultLiterals,
-  resolveVaultSecrets,
-  resolveVaultSecretsWithSources,
-  rotateVaultSecrets,
-  writeVaultSecret,
-} from "./vault.wire.js";
-export type { ReloadVaultResult, VaultCache } from "./vault.wire.js";
-export type { ResolvedVaultSecrets, VaultSecretSource } from "./driver.types.js";
-export { ensureVaultKeyFile } from "./vault-files.wire.js";
-export {
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
   initMirrorSeed,
@@ -107,11 +87,11 @@ export {
   shipWalChunks,
 } from "./mirror.wire.js";
 export { readS3CredentialsFromEnv, s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
-export { assertNoVaultLeak, redactSecrets } from "./secret-leak.core.js";
+export { redactSecrets, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
+export type { SecretLeakConfidence } from "./secret-leak.core.js";
 export { synthesizePii } from "./pii-synth.core.js";
 export { attachBlobRefRow, detachBlobRefsRow } from "./blob.repo.js";
 export { getBlob, putBlob } from "./blob-store.wire.js";
-export { buildViewDefinition, executeViewQuery, viewSqlIsRootOnly } from "./view.wire.js";
 export { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "./env-policy.wire.js";
 export { cellWorkerPath, runColdCellWorker, runColdUpcastWorker, upcastFixtureInput } from "./worker.wire.js";
 export type { UpcastFixtureInput, WorkerRunOptions } from "./worker.wire.js";
@@ -127,21 +107,16 @@ export type {
   BootPragmaSnapshot,
   ClaimedPrefetchRequest,
   ClaimedTurnContext,
-  EgressFetchRequest,
   EngineRegistry,
   EngineRegistryCell,
   EngineRegistryResource,
-  EngineRegistryView,
   FaultInfo,
-  HttpTransportResponse,
-  IoOutboxQuotaRecord,
   MirrorBinding,
   MirrorTarget,
   PendingCellUpcastRow,
   PendingSignalUpcastRow,
   RawAdmissionRows,
   RawTurnRows,
-  ResolvedViewEntry,
   S3Credentials,
   S3Deps,
   S3GetObjectResult,
@@ -149,8 +124,13 @@ export type {
   TurnCellWritePlan,
   TurnCommitPlan,
   TurnFaultPlan,
-  VaultOptions,
+  EngineHandleOptions,
+  SqlViewQueryFn,
+  SqlViewQueryInput,
+  VaultScanFn,
+  VaultScanResult,
 } from "./driver.types.js";
+export type { EngineRegistryView, HttpTransportResponse, IoOutboxQuotaRecord, ResolvedViewEntry } from "@capcli/protocol";
 export type {
   BlobRefRow,
   CellCountRecord,
@@ -164,6 +144,8 @@ export type {
   IoOutboxRow,
   JournalInsert,
   JournalRow,
+  OutboxLease,
+  ServerEntry,
   OpenEngineStoreInput,
   PermitRow,
   SignalInsert,
@@ -173,3 +155,49 @@ export type {
   StoreSessionMode,
   TransitionCountRecord,
 } from "./store.types.js";
+
+export { handleLogSnapshot, handleLogTail } from "./log.wire.js";
+export {
+  assertCursorLiveCore,
+  bundleChangedEntryCore,
+  changefeedEntryCore,
+  highWaterCore,
+  isBundleChangedRowCore,
+  isCursorExpiredCore,
+  matchesMetaTagsCore,
+  rowEntryCore,
+} from "./log.core.js";
+export { createKernelBus } from "./bus.wire.js";
+export type { BusCallerContext, EmbeddedServerHandler, KernelBus, KernelBusOptions } from "./bus.wire.js";
+export {
+  assertBusRightCore,
+  assertServerDataDirCore,
+  checkQueryResultCore,
+  propagateMinCommitSeqCore,
+  requiredRightForMethodCore,
+  restartBackoffMsCore,
+  rightsForServerKindCore,
+} from "./bus.core.js";
+export { claimOutboxLeases, claimPendingIoOutboxIds, readIoOutboxItem, settleOutboxFromServer } from "./outbox.wire.js";
+export { readWebhookPermit, revokePermitRow } from "./permit.repo.js";
+export type { ClaimOutboxOptions, OutboxSettleFact } from "./outbox.wire.js";
+export {
+  insertBundleChangedInTxn,
+  readJournalSnapshotRows,
+  readJournalTailRows,
+  readMinRetainedCommitSeq,
+} from "./journal.repo.js";
+export type { BundleChangedFact, JournalSnapshotFilter, JournalTailFilter } from "./journal.repo.js";
+export { bumpCommitSeq, readCommitSeq } from "./store-txn.core.js";
+export { ENGINE_SCHEMA_VERSION } from "./store-schema.core.js";
+export { assertPermitRowActiveCore, isKernelRightCore } from "./permit.core.js";
+export { assertVaultScanAvailable, assertVaultScanClean, redactVaultText, scanVaultText } from "./execution-context.wire.js";
+export type { CutoverCommitResult, CutoverSwapFact } from "./cutover-commit.wire.js";
+
+export { planTurnCommitCore } from "./dispatch-commit.core.js";
+export { buildClaimedTurnContextCore } from "./dispatch-exec.core.js";
+export { insertSignalInTxn } from "./signal-lifecycle.wire.js";
+export { beginInFlightTurn, endInFlightTurn, inImmediateTxn } from "./store-txn.core.js";
+export { spawnPreparedWorker } from "./worker.wire.js";
+
+export { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
