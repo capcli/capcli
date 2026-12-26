@@ -4,7 +4,6 @@
   "minLines": 5,
   "reporters": ["console"],
   "format": ["typescript", "javascript"],
-  "path": ["."],
   "ignore": [
     "**/node_modules/**",
     "**/dist/**",
