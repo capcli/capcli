@@ -7,11 +7,9 @@ export interface RpcInvokeOptions {
 
 export const resolveRpcTimeoutMs = (opts: RpcInvokeOptions | undefined): number => opts?.timeoutMs ?? FROZEN_LIMITS.RPC_TIMEOUT_MS;
 
-/** Request never reached the daemon; safe to retry verbatim. */
 export const upstreamRetryable = (message: string): CapcliDomainError =>
   createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: message, culprit: "engine", retryable: true });
 
-/** Connection lost after the request was sent; outcome unknown. */
 export const rpcAmbiguous = (endpoint: string, detail: string): CapcliDomainError =>
   createCapcliError({
     code: DiagCode.E_IO_AMBIGUOUS,

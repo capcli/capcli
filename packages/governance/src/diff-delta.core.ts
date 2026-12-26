@@ -195,7 +195,6 @@ const externalViewProviders = (registry: RegistryJson | null): readonly string[]
   [...new Set(objectEntries(registry?.external_views ?? {}).map(([, spec]) => spec.provider))].sort(cmpLex);
 
 const diffExternalViewSpec = (key: string, p: ExternalViewSpec, n: ExternalViewSpec): DeltaAcc => {
-  // doc/sim_mock-only edits are test-surface changes: no authority delta.
   const authorityShape = (spec: ExternalViewSpec): string =>
     canonicalizeJcs({ provider: spec.provider, view: spec.view, taint_policy: spec.taint_policy, params: spec.params, row: spec.row });
   if (authorityShape(p) === authorityShape(n)) return EMPTY_DELTA;
@@ -209,11 +208,6 @@ const diffExternalViewSpec = (key: string, p: ExternalViewSpec, n: ExternalViewS
   });
 };
 
-/**
- * `view_providers` has no RegistryJson field (frozen seam), so providers
- * are derived from `external_views[].provider`: a provider appearing is a
- * new authority surface, disappearing is tightening.
- */
 const diffExternalViews = (prev: RegistryJson | null, next: RegistryJson): DeltaAcc => {
   let acc = EMPTY_DELTA;
   const prevProviders = externalViewProviders(prev);

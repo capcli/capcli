@@ -7,7 +7,6 @@ import { buildSyncViewOptionsCore, enforceHeadlessBudget } from "./sync-options.
 import { runSyncReadCycle } from "./sync-read.wire.js";
 import type { CapcliTransportDeps, SyncSnapshotPayload } from "./transport.types.js";
 
-/** Out-file requested via args.out or the TRANSPORT_HEADERS.OUT header. */
 export function hasRequestedOutFile(input: TransportInvocationInput): boolean {
   return (
     (typeof input.args["out"] === "string" && input.args["out"].length > 0) || (input.headers?.[TRANSPORT_HEADERS.OUT]?.length ?? 0) > 0

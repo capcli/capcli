@@ -9,12 +9,6 @@ import {
   unwrapSchema,
 } from "@capcli/protocol";
 
-/**
- * Schema-based secret redaction for the kernel. The kernel holds no vault
- * material: literal vault-secret scanning lives in io-server behind the
- * vault.scan RPC (injected into dispatch as a callback seam).
- */
-
 export type SecretLeakConfidence = "high" | "low";
 
 export function secretLeakConfidenceOfReasonCore(reason: string): SecretLeakConfidence | null {

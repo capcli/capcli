@@ -39,8 +39,7 @@ cp -R "$SCRIPT_DIR/cells" "$SCRIPT_DIR/contracts" "$SCRIPT_DIR/views" "$SCRIPT_D
 cp "$SCRIPT_DIR/system.manifest" "$SCRIPT_DIR/tsconfig.json" "$SCRIPT_DIR/contracts.d.ts" "$SCRIPT_DIR/SKILL.md" "$WORK/"
 mkdir -p "$WORK/dist" "$WORK/node_modules/@capcli"
 for pkg in protocol runtime wire; do ln -s "$REPO_ROOT/packages/$pkg" "$WORK/node_modules/@capcli/$pkg"; done
-# Bundle (not --compile): a compiled Bun binary exceeds the worktree archive cap.
-bun build "$SCRIPT_DIR/server/graph-server.ts" --target bun --outfile "$WORK/dist/graph-server.bundle.js" >/dev/null
+bun build "$SCRIPT_DIR/server/graph-server.wire.ts" --target bun --outfile "$WORK/dist/graph-server.bundle.js" >/dev/null
 printf '#!/usr/bin/env bun\n' > "$WORK/dist/graph-server"
 cat "$WORK/dist/graph-server.bundle.js" >> "$WORK/dist/graph-server"
 chmod +x "$WORK/dist/graph-server"
@@ -71,17 +70,14 @@ EXT_TOKEN=$(jget "$EXT_JSON" token)
 DAEMON_PID=$!
 for _ in $(seq 1 150); do "$BIN" status --format json >"$TMP_OUT" 2>"$TMP_ERR" && grep -q '"can_invoke_now":true' "$TMP_OUT" && break; sleep 0.1; done
 
-# Clean root -> untrusted hop -> clean leaf
 CAPCLI_PERMIT="$AGT_TOKEN" "$BIN" emit schema_def:note.define '{"kind":"note","fields":[{"name":"priority","type":"number","required":true}]}' --wait >/dev/null
 CAPCLI_PERMIT="$AGT_TOKEN" "$BIN" emit item:n1.upsert '{"id":"n1","kind":"note","title":"Root","links":["n2"],"props":{"priority":1}}' --wait >/dev/null
 CAPCLI_PERMIT="$EXT_TOKEN" "$BIN" emit item:n2.ingest_untrusted '{"id":"n2","kind":"note","title":"Untrusted","links":["n3"],"props":{"priority":2}}' --wait >/dev/null
 CAPCLI_PERMIT="$AGT_TOKEN" "$BIN" emit item:n3.upsert '{"id":"n3","kind":"note","title":"Leaf","links":[],"props":{"priority":3}}' --wait >/dev/null
 
-# 1. Read-after-write + aggregate taint propagation (A_clean -> B_untrusted -> C_clean => untrusted!)
 CAPCLI_PERMIT="$AGT_TOKEN" "$BIN" query graph.impact '{"root":"n1","max_depth":4}' --format json >"$TMP_OUT"
 bun -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const d=r.data??r; const items=d.items??r.items; if(items.length!==3||(d.taint??r.taint)!=="untrusted"||!(d.result_sha256??r.result_sha256)) process.exit(1);' "$TMP_OUT"
 
-# 2. SIGKILL graph-server: kernel writes still exit 0; provider reads fail exit 5 E_IO_UPSTREAM
 pkill -9 -f "$WORK/dist/graph-server" || true
 CAPCLI_PERMIT="$AGT_TOKEN" "$BIN" emit item:n4.upsert '{"id":"n4","kind":"note","title":"DuringOutage","links":[],"props":{"priority":4}}' --wait >/dev/null
 set +e
@@ -91,12 +87,10 @@ set -e
 test "$KILL_RC" -eq 5
 grep -q 'E_IO_UPSTREAM' "$TMP_OUT" || grep -q 'E_IO_UPSTREAM' "$TMP_ERR"
 
-# 3. Auto-restart + explicit rebuild via `data repair graph`
 for _ in $(seq 1 100); do "$BIN" data repair graph --confirm >/dev/null 2>&1 && break; sleep 0.2; done
 CAPCLI_PERMIT="$AGT_TOKEN" "$BIN" query graph.impact '{"root":"n4"}' --format json >"$TMP_OUT"
 bun -e 'const r=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")); const d=r.data??r; const items=d.items??r.items; if(items.length!==1||items[0].id!=="n4"||(d.taint??r.taint)!=="clean") process.exit(1);' "$TMP_OUT"
 
-# 4. Private server dir containment (no capcli.db / vault.key inside)
 test ! -e "$CAPCLI_STATE_DIR/private/servers/graph/capcli.db"
 test ! -e "$CAPCLI_STATE_DIR/private/servers/graph/vault.key"
 

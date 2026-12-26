@@ -39,8 +39,8 @@ export {
   insertPendingApply,
   listPendingApplies,
   transitionPendingApply,
-} from "./pending-apply.repo.js";
-export type { PendingApplyTransition } from "./pending-apply.repo.js";
+} from "./pending-apply.wire.js";
+export type { PendingApplyTransition } from "./pending-apply.wire.js";
 export { createScenarioHarness } from "./scenario-run.wire.js";
 export { recordDenialAndCheckThrash } from "./thrash.wire.js";
 export { createVerifyGate, runWithVerifySlot } from "./verify-gate.wire.js";

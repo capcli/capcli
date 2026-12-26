@@ -52,11 +52,6 @@ import {
 import { resolveRepoPackagesDir, stageSourceArchive } from "./staging.wire.js";
 import type { ExtractedBundleArtifacts, SignedStagedBundle, StagedSourceTexts } from "./verify.types.js";
 
-/**
- * Registry/resource parsing is injected by the caller (engine
- * parseRegistryJsonCore / decodeResourceSpecCore): governance bundle IO
- * stays dumb bytes and never imports the engine parsers itself.
- */
 export type RegistryParser = (registryText: string) => RegistryJson;
 
 export function stageArchiveToDir(archive: SourceArchive): string {
@@ -139,12 +134,6 @@ export function loadStagedBundle(bundlesDir: string, bundleSha: string, parseReg
   return { ...staged, bundle_unsigned: unsigned };
 }
 
-/**
- * Materialize + sign (or verify the carried signature) and return the bundle
- * carrying its signature and materialized dir. Callers exporting the bundle
- * must use the returned value: the input's bundle_dir is the ephemeral
- * staging dir, which holds no signature.
- */
 export function materializeStagedBundle(bundlesDir: string, staged: SignedStagedBundle): SignedStagedBundle {
   materializeBundleDir(bundlesDir, staged);
   const stateDir = stateDirFromBundlesDir(bundlesDir);
@@ -172,8 +161,6 @@ export async function loadAndBundleArtifacts(
   const firstError = objectEntries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined)
     throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `${firstError[0]}: ${firstError[1]}`, culprit: "cell" });
-  // Internal/display paths are POSIX-normalized on every platform, so
-  // duplicate-definition diagnostics name cells/order/index.ts on Windows too.
   const displayPath = (filePath: string): string => normPosix(relativizeWorkspacePath(stagingDir, filePath));
   const loadedCells = parseLoadedCellsCore(loaded.rawCells, displayPath);
   const loadedResources = parseLoadedResourcesCore(loaded.rawResources, displayPath, decodeResource);
@@ -226,11 +213,6 @@ export function buildBundleMetadata(input: BundleMetadataInput): SignedStagedBun
   });
 }
 
-/**
- * Verify (or, when unsigned-but-allowed, sign) the bundle and re-prove its
- * views. Returns the bundle carrying the resulting signature material and
- * canonicalized view files; the input is never mutated.
- */
 export function verifyReproveAndSignBundle(bundle: SignedStagedBundle, options: ApplyOptions, env: RuntimeEnv): SignedStagedBundle {
   const sigText = bundle.bundle_sig_json ?? readBundleSigText(bundle.bundle_dir);
   const signed = typeof sigText === "string";

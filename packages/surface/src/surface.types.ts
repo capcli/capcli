@@ -14,12 +14,10 @@ import type {
   ViewFenceSpec,
 } from "@capcli/protocol";
 
-/** Canonical verb outcome lives in protocol cli-view; re-exported for surface consumers. */
 export type { VerbFailure, VerbResult } from "@capcli/protocol";
 
 export type SurfaceTextRenderer = (result: VerbResult, isTty: boolean) => string;
 
-/** Flags accepted on every verb (protocol command-contract universal specs). */
 export interface SharedCommandOptions {
   readonly env?: RuntimeEnv | undefined;
   readonly permit?: string | undefined;
@@ -33,7 +31,6 @@ export interface SharedCommandOptions {
   readonly quiet?: boolean | undefined;
   readonly noColor?: boolean | undefined;
   readonly help?: boolean | undefined;
-  /** Audit session label; flag-valid on status/inspect/emit, carried for audit meta. */
   readonly session?: string | undefined;
 }
 
@@ -127,7 +124,6 @@ export interface DataCommandOptions extends SharedCommandOptions {
   readonly payload?: string | undefined;
 }
 
-/** Discriminated parsed command: options shape is fixed by `verb`. */
 export type ParsedCommand =
   | { readonly verb: "init"; readonly positional: readonly string[]; readonly options: InitCommandOptions }
   | { readonly verb: "up"; readonly positional: readonly string[]; readonly options: UpCommandOptions }
@@ -171,7 +167,6 @@ export interface RpcSocketDeps {
   readonly drainActive: (active: ReadonlySet<Promise<void>>) => Promise<void>;
 }
 
-/** RPC line handler; peerUid is the kernel peer credential on unix sockets, null on HTTP. */
 export type RpcLineHandler = (line: string, peerUid: number | null) => Promise<string>;
 
 export interface RpcServerHandle {
@@ -192,17 +187,11 @@ interface SurfaceContextBase {
   readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
 }
 
-/** In-process dispatch. `hostUid` is this process's own uid. */
 export interface LocalSurfaceContext extends SurfaceContextBase {
   readonly mode: "local";
   readonly hostUid?: number | undefined;
 }
 
-/**
- * Daemon RPC dispatch. `hostUid` is the kernel peer uid of the unix
- * socket connection (runtime peerUid()), never a client-supplied value;
- * undefined when the transport has no kernel peer credential (HTTP).
- */
 export interface RemoteSurfaceContext extends SurfaceContextBase {
   readonly mode: "remote";
   readonly hostUid?: number | undefined;

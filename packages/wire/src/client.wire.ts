@@ -262,7 +262,6 @@ export function createWireClient(transport: WireTransport): WireClient {
   });
 }
 
-/** Serve health / repair / query.route frames from the kernel bus via the injected transport. */
 export function createWireServer(transport: WireTransport, handler: WireHandler): Promise<WireServerHandle> {
   return transport.serve((frame) =>
     handleWireFrame(frame, handler, {

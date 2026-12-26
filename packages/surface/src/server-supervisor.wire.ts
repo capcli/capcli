@@ -26,21 +26,10 @@ import {
 import { ipcErrorCode, readBusToken, serverDataDir, writeBusToken } from "./bus-client.wire.js";
 import type { SurfaceStore } from "./store.wire.js";
 
-/**
- * Server supervision adapter (surface-server role). The engine KernelBus is
- * the single owner of spawning, the kernel bus socket
- * (`<state>/private/bus.sock`), per-server chan sockets
- * (`<state>/private/servers/<id>/chan.sock`), and kernel RPC dispatch.
- * This adapter adds surface composition: default `__svc io|view` children,
- * embedded io vault handler, bus token file, and health projections.
- * gov/surface run embedded in the daemon process.
- */
-
 export type ServerProjection = {
   readonly [K in "id" | "status" | "lag_commit_seq" | "quarantined_count" | "degraded"]-?: NonNullable<ServerHealth[K]>;
 };
 
-/** Injected RPC handler (embedded io vault, or test kernel handler). */
 export type KernelBusHandler = (method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
 
 export interface SupervisorInput {
@@ -48,19 +37,15 @@ export interface SupervisorInput {
   readonly workspaceDir: string;
   readonly profile: "embedded" | "isolated";
   readonly servers: readonly ServerConfig[];
-  /** Spawn default `__svc io|view` children. Off while io/view run embedded. */
   readonly spawnDefaults: boolean;
-  /** Engine store for the kernel bus; a scratch store is opened when absent. */
   readonly store?: SurfaceStore | undefined;
   readonly kernelHandler?: KernelBusHandler | undefined;
-  /** Embedded io-server vault handler; when set, io is not spawned as a child. */
   readonly vaultHandler?: KernelBusHandler | undefined;
   readonly commitSeq: () => number;
   readonly selfExe?: string | undefined;
 }
 
 export interface ServerSupervisor {
-  /** State dir this supervisor serves; registry key for active lookup. */
   readonly stateDir: string;
   readonly token: string;
   readonly projections: () => Promise<readonly ServerProjection[]>;
@@ -73,12 +58,6 @@ export interface ServerSupervisor {
   readonly stop: () => Promise<void>;
 }
 
-/**
- * Active supervisors keyed by state dir. Multiple embedded daemons /
- * workspaces can coexist in one process; a supervisor must only serve
- * its own state dir, never hijack another workspace's vault/query RPCs.
- * The empty key is the legacy unscoped slot (set/get without a state dir).
- */
 const activeSupervisors: Record<string, ServerSupervisor | undefined> = {};
 
 export function setActiveSupervisor(supervisor: ServerSupervisor | undefined, stateDir?: string): void {
@@ -105,7 +84,6 @@ const SVC_BY_KIND: Readonly<Record<ServerConfig["kind"], string | undefined>> = 
 
 const contractError = (remedy: string): Error => createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "caller" });
 
-/** Surface law: data_dir is exactly `private/servers/<id>` inside state. */
 function assertExactDataDir(stateDir: string, config: ServerConfig): void {
   const expected = serverDataDir(stateDir, config.id);
   const resolved = isAbsolutePath(config.data_dir) ? resolve(config.data_dir) : resolve(stateDir, config.data_dir);
@@ -257,7 +235,6 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
 
   const lastHealth = new Map<string, ServerHealth>();
   const projectionOf = async (config: ServerConfig): Promise<ServerProjection> => {
-    // Embedded io serves vault RPCs in-process; it has no chan health peer.
     if (input.vaultHandler !== undefined && config.kind === "io")
       return { id: config.id, status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false };
     let health: ServerHealth | undefined;

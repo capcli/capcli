@@ -2,10 +2,6 @@ import type { CaughtFailure } from "@capcli/protocol";
 import { afterMs, nowMs, readFdText, stdinIsTty, writeStderrText } from "@capcli/runtime";
 import { classifySyncError } from "./sync-error.core.js";
 
-/**
- * Interval tick driver. Errors are classified at the sync edge
- * (classifySyncError) before reaching onError; no dyffr shape leaks here.
- */
 export function startDispatchInterval<T>(
   tick: (nowMs: number) => Promise<T>,
   intervalMs: number,

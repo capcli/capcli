@@ -8,7 +8,6 @@ import {
   createCapcliError,
 } from "@capcli/protocol";
 
-/** Apply-gate policy: who may apply what, and the decision record shape. Pure. */
 type ApplyGateDecision = "auto" | "confirm";
 
 export function assertBaseBundleCasCore(actualBaseSha: string | null, expectedBaseSha: string | null | undefined): void {
@@ -33,8 +32,6 @@ export function evaluateApplyGateMatrixCore(
   principal: Principal,
   hasAuthorityOrEgressDelta: boolean,
 ): ApplyGateDecision {
-  // Human steward in dev/sim (mock egress, no prod authority) applies
-  // directly; agent applies and prod applies still confirm on delta.
   const humanSandbox = principal === "human" && (env === "dev" || env === "sim");
   if (changeClass === "loosening" && hasAuthorityOrEgressDelta) return "confirm";
   if (hasAuthorityOrEgressDelta && !humanSandbox) return "confirm";

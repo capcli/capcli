@@ -3,11 +3,6 @@ import { readWorktreeBlobBytes, relativizeWorkspacePath, sha256Bytes } from "@ca
 import { isDryRunInput } from "./output-delivery.wire.js";
 import type { BlobPutResult, TransportInvocationInput } from "./transport.types.js";
 
-/**
- * Blob-put wire: reads, hashes, uploads. Structured result only — no
- * rendering, no out-file writes (`output-delivery.wire.ts` owns those).
- */
-
 const MIME_BY_EXT: Readonly<Record<string, string>> = {
   pdf: "application/pdf",
   json: "application/json",

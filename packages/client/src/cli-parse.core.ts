@@ -40,17 +40,6 @@ import type {
 import { normalizeBindAddr, normalizeRpcAddr } from "./addr.core.js";
 import type { AxisFlags } from "./transport.types.js";
 
-/**
- * The single argv/shell parser. Verb/flag specs and verb-arg validation stay
- * in `@capcli/protocol` command-contract (`validateTransportArgs`); this
- * module owns tokenization, shell folding, meta actions, and the
- * discriminated `ShellCommand` (shell stage; surface `ParsedCommand` is
- * the dispatch-canonical shape). Addr-flag grammar (`--rpc-addr`,
- * `--webhook-addr`, `--mcp-addr`) normalizes here by default, so every
- * `parseShellInvocation` caller gets uniform validation.
- */
-
-/** Flag/argv usage error; a capcli domain error, never a dyffr error. */
 export class CliFlagError extends CapcliDomainError {
   public readonly flagCode: string;
   public readonly hint: string | undefined;
@@ -178,7 +167,6 @@ const binVerbTokenOf = (rest: readonly string[]): string | undefined => {
   return ["--help", "-h"].includes(rest[1] ?? "") ? rest[0] : undefined;
 };
 
-/** Lenient bin-level meta scan: only exact help/version shapes intercept. */
 export function scanBinMeta(argv: readonly string[]): MetaAction {
   const extracted = extractBinFormat(argv);
   if (extracted === null) return { kind: "run", argv };
@@ -454,8 +442,6 @@ const resolveApplySpec = (input: ApplyTokenInput): CliFlagSpec => {
 };
 
 const ADDR_NORMALIZERS: Readonly<Record<string, (value: string) => string>> = {
-  // Grammar only ("init" mode): https stays parseable for `up`, where
-  // validateUpTls owns the cert/key combination rule.
   "--rpc-addr": (value) => normalizeRpcAddr(value, "init"),
   "--webhook-addr": (value) => normalizeBindAddr("--webhook-addr", value),
   "--mcp-addr": (value) => normalizeBindAddr("--mcp-addr", value),
@@ -561,14 +547,6 @@ function resolveShellVerb(verbToken: string | undefined): { readonly verb: Capcl
   throw unknownVerbError(verbToken, "capcli --help");
 }
 
-/**
- * Verb-arg validation delegates to protocol `validateTransportArgs`, which
- * owns init/verb/subcommand rules. Cli-only wire keys (state_dir, rpc
- * endpoint/TLS for remote verbs) are shell-local and stripped first; `up`
- * TLS combos are checked against the full wire args before stripping, so
- * the transport validator never sees a cert-less https bind it would
- * reject. Lenient mode swallows only missing-required diagnostics.
- */
 function validateShellArgs(verb: CapcliVerb, wireArgs: JcsObject, headers: Readonly<Record<string, string>>, lenient: boolean): void {
   if (verb === "up") validateUpTls(wireArgs);
   const cliOnlyKeys = new Set(
@@ -594,8 +572,6 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
   const openKeys = cmdSpec.positionalKeys.filter((k) => acc.wireArgs[k] === undefined);
   const mapped = positional.slice(0, openKeys.length).map((value, idx) => [openKeys[idx] ?? "", value] as const);
   const wireArgs: Record<string, JcsValue> = { ...acc.wireArgs, ...fromEntries(mapped) };
-  // validateTransportArgs derives positionals from mapped wire keys, so
-  // unmapped extras must be rejected here or they would silently drop.
   const maxPositional =
     cmdSpec.verb === "inspect" || cmdSpec.verb === "verify" || cmdSpec.verb === "apply" ? 1 : cmdSpec.positionalKeys.length;
   if (positional.length > maxPositional)
@@ -617,10 +593,6 @@ export function parseShellInvocation(argv: readonly string[], opts: ShellParseOp
   };
 }
 
-/**
- * Discriminated parsed command: one variant per verb, named positional
- * fields per variant. References protocol types only.
- */
 interface ShellCommandBase {
   readonly passthroughArgv: readonly string[];
   readonly permitToken?: string | undefined;
@@ -699,12 +671,6 @@ export function toShellCommand(shell: ShellInvocation): ShellCommand {
 export function parseCommand(argv: readonly string[], opts: ShellParseOptions = {}): ShellCommand {
   return toShellCommand(parseShellInvocation(argv, opts));
 }
-
-/**
- * Transport-command argv parsing for `serveTransportCli`: a command name
- * plus schema-typed `--flag` tokens and sync-axis flags. This is the same
- * single parser; `cli-serve.wire.ts` only renders and dispatches.
- */
 
 export interface ParsedTransportCommand {
   readonly command: TransportCommandSpec;
@@ -924,7 +890,6 @@ const hasIntentOrGate = (sync: AxisFlags): boolean =>
   sync.timeoutMs !== undefined ||
   sync.progressFd !== undefined;
 
-/** Capability and query/mutate axis gating, mirroring the dyffr axis rules. */
 export function validateAxisRequest(
   caps: TransportCapabilities,
   kind: "query" | "mutate" | null,

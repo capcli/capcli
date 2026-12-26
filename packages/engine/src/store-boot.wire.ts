@@ -16,7 +16,7 @@ import {
   assertRuntimeMetaSeeded,
   readBootPragmas,
   readSchemaState,
-} from "./store-meta.repo.js";
+} from "./store-meta.wire.js";
 import { assertBootPragmaCore, assertTopologySupportedCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import {
   ENGINE_SCHEMA_VERSION,
@@ -29,13 +29,6 @@ import {
 } from "./store-schema.core.js";
 import type { EngineCaches, EngineStore, OpenEngineStoreInput } from "./store.types.js";
 
-/**
- * Per-store mutable state encapsulated behind controller methods: config
- * slot, commit listeners, and the in-flight counter are closure state, so
- * no caller mutates a shared bag on the EngineStore value. Listener faults
- * are logged and swallowed: a waiter must never break the committer
- * (waiters also re-check on a safety timer for cross-process commits).
- */
 export function createEngineCaches(): EngineCaches {
   let config: InstanceConfig | null = null;
   const commitListeners = new Set<() => void>();
@@ -73,14 +66,6 @@ export function createEngineCaches(): EngineCaches {
   };
 }
 
-/**
- * Open is eager and total: either a fully booted EngineStore with policy
- * enforced, or a throw with the sqlite pair closed. No lazy handle, no
- * WeakMap. Policy "existing" syncs instance.json, asserts env/manifest/
- * runtime-env/topology before handing the store out; "bootstrap" is for
- * fresh/init/scenario/snapshot opens where runtime_meta may be unseeded
- * (seeded config topology is still checked).
- */
 export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
   const safePath = assertSafeDbPathCore(input.dbPath);
   const mustExist = input.mustExist === true;
@@ -136,18 +121,15 @@ export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
 function enforceBootPolicy(store: EngineStore, input: OpenEngineStoreInput): void {
   const policy = input.policy;
   if (policy.kind === "bootstrap") {
-    // Snapshot/scenario copies may carry a seeded config: sharded still fails loudly.
     try {
       assertTopologySupportedCore(readInstanceConfig(store).topology_mode);
     } catch (err) {
       if (err instanceof Error && err.name === "UnimplementedError") throw err;
-      // unseeded runtime_meta is expected under bootstrap
     }
     return;
   }
   assertRuntimeMetaSeeded(store);
   const stateDir = policy.stateDir ?? deriveStateDirFromDbPathCore(store.dbPath);
-  // Reject sharded file config before sync writes it into the store.
   const fileConfig = readInstanceFileConfig(stateDir);
   if (fileConfig !== null) assertTopologySupportedCore(fileConfig.topology_mode);
   const config = syncInstanceConfigFromFile(store, stateDir);

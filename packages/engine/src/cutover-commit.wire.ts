@@ -8,7 +8,7 @@ import {
   safeTargetCellParts,
 } from "@capcli/protocol";
 import type { PendingCellUpcastRow, PendingSignalUpcastRow } from "./driver.types.js";
-import { insertBundleChangedInTxn } from "./journal.repo.js";
+import { insertBundleChangedInTxn } from "./journal.wire.js";
 import { decodeCellRow } from "./row-decode.core.js";
 import { bumpCommitSeq, bumpWriteSeq, inImmediateTxn, withEngineDb } from "./store-txn.core.js";
 import type { CellSqlRow, EngineStore, SignalIdTargetSqlRow, StaleSignalSqlRow, StoreSession } from "./store.types.js";
@@ -85,12 +85,6 @@ function expireStaleQueuedSignalsInTxn(db: StoreSession, targetSchemaVers?: Read
   }
   return expired;
 }
-/**
- * Atomic cutover transaction. Index reconciliation and base pre-check are
- * wire orchestration (cutover.wire); the base is re-checked inside the txn.
- * approve_pending_id updates governance-owned pending_applies inside this
- * txn because approval must commit atomically with the bundle swap.
- */
 export interface CutoverSwapFact {
   readonly direction: "forward" | "rollback";
   readonly schemaHash: string;
@@ -133,8 +127,6 @@ export function commitCutoverAtomic(
         });
     }
     db.run("UPDATE runtime_meta SET active_bundle_sha = ?, write_seq = write_seq + 1 WHERE id = 1", [input.bundle.bundle_sha256]);
-    // bundle_changed advances commit_seq atomically with the swap so view
-    // peers rebuild against exactly this boundary.
     const commitSeq = bumpCommitSeq(db);
     insertBundleChangedInTxn(
       db,

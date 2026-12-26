@@ -13,7 +13,6 @@ const expandEffect = (item: unknown): readonly Effect[] => {
   return isEffect(item) ? [item] : fail("invalid effect");
 };
 
-/** Handler return value narrowed from `unknown`: EffectLike[] only, never a promise. */
 export function flattenEffects(raw: unknown): readonly Effect[] {
   if (isArrayOf(raw)) return Object.freeze(raw.flatMap(expandEffect));
   if (isRecord(raw) && typeof raw["then"] === "function") return fail("cell handlers must be synchronous and pure");

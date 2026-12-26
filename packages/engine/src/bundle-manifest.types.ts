@@ -19,7 +19,6 @@ export interface BundleSigFile {
   readonly public_key: string;
 }
 
-/** Pure manifest input; signing/trust orchestration lives in governance (A5). */
 export interface BundleFilesInput {
   readonly bundleSha256: string;
   readonly files: Readonly<Record<string, Uint8Array>>;

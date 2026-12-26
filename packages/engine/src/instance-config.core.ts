@@ -215,8 +215,6 @@ export function parseRuntimeInstanceConfigCore(instanceConfigJson: string, sourc
   try {
     return assembleInstanceConfig(reqObjectValueCore(parsed, "instance config"), fail);
   } catch (err) {
-    // Protocol decode helpers throw their own contract error; re-map to the
-    // source-dependent code/remedy this parser has always produced.
     if (err instanceof CapcliDomainError && !err.diagnostic.remedy.startsWith(`${source}: `)) return fail(err.diagnostic.remedy);
     throw err;
   }

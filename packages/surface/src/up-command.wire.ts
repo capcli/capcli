@@ -57,7 +57,6 @@ export async function runUpCommand(
           buildTransportDeps({
             store: activeStore ?? store,
             syncDbHandle: handle,
-            // Kernel peer uid only; daemon/client-claimed hostUid never trusted.
             ctx: { ...daemonCtx, hostUid: trustedUidFromPeer(peerUid) },
             headers: {},
             isTty: false,

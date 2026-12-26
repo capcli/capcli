@@ -21,7 +21,6 @@ export const parseCellPath = (rel: string): { readonly cellId: string; readonly 
   return { cellId, isEntry: sub.slice(slash + 1) === "index.ts" };
 };
 
-/** `contracts/views/<id>.ts` stem; the spec's own provider.view is the registry key. */
 export const externalViewSourceId = (rel: string): string => assertEntityId(rel.slice("contracts/views/".length, -3), "external view id");
 
 export const isExternalViewSourcePath = (rel: string): boolean =>

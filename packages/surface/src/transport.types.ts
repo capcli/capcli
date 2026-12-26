@@ -12,7 +12,6 @@ import type {
 } from "@dyffr/contracts";
 import type { CommandOptions, SurfaceTextRenderer, VerbResult } from "./surface.types.js";
 
-/** Single SQL row record shape for sync-cache queries. */
 export type SqlRowRecord = { readonly [columnName: string]: SqlScalar };
 
 export interface SyncRebuildOutcome {
@@ -86,7 +85,6 @@ export interface CapcliTransportDeps {
   readonly stateDir: string;
   readonly endpoint?: string | undefined;
   readonly permitToken: string | undefined;
-  /** Trusted uid: own uid locally, kernel peer uid on unix RPC. Never client-supplied. */
   readonly trustedUid?: number | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly isTty: boolean;
@@ -105,7 +103,6 @@ export interface SyncSnapshotPayload {
   readonly pagination: ViewPagination;
 }
 
-/** One sync identity threaded through scope/read/emit cycles. */
 export interface SyncSession {
   readonly protocolVer: ProtocolVersion;
   readonly principal: string;

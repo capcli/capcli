@@ -18,7 +18,6 @@ import type { SurfaceStore } from "./store.wire.js";
 import { normalizeTurnsLimitCore } from "./surface-policy.core.js";
 import type { InspectCommandOptions, InspectProjectionDispatch } from "./surface.types.js";
 
-/** --within accepts h/d on top of the dyffr duration grammar (ms|s|m). */
 function parseWithinMs(raw: string): number {
   const match = /^([1-9]\d*)(ms|s|m|h|d)$/.exec(raw);
   const minutesPerUnit: Readonly<Record<string, number>> = { h: 60, d: 1440 };

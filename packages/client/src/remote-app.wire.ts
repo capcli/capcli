@@ -15,7 +15,6 @@ import { RPC_WAIT_TIMEOUT_MS } from "./rpc-socket-client.wire.js";
 import type { TransportApp, TransportInvocationInput } from "./transport.types.js";
 import { handleRemoteOkResult } from "./worktree-sync.wire.js";
 
-/** Remote daemon as a client-canonical TransportApp over RPC. */
 export function createRemoteTransportApp(endpoint: string, permitToken: string | undefined, workspaceDir: string): TransportApp {
   return {
     name: "capcli",

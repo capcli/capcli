@@ -54,11 +54,6 @@ const reproveOneView = (
   return { canonicalBytes, changed };
 };
 
-/**
- * Re-prove every registry view against its SQL. Typed proven entries carry
- * canonical_sql in-process; disk-loaded bundles fall back to the views/*.sql
- * file bytes. Returns the canonicalized file set; never mutates the bundle.
- */
 export function reproveBundleViewsCore(bundle: StagedBundleArtifact): ReprovedBundleViews {
   const stateSchemas = fromEntries(
     objectEntries(bundle.registry.cells).flatMap(([id, e]) => (e.state_schema !== null ? ([[id, e.state_schema]] as const) : [])),

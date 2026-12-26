@@ -17,7 +17,6 @@ import {
 } from "@capcli/protocol";
 import type { WireHandler, WireServeRequest } from "./wire.types.js";
 
-/** RPC failure preserving the peer's diagnostic `code` (e.g. `E_CURSOR_EXPIRED`). */
 export class WireRpcError extends Error {
   public override readonly name: string;
   public readonly code: string;
@@ -87,12 +86,6 @@ const errorPayload = (err: unknown): { readonly code: string; readonly message: 
   };
 };
 
-/**
- * Handle one framed IPC request generically: decode + closed-key validate,
- * check the channel token (injected comparison), dispatch to `dispatch`,
- * frame the response. Handler failures become error frames preserving their
- * diagnostic code; they never throw across.
- */
 export async function handleIpcFrame(
   frame: Uint8Array,
   dispatch: (request: IpcRequestFrame) => Promise<JcsValue>,
@@ -122,7 +115,6 @@ export async function handleIpcFrame(
   }
 }
 
-/** View-peer frame handler: health / repair / query.route normalized for `handler`. */
 export function handleWireFrame(frame: Uint8Array, handler: WireHandler, auth: WireFrameAuth = {}): Promise<Uint8Array> {
   return handleIpcFrame(frame, async (request) => handler(normalizeServeRequest(request)), auth);
 }

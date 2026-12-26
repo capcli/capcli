@@ -131,8 +131,6 @@ describe("rpc socket path and stale cleanup", () => {
     }
     writeFileSync(sockPath, "not a socket\n");
     if (process.platform === "win32") {
-      // A stale AF_UNIX file may stat as regular on win32: probe-refused
-      // regular .sock is cleaned and rebound instead of bricking startup.
       const rebound = await startRpcSocketServer(sockPath, handler, formatError, deps);
       await rebound.stop();
     } else {

@@ -246,7 +246,6 @@ step secrets
 expect_rc 6 E_NEEDS_INPUT "$BIN" permit secret set vault://stripe_sk --format json
 printf 'sk_live_xxx' >"$WORK/.secret.in"
 "$BIN" permit secret set vault://stripe_sk <"$WORK/.secret.in" >/dev/null
-# Env secret names are CAPCLI_SECRET_V2_<hex of vault path>: stripe_whsec, stripe_whsec_next, slack_bot_token.
 export CAPCLI_SECRET_V2_7374726970655F7768736563="whsec_xxx"
 export CAPCLI_SECRET_V2_7374726970655F77687365635F6E657874="whsec_next_xxx"
 export CAPCLI_SECRET_V2_736C61636B5F626F745F746F6B656E="xoxb_xxx"

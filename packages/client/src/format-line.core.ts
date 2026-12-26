@@ -71,7 +71,6 @@ function collectColumns(entities: readonly JcsObject[], explicit?: readonly stri
   return cols;
 }
 
-/** Human table for transport renderEntities (cli-serve human format). */
 export function renderEntitiesTable(entities: readonly JcsObject[], columns?: readonly string[], terminalWidth?: number): string {
   if (entities.length === 0) return "(empty)";
   const cols = collectColumns(entities, columns);

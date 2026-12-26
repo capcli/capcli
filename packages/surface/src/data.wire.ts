@@ -220,7 +220,6 @@ async function runDataRepairVerb(
   opts: DataCommandOptions,
 ): Promise<VerbResult> {
   if (isProviderRepairTarget(store, target)) {
-    // Provider rebuild via bus `repair` RPC; quarantine.ndjson survives rebuild.
     const supervisor = getActiveSupervisor(ctx.stateDir);
     const result =
       supervisor !== undefined

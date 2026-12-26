@@ -44,8 +44,6 @@ const scrubbedEnv = (home: string): Record<string, string> => {
     HOME: home,
     TMPDIR: home,
     ...(path !== undefined ? { PATH: path } : {}),
-    // Windows processes resolve temp/profile dirs and system DLLs through
-    // these; HOME/TMPDIR alone do not cover them.
     ...(currentPlatform() === "win32"
       ? { TEMP: home, TMP: home, USERPROFILE: home, ...(systemRoot !== undefined ? { SystemRoot: systemRoot } : {}) }
       : {}),
@@ -88,7 +86,6 @@ async function spawnIsolatedLoader(
     try {
       removeTree(cwd);
     } catch (cleanupErr) {
-      // Loader cwd cleanup is best-effort; it never masks the loader outcome.
       stderrLog("loader_cwd_cleanup_failed", { dir: cwd, error: String(cleanupErr) });
     }
   }
@@ -163,6 +160,14 @@ export async function runScenarioBundle(input: {
   ];
 }
 
+const BUN_BANNER: Uint8Array = utf8Bytes("// @bun\n");
+
+function stripBunBanner(bytes: Uint8Array): Uint8Array {
+  if (bytes.length < BUN_BANNER.length) return bytes;
+  for (let i = 0; i < BUN_BANNER.length; i++) if (bytes[i] !== BUN_BANNER[i]) return bytes;
+  return bytes.slice(BUN_BANNER.length);
+}
+
 export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Record<string, string>>): Readonly<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
   for (const [id, entryPath] of objectEntries(entryPaths).sort(([a], [b]) => cmpLex(a, b))) {
@@ -185,12 +190,11 @@ export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Recor
           remedy: `bundle failed for ${id}: ${decodeUtf8Lossy(res.stderr).slice(0, 2000)}`,
           culprit: "cell",
         });
-      out[id] = res.stdout;
+      out[id] = stripBunBanner(res.stdout);
     } finally {
       try {
         if (pathExists(wrapper)) unlinkFile(wrapper);
       } catch (cleanupErr) {
-        // Wrapper cleanup is best-effort; staging cleanup removes the tree.
         stderrLog("worker_wrapper_cleanup_failed", { file: wrapper, error: String(cleanupErr) });
       }
     }

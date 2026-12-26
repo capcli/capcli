@@ -76,7 +76,6 @@ export function resolveRegisteredViewEntryCore(registry: RegistryJson | null, vi
   return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(registry, viewId);
 }
 
-/** `<provider>.<view>` external target; null for plain SQL view ids. */
 export function parseExternalViewTargetCore(target: string): { readonly provider: string; readonly view: string } | null {
   const match = /^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$/.exec(target);
   if (match?.[1] === undefined || match[2] === undefined) return null;
@@ -118,7 +117,6 @@ const fieldClassOf = (node: SchemaNode, isKey: boolean): RegistryViewColumn["fie
   return "identity";
 };
 
-/** Synthesize the dyffr entity-policy entry for an ExternalView row schema. */
 export function externalViewEntryCore(spec: ExternalViewSpec): RegistryViewEntry {
   const rowProps = spec.row.kind === "object" ? spec.row.properties : {};
   const names = Object.keys(rowProps);

@@ -1,7 +1,6 @@
 import { type JcsObject, canonicalizeJcs, receiptOutFrame } from "@capcli/protocol";
 import type { SharedCommandOptions, VerbResult } from "./surface.types.js";
 
-/** Snapshot digest; caller injects runtime sha256Hex (no pure crypto variant). */
 export function computeSnapshotSha(viewId: string, items: readonly JcsObject[], sha256Hex: (text: string) => string): string {
   return sha256Hex(canonicalizeJcs({ view: viewId, items }));
 }

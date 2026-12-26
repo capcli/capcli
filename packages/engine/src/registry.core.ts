@@ -64,7 +64,6 @@ import type { EngineRegistry, EngineRegistryCell, EngineRegistryResource } from 
 const VIEW_COLUMN_TYPES: readonly RegistryViewColumn["type"][] = ["string", "int", "number", "boolean", "json"];
 const VIEW_FIELD_CLASSES: readonly RegistryViewColumn["field_class"][] = ["key", "identity", "semantic", "volatile", "secret", "noise"];
 
-/** Single registry_json decoder: full field-by-field validation into RegistryJson. */
 export function parseRegistryJsonCore(rawJson: string): RegistryJson {
   const parsed = parseJcs(rawJson);
   if (!isJcsObject(parsed))
@@ -378,11 +377,6 @@ const decodeRegistryResource = (raw: JcsObject): ResourceSpec => {
   };
 };
 
-/**
- * Single resource-spec decoder for unknown staged descriptors: structural
- * decode (schema nodes, webhook, vault refs) plus the protocol semantic
- * validator. Throws on any malformed field; callers map to their diagnostic.
- */
 export function decodeResourceSpecCore(raw: unknown): ResourceSpec {
   if (!isJcsObject(raw))
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "resource spec must be object", culprit: "cell" });

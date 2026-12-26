@@ -12,7 +12,6 @@ import {
   vacuumSqliteInto,
 } from "@capcli/runtime";
 
-/** Remove stale WAL/SHM sidecars next to a db file being replaced or restored. */
 export function unlinkStaleWalSidecars(dbPath: string): void {
   for (const suffix of ["-wal", "-shm"]) unlinkFile(`${dbPath}${suffix}`);
 }
@@ -36,7 +35,6 @@ export function pruneMigrationBackups(dir: string, keepPath: string): void {
   }
 }
 
-/** POSIX mode 0600; on Windows the file ACL governs and no POSIX mode is claimed. */
 export const chmodPrivateFile = (path: string): void => chmodPath(path, 0o600);
 
 export const dbFileExists = (path: string): boolean => {

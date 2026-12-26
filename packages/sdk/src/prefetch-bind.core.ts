@@ -21,13 +21,6 @@ const pathBinding = <TSource extends "payload" | "state">(
       : {}),
   });
 
-/**
- * Explicit prefetch param descriptors: `bind.payload("buyer.account_id")`
- * resolves the dotted path from the turn payload, `bind.state(...)` from
- * current state (optional scalar fallback for null state), `bind.const(v)`
- * pins a constant. Plain manifest data — never probed by executing caller
- * code against sentinel proxies.
- */
 export const bind: PrefetchBind = Object.freeze({
   payload: (path: string, fallback?: PrefetchScalar) => pathBinding("payload", path, fallback),
   state: (path: string, fallback?: PrefetchScalar) => pathBinding("state", path, fallback),
@@ -41,7 +34,6 @@ const DESCRIPTOR_KEYS: Readonly<Record<string, readonly string[]>> = {
   const: ["source", "value"],
 };
 
-/** Validate one descriptor arriving as `unknown` (untyped JS callers, hand-built specs). */
 const normalizeBinding = (label: string, key: string, value: unknown): PrefetchParamBinding => {
   if (!isRecord(value)) return fail(`prefetch param ${label}.${key} must be a bind.payload/bind.state/bind.const descriptor`);
   const source = value["source"];
@@ -73,7 +65,6 @@ const normalizePathBinding = (
   return pathBinding(source, path, fallback);
 };
 
-/** Normalize a slot's param descriptor record into manifest bindings (the casing/shape boundary for prefetch). */
 export const normalizePrefetchParams = (params: unknown, label: string): Readonly<Record<string, PrefetchParamBinding>> => {
   if (!isRecord(params)) return fail(`prefetch params ${label} must be a record of bind descriptors`);
   return Object.freeze(

@@ -33,15 +33,10 @@ import { bundleArtifactsWithSig, loadStagedBundle, materializeStagedBundle, veri
 import { type BundleSwapCallback, commitStagedBundleCutoverViaSwap } from "./cutover.wire.js";
 import { buildSemanticRiskCardCore, classifyBundleDiffCore, computeChangedCellIdsCore } from "./diff.core.js";
 import type { GovernanceStore } from "./engine-store.wire.js";
-import { countPendingAppliesForRoot, insertPendingApply, listPendingApplies, transitionPendingApply } from "./pending-apply.repo.js";
+import { countPendingAppliesForRoot, insertPendingApply, listPendingApplies, transitionPendingApply } from "./pending-apply.wire.js";
 import { collectPendingUpcasts } from "./upcast.wire.js";
 import type { SignedStagedBundle } from "./verify.types.js";
 
-/**
- * Drain leased turns before cutover. Wakes on engine commit notifications
- * (in-flight turn end notifies) with a safety re-check timer for
- * cross-process lease releases, against an explicit deadline.
- */
 async function drainLeasedTurns(store: GovernanceStore, timeoutMs: number, startMs: number): Promise<void> {
   const deadline = startMs + timeoutMs;
   for (;;) {
@@ -123,10 +118,6 @@ async function stagePendingApply(input: StagePendingApplyInput): Promise<ApplyRe
   });
 }
 
-/**
- * Every vault ref in the bundle must resolve BEFORE the cutover commit moves
- * active_bundle_sha. Exported for the ordering proof test.
- */
 export function assertBundleVaultSecretsResolvable(store: GovernanceStore, bundle: SignedStagedBundle, stateDir: string): void {
   if (bundle.vault_refs.length === 0) return;
   const config = syncInstanceConfigFromFile(store, stateDir);
@@ -176,8 +167,6 @@ async function applyBundleCutoverAt(
       nowMs: startMs,
     });
   }
-  // Strictly before cutover lock/commit: an unresolvable vault ref must fail
-  // while active_bundle_sha still points at the previous bundle.
   assertBundleVaultSecretsResolvable(store, verifiedBundle, options.stateDir);
   let snapshotId: string | undefined;
   setCutoverLocked(store, true, startMs);
@@ -191,8 +180,6 @@ async function applyBundleCutoverAt(
     );
     snapshotId = createBackupSnapshot(store, options.snapshotDir, startMs).snapshot_id;
     const artifacts = bundleArtifactsWithSig(verifiedBundle);
-    // Cutover lock is held across the whole bundle.swap seam: reads stay
-    // quiesced inside the callback until it settles on the new bundle.
     await commitStagedBundleCutoverViaSwap({
       store,
       staged: verifiedBundle,

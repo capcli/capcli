@@ -99,21 +99,11 @@ const armDeadlineTimer = (socket: { readonly terminate: () => void }, state: Soc
   });
 };
 
-/**
- * Native filesystem path for a socket endpoint. Accepts bare paths and
- * unix:// forms, including win32 drive paths (unix://C:\dir\capcli.sock,
- * unix:///C:/dir/capcli.sock), and returns the path handed to the runtime
- * listener unchanged apart from the scheme and the URL slash before a
- * drive letter.
- */
 export function normalizeRpcSocketPath(socketPath: string): string {
   const raw = socketPath.startsWith("unix://") ? socketPath.slice("unix://".length) : socketPath;
   return /^\/[a-zA-Z]:[\\/]/.test(raw) ? raw.slice(1) : raw;
 }
 
-// Bounded retry for transient win32 sharing violations (EBUSY/EPERM while a
-// dying daemon or scanner still holds the socket file). A path that stays
-// busy fails typed; it is never force-removed.
 async function unlinkSocketFile(rawPath: string): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -134,13 +124,6 @@ async function unlinkSocketFile(rawPath: string): Promise<void> {
   }
 }
 
-/**
- * Whether a refused-probe path may be unlinked as stale. A socket file
- * qualifies on every platform. On win32 a stale AF_UNIX file may stat as a
- * regular file instead of a socket, so a regular *.sock file qualifies
- * there too; directories, symlinks, and other files never qualify. The
- * caller probes first and never unlinks a live socket.
- */
 export function isStaleSocketCleanupAllowed(
   platform: string,
   rawPath: string,
@@ -158,9 +141,6 @@ async function assertSocketUnbound(rawPath: string): Promise<void> {
     if (extractErrCode(err instanceof Error ? err : null) === "ENOENT") return;
     throw err;
   }
-  // Probe before any unlink: a live daemon's socket is never removed.
-  // Only a path that refuses connections and qualifies as stale (socket
-  // file, or win32 regular *.sock file) is cleaned up.
   if (await probeUnixSocket(rawPath))
     throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `rpc socket already bound by live daemon: ${rawPath}` });
   if (!isStaleSocketCleanupAllowed(currentPlatform(), rawPath, stat))
@@ -247,8 +227,6 @@ export async function startRpcSocketServer(
 ): Promise<RpcServerHandle> {
   const rawPath = normalizeRpcSocketPath(socketPath);
   const sockDir = dirname(rawPath);
-  // Mode is a POSIX request; on win32 the runtime adapter owns what, if
-  // anything, it maps to. No 0700 claim is made there.
   ensureDir(sockDir, { mode: 0o700 });
   if (lstat(sockDir).isSymbolicLink)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink rpc dir forbidden: ${sockDir}`, culprit: "engine" });
@@ -271,10 +249,6 @@ export async function startRpcSocketServer(
           partialSinceMs: 0,
           lastActivityMs: nowMs(),
           deadlineTimer: undefined,
-          // Kernel peer credential captured at accept; never client-supplied.
-          // Null where the platform has none (win32, HTTP): auth then rests
-          // on the permit token alone, exactly as on HTTP. Null never
-          // bricks the local daemon and is never replaced by a claimed uid.
           peerUid: sock.peerUid(),
         };
         stateMap.set(sock, state);
@@ -327,9 +301,6 @@ export async function startRpcSocketServer(
       await listener.stop(false);
       await deps.drainActive(active);
       await listener.stop(true);
-      // The runtime listener unlinks its own bound file on stop; remove a
-      // leftover only if it is still a socket file. A path replaced by a
-      // non-socket file during the run is left alone.
       let isSocket = false;
       try {
         isSocket = lstat(rawPath).isSocket;

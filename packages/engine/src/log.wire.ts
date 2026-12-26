@@ -11,17 +11,11 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import { zstdDecompressBytesCapped } from "@capcli/runtime";
-import { type JournalTailFilter, readJournalSnapshotRows, readJournalTailRows, readMinRetainedCommitSeq } from "./journal.repo.js";
+import { type JournalTailFilter, readJournalSnapshotRows, readJournalTailRows, readMinRetainedCommitSeq } from "./journal.wire.js";
 import { assertCursorLiveCore, changefeedEntryCore, highWaterCore, isBundleChangedRowCore, matchesMetaTagsCore } from "./log.core.js";
-import { readRuntimeMeta } from "./store-meta.repo.js";
+import { readRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore, JournalRow } from "./store.types.js";
 import { readActiveRegistry } from "./store.wire.js";
-
-/**
- * log.snapshot / log.tail handlers over the RO session. Entries are
- * post-redaction: post_state_zst holds the schema-redacted post-mutation
- * state and the vault.scan gate ran before commit.
- */
 
 const MAX_POST_STATE_BYTES = 16 * 1024 * 1024;
 const SNAPSHOT_HISTORY_LIMIT = 100_000;
@@ -90,8 +84,6 @@ export function handleLogTail(store: EngineStore, req: LogTailRequest): LogTailR
   let afterSeq = req.after_seq;
   let lastScannedSeq: number | null = null;
   let exhausted = false;
-  // meta_tags filtering is registry-side, so scan in batches until the page
-  // fills or the feed ends; high_water still advances past filtered rows.
   while (entries.length < limit) {
     const batchLimit = req.meta_tags === undefined ? limit - entries.length : Math.max(limit, 100);
     const filter: JournalTailFilter = {

@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode } from "@capcli/protocol";
 import { openEngineStore } from "../src/store-boot.wire.js";
-import { readRuntimeMeta } from "../src/store-meta.repo.js";
-import { clearHeartbeat, touchHeartbeat } from "../src/store-meta.repo.js";
+import { readRuntimeMeta } from "../src/store-meta.wire.js";
+import { clearHeartbeat, touchHeartbeat } from "../src/store-meta.wire.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { waitCorrSettled } from "../src/wait.wire.js";
 

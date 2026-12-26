@@ -58,7 +58,6 @@ export function buildJournalArchiveFilenameCore(fromSeq: number, toSeq: number):
   return `journal-${String(fromSeq).padStart(16, "0")}-${String(toSeq).padStart(16, "0")}.json.zst`;
 }
 
-/** Sharded topology has no engine implementation; fail loudly at boot, never silently degrade. */
 export function assertTopologySupportedCore(topologyMode: TopologyMode): void {
   if (topologyMode === "sharded") throw new UnimplementedError("topology_mode sharded");
 }

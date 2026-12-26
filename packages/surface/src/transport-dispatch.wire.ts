@@ -61,7 +61,6 @@ function buildTransportContext(
   };
 }
 
-/** Patch shared options while preserving the verb discrimination. */
 function withSharedOptions<C extends ParsedCommand>(cmd: C, patch: Partial<SharedCommandOptions>): C {
   return { ...cmd, options: { ...cmd.options, ...patch } };
 }

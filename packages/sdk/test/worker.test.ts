@@ -93,7 +93,6 @@ describe("worker IO injection and HMAC turn uuid", () => {
   });
 
   test("ctx.uuid is HMAC-SHA256 keyed by permit, not a plain hash", () => {
-    // RFC 2104 / well-known HMAC-SHA256 vector for the pure implementation.
     expect(hmacSha256HexPure("key", "The quick brown fox jumps over the lazy dog")).toBe(
       "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
     );
@@ -117,7 +116,6 @@ describe("worker IO injection and HMAC turn uuid", () => {
     const first = out["effects"][0];
     const terminalReason = isJcsObject(first) ? first["terminal_reason"] : undefined;
     expect(terminalReason).toBe(deriveTurnUuid("permit_1", "sig_1", 0, hmacSha256HexPure));
-    // The 1-arg plain hash is silently assignable to HmacFn; prove we did not pass it.
     expect(terminalReason).not.toBe(deriveTurnUuid("permit_1", "sig_1", 0, (_key, message) => sha256HexPure(message)));
   });
 });

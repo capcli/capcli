@@ -2,7 +2,7 @@ import { type BundleRow, DiagCode, type RuntimeEnv, createCapcliError } from "@c
 import { writeAtomicBytes } from "@capcli/runtime";
 import { unpackBundleZst } from "./bundle-archive.wire.js";
 import { readInstanceConfig, readInstanceFileConfig } from "./instance-sync.wire.js";
-import { readAppliedBundle } from "./store-meta.repo.js";
+import { readAppliedBundle } from "./store-meta.wire.js";
 import { deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import type { EngineStore } from "./store.types.js";
 
@@ -14,10 +14,6 @@ export interface HydratedBundleVerificationInput {
   readonly stateDir: string;
 }
 
-/**
- * Governance-owned trust verification (signing keys, pinned anchor, unsigned
- * policy). Engine guarantees it runs before any hydrated file is written.
- */
 export type HydratedBundleVerifier = (input: HydratedBundleVerificationInput) => void;
 
 export function hydrateBundleArtifacts(store: EngineStore, bundleSha: string, destDir: string, verify: HydratedBundleVerifier): string {

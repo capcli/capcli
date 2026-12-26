@@ -47,7 +47,6 @@ interface FailureDetails {
   readonly opId?: string | undefined;
 }
 
-/** Pure classification: capcli domain errors keep their diagnostic; everything else is `other`. */
 export function classifyErrorInstance(err: Error | null, fallbackMessage: string): CaughtFailure {
   if (err instanceof CapcliDomainError) return { kind: "capcli", diagnostic: err.diagnostic, exitCode: err.exitCode };
   return { kind: "other", message: fallbackMessage };

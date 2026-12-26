@@ -1,14 +1,8 @@
 import { DiagCode, createCapcliError } from "@capcli/protocol";
 
-/**
- * Explicit verify concurrency limiter. Owned by governance, instantiated by
- * the caller (one per daemon/store context); never attached to the SQLite
- * pool or any store handle.
- */
 export interface VerifyGate {
   readonly maxConcurrent: number;
   readonly active: number;
-  /** Acquire a slot or throw E_IO_RATE_LIMIT. Returns an idempotent release. */
   readonly acquire: () => () => void;
 }
 

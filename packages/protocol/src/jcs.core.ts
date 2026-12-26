@@ -71,7 +71,6 @@ export function parseJcsTrusted(raw: string): JcsValue {
   return parseJsonNormalized(raw);
 }
 
-/** View result hash over scrubbed items + pagination; fence projection and sql-view agree byte-for-byte. */
 export function computeViewResultHashCore(
   items: readonly JcsObject[],
   pagination: ViewPagination,

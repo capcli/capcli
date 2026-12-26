@@ -149,11 +149,6 @@ interface SpawnWorkerInput {
   readonly opts: WorkerRunOptions;
 }
 
-/**
- * Spawn with an injectable prepare step (unit-test seam). A required-sandbox
- * failure from prepare (E_SANDBOX_UNAVAILABLE) propagates unchanged: engine
- * never downgrades it to a generic worker crash or cooperative fallback.
- */
 export async function spawnPreparedWorker(
   input: SpawnWorkerInput,
   prepareSpawn: PrepareWorkerSpawnFn = prepareWorkerSpawn,

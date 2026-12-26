@@ -61,13 +61,6 @@ const checkPrefetchViews = (
       }),
     );
 
-/**
- * Registry-level external view invariants: record key is exactly
- * `<provider>.<view>` and no external view shadows a SQL view id.
- * Provider declaration against `system.manifest.view_providers[]` is
- * checked where the manifest is available (verify compile/resources
- * stages via `checkExternalViewProvidersCore`).
- */
 const checkExternalViewRegistryCore = (registry: RegistryJson): readonly Diagnostic[] =>
   objectEntries(registry.external_views ?? {}).flatMap(([key, spec]) => [
     ...(key === `${spec.provider}.${spec.view}`
@@ -228,10 +221,6 @@ export const checkPrefetchParamsCore = (registry: RegistryJson): readonly Diagno
     ),
   ]);
 
-/**
- * Every `contracts/views/*.ts` provider must be declared in
- * `system.manifest.view_providers[]` (absent list declares none).
- */
 export const checkExternalViewProvidersCore = (
   externalViews: Readonly<Record<string, ExternalViewSpec>>,
   viewProviders: readonly string[] | undefined,

@@ -165,7 +165,6 @@ describe("registry decode", () => {
   test("invalid registry variants throw typed", () => {
     expect(() => parseRegistryJsonCore('["x"]')).toThrow("must be object");
     expect(() => parseRegistryJsonCore("{}")).toThrow();
-    // Corrupt one path in the rich registry JSON, then re-canonicalize.
     const DELETE = Symbol("delete");
     const mutate = (path: readonly string[], value: unknown): string => {
       const reg: Record<string, unknown> = JSON.parse(JSON.stringify(richRegistry()));

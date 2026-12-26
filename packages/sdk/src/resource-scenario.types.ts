@@ -28,10 +28,6 @@ export type InferOpReq<TOp> = TOp extends { readonly req: SchemaDef<infer TReq> 
 
 export type InferOpRes<TOp> = TOp extends { readonly res: SchemaDef<infer TRes> } ? TRes : JcsValue;
 
-/**
- * Builder-facing resource inputs: camelCase throughout. Normalization to
- * the snake_case manifest spec happens once, in `resource.core.ts`.
- */
 export interface HttpTransportInput {
   readonly baseUrlRef: EndpointRef;
   readonly auth: { readonly type: HttpAuthType; readonly vaultRef: VaultRef };

@@ -1,9 +1,3 @@
-/**
- * Pure civil-date conversions (Howard Hinnant's days-from-civil algorithms)
- * so wire code never touches the Date global: clocks arrive as injected
- * epoch milliseconds, and HTTP-date headers parse without Date.parse.
- */
-
 const MS_PER_DAY = 86_400_000;
 
 const floorDiv = (a: number, b: number): number => Math.floor(a / b);
@@ -78,10 +72,6 @@ const matchHttpDate = (raw: string): HttpDateParts | null => {
   return null;
 };
 
-/**
- * HTTP-date (IMF-fixdate, RFC 850, asctime) to epoch ms; NaN when the
- * header is not a valid HTTP-date, matching the Retry-After fallback.
- */
 export function parseHttpDateMsCore(raw: string): number {
   const parts = matchHttpDate(raw.trim());
   if (parts === null) return Number.NaN;

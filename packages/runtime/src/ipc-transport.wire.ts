@@ -4,14 +4,6 @@ import { appendTextFile, ensureDir, readOptionalTextFile, unlinkFile, writeAtomi
 import { afterMs, sleepMs } from "./process.adapter.js";
 import { type RuntimeSocket, connectSocket, ensurePrivateSocketDir, listenSocket } from "./socket.adapter.js";
 
-/**
- * Single owner of framed-IPC socket transport: one connection per request,
- * chan-socket serving with per-socket partial-frame buffering, and the
- * cursor/quarantine files inside a server data dir. `@capcli/wire` stays
- * pure; every peer (kernel bus, io, sql-view, surface, external view)
- * composes this transport instead of re-implementing socket framing.
- */
-
 export interface IpcSocketTransportOptions {
   readonly kernelSocketPath: string;
   readonly chanSocketPath?: string | undefined;
@@ -31,7 +23,6 @@ const parentDirOf = (socketPath: string): string => {
   return slash > 0 ? socketPath.slice(0, slash) : ".";
 };
 
-/** One framed request/response over a fresh unix-socket connection. */
 export function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutMs = 10_000): Promise<Uint8Array> {
   return new Promise<Uint8Array>((resolvePromise, rejectPromise) => {
     const chunks: Uint8Array[] = [];
@@ -87,7 +78,6 @@ export function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutM
   });
 }
 
-/** Serve framed requests on a unix socket until the returned handle stops. */
 export function serveIpcSocket(socketPath: string, handler: (frame: Uint8Array) => Promise<Uint8Array>): Promise<IpcServeHandle> {
   ensurePrivateSocketDir(parentDirOf(socketPath));
   try {
@@ -120,10 +110,6 @@ export function serveIpcSocket(socketPath: string, handler: (frame: Uint8Array) 
   return Promise.resolve({ stop: () => listener.stop(true) });
 }
 
-/**
- * WireTransport-shaped composition for `@capcli/wire` clients/servers:
- * kernel-socket requests, chan-socket serving, cursor/quarantine files.
- */
 export function createIpcSocketTransport(options: IpcSocketTransportOptions): WireTransport {
   const cursorPath = `${options.dataDir}/cursor.json`;
   const quarantinePath = `${options.dataDir}/quarantine.ndjson`;
@@ -158,7 +144,6 @@ export function createIpcSocketTransport(options: IpcSocketTransportOptions): Wi
   };
 }
 
-/** Kernel-bus client transport for an isolated peer (supervisor env contract). */
 export function kernelSocketTransport(input: {
   readonly kernelSocketPath: string;
   readonly dataDir: string;

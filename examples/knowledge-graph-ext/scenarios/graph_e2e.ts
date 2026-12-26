@@ -37,7 +37,6 @@ export default scenario("graph_soft_schema_and_taint_wall")
       t.assert(other.query("item_list", {}).items.length === 0, "cross-tenant leak");
     });
 
-    // ExternalView uses contracts/views/graph_impact.ts simMock offline
     const impact = t.query("graph.impact", { root: "n1", max_depth: int(2) });
     t.assert(impact.items.length === 1 && impact.items[0]?.id === "n2", "expected offline simMock");
   });

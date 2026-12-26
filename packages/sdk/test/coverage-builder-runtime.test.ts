@@ -12,8 +12,6 @@ import { bind, cell, int, resource, runSerializedTurn, s, scenario } from "../sr
 import { normalizePrefetchParams } from "../src/prefetch-bind.core.js";
 import { executeWorkerUpcastCore, makeUpcastFrom, runUpcastChain } from "../src/upcast.core.js";
 
-// Runtime guards reject calls the builder types forbid (wrong phase, bad
-// schema args); reach those methods through Reflect with narrowed checks.
 type Loose = Record<string, (...args: unknown[]) => unknown>;
 const loose = (value: unknown): Loose => {
   if (typeof value !== "object" || value === null) throw new Error("loose() requires an object");
@@ -27,8 +25,6 @@ const call = (fn: unknown, ...args: unknown[]): unknown => {
   if (typeof fn !== "function") throw new Error("call() requires a function");
   return Reflect.apply(fn, undefined, args);
 };
-// Handler-return validation is the subject: feed it returns the typed
-// signature cannot express (a Promise, a scalar) via a Reflect box.
 const invalidHandlerReturn = (value: unknown): readonly never[] => {
   const box: Record<string, readonly never[]> = {};
   Reflect.set(box, "value", value);

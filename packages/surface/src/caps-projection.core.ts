@@ -16,7 +16,6 @@ import {
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CellCoverageSummary, CoveragePermitInput } from "./projection.types.js";
 
-/** Per-server status projected into `status --caps` (`data.servers`). */
 export type CapsServerEntry = {
   readonly [K in "id" | "status" | "lag_commit_seq" | "quarantined_count" | "degraded"]-?: NonNullable<ServerHealth[K]>;
 };
@@ -99,7 +98,6 @@ function inCellSlice(registry: RegistryJson, cellId: string, sliceCell: string):
 
 const DEFAULT_CAPS_LIMIT = 5;
 
-/** Surface-owned UX status string; engine counts it as a caller-supplied value. */
 export const AWAITING_APPROVAL = "awaiting_approval";
 
 export function projectCaps(input: {

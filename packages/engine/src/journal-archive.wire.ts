@@ -10,7 +10,7 @@ import {
 } from "@capcli/protocol";
 import { writeAtomicBytes, zstdCompressBytes } from "@capcli/runtime";
 import type { MirrorBinding } from "./driver.types.js";
-import { deleteArchivedJournalRows, readColdJournalRows } from "./journal.repo.js";
+import { deleteArchivedJournalRows, readColdJournalRows } from "./journal.wire.js";
 import { buildMirrorArchiveKeyCore } from "./mirror.core.js";
 import { s3PutObject } from "./s3.wire.js";
 import { buildJournalArchiveFilenameCore } from "./store-policy.core.js";

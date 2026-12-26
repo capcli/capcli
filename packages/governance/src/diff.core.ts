@@ -1,4 +1,3 @@
-/** Pure registry diffing: classification, changed cells, golden fixtures, risk card. Gate policy lives in apply-gate.core. */
 import {
   type ChangeClass,
   DiagCode,

@@ -11,14 +11,6 @@ export interface RuntimeSocket {
   readonly write: (bytes: Uint8Array) => number;
   readonly end: () => void;
   readonly terminate: () => void;
-  /**
-   * Kernel-reported peer uid for Unix sockets (SO_PEERCRED on Linux,
-   * getpeereid on macOS). Always null on Windows, which has no peer-uid
-   * credential for AF_UNIX sockets. Returns null when the platform/FFI
-   * path is unavailable or the socket is not a Unix socket — never a
-   * spoofed or client-supplied value. Callers MUST NOT fall back to
-   * trusting a client-supplied hostUid when this returns null on unix://.
-   */
   readonly peerUid: () => number | null;
 }
 
@@ -45,7 +37,6 @@ export interface RuntimeListener {
 
 export { isIP };
 
-/** Typed boundary over Reflect.get, whose lib signature returns `any`. */
 const reflectGet: <T extends Exclude<WeakKey, symbol>>(target: T, key: string) => unknown = Reflect.get;
 
 type PeerUidFn = (fd: number) => number | null;
@@ -62,7 +53,6 @@ function loadPeerUidFn(): PeerUidFn | null {
       const SOL_SOCKET = 1;
       const SO_PEERCRED = 17;
       peerUidFn = (fd) => {
-        // struct ucred { pid_t pid; uid_t uid; gid_t gid; }
         const cred = new Int32Array(3);
         const len = new Uint32Array([cred.byteLength]);
         const rc = libc.symbols.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, ptr(cred), ptr(len));
@@ -134,19 +124,12 @@ function definedHandlers(handlers: RuntimeSocketHandlers): Bun.SocketHandler<und
   };
 }
 
-/**
- * Normalize a Unix-socket path for the platform: strip a `unix://` prefix,
- * and on Windows accept native paths (`C:\dir\daemon.sock`, with or
- * without a leading slash before the drive letter) by converting to
- * backslash separators, which is what Bun's AF_UNIX support binds.
- */
 function normalizeUnixPath(socketPath: string): string {
   const raw = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
   if (!IS_WIN32) return raw;
   return raw.replace(/^\/([a-zA-Z]:)/, "$1").replace(/\//g, "\\");
 }
 
-/** sockaddr_un sun_path capacity: 108 bytes on Linux/Windows, 104 on macOS. */
 function assertUnixPathFits(path: string): void {
   const limit = process.platform === "darwin" ? 103 : 107;
   if (utf8Bytes(path).byteLength > limit)
@@ -180,9 +163,6 @@ export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
       if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
     }
   }
-  // Identity of the socket file we bound, so stop() unlinks only our own
-  // stale file (Windows and POSIX both leave it behind) and never a
-  // successor's or an unrelated file.
   let boundIno: number | undefined;
   let boundDev: number | undefined;
   try {
@@ -201,7 +181,6 @@ export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
         const st = lstatSync(path);
         if (st.ino === boundIno && st.dev === boundDev && (st.isSocket() || IS_WIN32)) unlinkSync(path);
       } catch (err) {
-        // Already gone is the goal state; any other cleanup failure surfaces.
         if (extractErrCode(err) !== "ENOENT") throw err;
       }
     },
@@ -248,13 +227,6 @@ export async function probeUnixSocket(socketPath: string): Promise<boolean> {
 
 const PIPE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
-/**
- * Platform address for a named channel: a Windows Named Pipe
- * (`\\.\pipe\capcli-<name>`, owner-only DACL applied at listen time) or,
- * on POSIX, a Unix socket inside a private per-uid tmp dir. Prefer an
- * explicit `unix` path inside the server data dir on POSIX; `pipe` is the
- * portable name form.
- */
 export function namedPipePath(name: string): string {
   if (!PIPE_NAME_RE.test(name) || name.includes(".."))
     throw createCapcliError({
@@ -267,7 +239,6 @@ export function namedPipePath(name: string): string {
   return join(tmpdir(), `capcli-pipes-${uid}`, `${name}.sock`);
 }
 
-/** Create (or tighten) a socket directory to owner-only 0700; symlinks are rejected. */
 export function ensurePrivateSocketDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const st = lstatSync(dir);
@@ -281,8 +252,6 @@ export function ensurePrivateSocketDir(dir: string): void {
 }
 
 const wrapNetSocket = (raw: Socket): RuntimeSocket => ({
-  // node:net buffers the whole chunk; byteLength means "accepted", drain
-  // still signals backpressure release to createSocketWriter callers.
   write: (bytes) => {
     raw.write(bytes);
     return bytes.byteLength;
@@ -293,7 +262,6 @@ const wrapNetSocket = (raw: Socket): RuntimeSocket => ({
   terminate: () => {
     raw.destroy();
   },
-  // Named pipes have no peer-uid credential; never fabricate one.
   peerUid: () => null,
 });
 
@@ -306,12 +274,6 @@ const wireNetSocket = (raw: Socket, handlers: RuntimeSocketHandlers): RuntimeSoc
   return socket;
 };
 
-/**
- * Windows only, reasoned-from-spec (unverified on this VM): replace the
- * pipe's DACL with a protected owner+SYSTEM-only DACL via advapi32
- * (SDDL `D:P(A;;GA;;;OW)(A;;GA;;;SY)`). Failure is a typed hard error:
- * the pipe is never served under the default DACL.
- */
 const requireFfiPointer = (ok: number, value: bigint | undefined, fail: () => never): bigint => {
   if (ok === 0 || value === undefined || value === 0n) fail();
   return value ?? 0n;

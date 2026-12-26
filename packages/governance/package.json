@@ -15,7 +15,7 @@
   },
   "files": ["dist", "src", "assets"],
   "scripts": {
-    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts governance; fi"
+    "prepack": "if [ -f ../../scripts/build-packages.wire.ts ]; then bun run ../../scripts/build-packages.wire.ts governance; fi"
   },
   "dependencies": {
     "@capcli/engine": "1.0.0",

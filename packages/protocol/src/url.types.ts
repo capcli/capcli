@@ -6,7 +6,6 @@ export interface UrlSearchParamsLike {
   toString(): string;
 }
 
-/** Complete structural URL parts; never shadows the global `URL`. */
 export interface UrlLike {
   readonly href: string;
   readonly origin: string;

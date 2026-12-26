@@ -24,13 +24,6 @@ import {
 } from "@capcli/runtime";
 import { localBundleSigningKeyPath, readBundleTrustEnv, readInstanceEnv } from "./bundle-fs.wire.js";
 
-/**
- * Closed bundle-trust policy. `custody` on local_key records whether the key
- * path was explicitly configured (must pre-exist) or is the state default
- * (created atomically on first sign: mode 0600 on POSIX; on Windows the
- * filesystem ACL governs access and POSIX mode bits are synthetic, so no
- * 0600 guarantee exists or is claimed there).
- */
 export type BundleTrustPolicy =
   | { readonly mode: "pinned"; readonly publicKey: string }
   | { readonly mode: "local_key"; readonly keyPath: string; readonly custody: "explicit" | "default" }
@@ -41,12 +34,6 @@ export type LocalKeyPolicy = Extract<BundleTrustPolicy, { readonly mode: "local_
 export type UnsignedBundlePolicy = Extract<BundleTrustPolicy, { readonly mode: "allow_unsigned" }>;
 export type UnsignedBundleContext = UnsignedBundlePolicy["context"];
 
-/**
- * Resolved trust inputs for one sign/verify operation. A signed bundle is
- * always checked against `anchor` (allow-unsigned never bypasses a present
- * signature); an unsigned bundle is accepted only under `unsigned`, else
- * `unsignedRejection` is thrown.
- */
 export interface BundleTrustResolution {
   readonly anchor: BundleAnchorPolicy | null;
   readonly signKey: LocalKeyPolicy | null;
@@ -56,7 +43,6 @@ export interface BundleTrustResolution {
   readonly context: UnsignedBundleContext;
 }
 
-/** Engine manifest input plus optional expected-hash pins checked on verify. */
 export interface TrustBundleFilesInput extends EngineBundleFilesInput {
   readonly expectedRegistrySha256?: string | undefined;
   readonly expectedContractsSha256?: string | undefined;
@@ -108,12 +94,6 @@ export function resolveBundleTrust(stateDir: string | null, context: UnsignedBun
   };
 }
 
-/**
- * Atomic private-key creation: on POSIX the temp file opens at mode 0600
- * before any key bytes exist (no write-then-chmod window); on Windows the
- * ACL on the state directory governs access instead. Re-reads after rename
- * so a racing creator's key wins consistently for the caller.
- */
 export function writeBundleSigningKeyAtomic(keyPath: string, privateKeyPem: string): string {
   ensureDir(dirname(keyPath), { mode: 0o700 });
   writeAtomicBytes(keyPath, utf8Bytes(privateKeyPem), { mode: 0o600, dirMode: 0o700 });

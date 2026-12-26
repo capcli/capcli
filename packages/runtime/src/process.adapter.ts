@@ -6,13 +6,6 @@ const IS_WIN32 = process.platform === "win32";
 
 let cachedExecPath: string | undefined;
 
-/**
- * Resolve a spawnable Bun executable. process.execPath can point at a path
- * that does not exist (stale install layout, shimmed launch), which makes
- * every self-spawn fail with a raw ENOENT; fall back to a sibling bun next
- * to execPath, then to PATH lookup. Throws a typed domain error when no
- * candidate exists.
- */
 function resolveExecPath(): string {
   if (cachedExecPath !== undefined) return cachedExecPath;
   const bunName = IS_WIN32 ? "bun.exe" : "bun";
@@ -35,11 +28,6 @@ const isBunCommand = (cmd0: string): boolean => {
   return base === "bun" || base === "bun.exe" || cmd0 === process.execPath;
 };
 
-/**
- * Run a spawn, retrying once with the resolved Bun executable when the
- * requested self-spawn target is missing, and surfacing any remaining
- * spawn failure as a typed domain error instead of a raw ENOENT stack.
- */
 function spawnGuarded<T>(cmd: readonly string[], run: (cmd: readonly string[]) => T): T {
   try {
     return run(cmd);
@@ -123,7 +111,6 @@ export function spawnSyncProcess(cmd: readonly string[], options?: SpawnSyncProc
 export function whichExecutable(name: string): string | null {
   const found = Bun.which(name);
   if (found !== null) return found;
-  // Windows PATH lookup is extension-driven; try the .exe form explicitly.
   if (IS_WIN32 && !name.toLowerCase().endsWith(".exe")) return Bun.which(`${name}.exe`);
   return null;
 }
@@ -150,12 +137,10 @@ export function currentPid(): number {
   return process.pid;
 }
 
-/** Terminate the process with `code`; the sole raw `process.exit` touchpoint. */
 export function exitProcess(code: number): never {
   process.exit(code);
 }
 
-/** Spawnable Bun executable path (see resolveExecPath fallbacks). */
 export function currentExecPath(): string {
   return resolveExecPath();
 }

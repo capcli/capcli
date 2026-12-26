@@ -42,7 +42,6 @@ const codeOf = async (promise: Promise<unknown>): Promise<string> => {
   }
 };
 
-/** Unix stub: handler receives request line, returns response line (or null to hang up silently). */
 const stubUnix = async (handler: (line: string) => string | null): Promise<string> => {
   const dir = tempDir();
   const sockPath = join(dir, "rpc.sock");

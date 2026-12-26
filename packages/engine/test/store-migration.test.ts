@@ -7,17 +7,16 @@ import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
 import { openSqlitePair } from "@capcli/runtime";
 import { restoreFromSnapshot } from "../src/backup-snapshot.wire.js";
-import { deleteArchivedJournalRows } from "../src/journal.repo.js";
+import { deleteArchivedJournalRows } from "../src/journal.wire.js";
 import { claimNextSignals } from "../src/signal-lifecycle.wire.js";
 import { createEngineCaches, openEngineStore } from "../src/store-boot.wire.js";
-import { applyMigrationStep } from "../src/store-meta.repo.js";
+import { applyMigrationStep } from "../src/store-meta.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
 import { withEngineDb } from "../src/store-txn.core.js";
 import type { EngineStore } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
 
-// Raw pair without boot/migration, for exercising applyMigrationStep directly.
 const openRawStore = (dbPath: string): EngineStore => {
   const session = openSqlitePair(dbPath);
   return {

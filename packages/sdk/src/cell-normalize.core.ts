@@ -28,13 +28,6 @@ import { normalizePrefetchParams } from "./prefetch-bind.core.js";
 import { isSchemaNodeCarrier } from "./schema.core.js";
 import { type UpcastStep, finalizeSteps, makeUpcastFrom, runUpcastChain } from "./upcast.core.js";
 
-/**
- * The single casing/shape normalization boundary for cells: builder-facing
- * camelCase specs (`requireClean`, `turnBudget`, bind descriptors) enter as
- * `unknown`, are narrowed explicitly, and leave as snake_case manifest data
- * (`require_clean`, `turn_budget_ceiling`, `view_id`). No other SDK module
- * translates between the two casings.
- */
 export interface StateCfg {
   readonly indexes: readonly (string | readonly string[])[];
   readonly upcasts: readonly UpcastStep[];
@@ -281,7 +274,6 @@ const fixtureFields = (raw: Readonly<Record<string, unknown>>): FixtureFields =>
   return { name, golden, message, ...fixtureOptFields(raw, name) };
 };
 
-/** Fixture turn narrowed from `unknown`: the typed FixtureFactory surface already checked payload/state shapes. */
 export const normalizeFixture = (raw: unknown): CellFixtureTurn => {
   if (!isRecord(raw)) return fail("fixture turn must be an object");
   const fields = fixtureFields(raw);
@@ -310,12 +302,6 @@ const assertReady = (id: string, state: CellState): readonly CellFixtureTurn[] =
   return state.fixtures;
 };
 
-/**
- * Partition-key parity at runtime, mirroring the type-level
- * partitionKeySatisfied phase: the key must be a top-level property of the
- * state schema or of some message/subscribe payload schema. A non-object
- * schema is unprovable here and defers to the verify graph check.
- */
 const assertPartitionKeySatisfied = (id: string, state: CellState): void => {
   if (state.concurrency?.mode !== "partitioned") return;
   const key = state.concurrency.partition_by;

@@ -21,15 +21,6 @@ import { externalViewEntryCore, parseExternalViewTargetCore, resolveExternalView
 import { runEntitySyncCycle } from "./sync-entity.wire.js";
 import type { CapcliTransportDeps } from "./transport.types.js";
 
-/**
- * External `ViewServer` query path: `<provider>.<view>` routes through the
- * capability IPC bus (`query.route`), never SQLite. Surface validates and
- * redacts rows, scans for vault literals via io-server `vault.scan`
- * (plaintext never leaves io-server), computes `result_sha256` itself
- * (provider hashes are never trusted), and enforces the L3 token cage
- * through the dyffr sync cycle that mints the ViewSig frame.
- */
-
 interface ExternalQueryInput {
   readonly deps: CapcliTransportDeps;
   readonly input: TransportInvocationInput;

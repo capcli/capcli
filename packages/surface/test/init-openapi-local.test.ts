@@ -67,8 +67,6 @@ describe("init resource --openapi local file", () => {
     expect(relative.data["resource_id"]).toBe("probe_api");
     expect(existsSync(join(workspace, "resources", "probe_api.ts"))).toBe(true);
 
-    // Native absolute path (C:\... on win32, /... on POSIX) inside the
-    // workspace loads; a nested path with native separators loads too.
     const absolute = await runInitVerb(
       ctxFor(workspace),
       { openapi: join(workspace, "spec.json"), ops: ["echo"] },

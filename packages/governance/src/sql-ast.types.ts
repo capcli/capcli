@@ -53,7 +53,6 @@ export type TableSrc =
       readonly sub: ProvenSelect;
     };
 
-/** Registry view entry carrying its proven canonical SQL and root-only flag. */
 export interface ProvenViewEntry extends RegistryViewEntry {
   readonly root_only: boolean;
   readonly canonical_sql: string;

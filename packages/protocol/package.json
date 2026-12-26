@@ -17,7 +17,7 @@
   },
   "files": ["dist", "src"],
   "scripts": {
-    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts protocol; fi"
+    "prepack": "if [ -f ../../scripts/build-packages.wire.ts ]; then bun run ../../scripts/build-packages.wire.ts protocol; fi"
   },
   "exports": {
     ".": {

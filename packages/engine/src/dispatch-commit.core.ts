@@ -369,8 +369,6 @@ export function validateTurnOutputEffects(
   output: TurnOutputEnvelope,
   registry: EngineRegistry | null,
 ): string | null {
-  // Literal vault-leak scanning of worker output happens in worker.wire via
-  // the injected io-server vault.scan callback before this validation.
   assertSignalEffectsAllowedCore(output.effects, turnCtx.cellMode, turnCtx.requiredRights, turnCtx.cellType, turnCtx.partitionKey);
   for (const check of extractEffectOutputChecksCore(
     output.effects,

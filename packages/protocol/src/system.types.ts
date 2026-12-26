@@ -18,7 +18,6 @@ export type ChangeClass = "additive_test" | "additive_surface" | "tightening" | 
 
 export type IsolationLevel = "host-confined" | "cooperative" | "required";
 
-/** Declared enforcement tier: `embedded` is hygiene only; `isolated` is real OS separation. */
 export type IsolationProfile = "embedded" | "isolated";
 
 export type ServerKind = "view" | "io" | "sql_view" | "gov" | "surface";

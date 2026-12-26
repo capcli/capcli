@@ -1,0 +1,105 @@
+import { extname, relative } from "node:path";
+import { CODE_EXTS, type GateIssue, isProductSrc } from "./types.core.js";
+
+type SrcRole = "index" | "types" | "wire" | "core" | "adapter";
+
+export function classifySrcRole(relPath: string): SrcRole | null {
+  if (/^packages\/[^/]+\/src\/index\.ts$/.test(relPath)) return "index";
+  if (relPath.endsWith(".types.ts")) return "types";
+  if (relPath.endsWith(".wire.ts")) return "wire";
+  if (relPath.endsWith(".core.ts")) return "core";
+  if (relPath.endsWith(".adapter.ts")) return "adapter";
+  return null;
+}
+
+function pushLayerIssue(file: string, rule: string, message: string, issues: GateIssue[]): void {
+  issues.push({ file, line: 1, col: 1, rule, message });
+}
+
+const ALLOWED_ROLE_IMPORTS: Record<SrcRole, readonly SrcRole[]> = {
+  types: ["types"],
+  core: ["types", "core"],
+  adapter: ["types"],
+  wire: ["types", "core", "adapter", "wire"],
+  index: ["types", "core", "adapter", "wire"],
+};
+
+const ROLE_RULE_MAP: Record<SrcRole, string> = {
+  types: "layer-boundary",
+  core: "core-isolation",
+  adapter: "adapter-isolation",
+  wire: "layer-boundary",
+  index: "layer-boundary",
+};
+
+function validatePair(fromFile: string, role: SrcRole, target: string, targetRole: SrcRole, issues: GateIssue[]): void {
+  const allowed = ALLOWED_ROLE_IMPORTS[role];
+  if (allowed.includes(targetRole)) return;
+  const label = role === "index" ? "src/index.ts" : `*.${role}.ts`;
+  const allowedText = allowed.map((r) => `*.${r}.ts`).join(", ");
+  pushLayerIssue(fromFile, ROLE_RULE_MAP[role], `${label} cannot import '${target}' (allowed: ${allowedText})`, issues);
+}
+
+function checkRoleEdges(relPath: string, role: SrcRole, targets: ReadonlySet<string> | undefined, issues: GateIssue[]): void {
+  if (targets === undefined) return;
+  for (const target of targets) {
+    if (!isProductSrc(target)) continue;
+    const targetRole = classifySrcRole(target);
+    if (targetRole !== null) validatePair(relPath, role, target, targetRole, issues);
+  }
+}
+
+export function collectProductSrcFiles(rootDir: string, allFiles: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const filePath of allFiles) {
+    const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+    if (isProductSrc(rel) && CODE_EXTS.has(extname(rel))) out.push(rel);
+  }
+  return out;
+}
+
+export function checkLayerArchitecture(
+  productFiles: readonly string[],
+  edges: ReadonlyMap<string, ReadonlySet<string>>,
+  issues: GateIssue[],
+): void {
+  for (const relPath of productFiles) {
+    const role = classifySrcRole(relPath);
+    if (role === null) {
+      pushLayerIssue(relPath, "layer-naming", "src file must be src/index.ts, *.types.ts, *.core.ts, *.adapter.ts, or *.wire.ts", issues);
+      continue;
+    }
+    checkRoleEdges(relPath, role, edges.get(relPath), issues);
+  }
+}
+
+const CANONICAL_CODE_PATHS: readonly RegExp[] = [
+  /^packages\/[^/]+\/src\/index\.ts$/,
+  /^packages\/[^/]+\/src\/[^/]+\.(?:types|core|adapter|wire)\.ts$/,
+  /^packages\/[^/]+\/test\/[^/]+\.test\.ts$/,
+  /^packages\/surface\/assets-src\/sdk\/examples\/[^/]+\.cell\.ts$/,
+  /^scripts\/(?:gate\/)?[^/]+\.(?:types|core|wire)\.ts$/,
+  /^examples\/[^/]+\/cells\/[^/.]+\.ts$/,
+  /^examples\/[^/]+\/cells\/[^/]+\/index\.ts$/,
+  /^examples\/[^/]+\/cells\/[^/]+\/(?:src|fixtures)\/[^/]+\.core\.ts$/,
+  /^examples\/[^/]+\/resources\/[^/.]+\.ts$/,
+  /^examples\/[^/]+\/contracts\/views\/[^/.]+\.ts$/,
+  /^examples\/[^/]+\/contracts\.d\.ts$/,
+  /^examples\/[^/]+\/scenarios\/[^/.]+\.ts$/,
+  /^examples\/[^/]+\/server\/[^/]+\.wire\.ts$/,
+  /^examples\/[^/]+\/lib\/[^/]+\.core\.ts$/,
+  /^examples\/[^/]+\/test\/[^/]+\.test\.ts$/,
+  /^examples\/[^/]+\/views\/[^/]+\.sql$/,
+  /^examples\/[^/]+\/e2e\.sh$/,
+  /^\.githooks\/[^/]+$/,
+];
+
+export function checkSuffixWhitelist(rootDir: string, files: readonly string[], issues: GateIssue[]): void {
+  for (const filePath of files) {
+    const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+    const ext = extname(rel);
+    if (!CODE_EXTS.has(ext) && ext !== ".sh" && ext !== ".sql" && !rel.startsWith(".githooks/")) continue;
+    if (!CANONICAL_CODE_PATHS.some((pattern) => pattern.test(rel)))
+      pushLayerIssue(rel, "foreign-suffix", "code file path is outside the canonical suffix whitelist", issues);
+  }
+}

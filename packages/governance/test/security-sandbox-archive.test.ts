@@ -348,8 +348,6 @@ describe("hydrate bundle signature verification", () => {
         db.close();
       }
     };
-    // Governance-owned trust composition over engine pure pieces: parse the
-    // sig file, verify Ed25519, compare manifest to hydrated files.
     const verify: HydratedBundleVerifier = ({ bundle, files: hydrated }) => {
       const sigBytes = hydrated.get("bundle.sig.json");
       if (sigBytes === undefined) throw new Error("unsigned bundle rejected");

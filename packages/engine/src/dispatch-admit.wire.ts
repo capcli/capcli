@@ -176,11 +176,6 @@ const syncRedactor =
     }
   };
 
-/**
- * Admit one signal. Literal vault-leak scanning runs first via the injected
- * io-server vault.scan callback (fail-closed when the registry declares
- * vault refs and no callback is wired); the kernel never reads vault.key.
- */
 export async function admitSignal(
   store: EngineStore,
   input: AdmissionEmitInput,
@@ -216,11 +211,6 @@ export async function admitSignal(
   }
 }
 
-/**
- * Synchronous admission for embedded in-process io-server scans (scenario
- * harness): denial throws synchronously so `assertDenied` observes it.
- * Requires `vaultScanSync` when scanning is mandatory (fail-closed).
- */
 export function admitSignalSync(
   store: EngineStore,
   input: AdmissionEmitInput,

@@ -79,9 +79,6 @@ export function runTypecheckFilesCore(
             };
       }),
   };
-  // The generated contracts.d.ts only augments "@capcli/sdk" (declare module);
-  // nothing imports it, so it must be a root or the augmentation never merges
-  // into the sdk module identity cells resolve. Same for the sdk ambient shim.
   const roots = Object.keys(stagedFiles)
     .map(normPosix)
     .filter(

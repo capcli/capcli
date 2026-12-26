@@ -17,8 +17,6 @@ const makeDir = (label: string): string => {
   tmpRoots.push(dir);
   return dir;
 };
-// Assets are build-generated and gitignored; without them every test here
-// would fail with a bare ENOENT that names no remedy.
 beforeAll(() => {
   if (!existsSync(join(bundledTsLibDir(), "manifest.json")))
     throw new Error(

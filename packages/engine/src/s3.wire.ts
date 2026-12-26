@@ -16,10 +16,6 @@ import {
   signS3RequestCore,
 } from "./s3.core.js";
 
-/**
- * Explicit env entrypoint: callers that deploy with AWS env vars read them
- * here once and pass S3Deps down. Engine internals never read env hiddenly.
- */
 export function readS3CredentialsFromEnv(): S3Credentials {
   const accessKeyId = readEnvVar("AWS_ACCESS_KEY_ID") ?? "";
   const secretAccessKey = readEnvVar("AWS_SECRET_ACCESS_KEY") ?? "";

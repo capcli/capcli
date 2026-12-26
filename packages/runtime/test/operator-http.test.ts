@@ -252,11 +252,6 @@ describe("operatorHttpRequest body cap", () => {
   });
 });
 
-// Test-only TLS fixtures: self-signed CA (CN=capcli-test-ca) issuing a
-// server cert (CN=localhost, SAN IP:127.0.0.1 + DNS:localhost) and a client
-// cert (CN=capcli-client), valid 2020-01-01 to 2049-12-31. Embedded so the
-// test needs no external cert tool on any platform. These keys protect
-// nothing and must never be trusted outside this test.
 const TEST_CA = `-----BEGIN CERTIFICATE-----
 MIIC8DCCAdigAwIBAgICEAAwDQYJKoZIhvcNAQELBQAwGTEXMBUGA1UEAwwOY2Fw
 Y2xpLXRlc3QtY2EwHhcNMjAwMTAxMDAwMDAwWhcNNDkxMjMxMjM1OTU5WjAZMRcw

@@ -19,15 +19,6 @@ const rawHttpStatus = (port: number, request: string): Promise<number> =>
     socket.on("error", reject);
   });
 
-// Embedded test-only PEM constants: the suite needs no external openssl
-// (absent on stock Windows) and never skips. EC P-256 CA
-// (CN=capcli-test-ca) issuing a server cert (CN=localhost, SAN
-// IP:127.0.0.1,DNS:localhost, EKU serverAuth) and a client cert
-// (CN=capcli-client, EKU clientAuth), valid 2020-01-01 to 2049-12-31.
-// Never trust these keys or certificates outside this test; they are
-// public test material. Regenerate with openssl req/ca (EC P-256, the
-// extensions above, -startdate 20200101000000Z
-// -enddate 20491231235959Z) and replace the PEM blocks.
 const TEST_CA_CERT = `-----BEGIN CERTIFICATE-----
 MIIBZzCCAQ2gAwIBAgICEAAwCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwOY2FwY2xp
 LXRlc3QtY2EwHhcNMjAwMTAxMDAwMDAwWhcNNDkxMjMxMjM1OTU5WjAZMRcwFQYD

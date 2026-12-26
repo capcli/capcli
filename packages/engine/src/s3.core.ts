@@ -132,7 +132,6 @@ export function parseS3ListXmlCore(xml: string): S3ListPageXml {
 
 const floorDivCore = (a: number, b: number): number => Math.floor(a / b);
 
-/** AWS SigV4 x-amz-date stamp (YYYYMMDDTHHMMSSZ) from injected epoch ms (civil-from-days). */
 export function formatAmzDateCore(nowMs: number): string {
   const days = floorDivCore(nowMs, 86_400_000);
   const dayMs = nowMs - days * 86_400_000;

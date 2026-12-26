@@ -11,8 +11,6 @@ import {
 } from "@capcli/protocol";
 import type { CapcliVerb, CliFlagSpec } from "@capcli/protocol";
 
-/** CLI help rendering: global/verb help plus the capcli-remote variant. */
-
 export const HELP_ENV_LINES: readonly string[] = [
   "Environment:",
   "  CAPCLI_STATE_DIR  state directory (same as --state-dir; flag wins)",

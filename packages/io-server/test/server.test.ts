@@ -138,7 +138,6 @@ describe("socket transport frame buffering", () => {
         let buffer: Uint8Array = new Uint8Array(0);
         const timer = setTimeout(() => rejectPromise(new Error("timed out waiting for replies")), 5_000);
         socket.on("connect", () => {
-          // Split frame1 across writes, then coalesce the tail with frame2.
           socket.write(frame1.subarray(0, 3));
           setTimeout(() => {
             const tail = new Uint8Array(frame1.byteLength - 3 + frame2.byteLength);

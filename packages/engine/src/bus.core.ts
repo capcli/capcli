@@ -1,6 +1,7 @@
 import {
   DiagCode,
   type IpcMethod,
+  type JcsObject,
   type QueryRouteRequest,
   type QueryRouteResult,
   type ServerConfig,
@@ -11,20 +12,24 @@ import {
 import { matchPermitRightCore } from "./permit.core.js";
 import type { ServerEntry } from "./store.types.js";
 
-/**
- * Pure kernel-bus logic: server table transitions, IPC right enforcement,
- * read-after-write min_commit_seq propagation, aggregate taint/degraded
- * envelope checks, data_dir containment, restart backoff. Sockets, spawn,
- * and timers live in bus.wire.
- */
-
-/** Rights each server kind holds on the bus by construction. */
 const RIGHTS_BY_KIND: Readonly<Record<ServerKind, readonly string[]>> = {
   io: ["outbox:claim:*", "webhook:admit"],
   sql_view: ["view:journal"],
   view: ["view:journal"],
   gov: ["bundle:swap", "view:journal"],
   surface: ["*"],
+};
+
+export const strParamCore = (params: JcsObject, key: string): string => (typeof params[key] === "string" ? params[key] : "");
+export const optStrParamCore = (params: JcsObject, key: string): string | undefined =>
+  typeof params[key] === "string" ? params[key] : undefined;
+export const numParamCore = (params: JcsObject, key: string, fallback: number): number =>
+  typeof params[key] === "number" ? params[key] : fallback;
+export const optNumParamCore = (params: JcsObject, key: string): number | undefined =>
+  typeof params[key] === "number" ? params[key] : undefined;
+export const strArrayParamCore = (params: JcsObject, key: string): readonly string[] | undefined => {
+  const raw: unknown = params[key];
+  return Array.isArray(raw) ? unknownArrayOf(params[key]).filter((v): v is string => typeof v === "string") : undefined;
 };
 
 export const rightsForServerKindCore = (kind: ServerKind): readonly string[] => RIGHTS_BY_KIND[kind];
@@ -47,7 +52,6 @@ const fixedRight =
   () =>
     right;
 
-/** Required right per IPC method; null = any registered server (health/register/repair). */
 const REQUIRED_RIGHT_BY_METHOD: Readonly<Record<IpcMethod, RightResolver>> = {
   "log.snapshot": fixedRight("view:journal"),
   "log.tail": fixedRight("view:journal"),
@@ -74,7 +78,6 @@ export const assertBusRightCore = (
 ): void => {
   const required = requiredRightForMethodCore(method, params);
   if (required === null) return;
-  // outbox.claim must hold the right for every claimed resource.
   if (method === "outbox.claim") {
     for (const id of unknownArrayOf(params["resource_ids"])) {
       if (typeof id === "string" && !matchPermitRightCore(grantedRights, `outbox:claim:${id}`))
@@ -94,19 +97,12 @@ export const assertBusRightCore = (
     });
 };
 
-/** read_after_write servers never serve below the kernel commit_seq at query time. */
 export const propagateMinCommitSeqCore = (req: QueryRouteRequest, server: ServerConfig, kernelCommitSeq: number): QueryRouteRequest => {
   if (!server.read_after_write) return req;
   const min = Math.max(req.min_commit_seq ?? 0, kernelCommitSeq);
   return { ...req, min_commit_seq: min };
 };
 
-/**
- * Aggregate envelope check on a provider result: provider hashes are never
- * trusted (none are carried), taint must satisfy max_taint, and a result
- * read below min_commit_seq is marked degraded + stale rather than trusted
- * as read-after-write fresh.
- */
 export const checkQueryResultCore = (req: QueryRouteRequest, result: QueryRouteResult): QueryRouteResult => {
   if (req.max_taint === "clean" && result.taint === "untrusted")
     throw createCapcliError({
@@ -119,13 +115,6 @@ export const checkQueryResultCore = (req: QueryRouteRequest, result: QueryRouteR
   return { ...result, degraded: true, stale_snapshot: true };
 };
 
-/**
- * Server data_dir law: state-relative path strictly inside
- * `private/servers/<id>/` (canonical form `private/servers/<id>`, extra
- * nested segments allowed). Absolute paths, `..`, dot/empty segments,
- * backslashes, and any other prefix are rejected. Returns the segments
- * relative to the state dir; symlink rejection is the wire layer's job.
- */
 const assertDataDirSegmentCore = (segment: string, fail: (why: string) => never): void => {
   if (segment.length === 0 || segment === ".") fail("contains an empty or dot segment");
   if (segment === "..") fail("escapes via ..");
@@ -149,7 +138,6 @@ export const assertServerDataDirCore = (serverId: string, dataDir: string): read
   return segments;
 };
 
-/** Exponential restart backoff: 100ms doubling, capped at 5s. */
 export const restartBackoffMsCore = (attempt: number): number => Math.min(30_000, 1_000 * 2 ** Math.max(0, attempt));
 
 export const initialServerEntryCore = (config: ServerConfig): ServerEntry => ({

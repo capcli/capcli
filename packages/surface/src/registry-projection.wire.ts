@@ -57,7 +57,6 @@ export function buildCapsSnapshot(
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };
 }
 
-/** Per-server `{id,status,lag_commit_seq,quarantined_count,degraded}` for caps. */
 export async function readServerProjections(store: SurfaceStore, stateDir?: string): Promise<readonly CapsServerEntry[]> {
   const supervisor = getActiveSupervisor(stateDir);
   if (supervisor !== undefined) return supervisor.projections();

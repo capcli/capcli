@@ -106,9 +106,6 @@ let agentToken = "";
 const run = (parsed: ParsedCommand): Promise<VerbResult> => dispatchVerb(ctx, parsed, noRpc);
 const asRoot = (parsed: ParsedCommand): ParsedCommand => ({ ...parsed, options: { ...parsed.options, permit: rootToken } });
 
-// Injected io seam: vault scan / provider query / repair forward here
-// instead of the kernel bus (no daemon in this file). Keyed by state dir
-// so concurrent workspaces in this process never share a supervisor.
 const fakeSupervisorFor = (stateDir: string): ServerSupervisor => ({
   stateDir,
   token: "cov-supervisor-token",
@@ -389,7 +386,6 @@ describe("emit verbs (offline admission + dry-run)", () => {
     const admitted = await run(
       asRoot({ verb: "emit", positional: ["order:o1.open"], options: { target: "order:o1.open", dedupKey: "cov-dedup-1" } }),
     ).catch((err: unknown) => err);
-    // payload travels as positional[1] on the control path; missing payload is a typed error
     expect(String(admitted)).toContain("missing required");
     const emit = await invoke("emit", {
       target: "order:o1.open",

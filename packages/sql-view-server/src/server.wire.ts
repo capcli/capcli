@@ -29,12 +29,6 @@ import { type WireClient, createWireClient, handleIpcFrame } from "@capcli/wire"
 
 import { executeViewQuery } from "./view.wire.js";
 
-/**
- * sql-view-server: opens capcli.db { readonly: true } only (query_only
- * pragma), registers with the kernel bus as kind sql_view, serves SQL views
- * and Cell.prefetch[] reads. It never writes: the kernel is sole writer.
- */
-
 export interface SqlViewHandle {
   readonly db: SqliteSession;
   readonly execute: (def: ResolvedViewEntry, input: ViewQueryInput) => ViewEnvelope;
@@ -114,7 +108,6 @@ export interface StartSqlViewServerOptions {
   readonly chanSocketPath?: string | undefined;
   readonly chanToken?: string | undefined;
   readonly dataDir?: string | undefined;
-  /** Max wait for min_commit_seq read-after-write before serving degraded. */
   readonly minCommitWaitMs?: number | undefined;
 }
 
@@ -226,7 +219,6 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
   };
 }
 
-/** Kernel bus client for isolated sql-view-server from supervisor env. */
 export function createSqlViewKernelClient(input: {
   readonly kernelSocketPath: string;
   readonly dataDir: string;

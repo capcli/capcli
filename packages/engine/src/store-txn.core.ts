@@ -1,13 +1,6 @@
 import type { SqlScalar } from "@capcli/protocol";
 import type { EngineStore, StoreSession, StoreSessionMode } from "./store.types.js";
 
-/**
- * Session access over the explicit EngineStore. "immediate" runs fn inside
- * BEGIN IMMEDIATE and notifies commit listeners only after the transaction
- * commits, so waiters never observe a rolled-back write. Listener faults are
- * swallowed: a waiter must never break the committer (waiters also re-check
- * on a safety timer for cross-process commits).
- */
 export function withEngineDb<T>(store: EngineStore, mode: StoreSessionMode, fn: (db: StoreSession) => T): T {
   if (mode === "ro") return fn(store.session.ro);
   if (mode === "rw") return fn(store.session.rw);
@@ -56,11 +49,6 @@ export function activeRegistryJson(db: StoreSession): string | null {
   return row?.registry_json ?? null;
 }
 
-/**
- * Advance the changefeed sequence. Called ONLY for cell mutate/delete and
- * bundle_changed commits; ordinary writes advance write_seq alone, so
- * log.tail cursors never observe non-mutating journal rows.
- */
 export function bumpCommitSeq(db: StoreSession): number {
   db.run("UPDATE runtime_meta SET commit_seq = commit_seq + 1 WHERE id = 1");
   const row = db.get<{ commit_seq: number }>("SELECT commit_seq FROM runtime_meta WHERE id = 1");

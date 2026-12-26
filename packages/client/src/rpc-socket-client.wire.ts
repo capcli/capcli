@@ -6,7 +6,6 @@ export const RPC_WAIT_TIMEOUT_MS = 15_000;
 
 export function invokeRpcUnixSocket(endpoint: string, lineJson: string, opts?: RpcInvokeOptions): Promise<string> {
   const timeoutMs = resolveRpcTimeoutMs(opts);
-  // Native separators and spaces reach the runtime socket API exactly as supplied.
   const socketPath = socketEndpointPath(endpoint) ?? endpoint;
   return new Promise((resolve, reject) => {
     const decoder = createUtf8StreamDecoder();

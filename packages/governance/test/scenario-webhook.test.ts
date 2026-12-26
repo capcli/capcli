@@ -93,8 +93,6 @@ describe("scenario injectWebhook dedup", () => {
       harness.injectWebhook("stripe", body("evt_1"));
       harness.injectWebhook("stripe", body("evt_1"));
       harness.injectWebhook("stripe", body("evt_2"));
-      // Admission is async (vault.scan seam) and queued by the harness;
-      // drain() flushes it in scenario runs, a macrotask suffices here.
       await new Promise((resolve) => setTimeout(resolve, 0));
       const rows = withEngineDb(store, "ro", (db) =>
         db.all<{ readonly target: string; readonly idempotency_key: string }>(

@@ -190,10 +190,6 @@ const requestAtAddress = (
     client.end();
   });
 
-/**
- * DNS-resolve once, validate every address against SSRF policy, then connect
- * to the pinned IP (Host/SNI preserved) so rebinding cannot swap the target.
- */
 export async function pinnedHttpRequest(req: PinnedHttpRequest, opts: PinnedTransportOptions = {}): Promise<PinnedHttpResponse> {
   const timeoutMs = Math.min(Math.max(req.timeoutMs, 1), EGRESS_FETCH_TIMEOUT_MS);
   const { url, addresses } = await resolvePinnedAddresses(req, opts);
@@ -241,13 +237,6 @@ export interface OperatorHttpResponse {
 
 export type OperatorHttpErrorPhase = "request" | "body";
 
-/**
- * Transport failure from operatorHttpRequest. `name`, `message` and `code`
- * mirror the underlying fetch/body-read error (code falls back to its cause),
- * `cause` is that error verbatim, and `phase` says whether it failed before
- * response headers ("request": connect/TLS/timeout/redirect) or while the
- * body was streaming ("body": request was sent, outcome unknown).
- */
 export class OperatorHttpError extends Error {
   public override readonly name: string;
   public readonly phase: OperatorHttpErrorPhase;
@@ -301,19 +290,6 @@ const readOperatorBody = async (res: Response, req: OperatorHttpRequest): Promis
   return collectCappedBytes(res.body.getReader(), req.maxBytes, overflow);
 };
 
-/**
- * One HTTP request to an operator-chosen endpoint (the configured RPC
- * daemon): plain fetch semantics with NO SSRF pinning or address policy —
- * LAN and loopback targets are legitimate here, unlike pinnedHttpRequest
- * egress — and NO connect retries, so a non-idempotent request is never
- * silently re-sent. Redirects default to "error" for the same reason.
- * `timeoutMs` (AbortSignal.timeout) and a caller `signal` compose and span
- * connect, headers and the capped body read; TLS material passes through
- * to fetch, with rejectUnauthorized defaulting to fetch's verify-on.
- * Byte bodies are copied before send, so caller mutation cannot race the
- * request. Overflow past `maxBytes` (declared or streamed) throws the domain
- * E_EGRESS_OVERFLOW; every other transport failure throws OperatorHttpError.
- */
 export async function operatorHttpRequest(req: OperatorHttpRequest): Promise<OperatorHttpResponse> {
   const signal = operatorSignal(req);
   const tls = operatorTls(req.tls);

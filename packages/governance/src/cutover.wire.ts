@@ -21,22 +21,11 @@ export interface CommitStagedBundleCutoverInput {
   readonly cellUpgrades: FullCutoverCommitInput["cell_upgrades"];
   readonly signalUpgrades: FullCutoverCommitInput["signal_upgrades"];
   readonly approvePendingId?: string | undefined;
-  /**
-   * Exact artifact bytes to commit (registry text + signed file set). When
-   * omitted, the staged registry is canonicalized and cell_js_files are
-   * committed as-is (scenario/snapshot stores).
-   */
   readonly artifacts?: Readonly<Record<string, Uint8Array>> | undefined;
   readonly registryJson?: string | undefined;
   readonly nowMs: number;
 }
 
-/**
- * Single governance entry into the engine's atomic cutover commit. Callers
- * must finish every fallible pre-check (vault secret resolution, view
- * reproof, signature verification) before calling this: once it runs,
- * active_bundle_sha moves.
- */
 export function commitStagedBundleCutover(input: CommitStagedBundleCutoverInput): void {
   const { store, staged, expectedBaseSha, cellUpgrades, signalUpgrades, approvePendingId, artifacts, registryJson, nowMs } = input;
   commitCutoverFullAtomic(
@@ -61,12 +50,6 @@ export function commitStagedBundleCutover(input: CommitStagedBundleCutoverInput)
   );
 }
 
-/**
- * Schema hash carried on `bundle.swap` / `bundle_changed`: sha256 of the
- * canonical cell state schemas + schema versions, SQL view columns, and
- * external view params/row schemas. Bundle identity stays bundle_sha256;
- * this identifies the schema surface readers rebuild against.
- */
 export const bundleSchemaHashCore = (registry: RegistryJson): string =>
   sha256Hex(
     canonicalizeJcs({
@@ -82,26 +65,9 @@ export const bundleSchemaHashCore = (registry: RegistryJson): string =>
 
 export interface BundleSwapSeamInput {
   readonly request: BundleSwapRequest;
-  /**
-   * Embedded commit: runs the engine atomic cutover exactly once, which
-   * emits `bundle_changed` in the same transaction. At-most-once is
-   * enforced by governance; a second call throws.
-   */
   readonly commitLocal: () => void;
 }
 
-/**
- * Injectable `bundle.swap` IPC seam. Surface wires the real bus call:
- * the callback scope IS the read quiesce — reads stay quiesced from
- * callback entry until the returned promise settles, and the callback
- * must not settle until the read path has resumed on the new bundle
- * (forward) or the restored bundle (rollback), including server rebuild.
- * Embedded: call `commitLocal()` once inside the quiesce, then ack.
- * Isolated: send `bundle.swap` to the kernel bus, which commits and
- * emits `bundle_changed` atomically; do not call `commitLocal`.
- * Either way the response must echo the request's to_sha/direction/
- * schema_hash; governance validates it before releasing the cutover lock.
- */
 export type BundleSwapCallback = (input: BundleSwapSeamInput) => Promise<BundleSwapResponse>;
 
 export interface CommitStagedBundleCutoverViaSwapInput extends CommitStagedBundleCutoverInput {
@@ -109,11 +75,6 @@ export interface CommitStagedBundleCutoverViaSwapInput extends CommitStagedBundl
   readonly direction?: "forward" | "rollback" | undefined;
 }
 
-/**
- * Cutover commit through the bundle.swap seam. Without a callback this is
- * a local-only commit (snapshot/scenario stores, no bus) and returns null;
- * real apply paths inject the bus callback and get the swap response.
- */
 export async function commitStagedBundleCutoverViaSwap(input: CommitStagedBundleCutoverViaSwapInput): Promise<BundleSwapResponse | null> {
   const { bundleSwap, direction = "forward", ...commitInput } = input;
   if (bundleSwap === undefined) {

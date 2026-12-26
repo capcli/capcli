@@ -22,7 +22,6 @@ const isLoadedCellDescriptor = (v: JcsValue): v is Readonly<Record<string, JcsVa
   return isJcsObject(manifest) && typeof manifest["id"] === "string" && manifest["id"].length > 0;
 };
 
-/** Display-path relativizer injected by the wire layer (runtime path adapter). */
 type DisplayPath = (filePath: string) => string;
 
 export const parseLoadedCellsCore = (
@@ -47,12 +46,6 @@ export const parseLoadedCellsCore = (
   return cells;
 };
 
-/**
- * Resource-spec decoder injected by the wire layer (engine
- * decodeResourceSpecCore): structural + semantic validation of an unknown
- * staged descriptor, throwing on any malformed field. Core stays pure and
- * never imports the engine parser itself.
- */
 export type ResourceSpecDecoder = (raw: unknown) => ResourceSpec;
 
 interface LoadedResourceDescriptor {
@@ -129,11 +122,6 @@ export const buildCellModulesCore = (
   return { cellModules, registryCells };
 };
 
-/**
- * Decode staged `contracts/views/*.ts` descriptors into specs keyed
- * `<provider>.<view>`. Offline data validation only; no provider process
- * is ever spawned here or in the descriptor loader.
- */
 export const parseLoadedExternalViewsCore = (
   rawExternalViews: readonly JcsValue[],
   displayPath: DisplayPath,

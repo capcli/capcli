@@ -21,12 +21,6 @@ import { mimeFromPath } from "./rpc-blob.wire.js";
 import { uploadBlob } from "./rpc-client.wire.js";
 import type { TransportInvocationInput } from "./transport.types.js";
 
-/**
- * Client-side argument resolution before the wire: workspace-relative
- * paths, inline payload/state JSON with blob-ref uploads, verify archive,
- * session header, and the protocol wire envelope (single codec).
- */
-
 async function resolveClientJsonArg(
   rawArg: string,
   endpoint: string,

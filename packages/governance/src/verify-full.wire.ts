@@ -22,7 +22,6 @@ interface FullVerifyInput {
   readonly sliceCell?: string | undefined;
 }
 
-/** Full (non-fast) verify tail: determinism, resources, snapshot, views, scenarios. */
 export async function executeFullVerify(input: FullVerifyInput): Promise<VerifyReport> {
   const { store, stagingDir, staged, artifacts, compileStage, provenViews, viewProofStage, inferredRights, sliceCell } = input;
   materializeBundleDir(stagingDir, staged);

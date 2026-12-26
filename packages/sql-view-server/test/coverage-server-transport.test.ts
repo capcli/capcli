@@ -129,8 +129,6 @@ describe("view core helpers", () => {
   test("pagination limit guard and row sanitization", () => {
     expect(() => buildViewPaginationCore([], 0, "id")).toThrow("positive int");
     expect(() => buildViewPaginationCore([], 1.5, "id")).toThrow("positive int");
-    // SqlScalar excludes boolean, but sanitize defensively passes booleans
-    // through; feed one via parsed JSON like a driver row could contain.
     const scalars: Record<string, SqlScalar> = JSON.parse('{"s":"x","n":5,"b":true,"z":null}');
     const row = sanitizeViewRowCore({
       ...scalars,

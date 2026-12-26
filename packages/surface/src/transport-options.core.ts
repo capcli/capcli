@@ -242,10 +242,6 @@ function buildParsedCommand(verb: CapcliVerb, input: TransportInvocationInput, p
   return COMMAND_BUILDERS[verb](r, sharedOptions(r), positional);
 }
 
-/**
- * Builder for cli/client: transport args -> discriminated ParsedCommand.
- * Options shape is fixed by verb; no flat option bag crosses this edge.
- */
 export function buildParsedCommandFromTransport(verb: CapcliVerb, input: TransportInvocationInput): ParsedCommand {
   return buildParsedCommand(verb, input, false);
 }

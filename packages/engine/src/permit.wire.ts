@@ -1,8 +1,9 @@
 import type { AuthenticatedPermit, PermitAuthContext, PermitGrantInput, PermitGrantResult, Principal, RuntimeEnv } from "@capcli/protocol";
 import { newTraceId, sha256Hex } from "@capcli/runtime";
-import { readActiveCells } from "./cell.repo.js";
+import { readActiveCells } from "./cell.wire.js";
 import type { ApprovalGateCandidateFact, EngineRegistry, MirrorBinding } from "./driver.types.js";
 import { refreshMirrorHeartbeat } from "./mirror.wire.js";
+import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRow } from "./permit-table.wire.js";
 import {
   assertActivePermitCore,
   assertAgentIntentCore,
@@ -10,7 +11,6 @@ import {
   findApprovalGateCandidatesCore,
   narrowScopeKey,
 } from "./permit.core.js";
-import { grantPermitFromGrantorRow, insertPermit, readPermitByHash, revokePermitRow } from "./permit.repo.js";
 import type { EngineStore } from "./store.types.js";
 
 export function authenticatePermit(store: EngineStore, ctx: PermitAuthContext, nowMs: number): AuthenticatedPermit {
@@ -49,7 +49,6 @@ export function assertAgentIntent(principal: Principal, env: RuntimeEnv, intent:
   assertAgentIntentCore(principal, env, intent, requireInNonDev);
 }
 
-/** Candidate facts only; surface filters awaiting status, ranks, and picks. */
 export function findApprovalGateCandidates(
   store: EngineStore,
   scopeKey: string,

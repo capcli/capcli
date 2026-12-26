@@ -16,7 +16,6 @@ export function randomBytes(length: number): Uint8Array {
 }
 
 export function timingSafeTokenEq(a: string, b: string): boolean {
-  // Compare fixed-length digests so neither length nor prefix leaks via timing.
   const da = new Bun.CryptoHasher("sha256").update(a, "utf8").digest();
   const db = new Bun.CryptoHasher("sha256").update(b, "utf8").digest();
   return timingSafeEqual(da, db);

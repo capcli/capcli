@@ -4,14 +4,6 @@ import type { SchemaMetaMap } from "./schema.types.js";
 import type { ServerKind, VaultBackend } from "./system.types.js";
 import type { DiagnosticCode, JcsObject, JcsValue, JournalOutcome, Taint } from "./wire.types.js";
 
-/**
- * Uniform capability IPC between the kernel bus and its equal-citizen
- * servers (io, sql_view, gov, surface, and polyglot view providers).
- * One framed JSON protocol, pull-only. Rights reuse the single grant
- * grammar: `view:journal`, `view:<provider>.<view>`,
- * `outbox:claim:<resource>`, `bundle:swap`.
- */
-
 export type ServerStatus = "up" | "down" | "degraded" | "rebuilding";
 
 export interface ServerHealth {
@@ -156,7 +148,6 @@ export interface QueryRouteRequest {
   readonly cursor?: string | undefined;
 }
 
-/** Provider result; any provider-supplied hash is untrusted and never carried here. */
 export type QueryRouteResult = Omit<ViewEnvelope, "view_sha256" | "result_sha256" | "taint"> & {
   readonly taint: Taint;
 };
@@ -178,7 +169,6 @@ export interface RepairResponse {
   readonly quarantined_count: number;
 }
 
-/** Literal vault-secret scan inside io-server; plaintext keys never cross out of it. */
 export interface VaultScanRequest {
   readonly text: string;
 }
@@ -188,7 +178,6 @@ export interface VaultScanResponse {
   readonly redacted?: string | undefined;
 }
 
-/** User-supplied secret forwarded to io-server for storage; never returned. */
 export interface VaultSecretSetRequest {
   readonly vault_ref: VaultRef;
   readonly secret: string;
@@ -211,11 +200,6 @@ export interface VaultReloadResponse {
   readonly env_sourced_refs: readonly string[];
 }
 
-/**
- * Isolated webhook admission: io-server verified the signature locally;
- * the kernel resolves the webhook permit by resource and admits under it
- * (permit rights/budget/scope checked kernel-side, never client-supplied).
- */
 export type WebhookAdmitRequest = Pick<AdmissionEmitInput, "target" | "payload" | "signal_id" | "scope_key" | "dedup_key"> & {
   readonly resource_id: string;
   readonly now_ms: number;
@@ -291,27 +275,14 @@ export interface WireServerHandle {
   readonly stop: () => Promise<void>;
 }
 
-/**
- * Transport injected into the pure wire client/server: sockets, pipes,
- * files, timers, and token comparison are the host's job (runtime
- * ipc-transport in-process, or a peer's own platform code).
- */
 export interface WireTransport {
-  /** Send one framed request, resolve with the framed response bytes. */
   readonly request: (frame: Uint8Array) => Promise<Uint8Array>;
-  /** Serve framed requests until the returned handle stops. */
   readonly serve: (handler: (frame: Uint8Array) => Promise<Uint8Array>) => Promise<WireServerHandle>;
-  /** Raw cursor.json text, or null when no cursor is persisted yet. */
   readonly loadCursor: () => Promise<string | null>;
-  /** Atomically replace cursor.json with `text` (tmp + rename on the host). */
   readonly saveCursorAtomic: (text: string) => Promise<void>;
-  /** Append one NDJSON line to quarantine.ndjson. */
   readonly appendQuarantine: (line: string) => Promise<void>;
-  /** Count quarantine.ndjson entries (0 when absent). */
   readonly countQuarantine: () => Promise<number>;
   readonly sleep: (ms: number) => Promise<void>;
-  /** Per-boot channel token stamped on outgoing frames and checked on incoming ones. */
   readonly token?: string | undefined;
-  /** Constant-time token comparison injected by the host; defaults to strict equality. */
   readonly compareToken?: ((expected: string, presented: string) => boolean) | undefined;
 }

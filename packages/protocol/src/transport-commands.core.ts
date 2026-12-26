@@ -1,8 +1,6 @@
 import { CLI_COMMAND_SPECS, CLI_FLAG_SPECS, specAppliesToVerb } from "./command-contract.core.js";
 import type { CliFlagSpec, JsonSchemaObject, JsonSchemaProperty, TransportCapabilities, TransportCommandSpec } from "./protocol.types.js";
 
-/** Transport command schemas derived from the declarative command contract. */
-
 export const TRANSPORT_CAPABILITIES: TransportCapabilities = { baseline: true, merkle: true, wal: false, gate: false };
 const KIND_TYPE_MAP: Readonly<Record<CliFlagSpec["kind"], string>> = {
   string: "string",

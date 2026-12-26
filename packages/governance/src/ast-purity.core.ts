@@ -139,11 +139,6 @@ const checkCellSyntax = (ctx: PurityCtx, node: ts.Node): readonly Diagnostic[] =
   return out;
 };
 
-/**
- * `externalView` may only be imported under `contracts/views/`; importing
- * it in cells/ (or anywhere else) is rejected. Covers named imports
- * (including aliases), namespace member access, and re-exports.
- */
 const sdkImportDiags = (ctx: PurityCtx, node: ts.Node, remedy: string): readonly Diagnostic[] | null => {
   if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier) || node.moduleSpecifier.text !== "@capcli/sdk")
     return null;

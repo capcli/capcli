@@ -27,7 +27,6 @@ export function schemaAtPath(node: SchemaNode | null, path: string): SchemaNode 
   return cur;
 }
 
-/** True when any node in the tree is `s.opaque()` (SQL projection / view_fence ban check). */
 const OPAQUE_CHECK: Readonly<Record<SchemaNode["kind"], (node: SchemaNode) => boolean>> = {
   opaque: () => true,
   array: (node) => node.kind === "array" && schemaContainsOpaque(node.items),

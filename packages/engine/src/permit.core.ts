@@ -31,12 +31,6 @@ export function parseRightsJsonCore(rightsJson: string): readonly string[] {
   return parsed;
 }
 
-/**
- * Kernel IPC rights in the single grant grammar: `view:journal` (changefeed),
- * `view:<provider>.<view>` (external/SQL view query), `outbox:claim:<resource>`
- * (io-server claim), `bundle:swap` (governance cutover). Wildcards follow the
- * same `:*` / `.*` prefix rule as cell rights; exact grants never widen.
- */
 export const isKernelRightCore = (right: string): boolean =>
   right === "view:journal" ||
   right === "bundle:swap" ||
@@ -152,11 +146,6 @@ const isApprovalGateMatch = (cell: CellRow, state: JcsObject, gateId: string): b
   );
 };
 
-/**
- * Approval-gate candidate facts: one per (gate-matching active cell, message).
- * Engine does not rank or filter by awaiting-approval status; surface filters
- * stateStatus, ranks with protocol rankApprovalGateMessage, and picks.
- */
 const approvalFactForMessage = (input: {
   readonly cell: CellRow;
   readonly state: JcsObject;

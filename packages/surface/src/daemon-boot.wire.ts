@@ -50,7 +50,6 @@ import { type ServerSupervisor, startServerSupervisor } from "./server-superviso
 import type { SurfaceStore } from "./store.wire.js";
 import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
-/** peerUid is the kernel peer credential on unix RPC; null on HTTP. */
 type DaemonTransportHandler = RpcTransportHandler<readonly [activeStore: SurfaceStore | undefined]>;
 type DaemonControlHandler = RpcControlHandler<
   readonly [activeStore: SurfaceStore],
@@ -136,8 +135,6 @@ async function runFirstDaemonTicks(input: {
 function validateDaemonBootAddrs(opts: DaemonStartOptions): string | undefined {
   assertRuntimeEnvConfig();
   assertWorkspaceSystemManifest(opts.workspaceDir);
-  // Bind policy is gated once by runtime startPolicyHttpServer at server
-  // start (webhook + RPC HTTP); no preflight duplicate here.
   if (opts.mirrorUri !== undefined) assertMirrorUri(opts.mirrorUri);
   return resolveWorkspaceMirror(opts.workspaceDir, opts.mirrorUri);
 }
@@ -205,8 +202,6 @@ export async function runUpDaemon(
       { id: "io", kind: "io" as const, data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 5 },
       ...instanceConfig.servers.filter((server) => server.id !== "io"),
     ];
-    // Live resources: apply/cutover reloads swap the holder so the embedded
-    // io-server never claims/executes against boot-time (pre-apply) resources.
     const liveResources: { current: typeof resources } = { current: resources };
     const ioServer = await startIoServer({
       vault: createIoVaultContext({

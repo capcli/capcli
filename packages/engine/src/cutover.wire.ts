@@ -1,10 +1,9 @@
 import { DiagCode, FROZEN_LIMITS, type FullCutoverCommitInput, type HashFn, createCapcliError } from "@capcli/protocol";
 import { nowMs, stderrLog } from "@capcli/runtime";
 import { type CutoverCommitResult, type CutoverSwapFact, commitCutoverAtomic } from "./cutover-commit.wire.js";
-import { readRuntimeMeta, reconcileCellIndexes } from "./store-meta.repo.js";
+import { readRuntimeMeta, reconcileCellIndexes } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
 
-/** Cutover orchestration: base pre-check, cell index reconcile, then the atomic repo txn. */
 export function commitCutoverFullAtomic(
   store: EngineStore,
   input: FullCutoverCommitInput,

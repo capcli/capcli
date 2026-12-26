@@ -34,17 +34,11 @@ export function encodeBase64Pure(bytes: Uint8Array): string {
   return out;
 }
 
-/** Structural reader seam: adapters inject the platform stream reader; collect logic stays pure. */
 export interface CappedByteReader {
   readonly read: () => Promise<{ readonly done: boolean; readonly value?: Uint8Array | undefined }>;
   readonly cancel: () => Promise<unknown>;
 }
 
-/**
- * Collect a byte stream up to `maxBytes`; overflow calls `onOverflow` (if any)
- * then throws E_EGRESS_OVERFLOW with measured/ceiling. The reader is always
- * cancelled on exit (done, overflow, or read failure); cancel errors are ignored.
- */
 export async function collectCappedBytes(
   reader: CappedByteReader,
   maxBytes: number,

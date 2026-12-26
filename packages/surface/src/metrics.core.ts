@@ -1,7 +1,6 @@
 import type { EngineMetricsSnapshot, EngineScopedCounts } from "@capcli/engine";
 import type { AttentionSnapshot } from "@capcli/protocol";
 
-/** Surface owns Prometheus text rendering from the numeric engine snapshot. */
 export function renderPrometheusMetrics(metrics: EngineMetricsSnapshot): string {
   return `${[
     `# TYPE capcli_quarantined_cells gauge\ncapcli_quarantined_cells ${metrics.quarantinedCells}`,

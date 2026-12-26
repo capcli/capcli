@@ -16,13 +16,6 @@ import type { IoHost } from "./driver.types.js";
 import { executeIoOutboxRecord } from "./io-exec.wire.js";
 import { normalizeIoReplyCore, resolveOutboxEndpointCore } from "./io.core.js";
 
-/**
- * Outbox execution over the host seam: the kernel owns claiming/settling
- * rows in capcli.db; io-server owns vault decryption and HTTP egress.
- * Embedded mode injects store-backed claim/settle callbacks, isolated mode
- * injects `outbox.claim` / `outbox.complete` bus callbacks.
- */
-
 export async function executeIoOutboxItem(input: {
   readonly host: IoHost;
   readonly record: IoOutboxQuotaRecord;
@@ -52,14 +45,12 @@ const markOutboxRetry = async (host: IoHost, record: IoOutboxQuotaRecord, err: E
 
 export interface IoOutboxTickInput {
   readonly host: IoHost;
-  /** Claim up to `limit` due rows from the kernel (embedded store claim or outbox.claim RPC). */
   readonly claim: (limit: number, nowMs: number) => Promise<readonly IoOutboxQuotaRecord[]>;
   readonly resources: Readonly<Record<string, ResourceSpec>>;
   readonly endpoints: Readonly<Record<string, EndpointBinding>>;
   readonly simMode: SimMode;
   readonly maxWorkers: number;
   readonly nowMs: number;
-  /** Sequential execution (mirror lease threading in embedded mode). */
   readonly sequential?: boolean | undefined;
 }
 
@@ -97,7 +88,6 @@ export function validateResourceSimMocks(spec: ResourceSpec): void {
   }
 }
 
-/** Normalize an ambiguous-io resolution into a settle the host applies kernel-side. */
 export async function reconcileAmbiguousIo(
   host: IoHost & {
     readonly reconcileAmbiguous?:

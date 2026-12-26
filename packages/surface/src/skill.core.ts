@@ -1,10 +1,5 @@
 import type { RegistryJson } from "@capcli/protocol";
 
-/**
- * Constant-size bootstrap card: identical bytes regardless of registry size
- * (zero cell/view/resource/diagnostic table dumps). Enforced at
- * TOKEN_CAGE.SKILL_MD_TOKENS by surface-verify.
- */
 export const SKILL_MD_CARD = `# capcli — SKILL.md (auto-generated; do not edit)
 
 ## Laws

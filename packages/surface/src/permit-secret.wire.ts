@@ -16,12 +16,6 @@ import { type ServerSupervisor, getActiveSupervisor, startServerSupervisor } fro
 import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
 import type { SurfaceContext, VerbResult } from "./surface.types.js";
 
-/**
- * Secret provisioning forwards to io-server over capability IPC
- * (`vault.secret_set` / `vault.reload`); surface never reads the vault key
- * or decrypts vault files. Offline (no daemon), a one-shot supervisor
- * spawns the default `__svc io` child for the single RPC.
- */
 async function withIoServer<T>(store: SurfaceStore, ctx: SurfaceContext, fn: (supervisor: ServerSupervisor) => Promise<T>): Promise<T> {
   const active = getActiveSupervisor(ctx.stateDir);
   if (active !== undefined) return fn(active);
@@ -36,7 +30,6 @@ async function withIoServer<T>(store: SurfaceStore, ctx: SurfaceContext, fn: (su
     commitSeq: () => readRuntimeMeta(store).commit_seq,
   });
   try {
-    // Wait for the io channel to accept vault RPCs.
     let lastError: unknown;
     for (let attempt = 0; attempt < 50; attempt += 1) {
       try {

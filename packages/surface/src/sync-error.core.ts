@@ -8,10 +8,6 @@ import {
 } from "@capcli/protocol";
 import { DyffrDomainError, ViewSigError } from "@dyffr/contracts";
 
-/**
- * Sync-edge error ownership: @dyffr error shapes are mapped into capcli
- * diagnostics here and nowhere else. Protocol carries no dyffr surface.
- */
 export interface DyffrErrorShape {
   readonly code: string;
   readonly retryable: boolean;
@@ -67,7 +63,6 @@ function dyffrDetailsOf(d: Readonly<Record<string, unknown>>): DyffrErrorShape["
   };
 }
 
-/** Structural dyffr error detection for errors crossing package copies. */
 export function dyffrErrorShapeOf(error: unknown): DyffrErrorShape | null {
   if (error instanceof DyffrDomainError) {
     return { code: error.code, retryable: error.retryable, details: error.details };
@@ -84,11 +79,6 @@ export function isViewSigError(error: unknown): boolean {
   return error instanceof ViewSigError || (error instanceof Error && error.name === "ViewSigError");
 }
 
-/**
- * Convert a caught error into a capcli failure, mapping dyffr/ViewSig
- * errors into capcli diagnostics at this edge. Non-dyffr errors defer to
- * protocol classifyErrorInstance (2-arg).
- */
 export function classifySyncError(error: unknown, fallbackMessage: string): CaughtFailure {
   if (error instanceof CapcliDomainError) return classifyErrorInstance(error, fallbackMessage);
   const shape = dyffrErrorShapeOf(error);

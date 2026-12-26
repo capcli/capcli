@@ -24,7 +24,6 @@ export async function runCapsSyncCycle(args: {
   if (opts.sliceCell !== undefined) assertKnownSlice(new Set(Object.keys(readActiveRegistryJson(deps.store)?.cells ?? {})), opts.sliceCell);
   const { caps, writeSeq, activeBundleSha } = buildCapsSnapshot(deps.store, auth, scopeKey, opts, Number.MAX_SAFE_INTEGER);
   const allServers = await readServerProjections(deps.store, deps.stateDir);
-  // Attention is a triage inbox: healthy servers are not attention items.
   const servers = opts.attention ? allServers.filter((server) => server.status !== "up") : allServers;
   const entities = toCapsSyncEntitiesCore(caps, servers);
   assertFieldsKnownCore("caps", input.sync.fields, CAPS_VIEW_ENTRY);

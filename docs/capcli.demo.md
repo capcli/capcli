@@ -15,7 +15,7 @@ escrow-system/
 ├── tsconfig.json
 ├── SKILL.md                          # Auto-generated <=500-token bootstrap card; checked via `verify`
 ├── lib/
-│   └── escrow_math.ts                # Pure stateless domain helpers (≤ 300 LOC)
+│   └── escrow_math.core.ts           # Pure stateless domain helpers (≤ 300 LOC)
 ├── resources/
 │   ├── stripe.ts                     # Stripe Egress + Webhook Ingress + key-rotation VaultRefs + OpenAPI lock
 │   └── slack.ts                      # Slack Notification Egress + VaultRef
@@ -28,10 +28,10 @@ escrow-system/
 │   └── escrow_order/                 # Flat Directory Cell (never nested sub-cells)
 │       ├── index.ts                  # cell('escrow_order')...build() entrypoint
 │       ├── src/
-│       │   ├── schemas.ts            # Closed schema (@pii/@secret/@volatile/@noise/@ref/.index/.doc)
-│       │   └── logic.ts              # Pure upcasters, split/state builders, terminal effect helpers
+│       │   ├── schemas.core.ts       # Closed schema (@pii/@secret/@volatile/@noise/@ref/.index/.doc)
+│       │   └── logic.core.ts         # Pure upcasters, split/state builders, terminal effect helpers
 │       └── fixtures/
-│           └── turns.ts              # Golden fixtures (incl. schemaVer: 1 migration replay)
+│           └── turns.core.ts         # Golden fixtures (incl. schemaVer: 1 migration replay)
 ├── contracts/views/                  # [optional] ExternalView descriptors (empty in pure-SQL escrow demo)
 ├── views/
 │   ├── buyer_risk_profile.sql        # Scoped View (@cell, @key, @optional, @fence-cols, @volatile)
@@ -140,7 +140,7 @@ escrow-system/
 
 ---
 
-## 3. Pure Shared Library (`lib/escrow_math.ts`)
+## 3. Pure Shared Library (`lib/escrow_math.core.ts`)
 
 Rounding law: `net_pool = floor(gross_cents * 9500 / 10000)` at the 500 bps platform fee; each non-last merchant share is `floor(net_pool * bps / 10000)`; the last merchant receives `net_pool - allocated`; `fee = gross_cents - net_pool`; `sum(share_cents) + fee == gross_cents` exactly (101c splits 95 + fee 6; 1c splits 0 + fee 1). Merchant entries are unique non-empty ids with `bps > 0` summing to `10000`.
 
@@ -585,7 +585,7 @@ export const { manifest, handle, fixtures } = cell('legacy_fee_calc')
 
 ### Flat Directory Cell: `cells/escrow_order/`
 
-#### `cells/escrow_order/src/schema.ts`
+#### `cells/escrow_order/src/schemas.core.ts`
 
 ```ts
 import { s } from '@capcli/sdk';
@@ -747,9 +747,9 @@ export const escrowMessages = {
 
 ```ts
 import { cell } from '@capcli/sdk';
-import { computePlatformSplits, isValidWebhookReplayWindow } from '../../lib/escrow_math';
-import { escrowOrderFixtures } from './fixtures/turns';
-import { escrowMessages, escrowStateSchema, escrowStateV1Schema } from './src/schema';
+import { computePlatformSplits, isValidWebhookReplayWindow } from '../../lib/escrow_math.core';
+import { escrowOrderFixtures } from './fixtures/turns.core';
+import { escrowMessages, escrowStateSchema, escrowStateV1Schema } from './src/schemas.core';
 
 export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('escrow_order')
   .doc('Durable multi-step escrow order saga with human high-value gate')
@@ -1011,7 +1011,7 @@ export const { manifest, handle, fixtures, upcastState, upcastSignal } = cell('e
   .build();
 ```
 
-#### `cells/escrow_order/fixtures/turns.ts`
+#### `cells/escrow_order/fixtures/turns.core.ts`
 
 Exercises both current `schemaVer` (`expectEffects` matching compacted `[Mutate, Send, Cancel, Send]`) and `schemaVer: 1` migration replay via `upcastState`/`upcastSignal`.
 

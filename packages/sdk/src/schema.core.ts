@@ -25,11 +25,9 @@ const isValidLit = (v: string | number | boolean): boolean =>
 const isNode = (v: unknown): v is SchemaNode => isRecord(v) && typeof v["kind"] === "string" && hasOwn(v, "meta") && isRecord(v["meta"]);
 const isIoReplyArg = (arg: unknown): arg is { readonly resource: string; readonly op: string } =>
   isRecord(arg) && typeof arg["resource"] === "string" && typeof arg["op"] === "string";
-/** Explicit narrowing for a SchemaDef arriving as `unknown` at builder boundaries. */
 export const isSchemaNodeCarrier = (arg: unknown): arg is SchemaNodeCarrier => isRecord(arg) && !isIoReplyArg(arg) && isNode(arg["node"]);
 const isShapeRecord = (arg: SchemaCompositeArg): arg is Readonly<Record<string, SchemaNodeCarrier>> =>
   isRecord(arg) && !isIoReplyArg(arg) && !isSchemaNodeCarrier(arg);
-/** Validate one `.meta(k, v)` entry; last write wins per key. */
 const normalizeMetaEntry = (key: unknown, value: unknown, label: string): readonly [string, string | number | boolean] => {
   if (typeof key !== "string") return fail(`${label} meta key must be a string`);
   assertNonEmptyCore(key, `${label} meta key`);
@@ -131,7 +129,6 @@ function createSchemaCompositeCore<TOutput>(kind: string, arg: SchemaCompositeAr
   return build !== undefined ? wrap<TOutput>(build(arg)) : fail(`unknown schema kind ${kind}`);
 }
 
-/** Guest schema DSL: primitive/composite constructors over the node builders above. */
 export const s: SchemaDsl = {
   string: () => createSchemaNodeCore("string"),
   int: () => createSchemaNodeCore("int"),

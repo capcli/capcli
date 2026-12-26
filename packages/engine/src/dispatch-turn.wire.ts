@@ -9,7 +9,6 @@ import { beginInFlightTurn, endInFlightTurn } from "./store-txn.core.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { cellWorkerPath, runColdCellWorker } from "./worker.wire.js";
 
-/** One claimed signal through prepare -> cold worker -> finalize/failure. */
 export async function executeSingleTurn(
   store: EngineStore,
   bundleDir: string,
@@ -36,8 +35,6 @@ export async function executeSingleTurn(
     });
     if (prep.kind === "staged") return prep.result;
     inputSchema = prep.turnCtx.inputSchema;
-    // Fail-closed gate: required vault scanning with no io-server callback
-    // refuses the turn before any worker sees unscanned input.
     const exec = loadExecutionContext(store, options);
     assertVaultScanAvailable(exec);
     const output = await runColdCellWorker({

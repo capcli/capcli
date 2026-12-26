@@ -1,5 +1,5 @@
 export { buildViewDefinition, executeSqlViewQueryInput, executeViewQuery, viewSqlIsRootOnly } from "./view.wire.js";
-export { executeReadonlyViewQuery } from "./view.repo.js";
+export { executeReadonlyViewQuery } from "./view-table.wire.js";
 export {
   assembleViewEnvelopeCore,
   bindViewScopeParamsCore,

@@ -48,7 +48,6 @@ export interface ControlEmitSpec {
   readonly suppress: boolean;
 }
 
-/** Pick/out/quiet/no-color derive from the shell wire args; callers pass only shell + context. */
 export function emitControlResult(result: VerbResult, spec: ControlEmitSpec): ExitCode {
   const pick = wireStr(spec.shell.wireArgs, "pick");
   const out = wireStr(spec.shell.wireArgs, "out");

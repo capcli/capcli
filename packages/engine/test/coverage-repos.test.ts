@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { DiagCode, type SqlScalar, utf8Bytes } from "@capcli/protocol";
 import { sha256Bytes, zstdCompressBytes } from "@capcli/runtime";
 import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore } from "../src/blob-policy.core.js";
-import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow } from "../src/blob.repo.js";
+import { attachBlobRefRow, detachBlobRefsRow, getBlobRow, putBlobRow } from "../src/blob.wire.js";
 import { compressBundleCells, decompressZstBytes, unpackBundleZst } from "../src/bundle-archive.wire.js";
 import { repairQuarantinedCell } from "../src/cell-repair.wire.js";
-import { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "../src/cell.repo.js";
+import { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "../src/cell.wire.js";
 import { commitCutoverAtomic, expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "../src/cutover-commit.wire.js";
 import { runLifecycleSweep } from "../src/journal-archive.wire.js";
 import {
@@ -25,14 +25,14 @@ import {
   readLastJournalRow,
   readMinRetainedCommitSeq,
   readSessionJournalRows,
-} from "../src/journal.repo.js";
+} from "../src/journal.wire.js";
 import {
   readAmbiguousIoCountsByResource,
   readCellCountByType,
   readCellCounts,
   readEngineDbCounts,
   readEngineScopedCounts,
-} from "../src/metrics.repo.js";
+} from "../src/metrics-table.wire.js";
 import {
   claimPendingIoOutboxIds,
   claimPendingScenarioOutbox,
@@ -51,7 +51,7 @@ import {
   readWebhookPermit,
   recordDenialAndCount,
   revokePermitRow,
-} from "../src/permit.repo.js";
+} from "../src/permit-table.wire.js";
 import { grantPermit, grantPermitFromGrantor, revokePermit } from "../src/permit.wire.js";
 import {
   cancelSignal,
@@ -61,7 +61,7 @@ import {
   readReplySourceInTxn,
   readSignalsByCorrScoped,
   replayDlqSignal,
-} from "../src/signal.repo.js";
+} from "../src/signal.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import {
   applyBootPragmas,
@@ -77,7 +77,7 @@ import {
   seedRuntimeMeta,
   setCutoverLocked,
   touchHeartbeat,
-} from "../src/store-meta.repo.js";
+} from "../src/store-meta.wire.js";
 import { bumpCommitSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.core.js";
 import type { EngineStore, JournalInsert } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";

@@ -12,6 +12,7 @@ import {
 import { sha256Hex } from "@capcli/runtime";
 
 import type { SqliteSession } from "@capcli/runtime";
+import { executeReadonlyViewQuery } from "./view-table.wire.js";
 import {
   assembleViewEnvelopeCore,
   bindViewScopeParamsCore,
@@ -19,7 +20,6 @@ import {
   buildViewPaginationCore,
   convertViewRowTypesCore,
 } from "./view.core.js";
-import { executeReadonlyViewQuery } from "./view.repo.js";
 
 const ROOT_ONLY_TABLE_RE = /\bpending_applies\b/i;
 
@@ -56,7 +56,6 @@ export function executeViewQuery(db: SqliteSession, def: ResolvedViewEntry, inpu
   });
 }
 
-/** Engine sqlViewQuery seam input -> view query (single mapping owner). */
 export function executeSqlViewQueryInput(
   db: SqliteSession,
   input: {

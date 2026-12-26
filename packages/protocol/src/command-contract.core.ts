@@ -17,13 +17,6 @@ import type { OutputFormat } from "./system.types.js";
 import { RPC_ADDR_HINT, normalizeRpcAddrCore } from "./url.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
-/**
- * Pure declarative command contract shared by CLI, MCP, and RPC transport:
- * verbs, flag specs, flag-value validation, sync-arg and transport-arg
- * validation, and transport command schemas. Argv/shell parsing lives in
- * `@capcli/client`; nothing here reads argv or renders help.
- */
-
 export const BANNED_FLAGS: readonly string[] = Object.freeze(["--force", "--override-budget", "--force-prod", "--verbose"]);
 export const LIFECYCLE_VERBS: readonly CapcliLifecycleVerb[] = Object.freeze(["init", "up", "down"]);
 
@@ -46,7 +39,6 @@ export const DATA_SUBCOMMANDS: readonly DataSubcommand[] = Object.freeze([
   "reconcile-io",
 ]);
 
-/** `<provider>.<view>` external-view query target; plain entity ids stay SQL views. */
 export interface ExternalViewTarget {
   readonly provider: string;
   readonly view: string;
@@ -64,7 +56,6 @@ export function isQueryTargetCore(target: string): boolean {
   return ENTITY_ID_RE.test(target) || parseExternalViewTargetCore(target) !== undefined;
 }
 
-/** `data repair` target: a cell ref (`cell[:partition_key]`) or a bare view provider id. */
 export function isDataRepairTargetCore(target: string): boolean {
   const colon = target.indexOf(":");
   if (colon === -1) return ENTITY_ID_RE.test(target);

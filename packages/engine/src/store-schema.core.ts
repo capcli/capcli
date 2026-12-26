@@ -80,12 +80,6 @@ export function buildCellIndexDdlCore(
   });
 }
 
-/**
- * Canonical schema version. Fresh databases are created at v3 directly.
- * Existing databases follow the established boot pattern: the migration
- * planner applies each step atomically after a pre-migration backup, and
- * any shape the planner cannot prove is a typed E_SCHEMA_DRIFT refusal.
- */
 export const ENGINE_SCHEMA_VERSION = 3;
 
 const MIGRATION_STEPS_CORE: readonly MigrationStepCore[] = [

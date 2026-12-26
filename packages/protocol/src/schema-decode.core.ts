@@ -4,12 +4,6 @@ import { isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./object.core.
 import type { SchemaLiteral, SchemaMeta, SchemaMetaMap, SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
-/**
- * Strict closed-key decode of a serialized SchemaNode (external view
- * descriptors, registry JSON). Single owner for the wire shape; callers
- * supply the failure constructor so diagnostics stay domain-typed.
- */
-
 export type SchemaDecodeFail = (remedy: string) => never;
 
 const SCHEMA_PRIMITIVES: readonly SchemaPrimitiveKind[] = ["string", "int", "number", "boolean"];
@@ -80,8 +74,6 @@ const reqString = (rec: JcsObject, key: string, label: string, fail: SchemaDecod
 };
 
 interface SchemaDecodeOptions {
-  /** Authored descriptors (external views) reject additionalProperties:true;
-   * stored registry schemas normalize it to closed (legacy reader). */
   readonly strictClosedObjects?: boolean | undefined;
 }
 
@@ -136,9 +128,6 @@ const decodeObject: KindDecoder = ({ raw, label, depth, meta, fail, options }) =
     return fail(`${label} schema object required must be a string array`);
   if (options.strictClosedObjects === true && raw["additionalProperties"] !== false)
     return fail(`${label} schema object additionalProperties must be false`);
-  // Closed-object law: SchemaNode objects are always closed; the registry
-  // reader normalizes additionalProperties to false (legacy/hand-authored
-  // registry schemas may carry true/omitted).
   const properties: Record<string, SchemaNode> = {};
   for (const [key, prop] of objectEntries(propsRaw)) {
     if (prop === undefined || prop === null) return fail(`${label} schema object property ${key} missing`);

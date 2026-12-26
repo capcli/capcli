@@ -18,13 +18,6 @@ import {
   validateSchemaNode,
 } from "@capcli/protocol";
 
-/**
- * Single governance validator/decoder for `ExternalViewSpec` descriptors
- * declared in `contracts/views/*.ts`. Pure and offline: decoding a staged
- * descriptor never spawns a provider binary; the provider is only ever
- * reached at query time through the kernel bus.
- */
-
 const TAINT_POLICIES: readonly TaintPolicy[] = ["aggregate", "clean_only"];
 
 const fail = (remedy: string): never => {
@@ -38,7 +31,6 @@ const reqString = (rec: JcsObject, key: string, label: string): string => {
   return typeof value === "string" && value.length > 0 ? value : fail(`${label} ${key} must be a non-empty string`);
 };
 
-/** Strict closed-key decode of a staged `contracts/views/*.ts` descriptor. */
 export function decodeExternalViewSpecCore(raw: unknown): ExternalViewSpec {
   if (!isJcsObject(raw)) return fail("external view descriptor must be an object");
   assertClosedKeys(raw, ["provider", "view", "doc", "taint_policy", "params", "row", "sim_mock"], "external view descriptor");
@@ -76,12 +68,6 @@ const secretPaths = (node: SchemaNode, path: string): readonly string[] => {
 
 const diag = (remedy: string): Diagnostic => createDiagnostic({ code: DiagCode.E_VERIFY_VIEW, remedy, culprit: "cell" });
 
-/**
- * Semantic validation of a decoded spec: object params/row, zero `@secret`
- * fields anywhere in params/row, every `sim_mock` row matches the row
- * schema, and (when the manifest list is supplied) the provider is declared
- * in `system.manifest.view_providers[]`.
- */
 export function validateExternalViewSpecCore(spec: ExternalViewSpec, viewProviders?: readonly string[] | undefined): readonly Diagnostic[] {
   const label = `external view ${externalViewKeyCore(spec)}`;
   const diags: Diagnostic[] = [];

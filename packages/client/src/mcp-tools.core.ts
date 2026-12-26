@@ -69,7 +69,6 @@ export function transformMcpTools(commands: readonly TransportCommandSpec[]): re
 const syncStr = (sync: Readonly<Record<string, JcsValue>>, key: string): string | undefined =>
   typeof sync[key] === "string" ? sync[key] : undefined;
 
-/** Narrow the validated sync record into typed axis flags (closed key set). */
 function axisFlagsOf(sync: Readonly<Record<string, JcsValue>>, format: OutputFormat): AxisFlags {
   const fieldsRaw = sync["fields"];
   const budgetRaw = sync["budget"];

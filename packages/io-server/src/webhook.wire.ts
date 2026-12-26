@@ -121,7 +121,6 @@ export interface WebhookServerEntry {
 
 export interface StartWebhookServerOptions extends WebhookServerOptions {
   readonly maxWebhookBytes?: number | undefined;
-  /** Surface-owned Prometheus rendering over engine numeric metrics. */
   readonly renderMetrics: () => string;
 }
 

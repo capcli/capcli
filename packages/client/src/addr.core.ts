@@ -22,7 +22,6 @@ const parseBindAddrOrThrow = (
 
 const formatHost = (hostname: string): string => (hostname.includes(":") ? `[${hostname}]` : hostname);
 
-/** Rpc addr grammar is protocol-owned; the verb only gates https bind without TLS material. */
 export function normalizeRpcAddr(raw: string, verb: "init" | "up"): string {
   if (verb === "up" && raw.startsWith("https://"))
     throw createCapcliError({

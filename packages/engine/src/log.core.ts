@@ -11,23 +11,10 @@ import {
 } from "@capcli/protocol";
 import type { JournalRow } from "./store.types.js";
 
-/** Marker target for bundle_changed changefeed rows (cell_type/scope_key empty). */
 export const BUNDLE_CHANGED_TARGET = "bundle.swap";
-
-/**
- * Pure changefeed logic for log.snapshot / log.tail. The feed contains only
- * commit_seq-bearing journal rows: cell mutate/delete and bundle_changed.
- * Rows are post-redaction by construction (schema redaction + vault.scan
- * gate at commit); log.wire only decompresses post_state_zst.
- */
 
 export const isBundleChangedRowCore = (row: JournalRow): boolean => row.target === BUNDLE_CHANGED_TARGET && row.cell_type === "";
 
-/**
- * A cursor is expired when it predates the retained feed (rows it still
- * needs were archived away) or runs ahead of the kernel (restored older
- * database). after_seq 0 is the bootstrap cursor and never expires.
- */
 export const isCursorExpiredCore = (afterSeq: number, minRetainedSeq: number | null, highWaterSeq: number): boolean => {
   if (afterSeq <= 0) return false;
   if (afterSeq > highWaterSeq) return true;
@@ -43,12 +30,6 @@ export const assertCursorLiveCore = (afterSeq: number, minRetainedSeq: number | 
     });
 };
 
-/**
- * high_water_commit_seq for a tail page: when the scan reached the end of
- * the feed it advances to the kernel commit_seq even when filters matched
- * 0 rows; when the page filled, it stops at the last scanned row so the
- * next pull resumes exactly there.
- */
 export const highWaterCore = (kernelCommitSeq: number, lastScannedSeq: number | null, exhausted: boolean): number =>
   exhausted || lastScannedSeq === null ? kernelCommitSeq : lastScannedSeq;
 

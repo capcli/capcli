@@ -103,8 +103,6 @@ export function emitContractsDtsCore(registry: RegistryJson): string {
               .join("; ")} }`;
       return `    readonly ${JSON.stringify(vid)}: { readonly params: ${params}; readonly row: ${row} };`;
     });
-  // ExternalViews is the 6th interface, strictly separate from SQL Views:
-  // keys are `<provider>.<view>`, params/row come from the declared schemas.
   const externalViewLines = objectEntries(registry.external_views ?? {})
     .sort(([a], [b]) => cmpLex(a, b))
     .map(

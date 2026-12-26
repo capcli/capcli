@@ -27,8 +27,6 @@ for (const p of request.resources) {
     out.errors[p] = e instanceof Error ? e.message : String(e);
   }
 }
-// External view descriptors are plain data: importing the staged module
-// offline is the whole load. Governance never spawns a provider binary.
 for (const p of request.externalViews) {
   try {
     const mod = pickResource(await import(p));

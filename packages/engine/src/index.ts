@@ -32,11 +32,11 @@ export {
   reconcileCellIndexes,
   setCutoverLocked,
   touchHeartbeat,
-} from "./store-meta.repo.js";
+} from "./store-meta.wire.js";
 export { expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "./cutover-commit.wire.js";
-export { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "./cell.repo.js";
-export { penalizePermit, recordDenialAndCount } from "./permit.repo.js";
-export { cancelSignal, readLeasedTurnCount, readSignalsByCorrScoped, replayDlqSignal } from "./signal.repo.js";
+export { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "./cell.wire.js";
+export { penalizePermit, recordDenialAndCount } from "./permit-table.wire.js";
+export { cancelSignal, readLeasedTurnCount, readSignalsByCorrScoped, replayDlqSignal } from "./signal.wire.js";
 export { reclaimDeadEpochLeases, reclaimExpiredLeases } from "./signal-lifecycle.wire.js";
 export {
   deleteArchivedJournalRows,
@@ -47,15 +47,15 @@ export {
   readJournalTurnById,
   readLastJournalRow,
   readSessionJournalRows,
-} from "./journal.repo.js";
+} from "./journal.wire.js";
 export {
   readAmbiguousIoCountsByResource,
   readCellCountByType,
   readCellCounts,
   readEngineDbCounts,
   readEngineScopedCounts,
-} from "./metrics.repo.js";
-export type { EngineDbCounts } from "./metrics.repo.js";
+} from "./metrics-table.wire.js";
+export type { EngineDbCounts } from "./metrics-table.wire.js";
 export { readEngineMetricsSnapshot } from "./metrics.wire.js";
 export { claimPendingScenarioOutbox } from "./outbox.wire.js";
 export { markIoOutboxResult, reconcileAmbiguousIoRow, settleScenarioOutboxItem } from "./turn-commit.wire.js";
@@ -77,7 +77,7 @@ export {
   revokePermit,
 } from "./permit.wire.js";
 export { matchPermitRightCore, narrowScopeKey } from "./permit.core.js";
-export { inspectPermitRow, listPermitsRows } from "./permit.repo.js";
+export { inspectPermitRow, listPermitsRows } from "./permit-table.wire.js";
 export {
   claimMirrorOnBoot,
   flushMirrorCheckpoint,
@@ -90,7 +90,7 @@ export { readS3CredentialsFromEnv, s3DeleteObject, s3GetObject, s3ListKeys, s3Pu
 export { redactSecrets, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
 export type { SecretLeakConfidence } from "./secret-leak.core.js";
 export { synthesizePii } from "./pii-synth.core.js";
-export { attachBlobRefRow, detachBlobRefsRow } from "./blob.repo.js";
+export { attachBlobRefRow, detachBlobRefsRow } from "./blob.wire.js";
 export { getBlob, putBlob } from "./blob-store.wire.js";
 export { assertRuntimeEnvConfig, resolveWorkerSandboxMode } from "./env-policy.wire.js";
 export { cellWorkerPath, runColdCellWorker, runColdUpcastWorker, upcastFixtureInput } from "./worker.wire.js";
@@ -179,15 +179,15 @@ export {
   rightsForServerKindCore,
 } from "./bus.core.js";
 export { claimOutboxLeases, claimPendingIoOutboxIds, readIoOutboxItem, settleOutboxFromServer } from "./outbox.wire.js";
-export { readWebhookPermit, revokePermitRow } from "./permit.repo.js";
+export { readWebhookPermit, revokePermitRow } from "./permit-table.wire.js";
 export type { ClaimOutboxOptions, OutboxSettleFact } from "./outbox.wire.js";
 export {
   insertBundleChangedInTxn,
   readJournalSnapshotRows,
   readJournalTailRows,
   readMinRetainedCommitSeq,
-} from "./journal.repo.js";
-export type { BundleChangedFact, JournalSnapshotFilter, JournalTailFilter } from "./journal.repo.js";
+} from "./journal.wire.js";
+export type { BundleChangedFact, JournalSnapshotFilter, JournalTailFilter } from "./journal.wire.js";
 export { bumpCommitSeq, readCommitSeq } from "./store-txn.core.js";
 export { ENGINE_SCHEMA_VERSION } from "./store-schema.core.js";
 export { assertPermitRowActiveCore, isKernelRightCore } from "./permit.core.js";

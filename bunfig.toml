@@ -3,4 +3,4 @@ coverage = true
 coverageThreshold = 0.90
 coveragePathIgnorePatterns = ["scripts/**", "packages/*/assets/**"]
 timeout = 15000
-preload = ["./scripts/test-preload.ts"]
+preload = ["./scripts/test-preload.wire.ts"]

@@ -416,7 +416,6 @@ export function reloadVaultCache(
   };
 }
 
-/** Rotate previous-key files to the current key; `vaultRefs: null` rotates every vault file. */
 export function rotateVaultSecrets(
   vaultRefs: readonly VaultRef[] | null,
   stateDir: string,

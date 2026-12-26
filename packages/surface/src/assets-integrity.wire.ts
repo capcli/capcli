@@ -4,12 +4,6 @@ import { SURFACE_ASSETS_MANIFEST_SHA256 } from "./assets-anchor.core.js";
 
 const ASSETS_MANIFEST_VERSION = "1";
 
-// Resolve relative to this module, not via package-name lookup from
-// @capcli/runtime: runtime does not depend on surface, so name resolution
-// from there fails in workspace-symlink layouts and silently skips integrity.
-// Missing assets are a hard typed failure, never a silent skip: shipped
-// layouts carry assets/ in the package or beside the compiled executable,
-// and a source checkout carries them only after a build.
 const assetsRootDir = (): string => {
   const moduleDir = dirname(fileUrlToPath(import.meta.url));
   const searched: string[] = [];

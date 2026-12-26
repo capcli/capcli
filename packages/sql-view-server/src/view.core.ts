@@ -111,7 +111,6 @@ export function convertViewRowTypesCore(rows: readonly JcsObject[], columns: rea
       if (out[col] === 0) out[col] = false;
       else if (out[col] === 1) out[col] = true;
     }
-    // json_extract yields JSON text; json columns surface parsed values.
     for (const col of jsonCols) out[col] = parseJsonColumn(out[col] ?? null);
     return out;
   });
@@ -189,9 +188,6 @@ export function positionalizeViewSqlCore(
   afterKey?: string,
   cutKey?: string,
 ): { readonly sql: string; readonly binds: readonly SqlScalar[] } {
-  // Functional accumulation: encode each param name between markers absent
-  // from the SQL, then split — binds stay in occurrence order without a
-  // mutable capture inside the rewrite callback.
   let marker = "\u0000";
   while (sql.includes(marker)) marker += "\u0000";
   const parts = rewriteSqlParams(sql, (name) => `${marker}${name}${marker}`).split(marker);

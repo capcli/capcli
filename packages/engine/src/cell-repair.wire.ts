@@ -1,11 +1,10 @@
 import { type CellMode, type CellRepairResult, DiagCode, createCapcliError, parseCellRef } from "@capcli/protocol";
 import type { EngineRegistry } from "./driver.types.js";
-import { readAppliedBundle, readRuntimeMeta } from "./store-meta.repo.js";
+import { readAppliedBundle, readRuntimeMeta } from "./store-meta.wire.js";
 import { inImmediateTxn } from "./store-txn.core.js";
 import type { EngineStore } from "./store.types.js";
 import { cachedEngineRegistry } from "./store.wire.js";
 
-/** Cross-table repair orchestration: registry singleton lookup + cell update + optional DLQ poison drop. */
 export function repairQuarantinedCell(store: EngineStore, scopeKey: string, cellTarget: string, dropPoison: boolean): CellRepairResult {
   const meta = readRuntimeMeta(store);
   const bundle = meta.active_bundle_sha !== null ? readAppliedBundle(store, meta.active_bundle_sha) : null;

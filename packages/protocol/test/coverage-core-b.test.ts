@@ -256,8 +256,6 @@ describe("validateResourceSpec error paths", () => {
         webhook: { ...hook, scope_key: "tenant1" },
       }),
     ).not.toThrow();
-    // Both scope selectors set is outside the WebhookSpec union; feed it as
-    // parsed JSON, the shape a manifest file could contain.
     const bothScopes: ResourceSpec["webhook"] = JSON.parse(JSON.stringify({ ...hook, scope_key: "t", scope_key_from: "body.tenant" }));
     expect(() => validateResourceSpec({ ...baseResource(), webhook: bothScopes })).toThrow("exactly one of scope_key");
     expect(() =>

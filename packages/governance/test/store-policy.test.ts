@@ -77,7 +77,6 @@ const domainErrorOf = (fn: () => unknown): CapcliDomainError => {
 
 describe("HMAC idempotency vectors", () => {
   test("runtime hmacSha256Hex matches the published HMAC-SHA256 known answer", () => {
-    // RFC-style vector: key="key", msg="The quick brown fox jumps over the lazy dog"
     expect(hmacSha256Hex("key", "The quick brown fox jumps over the lazy dog")).toBe(
       "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
     );
@@ -93,7 +92,6 @@ describe("HMAC idempotency vectors", () => {
     expect(key).toBe(expected);
     expect(key).not.toBe(sha256Hex(uuid));
     expect(key).not.toBe(uuid);
-    // Different permit (key material) yields a different idempotency key.
     expect(deriveIoIdempotencyKey("perm_2", uuid, hmacSha256Hex)).not.toBe(key);
   });
 

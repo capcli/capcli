@@ -2,19 +2,6 @@ import { DiagCode, EXIT_CODES, type ExitCode, FROZEN_LIMITS, createCapcliError }
 import { readEnvVar, serveIpcSocket, sleepMs, timingSafeTokenEq, writeStderrText } from "@capcli/runtime";
 import { type SurfaceContext, loadSvcRuntime } from "@capcli/surface";
 
-/**
- * Hidden multi-call server entrypoints: `capcli __svc io|view|gov|surface`.
- * Not a public verb: absent from help and the verb contract, rejected by the
- * public parser. Supervisor spawns these with the channel env contract
- * (CAPCLI_CHAN_SOCKET / CAPCLI_CHAN_TOKEN / CAPCLI_SERVER_DATA_DIR /
- * CAPCLI_KERNEL_SOCKET / CAPCLI_STATE_DIR / CAPCLI_SERVER_ID).
- * io/view load the real registry/instance from the state dir (read-only)
- * and serve vault/webhooks and SQL view defs respectively. gov verify/apply
- * runs embedded in the surface daemon (signing key stays daemon-side), so
- * `__svc gov` is a registered health peer only; `__svc surface` is the
- * daemon itself (`capcli up`).
- */
-
 export const SVC_NAMES: readonly string[] = ["io", "view", "gov", "surface"];
 
 interface SvcEnv {
@@ -80,9 +67,7 @@ async function runIoSvc(env: SvcEnv): Promise<ExitCode> {
             }),
             options: {
               maxWebhookBytes: runtime.limits.max_webhook_payload_bytes,
-              // Engine metrics rendering is surface-owned; isolated io serves
-              // an empty exposition rather than fabricating numbers.
-              renderMetrics: () => "# capcli io-server (isolated): engine metrics are served by the surface daemon\n",
+              renderMetrics: () => "",
             },
           },
         }
@@ -113,9 +98,6 @@ async function runViewSvc(env: SvcEnv): Promise<ExitCode> {
 }
 
 async function runGovSvc(env: SvcEnv): Promise<ExitCode> {
-  // gov-server verify/apply runs embedded in the surface daemon (signing key
-  // stays daemon-side); the multi-call peer serves health on its channel,
-  // registers with the kernel, and stays supervised.
   const { createIoKernelClient, handleIpcFrame } = await import("@capcli/io-server");
   if (env.chanSocket.length > 0) {
     await serveIpcSocket(env.chanSocket, (frame) =>
@@ -152,7 +134,6 @@ export async function runSvcMain(argv: readonly string[], ctx: SurfaceContext): 
     return EXIT_CODES.ERROR;
   }
   if (name === "surface") {
-    // surface-server is the daemon itself (`capcli up`); supervisor spawns that directly.
     writeStderrText(`! err=E_CONTRACT_VIOLATION msg=${JSON.stringify("__svc surface is capcli up")}\n`);
     return EXIT_CODES.ERROR;
   }

@@ -127,7 +127,6 @@ describe("sync-options transport parsing", () => {
 });
 
 describe("skill.md and CLI flags stay aligned", () => {
-  // The constant card names banned flags in its Hard Bans section.
   const knownFlags: ReadonlySet<string> = new Set([...CLI_FLAG_SPECS.map((s) => s.cliFlag), ...BANNED_FLAGS]);
   test("every --flag documented in SKILL.md exists in the protocol flag specs", () => {
     const md = renderSkillMd(null);

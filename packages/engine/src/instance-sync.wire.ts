@@ -3,7 +3,7 @@ import { DiagCode, canonicalizeJcs, createCapcliError, parseSystemManifest } fro
 import { readOptionalTextFile } from "@capcli/runtime";
 import { stderrLog } from "@capcli/runtime";
 import { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
-import { readRuntimeMeta } from "./store-meta.repo.js";
+import { readRuntimeMeta } from "./store-meta.wire.js";
 import { assertEnvMatchCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import { withEngineDb } from "./store-txn.core.js";
 import type { EngineStore } from "./store.types.js";

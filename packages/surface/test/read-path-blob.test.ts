@@ -56,10 +56,8 @@ describe("blob source regular-file enforcement", () => {
       writeFileSync(join(dir, "real.pdf"), "%PDF-1.4\n");
       writeFileSync(join(outside, "secret.pdf"), "%PDF-1.4\n");
       mkdirSync(join(dir, "subdir"));
-      // Directory sources are not regular files on any platform.
       expect(() => readFileBytes(join(dir, "subdir"))).toThrow(/not a regular file/);
       if (process.platform !== "win32") {
-        // FIFOs do not exist on win32; there is no mkfifo to gate around.
         expect(spawnSync("mkfifo", [join(dir, "pipe.pdf")]).status).toBe(0);
         expect(() => readWorktreeBlobBytes("pipe.pdf", dir)).toThrow(/not a regular file/);
         expect(() => readFileBytes(join(dir, "pipe.pdf"))).toThrow(/not a regular file/);
@@ -69,8 +67,6 @@ describe("blob source regular-file enforcement", () => {
         symlinkSync(join(dir, "real.pdf"), join(dir, "link.pdf"));
         linked = true;
       } catch (err) {
-        // win32 file symlinks need privilege or Developer Mode (EPERM).
-        // Junctions need neither and still exercise confinement below.
         if (process.platform !== "win32") throw err;
       }
       if (linked) expect(() => readWorktreeBlobBytes("link.pdf", dir)).toThrow(/symlink forbidden/);

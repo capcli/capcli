@@ -21,10 +21,6 @@ export function buildScenarioStorePath(
   nowMs: number,
 ): string {
   const scenarioPath = `${stagingDir}/scenario.db`;
-  // The scenario store is ephemeral and carries the copied instance config;
-  // under aes256gcm its derived state dir (stagingDir) needs a vault key or
-  // every vault resolve in dispatch rejects E_MISSING_SECRET. Provision an
-  // ephemeral key like init does; no real vault files or key are copied in.
   if (readInstanceConfig(snapStore).vault.backend === "aes256gcm") ensureVaultKeyFile(stagingDir);
   const meta = readRuntimeMeta(snapStore);
   const scenarioStore = openEngineStore({ dbPath: scenarioPath, policy: { kind: "bootstrap" } });

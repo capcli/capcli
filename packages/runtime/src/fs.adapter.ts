@@ -38,17 +38,11 @@ import {
 
 const IS_WIN32 = process.platform === "win32";
 
-/** True when `rel` (a path.relative result) points outside its base. */
 const relEscapes = (rel: string, allowEqual: boolean): boolean =>
   rel === "" ? !allowEqual : rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
 
 const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
-/**
- * Reject relative paths Windows would reinterpret: `:` opens an NTFS
- * alternate data stream, trailing dots are stripped, and reserved device
- * names (CON, NUL, ...) do not name regular files.
- */
 function assertWindowsSafeRelative(clean: string, rawRelPath: string): void {
   if (!IS_WIN32) return;
   const unsafe = clean.split("/").some((seg) => seg.includes(":") || seg.endsWith(".") || WINDOWS_RESERVED_RE.test(seg));
@@ -60,7 +54,6 @@ function assertWindowsSafeRelative(clean: string, rawRelPath: string): void {
     });
 }
 
-/** Native-separator confined join: posix relative path in, native path out. */
 function confinedJoin(rootDir: string, rawRelPath: string): string {
   const clean = assertSafeRelativePath(rawRelPath);
   assertWindowsSafeRelative(clean, rawRelPath);
@@ -71,7 +64,6 @@ function confinedJoin(rootDir: string, rawRelPath: string): string {
   return target;
 }
 
-/** Cohesive stat snapshot; raw node Stats never crosses the runtime seam. */
 export interface FileStat {
   readonly size: number;
   readonly mode: number;
@@ -175,13 +167,11 @@ export function ensureDir(path: string, opts?: { readonly mode?: number | undefi
 }
 
 export function removeTree(path: string): void {
-  // maxRetries covers transient Windows EBUSY/EPERM (open handles, AV scans).
   rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 
 const sleepSyncMs = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Rename, retrying transient Windows sharing violations (EBUSY/EPERM/EACCES). */
 function renameWithRetry(fromPath: string, toPath: string): void {
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -199,11 +189,6 @@ export function rename(fromPath: string, toPath: string): void {
   renameWithRetry(fromPath, toPath);
 }
 
-/**
- * POSIX mode set. On Windows there are no POSIX modes — access is governed
- * by NTFS ACLs, and chmod only toggles the read-only attribute — so this is
- * a no-op there and confers no 0600-style protection.
- */
 export function chmodPath(path: string, mode: number): void {
   if (IS_WIN32) return;
   chmodSync(path, mode);
@@ -249,10 +234,6 @@ export interface WalkDirEntry {
   readonly kind: "file" | "directory" | "symlink" | "other";
 }
 
-/**
- * Depth-first sorted walk; symlinks are reported, never followed.
- * Return false from visit to stop the walk early.
- */
 export function walkDir(
   rootDir: string,
   visit: (entry: WalkDirEntry) => boolean | undefined,
@@ -297,8 +278,6 @@ function readFdBytes(fd: number, size: number): Uint8Array {
 
 export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes: number): Uint8Array {
   const target = confinedJoin(rootDir, rawRelPath);
-  // Explicit lstat/realpath checks: O_NOFOLLOW is a no-op on Windows, so the
-  // flag alone does not reject symlinks or junction escapes there.
   try {
     if (lstatSync(target).isSymbolicLink())
       throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${rawRelPath}`, culprit: "caller" });
@@ -435,8 +414,6 @@ export const privateAwareFileMode: (filePath: string) => number = (filePath) => 
 const privateAwareDirMode = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 0o700 : 0o755);
 
 function fsyncDirSync(dir: string): void {
-  // Windows cannot fsync a directory handle (EPERM); the file fsync before
-  // rename is the durability floor there. POSIX keeps the directory fsync.
   if (IS_WIN32) return;
   const fd = openSync(dir, O_DIR_RDONLY);
   try {
@@ -447,8 +424,6 @@ function fsyncDirSync(dir: string): void {
 }
 
 function assertRegularOrMissing(filePath: string): void {
-  // lstat, not open(O_NOFOLLOW): O_NOFOLLOW is a no-op on Windows, where
-  // opening a symlink/junction would silently follow it.
   try {
     assertRegularFile(filePath, `refusing to overwrite non-regular file ${filePath}`, "engine");
   } catch (err) {
@@ -462,13 +437,6 @@ export interface AtomicWriteOptions {
   readonly dirMode?: number | undefined;
 }
 
-/**
- * fchmod the still-empty fd, write all bytes, fsync, close. umask can only
- * strip bits at open(); fchmod before any bytes exist so the exact mode
- * holds with no content TOCTOU window. On Windows `mode` is not enforced
- * (NTFS ACLs govern access; no 0600-style protection is claimed) and fchmod
- * is skipped so it cannot toggle the read-only attribute.
- */
 function writeBytesFsyncClose(fd: number, bytes: Uint8Array, mode: number): void {
   try {
     if (!IS_WIN32) fchmodSync(fd, mode);
@@ -480,12 +448,6 @@ function writeBytesFsyncClose(fd: number, bytes: Uint8Array, mode: number): void
   }
 }
 
-/**
- * Atomic replace: temp file is created with `mode` at open() time, before any
- * bytes are written, so private contents never exist at a looser mode
- * (no write-then-chmod TOCTOU window). The mode guarantee is POSIX-only;
- * on Windows the file inherits directory ACLs.
- */
 export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: AtomicWriteOptions): void {
   const target = resolve(filePath);
   mkdirSync(dirname(target), { recursive: true, mode: opts.dirMode ?? 0o700 });
@@ -506,7 +468,6 @@ export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: Atom
   }
 }
 
-/** Append bytes with fsync, creating the file at mode 0600 (POSIX) when absent. Quarantine NDJSON sink. */
 export function appendBytesFile(filePath: string, bytes: Uint8Array): void {
   mkdirSync(dirname(resolve(filePath)), { recursive: true, mode: 0o700 });
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW;
@@ -525,13 +486,11 @@ export function writeTextFile(filePath: string, content: string): void {
   writeBinaryFile(filePath, utf8Bytes(content));
 }
 
-/** Create-only write: fails if the file exists; mode is set at open() time (POSIX). */
 export function writeNewFile(filePath: string, data: string | Uint8Array, opts: { readonly mode: number }): void {
   const bytes = typeof data === "string" ? utf8Bytes(data) : data;
   writeBytesFsyncClose(openSync(filePath, O_ATOMIC_CREATE, opts.mode), bytes, opts.mode);
 }
 
-/** Truncate-and-rewrite in place with fsync (WAL sidecar style), mode at open() (POSIX). */
 export function overwriteFileBytes(filePath: string, bytes: Uint8Array, opts: { readonly mode: number }): void {
   assertRegularOrMissing(filePath);
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW;
@@ -597,13 +556,6 @@ export function writeConfinedClientFile(rawPath: string, bytes: Uint8Array, base
   writeAtomicBytes(target, bytes, { mode: opts?.mode ?? 0o644, dirMode: opts?.dirMode ?? 0o755 });
 }
 
-/**
- * Private key custody check. POSIX: regular file, owned by the current
- * user, mode 0600 or stricter. Windows has no POSIX modes or uids — stat
- * reports a synthetic 0666 and access is governed by NTFS ACLs — so only
- * the regular-file / not-a-symlink shape is enforced there; no 0600-style
- * protection is claimed on Windows.
- */
 export function assertPrivateKeyFileMode(keyPath: string, label: string): void {
   let st: ReturnType<typeof lstatSync>;
   try {

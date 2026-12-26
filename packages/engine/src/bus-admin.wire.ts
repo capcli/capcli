@@ -8,21 +8,16 @@ import {
   parseSignalTarget,
   toJcsValue,
 } from "@capcli/protocol";
+import { numParamCore, optStrParamCore, strParamCore } from "./bus.core.js";
 import { admitSignal } from "./dispatch-admit.wire.js";
 import type { EngineHandleOptions } from "./driver.types.js";
-import { insertBundleChangedInTxn } from "./journal.repo.js";
+import { insertBundleChangedInTxn } from "./journal.wire.js";
+import { readWebhookPermit } from "./permit-table.wire.js";
 import { assertPermitRowActiveCore } from "./permit.core.js";
-import { readWebhookPermit } from "./permit.repo.js";
-import { readRuntimeMeta } from "./store-meta.repo.js";
+import { readRuntimeMeta } from "./store-meta.wire.js";
 import { bumpCommitSeq, inImmediateTxn } from "./store-txn.core.js";
 import type { EngineStore, ServerEntry } from "./store.types.js";
 import { readActiveRegistry } from "./store.wire.js";
-
-/** Kernel-bus admin methods: bundle.swap default cutover + webhook.admit. */
-
-const strParam = (params: JcsObject, key: string): string => (typeof params[key] === "string" ? params[key] : "");
-const optStrParam = (params: JcsObject, key: string): string | undefined => (typeof params[key] === "string" ? params[key] : undefined);
-const numParam = (params: JcsObject, key: string, fallback: number): number => (typeof params[key] === "number" ? params[key] : fallback);
 
 export async function defaultBundleSwap(
   store: EngineStore,
@@ -63,20 +58,15 @@ export async function defaultBundleSwap(
   };
 }
 
-/**
- * Isolated webhook admission: the kernel resolves the webhook permit by
- * resource and derives schema/require_clean/taint from the registry;
- * nothing permit-shaped is client-supplied.
- */
 export async function webhookAdmitMethod(
   store: EngineStore,
   params: JcsObject,
   engineOptions: EngineHandleOptions,
   now: () => number,
 ): Promise<JcsValue> {
-  const resourceId = strParam(params, "resource_id");
-  const target = strParam(params, "target");
-  const nowMs = numParam(params, "now_ms", now());
+  const resourceId = strParamCore(params, "resource_id");
+  const target = strParamCore(params, "target");
+  const nowMs = numParamCore(params, "now_ms", now());
   const permit = assertPermitRowActiveCore(readWebhookPermit(store, resourceId), "webhook permit", nowMs);
   const parsed = parseSignalTarget(target);
   const msgSpec = parsed.kind === "cell" ? readActiveRegistry(store)?.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
@@ -86,7 +76,7 @@ export async function webhookAdmitMethod(
       remedy: `webhook.admit target ${target} has no registry message schema`,
       culprit: "caller",
     });
-  const dedupKey = optStrParam(params, "dedup_key");
+  const dedupKey = optStrParamCore(params, "dedup_key");
   const admitted = await admitSignal(
     store,
     {
@@ -94,10 +84,10 @@ export async function webhookAdmitMethod(
       payload: params["payload"] ?? null,
       schema: msgSpec.schema,
       permit_id: permit.id,
-      signal_id: strParam(params, "signal_id"),
+      signal_id: strParamCore(params, "signal_id"),
       taint: "untrusted",
       require_clean: msgSpec.require_clean,
-      scope_key: strParam(params, "scope_key"),
+      scope_key: strParamCore(params, "scope_key"),
       ...(dedupKey !== undefined ? { dedup_key: dedupKey, dedup_global: true } : {}),
     },
     nowMs,

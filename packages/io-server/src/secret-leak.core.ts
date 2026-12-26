@@ -1,9 +1,3 @@
-/**
- * Literal vault-secret scanner. io-server is the sole vault.key owner, so
- * literal forms are matched here and never leave the process: callers get
- * only leaked/redacted verdicts (vault.scan RPC). Schema-based redaction
- * (`redactSecrets`) stays in the kernel, which holds no vault material.
- */
 import { DiagCode, createCapcliError, encodeBase64Pure, utf8Bytes } from "@capcli/protocol";
 
 const MIN_SECRET_SCAN_LEN = 8;

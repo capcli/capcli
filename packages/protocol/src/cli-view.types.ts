@@ -184,7 +184,6 @@ interface VerbResultBase<SyncFrame extends SyncFrameShape> {
   readonly nextCommand: string;
 }
 
-/** Verb outcome discriminated on `ok`: failure is present exactly when `ok` is false. */
 export type VerbResult<SyncFrame extends SyncFrameShape = SyncFrameShape> =
   | (VerbResultBase<SyncFrame> & { readonly ok: true; readonly failure?: undefined })
   | (VerbResultBase<SyncFrame> & { readonly ok: false; readonly failure: VerbFailure });

@@ -49,7 +49,6 @@ export const makeUpcastFrom =
   <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => JcsValue): MessageUpcastStep => {
     assertPosIntCore(fromVer, "upcast fromVer");
     if (!isSchemaNodeCarrier(schema) || !isUnknownFn(fn)) return fail("upcast requires SchemaDef and function");
-    // Wire value is validated against the old schema before fn sees it.
     const upcast: UpcastStepFn = (value) => assertStrictJcs(fn(checkedSchemaValue(schema, value, "upcast input")));
     const steps = Object.freeze([...prevSteps, { fromVer, upcast }]);
     return Object.freeze({ fromVer, schema: { node: schema.node }, upcast, steps, from: makeUpcastFrom(steps) });

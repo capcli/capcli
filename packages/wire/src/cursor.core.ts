@@ -12,12 +12,6 @@ import {
 } from "@capcli/protocol";
 import type { CursorState, QuarantineEntry } from "./wire.types.js";
 
-/**
- * Pure cursor.json / quarantine.ndjson codecs. Persistence (atomic rename,
- * append, count) is the injected transport's job; these functions only
- * encode and strictly decode the bytes.
- */
-
 const codecFail = (message: string): never => {
   throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: message, culprit: "caller" });
 };
@@ -27,7 +21,6 @@ export function encodeCursor(state: CursorState): string {
   return `${canonicalizeJcs({ after_seq: state.after_seq, bundle_sha: state.bundle_sha })}\n`;
 }
 
-/** Parse cursor.json text; `null`/empty text means no cursor persisted yet. */
 export function parseCursor(text: string | null): CursorState | null {
   if (text === null || text.trim().length === 0) return null;
   const value = parseJcs(text.trim());
@@ -66,7 +59,6 @@ const parseQuarantineLine = (line: string): QuarantineEntry => {
   });
 };
 
-/** Parse quarantine.ndjson text; blank lines are ignored, bad lines fail typed. */
 export function parseQuarantine(text: string): readonly QuarantineEntry[] {
   return Object.freeze(
     text

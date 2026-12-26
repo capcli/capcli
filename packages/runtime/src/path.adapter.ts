@@ -1,12 +1,10 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-/** True when `rel` (a path.relative result) points outside its base. */
 const relEscapes = (rel: string, allowEqual: boolean): boolean =>
   rel === "" ? !allowEqual : rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
 
 export { dirname, isAbsolute, join, relative, resolve };
 
-/** POSIX-normalize separators and strip a leading ./ (governance posix-path semantics). */
 export function normPosix(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
@@ -28,7 +26,6 @@ export function joinPosix(base: string, rel: string): string {
 
 export function relativePosix(from: string, to: string): string {
   const rel = relative(from, to).replace(/\\/g, "/");
-  // Cross-drive Windows relatives come back absolute; never prefix those.
   if (rel === "" || rel.startsWith(".") || rel.startsWith("/") || /^[a-zA-Z]:\//.test(rel)) return rel;
   return `./${rel}`;
 }

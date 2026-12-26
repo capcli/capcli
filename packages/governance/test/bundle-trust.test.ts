@@ -15,9 +15,6 @@ import {
 
 const enc = new TextEncoder();
 const IS_WIN32 = process.platform === "win32";
-// POSIX: the signing key is exactly 0600. Windows: mode bits are synthetic
-// (0666, or 0444 when read-only) and the ACL governs access, so assert the
-// key exists and stays writable instead of claiming a 0600 Windows lacks.
 const expectSigningKeyMode = (keyPath: string): void => {
   const mode = statSync(keyPath).mode & 0o777;
   if (IS_WIN32) expect(mode & 0o200).not.toBe(0);
@@ -182,8 +179,6 @@ describe("bundle trust sign/verify", () => {
       let sigText = "";
       withTrustEnv({}, () => {
         sigText = signBundleFiles(files(), resolveBundleTrust(signerDir, "apply"));
-        // Verifier auto-creates its own different default key, then verifies
-        // with allow-unsigned on: a present signature is never bypassed.
         signBundleFiles(files(), resolveBundleTrust(verifierDir, "apply"));
       });
       withTrustEnv({ CAPCLI_ALLOW_UNSIGNED_BUNDLE: "1" }, () => {

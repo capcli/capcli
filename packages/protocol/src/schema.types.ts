@@ -2,12 +2,10 @@ import type { JcsValue } from "./wire.types.js";
 
 export type SchemaPrimitiveKind = "string" | "int" | "number" | "boolean";
 
-/** Phantom brand: only the SDK `int()` constructor mints an `Int`. */
 export type Int = number & { readonly __capcliIntBrand: "int" };
 
 export type SchemaLiteral = string | number | boolean;
 
-/** Static passthrough tags (`.meta(k, v)`): written verbatim into registry data, zero kernel semantics. */
 export type SchemaMetaMap = Readonly<Record<string, string | number | boolean>>;
 
 export interface SchemaMeta {
@@ -36,7 +34,6 @@ export type SchemaNode =
   | { readonly kind: "optional"; readonly inner: SchemaNode; readonly meta: SchemaMeta }
   | { readonly kind: "nullable"; readonly inner: SchemaNode; readonly meta: SchemaMeta }
   | { readonly kind: "io_reply"; readonly resource: string; readonly op: string; readonly meta: SchemaMeta }
-  /** Bounded JCS object blob (`s.opaque()`): data-defined shape, banned from SQL projection and view_fence. */
   | { readonly kind: "opaque"; readonly meta: SchemaMeta };
 
 export interface SchemaDef<TOutput = JcsValue> {

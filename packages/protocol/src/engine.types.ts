@@ -130,7 +130,6 @@ export interface WebhookServerHandle {
   readonly stop: () => Promise<void>;
 }
 
-/** Parsed view-definition projection executed by sql-view-server; kernel registry carries the same form. */
 export interface EngineRegistryView {
   readonly keyCol: string;
   readonly keyCell?: string | undefined;
@@ -161,7 +160,6 @@ export interface HttpTransportResponse {
   readonly body: string;
 }
 
-/** Outbox row projection io-server executes; mirrors the kernel lease fields it needs. */
 export interface IoOutboxRowLike {
   readonly id: string;
   readonly signal_id: string;
@@ -176,7 +174,6 @@ export interface IoOutboxRowLike {
 
 export interface IoOutboxQuotaRecord {
   readonly row: IoOutboxRowLike;
-  /** Kernel permit that owns the row; empty over IPC (kernel revokes on secret-leak settle). */
   readonly permitId: string;
   readonly minCount: number;
   readonly monthCount: number;

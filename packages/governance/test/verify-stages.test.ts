@@ -17,10 +17,6 @@ import { assembleVerifyReportCore } from "../src/verify-report.core.js";
 import type { StagedSourceTexts } from "../src/verify.types.js";
 import { assertViewTenantIsolationCore } from "../src/view-isolation.core.js";
 
-// Directory symlink creation needs privilege on Windows; a junction needs
-// none and resolves identically for module loading. Copy is the fallback
-// if even the junction is refused. Returns an unlink for the link itself
-// so recursive cleanup can never traverse into the real protocol package.
 const linkProtocolPackage = (stagingDir: string): (() => void) => {
   const target = join(import.meta.dir, "..", "..", "protocol");
   const dest = join(stagingDir, "node_modules", "@capcli", "protocol");

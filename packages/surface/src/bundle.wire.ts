@@ -11,7 +11,6 @@ const readRequiredBundleFile = (files: Readonly<Record<string, Uint8Array>>, nam
   throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `bundle missing ${name} in ${rootReal}`, culprit: "caller" });
 };
 
-/** Assemble a signed staged bundle from exported bytes; verifies signature. */
 export function readExportedBundleDir(
   bundleDir: string,
   isValidEntry: (name: string) => boolean,

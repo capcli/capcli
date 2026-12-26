@@ -19,7 +19,6 @@ export function isFatalMirrorFailure(failure: CaughtFailure | undefined): boolea
   return failure.diagnostic.code === DiagCode.E_MIRROR_FENCED || failure.diagnostic.code === DiagCode.E_MIRROR_IO;
 }
 
-/** Standalone S3 deps for one-shot mirror calls (init seed, restore push, boot claim). */
 export function createS3Deps(): S3Deps {
   return { credentials: readS3CredentialsFromEnv(), nowMs };
 }

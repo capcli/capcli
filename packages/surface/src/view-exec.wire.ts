@@ -48,13 +48,6 @@ export interface WorkspaceViewRequest {
   readonly limit?: number | undefined;
 }
 
-/**
- * Adapt the registry view entry to the engine view definition. When the
- * registry declares no params, synthesize declarations from SQL param names
- * (type json, optional per optional_params) so the single engine validator
- * (bindViewScopeParamsCore via executeViewQuery) enforces unknown/missing
- * params exactly once; surface keeps no second validator.
- */
 export function toEngineViewEntry(entry: RegistryViewEntry, sql: string, rootOnly: boolean): EngineRegistryView {
   const declared =
     entry.params !== undefined && entry.params.length > 0
@@ -91,7 +84,6 @@ export function executeWorkspaceView(req: WorkspaceViewRequest): {
   const definedParams = fromEntries(objectEntries(params).filter(([, value]) => value !== undefined));
   const boundParams = cursor.priority !== undefined ? { ...definedParams, cursor_priority: cursor.priority } : definedParams;
   const def = buildViewDefinition(safeId, sql, toEngineViewEntry(entry, sql, safeId === "pending_applies"));
-  // SQL views execute on the sql-view-server RO session only, never the kernel RW handle.
   const res = executeViewQuery(store.session.ro, def, { scope_key: scopeKey, params: boundParams, after_key: cursor.key, limit });
   return { items: res.items, readEpoch: res.read_epoch, envelope: res };
 }

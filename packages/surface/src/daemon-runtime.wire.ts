@@ -41,7 +41,6 @@ export function loadDaemonRuntime(
   const config = syncInstanceConfigFromFile(store, stateDir);
   const journalArchiveDir = config.journal_archive_mode === "archive" ? `${stateDir}/private/archive` : null;
   const { meta, bundle } = readActiveBundle(store);
-  // Vault rotation is io-server's boot job (sole vault.key owner); surface never touches vault files.
   void config;
   if (meta.active_bundle_sha === null || bundle === null) {
     return { activeBundleSha: null, journalArchiveDir, resources: {}, webhooks: [] };

@@ -22,13 +22,6 @@ import { buildViewDefinition } from "@capcli/sql-view-server";
 import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
 import { toEngineViewEntry } from "./view-exec.wire.js";
 
-/**
- * Read-only runtime snapshot for standalone `__svc io|view` peers: instance
- * config + active registry + view definitions loaded from the state dir
- * without opening the kernel store (no boot writes while the daemon runs).
- * View SQL comes from the hydrated bundle dir; default views are built in.
- */
-
 export interface SvcWebhookEntry {
   readonly resource: ResourceSpec;
   readonly targetSchema: SchemaNode;

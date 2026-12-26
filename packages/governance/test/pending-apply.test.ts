@@ -10,9 +10,8 @@ import {
   insertPendingApply,
   listPendingApplies,
   transitionPendingApply,
-} from "../src/pending-apply.repo.js";
+} from "../src/pending-apply.wire.js";
 
-// Exact engine DDL for the two tables under proof.
 const RUNTIME_META_DDL =
   "CREATE TABLE IF NOT EXISTS runtime_meta (id INTEGER PRIMARY KEY CHECK (id = 1), instance_id TEXT NOT NULL, write_seq INTEGER NOT NULL DEFAULT 0, active_bundle_sha TEXT, instance_config_json TEXT NOT NULL, mirror_epoch INTEGER NOT NULL DEFAULT 0, mirror_gen INTEGER NOT NULL DEFAULT 0, heartbeat_ts INTEGER NOT NULL DEFAULT 0, cutover_locked INTEGER NOT NULL DEFAULT 0)";
 const PENDING_APPLIES_DDL =

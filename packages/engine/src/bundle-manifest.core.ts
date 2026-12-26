@@ -56,11 +56,6 @@ export function assertBundleManifestMatchesCore(expected: BundleManifestV2, actu
   sigFailCore("manifest mismatch");
 }
 
-/**
- * Pure manifest build from bundle files with required-file checks.
- * Signing, key loading, trust anchors, and unsigned policy are governance
- * orchestration composed over this and assertBundleManifestMatchesCore.
- */
 export function buildBundleManifestFromFilesCore(input: BundleFilesInput, sha256Bytes: (bytes: Uint8Array) => string): BundleManifestV2 {
   const registry = input.files["registry.json"];
   const contracts = input.files["contracts.d.ts"];

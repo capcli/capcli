@@ -47,9 +47,6 @@ async function runInitResourceVerb(
 ): Promise<VerbResult> {
   const safeId = assertSafeId(resourceId, "resource_id");
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
-  // Native absolute paths (POSIX /..., win32 C:\... or C:/...) load when
-  // they resolve inside the workspace; relative paths resolve against it.
-  // Confinement is realpath-based, so ../, ..\ and symlink escapes reject.
   const localPath = isAbsolutePath(openapi) ? openapi : join(workspaceDir, openapi);
   if (!options.fetchRemote && !fileExists(localPath))
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `openapi spec file not found: ${openapi}` });
@@ -59,8 +56,6 @@ async function runInitResourceVerb(
       remedy: `openapi spec path escapes workspace: ${openapi}`,
       culprit: "caller",
     });
-  // Confined reads take POSIX relative paths; native relative() yields
-  // backslashes on win32, normalized here after confinement is proven.
   const confinedRel = options.fetchRemote
     ? ""
     : relative(resolveCanonicalPath(workspaceDir), resolveCanonicalPath(localPath)).replaceAll("\\", "/");

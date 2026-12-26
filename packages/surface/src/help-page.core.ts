@@ -13,11 +13,6 @@ import type { VerbResult } from "./surface.types.js";
 
 const byteLength = (text: string): number => utf8Bytes(text).byteLength;
 
-/**
- * Local pure help builder from the protocol command contract. Client owns
- * argv help rendering; surface help pages derive from the same flag specs
- * without importing client or protocol help.
- */
 export function buildHelpText(verb: CapcliVerb): string {
   const spec = CLI_COMMAND_SPECS.find((entry) => entry.verb === verb);
   const lines: string[] = [`capcli ${verb} — ${spec?.description ?? verb}`];

@@ -218,7 +218,6 @@ describe("vault backend enforcement", () => {
       ["base64 newline", `${keyB64(11)}\n`, 0o400, true],
       ["hex", Buffer.from(new Uint8Array(32).fill(11)).toString("hex"), 0o600, false],
       ["raw32", new Uint8Array(32).fill(11), 0o600, false],
-      // Windows has no POSIX mode bits to enforce; the key file ACL governs there.
       ["base64 0644", keyB64(11), 0o644, isWin32],
       ["base64 0666", keyB64(11), 0o666, isWin32],
     ];

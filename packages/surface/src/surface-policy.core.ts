@@ -113,7 +113,6 @@ export const okTransportOutcomeCore = (result: VerbResult, parsed: ParsedCommand
   effectiveTty,
 });
 
-/** Single slice validator; callers gather their known-cell set inline. */
 export function assertKnownSlice(known: ReadonlySet<string>, sliceCell: string): void {
   if (sliceCell.length === 0 || known.has(sliceCell)) return;
   throw createCapcliError({

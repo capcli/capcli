@@ -19,7 +19,7 @@
     "capcli-remote": "./dist/remote-bin.wire.js"
   },
   "scripts": {
-    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts cli; fi"
+    "prepack": "if [ -f ../../scripts/build-packages.wire.ts ]; then bun run ../../scripts/build-packages.wire.ts cli; fi"
   },
   "dependencies": {
     "@capcli/client": "1.0.0",

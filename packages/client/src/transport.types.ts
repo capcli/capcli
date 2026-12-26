@@ -8,12 +8,6 @@ import type {
   WireEnvelopeInput,
 } from "@capcli/protocol";
 
-/**
- * Client-canonical transport app contract. Structurally identical to the
- * `@dyffr/contracts` app shape; `dyffr-app.adapter.ts` is the single edge
- * that converts a dyffr app into this contract.
- */
-
 export interface AxisFlags {
   readonly since?: string | undefined;
   readonly have?: string | undefined;
@@ -37,14 +31,12 @@ export interface TransportProgressEvent {
   readonly message: string;
 }
 
-/** Derived from protocol `WireEnvelopeInput`; sync/headers/authHeader narrow to client shapes. */
 export type TransportInvocationInput = Omit<WireEnvelopeInput, "sync" | "headers" | "authHeader"> & {
   readonly sync: AxisFlags;
   readonly authHeader?: string | undefined;
   readonly headers?: Readonly<Record<string, string>> | undefined;
 };
 
-/** Structured blob-put outcome; rendering/out-file delivery live in output-delivery. */
 export interface BlobPutResult {
   readonly data: JcsObject;
   readonly stateModified: boolean;

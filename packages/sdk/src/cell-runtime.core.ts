@@ -35,11 +35,6 @@ import {
 import { flattenEffects } from "./effects.core.js";
 import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
 
-/**
- * A stored turn handler. The builder's typed surface already checked the
- * precise payload/state signature; storage erases to the default handler
- * args and the return value is narrowed from `unknown` by flattenEffects.
- */
 export type TurnHandlerFn = (args: CellTurnHandlerArgs<CellMode, JcsValue, JcsValue, Readonly<Record<string, CellViewSlot>>>) => unknown;
 
 interface TurnRuntimeSink {
@@ -48,7 +43,6 @@ interface TurnRuntimeSink {
   readonly readLogs: () => readonly string[];
 }
 
-/** Turn-scoped log/sequence accumulator; the one mutable cell in a turn. */
 class TurnSink implements TurnRuntimeSink {
   private logs: readonly string[] = [];
   private seq = 0;
@@ -156,9 +150,6 @@ export const buildHandle =
           : {}),
       });
     };
-    // Cell payload defaults are `unknown` in protocol: every payload/state/
-    // request crossing into an effect is narrowed by assertStrictJcs here,
-    // the single runtime boundary, never by a reflection helper.
     const ctx: CellContext = Object.freeze({
       ts: input.ctx.ts,
       scopeKey: input.ctx.scope_key,
@@ -166,8 +157,6 @@ export const buildHandle =
       corrId: input.ctx.corr_id,
       epoch: input.ctx.epoch,
       partitionKey: input.ctx.partition_key,
-      // Real HMAC-SHA256 (keyed by permit id), never the plain 1-arg hash:
-      // a HashFn is silently assignable to HmacFn, so name the HMAC explicitly.
       uuid: () => deriveTurnUuid(input.ctx.permit_id, input.ctx.signal_id, sink.nextSeq(), hmacSha256HexPure),
       log: (message: string) => sink.log(String(message)),
       self: <TMsg extends string>(msg: TMsg): `${string}.${TMsg}` => `${manifest.id}.${msg}`,

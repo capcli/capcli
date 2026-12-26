@@ -64,8 +64,6 @@ describe("exported bundle signature verification", () => {
     const stagingDir = mkdtempSync(join(tmpdir(), "capcli-verify-staging-"));
     try {
       const bundlesDir = join(stateDir, "public", "bundles");
-      // Real verify shape: bundle_dir is the ephemeral staging dir (no sig
-      // there); materializeStagedBundle returns the signed bundle to export.
       const staged = buildBundleMetadata({
         archive: { entries: [{ path: "cells/order.ts", bytes: enc.encode("export const order = 1;\n") }] },
         bundleDir: stagingDir,
@@ -166,8 +164,6 @@ describe("bundle signing key custody", () => {
       expect(first.length).toBeGreaterThan(0);
       expect(ensureBundleSigningKey(stateDir)).toBe(keyPath);
       expect(readFileSync(keyPath, "utf8")).toBe(first);
-      // POSIX mode bits do not exist on win32 (stat reports 0666 there);
-      // never assert or claim 0600 on Windows.
       if (process.platform !== "win32") expect(statSync(keyPath).mode & 0o777).toBe(0o600);
     } finally {
       rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

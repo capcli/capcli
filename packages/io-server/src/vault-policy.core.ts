@@ -37,7 +37,6 @@ export function createVaultCacheCore(): VaultCache {
   return { secrets: new Map(), envSourceLogged: new Set() };
 }
 
-/** Pure cache probe: returns the cached secret only when the file fingerprint still matches. */
 export function readVaultCacheCore(cache: VaultCache, cacheKey: string, fingerprint: VaultFileFingerprint): string | null {
   const hit = cache.secrets.get(cacheKey);
   if (hit === undefined) return null;

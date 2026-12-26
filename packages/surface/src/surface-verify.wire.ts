@@ -63,7 +63,6 @@ export function verifySurfaceConformance(
   return drift;
 }
 
-/** SKILL.md cage: <= TOKEN_CAGE.SKILL_MD_TOKENS tokens (ceil(bytes/4)), <= 2000 bytes. */
 function skillTokenCount(skillMd: string): number {
   return Math.ceil(utf8Bytes(skillMd).byteLength / 4);
 }
@@ -84,11 +83,6 @@ function assertSkillTokenCage(skillMd: string): void {
 
 const MINIMAL_CELL_MARKERS: readonly string[] = [".partitioned(", "prefetch:", "transitions:", "upcast(", "golden: true"];
 
-/**
- * Shipped sdk/examples/minimal.cell.ts must exist in verified assets and keep
- * its partitioned+prefetch+transitions+upcast+golden shape. Full compile +
- * `capcli verify` of the example runs in CI (scripts/ci-minimal-verify.ts).
- */
 function appendMinimalCellDrift(drift: string[]): void {
   let minimal: string | null;
   try {
@@ -115,8 +109,6 @@ function resolveSkillDrift(onDisk: string, expected: string, activeExpected: str
 }
 
 function appendBannedFlagDrift(onDisk: string, expected: string, drift: string[]): void {
-  // The constant card names banned flags in its Hard Bans section; only
-  // flags beyond the expected card are drift.
   const expectedFlags = new Set(bannedFlagsInText(expected));
   for (const flag of bannedFlagsInText(onDisk)) {
     if (!expectedFlags.has(flag)) drift.push(`SKILL.md contains banned flag ${flag}`);

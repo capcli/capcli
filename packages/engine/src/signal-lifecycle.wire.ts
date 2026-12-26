@@ -16,11 +16,11 @@ import {
 } from "@capcli/protocol";
 import { hmacSha256Hex } from "@capcli/runtime";
 import type { EngineRegistry, RawAdmissionRows, RawTurnRows } from "./driver.types.js";
-import { insertJournalInTxn } from "./journal.repo.js";
-import { revokePermitRowInTxn } from "./permit.repo.js";
+import { insertJournalInTxn } from "./journal.wire.js";
+import { revokePermitRowInTxn } from "./permit-table.wire.js";
 import { decodeCellRow, decodePermitRow, decodeSignalRow, reqSignalPriority } from "./row-decode.core.js";
 import { redactSecrets } from "./secret-leak.core.js";
-import { findDedupSignalInTxn, insertSignalRowInTxn, readReplySourceInTxn } from "./signal.repo.js";
+import { findDedupSignalInTxn, insertSignalRowInTxn, readReplySourceInTxn } from "./signal.wire.js";
 import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./store-txn.core.js";
 import type {
   CellSqlRow,

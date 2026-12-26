@@ -5,9 +5,6 @@ import { parseBundleSigFileCore } from "../src/bundle-manifest-parse.core.js";
 import { assertBundleManifestMatchesCore, buildBundleManifestCore, buildBundleManifestFromFilesCore } from "../src/bundle-manifest.core.js";
 import type { BundleManifestV2 } from "../src/bundle-manifest.types.js";
 
-// Signing/trust orchestration (pinned key, unsigned policy, key files) is
-// governance-owned; engine proofs cover the pure manifest build/compare/parse
-// surface governance composes over.
 const enc = new TextEncoder();
 const BUNDLE_SHA = "a".repeat(64);
 const pair = generateEd25519KeyPairSync();
@@ -84,8 +81,6 @@ describe("pure bundle manifest build/compare/parse", () => {
       const { [required]: _dropped, ...rest } = files;
       expect(`${required}:${errorCode(() => manifestOf(rest))}`).toBe(`${required}:${DiagCode.E_CONTRACT_VIOLATION}`);
     }
-    // buildBundleManifestCore stays the low-level builder governance may call
-    // with explicit registry/contracts bytes.
     const lowLevel = buildBundleManifestCore(
       BUNDLE_SHA,
       files["registry.json"] ?? enc.encode(""),

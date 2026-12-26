@@ -7,7 +7,7 @@ import { zstdCompressBytes } from "@capcli/runtime";
 import { assertServerDataDirCore } from "../src/bus.core.js";
 import { createKernelBus } from "../src/bus.wire.js";
 import { parseRuntimeInstanceConfigCore } from "../src/instance-config.core.js";
-import { insertBundleChangedInTxn, insertJournalInTxn } from "../src/journal.repo.js";
+import { insertBundleChangedInTxn, insertJournalInTxn } from "../src/journal.wire.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
 import { claimOutboxLeases, settleOutboxFromServer } from "../src/outbox.wire.js";
 import { isKernelRightCore, matchPermitRightCore } from "../src/permit.core.js";
@@ -135,7 +135,6 @@ describe("log snapshot/tail changefeed", () => {
       commitCell(store, { turn_id: "t1" }, "{}");
       commitCell(store, { turn_id: "t2" }, "{}");
       commitCell(store, { turn_id: "t3" }, "{}");
-      // Prune the first two feed rows: retained floor becomes commit_seq 3.
       withEngineDb(store, "immediate", (db) => db.run("DELETE FROM journal WHERE commit_seq < 3"));
       expect(codeOf(() => handleLogTail(store, { after_seq: 1, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);
       expect(codeOf(() => handleLogTail(store, { after_seq: 99, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);

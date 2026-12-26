@@ -1,8 +1,5 @@
 import { bind, cell, s } from "@capcli/sdk";
 
-// Minimal partitioned cell: prefetch + transitions + upcast + golden fixture.
-// Pairs with views/minimal_peers.sql (`-- @cell minimal`, `-- @key id`, sealed
-// columns only, `:scope_key`/`:id`/`:cursor` binds, `LIMIT :limit`).
 const stateSchema = s.object({
   id: s.string(),
   status: s.enum(["open", "closed"]),

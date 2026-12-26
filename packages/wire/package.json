@@ -17,7 +17,7 @@
   },
   "files": ["dist", "src"],
   "scripts": {
-    "prepack": "if [ -f ../../scripts/build-packages.ts ]; then bun run ../../scripts/build-packages.ts wire; fi"
+    "prepack": "if [ -f ../../scripts/build-packages.wire.ts ]; then bun run ../../scripts/build-packages.wire.ts wire; fi"
   },
   "dependencies": {
     "@capcli/protocol": "1.0.0"

@@ -101,8 +101,6 @@ export async function dispatchVerb(
   const store = openSurfaceStore({
     dbPath: ctx.storePath,
     mustExist: true,
-    // Restore is a recovery path: bootstrap policy avoids manifest/config
-    // enforcement before auth + close + snapshot swap.
     policy: restore ? "bootstrap" : "existing",
     workspaceDir: ctx.workspaceDir,
     stateDir: ctx.stateDir,

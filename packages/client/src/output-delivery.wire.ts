@@ -12,12 +12,6 @@ import { relativizeWorkspacePath, stringWidth, writeConfinedClientFile } from "@
 import { formatControlResult } from "./format.core.js";
 import type { BlobPutResult, TransportInvocationInput } from "./transport.types.js";
 
-/**
- * Output delivery: out-file request detection, receipt frames, remote
- * result decoding/delivery, and blob-put rendering. Rendering and file
- * writes live here, never in the blob wire.
- */
-
 export interface OutFileRequestShape {
   readonly args: Readonly<Record<string, JcsValue>>;
   readonly headers?: Readonly<Record<string, string>> | undefined;
@@ -77,7 +71,6 @@ export async function deliverRemoteResult(
   return outFile === undefined ? res : { ...res, frame: receiptOutFrame(outFile, res.frame?.token ?? null), renderEntities: undefined };
 }
 
-/** Render + deliver a structured blob-put result (out-file, receipt frame). */
 export function deliverBlobPutResult(
   input: TransportInvocationInput,
   blob: BlobPutResult,

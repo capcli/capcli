@@ -288,6 +288,4 @@ export function validateAdmissionChecks(args: {
       culprit: "engine",
     });
   }
-  // Literal vault-leak scanning runs in dispatch-admit.wire via the injected
-  // io-server vault.scan callback before this transaction opens.
 }

@@ -94,10 +94,6 @@ const isPhasedExternalViewBuilder = (
 ): builder is ExternalViewBuilderCore & ExternalViewBuilder<InitialExternalViewPhase> =>
   [builder.doc, builder.taintPolicy, builder.params, builder.row, builder.simMock, builder.build].every((fn) => typeof fn === "function");
 
-/**
- * Declare a polyglot provider view. `taintPolicy` defaults to `aggregate`
- * (the safe accounting); doc, params, row, and simMock are required phases.
- */
 export const externalView = (provider: string, view: string): ExternalViewBuilder<InitialExternalViewPhase> => {
   const builder = makeBuilder({
     provider: assertSafeEntityIdCore(provider, "externalView provider"),

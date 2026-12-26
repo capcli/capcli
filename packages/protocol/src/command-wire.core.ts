@@ -15,11 +15,6 @@ import type { CapcliVerb, CliFlagSpec } from "./protocol.types.js";
 import { suggestionSuffix } from "./suggest.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
-/**
- * Wire/sync/transport argument validation over the declarative command
- * contract specs (command-contract.core). Pure; no argv, no help rendering.
- */
-
 const headerSpecFor = (key: string): CliFlagSpec | undefined => CLI_FLAG_SPECS.find((spec) => spec.headerKey === key);
 
 function validatedHeaderValue(

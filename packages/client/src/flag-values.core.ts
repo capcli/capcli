@@ -4,7 +4,6 @@ import { type ShellInvocation, parseShellInvocation, wireStr } from "./cli-parse
 import type { McpHttpAddr } from "./mcp.types.js";
 import type { RpcTlsFlagOptions } from "./shell.types.js";
 
-/** Shell parse; addr-flag grammar normalizes inside `parseShellInvocation`. */
 export function extractCapcliShellArgs(argv: readonly string[], opts?: { readonly allowMissingRequired?: boolean }): ShellInvocation {
   return parseShellInvocation(argv, {
     ...(opts?.allowMissingRequired === true ? { allowMissingRequired: true } : {}),

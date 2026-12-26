@@ -16,8 +16,6 @@ export function writeBundleFiles(outDir: string, bundleFiles: Readonly<Record<st
   try {
     const entries = objectEntries(bundleFiles).sort(([a], [b]) => cmpLex(a, b));
     for (const [key, bytes] of entries) {
-      // Bundle keys are POSIX relative paths; the mode probe keeps "/"
-      // separators so private-path detection sees the same shape on win32.
       writeConfinedFile(outDir, key, bytes, { mode: privateAwareFileMode(`${outDir.replaceAll("\\", "/")}/${key}`) });
     }
   } catch (err) {
@@ -61,9 +59,6 @@ const flattenedPkgJson = (name: string, hasJs: boolean): string =>
     2,
   )}\n`;
 
-// Verified shipped assets are the only materialization source. There is no
-// sibling-package fallback: unverified sources never materialize, and a
-// checkout without assets fails typed naming the build remedy.
 const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol"): void => {
   const srcDir = embeddedAssetsDir(name);
   const dstDir = join(worktreeDir, name);
@@ -73,17 +68,9 @@ const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol"): 
   });
 };
 
-/** Shipped authoring docs copied with the sdk tree (public/sdk + worktree/sdk). */
 const SDK_GUIDE_REL_PATH = "sdk/GUIDE.md";
 const SDK_MINIMAL_CELL_REL_PATH = "sdk/examples/minimal.cell.ts";
 
-/**
- * Materialize sdk + protocol into the target dir (`<state>/public` or
- * `.capcli/worktree`): sdk sources plus `sdk/GUIDE.md` and
- * `sdk/examples/minimal.cell.ts` from verified shipped assets.
- * `contracts.d.ts` is the `@capcli/sdk` module augmentation (starter shape;
- * a generated bundle contracts.d.ts overrides it via materializeWorktreeSdk).
- */
 export function materializeEmbeddedSdk(worktreeDir: string): void {
   try {
     assertSurfaceAssetsIntegrity();

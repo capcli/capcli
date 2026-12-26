@@ -27,11 +27,6 @@ import {
   writeAtomicBytes,
 } from "@capcli/runtime";
 
-/**
- * Dumb bundle-directory bytes. Registry/schema parsing belongs to the caller
- * (engine registry parser injected at the wire boundary); this module only
- * reads/writes files and compares byte identity.
- */
 const PUBLIC_FILE_MODE = 0o644;
 
 const registryShaOfText = (regText: string): string | null => {
@@ -93,9 +88,6 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
         rename(staleDir, finalDir);
         throw err;
       }
-      // The new bundle is already in place; a busy stale dir (Windows
-      // EBUSY) must not fail materialization. Orphaned .stale-* dirs are
-      // inert and removable by hand.
       try {
         removeTree(staleDir);
       } catch (cleanupErr) {
@@ -108,7 +100,6 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
     try {
       removeTree(tmpDir);
     } catch (cleanupErr) {
-      // Cleanup failure never masks the materialization error.
       stderrLog("bundle_tmp_cleanup_failed", { dir: tmpDir, error: String(cleanupErr) });
     }
     throw err;
@@ -169,7 +160,6 @@ export function readStagedBundleDir(bundlesDir: string, bundleSha: string): Stag
   };
 }
 
-/** Worktree/sdk contracts copy: mode 0600 on POSIX; Windows ACL governs there. */
 export const writeContractsDts = (destFile: string, contractsDts: string): void =>
   writeAtomicBytes(destFile, utf8Bytes(contractsDts), { mode: 0o600 });
 

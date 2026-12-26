@@ -58,46 +58,32 @@ import {
   initialServerEntryCore,
   markServerDownCore,
   markServerRegisteredCore,
+  numParamCore,
+  optNumParamCore,
+  optStrParamCore,
   propagateMinCommitSeqCore,
   restartBackoffMsCore,
   rightsForServerKindCore,
+  strArrayParamCore,
+  strParamCore,
 } from "./bus.core.js";
 import type { EngineHandleOptions } from "./driver.types.js";
 import { handleLogSnapshot, handleLogTail } from "./log.wire.js";
 import { claimOutboxLeases, settleOutboxFromServer } from "./outbox.wire.js";
-import { readRuntimeMeta } from "./store-meta.repo.js";
+import { readRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore, ServerEntry } from "./store.types.js";
 import { readActiveRegistry } from "./store.wire.js";
-
-/**
- * Kernel IPC broker + server supervisor (single owner).
- *
- * One framed-JSON protocol for every peer: default servers (io, sql_view,
- * gov, surface) and polyglot view providers are equal citizens. Embedded
- * peers register an in-proc handler; isolated/bin peers are spawned under
- * prepareServerSpawn with a per-boot CAPCLI_CHAN_TOKEN, listen on
- * CAPCLI_CHAN_SOCKET (`<state>/private/servers/<id>/chan.sock`), and connect
- * back to CAPCLI_KERNEL_SOCKET (`<state>/private/bus.sock`) for
- * log/outbox/register/webhook.admit calls. `data_dir` is the state-relative
- * `private/servers/<id>` (nested segments allowed) resolving inside state.
- */
 
 export interface KernelBusOptions {
   readonly stateDir: string;
   readonly profile: IsolationProfile;
   readonly servers: readonly ServerConfig[];
-  /** Governance cutover seam; default swaps an already-applied bundle pointer. */
   readonly onBundleSwap?: ((req: BundleSwapRequest) => Promise<BundleSwapResponse>) | undefined;
-  /** WAL mirror flush awaited before at_most_once outbox claims. */
   readonly flushMirror?: (() => Promise<void>) | undefined;
-  /** Embedded io-server vault handlers (vault.scan/secret_set/reload). */
   readonly vaultHandler?: ((method: IpcMethod, params: JcsObject) => Promise<JcsValue>) | undefined;
-  /** Command for a bin-less default server (e.g. multi-call `capcli __svc io`). */
   readonly defaultServerCmd?: ((server: ServerConfig) => readonly string[] | null) | undefined;
   readonly extraEnv?: Readonly<Record<string, string>> | undefined;
-  /** Surface bus token (bus.token file); callers presenting it hold surface rights. */
   readonly busToken?: string | undefined;
-  /** Surface composition override; return undefined to fall through to kernel handlers. */
   readonly methodOverride?: ((method: IpcMethod, params: JcsObject) => Promise<JcsValue | undefined>) | undefined;
   readonly requestTimeoutMs?: number | undefined;
   readonly nowMs?: (() => number) | undefined;
@@ -121,7 +107,6 @@ export interface KernelBus {
   readonly queryRoute: (req: QueryRouteRequest) => Promise<QueryRouteResult>;
   readonly health: (serverId?: string) => Promise<HealthResponse>;
   readonly repair: (req: RepairRequest) => Promise<RepairResponse>;
-  /** Raw framed request to one peer chan socket (per-spawn token applied). */
   readonly peerRequest: (serverId: string, method: IpcMethod, params: JcsObject) => Promise<JcsValue>;
 }
 
@@ -132,15 +117,6 @@ const healthStatusOf = (raw: JcsObject): "up" | "degraded" | "rebuilding" => {
 
 const upstreamError = (remedy: string): Error =>
   createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy, culprit: "engine", retryable: true });
-
-const strParam = (params: JcsObject, key: string): string => (typeof params[key] === "string" ? params[key] : "");
-const optStrParam = (params: JcsObject, key: string): string | undefined => (typeof params[key] === "string" ? params[key] : undefined);
-const numParam = (params: JcsObject, key: string, fallback: number): number => (typeof params[key] === "number" ? params[key] : fallback);
-const optNumParam = (params: JcsObject, key: string): number | undefined => (typeof params[key] === "number" ? params[key] : undefined);
-const strArrayParam = (params: JcsObject, key: string): readonly string[] | undefined => {
-  const raw: unknown = params[key];
-  return Array.isArray(raw) ? unknownArrayOf(params[key]).filter((v): v is string => typeof v === "string") : undefined;
-};
 
 const JOURNAL_OUTCOMES: readonly JournalOutcome[] = [
   "committed",
@@ -155,7 +131,7 @@ const JOURNAL_OUTCOMES: readonly JournalOutcome[] = [
 ];
 
 const outcomesParam = (params: JcsObject): readonly JournalOutcome[] | undefined => {
-  const raw = strArrayParam(params, "outcomes");
+  const raw = strArrayParamCore(params, "outcomes");
   return raw === undefined ? undefined : JOURNAL_OUTCOMES.filter((outcome) => raw.includes(outcome));
 };
 
@@ -244,7 +220,6 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     });
   };
 
-  /** One framed request to a peer chan socket; any transport fault is E_IO_UPSTREAM. */
   const peerRequest = async (server: ServerConfig, method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
     const handler = embedded.get(server.id);
     if (handler !== undefined) {
@@ -370,8 +345,8 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   };
 
   const logSnapshot = (params: JcsObject): JcsValue => {
-    const cellTypes = strArrayParam(params, "cell_types");
-    const scopeKeys = strArrayParam(params, "scope_keys");
+    const cellTypes = strArrayParamCore(params, "cell_types");
+    const scopeKeys = strArrayParamCore(params, "scope_keys");
     const metaTags = metaTagsOf(params["meta_tags"]);
     return toJcsValue(
       handleLogSnapshot(store, {
@@ -384,14 +359,14 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   };
 
   const logTail = (params: JcsObject): JcsValue => {
-    const cellTypes = strArrayParam(params, "cell_types");
-    const scopeKeys = strArrayParam(params, "scope_keys");
+    const cellTypes = strArrayParamCore(params, "cell_types");
+    const scopeKeys = strArrayParamCore(params, "scope_keys");
     const outcomes = outcomesParam(params);
     const metaTags = metaTagsOf(params["meta_tags"]);
     return toJcsValue(
       handleLogTail(store, {
-        after_seq: numParam(params, "after_seq", 0),
-        limit: numParam(params, "limit", 100),
+        after_seq: numParamCore(params, "after_seq", 0),
+        limit: numParamCore(params, "limit", 100),
         mode: params["mode"] === "history" ? "history" : "state",
         ...(cellTypes !== undefined ? { cell_types: cellTypes } : {}),
         ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
@@ -403,8 +378,8 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const outboxClaim = async (params: JcsObject): Promise<JcsValue> => {
     const req: OutboxClaimRequest = {
-      resource_ids: strArrayParam(params, "resource_ids") ?? [],
-      limit: numParam(params, "limit", 1),
+      resource_ids: strArrayParamCore(params, "resource_ids") ?? [],
+      limit: numParamCore(params, "limit", 1),
     };
     const registry = readActiveRegistry(store);
     const leases = await claimOutboxLeases(store, req.resource_ids, req.limit, now(), {
@@ -418,7 +393,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const replyPayloadOf = (params: JcsObject): IoReply | undefined => {
     const replyRaw = params["reply_payload"];
     if (!isJcsObject(replyRaw)) return undefined;
-    const httpStatus = optNumParam(replyRaw, "http_status");
+    const httpStatus = optNumParamCore(replyRaw, "http_status");
     if (replyRaw["ok"] === true)
       return {
         ok: true as const,
@@ -435,14 +410,14 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const outboxComplete = (params: JcsObject): JcsValue => {
     const statusRaw = params["status"];
     const status = statusRaw === "retry" || statusRaw === "ambiguous" || statusRaw === "failed" ? statusRaw : "done";
-    const httpStatus = optNumParam(params, "http_status");
-    const errorCode = optStrParam(params, "error_code");
-    const nextDeliverAt = optNumParam(params, "next_deliver_at");
+    const httpStatus = optNumParamCore(params, "http_status");
+    const errorCode = optStrParamCore(params, "error_code");
+    const nextDeliverAt = optNumParamCore(params, "next_deliver_at");
     const replyPayload = replyPayloadOf(params);
     const settled = settleOutboxFromServer(
       store,
       {
-        io_id: strParam(params, "io_id"),
+        io_id: strParamCore(params, "io_id"),
         status,
         ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
         ...(errorCode !== undefined ? { error_code: errorCode } : {}),
@@ -456,9 +431,9 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const bundleSwap = async (params: JcsObject): Promise<JcsValue> => {
     const req: BundleSwapRequest = {
-      bundle_sha256: strParam(params, "bundle_sha256"),
+      bundle_sha256: strParamCore(params, "bundle_sha256"),
       direction: params["direction"] === "rollback" ? "rollback" : "forward",
-      schema_hash: strParam(params, "schema_hash"),
+      schema_hash: strParamCore(params, "schema_hash"),
     };
     return toJcsValue(
       options.onBundleSwap !== undefined ? await options.onBundleSwap(req) : await defaultBundleSwap(store, entries, now, req),
@@ -466,8 +441,8 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   };
 
   const serverRegister = (params: JcsObject): JcsValue => {
-    const reqId = strParam(params, "id");
-    const reqKind = strParam(params, "kind");
+    const reqId = strParamCore(params, "id");
+    const reqKind = strParamCore(params, "kind");
     const entry = entryOf(reqId);
     if (entry.config.kind !== reqKind)
       throw createCapcliError({
@@ -475,7 +450,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
         remedy: `server ${reqId} registered kind ${reqKind} != configured ${entry.config.kind}`,
         culprit: "caller",
       });
-    entries.set(reqId, markServerRegisteredCore(entry, strArrayParam(params, "views"), now()));
+    entries.set(reqId, markServerRegisteredCore(entry, strArrayParamCore(params, "views"), now()));
     const res: ServerRegisterResponse = { registered: true, commit_seq: readRuntimeMeta(store).commit_seq };
     return toJcsValue(res);
   };
@@ -492,10 +467,10 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     "bundle.swap": bundleSwap,
     "server.register": async (params) => serverRegister(params),
     "query.route": queryRouteMethod,
-    health: async (params) => toJcsValue(await health(optStrParam(params, "server_id"))),
+    health: async (params) => toJcsValue(await health(optStrParamCore(params, "server_id"))),
     repair: async (params) =>
       toJcsValue(
-        await repair({ provider: strParam(params, "provider"), ...(params["drop_poison"] === true ? { drop_poison: true } : {}) }),
+        await repair({ provider: strParamCore(params, "provider"), ...(params["drop_poison"] === true ? { drop_poison: true } : {}) }),
       ),
     "vault.scan": (params) => vaultMethod("vault.scan", params),
     "vault.secret_set": (params) => vaultMethod("vault.secret_set", params),

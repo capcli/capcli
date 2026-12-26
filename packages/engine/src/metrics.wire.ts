@@ -1,8 +1,7 @@
 import { readFileSize, readFreeDiskPct } from "@capcli/runtime";
-import { readEngineDbCounts } from "./metrics.repo.js";
+import { readEngineDbCounts } from "./metrics-table.wire.js";
 import type { EngineMetricsSnapshot, EngineStore } from "./store.types.js";
 
-/** Numeric snapshot; surface renders Prometheus text from these numbers. */
 export function readEngineMetricsSnapshot(store: EngineStore): EngineMetricsSnapshot {
   const counts = readEngineDbCounts(store);
   return {

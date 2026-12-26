@@ -12,7 +12,6 @@ export async function readCappedStream(
   return collectCappedBytes(stream.getReader(), maxBytes, opts?.overflowMessage ?? `${label} exceeded ${maxBytes} bytes`, onOverflow);
 }
 
-/** Read an inherited fd (e.g. stdin fd 0) to EOF as UTF-8 text. */
 export function readFdText(fd: number): string {
   return readFileSync(fd, "utf8");
 }
@@ -30,11 +29,6 @@ export function fdIsOpen(fd: number): boolean {
   }
 }
 
-/**
- * Async stdin line stream for interactive stdio protocols (blocking
- * `readFdText(0)` would deadlock them). Yields trimmed non-empty lines;
- * a trailing partial line is yielded at EOF.
- */
 export async function* readStdinLines(): AsyncGenerator<string> {
   const decoder = createUtf8StreamDecoder();
   let buf = "";

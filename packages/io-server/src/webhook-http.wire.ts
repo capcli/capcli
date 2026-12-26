@@ -19,7 +19,6 @@ import { startPolicyHttpServer, timingSafeTokenEq } from "@capcli/runtime";
 
 export interface WebhookServerOptions {
   readonly tls?: TlsOptions | undefined;
-  /** Explicit metrics token; caller reads CAPCLI_METRICS_TOKEN. Undefined = loopback-only /metrics. */
   readonly metricsBearerToken?: string | undefined;
   readonly allowPlaintextNonLoopback?: boolean | undefined;
 }

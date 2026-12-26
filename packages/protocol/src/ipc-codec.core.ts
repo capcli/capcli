@@ -17,13 +17,6 @@ import { isJcsObject, pickOneOf } from "./object.core.js";
 import { decodeUtf8, utf8Bytes } from "./utf8.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
-/**
- * Length-prefixed JSON framing for the capability IPC: a 4-byte big-endian
- * payload length followed by canonical JCS bytes. Pure and deterministic;
- * sockets and pipes live in runtime adapters, transport composition in
- * `@capcli/wire`.
- */
-
 export const IPC_METHODS: readonly IpcMethod[] = Object.freeze([
   "log.snapshot",
   "log.tail",
@@ -40,7 +33,6 @@ export const IPC_METHODS: readonly IpcMethod[] = Object.freeze([
   "webhook.admit",
 ]);
 
-/** Closed param key sets per method; unknown keys are a contract violation. */
 export const IPC_REQUEST_KEYS: Readonly<Record<IpcMethod, readonly string[]>> = Object.freeze({
   "log.snapshot": Object.freeze(["cell_types", "scope_keys", "meta_tags", "mode"]),
   "log.tail": Object.freeze(["after_seq", "limit", "outcomes", "cell_types", "meta_tags", "scope_keys", "mode"]),
@@ -76,7 +68,6 @@ export interface IpcFrameDecode {
   readonly rest: Uint8Array;
 }
 
-/** Decode one frame; `null` means the buffer holds only a partial frame. */
 export function decodeIpcFrame(bytes: Uint8Array): IpcFrameDecode | null {
   if (bytes.byteLength < HEADER_BYTES) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -98,7 +89,6 @@ export interface IpcFramesDecode {
   readonly rest: Uint8Array;
 }
 
-/** Decode every complete frame in `bytes`, keeping any partial tail in `rest`. */
 export function decodeIpcFrames(bytes: Uint8Array): IpcFramesDecode {
   const values: JcsValue[] = [];
   let rest = bytes;
@@ -151,7 +141,6 @@ export function decodeIpcResponseFrame(value: unknown): IpcResponseFrame {
   });
 }
 
-/** Lease -> io quota record (permit/quota fields are kernel-side only). */
 export const quotaRecordOfLeaseCore = (lease: IpcOutboxLease): IoOutboxQuotaRecord => ({
   row: {
     id: lease.io_id,
@@ -169,7 +158,6 @@ export const quotaRecordOfLeaseCore = (lease: IpcOutboxLease): IoOutboxQuotaReco
   monthCount: 0,
 });
 
-/** Io execution result -> outbox.complete settle request. */
 export const outboxCompleteRequestCore = (ioId: string, result: IoExecutionResult): OutboxCompleteRequest => ({
   io_id: ioId,
   status: result.status,
@@ -179,7 +167,6 @@ export const outboxCompleteRequestCore = (ioId: string, result: IoExecutionResul
   ...(result.reply_payload !== undefined ? { reply_payload: result.reply_payload } : {}),
 });
 
-/** Peer health result object -> typed ServerHealth (status derived by caller). */
 export const serverHealthOfRawCore = (id: string, raw: JcsObject): ServerHealth => ({
   id,
   ok: raw["ok"] !== false,
@@ -202,10 +189,6 @@ const optNumParam = (params: JcsObject, key: string, strict = false): number | u
   return undefined;
 };
 
-/**
- * query.route params -> request. Strict mode (view peer) validates types;
- * lenient mode (kernel bus) defaults missing fields.
- */
 const queryStrParam = (params: JcsObject, key: string, strict: boolean): string => {
   if (strict) return reqStr(params, key);
   return typeof params[key] === "string" ? params[key] : "";

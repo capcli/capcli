@@ -3,12 +3,12 @@
   "workspaces": {
     ".": {
       "entry": [
-        "scripts/test-invariants.ts",
-        "scripts/gate.ts",
-        "scripts/gate/package-graph.ts",
-        "scripts/compile-smoke.ts",
-        "scripts/test-preload.ts",
-        "scripts/ci-minimal-verify.ts"
+        "scripts/test-invariants.wire.ts",
+        "scripts/gate.wire.ts",
+        "scripts/gate/package-graph.wire.ts",
+        "scripts/compile-smoke.wire.ts",
+        "scripts/test-preload.wire.ts",
+        "scripts/ci-minimal-verify.wire.ts"
       ],
       "project": ["scripts/**/*.ts"]
     },

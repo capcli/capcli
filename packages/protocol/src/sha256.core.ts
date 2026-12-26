@@ -82,7 +82,6 @@ export function sha256HexPure(data: string): string {
   return hexOf(sha256Bytes(utf8Bytes(data)));
 }
 
-/** RFC 2104 HMAC-SHA256 over UTF-8 key/message; matches `node:crypto` `createHmac("sha256", key)`. */
 export function hmacSha256HexPure(key: string, message: string): string {
   const keyBytes = utf8Bytes(key);
   const blockKey = keyBytes.byteLength > 64 ? sha256Bytes(keyBytes) : keyBytes;

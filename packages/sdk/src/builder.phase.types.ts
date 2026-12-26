@@ -36,11 +36,6 @@ export type ContractViewsMap = ResolveAugmentedMap<
   Readonly<Record<string, { readonly params: JcsObject; readonly row: JcsObject }>>
 >;
 
-/**
- * External provider views, disjoint from `ContractViewsMap` by construction:
- * any key also declared as a SQL view is stripped here, and
- * `PrefetchSlotAny` ranges over `ContractViewsMap` only.
- */
 export type ContractExternalViewsMap = Omit<
   ResolveAugmentedMap<ExternalViews, Readonly<Record<`${string}.${string}`, { readonly params: JcsObject; readonly row: JcsObject }>>>,
   Exclude<keyof Views, "_unaugmented">
@@ -89,14 +84,8 @@ export interface MessageUpcastBuilder<TPayload> {
   readonly from: <TOld>(fromVer: number, schema: SchemaDef<TOld>, fn: (old: TOld) => TPayload) => MessageUpcastStep<TPayload>;
 }
 
-/**
- * Prefetch params as explicit bind descriptors, keyed by the view's param
- * names: `{ account_id: bind.payload("buyer_account_id") }`. The descriptor
- * is plain manifest data; nothing is probed by executing caller code.
- */
 export type PrefetchParams<TParams> = { readonly [K in keyof TParams]: PrefetchParamBinding };
 
-/** Scalar a view param can bind to: the only values a prefetch param may resolve to. */
 export type PrefetchScalar = string | number | boolean | null;
 
 export interface PayloadPrefetchBinding {
@@ -116,7 +105,6 @@ export interface ConstPrefetchBinding {
   readonly value: PrefetchScalar;
 }
 
-/** Explicit prefetch descriptor factory surface; `bind` in prefetch-bind.core.ts implements it. */
 export interface PrefetchBind {
   readonly payload: (path: string, fallback?: PrefetchScalar) => PayloadPrefetchBinding;
   readonly state: (path: string, fallback?: PrefetchScalar) => StatePrefetchBinding;
@@ -129,11 +117,6 @@ export type PrefetchSlotAny = {
   readonly [V in keyof ContractViewsMap & string]: PrefetchSlotEntry<V>;
 }[keyof ContractViewsMap & string];
 
-/**
- * Builder-facing message spec: camelCase throughout. Normalization to the
- * snake_case manifest (`require_clean`, `require_right`) happens once, in
- * `cell-normalize.core.ts`.
- */
 export interface CellMessageSpecBase {
   readonly schema: SchemaNodeCarrier;
   readonly prefetch?: Readonly<Record<string, PrefetchSlotEntry>> | undefined;
@@ -247,7 +230,6 @@ export type PartitionKeyInMessages<TMsgs extends Readonly<Record<string, CellMes
   ? true
   : false;
 
-/** Subscribe-payload parity with messages: a partitioned cell's key may live in a topic payload. */
 export type PartitionKeyInSubscribes<TSubPayloads, TKey extends string> = true extends {
   readonly [K in keyof TSubPayloads]: PartitionKeyIn<TSubPayloads[K], TKey>;
 }[keyof TSubPayloads]

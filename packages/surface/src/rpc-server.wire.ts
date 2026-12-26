@@ -41,7 +41,6 @@ export function resolveDaemonBindSocket(stateDir: string, rpcAddr?: string): str
   return rpcAddr ?? join(stateDir, "public", "capcli.sock");
 }
 
-/** RPC handler contract; `Bound` inserts daemon-bound args (active store) before peerUid. */
 export type RpcTransportHandler<Bound extends readonly unknown[] = readonly []> = (
   input: TransportInvocationInput,
   archive: SourceArchive | undefined,
@@ -54,12 +53,6 @@ export type RpcControlHandler<Bound extends readonly unknown[] = readonly [], Re
   ...rest: [...Bound, peerUid: number | null]
 ) => Promise<Result>;
 
-/**
- * Trusted uid for RPC auth: the kernel peer uid only. Any hostUid a client
- * claims in a frame is rejected by closed-key decoding and never consulted.
- * HTTP transport and win32 sockets have no kernel peer uid, so no trusted
- * uid there; permit-token auth is unaffected and remains mandatory.
- */
 export function trustedUidFromPeer(peerUid: number | null | undefined): number | undefined {
   return peerUid ?? undefined;
 }

@@ -133,13 +133,6 @@ const assertSingleZstdFrame = (bytes: Uint8Array): void => {
   if (off !== bytes.byteLength) zstdFrameFail();
 };
 
-/**
- * Runtime zstd decompress has no max-output parameter, so the cap is enforced
- * before decompression whenever the frame declares its content size (FCS
- * field), plus compressed-size and post-decompress length checks. A frame
- * without FCS from a hostile source can still allocate past the cap before
- * the post-check rejects it; that residual needs a runtime capped API.
- */
 const declaredZstdContentSize = (bytes: Uint8Array): number | null => {
   const descriptor = bytes[4] ?? 0;
   const fcsFlag = descriptor >> 6;

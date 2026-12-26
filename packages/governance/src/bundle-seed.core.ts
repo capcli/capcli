@@ -50,10 +50,6 @@ const registrySeedFields = (input: RegistrySeedFields) => ({
 
 export const buildManifestSeedJsonCore = (input: BundleSeedInput): string => {
   const { archive, systemManifest, cells, views, resources, externalViews, sha256Bytes } = input;
-  // `contracts/views/*.ts` are runtime archive entries, so their bytes are
-  // hashed into bundle_sha256 via `entries`; the decoded specs and the
-  // declared providers are seeded explicitly as well. Both are omitted
-  // when empty so bundles without external views keep their seed shape.
   return canonicalizeJcs({
     entries: runtimeArchiveEntries(archive)
       .map((e) => ({ path: assertSafeRelativePath(e.path), sha256: sha256Bytes(e.bytes) }))

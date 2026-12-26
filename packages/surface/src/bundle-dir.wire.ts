@@ -1,10 +1,6 @@
 import { DiagCode, assertBundleSha64, cmpLex, createCapcliError, extractErrCode } from "@capcli/protocol";
 import { join, lstat, readDirEntries, resolve, stat, walkWorktreeEntries, wrapFsErr } from "@capcli/runtime";
 
-/**
- * Bytes-only bundle directory reader: no registry parsing, no signature
- * verification, no engine/governance imports. Assembly lives in bundle.wire.
- */
 export const wrapBundleFsErr = (err: Error | null, path: string): Error =>
   wrapFsErr(err, path, { missingCode: DiagCode.E_NEEDS_INPUT, missingMessage: `bundle file missing: ${path}` });
 
@@ -57,8 +53,6 @@ const EXPORTED_BUNDLE_ENTRIES: readonly string[] = Object.freeze([
 
 const TOP_LEVEL_BUNDLE_FILES: readonly string[] = Object.freeze(["registry.json", "contracts.d.ts", "bundle.sig.json", "vault_refs.json"]);
 
-// Bundle entry paths are POSIX relative paths on every platform
-// (walkWorktreeEntries + assertSafeRelativePath reject backslashes).
 const isExportedBundleFilePath = (path: string, isValidEntry: (name: string) => boolean): boolean => {
   if (TOP_LEVEL_BUNDLE_FILES.includes(path)) return true;
   const slash = path.indexOf("/");

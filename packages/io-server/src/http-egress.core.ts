@@ -6,11 +6,6 @@ export const MAX_REDIRECT_HOPS = 10;
 export const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
 const CROSS_ORIGIN_STRIPPED_HEADERS: readonly string[] = "authorization cookie x-signature x-api-key idempotency-key".split(" ");
 
-/**
- * Redirect policy only: DNS pinning, IP validation, and transport live in
- * runtime pinnedHttpRequest. Cross-origin redirects carrying auth or a body
- * are refused outright; https->http downgrade is refused.
- */
 export function assertRedirectAllowedCore(
   parsed: UrlParts,
   next: UrlParts,

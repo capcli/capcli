@@ -32,7 +32,6 @@ interface EmitAdmitInput {
   readonly dedupKey?: string | undefined;
   readonly note?: string | undefined;
   readonly offlineMsg: string;
-  /** Wait timeout from the caller-parsed registry; registry parsed once per call. */
   readonly timeoutMs: number;
 }
 

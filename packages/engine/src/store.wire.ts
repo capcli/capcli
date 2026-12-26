@@ -1,10 +1,9 @@
 import type { BundleRow, RuntimeMetaRow } from "@capcli/protocol";
 import type { EngineRegistry } from "./driver.types.js";
 import { parseEngineRegistryCore } from "./registry.core.js";
-import { readAppliedBundle, readRuntimeMeta, seedRuntimeMeta } from "./store-meta.repo.js";
+import { readAppliedBundle, readRuntimeMeta, seedRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
 
-/** Single registry cache: bundle sha -> parsed EngineRegistry (limits/blobs included). */
 export function cachedEngineRegistry(store: EngineStore, registryJson: string | null, key?: string | null): EngineRegistry | null {
   if (registryJson === null) return null;
   const cacheKey = key ?? registryJson;
@@ -21,11 +20,6 @@ export const readActiveRegistry = (store: EngineStore): EngineRegistry | null =>
   return cachedEngineRegistry(store, bundle?.registry_json ?? null, bundle?.bundle_sha256);
 };
 
-/**
- * Seeds runtime_meta with heartbeat_ts = 0 sentinel: no prior daemon epoch,
- * so dead-epoch lease reclaim treats every pre-existing lease as reclaimable.
- * This is a sentinel, not a clock read; touchHeartbeat owns real timestamps.
- */
 export const initRuntimeMeta = (store: EngineStore, instanceId: string, instanceConfigJson: string): void =>
   seedRuntimeMeta(store, instanceId, instanceConfigJson, 0);
 

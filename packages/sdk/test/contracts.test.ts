@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { type ContractSendMap, bind, cell, s } from "../src/index.js";
 
-// The generated contracts.d.ts pattern, against the declaring module:
-// augmenting the five interfaces in @capcli/sdk gives the DSL precise maps.
 declare module "../src/contracts.types.js" {
   interface CellMessages {
     readonly "probe.ping": { readonly order_id: string };

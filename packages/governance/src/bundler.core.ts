@@ -11,7 +11,6 @@ export interface StagedLoadResult {
 const parseRawErrors = (raw: JcsValue | undefined): Readonly<Record<string, string>> =>
   isJcsObject(raw) ? fromEntries(objectEntries(raw).flatMap(([path, v]) => (typeof v === "string" ? ([[path, v]] as const) : []))) : {};
 
-/** Pure decoder for the staged descriptor loader's stdout document. */
 export function parseLoadResult(text: string): StagedLoadResult {
   const doc = parseJcs(text);
   if (!isJcsObject(doc))
@@ -32,7 +31,6 @@ export function parseLoadResult(text: string): StagedLoadResult {
   return { rawCells, rawResources, rawExternalViews, errors: parseRawErrors(doc["errors"]) };
 }
 
-/** Pure decoder for the scenario runner's stdout document; null when malformed. */
 export function parseScenarioOutcomes(text: string): readonly ScenarioRunOutcome[] | null {
   let doc: JcsValue;
   try {

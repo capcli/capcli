@@ -50,13 +50,6 @@ export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
   return decodeVaultKey(text, "vault key file");
 };
 
-/**
- * Create-only key file, POSIX mode 0o600 from birth (Windows ACLs govern;
- * no POSIX mode is claimed there): writeNewFile opens with
- * O_EXCL and the mode set before any byte lands, so there is no
- * write-then-chmod TOCTOU window and a racing creator's key is never
- * overwritten (EEXIST falls through to validating the winner's file).
- */
 export function ensureVaultKeyFile(stateDir: string): string {
   const keyPath = `${stateDir}/private/keys/vault.key`;
   if (pathExists(keyPath)) {

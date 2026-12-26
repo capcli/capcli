@@ -10,16 +10,12 @@ import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();
 const IS_WIN32 = process.platform === "win32";
-// POSIX: the signing key is exactly 0600. Windows: mode bits are synthetic
-// (0666, or 0444 when read-only) and the ACL governs access, so assert the
-// key exists and stays writable instead of claiming a 0600 Windows lacks.
 const expectSigningKeyMode = (keyPath: string): void => {
   const mode = statSync(keyPath).mode & 0o777;
   if (IS_WIN32) expect(mode & 0o200).not.toBe(0);
   else expect(mode).toBe(0o600);
 };
 
-// Registry parsing is caller-injected; tests inject the engine parser.
 const loadBundle = (bundlesDir: string, sha: string) => loadStagedBundle(bundlesDir, sha, parseRegistryJsonCore);
 const VIEW_SQL =
   "SELECT id AS id FROM signals WHERE (:cursor IS NULL OR id > :cursor) AND scope_key = :scope_key ORDER BY id ASC LIMIT :limit";
@@ -209,9 +205,6 @@ describe("bundle signing", () => {
 describe("bundle signing key custody and closed schema", () => {
   test("signing key mode 0600 or stricter is enforced on POSIX; synthetic 0666 never bricks Windows", () => {
     if (IS_WIN32) {
-      // chmod cannot tighten a Windows ACL and stat reports synthetic 0666;
-      // sign and verify must proceed under ACL governance, local and
-      // env-pointed alike.
       const fx = makeFixture("export const order = 4;\n");
       try {
         const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");

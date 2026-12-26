@@ -22,9 +22,9 @@ import { bind, cell, s } from "@capcli/sdk";
 export const { manifest, handle, fixtures } = cell("order")
   .doc("One durable order per order_id")
   .summary("Order")
-  .partitioned("order_id")            // or .singleton() / .stateless()
+  .partitioned("order_id")
   .state(s.object({ order_id: s.string(), status: s.enum(["open", "closed"]) }))
-  .rights(["view:order_peers"])       // rights this cell's turns may use
+  .rights(["view:order_peers"])
   .messages({
     open: {
       schema: s.object({ order_id: s.string() }),
@@ -104,3 +104,8 @@ reply fields `.secret()` so redaction and leak scans cover them.
 - No retry loops on `E_PERMISSION_DENIED`; no re-emit on `E_IO_AMBIGUOUS`
   (run `data reconcile-io` first); no external `topic.*`/`io_reply` emits.
 - No banned flags (`--force`); follow stdout `> next:` / `! err=` remedies.
+- No comments in code or config; only shebangs and functional directives survive.
+- Filenames: entity-id stems `cells/<id>.ts`, `resources/<id>.ts`,
+  `contracts/views/<id>.ts`, `scenarios/<name>.ts`; `lib/*.core.ts`,
+  `server/*.wire.ts`, directory-cell `src/*.core.ts` / `fixtures/*.core.ts`,
+  `contracts.d.ts`, `views/*.sql`.

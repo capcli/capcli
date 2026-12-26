@@ -381,7 +381,6 @@ describe("sqlite adapter", () => {
     }
     expect(withSqliteRebuildLock(dbPath, () => 42)).toBe(42);
     expect(existsSync(`${dbPath}.rebuild.lock`)).toBe(false);
-    // Stale lock is reclaimed.
     const lockPath = `${dbPath}.rebuild.lock`;
     writeFileSync(lockPath, "");
     const old = new Date(Date.now() - 10 * 60_000);

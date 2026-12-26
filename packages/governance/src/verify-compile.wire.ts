@@ -60,9 +60,6 @@ export function runCompileStage(
   const stagedFiles = { ...readDirectoryTsFiles(stagingDir), ...collectTypecheckSupportFiles(stagingDir, sources) };
   const explicitLib = options.tsLibDir !== undefined && options.tsLibDir.length > 0 ? options.tsLibDir : null;
   const bundle = loadVerifiedTsLib(explicitLib, ts.version);
-  // Offline ExternalViewSpec validation: sim_mock vs row schema, zero
-  // @secret in row/params, taint_policy, provider declared in
-  // system.manifest.view_providers[]. No provider binary is spawned.
   const externalViewDiags = [
     ...objectValues(artifacts.externalViews).flatMap((spec) => validateExternalViewSpecCore(spec)),
     ...checkExternalViewProvidersCore(artifacts.externalViews, sources.systemManifest.view_providers),
@@ -106,7 +103,6 @@ const starterDriftDiags = (archive: SourceArchive, staged: StagedBundleArtifact)
       ];
 };
 
-/** Compile stage merged with registry-graph and starter-drift diagnostics. */
 export function mergedCompileStageOf(
   archive: SourceArchive,
   staged: StagedBundleArtifact,

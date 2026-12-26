@@ -36,7 +36,6 @@ function isValidNode(value: unknown, path: readonly WeakKey[], depth: number): v
     : isJcsObject(value) && objectEntries(value).every(([k, v]) => !LONE_SURROGATE_RE.test(k) && isValidNode(v, childPath, depth + 1));
 }
 
-/** Accepts `unknown`; cycle tracking is the immutable ancestor path, internal to the walk. */
 export function isValidJcsValueCore(value: unknown): value is JcsValue {
   return isValidNode(value, [], 0);
 }
@@ -73,7 +72,6 @@ export function isArrayOf<T>(value: unknown): value is readonly T[] {
   return Array.isArray(value);
 }
 
-/** Deep-convert to JCS: undefined object fields drop at every depth; invalid leaves become null. */
 export function toJcsValue(value: unknown): JcsValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0) ? value : null;
@@ -86,5 +84,4 @@ export function toJcsValue(value: unknown): JcsValue {
   return out;
 }
 
-/** Unknown array narrowing without implicit-any elements. */
 export const unknownArrayOf = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);

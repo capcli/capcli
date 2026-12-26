@@ -304,7 +304,7 @@ describe("contracts dts generation", () => {
     const dts = emitContractsDtsCore(reg);
     expect(dts).toContain('"buyer_risk_profile"');
     const staged: Record<string, string> = {
-      "cells/order/fixtures/turns.ts":
+      "cells/order/fixtures/turns.core.ts":
         'import type { Views } from "@capcli/sdk";\n' +
         'export const rows: readonly Views["buyer_risk_profile"]["row"][] = [];\n' +
         'export const params: Views["buyer_risk_profile"]["params"] = { account_id: "acct_1" };\n',
@@ -313,8 +313,6 @@ describe("contracts dts generation", () => {
         "export type Int = number;\nexport type JcsValue = unknown;\nexport type IoReply<T> = T;\n",
     };
     const tsLibFiles = readTsLibBundle(bundledTsLibDir()).files;
-    // Negative control: without the generated file in the program the
-    // unaugmented Views has no buyer_risk_profile (the escrow e2e failure).
     const unaugmented = runTypecheckFilesCore(staged, tsLibFiles);
     expect(unaugmented.map((d) => d.remedy).join("\n")).toContain("Property 'buyer_risk_profile' does not exist on type 'Views'");
     const augmented = runTypecheckFilesCore({ ...staged, ".capcli/worktree/contracts.d.ts": dts }, tsLibFiles);

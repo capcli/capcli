@@ -10,7 +10,7 @@ import {
 } from "@capcli/protocol";
 import { hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
 import type { IoSettleStatus, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
-import { insertJournalInTxn } from "./journal.repo.js";
+import { insertJournalInTxn } from "./journal.wire.js";
 import {
   cancelAwaitTimeoutsInTxn,
   createOutboxError,
@@ -19,7 +19,7 @@ import {
   settleOutboxFromServer,
 } from "./outbox.wire.js";
 import { enqueueReplyInTxn, insertSignalInTxn } from "./signal-lifecycle.wire.js";
-import { detachSignalBlobs } from "./signal.repo.js";
+import { detachSignalBlobs } from "./signal.wire.js";
 import { bumpCommitSeq, bumpWriteSeq, inImmediateTxn } from "./store-txn.core.js";
 import type { EngineStore, SignalRow, StoreSession } from "./store.types.js";
 
@@ -66,9 +66,6 @@ export function commitTurnPlan(
     for (const child of plan.childSignals) insertSignalInTxn(store, db, child);
     for (const item of plan.ioOutboxItems) insertIoOutboxRowInTxn(db, item, plan.journalRow.permit_id);
     detachSignalBlobs(db, plan.journalRow.scope_key, plan.signalId);
-    // Changefeed: only cell mutate/delete advances commit_seq, atomically
-    // with the cell write and its journal row (post_state_zst is the
-    // redacted post-mutation state; null on delete).
     const commitSeq = plan.cellWrite !== null ? bumpCommitSeq(db) : null;
     insertJournalInTxn(db, {
       ...plan.journalRow,
@@ -114,7 +111,6 @@ export function commitTurnFaultPlan(
   });
 }
 
-/** Cross-table outbox orchestration: reply enqueue commits with the outbox update. */
 export function stageIoProbeOutbox(
   store: EngineStore,
   signal: SignalRow,

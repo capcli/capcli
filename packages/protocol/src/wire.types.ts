@@ -237,7 +237,6 @@ export interface SnapshotFrame extends SyncFrameShape {
 
 export type TransportOutcome = "OK" | "ERROR" | "CONFLICT" | "GATE_TIMEOUT" | "AMBIGUOUS_COMMIT";
 
-/** `hint` is optional on encode and decode alike; `code` keeps unknown upstream codes lossless. */
 export interface TransportErrorPayload {
   readonly code: DiagnosticCode | (string & {});
   readonly retryable: boolean;

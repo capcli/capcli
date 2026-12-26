@@ -45,11 +45,6 @@ const sandboxUnavailable = (reason: string): CapcliDomainError =>
 
 const IS_WIN32 = process.platform === "win32";
 
-/**
- * Spawnable Bun executable: process.execPath when it exists, else a sibling
- * bun, else PATH lookup; null when none exists. (Adapter-local copy:
- * adapters do not import adapters.)
- */
 const resolveBunExecutable = (): string | null => {
   const candidates = [
     process.execPath,
@@ -75,14 +70,11 @@ const bunExecutableOrThrow = (): string => {
 };
 
 const removeTreeRetry = (path: string): void => {
-  // maxRetries covers transient Windows EBUSY/EPERM (open handles, AV scans).
   rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 };
 
 const makeTempCwd = (): string => {
   const cwd = mkdtempSync(join(tmpdir(), "capcli-worker-"));
-  // Windows has no POSIX modes (NTFS ACLs govern); chmod would only toggle
-  // the read-only attribute, so no 0700 protection is claimed there.
   if (!IS_WIN32) chmodSync(cwd, 0o700);
   return cwd;
 };
@@ -201,8 +193,6 @@ const sandboxCmd = (
   throw sandboxUnavailable(`unsupported platform ${process.platform}`);
 };
 
-// Self-contained canary: proves the sandbox denies both sentinel-file reads
-// and outbound TCP. No imports, so it runs under --no-install in the sandbox.
 const probeScript = (sentinelPath: string): string =>
   [
     "let read = false;",
@@ -306,12 +296,9 @@ export interface ServerSpawnInput {
   readonly cmd: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
-  /** Writable per-server data dir (the only writable tree besides cwd when distinct). */
   readonly dataDir: string;
   readonly readOnlyPaths?: readonly string[] | undefined;
-  /** Unix socket paths the server may bind/connect (darwin sandbox-exec profile). */
   readonly socketPaths?: readonly string[] | undefined;
-  /** Separate UID for isolated profile; unprivileged callers may only map their own uid. */
   readonly uid?: number | undefined;
   readonly gid?: number | undefined;
 }
@@ -379,11 +366,6 @@ const linuxInnerCmd = (input: ServerSpawnInput): readonly string[] => {
   return [...(prlimit !== null ? [prlimit, "--fsize=1073741824", "--nofile=256", "--as=4294967296"] : []), ...input.cmd];
 };
 
-/**
- * Script bins (`#!/usr/bin/env bun`) need their interpreter inside the
- * sandbox: resolve the shebang (env -> PATH lookup) and ro-bind it.
- * The bin itself is operator-configured and sha-pinned by the supervisor.
- */
 const shebangParts = (bin: string): readonly string[] => {
   let head = "";
   try {
@@ -429,8 +411,6 @@ const linuxBindArgs = (input: ServerSpawnInput): readonly string[] => {
     ...(isAbsolute(bin) && existsSync(bin) ? ["--ro-bind", bin, bin] : []),
     ...shebangInterpreterBinds(input),
     ...(input.readOnlyPaths ?? []).flatMap((path) => (existsSync(path) ? ["--ro-bind", path, path] : [])),
-    // Kernel/chan IPC sockets: bind the socket files themselves (chan
-    // usually rides the dataDir bind; the kernel bus socket does not).
     ...(input.socketPaths ?? []).flatMap((path) => (existsSync(path) ? ["--bind", path, path] : [])),
     "--bind",
     input.dataDir,
@@ -511,16 +491,6 @@ const macServerCmd = (input: ServerSpawnInput): readonly string[] => {
   return [sandboxExec, "-p", profile, ...input.cmd];
 };
 
-/**
- * Prepare a server spawn under the declared isolation profile.
- * `embedded` is hygiene only and returns the command unchanged.
- * `isolated` requires real OS separation (bwrap canary probe on Linux,
- * sandbox-exec on macOS, separate UID via setpriv as root) and fails with
- * typed E_SANDBOX_UNAVAILABLE when unavailable — it never silently
- * downgrades to embedded. Windows restricted-token/Job-Object isolation
- * has no command-prefix form, so it fails typed until a native launcher
- * exists; that is the sanctioned behavior, not a fallback.
- */
 export async function prepareServerSpawn(input: ServerSpawnInput): Promise<ServerSpawnPlan> {
   assertServerSpawnInput(input);
   const env = serverEnv(input);

@@ -22,11 +22,6 @@ import { assertNonEmptyCore, assertSafeEntityIdCore, fail, isRecord } from "./fa
 import type { InitialResourcePhase, ResourceBuilder } from "./resource-scenario.types.js";
 import { isSchemaNodeCarrier, once } from "./schema.core.js";
 
-/**
- * Resource casing boundary: builder-facing camelCase inputs enter as
- * `unknown`, are narrowed explicitly, and leave as the snake_case manifest
- * spec. No other SDK module translates resource fields.
- */
 interface ResourceState {
   readonly http?: HttpTransportSpec;
   readonly openapiLock?: OpenApiLockSpec;
@@ -179,7 +174,6 @@ const buildSpec = (id: string, state: ResourceState): ResourceSpec => {
   return spec;
 };
 
-/** Unphased internal builder; every input is narrowed from `unknown` above. */
 interface ResourceBuilderCore {
   readonly http: (spec: unknown) => ResourceBuilderCore;
   readonly openapiLock: (spec: unknown) => ResourceBuilderCore;
@@ -201,11 +195,6 @@ const makeBuilder = (id: string, state: ResourceState): ResourceBuilderCore =>
     build: () => buildSpec(id, state),
   });
 
-/**
- * The phased public surface is compile-time only: the runtime object is
- * the unphased core, whose build() validates readiness. Narrowing checks
- * the method shape actually present on the minted builder.
- */
 const isPhasedResourceBuilder = (builder: ResourceBuilderCore): builder is ResourceBuilderCore & ResourceBuilder<InitialResourcePhase> =>
   [builder.http, builder.openapiLock, builder.operations, builder.webhook, builder.build].every((fn) => typeof fn === "function");
 

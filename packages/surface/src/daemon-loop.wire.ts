@@ -81,7 +81,6 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
         await runDispatchTick(activeStore, bundleDir, now, undefined, undefined, engineOptionsFor(activeStore, opts.stateDir));
         if (mirrorUri !== undefined && mirror.lease() !== undefined) {
           await withMirrorLock(async () => {
-            // io-server claims outbox rows over the bus; kernel loop only ships mirror chunks.
             let lease = mirror.lease();
             if (lease === undefined) return;
             lease = await shipWalChunks({ uri: mirrorUri }, activeStore.dbPath, lease, now, mirror.s3Deps());

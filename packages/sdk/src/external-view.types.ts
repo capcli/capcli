@@ -1,11 +1,5 @@
 import type { ExternalViewSpec, JcsObject, SchemaDef, TaintPolicy } from "@capcli/protocol";
 
-/**
- * Phased builder for a polyglot provider view declared in
- * `contracts/views/<id>.ts`. Builder-facing names are camelCase
- * (`taintPolicy`, `simMock`); `build()` emits the snake_case
- * `ExternalViewSpec` that lands in `registry.json`.
- */
 export interface ExternalViewBuildPhase {
   readonly hasDoc: boolean;
   readonly hasParams: boolean;

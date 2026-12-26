@@ -56,8 +56,6 @@ async function checkUpstreamEchoLeak(input: {
   const { host, outboxId, permitId, response, secretValues, nowMs } = input;
   const match = findVaultLeakCore(response.body, secretValues) ?? findVaultLeakCore(JSON.stringify(response.headers), secretValues);
   if (match === null) return null;
-  // Embedded host revokes directly; over IPC the E_SECRET_LEAK settle makes
-  // the kernel quarantine/revoke (permit id never crosses to io-server).
   if (match.confidence === "high" && permitId.length > 0) await host.revokePermit?.(permitId, nowMs);
   return failOutbox(host, outboxId, DiagCode.E_SECRET_LEAK, nowMs);
 }

@@ -12,12 +12,6 @@ import type {
   TransportOutcome,
 } from "./wire.types.js";
 
-/**
- * Single generic RPC transport codec: wire envelope build, result-frame
- * decode, transport-result encode/decode, bearer binding, and RPC error
- * lines. `TransportErrorPayload.hint` is optional on both sides.
- */
-
 export interface WireEnvelopeInput {
   readonly command: string;
   readonly args: Readonly<Record<string, JcsValue>>;
@@ -136,7 +130,6 @@ export function toRpcErrorLine<Frame extends SyncFrameShape>(result: TransportIn
 
 export type ReceiptOutFrame = Omit<SyncFrameShape, "kind"> & { readonly kind: "snapshot" };
 
-/** Snapshot receipt frame pointing at a written out-file; token carried when present. */
 export function receiptOutFrame(outFile: string, token: string | null): ReceiptOutFrame {
   return {
     kind: "snapshot",

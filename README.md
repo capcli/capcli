@@ -116,6 +116,6 @@ On Windows, `biome.exe` imports `VCRUNTIME140.dll` from the Microsoft Visual C++
 
 ## CI and open items
 
-CI runs on `main` and `dev`: gate on Ubuntu (lint, typecheck, audit), cross-OS tests (Ubuntu, macOS, Windows; the Windows test job also runs lint), and cross-OS build with `verify:pack`, compile, reproducibility hash, and binary smoke checks.
+CI runs on `main` and `dev`: gate on Ubuntu (lint, typecheck, audit), cross-OS tests (Ubuntu, macOS, Windows; the Windows test job also runs lint), and cross-OS build with `verify:pack`, compile, reproducibility hash, and binary smoke checks. Gate law: comments are banned everywhere in code and config (gate hard-fails; only shebangs and functional directives survive); a repo-wide file-suffix whitelist is gate-enforced (package `src/` `index.ts` + `*.types/core/adapter/wire.ts`, tests `*.test.ts`, `scripts/` `*.wire.ts`/`*.core.ts`/`*.types.ts`, examples entity-id stems `cells/<id>.ts`/`resources/<id>.ts`/`contracts/views/<id>.ts`/`scenarios/<name>.ts` plus `lib/*.core.ts`, `server/*.wire.ts`, `contracts.d.ts`, `views/*.sql`, `e2e.sh`, assets-src example `*.cell.ts`); SQLite table owners are `*.wire.ts` under the named table-owner rule (local `*.types.ts`/`*.core.ts` only, `@capcli/runtime` only `{ SqliteSession }`, explicit `nowMs`, zero presentation).
 
 Open: the `0.90` coverage threshold in `bunfig.toml` is red. It stays at `0.90`; closing it needs in-process integration tests for surface/engine. No green claim covers coverage.

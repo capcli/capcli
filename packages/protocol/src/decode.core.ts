@@ -274,7 +274,6 @@ const SCAN_HANDLERS: Readonly<Record<string, (st: JsonScanState, ch: string, pos
   ":": scanSep,
 };
 
-/** Single JSON string scanner for the package; `jcs.core.ts` reuses it for duplicate-key rejection. */
 export function assertNoDuplicateJsonKeys(raw: string): void {
   let st: JsonScanState = { raw, stack: [], path: [] };
   let pos = 0;

@@ -30,21 +30,14 @@ import {
 const IS_WIN32 = process.platform === "win32";
 
 const root = mkdtempSync(join(tmpdir(), "capcli-runtime-test-"));
-// maxRetries covers transient Windows EBUSY (open handles, AV scans).
 afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
 const modeOf = (path: string): number => statSync(path).mode & 0o777;
 
-/** POSIX modes are not enforced on Windows (NTFS ACLs govern); assert there only. */
 const expectMode = (path: string, mode: number): void => {
   if (!IS_WIN32) expect(modeOf(path)).toBe(mode);
 };
 
-/**
- * Create a file symlink; on Windows without symlink privilege (EPERM) fall
- * back to a directory junction, which exercises the same link-rejection
- * semantics. Returns "file" or "junction".
- */
 const linkOutside = (outsideFile: string, outsideDir: string, linkPath: string, junctionPath: string): "file" | "junction" => {
   try {
     symlinkSync(outsideFile, linkPath);
@@ -90,7 +83,6 @@ describe("assertPrivateKeyFileMode", () => {
     expect(() => assertPrivateKeyFileMode(key, "test key")).not.toThrow();
     writeAtomicBytes(key, new TextEncoder().encode("key-material"), { mode: 0o644 });
     if (IS_WIN32) {
-      // Synthetic 0666 stat mode must not brick Windows; ACLs govern there.
       expect(() => assertPrivateKeyFileMode(key, "test key")).not.toThrow();
     } else {
       expect(() => assertPrivateKeyFileMode(key, "test key")).toThrow(/0600/);
@@ -227,8 +219,6 @@ describe("socket peerUid honesty", () => {
     try {
       const client = await connectSocket({ unix: `unix://${sockPath}`, socket: { data: () => undefined } });
       const uid = await peerSeen;
-      // Honest contract: either kernel uid (== ours for a self-connect) or null.
-      // Windows has no AF_UNIX peer credential: always null there.
       if (IS_WIN32) expect(uid).toBeNull();
       if (uid !== null) {
         expect(typeof process.getuid).toBe("function");

@@ -50,7 +50,6 @@ const openStore = (dir: string): EngineStore => {
   return store;
 };
 
-/** Minimal external view server: chan-socket health/query/repair + kernel register. */
 const FAKE_SERVER = `#!${process.execPath}
 import { writeFileSync, unlinkSync } from "node:fs";
 const chan = process.env.CAPCLI_CHAN_SOCKET;
@@ -155,7 +154,6 @@ describe("supervisor external view server", () => {
       const pid = Number(readFileSync(pidPath, "utf8"));
       process.kill(pid, "SIGKILL");
 
-      // Emit path is kernel-local: admission succeeds while the view server is down.
       const permitId = grantPermit(store, {
         root_id: "root",
         principal: "human",
@@ -193,7 +191,6 @@ describe("supervisor external view server", () => {
       );
       expect(downCode).toBe(DiagCode.E_IO_UPSTREAM);
 
-      // Auto-restart with backoff brings query back without operator action.
       await waitFor("restart query", async () => {
         try {
           const res = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {} });

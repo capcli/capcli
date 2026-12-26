@@ -4,12 +4,6 @@ import { readInFlightTurnCount, subscribeStoreCommit, withEngineDb } from "./sto
 import type { EngineStore } from "./store.types.js";
 import { type WaitSignalRow, classifyWaitOutcomeCore } from "./wait-outcome.core.js";
 
-/**
- * Wait for a corr to settle. Wakeup is commit-listener driven: every
- * immediate txn on this store notifies, and dispatch turn end notifies.
- * The 1s safety slice exists only because commits from another process
- * cannot notify this process's listeners; it is not the fast path.
- */
 export async function waitCorrSettled(
   store: EngineStore,
   corrId: string,
@@ -44,7 +38,6 @@ export async function waitCorrSettled(
     }
     const remaining = deadline - clockFn();
     if (remaining <= 0) {
-      // classify once more at the deadline so timeout shape comes from the core
       const rows = snapshot?.rows ?? [];
       return (
         classifyWaitOutcomeCore(rows, snapshot?.ioStatuses ?? [], clockFn(), deadline) ?? {
@@ -74,11 +67,6 @@ function waitForStoreCommit(store: EngineStore, sliceMs: number): Promise<void> 
   });
 }
 
-/**
- * Resolves true once no turn is executing in this process, false on timeout.
- * Governance drainLeasedTurns combines this with readLeasedTurnCount: DB
- * leases may belong to other processes, in-flight turns are this process.
- */
 export async function waitForInFlightTurnsDrained(store: EngineStore, timeoutMs: number, clockFn: ClockFn = nowMs): Promise<boolean> {
   const deadline = clockFn() + timeoutMs;
   while (readInFlightTurnCount(store) > 0) {

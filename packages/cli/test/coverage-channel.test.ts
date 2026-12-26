@@ -81,8 +81,6 @@ beforeAll(async () => {
   rootToken = readFileSync(join(ws, ".capcli", "private", "keys", "root.key"), "utf8").trim();
 }, 30_000);
 
-// Serial: these tests share one workspace (a running daemon reroutes the
-// offline verbs) and capture process.stdout/stderr, both process-global.
 describe("channel embedded lifecycle", () => {
   test.serial(
     "verify/apply/status/query/inspect/emit/permit/data offline",

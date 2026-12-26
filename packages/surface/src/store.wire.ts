@@ -14,13 +14,11 @@ import type { AttentionSnapshot } from "@capcli/protocol";
 import { AWAITING_APPROVAL } from "./caps-projection.core.js";
 import { projectAttentionSnapshot } from "./metrics.core.js";
 
-/** Explicit engine store value (dbPath + caches + session + close). */
 export type SurfaceStore = ReturnType<typeof openEngineStore>;
 
 export interface OpenSurfaceStoreInput {
   readonly dbPath: string;
   readonly mustExist?: boolean | undefined;
-  /** existing: seeded store, boot policy enforced. bootstrap: fresh/init opens. */
   readonly policy: "existing" | "bootstrap";
   readonly workspaceDir?: string | undefined;
   readonly stateDir?: string | undefined;
@@ -43,7 +41,6 @@ export function openSurfaceStore(input: OpenSurfaceStoreInput): SurfaceStore {
   });
 }
 
-/** Pending applies live in governance pending-apply.repo over a session. */
 export function listPendingAppliesForSurface(store: SurfaceStore): readonly QueuedApplyRow[] {
   return withStoreDb(store, "ro", (db) => listPendingApplies(db, "pending"));
 }
@@ -52,13 +49,11 @@ export function readAttentionForSurface(store: SurfaceStore, scopeKey: string): 
   return projectAttentionSnapshot(readEngineScopedCounts(store, scopeKey, AWAITING_APPROVAL));
 }
 
-/** Snake-case registry form surface projections consume; engine owns the camelCase cache. */
 export function readActiveRegistryJson(store: SurfaceStore): RegistryJson | null {
   const { bundle } = readActiveBundle(store);
   return bundle === null ? null : parseRegistryJsonCore(bundle.registry_json);
 }
 
-/** Hydrate with governance trust verification over the unpacked files, before any write. */
 export function hydrateBundleDir(store: SurfaceStore, bundleSha: string, destDir: string): string {
   return hydrateBundleArtifacts(store, bundleSha, destDir, ({ bundle, files, stateDir }) => {
     const dirFiles: Record<string, Uint8Array> = Object.fromEntries([...files].filter(([name]) => name !== "bundle.sig.json"));

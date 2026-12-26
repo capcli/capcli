@@ -114,10 +114,6 @@ export function createScenarioHarness(
     objectEntries(artifacts.cellManifests).flatMap(([id, m]) => (m.state_schema !== null ? [[id, m.state_schema] as const] : [])),
   );
 
-  // Governance composes the io/sql handles for the scenario store itself:
-  // vault scan over the staging state dir (ephemeral key, no copied secrets)
-  // and read-only SQL view execution. Admission is synchronous, so a denial
-  // throws from emit/emitUntrusted and assertDenied catches it directly.
   const vault = createIoVaultContext({
     stateDir: deriveStateDirFromDbPathCore(store.dbPath),
     backend: readInstanceConfig(store).vault.backend,
@@ -177,9 +173,6 @@ export function createScenarioHarness(
 
   const processOutbox = (hold: ReadonlySet<string>): number => processScenarioOutbox(store, hold, artifacts, mocks, clock);
 
-  // External views are served offline from sim_mock; no provider binary,
-  // no bus, no network. Params are validated against the declared schema
-  // (limit/cursor are harness pagination, not provider params).
   const queryExternalView = (viewId: string, params: JcsObject): ScenarioQueryResult | null => {
     const spec = artifacts.externalViews[viewId];
     if (spec === undefined) return null;
@@ -224,9 +217,6 @@ export function createScenarioHarness(
     };
   };
 
-  // Admission denials throw synchronously from emit; dispatch denials
-  // (cell Fail -> dlq with the diagnostic code) only settle at drain.
-  // assertDenied records those and drain flushes the expectation.
   const verifyPendingDenials = (): void => {
     for (const pending of pendingDenials.splice(0)) {
       const rows = withEngineDb(store, "ro", (db) =>
@@ -294,8 +284,6 @@ export function createScenarioHarness(
       });
       if (ioId === null) failScenario(`no ambiguous io_outbox row for ${ioKey(resourceId, op)}`);
       const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
-      // Embedded scenario settle: kernel-side markIoOutboxResult with the
-      // io-server reply normalization (isolated reconcile goes over IPC).
       markIoOutboxResult(
         store,
         ioId,

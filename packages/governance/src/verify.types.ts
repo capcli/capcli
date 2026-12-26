@@ -71,10 +71,6 @@ export interface ThrashCheckResult {
   readonly paused_until: number | null;
 }
 
-/**
- * Staged bundle plus its signature material, when known. Fields stay
- * snake_case: they mirror the on-disk bundle directory entries.
- */
 export interface SignedStagedBundle extends StagedBundleArtifact {
   readonly bundle_sig_json?: string | null | undefined;
   readonly bundle_registry_text?: string | undefined;

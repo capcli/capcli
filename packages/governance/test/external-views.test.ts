@@ -470,7 +470,6 @@ describe("bundle.swap cutover seam", () => {
         `committed:${shaB}->${shaA}`,
         "resume",
       ]);
-      // Double commitLocal is rejected.
       await expect(
         commitStagedBundleCutoverViaSwap({
           store,
@@ -492,8 +491,6 @@ describe("bundle.swap cutover seam", () => {
           },
         }),
       ).rejects.toThrow(/more than once/);
-      // Mismatched response echo is rejected (isolated-style callback that
-      // does not call commitLocal).
       await expect(
         commitStagedBundleCutoverViaSwap({
           store,

@@ -10,7 +10,6 @@ export interface SqliteSession {
   readonly exec: (sql: string) => void;
   readonly get: <T>(sql: string, params?: readonly SqlScalar[]) => T | null;
   readonly all: <T>(sql: string, params?: readonly SqlScalar[]) => readonly T[];
-  /** BEGIN IMMEDIATE transaction; rolls back on throw. */
   readonly transaction: <T>(fn: () => T) => T;
 }
 
@@ -221,7 +220,6 @@ export function quarantineCorruptDbFiles(dbPath: string): string {
   let quarantinePath = `${dbPath}.corrupt-${Date.now()}`;
   while (existsSync(quarantinePath)) quarantinePath = `${quarantinePath}-x`;
   for (const suffix of ["", "-wal", "-shm"]) {
-    // Retry transient Windows sharing violations (EBUSY/EPERM/EACCES).
     for (let attempt = 0; ; attempt += 1) {
       try {
         renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);

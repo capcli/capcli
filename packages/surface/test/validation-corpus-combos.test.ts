@@ -263,8 +263,6 @@ function runTransport(transport: TransportCase): void {
 describe("flag and verb-arg validation corpus", () => {
   for (const [name, shell, transport, code, remedy] of CASES) {
     test(name, () => {
-      // Shell argv parsing is client-owned (A7); surface corpus asserts the
-      // transport form of every case. Shell column documents the CLI form.
       void shell;
       if (transport === null) throw new Error(`corpus case ${name} has no transport form`);
       if (code === null) {

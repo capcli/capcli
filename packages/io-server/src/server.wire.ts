@@ -46,21 +46,10 @@ import {
 } from "./vault.wire.js";
 import { type StartWebhookServerOptions, type WebhookServerEntry, startWebhookServer } from "./webhook.wire.js";
 
-/**
- * io-server: sole vault.key owner, sole HTTP egress. Polls outbox.claim on
- * the kernel bus, decrypts vault secrets locally, runs IP-pinned HTTP with
- * the assertNoVaultLeak pre-reply gate, settles via outbox.complete
- * (E_SECRET_LEAK when the upstream echoes a secret). Also serves
- * vault.scan / vault.secret_set / vault.reload and the webhook + metrics
- * HTTP listener. Embedded mode injects store-backed claim/settle callbacks;
- * isolated mode (`__svc io`) talks to the kernel socket only.
- */
-
 export interface IoVaultContext {
   readonly stateDir: string;
   readonly backend: () => VaultBackend;
   readonly cache: VaultCache;
-  /** Vault refs declared by the active registry (scan covers files + these). */
   readonly vaultRefs: () => readonly VaultRef[];
 }
 
@@ -133,10 +122,8 @@ export interface StartIoServerOptions {
   readonly limitsOf?: (() => SystemLimits) | undefined;
   readonly envOf?: (() => RuntimeEnv) | undefined;
   readonly maxWorkersOf?: (() => number) | undefined;
-  /** Kernel bus client (isolated). Embedded mode passes claim/host instead. */
   readonly client?: WireClient | undefined;
   readonly claim?: ((limit: number, nowMs: number) => Promise<readonly IoOutboxQuotaRecord[]>) | undefined;
-  /** Embedded host overrides (settle/revoke/flush); vaultSecrets default to local vault. */
   readonly host?: Partial<IoHost> | undefined;
   readonly webhook?:
     | {
@@ -146,7 +133,6 @@ export interface StartIoServerOptions {
         readonly options: StartWebhookServerOptions;
       }
     | undefined;
-  /** Serve vault.* + health on this chan socket (isolated peer channel). */
   readonly chanSocketPath?: string | undefined;
   readonly chanToken?: string | undefined;
   readonly dataDir?: string | undefined;
@@ -276,7 +262,6 @@ export async function startIoServer(options: StartIoServerOptions): Promise<IoSe
   };
 }
 
-/** Kernel bus client for isolated io-server from supervisor env. */
 export function createIoKernelClient(input: {
   readonly kernelSocketPath: string;
   readonly dataDir: string;
@@ -285,11 +270,6 @@ export function createIoKernelClient(input: {
   return createWireClient(kernelSocketTransport(input));
 }
 
-/**
- * Isolated webhook admission host: signature verification stays in
- * io-server; permit resolution + admission go over `webhook.admit` to the
- * kernel, which resolves the webhook permit by resource and checks it.
- */
 export function createIsolatedWebhookHost(input: {
   readonly client: WireClient;
   readonly vaultSecrets: WebhookHost["vaultSecrets"];

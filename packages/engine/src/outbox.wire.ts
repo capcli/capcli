@@ -7,7 +7,7 @@ import {
   createCapcliError,
   parseJcs,
 } from "@capcli/protocol";
-import { revokePermitRowInTxn } from "./permit.repo.js";
+import { revokePermitRowInTxn } from "./permit-table.wire.js";
 import { decodeIoOutboxRow } from "./row-decode.core.js";
 import { enqueueReplyInTxn } from "./signal-lifecycle.wire.js";
 import { bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./store-txn.core.js";
@@ -119,11 +119,8 @@ export function claimPendingScenarioOutbox(store: EngineStore, holdKeys: Readonl
 }
 
 export interface ClaimOutboxOptions {
-  /** WAL mirror flush; awaited before claiming any at_most_once row. */
   readonly flushMirror?: (() => Promise<void>) | undefined;
-  /** Delivery mode lookup by resource/op (registry); absent = idempotent. */
   readonly deliveryOf?: ((resourceId: string, op: string) => "idempotent" | "at_most_once" | undefined) | undefined;
-  /** Rate quota lookup; rows for resources at quota are skipped this claim. */
   readonly rateLimitOf?: ((resourceId: string) => { readonly callsPerMin: number; readonly callsPerMonth: number } | undefined) | undefined;
 }
 
@@ -142,12 +139,6 @@ const quotaAllowsClaim = (db: StoreSession, resourceId: string, nowMs: number, o
   return monthCount < limit.callsPerMonth;
 };
 
-/**
- * Claim due outbox rows for io-server (outbox.claim). When any candidate is
- * at_most_once the WAL mirror flush is awaited BEFORE the claim commits, so
- * a crash after send can never resurrect the row as pending on restore.
- * Permit ids never leave the kernel: leases carry no permit_id.
- */
 export async function claimOutboxLeases(
   store: EngineStore,
   resourceIds: readonly string[],
@@ -197,26 +188,14 @@ export async function claimOutboxLeases(
   });
 }
 
-/** Settle fact; error_code stays a plain string so unknown peer codes settle as recorded. */
 export type OutboxSettleFact = Omit<OutboxCompleteRequest, "error_code"> & {
   readonly error_code?: string | undefined;
 };
 
-/**
- * Settle one outbox row from io-server (outbox.complete): reply enqueue
- * commits with the outbox update. An E_SECRET_LEAK settle revokes the
- * owning permit kernel-side (io-server never learns the permit id).
- * Returns false when the row is unknown.
- */
 const settleReplyOf = (settle: OutboxSettleFact): IoReply =>
   settle.reply_payload ??
   (settle.status === "done" ? { ok: true, data: null } : { ok: false, error_code: settle.error_code ?? DiagCode.E_IO_UPSTREAM });
 
-/**
- * Ambiguous io parks the saga for operator reconcile: cancel the await
- * timeout signals the io-issuing turn scheduled (causation = that turn),
- * else the timeout fails the cell while the upstream outcome is unknown.
- */
 export const cancelAwaitTimeoutsInTxn = (db: StoreSession, signalId: string): void => {
   db.run("UPDATE signals SET status = 'cancelled' WHERE causation_id = ? AND cancel_key IS NOT NULL AND status = 'queued'", [signalId]);
 };

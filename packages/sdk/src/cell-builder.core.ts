@@ -37,19 +37,11 @@ const EMPTY_CELL: CellState = {
   subHandlers: new Map(),
 };
 
-/**
- * State-config provenance without brand symbols or descriptor reflection:
- * each builder this module mints is registered in a WeakMap keyed by the
- * builder object itself, tagged with the owning cell builder's token.
- * A configure callback returning anything else (or another cell's builder)
- * is rejected; the config never travels on the public object.
- */
 interface StateCfgEntry {
   readonly owner: WeakKey;
   readonly cfg: StateCfg;
 }
 
-/** The single provenance table; mutation is encapsulated in its owner. */
 class StateCfgRegistry {
   private readonly byBuilder = new WeakMap<WeakKey, StateCfgEntry>();
 
@@ -74,7 +66,6 @@ const makeStateBuilder = <TState>(cfg: StateCfg, owner: WeakKey): StateConfigBui
       return makeStateBuilder<TState>(
         {
           ...cfg,
-          // Wire value is validated against the old schema before fn sees it.
           upcasts: Object.freeze([
             ...cfg.upcasts,
             { fromVer, upcast: (v) => assertStrictJcs(fn(checkedSchemaValue(schema, v, "state upcast input"))) },
@@ -88,7 +79,6 @@ const makeStateBuilder = <TState>(cfg: StateCfg, owner: WeakKey): StateConfigBui
   return builder;
 };
 
-/** Unphased internal builder; every argument is narrowed from `unknown` in cell-normalize/fail guards. */
 interface CellBuilderCore {
   readonly doc: (text: string) => CellBuilderCore;
   readonly summary: (text: string) => CellBuilderCore;
@@ -199,11 +189,6 @@ type InitialCellBuilder<TId extends string> = CellBuilder<
   InitialCellPhase
 >;
 
-/**
- * The phased public surface is compile-time only: the runtime object is
- * the unphased core, whose build() validates readiness (assertReady).
- * Narrowing checks the method shape actually present on the builder.
- */
 const isPhasedCellBuilder = <TId extends string>(builder: CellBuilderCore): builder is CellBuilderCore & InitialCellBuilder<TId> =>
   [
     builder.doc,

@@ -63,7 +63,6 @@ function transportPrintOpts(
   };
 }
 
-/** Serve one transport-command argv against an app; parsing is cli-parse. */
 export async function serveTransportCli(app: TransportApp, opts: ServeTransportCliOptions): Promise<ExitCode> {
   const argv = opts.argv ?? [];
   const isTty = opts.isTty ?? stdoutIsTty();

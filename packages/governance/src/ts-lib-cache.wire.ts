@@ -24,14 +24,6 @@ const tryBundledTsLib = (): string | null => {
   return dirname(fileUrlToPath(import.meta.url)).includes("$bunfs") && pathExists(join(exeDir, "manifest.json")) ? exeDir : null;
 };
 
-/**
- * The bundled assets are build-generated (gitignored in a source checkout,
- * shipped in the published package) and pinned by the embedded manifest
- * anchor, so an installed typescript/lib is never a substitute: it carries
- * no manifest.json and cannot pass anchor verification. Missing assets are
- * a typed failure naming the remedy, never a raw ENOENT or a silent
- * fallback to an unanchored lib.
- */
 const missingAssetsError = (dir: string): Error =>
   createCapcliError({
     code: DiagCode.E_IO_UPSTREAM,
@@ -51,12 +43,6 @@ interface TsLibBundle {
   readonly fileHashes: Readonly<Record<string, string>>;
 }
 
-/**
- * File hashes are over the raw bytes on disk, matching the build-time
- * manifest and anchored-directory verification byte for byte; line endings
- * are never normalized, so a CRLF-converted asset fails verification and
- * the remedy is regeneration (`bun run build`), not re-hashing.
- */
 export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
   if (!pathExists(tsLibDir)) throw missingAssetsError(tsLibDir);
   const names = readDirNames(tsLibDir)
@@ -70,11 +56,6 @@ export const readTsLibBundle = (tsLibDir: string): TsLibBundle => {
   };
 };
 
-/**
- * Load + anchor-verify the ts-lib bundle: bundled lib pinned by the embedded
- * manifest hash, explicit lib dir by its own manifest hash. Single
- * anchored-directory verification for both.
- */
 export const loadVerifiedTsLib = (explicitLib: string | null, tsVersion: string): TsLibBundle => {
   const tsLibDir = explicitLib ?? resolveTsLibDir();
   const bundle = readTsLibBundle(tsLibDir);

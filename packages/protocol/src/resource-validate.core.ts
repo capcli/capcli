@@ -117,7 +117,6 @@ export function validateResourceSpec(resource: ResourceSpec): void {
   validateDeclaredVaultRefs(resource);
 }
 
-/** Webhook scope must resolve to a concrete scope key; empty/wildcard never admits. */
 export function validateWebhookScopeCore(resolvedScope: string): string {
   if (resolvedScope.length === 0 || resolvedScope === "*") {
     throw createCapcliError({

@@ -140,7 +140,6 @@ export interface CancelMatchFact {
 }
 
 export interface TurnCommitPlan {
-  /** Redacted post-mutation state JSON for journal post_state_zst; null on delete/no-mutate. */
   readonly postStateJson: string | null;
   readonly signalId: string;
   readonly terminalStatus: TurnTerminalStatus;
@@ -231,7 +230,6 @@ export interface FaultInfo {
   readonly domainError: CapcliDomainError | null;
 }
 
-/** Caller-supplied S3 credentials; engine never reads AWS env vars itself. */
 export interface S3Credentials {
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
@@ -246,20 +244,17 @@ export type S3TransportResponse = PinnedHttpResponse;
 
 export type S3TransportFn = (req: S3TransportRequest) => Promise<S3TransportResponse>;
 
-/** Explicit S3 dependencies: credentials and clock injected; transport defaults to runtime pinned HTTP. */
 export interface S3Deps {
   readonly credentials: S3Credentials;
   readonly nowMs: ClockFn;
   readonly transport?: S3TransportFn | undefined;
 }
 
-/** Mirror target without a lease (restore push); binding adds the lease. */
 export interface MirrorTarget {
   readonly config: MirrorConfig;
   readonly s3: S3Deps;
 }
 
-/** Mirror binding threaded through dispatch/io/permit: config + lease + explicit S3 deps. */
 export interface MirrorBinding extends MirrorTarget {
   readonly lease: MirrorLease;
 }
@@ -271,10 +266,6 @@ export interface WorkerRunOptions {
   readonly env?: RuntimeEnv | undefined;
 }
 
-/**
- * One approval-gate candidate fact per (cell, message). Engine returns facts;
- * surface ranks them with protocol rankApprovalGateMessage and picks.
- */
 export interface ApprovalGateCandidateFact {
   readonly target: string;
   readonly payload: JcsObject;
@@ -287,7 +278,6 @@ export interface ApprovalGateCandidateFact {
   readonly stateStatus: string | null;
 }
 
-/** Literal vault-secret scan verdict from io-server (vault.scan); plaintext never crosses. */
 export interface VaultScanResult {
   readonly leaked: boolean;
   readonly redacted?: string | undefined;
@@ -297,25 +287,14 @@ export interface VaultScanResult {
 
 export type VaultScanFn = (text: string) => Promise<VaultScanResult>;
 
-/** Synchronous vault scan for embedded in-process io-server (scenario harness). */
 export type VaultScanSyncFn = (text: string) => VaultScanResult;
 
 export type SqlViewQueryInput = ViewQueryInput & {
   readonly def: ResolvedViewEntry;
 };
 
-/** SQL view execution via sql-view-server (embedded in-proc handle or bus query.route). */
 export type SqlViewQueryFn = (input: SqlViewQueryInput) => Promise<ViewEnvelope>;
 
-/**
- * Kernel handle options injected by the embedding process (surface daemon).
- * - vaultScan: io-server vault.scan RPC (isolated) or in-proc io-server scan
- *   (embedded). Required fail-closed whenever the active registry declares
- *   vault refs (or requireVaultScan is set): without it dispatch refuses to
- *   admit/commit rather than risk persisting a leaked secret.
- * - sqlViewQuery: sql-view-server handle; prefetch/fence fail typed
- *   E_IO_UPSTREAM when absent (kernel never runs view SQL itself).
- */
 export interface EngineHandleOptions {
   readonly vaultScan?: VaultScanFn | undefined;
   readonly vaultScanSync?: VaultScanSyncFn | undefined;

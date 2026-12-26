@@ -88,7 +88,6 @@ export function startRpcHttpServer(
   formatLineError: LineErrorFormatter,
   opts?: RpcHttpOptions,
 ): Promise<RpcServerHandle> {
-  // Single bind-policy gate: runtime startPolicyHttpServer asserts below.
   const https = addr.startsWith("https://");
   const { hostname, port, path } = parseBindAddr(https ? `http://${addr.slice("https://".length)}` : addr, { allowZeroPort: true });
   const gate = createRpcGate(MAX_CONCURRENT_RPCS);

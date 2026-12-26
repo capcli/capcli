@@ -1,7 +1,7 @@
 import type { BlobRefInput, BlobRow } from "@capcli/protocol";
 import { sha256Bytes } from "@capcli/runtime";
 import { assertBlobScopeAccessCore, assertBlobUploadPolicyCore } from "./blob-policy.core.js";
-import { getBlobRow, putBlobRow } from "./blob.repo.js";
+import { getBlobRow, putBlobRow } from "./blob.wire.js";
 import type { EngineStore } from "./store.types.js";
 
 export function putBlob(input: {

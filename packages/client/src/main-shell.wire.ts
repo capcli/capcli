@@ -40,7 +40,6 @@ async function serveMcpHttpUntilStopped(app: TransportApp, mcpAddr: string, perm
   }
 }
 
-/** Transport choice (stdio vs HTTP) routes here; mcp-stdio stays stdio-only. */
 export async function runMcpWithApp(app: TransportApp, mcpAddr: string | undefined, permitToken: string | undefined): Promise<void> {
   if (mcpAddr !== undefined) parseMcpHttpAddr(mcpAddr);
   if (mcpAddr !== undefined) await serveMcpHttpUntilStopped(app, mcpAddr, permitToken);

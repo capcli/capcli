@@ -10,8 +10,8 @@ import { planTurnFaultCore } from "../src/dispatch-commit.core.js";
 import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
 import { buildClaimedTurnContextCore } from "../src/dispatch-exec.core.js";
 import { buildTurnInputCore } from "../src/dispatch-exec.core.js";
-import { readJournalByCorrScoped } from "../src/journal.repo.js";
-import { readCellCountByType, readCellCounts } from "../src/metrics.repo.js";
+import { readJournalByCorrScoped } from "../src/journal.wire.js";
+import { readCellCountByType, readCellCounts } from "../src/metrics-table.wire.js";
 import { readIoOutboxItem } from "../src/outbox.wire.js";
 import { claimNextSignals } from "../src/signal-lifecycle.wire.js";
 import { reclaimExpiredLeases } from "../src/signal-lifecycle.wire.js";
@@ -352,8 +352,6 @@ describe("deterministic ids and atomic writer", () => {
     writeFileSync(existing, "keep");
     const link = join(dir, "link.txt");
     if (process.platform === "win32") {
-      // File symlinks need privilege on Windows; a directory junction is the
-      // unprivileged link form and is likewise a non-regular overwrite target.
       const targetDir = join(dir, "target-dir");
       mkdirSync(targetDir);
       symlinkSync(targetDir, link, "junction");
