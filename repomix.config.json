@@ -12,7 +12,7 @@
     "files": true,
     "removeComments": false,
     "removeEmptyLines": false,
-    "compress": false,
+    "compress": true,
     "topFilesLength": 5,
     "showLineNumbers": false,
     "truncateBase64": false,
@@ -27,7 +27,16 @@
       "includeLogsCount": 50
     }
   },
-  "include": ["examples/", "packages/"],
+  "include": [
+      //  "examples/", 
+        "packages/",
+   //     "docs/",
+    //    "scripts/",
+ //       "docs/capcli.project-structure.md",
+ //       "docs/capcli.architecture.md",
+ //       "docs/capcli.demo.md",
+    //    "examples/"
+        ],
   "ignore": {
     "useGitignore": true,
     "useDotIgnore": true,
@@ -41,3 +50,4 @@
     "encoding": "o200k_base"
   }
 }
+    
