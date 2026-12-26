@@ -73,7 +73,7 @@ describe("apply vault ordering", () => {
       expect(meta).toEqual({ active_bundle_sha: SENTINEL_ACTIVE_SHA, write_seq: 11, cutover_locked: 0 });
     } finally {
       store.close();
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       for (const key of ENV_KEYS) {
         const before = prev.get(key);
         if (before === undefined) delete process.env[key];

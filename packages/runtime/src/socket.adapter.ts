@@ -1,6 +1,9 @@
 import { FFIType, dlopen, ptr } from "bun:ffi";
+import { lstatSync, unlinkSync } from "node:fs";
 import { isIP } from "node:net";
-import { DiagCode, FROZEN_LIMITS, createCapcliError, extractErrCode } from "@capcli/protocol";
+import { DiagCode, FROZEN_LIMITS, createCapcliError, extractErrCode, utf8Bytes } from "@capcli/protocol";
+
+const IS_WIN32 = process.platform === "win32";
 
 export interface RuntimeSocket {
   readonly write: (bytes: Uint8Array) => number;
@@ -8,10 +11,11 @@ export interface RuntimeSocket {
   readonly terminate: () => void;
   /**
    * Kernel-reported peer uid for Unix sockets (SO_PEERCRED on Linux,
-   * getpeereid on macOS). Returns null when the platform/FFI path is
-   * unavailable or the socket is not a Unix socket — never a spoofed or
-   * client-supplied value. Callers MUST NOT fall back to trusting a
-   * client-supplied hostUid when this returns null on unix://.
+   * getpeereid on macOS). Always null on Windows, which has no peer-uid
+   * credential for AF_UNIX sockets. Returns null when the platform/FFI
+   * path is unavailable or the socket is not a Unix socket — never a
+   * spoofed or client-supplied value. Callers MUST NOT fall back to
+   * trusting a client-supplied hostUid when this returns null on unix://.
    */
   readonly peerUid: () => number | null;
 }
@@ -123,20 +127,67 @@ function definedHandlers(handlers: RuntimeSocketHandlers): Bun.SocketHandler<und
   };
 }
 
+/**
+ * Normalize a Unix-socket path for the platform: strip a `unix://` prefix,
+ * and on Windows accept native paths (`C:\dir\daemon.sock`, with or
+ * without a leading slash before the drive letter) by converting to
+ * backslash separators, which is what Bun's AF_UNIX support binds.
+ */
+function normalizeUnixPath(socketPath: string): string {
+  const raw = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
+  if (!IS_WIN32) return raw;
+  return raw.replace(/^\/([a-zA-Z]:)/, "$1").replace(/\//g, "\\");
+}
+
+/** sockaddr_un sun_path capacity: 108 bytes on Linux/Windows, 104 on macOS. */
+function assertUnixPathFits(path: string): void {
+  const limit = process.platform === "darwin" ? 103 : 107;
+  if (utf8Bytes(path).byteLength > limit)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unix socket path exceeds ${limit} bytes: ${path}; use a shorter socket path`,
+      culprit: "caller",
+    });
+}
+
 export async function connectSocket(options: RuntimeConnectOptions): Promise<RuntimeSocket> {
   const socket = definedHandlers(options.socket);
-  const raw =
-    "unix" in options
-      ? await Bun.connect({ unix: options.unix, socket })
-      : await Bun.connect({ hostname: options.hostname, port: options.port, socket });
-  return wrapSocket(raw);
+  if ("unix" in options) {
+    const path = normalizeUnixPath(options.unix);
+    assertUnixPathFits(path);
+    return wrapSocket(await Bun.connect({ unix: path, socket }));
+  }
+  return wrapSocket(await Bun.connect({ hostname: options.hostname, port: options.port, socket }));
 }
 
 export function listenSocket(options: { readonly unix: string; readonly socket: RuntimeSocketHandlers }): RuntimeListener {
-  const listener = Bun.listen({ unix: options.unix, socket: definedHandlers(options.socket) });
+  const path = normalizeUnixPath(options.unix);
+  assertUnixPathFits(path);
+  const listener = Bun.listen({ unix: path, socket: definedHandlers(options.socket) });
+  // Identity of the socket file we bound, so stop() unlinks only our own
+  // stale file (Windows and POSIX both leave it behind) and never a
+  // successor's or an unrelated file.
+  let boundIno: number | undefined;
+  let boundDev: number | undefined;
+  try {
+    const st = lstatSync(path);
+    boundIno = st.ino;
+    boundDev = st.dev;
+  } catch {
+    boundIno = undefined;
+    boundDev = undefined;
+  }
   return {
     stop: async (closeActiveConnections?: boolean): Promise<void> => {
       await listener.stop(closeActiveConnections);
+      if (closeActiveConnections !== true || boundIno === undefined) return;
+      try {
+        const st = lstatSync(path);
+        if (st.ino === boundIno && st.dev === boundDev && (st.isSocket() || IS_WIN32)) unlinkSync(path);
+      } catch (err) {
+        // Already gone is the goal state; any other cleanup failure surfaces.
+        if (extractErrCode(err) !== "ENOENT") throw err;
+      }
     },
   };
 }
@@ -144,7 +195,7 @@ export function listenSocket(options: { readonly unix: string; readonly socket: 
 const PROBE_TIMEOUT_MS = Math.min(FROZEN_LIMITS.RPC_TIMEOUT_MS, FROZEN_LIMITS.MIRROR_HEARTBEAT_MS);
 
 export async function probeUnixSocket(socketPath: string): Promise<boolean> {
-  const rawPath = socketPath.startsWith("unix://") ? socketPath.slice(7) : socketPath;
+  const rawPath = normalizeUnixPath(socketPath);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const connect = connectSocket({ unix: rawPath, socket: { data: () => undefined, error: () => undefined } });

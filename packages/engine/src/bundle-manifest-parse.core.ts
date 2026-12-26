@@ -15,6 +15,7 @@ import {
   reqPlainObj,
 } from "@capcli/protocol";
 import type { BundleManifestFile, BundleManifestV2, BundleSigFile } from "./bundle-manifest.types.js";
+import { isPortableRelativePathCore, pathFoldKeyCore } from "./portable-path.core.js";
 
 export const BUNDLE_SIG_FILENAME = "bundle.sig.json";
 
@@ -51,7 +52,13 @@ const parseManifestFile = (raw: JcsValue | undefined): BundleManifestFile => {
   const sha256 = reqNonEmptyStr(raw, "sha256");
   const size = reqSigSize(raw, path);
   if (!SHA256_HEX_RE.test(sha256)) sigContractFailCore(`manifest file ${path} sha256 invalid`);
-  if (path.startsWith("/") || path.split("/").includes("..") || path.includes("\\") || path === BUNDLE_SIG_FILENAME) {
+  if (
+    path.startsWith("/") ||
+    path.split("/").includes("..") ||
+    path.includes("\\") ||
+    path === BUNDLE_SIG_FILENAME ||
+    !isPortableRelativePathCore(path)
+  ) {
     sigContractFailCore(`manifest file path invalid: ${path}`);
   }
   return { path, sha256, size };
@@ -80,7 +87,7 @@ const parseManifest = (raw: JcsValue | undefined): BundleManifestV2 => {
   if (!isArrayOf(rawFiles)) return sigContractFailCore("manifest files must be array");
   const files = rawFiles.map(parseManifestFile);
   const paths = files.map((f) => f.path);
-  if (new Set(paths).size !== paths.length) sigContractFailCore("manifest files contain duplicate paths");
+  if (new Set(paths.map(pathFoldKeyCore)).size !== paths.length) sigContractFailCore("manifest files contain duplicate paths");
   const sorted = [...paths].sort(cmpLex);
   if (paths.some((path, i) => path !== sorted[i])) sigContractFailCore("manifest files must be sorted by path");
   return { version: 2, bundle_sha256: bundleSha, registry_sha256: registrySha, contracts_sha256: contractsSha, files };

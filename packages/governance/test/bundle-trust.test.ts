@@ -14,6 +14,16 @@ import {
 } from "../src/bundle-trust.wire.js";
 
 const enc = new TextEncoder();
+const IS_WIN32 = process.platform === "win32";
+// POSIX: the signing key is exactly 0600. Windows: mode bits are synthetic
+// (0666, or 0444 when read-only) and the ACL governs access, so assert the
+// key exists and stays writable instead of claiming a 0600 Windows lacks.
+const expectSigningKeyMode = (keyPath: string): void => {
+  const mode = statSync(keyPath).mode & 0o777;
+  if (IS_WIN32) expect(mode & 0o200).not.toBe(0);
+  else expect(mode).toBe(0o600);
+};
+
 const ENV_KEYS = ["CAPCLI_BUNDLE_PUBKEY", "CAPCLI_BUNDLE_SIGNING_KEY", "CAPCLI_ALLOW_UNSIGNED_BUNDLE"] as const;
 
 const withTrustEnv = (vars: Readonly<Record<string, string>>, fn: () => void): void => {
@@ -62,7 +72,7 @@ describe("bundle trust policy resolution", () => {
         expect(trust.unsigned).toBeNull();
       });
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -77,7 +87,7 @@ describe("bundle trust policy resolution", () => {
         expect(() => signBundleFiles(files(), trust)).toThrow("bundle signing key not found at CAPCLI_BUNDLE_SIGNING_KEY path");
       });
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -91,7 +101,7 @@ describe("bundle trust policy resolution", () => {
         expect(trust.unsignedRejection).toContain("CAPCLI_ALLOW_UNSIGNED_BUNDLE=1");
       });
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -105,7 +115,7 @@ describe("bundle trust policy resolution", () => {
           expect(verifyBundleFiles({ ...files(), sigText: null }, trust)).toEqual({ unsigned: true });
         });
       } finally {
-        rmSync(stateDir, { recursive: true, force: true });
+        rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
     const prodDir = makeStateDir("prod");
@@ -119,7 +129,7 @@ describe("bundle trust policy resolution", () => {
       expect(() => assertUnsignedBundleAllowed("prod", true, "apply")).toThrow("not honored in prod");
       expect(assertUnsignedBundleAllowed("sim", true, "apply")).toEqual({ mode: "allow_unsigned", env: "sim", context: "apply" });
     } finally {
-      rmSync(prodDir, { recursive: true, force: true });
+      rmSync(prodDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -131,37 +141,37 @@ describe("bundle trust policy resolution", () => {
         expect(() => verifyBundleFiles({ ...files(), sigText: null }, trust)).toThrow("unsigned bundle rejected");
       });
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });
 
 describe("bundle trust sign/verify", () => {
-  test("default key auto-creates at mode 0600 and round-trips sign/verify", () => {
+  test("default key auto-creates (mode 0600 on POSIX) and round-trips sign/verify", () => {
     const stateDir = makeStateDir("dev");
     try {
       withTrustEnv({}, () => {
         const trust = resolveBundleTrust(stateDir, "apply");
         const sigText = signBundleFiles(files(), trust);
         const keyPath = localBundleSigningKeyPath(stateDir);
-        expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+        expectSigningKeyMode(keyPath);
         expect(verifyBundleFiles({ ...files(), sigText }, trust)).toEqual({ unsigned: false });
       });
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
-  test("writeBundleSigningKeyAtomic writes at mode 0600", () => {
+  test("writeBundleSigningKeyAtomic writes the key (mode 0600 on POSIX)", () => {
     const stateDir = makeStateDir(null);
     try {
       const pair = generateEd25519KeyPairSync();
       const keyPath = join(stateDir, "private", "keys", "bundle-signing.key");
       const written = writeBundleSigningKeyAtomic(keyPath, pair.privateKeyPem);
       expect(written).toBe(pair.privateKeyPem);
-      expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+      expectSigningKeyMode(keyPath);
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -182,8 +192,8 @@ describe("bundle trust sign/verify", () => {
         expect(() => verifyBundleFiles({ ...files(), sigText }, trust)).toThrow("bundle signed by unpinned key");
       });
     } finally {
-      rmSync(signerDir, { recursive: true, force: true });
-      rmSync(verifierDir, { recursive: true, force: true });
+      rmSync(signerDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(verifierDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -201,7 +211,7 @@ describe("bundle trust sign/verify", () => {
         expect(() => verifyBundleFiles({ ...bad, sigText }, trust)).toThrow("bundle signature");
       });
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

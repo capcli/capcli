@@ -1,6 +1,7 @@
 import { canonicalizeJcs, cmpLex, objectEntries } from "@capcli/protocol";
 import { BUNDLE_SIG_FILENAME, sigContractFailCore, sigFailCore } from "./bundle-manifest-parse.core.js";
 import type { BundleFilesInput, BundleManifestFile, BundleManifestV2 } from "./bundle-manifest.types.js";
+import { isPortableRelativePathCore, pathFoldKeyCore } from "./portable-path.core.js";
 
 const REQUIRED_SIGNED_FILES: readonly string[] = ["registry.json", "contracts.d.ts", "vault_refs.json"];
 
@@ -15,6 +16,13 @@ export function buildBundleManifestCore(
     .filter(([path]) => path !== BUNDLE_SIG_FILENAME)
     .map(([path, bytes]): BundleManifestFile => ({ path, sha256: sha256Bytes(bytes), size: bytes.byteLength }))
     .sort((a, b) => cmpLex(a.path, b.path));
+  const folded = new Set<string>();
+  for (const entry of entries) {
+    if (!isPortableRelativePathCore(entry.path) || folded.has(pathFoldKeyCore(entry.path))) {
+      sigContractFailCore(`manifest file path is not portable across filesystems: ${entry.path}`);
+    }
+    folded.add(pathFoldKeyCore(entry.path));
+  }
   return {
     version: 2,
     bundle_sha256: bundleSha256,

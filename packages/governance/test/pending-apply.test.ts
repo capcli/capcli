@@ -49,7 +49,7 @@ const withDb = (fn: (db: SqliteSession) => void): void => {
     fn(db);
   } finally {
     handle.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 };
 

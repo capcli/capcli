@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type JcsValue, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
@@ -12,6 +12,7 @@ import { initRuntimeMeta } from "../src/store.wire.js";
 import { classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
 
 const roots: string[] = [];
+const isWin32 = process.platform === "win32";
 const makeDir = (label: string): string => {
   const dir = mkdtempSync(join(tmpdir(), `capcli-wave2b-${label}-`));
   roots.push(dir);
@@ -20,7 +21,7 @@ const makeDir = (label: string): string => {
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterAll(async () => {
   for (const server of servers) await server.stop(true);
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 const codeOf = (fn: () => JcsValue | object | undefined): string => {
   try {
@@ -168,7 +169,7 @@ describe("store open integrity", () => {
     const priv = join(dir, "private");
     expect(readdirSync(priv).filter((n) => n.startsWith("pre-migration"))).toEqual([]);
   });
-  test("migration backup is deterministic under private with 0600", () => {
+  test("migration backup is deterministic under private and private to the owner", () => {
     const dir = makeDir("migbackup");
     const dbPath = join(dir, "private", "capcli.db");
     const seed = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
@@ -181,7 +182,8 @@ describe("store open integrity", () => {
     migrated.close();
     const backup = join(dir, "private", "pre-migration-v1-to-v2.db");
     expect(existsSync(backup)).toBe(true);
-    expect(statSync(backup).mode & 0o777).toBe(0o600);
+    if (!isWin32) expect(statSync(backup).mode & 0o777).toBe(0o600);
+    expect(readFileSync(backup).subarray(0, 15).toString("utf8")).toBe("SQLite format 3");
   });
 });
 

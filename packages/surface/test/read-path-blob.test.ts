@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RegistryViewEntry } from "@capcli/protocol";
@@ -51,18 +51,40 @@ describe("blob mime sniffing rejects declared/content mismatch", () => {
 describe("blob source regular-file enforcement", () => {
   test("FIFO and symlink sources reject promptly instead of hanging", () => {
     const dir = mkdtempSync(join(tmpdir(), "capcli-blob-src-"));
+    const outside = mkdtempSync(join(tmpdir(), "capcli-blob-outside-"));
     try {
       writeFileSync(join(dir, "real.pdf"), "%PDF-1.4\n");
-      symlinkSync(join(dir, "real.pdf"), join(dir, "link.pdf"));
-      expect(spawnSync("mkfifo", [join(dir, "pipe.pdf")]).status).toBe(0);
-      expect(() => readWorktreeBlobBytes("pipe.pdf", dir)).toThrow(/not a regular file/);
-      expect(() => readFileBytes(join(dir, "pipe.pdf"))).toThrow(/not a regular file/);
-      expect(() => readWorktreeBlobBytes("link.pdf", dir)).toThrow(/symlink forbidden/);
+      writeFileSync(join(outside, "secret.pdf"), "%PDF-1.4\n");
+      mkdirSync(join(dir, "subdir"));
+      // Directory sources are not regular files on any platform.
+      expect(() => readFileBytes(join(dir, "subdir"))).toThrow(/not a regular file/);
+      if (process.platform !== "win32") {
+        // FIFOs do not exist on win32; there is no mkfifo to gate around.
+        expect(spawnSync("mkfifo", [join(dir, "pipe.pdf")]).status).toBe(0);
+        expect(() => readWorktreeBlobBytes("pipe.pdf", dir)).toThrow(/not a regular file/);
+        expect(() => readFileBytes(join(dir, "pipe.pdf"))).toThrow(/not a regular file/);
+      }
+      let linked = false;
+      try {
+        symlinkSync(join(dir, "real.pdf"), join(dir, "link.pdf"));
+        linked = true;
+      } catch (err) {
+        // win32 file symlinks need privilege or Developer Mode (EPERM).
+        // Junctions need neither and still exercise confinement below.
+        if (process.platform !== "win32") throw err;
+      }
+      if (linked) expect(() => readWorktreeBlobBytes("link.pdf", dir)).toThrow(/symlink forbidden/);
+      else {
+        symlinkSync(outside, join(dir, "linkdir"), "junction");
+        expect(() => readWorktreeBlobBytes("linkdir/secret.pdf", dir)).toThrow(/escapes the workspace|symlink forbidden/);
+      }
       expect(() => readWorktreeBlobBytes("/etc/passwd", dir)).toThrow(/relative path/);
+      expect(() => readWorktreeBlobBytes("C:\\Windows\\win.ini", dir)).toThrow(/relative path/);
       expect(() => readWorktreeBlobBytes("../outside.pdf", dir)).toThrow(/relative path/);
       expect(readWorktreeBlobBytes("real.pdf", dir).byteLength).toBeGreaterThan(0);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 });

@@ -33,7 +33,7 @@ import {
   objectEntries,
 } from "@capcli/protocol";
 import { decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { collectWorktreeArchive, encodeBase64, readOptionalTextFile } from "@capcli/runtime";
+import { collectWorktreeArchive, encodeBase64, join, readOptionalTextFile } from "@capcli/runtime";
 import { assertSurfaceAssetsIntegrity } from "./assets-integrity.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { projectCaps } from "./caps-projection.core.js";
@@ -133,8 +133,8 @@ export function exportVerifyClientFiles(
 ): Record<string, string> | undefined {
   const sigText =
     bundle.bundle_sig_json ??
-    readOptionalTextFile(`${bundle.bundle_dir}/bundle.sig.json`) ??
-    readOptionalTextFile(`${bundle.bundle_dir}/${bundle.bundle_sha256}/bundle.sig.json`);
+    readOptionalTextFile(join(bundle.bundle_dir, "bundle.sig.json")) ??
+    readOptionalTextFile(join(bundle.bundle_dir, bundle.bundle_sha256, "bundle.sig.json"));
   if (typeof sigText !== "string" || sigText.length === 0)
     throw createCapcliError({
       code: DiagCode.E_SCHEMA_DRIFT,

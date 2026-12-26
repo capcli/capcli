@@ -272,11 +272,15 @@ export { toPrefetchedViewsMap } from "./prefetch.core.js";
 export { getDotPath, normalizeDotPath, pickJsonField } from "./dot-path.core.js";
 export { normalizeArchiveEntries, BUNDLE_FILE_RE, assertResolvedPayload, mapBlobRefs } from "./archive.core.js";
 export {
+  RPC_ADDR_HINT,
   assertMirrorUri,
   isLoopbackAddress,
   isLoopbackHost,
   normalizeHostname,
+  normalizeRpcAddrCore,
   parseBindAddr,
+  sameSocketEndpoint,
+  socketEndpointPath,
   stripIpv6Brackets,
   parseUrl,
 } from "./url.core.js";

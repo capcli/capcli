@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   CapcliDomainError,
   DEFAULT_SYSTEM_BLOBS,
@@ -92,7 +92,7 @@ const withEnv = (values: Readonly<Record<string, string | undefined>>, fn: () =>
 };
 
 afterAll(() => {
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("worker sandbox modes", () => {
@@ -246,7 +246,10 @@ describe("bundle archive hardening", () => {
     });
     const unpacked = unpackBundleZst(packed, "/tmp/bundle-out");
     expect(unpacked.format).toBe("v2");
-    expect(unpacked.files.map((file) => file.filePath)).toEqual(["/tmp/bundle-out/cells/a.js", "/tmp/bundle-out/cells/b.js"]);
+    expect(unpacked.files.map((file) => file.filePath)).toEqual([
+      join(resolve("/tmp/bundle-out"), "cells", "a.js"),
+      join(resolve("/tmp/bundle-out"), "cells", "b.js"),
+    ]);
   });
 
   test("v1 archive without CAPBNDL magic is rejected", () => {
@@ -266,6 +269,21 @@ describe("bundle archive hardening", () => {
     expect(syncErrorCode(() => unpackBundleZst(frameTrailing, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
     const countMismatch = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("a.js", "1")], 2)));
     expect(syncErrorCode(() => unpackBundleZst(countMismatch, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+  });
+
+  test("case-folded duplicates and Windows-unportable entry paths are rejected", () => {
+    const foldDuplicate = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry("Cells/a.js", "1"), entry("cells/A.js", "2")], 2)));
+    expect(syncErrorCode(() => unpackBundleZst(foldDuplicate, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    for (const name of ["cells/con.js", "cells/a:b.js", "cells/name."]) {
+      const raw = new Uint8Array(Bun.zstdCompressSync(v2Raw([entry(name, "1")], 1)));
+      expect(syncErrorCode(() => unpackBundleZst(raw, "/tmp/bundle-out"))).toBe(DiagCode.E_SCHEMA_DRIFT);
+      expect(syncErrorCode(() => compressBundleCells({ [name]: new TextEncoder().encode("1") }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    }
+    expect(
+      syncErrorCode(() =>
+        compressBundleCells({ "Cells/a.js": new TextEncoder().encode("1"), "cells/A.js": new TextEncoder().encode("2") }),
+      ),
+    ).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("zstd bomb and oversized entries hit decompressed caps", () => {

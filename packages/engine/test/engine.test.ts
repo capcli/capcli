@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs, deriveTurnUuid } from "@capcli/protocol";
@@ -34,7 +34,7 @@ const makeStore = (label: string): EngineStore => {
 };
 
 afterAll(() => {
-  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const syntheticSignal = (overrides: Partial<SignalRow> & { readonly id: string }): SignalRow => ({
@@ -351,7 +351,15 @@ describe("deterministic ids and atomic writer", () => {
     const existing = join(dir, "existing.txt");
     writeFileSync(existing, "keep");
     const link = join(dir, "link.txt");
-    symlinkSync(existing, link);
+    if (process.platform === "win32") {
+      // File symlinks need privilege on Windows; a directory junction is the
+      // unprivileged link form and is likewise a non-regular overwrite target.
+      const targetDir = join(dir, "target-dir");
+      mkdirSync(targetDir);
+      symlinkSync(targetDir, link, "junction");
+    } else {
+      symlinkSync(existing, link);
+    }
     expect(() => writeFileAtomicAdapter(link, new TextEncoder().encode("evil"), { mode: 0o600 })).toThrow();
     expect(readText(existing)).toBe("keep");
     writeFileAtomicAdapter(join(dir, "fresh.txt"), new TextEncoder().encode("ok"), { mode: 0o600 });

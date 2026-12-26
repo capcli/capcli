@@ -14,6 +14,7 @@ import type {
 } from "./protocol.types.js";
 import { suggestionSuffix } from "./suggest.core.js";
 import type { OutputFormat } from "./system.types.js";
+import { RPC_ADDR_HINT, normalizeRpcAddrCore } from "./url.core.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
 /**
@@ -506,14 +507,21 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   f({ cliFlag: "--payload", wireKey: "payload", kind: "string", verbs: ["data"], description: "reconcile payload" }),
   f({ cliFlag: "--recovery", wireKey: "recovery", kind: "boolean", verbs: ["up"], description: "recovery readonly mode" }),
   f({ cliFlag: "--webhook-addr", wireKey: "webhook_addr", kind: "string", verbs: ["up"], description: "webhook bind address" }),
-  f({ cliFlag: "--rpc-addr", wireKey: "rpc_addr", kind: "string", verbs: ["init", "up"], description: "rpc bind address" }),
+  f({
+    cliFlag: "--rpc-addr",
+    wireKey: "rpc_addr",
+    kind: "string",
+    verbs: ["init", "up"],
+    description: "rpc bind address",
+    extra: { valueRule: "rpc_addr" },
+  }),
   f({
     cliFlag: "--rpc-addr",
     wireKey: "rpc_addr",
     kind: "string",
     verbs: REMOTE_RPC_VERBS,
     description: "daemon rpc endpoint",
-    extra: { cliOnly: true },
+    extra: { cliOnly: true, valueRule: "rpc_addr" },
   }),
   f({
     cliFlag: "--rpc-tls-cert",
@@ -568,7 +576,8 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]*$/;
 
 interface ValueRuleDef {
-  readonly re: RegExp;
+  readonly re?: RegExp;
+  readonly test?: (raw: string) => boolean;
   readonly hint: string;
   readonly message?: ((flag: string, raw: string) => string) | undefined;
 }
@@ -584,6 +593,17 @@ const VALUE_RULES: Readonly<Record<CliFlagValueRule, ValueRuleDef>> = Object.fre
   mirror_uri: {
     re: /^(?:none|s3:\/\/[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](?:\/[^\s?#]*)?)$/,
     hint: "expected s3://<bucket>[/<prefix>] or none",
+  },
+  rpc_addr: {
+    test: (raw) => {
+      try {
+        normalizeRpcAddrCore(raw, { allowHttps: true });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    hint: RPC_ADDR_HINT,
   },
   idempotency_key: { re: ID_RE, hint: "expected an idempotency key" },
   id_token: { re: ID_RE, hint: "expected an id" },
@@ -610,7 +630,7 @@ const usageFor = (verb: CapcliVerb | undefined): string | undefined => (verb ===
 function assertValueRule(spec: CliFlagSpec, raw: string, verb: CapcliVerb | undefined): void {
   if (spec.valueRule === undefined) return;
   const rule = VALUE_RULES[spec.valueRule];
-  if (rule.re.test(raw)) return;
+  if (rule.test !== undefined ? rule.test(raw) : rule.re?.test(raw) === true) return;
   const message =
     rule.message !== undefined
       ? rule.message(spec.cliFlag, raw)
@@ -679,7 +699,7 @@ function validateList(spec: CliFlagSpec, raw: JcsValue, verb: CapcliVerb | undef
   if (new Set(items).size !== items.length) throw contractError(`flag ${spec.cliFlag} has duplicate items`, usageFor(verb));
   if (spec.valueRule === "fields_list") {
     for (const item of items) {
-      if (!VALUE_RULES.fields_list.re.test(item))
+      if (VALUE_RULES.fields_list.re?.test(item) !== true)
         throw createCapcliError({
           code: "E_CONTRACT_VIOLATION",
           remedy: `invalid --fields item ${JSON.stringify(item)}; expected column names`,

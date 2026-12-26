@@ -1,4 +1,4 @@
-import { constants, closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { DiagCode, type TlsLabels, type TlsOptions, createCapcliError, decodeUtf8 } from "@capcli/protocol";
 
 export interface TlsMaterialOptions {
@@ -11,6 +11,9 @@ export interface TlsMaterialOptions {
 const MAX_TLS_MATERIAL_BYTES = 64 * 1024 * 1024;
 
 function readTlsFileCapped(path: string, noFollow: boolean): string {
+  // Explicit lstat check: O_NOFOLLOW is a no-op on Windows.
+  if (noFollow && lstatSync(path).isSymbolicLink())
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${path}`, culprit: "caller" });
   const flags = constants.O_RDONLY | constants.O_NONBLOCK | (noFollow ? constants.O_NOFOLLOW : 0);
   const fd = openSync(path, flags);
   try {

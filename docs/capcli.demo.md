@@ -38,7 +38,7 @@ escrow-system/
 ├── scenarios/
 │   └── escrow_e2e.ts                 # Deterministic E2E scenario (clock, 429, ambiguous Io, taint, isolation)
 └── .capcli/                          # Daemon-owned, .gitignore'd (relocatable via CAPCLI_STATE_DIR)
-    ├── private/                      # 0700 capcli:capcli (instance.json, capcli.db, keys/, snapshots/)
+    ├── private/                      # POSIX 0700 capcli:capcli (instance.json, capcli.db, keys/, snapshots/)
     └── public/                       # 0755 capcli:capcli (bundles/<sha>/, sdk/contracts.d.ts, capcli.sock)
 ```
 

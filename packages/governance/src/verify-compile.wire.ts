@@ -61,7 +61,11 @@ export function runCompileStage(
   const tsLibDir = explicitLib ?? resolveTsLibDir();
   const bundle = readTsLibBundle(tsLibDir);
   if (bundle.manifestText === null)
-    throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "ts-lib dir has no manifest.json", culprit: "engine" });
+    throw createCapcliError({
+      code: DiagCode.E_SCHEMA_DRIFT,
+      remedy: `ts-lib dir ${tsLibDir} has no manifest.json; run \`bun run build\` from the repo root to generate the bundled ts-lib assets, or point the ts-lib option at a complete anchored ts-lib directory`,
+      culprit: "engine",
+    });
   // Single anchored-directory verification for both the bundled lib (pinned
   // manifest hash) and an explicit lib dir (its own manifest hash).
   verifyAnchoredDirectory(tsLibDir, explicitLib === null ? TS_LIB_MANIFEST_SHA256 : sha256Hex(bundle.manifestText), ts.version);

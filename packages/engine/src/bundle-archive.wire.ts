@@ -1,5 +1,6 @@
 import { ARCHIVE_LIMITS, DiagCode, assertSafeRelativePath, concatBytes, createCapcliError, decodeUtf8, utf8Bytes } from "@capcli/protocol";
-import { resolve, zstdCompressBytes, zstdDecompressBytes } from "@capcli/runtime";
+import { join, resolve, zstdCompressBytes, zstdDecompressBytes } from "@capcli/runtime";
+import { isPortableRelativePathCore, pathFoldKeyCore } from "./portable-path.core.js";
 
 const BUNDLE_MAGIC = utf8Bytes("CAPBNDL");
 const BUNDLE_VERSION = 2;
@@ -71,9 +72,19 @@ export function compressBundleCells(files: Readonly<Record<string, Uint8Array>>)
   }
 
   const chunks: Uint8Array[] = [BUNDLE_MAGIC, new Uint8Array([BUNDLE_VERSION]), u32(names.length)];
+  const folded = new Set<string>();
   let totalBytes = 0;
   for (const name of names) {
-    const nameBytes = utf8Bytes(assertSafeRelativePath(name));
+    const safeName = assertSafeRelativePath(name);
+    if (!isPortableRelativePathCore(safeName) || folded.has(pathFoldKeyCore(safeName))) {
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `bundle archive entry path is not portable across filesystems: ${safeName}`,
+        culprit: "caller",
+      });
+    }
+    folded.add(pathFoldKeyCore(safeName));
+    const nameBytes = utf8Bytes(safeName);
     const body = files[name] ?? new Uint8Array();
     totalBytes += body.byteLength;
     assertEntryCaps(nameBytes.byteLength, body.byteLength, totalBytes);
@@ -193,6 +204,13 @@ const parseEntries = (raw: Uint8Array, startOff: number, expectedCount: number, 
     if (off + nameLen > raw.byteLength)
       throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt archive entry name", culprit: "engine" });
     const safeName = assertSafeRelativePath(decodeUtf8(raw.subarray(off, off + nameLen)));
+    if (!isPortableRelativePathCore(safeName)) {
+      throw createCapcliError({
+        code: DiagCode.E_SCHEMA_DRIFT,
+        remedy: `bundle archive entry path is not portable across filesystems: ${safeName}`,
+        culprit: "engine",
+      });
+    }
     off += nameLen;
     const bodyLen = readU32(raw, off);
     off += 4;
@@ -200,14 +218,14 @@ const parseEntries = (raw: Uint8Array, startOff: number, expectedCount: number, 
       throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "corrupt archive entry body", culprit: "engine" });
     totalBytes += bodyLen;
     assertEntryCaps(nameLen, bodyLen, totalBytes);
-    if (seen.has(safeName))
+    if (seen.has(pathFoldKeyCore(safeName)))
       throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: `duplicate bundle archive entry ${safeName}`, culprit: "engine" });
     if (previousName.length > 0 && safeName <= previousName) {
       throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: "bundle archive entries are not sorted", culprit: "engine" });
     }
-    seen.add(safeName);
+    seen.add(pathFoldKeyCore(safeName));
     previousName = safeName;
-    files.push({ filePath: `${root}/${safeName}`, bytes: raw.slice(off, off + bodyLen) });
+    files.push({ filePath: join(root, ...safeName.split("/")), bytes: raw.slice(off, off + bodyLen) });
     off += bodyLen;
   }
   if (files.length !== expectedCount) {

@@ -11,6 +11,7 @@ import { createVaultCacheCore } from "../src/vault-policy.core.js";
 import { resolveVaultSecrets, writeVaultSecret } from "../src/vault.wire.js";
 
 const vaultCache = createVaultCacheCore();
+const isWin32 = process.platform === "win32";
 
 const roots: string[] = [];
 const ref = (path: string): VaultRef => `vault://${path}`;
@@ -47,7 +48,7 @@ const syncErrorCode = <T>(fn: () => T): string => {
 };
 
 afterAll(() => {
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("vault encryption at rest", () => {
@@ -113,17 +114,19 @@ describe("vault encryption at rest", () => {
     });
   });
 
-  test("key file must be 0600 and cache revalidates changed files", () => {
+  test("key file POSIX mode 0600 is enforced and cache revalidates changed files", () => {
     const stateDir = makeStateDir();
     mkdirSync(join(stateDir, "private/keys"), { recursive: true });
     const keyPath = join(stateDir, "private/keys/vault.key");
     writeFileSync(keyPath, keyB64(11), { mode: 0o644 });
     chmodSync(keyPath, 0o644);
     withEnv({ CAPCLI_VAULT_KEY: undefined, CAPCLI_VAULT_BACKEND: "aes256gcm" }, () => {
-      expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value", {}, vaultCache))).toBe(
-        DiagCode.E_PERMISSION_DENIED,
-      );
-      chmodSync(keyPath, 0o600);
+      if (!isWin32) {
+        expect(syncErrorCode(() => writeVaultSecret(stateDir, ref("k"), "key-file-secret-value", {}, vaultCache))).toBe(
+          DiagCode.E_PERMISSION_DENIED,
+        );
+        chmodSync(keyPath, 0o600);
+      }
       writeVaultSecret(stateDir, ref("k"), "key-file-secret-value", {}, vaultCache);
       expect(resolveVaultSecrets([ref("k")], stateDir, {}, vaultCache)["vault://k"]).toBe("key-file-secret-value");
       writeVaultSecret(stateDir, ref("k"), "key-file-secret-v2", {}, vaultCache);

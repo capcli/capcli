@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DiagCode } from "../packages/protocol/src/index.js";
 import { packageNames } from "./pack-packages.js";
+import { npmCommand, tarFileCommand } from "./shared.js";
 
 const verifyPackRootDir: string = resolve(import.meta.dir, "..");
 
@@ -41,7 +42,8 @@ export function run(
 }
 
 export function tarballText(tgz: string, path: string): string {
-  const { code, out } = run(["tar", "-xzOf", tgz, path], verifyPackRootDir);
+  const tar = tarFileCommand(tgz, "-xzOf", [path]);
+  const { code, out } = run(tar.cmd, tar.cwd);
   if (code !== 0) fail(`tar read ${path} in ${tgz}: ${out}`);
   return out;
 }
@@ -72,13 +74,13 @@ export function checkBinImportFootgun(dir: string): void {
   if (exported.code === 0) fail("@capcli/cli/bin export must not resolve");
 }
 
-export function checkInstalledSeedVerify(installDir: string, bin: string): void {
+export function checkInstalledSeedVerify(installDir: string, bin: readonly string[]): void {
   const work = mkdtempSync(join(tmpdir(), "capcli-pack-seed-"));
   const stateDir = join(work, ".capcli");
-  const init = run([bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: stateDir });
+  const init = run([...bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: stateDir });
   if (init.code !== 0) fail(`installed init --seed: ${init.out}`);
   const rootKey = readFileSync(join(stateDir, "private", "keys", "root.key"), "utf8").trim();
-  const verify = run([bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
+  const verify = run([...bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
   if (verify.code !== 0) fail(`installed verify after init --seed: ${verify.out}`);
   checkSurfaceTamper(installDir, bin);
   checkTsLibCoTamper(installDir, bin, work, stateDir, rootKey);
@@ -86,13 +88,13 @@ export function checkInstalledSeedVerify(installDir: string, bin: string): void 
   rmSync(work, { recursive: true, force: true });
 }
 
-function checkSurfaceTamper(installDir: string, bin: string): void {
+function checkSurfaceTamper(installDir: string, bin: readonly string[]): void {
   const asset = join(installDir, "node_modules", "@capcli", "surface", "assets", "sdk", "index.ts");
   const original = readFileSync(asset, "utf8");
   const work = mkdtempSync(join(tmpdir(), "capcli-pack-tamper-"));
   try {
     writeFileSync(asset, `${original}\nexport const tampered = true;\n`);
-    const init = run([bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: join(work, ".capcli") });
+    const init = run([...bin, "init", "--seed"], work, { CAPCLI_STATE_DIR: join(work, ".capcli") });
     if (init.code === 0 || !init.out.includes(DiagCode.E_SCHEMA_DRIFT)) fail(`tampered surface asset must fail typed: ${init.out}`);
   } finally {
     writeFileSync(asset, original);
@@ -100,7 +102,7 @@ function checkSurfaceTamper(installDir: string, bin: string): void {
   }
 }
 
-function checkTsLibCoTamper(installDir: string, bin: string, work: string, stateDir: string, rootKey: string): void {
+function checkTsLibCoTamper(installDir: string, bin: readonly string[], work: string, stateDir: string, rootKey: string): void {
   const libDir = join(installDir, "node_modules", "@capcli", "governance", "assets", "ts-lib");
   const libPath = join(libDir, "lib.d.ts");
   const manifestPath = join(libDir, "manifest.json");
@@ -112,7 +114,7 @@ function checkTsLibCoTamper(installDir: string, bin: string, work: string, state
     const manifest: { version: string; files: Record<string, string> } = JSON.parse(originalManifest);
     manifest.files["lib.d.ts"] = createHash("sha256").update(tamperedLib).digest("hex");
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-    const verify = run([bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
+    const verify = run([...bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
     if (verify.code === 0 || !verify.out.includes(DiagCode.E_SCHEMA_DRIFT)) fail(`co-tampered ts-lib must fail typed: ${verify.out}`);
   } finally {
     writeFileSync(libPath, originalLib);
@@ -120,16 +122,16 @@ function checkTsLibCoTamper(installDir: string, bin: string, work: string, state
   }
 }
 
-function checkMissingTypescript(installDir: string, bin: string, work: string, stateDir: string, rootKey: string): void {
+function checkMissingTypescript(installDir: string, bin: readonly string[], work: string, stateDir: string, rootKey: string): void {
   const tsDir = join(installDir, "node_modules", "typescript");
   if (!existsSync(tsDir)) fail("installed typescript missing before missing-dep probe");
   renameSync(tsDir, `${tsDir}.bak`);
   try {
-    const version = run([bin, "--version"], work);
+    const version = run([...bin, "--version"], work);
     if (version.code !== 0 || !version.out.includes("capcli")) fail(`--version without typescript: ${version.out}`);
-    const help = run([bin, "--help"], work);
+    const help = run([...bin, "--help"], work);
     if (help.code !== 0 || !help.out.includes("Usage: capcli")) fail(`--help without typescript: ${help.out}`);
-    const verify = run([bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
+    const verify = run([...bin, "verify"], work, { CAPCLI_STATE_DIR: stateDir, CAPCLI_PERMIT: rootKey });
     if (verify.code === 0 || !verify.out.includes(DiagCode.E_IO_UPSTREAM) || !verify.out.includes("missing dependency"))
       fail(`verify without typescript must fail typed missing dependency: ${verify.out}`);
   } finally {
@@ -139,7 +141,10 @@ function checkMissingTypescript(installDir: string, bin: string, work: string, s
 
 export function checkNpmPackManifests(destDir: string): void {
   for (const pkg of packageNames(verifyPackRootDir)) {
-    const { code, out } = run(["npm", "pack", "--ignore-scripts", "--pack-destination", destDir], join(verifyPackRootDir, "packages", pkg));
+    const { code, out } = run(
+      [...npmCommand(), "pack", "--ignore-scripts", "--pack-destination", destDir],
+      join(verifyPackRootDir, "packages", pkg),
+    );
     if (code !== 0) fail(`npm pack ${pkg}: ${out}`);
     const tgz = readdirSync(destDir).find((f) => f.startsWith(`capcli-${pkg}-`) && f.endsWith(".tgz"));
     if (tgz === undefined) fail(`npm pack ${pkg}: no tarball`);

@@ -1,4 +1,4 @@
-import { DiagCode, FROZEN_LIMITS, createCapcliError, createUtf8StreamDecoder, utf8Bytes } from "@capcli/protocol";
+import { DiagCode, FROZEN_LIMITS, createCapcliError, createUtf8StreamDecoder, socketEndpointPath, utf8Bytes } from "@capcli/protocol";
 import { type SocketWriter, afterMs, connectSocket, createSocketWriter } from "@capcli/runtime";
 import { type RpcInvokeOptions, resolveRpcTimeoutMs, rpcAmbiguous, upstreamRetryable } from "./rpc-error.core.js";
 
@@ -6,7 +6,8 @@ export const RPC_WAIT_TIMEOUT_MS = 15_000;
 
 export function invokeRpcUnixSocket(endpoint: string, lineJson: string, opts?: RpcInvokeOptions): Promise<string> {
   const timeoutMs = resolveRpcTimeoutMs(opts);
-  const socketPath = endpoint.startsWith("unix://") ? endpoint.slice(7) : endpoint;
+  // Native separators and spaces reach the runtime socket API exactly as supplied.
+  const socketPath = socketEndpointPath(endpoint) ?? endpoint;
   return new Promise((resolve, reject) => {
     const decoder = createUtf8StreamDecoder();
     let text = "";

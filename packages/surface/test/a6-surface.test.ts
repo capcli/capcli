@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,14 +15,14 @@ import type { TransportInvocationInput } from "@dyffr/contracts";
 import { renderPrometheusMetrics } from "../src/metrics.core.js";
 import { createRpcGate, drainActive } from "../src/rpc-gate.wire.js";
 import { createDaemonRpcLineHandler, trustedUidFromPeer } from "../src/rpc-server.wire.js";
-import { startRpcSocketServer } from "../src/rpc-socket.wire.js";
+import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
 import type { VerbResult } from "../src/surface.types.js";
 import { classifySyncError, mapViewSigCode } from "../src/sync-error.core.js";
 import { buildParsedCommandFromTransport } from "../src/transport-options.core.js";
 
 const roots: string[] = [];
 afterAll(() => {
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe("kernel peerUid enforcement", () => {
@@ -90,6 +91,75 @@ describe("kernel peerUid enforcement", () => {
     } finally {
       await server.stop();
     }
+  }, 15_000);
+});
+
+describe("rpc socket path and stale cleanup", () => {
+  const deps = { createGate: createRpcGate, drainActive };
+  const handler = async (): Promise<string> => JSON.stringify({ ok: true });
+  const formatError = (msg: string, code?: string): string => JSON.stringify({ error: msg, code: code ?? null });
+
+  test("native win32 and POSIX socket paths normalize from unix:// forms", () => {
+    expect(normalizeRpcSocketPath("unix:///tmp/capcli.sock")).toBe("/tmp/capcli.sock");
+    expect(normalizeRpcSocketPath("unix://C:\\state\\public\\capcli.sock")).toBe("C:\\state\\public\\capcli.sock");
+    expect(normalizeRpcSocketPath("unix://C:/state/public/capcli.sock")).toBe("C:/state/public/capcli.sock");
+    expect(normalizeRpcSocketPath("unix:///C:/state/public/capcli.sock")).toBe("C:/state/public/capcli.sock");
+    expect(normalizeRpcSocketPath("unix:///C:\\state\\public\\capcli.sock")).toBe("C:\\state\\public\\capcli.sock");
+    expect(normalizeRpcSocketPath("C:\\state\\public\\capcli.sock")).toBe("C:\\state\\public\\capcli.sock");
+    expect(normalizeRpcSocketPath("/tmp/capcli.sock")).toBe("/tmp/capcli.sock");
+  });
+
+  test("stale cleanup qualifies socket files, plus win32 regular .sock files only", () => {
+    expect(isStaleSocketCleanupAllowed("linux", "/tmp/rpc.sock", { isSocket: true, isFile: false })).toBe(true);
+    expect(isStaleSocketCleanupAllowed("win32", "C:\\state\\rpc.sock", { isSocket: true, isFile: false })).toBe(true);
+    expect(isStaleSocketCleanupAllowed("win32", "C:\\state\\rpc.sock", { isSocket: false, isFile: true })).toBe(true);
+    expect(isStaleSocketCleanupAllowed("linux", "/tmp/rpc.sock", { isSocket: false, isFile: true })).toBe(false);
+    expect(isStaleSocketCleanupAllowed("win32", "C:\\state\\rpc.txt", { isSocket: false, isFile: true })).toBe(false);
+    expect(isStaleSocketCleanupAllowed("win32", "C:\\state\\rpc.sock", { isSocket: false, isFile: false })).toBe(false);
+  });
+
+  test("live socket is never unlinked; stale regular .sock handling is platform-exact", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "capcli-sock-live-"));
+    roots.push(dir);
+    const sockPath = join(dir, "rpc.sock");
+    const server = await startRpcSocketServer(sockPath, handler, formatError, deps);
+    try {
+      await expect(startRpcSocketServer(sockPath, handler, formatError, deps)).rejects.toThrow(/already bound by live daemon/);
+      expect(existsSync(sockPath)).toBe(true);
+    } finally {
+      await server.stop();
+    }
+    writeFileSync(sockPath, "not a socket\n");
+    if (process.platform === "win32") {
+      // A stale AF_UNIX file may stat as regular on win32: probe-refused
+      // regular .sock is cleaned and rebound instead of bricking startup.
+      const rebound = await startRpcSocketServer(sockPath, handler, formatError, deps);
+      await rebound.stop();
+    } else {
+      await expect(startRpcSocketServer(sockPath, handler, formatError, deps)).rejects.toThrow(/refusing non-socket rpc path/);
+      expect(readFileSync(sockPath, "utf8")).toBe("not a socket\n");
+    }
+  }, 15_000);
+
+  test("stale socket left by a killed daemon is cleaned and rebound", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "capcli-sock-stale-"));
+    roots.push(dir);
+    const sockPath = join(dir, "rpc.sock");
+    const child = spawn(
+      process.execPath,
+      ["-e", `Bun.listen({ unix: ${JSON.stringify(sockPath)}, socket: { data() {} } }); setInterval(() => {}, 1000);`],
+      { stdio: "ignore" },
+    );
+    try {
+      const deadline = Date.now() + 8_000;
+      while (!existsSync(sockPath) && Date.now() < deadline) await Bun.sleep(25);
+      expect(existsSync(sockPath)).toBe(true);
+    } finally {
+      child.kill("SIGKILL");
+      await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    }
+    const server = await startRpcSocketServer(sockPath, handler, formatError, deps);
+    await server.stop();
   }, 15_000);
 });
 

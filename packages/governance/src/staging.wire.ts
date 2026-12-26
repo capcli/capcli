@@ -17,6 +17,7 @@ import {
   fileUrlToPath,
   join,
   mkdtemp,
+  normPosix,
   pathExists,
   readOptionalTextFile,
   removeTree,
@@ -29,7 +30,7 @@ import {
 import { countCodeLoc, parseCellPath } from "./staging.core.js";
 import type { StagedSourceTexts } from "./verify.types.js";
 
-const stagePrefix = (): string => `${tmpDir()}/capcli-verify-`;
+const stagePrefix = (): string => join(tmpDir(), "capcli-verify-");
 const moduleDir = (): string => dirname(fileUrlToPath(import.meta.url));
 
 export const resolveInstalledPkgRoot = (pkgName: string): string | null => resolvePkgRoot(resolveEntryPath(pkgName), pkgName);
@@ -193,7 +194,7 @@ export function readStagedSourceTexts(stagingDir: string, sliceCell?: string): S
 
 export function collectTypecheckSupportFiles(stagingDir: string, sources: StagedSourceTexts): Readonly<Record<string, string>> {
   const extra: Record<string, string> = {};
-  const contractsDts = readOptionalTextFile(join(stagingDir, ".capcli/worktree/contracts.d.ts"));
+  const contractsDts = readOptionalTextFile(join(stagingDir, ".capcli", "worktree", "contracts.d.ts"));
   if (contractsDts !== null) extra[".capcli/worktree/contracts.d.ts"] = contractsDts;
   const pkgDir = resolveRepoPackagesDir();
   let needsSdkAmbient = false;
@@ -210,6 +211,6 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
     extra[".capcli/worktree/sdk-ambient.d.ts"] =
       'declare const Bun: { readonly stdin: { readonly text: () => Promise<string> }; readonly stdout: object; readonly write: (dest: object, data: Uint8Array) => Promise<number>; readonly CryptoHasher: new (alg: "sha256") => { update(data: string, enc: string): { digest(fmt: "hex"): string } } };\ndeclare const process: { readonly argv: readonly string[] };\n';
   }
-  for (const sup of sources.cellSupportSources) extra[sup.file_path.slice(stagingDir.length + 1)] = sup.source_text;
+  for (const sup of sources.cellSupportSources) extra[normPosix(sup.file_path.slice(stagingDir.length + 1))] = sup.source_text;
   return extra;
 }

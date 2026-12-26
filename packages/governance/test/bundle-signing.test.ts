@@ -9,6 +9,16 @@ import { buildBundleMetadata, loadStagedBundle, materializeStagedBundle, signSta
 import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
 
 const enc = new TextEncoder();
+const IS_WIN32 = process.platform === "win32";
+// POSIX: the signing key is exactly 0600. Windows: mode bits are synthetic
+// (0666, or 0444 when read-only) and the ACL governs access, so assert the
+// key exists and stays writable instead of claiming a 0600 Windows lacks.
+const expectSigningKeyMode = (keyPath: string): void => {
+  const mode = statSync(keyPath).mode & 0o777;
+  if (IS_WIN32) expect(mode & 0o200).not.toBe(0);
+  else expect(mode).toBe(0o600);
+};
+
 // Registry parsing is caller-injected; tests inject the engine parser.
 const loadBundle = (bundlesDir: string, sha: string) => loadStagedBundle(bundlesDir, sha, parseRegistryJsonCore);
 const VIEW_SQL =
@@ -74,17 +84,17 @@ const errorInfo = <T>(fn: () => T): { readonly code: string; readonly remedy: st
 };
 
 describe("bundle signing", () => {
-  test("materialize signs with a 0600 local key and staged load verifies", () => {
+  test("materialize signs with a local key (0600 on POSIX) and staged load verifies", () => {
     const fx = makeFixture("export const order = 1;\n");
     try {
       expect(existsSync(join(fx.bundleDir, "bundle.sig.json"))).toBe(true);
       const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
-      expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+      expectSigningKeyMode(keyPath);
       const loaded = loadBundle(fx.bundlesDir, fx.staged.bundle_sha256);
       expect(loaded.bundle_sha256).toBe(fx.staged.bundle_sha256);
       expect(Object.getOwnPropertyDescriptor(loaded, "bundle_unsigned")?.value).toBe(false);
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true });
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -97,8 +107,8 @@ describe("bundle signing", () => {
       expect(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).toThrow("bundle signature");
       expect(existsSync(marker)).toBe(false);
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true });
-      rmSync(markerDir, { recursive: true, force: true });
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(markerDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -142,7 +152,7 @@ describe("bundle signing", () => {
         mutate(fx);
         expect(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).toThrow("bundle signature");
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true });
+        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
   });
@@ -158,8 +168,8 @@ describe("bundle signing", () => {
       expect(() => loadBundle(a.bundlesDir, a.staged.bundle_sha256)).toThrow("bundle signature");
       expect(() => loadBundle(b.bundlesDir, b.staged.bundle_sha256)).toThrow("bundle signature");
     } finally {
-      rmSync(a.stateDir, { recursive: true, force: true });
-      rmSync(b.stateDir, { recursive: true, force: true });
+      rmSync(a.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmSync(b.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -173,7 +183,7 @@ describe("bundle signing", () => {
         expect(Object.getOwnPropertyDescriptor(loaded, "bundle_unsigned")?.value).toBe(true);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true });
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -190,13 +200,36 @@ describe("bundle signing", () => {
         });
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true });
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });
 
 describe("bundle signing key custody and closed schema", () => {
-  test("signing key mode 0600 or stricter is enforced on sign and verify, local and env-pointed", () => {
+  test("signing key mode 0600 or stricter is enforced on POSIX; synthetic 0666 never bricks Windows", () => {
+    if (IS_WIN32) {
+      // chmod cannot tighten a Windows ACL and stat reports synthetic 0666;
+      // sign and verify must proceed under ACL governance, local and
+      // env-pointed alike.
+      const fx = makeFixture("export const order = 4;\n");
+      try {
+        const keyPath = join(fx.stateDir, "private", "keys", "bundle-signing.key");
+        chmodSync(keyPath, 0o666);
+        expectSigningKeyMode(keyPath);
+        expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
+        expect(signStagedBundle(fx.stateDir, fx.staged).length).toBeGreaterThan(0);
+        const alt = join(fx.stateDir, "alt-signing.key");
+        writeFileSync(alt, readFileSync(keyPath));
+        chmodSync(alt, 0o666);
+        withEnv("CAPCLI_BUNDLE_SIGNING_KEY", alt, () => {
+          expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
+          expect(signStagedBundle(fx.stateDir, fx.staged).length).toBeGreaterThan(0);
+        });
+      } finally {
+        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+      return;
+    }
     for (const mode of [0o644, 0o666, 0o640]) {
       const fx = makeFixture("export const order = 4;\n");
       try {
@@ -208,7 +241,7 @@ describe("bundle signing key custody and closed schema", () => {
         expect(loadBundle(fx.bundlesDir, fx.staged.bundle_sha256).bundle_sha256).toBe(fx.staged.bundle_sha256);
         expect(signStagedBundle(fx.stateDir, fx.staged).length).toBeGreaterThan(0);
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true });
+        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
     const fx = makeFixture("export const order = 5;\n");
@@ -221,7 +254,7 @@ describe("bundle signing key custody and closed schema", () => {
         expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_PERMISSION_DENIED);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true });
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -252,7 +285,7 @@ describe("bundle signing key custody and closed schema", () => {
         expect(`${label}:${info.code}`).toBe(`${label}:E_CONTRACT_VIOLATION`);
         expect(info.remedy.includes("unknown field")).toBe(true);
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true });
+        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
   });
@@ -271,7 +304,7 @@ describe("bundle signing key custody and closed schema", () => {
         expect(errorInfo(() => loadBundle(fx.bundlesDir, fx.staged.bundle_sha256)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true });
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -300,7 +333,7 @@ describe("bundle signing key custody and closed schema", () => {
         expect(errorInfo(() => signStagedBundle(fx.stateDir, fx.staged)).code).toBe(DiagCode.E_CONTRACT_VIOLATION);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true });
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -316,7 +349,7 @@ describe("bundle signing key custody and closed schema", () => {
         expect(info.remedy.includes("prod")).toBe(true);
       });
     } finally {
-      rmSync(fx.stateDir, { recursive: true, force: true });
+      rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
@@ -329,7 +362,7 @@ describe("bundle signing key custody and closed schema", () => {
         expect(info.code).toBe(DiagCode.E_NEEDS_INPUT);
         expect(info.remedy.includes(name)).toBe(true);
       } finally {
-        rmSync(fx.stateDir, { recursive: true, force: true });
+        rmSync(fx.stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
   });

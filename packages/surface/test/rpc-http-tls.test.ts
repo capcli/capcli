@@ -1,9 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { startRpcHttpServer } from "../src/rpc-http.wire.js";
 import { resolveTransportAuthTokenCore } from "../src/surface-policy.core.js";
 
@@ -23,8 +19,65 @@ const rawHttpStatus = (port: number, request: string): Promise<number> =>
     socket.on("error", reject);
   });
 
+// Embedded test-only PEM constants: the suite needs no external openssl
+// (absent on stock Windows) and never skips. EC P-256 CA
+// (CN=capcli-test-ca) issuing a server cert (CN=localhost, SAN
+// IP:127.0.0.1,DNS:localhost, EKU serverAuth) and a client cert
+// (CN=capcli-client, EKU clientAuth), valid 2020-01-01 to 2049-12-31.
+// Never trust these keys or certificates outside this test; they are
+// public test material. Regenerate with openssl req/ca (EC P-256, the
+// extensions above, -startdate 20200101000000Z
+// -enddate 20491231235959Z) and replace the PEM blocks.
+const TEST_CA_CERT = `-----BEGIN CERTIFICATE-----
+MIIBZzCCAQ2gAwIBAgICEAAwCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwOY2FwY2xp
+LXRlc3QtY2EwHhcNMjAwMTAxMDAwMDAwWhcNNDkxMjMxMjM1OTU5WjAZMRcwFQYD
+VQQDDA5jYXBjbGktdGVzdC1jYTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABHc3
+91Vm34gl9YIz9OEbI9tB8OtySoHnrG70aiQjwi/8oDVohB/VH3EfAg8QuaN5f0WI
+c9rfTLXat/Vu3Y8UIuqjRTBDMBIGA1UdEwEB/wQIMAYBAf8CAQAwDgYDVR0PAQH/
+BAQDAgEGMB0GA1UdDgQWBBSQ0JzXgv6NwLN5CgSjSXt0nuY45TAKBggqhkjOPQQD
+AgNIADBFAiEAwrtUJ+dPy67PgklaX4vImPPBqwPRmH51sHHwNdefF4QCIEN3slvF
+9F5kA6cs+Hp7z2iUUidiLOlRWnKal9ONFYY+
+-----END CERTIFICATE-----
+`;
+const TEST_SERVER_CERT = `-----BEGIN CERTIFICATE-----
+MIIBsTCCAVagAwIBAgICEAEwCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwOY2FwY2xp
+LXRlc3QtY2EwHhcNMjAwMTAxMDAwMDAwWhcNNDkxMjMxMjM1OTU5WjAUMRIwEAYD
+VQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQOZNS0tVmH
+mxBjG9xqBHIJJZdBxYITaxJ06mw/L8cMZJTTF8Gft3fcgAnWFMwyCLS7hXZfETT+
+A9wibzLGsl7ao4GSMIGPMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMG
+A1UdJQQMMAoGCCsGAQUFBwMBMBoGA1UdEQQTMBGHBH8AAAGCCWxvY2FsaG9zdDAd
+BgNVHQ4EFgQUd/BZfYClVSdP4Uk4sexaRmWTshwwHwYDVR0jBBgwFoAUkNCc14L+
+jcCzeQoEo0l7dJ7mOOUwCgYIKoZIzj0EAwIDSQAwRgIhAJLH97f7iRuYis9VLa+e
+Vnn8L2Y+XMqN9xV98GK8DdXAAiEAiVFbNEeDepyaN6RLGGN8l9SNbJNkQMmfo2Gx
+VyaBFiU=
+-----END CERTIFICATE-----
+`;
+const TEST_SERVER_KEY = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgV/Fc0fvnrAUXIQyd
+LfqoK9iNJzvBIXOqOUCwfD7dzeChRANCAAQOZNS0tVmHmxBjG9xqBHIJJZdBxYIT
+axJ06mw/L8cMZJTTF8Gft3fcgAnWFMwyCLS7hXZfETT+A9wibzLGsl7a
+-----END PRIVATE KEY-----
+`;
+const TEST_CLIENT_CERT = `-----BEGIN CERTIFICATE-----
+MIIBlzCCATygAwIBAgICEAIwCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwOY2FwY2xp
+LXRlc3QtY2EwHhcNMjAwMTAxMDAwMDAwWhcNNDkxMjMxMjM1OTU5WjAYMRYwFAYD
+VQQDDA1jYXBjbGktY2xpZW50MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqMbh
+ewyYSTb5jJ1sd0mKnVQxOvUD1yYFwNDXjLrVMRG/Ft+YwP79WYoo34v4LoU4FAXX
+M8+tY/W8Wk3VoGVpy6N1MHMwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4Aw
+EwYDVR0lBAwwCgYIKwYBBQUHAwIwHQYDVR0OBBYEFDMuCWOtHu3bxtS6HJWhfwlj
+6wMFMB8GA1UdIwQYMBaAFJDQnNeC/o3As3kKBKNJe3Se5jjlMAoGCCqGSM49BAMC
+A0kAMEYCIQDooJOMveIOLCWyZgKpMsiKDQoxfDNwBdTC+fvquLax3QIhAMoCDo11
+idIFlgcTvR7+WBxxl9sdvYwaAOxE0JyEV+/Y
+-----END CERTIFICATE-----
+`;
+const TEST_CLIENT_KEY = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgAgR2HAyHukO3lk/G
++U2sbfX2sPz81hJcZwmaic3WD6mhRANCAASoxuF7DJhJNvmMnWx3SYqdVDE69QPX
+JgXA0NeMutUxEb8W35jA/v1Ziijfi/guhTgUBdczz61j9bxaTdWgZWnL
+-----END PRIVATE KEY-----
+`;
+
 interface Certs {
-  readonly dir: string;
   readonly ca: string;
   readonly serverCert: string;
   readonly serverKey: string;
@@ -32,57 +85,13 @@ interface Certs {
   readonly clientKey: string;
 }
 
-const makeCerts = (): Certs => {
-  const dir = mkdtempSync(join(tmpdir(), "capcli-rpc-tls-"));
-  const run = (args: readonly string[]): void => {
-    execFileSync("openssl", [...args], { cwd: dir, stdio: "pipe" });
-  };
-  run([
-    "req",
-    "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-keyout",
-    "ca.key",
-    "-out",
-    "ca.crt",
-    "-days",
-    "1",
-    "-nodes",
-    "-subj",
-    "/CN=capcli-test-ca",
-  ]);
-  writeFileSync(join(dir, "server.ext"), "subjectAltName=IP:127.0.0.1,DNS:localhost\n");
-  run(["req", "-newkey", "rsa:2048", "-keyout", "server.key", "-out", "server.csr", "-nodes", "-subj", "/CN=localhost"]);
-  run([
-    "x509",
-    "-req",
-    "-in",
-    "server.csr",
-    "-CA",
-    "ca.crt",
-    "-CAkey",
-    "ca.key",
-    "-CAcreateserial",
-    "-out",
-    "server.crt",
-    "-days",
-    "1",
-    "-extfile",
-    "server.ext",
-  ]);
-  run(["req", "-newkey", "rsa:2048", "-keyout", "client.key", "-out", "client.csr", "-nodes", "-subj", "/CN=capcli-client"]);
-  run(["x509", "-req", "-in", "client.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-out", "client.crt", "-days", "1"]);
-  const read = (name: string): string => readFileSync(join(dir, name), "utf8");
-  return {
-    dir,
-    ca: read("ca.crt"),
-    serverCert: read("server.crt"),
-    serverKey: read("server.key"),
-    clientCert: read("client.crt"),
-    clientKey: read("client.key"),
-  };
-};
+const makeCerts = (): Certs => ({
+  ca: TEST_CA_CERT,
+  serverCert: TEST_SERVER_CERT,
+  serverKey: TEST_SERVER_KEY,
+  clientCert: TEST_CLIENT_CERT,
+  clientKey: TEST_CLIENT_KEY,
+});
 
 describe("rpc http bind policy", () => {
   test("non-loopback plaintext bind is refused, loopback and explicit allow-plaintext work", async () => {
@@ -183,7 +192,6 @@ describe("rpc https with mTLS and bearer", () => {
       expect(seen[seen.length - 1]).toContain('"authHeader":"Bearer permit-456"');
     } finally {
       await server.stop();
-      rmSync(certs.dir, { recursive: true, force: true });
     }
   });
 });

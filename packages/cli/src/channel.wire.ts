@@ -18,7 +18,15 @@ import {
   wireStr,
   writePrimaryFrame,
 } from "@capcli/client";
-import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, isAgentHarnessEnv, resolveEffectiveTty, validateUpTls } from "@capcli/protocol";
+import {
+  EXIT_CODES,
+  type ExitCode,
+  FROZEN_LIMITS,
+  isAgentHarnessEnv,
+  resolveEffectiveTty,
+  sameSocketEndpoint,
+  validateUpTls,
+} from "@capcli/protocol";
 import { newTraceId, probeUnixSocket, readEnvMap, readEnvVar, readOptionalTextFile, resolve, stringWidth } from "@capcli/runtime";
 import {
   type SurfaceContext,
@@ -165,7 +173,8 @@ async function dispatchCliCommand(input: {
   const envName = wireStr(shell.wireArgs, "env");
   const endpoint = await resolveActiveEndpoint(ctx, envName, wireStr(shell.wireArgs, "rpc_addr"));
   const mcpAddr = wireStr(shell.wireArgs, "mcp_addr");
-  const permitForEndpoint = endpoint !== undefined && endpoint !== `${ctx.stateDir}/public/capcli.sock` ? explicitPermit : localPermit;
+  const permitForEndpoint =
+    endpoint !== undefined && !sameSocketEndpoint(endpoint, `${ctx.stateDir}/public/capcli.sock`) ? explicitPermit : localPermit;
   if (shell.verb === "down") return runLifecycleCli(shell, { ...ctx, endpoint, permitToken: permitForEndpoint }, effectiveTty, headers);
   if (shell.verb === "mcp" && endpoint !== undefined) return runMcpVerb(ctx, endpoint, permitForEndpoint, mcpAddr);
   if (endpoint !== undefined)

@@ -1,11 +1,23 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiagCode, decodeTransportResult } from "@capcli/protocol";
 import { TRANSPORT_CAPABILITIES } from "@capcli/protocol";
 import { serveMcpHttp } from "../src/mcp-http.wire.js";
 import { deliverRemoteResult } from "../src/output-delivery.wire.js";
 import { invokeRpcSocket } from "../src/rpc-client.wire.js";
+
+const bunBin = (): string => {
+  const candidates = [Bun.which("bun"), Bun.which("bun.exe"), process.execPath].filter(
+    (candidate): candidate is string => candidate !== null && candidate.length > 0,
+  );
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (found === undefined)
+    throw new Error(`no existing bun executable among ${candidates.join(", ") || "(none)"}; install bun or add it to PATH`);
+  return found;
+};
 
 const frame = { kind: "snapshot", token: null, text: "ok", json: "{}" };
 const error = { code: DiagCode.E_IO_UPSTREAM, retryable: false, trace_id: "t", hint: "boom" };
@@ -41,13 +53,13 @@ describe("rpc transport response validation", () => {
 
   test("garbage emit response is ambiguous, garbage read is upstream", async () => {
     const emitInput = { command: "emit", args: {}, sync: { format: "json" as const }, traceId: "t" };
-    await expect(deliverRemoteResult(emitInput, "garbage", "/tmp", false, async () => undefined)).rejects.toThrow("outcome unknown");
+    await expect(deliverRemoteResult(emitInput, "garbage", tmpdir(), false, async () => undefined)).rejects.toThrow("outcome unknown");
     const statusInput = { command: "status", args: {}, sync: { format: "json" as const }, traceId: "t" };
     await expect(
       deliverRemoteResult(
         statusInput,
         JSON.stringify({ outcome: "OK", exitCode: 0, frame: { ...frame, json: "notjson" } }),
-        "/tmp",
+        tmpdir(),
         true,
         async () => undefined,
       ),
@@ -185,8 +197,8 @@ describe("capcli-remote down failure shape", () => {
     });
     try {
       const binPath = join(import.meta.dir, "..", "..", "cli", "src", "remote-bin.wire.ts");
-      const proc = Bun.spawn([process.execPath, binPath, "down", "--rpc-addr", `http://127.0.0.1:${server.port}/rpc`, "--format", "json"], {
-        cwd: "/tmp",
+      const proc = Bun.spawn([bunBin(), binPath, "down", "--rpc-addr", `http://127.0.0.1:${server.port}/rpc`, "--format", "json"], {
+        cwd: tmpdir(),
         env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CAPCLI_ENDPOINT" && k !== "CAPCLI_PERMIT")),
         stdout: "pipe",
         stderr: "pipe",

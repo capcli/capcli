@@ -21,6 +21,7 @@ import {
   writeAtomicBytes,
 } from "@capcli/runtime";
 import type { ResolvedVaultSecrets, VaultOptions, VaultSecretSource } from "./driver.types.js";
+import { isPortableRelativePathCore } from "./portable-path.core.js";
 import { primaryVaultEnvKeyCore } from "./vault-env.core.js";
 import { decodeVaultKey, listVaultFileRefs, readVaultKeyFile } from "./vault-files.wire.js";
 import {
@@ -134,7 +135,17 @@ function decryptVaultSecret(bytes: Uint8Array, relPath: string, keys: VaultKeys 
 const MAX_SECRET_BYTES = 65_536;
 const MAX_VAULT_FILE_BYTES: number = MAX_SECRET_BYTES + 1_024;
 
-const vaultRelPathOf = (ref: VaultRef): string => assertSafeRelativePath(ref.replace(/^vault:\/\//, ""));
+const vaultRelPathOf = (ref: VaultRef): string => {
+  const rel = assertSafeRelativePath(ref.replace(/^vault:\/\//, ""));
+  if (!isPortableRelativePathCore(rel)) {
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `vault ref path is not portable across filesystems: ${ref}`,
+      culprit: "caller",
+    });
+  }
+  return rel;
+};
 const vaultRootOf = (stateDir: string): string => `${stateDir}/private/vault`;
 const resolveEnvSecret = (rel: string, ref: VaultRef): string | undefined => {
   const envKey = primaryVaultEnvKeyCore(rel);
@@ -192,7 +203,7 @@ const assertVaultBackendKeyReady = (backend: VaultBackend, keys: VaultKeys | nul
     throw createCapcliError({
       code: DiagCode.E_MISSING_SECRET,
       remedy:
-        "vault backend aes256gcm requires a vault key: set CAPCLI_VAULT_KEY to base64-encoded 32 bytes or create <state>/private/keys/vault.key (base64-encoded 32 bytes, mode 0600 or stricter); plaintext storage is never used under aes256gcm",
+        "vault backend aes256gcm requires a vault key: set CAPCLI_VAULT_KEY to base64-encoded 32 bytes or create <state>/private/keys/vault.key (base64-encoded 32 bytes; POSIX mode 0600 or stricter, Windows ACLs govern); plaintext storage is never used under aes256gcm",
       culprit: "caller",
     });
   }

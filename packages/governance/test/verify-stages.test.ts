@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { decodeResourceSpecCore } from "@capcli/engine";
@@ -16,6 +16,31 @@ import { loadAndBundleArtifacts } from "../src/bundle.wire.js";
 import { assembleVerifyReportCore } from "../src/verify-report.core.js";
 import type { StagedSourceTexts } from "../src/verify.types.js";
 import { assertViewTenantIsolationCore } from "../src/view-isolation.core.js";
+
+// Directory symlink creation needs privilege on Windows; a junction needs
+// none and resolves identically for module loading. Copy is the fallback
+// if even the junction is refused. Returns an unlink for the link itself
+// so recursive cleanup can never traverse into the real protocol package.
+const linkProtocolPackage = (stagingDir: string): (() => void) => {
+  const target = join(import.meta.dir, "..", "..", "protocol");
+  const dest = join(stagingDir, "node_modules", "@capcli", "protocol");
+  mkdirSync(dirname(dest), { recursive: true });
+  if (process.platform !== "win32") {
+    symlinkSync(target, dest, "dir");
+    return () => unlinkSync(dest);
+  }
+  try {
+    symlinkSync(target, dest, "junction");
+    return () => unlinkSync(dest);
+  } catch {
+    mkdirSync(dest, { recursive: true });
+    for (const part of ["package.json", "src", "dist"]) {
+      const partSrc = join(target, part);
+      if (existsSync(partSrc)) cpSync(partSrc, join(dest, part), { recursive: true });
+    }
+    return () => undefined;
+  }
+};
 
 const CANONICAL_STAGES: readonly VerifyStageName[] = [
   "ast_purity",
@@ -88,6 +113,7 @@ describe("verify stage names", () => {
 describe("duplicate cell definitions", () => {
   test("verify load rejects two entrypoints declaring the same cell id, naming both paths", async () => {
     const stagingDir = mkdtempSync(join(tmpdir(), "capcli-dup-cell-"));
+    let unlinkProtocol: () => void = () => undefined;
     try {
       const cellSource = 'export default { manifest: { id: "escrow_order" }, fixtures: [], handle: () => [] };\n';
       const entryPaths = ["cells/escrow_order/index.ts", "cells/escrow_order_copy/index.ts"].map((rel) => {
@@ -96,8 +122,7 @@ describe("duplicate cell definitions", () => {
         writeFileSync(file_path, cellSource);
         return file_path;
       });
-      mkdirSync(join(stagingDir, "node_modules", "@capcli"), { recursive: true });
-      symlinkSync(join(import.meta.dir, "..", "..", "protocol"), join(stagingDir, "node_modules", "@capcli", "protocol"), "dir");
+      unlinkProtocol = linkProtocolPackage(stagingDir);
       const sources: StagedSourceTexts = {
         systemManifest: parseSystemManifest(null),
         libFileLocs: [],
@@ -122,7 +147,8 @@ describe("duplicate cell definitions", () => {
         "duplicate cell definition for escrow_order: cells/escrow_order/index.ts and cells/escrow_order_copy/index.ts",
       );
     } finally {
-      rmSync(stagingDir, { recursive: true, force: true });
+      expect(() => unlinkProtocol()).not.toThrow();
+      rmSync(stagingDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });
@@ -130,6 +156,7 @@ describe("duplicate cell definitions", () => {
 describe("duplicate resource definitions", () => {
   test("verify load rejects two entrypoints declaring the same resource id, naming both paths", async () => {
     const stagingDir = mkdtempSync(join(tmpdir(), "capcli-dup-resource-"));
+    let unlinkProtocol: () => void = () => undefined;
     try {
       const resourceSource =
         'export default { id: "stripe", http: { base_url_ref: "endpoint://stripe", auth: { type: "bearer", vault_ref: "vault://stripe_sk" }, rate_limit: { calls_per_min: 60, calls_per_month: 1000 } }, operations: { charge: { method: "POST", path: "/charge", delivery: "idempotent", idempotency_header: "Idempotency-Key", req: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} }, res: { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} } } }, vault_refs: ["vault://stripe_sk"] };\n';
@@ -139,8 +166,7 @@ describe("duplicate resource definitions", () => {
         writeFileSync(file_path, resourceSource);
         return file_path;
       });
-      mkdirSync(join(stagingDir, "node_modules", "@capcli"), { recursive: true });
-      symlinkSync(join(import.meta.dir, "..", "..", "protocol"), join(stagingDir, "node_modules", "@capcli", "protocol"), "dir");
+      unlinkProtocol = linkProtocolPackage(stagingDir);
       const sources: StagedSourceTexts = {
         systemManifest: parseSystemManifest(null),
         libFileLocs: [],
@@ -163,7 +189,8 @@ describe("duplicate resource definitions", () => {
       expect(caught?.diagnostic.code).toBe(DiagCode.E_VERIFY_COMPILE);
       expect(caught?.diagnostic.remedy).toBe("duplicate resource definition for stripe: resources/stripe.ts and resources/stripe_copy.ts");
     } finally {
-      rmSync(stagingDir, { recursive: true, force: true });
+      expect(() => unlinkProtocol()).not.toThrow();
+      rmSync(stagingDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

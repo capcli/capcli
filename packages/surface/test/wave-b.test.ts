@@ -21,7 +21,7 @@ const makeDir = (label: string): string => {
   return dir;
 };
 afterAll(() => {
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe("pick over full frame with numeric segments", () => {

@@ -24,19 +24,52 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   DiagCode,
   type DiagnosticCode,
   assertSafeRelativePath,
-  confinedTarget,
   createCapcliError,
   decodeUtf8,
   extractErrCode,
   isEnoent,
-  relativePathEscapes,
   utf8Bytes,
 } from "@capcli/protocol";
+
+const IS_WIN32 = process.platform === "win32";
+
+/** True when `rel` (a path.relative result) points outside its base. */
+const relEscapes = (rel: string, allowEqual: boolean): boolean =>
+  rel === "" ? !allowEqual : rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
+
+const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+
+/**
+ * Reject relative paths Windows would reinterpret: `:` opens an NTFS
+ * alternate data stream, trailing dots are stripped, and reserved device
+ * names (CON, NUL, ...) do not name regular files.
+ */
+function assertWindowsSafeRelative(clean: string, rawRelPath: string): void {
+  if (!IS_WIN32) return;
+  const unsafe = clean.split("/").some((seg) => seg.includes(":") || seg.endsWith(".") || WINDOWS_RESERVED_RE.test(seg));
+  if (unsafe)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unsafe relative path ${JSON.stringify(rawRelPath)}`,
+      culprit: "caller",
+    });
+}
+
+/** Native-separator confined join: posix relative path in, native path out. */
+function confinedJoin(rootDir: string, rawRelPath: string): string {
+  const clean = assertSafeRelativePath(rawRelPath);
+  assertWindowsSafeRelative(clean, rawRelPath);
+  const root = resolve(rootDir);
+  const target = join(root, clean);
+  if (relEscapes(relative(root, target), false))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `path escapes confinement ${rawRelPath}`, culprit: "engine" });
+  return target;
+}
 
 /** Cohesive stat snapshot; raw node Stats never crosses the runtime seam. */
 export interface FileStat {
@@ -142,14 +175,37 @@ export function ensureDir(path: string, opts?: { readonly mode?: number | undefi
 }
 
 export function removeTree(path: string): void {
-  rmSync(path, { recursive: true, force: true });
+  // maxRetries covers transient Windows EBUSY/EPERM (open handles, AV scans).
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
+
+const sleepSyncMs = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Rename, retrying transient Windows sharing violations (EBUSY/EPERM/EACCES). */
+function renameWithRetry(fromPath: string, toPath: string): void {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameSync(fromPath, toPath);
+      return;
+    } catch (err) {
+      const code = extractErrCode(err instanceof Error ? err : null);
+      if (!IS_WIN32 || attempt >= 10 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw err;
+      sleepSyncMs(25);
+    }
+  }
 }
 
 export function rename(fromPath: string, toPath: string): void {
-  renameSync(fromPath, toPath);
+  renameWithRetry(fromPath, toPath);
 }
 
+/**
+ * POSIX mode set. On Windows there are no POSIX modes — access is governed
+ * by NTFS ACLs, and chmod only toggles the read-only attribute — so this is
+ * a no-op there and confers no 0600-style protection.
+ */
 export function chmodPath(path: string, mode: number): void {
+  if (IS_WIN32) return;
   chmodSync(path, mode);
 }
 
@@ -205,7 +261,7 @@ export function walkDir(
   const root = resolve(rootDir);
   const walk = (dir: string, rel: string): boolean => {
     for (const name of readdirSync(dir).sort()) {
-      const absPath = `${dir}/${name}`;
+      const absPath = join(dir, name);
       const relPath = rel.length === 0 ? name : `${rel}/${name}`;
       let st: ReturnType<typeof lstatSync>;
       try {
@@ -240,7 +296,21 @@ function readFdBytes(fd: number, size: number): Uint8Array {
 }
 
 export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes: number): Uint8Array {
-  const target = confinedTarget(resolve(rootDir), rawRelPath);
+  const target = confinedJoin(rootDir, rawRelPath);
+  // Explicit lstat/realpath checks: O_NOFOLLOW is a no-op on Windows, so the
+  // flag alone does not reject symlinks or junction escapes there.
+  try {
+    if (lstatSync(target).isSymbolicLink())
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${rawRelPath}`, culprit: "caller" });
+    if (relEscapes(relative(realpathSync(resolve(rootDir)), realpathSync(target)), false))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `path escapes confinement via symlink: ${rawRelPath}`,
+        culprit: "caller",
+      });
+  } catch (err) {
+    if (!isEnoent(err instanceof Error ? err : null)) throw err;
+  }
   const fd = openSync(target, O_NOFOLLOW_RDONLY);
   try {
     const st = fstatSync(fd);
@@ -264,17 +334,20 @@ export function readConfinedBytes(rootDir: string, rawRelPath: string, maxBytes:
   }
 }
 
+function assertRegularFile(filePath: string, nonRegularRemedy: string, culprit: "caller" | "engine"): void {
+  const st = lstatSync(filePath);
+  if (st.isSymbolicLink())
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${filePath}`, culprit: "caller" });
+  if (!st.isFile()) throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: nonRegularRemedy, culprit });
+}
+
 export function readFileBytes(filePath: string, maxBytes: number = 64 * 1024 * 1024): Uint8Array {
   try {
-    const st = lstatSync(filePath);
-    if (st.isSymbolicLink())
-      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `symlink forbidden: ${filePath}`, culprit: "caller" });
-    if (!st.isFile())
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `not a regular file: ${filePath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
-        culprit: "caller",
-      });
+    assertRegularFile(
+      filePath,
+      `not a regular file: ${filePath}; pass a regular file path (directory, FIFO, device, and socket sources are rejected)`,
+      "caller",
+    );
     return readConfinedBytes(dirname(filePath), baseNameOf(filePath), maxBytes);
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, filePath);
@@ -356,12 +429,15 @@ export function readFreeDiskPct(path: string): number {
 
 const O_ATOMIC_CREATE = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 const O_DIR_RDONLY = constants.O_RDONLY | constants.O_DIRECTORY;
-const PRIVATE_PATH_RE = /(?:^|\/)private(?:\/|$)|\.(?:key|db)$/;
+const PRIVATE_PATH_RE = /(?:^|[\\/])private(?:[\\/]|$)|\.(?:key|db)$/;
 
 export const privateAwareFileMode: (filePath: string) => number = (filePath) => (PRIVATE_PATH_RE.test(filePath) ? 0o600 : 0o644);
 const privateAwareDirMode = (filePath: string): number => (PRIVATE_PATH_RE.test(filePath) ? 0o700 : 0o755);
 
 function fsyncDirSync(dir: string): void {
+  // Windows cannot fsync a directory handle (EPERM); the file fsync before
+  // rename is the durability floor there. POSIX keeps the directory fsync.
+  if (IS_WIN32) return;
   const fd = openSync(dir, O_DIR_RDONLY);
   try {
     fsyncSync(fd);
@@ -371,20 +447,13 @@ function fsyncDirSync(dir: string): void {
 }
 
 function assertRegularOrMissing(filePath: string): void {
+  // lstat, not open(O_NOFOLLOW): O_NOFOLLOW is a no-op on Windows, where
+  // opening a symlink/junction would silently follow it.
   try {
-    const fd = openSync(filePath, O_NOFOLLOW_RDONLY);
-    try {
-      if (!fstatSync(fd).isFile())
-        throw createCapcliError({
-          code: DiagCode.E_CONTRACT_VIOLATION,
-          remedy: `refusing to overwrite non-regular file ${filePath}`,
-          culprit: "engine",
-        });
-    } finally {
-      closeSync(fd);
-    }
+    assertRegularFile(filePath, `refusing to overwrite non-regular file ${filePath}`, "engine");
   } catch (err) {
-    if (!isEnoent(err instanceof Error ? err : null)) throw err;
+    if (isEnoent(err instanceof Error ? err : null)) return;
+    throw err;
   }
 }
 
@@ -396,11 +465,13 @@ export interface AtomicWriteOptions {
 /**
  * fchmod the still-empty fd, write all bytes, fsync, close. umask can only
  * strip bits at open(); fchmod before any bytes exist so the exact mode
- * holds with no content TOCTOU window.
+ * holds with no content TOCTOU window. On Windows `mode` is not enforced
+ * (NTFS ACLs govern access; no 0600-style protection is claimed) and fchmod
+ * is skipped so it cannot toggle the read-only attribute.
  */
 function writeBytesFsyncClose(fd: number, bytes: Uint8Array, mode: number): void {
   try {
-    fchmodSync(fd, mode);
+    if (!IS_WIN32) fchmodSync(fd, mode);
     let written = 0;
     while (written < bytes.byteLength) written += writeSync(fd, bytes, written, bytes.byteLength - written);
     fsyncSync(fd);
@@ -412,7 +483,8 @@ function writeBytesFsyncClose(fd: number, bytes: Uint8Array, mode: number): void
 /**
  * Atomic replace: temp file is created with `mode` at open() time, before any
  * bytes are written, so private contents never exist at a looser mode
- * (no write-then-chmod TOCTOU window).
+ * (no write-then-chmod TOCTOU window). The mode guarantee is POSIX-only;
+ * on Windows the file inherits directory ACLs.
  */
 export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: AtomicWriteOptions): void {
   const target = resolve(filePath);
@@ -421,7 +493,7 @@ export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: Atom
   const tmp = `${target}.${crypto.randomUUID()}.tmp`;
   writeBytesFsyncClose(openSync(tmp, O_ATOMIC_CREATE, opts.mode), bytes, opts.mode);
   try {
-    renameSync(tmp, target);
+    renameWithRetry(tmp, target);
     fsyncDirSync(dirname(target));
   } catch (err) {
     try {
@@ -442,14 +514,15 @@ export function writeTextFile(filePath: string, content: string): void {
   writeBinaryFile(filePath, utf8Bytes(content));
 }
 
-/** Create-only write: fails if the file exists; mode is set at open() time. */
+/** Create-only write: fails if the file exists; mode is set at open() time (POSIX). */
 export function writeNewFile(filePath: string, data: string | Uint8Array, opts: { readonly mode: number }): void {
   const bytes = typeof data === "string" ? utf8Bytes(data) : data;
   writeBytesFsyncClose(openSync(filePath, O_ATOMIC_CREATE, opts.mode), bytes, opts.mode);
 }
 
-/** Truncate-and-rewrite in place with fsync (WAL sidecar style), mode at open(). */
+/** Truncate-and-rewrite in place with fsync (WAL sidecar style), mode at open() (POSIX). */
 export function overwriteFileBytes(filePath: string, bytes: Uint8Array, opts: { readonly mode: number }): void {
+  assertRegularOrMissing(filePath);
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW;
   writeBytesFsyncClose(openSync(filePath, flags, opts.mode), bytes, opts.mode);
 }
@@ -460,13 +533,19 @@ export interface ConfinedWriteOptions {
 }
 
 export function writeConfinedFile(rootDir: string, rawRelPath: string, bytes: Uint8Array, opts?: ConfinedWriteOptions): void {
-  writeAtomicBytes(confinedTarget(resolve(rootDir), rawRelPath), bytes, { mode: opts?.mode ?? 0o600, dirMode: opts?.dirMode ?? 0o700 });
+  const target = confinedJoin(rootDir, rawRelPath);
+  try {
+    assertNoSymlinkEscape(target, realpathSync(resolve(rootDir)), rawRelPath);
+  } catch (err) {
+    if (!isEnoent(err instanceof Error ? err : null)) throw err;
+  }
+  writeAtomicBytes(target, bytes, { mode: opts?.mode ?? 0o600, dirMode: opts?.dirMode ?? 0o700 });
 }
 
 function assertNoSymlinkEscape(target: string, realBase: string, rawPath: string): void {
   for (let probe = target; ; ) {
     try {
-      if (relativePathEscapes(relative(realBase, realpathSync(probe)), true))
+      if (relEscapes(relative(realBase, realpathSync(probe)), true))
         throw createCapcliError({
           code: DiagCode.E_CONTRACT_VIOLATION,
           remedy: `client output path escapes workspace via symlink: ${rawPath}`,
@@ -494,9 +573,10 @@ function assertNoSymlinkEscape(target: string, realBase: string, rawPath: string
 
 export function writeConfinedClientFile(rawPath: string, bytes: Uint8Array, baseDir: string, opts?: ConfinedWriteOptions): void {
   const clean = assertSafeRelativePath(rawPath);
+  assertWindowsSafeRelative(clean, rawPath);
   const realBase = realpathSync(baseDir);
   const target = resolve(realBase, clean);
-  if (relativePathEscapes(relative(realBase, target), false))
+  if (relEscapes(relative(realBase, target), false))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `client output path escapes workspace: ${rawPath}`,
@@ -506,6 +586,13 @@ export function writeConfinedClientFile(rawPath: string, bytes: Uint8Array, base
   writeAtomicBytes(target, bytes, { mode: opts?.mode ?? 0o644, dirMode: opts?.dirMode ?? 0o755 });
 }
 
+/**
+ * Private key custody check. POSIX: regular file, owned by the current
+ * user, mode 0600 or stricter. Windows has no POSIX modes or uids — stat
+ * reports a synthetic 0666 and access is governed by NTFS ACLs — so only
+ * the regular-file / not-a-symlink shape is enforced there; no 0600-style
+ * protection is claimed on Windows.
+ */
 export function assertPrivateKeyFileMode(keyPath: string, label: string): void {
   let st: ReturnType<typeof lstatSync>;
   try {
@@ -515,14 +602,14 @@ export function assertPrivateKeyFileMode(keyPath: string, label: string): void {
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : st.uid;
   const mode = st.mode & 0o777;
-  if (!st.isFile() || st.isSymbolicLink() || st.uid !== uid) {
+  if (!st.isFile() || st.isSymbolicLink() || (!IS_WIN32 && st.uid !== uid)) {
     throw createCapcliError({
       code: DiagCode.E_PERMISSION_DENIED,
       remedy: `${label} must be a regular file owned by the current user: ${keyPath}`,
       culprit: "caller",
     });
   }
-  if ((mode & 0o077) !== 0) {
+  if (!IS_WIN32 && (mode & 0o077) !== 0) {
     throw createCapcliError({
       code: DiagCode.E_PERMISSION_DENIED,
       remedy: `${label} ${keyPath} must be mode 0600 or stricter (found 0${mode.toString(8)}); run: chmod 600 ${keyPath}`,

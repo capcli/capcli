@@ -199,6 +199,7 @@ export type CliFlagValueRule =
   | "mime_type"
   | "within_duration"
   | "mirror_uri"
+  | "rpc_addr"
   | "idempotency_key"
   | "id_token"
   | "sync_token"

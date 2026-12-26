@@ -17,7 +17,18 @@ import {
   parseJcs,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { fileExists, hmacSha256Hex, isPathInsideDir, nowMs, readConfinedBytes, relative, writeTextFile } from "@capcli/runtime";
+import {
+  fileExists,
+  hmacSha256Hex,
+  isAbsolutePath,
+  isPathInsideDir,
+  join,
+  nowMs,
+  readConfinedBytes,
+  relative,
+  resolveCanonicalPath,
+  writeTextFile,
+} from "@capcli/runtime";
 import { activeContracts, dryRunPlan, knownCellIds } from "./init-plan.wire.js";
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
@@ -36,7 +47,10 @@ async function runInitResourceVerb(
 ): Promise<VerbResult> {
   const safeId = assertSafeId(resourceId, "resource_id");
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
-  const localPath = openapi.startsWith("/") ? openapi : `${workspaceDir}/${openapi}`;
+  // Native absolute paths (POSIX /..., win32 C:\... or C:/...) load when
+  // they resolve inside the workspace; relative paths resolve against it.
+  // Confinement is realpath-based, so ../, ..\ and symlink escapes reject.
+  const localPath = isAbsolutePath(openapi) ? openapi : join(workspaceDir, openapi);
   if (!options.fetchRemote && !fileExists(localPath))
     throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `openapi spec file not found: ${openapi}` });
   if (!options.fetchRemote && !isPathInsideDir(localPath, workspaceDir))
@@ -45,11 +59,14 @@ async function runInitResourceVerb(
       remedy: `openapi spec path escapes workspace: ${openapi}`,
       culprit: "caller",
     });
-  const rawLocal = options.fetchRemote
-    ? null
-    : decodeUtf8(readConfinedBytes(workspaceDir, relative(workspaceDir, localPath), FROZEN_LIMITS.MAX_RPC_BYTES));
+  // Confined reads take POSIX relative paths; native relative() yields
+  // backslashes on win32, normalized here after confinement is proven.
+  const confinedRel = options.fetchRemote
+    ? ""
+    : relative(resolveCanonicalPath(workspaceDir), resolveCanonicalPath(localPath)).replaceAll("\\", "/");
+  const rawLocal = options.fetchRemote ? null : decodeUtf8(readConfinedBytes(workspaceDir, confinedRel, FROZEN_LIMITS.MAX_RPC_BYTES));
   const synced = rawLocal !== null ? syncOpenApiResource(input, rawLocal) : await fetchAndSyncOpenApiResource(input);
-  writeTextFile(`${workspaceDir}/resources/${synced.resource_id}.ts`, synced.generated_ts);
+  writeTextFile(join(workspaceDir, "resources", `${synced.resource_id}.ts`), synced.generated_ts);
   return {
     ok: true,
     verb: "init",

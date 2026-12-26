@@ -9,6 +9,7 @@ import { assertVaultBackendReady, reloadVaultCache, rotateVaultSecrets } from ".
 import { resolveVaultSecrets, resolveVaultSecretsWithSources, writeVaultSecret } from "../src/vault.wire.js";
 
 const vaultCache = createVaultCacheCore();
+const isWin32 = process.platform === "win32";
 
 const roots: string[] = [];
 const ref = (path: string): VaultRef => `vault://${path}`;
@@ -45,7 +46,7 @@ const syncErrorCode = <T>(fn: () => T): string => {
 };
 
 afterAll(() => {
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("vault backend enforcement", () => {
@@ -211,14 +212,15 @@ describe("vault backend enforcement", () => {
     });
   });
 
-  test("vault key file formats: base64 and base64+newline at 0400 accepted, hex and raw32 rejected", () => {
+  test("vault key file formats: base64 and base64+newline accepted, hex and raw32 rejected, loose POSIX modes rejected", () => {
     const cases: readonly (readonly [string, string | Uint8Array, number, boolean])[] = [
       ["base64", keyB64(11), 0o600, true],
       ["base64 newline", `${keyB64(11)}\n`, 0o400, true],
       ["hex", Buffer.from(new Uint8Array(32).fill(11)).toString("hex"), 0o600, false],
       ["raw32", new Uint8Array(32).fill(11), 0o600, false],
-      ["base64 0644", keyB64(11), 0o644, false],
-      ["base64 0666", keyB64(11), 0o666, false],
+      // Windows has no POSIX mode bits to enforce; the key file ACL governs there.
+      ["base64 0644", keyB64(11), 0o644, isWin32],
+      ["base64 0666", keyB64(11), 0o666, isWin32],
     ];
     for (const [label, content, mode, ok] of cases) {
       const stateDir = makeStateDir();

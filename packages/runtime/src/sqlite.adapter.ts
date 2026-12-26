@@ -221,10 +221,17 @@ export function quarantineCorruptDbFiles(dbPath: string): string {
   let quarantinePath = `${dbPath}.corrupt-${Date.now()}`;
   while (existsSync(quarantinePath)) quarantinePath = `${quarantinePath}-x`;
   for (const suffix of ["", "-wal", "-shm"]) {
-    try {
-      renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
-    } catch (err) {
-      if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+    // Retry transient Windows sharing violations (EBUSY/EPERM/EACCES).
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(`${dbPath}${suffix}`, `${quarantinePath}${suffix}`);
+        break;
+      } catch (err) {
+        const code = extractErrCode(err instanceof Error ? err : null);
+        if (code === "ENOENT") break;
+        if (process.platform !== "win32" || attempt >= 10 || (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES")) throw err;
+        sleepSyncMs(25);
+      }
     }
   }
   return quarantinePath;

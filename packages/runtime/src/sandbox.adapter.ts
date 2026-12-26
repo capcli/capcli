@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type CapcliDomainError, DiagCode, type IsolationLevel, createCapcliError, extractErrCode, utf8Bytes } from "@capcli/protocol";
 
 export type WorkerSandboxMode = "required" | "cooperative";
@@ -35,9 +35,47 @@ const sandboxUnavailable = (reason: string): CapcliDomainError =>
     culprit: "engine",
   });
 
+const IS_WIN32 = process.platform === "win32";
+
+/**
+ * Spawnable Bun executable: process.execPath when it exists, else a sibling
+ * bun, else PATH lookup; null when none exists. (Adapter-local copy:
+ * adapters do not import adapters.)
+ */
+const resolveBunExecutable = (): string | null => {
+  const candidates = [
+    process.execPath,
+    join(dirname(process.execPath), IS_WIN32 ? "bun.exe" : "bun"),
+    Bun.which("bun"),
+    IS_WIN32 ? Bun.which("bun.exe") : null,
+  ];
+  for (const candidate of candidates) {
+    if (candidate !== null && candidate.length > 0 && existsSync(candidate)) return candidate;
+  }
+  return null;
+};
+
+const bunExecutableOrThrow = (): string => {
+  const bun = resolveBunExecutable();
+  if (bun === null)
+    throw createCapcliError({
+      code: DiagCode.E_IO_UPSTREAM,
+      remedy: `bun executable not found (process.execPath=${process.execPath}); reinstall bun or put bun on PATH`,
+      culprit: "engine",
+    });
+  return bun;
+};
+
+const removeTreeRetry = (path: string): void => {
+  // maxRetries covers transient Windows EBUSY/EPERM (open handles, AV scans).
+  rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+};
+
 const makeTempCwd = (): string => {
   const cwd = mkdtempSync(join(tmpdir(), "capcli-worker-"));
-  chmodSync(cwd, 0o700);
+  // Windows has no POSIX modes (NTFS ACLs govern); chmod would only toggle
+  // the read-only attribute, so no 0700 protection is claimed there.
+  if (!IS_WIN32) chmodSync(cwd, 0o700);
   return cwd;
 };
 
@@ -49,7 +87,7 @@ const prlimitArgs = (timeoutMs: number): readonly string[] => [
 ];
 
 const cooperativeCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: number): readonly string[] => {
-  const bunCmd = [process.execPath, "--smol", "--no-install", "run", workerFile, ...(mode === "upcast" ? ["--upcast"] : [])];
+  const bunCmd = [bunExecutableOrThrow(), "--smol", "--no-install", "run", workerFile, ...(mode === "upcast" ? ["--upcast"] : [])];
   const prlimit = process.platform === "linux" ? Bun.which("prlimit") : null;
   return prlimit !== null ? [prlimit, ...prlimitArgs(timeoutMs), ...bunCmd] : bunCmd;
 };
@@ -57,6 +95,8 @@ const cooperativeCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: 
 const linuxSandboxCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: number): readonly string[] => {
   const bwrap = Bun.which("bwrap");
   if (bwrap === null) throw sandboxUnavailable("bwrap not found");
+  const bun = resolveBunExecutable();
+  if (bun === null) throw sandboxUnavailable("bun executable not found");
   const prlimit = Bun.which("prlimit");
   const inner = [
     ...(prlimit !== null ? ["/prlimit", ...prlimitArgs(timeoutMs)] : []),
@@ -95,7 +135,7 @@ const linuxSandboxCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs:
     ...libBinds,
     ...libLinks,
     "--ro-bind",
-    process.execPath,
+    bun,
     "/bun",
     ...(prlimit !== null ? ["--ro-bind", prlimit, "/prlimit"] : []),
     "--ro-bind",
@@ -114,28 +154,20 @@ const linuxSandboxCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs:
 const macSandboxCmd = (workerFile: string, mode: "turn" | "upcast", cwd: string): readonly string[] => {
   const sandboxExec = Bun.which("sandbox-exec");
   if (sandboxExec === null) throw sandboxUnavailable("sandbox-exec not found");
+  const bun = resolveBunExecutable();
+  if (bun === null) throw sandboxUnavailable("bun executable not found");
   const quote = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
   const profile = [
     "(version 1)",
     "(deny default)",
-    `(allow process-exec (literal ${quote(process.execPath)}))`,
+    `(allow process-exec (literal ${quote(bun)}))`,
     "(allow process-fork)",
-    `(allow file-read* (literal ${quote(process.execPath)}) (literal ${quote(workerFile)}) (subpath "/usr/lib") (subpath "/System/Library") (subpath "/Library/Apple"))`,
+    `(allow file-read* (literal ${quote(bun)}) (literal ${quote(workerFile)}) (subpath "/usr/lib") (subpath "/System/Library") (subpath "/Library/Apple"))`,
     `(allow file-write* (subpath ${quote(cwd)}))`,
     "(allow mach-lookup)",
     "(deny network*)",
   ].join(" ");
-  return [
-    sandboxExec,
-    "-p",
-    profile,
-    process.execPath,
-    "--smol",
-    "--no-install",
-    "run",
-    workerFile,
-    ...(mode === "upcast" ? ["--upcast"] : []),
-  ];
+  return [sandboxExec, "-p", profile, bun, "--smol", "--no-install", "run", workerFile, ...(mode === "upcast" ? ["--upcast"] : [])];
 };
 
 const sandboxCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: number, cwd: string): readonly string[] => {
@@ -174,7 +206,7 @@ const runSandboxProbe = async (): Promise<boolean> => {
       stdout: "pipe",
       stderr: "pipe",
       cwd,
-      env: { BUN_BE_BUN: "1", HOME: cwd, TMPDIR: cwd },
+      env: { BUN_BE_BUN: "1", HOME: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd },
     });
     const timer = setTimeout(() => proc.kill(9), 5_000);
     try {
@@ -190,8 +222,8 @@ const runSandboxProbe = async (): Promise<boolean> => {
   } catch {
     return false;
   } finally {
-    rmSync(root, { recursive: true, force: true });
-    rmSync(cwd, { recursive: true, force: true });
+    removeTreeRetry(root);
+    removeTreeRetry(cwd);
   }
 };
 
@@ -210,7 +242,7 @@ export async function prepareWorkerSpawn(
   sandboxMode: WorkerSandboxMode,
 ): Promise<WorkerSpawnPlan> {
   const cwd = makeTempCwd();
-  const cleanup = (): void => rmSync(cwd, { recursive: true, force: true });
+  const cleanup = (): void => removeTreeRetry(cwd);
   try {
     if (sandboxMode === "required" && !(await probeWorkerSandbox())) {
       throw sandboxUnavailable("canary probe failed: sandbox could not prove filesystem and network denial");
@@ -219,7 +251,7 @@ export async function prepareWorkerSpawn(
     return {
       cmd,
       cwd,
-      env: { BUN_BE_BUN: "1", HOME: cwd, TMPDIR: cwd },
+      env: { BUN_BE_BUN: "1", HOME: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd },
       sandboxed: sandboxMode === "required",
       cleanup,
     };

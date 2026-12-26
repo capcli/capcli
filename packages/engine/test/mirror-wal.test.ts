@@ -26,7 +26,7 @@ const makeDir = (label: string): string => {
   return dir;
 };
 afterAll(() => {
-  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const CONFIG_JSON = JSON.stringify({

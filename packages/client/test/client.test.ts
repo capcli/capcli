@@ -1,11 +1,21 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extractCapcliShellArgs, rpcTlsOptionsFromWire } from "../src/index.js";
 
 const tmpRoots: string[] = [];
 const binPath = join(import.meta.dir, "..", "..", "cli", "src", "remote-bin.wire.ts");
+
+const bunBin = (): string => {
+  const candidates = [Bun.which("bun"), Bun.which("bun.exe"), process.execPath].filter(
+    (candidate): candidate is string => candidate !== null && candidate.length > 0,
+  );
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (found === undefined)
+    throw new Error(`no existing bun executable among ${candidates.join(", ") || "(none)"}; install bun or add it to PATH`);
+  return found;
+};
 
 const makeTmp = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "capcli-client-"));
@@ -26,7 +36,7 @@ async function runBin(
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && key !== "CAPCLI_ENDPOINT" && key !== "CAPCLI_PERMIT") baseEnv[key] = value;
   }
-  const proc = Bun.spawn([process.execPath, binPath, ...args], {
+  const proc = Bun.spawn([bunBin(), binPath, ...args], {
     cwd,
     env: { ...baseEnv, ...env },
     stdout: "pipe",

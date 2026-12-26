@@ -23,7 +23,7 @@ import { checkSchemaSsot, collectSsotDefinitions } from "./gate/schema-ssot.js";
 import { checkTestsInSourceFile } from "./gate/test-checks.js";
 import { type TypeSafetyCache, checkTypesAndPromises } from "./gate/type-checks.js";
 import type { GateIssue } from "./gate/types.js";
-import { loadBaseTsConfig } from "./shared.js";
+import { binCommand, loadBaseTsConfig } from "./shared.js";
 
 const SKIP_DIRS: ReadonlySet<string> = new Set(["node_modules", ".git", "dist", "coverage", ".turbo", ".capcli"]);
 
@@ -124,8 +124,8 @@ function runPreEmitDiagnostics(rootDir: string, program: ts.Program, issues: Gat
 }
 
 function runKnipCheck(rootDir: string, issues: GateIssue[]): void {
-  const knipBin = join(rootDir, "node_modules", ".bin", "knip");
-  const proc = Bun.spawnSync([knipBin, "--reporter", "compact"], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
+  const knipCmd = binCommand(join(rootDir, "node_modules", ".bin"), "knip");
+  const proc = Bun.spawnSync([...knipCmd, "--reporter", "compact"], { cwd: rootDir, stdout: "pipe", stderr: "pipe" });
   if (proc.exitCode === 0) return;
   const out = `${proc.stdout.toString()}${proc.stderr.toString()}`.trim();
   for (const line of out.split("\n").filter((l) => l.length > 0)) {

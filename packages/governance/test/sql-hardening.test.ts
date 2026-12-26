@@ -160,7 +160,7 @@ describe("view execution scope enforcement", () => {
       expect(literalRows.map((r) => r["tag"])).toEqual(["queued:limit"]);
     } finally {
       store.close();
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 });

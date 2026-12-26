@@ -3,7 +3,7 @@ import { DiagCode, SKILL_MD_FILE, STARTER_CONTRACTS_DTS, createCapcliError, utf8
 import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { writeAtomicBytes } from "@capcli/runtime";
 import { nowMs, removeTree } from "@capcli/runtime";
-import { fileExists, newTraceId, writeTextFile } from "@capcli/runtime";
+import { fileExists, join, newTraceId, writeTextFile } from "@capcli/runtime";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
 import { createS3Deps } from "./mirror-controller.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
@@ -19,7 +19,7 @@ import { type SurfaceStore, openSurfaceStore } from "./store.wire.js";
 import type { InitCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
 
 export function ensureBundleSigningKey(stateDir: string): string {
-  const keyPath = `${stateDir}/private/keys/bundle-signing.key`;
+  const keyPath = join(stateDir, "private", "keys", "bundle-signing.key");
   if (!fileExists(keyPath))
     writeAtomicBytes(keyPath, utf8Bytes(generateEd25519KeyPairSync().privateKeyPem), { mode: 0o600, dirMode: 0o700 });
   return keyPath;
@@ -149,9 +149,9 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: InitCom
           initialized: true,
           instance_id: instanceId,
           root_permit_id: granted.permit_id,
-          root_key_path: `${stateDir}/private/keys/root.key`,
-          bundle_signing_key_path: `${stateDir}/private/keys/bundle-signing.key`,
-          vault_key_path: `${stateDir}/private/keys/vault.key`,
+          root_key_path: join(stateDir, "private", "keys", "root.key"),
+          bundle_signing_key_path: join(stateDir, "private", "keys", "bundle-signing.key"),
+          vault_key_path: join(stateDir, "private", "keys", "vault.key"),
           vault_backend: "aes256gcm",
         },
         nextCommand: "capcli status",

@@ -27,7 +27,9 @@ import { localBundleSigningKeyPath, readBundleTrustEnv, readInstanceEnv } from "
 /**
  * Closed bundle-trust policy. `custody` on local_key records whether the key
  * path was explicitly configured (must pre-exist) or is the state default
- * (created atomically at 0600 on first sign).
+ * (created atomically on first sign: mode 0600 on POSIX; on Windows the
+ * filesystem ACL governs access and POSIX mode bits are synthetic, so no
+ * 0600 guarantee exists or is claimed there).
  */
 export type BundleTrustPolicy =
   | { readonly mode: "pinned"; readonly publicKey: string }
@@ -107,9 +109,10 @@ export function resolveBundleTrust(stateDir: string | null, context: UnsignedBun
 }
 
 /**
- * Atomic private-key creation: temp file opens at mode 0600 before any key
- * bytes exist (no write-then-chmod window). Re-reads after rename so a
- * racing creator's key wins consistently for the caller.
+ * Atomic private-key creation: on POSIX the temp file opens at mode 0600
+ * before any key bytes exist (no write-then-chmod window); on Windows the
+ * ACL on the state directory governs access instead. Re-reads after rename
+ * so a racing creator's key wins consistently for the caller.
  */
 export function writeBundleSigningKeyAtomic(keyPath: string, privateKeyPem: string): string {
   ensureDir(dirname(keyPath), { mode: 0o700 });

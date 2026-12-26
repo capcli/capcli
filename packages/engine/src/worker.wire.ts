@@ -1,4 +1,5 @@
 import {
+  CapcliDomainError,
   DiagCode,
   FROZEN_LIMITS,
   type JcsValue,
@@ -56,12 +57,22 @@ async function spawnBunWorker(input: SpawnBunWorkerInput): Promise<string> {
   const { workerFile, mode, stdinJson, timeoutMs, maxEgressBytes, plan, redactStderr } = input;
   if (!pathExists(workerFile))
     throw createCapcliError({ code: DiagCode.E_WORKER_CRASH, remedy: `missing worker ${workerFile}`, culprit: "engine" });
-  const proc = spawnProcess({
-    cmd: [...plan.cmd],
-    stdin: utf8Bytes(stdinJson),
-    cwd: plan.cwd,
-    env: { ...plan.env, CAPCLI_WORKER_MODE: mode },
-  });
+  let proc: ReturnType<typeof spawnProcess>;
+  try {
+    proc = spawnProcess({
+      cmd: [...plan.cmd],
+      stdin: utf8Bytes(stdinJson),
+      cwd: plan.cwd,
+      env: { ...plan.env, CAPCLI_WORKER_MODE: mode },
+    });
+  } catch (err) {
+    if (err instanceof CapcliDomainError) throw err;
+    throw createCapcliError({
+      code: DiagCode.E_WORKER_CRASH,
+      remedy: `worker spawn failed for ${workerFile}: ${err instanceof Error ? err.message : String(err)}`,
+      culprit: "engine",
+    });
+  }
   let timedOut = false;
   let stdoutOverflow = false;
   const timer = afterMs(timeoutMs, () => {

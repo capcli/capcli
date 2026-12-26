@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildBundleMetadata, materializeStagedBundle } from "@capcli/governance";
 import { DiagCode, parseSystemManifest } from "@capcli/protocol";
 import { readExportedBundleDir } from "../src/bundle.wire.js";
+import { ensureBundleSigningKey } from "../src/init-workspace.wire.js";
 import { exportVerifyClientFiles } from "../src/surface-verify.wire.js";
 
 const enc = new TextEncoder();
@@ -51,8 +52,8 @@ describe("exported bundle signature verification", () => {
       expect(existsSync(join(exportDir, "bundle.sig.json"))).toBe(false);
       expect(() => readExportedBundleDir(exportDir, () => true, { stateDir })).toThrow("unsigned bundle rejected");
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
-      rmSync(exportDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      rmSync(exportDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -93,9 +94,9 @@ describe("exported bundle signature verification", () => {
       expect(Object.keys(remote ?? {}).sort()).toContain("out/bundle.sig.json");
       expect(Object.keys(remote ?? {}).sort()).toContain("out/vault_refs.json");
     } finally {
-      rmSync(stateDir, { recursive: true, force: true });
-      rmSync(exportDir, { recursive: true, force: true });
-      rmSync(stagingDir, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      rmSync(exportDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      rmSync(stagingDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 });
@@ -144,9 +145,29 @@ describe("exported bundle missing files", () => {
         expect(remedy.includes(name)).toBe(true);
         expect(remedy.includes("ENOENT")).toBe(false);
       } finally {
-        rmSync(stateDir, { recursive: true, force: true });
-        rmSync(exportDir, { recursive: true, force: true });
+        rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        rmSync(exportDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
+    }
+  });
+});
+
+describe("bundle signing key custody", () => {
+  test("signing key is created once at a native path; mode 0600 is POSIX-only", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "capcli-signing-key-"));
+    try {
+      const keyPath = ensureBundleSigningKey(stateDir);
+      expect(keyPath).toBe(join(stateDir, "private", "keys", "bundle-signing.key"));
+      expect(existsSync(keyPath)).toBe(true);
+      const first = readFileSync(keyPath, "utf8");
+      expect(first.length).toBeGreaterThan(0);
+      expect(ensureBundleSigningKey(stateDir)).toBe(keyPath);
+      expect(readFileSync(keyPath, "utf8")).toBe(first);
+      // POSIX mode bits do not exist on win32 (stat reports 0666 there);
+      // never assert or claim 0600 on Windows.
+      if (process.platform !== "win32") expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 });

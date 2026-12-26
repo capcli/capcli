@@ -32,7 +32,7 @@ const roots: string[] = [];
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterAll(async () => {
   for (const server of servers) await server.stop(true);
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 const makeDir = (): string => {
   const dir = mkdtempSync(join(tmpdir(), "capcli-wave-a-"));

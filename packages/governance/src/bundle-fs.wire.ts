@@ -22,6 +22,7 @@ import {
   readOptionalTextFile,
   removeTree,
   rename,
+  stderrLog,
   walkWorktreeEntries,
   writeAtomicBytes,
 } from "@capcli/runtime";
@@ -92,12 +93,24 @@ export function materializeBundleDir(bundlesDir: string, staged: StagedBundleArt
         rename(staleDir, finalDir);
         throw err;
       }
-      removeTree(staleDir);
+      // The new bundle is already in place; a busy stale dir (Windows
+      // EBUSY) must not fail materialization. Orphaned .stale-* dirs are
+      // inert and removable by hand.
+      try {
+        removeTree(staleDir);
+      } catch (cleanupErr) {
+        stderrLog("bundle_stale_cleanup_failed", { dir: staleDir, error: String(cleanupErr) });
+      }
     } else {
       rename(tmpDir, finalDir);
     }
   } catch (err) {
-    removeTree(tmpDir);
+    try {
+      removeTree(tmpDir);
+    } catch (cleanupErr) {
+      // Cleanup failure never masks the materialization error.
+      stderrLog("bundle_tmp_cleanup_failed", { dir: tmpDir, error: String(cleanupErr) });
+    }
     throw err;
   }
 }
@@ -156,7 +169,7 @@ export function readStagedBundleDir(bundlesDir: string, bundleSha: string): Stag
   };
 }
 
-/** Worktree/sdk contracts copy stays owner-only, as before. */
+/** Worktree/sdk contracts copy: mode 0600 on POSIX; Windows ACL governs there. */
 export const writeContractsDts = (destFile: string, contractsDts: string): void =>
   writeAtomicBytes(destFile, utf8Bytes(contractsDts), { mode: 0o600 });
 

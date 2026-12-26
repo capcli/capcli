@@ -2,6 +2,7 @@ import { DiagCode, cmpLex, createCapcliError, decodeUtf8Lossy, objectEntries, ut
 import {
   chmodPath,
   currentExecPath,
+  currentPlatform,
   dirname,
   join,
   mkdtemp,
@@ -12,6 +13,7 @@ import {
   removeTree,
   spawnProcess,
   spawnSyncProcess,
+  stderrLog,
   tmpDir,
   unlinkFile,
   writeAtomicBytes,
@@ -36,11 +38,17 @@ interface SpawnOutcome {
 
 const scrubbedEnv = (home: string): Record<string, string> => {
   const path = readEnvVar("PATH");
+  const systemRoot = currentPlatform() === "win32" ? readEnvVar("SystemRoot") : undefined;
   return {
     BUN_BE_BUN: "1",
     HOME: home,
     TMPDIR: home,
     ...(path !== undefined ? { PATH: path } : {}),
+    // Windows processes resolve temp/profile dirs and system DLLs through
+    // these; HOME/TMPDIR alone do not cover them.
+    ...(currentPlatform() === "win32"
+      ? { TEMP: home, TMP: home, USERPROFILE: home, ...(systemRoot !== undefined ? { SystemRoot: systemRoot } : {}) }
+      : {}),
   };
 };
 
@@ -77,7 +85,12 @@ async function spawnIsolatedLoader(
     ]);
     return { code, stdout: outBytes, stderr: errBytes };
   } finally {
-    removeTree(cwd);
+    try {
+      removeTree(cwd);
+    } catch (cleanupErr) {
+      // Loader cwd cleanup is best-effort; it never masks the loader outcome.
+      stderrLog("loader_cwd_cleanup_failed", { dir: cwd, error: String(cleanupErr) });
+    }
   }
 }
 
@@ -169,7 +182,12 @@ export function bundleCellWorkers(stagingDir: string, entryPaths: Readonly<Recor
         });
       out[id] = res.stdout;
     } finally {
-      if (pathExists(wrapper)) unlinkFile(wrapper);
+      try {
+        if (pathExists(wrapper)) unlinkFile(wrapper);
+      } catch (cleanupErr) {
+        // Wrapper cleanup is best-effort; staging cleanup removes the tree.
+        stderrLog("worker_wrapper_cleanup_failed", { file: wrapper, error: String(cleanupErr) });
+      }
     }
   }
   return out;

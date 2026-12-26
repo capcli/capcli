@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import ts from "typescript";
 
 const DAG_ORDER: readonly string[] = ["protocol", "runtime", "sdk", "engine", "governance", "surface", "client", "cli"];
@@ -28,7 +28,7 @@ function listTsFiles(dir: string): string[] {
 }
 
 function roleOf(file: string): string {
-  const base = file.split("/").pop() ?? "";
+  const base = basename(file);
   if (base === "index.ts") return "index";
   for (const role of ROLES) if (base.endsWith(`.${role}.ts`)) return role;
   return "other";

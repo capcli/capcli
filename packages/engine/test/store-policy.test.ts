@@ -26,13 +26,14 @@ import { waitCorrSettled, waitForInFlightTurnsDrained } from "../src/wait.wire.j
 import { spawnPreparedWorker } from "../src/worker.wire.js";
 
 const roots: string[] = [];
+const isWin32 = process.platform === "win32";
 const makeDir = (label: string): string => {
   const dir = mkdtempSync(join(tmpdir(), `capcli-policy-${label}-`));
   roots.push(dir);
   return dir;
 };
 afterAll(() => {
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const configJson = (overrides: Record<string, unknown> = {}): string =>
@@ -283,11 +284,12 @@ describe("commit-listener waiters", () => {
 });
 
 describe("vault key file creation", () => {
-  test("ensureVaultKeyFile creates 0600 key and preserves it on second call", () => {
+  test("ensureVaultKeyFile creates a private key and preserves it on second call", () => {
     const dir = makeDir("vaultkey");
     mkdirSync(join(dir, "private"), { recursive: true });
     const keyPath = ensureVaultKeyFile(dir);
-    expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+    if (!isWin32) expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+    expect(Buffer.from(readFileSync(keyPath, "utf8").trim(), "base64")).toHaveLength(32);
     const first = readFileSync(keyPath, "utf8");
     expect(ensureVaultKeyFile(dir)).toBe(keyPath);
     expect(readFileSync(keyPath, "utf8")).toBe(first);

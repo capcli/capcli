@@ -24,7 +24,7 @@ import {
   parseJcs,
   utf8Bytes,
 } from "@capcli/protocol";
-import { join, relativizeWorkspacePath, sha256Bytes, sha256Hex } from "@capcli/runtime";
+import { join, normPosix, relativizeWorkspacePath, sha256Bytes, sha256Hex } from "@capcli/runtime";
 import {
   materializeBundleDir,
   readBundleDirFiles,
@@ -168,7 +168,9 @@ export async function loadAndBundleArtifacts(
   const firstError = objectEntries(loaded.errors).sort(([a], [b]) => cmpLex(a, b))[0];
   if (firstError !== undefined)
     throw createCapcliError({ code: DiagCode.E_VERIFY_COMPILE, remedy: `${firstError[0]}: ${firstError[1]}`, culprit: "cell" });
-  const displayPath = (filePath: string): string => relativizeWorkspacePath(stagingDir, filePath);
+  // Internal/display paths are POSIX-normalized on every platform, so
+  // duplicate-definition diagnostics name cells/order/index.ts on Windows too.
+  const displayPath = (filePath: string): string => normPosix(relativizeWorkspacePath(stagingDir, filePath));
   const loadedCells = parseLoadedCellsCore(loaded.rawCells, displayPath);
   const loadedResources = parseLoadedResourcesCore(loaded.rawResources, displayPath, decodeResource);
   const slice = sliceCell !== undefined && sliceCell.length > 0 ? sliceCell : undefined;

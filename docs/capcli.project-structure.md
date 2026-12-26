@@ -267,7 +267,7 @@ packages/governance/
 │   ├── openapi.core.ts          # OpenAPI 3.0/3.1 JSON validator/dereferencer (rejects Swagger 2.0, XML, `x-*`, `allOf`/`discriminator`; `<= 20` ops)
 │   ├── diff.core.ts             # Bundle diff, `golden: true` lock, `change_class x env` gate matrix, Semantic Risk Card, thrash penalty math
 │   ├── ts-host.wire.ts          # Loads `assets/ts-lib/` (disk or `$bunfs`), runs `tsc` program against candidate `contracts.d.ts`
-│   ├── bundle.wire.ts           # Path-normalized `0700` staging, `Bun.build` pre-bundling (`<= 65536` bytes/Cell `.js`), deterministic `bundle_sha256`
+│   ├── bundle.wire.ts           # Path-normalized POSIX `0700` staging, `Bun.build` pre-bundling (`<= 65536` bytes/Cell `.js`), deterministic `bundle_sha256`
 │   ├── verify.wire.ts           # 9-stage runner (`ast_purity` … `surface_golden`): cold `BUN_BE_BUN=1` determinism, SQL A/B tenant isolation, snapshot upcasters, async `await t.drain()` scenarios; the `compile` stage imports each pre-bundled `cells/<id>.js` (pure module) and emits its `fixtures` export into `registry.json` under `cells.<id>.fixtures[]` (`{ name, golden, schema_ver?, state, message, payload, prefetched, expect_effects }`) — fixtures become registry-resident, no separate artifact
 │   ├── openapi.wire.ts          # Explicit HTTPS/file OpenAPI fetcher + SSRF guard for `init resource`
 │   ├── apply.wire.ts            # `pending_applies` SQLite repo (no `write_seq` bump), `--stage`, `--approve`/`--reject`, snapshot, out-of-lock upcasters, <50ms swap
@@ -363,7 +363,7 @@ user-project/
 ├── views/*.sql                        # [lazy overrides] Parameterized single-SELECT views (`:scope_key`, `-- @key`); default `subsequences` ships from Surface — discovery flows through `status --caps` and `inspect <cell>`, not default views
 ├── scenarios/*.ts                     # [lazy] Deterministic E2E tests (`advanceClockMs`, `mockIo`, `injectWebhook`)
 └── .capcli/                           # .gitignore'd; relocatable via CAPCLI_STATE_DIR
-    ├── private/                       # 0700 capcli:capcli (UNREADABLE by agent UID)
+    ├── private/                       # POSIX 0700 capcli:capcli (UNREADABLE by agent UID)
     │   ├── instance.json              # Deployment-local env, endpoints, sim mode, workers, mirror_sync
     │   ├── capcli.db                  # Single SQLite WAL DB (state + blobs + applied_bundles + permits + journal + pending_applies)
     │   ├── surface_sync.db            # Daemon Surface `@dyffr` baseline + scope cache

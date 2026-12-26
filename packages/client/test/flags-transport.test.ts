@@ -53,6 +53,13 @@ describe("flag and addr SSOT", () => {
     expect(remedy(() => normalizeBindAddr("--mcp-addr", "127.0.0.1:8080/mcp"))).toContain("for --mcp-addr");
     expect(normalizeRpcAddr("127.0.0.1:9/rpc", "init")).toBe("http://127.0.0.1:9/rpc");
     expect(normalizeRpcAddr("./x.sock", "init")).toBe("./x.sock");
+    const winSock = "C:\\Users\\Realme Book\\AppData\\Local\\Temp\\capcli-rpc-amb-m0PDgf\\daemon.sock";
+    expect(normalizeRpcAddr(winSock, "init")).toBe(winSock);
+    expect(normalizeRpcAddr(winSock, "up")).toBe(winSock);
+    expect(normalizeRpcAddr(`unix://${winSock}`, "init")).toBe(`unix://${winSock}`);
+    expect(normalizeRpcAddr("unix://C:/Users/Realme Book/daemon.sock", "init")).toBe("unix://C:/Users/Realme Book/daemon.sock");
+    expect(remedy(() => normalizeRpcAddr("https://127.0.0.1:9443", "up"))).toContain("without --rpc-tls-cert");
+    expect(buildCliHelpText("status")).toContain("<drive>:\\<dir>\\<name>.sock");
     for (const raw of [
       "http://127.0.0.1:9/rpc?x=1",
       "http://127.0.0.1:9/rpc#f",

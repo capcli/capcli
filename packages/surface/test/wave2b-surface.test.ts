@@ -9,7 +9,7 @@ import type { SurfaceSyncDbConfig } from "../src/transport.types.js";
 
 const roots: string[] = [];
 afterAll(() => {
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe("pagination boundary merge", () => {

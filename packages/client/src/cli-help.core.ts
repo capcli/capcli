@@ -16,7 +16,7 @@ import type { CapcliVerb, CliFlagSpec } from "@capcli/protocol";
 export const HELP_ENV_LINES: readonly string[] = [
   "Environment:",
   "  CAPCLI_STATE_DIR  state directory (same as --state-dir; flag wins)",
-  "  CAPCLI_ENDPOINT   daemon endpoint host:port[/path], http(s)://host:port[/path], unix://<socket-path>, or <dir>/<name>.sock; ssh:// unsupported",
+  "  CAPCLI_ENDPOINT   daemon endpoint host:port[/path], http(s)://host:port[/path], unix://<socket-path>, <dir>/<name>.sock, or <drive>:\\<dir>\\<name>.sock; ssh:// unsupported",
   "  CAPCLI_PERMIT     permit token (same as --permit; flag wins)",
   "  CAPCLI_SESSION    session audit label (same as --session; flag wins)",
   "  CAPCLI_MIRROR     s3:// mirror uri (same as --mirror; flag wins)",
@@ -108,7 +108,7 @@ const FLAG_NOTES: Readonly<Record<string, string>> = {
   "--recovery": "recovery read-only mode (up only)",
   "--webhook-addr": "webhook bind host:port only, port 0..65535, 0 = ephemeral (default 127.0.0.1:8080; no scheme/path/query/fragment)",
   "--rpc-addr":
-    "rpc bind host:port[/path], http://host:port[/path], unix://<socket-path>, or <dir>/<name>.sock, port 1..65535, no query/fragment/credentials (default <state>/public/capcli.sock; init also accepts https://host:port[/path] endpoint to record; ssh:// unsupported)",
+    "rpc bind host:port[/path], http://host:port[/path], unix://<socket-path>, <dir>/<name>.sock, or <drive>:\\<dir>\\<name>.sock, port 1..65535, no query/fragment/credentials (default <state>/public/capcli.sock; init also accepts https://host:port[/path] endpoint to record; ssh:// unsupported)",
   "--rpc-tls-cert": "rpc TLS certificate file or PEM (up only; requires --rpc-tls-key and --rpc-addr http(s)://host:port)",
   "--rpc-tls-key": "rpc TLS private key file or PEM (up only; requires --rpc-tls-cert)",
   "--rpc-tls-ca": "rpc TLS client CA file or PEM for mTLS (up only; requires --rpc-tls-cert/--rpc-tls-key)",
@@ -135,7 +135,7 @@ const valueHint = (spec: CliFlagSpec): string => {
 const flagLine = (spec: CliFlagSpec, verb: CapcliVerb): string => {
   const rpcNote =
     spec.cliFlag === "--rpc-addr" && verb !== "init" && verb !== "up"
-      ? "daemon rpc endpoint host:port[/path], http(s)://host:port[/path], unix://<socket-path>, or <dir>/<name>.sock, port 1..65535, no query/fragment/credentials; ssh:// unsupported (default CAPCLI_ENDPOINT, .capcli-root endpoint/profile, or <state>/public/capcli.sock)"
+      ? "daemon rpc endpoint host:port[/path], http(s)://host:port[/path], unix://<socket-path>, <dir>/<name>.sock, or <drive>:\\<dir>\\<name>.sock, port 1..65535, no query/fragment/credentials; ssh:// unsupported (default CAPCLI_ENDPOINT, .capcli-root endpoint/profile, or <state>/public/capcli.sock)"
       : undefined;
   return `  ${spec.cliFlag}${valueHint(spec)}  ${rpcNote ?? FLAG_NOTES[spec.cliFlag] ?? spec.description}`;
 };

@@ -32,7 +32,7 @@ Surface materializes `protocol`/`sdk`/`contracts` sources from its shipped `asse
 
 `bun run pack:packages` builds every package and writes mode-normalized tarballs to `dist/tarballs/` (staging copies are chmodded `644`/`755` before packing, so tarball modes do not depend on the packer's umask). Publish the tarballs, in dependency order (`protocol`, `contracts`, `sdk`, `runtime`, `engine`, `governance`, `client`, `surface`, `cli`): `bun publish dist/tarballs/capcli-<pkg>-1.0.0.tgz`. The tarballs are also safe under `npm publish <tarball>` and `npm pack`: packed manifests carry exact `1.0.0` internal dependencies, no `workspace:` ranges, and no dead scripts. `bun run verify:pack` is the pre-publish gate.
 
-`bun run compile` emits `dist/capcli` plus `dist/assets/` (surface sdk/protocol/contracts sources, governance `ts-lib`, staged package trees for verify). The compiled binary and its `assets/` directory ship together.
+`bun run compile` emits `dist/capcli` (`dist/capcli.exe` on Windows) plus `dist/assets/` (surface sdk/protocol/contracts sources, governance `ts-lib`, staged package trees for verify). The compiled binary and its `assets/` directory ship together.
 
 ## Binaries
 
@@ -48,7 +48,7 @@ Cold worker process per turn; no warm pool. Worker bundle ceiling: `MAX_WORKER_B
 `worker.sandbox: required | cooperative` in instance config; `CAPCLI_WORKER_SANDBOX` is tighten-only (`required` forces required; `cooperative` never loosens a required config). Default: `required` in `prod`, `cooperative` in `dev`/`sim`.
 
 - `required`: Linux `bwrap` / macOS `sandbox-exec`, deny-default profile, canary probe proving filesystem and network denial before spawn. Probe failure or missing isolation tooling refuses the turn with `E_SANDBOX_UNAVAILABLE`. No silent fallback to cooperative.
-- `cooperative`: same-uid child process, scrubbed environment, temp cwd (`0700`), `--smol --no-install`. AST purity checks are hygiene only. Cooperative mode is not isolation.
+- `cooperative`: same-uid child process, scrubbed environment, temp cwd (POSIX `0700`), `--smol --no-install`. AST purity checks are hygiene only. Cooperative mode is not isolation.
 
 Descriptor/scenario staged-code execution refuses under `prod`/`required` (`E_SANDBOX_UNAVAILABLE`) until a staged-tree sandbox exists.
 
@@ -60,7 +60,7 @@ Engine `Io` and S3 share one pinned transport: DNS resolves and validates once p
 
 Backends: `aes256gcm` (AES-256-GCM at rest; the seed config from `capcli init`, which also generates `<state>/private/keys/vault.key`) and `plaintext` (secret files stored as plaintext; the legacy `env_or_host_store` alias rejects typed). Plaintext storage happens only under an explicitly configured `plaintext` backend. `vault.backend` in `<state>/private/instance.json` is validated on `permit secret-set`, `permit secret-reload`, daemon boot, and `apply`, and synced into the stored instance config; an unknown backend is a typed `E_CONTRACT_VIOLATION`, never a plaintext fallback. `CAPCLI_VAULT_BACKEND`, when set, must match the configured backend.
 
-Key material: `CAPCLI_VAULT_KEY` (base64-encoded 32 bytes) or `<state>/private/keys/vault.key` (base64-encoded 32 bytes, 44 base64 chars with optional trailing newline, mode `0600` or stricter, owner-checked; hex and raw bytes are rejected). Under `aes256gcm`, a missing or empty key is a hard `E_MISSING_SECRET` (exit 6) on secret-set, secret-reload, resolve, and daemon boot; an empty `CAPCLI_VAULT_KEY`, `CAPCLI_VAULT_KEY_PREVIOUS`, or `CAPCLI_VAULT_BACKEND` is an error, never treated as unset. No external KMS integration exists.
+Key material: `CAPCLI_VAULT_KEY` (base64-encoded 32 bytes) or `<state>/private/keys/vault.key` (base64-encoded 32 bytes, 44 base64 chars with optional trailing newline, POSIX mode `0600` or stricter, owner-checked; hex and raw bytes are rejected). Under `aes256gcm`, a missing or empty key is a hard `E_MISSING_SECRET` (exit 6) on secret-set, secret-reload, resolve, and daemon boot; an empty `CAPCLI_VAULT_KEY`, `CAPCLI_VAULT_KEY_PREVIOUS`, or `CAPCLI_VAULT_BACKEND` is an error, never treated as unset. No external KMS integration exists.
 
 Rotation: set `CAPCLI_VAULT_KEY` to the new key and `CAPCLI_VAULT_KEY_PREVIOUS` to the old key, then run `capcli permit secret-reload` (daemon boot does the same for registry refs). Secrets still encrypted under the previous key are re-encrypted under the current key during that reload; rotation is complete when reload succeeds, after which `CAPCLI_VAULT_KEY_PREVIOUS` is removed and the new key alone resolves every secret.
 
@@ -74,7 +74,7 @@ Leak scan covers raw, reversed, separator-split, and encoded secret forms (hex, 
 
 Bundles carry an Ed25519-signed manifest (`bundle.sig.json`, version 2) over cells, views, contracts, registry, and `vault_refs`, with per-file sha256/size. `bundle.sig.json`, its manifest, and each manifest file entry are closed schemas: unknown fields are rejected with `E_CONTRACT_VIOLATION`. Unsigned bundles are rejected by default; `CAPCLI_ALLOW_UNSIGNED_BUNDLE=1` accepts them outside `prod` with an audit record and re-signs on apply, and is refused in `prod`. Any other value, and an empty `CAPCLI_BUNDLE_PUBKEY` or `CAPCLI_BUNDLE_SIGNING_KEY`, is a typed error, never treated as unset.
 
-Trust anchor: `CAPCLI_BUNDLE_PUBKEY` pin (Ed25519 public key, base64 SPKI DER or PEM), else the key at `CAPCLI_BUNDLE_SIGNING_KEY` or `<state>/private/keys/bundle-signing.key` (Ed25519 private key, PKCS8 PEM, mode `0600` or stricter, owner-checked on both sign and verify paths). A missing explicitly-configured signing key, a malformed key, an unpinned signer, and an invalid signature are `E_CONTRACT_VIOLATION` with a remedy naming the key source; signed-file content mismatch against the manifest is `E_SCHEMA_DRIFT`. No PKI or key-custody service exists; key custody is the operator's.
+Trust anchor: `CAPCLI_BUNDLE_PUBKEY` pin (Ed25519 public key, base64 SPKI DER or PEM), else the key at `CAPCLI_BUNDLE_SIGNING_KEY` or `<state>/private/keys/bundle-signing.key` (Ed25519 private key, PKCS8 PEM, POSIX mode `0600` or stricter, owner-checked on both sign and verify paths). A missing explicitly-configured signing key, a malformed key, an unpinned signer, and an invalid signature are `E_CONTRACT_VIOLATION` with a remedy naming the key source; signed-file content mismatch against the manifest is `E_SCHEMA_DRIFT`. No PKI or key-custody service exists; key custody is the operator's.
 
 Archive format v2 enforces entry/total/decompressed caps. Legacy v1 archives remain readable at the archive layer; an unsigned bundle inside one is still rejected at the signing layer.
 
@@ -98,8 +98,22 @@ Schema version 2 (`PRAGMA user_version`). Migrations run as ordered steps with a
 
 A corrupt surface sync cache is quarantined (renamed aside with `-wal`/`-shm`), rebuilt, and reported as a typed outcome plus a log record. `allowRebuild: false` refuses the rebuild and fails closed.
 
+## Windows
+
+Windows is a supported development and runtime platform: CI runs build, test, lint, `verify:pack`, and compile on `windows-latest` alongside Ubuntu and macOS. All root scripts run through Bun and work from `cmd` and PowerShell; no POSIX shell is required. `.gitattributes` pins LF line endings, so no `core.autocrlf` setting is needed. Developer Mode is not required: install, build, test, and compile need no symlink privilege.
+
+Run `bun run build` before `bun run test` on a fresh clone: tests consume built surface/governance assets, and the test preflight fails with that instruction when the asset manifests are absent. It never builds silently.
+
+Windows has no POSIX file modes. Every `0600`/`0700` in this README and the architecture spec is a POSIX-only claim; on Windows the equivalent restriction on key and state files is an owner-only ACL, and no mode is asserted or checked as `0600`. Tarball modes are still normalized at pack time; `verify:pack` checks exact modes on POSIX and entry types on Windows, where the packer has no POSIX modes to normalize from.
+
+`unix://` RPC endpoints use Windows AF_UNIX sockets (Windows 10 version 1803 and later); keep socket paths short, as AF_UNIX path-length limits apply. Peer-credential authentication (`SO_PEERCRED`) is Linux-only: on Windows, local RPC authentication is the permit token or mTLS, never peer identity. Worker sandbox `required` mode has no Windows isolation backend (Linux `bwrap`, macOS `sandbox-exec`) and refuses with `E_SANDBOX_UNAVAILABLE`; `cooperative` mode is hygiene only, on Windows as elsewhere.
+
+`bun run compile` emits `dist/capcli.exe` plus `dist/assets/`; they ship together.
+
+If `biome check .` exits 53 with no output on Windows, the native Biome executable or its shim died before printing; that is not a lint finding. Diagnose in order: `bunx biome --version`, `.\node_modules\.bin\biome.exe check .`, `.\node_modules\@biomejs\cli-win32-x64\biome.exe --version`, then `bun install --force` and retry. If the direct executable also dies silently, check antivirus quarantine/history for `biome.exe`. `git check-attr text eol -- biome.json` confirms checkout line-ending handling, and temporarily setting `vcs.enabled` to `false` in `biome.json` isolates the git-ignore integration; neither is a fix to commit without evidence.
+
 ## CI and open items
 
-CI runs on `main` and `dev`: gate (lint, typecheck, audit), cross-OS tests (Ubuntu, macOS), and build with `verify:pack`, compile, reproducibility hash, and binary smoke checks.
+CI runs on `main` and `dev`: gate on Ubuntu (lint, typecheck, audit), cross-OS tests (Ubuntu, macOS, Windows; the Windows test job also runs lint), and cross-OS build with `verify:pack`, compile, reproducibility hash, and binary smoke checks.
 
 Open: the `0.90` coverage threshold in `bunfig.toml` is red. It stays at `0.90`; closing it needs in-process integration tests for surface/engine. No green claim covers coverage.

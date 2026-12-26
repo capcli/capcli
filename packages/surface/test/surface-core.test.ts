@@ -152,7 +152,7 @@ describe("skill.md and CLI flags stay aligned", () => {
       expect(db.getBaseline("sc1", "st1")?.entities).toEqual([{ id: "row1" }]);
     } finally {
       db.close();
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 

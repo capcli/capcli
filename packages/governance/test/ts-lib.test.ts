@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,8 +17,17 @@ const makeDir = (label: string): string => {
   tmpRoots.push(dir);
   return dir;
 };
+// Assets are build-generated and gitignored; without them every test here
+// would fail with a bare ENOENT that names no remedy.
+beforeAll(() => {
+  if (!existsSync(join(bundledTsLibDir(), "manifest.json")))
+    throw new Error(
+      `bundled ts-lib assets missing at ${bundledTsLibDir()}; run \`bun run build\` from the repo root, then re-run the tests`,
+    );
+});
+
 afterAll(() => {
-  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of tmpRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 const errorCodeOf = (fn: () => void): string => {
@@ -84,7 +93,7 @@ describe("ts-lib resolution and manifest verification", () => {
     expect(tsRoot === null).toBe(false);
     expect(existsSync(join(tsRoot ?? "", "package.json"))).toBe(true);
     expect(existsSync(join(tsRoot ?? "", "lib", "typescript.js"))).toBe(true);
-    expect((tsRoot ?? "").endsWith("/lib")).toBe(false);
+    expect(/[\\/]lib$/.test(tsRoot ?? "")).toBe(false);
     const sdkRoot = resolveInstalledPkgRoot("@capcli/sdk");
     expect(existsSync(join(sdkRoot ?? "", "package.json"))).toBe(true);
   });
@@ -107,6 +116,28 @@ describe("ts-lib resolution and manifest verification", () => {
       ts.version,
     );
     expect(errorCodeOf(() => verifyAnchoredDirectory(dir, TS_LIB_MANIFEST_SHA256, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
+  });
+
+  test("missing ts-lib assets fail typed, naming the bun run build remedy", () => {
+    const missing = join(makeDir("missing"), "ts-lib");
+    let remedy = "";
+    try {
+      readTsLibBundle(missing);
+    } catch (err) {
+      remedy = err instanceof CapcliDomainError ? err.diagnostic.remedy : String(err);
+    }
+    expect(remedy).toContain("bun run build");
+    expect(remedy).toContain(missing);
+  });
+
+  test("CRLF-converted asset hashes byte-exact and fails manifest verification", () => {
+    const dir = copyBundled("crlf");
+    const libPath = join(dir, "lib.d.ts");
+    writeFileSync(libPath, readFileSync(libPath, "utf8").replaceAll("\n", "\r\n"));
+    const bundle = readTsLibBundle(dir);
+    const manifest = parseManifestAnchorCore(bundle.manifestText ?? "", { label: "ts-lib", filePattern: /^lib.*\.d\.ts$/ });
+    expect(bundle.fileHashes["lib.d.ts"]).not.toBe(manifest.files["lib.d.ts"]);
+    expect(errorCodeOf(() => assertManifestHashesCore(manifest, bundle.fileHashes, ts.version))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
 
   test("bundled manifest matches the embedded anchor", () => {

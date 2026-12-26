@@ -2,7 +2,13 @@
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "workspaces": {
     ".": {
-      "entry": ["scripts/test-invariants.ts", "scripts/gate.ts", "scripts/gate/package-graph.ts"],
+      "entry": [
+        "scripts/test-invariants.ts",
+        "scripts/gate.ts",
+        "scripts/gate/package-graph.ts",
+        "scripts/compile-smoke.ts",
+        "scripts/test-preload.ts"
+      ],
       "project": ["scripts/**/*.ts"]
     },
     "packages/*": {
@@ -10,5 +16,5 @@
       "entry": ["src/index.ts", "test/**/*.test.ts"]
     }
   },
-  "ignoreDependencies": ["@capcli/sdk"]
+  "ignoreDependencies": ["@capcli/sdk", "@capcli/protocol"]
 }

@@ -1,8 +1,6 @@
 import { DiagCode, STARTER_CONTRACTS_DTS, cmpLex, createCapcliError, objectEntries, utf8Bytes } from "@capcli/protocol";
 import {
-  dirname,
   fileExists,
-  fileUrlToPath,
   join,
   privateAwareFileMode,
   readDirEntries,
@@ -18,7 +16,9 @@ export function writeBundleFiles(outDir: string, bundleFiles: Readonly<Record<st
   try {
     const entries = objectEntries(bundleFiles).sort(([a], [b]) => cmpLex(a, b));
     for (const [key, bytes] of entries) {
-      writeConfinedFile(outDir, key, bytes, { mode: privateAwareFileMode(`${outDir}/${key}`) });
+      // Bundle keys are POSIX relative paths; the mode probe keeps "/"
+      // separators so private-path detection sees the same shape on win32.
+      writeConfinedFile(outDir, key, bytes, { mode: privateAwareFileMode(`${outDir.replaceAll("\\", "/")}/${key}`) });
     }
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, outDir);
@@ -44,13 +44,6 @@ function copyTreeSafe(srcDir: string, dstDir: string): void {
   }
 }
 
-function packageSrcDir(pkgRoot: string, label: string): string {
-  const src = ["src", "dist"].map((sub) => join(pkgRoot, sub)).find((dir) => fileExists(dir));
-  if (src === undefined)
-    throw createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy: `missing package contents for ${label}`, culprit: "engine" });
-  return src;
-}
-
 const flattenedPkgJson = (name: string, hasJs: boolean): string =>
   `${JSON.stringify(
     {
@@ -68,21 +61,14 @@ const flattenedPkgJson = (name: string, hasJs: boolean): string =>
     2,
   )}\n`;
 
+// Verified shipped assets are the only materialization source. There is no
+// sibling-package fallback: unverified sources never materialize, and a
+// checkout without assets fails typed naming the build remedy.
 const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol"): void => {
-  const assets = embeddedAssetsDir(name);
-  // Sibling package relative to this module: packages/<name> in the
-  // workspace, node_modules/@capcli/<name> installed. Name resolution from
-  // @capcli/runtime cannot see @capcli/sdk (not its dependency).
-  const siblingRoot = join(dirname(fileUrlToPath(import.meta.url)), "..", "..", name);
-  const srcDir = assets ?? (fileExists(siblingRoot) ? packageSrcDir(siblingRoot, `@capcli/${name}`) : null);
-  if (srcDir === null)
-    throw createCapcliError({
-      code: DiagCode.E_IO_UPSTREAM,
-      remedy: `missing embedded assets and installed package for @capcli/${name}`,
-      culprit: "engine",
-    });
-  copyTreeSafe(srcDir, `${worktreeDir}/${name}`);
-  writeAtomicBytes(`${worktreeDir}/${name}/package.json`, utf8Bytes(flattenedPkgJson(name, fileExists(`${srcDir}/index.js`))), {
+  const srcDir = embeddedAssetsDir(name);
+  const dstDir = join(worktreeDir, name);
+  copyTreeSafe(srcDir, dstDir);
+  writeAtomicBytes(join(dstDir, "package.json"), utf8Bytes(flattenedPkgJson(name, fileExists(join(srcDir, "index.js")))), {
     mode: 0o644,
   });
 };
@@ -97,7 +83,7 @@ export function materializeEmbeddedSdk(worktreeDir: string): void {
     assertSurfaceAssetsIntegrity();
     materializeOneEmbedded(worktreeDir, "sdk");
     materializeOneEmbedded(worktreeDir, "protocol");
-    writeAtomicBytes(`${worktreeDir}/contracts.d.ts`, utf8Bytes(STARTER_CONTRACTS_DTS), { mode: 0o644 });
+    writeAtomicBytes(join(worktreeDir, "contracts.d.ts"), utf8Bytes(STARTER_CONTRACTS_DTS), { mode: 0o644 });
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, worktreeDir);
   }
@@ -105,5 +91,5 @@ export function materializeEmbeddedSdk(worktreeDir: string): void {
 
 export function materializeWorktreeSdk(worktreeDir: string, contractsDts: string): void {
   materializeEmbeddedSdk(worktreeDir);
-  if (contractsDts.length > 0) writeTextFile(`${worktreeDir}/contracts.d.ts`, contractsDts);
+  if (contractsDts.length > 0) writeTextFile(join(worktreeDir, "contracts.d.ts"), contractsDts);
 }

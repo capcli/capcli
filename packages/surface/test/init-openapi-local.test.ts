@@ -14,7 +14,7 @@ const noRpc: RemoteControlRpc = {
 
 const roots: string[] = [];
 afterAll(() => {
-  for (const dir of roots) rmSync(dir, { recursive: true, force: true });
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const spec = JSON.stringify({
   openapi: "3.0.0",
@@ -58,14 +58,17 @@ describe("init resource --openapi local file", () => {
     const root = mkdtempSync(join(tmpdir(), "capcli-init-openapi-"));
     roots.push(root);
     const workspace = join(root, "ws");
-    mkdirSync(workspace, { recursive: true });
+    mkdirSync(join(workspace, "specs"), { recursive: true });
     writeFileSync(join(workspace, "spec.json"), spec);
+    writeFileSync(join(workspace, "specs", "nested.json"), spec);
     writeFileSync(join(root, "outside.json"), spec);
 
     const relative = await runInitVerb(ctxFor(workspace), { openapi: "spec.json", ops: ["echo"] }, ["resource", "probe_api"], noRpc);
     expect(relative.data["resource_id"]).toBe("probe_api");
-    expect(existsSync(join(workspace, "resources/probe_api.ts"))).toBe(true);
+    expect(existsSync(join(workspace, "resources", "probe_api.ts"))).toBe(true);
 
+    // Native absolute path (C:\... on win32, /... on POSIX) inside the
+    // workspace loads; a nested path with native separators loads too.
     const absolute = await runInitVerb(
       ctxFor(workspace),
       { openapi: join(workspace, "spec.json"), ops: ["echo"] },
@@ -73,10 +76,28 @@ describe("init resource --openapi local file", () => {
       noRpc,
     );
     expect(absolute.data["resource_id"]).toBe("probe_abs");
+    const nested = await runInitVerb(
+      ctxFor(workspace),
+      { openapi: join("specs", "nested.json"), ops: ["echo"] },
+      ["resource", "probe_nested"],
+      noRpc,
+    );
+    expect(nested.data["resource_id"]).toBe("probe_nested");
+    const nestedAbs = await runInitVerb(
+      ctxFor(workspace),
+      { openapi: join(workspace, "specs", "nested.json"), ops: ["echo"] },
+      ["resource", "probe_nested_abs"],
+      noRpc,
+    );
+    expect(nestedAbs.data["resource_id"]).toBe("probe_nested_abs");
 
     expect(
       await codeOf(runInitVerb(ctxFor(workspace), { openapi: "../outside.json", ops: ["echo"] }, ["resource", "probe_esc"], noRpc)),
     ).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    if (process.platform === "win32")
+      expect(
+        await codeOf(runInitVerb(ctxFor(workspace), { openapi: "..\\outside.json", ops: ["echo"] }, ["resource", "probe_esc_win"], noRpc)),
+      ).toBe(DiagCode.E_CONTRACT_VIOLATION);
     expect(
       await codeOf(
         runInitVerb(ctxFor(workspace), { openapi: join(root, "outside.json"), ops: ["echo"] }, ["resource", "probe_esc2"], noRpc),
