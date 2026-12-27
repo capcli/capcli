@@ -18,7 +18,7 @@ import { redactPrefetchedViews } from "./dispatch-claim.wire.js";
 import { planTurnCommitCore, planTurnFaultCore, validateTurnOutputEffects } from "./dispatch-commit.core.js";
 import type { ClaimedTurnContext, EngineHandleOptions, EngineRegistry } from "./driver.types.js";
 import { loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
-import { type SecretLeakConfidence, redactSecrets } from "./secret-leak.core.js";
+import { type SecretLeakConfidence, redactSecrets } from "./schema-redact.core.js";
 import type { EngineStore, SignalRow } from "./store.types.js";
 import { commitTurnFaultPlan, commitTurnPlan } from "./turn-commit.wire.js";
 

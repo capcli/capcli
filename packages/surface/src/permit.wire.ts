@@ -220,7 +220,7 @@ export async function runPermitVerb(
     grant: () => runPermitGrantVerb(store, ctx, auth, opts),
     revoke: () => runPermitRevokeVerb(store, auth, target, opts),
     "secret-reload": () => runPermitSecretReloadVerb(store, auth, ctx, target),
-    "secret-set": () => runPermitSecretSetVerb(store, auth, ctx, target),
+    "secret-set": () => runPermitSecretSetVerb(store, auth, ctx, target, opts.secretValue),
     approve: () =>
       runPermitApproveVerb({ store, ctx, auth, scopeKey: narrowScopeKey(auth.scope_key, opts.scopeKey), gateId: target, opts }),
   };

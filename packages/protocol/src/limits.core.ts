@@ -6,6 +6,7 @@ export const DAY_MS = 86_400_000 as const;
 
 export const CAPCLI_VERSION = "1.0.0" as const;
 export const SKILL_MD_FILE = "SKILL.md" as const;
+export const WEBHOOK_ALLOW_PLAINTEXT_ENV = "CAPCLI_WEBHOOK_ALLOW_PLAINTEXT_NONLOOPBACK" as const;
 
 export const FROZEN_LIMITS: Readonly<{
   DB_SCHEMA_VERSION: 3;

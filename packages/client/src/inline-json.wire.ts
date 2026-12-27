@@ -1,24 +1,38 @@
 import { DiagCode, canonicalizeJcs, createCapcliError, parseJcs } from "@capcli/protocol";
-import { resolveClientPayloadInput } from "@capcli/runtime";
+import { readFdText, resolveClientPayloadInput, stdinIsTty } from "@capcli/runtime";
 import type { ShellInvocation } from "./cli-parse.core.js";
 import { readStdinText } from "./stdio.wire.js";
 
-export function resolveInlineJsonArg(shell: ShellInvocation, workspaceDir: string): ShellInvocation {
+function withSecretFromStdin(shell: ShellInvocation): ShellInvocation {
+  const isSecretSet = shell.positional[0] === "secret-set" || (shell.positional[0] === "secret" && shell.positional[1] === "set");
+  if (shell.verb !== "permit" || !isSecretSet || shell.wireArgs["secret_value"] !== undefined) return shell;
+  if (stdinIsTty()) return shell;
+  const secret = readFdText(0).trimEnd();
+  if (secret.length === 0) return shell;
+  return { ...shell, wireArgs: { ...shell.wireArgs, secret_value: secret } };
+}
+
+function assertInlineJsonValid(shell: ShellInvocation, key: string, raw: unknown): void {
+  if (typeof raw !== "string" || !(raw.startsWith("{") || raw.startsWith("["))) return;
+  try {
+    parseJcs(raw);
+  } catch {
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `invalid ${key} JSON for ${shell.verb}: not valid JSON`,
+      culprit: "caller",
+    });
+  }
+}
+
+export function resolveInlineJsonArg(input: ShellInvocation, workspaceDir: string): ShellInvocation {
+  const shell = withSecretFromStdin(input);
+  if (shell.verb === "permit") return shell;
   const keyByVerb: Readonly<Record<string, string>> = { query: "params", emit: "payload" };
   const key = keyByVerb[shell.verb];
   if (key === undefined) return shell;
   const raw = shell.wireArgs[key];
-  if (typeof raw === "string" && (raw.startsWith("{") || raw.startsWith("["))) {
-    try {
-      parseJcs(raw);
-    } catch {
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `invalid ${key} JSON for ${shell.verb}: not valid JSON`,
-        culprit: "caller",
-      });
-    }
-  }
+  assertInlineJsonValid(shell, key, raw);
   if (typeof raw !== "string" || (raw !== "-" && !(key === "params" && raw.startsWith("@")))) return shell;
   const resolved = raw === "-" ? readStdinText() : canonicalizeJcs(resolveClientPayloadInput(raw, workspaceDir));
   if (resolved === null)

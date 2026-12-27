@@ -89,7 +89,7 @@ describe("io vault context and methods", () => {
       reloaded_count: 1,
     });
     expect(await handleVaultMethod(ctx, "vault.reload", {})).toMatchObject({ reloaded_count: 0 });
-    await expect(handleVaultMethod(ctx, "health", {})).rejects.toThrow("does not serve");
+    await expect(handleVaultMethod(ctx, "health", {})).resolves.toMatchObject({ ok: true, high_water_commit_seq: 0 });
   });
 });
 
@@ -198,6 +198,7 @@ describe("startIoServer embedded and isolated seams", () => {
       vaultScan: unused,
       vaultSecretSet: unused,
       vaultReload: unused,
+      vaultCheck: unused,
       webhookAdmit: async (req) => ({
         signal_id: req.signal_id,
         corr_id: "corr1",
@@ -277,6 +278,7 @@ describe("startIoServer embedded and isolated seams", () => {
       "saveCursorAtomic",
       "serverRegister",
       "sleep",
+      "vaultCheck",
       "vaultReload",
       "vaultScan",
       "vaultSecretSet",

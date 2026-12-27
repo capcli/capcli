@@ -92,7 +92,8 @@ const cooperativeCmd = (workerFile: string, mode: "turn" | "upcast", timeoutMs: 
   return prlimit !== null ? [prlimit, ...prlimitArgs(timeoutMs), ...bunCmd] : bunCmd;
 };
 
-type ProcMode = "fresh" | "bind";
+export type SandboxProcMode = "fresh" | "bind";
+type ProcMode = SandboxProcMode;
 
 const procArgs = (procMode: ProcMode): readonly string[] =>
   existsSync("/proc") ? (procMode === "fresh" ? ["--proc", "/proc"] : ["--ro-bind", "/proc", "/proc"]) : [];
@@ -290,6 +291,29 @@ export async function prepareWorkerSpawn(
   }
 }
 
+export type ServerNetworkPolicy = "none" | "host";
+
+export interface ServerSpawnDeps {
+  readonly platform?: string | undefined;
+  readonly which?: ((name: string) => string | null) | undefined;
+  readonly exists?: ((path: string) => boolean) | undefined;
+  readonly probe?: (() => Promise<SandboxProcMode | null>) | undefined;
+}
+
+interface ResolvedServerSpawnDeps {
+  readonly platform: string;
+  readonly which: (name: string) => string | null;
+  readonly exists: (path: string) => boolean;
+  readonly probe: () => Promise<SandboxProcMode | null>;
+}
+
+const resolveServerSpawnDeps = (deps: ServerSpawnDeps | undefined): ResolvedServerSpawnDeps => ({
+  platform: deps?.platform ?? process.platform,
+  which: deps?.which ?? ((name: string) => Bun.which(name)),
+  exists: deps?.exists ?? ((path: string) => existsSync(path)),
+  probe: deps?.probe ?? probeSandboxProcMode,
+});
+
 export interface ServerSpawnInput {
   readonly profile: IsolationProfile;
   readonly serverId: string;
@@ -298,9 +322,12 @@ export interface ServerSpawnInput {
   readonly env: Readonly<Record<string, string>>;
   readonly dataDir: string;
   readonly readOnlyPaths?: readonly string[] | undefined;
+  readonly writePaths?: readonly string[] | undefined;
   readonly socketPaths?: readonly string[] | undefined;
+  readonly network?: ServerNetworkPolicy | undefined;
   readonly uid?: number | undefined;
   readonly gid?: number | undefined;
+  readonly deps?: ServerSpawnDeps | undefined;
 }
 
 export interface ServerSpawnPlan {
@@ -361,8 +388,8 @@ const assertLinuxUidMappable = (input: ServerSpawnInput): void => {
     throw sandboxUnavailable(`cannot map separate uid ${input.uid} as unprivileged uid ${currentUid}`);
 };
 
-const linuxInnerCmd = (input: ServerSpawnInput): readonly string[] => {
-  const prlimit = Bun.which("prlimit");
+const linuxInnerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
+  const prlimit = deps.which("prlimit");
   return [...(prlimit !== null ? [prlimit, "--fsize=1073741824", "--nofile=256", "--as=4294967296"] : []), ...input.cmd];
 };
 
@@ -381,37 +408,38 @@ const shebangParts = (bin: string): readonly string[] => {
     .filter((part) => part.length > 0);
 };
 
-const envInterpreterOf = (input: ServerSpawnInput, parts: readonly string[]): string | undefined => {
+const envInterpreterOf = (input: ServerSpawnInput, parts: readonly string[], deps: ResolvedServerSpawnDeps): string | undefined => {
   const name = parts.find((part, idx) => idx > 0 && !part.startsWith("-"));
   if (name === undefined) return undefined;
   const pathEnv = input.env["PATH"] ?? process.env["PATH"] ?? "";
   return pathEnv
     .split(":")
     .map((dir) => join(dir, name))
-    .find((candidate) => existsSync(candidate));
+    .find((candidate) => deps.exists(candidate));
 };
 
-const shebangInterpreterBinds = (input: ServerSpawnInput): readonly string[] => {
+const shebangInterpreterBinds = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
   const bin = input.cmd[0] ?? "";
-  if (!isAbsolute(bin) || !existsSync(bin)) return [];
+  if (!isAbsolute(bin) || !deps.exists(bin)) return [];
   const parts = shebangParts(bin);
   const direct = parts[0];
   if (direct === undefined) return [];
   let interpreter: string | undefined;
-  if (direct.endsWith("/env")) interpreter = envInterpreterOf(input, parts);
+  if (direct.endsWith("/env")) interpreter = envInterpreterOf(input, parts, deps);
   else if (isAbsolute(direct)) interpreter = direct;
-  return interpreter !== undefined && existsSync(interpreter) ? ["--ro-bind", interpreter, interpreter] : [];
+  return interpreter !== undefined && deps.exists(interpreter) ? ["--ro-bind", interpreter, interpreter] : [];
 };
 
-const linuxBindArgs = (input: ServerSpawnInput): readonly string[] => {
+const linuxBindArgs = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
   const bin = input.cmd[0] ?? "";
   return [
-    ...(existsSync("/usr") ? ["--ro-bind", "/usr", "/usr"] : linuxLibBinds()),
+    ...(deps.exists("/usr") ? ["--ro-bind", "/usr", "/usr"] : linuxLibBinds()),
     ...linuxLibLinks(),
-    ...(isAbsolute(bin) && existsSync(bin) ? ["--ro-bind", bin, bin] : []),
-    ...shebangInterpreterBinds(input),
-    ...(input.readOnlyPaths ?? []).flatMap((path) => (existsSync(path) ? ["--ro-bind", path, path] : [])),
-    ...(input.socketPaths ?? []).flatMap((path) => (existsSync(path) ? ["--bind", path, path] : [])),
+    ...(isAbsolute(bin) && deps.exists(bin) ? ["--ro-bind", bin, bin] : []),
+    ...shebangInterpreterBinds(input, deps),
+    ...(input.readOnlyPaths ?? []).flatMap((path) => (deps.exists(path) ? ["--ro-bind", path, path] : [])),
+    ...(input.writePaths ?? []).flatMap((path) => (deps.exists(path) ? ["--bind", path, path] : [])),
+    ...(input.socketPaths ?? []).flatMap((path) => (deps.exists(path) ? ["--bind", path, path] : [])),
     "--bind",
     input.dataDir,
     input.dataDir,
@@ -419,15 +447,16 @@ const linuxBindArgs = (input: ServerSpawnInput): readonly string[] => {
   ];
 };
 
-const linuxServerCmd = (input: ServerSpawnInput, procMode: ProcMode): readonly string[] => {
-  const bwrap = Bun.which("bwrap");
+const linuxServerCmd = (input: ServerSpawnInput, procMode: ProcMode, deps: ResolvedServerSpawnDeps): readonly string[] => {
+  const bwrap = deps.which("bwrap");
   if (bwrap === null) throw sandboxUnavailable("bwrap not found");
   assertLinuxUidMappable(input);
   const env = serverEnv(input);
-  const inner = linuxInnerCmd(input);
+  const inner = linuxInnerCmd(input, deps);
   return [
     bwrap,
     "--unshare-all",
+    ...(input.network === "host" ? ["--share-net"] : []),
     "--die-with-parent",
     "--new-session",
     ...(input.uid !== undefined ? ["--uid", String(input.uid)] : []),
@@ -439,15 +468,15 @@ const linuxServerCmd = (input: ServerSpawnInput, procMode: ProcMode): readonly s
     "/tmp",
     "--dev",
     "/dev",
-    ...linuxBindArgs(input),
+    ...linuxBindArgs(input, deps),
     "--chdir",
     input.cwd,
     ...inner,
   ];
 };
 
-const linuxSetprivCmd = (input: ServerSpawnInput): readonly string[] | null => {
-  const setpriv = Bun.which("setpriv");
+const linuxSetprivCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] | null => {
+  const setpriv = deps.which("setpriv");
   const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
   if (setpriv === null || input.uid === undefined || currentUid !== 0) return null;
   return [
@@ -461,14 +490,15 @@ const linuxSetprivCmd = (input: ServerSpawnInput): readonly string[] | null => {
   ];
 };
 
-const macServerCmd = (input: ServerSpawnInput): readonly string[] => {
-  const sandboxExec = Bun.which("sandbox-exec");
+const macServerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
+  const sandboxExec = deps.which("sandbox-exec");
   if (sandboxExec === null) throw sandboxUnavailable("sandbox-exec not found");
   const bin = input.cmd[0] ?? "";
   const quote = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
   const readPaths = [bin, "/usr/lib", "/System/Library", "/Library/Apple", ...(input.readOnlyPaths ?? [])]
     .map((path) => `(subpath ${quote(path)})`)
     .join(" ");
+  const writePaths = [input.dataDir, input.cwd, ...(input.writePaths ?? [])].map((path) => `(subpath ${quote(path)})`).join(" ");
   const socketRules = (input.socketPaths ?? [])
     .flatMap((path) => [
       `(allow file-read* file-write* (literal ${quote(path)}))`,
@@ -481,10 +511,10 @@ const macServerCmd = (input: ServerSpawnInput): readonly string[] => {
     `(allow process-exec (literal ${quote(bin)}))`,
     "(allow process-fork)",
     `(allow file-read* ${readPaths})`,
-    `(allow file-write* (subpath ${quote(input.dataDir)}) (subpath ${quote(input.cwd)}))`,
+    `(allow file-write* ${writePaths})`,
     socketRules,
     "(allow mach-lookup)",
-    "(deny network*)",
+    input.network === "host" ? "(allow network*)" : "(deny network*)",
   ]
     .filter((part) => part.length > 0)
     .join(" ");
@@ -497,11 +527,12 @@ export async function prepareServerSpawn(input: ServerSpawnInput): Promise<Serve
   if (input.profile === "embedded") {
     return { cmd: Object.freeze([...input.cmd]), cwd: input.cwd, env, profile: input.profile, sandboxed: false, cleanup: () => undefined };
   }
-  if (process.platform === "linux") {
-    const procMode = await probeSandboxProcMode();
+  const deps = resolveServerSpawnDeps(input.deps);
+  if (deps.platform === "linux") {
+    const procMode = await deps.probe();
     if (procMode !== null) {
       return {
-        cmd: Object.freeze(linuxServerCmd(input, procMode)),
+        cmd: Object.freeze(linuxServerCmd(input, procMode, deps)),
         cwd: input.cwd,
         env,
         profile: input.profile,
@@ -509,15 +540,15 @@ export async function prepareServerSpawn(input: ServerSpawnInput): Promise<Serve
         cleanup: () => undefined,
       };
     }
-    const setprivCmd = linuxSetprivCmd(input);
+    const setprivCmd = linuxSetprivCmd(input, deps);
     if (setprivCmd !== null) {
       return { cmd: Object.freeze(setprivCmd), cwd: input.cwd, env, profile: input.profile, sandboxed: true, cleanup: () => undefined };
     }
     throw sandboxUnavailable("bwrap canary probe failed and no separate-uid setpriv path is available");
   }
-  if (process.platform === "darwin") {
+  if (deps.platform === "darwin") {
     return {
-      cmd: Object.freeze(macServerCmd(input)),
+      cmd: Object.freeze(macServerCmd(input, deps)),
       cwd: input.cwd,
       env,
       profile: input.profile,
@@ -526,8 +557,8 @@ export async function prepareServerSpawn(input: ServerSpawnInput): Promise<Serve
     };
   }
   throw sandboxUnavailable(
-    process.platform === "win32"
+    deps.platform === "win32"
       ? "windows restricted token + Job Objects isolation requires a native launcher"
-      : `unsupported platform ${process.platform}`,
+      : `unsupported platform ${deps.platform}`,
   );
 }

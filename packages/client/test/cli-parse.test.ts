@@ -172,7 +172,8 @@ describe("help drift vs flag specs", () => {
   test("every flag spec appears in each applicable verb help; no orphan help flags", () => {
     for (const cmd of CLI_COMMAND_SPECS) {
       const help = buildCliHelpText(cmd.verb);
-      const applicable = CLI_FLAG_SPECS.filter((spec) => specAppliesToVerb(spec, cmd.verb));
+      const applicable = CLI_FLAG_SPECS.filter((spec) => spec.wireOnly !== true && specAppliesToVerb(spec, cmd.verb));
+      for (const spec of CLI_FLAG_SPECS.filter((entry) => entry.wireOnly === true)) expect(help).not.toContain(spec.cliFlag);
       for (const spec of applicable) {
         expect(help).toContain(spec.cliFlag);
       }

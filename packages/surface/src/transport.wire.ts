@@ -50,6 +50,7 @@ export function buildTransportDeps(input: {
     mode,
     renderText,
     onWatchTick: ctx.onWatchTick,
+    supervisor: ctx.supervisor,
   };
 }
 

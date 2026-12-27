@@ -79,7 +79,7 @@ export async function runDryRunEmit(emit: EmitContext): Promise<VerbResult> {
     },
     nowMs(),
     undefined,
-    engineOptionsFor(store, ctx.stateDir),
+    engineOptionsFor(store, ctx.stateDir, ctx.supervisor),
   );
   const outcome = fixResolved !== null ? projectDryRunMatch(fixResolved.fixture, sim) : sim;
   return {

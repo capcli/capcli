@@ -6,7 +6,6 @@ import {
   ensureDir,
   openSqliteDatabase,
   pathExists,
-  readDirNames,
   stat,
   unlinkFile,
   vacuumSqliteInto,
@@ -15,27 +14,6 @@ import {
 export function unlinkStaleWalSidecars(dbPath: string): void {
   for (const suffix of ["-wal", "-shm"]) unlinkFile(`${dbPath}${suffix}`);
 }
-
-export function pruneMigrationBackups(dir: string, keepPath: string): void {
-  let names: readonly string[];
-  try {
-    names = readDirNames(dir);
-  } catch {
-    return;
-  }
-  const backups = names
-    .filter((n) => /^pre-migration-v\d+-to-v\d+.*\.db$/.test(n))
-    .map((n) => ({ path: `${dir}/${n}`, mtime: stat(`${dir}/${n}`).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime);
-  let keptOther = 0;
-  for (const backup of backups) {
-    if (backup.path === keepPath) continue;
-    keptOther += 1;
-    if (keptOther > 1) unlinkFile(backup.path);
-  }
-}
-
-export const chmodPrivateFile = (path: string): void => chmodPath(path, 0o600);
 
 export const dbFileExists = (path: string): boolean => {
   try {

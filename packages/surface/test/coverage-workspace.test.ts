@@ -2,12 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ServerSupervisor } from "@capcli/engine";
 import type { JcsObject } from "@capcli/protocol";
 import { activeContracts, dryRunPlan, knownCellIds } from "../src/init-plan.wire.js";
 import { ensureBundleSigningKey } from "../src/init-workspace.wire.js";
 import { runInitVerb } from "../src/init.wire.js";
 import { assertCliEnvReady, assertOfflineDispatchAllowed, dispatchVerb } from "../src/lifecycle.wire.js";
-import { type ServerSupervisor, setActiveSupervisor } from "../src/server-supervisor.wire.js";
 import type { LocalSurfaceContext, ParsedCommand, SurfaceContext, VerbResult } from "../src/surface.types.js";
 import { withLocalTransportApp } from "../src/transport.wire.js";
 
@@ -18,7 +18,6 @@ const setEnv = (key: string, value: string): void => {
   process.env[key] = value;
 };
 afterAll(() => {
-  setActiveSupervisor(undefined, join(ws, ".capcli"));
   for (const [key, value] of savedEnv) {
     if (value === undefined) Reflect.deleteProperty(process.env, key);
     else process.env[key] = value;
@@ -113,25 +112,37 @@ const fakeSupervisorFor = (stateDir: string): ServerSupervisor => ({
     { id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
     { id: "graph", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
   ],
-  queryRoute: async (provider, view) => {
-    if (provider !== "graph" || view !== "impact") throw new Error(`unknown provider ${provider}.${view}`);
+  queryRoute: async (req) => {
+    if (req.provider !== "graph" || req.view !== "impact") throw new Error(`unknown provider ${req.provider}.${req.view}`);
     return {
       items: [
         { id: "n1", depth: 0, title: "Root" },
         { id: "n2", depth: 1, title: "Downstream" },
       ],
       pagination: { has_more: false, next_cursor: null },
-      taint: "aggregate",
+      read_epoch: 1,
+      taint: "clean",
     };
   },
-  repair: async (provider) => ({ provider, repaired: true }),
+  repair: async () => ({ rebuilt: true, high_water_commit_seq: 1, quarantined_count: 0 }),
   vaultScan: async (text) => ({ leaked: text.includes("testsecret") }),
   vaultSecretSet: async (vaultRef) => ({ vault_ref: vaultRef, stored: true }),
   vaultReload: async (vaultRefs) => ({ reloaded: [...vaultRefs] }),
+  vaultCheck: async () => undefined,
   serverConfig: (id) =>
     id === "graph"
       ? { id: "graph", kind: "view", data_dir: "private/servers/graph", read_after_write: false, max_restart_attempts: 1 }
       : undefined,
+  profile: "embedded",
+  sqlViewQuery: async () => ({
+    items: [],
+    pagination: { has_more: false, next_cursor: null },
+    view_sha256: "0".repeat(64),
+    result_sha256: "0".repeat(64),
+    read_epoch: 0,
+    taint: "clean" as const,
+  }),
+  restartServer: async () => undefined,
   stop: async () => undefined,
 });
 
@@ -143,7 +154,7 @@ interface WorkspaceFixture {
 }
 const setupWorkspace = async (): Promise<WorkspaceFixture> => {
   const fixtureWs = tempWs();
-  const fixtureCtx = ctxFor(fixtureWs);
+  const fixtureCtx: SurfaceContext = { ...ctxFor(fixtureWs), supervisor: fakeSupervisorFor(join(fixtureWs, ".capcli")) };
   const init = await runInitVerb(fixtureCtx, { seed: true }, [], noRpc);
   expect(init.ok).toBe(true);
   mkdirSync(join(fixtureWs, "contracts", "views"), { recursive: true });
@@ -171,7 +182,6 @@ beforeAll(async () => {
   setEnv("CAPCLI_SECRET_V2_6170695F736B", "testsecret");
   setEnv("CAPCLI_SECRET_V2_6170695F7768736563", "whsec");
   ({ ws, ctx, rootToken, agentToken } = await setupWorkspace());
-  setActiveSupervisor(fakeSupervisorFor(ctx.stateDir));
 }, 60_000);
 
 describe("init variants", () => {
@@ -540,7 +550,6 @@ describe("data verbs", () => {
 describe("verify + apply variants", () => {
   test("contracts-only, infer-rights, bundle-out, stage-only, approve/reject unknown", async () => {
     const fixture = await setupWorkspace();
-    setActiveSupervisor(fakeSupervisorFor(fixture.ctx.stateDir));
     try {
       const runV = (parsed: ParsedCommand): Promise<VerbResult> =>
         dispatchVerb(fixture.ctx, { ...parsed, options: { ...parsed.options, permit: fixture.rootToken } }, noRpc);
@@ -560,7 +569,7 @@ describe("verify + apply variants", () => {
       const stageOnly = await runV({ verb: "apply", positional: [], options: { stageOnly: true } });
       expect(stageOnly.ok).toBe(true);
     } finally {
-      setActiveSupervisor(undefined, fixture.ctx.stateDir);
+      void fixture;
     }
   }, 60_000);
 

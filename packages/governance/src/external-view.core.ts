@@ -1,60 +1,15 @@
 import {
   DiagCode,
   type Diagnostic,
+  EXTERNAL_VIEW_TAINT_POLICIES,
   type ExternalViewSpec,
-  type JcsObject,
   type SchemaNode,
-  type TaintPolicy,
-  assertClosedKeys,
-  assertEntityId,
-  createCapcliError,
   createDiagnostic,
-  decodeSchemaNodeCore,
-  isArrayOf,
-  isJcsObject,
+  externalViewKeyCore,
   objectEntries,
-  pickOneOf,
   unwrapSchema,
   validateSchemaNode,
 } from "@capcli/protocol";
-
-const TAINT_POLICIES: readonly TaintPolicy[] = ["aggregate", "clean_only"];
-
-const fail = (remedy: string): never => {
-  throw createCapcliError({ code: DiagCode.E_VERIFY_VIEW, remedy, culprit: "cell" });
-};
-
-export const externalViewKeyCore = (spec: ExternalViewSpec): string => `${spec.provider}.${spec.view}`;
-
-const reqString = (rec: JcsObject, key: string, label: string): string => {
-  const value = rec[key];
-  return typeof value === "string" && value.length > 0 ? value : fail(`${label} ${key} must be a non-empty string`);
-};
-
-export function decodeExternalViewSpecCore(raw: unknown): ExternalViewSpec {
-  if (!isJcsObject(raw)) return fail("external view descriptor must be an object");
-  assertClosedKeys(raw, ["provider", "view", "doc", "taint_policy", "params", "row", "sim_mock"], "external view descriptor");
-  const provider = assertEntityId(reqString(raw, "provider", "external view"), "external view provider");
-  const view = assertEntityId(reqString(raw, "view", "external view"), "external view view");
-  const label = `external view ${provider}.${view}`;
-  const taintPolicy = typeof raw["taint_policy"] === "string" ? pickOneOf(TAINT_POLICIES, raw["taint_policy"]) : undefined;
-  if (taintPolicy === undefined) return fail(`${label} taint_policy must be aggregate or clean_only`);
-  const paramsRaw = raw["params"];
-  const rowRaw = raw["row"];
-  if (paramsRaw === undefined || paramsRaw === null) return fail(`${label} params missing`);
-  if (rowRaw === undefined || rowRaw === null) return fail(`${label} row missing`);
-  const simMockRaw = raw["sim_mock"];
-  if (!isArrayOf(simMockRaw) || !simMockRaw.every(isJcsObject)) return fail(`${label} sim_mock must be an array of row objects`);
-  return {
-    provider,
-    view,
-    doc: reqString(raw, "doc", label),
-    taint_policy: taintPolicy,
-    params: decodeSchemaNodeCore(paramsRaw, `${label} params`, fail, 0, { strictClosedObjects: true }),
-    row: decodeSchemaNodeCore(rowRaw, `${label} row`, fail, 0, { strictClosedObjects: true }),
-    sim_mock: simMockRaw,
-  };
-}
 
 const secretPaths = (node: SchemaNode, path: string): readonly string[] => {
   const self = node.meta.secret === true ? [path] : [];
@@ -71,7 +26,7 @@ const diag = (remedy: string): Diagnostic => createDiagnostic({ code: DiagCode.E
 export function validateExternalViewSpecCore(spec: ExternalViewSpec, viewProviders?: readonly string[] | undefined): readonly Diagnostic[] {
   const label = `external view ${externalViewKeyCore(spec)}`;
   const diags: Diagnostic[] = [];
-  if (!TAINT_POLICIES.includes(spec.taint_policy)) diags.push(diag(`${label} taint_policy must be aggregate or clean_only`));
+  if (!EXTERNAL_VIEW_TAINT_POLICIES.includes(spec.taint_policy)) diags.push(diag(`${label} taint_policy must be aggregate or clean_only`));
   if (spec.doc.length === 0) diags.push(diag(`${label} doc must be non-empty`));
   for (const [field, schema] of [
     ["params", spec.params],

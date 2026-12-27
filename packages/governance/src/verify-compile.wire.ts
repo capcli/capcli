@@ -62,7 +62,7 @@ export function runCompileStage(
   const bundle = loadVerifiedTsLib(explicitLib, ts.version);
   const externalViewDiags = [
     ...objectValues(artifacts.externalViews).flatMap((spec) => validateExternalViewSpecCore(spec)),
-    ...checkExternalViewProvidersCore(artifacts.externalViews, sources.systemManifest.view_providers),
+    ...checkExternalViewProvidersCore(artifacts.externalViews, sources.systemManifest.view_providers, Object.keys(artifacts.registryCells)),
   ];
   const diagnostics = [
     ...runTypecheckFilesCore(stagedFiles, bundle.files),

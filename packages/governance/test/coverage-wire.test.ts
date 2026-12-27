@@ -264,7 +264,7 @@ describe("apply cutover and queued apply", () => {
         bundlesDir,
         snapshotDir,
       };
-      assertBundleVaultSecretsResolvable(store, staged1, stateDir);
+      await assertBundleVaultSecretsResolvable(staged1);
       const stagedResult = await applyBundleCutover(store, staged1, null, { ...options, stageOnly: true });
       expect(stagedResult.outcome).toBe("staged");
       expect(stagedResult.pending_id).toMatch(/_root_dev$/);

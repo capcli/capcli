@@ -139,6 +139,7 @@ describe("format cores", () => {
         has_more: true,
         views: ["orders"],
         resources: [{ id: "api", ops_count: 2, ambiguous: 1 }],
+        servers: [{ id: "io", status: "degraded", lag_commit_seq: 2, quarantined_count: 1, degraded: true }],
         pending_applies: [
           {
             id: "pend_1",
@@ -155,7 +156,6 @@ describe("format cores", () => {
       },
       width,
       "capcli status",
-      [{ id: "io", status: "degraded", lag_commit_seq: 2, quarantined_count: 1, degraded: true }],
     );
     expect(caps).toContain("session: sess1");
     expect(caps).toContain("RETIRED");
@@ -222,7 +222,16 @@ describe("format cores", () => {
         data: {},
         presentation: {
           kind: "caps",
-          value: { attention_only: true, cells: [], cells_total: 0, has_more: false, views: [], resources: [], pending_applies: [] },
+          value: {
+            attention_only: true,
+            cells: [],
+            cells_total: 0,
+            has_more: false,
+            views: [],
+            resources: [],
+            pending_applies: [],
+            servers: [],
+          },
         },
         nextCommand: "capcli status",
       },

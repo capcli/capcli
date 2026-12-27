@@ -5,11 +5,12 @@ import {
   type RegistryCellEntry,
   type ResourceSpec,
   createCapcliError,
+  decodeExternalViewSpecCore,
+  externalViewKeyCore,
   isArrayOf,
   isJcsObject,
   objectEntries,
 } from "@capcli/protocol";
-import { decodeExternalViewSpecCore, externalViewKeyCore } from "./external-view.core.js";
 import { toRegistryCell } from "./registry-mapper.core.js";
 import type { CellModuleDescriptor, StagedCellModuleEntry } from "./verify.types.js";
 

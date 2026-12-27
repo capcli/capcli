@@ -1,5 +1,5 @@
 import { DEFAULT_SYSTEM_LIMITS, DiagCode, ENTITY_ID_RE, FIELD_PATH_RE, type HashFn, createCapcliError, isArrayOf } from "@capcli/protocol";
-import type { MigrationPlanCore, MigrationStepCore, SchemaStateCore } from "./store.types.js";
+import type { SchemaStateCore } from "./store.types.js";
 const SIGNALS_PARTITION_INDEX_SQL =
   "CREATE INDEX IF NOT EXISTS idx_signals_partition ON signals(status, target_cell, partition_key) WHERE partition_key IS NOT NULL";
 const CORE_SCHEMA_DDL: readonly string[] = [
@@ -82,44 +82,22 @@ export function buildCellIndexDdlCore(
 
 export const ENGINE_SCHEMA_VERSION = 3;
 
-const MIGRATION_STEPS_CORE: readonly MigrationStepCore[] = [
-  { fromVersion: 1, toVersion: 2, statements: ["ALTER TABLE signals ADD COLUMN partition_key TEXT", SIGNALS_PARTITION_INDEX_SQL] },
-  {
-    fromVersion: 2,
-    toVersion: 3,
-    statements: [
-      "ALTER TABLE runtime_meta ADD COLUMN commit_seq INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE journal ADD COLUMN commit_seq INTEGER",
-      "ALTER TABLE journal ADD COLUMN state_epoch INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE journal ADD COLUMN schema_ver INTEGER NOT NULL DEFAULT 1",
-      "ALTER TABLE journal ADD COLUMN taint TEXT NOT NULL DEFAULT 'clean' CHECK (taint IN ('clean','untrusted'))",
-      "ALTER TABLE journal ADD COLUMN deleted_at INTEGER",
-      "ALTER TABLE journal ADD COLUMN post_state_zst BLOB",
-      "CREATE INDEX IF NOT EXISTS idx_journal_commit_seq ON journal(commit_seq)",
-    ],
-  },
-];
-
 const schemaDrift = (msg: string): never => {
   throw createCapcliError({ code: DiagCode.E_SCHEMA_DRIFT, remedy: msg, culprit: "engine" });
 };
 
-export function planMigrationCore(state: SchemaStateCore, targetVersion: number): MigrationPlanCore {
+export function schemaBootKindCore(state: SchemaStateCore): "fresh" | "current" {
   const { userVersion, tableCount } = state;
   if (!Number.isInteger(userVersion) || userVersion < 0 || tableCount < 0)
     schemaDrift(`invalid schema state v${userVersion} tables=${tableCount}`);
-  if (tableCount === 0 && userVersion === 0) return { kind: "fresh", fromVersion: 0, toVersion: targetVersion, steps: [] };
+  if (tableCount === 0 && userVersion === 0) return "fresh";
   if (userVersion === 0) schemaDrift("foreign database: user_version 0 with existing tables");
   if (tableCount === 0) schemaDrift(`schema v${userVersion} with no tables`);
-  if (userVersion > targetVersion) schemaDrift(`schema v${userVersion} newer than supported v${targetVersion}; downgrade refused`);
-  if (userVersion === targetVersion) return { kind: "current", fromVersion: userVersion, toVersion: targetVersion, steps: [] };
-  const steps: MigrationStepCore[] = [];
-  for (let v = userVersion; v < targetVersion; v += 1) {
-    const step = MIGRATION_STEPS_CORE.find((s) => s.fromVersion === v && s.toVersion === v + 1);
-    if (step === undefined) schemaDrift(`no migration step from schema v${v}`);
-    else steps.push(step);
-  }
-  return { kind: "migrate", fromVersion: userVersion, toVersion: targetVersion, steps };
+  if (userVersion !== ENGINE_SCHEMA_VERSION)
+    schemaDrift(
+      `schema v${userVersion} unsupported; supported schema is v${ENGINE_SCHEMA_VERSION}; restore a v${ENGINE_SCHEMA_VERSION} database or reinitialize`,
+    );
+  return "current";
 }
 
 const normalizeSchemaSqlCore = (sql: string): string =>
@@ -147,29 +125,3 @@ export function assertSchemaFingerprintCore(schemaSql: readonly string[], sha256
       culprit: "engine",
     });
 }
-
-export const assertMigrationShapeCore = (schemaSql: readonly string[], fromVersion: number): void => {
-  const joined = schemaSql.join("\n").toLowerCase();
-  const signalsSql = schemaSql.find((sql) => sql.toLowerCase().includes("create table signals"))?.toLowerCase() ?? "";
-  const journalSql = schemaSql.find((sql) => sql.toLowerCase().includes("create table journal"))?.toLowerCase() ?? "";
-  if (fromVersion === 2 && journalSql.includes("commit_seq"))
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: "schema v2 database already contains v3 column journal.commit_seq; refusing migration, restore a consistent backup",
-      culprit: "engine",
-    });
-  if (fromVersion === 1 && signalsSql.includes("partition_key"))
-    throw createCapcliError({
-      code: DiagCode.E_SCHEMA_DRIFT,
-      remedy: "schema v1 database already contains v2 column signals.partition_key; refusing migration, restore a consistent backup",
-      culprit: "engine",
-    });
-  for (const table of ["runtime_meta", "signals", "cells", "journal"]) {
-    if (!joined.includes(`create table ${table}`) && !joined.includes(`create table if not exists ${table}`))
-      throw createCapcliError({
-        code: DiagCode.E_SCHEMA_DRIFT,
-        remedy: `schema v${fromVersion} database is missing table ${table}`,
-        culprit: "engine",
-      });
-  }
-};

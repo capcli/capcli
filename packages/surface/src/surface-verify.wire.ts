@@ -125,6 +125,7 @@ function appendCageDrift(report: VerifyReport, drift: string[]): void {
     liveCells: [],
     ambiguousByResource: {},
     pendingApplies: [],
+    servers: [],
     opts: { attentionOnly: false },
     matchRight: matchPermitRightCore,
   });

@@ -216,6 +216,7 @@ const COMMAND_BUILDERS: Readonly<Record<CapcliVerb, CommandBuilder>> = {
       note: r.str("note"),
       wait: r.bool("wait"),
       dedupKey: r.str("dedup_key"),
+      secretValue: r.str("secret_value"),
     },
   }),
   data: (r, shared, positional) => ({

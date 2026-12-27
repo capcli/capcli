@@ -1,7 +1,6 @@
 import {
   DiagCode,
   type IpcMethod,
-  type JcsObject,
   type QueryRouteRequest,
   type QueryRouteResult,
   type ServerConfig,
@@ -18,18 +17,6 @@ const RIGHTS_BY_KIND: Readonly<Record<ServerKind, readonly string[]>> = {
   view: ["view:journal"],
   gov: ["bundle:swap", "view:journal"],
   surface: ["*"],
-};
-
-export const strParamCore = (params: JcsObject, key: string): string => (typeof params[key] === "string" ? params[key] : "");
-export const optStrParamCore = (params: JcsObject, key: string): string | undefined =>
-  typeof params[key] === "string" ? params[key] : undefined;
-export const numParamCore = (params: JcsObject, key: string, fallback: number): number =>
-  typeof params[key] === "number" ? params[key] : fallback;
-export const optNumParamCore = (params: JcsObject, key: string): number | undefined =>
-  typeof params[key] === "number" ? params[key] : undefined;
-export const strArrayParamCore = (params: JcsObject, key: string): readonly string[] | undefined => {
-  const raw: unknown = params[key];
-  return Array.isArray(raw) ? unknownArrayOf(params[key]).filter((v): v is string => typeof v === "string") : undefined;
 };
 
 export const rightsForServerKindCore = (kind: ServerKind): readonly string[] => RIGHTS_BY_KIND[kind];
@@ -65,6 +52,7 @@ const REQUIRED_RIGHT_BY_METHOD: Readonly<Record<IpcMethod, RightResolver>> = {
   "vault.scan": fixedRight("vault:*"),
   "vault.secret_set": fixedRight("vault:*"),
   "vault.reload": fixedRight("vault:*"),
+  "vault.check": fixedRight("vault:*"),
   "webhook.admit": fixedRight("webhook:admit"),
 };
 

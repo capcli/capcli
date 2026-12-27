@@ -1,5 +1,4 @@
 import type { CapsResult, JcsObject, RegistryViewColumn, RegistryViewEntry } from "@capcli/protocol";
-import type { CapsServerEntry } from "./caps-projection.core.js";
 
 export const CAPS_VIEW_ENTRY: RegistryViewEntry = {
   key_col: "id",
@@ -26,7 +25,7 @@ function capsCol(name: string, type: RegistryViewColumn["type"], field_class: Re
   return { name, type, field_class };
 }
 
-export function toCapsSyncEntitiesCore(caps: CapsResult, servers: readonly CapsServerEntry[] = []): readonly JcsObject[] {
+export function toCapsSyncEntitiesCore(caps: CapsResult): readonly JcsObject[] {
   const cells: readonly JcsObject[] = caps.cells.map((c) => ({
     id: `cell:${c.id}`,
     kind: "cell",
@@ -87,7 +86,7 @@ export function toCapsSyncEntitiesCore(caps: CapsResult, servers: readonly CapsS
     can_invoke: "-",
     in_slice: false,
   }));
-  const serverEntities: readonly JcsObject[] = servers.map((s) => ({
+  const serverEntities: readonly JcsObject[] = caps.servers.map((s) => ({
     id: `server:${s.id}`,
     kind: "server",
     name: s.id,

@@ -434,7 +434,9 @@ interface ApplyTokenInput {
 }
 
 const resolveApplySpec = (input: ApplyTokenInput): CliFlagSpec => {
-  const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cliFlag === input.name && specAppliesToVerb(candidate, input.verb));
+  const spec = CLI_FLAG_SPECS.find(
+    (candidate) => candidate.wireOnly !== true && candidate.cliFlag === input.name && specAppliesToVerb(candidate, input.verb),
+  );
   if (spec === undefined) throwUnknownFlag(input.verb, input.name);
   if (input.acc.seen.includes(input.name))
     throw contractError(`repeated flag ${input.name}; supply it once`, `capcli ${input.verb} --help`);
@@ -495,7 +497,9 @@ function foldFlagToken(
       `capcli ${verb} --help`,
     );
   const name = flagNameOf(token);
-  const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cliFlag === name && specAppliesToVerb(candidate, verb));
+  const spec = CLI_FLAG_SPECS.find(
+    (candidate) => candidate.wireOnly !== true && candidate.cliFlag === name && specAppliesToVerb(candidate, verb),
+  );
   if (spec === undefined) throwUnknownFlag(verb, name);
   const { val, step } = readArgvFlagValue(argv, idx, name, spec.kind === "boolean" ? "boolean" : "value", "verb");
   return [applyToken({ verb, token, name, rawVal: val, acc, opts }), step];

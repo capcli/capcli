@@ -1,10 +1,19 @@
 import { matchPermitRightCore, readActiveBundle } from "@capcli/engine";
 import { applyBundleCutover, loadStagedBundle, parseRegistryJsonCore, resolveQueuedApply } from "@capcli/governance";
-import { DiagCode, type Principal, SHA256_HEX_RE, type StagedBundleArtifact, assertCombos, createCapcliError } from "@capcli/protocol";
+import {
+  DiagCode,
+  type Principal,
+  SHA256_HEX_RE,
+  type StagedBundleArtifact,
+  type VaultRef,
+  assertCombos,
+  createCapcliError,
+} from "@capcli/protocol";
 import { fileExists } from "@capcli/runtime";
 import { BUNDLE_ENTRY_RE } from "./archive.core.js";
 import { resolveRequestPermit } from "./auth.wire.js";
 import { readExportedBundleDir, readLatestBundleSha } from "./bundle.wire.js";
+import { createBusVaultCheck } from "./bus-client.wire.js";
 import { syncSkillMd } from "./skill.wire.js";
 import type { SurfaceStore } from "./store.wire.js";
 import type { ApplyCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
@@ -17,8 +26,9 @@ async function resolvePendingApplyVerb(input: {
   readonly bundlesDir: string;
   readonly snapshotDir: string;
   readonly workspaceDir: string;
+  readonly vaultCheck: (refs: readonly VaultRef[]) => Promise<void>;
 }): Promise<VerbResult | undefined> {
-  const { store, opts, principal, stateDir, bundlesDir, snapshotDir, workspaceDir } = input;
+  const { store, opts, principal, stateDir, bundlesDir, snapshotDir, workspaceDir, vaultCheck } = input;
   if (opts.approveId !== undefined) {
     const resolved = await resolveQueuedApply({
       store,
@@ -28,6 +38,7 @@ async function resolvePendingApplyVerb(input: {
       stateDir,
       bundlesDir,
       snapshotDir,
+      vaultCheck,
     });
     if (resolved.outcome === "applied") {
       const { bundle: activeBundle } = readActiveBundle(store);
@@ -43,7 +54,16 @@ async function resolvePendingApplyVerb(input: {
       stateModified: false,
       data: {
         outcome: (
-          await resolveQueuedApply({ store, pendingId: opts.rejectId, action: "reject", principal, stateDir, bundlesDir, snapshotDir })
+          await resolveQueuedApply({
+            store,
+            pendingId: opts.rejectId,
+            action: "reject",
+            principal,
+            stateDir,
+            bundlesDir,
+            snapshotDir,
+            vaultCheck,
+          })
         ).outcome,
       },
       nextCommand: "capcli status",
@@ -71,6 +91,7 @@ export async function runApplyVerb(store: SurfaceStore, ctx: SurfaceContext, opt
   assertPendingApplyFlags(opts, auth.scope_key);
   const bundlesDir = `${ctx.stateDir}/public/bundles`;
   const snapshotDir = `${ctx.stateDir}/private/snapshots`;
+  const vaultCheck = ctx.supervisor?.vaultCheck ?? createBusVaultCheck(ctx.stateDir);
   const pending = await resolvePendingApplyVerb({
     store,
     opts,
@@ -79,25 +100,33 @@ export async function runApplyVerb(store: SurfaceStore, ctx: SurfaceContext, opt
     bundlesDir,
     snapshotDir,
     workspaceDir: ctx.workspaceDir,
+    vaultCheck,
   });
   if (pending !== undefined) return pending;
   const stagedBundle = resolveApplyTargetBundle(target, bundlesDir, ctx.mode === "remote", ctx.stateDir);
   const { bundle: activeBundle } = readActiveBundle(store);
   const prevRegistry = activeBundle !== null ? parseRegistryJsonCore(activeBundle.registry_json) : null;
   const worktreeDir = `${ctx.workspaceDir}/.capcli/worktree`;
-  const res = await applyBundleCutover(store, stagedBundle, prevRegistry, {
-    env: opts.env,
-    principal: auth.principal,
-    rootId: auth.root_id,
-    proposedBy: auth.id,
-    intent: opts.intent,
-    baseBundleSha: prevRegistry?.bundle_sha256 ?? null,
-    stageOnly: opts.stageOnly === true || opts.dryRun === true,
-    stateDir: ctx.stateDir,
-    bundlesDir,
-    snapshotDir,
-    worktreeDir: fileExists(worktreeDir) ? worktreeDir : undefined,
-  });
+  const res = await applyBundleCutover(
+    store,
+    stagedBundle,
+    prevRegistry,
+    {
+      env: opts.env,
+      principal: auth.principal,
+      rootId: auth.root_id,
+      proposedBy: auth.id,
+      intent: opts.intent,
+      baseBundleSha: prevRegistry?.bundle_sha256 ?? null,
+      stageOnly: opts.stageOnly === true || opts.dryRun === true,
+      stateDir: ctx.stateDir,
+      bundlesDir,
+      snapshotDir,
+      worktreeDir: fileExists(worktreeDir) ? worktreeDir : undefined,
+    },
+    undefined,
+    { vaultCheck },
+  );
   if (res.outcome === "pending_approval") throw buildApprovalRequiredError(res.pending_id);
   if (res.outcome === "applied") {
     syncSkillMd(ctx.workspaceDir, stagedBundle.registry);

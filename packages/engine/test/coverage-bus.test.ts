@@ -94,6 +94,7 @@ describe("kernel bus methods", () => {
         if (method === "vault.scan") return { leaked: false };
         if (method === "vault.secret_set") return { set: true };
         if (method === "vault.reload") return { reloaded_count: 1 };
+        if (method === "vault.check") return { ok: true, checked_count: 2 };
         return { ok: true };
       });
       bus.registerEmbedded("view1", async (method) => {
@@ -132,6 +133,8 @@ describe("kernel bus methods", () => {
       expect(await bus.handle("vault.scan", { text: "hello" })).toEqual({ leaked: false });
       expect(await bus.handle("vault.secret_set", { vault_ref: "vault://a/b", secret: "x" })).toEqual({ set: true });
       expect(await bus.handle("vault.reload", { vault_refs: [] })).toEqual({ reloaded_count: 1 });
+      expect(await bus.handle("vault.check", { vault_refs: ["vault://a/b", "vault://a/c"] })).toEqual({ ok: true, checked_count: 2 });
+      await expect(bus.handle("vault.check", { vault_refs: [] }, { rights: [] })).rejects.toThrow("vault:*");
       expect(await bus.handle("log.snapshot", { mode: "state" })).toMatchObject({ entries: [], snapshot_commit_seq: 0 });
       expect(
         await bus.handle("log.snapshot", { mode: "history", cell_types: ["order"], scope_keys: ["tenant"], meta_tags: { a: "b" } }),

@@ -57,8 +57,7 @@ export type ContractCellId = Exclude<keyof CellStates, "_unaugmented"> extends n
 export type TypedCellRight =
   | `emit:${keyof ContractSendMap & string}`
   | { readonly [R in keyof ContractIoMap & string]: `io:${R}.${keyof ContractIoMap[R] & string}` }[keyof ContractIoMap & string]
-  | `view:${keyof ContractViewsMap & string}`
-  | `view:${keyof ContractExternalViewsMap & string}`;
+  | `view:${keyof ContractViewsMap & string}`;
 
 export type EmptyViews = Readonly<Record<never, CellViewSlot>>;
 

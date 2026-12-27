@@ -64,21 +64,7 @@ const assertLeakFree = (result: VaultScanResult): void => {
   }
 };
 
-function scanVaultTextSync(exec: ExecutionContext, text: string): VaultScanResult {
-  const scan = exec.options.vaultScanSync;
-  if (scan === undefined) {
-    if (exec.vaultScanRequired()) throw scanUnavailable();
-    return { leaked: false };
-  }
-  try {
-    return scan(text);
-  } catch (err) {
-    return scanFault(exec, err);
-  }
-}
-
 export async function scanVaultText(exec: ExecutionContext, text: string): Promise<VaultScanResult> {
-  if (exec.options.vaultScanSync !== undefined) return scanVaultTextSync(exec, text);
   const scan = exec.options.vaultScan;
   if (scan === undefined) {
     if (exec.vaultScanRequired()) throw scanUnavailable();
@@ -92,7 +78,7 @@ export async function scanVaultText(exec: ExecutionContext, text: string): Promi
 }
 
 export function assertVaultScanAvailable(exec: ExecutionContext): void {
-  if (exec.options.vaultScan === undefined && exec.options.vaultScanSync === undefined && exec.vaultScanRequired()) throw scanUnavailable();
+  if (exec.options.vaultScan === undefined && exec.vaultScanRequired()) throw scanUnavailable();
 }
 
 export async function assertVaultScanClean(exec: ExecutionContext, text: string): Promise<void> {
@@ -101,16 +87,6 @@ export async function assertVaultScanClean(exec: ExecutionContext, text: string)
 
 export async function redactVaultText(exec: ExecutionContext, text: string): Promise<string> {
   const result = await scanVaultText(exec, text);
-  if (!result.leaked) return text;
-  return result.redacted ?? "[REDACTED]";
-}
-
-export function assertVaultScanCleanSync(exec: ExecutionContext, text: string): void {
-  assertLeakFree(scanVaultTextSync(exec, text));
-}
-
-export function redactVaultTextSync(exec: ExecutionContext, text: string): string {
-  const result = scanVaultTextSync(exec, text);
   if (!result.leaked) return text;
   return result.redacted ?? "[REDACTED]";
 }

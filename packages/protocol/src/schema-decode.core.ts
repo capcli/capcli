@@ -1,6 +1,7 @@
 import { assertClosedKeys } from "./decode.core.js";
 import { assertEntityId } from "./ids.core.js";
 import { isArrayOf, isJcsObject, objectEntries, pickOneOf } from "./object.core.js";
+import { reqStringParamCore } from "./param-decode.core.js";
 import type { SchemaLiteral, SchemaMeta, SchemaMetaMap, SchemaNode, SchemaPrimitiveKind } from "./schema.types.js";
 import type { JcsObject, JcsValue } from "./wire.types.js";
 
@@ -66,11 +67,6 @@ const decodeMeta = (raw: JcsValue | undefined, label: string, fail: SchemaDecode
   const tags = decodeTags(raw["tags"], label, fail);
   if (tags !== undefined) meta.tags = tags;
   return meta;
-};
-
-const reqString = (rec: JcsObject, key: string, label: string, fail: SchemaDecodeFail): string => {
-  const value = rec[key];
-  return typeof value === "string" && value.length > 0 ? value : fail(`${label} ${key} must be a non-empty string`);
 };
 
 interface SchemaDecodeOptions {
@@ -153,8 +149,8 @@ const decodeIoReply: KindDecoder = ({ raw, label, meta, fail }) => {
   assertClosedKeys(raw, ["kind", "resource", "op", "meta"], label);
   return {
     kind: "io_reply",
-    resource: assertEntityId(reqString(raw, "resource", label, fail), `${label} io_reply resource`),
-    op: assertEntityId(reqString(raw, "op", label, fail), `${label} io_reply op`),
+    resource: assertEntityId(reqStringParamCore(raw, "resource", label, fail), `${label} io_reply resource`),
+    op: assertEntityId(reqStringParamCore(raw, "op", label, fail), `${label} io_reply op`),
     meta,
   };
 };

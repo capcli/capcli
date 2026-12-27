@@ -1,4 +1,5 @@
 import {
+  type ServerSupervisor,
   admitSignal,
   assertPermitRowActiveCore,
   assertRuntimeEnvConfig,
@@ -15,13 +16,24 @@ import {
   reclaimDeadEpochLeases,
   reclaimExpiredLeases,
   runDispatchTick,
+  startServerSupervisor,
+  syncInstanceConfigFromFile,
   touchHeartbeat,
 } from "@capcli/engine";
 import { parseRegistryJsonCore, verifyHydratedBundleDir } from "@capcli/governance";
-import { createIoVaultContext, createVaultCacheCore, resolveVaultSecrets, startIoServer, startWebhookServer } from "@capcli/io-server";
+import {
+  createIoVaultContext,
+  createVaultCacheCore,
+  resolveVaultSecrets,
+  startIoServer,
+  startWebhookServer,
+  vaultKeyFilePath,
+} from "@capcli/io-server";
 import { DEFAULT_SYSTEM_LIMITS, assertMirrorUri, utf8Bytes } from "@capcli/protocol";
 import {
+  CapcliDomainError,
   DiagCode,
+  type InstanceConfig,
   type JcsObject,
   type SourceArchive,
   type WebhookServerHandle,
@@ -29,7 +41,17 @@ import {
   quotaRecordOfLeaseCore,
   resolveCommandSpec,
 } from "@capcli/protocol";
-import { currentPid, nowMs, readEnvVar, sleepMs, unlinkFile, writeAtomicBytes, writeStderrJsonLog } from "@capcli/runtime";
+import {
+  assertPrivateKeyFileMode,
+  currentPid,
+  nowMs,
+  pathExists,
+  readEnvVar,
+  sleepMs,
+  unlinkFile,
+  writeAtomicBytes,
+  writeStderrJsonLog,
+} from "@capcli/runtime";
 import type { TransportInvocationInput } from "@dyffr/contracts";
 import { startDaemonLoop } from "./daemon-loop.wire.js";
 import { bootDaemonStore, createDaemonHandle, loadDaemonRuntime, prepareDaemonBoot } from "./daemon-runtime.wire.js";
@@ -46,13 +68,14 @@ import {
   startDaemonRpcHttpListener,
   startDaemonRpcListener,
 } from "./rpc-server.wire.js";
-import { type ServerSupervisor, startServerSupervisor } from "./server-supervisor.wire.js";
 import type { SurfaceStore } from "./store.wire.js";
 import type { DaemonHandle, DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.types.js";
 
-type DaemonTransportHandler = RpcTransportHandler<readonly [activeStore: SurfaceStore | undefined]>;
+type DaemonTransportHandler = RpcTransportHandler<
+  readonly [activeStore: SurfaceStore | undefined, supervisor: ServerSupervisor | undefined]
+>;
 type DaemonControlHandler = RpcControlHandler<
-  readonly [activeStore: SurfaceStore],
+  readonly [activeStore: SurfaceStore, supervisor: ServerSupervisor | undefined],
   { readonly state_modified: boolean; readonly data: JcsObject }
 >;
 
@@ -73,16 +96,60 @@ function removeDaemonDiscovery(stateDir: string): void {
   }
 }
 
+function assertVaultKeyReady(stateDir: string, config: InstanceConfig): void {
+  if (config.vault.backend !== "aes256gcm") return;
+  const envKey = readEnvVar("CAPCLI_VAULT_KEY");
+  if (envKey !== undefined && envKey.length > 0) return;
+  const keyPath = vaultKeyFilePath(stateDir);
+  if (!pathExists(keyPath))
+    throw createCapcliError({
+      code: DiagCode.E_MISSING_SECRET,
+      remedy:
+        "vault backend aes256gcm requires a vault key before capcli up binds any listener: run capcli init to create the vault key file, or set CAPCLI_VAULT_KEY to base64-encoded 32 bytes",
+      culprit: "caller",
+    });
+  assertPrivateKeyFileMode(keyPath, "vault key file");
+}
+
+async function waitForIsolatedPeers(supervisor: ServerSupervisor, config: InstanceConfig): Promise<void> {
+  const deadline = nowMs() + 15_000;
+  for (;;) {
+    try {
+      await supervisor.vaultCheck([]);
+      break;
+    } catch (err) {
+      const code = err instanceof CapcliDomainError ? err.diagnostic.code : undefined;
+      if (code !== DiagCode.E_IO_UPSTREAM || nowMs() >= deadline) throw err;
+      await sleepMs(100);
+    }
+  }
+  const requiredIds = ["io", "sql_view", ...config.servers.filter((s) => s.kind === "io" || s.kind === "sql_view").map((s) => s.id)];
+  for (;;) {
+    const projections = await supervisor.projections();
+    const down = projections.filter((p) => requiredIds.includes(p.id) && p.status === "down");
+    if (down.length === 0) return;
+    if (nowMs() >= deadline)
+      throw createCapcliError({
+        code: DiagCode.E_IO_UPSTREAM,
+        remedy: `isolated peer server(s) did not become healthy before capcli up binds RPC: ${down.map((p) => p.id).join(", ")}`,
+        culprit: "engine",
+        retryable: true,
+      });
+    await sleepMs(100);
+  }
+}
+
 function buildTransportCallback(
   onTransport: DaemonTransportHandler | undefined,
   activeStore: SurfaceStore,
   mirrorUri: string | undefined,
   mirror: MirrorController,
   withMirrorLock: MirrorLock,
+  supervisorRef: { readonly current: ServerSupervisor | undefined },
 ): RpcTransportHandler | undefined {
   if (onTransport === undefined) return undefined;
   return async (input: TransportInvocationInput, archive: SourceArchive | undefined, peerUid: number | null) => {
-    const out = await onTransport(input, archive, activeStore, peerUid);
+    const out = await onTransport(input, archive, activeStore, supervisorRef.current, peerUid);
     if (out.result.outcome === "OK" && resolveCommandSpec(input.command)?.kind === "mutate") {
       const forceFlush = input.command === "permit" && input.args["sub"] === "revoke";
       await syncMirrorOnCommit(activeStore, mirrorUri, mirror, withMirrorLock, forceFlush);
@@ -97,10 +164,11 @@ function buildControlCallback(
   mirrorUri: string | undefined,
   mirror: MirrorController,
   withMirrorLock: MirrorLock,
+  supervisorRef: { readonly current: ServerSupervisor | undefined },
 ): RpcControlHandler | undefined {
   if (onControl === undefined) return undefined;
   return async (verb: string, payload: JcsObject, token: string | undefined, peerUid: number | null) => {
-    const out = await onControl(verb, payload, token, activeStore, peerUid);
+    const out = await onControl(verb, payload, token, activeStore, supervisorRef.current, peerUid);
     if (out.state_modified) await syncMirrorOnCommit(activeStore, mirrorUri, mirror, withMirrorLock);
     return out;
   };
@@ -115,8 +183,9 @@ async function runFirstDaemonTicks(input: {
   readonly mirror: MirrorController;
   readonly mirrorUri: string | undefined;
   readonly prevHeartbeatTs: number;
+  readonly supervisor: ServerSupervisor | undefined;
 }): Promise<void> {
-  const { activeStore, stateDir, bundlesDir, activeBundleSha, resources, mirror, mirrorUri, prevHeartbeatTs } = input;
+  const { activeStore, stateDir, bundlesDir, activeBundleSha, resources, mirror, mirrorUri, prevHeartbeatTs, supervisor } = input;
   reclaimDeadEpochLeases(activeStore, prevHeartbeatTs, nowMs());
   reclaimExpiredLeases(activeStore, nowMs());
   const firstDisp = await runDispatchTick(
@@ -125,7 +194,7 @@ async function runFirstDaemonTicks(input: {
     nowMs(),
     undefined,
     mirror.activeMirror(mirrorUri),
-    engineOptionsFor(activeStore, stateDir),
+    engineOptionsFor(activeStore, stateDir, supervisor),
   );
   mirror.adoptLease(firstDisp.mirror);
   void resources;
@@ -147,6 +216,39 @@ function verifyActiveBundleSignature(store: SurfaceStore, bundlesDir: string, ac
   verifyHydratedBundleDir(bundlesDir, activeBundleSha, bundle.registry_json, bundle.contracts_dts, parseRegistryJsonCore);
 }
 
+function assertIsolatedBootAllowed(opts: DaemonStartOptions, isolated: boolean): void {
+  if (!isolated || opts.tls === undefined) return;
+  throw createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy:
+      "profile isolated serves webhooks and metrics from the io peer process and never passes TLS key material through peer env; terminate TLS in front of the webhook addr, or run profile embedded for in-process webhook TLS",
+    culprit: "caller",
+  });
+}
+
+async function startIsolatedSupervisor(
+  opts: DaemonStartOptions,
+  activeStore: SurfaceStore,
+  instanceConfig: InstanceConfig,
+): Promise<ServerSupervisor> {
+  const metricsToken = readEnvVar("CAPCLI_METRICS_TOKEN");
+  return startServerSupervisor({
+    stateDir: opts.stateDir,
+    workspaceDir: opts.workspaceDir,
+    profile: "isolated",
+    servers: instanceConfig.servers,
+    spawnDefaults: true,
+    webhook: {
+      addr: opts.webhookAddr,
+      ...(metricsToken !== undefined ? { metricsToken } : {}),
+      ...(opts.allowPlaintextNonLoopback !== undefined ? { allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback } : {}),
+    },
+    store: activeStore,
+    commitSeq: () => readRuntimeMeta(activeStore).commit_seq,
+    ...(opts.selfExe !== undefined ? { selfExe: opts.selfExe } : {}),
+  });
+}
+
 export async function runUpDaemon(
   store: SurfaceStore,
   opts: DaemonStartOptions,
@@ -158,37 +260,114 @@ export async function runUpDaemon(
   const { activeStore, mirrorLease } = await bootDaemonStore(store, effectiveOpts);
   const mirror = createMirrorController(mirrorLease);
   const withMirrorLock = createMirrorLock();
-  const transportCb = buildTransportCallback(onTransport, activeStore, mirrorUri, mirror, withMirrorLock);
-  const controlCb = buildControlCallback(onControl, activeStore, mirrorUri, mirror, withMirrorLock);
+  const supervisorRef: { current: ServerSupervisor | undefined } = { current: undefined };
+  const transportCb = buildTransportCallback(onTransport, activeStore, mirrorUri, mirror, withMirrorLock, supervisorRef);
+  const controlCb = buildControlCallback(onControl, activeStore, mirrorUri, mirror, withMirrorLock, supervisorRef);
   let rpc: Awaited<ReturnType<typeof startDaemonRpcListener>> | undefined;
   const webhookRef: { current: WebhookServerHandle | undefined } = { current: undefined };
   let loop: ReturnType<typeof startDaemonLoop> | undefined;
-  let supervisor: ServerSupervisor | undefined;
   const stopFnRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
   const stopIoRef: { current: (() => Promise<void>) | undefined } = { current: undefined };
-  const vaultCache = createVaultCacheCore();
-  const startHooks = (entries: readonly WebhookEntry[], addr: string = opts.webhookAddr) =>
-    startWebhookServer(
-      {
-        resolveWebhookPermit: async (resourceId, atMs) =>
-          assertPermitRowActiveCore(readWebhookPermit(activeStore, resourceId), "webhook permit", atMs).id,
-        admit: (input, atMs) => admitSignal(activeStore, input, atMs, engineOptionsFor(activeStore, opts.stateDir)),
-        vaultSecrets: (refs) =>
-          resolveVaultSecrets(refs, opts.stateDir, { backend: readInstanceConfig(activeStore).vault.backend }, vaultCache),
-        maxWebhookBytes: () => DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
-      },
-      addr,
-      entries,
-      {
-        tls: opts.tls,
-        allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
-        metricsBearerToken: readEnvVar("CAPCLI_METRICS_TOKEN"),
-        renderMetrics: () => renderPrometheusMetrics(readEngineMetricsSnapshot(activeStore)),
-      },
-    );
+  let isolated = false;
   try {
+    const instanceConfig = syncInstanceConfigFromFile(activeStore, opts.stateDir);
+    isolated = instanceConfig.profile === "isolated";
+    assertIsolatedBootAllowed(opts, isolated);
+    assertVaultKeyReady(opts.stateDir, instanceConfig);
     const { activeBundleSha, journalArchiveDir, resources, webhooks } = loadDaemonRuntime(activeStore, opts.stateDir);
     verifyActiveBundleSignature(activeStore, bundlesDir, activeBundleSha);
+    const liveResources: { current: typeof resources } = { current: resources };
+    let reloadWebhooks: (entries: readonly WebhookEntry[]) => Promise<void>;
+    if (isolated) {
+      supervisorRef.current = await startIsolatedSupervisor(opts, activeStore, instanceConfig);
+      await waitForIsolatedPeers(supervisorRef.current, instanceConfig);
+      reloadWebhooks = async () => {
+        const supervisor = supervisorRef.current;
+        if (supervisor === undefined) return;
+        const ids = ["io", "sql_view", ...instanceConfig.servers.filter((s) => s.kind === "io" || s.kind === "sql_view").map((s) => s.id)];
+        for (const id of [...new Set(ids)]) {
+          if (supervisor.serverConfig(id) !== undefined) await supervisor.restartServer(id);
+        }
+      };
+    } else {
+      const vaultCache = createVaultCacheCore();
+      const startHooks = (entries: readonly WebhookEntry[], addr: string = opts.webhookAddr) =>
+        startWebhookServer(
+          {
+            resolveWebhookPermit: async (resourceId, atMs) =>
+              assertPermitRowActiveCore(readWebhookPermit(activeStore, resourceId), "webhook permit", atMs).id,
+            admit: (input, atMs) =>
+              admitSignal(activeStore, input, atMs, engineOptionsFor(activeStore, opts.stateDir, supervisorRef.current)),
+            vaultSecrets: (refs) =>
+              resolveVaultSecrets(refs, opts.stateDir, { backend: readInstanceConfig(activeStore).vault.backend }, vaultCache),
+            maxWebhookBytes: () => DEFAULT_SYSTEM_LIMITS.max_webhook_payload_bytes,
+          },
+          addr,
+          entries,
+          {
+            tls: opts.tls,
+            allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
+            metricsBearerToken: readEnvVar("CAPCLI_METRICS_TOKEN"),
+            renderMetrics: () => renderPrometheusMetrics(readEngineMetricsSnapshot(activeStore)),
+          },
+        );
+      webhookRef.current = await startHooks(webhooks);
+      const supervisedServers = [
+        { id: "io", kind: "io" as const, data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 5 },
+        ...instanceConfig.servers.filter((server) => server.id !== "io"),
+      ];
+      const ioServer = await startIoServer({
+        vault: createIoVaultContext({
+          stateDir: opts.stateDir,
+          backend: () => readInstanceConfig(activeStore).vault.backend,
+          vaultRefs: () => Object.values(readActiveRegistry(activeStore)?.resources ?? {}).flatMap((r) => r.vaultRefs),
+        }),
+        resourcesOf: () => liveResources.current,
+        endpointsOf: () => readInstanceConfig(activeStore).endpoints,
+        simModeOf: () => readInstanceConfig(activeStore).sim.mode,
+        envOf: () => readInstanceConfig(activeStore).env,
+        maxWorkersOf: () => readInstanceConfig(activeStore).max_workers,
+        claim: async (limit, atMs) => {
+          const registry = readActiveRegistry(activeStore);
+          const leases = await claimOutboxLeases(activeStore, Object.keys(liveResources.current), limit, atMs, {
+            deliveryOf: (resourceId, op) => registry?.resources[resourceId]?.operations[op]?.delivery,
+            rateLimitOf: (resourceId) => registry?.resources[resourceId]?.rateLimit,
+          });
+          return leases.map(quotaRecordOfLeaseCore);
+        },
+        host: {
+          settle: (ioId, result, atMs) => markIoOutboxResult(activeStore, ioId, result, atMs),
+        },
+      });
+      stopIoRef.current = () => ioServer.stop();
+      supervisorRef.current = await startServerSupervisor({
+        stateDir: opts.stateDir,
+        workspaceDir: opts.workspaceDir,
+        profile: "embedded",
+        servers: supervisedServers,
+        spawnDefaults: false,
+        store: activeStore,
+        commitSeq: () => readRuntimeMeta(activeStore).commit_seq,
+        vaultHandler: (method, params) => ioServer.handleVault(method, params),
+        ...(opts.selfExe !== undefined ? { selfExe: opts.selfExe } : {}),
+      });
+      await supervisorRef.current.vaultCheck([]);
+      reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
+        const prev = webhookRef.current;
+        const addr = prev?.addr ?? opts.webhookAddr;
+        await prev?.stop();
+        webhookRef.current = undefined;
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            webhookRef.current = await startHooks(entries, addr);
+            return;
+          } catch (err) {
+            if (attempt >= 20) throw err;
+            await sleepMs(50);
+          }
+        }
+      };
+    }
     rpc =
       opts.rpcAddr !== undefined && /^https?:\/\//.test(opts.rpcAddr)
         ? await startDaemonRpcHttpListener(opts.rpcAddr, createDaemonRpcLineHandler(transportCb, controlCb), {
@@ -196,64 +375,8 @@ export async function runUpDaemon(
             allowPlaintextNonLoopback: opts.allowPlaintextNonLoopback,
           })
         : await startDaemonRpcListener(resolveDaemonBindSocket(opts.stateDir, opts.rpcAddr), transportCb, controlCb);
-    webhookRef.current = await startHooks(webhooks);
-    const instanceConfig = readInstanceConfig(activeStore);
-    const supervisedServers = [
-      { id: "io", kind: "io" as const, data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 5 },
-      ...instanceConfig.servers.filter((server) => server.id !== "io"),
-    ];
-    const liveResources: { current: typeof resources } = { current: resources };
-    const ioServer = await startIoServer({
-      vault: createIoVaultContext({
-        stateDir: opts.stateDir,
-        backend: () => readInstanceConfig(activeStore).vault.backend,
-        vaultRefs: () => Object.values(readActiveRegistry(activeStore)?.resources ?? {}).flatMap((r) => r.vaultRefs),
-      }),
-      resourcesOf: () => liveResources.current,
-      endpointsOf: () => readInstanceConfig(activeStore).endpoints,
-      simModeOf: () => readInstanceConfig(activeStore).sim.mode,
-      envOf: () => readInstanceConfig(activeStore).env,
-      maxWorkersOf: () => readInstanceConfig(activeStore).max_workers,
-      claim: async (limit, atMs) => {
-        const registry = readActiveRegistry(activeStore);
-        const leases = await claimOutboxLeases(activeStore, Object.keys(liveResources.current), limit, atMs, {
-          deliveryOf: (resourceId, op) => registry?.resources[resourceId]?.operations[op]?.delivery,
-          rateLimitOf: (resourceId) => registry?.resources[resourceId]?.rateLimit,
-        });
-        return leases.map(quotaRecordOfLeaseCore);
-      },
-      host: {
-        settle: (ioId, result, atMs) => markIoOutboxResult(activeStore, ioId, result, atMs),
-      },
-    });
-    stopIoRef.current = () => ioServer.stop();
-    supervisor = await startServerSupervisor({
-      stateDir: opts.stateDir,
-      workspaceDir: opts.workspaceDir,
-      profile: instanceConfig.profile,
-      servers: supervisedServers,
-      spawnDefaults: false,
-      store: activeStore,
-      commitSeq: () => readRuntimeMeta(activeStore).commit_seq,
-      vaultHandler: (method, params) => ioServer.handleVault(method, params),
-    });
     writeDaemonDiscovery(opts.stateDir, rpc.endpoint);
     touchHeartbeat(activeStore, nowMs());
-    const reloadWebhooks = async (entries: readonly WebhookEntry[]): Promise<void> => {
-      const prev = webhookRef.current;
-      const addr = prev?.addr ?? opts.webhookAddr;
-      await prev?.stop();
-      webhookRef.current = undefined;
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          webhookRef.current = await startHooks(entries, addr);
-          return;
-        } catch (err) {
-          if (attempt >= 20) throw err;
-          await sleepMs(50);
-        }
-      }
-    };
     if (opts.recovery !== true) {
       await runFirstDaemonTicks({
         activeStore,
@@ -264,10 +387,12 @@ export async function runUpDaemon(
         mirror,
         mirrorUri,
         prevHeartbeatTs,
+        supervisor: supervisorRef.current,
       });
     }
     loop = startDaemonLoop({
       activeStore,
+      supervisor: supervisorRef.current,
       opts: effectiveOpts,
       bundlesDir,
       journalArchiveDir,
@@ -288,9 +413,11 @@ export async function runUpDaemon(
     });
   } catch (err) {
     loop?.stop();
-    await supervisor?.stop();
-    await webhookRef.current?.stop();
-    await rpc?.stop();
+    removeDaemonDiscovery(opts.stateDir);
+    await supervisorRef.current?.stop().catch(() => undefined);
+    await stopIoRef.current?.().catch(() => undefined);
+    await webhookRef.current?.stop().catch(() => undefined);
+    await rpc?.stop().catch(() => undefined);
     try {
       clearHeartbeat(activeStore);
     } catch {
@@ -299,16 +426,17 @@ export async function runUpDaemon(
     if (activeStore !== store) activeStore.close();
     throw err;
   }
+  const rpcHandle = rpc;
   const handle = createDaemonHandle({
     store,
     activeStore,
-    rpcEndpoint: rpc.endpoint,
-    webhookAddr: webhookRef.current.addr,
+    rpcEndpoint: rpcHandle.endpoint,
+    webhookAddr: isolated ? opts.webhookAddr : (webhookRef.current?.addr ?? opts.webhookAddr),
     rpcStop: async () => {
       removeDaemonDiscovery(opts.stateDir);
-      await supervisor?.stop();
+      await supervisorRef.current?.stop();
       await stopIoRef.current?.();
-      await rpc.stop();
+      await rpcHandle.stop();
     },
     stopLoop: () => loop?.stop(),
     waitActive: () => loop?.waitActive() ?? Promise.resolve(),

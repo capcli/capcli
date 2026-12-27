@@ -139,7 +139,7 @@ const flagLine = (spec: CliFlagSpec, verb: CapcliVerb): string => {
 };
 
 function flagSections(verb: CapcliVerb): readonly string[] {
-  const specs = CLI_FLAG_SPECS.filter((spec) => specAppliesToVerb(spec, verb));
+  const specs = CLI_FLAG_SPECS.filter((spec) => spec.wireOnly !== true && specAppliesToVerb(spec, verb));
   const plain = specs.filter((spec) => !VIEW_SYNC_FLAGS.includes(spec.cliFlag));
   const sync = specs.filter((spec) => VIEW_SYNC_FLAGS.includes(spec.cliFlag));
   const syncConditions: Readonly<Record<string, string>> = {

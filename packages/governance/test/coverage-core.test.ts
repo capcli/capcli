@@ -221,6 +221,7 @@ describe("diff delta and graph checks", () => {
           },
         },
         ["billing"],
+        ["order", "user"],
       ),
     ).toEqual([]);
     expect(checkFixturesCore(reg)).toEqual([]);

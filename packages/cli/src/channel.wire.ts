@@ -57,7 +57,14 @@ const serveApp = (
   effectiveTty: boolean,
   permitToken: string | undefined,
   headers: Readonly<Record<string, string>>,
-): Promise<ExitCode> => serveTransportCli(app, { argv: shell.passthroughArgv, isTty: effectiveTty, authHeader: permitToken, headers });
+): Promise<ExitCode> =>
+  serveTransportCli(app, {
+    argv: shell.passthroughArgv,
+    isTty: effectiveTty,
+    authHeader: permitToken,
+    headers,
+    ...(typeof shell.wireArgs["secret_value"] === "string" ? { extraArgs: { secret_value: shell.wireArgs["secret_value"] } } : {}),
+  });
 
 async function runMcpVerb(
   ctx: SurfaceContext,

@@ -106,6 +106,7 @@ describe("startSqlViewServer query route", () => {
       vaultScan: unused,
       vaultSecretSet: unused,
       vaultReload: unused,
+      vaultCheck: unused,
       webhookAdmit: unused,
       loadCursor: async () => null,
       saveCursorAtomic: async () => undefined,

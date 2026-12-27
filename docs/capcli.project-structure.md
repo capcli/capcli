@@ -30,8 +30,8 @@ capcli/
 │   ├── engine/                    # @capcli/engine (protocol+runtime; capcli-k kernel only — zero IO/HTTP/vault/SQL-view pool)
 │   ├── io-server/                 # @capcli/io-server (protocol+runtime+wire; sole vault.key owner, HTTP/SSRF, webhooks, /metrics)
 │   ├── sql-view-server/           # @capcli/sql-view-server (protocol+runtime+wire; RO SQLite View pool, sole Cell.prefetch[] backend)
-│   ├── governance/                # @capcli/governance (protocol+runtime+engine+typescript; gov-server, signing key, assets/ts-lib shipped)
-│   ├── surface/                   # @capcli/surface (protocol+runtime+engine+governance+sdk+@dyffr/*; surface-server, assets/{protocol,sdk} shipped)
+│   ├── governance/                # @capcli/governance (protocol+runtime+engine+typescript; governance embedded in the daemon, daemon-side bundle-signing.key, assets/ts-lib shipped)
+│   ├── surface/                   # @capcli/surface (protocol+runtime+engine+governance+sdk+@dyffr/*; daemon surface, assets/{protocol,sdk} shipped)
 │   ├── client/                    # @capcli/client (protocol+runtime+@dyffr/contracts; parser/RPC/MCP/formatters)
 │   └── cli/                       # @capcli/cli (protocol+runtime+client+surface+io-server+sql-view-server, zero @dyffr; multi-call bins)
 ├── scripts/
@@ -85,7 +85,7 @@ capcli/
 | `packages/sql-view-server` | `@capcli/sql-view-server` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/wire` | Opens `capcli.db` `{ readonly: true }` only via `@capcli/runtime`; Bun only |
 | `packages/governance` | `@capcli/governance` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine` | `typescript@5.9.3` exact-pinned + `assets/ts-lib/` (sha256 manifest); zero direct `node:*`; Bun only |
 | `packages/surface` | `@capcli/surface` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, `@capcli/governance`, `@capcli/sdk`, `@dyffr/{codec,contracts,merkle,viewsig}` | The `@dyffr` sync edge; zero direct `node:*`/`bun:sqlite`; Bun only |
-| `packages/cli` | `@capcli/cli` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/client`, `@capcli/surface`, `@capcli/io-server`, `@capcli/sql-view-server` | Zero `@dyffr`, zero `node:*`/`bun:*`; multi-call `capcli` (`__svc io\|view\|gov\|surface`) + thin `capcli-remote`; Bun only |
+| `packages/cli` | `@capcli/cli` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/client`, `@capcli/surface`, `@capcli/io-server`, `@capcli/sql-view-server` | Zero `@dyffr`, zero `node:*`/`bun:*`; multi-call `capcli` (`__svc io\|view\|surface`; governance embedded in the daemon, no gov-server peer) + thin `capcli-remote`; Bun only |
 
 All packages: version `1.0.0`, `publishConfig.access: public`, repository `capcli/capcli`, `files: dist + src` (+ `assets` governance/surface), `prepack` rebuilds the package via `scripts/build-packages.wire.ts` when present in the monorepo and is a no-op in an installed tree, exports `bun`→`src` / `default`→bundled ESM `dist` / `types`→`dist` d.ts (NodeNext specifiers); `@capcli/sdk` `worker` condition → `dist/worker.wire.js`. `@dyffr/*` exact-pinned `1.0.0` external scope, isolated to `surface` (`@dyffr/{codec,contracts,merkle,viewsig}`) and `client` (`@dyffr/contracts`); augmentable app contracts live in `@capcli/sdk` and are shadowed by generated `contracts.d.ts` (`declare module "@capcli/sdk"`), distinct from `@dyffr/contracts` (transport/codec). Generated counts/graph: `docs/package-graph.md`. No `LICENSE` file exists and no package carries a `license` field; licensing is an owner decision.
 
@@ -234,7 +234,7 @@ packages/wire/
 
 ### 5.5 `packages/engine` (`@capcli/engine` — `capcli-k` Kernel)
 
-Depends on `@capcli/protocol` and `@capcli/runtime`. Owns `capcli.db` (schema v3: `write_seq`/`tx_seq` + `commit_seq`, enriched `journal` + `post_state_zst` + `idx_journal_commit_seq`), `Permit` verification, dispatcher/worker execution, `io_outbox` table + `at_most_once` `WalMirror` pre-lease flush, closed JSON Schema validation, privacy core, SQLite `blobs`, lifecycle/GC, `WalMirror`, pull-only `log.snapshot`/`log.tail`, and the uniform IPC broker (`bus.wire.ts`). Holds **zero** `vault.key`, **zero** HTTP/TLS egress, **zero** webhook listener, **zero** RO SQL view pool, **zero** UX copy, **zero** build tooling, **zero** `pending_applies` policy logic, and **zero** `@dyffr` read-sync state. `topology_mode: "sharded"` fails loudly at boot; only `"standalone"` runs.
+Depends on `@capcli/protocol` and `@capcli/runtime`. Owns `capcli.db` (schema v3 Day-1 canonical — any other `user_version` rejects `E_SCHEMA_DRIFT`, no migrations, no pre-migration backups; `write_seq`/`tx_seq` + `commit_seq`, enriched `journal` + `post_state_zst` + `idx_journal_commit_seq`), `Permit` verification, dispatcher/worker execution, `io_outbox` table + `at_most_once` `WalMirror` pre-lease flush, closed JSON Schema validation, privacy core, SQLite `blobs`, lifecycle/GC, `WalMirror`, pull-only `log.snapshot`/`log.tail`, and the uniform IPC broker (`bus.wire.ts`). Holds **zero** `vault.key`, **zero** HTTP/TLS egress, **zero** webhook listener, **zero** RO SQL view pool, **zero** UX copy, **zero** build tooling, **zero** `pending_applies` policy logic, and **zero** `@dyffr` read-sync state. `topology_mode: "sharded"` fails loudly at boot; only `"standalone"` runs.
 
 ```text
 packages/engine/
@@ -253,8 +253,9 @@ packages/engine/
 │   ├── permit.wire.ts           # SHA-256 `token_hash` auth, `SO_PEERCRED`/pipe check, grant/revoke/inspect (zero Vault decryption)
 │   ├── worker.wire.ts           # Cold `BUN_BE_BUN=1 <self_exe> run <bundle>/cells/<id>.js` spawner, SIGKILL timeout, 5 MB egress cap
 │   ├── dispatch.wire.ts         # Admission & Pre-Turn OCC gates, RETURNING * priority claim + aging, partition locks, 5-Effect commit + journal, crash sweep, `simulateTurn` export (hydrate state — live cell read or caller override, build `ctx{ts,uuid,scopeKey,taint,corrId,epoch,partitionKey}`, spawn cold worker, schema/transition/rights validate, return `Effect[]` without commit, journal, or budget debit)
-│   ├── log.wire.ts              # Pull-only `log.snapshot` + `log.tail` (`high_water_commit_seq`, `E_CURSOR_EXPIRED`, `bundle_changed` frames, post-redaction rows)
-│   ├── bus.wire.ts              # Uniform capability IPC broker (`outbox.claim/complete`, `bundle.swap`, `server.register`, `query.route`, server supervision)
+│   ├── log.wire.ts              # Pull-only `log.snapshot` (`state` mode reads current cells; `history` reads journal) + `log.tail` (`high_water_commit_seq`, `E_CURSOR_EXPIRED`, `bundle_changed` frames, post-redaction rows)
+│   ├── bus.wire.ts              # Uniform capability IPC broker (`outbox.claim/complete`, `bundle.swap`, `server.register`, `query.route` with taint check, `repair`, aggregate `health`, `vault.*`)
+│   ├── supervisor.wire.ts       # Single server supervisor: peer spawn/health/projections, injected handle (no module-global registry); `data_dir` exact `private/servers/<id>`
 │   ├── blobs.wire.ts            # SQLite `blobs` + `blob_refs` put/get, MIME/10MB whitelist, `strict_blob_isolation`
 │   ├── lifecycle.wire.ts        # Single GC/archive owner: tombstones, ephemeral TTL, blob refcounts, DLQ/queue sweep, journal tiering, VACUUM INTO snapshots/restore
 │   └── mirror.wire.ts           # Native HTTPS `WalMirror` (`If-Match` head.json CAS, 5s heartbeat, 412 fencing, cold `up` takeover pull)
@@ -273,7 +274,7 @@ Extracted peers speaking `@capcli/wire` (`capcli __svc io` / `capcli __svc view`
 - **`packages/io-server`:** `io.core.ts`, `io.wire.ts`, `webhook.core.ts`, `webhook.wire.ts`, `vault.wire.ts` — sole `vault.key` owner (AES-256-GCM + rotation), IP-pinned HTTP(S) egress, `429 Retry-After`, `POST /webhooks/<resource_id>`, `/metrics`, `outbox.claim`/`outbox.complete`, `assertNoVaultLeak()` pre-reply gate.
 - **`packages/sql-view-server`:** `view.core.ts`, `view.wire.ts` — dedicated `{ readonly: true }` SQLite connection pool, `:scope_key` binding, `limit + 1` keyset pagination, `pi_sync` `result_sha256`, sole `Cell.prefetch[]` provider.
 
-### 5.7 `packages/governance` (`@capcli/governance` — `gov-server`)
+### 5.7 `packages/governance` (`@capcli/governance` — governance embedded in the daemon)
 
 Depends on `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, and `typescript`. Owns offline `verify`, Ed25519 bundle trust/signing (`bundle-trust.wire.ts`, closed `BundleTrustPolicy`), `pending_applies` table-owner wire module (never `bumpWriteSeq`; writes without bumping `runtime_meta.write_seq`), verify concurrency gate, SQL proof with canonical emission + apply-time re-proof (9 canonical `VerifyStageName` stages: `ast_purity`, `compile`, `determinism`, `resources`, `view_proof`, `view_isolation`, `snapshot`, `scenarios`, `surface_golden`), OpenAPI 3.0/3.1 build-time sync, `apply` cutover matrix, and the 5-denial thrash circuit-breaker.
 
@@ -305,9 +306,9 @@ packages/governance/
     └── apply-thrash.test.ts
 ```
 
-### 5.8 `packages/surface` (`@capcli/surface` — `surface-server`)
+### 5.8 `packages/surface` (`@capcli/surface` — daemon surface)
 
-Depends on `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, `@capcli/governance`, `@capcli/sdk`, and external `@dyffr/{codec,contracts,merkle,viewsig}` (the `@dyffr` sync edge; zero `dyffr*` filenames — `transport.wire.ts`, `transport-dispatch.wire.ts`, `emit-sync.wire.ts`, `query-sync.wire.ts`, `transport.types.ts`). Owns `TransportApp`, `surface_sync.db` (corrupt cache quarantined + rebuilt, typed outcome + log, `allowRebuild` opt-out), default operational SQL views, shipped `assets/{protocol,sdk,contracts}` materialization, RPC server bind policy (loopback/unix plaintext; non-loopback TLS `--rpc-tls-cert`/`--rpc-tls-key`/`--rpc-tls-ca` + bearer or `--rpc-allow-plaintext-nonloopback`; `Origin` rejected, `Host` validated), `SKILL.md` generation + `surface_golden` Surface conformance, and the daemon runtime/loop.
+Depends on `@capcli/protocol`, `@capcli/runtime`, `@capcli/engine`, `@capcli/governance`, `@capcli/sdk`, and external `@dyffr/{codec,contracts,merkle,viewsig}` (the `@dyffr` sync edge; zero `dyffr*` filenames — `transport.wire.ts`, `transport-dispatch.wire.ts`, `emit-sync.wire.ts`, `query-sync.wire.ts`, `transport.types.ts`). Owns `TransportApp`, `surface_sync.db` (corrupt cache quarantined + rebuilt, typed outcome + log, `allowRebuild` opt-out), default operational SQL views, shipped `assets/{protocol,sdk,contracts}` materialization, RPC server bind policy (loopback/unix plaintext; non-loopback TLS `--rpc-tls-cert`/`--rpc-tls-key`/`--rpc-tls-ca` + bearer or `--rpc-allow-plaintext-nonloopback`; `Origin` rejected, `Host` validated), `SKILL.md` generation + `surface_golden` Surface conformance, and the daemon runtime/loop. The engine supervisor handle is injected through `SurfaceContext.supervisor` / `CapcliTransportDeps.supervisor` (one-shot CLI leaves it undefined and falls back to kernel-bus RPC); `status --caps` server projections ride in `CapsResult.servers` (configured servers only).
 
 ```text
 packages/surface/
@@ -394,7 +395,7 @@ user-project/
     │   ├── instance.json              # Deployment-local env, profile (`embedded`\|`isolated`), servers[] (`bin_sha256`, `read_after_write`), endpoints, sim mode, workers, mirror_sync
     │   ├── capcli.db                  # Single SQLite WAL DB (schema v3; owned solely by capcli-k)
     │   ├── surface_sync.db            # Daemon Surface `@dyffr` baseline + scope cache
-    │   ├── keys/                      # Split ownership in `isolated`: capcli-k (root.key), io-server (vault.key), gov-server (bundle-signing.key), surface-server (dyffr_hmac.key)
+    │   ├── keys/                      # `isolated` binds: io child read-write `vault.key` + `private/vault/` only; `sql_view` child read-only DB/wal/shm + instance.json + bundles, no network; daemon owns root.key, bundle-signing.key, dyffr_hmac.key
     │   ├── servers/<id>/              # Per-server 0700 dir (socket/pipe, cursor.json, persistent quarantine.ndjson)
     │   ├── snapshots/                 # Pre-apply VACUUM INTO `snap_apply_<ts>_<sha>.db`
     │   └── archive/                   # Cold sealed journal `journal_<from>_<to>.sqlite.zst`

@@ -11,6 +11,7 @@ import {
   type RegistryCellEntry,
   type RegistryJson,
   type SchemaNode,
+  decodeExternalViewSpecCore,
   parseSystemManifest,
 } from "@capcli/protocol";
 import { checkCellAstPurityCore } from "../src/ast-purity.core.js";
@@ -18,9 +19,9 @@ import { buildManifestSeedJsonCore, emitRegistryJsonCore, isRuntimeArchiveEntry 
 import { CELL_BOOTSTRAP } from "../src/bundler-bootstrap.core.js";
 import { parseLoadResult } from "../src/bundler.core.js";
 import { emitContractsDtsCore } from "../src/contracts-dts.core.js";
-import { commitStagedBundleCutoverViaSwap } from "../src/cutover.wire.js";
+import { commitStagedBundleCutover } from "../src/cutover.wire.js";
 import { analyzeDeltaCore } from "../src/diff-delta.core.js";
-import { decodeExternalViewSpecCore, validateExternalViewSpecCore } from "../src/external-view.core.js";
+import { validateExternalViewSpecCore } from "../src/external-view.core.js";
 import { checkExternalViewProvidersCore, checkRefReachabilityCore } from "../src/graph-refs.core.js";
 import { parseLoadedExternalViewsCore } from "../src/loaded-cells.core.js";
 import { toRegistryCell } from "../src/registry-mapper.core.js";
@@ -140,8 +141,8 @@ describe("external view spec decode + validate (offline)", () => {
     });
     expect(validateExternalViewSpecCore(secretParams, ["graph"])[0]?.remedy).toContain("params.api_key");
     expect(validateExternalViewSpecCore(spec(), ["other"])[0]?.remedy).toContain("view_providers");
-    expect(checkExternalViewProvidersCore({ "graph.neighbors": spec() }, undefined)[0]?.code).toBe(DiagCode.E_VERIFY_VIEW);
-    expect(checkExternalViewProvidersCore({ "graph.neighbors": spec() }, ["graph"])).toEqual([]);
+    expect(checkExternalViewProvidersCore({ "graph.neighbors": spec() }, undefined, [])[0]?.code).toBe(DiagCode.E_VERIFY_VIEW);
+    expect(checkExternalViewProvidersCore({ "graph.neighbors": spec() }, ["graph"], ["order"])).toEqual([]);
   });
 
   test("loaded descriptors key by provider.view and reject duplicates; loader spawns no provider binary", () => {
@@ -210,6 +211,36 @@ describe("graph refs prefetch + registry invariants", () => {
   test("registry key mismatch is rejected", () => {
     const diags = checkRefReachabilityCore(registry({ external_views: { wrong_key: spec() } }));
     expect(diags[0]?.remedy).toContain("does not match graph.neighbors");
+  });
+
+  test("cell id colliding with external view provider fails E_VERIFY_VIEW, sliced too; non-colliding passes", () => {
+    const colliding = registry({ cells: { graph: cellEntry() }, external_views: { "graph.neighbors": spec() } });
+    for (const diags of [checkRefReachabilityCore(colliding), checkRefReachabilityCore(colliding, true)]) {
+      expect(diags).toHaveLength(1);
+      expect(diags[0]?.code).toBe(DiagCode.E_VERIFY_VIEW);
+      expect(diags[0]?.culprit).toBe("cell");
+      expect(diags[0]?.remedy).toContain("cell graph collides with external view provider graph");
+      expect(diags[0]?.remedy).toContain("bare data-repair namespace");
+      expect(diags[0]?.remedy).toContain("rename the cell or the provider");
+    }
+    const retired = registry({
+      cells: { graph: cellEntry({ retired: true }) },
+      external_views: { "graph.neighbors": spec(), "graph.impact": spec({ view: "impact" }) },
+    });
+    expect(checkRefReachabilityCore(retired)).toHaveLength(1);
+    expect(checkRefReachabilityCore(registry({ cells: { order: cellEntry() }, external_views: { "graph.neighbors": spec() } }))).toEqual(
+      [],
+    );
+  });
+
+  test("cell id listed in view_providers fails E_VERIFY_VIEW even without an external view", () => {
+    const manifestOnly = checkExternalViewProvidersCore({}, ["graph"], ["graph", "order"]);
+    expect(manifestOnly).toHaveLength(1);
+    expect(manifestOnly[0]?.code).toBe(DiagCode.E_VERIFY_VIEW);
+    expect(manifestOnly[0]?.culprit).toBe("cell");
+    expect(manifestOnly[0]?.remedy).toContain("collides with external view provider graph");
+    expect(checkExternalViewProvidersCore({}, ["graph"], ["order"])).toEqual([]);
+    expect(checkExternalViewProvidersCore({ "graph.neighbors": spec() }, ["graph"], ["graph"])).toHaveLength(1);
   });
 });
 
@@ -425,7 +456,7 @@ describe("bundle.swap cutover seam", () => {
       };
       const shaA = "a1".repeat(32);
       const shaB = "b2".repeat(32);
-      const fwd = await commitStagedBundleCutoverViaSwap({
+      const fwd = await commitStagedBundleCutover({
         store,
         staged: stagedFor(shaA),
         expectedBaseSha: null,
@@ -437,7 +468,7 @@ describe("bundle.swap cutover seam", () => {
       });
       expect(fwd?.to_sha).toBe(shaA);
       expect(activeSha()).toBe(shaA);
-      await commitStagedBundleCutoverViaSwap({
+      await commitStagedBundleCutover({
         store,
         staged: stagedFor(shaB),
         expectedBaseSha: shaA,
@@ -447,7 +478,7 @@ describe("bundle.swap cutover seam", () => {
         bundleSwap,
         direction: "forward",
       });
-      const back = await commitStagedBundleCutoverViaSwap({
+      const back = await commitStagedBundleCutover({
         store,
         staged: stagedFor(shaA),
         expectedBaseSha: shaB,
@@ -471,7 +502,7 @@ describe("bundle.swap cutover seam", () => {
         "resume",
       ]);
       await expect(
-        commitStagedBundleCutoverViaSwap({
+        commitStagedBundleCutover({
           store,
           staged: stagedFor(shaB),
           expectedBaseSha: shaA,
@@ -492,7 +523,7 @@ describe("bundle.swap cutover seam", () => {
         }),
       ).rejects.toThrow(/more than once/);
       await expect(
-        commitStagedBundleCutoverViaSwap({
+        commitStagedBundleCutover({
           store,
           staged: stagedFor(shaA),
           expectedBaseSha: shaB,

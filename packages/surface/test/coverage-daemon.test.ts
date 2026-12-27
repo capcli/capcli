@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { JcsObject } from "@capcli/protocol";
+import { type ServerSupervisor, startServerSupervisor } from "@capcli/engine";
+import type { JcsObject, QueryRouteResult } from "@capcli/protocol";
 import { resolveRequestPermit } from "../src/auth.wire.js";
 import { createBusClient, createKernelBusClient, ipcErrorCode, readBusToken, writeBusToken } from "../src/bus-client.wire.js";
 import { handleDaemonControlVerb } from "../src/daemon-control.wire.js";
@@ -23,7 +24,6 @@ import {
 } from "../src/rpc-server.wire.js";
 import type { RpcTransportHandler } from "../src/rpc-server.wire.js";
 import { isStaleSocketCleanupAllowed, normalizeRpcSocketPath, startRpcSocketServer } from "../src/rpc-socket.wire.js";
-import { getActiveSupervisor, setActiveSupervisor, startServerSupervisor } from "../src/server-supervisor.wire.js";
 import {
   hydrateBundleDir,
   listPendingAppliesForSurface,
@@ -68,6 +68,35 @@ const strField = (value: unknown, key: string): string | undefined => {
   const field: unknown = Reflect.get(value, key);
   return typeof field === "string" ? field : undefined;
 };
+const fakeSupervisor = (stateDir: string, over: Partial<ServerSupervisor> = {}): ServerSupervisor => ({
+  stateDir,
+  token: "fake-token",
+  projections: async () => [],
+  queryRoute: async (): Promise<QueryRouteResult> => ({
+    items: [],
+    pagination: { has_more: false, next_cursor: null },
+    read_epoch: 0,
+    taint: "clean",
+  }),
+  repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
+  vaultScan: async () => ({ leaked: false }),
+  vaultSecretSet: async () => ({}),
+  vaultReload: async () => ({}),
+  vaultCheck: async () => undefined,
+  serverConfig: () => undefined,
+  profile: "embedded",
+  sqlViewQuery: async () => ({
+    items: [],
+    pagination: { has_more: false, next_cursor: null },
+    view_sha256: "0".repeat(64),
+    result_sha256: "0".repeat(64),
+    read_epoch: 0,
+    taint: "clean" as const,
+  }),
+  restartServer: async () => undefined,
+  stop: async () => undefined,
+  ...over,
+});
 const codeOf = async (promise: Promise<unknown>): Promise<string> => {
   try {
     await promise;
@@ -315,25 +344,20 @@ describe("daemon control + permit-secret seams", () => {
       stateDir: ctx.stateDir,
     });
     const calls: string[] = [];
-    const secretCtx = ctxFor(ws, { stateDir: join(tempWs(), ".capcli") });
-    setActiveSupervisor({
-      stateDir: secretCtx.stateDir,
-      token: "cov",
-      projections: async () => [],
-      queryRoute: async () => ({}),
-      repair: async () => ({}),
-      vaultScan: async () => ({ leaked: false }),
-      vaultSecretSet: async (ref) => {
-        calls.push(`set:${ref}`);
-        return { vault_ref: ref, stored: true };
-      },
-      vaultReload: async (refs) => {
-        calls.push(`reload:${refs.join(",")}`);
-        return { reloaded: [...refs], env_sourced_refs: [] };
-      },
-      serverConfig: () => undefined,
-      stop: async () => undefined,
-    });
+    const secretStateDir = join(tempWs(), ".capcli");
+    const secretCtx: SurfaceContext = {
+      ...ctxFor(ws, { stateDir: secretStateDir }),
+      supervisor: fakeSupervisor(secretStateDir, {
+        vaultSecretSet: async (ref) => {
+          calls.push(`set:${ref}`);
+          return { vault_ref: ref, stored: true };
+        },
+        vaultReload: async (refs) => {
+          calls.push(`reload:${refs.join(",")}`);
+          return { reloaded: [...refs], env_sourced_refs: [] };
+        },
+      }),
+    };
     try {
       const rootAuth = resolveRequestPermit(store, ctx, { permit: rootToken });
       const reload = await runPermitSecretReloadVerb(store, rootAuth, secretCtx, "");
@@ -346,7 +370,6 @@ describe("daemon control + permit-secret seams", () => {
       ).toContain("E_");
       expect(await codeOf(runPermitSecretReloadVerb(store, { ...rootAuth, scope_key: "tenant_a" }, secretCtx, ""))).toContain("root scope");
     } finally {
-      setActiveSupervisor(undefined, secretCtx.stateDir);
       store.close();
     }
     expect(calls.some((c) => c.startsWith("reload:"))).toBe(true);
@@ -369,26 +392,16 @@ describe("daemon control + permit-secret seams", () => {
       const dest = join(tempWs(), "bundle");
       expect(hydrateBundleDir(store, sha, dest)).toBe(dest);
       expect(existsSync(join(dest, "registry.json"))).toBe(true);
-      setActiveSupervisor({
-        stateDir: fakeStateDir,
-        token: "cov",
-        projections: async () => [],
-        queryRoute: async () => ({}),
-        repair: async () => ({}),
-        vaultScan: async (text) => ({ leaked: text.includes("secret") }),
-        vaultSecretSet: async () => ({}),
-        vaultReload: async () => ({}),
-        serverConfig: () => undefined,
-        stop: async () => undefined,
-      });
-      const options = engineOptionsFor(store, fakeStateDir);
+      const options = engineOptionsFor(
+        store,
+        fakeStateDir,
+        fakeSupervisor(fakeStateDir, { vaultScan: async (text) => ({ leaked: text.includes("secret") }) }),
+      );
       expect((await options.vaultScan?.("clean text"))?.leaked).toBe(false);
       expect((await options.vaultScan?.("a secret here"))?.leaked).toBe(true);
-      setActiveSupervisor(undefined, fakeStateDir);
       const runtime = loadDaemonRuntime(store, ctx.stateDir);
       expect(runtime.activeBundleSha).toBe(sha);
     } finally {
-      setActiveSupervisor(undefined, fakeStateDir);
       store.close();
     }
   });
@@ -448,8 +461,8 @@ describe("rpc server units", () => {
   }, 30_000);
 });
 
-describe("server supervisor with injected handlers", () => {
-  test("bus dispatch: kernel/vault/peer methods, wrong token, projections, stop", async () => {
+describe("server supervisor (engine) with injected vault handler", () => {
+  test("bus dispatch: vault/peer methods, wrong token, projections, stop", async () => {
     const stateDir = join(tempWs(), ".capcli");
     mkdirSync(join(stateDir, "private"), { recursive: true });
     const seen: string[] = [];
@@ -460,10 +473,6 @@ describe("server supervisor with injected handlers", () => {
       servers: [],
       spawnDefaults: false,
       commitSeq: () => 42,
-      kernelHandler: async (method) => {
-        seen.push(method);
-        return { ok: true, method };
-      },
       vaultHandler: async (method, params) => {
         seen.push(method);
         if (method === "vault.scan") return { leaked: String(params["text"] ?? "").includes("secret") };
@@ -471,33 +480,37 @@ describe("server supervisor with injected handlers", () => {
       },
     });
     try {
-      expect(getActiveSupervisor(stateDir)).toBe(supervisor);
+      expect(supervisor.stateDir).toBe(stateDir);
       expect(readBusToken(stateDir)).toBe(supervisor.token);
       const bus = createKernelBusClient(stateDir, supervisor.token);
-      expect((await bus.health({})).high_water_commit_seq).toBe(42);
+      expect((await bus.health({})).ok).toBe(true);
       expect((await bus.vaultScan({ text: "clean" })).leaked).toBe(false);
       expect((await bus.vaultScan({ text: "a secret" })).leaked).toBe(true);
       await bus.vaultSecretSet({ vault_ref: "vault://api_sk", secret: "s3cr3t" });
       await bus.vaultReload({ vault_refs: ["vault://api_sk"] });
-      await bus.serverRegister({ id: "graph", kind: "view" });
+      await bus.vaultCheck({ vault_refs: ["vault://api_sk"] });
+      expect(await codeOf(bus.serverRegister({ id: "graph", kind: "view" }))).toContain("E_");
       expect(await codeOf(bus.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: {} }))).toContain("E_");
       expect(await codeOf(bus.repair({ provider: "graph" }))).toContain("E_");
       const wrong = createKernelBusClient(stateDir, "wrong-token");
       expect(await codeOf(wrong.health({}))).toContain("E_");
       expect(ipcErrorCode(new Error("plain"))).toBeUndefined();
       const projections = await supervisor.projections();
-      expect(projections.map((p) => p.id)).toEqual(["gov", "surface"]);
+      expect(projections).toEqual([]);
       expect(supervisor.serverConfig("graph")).toBeUndefined();
-      expect(await codeOf(supervisor.queryRoute("graph", "impact", "*", {}))).toContain("not a configured server");
-      expect(await codeOf(supervisor.repair("graph"))).toContain("unknown view provider");
+      expect(await codeOf(supervisor.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: {} }))).toContain(
+        "not a configured server",
+      );
+      expect(await codeOf(supervisor.repair({ provider: "graph" }))).toContain("unknown view provider");
       expect((await supervisor.vaultScan("clean")).leaked).toBe(false);
-      expect((await supervisor.vaultSecretSet("api_sk", "x"))["ok"]).toBe(true);
-      expect((await supervisor.vaultReload(["api_sk"]))["ok"]).toBe(true);
+      expect((await supervisor.vaultSecretSet("vault://api_sk", "x"))["ok"]).toBe(true);
+      expect((await supervisor.vaultReload(["vault://api_sk"]))["ok"]).toBe(true);
+      await supervisor.vaultCheck(["vault://api_sk"]);
       expect(seen).toContain("vault.scan");
+      expect(seen).toContain("vault.check");
     } finally {
       await supervisor.stop();
     }
-    expect(getActiveSupervisor(stateDir)).toBeUndefined();
   }, 30_000);
 
   test("duplicate server id, view without bin, isolated bin_sha256 gates", async () => {
@@ -575,9 +588,32 @@ describe("server supervisor with injected handlers", () => {
           commitSeq: () => 0,
         }),
       ),
-    ).toContain("data_dir must be");
+    ).toContain("must be private/servers/graph");
+    expect(
+      await codeOf(
+        startServerSupervisor({
+          stateDir,
+          workspaceDir: ws,
+          profile: "embedded",
+          servers: [{ ...graph, data_dir: "private/servers/graph/nested", bin: binPath }],
+          spawnDefaults: false,
+          commitSeq: () => 0,
+        }),
+      ),
+    ).toContain("data_dir must be private/servers/graph");
+    expect(
+      await codeOf(
+        startServerSupervisor({
+          stateDir,
+          workspaceDir: ws,
+          profile: "embedded",
+          servers: [{ id: "gov", kind: "gov", data_dir: "private/servers/gov", read_after_write: false, max_restart_attempts: 1 }],
+          spawnDefaults: false,
+          commitSeq: () => 0,
+        }),
+      ),
+    ).toContain("governance runs embedded in the daemon");
     rmSync(binPath, { force: true });
-    expect(getActiveSupervisor(stateDir)).toBeUndefined();
   }, 30_000);
 
   test("fake provider child serves health/query/repair over its channel socket", async () => {
@@ -604,7 +640,7 @@ const server = createServer((socket) => {
       let result = { ok: true };
       if (frame.method === "health") result = { ok: true, high_water_commit_seq: 9, quarantined_count: 0 };
       if (frame.method === "query.route") result = { items: [{ id: "n2", depth: 1, title: "Downstream" }], pagination: { has_more: false, next_cursor: null }, read_epoch: 9, taint: "clean" };
-      if (frame.method === "repair") result = { provider: frame.params.provider, repaired: true };
+      if (frame.method === "repair") result = { rebuilt: true, high_water_commit_seq: 9, quarantined_count: 0 };
       const payload = Buffer.from(JSON.stringify({ id: frame.id, ok: true, result }), "utf8");
       const header = Buffer.alloc(4);
       header.writeUInt32BE(payload.length, 0);
@@ -628,23 +664,74 @@ setInterval(() => undefined, 60_000);
       commitSeq: () => 10,
     });
     try {
-      let routed: JcsObject | undefined;
+      let routed: QueryRouteResult | undefined;
       const deadline = Date.now() + 15_000;
       while (routed === undefined) {
         try {
-          routed = await supervisor.queryRoute("graph", "impact", "*", { root: "n1" });
+          routed = await supervisor.queryRoute({ provider: "graph", view: "impact", scope_key: "*", params: { root: "n1" } });
         } catch (err) {
           if (Date.now() > deadline) throw err;
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
       }
       expect(JSON.stringify(routed)).toContain("Downstream");
-      expect((await supervisor.repair("graph"))["repaired"]).toBe(true);
+      expect((await supervisor.repair({ provider: "graph" })).rebuilt).toBe(true);
       const projections = await supervisor.projections();
       expect(projections.find((p) => p.id === "graph")?.status).toBe("up");
       expect(supervisor.serverConfig("graph")?.kind).toBe("view");
     } finally {
       await supervisor.stop();
+    }
+  }, 30_000);
+
+  test("two supervisors on different stateDirs run concurrently with independent state", async () => {
+    const stateA = join(tempWs(), ".capcli");
+    const stateB = join(tempWs(), ".capcli");
+    mkdirSync(join(stateA, "private"), { recursive: true });
+    mkdirSync(join(stateB, "private"), { recursive: true });
+    const seenA: string[] = [];
+    const seenB: string[] = [];
+    const vaultHandlerFor =
+      (seen: string[]) =>
+      async (method: string): Promise<JcsObject> => {
+        seen.push(method);
+        return { ok: true, leaked: false };
+      };
+    const [supA, supB] = await Promise.all([
+      startServerSupervisor({
+        stateDir: stateA,
+        workspaceDir: ws,
+        profile: "embedded",
+        servers: [{ id: "io", kind: "io", data_dir: "private/servers/io", read_after_write: false, max_restart_attempts: 1 }],
+        spawnDefaults: false,
+        commitSeq: () => 5,
+        vaultHandler: vaultHandlerFor(seenA),
+      }),
+      startServerSupervisor({
+        stateDir: stateB,
+        workspaceDir: ws,
+        profile: "embedded",
+        servers: [],
+        spawnDefaults: false,
+        commitSeq: () => 7,
+        vaultHandler: vaultHandlerFor(seenB),
+      }),
+    ]);
+    try {
+      expect(supA.token).not.toBe(supB.token);
+      expect((await supA.projections()).map((p) => p.id)).toEqual(["io"]);
+      expect(await supB.projections()).toEqual([]);
+      await supA.vaultCheck(["vault://api_sk"]);
+      expect(seenA).toContain("vault.check");
+      expect(seenB).toEqual([]);
+      expect(await codeOf(supB.queryRoute({ provider: "io", view: "impact", scope_key: "*", params: {} }))).toContain(
+        "not a configured server",
+      );
+      await supA.stop();
+      expect((await supB.vaultScan("clean")).leaked).toBe(false);
+      expect(seenB).toContain("vault.scan");
+    } finally {
+      await supB.stop();
     }
   }, 30_000);
 });

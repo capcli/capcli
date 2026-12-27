@@ -31,6 +31,8 @@ export type {
   ServerKind,
   ServerRegisterRequest,
   ServerRegisterResponse,
+  VaultCheckRequest,
+  VaultCheckResponse,
   VaultReloadRequest,
   VaultReloadResponse,
   VaultScanRequest,

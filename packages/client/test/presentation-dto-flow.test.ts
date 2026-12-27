@@ -44,6 +44,7 @@ const caps: CapsResult = {
   has_more: false,
   views: ["ledger_queue"],
   resources: [],
+  servers: [{ id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false }],
   pending_applies: [
     {
       id: "apply_1",

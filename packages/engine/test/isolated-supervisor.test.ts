@@ -1,0 +1,113 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { envForServerKind, spawnPolicyForServerKind } from "../src/bus.wire.js";
+import { createKernelBus } from "../src/bus.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
+import { initRuntimeMeta } from "../src/store.wire.js";
+import { startServerSupervisor } from "../src/supervisor.wire.js";
+
+const roots: string[] = [];
+afterAll(() => {
+  for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+const CONFIG = JSON.stringify({
+  env: "sim",
+  mirror_sync: false,
+  topology_mode: "standalone",
+  journal_archive_mode: "disabled",
+  sim: { mode: "mock" },
+  endpoints: {},
+  vault: { backend: "plaintext" },
+  max_workers: 2,
+  profile: "isolated",
+  servers: [],
+});
+
+const openStore = (): { readonly dir: string; readonly store: ReturnType<typeof openEngineStore> } => {
+  const dir = mkdtempSync(join(tmpdir(), "capcli-iso-sup-"));
+  roots.push(dir);
+  const store = openEngineStore({ dbPath: join(dir, "private", "capcli.db"), policy: { kind: "bootstrap" } });
+  initRuntimeMeta(store, "inst_iso", CONFIG);
+  return { dir, store };
+};
+
+const codeOf = (err: unknown): string | undefined => {
+  const diagnostic: unknown = typeof err === "object" && err !== null ? Reflect.get(err, "diagnostic") : undefined;
+  const code: unknown = typeof diagnostic === "object" && diagnostic !== null ? Reflect.get(diagnostic, "code") : undefined;
+  return typeof code === "string" ? code : undefined;
+};
+
+describe("isolated supervisor fail-closed", () => {
+  test("startServerSupervisor rejects vaultHandler under isolated", async () => {
+    const { dir, store } = openStore();
+    const err = await startServerSupervisor({
+      stateDir: dir,
+      workspaceDir: dir,
+      profile: "isolated",
+      servers: [],
+      spawnDefaults: true,
+      store,
+      commitSeq: () => 0,
+      vaultHandler: async () => ({}),
+    }).catch((e: unknown) => e);
+    expect(codeOf(err)).toBe("E_CONTRACT_VIOLATION");
+    store.close();
+  });
+
+  test("createKernelBus rejects vaultHandler and registerEmbedded under isolated", () => {
+    const { dir, store } = openStore();
+    expect(() =>
+      createKernelBus(store, {
+        stateDir: dir,
+        profile: "isolated",
+        servers: [],
+        vaultHandler: async () => ({}),
+      }),
+    ).toThrow("vaultHandler is embedded-only");
+    const bus = createKernelBus(store, { stateDir: dir, profile: "isolated", servers: [] });
+    expect(() => bus.registerEmbedded("io", async () => ({}))).toThrow("registerEmbedded(io) is embedded-only");
+    store.close();
+  });
+
+  test("env passthrough per kind: vault and webhook env only reach io", () => {
+    const extra = {
+      PATH: "/usr/bin",
+      CAPCLI_VAULT_KEY: "k",
+      CAPCLI_SECRET_V2_AB: "s",
+      CAPCLI_WEBHOOK_ADDR: "127.0.0.1:9999",
+      CAPCLI_METRICS_TOKEN: "t",
+      CAPCLI_WEBHOOK_ALLOW_PLAINTEXT_NONLOOPBACK: "1",
+      HOME: "/home/x",
+    };
+    expect(envForServerKind("io", extra)).toEqual({
+      PATH: "/usr/bin",
+      CAPCLI_VAULT_KEY: "k",
+      CAPCLI_SECRET_V2_AB: "s",
+      CAPCLI_WEBHOOK_ADDR: "127.0.0.1:9999",
+      CAPCLI_METRICS_TOKEN: "t",
+      CAPCLI_WEBHOOK_ALLOW_PLAINTEXT_NONLOOPBACK: "1",
+    });
+    for (const kind of ["sql_view", "view", "gov", "surface"] as const) {
+      expect(envForServerKind(kind, extra)).toEqual({ PATH: "/usr/bin" });
+    }
+  });
+
+  test("spawn policy per kind binds and network", () => {
+    const io = spawnPolicyForServerKind("io", "/state");
+    expect(io.network).toBe("host");
+    expect(io.readOnlyPaths).toContain("/state/private/capcli.db");
+    expect(io.readOnlyPaths).toContain("/state/private/capcli.db-wal");
+    expect(io.readOnlyPaths).toContain("/state/private/instance.json");
+    expect(io.readOnlyPaths).toContain("/state/public/bundles");
+    expect(io.writePaths).toEqual(["/state/private/keys/vault.key", "/state/private/vault"]);
+    const view = spawnPolicyForServerKind("sql_view", "/state");
+    expect(view.network).toBe("none");
+    expect(view.writePaths).toEqual([]);
+    expect(view.readOnlyPaths).toEqual(io.readOnlyPaths);
+    const external = spawnPolicyForServerKind("view", "/state");
+    expect(external).toEqual({ readOnlyPaths: [], writePaths: [], network: "none" });
+  });
+});

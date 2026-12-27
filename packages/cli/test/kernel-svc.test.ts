@@ -12,14 +12,15 @@ const ctx: SurfaceContext = {
 };
 
 describe("__svc multi-call dispatch", () => {
-  test("names are io|view|gov|surface", () => {
-    expect(SVC_NAMES).toEqual(["io", "view", "gov", "surface"]);
+  test("names are io|view|surface", () => {
+    expect(SVC_NAMES).toEqual(["io", "view", "surface"]);
   });
 
   test("unknown and surface entries fail typed without spawning", async () => {
     expect(await runSvcMain(["__svc", "nope"], ctx)).toBe(EXIT_CODES.ERROR);
     expect(await runSvcMain(["__svc"], ctx)).toBe(EXIT_CODES.ERROR);
     expect(await runSvcMain(["__svc", "surface"], ctx)).toBe(EXIT_CODES.ERROR);
+    expect(await runSvcMain(["__svc", "gov"], ctx)).toBe(EXIT_CODES.ERROR);
   });
 
   test("env contract defaults derive from the state dir", () => {

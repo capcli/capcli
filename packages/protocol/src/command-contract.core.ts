@@ -502,6 +502,14 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
   }),
   f({ cliFlag: "--note", wireKey: "note", kind: "string", verbs: ["permit"], description: "approval note" }),
   f({
+    cliFlag: "--secret-value",
+    wireKey: "secret_value",
+    kind: "string",
+    verbs: ["permit"],
+    description: "secret value read from client stdin and carried in the RPC payload for permit secret-set; never an argv flag",
+    extra: { wireOnly: true },
+  }),
+  f({
     cliFlag: "--mime",
     wireKey: "mime",
     kind: "string",
@@ -761,7 +769,7 @@ export const specAppliesToVerb = (spec: CliFlagSpec, verb: CapcliVerb): boolean 
   spec.verbs === "universal" ? spec.universalVerbs === undefined || spec.universalVerbs.includes(verb) : spec.verbs.includes(verb);
 
 export const findCliFlagSpec = (verb: CapcliVerb, flagName: string): CliFlagSpec | undefined =>
-  CLI_FLAG_SPECS.find((spec) => spec.cliFlag === flagName && specAppliesToVerb(spec, verb));
+  CLI_FLAG_SPECS.find((spec) => spec.wireOnly !== true && spec.cliFlag === flagName && specAppliesToVerb(spec, verb));
 
 export const universalFlagAllowed = (flag: string, verb: CapcliVerb): boolean => {
   const spec = CLI_FLAG_SPECS.find((candidate) => candidate.cliFlag === flag && candidate.verbs === "universal");
@@ -769,7 +777,7 @@ export const universalFlagAllowed = (flag: string, verb: CapcliVerb): boolean =>
 };
 
 export const acceptedFlagsForVerb = (verb: CapcliVerb): readonly string[] =>
-  CLI_FLAG_SPECS.filter((spec) => specAppliesToVerb(spec, verb)).map((spec) => spec.cliFlag);
+  CLI_FLAG_SPECS.filter((spec) => spec.wireOnly !== true && specAppliesToVerb(spec, verb)).map((spec) => spec.cliFlag);
 
 export const coerceCliFlagValueCore = (spec: CliFlagSpec, raw: JcsValue | undefined): JcsValue | undefined =>
   raw === undefined ? undefined : validateCliFlagValueCore(spec, raw);
@@ -863,6 +871,7 @@ const SUBCOMMANDS: Readonly<Record<"permit" | "data", SubcommandConfig>> = {
       [["approve"], ["note", "wait"]],
       [["grant", "revoke"], ["dry_run"]],
       [["revoke"], ["confirm"]],
+      [["secret-set"], ["secret_value"]],
     ],
   },
   data: {

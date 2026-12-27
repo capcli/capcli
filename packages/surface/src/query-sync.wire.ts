@@ -10,6 +10,7 @@ import {
   createCapcliError,
   fromEntries,
   objectEntries,
+  parseExternalViewTargetCore,
   parseJcs,
 } from "@capcli/protocol";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
@@ -17,10 +18,10 @@ import { assertFieldsKnownCore } from "./args.core.js";
 import { runExternalQueryCycle } from "./external-query.wire.js";
 import { readActiveRegistryJson } from "./store.wire.js";
 import type { VerbResult } from "./surface.types.js";
-import { parseExternalViewTargetCore, resolveRegisteredViewEntryCore } from "./sync-entity-policy.core.js";
+import { resolveRegisteredViewEntryCore } from "./sync-entity-policy.core.js";
 import { runEntitySyncCycle } from "./sync-entity.wire.js";
 import type { CapcliTransportDeps } from "./transport.types.js";
-import { executeWorkspaceView } from "./view-exec.wire.js";
+import { executeWorkspaceView, workspaceSnapshotPayload } from "./view-exec.wire.js";
 const RESERVED_PARAM_REMEDIES: Readonly<Record<string, string>> = {
   cursor: "view param cursor is reserved; paginate with --after <next_cursor>",
   cursor_priority: "view param cursor_priority is reserved; paginate with --after <next_cursor>",
@@ -99,7 +100,7 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
       culprit: "caller",
     });
   const resolved = resolveQueryParams(explicitParams, verb, limit);
-  if (verb === "query" && parseExternalViewTargetCore(viewId) !== null) {
+  if (verb === "query" && parseExternalViewTargetCore(viewId) !== undefined) {
     return runExternalQueryCycle({
       deps,
       input,
@@ -128,8 +129,8 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
     activeBundleSha: meta.active_bundle_sha ?? "",
     maxBudgetDefault: TOKEN_CAGE.L3_LEAF_TOKENS,
     nextCommand: `capcli query ${viewId}`,
-    loadSnapshot: () => {
-      const snap = executeWorkspaceView({
+    loadSnapshot: async () => {
+      const snap = await executeWorkspaceView({
         store: deps.store,
         stateDir: deps.stateDir,
         viewId,
@@ -139,14 +140,9 @@ export async function runQueryCycle(cycle: QueryCycleInput): Promise<VerbResult>
         afterKey: input.sync.after,
         activeBundleSha: meta.active_bundle_sha,
         limit: resolved.limit,
+        supervisor: deps.supervisor,
       });
-      return {
-        items: snap.items,
-        readEpoch: snap.readEpoch,
-        viewSha256: snap.envelope.view_sha256,
-        resultSha256: snap.envelope.result_sha256,
-        pagination: snap.envelope.pagination,
-      };
+      return workspaceSnapshotPayload(snap);
     },
     buildData: (viewSha256, pagination) => ({ view: viewId, view_sha256: viewSha256, pagination: { ...pagination } }),
   });

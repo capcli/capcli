@@ -14,6 +14,13 @@ import {
 import { sha256Hex } from "@capcli/runtime";
 import type { GovernanceStore } from "./engine-store.wire.js";
 
+export interface BundleSwapSeamInput {
+  readonly request: BundleSwapRequest;
+  readonly commitLocal: () => void;
+}
+
+export type BundleSwapCallback = (input: BundleSwapSeamInput) => Promise<BundleSwapResponse>;
+
 export interface CommitStagedBundleCutoverInput {
   readonly store: GovernanceStore;
   readonly staged: StagedBundleArtifact;
@@ -24,9 +31,11 @@ export interface CommitStagedBundleCutoverInput {
   readonly artifacts?: Readonly<Record<string, Uint8Array>> | undefined;
   readonly registryJson?: string | undefined;
   readonly nowMs: number;
+  readonly bundleSwap?: BundleSwapCallback | undefined;
+  readonly direction?: "forward" | "rollback" | undefined;
 }
 
-export function commitStagedBundleCutover(input: CommitStagedBundleCutoverInput): void {
+const commitStagedBundleCutoverLocal = (input: CommitStagedBundleCutoverInput): void => {
   const { store, staged, expectedBaseSha, cellUpgrades, signalUpgrades, approvePendingId, artifacts, registryJson, nowMs } = input;
   commitCutoverFullAtomic(
     store,
@@ -48,7 +57,7 @@ export function commitStagedBundleCutover(input: CommitStagedBundleCutoverInput)
     },
     sha256Hex,
   );
-}
+};
 
 export const bundleSchemaHashCore = (registry: RegistryJson): string =>
   sha256Hex(
@@ -63,22 +72,10 @@ export const bundleSchemaHashCore = (registry: RegistryJson): string =>
     }),
   );
 
-export interface BundleSwapSeamInput {
-  readonly request: BundleSwapRequest;
-  readonly commitLocal: () => void;
-}
-
-export type BundleSwapCallback = (input: BundleSwapSeamInput) => Promise<BundleSwapResponse>;
-
-export interface CommitStagedBundleCutoverViaSwapInput extends CommitStagedBundleCutoverInput {
-  readonly bundleSwap?: BundleSwapCallback | undefined;
-  readonly direction?: "forward" | "rollback" | undefined;
-}
-
-export async function commitStagedBundleCutoverViaSwap(input: CommitStagedBundleCutoverViaSwapInput): Promise<BundleSwapResponse | null> {
+export async function commitStagedBundleCutover(input: CommitStagedBundleCutoverInput): Promise<BundleSwapResponse | null> {
   const { bundleSwap, direction = "forward", ...commitInput } = input;
   if (bundleSwap === undefined) {
-    commitStagedBundleCutover(commitInput);
+    commitStagedBundleCutoverLocal(commitInput);
     return null;
   }
   const request: BundleSwapRequest = {
@@ -95,7 +92,7 @@ export async function commitStagedBundleCutoverViaSwap(input: CommitStagedBundle
         culprit: "engine",
       });
     committed = true;
-    commitStagedBundleCutover(commitInput);
+    commitStagedBundleCutoverLocal(commitInput);
   };
   const response = await bundleSwap({ request, commitLocal });
   if (response.to_sha !== request.bundle_sha256 || response.direction !== request.direction || response.schema_hash !== request.schema_hash)

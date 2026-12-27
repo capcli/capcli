@@ -1,5 +1,5 @@
 import type { InstanceConfig } from "@capcli/protocol";
-import { assertSqliteFileShape, assertSqliteQuickCheck, openSqlitePair, sha256Hex, stderrLog, vacuumSqliteInto } from "@capcli/runtime";
+import { assertSqliteFileShape, assertSqliteQuickCheck, openSqlitePair, sha256Hex, stderrLog } from "@capcli/runtime";
 import { assertRuntimeEnvConfig } from "./env-policy.wire.js";
 import {
   assertEnvMatch,
@@ -8,28 +8,20 @@ import {
   readInstanceFileConfig,
   syncInstanceConfigFromFile,
 } from "./instance-sync.wire.js";
-import { chmodPrivateFile, dbFileExists, pruneMigrationBackups } from "./sqlite-file.wire.js";
-import {
-  applyBootPragmas,
-  applyFreshSchema,
-  applyMigrationStep,
-  assertRuntimeMetaSeeded,
-  readBootPragmas,
-  readSchemaState,
-} from "./store-meta.wire.js";
+import { dbFileExists } from "./sqlite-file.wire.js";
+import { applyBootPragmas, applyFreshSchema, assertRuntimeMetaSeeded, readBootPragmas, readSchemaState } from "./store-meta.wire.js";
 import { assertBootPragmaCore, assertTopologySupportedCore, deriveStateDirFromDbPathCore } from "./store-policy.core.js";
 import {
   ENGINE_SCHEMA_VERSION,
-  assertMigrationShapeCore,
   assertSafeDbPathCore,
   assertSchemaFingerprintCore,
   buildCoreSchemaDdlCore,
   buildJournalIndexDdlCore,
-  planMigrationCore,
+  schemaBootKindCore,
 } from "./store-schema.core.js";
 import type { EngineCaches, EngineStore, OpenEngineStoreInput } from "./store.types.js";
 
-export function createEngineCaches(): EngineCaches {
+function createEngineCaches(): EngineCaches {
   let config: InstanceConfig | null = null;
   const commitListeners = new Set<() => void>();
   let inFlightTurns = 0;
@@ -90,22 +82,10 @@ export function openEngineStore(input: OpenEngineStoreInput): EngineStore {
   };
   try {
     if (existed) assertSqliteQuickCheck(safePath, session.rw);
-    const schemaState = readSchemaState(store);
-    const plan = planMigrationCore(schemaState, ENGINE_SCHEMA_VERSION);
-    if (plan.kind === "migrate") assertMigrationShapeCore(schemaState.schemaSql, plan.fromVersion);
+    const bootKind = schemaBootKindCore(readSchemaState(store));
     applyBootPragmas(store);
-    if (plan.kind === "fresh") {
-      applyFreshSchema(store, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()], plan.toVersion);
-    } else if (plan.kind === "migrate") {
-      const privateDir = `${deriveStateDirFromDbPathCore(safePath)}/private`;
-      const backupPath = `${privateDir}/pre-migration-v${plan.fromVersion}-to-v${plan.toVersion}.db`;
-      if (!dbFileExists(backupPath)) {
-        vacuumSqliteInto(session.rw, privateDir, backupPath);
-        chmodPrivateFile(backupPath);
-      }
-      pruneMigrationBackups(privateDir, backupPath);
-      pruneMigrationBackups(deriveStateDirFromDbPathCore(safePath), backupPath);
-      for (const step of plan.steps) applyMigrationStep(store, step);
+    if (bootKind === "fresh") {
+      applyFreshSchema(store, [...buildCoreSchemaDdlCore(), ...buildJournalIndexDdlCore()], ENGINE_SCHEMA_VERSION);
     }
     const pragmas = readBootPragmas(store);
     assertBootPragmaCore(pragmas.journalMode, pragmas.synchronous, pragmas.userVersion, ENGINE_SCHEMA_VERSION);

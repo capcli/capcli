@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ServerSupervisor } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   DEFAULT_SYSTEM_BLOBS,
@@ -18,7 +19,6 @@ import { runInitVerb } from "../src/init.wire.js";
 import type { MirrorController } from "../src/mirror-controller.wire.js";
 import { runPermitSecretReloadVerb, runPermitSecretSetVerb } from "../src/permit-secret.wire.js";
 import { runReplayDlq } from "../src/replay-dlq.wire.js";
-import { type ServerSupervisor, setActiveSupervisor } from "../src/server-supervisor.wire.js";
 import { runStatusVerb, statusBlockingReasons } from "../src/status-verb.wire.js";
 import { type SurfaceStore, openSurfaceStore } from "../src/store.wire.js";
 import type { RemoteControlRpc, SurfaceContext } from "../src/surface.types.js";
@@ -58,7 +58,6 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
-  setActiveSupervisor(undefined, ctx.stateDir);
   store.close();
   for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
@@ -67,12 +66,23 @@ const fakeSupervisor = (over: Partial<ServerSupervisor>): ServerSupervisor => ({
   stateDir: ctx.stateDir,
   token: "tok",
   projections: async () => [],
-  queryRoute: async () => ({}),
-  repair: async () => ({}),
+  queryRoute: async () => ({ items: [], pagination: { has_more: false, next_cursor: null }, read_epoch: 0, taint: "clean" }),
+  repair: async () => ({ rebuilt: true, high_water_commit_seq: 0, quarantined_count: 0 }),
   vaultScan: async () => ({ leaked: false }),
   vaultSecretSet: async () => ({}),
   vaultReload: async () => ({}),
+  vaultCheck: async () => undefined,
   serverConfig: () => undefined,
+  profile: "embedded",
+  sqlViewQuery: async () => ({
+    items: [],
+    pagination: { has_more: false, next_cursor: null },
+    view_sha256: "0".repeat(64),
+    result_sha256: "0".repeat(64),
+    read_epoch: 0,
+    taint: "clean" as const,
+  }),
+  restartServer: async () => undefined,
   stop: async () => undefined,
   ...over,
 });
@@ -80,45 +90,50 @@ const fakeSupervisor = (over: Partial<ServerSupervisor>): ServerSupervisor => ({
 describe("permit secret verbs", () => {
   test("reload single target maps env-sourced source", async () => {
     const seen: (readonly string[])[] = [];
-    setActiveSupervisor(
-      fakeSupervisor({
+    const secretCtx = {
+      ...ctx,
+      supervisor: fakeSupervisor({
         vaultReload: async (refs) => {
           seen.push(refs);
           return { reloaded_count: 1, vault_backend: "plaintext", env_sourced_refs: ["vault://api_sk", 42] };
         },
       }),
-    );
-    try {
-      const bare = await runPermitSecretReloadVerb(store, rootAuth, ctx, "api_sk");
-      expect(bare.ok).toBe(true);
-      expect(bare.data["reloaded_count"]).toBe(1);
-      expect(bare.data["vault_backend"]).toBe("plaintext");
-      expect(bare.data["env_sourced_refs"]).toEqual(["vault://api_sk"]);
-      expect(bare.data["sources"]).toEqual({ "vault://api_sk": "env" });
-      const prefixed = await runPermitSecretReloadVerb(store, rootAuth, ctx, "vault://other_key");
-      expect(prefixed.data["sources"]).toEqual({ "vault://other_key": "vault_file" });
-      expect(seen).toEqual([["vault://api_sk"], ["vault://other_key"]]);
-    } finally {
-      setActiveSupervisor(undefined, ctx.stateDir);
-    }
+    };
+    const bare = await runPermitSecretReloadVerb(store, rootAuth, secretCtx, "api_sk");
+    expect(bare.ok).toBe(true);
+    expect(bare.data["reloaded_count"]).toBe(1);
+    expect(bare.data["vault_backend"]).toBe("plaintext");
+    expect(bare.data["env_sourced_refs"]).toEqual(["vault://api_sk"]);
+    expect(bare.data["sources"]).toEqual({ "vault://api_sk": "env" });
+    const prefixed = await runPermitSecretReloadVerb(store, rootAuth, secretCtx, "vault://other_key");
+    expect(prefixed.data["sources"]).toEqual({ "vault://other_key": "vault_file" });
+    expect(seen).toEqual([["vault://api_sk"], ["vault://other_key"]]);
   });
   test("reload defaults count and backend when supervisor omits them", async () => {
-    setActiveSupervisor(fakeSupervisor({ vaultReload: async () => ({}) }));
-    try {
-      const result = await runPermitSecretReloadVerb(store, rootAuth, ctx, "api_sk");
-      expect(result.data["reloaded_count"]).toBe(1);
-      expect(result.data["vault_backend"]).toBe("aes256gcm");
-      expect(result.data["env_sourced_refs"]).toEqual([]);
-      const all = await runPermitSecretReloadVerb(store, rootAuth, ctx, "");
-      expect(all.ok).toBe(true);
-      expect(typeof all.data["reloaded_count"]).toBe("number");
-    } finally {
-      setActiveSupervisor(undefined, ctx.stateDir);
-    }
+    const secretCtx = { ...ctx, supervisor: fakeSupervisor({ vaultReload: async () => ({}) }) };
+    const result = await runPermitSecretReloadVerb(store, rootAuth, secretCtx, "api_sk");
+    expect(result.data["reloaded_count"]).toBe(1);
+    expect(result.data["vault_backend"]).toBe("aes256gcm");
+    expect(result.data["env_sourced_refs"]).toEqual([]);
+    const all = await runPermitSecretReloadVerb(store, rootAuth, secretCtx, "");
+    expect(all.ok).toBe(true);
+    expect(typeof all.data["reloaded_count"]).toBe("number");
   });
   test("secret set gates: scope, remote, empty target", async () => {
     await expect(runPermitSecretSetVerb(store, { ...rootAuth, scope_key: "tenant_a" }, ctx, "api_sk")).rejects.toThrow("root scope");
-    await expect(runPermitSecretSetVerb(store, rootAuth, ctxFor({ mode: "remote" }), "api_sk")).rejects.toThrow("remote RPC");
+    await expect(runPermitSecretSetVerb(store, rootAuth, ctxFor({ mode: "remote" }), "api_sk")).rejects.toThrow("pipe secret via stdin");
+    const carried: string[] = [];
+    const remoteCtx = {
+      ...ctxFor({ mode: "remote" }),
+      supervisor: fakeSupervisor({
+        vaultSecretSet: async (ref, secret) => {
+          carried.push(`${ref}:${secret}`);
+          return {};
+        },
+      }),
+    };
+    await expect(runPermitSecretSetVerb(store, rootAuth, remoteCtx, "api_sk", "carried-secret")).resolves.toMatchObject({ ok: true });
+    expect(carried).toEqual(["vault://api_sk:carried-secret"]);
     await expect(runPermitSecretSetVerb(store, rootAuth, ctx, "")).rejects.toThrow("vault_ref required");
     await expect(runPermitSecretReloadVerb(store, { ...rootAuth, scope_key: "tenant_a" }, ctx, "api_sk")).rejects.toThrow("root scope");
   });

@@ -23,6 +23,8 @@ import {
   type RepairResponse,
   type ServerRegisterRequest,
   type ServerRegisterResponse,
+  type VaultCheckRequest,
+  type VaultCheckResponse,
   type VaultReloadRequest,
   type VaultReloadResponse,
   type VaultScanRequest,
@@ -32,11 +34,15 @@ import {
   type WebhookAdmitRequest,
   type WebhookAdmitResponse,
   assertStrictJcs,
+  boolParamOfCore,
   createCapcliError,
   decodeIpcFrame,
   decodeIpcResponseFrame,
   encodeIpcFrame,
   isJcsObject,
+  numParamOfCore,
+  strArrayParamOfCore,
+  strParamOfCore,
   stripUndefined,
   toJcsValue,
   unknownArrayOf,
@@ -59,6 +65,7 @@ export interface WireClient {
   readonly vaultScan: (req: VaultScanRequest) => Promise<VaultScanResponse>;
   readonly vaultSecretSet: (req: VaultSecretSetRequest) => Promise<VaultSecretSetResponse>;
   readonly vaultReload: (req: VaultReloadRequest) => Promise<VaultReloadResponse>;
+  readonly vaultCheck: (req: VaultCheckRequest) => Promise<VaultCheckResponse>;
   readonly webhookAdmit: (req: WebhookAdmitRequest) => Promise<WebhookAdmitResponse>;
   readonly loadCursor: () => Promise<CursorState | null>;
   readonly saveCursorAtomic: (state: CursorState) => Promise<void>;
@@ -67,26 +74,21 @@ export interface WireClient {
   readonly sleep: (ms: number) => Promise<void>;
 }
 
-const numOf = (obj: JcsObject, key: string): number => (typeof obj[key] === "number" ? obj[key] : 0);
-const strOf = (obj: JcsObject, key: string): string => (typeof obj[key] === "string" ? obj[key] : "");
-const boolOf = (obj: JcsObject, key: string): boolean => obj[key] === true;
 const objArrayOf = (obj: JcsObject, key: string): readonly JcsObject[] => unknownArrayOf(obj[key]).filter(isJcsObject);
-const strArrayOf = (obj: JcsObject, key: string): readonly string[] =>
-  unknownArrayOf(obj[key]).filter((v): v is string => typeof v === "string");
 
 const decodeRowEntry = (entry: JcsObject): ChangefeedRowEntry => ({
   ...entry,
   kind: "row",
-  commit_seq: numOf(entry, "commit_seq"),
-  seq: numOf(entry, "seq"),
-  state_epoch: numOf(entry, "state_epoch"),
-  schema_ver: numOf(entry, "schema_ver"),
-  cell_type: strOf(entry, "cell_type"),
-  partition_key: strOf(entry, "partition_key"),
-  scope_key: strOf(entry, "scope_key"),
+  commit_seq: numParamOfCore(entry, "commit_seq", 0),
+  seq: numParamOfCore(entry, "seq", 0),
+  state_epoch: numParamOfCore(entry, "state_epoch", 0),
+  schema_ver: numParamOfCore(entry, "schema_ver", 0),
+  cell_type: strParamOfCore(entry, "cell_type"),
+  partition_key: strParamOfCore(entry, "partition_key"),
+  scope_key: strParamOfCore(entry, "scope_key"),
   taint: entry["taint"] === "untrusted" ? "untrusted" : "clean",
   deleted_at: typeof entry["deleted_at"] === "number" ? entry["deleted_at"] : null,
-  ctx_ts: numOf(entry, "ctx_ts"),
+  ctx_ts: numParamOfCore(entry, "ctx_ts", 0),
   post_state: entry["post_state"] ?? null,
 });
 
@@ -95,26 +97,26 @@ const decodeChangefeedEntry = (entry: JcsObject): ChangefeedEntry =>
     ? {
         ...entry,
         kind: "bundle_changed",
-        commit_seq: numOf(entry, "commit_seq"),
+        commit_seq: numParamOfCore(entry, "commit_seq", 0),
         from_sha: typeof entry["from_sha"] === "string" ? entry["from_sha"] : null,
-        to_sha: strOf(entry, "to_sha"),
+        to_sha: strParamOfCore(entry, "to_sha"),
         direction: entry["direction"] === "rollback" ? "rollback" : "forward",
-        schema_hash: strOf(entry, "schema_hash"),
+        schema_hash: strParamOfCore(entry, "schema_hash"),
       }
     : decodeRowEntry(entry);
 
 const decodeLease = (lease: JcsObject): IpcOutboxLease => ({
   ...lease,
-  io_id: strOf(lease, "io_id"),
-  signal_id: strOf(lease, "signal_id"),
-  resource_id: strOf(lease, "resource_id"),
-  op: strOf(lease, "op"),
-  scope_key: strOf(lease, "scope_key"),
+  io_id: strParamOfCore(lease, "io_id"),
+  signal_id: strParamOfCore(lease, "signal_id"),
+  resource_id: strParamOfCore(lease, "resource_id"),
+  op: strParamOfCore(lease, "op"),
+  scope_key: strParamOfCore(lease, "scope_key"),
   request: lease["request"] ?? null,
-  reply_to: strOf(lease, "reply_to"),
-  idempotency_key: strOf(lease, "idempotency_key"),
-  attempts: numOf(lease, "attempts"),
-  leased_until: numOf(lease, "leased_until"),
+  reply_to: strParamOfCore(lease, "reply_to"),
+  idempotency_key: strParamOfCore(lease, "idempotency_key"),
+  attempts: numParamOfCore(lease, "attempts", 0),
+  leased_until: numParamOfCore(lease, "leased_until", 0),
 });
 
 export function createWireClient(transport: WireTransport): WireClient {
@@ -155,7 +157,7 @@ export function createWireClient(transport: WireTransport): WireClient {
       return {
         ...raw,
         entries: objArrayOf(raw, "entries").map(decodeRowEntry),
-        snapshot_commit_seq: numOf(raw, "snapshot_commit_seq"),
+        snapshot_commit_seq: numParamOfCore(raw, "snapshot_commit_seq", 0),
         bundle_sha: typeof raw["bundle_sha"] === "string" ? raw["bundle_sha"] : null,
       };
     },
@@ -164,7 +166,7 @@ export function createWireClient(transport: WireTransport): WireClient {
       return {
         ...raw,
         entries: objArrayOf(raw, "entries").map(decodeChangefeedEntry),
-        high_water_commit_seq: numOf(raw, "high_water_commit_seq"),
+        high_water_commit_seq: numParamOfCore(raw, "high_water_commit_seq", 0),
       };
     },
     outboxClaim: async (req: OutboxClaimRequest): Promise<OutboxClaimResponse> => {
@@ -173,22 +175,22 @@ export function createWireClient(transport: WireTransport): WireClient {
     },
     outboxComplete: async (req: OutboxCompleteRequest): Promise<OutboxCompleteResponse> => {
       const raw = await call("outbox.complete", { ...req });
-      return { ...raw, settled: boolOf(raw, "settled") };
+      return { ...raw, settled: boolParamOfCore(raw, "settled") };
     },
     bundleSwap: async (req: BundleSwapRequest): Promise<BundleSwapResponse> => {
       const raw = await call("bundle.swap", { ...req });
       return {
         ...raw,
-        commit_seq: numOf(raw, "commit_seq"),
+        commit_seq: numParamOfCore(raw, "commit_seq", 0),
         from_sha: typeof raw["from_sha"] === "string" ? raw["from_sha"] : null,
-        to_sha: strOf(raw, "to_sha"),
+        to_sha: strParamOfCore(raw, "to_sha"),
         direction: raw["direction"] === "rollback" ? "rollback" : "forward",
-        schema_hash: strOf(raw, "schema_hash"),
+        schema_hash: strParamOfCore(raw, "schema_hash"),
       };
     },
     serverRegister: async (req: ServerRegisterRequest): Promise<ServerRegisterResponse> => {
       const raw = await call("server.register", { ...req });
-      return { ...raw, registered: true, commit_seq: numOf(raw, "commit_seq") };
+      return { ...raw, registered: true, commit_seq: numParamOfCore(raw, "commit_seq", 0) };
     },
     queryRoute: async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
       const raw = await call("query.route", { ...req });
@@ -197,31 +199,31 @@ export function createWireClient(transport: WireTransport): WireClient {
         ...raw,
         items: objArrayOf(raw, "items"),
         pagination: {
-          has_more: boolOf(pagination, "has_more"),
+          has_more: boolParamOfCore(pagination, "has_more"),
           next_cursor: typeof pagination["next_cursor"] === "string" ? pagination["next_cursor"] : null,
         },
-        read_epoch: numOf(raw, "read_epoch"),
+        read_epoch: numParamOfCore(raw, "read_epoch", 0),
         taint: raw["taint"] === "untrusted" ? "untrusted" : "clean",
       };
     },
     health: async (req: HealthRequest = {}): Promise<HealthResponse> => {
       const raw = await call("health", { ...req });
-      return { ...raw, ok: boolOf(raw, "ok"), high_water_commit_seq: numOf(raw, "high_water_commit_seq") };
+      return { ...raw, ok: boolParamOfCore(raw, "ok"), high_water_commit_seq: numParamOfCore(raw, "high_water_commit_seq", 0) };
     },
     repair: async (req: RepairRequest): Promise<RepairResponse> => {
       const raw = await call("repair", { ...req });
       return {
         ...raw,
-        rebuilt: boolOf(raw, "rebuilt"),
-        high_water_commit_seq: numOf(raw, "high_water_commit_seq"),
-        quarantined_count: numOf(raw, "quarantined_count"),
+        rebuilt: boolParamOfCore(raw, "rebuilt"),
+        high_water_commit_seq: numParamOfCore(raw, "high_water_commit_seq", 0),
+        quarantined_count: numParamOfCore(raw, "quarantined_count", 0),
       };
     },
     vaultScan: async (req: VaultScanRequest): Promise<VaultScanResponse> => {
       const raw = await call("vault.scan", { ...req });
       return {
         ...raw,
-        leaked: boolOf(raw, "leaked"),
+        leaked: boolParamOfCore(raw, "leaked"),
         ...(typeof raw["redacted"] === "string" ? { redacted: raw["redacted"] } : {}),
       };
     },
@@ -239,19 +241,23 @@ export function createWireClient(transport: WireTransport): WireClient {
       const raw = await call("vault.reload", { ...req });
       return {
         ...raw,
-        reloaded_count: numOf(raw, "reloaded_count"),
+        reloaded_count: numParamOfCore(raw, "reloaded_count", 0),
         vault_backend: raw["vault_backend"] === "plaintext" ? "plaintext" : "aes256gcm",
-        env_sourced_refs: strArrayOf(raw, "env_sourced_refs"),
+        env_sourced_refs: strArrayParamOfCore(raw, "env_sourced_refs") ?? [],
       };
+    },
+    vaultCheck: async (req: VaultCheckRequest): Promise<VaultCheckResponse> => {
+      const raw = await call("vault.check", { ...req });
+      return { ...raw, ok: true, checked_count: numParamOfCore(raw, "checked_count", 0) };
     },
     webhookAdmit: async (req: WebhookAdmitRequest): Promise<WebhookAdmitResponse> => {
       const raw = await call("webhook.admit", { ...req, payload: toJcsValue(req.payload) });
       return {
         ...raw,
-        signal_id: strOf(raw, "signal_id"),
-        corr_id: strOf(raw, "corr_id"),
-        state_modified: boolOf(raw, "state_modified"),
-        deduplicated: boolOf(raw, "deduplicated"),
+        signal_id: strParamOfCore(raw, "signal_id"),
+        corr_id: strParamOfCore(raw, "corr_id"),
+        state_modified: boolParamOfCore(raw, "state_modified"),
+        deduplicated: boolParamOfCore(raw, "deduplicated"),
       };
     },
     loadCursor: async (): Promise<CursorState | null> => parseCursor(await transport.loadCursor()),

@@ -45,7 +45,7 @@ export async function runStatusVerb(store: SurfaceStore, ctx: SurfaceContext, op
   const scopeKey = narrowScopeKey(auth.scope_key, opts.scopeKey);
   const session = opts.session;
   if (opts.caps || opts.attention) {
-    return runCapsProjection(store, auth, scopeKey, opts);
+    return runCapsProjection(store, auth, scopeKey, opts, ctx.supervisor);
   }
   if (opts.drift) {
     return runDriftProjection(store, ctx.stateDir, auth);

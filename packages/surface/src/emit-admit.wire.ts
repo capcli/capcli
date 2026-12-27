@@ -114,7 +114,7 @@ export async function admitAndMaybeWait(
       audit_meta_json: buildAuditMetaJson(opts, ctx, input.note),
     },
     nowMs(),
-    engineOptionsFor(store, ctx.stateDir),
+    engineOptionsFor(store, ctx.stateDir, ctx.supervisor),
   );
   const timeoutMs = input.timeoutMs;
   const outcome = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;

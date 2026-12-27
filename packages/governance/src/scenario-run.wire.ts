@@ -1,6 +1,6 @@
 import {
   type EngineHandleOptions,
-  admitSignalSync,
+  admitSignalWithoutVaultScanSync,
   deriveStateDirFromDbPathCore,
   engineRegistryViewOf,
   grantPermit,
@@ -120,7 +120,6 @@ export function createScenarioHarness(
     vaultRefs: () => Object.values(artifacts.resources).flatMap((resource) => resource.vault_refs ?? []),
   });
   const engineOptions: EngineHandleOptions = {
-    vaultScanSync: (text: string) => vaultScanText(vault, text),
     vaultScan: async (text: string) => vaultScanText(vault, text),
     sqlViewQuery: async (input) => withEngineDb(store, "ro", (db) => executeSqlViewQueryInput(db, input)),
   };
@@ -142,7 +141,7 @@ export function createScenarioHarness(
     }
     seq += 1;
     emittedSignalIds.push(`scen_sig_${seq}`);
-    admitSignalSync(
+    admitSignalWithoutVaultScanSync(
       store,
       {
         target,

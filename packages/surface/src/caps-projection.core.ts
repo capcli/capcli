@@ -8,17 +8,13 @@ import {
   type QueuedApplyRow,
   type RegistryCellEntry,
   type RegistryJson,
-  type ServerHealth,
+  type ServerProjection,
   canonicalizeJcs,
   cmpLex,
   objectEntries,
 } from "@capcli/protocol";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CellCoverageSummary, CoveragePermitInput } from "./projection.types.js";
-
-export type CapsServerEntry = {
-  readonly [K in "id" | "status" | "lag_commit_seq" | "quarantined_count" | "degraded"]-?: NonNullable<ServerHealth[K]>;
-};
 
 export function projectServersCore(
   health: readonly {
@@ -30,11 +26,11 @@ export function projectServersCore(
     readonly rebuilding?: boolean | undefined;
   }[],
   commitSeq: number,
-): readonly CapsServerEntry[] {
+): readonly ServerProjection[] {
   return health.map((entry) => {
     const quarantined = entry.quarantined_count ?? 0;
     const degraded = entry.degraded === true || quarantined > 0;
-    let status: CapsServerEntry["status"] = "up";
+    let status: ServerProjection["status"] = "up";
     if (!entry.ok) status = "down";
     else if (entry.rebuilding === true) status = "rebuilding";
     else if (degraded) status = "degraded";
@@ -106,6 +102,7 @@ export function projectCaps(input: {
   readonly liveCells: readonly CellCountRecord[];
   readonly ambiguousByResource: Readonly<Record<string, number>>;
   readonly pendingApplies: readonly QueuedApplyRow[];
+  readonly servers: readonly ServerProjection[];
   readonly opts: {
     readonly attentionOnly: boolean;
     readonly sliceCell?: string | undefined;
@@ -115,7 +112,7 @@ export function projectCaps(input: {
   };
   readonly matchRight: (grantedRights: readonly string[], requiredRight: string) => boolean;
 }): CapsResult {
-  const { registry, permit, liveCells, ambiguousByResource, pendingApplies, opts, matchRight } = input;
+  const { registry, permit, liveCells, ambiguousByResource, pendingApplies, servers, opts, matchRight } = input;
   const liveMap = new Map(liveCells.map((c) => [c.cellType, c]));
   const allCells: CapsCellEntry[] = objectEntries(registry?.cells ?? {})
     .sort(([a], [b]) => cmpLex(a, b))
@@ -151,6 +148,7 @@ export function projectCaps(input: {
     views: Object.keys(registry?.views ?? {}),
     resources,
     pending_applies: pendingApplies,
+    servers,
   };
 }
 

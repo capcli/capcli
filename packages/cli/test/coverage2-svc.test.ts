@@ -148,7 +148,7 @@ describe("svc env and dispatch gates", () => {
     restoreEnv();
   });
   test("unknown and surface svc names exit with error code", async () => {
-    expect(SVC_NAMES).toEqual(["io", "view", "gov", "surface"]);
+    expect(SVC_NAMES).toEqual(["io", "view", "surface"]);
     expect(await runSvcMain(["__svc", "nope"], ctx)).not.toBe(0);
     expect(await runSvcMain(["__svc"], ctx)).not.toBe(0);
     expect(await runSvcMain(["__svc", "surface"], ctx)).not.toBe(0);
@@ -156,19 +156,8 @@ describe("svc env and dispatch gates", () => {
 });
 
 describe("svc peers serve health on their channel", () => {
-  test("gov peer health ok, other methods rejected", async () => {
-    const { chanSocket, chanValue } = await startSvc("gov");
-    try {
-      const health = await callChan(chanSocket, "health", chanValue);
-      expect(health.ok).toBe(true);
-      const other = await callChan(chanSocket, "vault.scan", chanValue);
-      expect(other.ok).toBe(false);
-      expect(other.errorMessage).toContain("gov peer does not serve");
-      const wrongValue = await callChan(chanSocket, "health", "wrong-value");
-      expect(wrongValue.ok).toBe(false);
-    } finally {
-      restoreEnv();
-    }
+  test("gov svc rejected: governance runs embedded in the daemon", async () => {
+    expect(await runSvcMain(["__svc", "gov"], ctx)).not.toBe(0);
   });
   test("io peer health ok", async () => {
     const { chanSocket, chanValue } = await startSvc("io");

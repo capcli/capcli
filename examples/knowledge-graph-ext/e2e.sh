@@ -68,7 +68,8 @@ EXT_TOKEN=$(jget "$EXT_JSON" token)
 
 "$BIN" up --env sim >"$DAEMON_LOG" 2>&1 &
 DAEMON_PID=$!
-for _ in $(seq 1 150); do "$BIN" status --format json >"$TMP_OUT" 2>"$TMP_ERR" && grep -q '"can_invoke_now":true' "$TMP_OUT" && break; sleep 0.1; done
+for _ in $(seq 1 300); do test -S "$CAPCLI_STATE_DIR/public/capcli.sock" && "$BIN" status --format json >"$TMP_OUT" 2>"$TMP_ERR" && grep -q '"can_invoke_now":true' "$TMP_OUT" && break; sleep 0.1; done
+test -S "$CAPCLI_STATE_DIR/public/capcli.sock"
 
 CAPCLI_PERMIT="$AGT_TOKEN" "$BIN" emit schema_def:note.define '{"kind":"note","fields":[{"name":"priority","type":"number","required":true}]}' --wait >/dev/null
 CAPCLI_PERMIT="$AGT_TOKEN" "$BIN" emit item:n1.upsert '{"id":"n1","kind":"note","title":"Root","links":["n2"],"props":{"priority":1}}' --wait >/dev/null

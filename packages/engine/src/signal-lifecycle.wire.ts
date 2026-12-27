@@ -19,7 +19,7 @@ import type { EngineRegistry, RawAdmissionRows, RawTurnRows } from "./driver.typ
 import { insertJournalInTxn } from "./journal.wire.js";
 import { revokePermitRowInTxn } from "./permit-table.wire.js";
 import { decodeCellRow, decodePermitRow, decodeSignalRow, reqSignalPriority } from "./row-decode.core.js";
-import { redactSecrets } from "./secret-leak.core.js";
+import { redactSecrets } from "./schema-redact.core.js";
 import { findDedupSignalInTxn, insertSignalRowInTxn, readReplySourceInTxn } from "./signal.wire.js";
 import { activeRegistryJson, bumpWriteSeq, countRows, inImmediateTxn, withEngineDb } from "./store-txn.core.js";
 import type {

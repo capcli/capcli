@@ -1,8 +1,8 @@
-import { DiagCode, EXIT_CODES, type ExitCode, FROZEN_LIMITS, createCapcliError } from "@capcli/protocol";
-import { readEnvVar, serveIpcSocket, sleepMs, timingSafeTokenEq, writeStderrText } from "@capcli/runtime";
-import { type SurfaceContext, loadSvcRuntime } from "@capcli/surface";
+import { EXIT_CODES, type ExitCode, FROZEN_LIMITS, WEBHOOK_ALLOW_PLAINTEXT_ENV } from "@capcli/protocol";
+import { readEnvVar, sleepMs, writeStderrText } from "@capcli/runtime";
+import { type SurfaceContext, loadSvcRuntime, renderSvcMetrics } from "@capcli/surface";
 
-export const SVC_NAMES: readonly string[] = ["io", "view", "gov", "surface"];
+export const SVC_NAMES: readonly string[] = ["io", "view", "surface"];
 
 interface SvcEnv {
   readonly chanSocket: string;
@@ -55,23 +55,21 @@ async function runIoSvc(env: SvcEnv): Promise<ExitCode> {
     chanSocketPath: env.chanSocket,
     ...(env.chanToken.length > 0 ? { chanToken: env.chanToken } : {}),
     dataDir: env.dataDir,
-    ...(runtime.webhooks.length > 0
-      ? {
-          webhook: {
-            addr: readEnvVar("CAPCLI_WEBHOOK_ADDR") ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
-            entries: () => runtime.webhooks,
-            host: createIsolatedWebhookHost({
-              client,
-              vaultSecrets: (refs) => resolveVaultSecrets(refs, env.stateDir, { backend: runtime.vaultBackend }, vault.cache),
-              maxWebhookBytes: () => runtime.limits.max_webhook_payload_bytes,
-            }),
-            options: {
-              maxWebhookBytes: runtime.limits.max_webhook_payload_bytes,
-              renderMetrics: () => "",
-            },
-          },
-        }
-      : {}),
+    webhook: {
+      addr: readEnvVar("CAPCLI_WEBHOOK_ADDR") ?? FROZEN_LIMITS.DEFAULT_WEBHOOK_ADDR,
+      entries: () => runtime.webhooks,
+      host: createIsolatedWebhookHost({
+        client,
+        vaultSecrets: (refs) => resolveVaultSecrets(refs, env.stateDir, { backend: runtime.vaultBackend }, vault.cache),
+        maxWebhookBytes: () => runtime.limits.max_webhook_payload_bytes,
+      }),
+      options: {
+        maxWebhookBytes: runtime.limits.max_webhook_payload_bytes,
+        renderMetrics: () => renderSvcMetrics(env.stateDir),
+        ...(readEnvVar("CAPCLI_METRICS_TOKEN") !== undefined ? { metricsBearerToken: readEnvVar("CAPCLI_METRICS_TOKEN") } : {}),
+        ...(readEnvVar(WEBHOOK_ALLOW_PLAINTEXT_ENV) === "1" ? { allowPlaintextNonLoopback: true } : {}),
+      },
+    },
   });
   await client.serverRegister({ id: env.serverId || "io", kind: "io" }).catch(() => undefined);
   return stayAlive();
@@ -97,40 +95,12 @@ async function runViewSvc(env: SvcEnv): Promise<ExitCode> {
   return stayAlive();
 }
 
-async function runGovSvc(env: SvcEnv): Promise<ExitCode> {
-  const { createIoKernelClient, handleIpcFrame } = await import("@capcli/io-server");
-  if (env.chanSocket.length > 0) {
-    await serveIpcSocket(env.chanSocket, (frame) =>
-      handleIpcFrame(
-        frame,
-        async (request) => {
-          if (request.method === "health") return { ok: true, high_water_commit_seq: 0 };
-          throw createCapcliError({
-            code: DiagCode.E_CONTRACT_VIOLATION,
-            remedy: `gov peer does not serve ${request.method}; governance runs embedded in the daemon`,
-            culprit: "caller",
-          });
-        },
-        {
-          ...(env.chanToken.length > 0 ? { token: env.chanToken } : {}),
-          compareToken: timingSafeTokenEq,
-        },
-      ),
-    );
-  }
-  const client = createIoKernelClient({
-    kernelSocketPath: env.kernelSocket,
-    dataDir: env.dataDir,
-    ...(env.chanToken.length > 0 ? { token: env.chanToken } : {}),
-  });
-  await client.serverRegister({ id: env.serverId || "gov", kind: "gov" }).catch(() => undefined);
-  return stayAlive();
-}
-
 export async function runSvcMain(argv: readonly string[], ctx: SurfaceContext): Promise<ExitCode> {
   const name = argv[1] ?? "";
   if (!SVC_NAMES.includes(name)) {
-    writeStderrText(`! err=E_CONTRACT_VIOLATION msg=${JSON.stringify(`unknown __svc ${name}; expected io|view|gov|surface`)}\n`);
+    writeStderrText(
+      `! err=E_CONTRACT_VIOLATION msg=${JSON.stringify(`unknown __svc ${name}; expected io|view|surface; governance runs embedded in the daemon (capcli up)`)}\n`,
+    );
     return EXIT_CODES.ERROR;
   }
   if (name === "surface") {
@@ -139,6 +109,5 @@ export async function runSvcMain(argv: readonly string[], ctx: SurfaceContext): 
   }
   const env = readSvcEnv(ctx.stateDir);
   if (name === "io") return runIoSvc(env);
-  if (name === "view") return runViewSvc(env);
-  return runGovSvc(env);
+  return runViewSvc(env);
 }

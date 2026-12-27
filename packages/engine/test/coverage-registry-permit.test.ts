@@ -22,6 +22,7 @@ import {
 
 const objSchema = { kind: "object", properties: {}, required: [], additionalProperties: true, meta: {} };
 const strSchema = { kind: "primitive", primitive: "string", meta: {} };
+const closedObjSchema = { kind: "object", properties: {}, required: [], additionalProperties: false, meta: {} };
 
 const richRegistry = (): JcsObject => ({
   bundle_sha256: "a".repeat(64),
@@ -107,8 +108,8 @@ const richRegistry = (): JcsObject => ({
       view: "report",
       doc: "billing report",
       taint_policy: "aggregate",
-      params: objSchema,
-      row: objSchema,
+      params: closedObjSchema,
+      row: closedObjSchema,
       sim_mock: [{ total: 1 }],
     },
   },
@@ -180,7 +181,9 @@ describe("registry decode", () => {
       return canonicalizeJcs(JSON.parse(JSON.stringify(reg)));
     };
     expect(() => parseRegistryJsonCore(mutate(["external_views", "billing.report", "view"], "other"))).toThrow("external_views key");
-    expect(() => parseRegistryJsonCore(mutate(["external_views", "billing.report", "sim_mock"], {}))).toThrow("sim_mock must be object[]");
+    expect(() => parseRegistryJsonCore(mutate(["external_views", "billing.report", "sim_mock"], {}))).toThrow(
+      "sim_mock must be an array of row objects",
+    );
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "concurrency"], { mode: "weird" }))).toThrow("concurrency.mode");
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "transitions"], { create: [["init"]] }))).toThrow("[string, string]");
     expect(() => parseRegistryJsonCore(mutate(["cells", "order", "indexes"], [5]))).toThrow("indexes entries");

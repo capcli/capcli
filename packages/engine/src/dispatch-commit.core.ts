@@ -26,7 +26,7 @@ import {
 } from "./dispatch-exec.core.js";
 import { ioResResolverOf } from "./dispatch-shared.core.js";
 import type { ClaimedTurnContext, EngineRegistry, TurnCellWritePlan, TurnCommitPlan, TurnFaultPlan } from "./driver.types.js";
-import { type SecretLeakConfidence, redactSecrets, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
+import { type SecretLeakConfidence, redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
 import type { SignalInsert, SignalRow } from "./store.types.js";
 
 const makeChildSignal = (input: {

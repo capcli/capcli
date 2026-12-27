@@ -31,7 +31,7 @@ export function buildTransportCommands(): readonly TransportCommandSpec[] {
         props[k] = { type: "string", description: PROP_DESCRIPTIONS[k] ?? `${cmd.verb} ${k}` };
     }
     for (const f of CLI_FLAG_SPECS) {
-      if (f.cliOnly !== true && specAppliesToVerb(f, cmd.verb)) props[f.wireKey] = toPropSchema(f);
+      if (f.cliOnly !== true && f.wireOnly !== true && specAppliesToVerb(f, cmd.verb)) props[f.wireKey] = toPropSchema(f);
     }
     const inputSchema: JsonSchemaObject = {
       type: "object",

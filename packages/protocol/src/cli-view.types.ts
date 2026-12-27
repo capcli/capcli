@@ -1,5 +1,6 @@
 import type { CellConcurrency, ExpectedEffectSpec } from "./cell.types.js";
 import type { LiveCellSummary, ObservedTransition, SimulateTurnResult } from "./engine-lifecycle.types.js";
+import type { ServerHealth } from "./ipc.types.js";
 import type { CapcliVerb, QueuedApplyRow, VerifyReport } from "./protocol.types.js";
 import type { VaultRef } from "./resource.types.js";
 import type { RegistryCellEntry } from "./system.types.js";
@@ -29,6 +30,10 @@ export interface CapsResourceEntry {
   readonly ambiguous: number;
 }
 
+export type ServerProjection = {
+  readonly [K in "id" | "status" | "lag_commit_seq" | "quarantined_count" | "degraded"]-?: NonNullable<ServerHealth[K]>;
+};
+
 export interface CapsResult {
   readonly session?: string | undefined;
   readonly attention_only: boolean;
@@ -39,6 +44,7 @@ export interface CapsResult {
   readonly views: readonly string[];
   readonly resources: readonly CapsResourceEntry[];
   readonly pending_applies: readonly QueuedApplyRow[];
+  readonly servers: readonly ServerProjection[];
 }
 
 export interface InspectHandleEntry {

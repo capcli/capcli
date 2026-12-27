@@ -1,4 +1,5 @@
 import {
+  type ServerSupervisor,
   flushMirrorCheckpoint,
   readRuntimeMeta,
   refreshMirrorHeartbeat,
@@ -18,6 +19,7 @@ import type { DaemonStartOptions, MirrorLock, WebhookEntry } from "./surface.typ
 
 interface DaemonLoopInput {
   readonly activeStore: SurfaceStore;
+  readonly supervisor?: ServerSupervisor | undefined;
   readonly opts: DaemonStartOptions;
   readonly bundlesDir: string;
   readonly journalArchiveDir: string | null;
@@ -37,6 +39,7 @@ interface DaemonLoopInput {
 export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => void; readonly waitActive: () => Promise<void> } {
   const {
     activeStore,
+    supervisor,
     opts,
     bundlesDir,
     journalArchiveDir,
@@ -78,7 +81,7 @@ export function startDaemonLoop(input: DaemonLoopInput): { readonly stop: () => 
         const bundleDir = rt.bundleSha !== null ? `${bundlesDir}/${rt.bundleSha}` : bundlesDir;
         const mirrorUri = opts.mirrorUri;
         const activeMirror = () => mirror.activeMirror(mirrorUri);
-        await runDispatchTick(activeStore, bundleDir, now, undefined, undefined, engineOptionsFor(activeStore, opts.stateDir));
+        await runDispatchTick(activeStore, bundleDir, now, undefined, undefined, engineOptionsFor(activeStore, opts.stateDir, supervisor));
         if (mirrorUri !== undefined && mirror.lease() !== undefined) {
           await withMirrorLock(async () => {
             let lease = mirror.lease();

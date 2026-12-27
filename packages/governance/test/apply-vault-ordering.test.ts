@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initRuntimeMeta, openEngineStore, withEngineDb } from "@capcli/engine";
 import { parseSystemManifest } from "@capcli/protocol";
-import { applyBundleCutover } from "../src/apply.wire.js";
+import { applyBundleCutover, assertBundleVaultSecretsResolvable } from "../src/apply.wire.js";
 import { buildBundleMetadata, materializeStagedBundle } from "../src/bundle.wire.js";
 import { parseAndProveViewSqlCore } from "../src/sql-proof.core.js";
 
@@ -56,16 +56,33 @@ describe("apply vault ordering", () => {
       });
       materializeStagedBundle(bundlesDir, staged);
 
+      await expect(assertBundleVaultSecretsResolvable(staged)).rejects.toThrow(/vaultCheck/);
+      const checked: string[][] = [];
+      await assertBundleVaultSecretsResolvable(staged, async (refs) => {
+        checked.push([...refs]);
+      });
+      expect(checked).toEqual([["vault://missing_secret"]]);
       await expect(
-        applyBundleCutover(store, staged, null, {
-          env: "dev",
-          principal: "human",
-          rootId: "root",
-          proposedBy: "human",
-          stateDir,
-          bundlesDir,
-          snapshotDir: join(stateDir, "private", "snapshots"),
-        }),
+        applyBundleCutover(
+          store,
+          staged,
+          null,
+          {
+            env: "dev",
+            principal: "human",
+            rootId: "root",
+            proposedBy: "human",
+            stateDir,
+            bundlesDir,
+            snapshotDir: join(stateDir, "private", "snapshots"),
+          },
+          undefined,
+          {
+            vaultCheck: async () => {
+              throw new Error("missing vault secret vault://missing_secret");
+            },
+          },
+        ),
       ).rejects.toThrow(/vault/i);
 
       const meta = withEngineDb(store, "ro", (db) =>

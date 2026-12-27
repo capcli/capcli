@@ -17,9 +17,10 @@ import {
   objectValues,
   parseSignalTarget,
 } from "@capcli/protocol";
-import { join, openSqliteDatabase, pathExists, readOptionalTextFile } from "@capcli/runtime";
+import { join, openSqliteDatabase, pathExists, readFileSize, readFreeDiskPct, readOptionalTextFile } from "@capcli/runtime";
 import { buildViewDefinition } from "@capcli/sql-view-server";
 import { getDefaultViewEntryCore, getDefaultViewsSqlCore, isDefaultViewIdCore } from "./default-views.core.js";
+import { renderPrometheusMetrics } from "./metrics.core.js";
 import { toEngineViewEntry } from "./view-exec.wire.js";
 
 export interface SvcWebhookEntry {
@@ -123,4 +124,26 @@ export function loadSvcRuntime(stateDir: string): SvcRuntime {
     viewDefs: viewDefsOf(stateDir, activeBundleSha, registry?.views ?? {}),
     dbPath,
   };
+}
+
+export function renderSvcMetrics(stateDir: string): string {
+  const dbPath = join(stateDir, "private", "capcli.db");
+  const counts = { quarantinedCells: 0, dlqDepth: 0, ambiguousIo: 0, secretLeaks: 0 };
+  if (pathExists(dbPath)) {
+    const db = openSqliteDatabase(dbPath, { readonly: true, pragmas: { queryOnly: true, busyTimeoutMs: 500 } });
+    try {
+      const count = (sql: string): number => db.session.get<{ cnt: number }>(sql)?.cnt ?? 0;
+      counts.quarantinedCells = count("SELECT COUNT(*) AS cnt FROM cells WHERE status = 'quarantined' AND deleted_at IS NULL");
+      counts.dlqDepth = count("SELECT COUNT(*) AS cnt FROM signals WHERE status = 'dlq'");
+      counts.ambiguousIo = count("SELECT COUNT(*) AS cnt FROM io_outbox WHERE status = 'ambiguous'");
+      counts.secretLeaks = count("SELECT COUNT(*) AS cnt FROM journal WHERE error_code = 'E_SECRET_LEAK'");
+    } finally {
+      db.close();
+    }
+  }
+  return renderPrometheusMetrics({
+    ...counts,
+    walBytes: readFileSize(`${dbPath}-wal`),
+    freeDiskPct: readFreeDiskPct(dbPath),
+  });
 }

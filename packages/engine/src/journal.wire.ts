@@ -118,26 +118,6 @@ export function insertJournalInTxn(db: StoreSession, row: JournalInsert): void {
   );
 }
 
-export interface JournalSnapshotFilter {
-  readonly cellTypes?: readonly string[] | undefined;
-  readonly scopeKeys?: readonly string[] | undefined;
-}
-
-export function readJournalSnapshotRows(store: EngineStore, filter: JournalSnapshotFilter): readonly JournalRow[] {
-  const clauses: string[] = ["j.commit_seq IS NOT NULL", "j.cell_type != ''"];
-  const params: SqlScalar[] = [];
-  if (filter.cellTypes !== undefined && filter.cellTypes.length > 0) {
-    clauses.push(`j.cell_type IN (${filter.cellTypes.map(() => "?").join(", ")})`);
-    params.push(...filter.cellTypes);
-  }
-  if (filter.scopeKeys !== undefined && filter.scopeKeys.length > 0) {
-    clauses.push(`j.scope_key IN (${filter.scopeKeys.map(() => "?").join(", ")})`);
-    params.push(...filter.scopeKeys);
-  }
-  const sql = `SELECT j.* FROM journal j JOIN (SELECT cell_type, scope_key, partition_key, MAX(commit_seq) AS max_seq FROM journal WHERE commit_seq IS NOT NULL AND cell_type != '' GROUP BY cell_type, scope_key, partition_key) latest ON j.cell_type = latest.cell_type AND j.scope_key = latest.scope_key AND j.partition_key = latest.partition_key AND j.commit_seq = latest.max_seq WHERE ${clauses.join(" AND ")} ORDER BY j.commit_seq ASC`;
-  return withEngineDb(store, "ro", (db) => db.all<JournalSqlRow>(sql, params).map(decodeJournalRow));
-}
-
 export interface JournalTailFilter {
   readonly afterSeq: number;
   readonly limit: number;

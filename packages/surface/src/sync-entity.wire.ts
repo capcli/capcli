@@ -28,7 +28,7 @@ export async function runEntitySyncCycle(
     readonly activeBundleSha: string;
     readonly maxBudgetDefault: number;
     readonly nextCommand: string;
-    readonly loadSnapshot: () => SyncSnapshotPayload;
+    readonly loadSnapshot: () => Promise<SyncSnapshotPayload>;
     readonly buildData?: (viewSha256: string, pagination: SyncSnapshotPayload["pagination"]) => JcsObject;
   },
 ): Promise<VerbResult> {
@@ -58,7 +58,13 @@ export async function runEntitySyncCycle(
     cfg.viewEntry,
   );
   const pagination = mergeBoundaryPaginationCore(cycle.frame.json, cycle.pagination, cfg.viewEntry.priority_col, cfg.viewEntry.key_col);
-  const data = cfg.buildData ? cfg.buildData(cycle.viewSha256, pagination) : { view: cfg.viewId };
+  const sideData: JcsObject = {
+    ...(cycle.taint !== undefined ? { taint: cycle.taint } : {}),
+    ...(cycle.degraded !== undefined ? { degraded: cycle.degraded } : {}),
+    ...(cycle.quarantined_count !== undefined ? { quarantined_count: cycle.quarantined_count } : {}),
+    ...(cycle.stale_snapshot !== undefined ? { stale_snapshot: cycle.stale_snapshot } : {}),
+  };
+  const data = { ...(cfg.buildData ? cfg.buildData(cycle.viewSha256, pagination) : { view: cfg.viewId }), ...sideData };
   return {
     ok: true,
     verb: cfg.verb,

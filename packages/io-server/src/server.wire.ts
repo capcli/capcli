@@ -11,6 +11,7 @@ import {
   type SimMode,
   type SystemLimits,
   type VaultBackend,
+  type VaultCheckResponse,
   type VaultRef,
   type VaultReloadResponse,
   type VaultScanResponse,
@@ -77,6 +78,9 @@ export function vaultScanText(ctx: IoVaultContext, text: string): VaultScanRespo
 
 export async function handleVaultMethod(ctx: IoVaultContext, method: IpcMethod, params: JcsObject): Promise<JcsValue> {
   switch (method) {
+    case "health": {
+      return { ok: true, high_water_commit_seq: 0 };
+    }
     case "vault.scan": {
       const text = typeof params["text"] === "string" ? params["text"] : "";
       return stripUndefined({ ...vaultScanText(ctx, text) });
@@ -103,6 +107,19 @@ export async function handleVaultMethod(ctx: IoVaultContext, method: IpcMethod, 
         vault_backend: reloaded.backend,
         env_sourced_refs: reloaded.envSourcedRefs,
       };
+      return stripUndefined({ ...res });
+    }
+    case "vault.check": {
+      const rawRefs = params["vault_refs"];
+      const refs = unknownArrayOf(rawRefs);
+      if (!Array.isArray(rawRefs) || !refs.every((v): v is VaultRef => typeof v === "string" && isVaultRef(v)))
+        throw createCapcliError({
+          code: DiagCode.E_CONTRACT_VIOLATION,
+          remedy: "vault.check vault_refs must be vault:// refs",
+          culprit: "caller",
+        });
+      resolveVaultSecrets(refs, ctx.stateDir, { backend: ctx.backend() }, ctx.cache);
+      const res: VaultCheckResponse = { ok: true, checked_count: refs.length };
       return stripUndefined({ ...res });
     }
     default:

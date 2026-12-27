@@ -103,6 +103,7 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: InitCom
     `${stateDir}/private/keys/root.key`,
     `${stateDir}/private/keys/agent.key`,
     `${stateDir}/private/keys/bundle-signing.key`,
+    `${stateDir}/private/keys/vault.key`,
     `${stateDir}/public/contracts.d.ts`,
   ])
     tracker.track(p);

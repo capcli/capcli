@@ -5,27 +5,14 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs } from "@capcli/protocol";
-import { openSqlitePair } from "@capcli/runtime";
 import { restoreFromSnapshot } from "../src/backup-snapshot.wire.js";
 import { deleteArchivedJournalRows } from "../src/journal.wire.js";
 import { claimNextSignals } from "../src/signal-lifecycle.wire.js";
-import { createEngineCaches, openEngineStore } from "../src/store-boot.wire.js";
-import { applyMigrationStep } from "../src/store-meta.wire.js";
+import { openEngineStore } from "../src/store-boot.wire.js";
 import { buildCoreSchemaDdlCore, buildJournalIndexDdlCore } from "../src/store-schema.core.js";
 import { withEngineDb } from "../src/store-txn.core.js";
-import type { EngineStore } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
 import { runColdCellWorker } from "../src/worker.wire.js";
-
-const openRawStore = (dbPath: string): EngineStore => {
-  const session = openSqlitePair(dbPath);
-  return {
-    dbPath,
-    session,
-    caches: createEngineCaches(),
-    close: () => session.close(),
-  };
-};
 
 const tmpRoots: string[] = [];
 const makeDir = (label: string): string => {
@@ -132,7 +119,7 @@ const buildV1Db = (dbPath: string): void => {
   db.close();
 };
 
-describe("schema migrations", () => {
+describe("schema version gate", () => {
   test("fresh empty database opens at v3 and reopens", () => {
     const dbPath = join(makeDir("fresh"), "capcli.db");
     const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
@@ -145,26 +132,22 @@ describe("schema migrations", () => {
     db.close();
   });
 
-  test("v1 fixture migrates to v3 with backup, intact data, idempotent reopen", () => {
-    const dir = makeDir("v1");
-    const dbPath = join(dir, "capcli.db");
-    buildV1Db(dbPath);
-    const store = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
-    store.close();
-    const db = new Database(dbPath, { readonly: true });
-    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(3);
-    const rows = db.query<{ id: string; partition_key: string | null }, []>("SELECT id, partition_key FROM signals ORDER BY id").all();
-    expect(rows).toEqual([
-      { id: "sig_order", partition_key: null },
-      { id: "sig_solo", partition_key: null },
-    ]);
-    expect(db.query<{ instance_id: string }, []>("SELECT instance_id FROM runtime_meta WHERE id = 1").get()?.instance_id).toBe("inst_v1");
-    db.close();
-    const backups = readdirSync(join(dir, "private")).filter((f) => f === "pre-migration-v1-to-v3.db");
-    expect(backups.length).toBe(1);
-    const again = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
-    again.close();
-    expect(readdirSync(join(dir, "private")).filter((f) => f.startsWith("pre-migration-")).length).toBe(1);
+  test("v1 and v2 databases reject typed and leave files untouched", () => {
+    for (const version of [1, 2]) {
+      const dir = makeDir(`v${version}`);
+      const dbPath = join(dir, "capcli.db");
+      buildV1Db(dbPath);
+      const raw = new Database(dbPath);
+      raw.exec(`PRAGMA user_version = ${version};`);
+      raw.close();
+      const before = fileHash(dbPath);
+      expect(errorCodeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+      expect(fileHash(dbPath)).toBe(before);
+      const db = new Database(dbPath, { readonly: true });
+      expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(version);
+      db.close();
+      expect(readdirSync(dir).filter((f) => f.startsWith("pre-migration-"))).toEqual([]);
+    }
   });
 
   test("downgrade from future version refuses and leaves file untouched", () => {
@@ -204,29 +187,6 @@ describe("schema migrations", () => {
     db2.close();
     expect(errorCodeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
   });
-
-  test("mid-step fault rolls back statements and user_version", () => {
-    const dbPath = join(makeDir("fault"), "capcli.db");
-    buildV1Db(dbPath);
-    const handle = openRawStore(dbPath);
-    const code = errorCodeOf(() =>
-      applyMigrationStep(handle, {
-        fromVersion: 1,
-        toVersion: 2,
-        statements: ["ALTER TABLE signals ADD COLUMN partition_key TEXT", "INSERT INTO missing_table VALUES (1)"],
-      }),
-    );
-    expect(code).toBe(DiagCode.E_SCHEMA_DRIFT);
-    handle.close();
-    const db = new Database(dbPath, { readonly: true });
-    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(1);
-    const cols = db
-      .query<{ name: string }, []>("PRAGMA table_info(signals)")
-      .all()
-      .map((r) => r.name);
-    expect(cols.includes("partition_key")).toBe(false);
-    db.close();
-  });
 });
 
 const makeClaimStore = (label: string): { dbPath: string; store: ReturnType<typeof openEngineStore> } => {
@@ -240,20 +200,18 @@ const makeClaimStore = (label: string): { dbPath: string; store: ReturnType<type
 };
 
 describe("snapshot restore", () => {
-  test("restoring a v1 snapshot boots through migration open", async () => {
+  test("restoring a v1 snapshot rejects typed at boot", async () => {
     const dir = makeDir("restore");
     const snapPath = join(dir, "snap.db");
     buildV1Db(snapPath);
     const dbPath = join(dir, "capcli.db");
     writeFileSync(dbPath, "previous local db");
-    await restoreFromSnapshot(dbPath, snapPath, 2_000);
+    await expect(restoreFromSnapshot(dbPath, snapPath, 2_000)).rejects.toMatchObject({
+      diagnostic: { code: DiagCode.E_SCHEMA_DRIFT },
+    });
     const db = new Database(dbPath, { readonly: true });
-    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(3);
-    expect(
-      db.query<{ partition_key: string | null }, []>("SELECT partition_key FROM signals WHERE id = 'sig_order'").get()?.partition_key,
-    ).toBeNull();
+    expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(1);
     db.close();
-    openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }).close();
   });
 });
 

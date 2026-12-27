@@ -80,11 +80,27 @@ const journalRow = (over: Partial<JournalInsert>): JournalInsert => ({
 const commitCell = (store: EngineStore, over: Partial<JournalInsert>, postState: string | null): number =>
   inImmediateTxn(store, (db) => {
     const seq = bumpCommitSeq(db);
+    const row = journalRow(over);
     insertJournalInTxn(db, {
-      ...journalRow(over),
+      ...row,
       commit_seq: seq,
       post_state_zst: postState === null ? null : zstdCompressBytes(utf8Bytes(postState)),
     });
+    db.run(
+      "INSERT INTO cells (cell_type, scope_key, partition_key, schema_ver, state_epoch, taint, json_state, status, deleted_at, last_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(cell_type, scope_key, partition_key) DO UPDATE SET schema_ver=excluded.schema_ver, state_epoch=excluded.state_epoch, taint=excluded.taint, json_state=excluded.json_state, status=excluded.status, deleted_at=excluded.deleted_at, last_ts=excluded.last_ts",
+      [
+        row.cell_type,
+        row.scope_key,
+        row.partition_key,
+        row.schema_ver ?? 1,
+        row.state_epoch ?? 1,
+        row.taint ?? "clean",
+        postState ?? "{}",
+        row.deleted_at != null ? "deleted" : "active",
+        row.deleted_at ?? null,
+        row.ctx_ts,
+      ],
+    );
     return seq;
   });
 
@@ -157,6 +173,32 @@ describe("log snapshot/tail changefeed", () => {
       expect(state.entries).toHaveLength(1);
       expect(state.entries[0]?.post_state).toBeNull();
       expect(state.entries[0]?.deleted_at).toBe(5_000);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("state snapshot reads cells after journal rows are archived away", () => {
+    const store = openStore(makeDir());
+    try {
+      commitCell(store, { turn_id: "t1", ctx_ts: 7_000 }, JSON.stringify({ total: 9 }));
+      withEngineDb(store, "immediate", (db) => db.run("DELETE FROM journal"));
+      const state = handleLogSnapshot(store, { mode: "state" });
+      expect(state.snapshot_commit_seq).toBe(1);
+      expect(state.entries).toHaveLength(1);
+      expect(state.entries[0]).toMatchObject({
+        commit_seq: 1,
+        seq: 1,
+        cell_type: "order",
+        scope_key: "tenant",
+        partition_key: "ord_1",
+        ctx_ts: 7_000,
+        deleted_at: null,
+        post_state: { total: 9 },
+      });
+      expect(handleLogSnapshot(store, { mode: "state", cell_types: ["other"] }).entries).toEqual([]);
+      expect(handleLogSnapshot(store, { mode: "state", scope_keys: ["other"] }).entries).toEqual([]);
+      expect(handleLogSnapshot(store, { mode: "history" }).entries).toEqual([]);
     } finally {
       store.close();
     }

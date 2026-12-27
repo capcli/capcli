@@ -6,7 +6,14 @@ import { assertScopeCompatible, createFieldsRegistry, parseToken } from "@dyffr/
 import { mergeFenceFieldsCore } from "./sync-entity-policy.core.js";
 import { buildAuthzIdentityKeyCore, buildQueryFiltersCore } from "./sync-scope-meta.core.js";
 import { buildSyncScopeMeta, isStaleBaseline, saveSyncState } from "./sync-scope.wire.js";
-import type { CachedBaselineRecord, SyncReadCycleInput, SyncReadCycleResult, SyncScopeMeta, SyncSession } from "./transport.types.js";
+import type {
+  CachedBaselineRecord,
+  SyncReadCycleInput,
+  SyncReadCycleResult,
+  SyncScopeMeta,
+  SyncSession,
+  SyncSnapshotPayload,
+} from "./transport.types.js";
 
 const UNCACHEABLE_FAST_VIEWS: readonly string[] = ["caps", "turns"];
 
@@ -130,6 +137,13 @@ function buildNextScopeMeta(input: SyncReadCycleInput, meta: SyncScopeMeta, exis
   };
 }
 
+const sideDataOf = (snapshot: SyncSnapshotPayload): Omit<SyncReadCycleResult, "frame" | "viewSha256" | "pagination"> => ({
+  ...(snapshot.taint !== undefined ? { taint: snapshot.taint } : {}),
+  ...(snapshot.degraded !== undefined ? { degraded: snapshot.degraded } : {}),
+  ...(snapshot.quarantined_count !== undefined ? { quarantined_count: snapshot.quarantined_count } : {}),
+  ...(snapshot.stale_snapshot !== undefined ? { stale_snapshot: snapshot.stale_snapshot } : {}),
+});
+
 export async function runSyncReadCycle(input: SyncReadCycleInput, entry: RegistryViewEntry): Promise<SyncReadCycleResult> {
   const session = input.session;
   const meta = buildSyncScopeMeta({ session, entry, viewId: input.viewId, params: input.params });
@@ -162,7 +176,7 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     hasAttestation,
   });
   if (fast !== null) return fast;
-  const snapshot = input.loadSnapshot();
+  const snapshot = await input.loadSnapshot();
   const currState = meta.codec.hashState(session.protocolVer, snapshot.items);
   const cas = String(snapshot.readEpoch);
   const haveVerified = checkHaveAttestation(meta, session, input.haveToken, snapshot.items);
@@ -177,7 +191,8 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     hasAttestation,
     haveVerified,
   });
-  if (unchanged !== null) return { frame: unchanged, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
+  if (unchanged !== null)
+    return { frame: unchanged, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination, ...sideDataOf(snapshot) };
   const prev = buildPrevFrameState(since, prevRecord, prevUsable, registry);
   const frame = meta.codec.frame({
     scope: meta.scope,
@@ -197,5 +212,5 @@ export async function runSyncReadCycle(input: SyncReadCycleInput, entry: Registr
     entities: snapshot.items,
     readEpoch: snapshot.readEpoch,
   });
-  return { frame, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination };
+  return { frame, viewSha256: snapshot.viewSha256, pagination: snapshot.pagination, ...sideDataOf(snapshot) };
 }

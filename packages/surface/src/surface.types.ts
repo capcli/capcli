@@ -1,3 +1,4 @@
+import type { ServerSupervisor } from "@capcli/engine";
 import type {
   AuthenticatedPermit,
   JcsObject,
@@ -115,6 +116,7 @@ export interface PermitCommandOptions extends SharedCommandOptions {
   readonly note?: string | undefined;
   readonly wait?: boolean | undefined;
   readonly dedupKey?: string | undefined;
+  readonly secretValue?: string | undefined;
 }
 
 export interface DataCommandOptions extends SharedCommandOptions {
@@ -185,6 +187,8 @@ interface SurfaceContextBase {
   readonly traceId?: string | undefined;
   readonly viewFence?: ViewFenceSpec | undefined;
   readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
+  readonly supervisor?: ServerSupervisor | undefined;
+  readonly selfExe?: string | undefined;
 }
 
 export interface LocalSurfaceContext extends SurfaceContextBase {
@@ -214,6 +218,7 @@ export interface DaemonStartOptions {
   readonly recovery?: boolean | undefined;
   readonly tls?: TlsOptions | undefined;
   readonly allowPlaintextNonLoopback?: boolean | undefined;
+  readonly selfExe?: string | undefined;
 }
 
 export interface DaemonHandle {

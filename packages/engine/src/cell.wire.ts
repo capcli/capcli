@@ -1,4 +1,4 @@
-import { type JcsObject, fromEntries, isJcsObject, parseJcs } from "@capcli/protocol";
+import { type JcsObject, type SqlScalar, fromEntries, isJcsObject, parseJcs } from "@capcli/protocol";
 import { decodeCellRow } from "./row-decode.core.js";
 import { countRows, withEngineDb } from "./store-txn.core.js";
 import type { CellRow, CellSqlRow, EngineStore } from "./store.types.js";
@@ -42,4 +42,26 @@ export function readActiveCells(store: EngineStore, scopeKey: string): readonly 
         : db.all<CellSqlRow>("SELECT * FROM cells WHERE deleted_at IS NULL AND status = 'active'");
     return rows.map(decodeCellRow);
   });
+}
+
+export interface CellSnapshotFilter {
+  readonly cellTypes?: readonly string[] | undefined;
+  readonly scopeKeys?: readonly string[] | undefined;
+}
+
+export function readSnapshotCells(store: EngineStore, filter: CellSnapshotFilter): readonly CellRow[] {
+  const clauses: string[] = [];
+  const params: SqlScalar[] = [];
+  if (filter.cellTypes !== undefined && filter.cellTypes.length > 0) {
+    clauses.push(`cell_type IN (${filter.cellTypes.map(() => "?").join(", ")})`);
+    params.push(...filter.cellTypes);
+  }
+  if (filter.scopeKeys !== undefined && filter.scopeKeys.length > 0) {
+    clauses.push(`scope_key IN (${filter.scopeKeys.map(() => "?").join(", ")})`);
+    params.push(...filter.scopeKeys);
+  }
+  const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+  return withEngineDb(store, "ro", (db) =>
+    db.all<CellSqlRow>(`SELECT * FROM cells${where} ORDER BY cell_type ASC, scope_key ASC, partition_key ASC`, params).map(decodeCellRow),
+  );
 }

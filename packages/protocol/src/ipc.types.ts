@@ -1,4 +1,4 @@
-import type { AdmissionEmitInput, AdmissionEmitResult, ViewEnvelope } from "./engine.types.js";
+import type { AdmissionEmitInput, AdmissionEmitResult, ResolvedViewEntry, ViewEnvelope, ViewQueryInput } from "./engine.types.js";
 import type { IoReply, VaultRef } from "./resource.types.js";
 import type { SchemaMetaMap } from "./schema.types.js";
 import type { ServerKind, VaultBackend } from "./system.types.js";
@@ -137,19 +137,19 @@ export interface ServerRegisterResponse {
   readonly commit_seq: number;
 }
 
-export interface QueryRouteRequest {
+export type QueryRouteRequest = ViewQueryInput & {
   readonly provider: string;
   readonly view: string;
-  readonly scope_key: string;
-  readonly params: JcsObject;
   readonly max_taint?: Taint | undefined;
   readonly min_commit_seq?: number | undefined;
-  readonly limit?: number | undefined;
   readonly cursor?: string | undefined;
-}
+  readonly def?: ResolvedViewEntry | undefined;
+};
 
 export type QueryRouteResult = Omit<ViewEnvelope, "view_sha256" | "result_sha256" | "taint"> & {
   readonly taint: Taint;
+  readonly view_sha256?: string | undefined;
+  readonly result_sha256?: string | undefined;
 };
 
 export interface HealthRequest {
@@ -200,6 +200,15 @@ export interface VaultReloadResponse {
   readonly env_sourced_refs: readonly string[];
 }
 
+export interface VaultCheckRequest {
+  readonly vault_refs: readonly VaultRef[];
+}
+
+export interface VaultCheckResponse {
+  readonly ok: true;
+  readonly checked_count: number;
+}
+
 export type WebhookAdmitRequest = Pick<AdmissionEmitInput, "target" | "payload" | "signal_id" | "scope_key" | "dedup_key"> & {
   readonly resource_id: string;
   readonly now_ms: number;
@@ -220,6 +229,7 @@ export type IpcMethod =
   | "vault.scan"
   | "vault.secret_set"
   | "vault.reload"
+  | "vault.check"
   | "webhook.admit";
 
 export interface IpcRequestMap {
@@ -235,6 +245,7 @@ export interface IpcRequestMap {
   readonly "vault.scan": VaultScanRequest;
   readonly "vault.secret_set": VaultSecretSetRequest;
   readonly "vault.reload": VaultReloadRequest;
+  readonly "vault.check": VaultCheckRequest;
   readonly "webhook.admit": WebhookAdmitRequest;
 }
 
@@ -251,6 +262,7 @@ export interface IpcResponseMap {
   readonly "vault.scan": VaultScanResponse;
   readonly "vault.secret_set": VaultSecretSetResponse;
   readonly "vault.reload": VaultReloadResponse;
+  readonly "vault.check": VaultCheckResponse;
   readonly "webhook.admit": WebhookAdmitResponse;
 }
 

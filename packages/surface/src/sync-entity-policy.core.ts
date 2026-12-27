@@ -76,12 +76,6 @@ export function resolveRegisteredViewEntryCore(registry: RegistryJson | null, vi
   return isDefaultViewIdCore(viewId) ? getDefaultViewEntryCore(viewId) : extractRegistryViewEntryCore(registry, viewId);
 }
 
-export function parseExternalViewTargetCore(target: string): { readonly provider: string; readonly view: string } | null {
-  const match = /^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$/.exec(target);
-  if (match?.[1] === undefined || match[2] === undefined) return null;
-  return { provider: match[1], view: match[2] };
-}
-
 export function resolveExternalViewSpecCore(registry: RegistryJson | null, target: string): ExternalViewSpec {
   if (registry === null) throw createNoActiveBundleError(`view ${target}`);
   const spec = registry.external_views?.[target];

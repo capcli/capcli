@@ -3,21 +3,22 @@ import {
   DiagCode,
   type ExternalViewSpec,
   type JcsObject,
+  type QueryRouteRequest,
+  type QueryRouteResult,
   TOKEN_CAGE,
   canonicalizeJcs,
   createCapcliError,
   isJcsObject,
+  parseExternalViewTargetCore,
   stripUndefined,
-  unknownArrayOf,
 } from "@capcli/protocol";
 import { sha256Hex } from "@capcli/runtime";
 import type { JsonObject, TransportInvocationInput } from "@dyffr/contracts";
 import { assertFieldsKnownCore } from "./args.core.js";
-import { createKernelBusClient, ipcErrorCode } from "./bus-client.wire.js";
-import { getActiveSupervisor } from "./server-supervisor.wire.js";
+import { createKernelBusClient, ipcErrorCode, readBusToken } from "./bus-client.wire.js";
 import { readActiveRegistryJson } from "./store.wire.js";
 import type { VerbResult } from "./surface.types.js";
-import { externalViewEntryCore, parseExternalViewTargetCore, resolveExternalViewSpecCore } from "./sync-entity-policy.core.js";
+import { externalViewEntryCore, resolveExternalViewSpecCore } from "./sync-entity-policy.core.js";
 import { runEntitySyncCycle } from "./sync-entity.wire.js";
 import type { CapcliTransportDeps } from "./transport.types.js";
 
@@ -32,67 +33,16 @@ interface ExternalQueryInput {
   readonly limit?: number | undefined;
 }
 
-interface ProviderResult {
-  readonly items: readonly JcsObject[];
-  readonly pagination: { readonly has_more: boolean; readonly next_cursor: string | null };
-  readonly read_epoch: number;
-  readonly stale_snapshot: boolean;
-  readonly degraded: boolean;
-  readonly quarantined_count: number;
-  readonly taint: "clean" | "untrusted";
-}
-
-function decodeProviderResult(raw: JcsObject, target: string): ProviderResult {
-  const rawItems: unknown = raw["items"];
-  const items = Array.isArray(rawItems) ? unknownArrayOf(raw["items"]).filter((item: unknown) => isJcsObject(item)) : undefined;
-  if (items === undefined || (Array.isArray(rawItems) && items.length !== unknownArrayOf(raw["items"]).length))
-    throw createCapcliError({
-      code: DiagCode.E_IO_UPSTREAM,
-      remedy: `view provider ${target} returned non-object rows`,
-      culprit: "engine",
-      retryable: true,
-    });
-  const pagination = isJcsObject(raw["pagination"]) ? raw["pagination"] : {};
-  return {
-    items,
-    pagination: {
-      has_more: pagination["has_more"] === true,
-      next_cursor: typeof pagination["next_cursor"] === "string" ? pagination["next_cursor"] : null,
-    },
-    read_epoch: typeof raw["read_epoch"] === "number" ? raw["read_epoch"] : 0,
-    stale_snapshot: raw["stale_snapshot"] === true,
-    degraded: raw["degraded"] === true,
-    quarantined_count: typeof raw["quarantined_count"] === "number" ? raw["quarantined_count"] : 0,
-    taint: raw["taint"] === "untrusted" ? "untrusted" : "clean",
-  };
-}
-
-async function routeQuery(
-  deps: CapcliTransportDeps,
-  provider: string,
-  view: string,
-  scopeKey: string,
-  params: JcsObject,
-  minCommitSeq: number | undefined,
-): Promise<JcsObject> {
-  const supervisor = getActiveSupervisor(deps.stateDir);
-  if (supervisor !== undefined) return supervisor.queryRoute(provider, view, scopeKey, params, minCommitSeq);
-  const bus = createKernelBusClient(deps.stateDir);
+async function routeQuery(deps: CapcliTransportDeps, req: QueryRouteRequest): Promise<QueryRouteResult> {
+  if (deps.supervisor !== undefined) return deps.supervisor.queryRoute(req);
   try {
-    const result = await bus.queryRoute({
-      provider,
-      view,
-      scope_key: scopeKey,
-      params,
-      ...(minCommitSeq !== undefined ? { min_commit_seq: minCommitSeq } : {}),
-    });
-    return stripUndefined({ ...result });
+    return await createKernelBusClient(deps.stateDir, readBusToken(deps.stateDir)).queryRoute(req);
   } catch (err) {
     const code = ipcErrorCode(err);
     if (code !== undefined && code !== DiagCode.E_IO_UPSTREAM) throw err;
     throw createCapcliError({
       code: DiagCode.E_IO_UPSTREAM,
-      remedy: `view provider ${provider} unavailable: ${err instanceof Error ? err.message : String(err)}; is capcli up?`,
+      remedy: `view provider ${req.provider} unavailable: ${err instanceof Error ? err.message : String(err)}; is capcli up?`,
       culprit: "engine",
       retryable: true,
     });
@@ -100,11 +50,10 @@ async function routeQuery(
 }
 
 async function assertNoVaultLeakViaIoServer(deps: CapcliTransportDeps, text: string): Promise<void> {
-  const supervisor = getActiveSupervisor(deps.stateDir);
   const leaked =
-    supervisor !== undefined
-      ? (await supervisor.vaultScan(text)).leaked
-      : (await createKernelBusClient(deps.stateDir).vaultScan({ text })).leaked;
+    deps.supervisor !== undefined
+      ? (await deps.supervisor.vaultScan(text)).leaked
+      : (await createKernelBusClient(deps.stateDir, readBusToken(deps.stateDir)).vaultScan({ text })).leaked;
   if (leaked)
     throw createCapcliError({
       code: DiagCode.E_SECRET_LEAK,
@@ -116,7 +65,7 @@ async function assertNoVaultLeakViaIoServer(deps: CapcliTransportDeps, text: str
 export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<VerbResult> {
   const { deps, input, target, params, principal, scopeKey, effectiveTty } = cycle;
   const parsed = parseExternalViewTargetCore(target);
-  if (parsed === null)
+  if (parsed === undefined)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `invalid external view target ${target}`, culprit: "caller" });
   const registry = readActiveRegistryJson(deps.store);
   const spec: ExternalViewSpec = resolveExternalViewSpecCore(registry, target);
@@ -126,8 +75,23 @@ export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<
   const config = readInstanceConfig(deps.store);
   const server = config.servers.find((entry) => entry.id === parsed.provider);
   const minCommitSeq = server?.read_after_write === true ? meta.commit_seq : undefined;
-  const raw = await routeQuery(deps, parsed.provider, parsed.view, scopeKey, params, minCommitSeq);
-  const provider = decodeProviderResult(raw, target);
+  const req: QueryRouteRequest = {
+    provider: parsed.provider,
+    view: parsed.view,
+    scope_key: scopeKey,
+    params,
+    ...(spec.taint_policy === "clean_only" ? { max_taint: "clean" as const } : {}),
+    ...(minCommitSeq !== undefined ? { min_commit_seq: minCommitSeq } : {}),
+    ...(cycle.limit !== undefined ? { limit: cycle.limit } : {}),
+    ...(input.sync.after !== undefined ? { cursor: input.sync.after } : {}),
+  };
+  const provider = await routeQuery(deps, req);
+  if (req.max_taint === "clean" && provider.taint === "untrusted")
+    throw createCapcliError({
+      code: DiagCode.E_TAINT_REJECTED,
+      remedy: `view ${target} returned untrusted taint above max_taint clean`,
+      culprit: "engine",
+    });
   const redactedItems = provider.items.map((item) => {
     const redacted = redactSecrets(item, spec.row);
     return isJcsObject(redacted) ? redacted : item;
@@ -140,10 +104,6 @@ export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<
     view_sha256: viewSha256,
     result_sha256: resultSha256,
     read_epoch: provider.read_epoch,
-    stale_snapshot: provider.stale_snapshot,
-    degraded: provider.degraded,
-    quarantined_count: provider.quarantined_count,
-    taint: provider.taint,
     pagination: { ...provider.pagination },
   };
   return runEntitySyncCycle(deps, input, {
@@ -158,12 +118,16 @@ export async function runExternalQueryCycle(cycle: ExternalQueryInput): Promise<
     activeBundleSha: meta.active_bundle_sha ?? "",
     maxBudgetDefault: TOKEN_CAGE.L3_LEAF_TOKENS,
     nextCommand: `capcli query ${target}`,
-    loadSnapshot: () => ({
+    loadSnapshot: async () => ({
       items: redactedItems,
       readEpoch: provider.read_epoch,
       viewSha256,
       resultSha256,
       pagination: provider.pagination,
+      taint: provider.taint,
+      degraded: provider.degraded === true,
+      quarantined_count: provider.quarantined_count ?? 0,
+      stale_snapshot: provider.stale_snapshot === true,
     }),
     buildData: () => envelope,
   });

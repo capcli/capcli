@@ -12,13 +12,13 @@ Eleven workspace packages, all `1.0.0`, `publishConfig.access: public`, `reposit
 | `@capcli/runtime` | Bun `>=1.4.4` | Single-owner IO: filesystem, crypto, HTTP server, TLS, timers, env, sandbox, sockets/pipes |
 | `@capcli/sdk` | Node `>=18`, Bun `>=1.4.4` | `cell()`/`resource()`/`scenario()`/`externalView()` builders, `s.*` schema DSL (incl. `s.opaque()`), Eden contracts interfaces, cold-worker runner |
 | `@capcli/wire` | Node `>=18`, Bun `>=1.4.4` | Pure transport-injected IPC client/server, cursor/quarantine codecs |
-| `@capcli/engine` | Bun `>=1.4.4` | `capcli-k` kernel: `capcli.db` (schema v3), dispatcher, permits, log.snapshot/tail, IPC bus, `WalMirror` |
+| `@capcli/engine` | Bun `>=1.4.4` | `capcli-k` kernel: `capcli.db` (schema v3), dispatcher, permits, log.snapshot/tail, IPC bus, single server supervisor, `WalMirror` |
 | `@capcli/io-server` | Bun `>=1.4.4` | Sole `vault.key` owner, HTTP/SSRF egress, webhooks, `/metrics`, outbox claim/complete |
 | `@capcli/sql-view-server` | Bun `>=1.4.4` | Read-only SQLite SQL view pool, sole `Cell.prefetch[]` backend |
-| `@capcli/governance` | Bun `>=1.4.4` | `gov-server`: `verify` stages, SQL proof, bundle signing, `apply` matrix, `pending_applies`, `bundle.swap` |
-| `@capcli/surface` | Bun `>=1.4.4` | `surface-server`: daemon, RPC server, `TransportApp`, default views, `@dyffr` sync cache, `SKILL.md` |
+| `@capcli/governance` | Bun `>=1.4.4` | Governance embedded in the daemon (no gov-server peer): `verify` stages, SQL proof, bundle signing, `apply` matrix, `pending_applies`, `bundle.swap` |
+| `@capcli/surface` | Bun `>=1.4.4` | Daemon surface: daemon boot, RPC server, `TransportApp`, default views, `@dyffr` sync cache, `SKILL.md` |
 | `@capcli/client` | Bun `>=1.4.4` | Remote client shell: transport CLI, MCP, RPC client, formatters |
-| `@capcli/cli` | Bun `>=1.4.4` | Multi-call `capcli` (`__svc io|view|gov|surface`) + `capcli-remote` bins |
+| `@capcli/cli` | Bun `>=1.4.4` | Multi-call `capcli` (`__svc io|view|surface`) + `capcli-remote` bins |
 
 Node support is exactly `@capcli/protocol`, `@capcli/sdk`, and `@capcli/wire` (pure, `types: []`, zero `node:*`/`bun:*` imports). Every other package is Bun-only.
 
@@ -38,7 +38,11 @@ Surface materializes `protocol`/`sdk` sources (plus `sdk/GUIDE.md` and `sdk/exam
 
 ## Binaries
 
-- `capcli` (multi-call): local lifecycle (`init`, `up`, `down`) plus every remote verb; hidden `__svc io|view|gov|surface` server entrypoints (not in public help).
+- `capcli` (multi-call): local lifecycle (`init`, `up`, `down`) plus every remote verb; hidden `__svc io|view` server entrypoints plus the typed-error `__svc surface` stub (`capcli up` is the surface; not in public help). Governance runs embedded in the daemon; there is no gov-server peer process.
+
+## Isolation profile
+
+`profile` in `<state>/private/instance.json` is `embedded` (default in `dev`/`sim`) or `isolated` (default in `prod`, so a fresh prod scaffold with `servers: []` still spawns both default peers). Under `embedded`, io, webhook, metrics, vault, and internal view SQL run in the daemon process. Under `isolated`, `capcli up` spawns sandboxed `io` and `sql_view` peer processes (merged with configured `servers[]`, configured entries win) and both are healthy before RPC binds: the io child owns egress, vault operations, webhook ingress, and `/metrics`; the `sql_view` child owns internal view SQL through `query.route`. The daemon runs none of that code in-process, one-shot verbs route to the daemon peers or fail typed naming `capcli up`, and offline `permit secret-set` spawns an ephemeral io-only supervisor. Vault and webhook env reach only the io child. Webhook TLS under `isolated` fails typed at boot (TLS key material never travels through peer env; terminate TLS in front of the webhook addr). On Windows, `isolated` fails typed `E_SANDBOX_UNAVAILABLE` before RPC binds, with no silent embedded fallback. Governance `verify`/scenario stages execute candidate SQL and simulated io in-process against a snapshot DB with a staging vault key and no real secrets; that snapshot execution is the explicit exemption from peer routing. Remote OpenAPI fetch fails typed under `isolated`; use a local spec file or fetch during embedded/bootstrap `init`.
 - `capcli-remote`: remote-only entrypoint in `@capcli/cli` over the `@capcli/client` shell (`@capcli/protocol` + `@capcli/runtime` + `@dyffr/contracts`). Remote verbs require an endpoint: `--rpc-addr <endpoint>`, `CAPCLI_ENDPOINT`, or a `.capcli-root` endpoint/profile (`--env <name>` selects `profiles.<name>`). `init` and `up` are rejected; use `capcli`.
 
 Output format is `--format compact|json|human` on all 12 verbs, including `mcp` (where `--format`/`--quiet`/`--no-color` do not alter the MCP protocol stream). There is no `--json` flag. MCP tool `format`/`_sync.format` is honored, and MCP `help: true` pages with `_sync.after`/`_sync.budget`. RPC endpoints are `host:port[/path]`, `http://host:port[/path]`, `https://host:port[/path]`, `unix://<socket-path>`, or `<dir>/<name>.sock`; `ssh://` is unsupported.
@@ -70,17 +74,21 @@ Plaintext secret files under `aes256gcm` reject typed; there is no legacy plaint
 
 Env secrets: `CAPCLI_SECRET_V2_<hex of vault path>` takes precedence over the vault file. Under `aes256gcm` an env secret still requires a valid vault key to be present. Env-sourced secrets are audited: a `vault_secret_source` log record with `source: "env"` is emitted once per ref per process, and `permit secret-reload` reports `env_sourced_refs` plus a per-ref `sources` map. An empty env secret value is `E_MISSING_SECRET`.
 
+`vault.check` is served solely by io-server, the sole `vault.key` owner; `apply` resolves every bundle `vault_refs` entry through the daemon supervisor (or the kernel bus when no supervisor is injected) before cutover, and a missing secret fails the apply.
+
 Leak scan covers raw, reversed, separator-split, and encoded secret forms (hex, base64/base64url including offset and whitespace-wrapped forms, URL/form encoding, HTML entities, unicode escapes, UTF-16LE forms) at journal insert, worker stdout/stderr, cell output, and upstream `Io` response ingress. Permit revocation fires on high-confidence matches only; short raw echoes are low-confidence and fail without revoking.
 
 ## Bundles
 
 Bundles carry an Ed25519-signed manifest (`bundle.sig.json`, version 2) over cells, views, contracts, registry, and `vault_refs`, with per-file sha256/size. `bundle.sig.json`, its manifest, and each manifest file entry are closed schemas: unknown fields are rejected with `E_CONTRACT_VIOLATION`. Unsigned bundles are rejected by default; `CAPCLI_ALLOW_UNSIGNED_BUNDLE=1` accepts them outside `prod` with an audit record and re-signs on apply, and is refused in `prod`. Any other value, and an empty `CAPCLI_BUNDLE_PUBKEY` or `CAPCLI_BUNDLE_SIGNING_KEY`, is a typed error, never treated as unset.
 
-Trust anchor: `CAPCLI_BUNDLE_PUBKEY` pin (Ed25519 public key, base64 SPKI DER or PEM), else the key at `CAPCLI_BUNDLE_SIGNING_KEY` or `<state>/private/keys/bundle-signing.key` (Ed25519 private key, PKCS8 PEM, POSIX mode `0600` or stricter, owner-checked on both sign and verify paths). A missing explicitly-configured signing key, a malformed key, an unpinned signer, and an invalid signature are `E_CONTRACT_VIOLATION` with a remedy naming the key source; signed-file content mismatch against the manifest is `E_SCHEMA_DRIFT`. No PKI or key-custody service exists; key custody is the operator's.
+Trust anchor: `CAPCLI_BUNDLE_PUBKEY` pin (Ed25519 public key, base64 SPKI DER or PEM), else the daemon-side key at `CAPCLI_BUNDLE_SIGNING_KEY` or `<state>/private/keys/bundle-signing.key` (Ed25519 private key, PKCS8 PEM, POSIX mode `0600` or stricter, owner-checked on both sign and verify paths). A missing explicitly-configured signing key, a malformed key, an unpinned signer, and an invalid signature are `E_CONTRACT_VIOLATION` with a remedy naming the key source; signed-file content mismatch against the manifest is `E_SCHEMA_DRIFT`. No PKI or key-custody service exists; key custody is the operator's.
 
 Archive format v2 enforces entry/total/decompressed caps. Legacy v1 archives remain readable at the archive layer; an unsigned bundle inside one is still rejected at the signing layer.
 
 ## Views and SQL
+
+`status --caps` carries per-server projections in `CapsResult.servers`: configured servers only, with status, lag, quarantine count, and degraded flag; governance and surface have no server rows. `log.snapshot` in `state` mode reads current cell rows directly; `history` mode reads journal entries.
 
 View SQL is parsed and proven at `verify`; the registry stores canonical SQL emitted from the proven AST, and `apply` re-proves views before cutover. `pending_applies` is root-only (`scope_key = '*'`) under every view id, including user views and CTE/subquery paths. Whole-JSON column projection is denied; JSON access goes through proven `json_extract` paths.
 
@@ -94,7 +102,7 @@ The webhook bind is loopback, TLS, or explicit `--rpc-allow-plaintext-nonloopbac
 
 ## Database, mirror, sync cache
 
-Schema version 2 (`PRAGMA user_version`). Migrations run as ordered steps with a pre-migration backup (`VACUUM INTO`), and boot asserts a schema fingerprint. Foreign databases (tables with `user_version 0`), future schemas, and downgrades refuse with `E_SCHEMA_DRIFT`. Opening a database never stamps a version onto an unrecognized schema.
+Schema version 3 (`PRAGMA user_version`), Day-1 canonical: boot accepts exactly schema v3 (or a fresh empty database) and asserts a schema fingerprint. Any other `user_version` — older, newer, or foreign tables with `user_version 0` — refuses with `E_SCHEMA_DRIFT`; there are no schema migrations and no pre-migration backups. Opening a database never stamps a version onto an unrecognized schema.
 
 `WalMirror` (`s3://`) ships WAL only up to committed-frame boundaries, records per-chunk sha256 in `head.json`, and writes with fenced conditional PUTs (`If-Match`/`If-None-Match`); a `412` fences the displaced holder. Claim verifies chunk hashes, WAL salt/checksum chain, database integrity, and instance identity before the epoch CAS. WAL salt mismatch on ship triggers a checkpoint resync.
 

@@ -13,34 +13,33 @@ const caps: CapsResult = {
   views: [],
   resources: [],
   pending_applies: [],
+  servers: [
+    { id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
+    { id: "graph", status: "degraded", lag_commit_seq: 3, quarantined_count: 2, degraded: true },
+  ],
 };
 
 describe("per-server caps format", () => {
   test("formatCapsResult prints server status, lag, quarantine, degraded", () => {
-    const text = formatCapsResult(caps, width, "capcli status", [
-      { id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
-      { id: "graph", status: "degraded", lag_commit_seq: 3, quarantined_count: 2, degraded: true },
-    ]);
+    const text = formatCapsResult(caps, width, "capcli status");
     expect(text).toContain("graph");
     expect(text).toContain("lag_commit_seq 3");
     expect(text).toContain("quarantined 2");
     expect(text).toContain("degraded");
   });
 
-  test("formatSurfaceResult extracts data.servers defensively", () => {
+  test("formatSurfaceResult renders caps.servers from the presentation", () => {
     const result: VerbResult = {
       ok: true,
       verb: "status",
       stateModified: false,
-      data: {
-        servers: [{ id: "graph", status: "down", lag_commit_seq: 9, quarantined_count: 0, degraded: false }, { bogus: true }],
-      },
+      data: {},
       nextCommand: "capcli status",
       presentation: { kind: "caps", value: caps },
     };
     const text = formatSurfaceResult(result, false, width);
     expect(text).toContain("graph");
-    expect(text).toContain("down");
+    expect(text).toContain("degraded");
   });
 });
 

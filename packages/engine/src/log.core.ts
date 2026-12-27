@@ -9,7 +9,7 @@ import {
   isJcsObject,
   parseJcs,
 } from "@capcli/protocol";
-import type { JournalRow } from "./store.types.js";
+import type { CellRow, JournalRow } from "./store.types.js";
 
 export const BUNDLE_CHANGED_TARGET = "bundle.swap";
 
@@ -52,6 +52,27 @@ export const rowEntryCore = (row: JournalRow, postState: JcsValue | null, meta: 
   deleted_at: row.deleted_at,
   ctx_ts: row.ctx_ts,
   post_state: row.deleted_at !== null ? null : postState,
+  ...(meta !== undefined ? { meta } : {}),
+});
+
+export const cellSnapshotEntryCore = (
+  cell: CellRow,
+  snapshotCommitSeq: number,
+  postState: JcsValue | null,
+  meta: SchemaMetaMap | undefined,
+): ChangefeedRowEntry => ({
+  kind: "row",
+  commit_seq: snapshotCommitSeq,
+  seq: snapshotCommitSeq,
+  state_epoch: cell.state_epoch,
+  schema_ver: cell.schema_ver,
+  cell_type: cell.cell_type,
+  partition_key: cell.partition_key,
+  scope_key: cell.scope_key,
+  taint: cell.taint,
+  deleted_at: cell.deleted_at,
+  ctx_ts: cell.last_ts,
+  post_state: cell.deleted_at !== null ? null : postState,
   ...(meta !== undefined ? { meta } : {}),
 });
 

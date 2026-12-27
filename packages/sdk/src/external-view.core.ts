@@ -1,4 +1,5 @@
 import {
+  EXTERNAL_VIEW_TAINT_POLICIES,
   type ExternalViewSpec,
   type JcsObject,
   type SchemaNode,
@@ -13,8 +14,6 @@ import {
 import type { ExternalViewBuilder, InitialExternalViewPhase } from "./external-view.types.js";
 import { assertNonEmptyCore, assertSafeEntityIdCore, fail } from "./fail.core.js";
 import { isSchemaNodeCarrier, once } from "./schema.core.js";
-
-const TAINT_POLICIES: readonly TaintPolicy[] = ["aggregate", "clean_only"];
 
 interface ExternalViewState {
   readonly provider: string;
@@ -79,7 +78,7 @@ const makeBuilder = (state: ExternalViewState): ExternalViewBuilderCore => {
   return Object.freeze({
     doc: (text: string) => next({ doc: once(state.doc, "doc", assertNonEmptyCore(text, `${label} doc`)) }),
     taintPolicy: (policy: unknown) => {
-      const hit = typeof policy === "string" ? pickOneOf(TAINT_POLICIES, policy) : undefined;
+      const hit = typeof policy === "string" ? pickOneOf(EXTERNAL_VIEW_TAINT_POLICIES, policy) : undefined;
       return hit !== undefined ? next({ taintPolicy: hit }) : fail(`${label} taintPolicy must be aggregate or clean_only`);
     },
     params: (schema: unknown) => next({ params: once(state.params, "params", objectSchemaOf(schema, `${label} params`)) }),

@@ -2,7 +2,7 @@ import { type BundleRow, DiagCode, type HashFn, type RuntimeMetaRow, type SqlSca
 import type { BootPragmaSnapshot } from "./driver.types.js";
 import { buildCellIndexDdlCore } from "./store-schema.core.js";
 import { countRows, inImmediateTxn, withEngineDb } from "./store-txn.core.js";
-import type { EngineStore, MigrationStepCore, RuntimeMetaSqlRow, SchemaStateCore } from "./store.types.js";
+import type { EngineStore, RuntimeMetaSqlRow, SchemaStateCore } from "./store.types.js";
 
 export function readRuntimeMeta(store: EngineStore): RuntimeMetaRow {
   const row = withEngineDb(store, "ro", (db) => db.get<RuntimeMetaSqlRow>("SELECT * FROM runtime_meta WHERE id = 1"));
@@ -104,13 +104,6 @@ export function readSchemaState(store: EngineStore): SchemaStateCore {
 
 export function applyBootPragmas(store: EngineStore): void {
   withEngineDb(store, "rw", (db) => db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;"));
-}
-
-export function applyMigrationStep(store: EngineStore, step: MigrationStepCore): void {
-  inImmediateTxn(store, (db) => {
-    for (const stmt of step.statements) db.exec(stmt);
-    db.exec(`PRAGMA user_version = ${step.toVersion};`);
-  });
 }
 
 export function applyFreshSchema(store: EngineStore, statements: readonly string[], version: number): void {

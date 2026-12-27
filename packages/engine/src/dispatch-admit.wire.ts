@@ -13,15 +13,8 @@ import {
 import { hmacSha256Hex, readFreeDiskPct } from "@capcli/runtime";
 import { buildAdmissionContextCore, buildDeniedJournalCore, validateAdmissionChecks } from "./dispatch-admit.core.js";
 import type { EngineHandleOptions } from "./driver.types.js";
-import {
-  type ExecutionContext,
-  assertVaultScanClean,
-  assertVaultScanCleanSync,
-  loadExecutionContext,
-  redactVaultText,
-  redactVaultTextSync,
-} from "./execution-context.wire.js";
-import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
+import { assertVaultScanClean, loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
+import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
 import { readAdmissionRowsInTxn } from "./signal-lifecycle.wire.js";
 import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./signal-lifecycle.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
@@ -166,16 +159,6 @@ const deniedError = (
   );
 };
 
-const syncRedactor =
-  (exec: ExecutionContext) =>
-  (text: string): string => {
-    try {
-      return redactVaultTextSync(exec, text);
-    } catch {
-      return "[REDACTED]";
-    }
-  };
-
 export async function admitSignal(
   store: EngineStore,
   input: AdmissionEmitInput,
@@ -211,19 +194,24 @@ export async function admitSignal(
   }
 }
 
-export function admitSignalSync(
+export function admitSignalWithoutVaultScanSync(
   store: EngineStore,
   input: AdmissionEmitInput,
   now: number,
   options: EngineHandleOptions = {},
 ): AdmissionEmitResult {
   const rawPayloadJson = canonicalizeJcs(input.payload);
-  const exec = loadExecutionContext(store, options);
   try {
-    assertVaultScanCleanSync(exec, leakScanTextOf(input, rawPayloadJson));
     return admitSignalInner(store, input, rawPayloadJson, now, options);
   } catch (err) {
-    if (err instanceof CapcliDomainError) throw deniedError(store, input, now, err, denialFields(input, syncRedactor(exec)));
+    if (err instanceof CapcliDomainError)
+      throw deniedError(
+        store,
+        input,
+        now,
+        err,
+        denialFields(input, (text) => text),
+      );
     throw err;
   }
 }

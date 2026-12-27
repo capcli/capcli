@@ -210,21 +210,6 @@ export interface SchemaStateCore {
   readonly schemaSql: readonly string[];
 }
 
-export interface MigrationStepCore {
-  readonly fromVersion: number;
-  readonly toVersion: number;
-  readonly statements: readonly string[];
-}
-
-export type MigrationPlanKind = "fresh" | "current" | "migrate";
-
-export interface MigrationPlanCore {
-  readonly kind: MigrationPlanKind;
-  readonly fromVersion: number;
-  readonly toVersion: number;
-  readonly steps: readonly MigrationStepCore[];
-}
-
 export type SqlRowOf<T> = {
   readonly [K in keyof T]-?: T[K] extends string ? string : T[K] extends number ? number : Exclude<T[K], undefined>;
 };

@@ -19,7 +19,7 @@ export {
   writeVaultSecret,
 } from "./vault.wire.js";
 export type { ReloadVaultResult, VaultCache } from "./vault.wire.js";
-export { ensureVaultKeyFile } from "./vault-files.wire.js";
+export { ensureVaultKeyFile, vaultKeyFilePath } from "./vault-files.wire.js";
 export { assertNoVaultLeak, findVaultLeakCore, redactVaultLiteralsCore } from "./secret-leak.core.js";
 export type { SecretLeakConfidence } from "./secret-leak.core.js";
 export {

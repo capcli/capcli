@@ -160,6 +160,7 @@ export {
   MAX_TURN_BUDGET,
   RESERVED_VIEW_PARAMS,
   SKILL_MD_FILE,
+  WEBHOOK_ALLOW_PLAINTEXT_ENV,
   SYSTEM_MANIFEST_VERSION,
   TOKEN_CAGE,
 } from "./limits.core.js";
@@ -254,6 +255,15 @@ export {
   reqSqlStr,
   assertNoDuplicateJsonKeys,
 } from "./decode.core.js";
+export {
+  boolParamOfCore,
+  numParamOfCore,
+  optNumParamOfCore,
+  optStrParamOfCore,
+  reqStringParamCore,
+  strArrayParamOfCore,
+  strParamOfCore,
+} from "./param-decode.core.js";
 export type { ClosedKeysStyle, OptStrFieldOpts, ReqStrFieldOpts, AssertClosedKeysOptions } from "./decode.core.js";
 export { validateSchemaNode } from "./schema-validate.core.js";
 export { decodeSchemaNodeCore, type SchemaDecodeFail } from "./schema-decode.core.js";
@@ -393,6 +403,7 @@ export type {
   SchemaPrimitiveKind,
 } from "./schema.types.js";
 export type { ExternalViewSpec, TaintPolicy } from "./external-view.types.js";
+export { EXTERNAL_VIEW_TAINT_POLICIES, decodeExternalViewSpecCore, externalViewKeyCore } from "./external-view.core.js";
 export {
   IPC_METHODS,
   IPC_REQUEST_KEYS,
@@ -402,12 +413,14 @@ export {
   decodeIpcRequestFrame,
   decodeIpcResponseFrame,
   outboxCompleteRequestCore,
-  queryRouteRequestOfParamsCore,
   quotaRecordOfLeaseCore,
   serverHealthOfRawCore,
   encodeIpcFrame,
 } from "./ipc-codec.core.js";
 export type { IpcFrameDecode, IpcFramesDecode } from "./ipc-codec.core.js";
+export { resolvedViewEntryOfJcsCore } from "./view-def.core.js";
+export { normalizeIoReplyCore } from "./io-reply.core.js";
+export { queryRouteRequestOfParamsCore, viewEnvelopeOfQueryResultCore } from "./query-route.core.js";
 export type {
   BundleSwapRequest,
   BundleSwapResponse,
@@ -441,6 +454,8 @@ export type {
   ServerRegisterRequest,
   ServerRegisterResponse,
   ServerStatus,
+  VaultCheckRequest,
+  VaultCheckResponse,
   VaultReloadRequest,
   VaultReloadResponse,
   VaultScanRequest,
@@ -560,6 +575,7 @@ export type {
   InspectSessionResult,
   InspectTurnResult,
   RegistryResourceEntry,
+  ServerProjection,
   SurfacePresentation,
   VerifyPresentation,
   VerbFailure,

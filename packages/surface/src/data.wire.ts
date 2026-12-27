@@ -1,25 +1,24 @@
 import {
   createBackupSnapshot,
   getBlob,
-  markIoOutboxResult,
   narrowScopeKey,
   readInstanceConfig,
   reconcileAmbiguousIoRow,
   repairQuarantinedCell,
   restoreFromSnapshot,
 } from "@capcli/engine";
-import { reconcileAmbiguousIo } from "@capcli/io-server";
 import {
-  DEFAULT_SYSTEM_LIMITS,
   type DataSubcommand,
   DiagCode,
   FROZEN_LIMITS,
   assertBlobMimeMatches,
   assertSafeId,
   assertSafeRelativePath,
+  assertStrictJcs,
   assertSubcommandFlagRules,
   createCapcliError,
   findDiagnosticCode,
+  normalizeIoReplyCore,
   parseJcs,
 } from "@capcli/protocol";
 import {
@@ -34,10 +33,9 @@ import {
 } from "@capcli/runtime";
 import { readWorkspaceBlobPolicy, uploadWorkspaceBlob } from "./archive.wire.js";
 import { resolveRequestPermit } from "./auth.wire.js";
-import { createKernelBusClient } from "./bus-client.wire.js";
+import { createKernelBusClient, readBusToken } from "./bus-client.wire.js";
 import { createS3Deps } from "./mirror-controller.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
-import { getActiveSupervisor } from "./server-supervisor.wire.js";
 import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
 import type { DataCommandOptions, SurfaceContext, VerbResult } from "./surface.types.js";
 
@@ -200,16 +198,21 @@ function runDataBlobGetVerb(
   };
 }
 
-function isProviderRepairTarget(store: SurfaceStore, target: string): boolean {
-  if (target.includes(":") || target.includes(".")) return false;
+type RepairTargetKind = "cell" | "provider" | "ambiguous";
+
+function repairTargetKind(store: SurfaceStore, target: string): RepairTargetKind {
+  if (target.includes(":") || target.includes(".")) return "cell";
   const registry = readActiveRegistryJson(store);
-  if (registry?.cells[target] !== undefined) return false;
-  if (Object.keys(registry?.external_views ?? {}).some((id) => id.startsWith(`${target}.`))) return true;
+  const isCell = registry?.cells[target] !== undefined;
+  const isExternalProvider = Object.keys(registry?.external_views ?? {}).some((id) => id.startsWith(`${target}.`));
+  let isInstanceServer = false;
   try {
-    return readInstanceConfig(store).servers.some((server) => server.id === target);
+    isInstanceServer = readInstanceConfig(store).servers.some((server) => server.id === target);
   } catch {
-    return false;
+    isInstanceServer = false;
   }
+  if (isCell && (isExternalProvider || isInstanceServer)) return "ambiguous";
+  return isExternalProvider || isInstanceServer ? "provider" : "cell";
 }
 
 async function runDataRepairVerb(
@@ -219,14 +222,20 @@ async function runDataRepairVerb(
   target: string,
   opts: DataCommandOptions,
 ): Promise<VerbResult> {
-  if (isProviderRepairTarget(store, target)) {
-    const supervisor = getActiveSupervisor(ctx.stateDir);
+  const kind = repairTargetKind(store, target);
+  if (kind === "ambiguous")
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `data repair target ${target} is ambiguous: cell ${target} and view provider ${target} share the bare data-repair namespace; repair the cell via ${target}:<partition_key>; provider repair requires renaming the cell or the provider and re-applying`,
+      culprit: "caller",
+      nextCommand: `capcli data repair ${target}:<partition_key> --confirm`,
+    });
+  if (kind === "provider") {
+    const repairReq = { provider: target, ...(opts.dropPoison ? { drop_poison: true } : {}) };
     const result =
-      supervisor !== undefined
-        ? await supervisor.repair(target, opts.dropPoison)
-        : {
-            ...(await createKernelBusClient(ctx.stateDir).repair({ provider: target, ...(opts.dropPoison ? { drop_poison: true } : {}) })),
-          };
+      ctx.supervisor !== undefined
+        ? await ctx.supervisor.repair(repairReq)
+        : await createKernelBusClient(ctx.stateDir, readBusToken(ctx.stateDir)).repair(repairReq);
     return {
       ok: true,
       verb: "data",
@@ -249,30 +258,15 @@ async function runDataRepairVerb(
 async function runDataReconcileIoVerb(store: SurfaceStore, target: string, opts: DataCommandOptions): Promise<VerbResult> {
   const payload = opts.payload !== undefined ? parseJcs(opts.payload) : undefined;
   const errCode = typeof payload === "string" ? findDiagnosticCode(payload) : undefined;
-  const config = readInstanceConfig(store);
-  const host = {
-    settle: (ioId: string, result: Parameters<typeof markIoOutboxResult>[2], atMs: number) => markIoOutboxResult(store, ioId, result, atMs),
-    reconcileAmbiguous: async (
-      input: Parameters<typeof reconcileAmbiguousIoRow>[1],
-      reply: Parameters<typeof reconcileAmbiguousIoRow>[2],
-      atMs: number,
-    ) => reconcileAmbiguousIoRow(store, input, reply, atMs),
-    vaultSecrets: () => ({}),
-    limits: () => DEFAULT_SYSTEM_LIMITS,
-    env: () => config.env,
-  };
-  const reconciled =
+  const input =
     (opts.resolution ?? "ok") === "ok"
-      ? await reconcileAmbiguousIo(host, { io_id: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) }, nowMs())
-      : await reconcileAmbiguousIo(
-          host,
-          {
-            io_id: target,
-            resolution: "fail",
-            ...(errCode !== undefined ? { error_code: errCode } : {}),
-          },
-          nowMs(),
-        );
+      ? ({ io_id: target, resolution: "ok", ...(payload !== undefined ? { payload } : {}) } as const)
+      : ({ io_id: target, resolution: "fail", ...(errCode !== undefined ? { error_code: errCode } : {}) } as const);
+  const reply =
+    input.resolution === "ok"
+      ? normalizeIoReplyCore(true, assertStrictJcs(input.payload ?? null), undefined, undefined, input.io_id)
+      : normalizeIoReplyCore(false, undefined, input.error_code ?? DiagCode.E_IO_UPSTREAM, undefined, input.io_id);
+  const reconciled = await reconcileAmbiguousIoRow(store, input, reply, nowMs());
   if (!reconciled)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,

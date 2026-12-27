@@ -1,4 +1,6 @@
 import {
+  type ServerSupervisor,
+  deriveStateDirFromDbPathCore,
   inspectPermitRow,
   matchPermitRightCore,
   readAmbiguousIoCountsByResource,
@@ -7,12 +9,13 @@ import {
   readRuntimeMeta,
 } from "@capcli/engine";
 import { loadStagedBundle, parseRegistryJsonCore } from "@capcli/governance";
-import { type AuthenticatedPermit, type CapsResult, DiagCode, createCapcliError } from "@capcli/protocol";
+import { type AuthenticatedPermit, type CapsResult, DiagCode, type ServerProjection, createCapcliError } from "@capcli/protocol";
+import { join } from "@capcli/runtime";
 import { readLatestBundleSha } from "./bundle.wire.js";
-import { type CapsServerEntry, projectCaps, projectDrift } from "./caps-projection.core.js";
+import { busSocketPath, createBusClient, readBusToken } from "./bus-client.wire.js";
+import { projectCaps, projectDrift } from "./caps-projection.core.js";
 import { toJcsObjectCore } from "./jcs-payload.core.js";
 import type { CoveragePermitInput } from "./projection.types.js";
-import { getActiveSupervisor } from "./server-supervisor.wire.js";
 import { type SurfaceStore, listPendingAppliesForSurface, readActiveRegistryJson } from "./store.wire.js";
 import type { StatusCommandOptions, VerbResult } from "./surface.types.js";
 
@@ -33,64 +36,79 @@ export function resolveForPermit(store: SurfaceStore, auth: AuthenticatedPermit,
   return { id: row.id, principal: row.principal, taint: row.taint, scope_key: row.scope_key, rights: row.rights };
 }
 
-export function buildCapsSnapshot(
+export async function readServerProjections(store: SurfaceStore, supervisor?: ServerSupervisor): Promise<readonly ServerProjection[]> {
+  if (supervisor !== undefined) return supervisor.projections();
+  const meta = readRuntimeMeta(store);
+  let configured: readonly { readonly id: string; readonly kind: string }[] = [];
+  try {
+    configured = readInstanceConfig(store).servers;
+  } catch {
+    configured = [];
+  }
+  const ids = [...new Set(["io", "sql_view", ...configured.filter((server) => server.kind !== "gov").map((server) => server.id)])];
+  const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
+  const bus = createBusClient({
+    socketPath: busSocketPath(stateDir),
+    dataDir: join(stateDir, "private", "servers", "surface"),
+    ...(readBusToken(stateDir) !== undefined ? { token: readBusToken(stateDir) } : {}),
+    timeoutMs: 500,
+  });
+  return Promise.all(
+    ids.map(async (id): Promise<ServerProjection> => {
+      try {
+        const health = await bus.health({ server_id: id });
+        const quarantined = health.quarantined_count ?? 0;
+        const degraded = health.degraded === true || quarantined > 0;
+        const status = health.status ?? (health.ok ? "up" : "down");
+        return {
+          id,
+          status: status === "up" && degraded ? "degraded" : status,
+          lag_commit_seq: Math.max(0, meta.commit_seq - health.high_water_commit_seq),
+          quarantined_count: quarantined,
+          degraded,
+        };
+      } catch {
+        return { id, status: "down", lag_commit_seq: meta.commit_seq, quarantined_count: 0, degraded: false };
+      }
+    }),
+  );
+}
+
+export async function buildCapsSnapshot(
   store: SurfaceStore,
   auth: AuthenticatedPermit,
   scopeKey: string,
   opts: StatusCommandOptions,
+  supervisor?: ServerSupervisor,
   limit?: number,
-): { readonly caps: CapsResult; readonly writeSeq: number; readonly activeBundleSha: string } {
+): Promise<{ readonly caps: CapsResult; readonly writeSeq: number; readonly activeBundleSha: string }> {
   const meta = readRuntimeMeta(store);
   const registry = readActiveRegistryJson(store);
   const liveCells = readCellCounts(store, scopeKey);
   const ambiguousByRes = readAmbiguousIoCountsByResource(store, null, scopeKey);
   const pending = auth.scope_key === "*" ? listPendingAppliesForSurface(store) : [];
+  const servers = await readServerProjections(store, supervisor);
   const caps = projectCaps({
     registry,
     permit: toCoveragePermit(auth),
     liveCells,
     ambiguousByResource: ambiguousByRes,
     pendingApplies: pending,
+    servers,
     opts: { attentionOnly: Boolean(opts.attention), sliceCell: opts.sliceCell, sessionId: opts.session, scopeKey, limit },
     matchRight: matchPermitRightCore,
   });
   return { caps, writeSeq: meta.write_seq, activeBundleSha: meta.active_bundle_sha ?? "" };
 }
 
-export async function readServerProjections(store: SurfaceStore, stateDir?: string): Promise<readonly CapsServerEntry[]> {
-  const supervisor = getActiveSupervisor(stateDir);
-  if (supervisor !== undefined) return supervisor.projections();
-  const meta = readRuntimeMeta(store);
-  let configured: readonly { readonly id: string }[] = [];
-  try {
-    configured = readInstanceConfig(store).servers;
-  } catch {
-    configured = [];
-  }
-  return [
-    { id: "io", status: "down", lag_commit_seq: meta.commit_seq, quarantined_count: 0, degraded: false },
-    { id: "sql_view", status: "down", lag_commit_seq: meta.commit_seq, quarantined_count: 0, degraded: false },
-    { id: "gov", status: "down", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
-    { id: "surface", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false },
-    ...configured.map(
-      (server): CapsServerEntry => ({
-        id: server.id,
-        status: "down",
-        lag_commit_seq: meta.commit_seq,
-        quarantined_count: 0,
-        degraded: false,
-      }),
-    ),
-  ];
-}
-
-export function runCapsProjection(
+export async function runCapsProjection(
   store: SurfaceStore,
   auth: AuthenticatedPermit,
   scopeKey: string,
   opts: StatusCommandOptions,
-): VerbResult {
-  const { caps } = buildCapsSnapshot(store, auth, scopeKey, opts);
+  supervisor?: ServerSupervisor,
+): Promise<VerbResult> {
+  const { caps } = await buildCapsSnapshot(store, auth, scopeKey, opts, supervisor);
   const nextCommand = caps.cells[0] !== undefined ? `capcli inspect ${caps.cells[0].id}` : "capcli verify";
   return {
     ok: true,

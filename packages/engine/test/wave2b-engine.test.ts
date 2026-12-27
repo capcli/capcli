@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DiagCode, type JcsValue, isJcsObject, parseJcs, parseSystemManifest } from "@capcli/protocol";
@@ -11,7 +11,6 @@ import { initRuntimeMeta } from "../src/store.wire.js";
 import { classifyWaitOutcomeCore } from "../src/wait-outcome.core.js";
 
 const roots: string[] = [];
-const isWin32 = process.platform === "win32";
 const makeDir = (label: string): string => {
   const dir = mkdtempSync(join(tmpdir(), `capcli-wave2b-${label}-`));
   roots.push(dir);
@@ -156,7 +155,7 @@ describe("store open integrity", () => {
     expect(existsSync(`${dbPath}-wal`)).toBe(false);
     expect(readdirSync(dir).some((n) => n.includes(".corrupt-") && n.endsWith("-wal"))).toBe(true);
   });
-  test("v1 db already containing v2 column fails typed before backup accumulation", () => {
+  test("v1 db fails typed and writes no backup", () => {
     const dir = makeDir("migshape");
     const dbPath = join(dir, "private", "capcli.db");
     const seed = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
@@ -170,8 +169,8 @@ describe("store open integrity", () => {
     const priv = join(dir, "private");
     expect(readdirSync(priv).filter((n) => n.startsWith("pre-migration"))).toEqual([]);
   });
-  test("migration backup is deterministic under private and private to the owner", () => {
-    const dir = makeDir("migbackup");
+  test("v1-shaped db rejects typed and writes no backup", () => {
+    const dir = makeDir("v1shape");
     const dbPath = join(dir, "private", "capcli.db");
     const seed = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
     initRuntimeMeta(seed, "inst", JSON.stringify(CONFIG));
@@ -181,12 +180,8 @@ describe("store open integrity", () => {
       "DROP INDEX IF EXISTS idx_signals_partition; DROP INDEX IF EXISTS idx_journal_commit_seq; ALTER TABLE signals DROP COLUMN partition_key; ALTER TABLE runtime_meta DROP COLUMN commit_seq; ALTER TABLE journal DROP COLUMN commit_seq; ALTER TABLE journal DROP COLUMN state_epoch; ALTER TABLE journal DROP COLUMN schema_ver; ALTER TABLE journal DROP COLUMN taint; ALTER TABLE journal DROP COLUMN deleted_at; ALTER TABLE journal DROP COLUMN post_state_zst; PRAGMA user_version = 1;",
     );
     raw.close();
-    const migrated = openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } });
-    migrated.close();
-    const backup = join(dir, "private", "pre-migration-v1-to-v3.db");
-    expect(existsSync(backup)).toBe(true);
-    if (!isWin32) expect(statSync(backup).mode & 0o777).toBe(0o600);
-    expect(readFileSync(backup).subarray(0, 15).toString("utf8")).toBe("SQLite format 3");
+    expect(codeOf(() => openEngineStore({ dbPath: dbPath, policy: { kind: "bootstrap" } }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(existsSync(join(dir, "private", "pre-migration-v1-to-v3.db"))).toBe(false);
   });
 });
 

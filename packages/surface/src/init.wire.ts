@@ -2,6 +2,7 @@ import {
   authenticatePermit,
   narrowScopeKey,
   readActiveRegistry,
+  readInstanceFileConfig,
   readJournalByCorrScoped,
   redactSecrets,
   synthesizePii,
@@ -40,12 +41,20 @@ import type { RemoteControlRpc, VerbResult } from "./surface.types.js";
 import type { InitCommandOptions, SurfaceContext } from "./surface.types.js";
 
 async function runInitResourceVerb(
-  workspaceDir: string,
+  ctx: SurfaceContext,
   resourceId: string,
   openapi: string,
   options: InitCommandOptions,
 ): Promise<VerbResult> {
+  const workspaceDir = ctx.workspaceDir;
   const safeId = assertSafeId(resourceId, "resource_id");
+  if (options.fetchRemote && readInstanceFileConfig(ctx.stateDir)?.profile === "isolated")
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy:
+        "remote OpenAPI fetch is in-process egress and never runs under profile isolated; download the spec to a workspace file and run capcli init resource with the local file, or fetch during embedded/bootstrap init before switching the instance to isolated",
+      culprit: "caller",
+    });
   const input = { resource_id: safeId, source: openapi, ops: options.ops ?? [], fetch_remote: Boolean(options.fetchRemote) };
   const localPath = isAbsolutePath(openapi) ? openapi : join(workspaceDir, openapi);
   if (!options.fetchRemote && !fileExists(localPath))
@@ -206,7 +215,7 @@ export async function runInitVerb(
   if (scaffold !== undefined) return scaffold;
   if (options.openapi !== undefined)
     return runInitResourceVerb(
-      ctx.workspaceDir,
+      ctx,
       positional[0] === "resource" ? (positional[1] ?? "api") : (positional[0] ?? "api"),
       options.openapi,
       options,

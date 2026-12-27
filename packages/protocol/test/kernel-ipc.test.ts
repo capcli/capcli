@@ -132,6 +132,13 @@ describe("ipc codec", () => {
   });
   test("request frame closed-key validation per method", () => {
     expect(IPC_METHODS).toContain("vault.scan");
+    expect(IPC_METHODS).toContain("vault.check");
+    expect(decodeIpcRequestFrame({ id: "r2", method: "vault.check", params: { vault_refs: ["vault://probe/key"] } }).method).toBe(
+      "vault.check",
+    );
+    expect(() => decodeIpcRequestFrame({ id: "r2", method: "vault.check", params: { vault_refs: [], bogus: 1 } })).toThrow(
+      "unknown ipc vault.check params key",
+    );
     const req = decodeIpcRequestFrame({
       id: "r1",
       method: "log.tail",

@@ -122,7 +122,15 @@ export type {
   RuntimeSocketHandlers,
 } from "./socket.adapter.js";
 export { detectStoreIsolation, prepareServerSpawn, prepareWorkerSpawn, probeWorkerSandbox } from "./sandbox.adapter.js";
-export type { ServerSpawnInput, ServerSpawnPlan, WorkerSandboxMode, WorkerSpawnPlan } from "./sandbox.adapter.js";
+export type {
+  SandboxProcMode,
+  ServerNetworkPolicy,
+  ServerSpawnDeps,
+  ServerSpawnInput,
+  ServerSpawnPlan,
+  WorkerSandboxMode,
+  WorkerSpawnPlan,
+} from "./sandbox.adapter.js";
 export {
   afterMs,
   currentCwd,

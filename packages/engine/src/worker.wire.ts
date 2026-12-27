@@ -17,7 +17,7 @@ import {
 import { type WorkerSpawnPlan, afterMs, pathExists, prepareWorkerSpawn, readCappedStream, spawnProcess } from "@capcli/runtime";
 import type { VaultScanFn, WorkerMode, WorkerRunOptions } from "./driver.types.js";
 import { resolveWorkerSandboxMode } from "./env-policy.wire.js";
-import type { SecretLeakConfidence } from "./secret-leak.core.js";
+import type { SecretLeakConfidence } from "./schema-redact.core.js";
 import { decodeTurnOutputCore, decodeUpcastOutputCore, validateWorkerEgressCore } from "./worker.core.js";
 
 export type { WorkerRunOptions } from "./driver.types.js";

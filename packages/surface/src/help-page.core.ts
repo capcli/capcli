@@ -22,7 +22,7 @@ export function buildHelpText(verb: CapcliVerb): string {
   if ((spec?.requiredWireKeys.length ?? 0) > 0) lines.push(`required: ${(spec?.requiredWireKeys ?? []).join(", ")}`);
   lines.push("flags:");
   for (const flag of CLI_FLAG_SPECS) {
-    if (!specAppliesToVerb(flag, verb)) continue;
+    if (flag.wireOnly === true || !specAppliesToVerb(flag, verb)) continue;
     const value = flag.kind === "boolean" ? "" : ` <${flag.enumValues !== undefined ? flag.enumValues.join("|") : flag.kind}>`;
     lines.push(`  ${flag.cliFlag}${value} — ${flag.description}`);
   }

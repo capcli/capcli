@@ -86,7 +86,7 @@ export async function runSnapshotAndTailStages(input: SnapshotTailInput, startMs
       staged.registry,
       artifacts.systemManifest.limits.timeout_ms,
     );
-    commitStagedBundleCutover({
+    await commitStagedBundleCutover({
       store: snapStore,
       staged,
       expectedBaseSha: prevRegistry?.bundle_sha256 ?? null,
@@ -104,7 +104,7 @@ export async function runSnapshotAndTailStages(input: SnapshotTailInput, startMs
     diagnostics: snapDiags,
   };
   const scenStart = nowMs();
-  const scenPath = sliceCell === undefined ? buildScenarioStorePath(stagingDir, snapStore, staged, snapStart) : snapPath;
+  const scenPath = sliceCell === undefined ? await buildScenarioStorePath(stagingDir, snapStore, staged, snapStart) : snapPath;
   const scenRunDiags = sliceCell !== undefined ? [] : await runBundleScenarios(stagingDir, bundleDir, scenPath, artifacts, snapStart);
   const scenStage: VerifyStageResult = {
     stage: "scenarios",

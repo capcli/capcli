@@ -51,13 +51,14 @@ export async function runUpCommand(
         recovery: opts.recovery,
         tls,
         allowPlaintextNonLoopback,
+        ...(ctx.selfExe !== undefined ? { selfExe: ctx.selfExe } : {}),
       },
-      (input, archive, activeStore, peerUid) =>
+      (input, archive, activeStore, supervisor, peerUid) =>
         invokeCapcliTransportWithFiles(
           buildTransportDeps({
             store: activeStore ?? store,
             syncDbHandle: handle,
-            ctx: { ...daemonCtx, hostUid: trustedUidFromPeer(peerUid) },
+            ctx: { ...daemonCtx, hostUid: trustedUidFromPeer(peerUid), supervisor },
             headers: {},
             isTty: false,
             mode: "remote",
@@ -66,13 +67,13 @@ export async function runUpCommand(
           input,
           archive,
         ),
-      (verb, payload, token, activeStore, peerUid) =>
+      (verb, payload, token, activeStore, supervisor, peerUid) =>
         handleDaemonControlVerb({
           verb,
           payload,
           token,
           activeStore,
-          ctx: { ...ctx, mode: "remote", hostUid: trustedUidFromPeer(peerUid) },
+          ctx: { ...ctx, mode: "remote", hostUid: trustedUidFromPeer(peerUid), supervisor },
           stopFn: stopRef.current,
         }),
     );

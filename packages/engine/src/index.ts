@@ -34,7 +34,8 @@ export {
   touchHeartbeat,
 } from "./store-meta.wire.js";
 export { expireStaleSignals, readPendingUpcastCells, readPendingUpcastSignals } from "./cutover-commit.wire.js";
-export { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState } from "./cell.wire.js";
+export { countAffectedCells, countLiveCellsByType, readActiveCells, readCellJsonState, readSnapshotCells } from "./cell.wire.js";
+export type { CellSnapshotFilter } from "./cell.wire.js";
 export { penalizePermit, recordDenialAndCount } from "./permit-table.wire.js";
 export { cancelSignal, readLeasedTurnCount, readSignalsByCorrScoped, replayDlqSignal } from "./signal.wire.js";
 export { reclaimDeadEpochLeases, reclaimExpiredLeases } from "./signal-lifecycle.wire.js";
@@ -62,7 +63,7 @@ export { markIoOutboxResult, reconcileAmbiguousIoRow, settleScenarioOutboxItem }
 export { checkpointSqliteTruncate, readDbInstanceId } from "./sqlite-file.wire.js";
 export { createBackupSnapshot, restoreFromSnapshot, restoreSnapshotFile, vacuumBackup } from "./backup-snapshot.wire.js";
 export { runLifecycleSweep } from "./journal-archive.wire.js";
-export { admitSignal, admitSignalSync } from "./dispatch-admit.wire.js";
+export { admitSignal, admitSignalWithoutVaultScanSync } from "./dispatch-admit.wire.js";
 export { waitCorrSettled, waitForInFlightTurnsDrained } from "./wait.wire.js";
 export { loadExecutionContext } from "./execution-context.wire.js";
 export type { ExecutionContext } from "./execution-context.wire.js";
@@ -87,8 +88,8 @@ export {
   shipWalChunks,
 } from "./mirror.wire.js";
 export { readS3CredentialsFromEnv, s3DeleteObject, s3GetObject, s3ListKeys, s3PutObject } from "./s3.wire.js";
-export { redactSecrets, secretLeakConfidenceOfReasonCore } from "./secret-leak.core.js";
-export type { SecretLeakConfidence } from "./secret-leak.core.js";
+export { redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
+export type { SecretLeakConfidence } from "./schema-redact.core.js";
 export { synthesizePii } from "./pii-synth.core.js";
 export { attachBlobRefRow, detachBlobRefsRow } from "./blob.wire.js";
 export { getBlob, putBlob } from "./blob-store.wire.js";
@@ -160,6 +161,7 @@ export { handleLogSnapshot, handleLogTail } from "./log.wire.js";
 export {
   assertCursorLiveCore,
   bundleChangedEntryCore,
+  cellSnapshotEntryCore,
   changefeedEntryCore,
   highWaterCore,
   isBundleChangedRowCore,
@@ -167,7 +169,10 @@ export {
   matchesMetaTagsCore,
   rowEntryCore,
 } from "./log.core.js";
-export { createKernelBus } from "./bus.wire.js";
+export { createKernelBus, envForServerKind, spawnPolicyForServerKind } from "./bus.wire.js";
+export type { ServerSpawnPolicy } from "./bus.wire.js";
+export { startServerSupervisor } from "./supervisor.wire.js";
+export type { KernelBusHandler, ServerSupervisor, SupervisorInput, SupervisorWebhookInput } from "./supervisor.wire.js";
 export type { BusCallerContext, EmbeddedServerHandler, KernelBus, KernelBusOptions } from "./bus.wire.js";
 export {
   assertBusRightCore,
@@ -181,13 +186,8 @@ export {
 export { claimOutboxLeases, claimPendingIoOutboxIds, readIoOutboxItem, settleOutboxFromServer } from "./outbox.wire.js";
 export { readWebhookPermit, revokePermitRow } from "./permit-table.wire.js";
 export type { ClaimOutboxOptions, OutboxSettleFact } from "./outbox.wire.js";
-export {
-  insertBundleChangedInTxn,
-  readJournalSnapshotRows,
-  readJournalTailRows,
-  readMinRetainedCommitSeq,
-} from "./journal.wire.js";
-export type { BundleChangedFact, JournalSnapshotFilter, JournalTailFilter } from "./journal.wire.js";
+export { insertBundleChangedInTxn, readJournalTailRows, readMinRetainedCommitSeq } from "./journal.wire.js";
+export type { BundleChangedFact, JournalTailFilter } from "./journal.wire.js";
 export { bumpCommitSeq, readCommitSeq } from "./store-txn.core.js";
 export { ENGINE_SCHEMA_VERSION } from "./store-schema.core.js";
 export { assertPermitRowActiveCore, isKernelRightCore } from "./permit.core.js";

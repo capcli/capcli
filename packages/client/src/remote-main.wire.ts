@@ -80,6 +80,7 @@ export async function runRemoteMain(argv: readonly string[], ctx: RemoteClientCo
         isTty: effectiveTty,
         authHeader: permitToken,
         headers: resolveShellHeaders(shell, effectiveTty, env),
+        ...(typeof shell.wireArgs["secret_value"] === "string" ? { extraArgs: { secret_value: shell.wireArgs["secret_value"] } } : {}),
       });
     },
   });

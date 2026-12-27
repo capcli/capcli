@@ -19,7 +19,6 @@ import {
   readCommittedCellJournalRows,
   readCommittedTransitionCounts,
   readJournalByCorrScoped,
-  readJournalSnapshotRows,
   readJournalTailRows,
   readJournalTurnById,
   readLastJournalRow,
@@ -320,7 +319,6 @@ describe("journal, metrics, signal repos", () => {
       expect(readSessionJournalRows(store, "sess_1", "tenant")).toEqual([]);
       expect(readLastJournalRow(store, "tenant")?.turn_id).toBe("t2");
       expect(readCommittedTransitionCounts(store, "order", "tenant").length).toBeGreaterThanOrEqual(0);
-      expect(readJournalSnapshotRows(store, { scopeKeys: ["tenant"] }).length).toBeGreaterThanOrEqual(1);
       expect(readJournalTailRows(store, { afterSeq: 0, limit: 10 }).length).toBeGreaterThanOrEqual(1);
       expect(readMinRetainedCommitSeq(store)).toBe(1);
       expect(readColdJournalRows(store, Date.now() + 10_000_000, 1).length).toBeGreaterThanOrEqual(0);

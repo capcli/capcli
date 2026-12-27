@@ -153,7 +153,7 @@ interface CheckEmitIfStateInput {
   readonly targetKey: string;
   readonly requiredFields: readonly string[];
   readonly currentCas: string;
-  readonly loadSnapshot: () => SyncSnapshotPayload;
+  readonly loadSnapshot: () => Promise<SyncSnapshotPayload>;
 }
 
 export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<EmitPreFlightResult> {
@@ -170,7 +170,7 @@ export async function checkEmitIfState(input: CheckEmitIfStateInput): Promise<Em
   });
   const fieldsRegistry = createFieldsRegistry(scopeMeta.known_fields);
   const prevRecord = syncDb.getBaseline(scopeMeta.scope, tok.state);
-  const snap = loadSnapshot();
+  const snap = await loadSnapshot();
   const currState = meta.codec.hashState(protocolVer, snap.items);
   const inWindow = resolveWindowVisible(meta, tok, targetKey, fieldsRegistry, snap.items);
   const visErr = tryAssertVisible(meta.policy, tok.viewSig, { targetKey, requiredFields, fieldsRegistry, inWindow });

@@ -32,8 +32,10 @@ export const decodeVaultKey = (raw: string, label: string): Uint8Array => {
   return out;
 };
 
+export const vaultKeyFilePath = (stateDir: string): string => `${stateDir}/private/keys/vault.key`;
+
 export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
-  const keyPath = `${stateDir}/private/keys/vault.key`;
+  const keyPath = vaultKeyFilePath(stateDir);
   if (!pathExists(keyPath)) return null;
   assertPrivateKeyFileMode(keyPath, "vault key file");
   let text: string;
@@ -51,7 +53,7 @@ export const readVaultKeyFile = (stateDir: string): Uint8Array | null => {
 };
 
 export function ensureVaultKeyFile(stateDir: string): string {
-  const keyPath = `${stateDir}/private/keys/vault.key`;
+  const keyPath = vaultKeyFilePath(stateDir);
   if (pathExists(keyPath)) {
     assertPrivateKeyFileMode(keyPath, "vault key file");
     readVaultKeyFile(stateDir);

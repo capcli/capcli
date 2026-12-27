@@ -14,6 +14,7 @@ import {
   type RegistryJson,
   type RegistryViewEntry,
   type SchemaNode,
+  parseExternalViewTargetCore,
 } from "@capcli/protocol";
 import { BUNDLE_ENTRY_RE, validateBundleExportFilesCore } from "../src/archive.core.js";
 import { writeBundleExportFiles } from "../src/archive.wire.js";
@@ -67,7 +68,6 @@ import {
   compileEntityPolicyConfigCore,
   externalViewEntryCore,
   mergeFenceFieldsCore,
-  parseExternalViewTargetCore,
   resolveExternalViewSpecCore,
   resolveRegisteredViewEntryCore,
   scalarFenceColsCore,
@@ -351,6 +351,7 @@ describe("caps projection cores", () => {
       ],
       ambiguousByResource: { api: 2 },
       pendingApplies: [],
+      servers: [{ id: "io", status: "up", lag_commit_seq: 0, quarantined_count: 0, degraded: false }],
       opts: { attentionOnly: false, sliceCell: "order", sessionId: "sess", scopeKey: "*", limit: 2 },
       matchRight: () => true,
     });
@@ -361,12 +362,14 @@ describe("caps projection cores", () => {
     expect(caps.cells[0]?.in_slice).toBe(true);
     expect(caps.cells.find((c) => c.id === "order")?.summary.endsWith("...")).toBe(true);
     expect(caps.resources[0]?.ambiguous).toBe(2);
+    expect(caps.servers.map((s) => s.id)).toEqual(["io"]);
     const attention = projectCaps({
       registry: reg,
       permit,
       liveCells: [{ cellType: "order", rows: 4, statusCounts: { awaiting_approval: 1 }, quarantined: 0, dlq: 0 }],
       ambiguousByResource: {},
       pendingApplies: [],
+      servers: [],
       opts: { attentionOnly: true },
       matchRight: () => true,
     });
@@ -378,6 +381,7 @@ describe("caps projection cores", () => {
       liveCells: [],
       ambiguousByResource: {},
       pendingApplies: [],
+      servers: [],
       opts: { attentionOnly: false },
       matchRight: () => false,
     });
@@ -411,43 +415,41 @@ describe("caps projection cores", () => {
   });
 
   test("toCapsSyncEntitiesCore projects every entity kind", () => {
-    const entities = toCapsSyncEntitiesCore(
-      {
-        attention_only: false,
-        cells: [
-          {
-            id: "order",
-            schema_ver: 2,
-            summary: "Orders",
-            retired: false,
-            rows: 3,
-            status_counts: { awaiting_approval: 1 },
-            quarantined: 1,
-            dlq: 0,
-            can_invoke: { covered: 1, total: 2 },
-            in_slice: true,
-          },
-        ],
-        cells_total: 1,
-        has_more: false,
-        views: ["orders"],
-        resources: [{ id: "api", ops_count: 2, ambiguous: 1 }],
-        pending_applies: [
-          {
-            id: "pend_1",
-            root_id: "root",
-            bundle_sha256: "a".repeat(64),
-            base_bundle_sha: null,
-            env: "dev",
-            change_class: "additive_surface",
-            proposed_by: "perm_1",
-            created_at: 1,
-            status: "pending",
-          },
-        ],
-      },
-      [{ id: "io", status: "degraded", lag_commit_seq: 2, quarantined_count: 1, degraded: true }],
-    );
+    const entities = toCapsSyncEntitiesCore({
+      attention_only: false,
+      cells: [
+        {
+          id: "order",
+          schema_ver: 2,
+          summary: "Orders",
+          retired: false,
+          rows: 3,
+          status_counts: { awaiting_approval: 1 },
+          quarantined: 1,
+          dlq: 0,
+          can_invoke: { covered: 1, total: 2 },
+          in_slice: true,
+        },
+      ],
+      cells_total: 1,
+      has_more: false,
+      views: ["orders"],
+      resources: [{ id: "api", ops_count: 2, ambiguous: 1 }],
+      servers: [{ id: "io", status: "degraded", lag_commit_seq: 2, quarantined_count: 1, degraded: true }],
+      pending_applies: [
+        {
+          id: "pend_1",
+          root_id: "root",
+          bundle_sha256: "a".repeat(64),
+          base_bundle_sha: null,
+          env: "dev",
+          change_class: "additive_surface",
+          proposed_by: "perm_1",
+          created_at: 1,
+          status: "pending",
+        },
+      ],
+    });
     expect(entities.map((e) => e["kind"])).toEqual(["cell", "resource", "view", "pending_apply", "server"]);
     expect(entities[0]?.["can_invoke"]).toBe("1/2");
     expect(String(entities[4]?.["summary"])).toContain("degraded");
@@ -461,6 +463,7 @@ describe("caps projection cores", () => {
         views: [],
         resources: [],
         pending_applies: [],
+        servers: [],
       }),
     ).toEqual([]);
   });
@@ -776,7 +779,7 @@ describe("sync scope meta + entity policy cores", () => {
     expect(() => resolveRegisteredViewEntryCore(null, "orders")).toThrow();
     expect(() => resolveRegisteredViewEntryCore(registry(), "ghost")).toThrow(/unknown view/);
     expect(parseExternalViewTargetCore("graph.impact")).toEqual({ provider: "graph", view: "impact" });
-    expect(parseExternalViewTargetCore("orders")).toBeNull();
+    expect(parseExternalViewTargetCore("orders")).toBeUndefined();
     expect(resolveExternalViewSpecCore(registry(), "graph.impact").provider).toBe("graph");
     expect(() => resolveExternalViewSpecCore(null, "graph.impact")).toThrow();
     expect(() => resolveExternalViewSpecCore(registry(), "graph.nope")).toThrow(/unknown external view/);

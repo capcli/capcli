@@ -21,7 +21,7 @@ import { checkEmitIfState } from "./sync-emit.wire.js";
 import { resolveRegisteredViewEntryCore, scalarFenceColsCore } from "./sync-entity-policy.core.js";
 import { extractScopeParamsCore } from "./sync-scope-meta.core.js";
 import type { CapcliTransportDeps, EmitPreFlightResult } from "./transport.types.js";
-import { executeWorkspaceView } from "./view-exec.wire.js";
+import { executeWorkspaceView, workspaceSnapshotPayload } from "./view-exec.wire.js";
 
 function resolveEmitFencePayload(input: {
   readonly rawPayload: JcsObject[string] | undefined;
@@ -107,8 +107,8 @@ export async function checkEmitPreFlight(
     targetKey,
     requiredFields: scalarFenceColsCore(viewEntry),
     currentCas: String(meta.write_seq),
-    loadSnapshot: () => {
-      const snap = executeWorkspaceView({
+    loadSnapshot: async () => {
+      const snap = await executeWorkspaceView({
         store: deps.store,
         stateDir: deps.stateDir,
         viewId: scopeMeta.command,
@@ -117,14 +117,9 @@ export async function checkEmitPreFlight(
         entry: viewEntry,
         afterKey: tok.viewSig?.afterKey,
         activeBundleSha: meta.active_bundle_sha,
+        supervisor: deps.supervisor,
       });
-      return {
-        items: snap.items,
-        readEpoch: snap.readEpoch,
-        viewSha256: snap.envelope.view_sha256,
-        resultSha256: snap.envelope.result_sha256,
-        pagination: snap.envelope.pagination,
-      };
+      return workspaceSnapshotPayload(snap);
     },
   });
 }

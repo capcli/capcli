@@ -190,6 +190,7 @@ describe("wire client method surface", () => {
     await client.repair({ provider: "graph" });
     await client.vaultSecretSet({ vault_ref: "vault://stripe/key", secret: "s3cr3t" });
     await client.vaultReload({ vault_refs: ["vault://stripe/key"] });
+    await client.vaultCheck({ vault_refs: ["vault://stripe/key"] });
     await client.sleep(1);
     expect(state.requests.map((r) => r.method)).toEqual([
       "outbox.claim",
@@ -201,6 +202,7 @@ describe("wire client method surface", () => {
       "repair",
       "vault.secret_set",
       "vault.reload",
+      "vault.check",
     ]);
   });
 

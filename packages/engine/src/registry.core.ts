@@ -32,6 +32,8 @@ import {
   assertBundleSha64,
   canonicalizeJcs,
   createCapcliError,
+  decodeExternalViewSpecCore,
+  externalViewKeyCore,
   fromEntries,
   isArrayOf,
   isJcsObject,
@@ -85,33 +87,25 @@ export function parseRegistryJsonCore(rawJson: string): RegistryJson {
     resources: fromEntries(reqRecordOf(parsed, "resources").map(([id, res]) => [id, decodeRegistryResource(res)])),
     ...(parsed["external_views"] !== undefined
       ? {
-          external_views: fromEntries(reqRecordOf(parsed, "external_views").map(([id, spec]) => [id, decodeExternalViewSpec(id, spec)])),
+          external_views: fromEntries(
+            reqRecordOf(parsed, "external_views").map(([id, spec]) => [id, decodeRegistryExternalView(id, spec)]),
+          ),
         }
       : {}),
   };
 }
 
-const decodeExternalViewSpec = (id: string, raw: JcsObject): ExternalViewSpec => {
-  const provider = reqStr(raw, "provider");
-  const view = reqStr(raw, "view");
-  if (id !== `${provider}.${view}`)
+const decodeRegistryExternalView = (id: string, raw: JcsObject): ExternalViewSpec => {
+  const spec = decodeExternalViewSpecCore(raw, (remedy) => {
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "engine" });
+  });
+  if (id !== externalViewKeyCore(spec))
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `external_views key ${id} != ${provider}.${view}`,
+      remedy: `external_views key ${id} != ${externalViewKeyCore(spec)}`,
       culprit: "engine",
     });
-  const simMockRaw = raw["sim_mock"];
-  if (!isArrayOf(simMockRaw) || !simMockRaw.every(isJcsObject))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `external_views.${id}.sim_mock must be object[]` });
-  return {
-    provider,
-    view,
-    doc: reqStr(raw, "doc"),
-    taint_policy: reqEnum(raw, "taint_policy", ["aggregate", "clean_only"] as const),
-    params: reqSchema(raw, "params"),
-    row: reqSchema(raw, "row"),
-    sim_mock: simMockRaw,
-  };
+  return spec;
 };
 
 const decodeConcurrency = (rec: JcsObject): CellConcurrency => {

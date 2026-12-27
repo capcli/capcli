@@ -40,7 +40,15 @@ describe("vault scan/secret_set/reload handlers", () => {
     expect(scan).toMatchObject({ leaked: true });
     const reload = await handleVaultMethod(ctx, "vault.reload", { vault_refs: ["vault://probe/key"] });
     expect(reload).toMatchObject({ reloaded_count: 1 });
-    await expect(handleVaultMethod(ctx, "health", {})).rejects.toThrow();
+    const checked = await handleVaultMethod(ctx, "vault.check", { vault_refs: ["vault://probe/key", "vault://probe/other"] });
+    expect(checked).toEqual({ ok: true, checked_count: 2 });
+    expect(JSON.stringify(checked).includes(secret)).toBe(false);
+    await expect(handleVaultMethod(ctx, "vault.check", { vault_refs: ["vault://probe/missing"] })).rejects.toMatchObject({
+      diagnostic: { code: DiagCode.E_MISSING_SECRET },
+    });
+    await expect(handleVaultMethod(ctx, "vault.check", { vault_refs: ["junk"] })).rejects.toThrow("vault://");
+    await expect(handleVaultMethod(ctx, "vault.check", {})).rejects.toThrow("vault://");
+    await expect(handleVaultMethod(ctx, "health", {})).resolves.toMatchObject({ ok: true });
   });
 });
 

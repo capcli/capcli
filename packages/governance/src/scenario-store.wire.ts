@@ -14,19 +14,19 @@ import { commitStagedBundleCutover } from "./cutover.wire.js";
 import type { GovernanceStore } from "./engine-store.wire.js";
 import type { ExtractedBundleArtifacts, ScenarioHarnessArtifacts } from "./verify.types.js";
 
-export function buildScenarioStorePath(
+export async function buildScenarioStorePath(
   stagingDir: string,
   snapStore: GovernanceStore,
   staged: StagedBundleArtifact,
   nowMs: number,
-): string {
+): Promise<string> {
   const scenarioPath = `${stagingDir}/scenario.db`;
   if (readInstanceConfig(snapStore).vault.backend === "aes256gcm") ensureVaultKeyFile(stagingDir);
   const meta = readRuntimeMeta(snapStore);
   const scenarioStore = openEngineStore({ dbPath: scenarioPath, policy: { kind: "bootstrap" } });
   try {
     initRuntimeMeta(scenarioStore, meta.instance_id, meta.instance_config_json);
-    commitStagedBundleCutover({ store: scenarioStore, staged, expectedBaseSha: null, cellUpgrades: [], signalUpgrades: [], nowMs });
+    await commitStagedBundleCutover({ store: scenarioStore, staged, expectedBaseSha: null, cellUpgrades: [], signalUpgrades: [], nowMs });
   } finally {
     scenarioStore.close();
   }

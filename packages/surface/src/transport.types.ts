@@ -1,5 +1,5 @@
-import type { EngineStore } from "@capcli/engine";
-import type { DiagnosticCode, RegistryViewEntry, SqlScalar, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
+import type { EngineStore, ServerSupervisor } from "@capcli/engine";
+import type { DiagnosticCode, RegistryViewEntry, SqlScalar, Taint, ViewFenceSpec, ViewPagination } from "@capcli/protocol";
 import type { CodecInstance, FrameResult, ViewOptions } from "@dyffr/codec";
 import type {
   CompiledEntityPolicy,
@@ -93,6 +93,7 @@ export interface CapcliTransportDeps {
   readonly mode: "local" | "remote";
   readonly renderText?: SurfaceTextRenderer | undefined;
   readonly onWatchTick?: ((result: VerbResult) => void) | undefined;
+  readonly supervisor?: ServerSupervisor | undefined;
 }
 
 export interface SyncSnapshotPayload {
@@ -101,6 +102,10 @@ export interface SyncSnapshotPayload {
   readonly viewSha256: string;
   readonly resultSha256?: string | undefined;
   readonly pagination: ViewPagination;
+  readonly taint?: Taint | undefined;
+  readonly degraded?: boolean | undefined;
+  readonly quarantined_count?: number | undefined;
+  readonly stale_snapshot?: boolean | undefined;
 }
 
 export interface SyncSession {
@@ -120,13 +125,17 @@ export interface SyncReadCycleInput {
   readonly view: ViewOptions;
   readonly sinceToken?: string | undefined;
   readonly haveToken?: string | undefined;
-  readonly loadSnapshot: () => SyncSnapshotPayload;
+  readonly loadSnapshot: () => Promise<SyncSnapshotPayload>;
 }
 
 export interface SyncReadCycleResult {
   readonly frame: FrameResult;
   readonly viewSha256: string;
   readonly pagination: ViewPagination;
+  readonly taint?: Taint | undefined;
+  readonly degraded?: boolean | undefined;
+  readonly quarantined_count?: number | undefined;
+  readonly stale_snapshot?: boolean | undefined;
 }
 
 export type EmitPreFlightResult =

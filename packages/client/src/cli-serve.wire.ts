@@ -12,6 +12,7 @@ export interface ServeTransportCliOptions {
   readonly authHeader?: string | undefined;
   readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly traceParent?: string | undefined;
+  readonly extraArgs?: Readonly<Record<string, string>> | undefined;
 }
 
 function selectPrimaryOutput(
@@ -67,7 +68,8 @@ export async function serveTransportCli(app: TransportApp, opts: ServeTransportC
   const argv = opts.argv ?? [];
   const isTty = opts.isTty ?? stdoutIsTty();
   try {
-    const { command, args, sync } = parseTransportCommandArgv(app, argv, isTty);
+    const { command, args: parsedArgs, sync } = parseTransportCommandArgv(app, argv, isTty);
+    const args = { ...parsedArgs, ...(opts.extraArgs ?? {}) };
     const progressFd = resolveProgressFd(sync.progressFd) ?? undefined;
     const traceParent = opts.traceParent ?? readEnvVar("TRACEPARENT");
     const traceId = newTraceId();

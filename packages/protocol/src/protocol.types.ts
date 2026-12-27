@@ -223,6 +223,7 @@ export interface CliFlagSpec {
   readonly valueRule?: CliFlagValueRule | undefined;
   readonly valueRuleHint?: string | undefined;
   readonly cliOnly?: true | undefined;
+  readonly wireOnly?: true | undefined;
   readonly globalValue?: true | undefined;
 }
 

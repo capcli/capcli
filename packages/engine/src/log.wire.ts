@@ -11,8 +11,16 @@ import {
   parseJcs,
 } from "@capcli/protocol";
 import { zstdDecompressBytesCapped } from "@capcli/runtime";
-import { type JournalTailFilter, readJournalSnapshotRows, readJournalTailRows, readMinRetainedCommitSeq } from "./journal.wire.js";
-import { assertCursorLiveCore, changefeedEntryCore, highWaterCore, isBundleChangedRowCore, matchesMetaTagsCore } from "./log.core.js";
+import { readSnapshotCells } from "./cell.wire.js";
+import { type JournalTailFilter, readJournalTailRows, readMinRetainedCommitSeq } from "./journal.wire.js";
+import {
+  assertCursorLiveCore,
+  cellSnapshotEntryCore,
+  changefeedEntryCore,
+  highWaterCore,
+  isBundleChangedRowCore,
+  matchesMetaTagsCore,
+} from "./log.core.js";
 import { readRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore, JournalRow } from "./store.types.js";
 import { readActiveRegistry } from "./store.wire.js";
@@ -30,21 +38,28 @@ const metaOf = (store: EngineStore, row: JournalRow): SchemaMetaMap | undefined 
 const toEntry = (store: EngineStore, row: JournalRow): ChangefeedEntry =>
   changefeedEntryCore(row, isBundleChangedRowCore(row) ? null : postStateOf(row), metaOf(store, row));
 
-export function handleLogSnapshot(store: EngineStore, req: LogSnapshotRequest): LogSnapshotResponse {
-  const meta = readRuntimeMeta(store);
-  const snapshotCommitSeq = meta.commit_seq;
-  const rows =
-    req.mode === "history"
-      ? readJournalTailRows(store, {
-          afterSeq: 0,
-          limit: SNAPSHOT_HISTORY_LIMIT,
-          ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
-          ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
-        }).filter((row) => !isBundleChangedRowCore(row))
-      : readJournalSnapshotRows(store, {
-          ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
-          ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
-        });
+const stateSnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snapshotCommitSeq: number): ChangefeedRowEntry[] => {
+  const registry = readActiveRegistry(store);
+  const cells = readSnapshotCells(store, {
+    ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
+    ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
+  });
+  const entries: ChangefeedRowEntry[] = [];
+  for (const cell of cells) {
+    const cellMeta = registry?.cells[cell.cell_type]?.meta;
+    if (!matchesMetaTagsCore(cellMeta, req.meta_tags)) continue;
+    entries.push(cellSnapshotEntryCore(cell, snapshotCommitSeq, cell.deleted_at !== null ? null : parseJcs(cell.json_state), cellMeta));
+  }
+  return entries;
+};
+
+const historySnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snapshotCommitSeq: number): ChangefeedRowEntry[] => {
+  const rows = readJournalTailRows(store, {
+    afterSeq: 0,
+    limit: SNAPSHOT_HISTORY_LIMIT,
+    ...(req.cell_types !== undefined ? { cellTypes: req.cell_types } : {}),
+    ...(req.scope_keys !== undefined ? { scopeKeys: req.scope_keys } : {}),
+  }).filter((row) => !isBundleChangedRowCore(row));
   const entries: ChangefeedRowEntry[] = [];
   for (const row of rows) {
     if ((row.commit_seq ?? 0) > snapshotCommitSeq) continue;
@@ -53,7 +68,14 @@ export function handleLogSnapshot(store: EngineStore, req: LogSnapshotRequest): 
     if (!matchesMetaTagsCore(entry.meta, req.meta_tags)) continue;
     entries.push(entry);
   }
-  return { entries, snapshot_commit_seq: snapshotCommitSeq, bundle_sha: meta.active_bundle_sha };
+  return entries;
+};
+
+export function handleLogSnapshot(store: EngineStore, req: LogSnapshotRequest): LogSnapshotResponse {
+  const meta = readRuntimeMeta(store);
+  const entries =
+    req.mode === "state" ? stateSnapshotEntries(store, req, meta.commit_seq) : historySnapshotEntries(store, req, meta.commit_seq);
+  return { entries, snapshot_commit_seq: meta.commit_seq, bundle_sha: meta.active_bundle_sha };
 }
 
 const scanTailBatch = (

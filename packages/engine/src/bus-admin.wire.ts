@@ -5,10 +5,12 @@ import {
   type JcsObject,
   type JcsValue,
   createCapcliError,
+  numParamOfCore,
+  optStrParamOfCore,
   parseSignalTarget,
+  strParamOfCore,
   toJcsValue,
 } from "@capcli/protocol";
-import { numParamCore, optStrParamCore, strParamCore } from "./bus.core.js";
 import { admitSignal } from "./dispatch-admit.wire.js";
 import type { EngineHandleOptions } from "./driver.types.js";
 import { insertBundleChangedInTxn } from "./journal.wire.js";
@@ -64,9 +66,9 @@ export async function webhookAdmitMethod(
   engineOptions: EngineHandleOptions,
   now: () => number,
 ): Promise<JcsValue> {
-  const resourceId = strParamCore(params, "resource_id");
-  const target = strParamCore(params, "target");
-  const nowMs = numParamCore(params, "now_ms", now());
+  const resourceId = strParamOfCore(params, "resource_id");
+  const target = strParamOfCore(params, "target");
+  const nowMs = numParamOfCore(params, "now_ms", now());
   const permit = assertPermitRowActiveCore(readWebhookPermit(store, resourceId), "webhook permit", nowMs);
   const parsed = parseSignalTarget(target);
   const msgSpec = parsed.kind === "cell" ? readActiveRegistry(store)?.cells[parsed.cellId]?.messages[parsed.msgName] : undefined;
@@ -76,7 +78,7 @@ export async function webhookAdmitMethod(
       remedy: `webhook.admit target ${target} has no registry message schema`,
       culprit: "caller",
     });
-  const dedupKey = optStrParamCore(params, "dedup_key");
+  const dedupKey = optStrParamOfCore(params, "dedup_key");
   const admitted = await admitSignal(
     store,
     {
@@ -84,10 +86,10 @@ export async function webhookAdmitMethod(
       payload: params["payload"] ?? null,
       schema: msgSpec.schema,
       permit_id: permit.id,
-      signal_id: strParamCore(params, "signal_id"),
+      signal_id: strParamOfCore(params, "signal_id"),
       taint: "untrusted",
       require_clean: msgSpec.require_clean,
-      scope_key: strParamCore(params, "scope_key"),
+      scope_key: strParamOfCore(params, "scope_key"),
       ...(dedupKey !== undefined ? { dedup_key: dedupKey, dedup_global: true } : {}),
     },
     nowMs,

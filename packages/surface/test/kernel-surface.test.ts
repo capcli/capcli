@@ -3,13 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CapsResult, DEFAULT_SYSTEM_LIMITS, type ExternalViewSpec, type RegistryJson, TOKEN_CAGE } from "@capcli/protocol";
+import { parseExternalViewTargetCore } from "@capcli/protocol";
 import { createWireServer } from "@capcli/wire";
 import { createBusClient, createSocketWireTransport, ipcErrorCode, readBusToken, writeBusToken } from "../src/bus-client.wire.js";
 import { projectServersCore } from "../src/caps-projection.core.js";
 import { toCapsSyncEntitiesCore } from "../src/caps-sync.core.js";
 import { assertGrantableRightsCore } from "../src/rights.core.js";
 import { SKILL_MD_CARD, checkSkillDriftCore, renderSkillMd } from "../src/skill.core.js";
-import { externalViewEntryCore, parseExternalViewTargetCore, resolveExternalViewSpecCore } from "../src/sync-entity-policy.core.js";
+import { externalViewEntryCore, resolveExternalViewSpecCore } from "../src/sync-entity-policy.core.js";
 
 const roots: string[] = [];
 afterAll(() => {
@@ -117,8 +118,9 @@ describe("caps server projection", () => {
       views: [],
       resources: [],
       pending_applies: [],
+      servers,
     };
-    const entities = toCapsSyncEntitiesCore(caps, servers);
+    const entities = toCapsSyncEntitiesCore(caps);
     expect(JSON.stringify(entities)).toContain("server:graph");
   });
 });
@@ -126,7 +128,7 @@ describe("caps server projection", () => {
 describe("external view target + entry synthesis", () => {
   test("provider.view parses; spec resolves; entry carries row columns", () => {
     expect(parseExternalViewTargetCore("graph.impact")).toEqual({ provider: "graph", view: "impact" });
-    expect(parseExternalViewTargetCore("item_list")).toBeNull();
+    expect(parseExternalViewTargetCore("item_list")).toBeUndefined();
     const registry = registryWith(true);
     const resolved = resolveExternalViewSpecCore(registry, "graph.impact");
     const entry = externalViewEntryCore(resolved);

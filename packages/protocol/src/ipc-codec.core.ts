@@ -2,15 +2,7 @@ import { concatBytes } from "./bytes.core.js";
 import { assertClosedKeys, optStr, reqBool, reqPlainObj, reqStr } from "./decode.core.js";
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import type { IoExecutionResult, IoOutboxQuotaRecord } from "./engine.types.js";
-import type {
-  IpcMethod,
-  IpcOutboxLease,
-  IpcRequestFrame,
-  IpcResponseFrame,
-  OutboxCompleteRequest,
-  QueryRouteRequest,
-  ServerHealth,
-} from "./ipc.types.js";
+import type { IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcResponseFrame, OutboxCompleteRequest, ServerHealth } from "./ipc.types.js";
 import { canonicalizeJcs, parseJcs } from "./jcs.core.js";
 import { FROZEN_LIMITS } from "./limits.core.js";
 import { isJcsObject, pickOneOf } from "./object.core.js";
@@ -30,6 +22,7 @@ export const IPC_METHODS: readonly IpcMethod[] = Object.freeze([
   "vault.scan",
   "vault.secret_set",
   "vault.reload",
+  "vault.check",
   "webhook.admit",
 ]);
 
@@ -40,12 +33,25 @@ export const IPC_REQUEST_KEYS: Readonly<Record<IpcMethod, readonly string[]>> = 
   "outbox.complete": Object.freeze(["io_id", "status", "http_status", "error_code", "next_deliver_at", "reply_payload"]),
   "bundle.swap": Object.freeze(["bundle_sha256", "direction", "schema_hash"]),
   "server.register": Object.freeze(["id", "kind", "views", "health"]),
-  "query.route": Object.freeze(["provider", "view", "scope_key", "params", "max_taint", "min_commit_seq", "limit", "cursor"]),
+  "query.route": Object.freeze([
+    "provider",
+    "view",
+    "scope_key",
+    "params",
+    "max_taint",
+    "min_commit_seq",
+    "limit",
+    "cursor",
+    "def",
+    "after_key",
+    "cut_key",
+  ]),
   health: Object.freeze(["server_id"]),
   repair: Object.freeze(["provider", "drop_poison"]),
   "vault.scan": Object.freeze(["text"]),
   "vault.secret_set": Object.freeze(["vault_ref", "secret"]),
   "vault.reload": Object.freeze(["vault_refs"]),
+  "vault.check": Object.freeze(["vault_refs"]),
   "webhook.admit": Object.freeze(["resource_id", "target", "payload", "signal_id", "scope_key", "dedup_key", "now_ms"]),
 });
 
@@ -175,57 +181,3 @@ export const serverHealthOfRawCore = (id: string, raw: JcsObject): ServerHealth 
   ...(raw["degraded"] === true ? { degraded: true } : {}),
   ...(raw["rebuilding"] === true ? { rebuilding: true } : {}),
 });
-
-const optNumParam = (params: JcsObject, key: string, strict = false): number | undefined => {
-  const value = params[key];
-  if (value === undefined) return undefined;
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (strict)
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `query.route ${key} must be a finite number`,
-      culprit: "caller",
-    });
-  return undefined;
-};
-
-const queryStrParam = (params: JcsObject, key: string, strict: boolean): string => {
-  if (strict) return reqStr(params, key);
-  return typeof params[key] === "string" ? params[key] : "";
-};
-
-const queryCursorParam = (params: JcsObject, strict: boolean): string | undefined => {
-  if (strict) return optStr(params, "cursor");
-  return typeof params["cursor"] === "string" ? params["cursor"] : undefined;
-};
-
-const queryMaxTaintParam = (params: JcsObject, strict: boolean): "clean" | "untrusted" | undefined => {
-  const raw = strict ? optStr(params, "max_taint") : params["max_taint"];
-  if (strict && raw !== undefined && raw !== "clean" && raw !== "untrusted")
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "query.route max_taint must be clean or untrusted",
-      culprit: "caller",
-    });
-  return raw === "clean" || raw === "untrusted" ? raw : undefined;
-};
-
-export const queryRouteRequestOfParamsCore = (params: JcsObject, strict: boolean): QueryRouteRequest => {
-  const queryParams = params["params"];
-  if (strict && !isJcsObject(queryParams))
-    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "query.route params must be an object", culprit: "caller" });
-  const maxTaint = queryMaxTaintParam(params, strict);
-  const minCommitSeq = optNumParam(params, "min_commit_seq", strict);
-  const limit = optNumParam(params, "limit", strict);
-  const cursor = queryCursorParam(params, strict);
-  return {
-    provider: queryStrParam(params, "provider", strict),
-    view: queryStrParam(params, "view", strict),
-    scope_key: queryStrParam(params, "scope_key", strict),
-    params: isJcsObject(queryParams) ? queryParams : {},
-    ...(maxTaint !== undefined ? { max_taint: maxTaint } : {}),
-    ...(minCommitSeq !== undefined ? { min_commit_seq: minCommitSeq } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(cursor !== undefined ? { cursor } : {}),
-  };
-};

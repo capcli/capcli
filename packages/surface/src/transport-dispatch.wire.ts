@@ -55,6 +55,7 @@ function buildTransportContext(
       mode: deps.mode,
       traceId: input.traceId,
       onWatchTick: deps.onWatchTick,
+      supervisor: deps.supervisor,
     },
     auth,
     effectiveTty,

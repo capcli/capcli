@@ -1,16 +1,13 @@
 import {
   CRLF_RE,
   DiagCode,
-  type DiagnosticCode,
   type EndpointBinding,
   type HmacFn,
   type HttpAuthSpec,
   type IoDeliveryMode,
   type IoExecutionResult,
   type IoOutboxQuotaRecord,
-  type IoReply,
   type JcsObject,
-  type JcsValue,
   type ResourceSpec,
   type SimMode,
   type UrlParts,
@@ -19,6 +16,7 @@ import {
   encodeBase64Pure,
   isJcsObject,
   isLoopbackHost,
+  normalizeIoReplyCore,
   parseJcs,
   parseUrl,
   utf8Bytes,
@@ -88,21 +86,7 @@ export function resolveIoTargetUrlCore(
   return resolved.href;
 }
 
-export function normalizeIoReplyCore(
-  ok: boolean,
-  data?: JcsValue,
-  errorCode?: DiagnosticCode,
-  httpStatus?: number,
-  ioId?: string,
-): IoReply {
-  const meta = {
-    ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
-    ...(ioId !== undefined ? { io_id: ioId } : {}),
-  };
-  return ok
-    ? { ok: true, data: data === undefined ? null : data, ...meta }
-    : { ok: false, error_code: errorCode ?? DiagCode.E_IO_UPSTREAM, ...meta };
-}
+export { normalizeIoReplyCore };
 
 export function parseIoReqParamsCore(reqJson: string): JcsObject {
   const parsed = parseJcs(reqJson);

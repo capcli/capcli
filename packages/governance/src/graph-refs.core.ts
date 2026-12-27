@@ -83,8 +83,23 @@ const checkExternalViewRegistryCore = (registry: RegistryJson): readonly Diagnos
       : []),
   ]);
 
+const cellProviderCollisionDiag = (cellId: string, provider: string): Diagnostic =>
+  createDiagnostic({
+    code: DiagCode.E_VERIFY_VIEW,
+    remedy: `cell ${cellId} collides with external view provider ${provider}; cell ids and view provider ids share the bare data-repair namespace and must be disjoint; rename the cell or the provider`,
+    culprit: "cell",
+  });
+
+const checkCellProviderCollisionsCore = (registry: RegistryJson): readonly Diagnostic[] => {
+  const providers = new Set(objectEntries(registry.external_views ?? {}).map(([, spec]) => spec.provider));
+  return Object.keys(registry.cells)
+    .filter((cellId) => providers.has(cellId))
+    .map((cellId) => cellProviderCollisionDiag(cellId, cellId));
+};
+
 export const checkRefReachabilityCore = (registry: RegistryJson, sliced = false): readonly Diagnostic[] => [
   ...checkExternalViewRegistryCore(registry),
+  ...checkCellProviderCollisionsCore(registry),
   ...objectEntries(registry.cells).flatMap(([cid, cell]) => [
     ...(sliced
       ? []
@@ -224,8 +239,9 @@ export const checkPrefetchParamsCore = (registry: RegistryJson): readonly Diagno
 export const checkExternalViewProvidersCore = (
   externalViews: Readonly<Record<string, ExternalViewSpec>>,
   viewProviders: readonly string[] | undefined,
-): readonly Diagnostic[] =>
-  objectEntries(externalViews).flatMap(([, spec]) =>
+  cellIds: readonly string[],
+): readonly Diagnostic[] => [
+  ...objectEntries(externalViews).flatMap(([, spec]) =>
     viewProviders?.includes(spec.provider) === true
       ? []
       : [
@@ -235,4 +251,6 @@ export const checkExternalViewProvidersCore = (
             culprit: "cell",
           }),
         ],
-  );
+  ),
+  ...cellIds.filter((cellId) => viewProviders?.includes(cellId) === true).map((cellId) => cellProviderCollisionDiag(cellId, cellId)),
+];

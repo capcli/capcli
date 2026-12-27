@@ -12,6 +12,8 @@ import {
   type ViewQueryInput,
   createCapcliError,
   isJcsObject,
+  queryRouteRequestOfParamsCore,
+  resolvedViewEntryOfJcsCore,
   stripUndefined,
 } from "@capcli/protocol";
 import {
@@ -123,6 +125,54 @@ const waitForCommitSeq = async (view: SqlViewHandle, minCommitSeq: number, waitM
   while (view.commitSeq() < minCommitSeq && nowMs() < deadline) await sleepMs(10);
 };
 
+const DEF_KEYS: readonly string[] = [
+  "id",
+  "sql",
+  "keyCol",
+  "keyCell",
+  "priorityCol",
+  "optionalParams",
+  "params",
+  "columns",
+  "fenceCols",
+  "volatileCols",
+  "secretCols",
+  "rootOnly",
+];
+
+export function validateViewDefParam(raw: JcsValue | undefined): ResolvedViewEntry | undefined {
+  if (raw === undefined) return undefined;
+  if (!isJcsObject(raw))
+    throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "query.route def must be an object", culprit: "caller" });
+  for (const key of Object.keys(raw)) {
+    if (!DEF_KEYS.includes(key))
+      throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: `query.route def has unknown key ${key}`, culprit: "caller" });
+  }
+  const def = resolvedViewEntryOfJcsCore(raw);
+  if (def === undefined)
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: "query.route def must carry id, sql, keyCol, string-array cols, column records, and rootOnly",
+      culprit: "caller",
+    });
+  return def;
+}
+
+const queryResultOf = (envelope: ViewEnvelope, readEpoch: number, minCommitSeq: number | undefined): QueryRouteResult => {
+  const belowMin = minCommitSeq !== undefined && readEpoch < minCommitSeq;
+  return {
+    items: envelope.items,
+    pagination: envelope.pagination,
+    view_sha256: envelope.view_sha256,
+    result_sha256: envelope.result_sha256,
+    read_epoch: readEpoch,
+    ...(envelope.stale_snapshot === true || belowMin ? { stale_snapshot: true } : {}),
+    ...(envelope.degraded === true || belowMin ? { degraded: true } : {}),
+    ...(envelope.quarantined_count !== undefined ? { quarantined_count: envelope.quarantined_count } : {}),
+    taint: envelope.taint ?? (envelope.items.some((item) => item["taint"] === "untrusted") ? "untrusted" : "clean"),
+  };
+};
+
 export async function startSqlViewServer(options: StartSqlViewServerOptions): Promise<SqlViewServerHandle> {
   const view = openSqlViewHandle({
     ...(options.dbPath !== undefined ? { dbPath: options.dbPath } : {}),
@@ -131,7 +181,7 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
   const serverId = options.serverId ?? "view";
 
   const query = async (req: QueryRouteRequest): Promise<QueryRouteResult> => {
-    const def = options.defs()[req.view];
+    const def = req.def !== undefined ? validateViewDefParam(stripUndefined({ ...req.def })) : options.defs()[req.view];
     if (def === undefined)
       throw createCapcliError({
         code: DiagCode.E_CONTRACT_VIOLATION,
@@ -139,35 +189,21 @@ export async function startSqlViewServer(options: StartSqlViewServerOptions): Pr
         culprit: "caller",
       });
     if (req.min_commit_seq !== undefined) await waitForCommitSeq(view, req.min_commit_seq, options.minCommitWaitMs ?? 2_000);
+    const afterKey = req.after_key ?? req.cursor;
     const envelope = view.execute(def, {
       scope_key: req.scope_key,
       params: req.params,
       ...(req.limit !== undefined ? { limit: req.limit } : {}),
-      ...(req.cursor !== undefined ? { after_key: req.cursor } : {}),
+      ...(afterKey !== undefined ? { after_key: afterKey } : {}),
+      ...(req.cut_key !== undefined ? { cut_key: req.cut_key } : {}),
     });
-    const readEpoch = view.commitSeq();
-    const belowMin = req.min_commit_seq !== undefined && readEpoch < req.min_commit_seq;
-    return {
-      items: envelope.items,
-      pagination: envelope.pagination,
-      read_epoch: readEpoch,
-      ...(envelope.stale_snapshot === true || belowMin ? { stale_snapshot: true } : {}),
-      ...(belowMin ? { degraded: true } : {}),
-      taint: envelope.items.some((item) => item["taint"] === "untrusted") ? "untrusted" : "clean",
-    };
+    return queryResultOf(envelope, view.commitSeq(), req.min_commit_seq);
   };
 
   const queryMethod = async (params: JcsObject): Promise<JcsValue> => {
-    const req: QueryRouteRequest = {
-      provider: typeof params["provider"] === "string" ? params["provider"] : "",
-      view: typeof params["view"] === "string" ? params["view"] : "",
-      scope_key: typeof params["scope_key"] === "string" ? params["scope_key"] : "",
-      params: isJcsObject(params["params"]) ? params["params"] : {},
-      ...(params["max_taint"] === "clean" || params["max_taint"] === "untrusted" ? { max_taint: params["max_taint"] } : {}),
-      ...(typeof params["min_commit_seq"] === "number" ? { min_commit_seq: params["min_commit_seq"] } : {}),
-      ...(typeof params["limit"] === "number" ? { limit: params["limit"] } : {}),
-      ...(typeof params["cursor"] === "string" ? { cursor: params["cursor"] } : {}),
-    };
+    const def = validateViewDefParam(params["def"]);
+    const parsed = queryRouteRequestOfParamsCore(params, false);
+    const req: QueryRouteRequest = { ...parsed, ...(def !== undefined ? { def } : {}) };
     return stripUndefined({ ...(await query(req)) });
   };
 

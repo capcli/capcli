@@ -1,4 +1,4 @@
-import { readRuntimeMeta, syncInstanceConfigFromFile } from "@capcli/engine";
+import { readRuntimeMeta, startServerSupervisor, syncInstanceConfigFromFile } from "@capcli/engine";
 import {
   type AuthenticatedPermit,
   DiagCode,
@@ -9,16 +9,39 @@ import {
   objectValues,
   unknownArrayOf,
 } from "@capcli/protocol";
-import { sleepMs } from "@capcli/runtime";
-import { ipcErrorCode } from "./bus-client.wire.js";
+import { join, sleepMs } from "@capcli/runtime";
+import { busSocketPath, createBusClient, ipcErrorCode, readBusToken } from "./bus-client.wire.js";
 import { readPipedStdin } from "./dispatch-timer.wire.js";
-import { type ServerSupervisor, getActiveSupervisor, startServerSupervisor } from "./server-supervisor.wire.js";
 import { type SurfaceStore, readActiveRegistryJson } from "./store.wire.js";
 import type { SurfaceContext, VerbResult } from "./surface.types.js";
 
-async function withIoServer<T>(store: SurfaceStore, ctx: SurfaceContext, fn: (supervisor: ServerSupervisor) => Promise<T>): Promise<T> {
-  const active = getActiveSupervisor(ctx.stateDir);
-  if (active !== undefined) return fn(active);
+interface VaultOps {
+  readonly vaultReload: (refs: readonly VaultRef[]) => Promise<JcsObject>;
+  readonly vaultSecretSet: (ref: VaultRef, secret: string) => Promise<JcsObject>;
+}
+
+async function daemonVaultOps(ctx: SurfaceContext): Promise<VaultOps | undefined> {
+  const client = createBusClient({
+    socketPath: busSocketPath(ctx.stateDir),
+    dataDir: join(ctx.stateDir, "private", "servers", "surface"),
+    ...(readBusToken(ctx.stateDir) !== undefined ? { token: readBusToken(ctx.stateDir) } : {}),
+    timeoutMs: 500,
+  });
+  try {
+    await client.health({});
+  } catch {
+    return undefined;
+  }
+  return {
+    vaultReload: async (refs) => ({ ...(await client.vaultReload({ vault_refs: refs })) }),
+    vaultSecretSet: async (ref, secret) => ({ ...(await client.vaultSecretSet({ vault_ref: ref, secret })) }),
+  };
+}
+
+async function withIoServer<T>(store: SurfaceStore, ctx: SurfaceContext, fn: (ops: VaultOps) => Promise<T>): Promise<T> {
+  if (ctx.supervisor !== undefined) return fn(ctx.supervisor);
+  const daemonOps = await daemonVaultOps(ctx);
+  if (daemonOps !== undefined) return fn(daemonOps);
   const config = syncInstanceConfigFromFile(store, ctx.stateDir);
   const supervisor = await startServerSupervisor({
     stateDir: ctx.stateDir,
@@ -26,8 +49,10 @@ async function withIoServer<T>(store: SurfaceStore, ctx: SurfaceContext, fn: (su
     profile: config.profile,
     servers: [],
     spawnDefaults: true,
+    spawnDefaultKinds: ["io"],
     store,
     commitSeq: () => readRuntimeMeta(store).commit_seq,
+    ...(ctx.selfExe !== undefined ? { selfExe: ctx.selfExe } : {}),
   });
   try {
     let lastError: unknown;
@@ -81,23 +106,24 @@ export async function runPermitSecretSetVerb(
   auth: AuthenticatedPermit,
   ctx: SurfaceContext,
   target: string,
+  carriedSecret?: string,
 ): Promise<VerbResult> {
   if (auth.scope_key !== "*") throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "secret set requires root scope" });
-  if (ctx.mode === "remote")
-    throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: "permit secret set cannot read daemon stdin over remote RPC; run locally",
-      culprit: "caller",
-    });
   if (target.length === 0) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: "vault_ref required" });
-  const secretValue = readPipedStdin();
-  if (secretValue === null) throw createCapcliError({ code: DiagCode.E_NEEDS_INPUT, remedy: `pipe secret via stdin for ${target}` });
+  let secretValue: string | null;
+  if (carriedSecret !== undefined && carriedSecret.length > 0) secretValue = carriedSecret;
+  else if (ctx.mode === "remote") secretValue = null;
+  else secretValue = readPipedStdin();
+  if (secretValue === null)
+    throw createCapcliError({
+      code: DiagCode.E_NEEDS_INPUT,
+      remedy: `pipe secret via stdin for ${target}; the client reads stdin and carries the secret in the RPC payload to the io peer vault.secret_set, never argv`,
+    });
   const ref: VaultRef = target.startsWith("vault://") ? `vault://${target.slice(8)}` : `vault://${target}`;
   const config = syncInstanceConfigFromFile(store, ctx.stateDir);
-  const active = getActiveSupervisor(ctx.stateDir);
   const result: JcsObject =
-    active !== undefined
-      ? await active.vaultSecretSet(ref, secretValue)
+    ctx.supervisor !== undefined
+      ? await ctx.supervisor.vaultSecretSet(ref, secretValue)
       : await withIoServer(store, ctx, (supervisor) => supervisor.vaultSecretSet(ref, secretValue));
   return {
     ok: true,

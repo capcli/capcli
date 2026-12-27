@@ -32,7 +32,7 @@ describe("s.opaque and .meta", () => {
       .meta("tier", 1)
       .partitioned("id")
       .state(s.object({ id: s.string(), props: s.opaque() }))
-      .rights(["view:graph.impact"])
+      .rights(["view:probe_view"])
       .messages({ upsert: { schema: s.object({ id: s.string(), props: s.opaque() }), requireClean: true } })
       .handlers({ upsert: ({ payload, ctx }) => [ctx.mutate({ ...payload })] })
       .fixtures((f) => [
@@ -47,7 +47,7 @@ describe("s.opaque and .meta", () => {
       ])
       .build();
     expect(built.manifest.meta).toEqual({ role: "node", tier: 1 });
-    expect(built.manifest.required_rights).toEqual(["view:graph.impact"]);
+    expect(built.manifest.required_rights).toEqual(["view:probe_view"]);
   });
 
   test("prefetch rejects external provider.view ids at runtime", () => {

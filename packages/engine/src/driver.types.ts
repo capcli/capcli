@@ -287,8 +287,6 @@ export interface VaultScanResult {
 
 export type VaultScanFn = (text: string) => Promise<VaultScanResult>;
 
-export type VaultScanSyncFn = (text: string) => VaultScanResult;
-
 export type SqlViewQueryInput = ViewQueryInput & {
   readonly def: ResolvedViewEntry;
 };
@@ -297,7 +295,6 @@ export type SqlViewQueryFn = (input: SqlViewQueryInput) => Promise<ViewEnvelope>
 
 export interface EngineHandleOptions {
   readonly vaultScan?: VaultScanFn | undefined;
-  readonly vaultScanSync?: VaultScanSyncFn | undefined;
   readonly sqlViewQuery?: SqlViewQueryFn | undefined;
   readonly requireVaultScan?: boolean | undefined;
 }
