@@ -18,6 +18,7 @@ import {
   isArrayOf,
   objectEntries,
   optBoolField,
+  optIntField,
   optStrField,
   parseJcs,
   parseUrl,
@@ -119,44 +120,121 @@ const parseWorker = (raw: JcsValue | undefined): InstanceConfig["worker"] => {
   return { sandbox: reqEnumField(worker, "sandbox", WORKER_SANDBOX_MODES, "worker.sandbox") };
 };
 
-const SERVER_KINDS: readonly ServerKind[] = ["view", "io", "sql_view", "gov", "surface"];
+const SERVER_KINDS: readonly ServerKind[] = ["view", "sink", "io", "sql_view"];
 const SERVER_ID_RE = /^[a-z][a-z0-9_-]*$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const BANNED_ENV_PREFIXES: readonly string[] = ["CAPCLI_", "LD_", "DYLD_", "BUN_", "NODE_OPTIONS"];
+const BANNED_ENV_KEYS: readonly string[] = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR"];
+
+export const isBannedServerEnvKeyCore = (key: string): boolean =>
+  BANNED_ENV_KEYS.includes(key) || BANNED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+
+export const isAbsoluteBinPathCore = (bin: string): boolean => bin.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(bin) || bin.startsWith("\\\\");
+
+export const isExtensionBinPathCore = (serverId: string, bin: string): boolean => {
+  if (bin.includes("\\") || bin.includes("\0")) return false;
+  const segments = bin.split("/");
+  if (segments.length < 4) return false;
+  if (segments[0] !== "private" || segments[1] !== "extensions" || segments[2] !== serverId) return false;
+  return segments.every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+};
+
+const assertServerBinPresence = (
+  bin: string | undefined,
+  binSha: string | undefined,
+  id: string,
+  kind: ServerKind,
+  fail: ConfigFail,
+): void => {
+  if ((kind === "view" || kind === "sink") && bin === undefined) fail(`servers[${id}].bin is required for kind ${kind}`);
+  if (bin === undefined && binSha !== undefined) fail(`servers[${id}].bin_sha256 requires bin`);
+};
+
+const assertServerBinPath = (
+  bin: string,
+  binSha: string | undefined,
+  id: string,
+  kind: ServerKind,
+  profile: string,
+  fail: ConfigFail,
+): void => {
+  if (bin.includes("\0")) fail(`servers[${id}].bin must not contain NUL`);
+  if (!isAbsoluteBinPathCore(bin) && !isExtensionBinPathCore(id, bin))
+    fail(
+      `servers[${id}].bin ${JSON.stringify(bin)} must be an absolute path or strictly inside private/extensions/${id}/; bare package specifiers are rejected`,
+    );
+  if ((profile === "isolated" || kind === "view" || kind === "sink") && binSha === undefined)
+    fail(`servers[${id}].bin requires bin_sha256 under profile isolated and for kind view|sink`);
+};
 
 const parseServerBin = (
   v: JcsObject,
   id: string,
+  kind: ServerKind,
   profile: string,
   fail: ConfigFail,
 ): { readonly bin?: string; readonly binSha?: string } => {
   const bin = optStrField(v, "bin", "servers[].bin", { nonEmpty: true });
   const binSha = optStrField(v, "bin_sha256", "servers[].bin_sha256", { nonEmpty: true });
   if (binSha !== undefined && !SHA256_HEX_RE.test(binSha)) fail(`servers[${id}].bin_sha256 must be 64 lowercase hex chars`);
-  if (profile === "isolated" && bin !== undefined && binSha === undefined)
-    fail(`servers[${id}].bin requires bin_sha256 under profile isolated`);
+  assertServerBinPresence(bin, binSha, id, kind, fail);
+  if (bin !== undefined) assertServerBinPath(bin, binSha, id, kind, profile, fail);
   return { ...(bin !== undefined ? { bin } : {}), ...(binSha !== undefined ? { binSha } : {}) };
+};
+
+const parseMaxRestartAttempts = (v: JcsObject, id: string, fail: ConfigFail): number => {
+  const maxRestart = v["max_restart_attempts"];
+  if (typeof maxRestart !== "number" || !Number.isInteger(maxRestart) || maxRestart < 0 || maxRestart > 100)
+    return fail(`servers[${id}].max_restart_attempts must be an integer 0..100`);
+  return maxRestart;
+};
+
+const parseServerEnv = (v: JcsObject, id: string, fail: ConfigFail): Readonly<Record<string, string>> | undefined => {
+  const raw = v["env"];
+  if (raw === undefined) return undefined;
+  const obj = reqObjectValueCore(raw, `servers[${id}].env`);
+  const env: Record<string, string> = {};
+  for (const [key, value] of objectEntries(obj)) {
+    if (!ENV_KEY_RE.test(key)) fail(`servers[${id}].env key ${JSON.stringify(key)} is not a valid environment variable name`);
+    if (isBannedServerEnvKeyCore(key)) fail(`servers[${id}].env key ${key} is banned`);
+    if (typeof value !== "string") return fail(`servers[${id}].env.${key} must be a string`);
+    env[key] = value;
+  }
+  return env;
 };
 
 const parseServer = (raw: JcsValue, profile: string, fail: ConfigFail): ServerConfig => {
   const v = reqObjectValueCore(raw, "servers[]");
-  assertClosedKeys(v, ["id", "kind", "bin", "bin_sha256", "data_dir", "read_after_write", "max_restart_attempts"], "servers[]", {
-    style: "field",
-  });
+  assertClosedKeys(
+    v,
+    ["id", "kind", "bin", "bin_sha256", "data_dir", "read_after_write", "max_restart_attempts", "max_mem_mb", "env", "uid", "gid"],
+    "servers[]",
+    { style: "field" },
+  );
   const id = reqStrField(v, "id", "servers[].id", { nonEmpty: true });
   if (!SERVER_ID_RE.test(id)) fail(`servers[].id ${JSON.stringify(id)} must match ${SERVER_ID_RE.source}`);
-  const { bin, binSha } = parseServerBin(v, id, profile, fail);
+  const kind = reqEnumField(v, "kind", SERVER_KINDS, "servers[].kind");
+  const { bin, binSha } = parseServerBin(v, id, kind, profile, fail);
   const dataDir = reqStrField(v, "data_dir", "servers[].data_dir", { nonEmpty: true });
-  const maxRestart = v["max_restart_attempts"];
-  if (typeof maxRestart !== "number" || !Number.isInteger(maxRestart) || maxRestart < 0 || maxRestart > 100)
-    fail(`servers[${id}].max_restart_attempts must be an integer 0..100`);
+  if (dataDir !== `private/servers/${id}`) fail(`servers[${id}].data_dir must equal private/servers/${id}`);
+  const maxRestart = parseMaxRestartAttempts(v, id, fail);
+  const maxMemMb = optIntField(v, "max_mem_mb", `servers[${id}].max_mem_mb`, 1);
+  const uid = optIntField(v, "uid", `servers[${id}].uid`, 0);
+  const gid = optIntField(v, "gid", `servers[${id}].gid`, 0);
+  const env = parseServerEnv(v, id, fail);
   return {
     id,
-    kind: reqEnumField(v, "kind", SERVER_KINDS, "servers[].kind"),
+    kind,
     ...(bin !== undefined ? { bin } : {}),
     ...(binSha !== undefined ? { bin_sha256: binSha } : {}),
     data_dir: dataDir,
     read_after_write: reqBoolField(v, "read_after_write", "servers[].read_after_write"),
-    max_restart_attempts: typeof maxRestart === "number" ? maxRestart : 0,
+    max_restart_attempts: maxRestart,
+    ...(maxMemMb !== undefined ? { max_mem_mb: maxMemMb } : {}),
+    ...(env !== undefined ? { env } : {}),
+    ...(uid !== undefined ? { uid } : {}),
+    ...(gid !== undefined ? { gid } : {}),
   };
 };
 

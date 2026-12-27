@@ -2,7 +2,7 @@ import type { JcsValue, QueryRouteRequest } from "@capcli/protocol";
 
 export interface CursorState {
   readonly after_seq: number;
-  readonly bundle_sha: string;
+  readonly bundle_sha: string | null;
 }
 
 export interface QuarantineEntry {

@@ -2,6 +2,7 @@ import { assertWorkspaceSystemManifest, readActiveBundle, syncInstanceConfigForS
 import { parseRegistryJsonCore } from "@capcli/governance";
 import { SKILL_MD_FILE, STARTER_CONTRACTS_DTS } from "@capcli/protocol";
 import { listDir, pathExists } from "@capcli/runtime";
+import { templateDryRunResult } from "./init-template.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
 import { type SurfaceStore, openSurfaceStore } from "./store.wire.js";
 import { assertKnownSlice } from "./surface-policy.core.js";
@@ -45,6 +46,7 @@ function initModeOf(head: string | undefined, options: InitCommandOptions): stri
 }
 
 export function dryRunPlan(ctx: SurfaceContext, options: InitCommandOptions, positional: readonly string[]): VerbResult {
+  if (options.profile !== undefined || options.template !== undefined) return templateDryRunResult(ctx, options);
   const head = positional[0];
   const mode = initModeOf(head, options);
   if (options.sliceCell !== undefined && options.sliceCell.length > 0) assertKnownSlice(knownCellIds(ctx), options.sliceCell);

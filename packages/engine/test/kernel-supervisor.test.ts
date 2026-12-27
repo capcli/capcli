@@ -143,7 +143,7 @@ describe("supervisor external view server", () => {
     try {
       await bus.start();
       await waitFor("registration", () => bus.servers()[0]?.registeredAtMs !== null);
-      expect(bus.servers()[0]?.views).toEqual(["nodes"]);
+      expect(bus.servers()[0]?.views).toEqual(["graph.nodes"]);
       const first = await bus.queryRoute({ provider: "graph", view: "nodes", scope_key: "tenant", params: {} });
       expect(first.items).toEqual([{ id: "n1" }]);
       const health = await bus.health("graph");

@@ -15,6 +15,8 @@ export interface ServerHealth {
   readonly quarantined_count?: number | undefined;
   readonly degraded?: boolean | undefined;
   readonly rebuilding?: boolean | undefined;
+  readonly last_exit_code?: number | undefined;
+  readonly last_crash_at?: number | undefined;
 }
 
 export type IpcRight = "view:journal" | `view:${string}.${string}` | `outbox:claim:${string}` | "bundle:swap";

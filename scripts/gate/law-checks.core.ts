@@ -7,6 +7,7 @@ const DYFFR_FREE_PACKAGES: ReadonlySet<string> = new Set([
   "runtime",
   "sdk",
   "wire",
+  "ext-sdk",
   "engine",
   "io-server",
   "sql-view-server",
@@ -206,7 +207,55 @@ function checkClockCall(sf: ts.SourceFile, relPath: string, node: ts.Node, issue
     addNodeIssue(sf, relPath, node, "clock-law", "table-owner wire must not call nowMs(); require explicit nowMs: number", issues);
 }
 
+const EXT_SDK_SPECIFIER_RE = /^@capcli\/ext-sdk(?:\/|$)/;
+const EXT_SDK_FORBIDDEN_IMPORT_RE = /^(?:node:|bun:|cbor|blake3|@dyffr\/|dyffr)/;
+
+function isAssetsPayloadPath(relPath: string): boolean {
+  return /^packages\/[^/]+\/assets-src\//.test(relPath);
+}
+
+function checkExtSdkSpecifier(sf: ts.SourceFile, relPath: string, node: ts.Node, specifier: string, issues: GateIssue[]): void {
+  const inExtSdk = relPath.startsWith("packages/ext-sdk/");
+  const inPackage = relPath.startsWith("packages/");
+  if (!inExtSdk && inPackage && !isAssetsPayloadPath(relPath) && EXT_SDK_SPECIFIER_RE.test(specifier))
+    addNodeIssue(
+      sf,
+      relPath,
+      node,
+      "ext-sdk-leaf",
+      `@capcli/ext-sdk is a strict leaf: zero imports from the other 11 packages, got '${specifier}' in ${relPath}; profile payloads under assets-src are the sole exception`,
+      issues,
+    );
+  if (inExtSdk && !relPath.startsWith("packages/ext-sdk/test/") && EXT_SDK_FORBIDDEN_IMPORT_RE.test(specifier))
+    addNodeIssue(
+      sf,
+      relPath,
+      node,
+      "ext-sdk-pure",
+      `packages/ext-sdk is pure: zero node:*/bun:*/dyffr/cbor/blake3 imports, got '${specifier}'`,
+      issues,
+    );
+}
+
+function checkExtSdkImports(sf: ts.SourceFile, relPath: string, issues: GateIssue[]): void {
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    )
+      checkExtSdkSpecifier(sf, relPath, node, node.moduleSpecifier.text, issues);
+    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const arg = node.arguments[0];
+      if (arg !== undefined && ts.isStringLiteral(arg)) checkExtSdkSpecifier(sf, relPath, node, arg.text, issues);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+
 export function checkLawInSourceFile(sf: ts.SourceFile, relPath: string, issues: GateIssue[]): void {
+  checkExtSdkImports(sf, relPath, issues);
   if (!isProductSrc(relPath)) return;
   checkDyffrFree(sf, relPath, issues);
   checkKernelIsolation(sf, relPath, issues);

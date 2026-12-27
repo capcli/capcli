@@ -178,7 +178,9 @@ export {
   assertBusRightCore,
   assertServerDataDirCore,
   checkQueryResultCore,
+  normalizeRegisteredViewsCore,
   propagateMinCommitSeqCore,
+  registeredViewKeyCore,
   requiredRightForMethodCore,
   restartBackoffMsCore,
   rightsForServerKindCore,
@@ -200,4 +202,9 @@ export { insertSignalInTxn } from "./signal-lifecycle.wire.js";
 export { beginInFlightTurn, endInFlightTurn, inImmediateTxn } from "./store-txn.core.js";
 export { spawnPreparedWorker } from "./worker.wire.js";
 
-export { parseRuntimeInstanceConfigCore } from "./instance-config.core.js";
+export {
+  isAbsoluteBinPathCore,
+  isBannedServerEnvKeyCore,
+  isExtensionBinPathCore,
+  parseRuntimeInstanceConfigCore,
+} from "./instance-config.core.js";

@@ -76,6 +76,9 @@ passthrough into `registry.json` with zero kernel semantics. Cell-level
 - External read overlays are declared in `contracts/views/<id>.ts` with
   `externalView(provider, view)` and exposed as `ExternalViews`. They are
   banned from `prefetch[]` and queried as `capcli query <provider>.<view>`.
+- Scaffold a workspace with `capcli init --profile <minimal|knowledge-graph|observability>` or `capcli init --template <local-dir>`.
+- Installed extension code lives read-only under `<stateDir>/private/extensions/<id>/`; writable state lives under `<stateDir>/private/servers/<id>/`.
+- Author extensions with `@capcli/ext-sdk`: `viewExtension(id)` for queryable overlays, `sinkExtension(id)` for forward-only sinks.
 - Generated `contracts.d.ts` augments `@capcli/sdk` with six interfaces:
   `CellMessages`, `CellStates`, `TopicMessages`, `IoOperations`, `Views`,
   `ExternalViews`. Never hand-edit it or `SKILL.md`.

@@ -226,6 +226,7 @@ export type { WaitFailureProjection } from "./errors.core.js";
 export {
   assertClosedKeys,
   optBoolField,
+  optIntField,
   optNonNegNumField,
   optObjectValueCore,
   optStrField,
@@ -581,6 +582,8 @@ export type {
   VerbFailure,
   VerbResult,
 } from "./cli-view.types.js";
+export { INIT_PROFILES, parseTemplateManifestCore } from "./template.core.js";
+export type { InitProfileName, InitTemplateManifest, TemplateServerSpec } from "./template.types.js";
 export { sha256HexPure, hmacSha256HexPure } from "./sha256.core.js";
 export {
   isSqlIdentStart,

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -533,8 +534,8 @@ describe("server supervisor (engine) with injected vault handler", () => {
           workspaceDir: ws,
           profile: "embedded",
           servers: [
-            { ...graph, bin: binPath },
-            { ...graph, bin: binPath },
+            { ...graph, bin: binPath, bin_sha256: "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb" },
+            { ...graph, bin: binPath, bin_sha256: "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb" },
           ],
           spawnDefaults: false,
           commitSeq: () => 0,
@@ -583,7 +584,14 @@ describe("server supervisor (engine) with injected vault handler", () => {
           stateDir,
           workspaceDir: ws,
           profile: "embedded",
-          servers: [{ ...graph, data_dir: "elsewhere/graph", bin: binPath }],
+          servers: [
+            {
+              ...graph,
+              data_dir: "elsewhere/graph",
+              bin: binPath,
+              bin_sha256: "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
+            },
+          ],
           spawnDefaults: false,
           commitSeq: () => 0,
         }),
@@ -595,7 +603,14 @@ describe("server supervisor (engine) with injected vault handler", () => {
           stateDir,
           workspaceDir: ws,
           profile: "embedded",
-          servers: [{ ...graph, data_dir: "private/servers/graph/nested", bin: binPath }],
+          servers: [
+            {
+              ...graph,
+              data_dir: "private/servers/graph/nested",
+              bin: binPath,
+              bin_sha256: "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
+            },
+          ],
           spawnDefaults: false,
           commitSeq: () => 0,
         }),
@@ -607,12 +622,12 @@ describe("server supervisor (engine) with injected vault handler", () => {
           stateDir,
           workspaceDir: ws,
           profile: "embedded",
-          servers: [{ id: "gov", kind: "gov", data_dir: "private/servers/gov", read_after_write: false, max_restart_attempts: 1 }],
+          servers: [{ id: "audit", kind: "sink", data_dir: "private/servers/audit", read_after_write: false, max_restart_attempts: 1 }],
           spawnDefaults: false,
           commitSeq: () => 0,
         }),
       ),
-    ).toContain("governance runs embedded in the daemon");
+    ).toContain("requires an external bin");
     rmSync(binPath, { force: true });
   }, 30_000);
 
@@ -658,7 +673,15 @@ setInterval(() => undefined, 60_000);
       workspaceDir: ws,
       profile: "embedded",
       servers: [
-        { id: "graph", kind: "view", bin: binPath, data_dir: "private/servers/graph", read_after_write: false, max_restart_attempts: 1 },
+        {
+          id: "graph",
+          kind: "view",
+          bin: binPath,
+          bin_sha256: createHash("sha256").update(readFileSync(binPath)).digest("hex"),
+          data_dir: "private/servers/graph",
+          read_after_write: false,
+          max_restart_attempts: 1,
+        },
       ],
       spawnDefaults: false,
       commitSeq: () => 10,

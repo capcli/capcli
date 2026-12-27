@@ -122,12 +122,13 @@ export type VaultCheckCallback = (refs: readonly VaultRef[]) => Promise<void>;
 export async function assertBundleVaultSecretsResolvable(
   bundle: SignedStagedBundle,
   vaultCheck?: VaultCheckCallback | undefined,
+  env?: RuntimeEnv | undefined,
 ): Promise<void> {
   if (bundle.vault_refs.length === 0) return;
   if (vaultCheck === undefined)
     throw createCapcliError({
-      code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `bundle vault_refs ${bundle.vault_refs.join(", ")} require an injected vaultCheck checker; wire vault.check through the surface supervisor into applyBundleCutover/resolveQueuedApply`,
+      code: env === "prod" ? DiagCode.E_MISSING_SECRET : DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `bundle vault_refs ${bundle.vault_refs.join(", ")} require an injected vaultCheck checker; wire vault.check through the supervisor into applyBundleCutover/resolveQueuedApply`,
       culprit: "engine",
     });
   await vaultCheck(bundle.vault_refs);
@@ -177,7 +178,7 @@ async function applyBundleCutoverAt(
       nowMs: startMs,
     });
   }
-  await assertBundleVaultSecretsResolvable(verifiedBundle, seam.vaultCheck);
+  await assertBundleVaultSecretsResolvable(verifiedBundle, seam.vaultCheck, env);
   let snapshotId: string | undefined;
   setCutoverLocked(store, true, startMs);
   try {

@@ -121,7 +121,8 @@ function validateWorkspaceImport(ctx: BoundaryCtx, specNode: ts.Node, specifier:
   }
   if (ctx.pkg === null) return;
   if (pkgKey === ctx.pkg.key) {
-    addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `self-import '${specifier}' forbidden`, ctx.issues);
+    const consumerSurface = ctx.relPath.startsWith("packages/ext-sdk/examples/") || ctx.relPath.startsWith("packages/ext-sdk/test/");
+    if (!consumerSurface) addNodeIssue(ctx.sf, ctx.relPath, specNode, "dag-boundary", `self-import '${specifier}' forbidden`, ctx.issues);
     return;
   }
   checkWorkspacePkgPolicy(ctx, specNode, pkgKey);

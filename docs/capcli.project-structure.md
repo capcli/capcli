@@ -79,6 +79,7 @@ capcli/
 | `packages/sdk` | `@capcli/sdk` | `@capcli/protocol` | Owns the six Eden augmentation interfaces (`contracts.types.ts`, incl. `ExternalViews`); zero external npm deps; `tsconfig.worker.json` compiles the worker entry with `types: []` |
 | `packages/runtime` | `@capcli/runtime` | `@capcli/protocol` | Bun only; **sole `node:*`/`bun:*` owner** — only `src/*.adapter.ts` may import builtins, `bun:sqlite` only in `sqlite.adapter.ts` |
 | `packages/wire` | `@capcli/wire` | `@capcli/protocol` | Zero external deps; Node `>=18` + Bun `>=1.4.4` (sibling Rust crate `capcli-wire` lives outside `packages/*`) |
+| `packages/ext-sdk` | `@capcli/ext-sdk` | `@capcli/protocol`, `@capcli/sdk`, `@capcli/wire` | Strict leaf: imported by zero of the other eleven packages (gate-enforced; profile payloads under `packages/surface/assets-src/profiles/` are the sole in-repo import surface); zero `node:*`/`bun:*`/`dyffr`/`cbor`/`blake3`; Node `>=18` + Bun `>=1.4.4`; exports `.` and `./test` |
 | `packages/client` | `@capcli/client` | `@capcli/protocol`, `@capcli/runtime`, `@dyffr/contracts` | Bun only; no engine/governance/surface/sdk/typescript/`bun:sqlite` |
 | `packages/engine` | `@capcli/engine` | `@capcli/protocol`, `@capcli/runtime` | Zero direct `node:*`/`bun:*`; all I/O via `@capcli/runtime` adapters; Bun only |
 | `packages/io-server` | `@capcli/io-server` | `@capcli/protocol`, `@capcli/runtime`, `@capcli/wire` | Sole `vault.key` owner; HTTP/SSRF/webhooks via `@capcli/runtime` only; zero `capcli.db` write handle; Bun only |
@@ -91,7 +92,7 @@ All packages: version `1.0.0`, `publishConfig.access: public`, repository `capcl
 
 ### Hard Dependency & API Bans (Enforced by `scripts/gate/`)
 
-1. **Zero `dyffr` leakage into core layers:** `protocol`, `runtime`, `sdk`, `wire`, `engine`, `io-server`, `sql-view-server`, `governance` fail gate on any `dyffr` identifier/string in `src/` (not just imports), plus `cbor*`/`blake3*` dependencies; `@capcli/protocol` additionally forbids all external/node/bun imports in `src/`. Only `surface` + `client` may touch `@dyffr/*`; `cli` holds zero `@dyffr`.
+1. **Zero `dyffr` leakage into core layers:** `protocol`, `runtime`, `sdk`, `wire`, `ext-sdk`, `engine`, `io-server`, `sql-view-server`, `governance` fail gate on any `dyffr` identifier/string in `src/` (not just imports), plus `cbor*`/`blake3*` dependencies; `@capcli/protocol` additionally forbids all external/node/bun imports in `src/`. Only `surface` + `client` may touch `@dyffr/*`; `cli` holds zero `@dyffr`.
 2. **Zero stateful `@dyffr` polyfills:** `@capcli/surface`/`@capcli/client`/`@capcli/cli` fail gate on `@dyffr/store*`, `@dyffr/wal`, or `@dyffr/gate` (Engine owns SQLite durability and `deliver_at`).
 3. **Subpath & self-import ban:** `@capcli/<pkg>/<subpath>` and self-package imports are forbidden; import only package root (`@capcli/<pkg>`).
 4. **Cross-package relative path ban:** Relative imports escaping `packages/<pkg>/` are forbidden.
@@ -341,11 +342,15 @@ packages/surface/
     └── cli-e2e.test.ts
 ```
 
-### 5.9 `packages/cli` (`@capcli/cli`)
+### 5.9 `packages/ext-sdk` (`@capcli/ext-sdk` — strict pure leaf)
+
+Depends on `@capcli/protocol`, `@capcli/sdk`, and `@capcli/wire` only; zero packages import it. Owns the `viewExtension(id)` / `sinkExtension(id)` phased fluent chains, the extension runner (snapshot + `log.tail` changefeed, cursor checkpoints, poison modes, sink heartbeats through `server.register`), and the `@capcli/ext-sdk/test` harness. Extension processes are managed servers: `kind: "view"` serves registered external views over its socket, `kind: "sink"` consumes the changefeed forward-only with no listening socket. Installed extension code lives read-only under `<state>/private/extensions/<id>/` (`entry.js`, optional `addon/*.node`); writable per-server state lives under `<state>/private/servers/<id>/` (`cursor.json`, `quarantine.ndjson`, view socket). `capcli init --profile <minimal|knowledge-graph|observability>` and `capcli init --template <local-dir>` scaffold workspaces from `capcli-template.json` manifests: declared files copy into the workspace, `view_providers` merge into `system.manifest`, `private/extensions/<id>/` payloads install into state, and `servers[]` entries land in `<state>/private/instance.json` with computed `bin_sha256` and `data_dir: "private/servers/<id>"`.
+
+### 5.10 `packages/cli` (`@capcli/cli`)
 
 Depends on `@capcli/protocol`, `@capcli/runtime`, `@capcli/client`, and `@capcli/surface` (zero `@dyffr`, zero `node:*`/`bun:*`). Thin set only: `bin.wire.ts`, `remote-bin.wire.ts`, `channel.wire.ts`, `argv.adapter.ts` (sole `process.argv` owner); `package.json` `bin` → `./dist/bin.wire.js` + `./dist/remote-bin.wire.js`. Bins `capcli` (local + remote) and `capcli-remote` (remote only): local lifecycle (`init`/`up`/`down`) over the shared client shell in `@capcli/client`, plus the `bun build --compile` target (`src/index.ts` → `dist/capcli`).
 
-### 5.10 `packages/client` (`@capcli/client`)
+### 5.11 `packages/client` (`@capcli/client`)
 
 Depends on `@capcli/protocol`, `@capcli/runtime`, and external `@dyffr/contracts` only. Remote verbs require `--rpc-addr`/`CAPCLI_ENDPOINT`/`.capcli-root` endpoint or profile; `init`/`up` rejected. Owns shell flag parsing (`--format compact|json|human`; no `--json`), RPC client (unix/http/https; ssh unsupported), MCP stdio/HTTP adapter, workspace archival (`lstat`/`O_NOFOLLOW`), and formatters. Install graph contains no engine/governance/surface/sdk/typescript/`bun:sqlite` (asserted by `verify:pack`).
 
@@ -356,10 +361,11 @@ Depends on `@capcli/protocol`, `@capcli/runtime`, and external `@dyffr/contracts
 ```text
 scripts/build-packages.wire.ts
   1. Topological Bun.build (ESM, packages: "external", external sourcemaps) + tsc --emitDeclarationOnly:
-       packages/protocol -> packages/runtime -> packages/sdk -> packages/wire -> packages/engine -> packages/io-server -> packages/sql-view-server -> packages/governance -> packages/surface -> packages/client -> packages/cli
+       packages/protocol -> packages/runtime -> packages/sdk -> packages/wire -> packages/ext-sdk -> packages/engine -> packages/io-server -> packages/sql-view-server -> packages/governance -> packages/surface -> packages/client -> packages/cli
   2. Emit shipped assets:
        packages/{protocol,sdk}/src/**/*                 -> packages/surface/assets/{protocol,sdk}/
        packages/surface/assets-src/sdk/{GUIDE.md,examples/minimal.cell.ts} -> packages/surface/assets/sdk/
+       packages/surface/assets-src/profiles/{minimal,knowledge-graph,observability}/ -> packages/surface/assets/profiles/
        node_modules/typescript/lib/lib.*.d.ts           -> packages/governance/assets/ts-lib/ (+ sha256 manifest.json)
   3. `bun build packages/cli/src/index.ts --compile --outfile dist/capcli`
 ```
@@ -388,6 +394,7 @@ user-project/
 ├── cells/<id>.ts | cells/<id>/        # [lazy] Single-file or flat Cell (`index.ts`, `src/*.core.ts`, `fixtures/*.core.ts`; never nested)
 ├── resources/<id>.ts                  # [lazy] Typed `resource()` Io spec + OpenAPI lock + sim mocks
 ├── contracts/views/<id>.ts            # [lazy] Portable ExternalView descriptor (hashed in bundle_sha256; simMock; banned from prefetch[])
+├── extensions/<id>.ext.ts             # [lazy] Extension source authored against @capcli/ext-sdk (viewExtension/sinkExtension)
 ├── views/*.sql                        # [lazy overrides] Parameterized single-SELECT views (`:scope_key`, `-- @key`); default `subsequences` ships from Surface — discovery flows through `status --caps` and `inspect <cell>`, not default views
 ├── scenarios/<name>.ts                # [lazy] Deterministic E2E tests (`advanceClockMs`, `mockIo`, `injectWebhook`)
 └── .capcli/                           # .gitignore'd; relocatable via CAPCLI_STATE_DIR
@@ -396,7 +403,8 @@ user-project/
     │   ├── capcli.db                  # Single SQLite WAL DB (schema v3; owned solely by capcli-k)
     │   ├── surface_sync.db            # Daemon Surface `@dyffr` baseline + scope cache
     │   ├── keys/                      # `isolated` binds: io child read-write `vault.key` + `private/vault/` only; `sql_view` child read-only DB/wal/shm + instance.json + bundles, no network; daemon owns root.key, bundle-signing.key, dyffr_hmac.key
-    │   ├── servers/<id>/              # Per-server 0700 dir (socket/pipe, cursor.json, persistent quarantine.ndjson)
+    │   ├── extensions/<id>/           # Read-only installed extension code (entry.js, optional addon/*.node); bin_sha256-pinned in instance.json servers[]
+    │   ├── servers/<id>/              # Writable per-server state (cursor.json, quarantine.ndjson, view socket; sinks hold no socket)
     │   ├── snapshots/                 # Pre-apply VACUUM INTO `snap_apply_<ts>_<sha>.db`
     │   └── archive/                   # Cold sealed journal `journal_<from>_<to>.sqlite.zst`
     ├── public/                        # 0755 capcli:capcli (RO to agent UID; `capcli.sock` 0666)

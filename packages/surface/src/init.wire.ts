@@ -31,7 +31,9 @@ import {
   writeTextFile,
 } from "@capcli/runtime";
 import { activeContracts, dryRunPlan, knownCellIds } from "./init-plan.wire.js";
+import { resolveInitTemplatePlan, templatePlanData } from "./init-template.wire.js";
 import { ensureBundleSigningKey, runInitWorkspaceVerb } from "./init-workspace.wire.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
 import { renderScaffoldFromCorr, renderScaffoldTarget, renderWorktreeTsconfig } from "./scaffold.core.js";
 import { syncSkillMd } from "./skill.wire.js";
@@ -204,6 +206,15 @@ const routeScaffoldSubVerb = (workspaceDir: string, options: InitCommandOptions,
   return runInitScaffoldVerb(workspaceDir, initScaffoldKind(positional, options), name);
 };
 
+async function runInitTemplateVerb(ctx: SurfaceContext, options: InitCommandOptions): Promise<VerbResult> {
+  const plan = resolveInitTemplatePlan(ctx, options);
+  const result = await runInitWorkspaceVerb(ctx, options, plan);
+  return { ...result, data: toJcsObjectCore({ ...result.data, ...templatePlanData(plan) }) };
+}
+
+const resourceIdOf = (positional: readonly string[]): string =>
+  positional[0] === "resource" ? (positional[1] ?? "api") : (positional[0] ?? "api");
+
 export async function runInitVerb(
   ctx: SurfaceContext,
   options: InitCommandOptions,
@@ -211,15 +222,10 @@ export async function runInitVerb(
   rpc: RemoteControlRpc,
 ): Promise<VerbResult> {
   if (options.dryRun) return dryRunPlan(ctx, options, positional);
+  if (options.profile !== undefined || options.template !== undefined) return runInitTemplateVerb(ctx, options);
   const scaffold = routeScaffoldSubVerb(ctx.workspaceDir, options, positional);
   if (scaffold !== undefined) return scaffold;
-  if (options.openapi !== undefined)
-    return runInitResourceVerb(
-      ctx,
-      positional[0] === "resource" ? (positional[1] ?? "api") : (positional[0] ?? "api"),
-      options.openapi,
-      options,
-    );
+  if (options.openapi !== undefined) return runInitResourceVerb(ctx, resourceIdOf(positional), options.openapi, options);
   if (options.fromCorr !== undefined) return runInitFromCorrVerb(ctx, options.fromCorr, options);
   if (positional[0] === "worktree" || options.sliceCell !== undefined) return runInitWorktreeVerb(ctx, options.sliceCell ?? "", rpc);
   return options.refreshSurface ? runInitSurfaceRefreshVerb(ctx) : runInitWorkspaceVerb(ctx, options);

@@ -174,6 +174,13 @@ export function optNonNegNumField(rec: JcsObject, key: string, label: string): n
   return value;
 }
 
+export function optIntField(rec: JcsObject, key: string, label: string, min: number): number | undefined {
+  const value = rec[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) return decodeFail(`${label} must be an integer >= ${min}`);
+  return value;
+}
+
 export function reqSqlStr(v: SqlScalar | undefined, key?: string): string {
   if (typeof v !== "string") return decodeFail(`corrupt sqlite text column${key === undefined ? "" : ` ${key}`}`, DiagCode.E_SCHEMA_DRIFT);
   return v;

@@ -15,6 +15,18 @@ const PKG_ENTRY_MAP: Readonly<Record<string, readonly string[]>> = {
     ".capcli/worktree/protocol/index.ts",
     "node_modules/@capcli/protocol/src/index.ts",
   ],
+  "@capcli/wire": [
+    ".capcli/worktree/wire/index.d.ts",
+    "node_modules/@capcli/wire/dist/index.d.ts",
+    ".capcli/worktree/wire/index.ts",
+    "node_modules/@capcli/wire/src/index.ts",
+  ],
+  "@capcli/ext-sdk": [
+    ".capcli/worktree/ext-sdk/index.d.ts",
+    "node_modules/@capcli/ext-sdk/dist/index.d.ts",
+    ".capcli/worktree/ext-sdk/index.ts",
+    "node_modules/@capcli/ext-sdk/src/index.ts",
+  ],
 };
 
 const baseOf = (p: string): string => {

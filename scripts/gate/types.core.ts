@@ -15,8 +15,8 @@ export interface PackageContext {
   isPure: boolean;
 }
 
-export const PURE_PACKAGE_DIRS: ReadonlySet<string> = new Set(["protocol", "sdk"]);
-export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol", "@capcli/sdk", "@capcli/runtime"]);
+export const PURE_PACKAGE_DIRS: ReadonlySet<string> = new Set(["protocol", "sdk", "ext-sdk"]);
+export const ZERO_EXT_DEP_PKGS: ReadonlySet<string> = new Set(["@capcli/protocol", "@capcli/sdk", "@capcli/runtime", "@capcli/ext-sdk"]);
 
 export const CODE_EXTS: ReadonlySet<string> = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
 
@@ -173,6 +173,7 @@ export const PACKAGE_TIER_RANK: Readonly<Record<string, number>> = {
   "@capcli/runtime": 1,
   "@capcli/sdk": 2,
   "@capcli/wire": 3,
+  "@capcli/ext-sdk": 4,
   "@capcli/engine": 4,
   "@capcli/io-server": 5,
   "@capcli/sql-view-server": 5,
@@ -187,6 +188,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
   "@capcli/runtime": ["@capcli/protocol"],
   "@capcli/sdk": ["@capcli/protocol"],
   "@capcli/wire": ["@capcli/protocol"],
+  "@capcli/ext-sdk": ["@capcli/protocol", "@capcli/sdk", "@capcli/wire"],
   "@capcli/engine": ["@capcli/protocol", "@capcli/runtime"],
   "@capcli/io-server": ["@capcli/protocol", "@capcli/runtime", "@capcli/wire"],
   "@capcli/sql-view-server": ["@capcli/protocol", "@capcli/runtime", "@capcli/wire"],
@@ -261,6 +263,7 @@ const CORE_CAPCLI_KEYS: ReadonlySet<string> = new Set([
   "@capcli/runtime",
   "@capcli/sdk",
   "@capcli/wire",
+  "@capcli/ext-sdk",
   "@capcli/engine",
   "@capcli/io-server",
   "@capcli/sql-view-server",

@@ -15,11 +15,16 @@ const RIGHTS_BY_KIND: Readonly<Record<ServerKind, readonly string[]>> = {
   io: ["outbox:claim:*", "webhook:admit"],
   sql_view: ["view:journal"],
   view: ["view:journal"],
-  gov: ["bundle:swap", "view:journal"],
-  surface: ["*"],
+  sink: ["view:journal"],
 };
 
 export const rightsForServerKindCore = (kind: ServerKind): readonly string[] => RIGHTS_BY_KIND[kind];
+
+export const registeredViewKeyCore = (provider: string, view: string): string => `${provider}.${view}`;
+
+export const normalizeRegisteredViewsCore = (serverId: string, views: readonly string[]): readonly string[] => [
+  ...new Set(views.map((view) => (view.includes(".") ? view : registeredViewKeyCore(serverId, view)))),
+];
 
 type RightResolver = (params: Readonly<Record<string, unknown>>) => string | null;
 
@@ -112,7 +117,7 @@ export const assertServerDataDirCore = (serverId: string, dataDir: string): read
   const fail = (why: string): never => {
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `servers[${serverId}].data_dir ${JSON.stringify(dataDir)} ${why}; must be private/servers/${serverId} or nested inside it`,
+      remedy: `servers[${serverId}].data_dir ${JSON.stringify(dataDir)} ${why}; must be private/servers/${serverId}`,
       culprit: "caller",
     });
   };
@@ -123,6 +128,7 @@ export const assertServerDataDirCore = (serverId: string, dataDir: string): read
   const segments = dataDir.split("/");
   for (const segment of segments) assertDataDirSegmentCore(segment, fail);
   if (segments[0] !== "private" || segments[1] !== "servers" || segments[2] !== serverId) fail(`is outside private/servers/${serverId}/`);
+  if (segments.length !== 3) fail(`must equal private/servers/${serverId} exactly`);
   return segments;
 };
 
@@ -135,18 +141,23 @@ export const initialServerEntryCore = (config: ServerConfig): ServerEntry => ({
   registeredAtMs: null,
   restartAttempts: 0,
   views: [],
+  lastExitCode: null,
+  lastCrashAt: null,
 });
 
 export const markServerRegisteredCore = (entry: ServerEntry, views: readonly string[] | undefined, nowMs: number): ServerEntry => ({
   ...entry,
   status: "up",
   registeredAtMs: nowMs,
-  restartAttempts: 0,
-  views: views ?? entry.views,
+  views: views === undefined ? entry.views : normalizeRegisteredViewsCore(entry.config.id, views),
 });
 
-export const markServerDownCore = (entry: ServerEntry): ServerEntry => ({
-  ...entry,
-  status: "down",
-  health: entry.health === null ? null : { ...entry.health, ok: false, status: "down" },
-});
+export const markServerDownCore = (entry: ServerEntry, exitCode?: number, crashAtMs?: number): ServerEntry => {
+  const crashed = exitCode !== undefined && exitCode !== 0;
+  return {
+    ...entry,
+    status: "down",
+    health: entry.health === null ? null : { ...entry.health, ok: false, status: "down" },
+    ...(crashed ? { lastExitCode: exitCode, lastCrashAt: crashAtMs ?? entry.lastCrashAt } : {}),
+  };
+};

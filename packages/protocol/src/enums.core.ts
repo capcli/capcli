@@ -3,6 +3,7 @@ import type { IoOutboxStatus } from "./engine-lifecycle.types.js";
 import type { QueuedApplyStatus } from "./protocol.types.js";
 import type { HttpAuthType, HttpMethod, IoDeliveryMode, WebhookScheme } from "./resource.types.js";
 import type { ChangeClass, JournalArchiveMode, OutputFormat, RuntimeEnv, SimMode, TopologyMode } from "./system.types.js";
+import type { InitProfileName } from "./template.types.js";
 import type { Effect, JournalOutcome, Principal, SignalPriority, SignalStatus, Taint } from "./wire.types.js";
 
 export const TRANSPORT_HEADERS: Readonly<{
@@ -98,3 +99,9 @@ export const JOURNAL_OUTCOMES: readonly JournalOutcome[] = Object.freeze([
   "expired",
   "ambiguous",
 ]);
+
+export const INIT_PROFILES: readonly ["minimal", "knowledge-graph", "observability"] = Object.freeze([
+  "minimal",
+  "knowledge-graph",
+  "observability",
+] as const satisfies readonly InitProfileName[]);

@@ -207,7 +207,7 @@ export function collectTypecheckSupportFiles(stagingDir: string, sources: Staged
   if (contractsDts !== null) extra[".capcli/worktree/contracts.d.ts"] = contractsDts;
   const pkgDir = resolveRepoPackagesDir();
   let needsSdkAmbient = false;
-  for (const pkg of ["sdk", "protocol"] as const) {
+  for (const pkg of ["sdk", "protocol", "wire", "ext-sdk"] as const) {
     const sub = pathExists(join(pkgDir, pkg, "dist")) ? "dist" : "src";
     if (sub === "src" && pkg === "sdk") needsSdkAmbient = true;
     const dir = join(pkgDir, pkg, sub);

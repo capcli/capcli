@@ -1,5 +1,5 @@
-import { readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { type BoundaryGraph, checkBoundariesInSourceFile } from "./gate/boundaries.core.js";
 import { checkDuplicateCode } from "./gate/clones.core.js";
@@ -142,6 +142,25 @@ function runKnipCheck(rootDir: string, issues: GateIssue[]): void {
 
 function runProgramChecks(rootDir: string, allFiles: readonly string[], meta: PackageMetadata, issues: GateIssue[]): number {
   const parsed = loadBaseTsConfig(rootDir);
+  const kvIndexExample = join(rootDir, "packages", "ext-sdk", "examples", "kv-index.ext.ts");
+  if (existsSync(join(rootDir, "packages", "ext-sdk", "package.json"))) {
+    if (!existsSync(kvIndexExample))
+      issues.push({
+        file: "packages/ext-sdk/examples/kv-index.ext.ts",
+        line: 1,
+        col: 1,
+        rule: "ext-sdk-example",
+        message: "canonical kv-index.ext.ts example is missing",
+      });
+    else if (!parsed.fileNames.some((fileName) => resolve(fileName) === resolve(kvIndexExample)))
+      issues.push({
+        file: "packages/ext-sdk/examples/kv-index.ext.ts",
+        line: 1,
+        col: 1,
+        rule: "ext-sdk-example",
+        message: "kv-index.ext.ts is outside the gate type-check program; keep it covered by tsconfig.base include",
+      });
+  }
   const program = ts.createProgram(parsed.fileNames, parsed.options);
   runPreEmitDiagnostics(rootDir, program, issues);
   const checker = program.getTypeChecker();

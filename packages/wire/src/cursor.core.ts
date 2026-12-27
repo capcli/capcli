@@ -18,15 +18,25 @@ const codecFail = (message: string): never => {
 
 export function encodeCursor(state: CursorState): string {
   if (!Number.isSafeInteger(state.after_seq) || state.after_seq < 0) return codecFail("cursor after_seq must be a non-negative integer");
+  if (state.bundle_sha !== null && (typeof state.bundle_sha !== "string" || state.bundle_sha.length === 0))
+    return codecFail("cursor bundle_sha must be a non-empty string or null");
   return `${canonicalizeJcs({ after_seq: state.after_seq, bundle_sha: state.bundle_sha })}\n`;
 }
+
+const cursorBundleSha = (value: JcsObject): string | null => {
+  if (!Object.hasOwn(value, "bundle_sha")) return codecFail("cursor bundle_sha is required (string or null)");
+  const bundleSha = value["bundle_sha"];
+  if (bundleSha === null) return null;
+  if (typeof bundleSha !== "string" || bundleSha.length === 0) return codecFail("cursor bundle_sha must be a non-empty string or null");
+  return bundleSha;
+};
 
 export function parseCursor(text: string | null): CursorState | null {
   if (text === null || text.trim().length === 0) return null;
   const value = parseJcs(text.trim());
   if (!isJcsObject(value)) return codecFail("cursor must be a JSON object");
   assertClosedKeys(value, ["after_seq", "bundle_sha"], "cursor");
-  return Object.freeze({ after_seq: reqNonNegInt(value, "after_seq"), bundle_sha: reqStr(value, "bundle_sha") });
+  return Object.freeze({ after_seq: reqNonNegInt(value, "after_seq"), bundle_sha: cursorBundleSha(value) });
 }
 
 export function encodeQuarantineEntry(entry: QuarantineEntry): string {

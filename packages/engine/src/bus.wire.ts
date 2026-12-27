@@ -40,11 +40,11 @@ import {
 } from "@capcli/protocol";
 import {
   type SpawnedProcess,
+  currentExecPath,
   ensureDir,
   ensurePrivateSocketDir,
   ipcSocketRequest,
   lstat,
-  pathExists,
   prepareServerSpawn,
   randomBytes,
   readBytesFile,
@@ -65,10 +65,12 @@ import {
   markServerDownCore,
   markServerRegisteredCore,
   propagateMinCommitSeqCore,
+  registeredViewKeyCore,
   restartBackoffMsCore,
   rightsForServerKindCore,
 } from "./bus.core.js";
 import type { EngineHandleOptions } from "./driver.types.js";
+import { isAbsoluteBinPathCore, isBannedServerEnvKeyCore, isExtensionBinPathCore } from "./instance-config.core.js";
 import { handleLogSnapshot, handleLogTail } from "./log.wire.js";
 import { claimOutboxLeases, settleOutboxFromServer } from "./outbox.wire.js";
 import { readRuntimeMeta } from "./store-meta.wire.js";
@@ -87,6 +89,7 @@ export interface KernelBusOptions {
   readonly busToken?: string | undefined;
   readonly requestTimeoutMs?: number | undefined;
   readonly nowMs?: (() => number) | undefined;
+  readonly selfExe?: string | undefined;
 }
 
 export interface BusCallerContext {
@@ -118,12 +121,17 @@ const IO_ENV_KEYS: readonly string[] = ["CAPCLI_WEBHOOK_ADDR", "CAPCLI_METRICS_T
 export function envForServerKind(
   kind: ServerConfig["kind"],
   extraEnv: Readonly<Record<string, string>> | undefined,
+  serverEnv?: Readonly<Record<string, string>> | undefined,
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(extraEnv ?? {})) {
     if (key === "PATH") out[key] = value;
     else if (kind === "io" && (key.startsWith("CAPCLI_VAULT_") || key.startsWith("CAPCLI_SECRET_") || IO_ENV_KEYS.includes(key)))
       out[key] = value;
+  }
+  for (const [key, value] of Object.entries(serverEnv ?? {})) {
+    if (isBannedServerEnvKeyCore(key)) throw contractError(`server env key ${key} is banned`);
+    out[key] = value;
   }
   return out;
 }
@@ -134,18 +142,23 @@ export interface ServerSpawnPolicy {
   readonly network: "none" | "host";
 }
 
-export function spawnPolicyForServerKind(kind: ServerConfig["kind"], stateDir: string): ServerSpawnPolicy {
+export function spawnPolicyForServerKind(kind: ServerConfig["kind"], stateDir: string, serverId: string): ServerSpawnPolicy {
   const priv = `${stateDir}/private`;
   const db = `${priv}/capcli.db`;
   const stateReads: readonly string[] = [db, `${db}-wal`, `${db}-shm`, `${priv}/instance.json`, `${stateDir}/public/bundles`];
   if (kind === "io") return { readOnlyPaths: stateReads, writePaths: [`${priv}/keys/vault.key`, `${priv}/vault`], network: "host" };
   if (kind === "sql_view") return { readOnlyPaths: stateReads, writePaths: [], network: "none" };
-  return { readOnlyPaths: [], writePaths: [], network: "none" };
+  const extensionPaths = {
+    readOnlyPaths: [`${priv}/extensions/${serverId}`],
+    writePaths: [`${priv}/servers/${serverId}`],
+  };
+  if (kind === "sink") return { ...extensionPaths, network: "host" };
+  return { ...extensionPaths, network: "none" };
 }
 
 const healthStatusOf = (raw: JcsObject): "up" | "degraded" | "rebuilding" => {
   if (raw["rebuilding"] === true) return "rebuilding";
-  return raw["degraded"] === true ? "degraded" : "up";
+  return raw["degraded"] === true || raw["ok"] === false ? "degraded" : "up";
 };
 
 const upstreamError = (remedy: string): Error =>
@@ -164,24 +177,46 @@ const JOURNAL_OUTCOMES: readonly JournalOutcome[] = [
 ];
 
 const outcomesParam = (params: JcsObject): readonly JournalOutcome[] | undefined => {
-  const raw = strArrayParamOfCore(params, "outcomes");
-  return raw === undefined ? undefined : JOURNAL_OUTCOMES.filter((outcome) => raw.includes(outcome));
+  const raw: JcsValue | undefined = params["outcomes"];
+  if (raw === undefined) return undefined;
+  const rawItems: readonly unknown[] = unknownArrayOf(raw);
+  const values = strArrayParamOfCore(params, "outcomes");
+  if (values === undefined || values.length !== rawItems.length)
+    throw contractError("log.tail outcomes must be an array of journal outcome strings");
+  for (const value of values) {
+    if (!JOURNAL_OUTCOMES.some((outcome) => outcome === value))
+      throw contractError(`log.tail outcomes entry ${value} is not a journal outcome`);
+  }
+  return JOURNAL_OUTCOMES.filter((outcome) => values.includes(outcome));
 };
 
 const metaTagsOf = (raw: JcsValue | undefined): Readonly<Record<string, string | number | boolean>> | undefined => {
-  if (!isJcsObject(raw)) return undefined;
+  if (raw === undefined) return undefined;
+  if (!isJcsObject(raw)) throw contractError("meta_tags must be an object of string, number, or boolean values");
   const out: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(raw)) {
-    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") out[key] = value;
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean")
+      throw contractError(`meta_tags.${key} must be a string, number, or boolean`);
+    out[key] = value;
   }
   return out;
+};
+
+const logModeOf = (params: JcsObject): "state" | "history" => {
+  const raw = params["mode"];
+  if (raw === undefined || raw === "state") return "state";
+  if (raw === "history") return "history";
+  throw contractError(`log mode ${JSON.stringify(raw)} must be state or history`);
 };
 
 interface PeerProcess {
   readonly proc: SpawnedProcess;
   readonly token: string;
   readonly cleanup: () => void;
+  readonly startedAtMs: number;
 }
+
+const STABLE_UPTIME_MS = 60_000;
 
 export function createKernelBus(store: EngineStore, options: KernelBusOptions): KernelBus {
   if (options.profile === "isolated" && options.vaultHandler !== undefined)
@@ -236,9 +271,11 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
 
   const findProvider = (provider: string, view: string): ServerEntry => {
     const byId = entries.get(provider);
-    if (byId !== undefined) return byId;
+    if (byId !== undefined && byId.config.kind !== "sink") return byId;
+    const key = registeredViewKeyCore(provider, view);
     for (const entry of entries.values()) {
-      if (entry.views.includes(`${provider}.${view}`) || entry.views.includes(view)) return entry;
+      if (entry.config.kind === "sink") continue;
+      if (entry.views.includes(key)) return entry;
     }
     throw upstreamError(`no view server registered for provider ${provider}`);
   };
@@ -273,6 +310,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
   const peerRequest = async (server: ServerConfig, method: IpcMethod, params: JcsObject): Promise<JcsValue> => {
     const handler = options.profile === "isolated" ? undefined : embedded.get(server.id);
     if (handler !== undefined) return embeddedRequest(server, handler, method, params);
+    if (server.kind === "sink") throw upstreamError(`server ${server.id} kind sink has no listening channel socket`);
     const peer = processes.get(server.id);
     nextFrameId += 1;
     const frame = encodeIpcFrame({
@@ -346,29 +384,55 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     };
   };
 
+  const crashFieldsOf = (entry: ServerEntry): { readonly last_exit_code?: number; readonly last_crash_at?: number } => ({
+    ...(entry.lastExitCode !== null ? { last_exit_code: entry.lastExitCode } : {}),
+    ...(entry.lastCrashAt !== null ? { last_crash_at: entry.lastCrashAt } : {}),
+  });
+
+  const downHealthOf = (entry: ServerEntry, kernelSeq: number): ServerHealth => ({
+    id: entry.config.id,
+    status: "down",
+    ok: false,
+    high_water_commit_seq: entry.health?.high_water_commit_seq ?? 0,
+    lag_commit_seq: Math.max(0, kernelSeq - (entry.health?.high_water_commit_seq ?? 0)),
+    ...(entry.health?.quarantined_count !== undefined ? { quarantined_count: entry.health.quarantined_count } : {}),
+    degraded: true,
+    ...crashFieldsOf(entry),
+  });
+
+  const sinkHealthOf = (entry: ServerEntry, kernelSeq: number): ServerHealth => {
+    if (entry.status === "down" || entry.health === null) return downHealthOf(entry, kernelSeq);
+    const heartbeat = entry.health;
+    return {
+      ...heartbeat,
+      id: entry.config.id,
+      status: heartbeat.status ?? "up",
+      lag_commit_seq: Math.max(0, kernelSeq - heartbeat.high_water_commit_seq),
+      ...crashFieldsOf(entry),
+    };
+  };
+
   const healthOf = async (entry: ServerEntry): Promise<ServerHealth> => {
     const kernelSeq = readRuntimeMeta(store).commit_seq;
+    const current = entryOf(entry.config.id);
+    if (current.config.kind === "sink") return sinkHealthOf(current, kernelSeq);
     try {
-      const raw = await peerRequest(entry.config, "health", { server_id: entry.config.id });
-      if (!isJcsObject(raw)) throw upstreamError(`server ${entry.config.id} health malformed`);
+      const raw = await peerRequest(current.config, "health", { server_id: current.config.id });
+      if (!isJcsObject(raw)) throw upstreamError(`server ${current.config.id} health malformed`);
       const highWater = typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0;
+      const latest = entryOf(current.config.id);
       const health: ServerHealth = {
-        ...serverHealthOfRawCore(entry.config.id, raw),
+        ...serverHealthOfRawCore(current.config.id, raw),
         status: healthStatusOf(raw),
         lag_commit_seq: Math.max(0, kernelSeq - highWater),
+        ...crashFieldsOf(latest),
       };
-      entries.set(entry.config.id, { ...entryOf(entry.config.id), status: health.status ?? "up", health });
+      entries.set(current.config.id, { ...latest, status: health.status ?? "up", health });
       return health;
     } catch {
-      const health: ServerHealth = {
-        id: entry.config.id,
-        status: "down",
-        ok: false,
-        high_water_commit_seq: entry.health?.high_water_commit_seq ?? 0,
-        lag_commit_seq: Math.max(0, kernelSeq - (entry.health?.high_water_commit_seq ?? 0)),
-        degraded: true,
-      };
-      entries.set(entry.config.id, { ...markServerDownCore(entryOf(entry.config.id)), health });
+      const latest = entryOf(current.config.id);
+      const health = downHealthOf(latest, kernelSeq);
+      entries.set(current.config.id, { ...markServerDownCore(latest), health });
       return health;
     }
   };
@@ -403,7 +467,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     const metaTags = metaTagsOf(params["meta_tags"]);
     return toJcsValue(
       handleLogSnapshot(store, {
-        mode: params["mode"] === "history" ? "history" : "state",
+        mode: logModeOf(params),
         ...(cellTypes !== undefined ? { cell_types: cellTypes } : {}),
         ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
         ...(metaTags !== undefined ? { meta_tags: metaTags } : {}),
@@ -420,7 +484,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       handleLogTail(store, {
         after_seq: numParamOfCore(params, "after_seq", 0),
         limit: numParamOfCore(params, "limit", 100),
-        mode: params["mode"] === "history" ? "history" : "state",
+        mode: logModeOf(params),
         ...(cellTypes !== undefined ? { cell_types: cellTypes } : {}),
         ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
         ...(outcomes !== undefined ? { outcomes } : {}),
@@ -503,7 +567,24 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
         remedy: `server ${reqId} registered kind ${reqKind} != configured ${entry.config.kind}`,
         culprit: "caller",
       });
-    entries.set(reqId, markServerRegisteredCore(entry, strArrayParamOfCore(params, "views"), now()));
+    const views = strArrayParamOfCore(params, "views");
+    if (entry.config.kind === "sink" && views !== undefined && views.length > 0)
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `server ${reqId} kind sink must not register views`,
+        culprit: "caller",
+      });
+    const registered = markServerRegisteredCore(entry, views, now());
+    const rawHealth = params["health"];
+    if (isJcsObject(rawHealth)) {
+      const heartbeat: ServerHealth = {
+        ...serverHealthOfRawCore(reqId, rawHealth),
+        status: healthStatusOf(rawHealth),
+      };
+      entries.set(reqId, { ...registered, status: heartbeat.status ?? "up", health: heartbeat });
+    } else {
+      entries.set(reqId, registered);
+    }
     const res: ServerRegisterResponse = { registered: true, commit_seq: readRuntimeMeta(store).commit_seq };
     return toJcsValue(res);
   };
@@ -583,12 +664,20 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     }
   };
 
-  const verifyBinSha = (server: ServerConfig): void => {
+  const verifyBinSha = (server: ServerConfig, binPath: string): void => {
     if (server.bin === undefined) return;
-    if (!pathExists(server.bin)) throw upstreamError(`server ${server.id} bin not found: ${server.bin}`);
+    if ((options.profile === "isolated" || server.kind === "view" || server.kind === "sink") && server.bin_sha256 === undefined)
+      throw contractError(`server ${server.id} bin requires bin_sha256 under profile isolated and for kind view|sink`);
+    let stat: ReturnType<typeof lstat>;
+    try {
+      stat = lstat(binPath);
+    } catch {
+      throw upstreamError(`server ${server.id} bin not found: ${binPath}`);
+    }
+    if (stat.isSymbolicLink || !stat.isFile) throw contractError(`server ${server.id} bin must be a regular non-symlink file: ${binPath}`);
     if (server.bin_sha256 !== undefined) {
-      const actual = sha256Bytes(readBytesFile(server.bin));
-      if (actual !== server.bin_sha256)
+      const actual = sha256Bytes(readBytesFile(binPath));
+      if (!timingSafeTokenEq(actual, server.bin_sha256.toLowerCase()))
         throw createCapcliError({
           code: DiagCode.E_CONTRACT_VIOLATION,
           remedy: `server ${server.id} bin_sha256 mismatch: configured ${server.bin_sha256}, actual ${actual}`,
@@ -597,19 +686,49 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
     }
   };
 
-  const spawnServer = async (server: ServerConfig): Promise<void> => {
-    if (stopped) return;
-    const cmd = server.bin !== undefined ? [server.bin] : (options.defaultServerCmd?.(server) ?? null);
-    if (cmd === null) return;
-    verifyBinSha(server);
-    const dataDir = assertDataDirContained(server);
-    const token = [...randomBytes(32)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const resolveSpawnCmd = (server: ServerConfig): readonly string[] | null => {
+    const fromDefault = options.defaultServerCmd?.(server) ?? null;
+    if (fromDefault !== null) return fromDefault;
+    if (server.bin === undefined) return null;
+    let binPath: string;
+    if (isAbsoluteBinPathCore(server.bin)) binPath = server.bin;
+    else if (isExtensionBinPathCore(server.id, server.bin)) binPath = `${options.stateDir}/${server.bin}`;
+    else
+      throw contractError(
+        `server ${server.id} bin ${JSON.stringify(server.bin)} must be an absolute path or strictly inside private/extensions/${server.id}/; bare package specifiers are rejected`,
+      );
+    if (binPath.endsWith(".js") || binPath.endsWith(".mjs")) return [options.selfExe ?? currentExecPath(), binPath];
+    return [binPath];
+  };
+
+  const ensureServerDirs = (server: ServerConfig): void => {
     if (server.kind === "io" || server.kind === "sql_view") ensureDir(`${options.stateDir}/public/bundles`, { mode: 0o755 });
     if (server.kind === "io") {
       ensureDir(`${options.stateDir}/private/keys`, { mode: 0o700 });
       ensureDir(`${options.stateDir}/private/vault`, { mode: 0o700 });
     }
-    const policy = spawnPolicyForServerKind(server.kind, options.stateDir);
+    if (server.kind === "view" || server.kind === "sink") ensureDir(`${options.stateDir}/private/extensions/${server.id}`, { mode: 0o700 });
+  };
+
+  const spawnEnvOf = (server: ServerConfig, token: string, dataDir: string): Readonly<Record<string, string>> => ({
+    ...envForServerKind(server.kind, options.extraEnv, server.env),
+    ...(server.kind === "sink" ? {} : { CAPCLI_CHAN_SOCKET: chanSocketOf(server) }),
+    CAPCLI_CHAN_TOKEN: token,
+    CAPCLI_SERVER_DATA_DIR: dataDir,
+    CAPCLI_KERNEL_SOCKET: kernelSocketPath,
+    CAPCLI_STATE_DIR: options.stateDir,
+    CAPCLI_SERVER_ID: server.id,
+  });
+
+  const spawnServer = async (server: ServerConfig): Promise<void> => {
+    if (stopped) return;
+    const cmd = resolveSpawnCmd(server);
+    if (cmd === null) return;
+    verifyBinSha(server, cmd[cmd.length - 1] ?? "");
+    const dataDir = assertDataDirContained(server);
+    const token = [...randomBytes(32)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    ensureServerDirs(server);
+    const policy = spawnPolicyForServerKind(server.kind, options.stateDir, server.id);
     const plan = await prepareServerSpawn({
       profile: options.profile,
       serverId: server.id,
@@ -620,18 +739,17 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       writePaths: policy.writePaths,
       network: policy.network,
       socketPaths: [kernelSocketPath],
+      ...(server.max_mem_mb !== undefined ? { maxMemMb: server.max_mem_mb } : {}),
+      ...(server.uid !== undefined ? { uid: server.uid } : {}),
+      ...(server.gid !== undefined ? { gid: server.gid } : {}),
       env: {
-        ...envForServerKind(server.kind, options.extraEnv),
-        CAPCLI_CHAN_SOCKET: chanSocketOf(server),
-        CAPCLI_CHAN_TOKEN: token,
-        CAPCLI_SERVER_DATA_DIR: dataDir,
-        CAPCLI_KERNEL_SOCKET: kernelSocketPath,
-        CAPCLI_STATE_DIR: options.stateDir,
-        CAPCLI_SERVER_ID: server.id,
+        ...spawnEnvOf(server, token, dataDir),
+        ...(cmd.length === 2 && (cmd[1]?.endsWith(".js") === true || cmd[1]?.endsWith(".mjs") === true) ? { BUN_BE_BUN: "1" } : {}),
       },
     });
     const proc = spawnProcess({ cmd: plan.cmd, cwd: plan.cwd, env: plan.env });
-    processes.set(server.id, { proc, token, cleanup: plan.cleanup });
+    const startedAtMs = now();
+    processes.set(server.id, { proc, token, cleanup: plan.cleanup, startedAtMs });
     tokens.set(token, server.id);
     void proc.exited.then((code) => {
       const current = processes.get(server.id);
@@ -640,10 +758,11 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       tokens.delete(token);
       plan.cleanup();
       const entry = entryOf(server.id);
-      entries.set(server.id, markServerDownCore(entry));
+      const intentional = stopped || restarting.has(server.id);
+      entries.set(server.id, intentional ? markServerDownCore(entry) : markServerDownCore(entry, code, now()));
       stderrLog("server_exited", { server: server.id, code });
-      if (stopped || restarting.has(server.id)) return;
-      const attempts = entry.restartAttempts + 1;
+      if (intentional) return;
+      const attempts = (now() - startedAtMs >= STABLE_UPTIME_MS ? 0 : entry.restartAttempts) + 1;
       entries.set(server.id, { ...entryOf(server.id), restartAttempts: attempts });
       if (attempts > server.max_restart_attempts) {
         stderrLog("server_restart_exhausted", { server: server.id, attempts });

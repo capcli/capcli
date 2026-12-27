@@ -10,6 +10,7 @@ const STAGED_PACKAGES: readonly string[] = [
   "protocol",
   "runtime",
   "wire",
+  "ext-sdk",
   "client",
   "engine",
   "io-server",

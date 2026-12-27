@@ -1,5 +1,5 @@
 import { concatBytes } from "./bytes.core.js";
-import { assertClosedKeys, optStr, reqBool, reqPlainObj, reqStr } from "./decode.core.js";
+import { assertClosedKeys, optIntField, optStr, reqBool, reqPlainObj, reqStr } from "./decode.core.js";
 import { DiagCode, createCapcliError } from "./diagnostics.core.js";
 import type { IoExecutionResult, IoOutboxQuotaRecord } from "./engine.types.js";
 import type { IpcMethod, IpcOutboxLease, IpcRequestFrame, IpcResponseFrame, OutboxCompleteRequest, ServerHealth } from "./ipc.types.js";
@@ -173,11 +173,17 @@ export const outboxCompleteRequestCore = (ioId: string, result: IoExecutionResul
   ...(result.reply_payload !== undefined ? { reply_payload: result.reply_payload } : {}),
 });
 
-export const serverHealthOfRawCore = (id: string, raw: JcsObject): ServerHealth => ({
-  id,
-  ok: raw["ok"] !== false,
-  high_water_commit_seq: typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0,
-  ...(typeof raw["quarantined_count"] === "number" ? { quarantined_count: raw["quarantined_count"] } : {}),
-  ...(raw["degraded"] === true ? { degraded: true } : {}),
-  ...(raw["rebuilding"] === true ? { rebuilding: true } : {}),
-});
+export const serverHealthOfRawCore = (id: string, raw: JcsObject): ServerHealth => {
+  const lastExitCode = optIntField(raw, "last_exit_code", "server health last_exit_code", Number.MIN_SAFE_INTEGER);
+  const lastCrashAt = optIntField(raw, "last_crash_at", "server health last_crash_at", 0);
+  return {
+    id,
+    ok: raw["ok"] !== false,
+    high_water_commit_seq: typeof raw["high_water_commit_seq"] === "number" ? raw["high_water_commit_seq"] : 0,
+    ...(typeof raw["quarantined_count"] === "number" ? { quarantined_count: raw["quarantined_count"] } : {}),
+    ...(raw["degraded"] === true ? { degraded: true } : {}),
+    ...(raw["rebuilding"] === true ? { rebuilding: true } : {}),
+    ...(lastExitCode !== undefined ? { last_exit_code: lastExitCode } : {}),
+    ...(lastCrashAt !== undefined ? { last_crash_at: lastCrashAt } : {}),
+  };
+};

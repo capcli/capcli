@@ -115,7 +115,15 @@ beforeAll(async () => {
   const servers = Array.isArray(instance["servers"]) ? instance["servers"] : [];
   instance["servers"] = [
     ...servers,
-    { id: "graph", kind: "view", data_dir: "private/servers/graph", read_after_write: true, max_restart_attempts: 1 },
+    {
+      id: "graph",
+      kind: "view",
+      bin: "private/extensions/graph/entry.js",
+      bin_sha256: "c".repeat(64),
+      data_dir: "private/servers/graph",
+      read_after_write: true,
+      max_restart_attempts: 1,
+    },
   ];
   writeFileSync(instancePath, JSON.stringify(instance, null, 2));
   const status = await dispatchVerb(ctx, { verb: "status", positional: [], options: { permit: rootToken } }, noRpc);

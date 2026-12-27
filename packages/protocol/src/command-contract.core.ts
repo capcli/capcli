@@ -1,5 +1,5 @@
 import { type CapcliDomainError, contractError, createCapcliError } from "./diagnostics.core.js";
-import { JOURNAL_OUTCOMES, OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./enums.core.js";
+import { INIT_PROFILES, JOURNAL_OUTCOMES, OUTPUT_FORMATS, TRANSPORT_HEADERS } from "./enums.core.js";
 import { ENTITY_ID_RE } from "./ids.core.js";
 import { FROZEN_LIMITS, MAX_BUDGET_TOKENS, MAX_LIMIT_ROWS, MAX_TURN_BUDGET } from "./limits.core.js";
 import { isArrayOf, pickOneOf } from "./object.core.js";
@@ -341,6 +341,22 @@ export const CLI_FLAG_SPECS: readonly CliFlagSpec[] = Object.freeze([
       valueRule: "id_token",
       valueRuleHint: "expected a correlation id",
     },
+  }),
+  f({
+    cliFlag: "--profile",
+    wireKey: "profile",
+    kind: "string",
+    verbs: ["init"],
+    description: "built-in init profile",
+    extra: { valueHint: "<name>" },
+  }),
+  f({
+    cliFlag: "--template",
+    wireKey: "template",
+    kind: "string",
+    verbs: ["init"],
+    description: "local init template directory",
+    extra: { valueHint: "<dir>" },
   }),
   f({ cliFlag: "--to-cell", wireKey: "to_cell", kind: "boolean", verbs: ["init"], description: "scaffold cell" }),
   f({ cliFlag: "--to-scenario", wireKey: "to_scenario", kind: "boolean", verbs: ["init"], description: "scaffold scenario" }),
@@ -1015,10 +1031,44 @@ function validateInitWorktree(positional: readonly string[], wire: JcsObject, to
   if (toKindCount > 0) throw contractError("scaffold kind flags require --from-corr", INIT_USAGE);
 }
 
+function assertInitProfileValue(profile: string | undefined): void {
+  if (profile !== undefined && pickOneOf(INIT_PROFILES, profile) === undefined)
+    throw contractError(
+      `invalid --profile value ${JSON.stringify(profile)}${suggestionSuffix(profile, INIT_PROFILES)}; valid values: ${INIT_PROFILES.join("|")}`,
+      INIT_USAGE,
+    );
+}
+
+function assertInitProfileTemplateContext(flag: string, positional: readonly string[], wire: JcsObject, toKindCount: number): void {
+  const head = positional[0];
+  if (head !== undefined) throw contractError(`flag ${flag} is invalid with init ${head}; usage: ${INIT_USAGE}`, INIT_USAGE);
+  rejectFlagsForContextCore(`init ${flag}`, wire, ["from_corr", "refresh_surface", "slice"], INIT_USAGE);
+  if (toKindCount > 0) throw contractError(`scaffold kind flags are invalid with init ${flag}`, INIT_USAGE);
+}
+
+function validateInitProfileTemplate(positional: readonly string[], wire: JcsObject, toKindCount: number): boolean {
+  const profile = wireStr(wire, "profile");
+  const template = wireStr(wire, "template");
+  if (wire["profile"] !== undefined && profile === undefined) throw contractError("flag --profile requires a non-empty value", INIT_USAGE);
+  if (wire["template"] !== undefined && template === undefined)
+    throw contractError("flag --template requires a non-empty value", INIT_USAGE);
+  if (profile === undefined && template === undefined) return false;
+  if (profile !== undefined && template !== undefined)
+    throw contractError("cannot supply both --profile and --template; supply only one", INIT_USAGE);
+  const flag = profile !== undefined ? "--profile" : "--template";
+  assertInitProfileValue(profile);
+  assertInitProfileTemplateContext(flag, positional, wire, toKindCount);
+  return true;
+}
+
 function validateInitCore(positional: readonly string[], wire: JcsObject, lenient: boolean): void {
   const toKinds = ["to_cell", "to_scenario", "to_fixture", "to_mock"].filter((key) => hasWireKeyCore(wire, key));
   if (toKinds.length > 1)
     throw contractError(`supply only one scaffold kind flag, got ${toKinds.map(flagNameForWireKeyCore).join(", ")}`, INIT_USAGE);
+  if (validateInitProfileTemplate(positional, wire, toKinds.length)) {
+    validateInitTail(wire, toKinds.length);
+    return;
+  }
   const head = positional[0];
   if (head !== undefined && !INIT_HEADS.includes(head))
     throw contractError(

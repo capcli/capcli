@@ -5,6 +5,7 @@ import { generateEd25519KeyPairSync } from "@capcli/runtime";
 import { writeAtomicBytes } from "@capcli/runtime";
 import { nowMs, removeTree } from "@capcli/runtime";
 import { fileExists, join, newTraceId, writeTextFile } from "@capcli/runtime";
+import { type InitTemplatePlan, applyInitTemplatePlan } from "./init-template.wire.js";
 import { materializeEmbeddedSdk, materializeWorktreeSdk } from "./materialize.wire.js";
 import { createS3Deps } from "./mirror-controller.wire.js";
 import { resolveWorkspaceMirror } from "./mirror-sync.wire.js";
@@ -51,10 +52,25 @@ interface InitFilesInput {
   readonly rpcAddr: string | undefined;
   readonly seed: boolean;
   readonly track: (p: string) => string;
+  readonly ctx: SurfaceContext;
+  readonly templatePlan?: InitTemplatePlan | undefined;
 }
 
 const writeInitFiles = (input: InitFilesInput): string => {
-  const { workspaceDir, stateDir, instanceId, instanceConfigJson, rootToken, agentToken, mirrorUri, rpcAddr, seed, track } = input;
+  const {
+    workspaceDir,
+    stateDir,
+    instanceId,
+    instanceConfigJson,
+    rootToken,
+    agentToken,
+    mirrorUri,
+    rpcAddr,
+    seed,
+    track,
+    ctx,
+    templatePlan,
+  } = input;
   writeAtomicBytes(`${stateDir}/private/instance.json`, utf8Bytes(instanceConfigJson), { mode: 0o600, dirMode: 0o700 });
   writeAtomicBytes(`${stateDir}/private/keys/root.key`, utf8Bytes(rootToken), { mode: 0o600, dirMode: 0o700 });
   ensureBundleSigningKey(stateDir);
@@ -64,7 +80,7 @@ const writeInitFiles = (input: InitFilesInput): string => {
   writeTextFile(`${stateDir}/public/contracts.d.ts`, STARTER_CONTRACTS_DTS);
   track(`${workspaceDir}/.capcli/worktree`);
   materializeWorktreeSdk(`${workspaceDir}/.capcli/worktree`, STARTER_CONTRACTS_DTS);
-  writeTextFile(track(`${workspaceDir}/system.manifest`), renderWorkspaceManifest());
+  writeTextFile(track(`${workspaceDir}/system.manifest`), templatePlan?.systemManifestText ?? renderWorkspaceManifest());
   writeTextFile(track(`${workspaceDir}/tsconfig.json`), renderWorktreeTsconfig());
   track(`${workspaceDir}/${SKILL_MD_FILE}`);
   syncSkillMd(workspaceDir);
@@ -73,23 +89,32 @@ const writeInitFiles = (input: InitFilesInput): string => {
     writeTextFile(track(`${workspaceDir}/views/starter.sql`), renderScaffoldTarget("view", "starter"));
     writeTextFile(track(`${workspaceDir}/scenarios/starter.ts`), renderScaffoldTarget("scenario", "starter"));
   }
+  if (templatePlan !== undefined) applyInitTemplatePlan(ctx, templatePlan, track);
   writeTextFile(track(`${workspaceDir}/.capcli-root`), renderRootConfig(instanceId, mirrorUri, rpcAddr));
   return vaultKeyPath;
 };
 
-export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: InitCommandOptions): Promise<VerbResult> {
-  const { workspaceDir, stateDir } = ctx;
-  const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
-  if (fileExists(ctx.storePath) || fileExists(`${workspaceDir}/.capcli-root`)) {
+function assertWorkspaceUninitialized(ctx: SurfaceContext): void {
+  if (fileExists(ctx.storePath) || fileExists(`${ctx.workspaceDir}/.capcli-root`)) {
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: "workspace already initialized; run capcli init --refresh-surface",
       culprit: "caller",
     });
   }
+}
+
+export async function runInitWorkspaceVerb(
+  ctx: SurfaceContext,
+  options: InitCommandOptions,
+  templatePlan?: InitTemplatePlan,
+): Promise<VerbResult> {
+  const { workspaceDir, stateDir } = ctx;
+  const mirrorUri = resolveWorkspaceMirror(workspaceDir, options.mirror);
+  assertWorkspaceUninitialized(ctx);
   const env = options.env ?? "dev";
   const instanceId = newTraceId();
-  const instanceConfigJson = renderInstanceConfig(env);
+  const instanceConfigJson = renderInstanceConfig(env, templatePlan?.servers ?? []);
   const tracker = createTracker();
   for (const p of [
     stateDir,
@@ -143,6 +168,8 @@ export async function runInitWorkspaceVerb(ctx: SurfaceContext, options: InitCom
         rpcAddr: options.rpcAddr,
         seed: Boolean(options.seed),
         track: tracker.track,
+        ctx,
+        templatePlan,
       });
       return {
         ok: true,

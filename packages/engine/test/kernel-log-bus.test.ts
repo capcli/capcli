@@ -359,7 +359,7 @@ describe("kernel bus rights, query route, containment", () => {
 
   test("data_dir containment law and symlinked component rejection at start", async () => {
     expect(assertServerDataDirCore("graph", "private/servers/graph")).toEqual(["private", "servers", "graph"]);
-    expect(assertServerDataDirCore("graph", "private/servers/graph/data")).toEqual(["private", "servers", "graph", "data"]);
+    expect(codeOf(() => assertServerDataDirCore("graph", "private/servers/graph/data"))).toBe(DiagCode.E_CONTRACT_VIOLATION);
     for (const bad of [
       "",
       "/abs",
@@ -414,7 +414,7 @@ describe("instance config profile/servers and kernel rights", () => {
           {
             id: "graph",
             kind: "view",
-            bin: "bin/graph-server",
+            bin: "private/extensions/graph/entry.js",
             bin_sha256: "a".repeat(64),
             data_dir: "private/servers/graph",
             read_after_write: true,
@@ -429,7 +429,14 @@ describe("instance config profile/servers and kernel rights", () => {
       ...base,
       profile: "isolated",
       servers: [
-        { id: "graph", kind: "view", bin: "bin/g", data_dir: "private/servers/graph", read_after_write: true, max_restart_attempts: 1 },
+        {
+          id: "graph",
+          kind: "view",
+          bin: "private/extensions/graph/entry.js",
+          data_dir: "private/servers/graph",
+          read_after_write: true,
+          max_restart_attempts: 1,
+        },
       ],
     };
     expect(codeOf(() => parseRuntimeInstanceConfigCore(JSON.stringify(noSha)))).toBe(DiagCode.E_SCHEMA_DRIFT);

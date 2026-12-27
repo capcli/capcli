@@ -1,1 +1,1 @@
-export const SURFACE_ASSETS_MANIFEST_SHA256 = "cff07c2cec905acdd3516bf170a27aaf5e70bec6f685facce9a6dc601ec4d042" as const;
+export const SURFACE_ASSETS_MANIFEST_SHA256 = "a32898b7cf8fa83d795bbcb6ea4dc1f8347d732ad06896ed35626945fb668093" as const;

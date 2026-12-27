@@ -1,0 +1,16 @@
+{
+  "description": "Node cells with a pure-TS graph impact view extension",
+  "files": [
+    "system.manifest",
+    "contracts/views/graph_impact.ts",
+    "cells/node.ts",
+    "extensions/graph.ext.ts",
+    "private/extensions/graph/entry.js"
+  ],
+  "name": "knowledge-graph",
+  "servers": [
+    { "bin": "private/extensions/graph/entry.js", "id": "graph", "kind": "view", "max_restart_attempts": 5, "read_after_write": true }
+  ],
+  "version": 1,
+  "view_providers": ["graph"]
+}

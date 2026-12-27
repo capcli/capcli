@@ -5,6 +5,7 @@ type SrcRole = "index" | "types" | "wire" | "core" | "adapter";
 
 export function classifySrcRole(relPath: string): SrcRole | null {
   if (/^packages\/[^/]+\/src\/index\.ts$/.test(relPath)) return "index";
+  if (relPath === "packages/ext-sdk/src/test.ts") return "index";
   if (relPath.endsWith(".types.ts")) return "types";
   if (relPath.endsWith(".wire.ts")) return "wire";
   if (relPath.endsWith(".core.ts")) return "core";
@@ -78,6 +79,12 @@ const CANONICAL_CODE_PATHS: readonly RegExp[] = [
   /^packages\/[^/]+\/src\/[^/]+\.(?:types|core|adapter|wire)\.ts$/,
   /^packages\/[^/]+\/test\/[^/]+\.test\.ts$/,
   /^packages\/surface\/assets-src\/sdk\/examples\/[^/]+\.cell\.ts$/,
+  /^packages\/ext-sdk\/src\/test\.ts$/,
+  /^packages\/ext-sdk\/examples\/[^/.]+\.ext\.ts$/,
+  /^packages\/surface\/assets-src\/profiles\/[^/]+\/(?:cells|contracts\/views)\/[^/.]+\.ts$/,
+  /^packages\/surface\/assets-src\/profiles\/[^/]+\/extensions\/[^/.]+\.ext\.ts$/,
+  /^packages\/surface\/assets-src\/profiles\/[^/]+\/private\/extensions\/[^/]+(?:\/[^/]+)*\.(?:js|mjs)$/,
+  /^examples\/[^/]+\/extensions\/[^/.]+\.ext\.ts$/,
   /^scripts\/(?:gate\/)?[^/]+\.(?:types|core|wire)\.ts$/,
   /^examples\/[^/]+\/cells\/[^/.]+\.ts$/,
   /^examples\/[^/]+\/cells\/[^/]+\/index\.ts$/,

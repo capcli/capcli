@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -79,7 +80,7 @@ const makeBus = (servers: ServerConfig[], extra?: Partial<KernelBusOptions>) => 
 const server = (id: string, kind: ServerConfig["kind"], extra?: Partial<ServerConfig>): ServerConfig => ({
   id,
   kind,
-  data_dir: `private/servers/${id}/data`,
+  data_dir: `private/servers/${id}`,
   read_after_write: false,
   max_restart_attempts: 0,
   ...extra,
@@ -231,7 +232,8 @@ describe("kernel bus methods", () => {
     const bin = join(dir, "fake-server.sh");
     writeFileSync(bin, "#!/bin/sh\nexit 0\n");
     chmodSync(bin, 0o755);
-    const { store, bus } = makeBus([server("view1", "view", { bin })]);
+    const binSha = createHash("sha256").update(readFileSync(bin)).digest("hex");
+    const { store, bus } = makeBus([server("view1", "view", { bin, bin_sha256: binSha })]);
     try {
       await bus.start();
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
@@ -239,7 +241,7 @@ describe("kernel bus methods", () => {
     } finally {
       store.close();
     }
-    const bad = makeBus([server("view1", "view", { bin: join(dir, "missing-bin") })]);
+    const bad = makeBus([server("view1", "view", { bin: join(dir, "missing-bin"), bin_sha256: "0".repeat(64) })]);
     try {
       await expect(bad.bus.start()).rejects.toThrow("bin not found");
       await bad.bus.stop();

@@ -9,6 +9,7 @@ const BUILD_ORDER: readonly string[] = [
   "runtime",
   "sdk",
   "wire",
+  "ext-sdk",
   "engine",
   "io-server",
   "sql-view-server",
@@ -22,6 +23,7 @@ const EXTRA_ENTRYPOINTS: Readonly<Record<string, readonly string[]>> = {
   sdk: ["worker.wire.ts"],
   cli: ["bin.wire.ts", "remote-bin.wire.ts", "channel.wire.ts"],
   client: ["remote-main.wire.ts"],
+  "ext-sdk": ["test.ts"],
 };
 
 function copyDir(srcDir: string, destDir: string): void {
@@ -54,11 +56,46 @@ function writeAnchor(anchorPath: string, exportName: string, manifestText: strin
   chmodSync(anchorPath, 0o644);
 }
 
-function emitSurfaceAssets(rootDir: string): void {
+async function bundleProfileEntries(rootDir: string, assetsRoot: string): Promise<void> {
+  const profilesRoot = join(assetsRoot, "profiles");
+  for (const profile of readdirSync(profilesRoot, { withFileTypes: true })) {
+    if (!profile.isDirectory()) continue;
+    const extensionsRoot = join(profilesRoot, profile.name, "private", "extensions");
+    if (!existsSync(extensionsRoot)) continue;
+    for (const extension of readdirSync(extensionsRoot, { withFileTypes: true })) {
+      if (!extension.isDirectory()) continue;
+      const entryPath = join(extensionsRoot, extension.name, "entry.js");
+      if (!existsSync(entryPath)) continue;
+      const bundle = await Bun.build({
+        entrypoints: [entryPath],
+        target: "bun",
+        format: "esm",
+        minify: true,
+        plugins: [
+          {
+            name: "capcli-src",
+            setup(builder) {
+              builder.onResolve({ filter: /^@capcli\// }, (args) => ({
+                path: join(rootDir, "packages", args.path.slice("@capcli/".length), "src", "index.ts"),
+              }));
+            },
+          },
+        ],
+      });
+      const output = bundle.outputs[0];
+      if (!bundle.success || bundle.outputs.length !== 1 || output === undefined)
+        throw new Error(`build-packages: profile entry bundle failed ${entryPath}`);
+      const text = await output.text();
+      writeFileSync(entryPath, text.startsWith("// @bun\n") ? text.slice("// @bun\n".length) : text);
+    }
+  }
+}
+
+async function emitSurfaceAssets(rootDir: string): Promise<void> {
   const packagesRoot = resolve(rootDir, "packages");
   const assetsRoot = join(packagesRoot, "surface", "assets");
   rmSync(assetsRoot, { recursive: true, force: true });
-  for (const pkg of ["protocol", "sdk"]) {
+  for (const pkg of ["protocol", "sdk", "wire", "ext-sdk"]) {
     const srcDir = join(packagesRoot, pkg, "src");
     if (!existsSync(srcDir)) throw new Error(`build-packages: missing ${srcDir} for surface assets`);
     copyDir(srcDir, join(assetsRoot, pkg));
@@ -67,6 +104,13 @@ function emitSurfaceAssets(rootDir: string): void {
   if (!existsSync(join(sdkGuideSrc, "GUIDE.md")) || !existsSync(join(sdkGuideSrc, "examples", "minimal.cell.ts")))
     throw new Error("build-packages: missing surface assets-src/sdk GUIDE.md or examples/minimal.cell.ts");
   copyDir(sdkGuideSrc, join(assetsRoot, "sdk"));
+  const profilesSrc = join(packagesRoot, "surface", "assets-src", "profiles");
+  for (const profile of ["minimal", "knowledge-graph", "observability"]) {
+    if (!existsSync(join(profilesSrc, profile, "capcli-template.json")))
+      throw new Error(`build-packages: missing surface assets-src/profiles/${profile}/capcli-template.json`);
+  }
+  copyDir(profilesSrc, join(assetsRoot, "profiles"));
+  await bundleProfileEntries(rootDir, assetsRoot);
   const relFiles: string[] = [];
   collectFiles(assetsRoot, "", relFiles);
   relFiles.sort();
@@ -167,7 +211,7 @@ async function buildPackage(rootDir: string, pkgDir: string, baseOptions: ts.Com
   const pkgName = basename(pkgDir);
   const srcDir = join(pkgDir, "src");
   const distDir = join(pkgDir, "dist");
-  if (pkgName === "surface") emitSurfaceAssets(rootDir);
+  if (pkgName === "surface") await emitSurfaceAssets(rootDir);
   if (pkgName === "governance") emitGovernanceAssets(rootDir);
   const entrypoints = [join(srcDir, "index.ts"), ...(EXTRA_ENTRYPOINTS[pkgName] ?? []).map((name) => join(srcDir, name))];
 

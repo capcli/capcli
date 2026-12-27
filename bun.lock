@@ -47,6 +47,15 @@
         "@capcli/runtime": "1.0.0",
       },
     },
+    "packages/ext-sdk": {
+      "name": "@capcli/ext-sdk",
+      "version": "1.0.0",
+      "dependencies": {
+        "@capcli/protocol": "1.0.0",
+        "@capcli/sdk": "1.0.0",
+        "@capcli/wire": "1.0.0",
+      },
+    },
     "packages/governance": {
       "name": "@capcli/governance",
       "version": "1.0.0",
@@ -153,6 +162,8 @@
     "@capcli/client": ["@capcli/client@workspace:packages/client"],
 
     "@capcli/engine": ["@capcli/engine@workspace:packages/engine"],
+
+    "@capcli/ext-sdk": ["@capcli/ext-sdk@workspace:packages/ext-sdk"],
 
     "@capcli/governance": ["@capcli/governance@workspace:packages/governance"],
 

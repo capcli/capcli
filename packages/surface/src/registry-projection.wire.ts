@@ -45,7 +45,7 @@ export async function readServerProjections(store: SurfaceStore, supervisor?: Se
   } catch {
     configured = [];
   }
-  const ids = [...new Set(["io", "sql_view", ...configured.filter((server) => server.kind !== "gov").map((server) => server.id)])];
+  const ids = [...new Set(["io", "sql_view", ...configured.map((server) => server.id)])];
   const stateDir = deriveStateDirFromDbPathCore(store.dbPath);
   const bus = createBusClient({
     socketPath: busSocketPath(stateDir),
@@ -60,12 +60,15 @@ export async function readServerProjections(store: SurfaceStore, supervisor?: Se
         const quarantined = health.quarantined_count ?? 0;
         const degraded = health.degraded === true || quarantined > 0;
         const status = health.status ?? (health.ok ? "up" : "down");
+        const resolvedStatus = status === "up" && degraded ? "degraded" : status;
         return {
           id,
-          status: status === "up" && degraded ? "degraded" : status,
+          status: resolvedStatus,
           lag_commit_seq: Math.max(0, meta.commit_seq - health.high_water_commit_seq),
           quarantined_count: quarantined,
           degraded,
+          ...(resolvedStatus === "down" && health.last_exit_code !== undefined ? { last_exit_code: health.last_exit_code } : {}),
+          ...(resolvedStatus === "down" && health.last_crash_at !== undefined ? { last_crash_at: health.last_crash_at } : {}),
         };
       } catch {
         return { id, status: "down", lag_commit_seq: meta.commit_seq, quarantined_count: 0, degraded: false };

@@ -24,6 +24,8 @@ export function projectServersCore(
     readonly quarantined_count?: number | undefined;
     readonly degraded?: boolean | undefined;
     readonly rebuilding?: boolean | undefined;
+    readonly last_exit_code?: number | undefined;
+    readonly last_crash_at?: number | undefined;
   }[],
   commitSeq: number,
 ): readonly ServerProjection[] {
@@ -40,6 +42,8 @@ export function projectServersCore(
       lag_commit_seq: Math.max(0, commitSeq - entry.high_water_commit_seq),
       quarantined_count: quarantined,
       degraded,
+      ...(status === "down" && entry.last_exit_code !== undefined ? { last_exit_code: entry.last_exit_code } : {}),
+      ...(status === "down" && entry.last_crash_at !== undefined ? { last_crash_at: entry.last_crash_at } : {}),
     };
   });
 }

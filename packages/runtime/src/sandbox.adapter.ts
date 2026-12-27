@@ -298,6 +298,7 @@ export interface ServerSpawnDeps {
   readonly which?: ((name: string) => string | null) | undefined;
   readonly exists?: ((path: string) => boolean) | undefined;
   readonly probe?: (() => Promise<SandboxProcMode | null>) | undefined;
+  readonly warn?: ((line: string) => void) | undefined;
 }
 
 interface ResolvedServerSpawnDeps {
@@ -305,6 +306,7 @@ interface ResolvedServerSpawnDeps {
   readonly which: (name: string) => string | null;
   readonly exists: (path: string) => boolean;
   readonly probe: () => Promise<SandboxProcMode | null>;
+  readonly warn: (line: string) => void;
 }
 
 const resolveServerSpawnDeps = (deps: ServerSpawnDeps | undefined): ResolvedServerSpawnDeps => ({
@@ -312,6 +314,7 @@ const resolveServerSpawnDeps = (deps: ServerSpawnDeps | undefined): ResolvedServ
   which: deps?.which ?? ((name: string) => Bun.which(name)),
   exists: deps?.exists ?? ((path: string) => existsSync(path)),
   probe: deps?.probe ?? probeSandboxProcMode,
+  warn: deps?.warn ?? ((line: string) => process.stderr.write(`${line}\n`)),
 });
 
 export interface ServerSpawnInput {
@@ -327,6 +330,7 @@ export interface ServerSpawnInput {
   readonly network?: ServerNetworkPolicy | undefined;
   readonly uid?: number | undefined;
   readonly gid?: number | undefined;
+  readonly maxMemMb?: number | undefined;
   readonly deps?: ServerSpawnDeps | undefined;
 }
 
@@ -341,7 +345,7 @@ export interface ServerSpawnPlan {
 
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const assertServerSpawnInput = (input: ServerSpawnInput): void => {
+const assertServerSpawnPaths = (input: ServerSpawnInput): void => {
   if (input.cmd.length === 0 || (input.cmd[0] ?? "").length === 0)
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "server spawn cmd must be non-empty", culprit: "caller" });
   for (const [label, path] of [
@@ -355,6 +359,32 @@ const assertServerSpawnInput = (input: ServerSpawnInput): void => {
         culprit: "caller",
       });
   }
+};
+
+const assertServerSpawnLimits = (input: ServerSpawnInput): void => {
+  if (
+    input.maxMemMb !== undefined &&
+    (!Number.isSafeInteger(input.maxMemMb) || input.maxMemMb < 1 || input.maxMemMb > Math.floor(Number.MAX_SAFE_INTEGER / 1_048_576))
+  )
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `server spawn maxMemMb must be a positive integer, got ${input.maxMemMb}`,
+      culprit: "caller",
+    });
+  for (const [label, value] of [
+    ["uid", input.uid],
+    ["gid", input.gid],
+  ] as const) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0))
+      throw createCapcliError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        remedy: `server spawn ${label} must be a non-negative integer, got ${value}`,
+        culprit: "caller",
+      });
+  }
+};
+
+const assertServerSpawnEnvKeys = (input: ServerSpawnInput): void => {
   for (const key of Object.keys(input.env)) {
     if (!ENV_KEY_RE.test(key))
       throw createCapcliError({
@@ -363,6 +393,12 @@ const assertServerSpawnInput = (input: ServerSpawnInput): void => {
         culprit: "caller",
       });
   }
+};
+
+const assertServerSpawnInput = (input: ServerSpawnInput): void => {
+  assertServerSpawnPaths(input);
+  assertServerSpawnLimits(input);
+  assertServerSpawnEnvKeys(input);
 };
 
 const serverEnv = (input: ServerSpawnInput): Readonly<Record<string, string>> =>
@@ -388,7 +424,36 @@ const assertLinuxUidMappable = (input: ServerSpawnInput): void => {
     throw sandboxUnavailable(`cannot map separate uid ${input.uid} as unprivileged uid ${currentUid}`);
 };
 
+const memCapBytes = (input: ServerSpawnInput): number | undefined =>
+  input.maxMemMb === undefined ? undefined : input.maxMemMb * 1_048_576;
+
+const prlimitOrThrow = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): string => {
+  const prlimit = deps.which("prlimit");
+  if (prlimit === null)
+    throw sandboxUnavailable(
+      `prlimit not found; cannot enforce max_mem_mb=${input.maxMemMb} for server ${input.serverId} under isolated profile`,
+    );
+  return prlimit;
+};
+
+const warnMemCapUnenforced = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): void => {
+  if (input.maxMemMb === undefined) return;
+  deps.warn(
+    JSON.stringify({
+      level: "warn",
+      event: "server_mem_cap_unenforced",
+      server_id: input.serverId,
+      profile: input.profile,
+      platform: deps.platform,
+      max_mem_mb: input.maxMemMb,
+      reason: `no RLIMIT_AS enforcement on ${deps.platform}; memory cap is advisory only`,
+    }),
+  );
+};
+
 const linuxInnerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
+  const capBytes = memCapBytes(input);
+  if (capBytes !== undefined) return [prlimitOrThrow(input, deps), "--fsize=1073741824", "--nofile=256", `--as=${capBytes}`, ...input.cmd];
   const prlimit = deps.which("prlimit");
   return [...(prlimit !== null ? [prlimit, "--fsize=1073741824", "--nofile=256", "--as=4294967296"] : []), ...input.cmd];
 };
@@ -432,7 +497,9 @@ const shebangInterpreterBinds = (input: ServerSpawnInput, deps: ResolvedServerSp
 
 const linuxBindArgs = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
   const bin = input.cmd[0] ?? "";
+  const prlimit = deps.which("prlimit");
   return [
+    ...(prlimit !== null && deps.exists(prlimit) ? ["--ro-bind", prlimit, prlimit] : []),
     ...(deps.exists("/usr") ? ["--ro-bind", "/usr", "/usr"] : linuxLibBinds()),
     ...linuxLibLinks(),
     ...(isAbsolute(bin) && deps.exists(bin) ? ["--ro-bind", bin, bin] : []),
@@ -479,7 +546,9 @@ const linuxSetprivCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps)
   const setpriv = deps.which("setpriv");
   const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
   if (setpriv === null || input.uid === undefined || currentUid !== 0) return null;
+  const capBytes = memCapBytes(input);
   return [
+    ...(capBytes !== undefined ? [prlimitOrThrow(input, deps), `--as=${capBytes}`] : []),
     setpriv,
     `--reuid=${input.uid}`,
     `--regid=${input.gid ?? input.uid}`,
@@ -499,6 +568,7 @@ const macServerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): r
     .map((path) => `(subpath ${quote(path)})`)
     .join(" ");
   const writePaths = [input.dataDir, input.cwd, ...(input.writePaths ?? [])].map((path) => `(subpath ${quote(path)})`).join(" ");
+  const mapExecutableRules = (input.readOnlyPaths ?? []).map((path) => `(allow file-map-executable (subpath ${quote(path)}))`).join(" ");
   const socketRules = (input.socketPaths ?? [])
     .flatMap((path) => [
       `(allow file-read* file-write* (literal ${quote(path)}))`,
@@ -512,6 +582,7 @@ const macServerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): r
     "(allow process-fork)",
     `(allow file-read* ${readPaths})`,
     `(allow file-write* ${writePaths})`,
+    mapExecutableRules,
     socketRules,
     "(allow mach-lookup)",
     input.network === "host" ? "(allow network*)" : "(deny network*)",
@@ -524,10 +595,19 @@ const macServerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): r
 export async function prepareServerSpawn(input: ServerSpawnInput): Promise<ServerSpawnPlan> {
   assertServerSpawnInput(input);
   const env = serverEnv(input);
-  if (input.profile === "embedded") {
-    return { cmd: Object.freeze([...input.cmd]), cwd: input.cwd, env, profile: input.profile, sandboxed: false, cleanup: () => undefined };
-  }
   const deps = resolveServerSpawnDeps(input.deps);
+  if (input.profile === "embedded") {
+    const capBytes = memCapBytes(input);
+    let cmd: readonly string[] = [...input.cmd];
+    if (capBytes !== undefined && deps.platform === "linux") {
+      const prlimit = deps.which("prlimit");
+      if (prlimit !== null) cmd = [prlimit, `--as=${capBytes}`, ...input.cmd];
+      else warnMemCapUnenforced(input, deps);
+    } else if (capBytes !== undefined) {
+      warnMemCapUnenforced(input, deps);
+    }
+    return { cmd: Object.freeze(cmd), cwd: input.cwd, env, profile: input.profile, sandboxed: false, cleanup: () => undefined };
+  }
   if (deps.platform === "linux") {
     const procMode = await deps.probe();
     if (procMode !== null) {
@@ -547,6 +627,7 @@ export async function prepareServerSpawn(input: ServerSpawnInput): Promise<Serve
     throw sandboxUnavailable("bwrap canary probe failed and no separate-uid setpriv path is available");
   }
   if (deps.platform === "darwin") {
+    warnMemCapUnenforced(input, deps);
     return {
       cmd: Object.freeze(macServerCmd(input, deps)),
       cwd: input.cwd,

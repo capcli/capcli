@@ -6,6 +6,7 @@ import {
   type RuntimeEnv,
   SYSTEM_MANIFEST_VERSION,
   type ScaffoldTargetKind,
+  type ServerConfig,
 } from "@capcli/protocol";
 
 const SDK_SPEC = "@capcli/sdk";
@@ -53,9 +54,18 @@ export const renderWorktreeTsconfig = (): string =>
       paths: {
         "@capcli/sdk": ["./.capcli/worktree/sdk/index.d.ts", "./.capcli/worktree/sdk/index.ts"],
         "@capcli/protocol": ["./.capcli/worktree/protocol/index.d.ts", "./.capcli/worktree/protocol/index.ts"],
+        "@capcli/wire": ["./.capcli/worktree/wire/index.d.ts", "./.capcli/worktree/wire/index.ts"],
+        "@capcli/ext-sdk": ["./.capcli/worktree/ext-sdk/index.d.ts", "./.capcli/worktree/ext-sdk/index.ts"],
       },
     },
-    include: ["cells/**/*.ts", "resources/**/*.ts", "scenarios/**/*.ts", ".capcli/worktree/contracts.d.ts"],
+    include: [
+      "cells/**/*.ts",
+      "resources/**/*.ts",
+      "scenarios/**/*.ts",
+      "contracts/**/*.ts",
+      "extensions/**/*.ts",
+      ".capcli/worktree/contracts.d.ts",
+    ],
   });
 
 export const renderScaffoldFromCorr = (
@@ -67,11 +77,11 @@ export const renderScaffoldFromCorr = (
 
 export const renderScaffoldTarget = (kind: "cell" | "view" | "scenario", name: string): string => TARGET_RENDERERS[kind](name);
 
-export const renderInstanceConfig = (env: RuntimeEnv): string =>
+export const renderInstanceConfig = (env: RuntimeEnv, servers: readonly ServerConfig[] = []): string =>
   toJson({
     env,
     profile: env === "prod" ? "isolated" : "embedded",
-    servers: [],
+    servers,
     mirror_sync: false,
     topology_mode: "standalone",
     journal_archive_mode: "disabled",

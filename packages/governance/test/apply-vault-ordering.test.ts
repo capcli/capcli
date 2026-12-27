@@ -57,6 +57,15 @@ describe("apply vault ordering", () => {
       materializeStagedBundle(bundlesDir, staged);
 
       await expect(assertBundleVaultSecretsResolvable(staged)).rejects.toThrow(/vaultCheck/);
+      const prodErr = await assertBundleVaultSecretsResolvable(staged, undefined, "prod").catch((err: unknown) => err);
+      const prodDiagnostic: unknown = typeof prodErr === "object" && prodErr !== null ? Reflect.get(prodErr, "diagnostic") : undefined;
+      const prodCode: unknown =
+        typeof prodDiagnostic === "object" && prodDiagnostic !== null ? Reflect.get(prodDiagnostic, "code") : undefined;
+      expect(prodCode).toBe("E_MISSING_SECRET");
+      const devErr = await assertBundleVaultSecretsResolvable(staged, undefined, "dev").catch((err: unknown) => err);
+      const devDiagnostic: unknown = typeof devErr === "object" && devErr !== null ? Reflect.get(devErr, "diagnostic") : undefined;
+      const devCode: unknown = typeof devDiagnostic === "object" && devDiagnostic !== null ? Reflect.get(devDiagnostic, "code") : undefined;
+      expect(devCode).toBe("E_CONTRACT_VIOLATION");
       const checked: string[][] = [];
       await assertBundleVaultSecretsResolvable(staged, async (refs) => {
         checked.push([...refs]);

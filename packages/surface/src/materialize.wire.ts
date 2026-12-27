@@ -53,13 +53,16 @@ const flattenedPkgJson = (name: string, hasJs: boolean): string =>
           types: hasJs ? "./index.d.ts" : "./index.ts",
           default: hasJs ? "./index.js" : "./index.ts",
         },
+        ...(name === "ext-sdk"
+          ? { "./test": { types: hasJs ? "./test.d.ts" : "./test.ts", default: hasJs ? "./test.js" : "./test.ts" } }
+          : {}),
       },
     },
     null,
     2,
   )}\n`;
 
-const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol"): void => {
+const materializeOneEmbedded = (worktreeDir: string, name: "sdk" | "protocol" | "wire" | "ext-sdk"): void => {
   const srcDir = embeddedAssetsDir(name);
   const dstDir = join(worktreeDir, name);
   copyTreeSafe(srcDir, dstDir);
@@ -85,6 +88,8 @@ export function materializeEmbeddedSdk(worktreeDir: string): void {
     }
     materializeOneEmbedded(worktreeDir, "sdk");
     materializeOneEmbedded(worktreeDir, "protocol");
+    materializeOneEmbedded(worktreeDir, "wire");
+    materializeOneEmbedded(worktreeDir, "ext-sdk");
     writeAtomicBytes(join(worktreeDir, "contracts.d.ts"), utf8Bytes(STARTER_CONTRACTS_DTS), { mode: 0o644 });
   } catch (err) {
     throw wrapFsErr(err instanceof Error ? err : null, worktreeDir);

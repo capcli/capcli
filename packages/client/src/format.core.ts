@@ -37,6 +37,14 @@ function formatCapsCellLine(c: CapsResult["cells"][number], w: (s: string) => nu
   );
 }
 
+function formatCapsServerLine(server: CapsResult["servers"][number], w: (s: string) => number): string {
+  const exitTag = server.status === "down" && server.last_exit_code !== undefined ? `  last_exit_code ${server.last_exit_code}` : "";
+  return formatLine(
+    `  ${server.id}  ${server.status}  lag_commit_seq ${server.lag_commit_seq}  quarantined ${server.quarantined_count}${server.degraded ? "  degraded" : ""}${exitTag}`,
+    w,
+  );
+}
+
 export function formatCapsResult(caps: CapsResult, w: (s: string) => number, nextCommand: string): string {
   const servers = caps.servers;
   const out: string[] = [];
@@ -51,13 +59,7 @@ export function formatCapsResult(caps: CapsResult, w: (s: string) => number, nex
   }
   if (servers.length > 0) {
     out.push(formatLine(`servers (${servers.length})`, w));
-    for (const server of servers)
-      out.push(
-        formatLine(
-          `  ${server.id}  ${server.status}  lag_commit_seq ${server.lag_commit_seq}  quarantined ${server.quarantined_count}${server.degraded ? "  degraded" : ""}`,
-          w,
-        ),
-      );
+    for (const server of servers) out.push(formatCapsServerLine(server, w));
   }
   for (const pa of caps.pending_applies)
     out.push(

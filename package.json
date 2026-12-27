@@ -7,7 +7,7 @@
   "workspaces": ["packages/*"],
   "scripts": {
     "test": "bun run scripts/test.wire.ts",
-    "typecheck": "tsc --noEmit -p packages/protocol/tsconfig.json && tsc --noEmit -p packages/runtime/tsconfig.json && tsc --noEmit -p packages/sdk/tsconfig.json && tsc --noEmit -p packages/wire/tsconfig.json && tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p packages/io-server/tsconfig.json && tsc --noEmit -p packages/sql-view-server/tsconfig.json && tsc --noEmit -p packages/governance/tsconfig.json && tsc --noEmit -p packages/surface/tsconfig.json && tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json && tsc --noEmit -p packages/sdk/tsconfig.worker.json",
+    "typecheck": "tsc --noEmit -p packages/protocol/tsconfig.json && tsc --noEmit -p packages/runtime/tsconfig.json && tsc --noEmit -p packages/sdk/tsconfig.json && tsc --noEmit -p packages/wire/tsconfig.json && tsc --noEmit -p packages/ext-sdk/tsconfig.json && tsc --noEmit -p packages/engine/tsconfig.json && tsc --noEmit -p packages/io-server/tsconfig.json && tsc --noEmit -p packages/sql-view-server/tsconfig.json && tsc --noEmit -p packages/governance/tsconfig.json && tsc --noEmit -p packages/surface/tsconfig.json && tsc --noEmit -p packages/client/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json && tsc --noEmit -p packages/sdk/tsconfig.worker.json",
     "lint:biome": "bun run scripts/lint-biome.wire.ts",
     "lint:gate": "bun run scripts/gate.wire.ts",
     "gate": "bun run scripts/gate.wire.ts",

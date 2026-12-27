@@ -32,6 +32,9 @@ export interface CapsResourceEntry {
 
 export type ServerProjection = {
   readonly [K in "id" | "status" | "lag_commit_seq" | "quarantined_count" | "degraded"]-?: NonNullable<ServerHealth[K]>;
+} & {
+  readonly last_exit_code?: number | undefined;
+  readonly last_crash_at?: number | undefined;
 };
 
 export interface CapsResult {

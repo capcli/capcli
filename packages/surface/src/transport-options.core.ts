@@ -130,6 +130,8 @@ const COMMAND_BUILDERS: Readonly<Record<CapcliVerb, CommandBuilder>> = {
       ops: r.list("ops"),
       fetchRemote: r.bool("fetch"),
       rpcAddr: r.str("rpc_addr"),
+      profile: r.str("profile"),
+      template: r.str("template"),
     },
   }),
   up: (r, shared, positional) => ({

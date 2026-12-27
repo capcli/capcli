@@ -22,19 +22,17 @@ import {
   ensureDir,
   isAbsolutePath,
   join,
+  lstat,
   newTraceId,
   nowMs,
   readEnvMap,
-  readFileBytes,
   readOptionalTextFile,
-  resolve,
-  sha256Bytes,
-  timingSafeTokenEq,
   writeAtomicBytes,
 } from "@capcli/runtime";
 import { assertServerDataDirCore } from "./bus.core.js";
 import { createKernelBus } from "./bus.wire.js";
 import type { SqlViewQueryInput } from "./driver.types.js";
+import { isExtensionBinPathCore } from "./instance-config.core.js";
 import { openEngineStore } from "./store-boot.wire.js";
 import { seedRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore } from "./store.types.js";
@@ -86,37 +84,69 @@ const DEFAULT_SERVERS: readonly ServerConfig[] = [
 const SVC_BY_KIND: Readonly<Record<ServerConfig["kind"], string | undefined>> = {
   io: "io",
   sql_view: "view",
-  gov: undefined,
-  surface: "surface",
   view: undefined,
+  sink: undefined,
 };
 
 const contractError = (remedy: string): Error => createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy, culprit: "caller" });
 
 function assertExactDataDir(config: ServerConfig): void {
-  const segments = assertServerDataDirCore(config.id, config.data_dir);
-  if (segments.length !== 3)
+  if (config.data_dir !== `private/servers/${config.id}`)
     throw contractError(`server ${config.id} data_dir must be private/servers/${config.id} inside the state dir; got ${config.data_dir}`);
+  assertServerDataDirCore(config.id, config.data_dir);
+}
+
+function assertBinFile(config: ServerConfig, binPath: string): void {
+  let stat: ReturnType<typeof lstat>;
+  try {
+    stat = lstat(binPath);
+  } catch {
+    throw contractError(`server ${config.id} bin not found: ${binPath}`);
+  }
+  if (stat.isSymbolicLink || !stat.isFile) throw contractError(`server ${config.id} bin must be a regular non-symlink file: ${binPath}`);
+}
+
+function assertExtensionBinConfined(input: SupervisorInput, config: ServerConfig, bin: string): string {
+  const segments = bin.split("/");
+  let cursor = input.stateDir;
+  for (const [index, segment] of segments.entries()) {
+    cursor = join(cursor, segment);
+    let stat: ReturnType<typeof lstat>;
+    try {
+      stat = lstat(cursor);
+    } catch {
+      throw contractError(`server ${config.id} bin not found: ${join(input.stateDir, bin)}`);
+    }
+    if (stat.isSymbolicLink) throw contractError(`server ${config.id} bin path component is a symlink: ${cursor}`);
+    const last = index === segments.length - 1;
+    if (last ? !stat.isFile : !stat.isDirectory)
+      throw contractError(`server ${config.id} bin path component is not a ${last ? "regular file" : "directory"}: ${cursor}`);
+  }
+  return cursor;
 }
 
 function resolveBinCmd(input: SupervisorInput, config: ServerConfig, bin: string): readonly string[] {
-  const binPath = isAbsolutePath(bin) ? bin : resolve(input.workspaceDir, bin);
-  if (input.profile === "isolated" && (config.bin_sha256 === undefined || config.bin_sha256.length === 0))
-    throw contractError(`server ${config.id} requires bin_sha256 under profile isolated`);
-  if (config.bin_sha256 !== undefined && config.bin_sha256.length > 0) {
-    const actual = sha256Bytes(readFileBytes(binPath));
-    if (!timingSafeTokenEq(actual, config.bin_sha256.toLowerCase()))
-      throw contractError(`server ${config.id} bin_sha256 mismatch for ${binPath}`);
+  if ((input.profile === "isolated" || config.kind === "view" || config.kind === "sink") && !config.bin_sha256)
+    throw contractError(`server ${config.id} bin requires bin_sha256 under profile isolated and for kind view|sink`);
+  let binPath: string;
+  if (isAbsolutePath(bin)) {
+    binPath = bin;
+    assertBinFile(config, binPath);
+  } else if (isExtensionBinPathCore(config.id, bin)) {
+    binPath = assertExtensionBinConfined(input, config, bin);
+  } else {
+    throw contractError(
+      `server ${config.id} bin ${JSON.stringify(bin)} must be an absolute path or strictly inside private/extensions/${config.id}/; bare package specifiers are rejected`,
+    );
   }
+  if (binPath.endsWith(".js") || binPath.endsWith(".mjs")) return [input.selfExe ?? currentExecPath(), binPath];
   return [binPath];
 }
 
 function resolveServerCmd(input: SupervisorInput, config: ServerConfig): readonly string[] {
   if (config.bin !== undefined && config.bin.length > 0) return resolveBinCmd(input, config, config.bin);
-  if (config.kind === "gov")
-    throw contractError(`server ${config.id} kind gov has no peer process; governance runs embedded in the daemon`);
   const svc = SVC_BY_KIND[config.kind];
-  if (svc === undefined) throw contractError(`server ${config.id} kind view requires an external bin`);
+  if (svc === undefined) throw contractError(`server ${config.id} kind ${config.kind} requires an external bin`);
   return [input.selfExe ?? currentExecPath(), "__svc", svc];
 }
 
@@ -189,6 +219,7 @@ const createSupervisorBus = (input: SupervisorInput, store: EngineStore, configs
     servers: configs,
     busToken: token,
     extraEnv: passthroughEnv(input.webhook),
+    ...(input.selfExe !== undefined ? { selfExe: input.selfExe } : {}),
     defaultServerCmd: (server) => resolveServerCmd(input, server),
     ...(input.profile === "embedded" && input.vaultHandler !== undefined ? { vaultHandler: input.vaultHandler } : {}),
   });
@@ -228,6 +259,8 @@ export async function startServerSupervisor(input: SupervisorInput): Promise<Ser
       lag_commit_seq: Math.max(0, input.commitSeq() - health.high_water_commit_seq),
       quarantined_count: quarantined,
       degraded,
+      ...(health.last_exit_code !== undefined ? { last_exit_code: health.last_exit_code } : {}),
+      ...(health.last_crash_at !== undefined ? { last_crash_at: health.last_crash_at } : {}),
     };
   };
 

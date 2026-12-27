@@ -1,0 +1,15 @@
+{
+  "description": "Forward-only audit sink extension starting from the latest commit",
+  "files": ["extensions/audit_sink.ext.ts", "private/extensions/audit_sink/entry.js"],
+  "name": "observability",
+  "servers": [
+    {
+      "bin": "private/extensions/audit_sink/entry.js",
+      "id": "audit_sink",
+      "kind": "sink",
+      "max_restart_attempts": 5,
+      "read_after_write": false
+    }
+  ],
+  "version": 1
+}

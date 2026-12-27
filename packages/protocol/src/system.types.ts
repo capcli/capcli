@@ -20,7 +20,7 @@ export type IsolationLevel = "host-confined" | "cooperative" | "required";
 
 export type IsolationProfile = "embedded" | "isolated";
 
-export type ServerKind = "view" | "io" | "sql_view" | "gov" | "surface";
+export type ServerKind = "view" | "sink" | "io" | "sql_view";
 
 export interface ServerConfig {
   readonly id: string;
@@ -30,6 +30,10 @@ export interface ServerConfig {
   readonly data_dir: string;
   readonly read_after_write: boolean;
   readonly max_restart_attempts: number;
+  readonly max_mem_mb?: number | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly uid?: number | undefined;
+  readonly gid?: number | undefined;
 }
 
 export type VaultBackend = "plaintext" | "aes256gcm";

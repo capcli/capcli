@@ -7,7 +7,7 @@
   "profile": "isolated",
   "servers": [
     {
-      "bin": "./dist/graph-server",
+      "bin": "private/extensions/graph/graph-server",
       "bin_sha256": "REPLACE_WITH_COMPILED_BIN_SHA256",
       "data_dir": "private/servers/graph",
       "id": "graph",

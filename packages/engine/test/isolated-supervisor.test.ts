@@ -90,24 +90,34 @@ describe("isolated supervisor fail-closed", () => {
       CAPCLI_METRICS_TOKEN: "t",
       CAPCLI_WEBHOOK_ALLOW_PLAINTEXT_NONLOOPBACK: "1",
     });
-    for (const kind of ["sql_view", "view", "gov", "surface"] as const) {
+    for (const kind of ["sql_view", "view", "sink"] as const) {
       expect(envForServerKind(kind, extra)).toEqual({ PATH: "/usr/bin" });
     }
   });
 
   test("spawn policy per kind binds and network", () => {
-    const io = spawnPolicyForServerKind("io", "/state");
+    const io = spawnPolicyForServerKind("io", "/state", "io");
     expect(io.network).toBe("host");
     expect(io.readOnlyPaths).toContain("/state/private/capcli.db");
     expect(io.readOnlyPaths).toContain("/state/private/capcli.db-wal");
     expect(io.readOnlyPaths).toContain("/state/private/instance.json");
     expect(io.readOnlyPaths).toContain("/state/public/bundles");
     expect(io.writePaths).toEqual(["/state/private/keys/vault.key", "/state/private/vault"]);
-    const view = spawnPolicyForServerKind("sql_view", "/state");
+    const view = spawnPolicyForServerKind("sql_view", "/state", "sql_view");
     expect(view.network).toBe("none");
     expect(view.writePaths).toEqual([]);
     expect(view.readOnlyPaths).toEqual(io.readOnlyPaths);
-    const external = spawnPolicyForServerKind("view", "/state");
-    expect(external).toEqual({ readOnlyPaths: [], writePaths: [], network: "none" });
+    const external = spawnPolicyForServerKind("view", "/state", "graph");
+    expect(external).toEqual({
+      readOnlyPaths: ["/state/private/extensions/graph"],
+      writePaths: ["/state/private/servers/graph"],
+      network: "none",
+    });
+    const sink = spawnPolicyForServerKind("sink", "/state", "audit");
+    expect(sink).toEqual({
+      readOnlyPaths: ["/state/private/extensions/audit"],
+      writePaths: ["/state/private/servers/audit"],
+      network: "host",
+    });
   });
 });

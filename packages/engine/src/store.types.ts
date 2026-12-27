@@ -202,6 +202,8 @@ export interface ServerEntry {
   readonly registeredAtMs: number | null;
   readonly restartAttempts: number;
   readonly views: readonly string[];
+  readonly lastExitCode: number | null;
+  readonly lastCrashAt: number | null;
 }
 
 export interface SchemaStateCore {

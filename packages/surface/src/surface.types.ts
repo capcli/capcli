@@ -46,6 +46,8 @@ export interface InitCommandOptions extends SharedCommandOptions {
   readonly ops?: readonly string[] | undefined;
   readonly fetchRemote?: boolean | undefined;
   readonly rpcAddr?: string | undefined;
+  readonly profile?: string | undefined;
+  readonly template?: string | undefined;
 }
 
 export interface UpCommandOptions extends SharedCommandOptions {
