@@ -163,6 +163,11 @@ export function readBytesFile(path: string): Uint8Array {
 }
 
 export function ensureDir(path: string, opts?: { readonly mode?: number | undefined }): void {
+  try {
+    if (lstatSync(path).isDirectory()) return;
+  } catch (err) {
+    if (extractErrCode(err) !== "ENOENT") throw err;
+  }
   mkdirSync(path, { recursive: true, ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) });
 }
 
@@ -450,7 +455,7 @@ function writeBytesFsyncClose(fd: number, bytes: Uint8Array, mode: number): void
 
 export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: AtomicWriteOptions): void {
   const target = resolve(filePath);
-  mkdirSync(dirname(target), { recursive: true, mode: opts.dirMode ?? 0o700 });
+  ensureDir(dirname(target), { mode: opts.dirMode ?? 0o700 });
   assertRegularOrMissing(target);
   const tmp = `${target}.${crypto.randomUUID()}.tmp`;
   writeBytesFsyncClose(openSync(tmp, O_ATOMIC_CREATE, opts.mode), bytes, opts.mode);
@@ -469,7 +474,7 @@ export function writeAtomicBytes(filePath: string, bytes: Uint8Array, opts: Atom
 }
 
 export function appendBytesFile(filePath: string, bytes: Uint8Array): void {
-  mkdirSync(dirname(resolve(filePath)), { recursive: true, mode: 0o700 });
+  ensureDir(dirname(resolve(filePath)), { mode: 0o700 });
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW;
   writeBytesFsyncClose(openSync(filePath, flags, 0o600), bytes, 0o600);
 }

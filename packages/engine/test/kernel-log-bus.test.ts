@@ -377,7 +377,7 @@ describe("kernel bus rights, query route, containment", () => {
     try {
       mkdirSync(join(dir, "private", "servers"), { recursive: true });
       const outside = makeDir();
-      symlinkSync(outside, join(dir, "private", "servers", "graph"));
+      symlinkSync(outside, join(dir, "private", "servers", "graph"), "junction");
       const bus = createKernelBus(store, { stateDir: dir, profile: "embedded", servers: [graphServer] });
       bus.registerEmbedded("graph", async () => ({ ok: true, high_water_commit_seq: 0 }));
       const started = await bus.start().then(

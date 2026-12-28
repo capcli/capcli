@@ -634,7 +634,7 @@ describe("server supervisor (engine) with injected vault handler", () => {
   test("fake provider child serves health/query/repair over its channel socket", async () => {
     const stateDir = join(tempWs(), ".capcli");
     mkdirSync(join(stateDir, "private"), { recursive: true });
-    const binPath = join(tempWs(), "fake-provider.ts");
+    const binPath = join(tempWs(), "fake-provider.js");
     writeFileSync(
       binPath,
       `#!/usr/bin/env bun

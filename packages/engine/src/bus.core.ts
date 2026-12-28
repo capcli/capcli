@@ -132,6 +132,30 @@ export const assertServerDataDirCore = (serverId: string, dataDir: string): read
   return segments;
 };
 
+interface ServerBinCmdInput {
+  readonly binPath: string;
+  readonly selfExe: string;
+  readonly platform: string;
+  readonly comspec?: string | undefined;
+}
+
+export const serverBinCmdCore = (input: ServerBinCmdInput): readonly string[] => {
+  const { binPath, selfExe, platform } = input;
+  if (platform !== "win32") {
+    if (binPath.endsWith(".js") || binPath.endsWith(".mjs")) return [selfExe, binPath];
+    return [binPath];
+  }
+  const lower = binPath.toLowerCase();
+  if (lower.endsWith(".js") || lower.endsWith(".mjs")) return [selfExe, binPath];
+  if (lower.endsWith(".exe") || lower.endsWith(".com")) return [binPath];
+  if (lower.endsWith(".cmd") || lower.endsWith(".bat")) return [input.comspec ?? "cmd.exe", "/c", binPath];
+  throw createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: `server bin ${JSON.stringify(binPath)} is not executable on win32; use a .exe, .com, .cmd, .bat, .js, or .mjs bin`,
+    culprit: "caller",
+  });
+};
+
 export const restartBackoffMsCore = (attempt: number): number => Math.min(30_000, 1_000 * 2 ** Math.max(0, attempt));
 
 export const initialServerEntryCore = (config: ServerConfig): ServerEntry => ({

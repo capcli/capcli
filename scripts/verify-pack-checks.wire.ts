@@ -41,6 +41,21 @@ export function run(
   return { code: proc.exitCode, out: `${proc.stdout.toString()}${proc.stderr.toString()}` };
 }
 
+export function normalizeTarEntryPath(path: string): string {
+  return path.replace(/\r$/, "").replaceAll("\\", "/");
+}
+
+export function parseTarListing(out: string): string[] {
+  return out
+    .split("\n")
+    .map(normalizeTarEntryPath)
+    .filter((line) => line.length > 0);
+}
+
+export function tarballTargetPath(target: string): string {
+  return `package/${normalizeTarEntryPath(target).replace(/^\.\//, "")}`;
+}
+
 export function tarballText(tgz: string, path: string): string {
   const tar = tarFileCommand(tgz, "-xzOf", [path]);
   const { code, out } = run(tar.cmd, tar.cwd);

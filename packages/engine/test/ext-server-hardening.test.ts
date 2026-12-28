@@ -173,6 +173,15 @@ describe("instance config server hardening", () => {
       "USER",
       "LOGNAME",
       "TMPDIR",
+      "Path",
+      "home",
+      "capcli_token",
+      "ld_preload",
+      "SystemRoot",
+      "COMSPEC",
+      "PATHEXT",
+      "USERPROFILE",
+      "TEMP",
     ]) {
       expect(codeOf(() => parseRuntimeInstanceConfigCore(baseConfig([sinkServerJson({ env: { [key]: "x" } })])))).not.toBe("NO_ERROR");
     }

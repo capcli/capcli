@@ -15,6 +15,7 @@ import {
   dirname,
   ensureDir,
   fileUrlToPath,
+  isBunfsPath,
   join,
   mkdtemp,
   normPosix,
@@ -38,7 +39,7 @@ export const resolveInstalledPkgRoot = (pkgName: string): string | null => resol
 export const resolveRepoPackagesDir = (): string => {
   const sdkRoot = resolveInstalledPkgRoot("@capcli/sdk");
   if (sdkRoot !== null) return dirname(sdkRoot);
-  if (moduleDir().includes("$bunfs")) return join(dirname(currentExecPath()), "assets", "packages");
+  if (isBunfsPath(moduleDir())) return join(dirname(currentExecPath()), "assets", "packages");
   return join(moduleDir(), "..", "..");
 };
 

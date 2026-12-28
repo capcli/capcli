@@ -19,6 +19,7 @@ import {
 } from "@capcli/protocol";
 import {
   currentExecPath,
+  currentPlatform,
   ensureDir,
   isAbsolutePath,
   join,
@@ -26,10 +27,11 @@ import {
   newTraceId,
   nowMs,
   readEnvMap,
+  readEnvVar,
   readOptionalTextFile,
   writeAtomicBytes,
 } from "@capcli/runtime";
-import { assertServerDataDirCore } from "./bus.core.js";
+import { assertServerDataDirCore, serverBinCmdCore } from "./bus.core.js";
 import { createKernelBus } from "./bus.wire.js";
 import type { SqlViewQueryInput } from "./driver.types.js";
 import { isExtensionBinPathCore } from "./instance-config.core.js";
@@ -139,29 +141,41 @@ function resolveBinCmd(input: SupervisorInput, config: ServerConfig, bin: string
       `server ${config.id} bin ${JSON.stringify(bin)} must be an absolute path or strictly inside private/extensions/${config.id}/; bare package specifiers are rejected`,
     );
   }
-  if (binPath.endsWith(".js") || binPath.endsWith(".mjs")) return [input.selfExe ?? currentExecPath(), binPath];
-  return [binPath];
+  return serverBinCmdCore({
+    binPath,
+    selfExe: input.selfExe ?? currentExecPath(),
+    platform: currentPlatform(),
+    comspec: readEnvVar("COMSPEC"),
+  });
 }
 
 function resolveServerCmd(input: SupervisorInput, config: ServerConfig): readonly string[] {
   if (config.bin !== undefined && config.bin.length > 0) return resolveBinCmd(input, config, config.bin);
   const svc = SVC_BY_KIND[config.kind];
   if (svc === undefined) throw contractError(`server ${config.id} kind ${config.kind} requires an external bin`);
-  return [input.selfExe ?? currentExecPath(), "__svc", svc];
+  const selfExe = input.selfExe ?? currentExecPath();
+  const cmd = serverBinCmdCore({
+    binPath: selfExe,
+    selfExe: currentExecPath(),
+    platform: currentPlatform(),
+    comspec: readEnvVar("COMSPEC"),
+  });
+  return [...cmd, "__svc", svc];
 }
 
 const passthroughEnv = (webhook: SupervisorWebhookInput | undefined): Record<string, string> => {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(readEnvMap())) {
+    const upper = key.toUpperCase();
     if (
       value !== undefined &&
-      (key.startsWith("CAPCLI_VAULT_") ||
-        key.startsWith("CAPCLI_SECRET_") ||
-        key === "PATH" ||
-        key === "CAPCLI_WEBHOOK_ADDR" ||
-        key === "CAPCLI_METRICS_TOKEN")
+      (upper.startsWith("CAPCLI_VAULT_") ||
+        upper.startsWith("CAPCLI_SECRET_") ||
+        upper === "PATH" ||
+        upper === "CAPCLI_WEBHOOK_ADDR" ||
+        upper === "CAPCLI_METRICS_TOKEN")
     )
-      out[key] = value;
+      out[upper] = value;
   }
   out["CAPCLI_WEBHOOK_ADDR"] = webhook?.addr ?? out["CAPCLI_WEBHOOK_ADDR"] ?? "127.0.0.1:0";
   if (webhook?.metricsToken !== undefined) out["CAPCLI_METRICS_TOKEN"] = webhook.metricsToken;

@@ -4,6 +4,8 @@ import type { BundleFilesInput, BundleManifestFile, BundleManifestV2 } from "./b
 
 const REQUIRED_SIGNED_FILES: readonly string[] = ["registry.json", "contracts.d.ts", "vault_refs.json"];
 
+const normalizeManifestPath = (path: string): string => path.replaceAll("\\", "/");
+
 export function buildBundleManifestCore(
   bundleSha256: string,
   registryBytes: Uint8Array,
@@ -12,6 +14,7 @@ export function buildBundleManifestCore(
   sha256Bytes: (bytes: Uint8Array) => string,
 ): BundleManifestV2 {
   const entries = objectEntries(files)
+    .map(([path, bytes]): readonly [string, Uint8Array] => [normalizeManifestPath(path), bytes])
     .filter(([path]) => path !== BUNDLE_SIG_FILENAME)
     .map(([path, bytes]): BundleManifestFile => ({ path, sha256: sha256Bytes(bytes), size: bytes.byteLength }))
     .sort((a, b) => cmpLex(a.path, b.path));
@@ -31,26 +34,38 @@ export function buildBundleManifestCore(
   };
 }
 
-const assertRequiredSignedFiles = (expected: BundleManifestV2): void => {
+const normalizedManifestFiles = (manifest: BundleManifestV2): readonly BundleManifestFile[] => {
+  const files = manifest.files.map((f): BundleManifestFile => ({ ...f, path: normalizeManifestPath(f.path) }));
+  const folded = new Set<string>();
+  for (const file of files) {
+    if (folded.has(pathFoldKeyCore(file.path))) sigFailCore(`duplicate manifest file path: ${file.path}`);
+    folded.add(pathFoldKeyCore(file.path));
+  }
+  return files;
+};
+
+const assertRequiredSignedFiles = (expectedFiles: readonly BundleManifestFile[]): void => {
   for (const required of REQUIRED_SIGNED_FILES) {
-    if (!expected.files.some((f) => f.path === required)) sigFailCore(`signed file missing from manifest: ${required}`);
+    if (!expectedFiles.some((f) => f.path === required)) sigFailCore(`signed file missing from manifest: ${required}`);
   }
 };
 
 export function assertBundleManifestMatchesCore(expected: BundleManifestV2, actual: BundleManifestV2): void {
-  assertRequiredSignedFiles(expected);
-  if (canonicalizeJcs(expected) === canonicalizeJcs(actual)) return;
+  const expectedFiles = normalizedManifestFiles(expected);
+  const actualFiles = normalizedManifestFiles(actual);
+  assertRequiredSignedFiles(expectedFiles);
+  if (canonicalizeJcs({ ...expected, files: expectedFiles }) === canonicalizeJcs({ ...actual, files: actualFiles })) return;
   if (expected.bundle_sha256 !== actual.bundle_sha256) sigFailCore("bundle_sha256 mismatch");
   if (expected.registry_sha256 !== actual.registry_sha256) sigFailCore("registry.json hash mismatch");
   if (expected.contracts_sha256 !== actual.contracts_sha256) sigFailCore("contracts.d.ts hash mismatch");
-  const actualByPath = new Map(actual.files.map((f) => [f.path, f]));
-  for (const file of expected.files) {
+  const actualByPath = new Map(actualFiles.map((f) => [f.path, f]));
+  for (const file of expectedFiles) {
     const hit = actualByPath.get(file.path);
     if (hit === undefined) sigFailCore(`signed file missing from bundle: ${file.path}`);
     if (hit.sha256 !== file.sha256 || hit.size !== file.size) sigFailCore(`signed file content mismatch: ${file.path}`);
   }
-  const expectedPaths = new Set(expected.files.map((f) => f.path));
-  for (const file of actual.files) {
+  const expectedPaths = new Set(expectedFiles.map((f) => f.path));
+  for (const file of actualFiles) {
     if (!expectedPaths.has(file.path)) sigFailCore(`unsigned extra file in bundle: ${file.path}`);
   }
   sigFailCore("manifest mismatch");

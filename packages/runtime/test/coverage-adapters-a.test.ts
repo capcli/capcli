@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { utf8Bytes } from "@capcli/protocol";
 import { resolveBlobRefsAsync } from "../src/archive.wire.js";
 import {
@@ -34,6 +34,7 @@ import {
   fileExists,
   generateEd25519KeyPairSync,
   hasSqliteMagic,
+  isBunfsPath,
   isPathInsideDir,
   joinPosix,
   listDir,
@@ -93,6 +94,15 @@ afterAll(() => {
   for (const dir of roots) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
+const linkFile = (target: string, link: string): void => {
+  try {
+    symlinkSync(target, link);
+  } catch (err) {
+    if (process.platform !== "win32") throw err;
+    symlinkSync(dirname(target), link, "junction");
+  }
+};
+
 const errWithCode = (code: string, message = code): Error => Object.assign(new Error(message), { code });
 
 describe("terminal/env/path/stream/compress", () => {
@@ -116,6 +126,10 @@ describe("terminal/env/path/stream/compress", () => {
   });
   test("path helpers", () => {
     const dir = makeDir();
+    expect(isBunfsPath("/$bunfs/root/x.js")).toBe(true);
+    expect(isBunfsPath("B:\\~BUN\\root\\x.js")).toBe(true);
+    expect(isBunfsPath("B:/~BUN/root/x.js")).toBe(true);
+    expect(isBunfsPath("C:\\work\\x.js")).toBe(false);
     expect(dirOfPath("/a/b/c.txt")).toBe("/a/b");
     expect(dirOfPath("c.txt")).toBe("");
     expect(dirOfPath("a\\b\\c.txt")).toBe("a\\b");
@@ -212,7 +226,7 @@ describe("archive and blob source", () => {
     expect(() => readWorktreeBlobBytes("../outside.txt", dir)).toThrow();
     const outside = makeDir();
     writeFileSync(join(outside, "evil.txt"), "evil");
-    symlinkSync(join(outside, "evil.txt"), join(dir, "link.txt"));
+    linkFile(join(outside, "evil.txt"), join(dir, "link.txt"));
     expect(() => readWorktreeBlobBytes("link.txt", dir)).toThrow();
     expect(new TextDecoder().decode(readWorkspaceBlobSource(dir, join(dir, "img.bin")))).toBe("PNGDATA");
     expect(new TextDecoder().decode(readWorkspaceBlobSource(dir, "img.bin"))).toBe("PNGDATA");
@@ -270,11 +284,11 @@ describe("fs adapter errors and helpers", () => {
     expect(() => readConfinedBytes(dir, "subdir", 100)).toThrow("not a regular file");
     const outside = makeDir();
     writeFileSync(join(outside, "evil.txt"), "evil");
-    symlinkSync(join(outside, "evil.txt"), join(dir, "link.txt"));
+    linkFile(join(outside, "evil.txt"), join(dir, "link.txt"));
     expect(() => readConfinedBytes(dir, "link.txt", 100)).toThrow();
     writeConfinedFile(dir, "nested/out.txt", utf8Bytes("confined"));
     expect(readFileSync(join(dir, "nested", "out.txt"), "utf8")).toBe("confined");
-    symlinkSync(outside, join(dir, "linkdir"));
+    symlinkSync(outside, join(dir, "linkdir"), "junction");
     expect(() => writeConfinedFile(dir, "linkdir/evil.txt", utf8Bytes("x"))).toThrow();
     writeConfinedClientFile("client-out.txt", utf8Bytes("client"), dir);
     expect(readFileSync(join(dir, "client-out.txt"), "utf8")).toBe("client");
@@ -286,7 +300,7 @@ describe("fs adapter errors and helpers", () => {
     const key = join(dir, "key.pem");
     writeFileSync(key, "key", { mode: 0o600 });
     expect(() => assertPrivateKeyFileMode(key, "tls key")).not.toThrow();
-    symlinkSync(key, join(dir, "link.pem"));
+    linkFile(key, join(dir, "link.pem"));
     expect(() => assertPrivateKeyFileMode(join(dir, "link.pem"), "tls key")).toThrow("regular file owned");
     expect(() => assertPrivateKeyFileMode(dir, "tls key")).toThrow("regular file owned");
   });
@@ -399,7 +413,7 @@ describe("tls material", () => {
     expect(loadTlsMaterial("-----BEGIN CERTIFICATE-----inline")).toContain("inline");
     expect(loadTlsMaterial(certPath)).toContain("CERTIFICATE");
     expect(loadTlsMaterial(certPath, { label: "cert", noFollow: true })).toContain("CERTIFICATE");
-    symlinkSync(certPath, join(dir, "link.pem"));
+    linkFile(certPath, join(dir, "link.pem"));
     expect(() => loadTlsMaterial(join(dir, "link.pem"), { label: "cert", noFollow: true })).toThrow("unreadable");
     expect(() => loadTlsMaterial(join(dir, "missing.pem"), { label: "cert", errorDetail: true })).toThrow("unreadable:");
     expect(() => loadTlsMaterial(dir, { label: "cert" })).toThrow("unreadable");

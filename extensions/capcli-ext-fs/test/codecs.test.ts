@@ -202,6 +202,7 @@ describe("jsonl codec", () => {
     expect(dupKey.line).toBe(1);
     const strict = jsonlCodec<Row>({ diffKey: (row) => row.pk, strictCanonical: true });
     expect(strict.decode(enc.encode('{"pk":"a"}\n'), rowSchema)).toEqual([{ pk: "a" }]);
+    expect(strict.decode(enc.encode('{"pk":"a"}\r\n{"pk":"b"}\r\n'), rowSchema)).toEqual([{ pk: "a" }, { pk: "b" }]);
     const spaced = assertCodecError(() => strict.decode(enc.encode('{"pk": "a"}\n'), rowSchema), "EINVAL");
     expect(spaced.line).toBe(1);
   });

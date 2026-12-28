@@ -11,6 +11,7 @@ import {
   decodeIpcFrames,
   encodeIpcFrame,
 } from "@capcli/protocol";
+import { serverBinCmdCore } from "../src/bus.core.js";
 import { type KernelBusOptions, createKernelBus } from "../src/bus.wire.js";
 import { grantPermit } from "../src/permit.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
@@ -229,8 +230,8 @@ describe("kernel bus methods", () => {
   });
   test("spawned server process exits and restart exhausts; bin sha guard", async () => {
     const dir = makeDir();
-    const bin = join(dir, "fake-server.sh");
-    writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+    const bin = join(dir, "fake-server.mjs");
+    writeFileSync(bin, "process.exit(0);\n");
     chmodSync(bin, 0o755);
     const binSha = createHash("sha256").update(readFileSync(bin)).digest("hex");
     const { store, bus } = makeBus([server("view1", "view", { bin, bin_sha256: binSha })]);
@@ -254,6 +255,37 @@ describe("kernel bus methods", () => {
       await shaBad.bus.stop();
     } finally {
       shaBad.store.close();
+    }
+  });
+});
+
+describe("serverBinCmdCore", () => {
+  const selfExe = "/opt/bun";
+  test("posix: script bins run via bun, other bins exec directly", () => {
+    for (const platform of ["linux", "darwin"]) {
+      expect(serverBinCmdCore({ binPath: "/srv/graph.mjs", selfExe, platform })).toEqual([selfExe, "/srv/graph.mjs"]);
+      expect(serverBinCmdCore({ binPath: "/srv/graph.js", selfExe, platform })).toEqual([selfExe, "/srv/graph.js"]);
+      expect(serverBinCmdCore({ binPath: "/srv/graph-server", selfExe, platform })).toEqual(["/srv/graph-server"]);
+      expect(serverBinCmdCore({ binPath: "/srv/fake-server.sh", selfExe, platform })).toEqual(["/srv/fake-server.sh"]);
+    }
+  });
+  test("win32: exe/com direct, cmd/bat via comspec, js/mjs via bun, hashed bin stays last", () => {
+    const win = { selfExe: "C:\\bun\\bun.exe", platform: "win32", comspec: "C:\\Windows\\System32\\cmd.exe" };
+    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.exe" })).toEqual(["C:\\srv\\graph.exe"]);
+    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.COM" })).toEqual(["C:\\srv\\graph.COM"]);
+    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.cmd" })).toEqual([win.comspec, "/c", "C:\\srv\\graph.cmd"]);
+    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.BAT" })).toEqual([win.comspec, "/c", "C:\\srv\\graph.BAT"]);
+    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.mjs" })).toEqual([win.selfExe, "C:\\srv\\graph.mjs"]);
+    expect(serverBinCmdCore({ ...win, binPath: "C:\\srv\\graph.JS" })).toEqual([win.selfExe, "C:\\srv\\graph.JS"]);
+    expect(serverBinCmdCore({ binPath: "C:\\srv\\graph.cmd", selfExe: win.selfExe, platform: "win32" })).toEqual([
+      "cmd.exe",
+      "/c",
+      "C:\\srv\\graph.cmd",
+    ]);
+  });
+  test("win32: extensionless and shell-script bins rejected typed", () => {
+    for (const binPath of ["C:\\srv\\graph-server", "C:\\srv\\fake-server.sh", "C:\\srv\\graph.ps1"]) {
+      expect(() => serverBinCmdCore({ binPath, selfExe: "C:\\bun\\bun.exe", platform: "win32" })).toThrow("not executable on win32");
     }
   });
 });

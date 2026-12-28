@@ -11,7 +11,10 @@ import {
   checkNpmPackManifests,
   checkPackedManifest,
   fail,
+  normalizeTarEntryPath,
+  parseTarListing,
   run,
+  tarballTargetPath,
   tarballText,
 } from "./verify-pack-checks.wire.js";
 
@@ -81,7 +84,7 @@ function tarballFiles(tgz: string): string[] {
   const tar = tarFileCommand(tgz, "-tzf");
   const { code, out } = run(tar.cmd, tar.cwd);
   if (code !== 0) fail(`tar list ${tgz}: ${out}`);
-  return out.split("\n").filter((l) => l.length > 0);
+  return parseTarListing(out);
 }
 
 function specRoot(spec: string): string {
@@ -131,7 +134,7 @@ function checkTarballModes(pkg: string, tgz: string): void {
   if (code !== 0) fail(`tar modes ${tgz}: ${out}`);
   for (const line of out.split("\n").filter((l) => l.length > 0)) {
     const mode = line.slice(0, 10);
-    const path = line.split(/\s+/).at(-1) ?? "";
+    const path = normalizeTarEntryPath(line.trimEnd().split(/\s+/).at(-1) ?? "");
     const expected = mode.startsWith("d") ? "drwxr-xr-x" : expectedTarMode(path);
     if (!IS_WINDOWS && mode !== expected) fail(`${pkg} tarball ${path} mode ${mode} != ${expected}`);
     if (IS_WINDOWS && mode[0] !== expected[0]) fail(`${pkg} tarball ${path} type ${mode} != ${expected}`);
@@ -167,7 +170,7 @@ function checkTarball(pkg: string, tgz: string): PkgJson {
   collectStrings(pkgJson.exports, targets);
   collectStrings(pkgJson.bin, targets);
   for (const target of targets) {
-    const path = `package/${target.replace(/^\.\//, "")}`;
+    const path = tarballTargetPath(target);
     if (!fileSet.has(path)) fail(`${pkg} exports/bin target ${target} missing from tarball`);
   }
   checkPackedManifest(pkg, pkgJson);

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { type MirrorConfig, type MirrorLease, decodeUtf8, utf8Bytes } from "@capcli/protocol";
 import { sha256Bytes, zstdCompressBytes } from "@capcli/runtime";
 import { compressBundleCells, decompressZstBytes, unpackBundleZst } from "../src/bundle-archive.wire.js";
@@ -57,13 +57,15 @@ describe("bundle archive", () => {
       "registry.json": utf8Bytes("{}"),
       "cells/order.js": utf8Bytes("export {}"),
     });
+    const root = resolve("/tmp/bundle-root");
     const unpacked = unpackBundleZst(packed, "/tmp/bundle-root");
     expect(unpacked.format).toBe("v2");
-    expect(unpacked.root).toBe("/tmp/bundle-root");
+    expect(unpacked.root).toBe(root);
+    expect(unpacked.files.map((file) => file.entryPath)).toEqual(["cells/order.js", "registry.json", "views/v.sql"]);
     expect(unpacked.files.map((file) => file.filePath)).toEqual([
-      "/tmp/bundle-root/cells/order.js",
-      "/tmp/bundle-root/registry.json",
-      "/tmp/bundle-root/views/v.sql",
+      join(root, "cells", "order.js"),
+      join(root, "registry.json"),
+      join(root, "views", "v.sql"),
     ]);
     expect(decodeUtf8(unpacked.files[2]?.bytes ?? new Uint8Array())).toBe("SELECT 1");
     expect(unpackBundleZst(compressBundleCells({}), "/tmp/empty").files).toEqual([]);

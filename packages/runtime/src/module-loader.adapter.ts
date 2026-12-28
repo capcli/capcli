@@ -28,7 +28,11 @@ export function pkgRootFromEntry(entryPath: string, pkgName: string): string | n
   }
 }
 
+export function isBunfsPath(path: string): boolean {
+  return path.includes("$bunfs") || /^[bB]:[\\/]~BUN[\\/]/.test(path);
+}
+
 export function resolvePkgRoot(resolvedEntry: string | null, pkgName: string): string | null {
-  if (resolvedEntry !== null && !resolvedEntry.includes("$bunfs")) return pkgRootFromEntry(resolvedEntry, pkgName);
+  if (resolvedEntry !== null && !isBunfsPath(resolvedEntry)) return pkgRootFromEntry(resolvedEntry, pkgName);
   return null;
 }

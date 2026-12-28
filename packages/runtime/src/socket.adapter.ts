@@ -253,15 +253,23 @@ export function namedPipePath(name: string): string {
 }
 
 export function ensurePrivateSocketDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = lstatSync(dir);
+  let st: ReturnType<typeof lstatSync> | undefined;
+  try {
+    st = lstatSync(dir);
+  } catch (err) {
+    if (extractErrCode(err instanceof Error ? err : null) !== "ENOENT") throw err;
+  }
+  if (st === undefined) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    st = lstatSync(dir);
+  }
   if (st.isSymbolicLink() || !st.isDirectory())
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
       remedy: `socket dir must be a real directory: ${dir}`,
       culprit: "engine",
     });
-  if (!IS_WIN32) chmodSync(dir, 0o700);
+  if (!IS_WIN32 && dir !== "." && dir !== "./") chmodSync(dir, 0o700);
 }
 
 const wrapNetSocket = (raw: Socket): RuntimeSocket => ({

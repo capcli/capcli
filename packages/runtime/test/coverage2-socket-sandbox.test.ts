@@ -236,10 +236,10 @@ describe("named pipe on posix and private dir", () => {
     const dir = makeDir();
     const nested = join(dir, "a", "b");
     ensurePrivateSocketDir(nested);
-    expect(statSync(nested).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(statSync(nested).mode & 0o777).toBe(0o700);
     ensurePrivateSocketDir(nested);
     const link = join(dir, "link");
-    symlinkSync(nested, link);
+    symlinkSync(nested, link, "junction");
     expect(() => ensurePrivateSocketDir(link)).toThrow("real directory");
     const file = join(dir, "file");
     writeFileSync(file, "x");

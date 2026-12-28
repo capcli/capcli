@@ -3,6 +3,7 @@ import {
   currentExecPath,
   dirname,
   fileUrlToPath,
+  isBunfsPath,
   join,
   pathExists,
   readDirNames,
@@ -21,7 +22,7 @@ const tryBundledTsLib = (): string | null => {
   const dir = bundledTsLibDir();
   if (pathExists(join(dir, "manifest.json")) && pathExists(join(dir, "lib.d.ts"))) return dir;
   const exeDir = join(dirname(currentExecPath()), "assets", "ts-lib");
-  return dirname(fileUrlToPath(import.meta.url)).includes("$bunfs") && pathExists(join(exeDir, "manifest.json")) ? exeDir : null;
+  return isBunfsPath(dirname(fileUrlToPath(import.meta.url))) && pathExists(join(exeDir, "manifest.json")) ? exeDir : null;
 };
 
 const missingAssetsError = (dir: string): Error =>

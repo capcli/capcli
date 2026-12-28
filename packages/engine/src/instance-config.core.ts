@@ -125,10 +125,26 @@ const SERVER_ID_RE = /^[a-z][a-z0-9_-]*$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const BANNED_ENV_PREFIXES: readonly string[] = ["CAPCLI_", "LD_", "DYLD_", "BUN_", "NODE_OPTIONS"];
-const BANNED_ENV_KEYS: readonly string[] = ["PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR"];
+const BANNED_ENV_KEYS: readonly string[] = [
+  "PATH",
+  "HOME",
+  "SHELL",
+  "USER",
+  "LOGNAME",
+  "TMPDIR",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "USERPROFILE",
+  "TEMP",
+  "TMP",
+];
 
-export const isBannedServerEnvKeyCore = (key: string): boolean =>
-  BANNED_ENV_KEYS.includes(key) || BANNED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+export const isBannedServerEnvKeyCore = (key: string): boolean => {
+  const upper = key.toUpperCase();
+  return BANNED_ENV_KEYS.includes(upper) || BANNED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+};
 
 export const isAbsoluteBinPathCore = (bin: string): boolean => bin.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(bin) || bin.startsWith("\\\\");
 

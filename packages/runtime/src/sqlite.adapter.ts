@@ -1,9 +1,18 @@
 import { Database } from "bun:sqlite";
-import { constants, closeSync, existsSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { constants, closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { DiagCode, type SqlScalar, createCapcliError, decodeUtf8Lossy, extractErrCode } from "@capcli/protocol";
 
 const SQLITE_MAGIC = "SQLite format 3\0";
+
+const ensureDbDir = (dir: string): void => {
+  try {
+    if (lstatSync(dir).isDirectory()) return;
+  } catch (err) {
+    if (extractErrCode(err) !== "ENOENT") throw err;
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+};
 
 export interface SqliteSession {
   readonly run: (sql: string, params?: readonly SqlScalar[]) => { readonly changes: number };
@@ -166,7 +175,7 @@ export interface SqlitePair {
 
 export function openSqlitePair(dbPath: string, opts?: { readonly mustExist?: boolean | undefined }): SqlitePair {
   assertSqliteFileShape(dbPath, { mustExist: opts?.mustExist === true });
-  if (opts?.mustExist !== true) mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  if (opts?.mustExist !== true) ensureDbDir(dirname(dbPath));
   let rw: SqliteDatabase | undefined;
   try {
     rw = openSqliteDatabase(dbPath, {
@@ -212,7 +221,7 @@ export function readPragma<T>(session: SqliteSession, pragma: string): T | null 
 }
 
 export function vacuumSqliteInto(session: SqliteSession, destDir: string, filePath: string): void {
-  mkdirSync(destDir, { recursive: true, mode: 0o700 });
+  ensureDbDir(destDir);
   session.exec(`VACUUM INTO '${filePath.replace(/'/g, "''")}'`);
 }
 

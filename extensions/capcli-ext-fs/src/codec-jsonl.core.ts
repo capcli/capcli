@@ -39,7 +39,8 @@ export function jsonlCodec<Doc = unknown>(options: JsonlCodecOptions<Doc> = {}):
       if (text === "") return [];
       const lines = text.split("\n");
       if (lines[lines.length - 1] === "") lines.pop();
-      return lines.map((line, index) => {
+      return lines.map((rawLine, index) => {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
         if (line === "") return invalid("empty jsonl line", { line: index + 1 });
         let parsed: unknown;
         try {

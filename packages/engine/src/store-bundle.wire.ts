@@ -31,7 +31,7 @@ export function hydrateBundleArtifacts(store: EngineStore, bundleSha: string, de
   const fileEnv = readInstanceFileConfig(stateDir)?.env;
   verify({
     bundle,
-    files: new Map(unpacked.files.map((f) => [f.filePath.slice(unpacked.root.length + 1), f.bytes])),
+    files: new Map(unpacked.files.map((f) => [f.entryPath, f.bytes])),
     storedEnv,
     fileEnv,
     stateDir,

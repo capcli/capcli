@@ -25,7 +25,15 @@ function run(cmd: readonly string[], cwd: string, env?: Readonly<Record<string, 
     cwd,
     stdout: "pipe",
     stderr: "pipe",
-    env: env === undefined ? process.env : { ...process.env, ...env },
+    env:
+      env === undefined
+        ? process.env
+        : {
+            ...Object.fromEntries(
+              Object.entries(process.env).filter(([key]) => !Object.keys(env).some((k) => k.toUpperCase() === key.toUpperCase())),
+            ),
+            ...env,
+          },
   });
   return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
 }

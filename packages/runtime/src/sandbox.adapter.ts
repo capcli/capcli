@@ -79,6 +79,20 @@ const makeTempCwd = (): string => {
   return cwd;
 };
 
+const workerEnv = (cwd: string): Record<string, string> => ({
+  BUN_BE_BUN: "1",
+  HOME: cwd,
+  TMPDIR: cwd,
+  TMP: cwd,
+  TEMP: cwd,
+  ...(IS_WIN32
+    ? {
+        USERPROFILE: cwd,
+        ...(process.env["SystemRoot"] !== undefined ? { SystemRoot: process.env["SystemRoot"] } : {}),
+      }
+    : {}),
+});
+
 const prlimitArgs = (timeoutMs: number): readonly string[] => [
   `--cpu=${Math.max(1, Math.ceil(timeoutMs / 1_000) + 1)}`,
   "--fsize=16777216",
@@ -228,7 +242,7 @@ const runSandboxProbeOnce = async (procMode: ProcMode): Promise<boolean> => {
       stdout: "pipe",
       stderr: "pipe",
       cwd,
-      env: { BUN_BE_BUN: "1", HOME: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd },
+      env: workerEnv(cwd),
     });
     const timer = setTimeout(() => proc.kill(9), 5_000);
     try {
@@ -281,7 +295,7 @@ export async function prepareWorkerSpawn(
     return {
       cmd,
       cwd,
-      env: { BUN_BE_BUN: "1", HOME: cwd, TMPDIR: cwd, TMP: cwd, TEMP: cwd },
+      env: workerEnv(cwd),
       sandboxed: sandboxMode === "required",
       cleanup,
     };
@@ -495,6 +509,12 @@ const shebangInterpreterBinds = (input: ServerSpawnInput, deps: ResolvedServerSp
   return interpreter !== undefined && deps.exists(interpreter) ? ["--ro-bind", interpreter, interpreter] : [];
 };
 
+const scriptBindArgs = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
+  const script = input.cmd[1];
+  if (script === undefined || !/\.(?:js|mjs)$/i.test(script) || !isAbsolute(script) || !deps.exists(script)) return [];
+  return ["--ro-bind", script, script];
+};
+
 const linuxBindArgs = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): readonly string[] => {
   const bin = input.cmd[0] ?? "";
   const prlimit = deps.which("prlimit");
@@ -503,6 +523,7 @@ const linuxBindArgs = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): 
     ...(deps.exists("/usr") ? ["--ro-bind", "/usr", "/usr"] : linuxLibBinds()),
     ...linuxLibLinks(),
     ...(isAbsolute(bin) && deps.exists(bin) ? ["--ro-bind", bin, bin] : []),
+    ...scriptBindArgs(input, deps),
     ...shebangInterpreterBinds(input, deps),
     ...(input.readOnlyPaths ?? []).flatMap((path) => (deps.exists(path) ? ["--ro-bind", path, path] : [])),
     ...(input.writePaths ?? []).flatMap((path) => (deps.exists(path) ? ["--bind", path, path] : [])),
@@ -564,7 +585,8 @@ const macServerCmd = (input: ServerSpawnInput, deps: ResolvedServerSpawnDeps): r
   if (sandboxExec === null) throw sandboxUnavailable("sandbox-exec not found");
   const bin = input.cmd[0] ?? "";
   const quote = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-  const readPaths = [bin, "/usr/lib", "/System/Library", "/Library/Apple", ...(input.readOnlyPaths ?? [])]
+  const script = input.cmd[1] !== undefined && /\.(?:js|mjs)$/i.test(input.cmd[1]) ? [input.cmd[1]] : [];
+  const readPaths = [bin, ...script, "/usr/lib", "/System/Library", "/Library/Apple", ...(input.readOnlyPaths ?? [])]
     .map((path) => `(subpath ${quote(path)})`)
     .join(" ");
   const writePaths = [input.dataDir, input.cwd, ...(input.writePaths ?? [])].map((path) => `(subpath ${quote(path)})`).join(" ");

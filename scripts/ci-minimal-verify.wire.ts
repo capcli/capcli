@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const rootDir = resolve(import.meta.dir, "..");
-const bin = process.env["CAPCLI_BIN"] ?? join(rootDir, "dist", "capcli");
+const bin = process.env["CAPCLI_BIN"] ?? join(rootDir, "dist", process.platform === "win32" ? "capcli.exe" : "capcli");
 const minimalSrc = join(rootDir, "packages", "surface", "assets-src", "sdk", "examples", "minimal.cell.ts");
 const guideSrc = join(rootDir, "packages", "surface", "assets-src", "sdk", "GUIDE.md");
 

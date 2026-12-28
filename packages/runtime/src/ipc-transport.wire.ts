@@ -19,8 +19,11 @@ export interface IpcServeHandle {
 const upstream = (remedy: string): Error => createCapcliError({ code: DiagCode.E_IO_UPSTREAM, remedy, culprit: "engine", retryable: true });
 
 const parentDirOf = (socketPath: string): string => {
-  const slash = socketPath.lastIndexOf("/");
-  return slash > 0 ? socketPath.slice(0, slash) : ".";
+  const slash = Math.max(socketPath.lastIndexOf("/"), socketPath.lastIndexOf("\\"));
+  if (slash < 0) return ".";
+  if (slash === 0) return socketPath.slice(0, 1);
+  if (slash === 2 && /^[a-zA-Z]:$/.test(socketPath.slice(0, 2))) return socketPath.slice(0, 3);
+  return socketPath.slice(0, slash);
 };
 
 export function ipcSocketRequest(socketPath: string, frame: Uint8Array, timeoutMs = 10_000): Promise<Uint8Array> {

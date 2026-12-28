@@ -21,7 +21,7 @@ beforeAll(async () => {
   const built = await Bun.build({ entrypoints: [entry], target: "bun", format: "esm" });
   const output = built.outputs[0];
   if (output === undefined) throw new Error("selfExe bundle failed");
-  selfExe = join(dir, "capcli-self");
+  selfExe = join(dir, "capcli-self.js");
   const text = await output.text();
   writeFileSync(selfExe, text.startsWith("#!") ? text : `#!/usr/bin/env bun\n${text}`);
   chmodSync(selfExe, 0o755);

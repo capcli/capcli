@@ -22,6 +22,7 @@ const MAX_COMPRESSED_BYTES = MAX_DECOMPRESSED_BYTES + 1_048_576;
 export type BundleArchiveFormat = "v2";
 
 export interface UnpackedBundleFile {
+  readonly entryPath: string;
   readonly filePath: string;
   readonly bytes: Uint8Array;
 }
@@ -227,7 +228,7 @@ const parseEntries = (raw: Uint8Array, startOff: number, expectedCount: number, 
     }
     seen.add(pathFoldKeyCore(safeName));
     previousName = safeName;
-    files.push({ filePath: join(root, ...safeName.split("/")), bytes: raw.slice(off, off + bodyLen) });
+    files.push({ entryPath: safeName, filePath: join(root, ...safeName.split("/")), bytes: raw.slice(off, off + bodyLen) });
     off += bodyLen;
   }
   if (files.length !== expectedCount) {

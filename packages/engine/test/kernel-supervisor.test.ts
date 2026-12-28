@@ -50,8 +50,7 @@ const openStore = (dir: string): EngineStore => {
   return store;
 };
 
-const FAKE_SERVER = `#!${process.execPath}
-import { writeFileSync, unlinkSync } from "node:fs";
+const FAKE_SERVER = `import { writeFileSync, unlinkSync } from "node:fs";
 const chan = process.env.CAPCLI_CHAN_SOCKET;
 const token = process.env.CAPCLI_CHAN_TOKEN;
 const kernel = process.env.CAPCLI_KERNEL_SOCKET;
@@ -119,7 +118,7 @@ const waitFor = async (label: string, fn: () => boolean | Promise<boolean>, time
 describe("supervisor external view server", () => {
   test("spawn, register, query, SIGKILL -> E_IO_UPSTREAM + emit ok, auto-restart, repair", async () => {
     const dir = makeDir();
-    const binPath = join(dir, "graph-server");
+    const binPath = join(dir, "graph-server.mjs");
     writeFileSync(binPath, FAKE_SERVER);
     chmodSync(binPath, 0o755);
     const binSha = createHash("sha256").update(readFileSync(binPath)).digest("hex");
@@ -209,7 +208,7 @@ describe("supervisor external view server", () => {
 
   test("bin_sha256 mismatch refuses spawn typed", async () => {
     const dir = makeDir();
-    const binPath = join(dir, "graph-server");
+    const binPath = join(dir, "graph-server.mjs");
     writeFileSync(binPath, FAKE_SERVER);
     chmodSync(binPath, 0o755);
     const store = openStore(dir);

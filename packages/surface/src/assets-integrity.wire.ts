@@ -1,5 +1,5 @@
 import { DiagCode, createCapcliError } from "@capcli/protocol";
-import { currentExecPath, dirname, fileExists, fileUrlToPath, join, verifyAnchoredDirectory } from "@capcli/runtime";
+import { currentExecPath, dirname, fileExists, fileUrlToPath, isBunfsPath, join, verifyAnchoredDirectory } from "@capcli/runtime";
 import { SURFACE_ASSETS_MANIFEST_SHA256 } from "./assets-anchor.core.js";
 
 const ASSETS_MANIFEST_VERSION = "1";
@@ -7,7 +7,7 @@ const ASSETS_MANIFEST_VERSION = "1";
 const assetsRootDir = (): string => {
   const moduleDir = dirname(fileUrlToPath(import.meta.url));
   const searched: string[] = [];
-  if (!moduleDir.includes("$bunfs")) {
+  if (!isBunfsPath(moduleDir)) {
     const packageAssets = join(moduleDir, "..", "assets");
     searched.push(packageAssets);
     if (fileExists(packageAssets)) return packageAssets;

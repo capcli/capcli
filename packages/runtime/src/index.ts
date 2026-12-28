@@ -52,7 +52,7 @@ export {
   resolve,
   resolveWorkspaceDir,
 } from "./path.adapter.js";
-export { fileUrlToPath, pkgRootFromEntry, resolveEntryPath, resolvePkgRoot } from "./module-loader.adapter.js";
+export { fileUrlToPath, isBunfsPath, pkgRootFromEntry, resolveEntryPath, resolvePkgRoot } from "./module-loader.adapter.js";
 export {
   aes256GcmDecrypt,
   aes256GcmEncrypt,

@@ -196,7 +196,12 @@ describe("init --template wire", () => {
     writeTemplate(tpl, manifest, files);
     rmSync(join(tpl, "private", "extensions", "probe", "entry.js"));
     writeFileSync(join(root, "outside.js"), entry);
-    symlinkSync(join(root, "outside.js"), join(tpl, "private", "extensions", "probe", "entry.js"));
+    try {
+      symlinkSync(join(root, "outside.js"), join(tpl, "private", "extensions", "probe", "entry.js"));
+    } catch (err) {
+      if (process.platform !== "win32") throw err;
+      symlinkSync(root, join(tpl, "private", "extensions", "probe", "entry.js"), "junction");
+    }
     expect(() => resolveInitTemplatePlan(ctxFor(workspace), { template: tpl })).toThrow(/symlink/);
     expect(() => resolveInitTemplatePlan(ctxFor(workspace), { template: "https://example.com/tpl" })).toThrow(/local directory only/);
     expect(() => resolveInitTemplatePlan(ctxFor(workspace), { template: join(root, "missing") })).toThrow(/not found/);

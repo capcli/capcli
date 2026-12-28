@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { win32 } from "node:path";
 import { DiagCode, canonicalizeJcs, isJcsObject, parseJcs } from "@capcli/protocol";
 import { generateEd25519KeyPairSync, sha256Bytes, signEd25519Sync } from "@capcli/runtime";
 import { parseBundleSigFileCore } from "../src/bundle-manifest-parse.core.js";
@@ -51,6 +52,29 @@ describe("pure bundle manifest build/compare/parse", () => {
     const parsed = parseBundleSigFileCore(sigTextOf(manifest));
     expect(parsed.manifest).toEqual(manifest);
     expect(parsed.public_key).toBe(pair.publicKeyBase64);
+  });
+
+  test("win32 backslash file keys normalize to POSIX manifest paths", () => {
+    const files = baseFiles();
+    const manifest = manifestOf(files);
+    const root = win32.join("D:\\state", "public", "bundles", BUNDLE_SHA);
+    const hydrated: Record<string, Uint8Array> = {};
+    for (const [path, bytes] of Object.entries(files)) {
+      const filePath = win32.join(root, ...path.split("/"));
+      hydrated[filePath.slice(root.length + 1)] = bytes;
+    }
+    expect(Object.keys(hydrated)).toContain("cells\\order.js");
+    const actual = manifestOf(hydrated);
+    expect(actual.files.map((f) => f.path)).toEqual(manifest.files.map((f) => f.path));
+    expect(actual.files.some((f) => f.path.includes("\\"))).toBe(false);
+    expect(() => assertBundleManifestMatchesCore(manifest, actual)).not.toThrow();
+    const backslashManifest: BundleManifestV2 = {
+      ...manifest,
+      files: manifest.files.map((f) => ({ ...f, path: f.path.replaceAll("/", "\\") })),
+    };
+    expect(() => assertBundleManifestMatchesCore(manifest, backslashManifest)).not.toThrow();
+    expect(errorCode(() => manifestOf({ ...files, "cells\\order.js": enc.encode("dup") }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
+    expect(errorCode(() => manifestOf({ ...files, "cells\\..\\evil.js": enc.encode("evil") }))).toBe(DiagCode.E_CONTRACT_VIOLATION);
   });
 
   test("tampered cell, view, registry, contracts, and vault_refs rejected by compare", () => {

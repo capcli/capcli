@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatRawHttpResponse, parseRawHttpRequest, utf8Bytes } from "@capcli/protocol";
@@ -7,6 +7,7 @@ import { formatRawHttpResponse, parseRawHttpRequest, utf8Bytes } from "@capcli/p
 import {
   connectSocket,
   createSocketWriter,
+  ensureDir,
   ensurePrivateSocketDir,
   fileUrlToPath,
   listenSocket,
@@ -119,10 +120,27 @@ describe("socket adapter", () => {
     const target = join(dir, "sockdir");
     ensurePrivateSocketDir(target);
     ensurePrivateSocketDir(target);
+    const existing = join(dir, "existing");
+    mkdirSync(existing);
+    if (process.platform !== "win32") chmodSync(existing, 0o755);
+    ensurePrivateSocketDir(existing);
+    if (process.platform !== "win32") expect(statSync(existing).mode & 0o777).toBe(0o700);
+    const cwd = process.cwd();
+    try {
+      process.chdir(existing);
+      if (process.platform !== "win32") chmodSync(existing, 0o755);
+      ensurePrivateSocketDir(".");
+      ensurePrivateSocketDir("./");
+      ensureDir(".");
+      ensureDir(existing);
+      if (process.platform !== "win32") expect(statSync(existing).mode & 0o777).toBe(0o755);
+    } finally {
+      process.chdir(cwd);
+    }
     const file = join(dir, "file.txt");
     writeFileSync(file, "x");
     expect(() => ensurePrivateSocketDir(file)).toThrow();
-    symlinkSync(target, join(dir, "linkdir"));
+    symlinkSync(target, join(dir, "linkdir"), "junction");
     expect(() => ensurePrivateSocketDir(join(dir, "linkdir"))).toThrow("real directory");
   });
   test("process which/uid", () => {
@@ -387,11 +405,12 @@ describe("manifest anchor, module loader, worktree", () => {
     expect(() => verifyAnchoredDirectory(dir, "0".repeat(64))).toThrow("mismatch");
     const empty = makeDir();
     expect(() => verifyAnchoredDirectory(empty, manifestSha)).toThrow("manifest.json missing");
-    symlinkSync(join(dir, "a.txt"), join(dir, "link.txt"));
+    if (process.platform === "win32") symlinkSync(dir, join(dir, "link.txt"), "junction");
+    else symlinkSync(join(dir, "a.txt"), join(dir, "link.txt"));
     expect(() => verifyAnchoredDirectory(dir, manifestSha)).toThrow("symlink forbidden");
   });
   test("module loader helpers", () => {
-    expect(fileUrlToPath("file:///tmp/x.js")).toBe("/tmp/x.js");
+    expect(fileUrlToPath("file:///tmp/x.js")).toBe(process.platform === "win32" ? "\\tmp\\x.js" : "/tmp/x.js");
     expect(fileUrlToPath("/tmp/x.js")).toBe("/tmp/x.js");
     expect(resolveEntryPath("node:path")).not.toBeNull();
     expect(resolveEntryPath("capcli-missing-pkg-xyz")).toBeNull();

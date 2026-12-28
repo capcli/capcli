@@ -41,6 +41,7 @@ import {
 import {
   type SpawnedProcess,
   currentExecPath,
+  currentPlatform,
   ensureDir,
   ensurePrivateSocketDir,
   ipcSocketRequest,
@@ -48,6 +49,7 @@ import {
   prepareServerSpawn,
   randomBytes,
   readBytesFile,
+  readEnvVar,
   nowMs as runtimeNowMs,
   serveIpcSocket,
   sha256Bytes,
@@ -68,6 +70,7 @@ import {
   registeredViewKeyCore,
   restartBackoffMsCore,
   rightsForServerKindCore,
+  serverBinCmdCore,
 } from "./bus.core.js";
 import type { EngineHandleOptions } from "./driver.types.js";
 import { isAbsoluteBinPathCore, isBannedServerEnvKeyCore, isExtensionBinPathCore } from "./instance-config.core.js";
@@ -125,9 +128,10 @@ export function envForServerKind(
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(extraEnv ?? {})) {
-    if (key === "PATH") out[key] = value;
-    else if (kind === "io" && (key.startsWith("CAPCLI_VAULT_") || key.startsWith("CAPCLI_SECRET_") || IO_ENV_KEYS.includes(key)))
-      out[key] = value;
+    const upper = key.toUpperCase();
+    if (upper === "PATH") out["PATH"] = value;
+    else if (kind === "io" && (upper.startsWith("CAPCLI_VAULT_") || upper.startsWith("CAPCLI_SECRET_") || IO_ENV_KEYS.includes(upper)))
+      out[upper] = value;
   }
   for (const [key, value] of Object.entries(serverEnv ?? {})) {
     if (isBannedServerEnvKeyCore(key)) throw contractError(`server env key ${key} is banned`);
@@ -697,8 +701,12 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       throw contractError(
         `server ${server.id} bin ${JSON.stringify(server.bin)} must be an absolute path or strictly inside private/extensions/${server.id}/; bare package specifiers are rejected`,
       );
-    if (binPath.endsWith(".js") || binPath.endsWith(".mjs")) return [options.selfExe ?? currentExecPath(), binPath];
-    return [binPath];
+    return serverBinCmdCore({
+      binPath,
+      selfExe: options.selfExe ?? currentExecPath(),
+      platform: currentPlatform(),
+      comspec: readEnvVar("COMSPEC"),
+    });
   };
 
   const ensureServerDirs = (server: ServerConfig): void => {
@@ -744,7 +752,7 @@ export function createKernelBus(store: EngineStore, options: KernelBusOptions): 
       ...(server.gid !== undefined ? { gid: server.gid } : {}),
       env: {
         ...spawnEnvOf(server, token, dataDir),
-        ...(cmd.length === 2 && (cmd[1]?.endsWith(".js") === true || cmd[1]?.endsWith(".mjs") === true) ? { BUN_BE_BUN: "1" } : {}),
+        ...(cmd.length === 2 && /\.(?:js|mjs)$/i.test(cmd[1] ?? "") ? { BUN_BE_BUN: "1" } : {}),
       },
     });
     const proc = spawnProcess({ cmd: plan.cmd, cwd: plan.cwd, env: plan.env });
