@@ -120,6 +120,32 @@ export function enqueueReplyInTxn(input: EnqueueReplyInput): void {
   });
 }
 
+export function resolveDedupSignalInTxn(
+  db: StoreSession,
+  input: {
+    readonly scopeKey: string;
+    readonly resolvedTarget: string;
+    readonly auditPayloadJson: string;
+    readonly idempotencyKey: string;
+    readonly dedupGlobal?: boolean | undefined;
+  },
+): AdmissionEmitResult | null {
+  const dup = findDedupSignalInTxn(db, {
+    scopeKey: input.scopeKey,
+    target: input.resolvedTarget,
+    idempotencyKey: input.idempotencyKey,
+    dedupGlobal: input.dedupGlobal === true,
+  });
+  if (dup === null) return null;
+  if (input.dedupGlobal !== true && canonicalizeJcs(parseJcs(dup.payload_ref)) !== canonicalizeJcs(parseJcs(input.auditPayloadJson)))
+    throw createCapcliError({
+      code: DiagCode.E_CAS_DRIFT,
+      remedy: `dedup key reused with a different payload for ${input.resolvedTarget}; original signal ${dup.id} stands, use a new --dedup-key for changed terms`,
+      culprit: "caller",
+    });
+  return { signal_id: dup.id, corr_id: dup.corr_id, state_modified: false, deduplicated: true };
+}
+
 export function insertAdmittedSignalInTxn(
   store: EngineStore,
   db: StoreSession,
@@ -141,21 +167,8 @@ export function insertAdmittedSignalInTxn(
   },
   nowMs: number,
 ): AdmissionEmitResult {
-  const dup = findDedupSignalInTxn(db, {
-    scopeKey: input.scopeKey,
-    target: input.resolvedTarget,
-    idempotencyKey: input.idempotencyKey,
-    dedupGlobal: input.dedupGlobal === true,
-  });
-  if (dup !== null) {
-    if (input.dedupGlobal !== true && canonicalizeJcs(parseJcs(dup.payload_ref)) !== canonicalizeJcs(parseJcs(input.auditPayloadJson)))
-      throw createCapcliError({
-        code: DiagCode.E_CAS_DRIFT,
-        remedy: `dedup key reused with a different payload for ${input.resolvedTarget}; original signal ${dup.id} stands, use a new --dedup-key for changed terms`,
-        culprit: "caller",
-      });
-    return { signal_id: dup.id, corr_id: dup.corr_id, state_modified: false, deduplicated: true };
-  }
+  const dup = resolveDedupSignalInTxn(db, input);
+  if (dup !== null) return dup;
   insertSignalInTxn(store, db, {
     id: input.signalId,
     target: input.resolvedTarget,
@@ -286,6 +299,9 @@ export function reclaimExpiredLeases(store: EngineStore, atMs: number): number {
 }
 
 const CELL_SQL = "SELECT * FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? AND deleted_at IS NULL LIMIT 1";
+const EPOCH_SQL = "SELECT state_epoch FROM cells WHERE cell_type = ? AND scope_key = ? AND partition_key = ? LIMIT 1";
+const epochOf = (db: StoreSession, cell: string, scope: string, pk: string): number =>
+  cell.length === 0 ? 0 : (db.get<{ state_epoch: number }>(EPOCH_SQL, [cell, scope, pk])?.state_epoch ?? 0);
 type TargetCellPart = { readonly cellId: string; readonly pk: string };
 const partOf = (
   target: string,
@@ -317,10 +333,9 @@ export function readAdmissionRowsInTxn(input: {
 }): RawAdmissionRows {
   const { db, cell, pk, scope, permit, corrId } = input;
   const pRow = db.get<PermitSqlRow>("SELECT * FROM permits WHERE id = ? LIMIT 1", [permit]);
-  const cRow = cell.length > 0 ? db.get<CellSqlRow>(CELL_SQL, [cell, scope, pk]) : null;
   return {
     permit: pRow === null ? null : decodePermitRow(pRow),
-    liveEpoch: cRow === null ? 0 : decodeCellRow(cRow).state_epoch,
+    liveEpoch: epochOf(db, cell, scope, pk),
     corrTurnCount: corrId !== undefined ? countRows(db, "SELECT COUNT(*) AS cnt FROM journal WHERE corr_id = ?", [corrId]) : 0,
     queueFull: countRows(db, "SELECT COUNT(*) AS cnt FROM signals WHERE status IN ('queued','leased')") >= 10_000,
     registryJson: activeRegistryJson(db),
@@ -338,6 +353,7 @@ export function readTurnRows(store: EngineStore, signal: SignalRow): RawTurnRows
     const corrTurnCount = db.get<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM journal WHERE corr_id = ?", [signal.corr_id])?.cnt ?? 0;
     return {
       cell: cRow === null ? null : decodeCellRow(cRow),
+      liveEpoch: part !== null ? epochOf(db, part.cellId, signal.scope_key, part.pk) : 0,
       permit: pRow === null ? null : decodePermitRow(pRow),
       rootPermit: rootRow === null ? null : decodePermitRow(rootRow),
       corrTurnCount,

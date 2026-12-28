@@ -2,7 +2,7 @@
 # `capcli-ext-fs` — Synthetic Filesystem Extension Specification (v1)
 
 > **Status:** Locked Design Baseline  
-> **Ownership:** Standalone external extension package (zero changes to `capcli` core or `@capcli/ext-sdk`)  
+> **Ownership:** Standalone external extension package over the prepare seams in `@capcli/surface`, `@capcli/engine`, and `@capcli/protocol`; `@capcli/sdk`, `@capcli/ext-sdk`, `@capcli/governance`, `@capcli/runtime`, `IpcMethod`, and `SKILL.md` untouched  
 > **Model:** Plan 9 synthetic filesystem — live lens over `capcli.db`, zero disk copies, zero split brain
 
 ---
@@ -12,9 +12,9 @@
 `capcli-ext-fs` mounts `capcli` state and `views/*.sql` as pure end-data files so humans (VS Code, Finder) and agent harnesses (`cat`, `rg`, `jq`, `sed -i`, `rm`) operate directly on business data without bypassing `Permit`, `taint`, `requireClean`, or `journal`.
 
 ### Invariants
-1. **Zero core changes:** `@capcli/engine`, `@capcli/sdk`, `@capcli/governance`, `@capcli/surface`, and `@capcli/ext-sdk` remain untouched (`0` lines).
+1. **Prepare-seam boundary:** `@capcli/sdk`, `@capcli/ext-sdk`, `@capcli/governance`, `@capcli/runtime`, `IpcMethod`, and `SKILL.md` remain untouched. `@capcli/surface`, `@capcli/engine`, and `@capcli/protocol` carry exactly three permit-authenticated daemon control RPC verbs — `bundle.schema`, `log.snapshot`, `log.tail` — plus settled `emit --wait` returning `commit_seq` and `state_epoch`. No other core surface exists for the mount.
 2. **One source of truth:** `capcli.db` + `journal` is the sole store. No stale disk copy, no `.capcli-shadow/`, no second Git repo, no `refs/notes/capcli`, no `fs.watch`.
-3. **One rulebook:** `cells/` owns schemas, transitions, rights, and optional `.meta('fs', ...)` hints (passed verbatim into `registry.json` with zero kernel semantics).
+3. **One rulebook:** `cells/` owns schemas, transitions, rights, and optional `.meta('fs', ...)` hints (served verbatim by `bundle.schema` with zero kernel semantics).
 4. **End data first-class:** Files hold pure business fields only — zero `_meta` wrappers, zero engine columns. Temporal/spatial state lives out-of-band (mount namespace + in-memory handle state).
 5. **Private namespace security:** `1 mount = 1 Permit = 1 scope_key`. Other tenants do not exist in the mount tree. Default taint visibility is `clean_only`.
 
@@ -35,13 +35,35 @@ Human / Agent Harness (rg, jq, sed -i, rm, VS Code)
         │  POSIX syscalls (open, read, write, rename, unlink, readdir)
         ▼
 capcli-ext-fs (standalone external host process; outside private/servers/<id>/)
-  ├─ Read plane:  @capcli/ext-sdk viewExtension (mode: "state")
-  │               via log.snapshot + log.tail (right: view:journal)
-  │               -> in-memory index stripped via registry.json field_class
-  └─ Write plane: RPC client -> public/capcli.sock | --rpc-addr
-                  authenticated with CAPCLI_FS_PERMIT
-                  -> emit --expected-epoch --dedup-key --intent --wait
+  ├─ Schema plane: bundle.schema control verb (permit-filtered cells/views)
+  ├─ Read plane:   log.snapshot + log.tail control verbs (right: view:journal)
+  │                -> in-memory index stripped via bundle.schema field_classes
+  └─ Write plane:  emit --expected-epoch --dedup-key --intent --wait
+                   (settled result carries commit_seq + state_epoch)
+        │  daemon control RPC + emit over public/capcli.sock | --rpc-addr
+        ▼  authenticated with CAPCLI_FS_PERMIT; zero .capcli/ access
+capcli daemon
 ```
+
+All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `Permit` in `CAPCLI_FS_PERMIT`. The mount reads no file under `.capcli/`. Secret fields are redacted in snapshot, tail, and schema surfaces; a snapshot row whose cell type is absent from the active bundle carries `post_state: null`.
+
+### Schema Plane (`bundle.schema`)
+- Permit-filtered: a cell is included iff the permit holds a matching `emit:<cell>.*` / `emit:<cell>.<msg>` right, and a `view:journal` holder sees all cells; a view is included iff the permit holds `view:<viewId>`.
+- Each cell carries `schema_ver`, `concurrency`, `state_schema`, `SchemaMeta` flags, cell `.meta` tags verbatim, and `retired`; each view carries `key_col`, optional `key_cell`, `optional_params`, and `columns`. The response carries `bundle_sha256` (`null` with no active bundle).
+- `field_classes` is derived from `state_schema` by dotted path (`secret` > `noise` > `volatile` > `key` for `concurrency.partition_by` fields > `identity` for `refCell` fields > `semantic`).
+- Each message carries `require_clean`, optional `require_right`, optional `transitions`, and its payload `schema`.
+- `resources`, `vault_refs`, `endpoints`, and `fixtures` are never returned.
+
+### Read Plane (`log.snapshot` + `log.tail`)
+- Both verbs require the `view:journal` right and are scope-locked to the permit `scope_key`; a payload `scope_key` only narrows within it.
+- `max_taint` defaults to `clean`: snapshot omits untrusted rows, and tail emits a redacted eviction marker with `post_state: null` for untrusted rows, so a `clean` → `untrusted` flip evicts the row from the index without leaking its bytes. Explicit `max_taint: "untrusted"` returns full untrusted entries.
+- Snapshot is paginated: `limit <= 200`, `after_key` requests the next page, `next_cursor` carries the continuation. Page 1 fixes `snapshot_commit_seq`; after replaying all pages the mount tails with `after_seq = snapshot_commit_seq`. Pages may drift while tailing; replay plus tail converge through idempotent `(cell_type, pk, state_epoch)` upsert.
+- `mode: "history"` is denied on the control RPC, and `limit` above `200` is rejected.
+
+### Write Plane (`emit --wait`)
+- A settled mutating `emit --wait` returns `commit_seq` and `state_epoch`; a deduplicated retry returns `deduplicated: true` and omits both. Admission resolves the dedup key before the epoch fence, so a retry carrying its original `expected_epoch` deduplicates instead of failing `E_STALE_FENCE`.
+- A fence mismatch fails `E_STALE_FENCE` with structured `expected` and `actual` epoch values; `.last_error` consumes those fields, never prose.
+- Tombstone recreate contract: `ctx.delete()` increments the epoch, so the live epoch after delete is the tombstone epoch. Recreate passes `expected_epoch` equal to the tombstone epoch; `expected_epoch: 0` is valid only for a partition that has never existed. The recreated partition lands at tombstone epoch + 1, monotonic across delete/recreate cycles.
 
 ### Profile & Permission Compliance
 - Internal IPC (`IpcMethod`) deliberately omits `signal.emit`. All mutations dial `public/capcli.sock` or `--rpc-addr` using an attenuated `Permit` (`CAPCLI_FS_PERMIT`).
@@ -69,7 +91,7 @@ capcli-ext-fs (standalone external host process; outside private/servers/<id>/)
 ```
 
 ### Field Projection
-- Default projection reads `registry.json` column classes and includes **`key | identity | semantic`** only.
+- Default projection reads `bundle.schema` `field_classes` and includes **`key | identity | semantic`** only.
 - `.secret()` (already masked at journal commit), `.noise()`, and `.volatile()` are stripped from default end-data files.
 - `taintView`:
   - `clean_only` *(default)* — untrusted rows omitted from namespace
@@ -83,15 +105,17 @@ capcli-ext-fs (standalone external host process; outside private/servers/<id>/)
 - **v1 locked driver:** **Loopback NFSv3** (`127.0.0.1:<port>`). Native on macOS and Linux with zero kernel extensions (no macFUSE kext).
 - Driver boundary stays pluggable for FUSE3 (Linux) and WinFsp (Windows) without changing codecs, index, or write logic.
 
-### Atomic Edit & `sed -i` Semantics (`writeOn: "close_or_rename"`)
+### Atomic Edit & `sed -i` Semantics (`writeOn: "file_sync_commit_rename"`)
+Flush triggers are `FILE_SYNC`, `COMMIT`, and `RENAME`. Writes buffer in memory until `FILE_SYNC` (`fsync()`), `COMMIT` (explicit commit op), or `RENAME` onto the target path; `close()` alone never emits, and the buffer stays keyed to its path for a later flush trigger.
+
 1. `open()` / `getattr()` / `read()` records a short-lived baseline `{ epoch, content_sha256, captured_at }` keyed by handle (and last-read path entry with bounded TTL to survive temp-file renames).
-2. Writes buffer in memory until `close()`, `fsync()`, or `rename()`.
+2. `FILE_SYNC` or `COMMIT` on a target path flushes its buffer through `update(prev, next)` against the baseline `epoch`; a missing baseline rejects blind overwrite with `ESTALE`.
 3. Unknown/dotfile temp names (e.g. `sedXXXXXX`, `.foo.tmp`) buffer purely in memory — creating a temp file **never** emits a signal.
-4. On `rename(tmp -> <model>/<pk>.<ext>)`:
+4. On `RENAME` (`rename(tmp -> <model>/<pk>.<ext>)`):
    - Existing `<pk>`: consume baseline `epoch` + `prev_doc` and invoke `update(prev, next)`. Missing baseline rejects blind overwrite with `ESTALE`.
-   - New `<pk>`: invoke `create(doc)` with `expected_epoch: 0`.
+   - New `<pk>`: invoke `create(doc)` with `expected_epoch: 0` for a never-existing partition, or the tombstone epoch when recreating after delete (§2).
 5. On `unlink(<model>/<pk>.<ext>)`: invoke `delete(prev)` (soft-delete tombstone via cell's `ctx.delete()` message).
-6. Successful `emit --wait` refreshes the in-memory index to `>= commit_seq` before returning success so an immediate `cat` reflects the committed state.
+6. Successful settled `emit --wait` refreshes the in-memory index to `>= commit_seq`, using the returned `commit_seq`, before returning success so an immediate `cat` reflects the committed state.
 
 ---
 
@@ -132,7 +156,7 @@ export default fsExtension('workspace_fs', {
   driver: nfsLoopback({ addr: '127.0.0.1:0' }),
   rpcEndpoint: 'unix://<state>/public/capcli.sock',
   permitEnv: 'CAPCLI_FS_PERMIT',
-  writeOn: 'close_or_rename',
+  writeOn: 'file_sync_commit_rename',
   taintView: 'clean_only',
   conflict: 'estale',
   intent: (op, path) => `fs:${op}:${path}`,
@@ -195,9 +219,10 @@ Cells may optionally declare mount defaults via existing `cell().meta('fs', { fo
 
 ## 8. Lifecycle & Rebuild Handling
 
-- **Bootstrap:** `log.snapshot` (`mode: "state"`) hydrates the in-memory index atomically at `snapshot_commit_seq` before serving mount traffic.
-- **Incremental updates:** `log.tail` applies upserts, deletes (`deleted_at != null`), and taint flips (`clean` ↔ `untrusted`).
-- **Bundle cutover / cursor expiry:** `onBundleChange` and `onRebuild` (`E_CURSOR_EXPIRED`) re-read `registry.json` (`field_class`, `state_schema`), re-snapshot into a fresh in-memory tree, and swap pointers atomically.
+- **Bootstrap:** paginated `log.snapshot` (`mode: "state"`, `limit <= 200`, `after_key` / `next_cursor`) hydrates the in-memory index at the `snapshot_commit_seq` fixed by page 1, before serving mount traffic; `log.tail` then runs from `after_seq = snapshot_commit_seq` (§2 drift and upsert rules apply).
+- **Incremental updates:** `log.tail` applies upserts, tombstone evictions (`deleted_at != null`, `post_state: null`), and taint eviction markers (`post_state: null` under `max_taint: "clean"`).
+- **Bundle cutover:** `bundle_changed` entries reach scope-locked tailers. On `bundle_changed` the mount re-reads `bundle.schema`, re-snapshots into a fresh in-memory tree, and swaps pointers atomically. `registry.json` is not read by the mount; bootstrap, cutover, and rebuild use zero `.capcli/` access.
+- **Cursor expiry:** `E_CURSOR_EXPIRED` triggers re-bootstrap from a fresh paginated `log.snapshot` at its new `snapshot_commit_seq`, then tail from `after_seq = snapshot_commit_seq`.
 - **Stale handles across rebuild:** active pre-rebuild write baselines fail `ESTALE` rather than writing against old schemas.
 
 ---
@@ -205,6 +230,6 @@ Cells may optionally declare mount defaults via existing `cell().meta('fs', { fo
 ## 9. Build Order
 
 1. **`FsCodec` + conformance harness** (`json`, `yaml`, `jsonl`, `toon` + round-trip gate).
-2. **In-memory state index** fed by `viewExtension` (`log.snapshot`/`log.tail`, `registry.json` `field_class` stripping, atomic rebuild swap).
+2. **In-memory state index** fed by the `bundle.schema`, `log.snapshot`, and `log.tail` control verbs (`field_classes` stripping, atomic rebuild swap).
 3. **Loopback NFSv3 read-only mount** (`readdir`, `getattr`, `open`, `read`, `.last_error`).
-4. **Synchronous write plane** (`writeOn: 'close_or_rename'`, `unlink`, RPC `emit --expected-epoch --dedup-key --intent --wait`, errno table, read-your-writes wait).
+4. **Synchronous write plane** (`writeOn: 'file_sync_commit_rename'`, `unlink`, RPC `emit --expected-epoch --dedup-key --intent --wait`, errno table, read-your-writes wait).

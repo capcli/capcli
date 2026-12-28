@@ -5,7 +5,10 @@ import {
   DiagCode,
   type JcsValue,
   type SchemaMetaMap,
+  canonicalizeJcs,
+  cmpLex,
   createCapcliError,
+  isArrayOf,
   isJcsObject,
   parseJcs,
 } from "@capcli/protocol";
@@ -92,3 +95,109 @@ export const bundleChangedEntryCore = (row: JournalRow): ChangefeedBundleChanged
 
 export const changefeedEntryCore = (row: JournalRow, postState: JcsValue | null, meta: SchemaMetaMap | undefined): ChangefeedEntry =>
   isBundleChangedRowCore(row) ? bundleChangedEntryCore(row) : rowEntryCore(row, postState, meta);
+
+type LogMaxTaint = "clean" | "untrusted";
+
+export const assertMaxTaintCore = (maxTaint: LogMaxTaint | undefined): void => {
+  if (maxTaint !== undefined && maxTaint !== "clean" && maxTaint !== "untrusted")
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `max_taint must be "clean" or "untrusted", got ${JSON.stringify(maxTaint)}`,
+      culprit: "caller",
+    });
+};
+
+export const assertSnapshotLimitCore = (limit: number | undefined): void => {
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `log.snapshot limit must be a positive integer, got ${JSON.stringify(limit)}`,
+      culprit: "caller",
+    });
+};
+
+export const evictUntrustedEntryCore = (entry: ChangefeedEntry, maxTaint: LogMaxTaint | undefined): ChangefeedEntry =>
+  maxTaint === "clean" && entry.kind === "row" && entry.taint === "untrusted" ? { ...entry, post_state: null } : entry;
+
+type SnapshotCursorKey = readonly [string, string, string, number, number];
+
+const snapshotKeyOf = (entry: ChangefeedRowEntry): SnapshotCursorKey => [
+  entry.cell_type,
+  entry.scope_key,
+  entry.partition_key,
+  entry.commit_seq,
+  entry.seq,
+];
+
+const compareSnapshotKeys = (a: SnapshotCursorKey, b: SnapshotCursorKey): number =>
+  cmpLex(a[0], b[0]) || cmpLex(a[1], b[1]) || cmpLex(a[2], b[2]) || a[3] - b[3] || a[4] - b[4];
+
+const malformedCursor = (): never => {
+  throw createCapcliError({
+    code: DiagCode.E_CONTRACT_VIOLATION,
+    remedy: "log.snapshot after_key is not a valid snapshot cursor; restart pagination without after_key",
+    culprit: "caller",
+  });
+};
+
+const isNonNegativeInt = (value: JcsValue | undefined): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+const cursorKeyOf = (
+  cellType: JcsValue | undefined,
+  scopeKey: JcsValue | undefined,
+  partitionKey: JcsValue | undefined,
+  commitSeq: JcsValue | undefined,
+  seq: JcsValue | undefined,
+): SnapshotCursorKey | null =>
+  typeof cellType === "string" &&
+  typeof scopeKey === "string" &&
+  typeof partitionKey === "string" &&
+  isNonNegativeInt(commitSeq) &&
+  isNonNegativeInt(seq)
+    ? [cellType, scopeKey, partitionKey, commitSeq, seq]
+    : null;
+
+const parseSnapshotCursorCore = (afterKey: string): SnapshotCursorKey => {
+  let parsed: JcsValue;
+  try {
+    parsed = parseJcs(afterKey);
+  } catch {
+    return malformedCursor();
+  }
+  if (!isArrayOf(parsed) || parsed.length !== 5) return malformedCursor();
+  const key = cursorKeyOf(parsed[0], parsed[1], parsed[2], parsed[3], parsed[4]);
+  if (key === null || canonicalizeJcs(parsed) !== afterKey) return malformedCursor();
+  return key;
+};
+
+interface SnapshotPageCore {
+  readonly entries: readonly ChangefeedRowEntry[];
+  readonly hasMore: boolean;
+  readonly nextCursor: string | null;
+}
+
+export const paginateSnapshotEntriesCore = (
+  entries: readonly ChangefeedRowEntry[],
+  limit: number,
+  afterKey: string | undefined,
+): SnapshotPageCore => {
+  const cursor = afterKey === undefined ? null : parseSnapshotCursorCore(afterKey);
+  const ordered = [...entries].sort((a, b) => compareSnapshotKeys(snapshotKeyOf(a), snapshotKeyOf(b)));
+  const remaining = cursor === null ? ordered : ordered.filter((entry) => compareSnapshotKeys(snapshotKeyOf(entry), cursor) > 0);
+  const page = remaining.slice(0, limit);
+  const hasMore = remaining.length > page.length;
+  const last = page[page.length - 1];
+  return {
+    entries: page,
+    hasMore,
+    nextCursor: hasMore && last !== undefined ? canonicalizeJcs([...snapshotKeyOf(last)]) : null,
+  };
+};
+
+export const afterSnapshotCursorCore = (entries: readonly ChangefeedRowEntry[], afterKey: string): readonly ChangefeedRowEntry[] => {
+  const cursor = parseSnapshotCursorCore(afterKey);
+  return [...entries]
+    .sort((a, b) => compareSnapshotKeys(snapshotKeyOf(a), snapshotKeyOf(b)))
+    .filter((entry) => compareSnapshotKeys(snapshotKeyOf(entry), cursor) > 0);
+};

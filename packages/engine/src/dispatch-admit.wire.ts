@@ -11,12 +11,17 @@ import {
   parseSignalTarget,
 } from "@capcli/protocol";
 import { hmacSha256Hex, readFreeDiskPct } from "@capcli/runtime";
-import { buildAdmissionContextCore, buildDeniedJournalCore, validateAdmissionChecks } from "./dispatch-admit.core.js";
+import {
+  assertAdmissionFenceCore,
+  buildAdmissionContextCore,
+  buildDeniedJournalCore,
+  validateAdmissionChecks,
+} from "./dispatch-admit.core.js";
 import type { EngineHandleOptions } from "./driver.types.js";
 import { assertVaultScanClean, loadExecutionContext, redactVaultText } from "./execution-context.wire.js";
 import { redactSecrets, secretLeakConfidenceOfReasonCore } from "./schema-redact.core.js";
 import { readAdmissionRowsInTxn } from "./signal-lifecycle.wire.js";
-import { insertAdmittedSignalInTxn, insertDeniedJournal } from "./signal-lifecycle.wire.js";
+import { insertAdmittedSignalInTxn, insertDeniedJournal, resolveDedupSignalInTxn } from "./signal-lifecycle.wire.js";
 import { assertDiskMarginCore } from "./store-policy.core.js";
 import { inImmediateTxn } from "./store-txn.core.js";
 import type { EngineStore, StoreSession } from "./store.types.js";
@@ -47,6 +52,16 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
   const reg = cachedEngineRegistry(store, rawAdm.registryJson);
   const adm = buildAdmissionContextCore(env, input.target, input.payload, reg, rawAdm);
   validateAdmissionChecks({ input, adm, reg, preVaultSet });
+  const idempotencyKey = input.dedup_key ?? deriveTurnUuid(input.permit_id, input.signal_id, 0, hmacSha256Hex);
+  const dup = resolveDedupSignalInTxn(db, {
+    scopeKey: input.scope_key,
+    resolvedTarget: adm.resolvedTarget,
+    auditPayloadJson: rawPayloadJson,
+    idempotencyKey,
+    dedupGlobal: input.dedup_global ?? false,
+  });
+  if (dup !== null) return dup;
+  assertAdmissionFenceCore(input, adm);
   return insertAdmittedSignalInTxn(
     store,
     db,
@@ -58,7 +73,7 @@ function admitInTxn(admit: AdmitInTxnInput): AdmissionEmitResult {
       corrId: input.corr_id ?? input.signal_id,
       resolvedTarget: adm.resolvedTarget,
       auditPayloadJson: rawPayloadJson,
-      idempotencyKey: input.dedup_key ?? deriveTurnUuid(input.permit_id, input.signal_id, 0, hmacSha256Hex),
+      idempotencyKey,
       dedupGlobal: input.dedup_global ?? false,
       priority: input.priority ?? "WORK",
       schemaVer: cellType.length > 0 ? (reg?.cells[cellType]?.schemaVer ?? 1) : 1,

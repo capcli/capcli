@@ -55,12 +55,17 @@ export interface LogSnapshotRequest {
   readonly scope_keys?: readonly string[] | undefined;
   readonly meta_tags?: SchemaMetaMap | undefined;
   readonly mode: LogMode;
+  readonly limit?: number;
+  readonly after_key?: string | undefined;
+  readonly max_taint?: "clean" | "untrusted" | undefined;
 }
 
 export interface LogSnapshotResponse {
   readonly entries: readonly ChangefeedRowEntry[];
   readonly snapshot_commit_seq: number;
   readonly bundle_sha: string | null;
+  readonly has_more?: boolean | undefined;
+  readonly next_cursor?: string | null | undefined;
 }
 
 export interface LogTailRequest {
@@ -71,6 +76,7 @@ export interface LogTailRequest {
   readonly meta_tags?: SchemaMetaMap | undefined;
   readonly scope_keys?: readonly string[] | undefined;
   readonly mode: LogMode;
+  readonly max_taint?: "clean" | "untrusted" | undefined;
 }
 
 export interface LogTailResponse {

@@ -1,4 +1,11 @@
-import { authenticatePermit, matchPermitRightCore, narrowScopeKey, readActiveBundle } from "@capcli/engine";
+import {
+  authenticatePermit,
+  handleLogSnapshot,
+  handleLogTail,
+  matchPermitRightCore,
+  narrowScopeKey,
+  readActiveBundle,
+} from "@capcli/engine";
 import { loadStagedBundle, parseRegistryJsonCore } from "@capcli/governance";
 import {
   DiagCode,
@@ -13,7 +20,10 @@ import {
 } from "@capcli/protocol";
 import { decodeBase64, encodeBase64, nowMs } from "@capcli/runtime";
 import { uploadWorkspaceBlob } from "./archive.wire.js";
+import { parseBundleSchemaPayloadCore, projectBundleSchemaCore } from "./bundle-schema.core.js";
 import { scheduleAfterReply } from "./dispatch-timer.wire.js";
+import { toJcsObjectCore } from "./jcs-payload.core.js";
+import { parseLogSnapshotPayloadCore, parseLogTailPayloadCore } from "./log-control.core.js";
 import { renderSkillMd } from "./skill.core.js";
 import type { SurfaceStore } from "./store.wire.js";
 import type { SurfaceContext } from "./surface.types.js";
@@ -22,36 +32,43 @@ const CONTROL_PAYLOAD_KEYS: Readonly<Record<string, readonly string[]>> = {
   blob_put: ["b64", "scope_key", "mime"],
   worktree_sync: ["bundle_sha"],
   down: ["mirror"],
+  "bundle.schema": ["cell_types", "views"],
+  "log.snapshot": ["scope_key", "cell_types", "mode", "limit", "after_key", "max_taint"],
+  "log.tail": ["scope_key", "cell_types", "mode", "limit", "after_seq", "max_taint"],
 };
+
+const TYPED_PAYLOAD_VERBS: readonly string[] = ["bundle.schema", "log.snapshot", "log.tail"];
+
+function assertControlPayloadKey(verb: string, allowed: readonly string[], key: string, value: JcsObject[string]): void {
+  if (!allowed.includes(key))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `unknown ${verb} payload key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`,
+      culprit: "caller",
+    });
+  if (value === null && !(verb === "down" && key === "mirror"))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `${verb} payload ${key} must not be null; omit it instead`,
+      culprit: "caller",
+    });
+  if (!TYPED_PAYLOAD_VERBS.includes(verb) && value !== null && (typeof value !== "string" || value.length === 0))
+    throw createCapcliError({
+      code: DiagCode.E_CONTRACT_VIOLATION,
+      remedy: `${verb} payload ${key} must be a non-empty string`,
+      culprit: "caller",
+    });
+}
 
 function assertControlPayload(verb: string, payload: JcsObject): void {
   const allowed = CONTROL_PAYLOAD_KEYS[verb];
   if (allowed === undefined)
     throw createCapcliError({
       code: DiagCode.E_CONTRACT_VIOLATION,
-      remedy: `unsupported control verb ${JSON.stringify(verb)}; valid verbs: blob_put|worktree_sync|down`,
+      remedy: `unsupported control verb ${JSON.stringify(verb)}; valid verbs: blob_put|worktree_sync|down|bundle.schema|log.snapshot|log.tail`,
       culprit: "caller",
     });
-  for (const [key, value] of objectEntries(payload)) {
-    if (!allowed.includes(key))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `unknown ${verb} payload key ${JSON.stringify(key)}${suggestionSuffix(key, allowed)}`,
-        culprit: "caller",
-      });
-    if (value === null && !(verb === "down" && key === "mirror"))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `${verb} payload ${key} must not be null; omit it instead`,
-        culprit: "caller",
-      });
-    if (value !== null && (typeof value !== "string" || value.length === 0))
-      throw createCapcliError({
-        code: DiagCode.E_CONTRACT_VIOLATION,
-        remedy: `${verb} payload ${key} must be a non-empty string`,
-        culprit: "caller",
-      });
-  }
+  for (const [key, value] of objectEntries(payload)) assertControlPayloadKey(verb, allowed, key, value);
   if (verb === "blob_put" && typeof payload["b64"] !== "string")
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: "blob_put requires non-empty b64", culprit: "caller" });
 }
@@ -90,6 +107,75 @@ const handleWorktreeSync = (activeStore: SurfaceStore, ctx: SurfaceContext, auth
   };
 };
 
+type ControlAuth = ReturnType<typeof authenticatePermit>;
+
+const handleBundleSchema = (activeStore: SurfaceStore, auth: ControlAuth, payload: JcsObject) => {
+  const filters = parseBundleSchemaPayloadCore(payload);
+  const { bundle } = readActiveBundle(activeStore);
+  const registry = bundle !== null ? parseRegistryJsonCore(bundle.registry_json) : null;
+  const projection = projectBundleSchemaCore({
+    registry,
+    bundleSha256: bundle?.bundle_sha256 ?? null,
+    scopeKey: auth.scope_key,
+    filters,
+    matchRight: (requiredRight) => matchPermitRightCore(auth.rights, requiredRight),
+  });
+  return { state_modified: false, data: toJcsObjectCore({ ...projection }) };
+};
+
+const assertJournalRight = (auth: ControlAuth, verb: string): void => {
+  if (!matchPermitRightCore(auth.rights, "view:journal"))
+    throw createCapcliError({ code: DiagCode.E_PERMISSION_DENIED, remedy: `${verb} requires the view:journal right` });
+};
+
+const logScopeKeys = (auth: ControlAuth, requestedScope: string | undefined): readonly string[] | undefined => {
+  const effective = narrowScopeKey(auth.scope_key, requestedScope);
+  return effective === "*" ? undefined : [effective];
+};
+
+const logRequestBase = (
+  params: { readonly limit: number; readonly maxTaint: "clean" | "untrusted"; readonly cellTypes?: readonly string[] | undefined },
+  scopeKeys: readonly string[] | undefined,
+) => ({
+  mode: "state" as const,
+  limit: params.limit,
+  max_taint: params.maxTaint,
+  ...(params.cellTypes !== undefined ? { cell_types: params.cellTypes } : {}),
+  ...(scopeKeys !== undefined ? { scope_keys: scopeKeys } : {}),
+});
+
+const handleLogSnapshotVerb = (activeStore: SurfaceStore, auth: ControlAuth, payload: JcsObject) => {
+  const params = parseLogSnapshotPayloadCore(payload);
+  assertJournalRight(auth, "log.snapshot");
+  const result = handleLogSnapshot(activeStore, {
+    ...logRequestBase(params, logScopeKeys(auth, params.scopeKey)),
+    ...(params.afterKey !== undefined ? { after_key: params.afterKey } : {}),
+  });
+  return {
+    state_modified: false,
+    data: toJcsObjectCore({
+      entries: result.entries,
+      snapshot_commit_seq: result.snapshot_commit_seq,
+      bundle_sha: result.bundle_sha,
+      has_more: result.has_more ?? false,
+      next_cursor: result.next_cursor ?? null,
+    }),
+  };
+};
+
+const handleLogTailVerb = (activeStore: SurfaceStore, auth: ControlAuth, payload: JcsObject) => {
+  const params = parseLogTailPayloadCore(payload);
+  assertJournalRight(auth, "log.tail");
+  const result = handleLogTail(activeStore, {
+    ...logRequestBase(params, logScopeKeys(auth, params.scopeKey)),
+    after_seq: params.afterSeq,
+  });
+  return {
+    state_modified: false,
+    data: toJcsObjectCore({ entries: result.entries, high_water_commit_seq: result.high_water_commit_seq }),
+  };
+};
+
 export async function handleDaemonControlVerb(input: {
   readonly verb: string;
   readonly payload: JcsObject;
@@ -109,6 +195,9 @@ export async function handleDaemonControlVerb(input: {
       return { state_modified: true, data: handleDaemonBlobPut(activeStore, auth.scope_key, payload) };
     },
     worktree_sync: () => handleWorktreeSync(activeStore, ctx, auth.rights, payload),
+    "bundle.schema": () => handleBundleSchema(activeStore, auth, payload),
+    "log.snapshot": () => handleLogSnapshotVerb(activeStore, auth, payload),
+    "log.tail": () => handleLogTailVerb(activeStore, auth, payload),
     down: () => {
       if (auth.principal !== "human")
         throw createCapcliError({ code: DiagCode.E_SCOPE_DENIED, remedy: "daemon shutdown requires human principal" });

@@ -1,4 +1,4 @@
-import { admitSignal, waitCorrSettled } from "@capcli/engine";
+import { type JournalRow, admitSignal, readJournalByCorrScoped, waitCorrSettled } from "@capcli/engine";
 import {
   type AdmissionEmitResult,
   type AuthenticatedPermit,
@@ -10,6 +10,7 @@ import {
   canonicalizeJcs,
   createCapcliError,
   mapWaitFailure,
+  parseSignalTarget,
 } from "@capcli/protocol";
 import { newTraceId, nowMs } from "@capcli/runtime";
 import { engineOptionsFor } from "./engine-options.wire.js";
@@ -36,6 +37,8 @@ interface EmitAdmitInput {
 }
 
 type EmitAdmitResult = AdmissionEmitResult & {
+  readonly commit_seq?: number | undefined;
+  readonly state_epoch?: number | undefined;
   readonly wait_status?: WaitStatus | undefined;
   readonly error_code?: string | undefined;
   readonly reason?: string | undefined;
@@ -74,6 +77,8 @@ export function projectAdmitData(
     ...(extra.state_modified !== undefined ? { state_modified: extra.state_modified } : {}),
     ...(extra.gate_id !== undefined ? { gate_id: extra.gate_id } : {}),
     deduplicated: res.deduplicated,
+    ...(res.commit_seq !== undefined ? { commit_seq: res.commit_seq } : {}),
+    ...(res.state_epoch !== undefined ? { state_epoch: res.state_epoch } : {}),
     ...waitFieldsOf(res),
     ...(res.error_code !== undefined ? { error_code: res.error_code } : {}),
     ...(res.reason !== undefined ? { reason: res.reason } : {}),
@@ -87,6 +92,44 @@ const waitFieldsOf = (res: EmitAdmitResult): Record<string, string | number> => 
   ...(res.lease_expires_at !== undefined ? { lease_expires_at: res.lease_expires_at } : {}),
   ...(res.next_deliver_at !== undefined ? { next_deliver_at: res.next_deliver_at } : {}),
 });
+
+const rowTargetsInput = (row: JournalRow, target: string): boolean => {
+  if (row.target === target) return true;
+  try {
+    const input = parseSignalTarget(target);
+    const journal = parseSignalTarget(row.target);
+    return (
+      input.kind === "cell" &&
+      journal.kind === "cell" &&
+      input.cellId === journal.cellId &&
+      input.msgName === journal.msgName &&
+      (input.partitionKey === undefined || input.partitionKey === row.partition_key)
+    );
+  } catch {
+    return false;
+  }
+};
+
+const settledCommitRow = (rows: readonly JournalRow[], target: string): JournalRow | undefined => {
+  const committed = rows.filter((row) => row.outcome === "committed" && row.commit_seq !== null);
+  const matching = committed.filter((row) => rowTargetsInput(row, target));
+  const pool = matching.length > 0 ? matching : committed;
+  return pool.reduce<JournalRow | undefined>(
+    (best, row) => (best === undefined || (row.commit_seq ?? 0) > (best.commit_seq ?? 0) ? row : best),
+    undefined,
+  );
+};
+
+const settledCommitFields = (
+  store: SurfaceStore,
+  input: EmitAdmitInput,
+  emitted: { readonly corr_id: string; readonly deduplicated: boolean },
+  waitStatus: WaitStatus | undefined,
+): { readonly commit_seq?: number; readonly state_epoch?: number } => {
+  if (waitStatus !== "settled" || emitted.deduplicated) return {};
+  const row = settledCommitRow(readJournalByCorrScoped(store, emitted.corr_id, input.scopeKey), input.target);
+  return row?.commit_seq === null || row?.commit_seq === undefined ? {} : { commit_seq: row.commit_seq, state_epoch: row.state_epoch + 1 };
+};
 
 export async function admitAndMaybeWait(
   store: SurfaceStore,
@@ -119,11 +162,13 @@ export async function admitAndMaybeWait(
   const timeoutMs = input.timeoutMs;
   const outcome = opts.wait ? await waitCorrSettled(store, emitted.corr_id, input.scopeKey, timeoutMs) : undefined;
   const projection = outcome !== undefined ? mapWaitFailure(outcome, emitted.signal_id, emitted.corr_id) : {};
+  const commitFields = settledCommitFields(store, input, emitted, outcome?.status);
   return {
     signal_id: emitted.signal_id,
     corr_id: emitted.corr_id,
     state_modified: emitted.state_modified,
     deduplicated: emitted.deduplicated,
+    ...commitFields,
     ...(outcome !== undefined ? { wait_status: outcome.status } : {}),
     ...(outcome?.reason !== undefined ? { wait_reason: outcome.reason } : {}),
     ...(outcome?.retry_after_ms !== undefined ? { retry_after_ms: outcome.retry_after_ms } : {}),

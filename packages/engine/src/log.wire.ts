@@ -7,6 +7,7 @@ import {
   type LogTailRequest,
   type LogTailResponse,
   type SchemaMetaMap,
+  type SchemaNode,
   decodeUtf8,
   parseJcs,
 } from "@capcli/protocol";
@@ -14,13 +15,19 @@ import { zstdDecompressBytesCapped } from "@capcli/runtime";
 import { readSnapshotCells } from "./cell.wire.js";
 import { type JournalTailFilter, readJournalTailRows, readMinRetainedCommitSeq } from "./journal.wire.js";
 import {
+  afterSnapshotCursorCore,
   assertCursorLiveCore,
+  assertMaxTaintCore,
+  assertSnapshotLimitCore,
   cellSnapshotEntryCore,
   changefeedEntryCore,
+  evictUntrustedEntryCore,
   highWaterCore,
   isBundleChangedRowCore,
   matchesMetaTagsCore,
+  paginateSnapshotEntriesCore,
 } from "./log.core.js";
+import { redactSecrets } from "./schema-redact.core.js";
 import { readRuntimeMeta } from "./store-meta.wire.js";
 import type { EngineStore, JournalRow } from "./store.types.js";
 import { readActiveRegistry } from "./store.wire.js";
@@ -38,6 +45,18 @@ const metaOf = (store: EngineStore, row: JournalRow): SchemaMetaMap | undefined 
 const toEntry = (store: EngineStore, row: JournalRow): ChangefeedEntry =>
   changefeedEntryCore(row, isBundleChangedRowCore(row) ? null : postStateOf(row), metaOf(store, row));
 
+const snapshotPostState = (
+  deletedAt: number | null,
+  jsonState: string,
+  stateSchema: SchemaNode | null | undefined,
+  noRegistry: boolean,
+): JcsValue | null => {
+  if (deletedAt !== null) return null;
+  const raw = parseJcs(jsonState);
+  if (stateSchema != null) return redactSecrets(raw, stateSchema);
+  return noRegistry ? raw : null;
+};
+
 const stateSnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snapshotCommitSeq: number): ChangefeedRowEntry[] => {
   const registry = readActiveRegistry(store);
   const cells = readSnapshotCells(store, {
@@ -46,9 +65,11 @@ const stateSnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, snaps
   });
   const entries: ChangefeedRowEntry[] = [];
   for (const cell of cells) {
-    const cellMeta = registry?.cells[cell.cell_type]?.meta;
+    const registryCell = registry?.cells[cell.cell_type];
+    const cellMeta = registryCell?.meta;
     if (!matchesMetaTagsCore(cellMeta, req.meta_tags)) continue;
-    entries.push(cellSnapshotEntryCore(cell, snapshotCommitSeq, cell.deleted_at !== null ? null : parseJcs(cell.json_state), cellMeta));
+    const postState = snapshotPostState(cell.deleted_at, cell.json_state, registryCell?.stateSchema, registry === null);
+    entries.push(cellSnapshotEntryCore(cell, snapshotCommitSeq, postState, cellMeta));
   }
   return entries;
 };
@@ -72,10 +93,24 @@ const historySnapshotEntries = (store: EngineStore, req: LogSnapshotRequest, sna
 };
 
 export function handleLogSnapshot(store: EngineStore, req: LogSnapshotRequest): LogSnapshotResponse {
+  assertMaxTaintCore(req.max_taint);
+  assertSnapshotLimitCore(req.limit);
   const meta = readRuntimeMeta(store);
-  const entries =
+  const collected =
     req.mode === "state" ? stateSnapshotEntries(store, req, meta.commit_seq) : historySnapshotEntries(store, req, meta.commit_seq);
-  return { entries, snapshot_commit_seq: meta.commit_seq, bundle_sha: meta.active_bundle_sha };
+  const visible = req.max_taint === "clean" ? collected.filter((entry) => entry.taint !== "untrusted") : collected;
+  if (req.limit === undefined) {
+    const entries = req.after_key === undefined ? visible : afterSnapshotCursorCore(visible, req.after_key);
+    return { entries, snapshot_commit_seq: meta.commit_seq, bundle_sha: meta.active_bundle_sha };
+  }
+  const page = paginateSnapshotEntriesCore(visible, req.limit, req.after_key);
+  return {
+    entries: page.entries,
+    snapshot_commit_seq: meta.commit_seq,
+    bundle_sha: meta.active_bundle_sha,
+    has_more: page.hasMore,
+    next_cursor: page.nextCursor,
+  };
 }
 
 const scanTailBatch = (
@@ -92,13 +127,14 @@ const scanTailBatch = (
     afterSeq = row.commit_seq ?? afterSeq;
     const entry = toEntry(store, row);
     if (entry.kind === "row" && !matchesMetaTagsCore(entry.meta, req.meta_tags)) continue;
-    entries.push(entry);
+    entries.push(evictUntrustedEntryCore(entry, req.max_taint));
     if (entries.length >= limit) break;
   }
   return { lastScannedSeq, afterSeq };
 };
 
 export function handleLogTail(store: EngineStore, req: LogTailRequest): LogTailResponse {
+  assertMaxTaintCore(req.max_taint);
   const kernelCommitSeq = readRuntimeMeta(store).commit_seq;
   assertCursorLiveCore(req.after_seq, readMinRetainedCommitSeq(store), kernelCommitSeq);
   const limit = Math.max(1, Math.min(10_000, Math.trunc(req.limit)));

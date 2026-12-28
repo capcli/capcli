@@ -252,6 +252,10 @@ export function assertPreTurnPolicyCore(input: PreTurnPolicyInput, stage: PreTur
   if (first !== undefined) throw first.error;
 }
 
+export function assertAdmissionFenceCore(input: AdmissionEmitInput, adm: AdmissionContext): void {
+  evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
+}
+
 export function validateAdmissionChecks(args: {
   readonly input: AdmissionEmitInput;
   readonly adm: AdmissionContext;
@@ -280,7 +284,6 @@ export function validateAdmissionChecks(args: {
     throw createCapcliError({ code: DiagCode.E_CONTRACT_VIOLATION, remedy: schemaErrors[0] ?? "schema mismatch", culprit: "caller" });
   assertAdmissionQueueSpaceCore(adm.queueFull);
   assertAdmissionTurnCeilingCore(adm.corrTurnCount, adm.turnBudgetCeiling);
-  evaluateAdmissionFenceCore(input.precondition ?? null, adm.liveEpoch, adm.targetKey, adm.fenceCols);
   if (adm.vaultRefs.some((r) => !preVaultSet.has(r))) {
     throw createCapcliError({
       code: DiagCode.E_CAS_DRIFT,

@@ -70,6 +70,7 @@ export interface AdmissionContext {
 
 export interface RawTurnRows {
   readonly cell: CellRow | null;
+  readonly liveEpoch?: number | undefined;
   readonly permit: PermitRow | null;
   readonly rootPermit: PermitRow | null;
   readonly corrTurnCount: number;

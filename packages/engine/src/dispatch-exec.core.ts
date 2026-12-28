@@ -133,7 +133,7 @@ const cellContextFields = (specs: TurnSpecs, raw: RawTurnRows, preStateJson: str
   stateSchema: specs.activeCell?.stateSchema ?? null,
   inputSchema: specs.msgSpec?.schema ?? specs.subSpec?.schema ?? null,
   turnBudgetCeiling: specs.activeCell?.turnBudgetCeiling ?? null,
-  liveEpoch: raw.cell?.state_epoch ?? 0,
+  liveEpoch: raw.liveEpoch ?? raw.cell?.state_epoch ?? 0,
 });
 
 const permitContextFields = (raw: RawTurnRows) => ({
