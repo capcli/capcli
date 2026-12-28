@@ -10,6 +10,7 @@ import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
 import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.core.js";
 
 const prim = (primitive: string): unknown => ({ kind: "primitive", primitive, meta: {} });
+const optPrim = (primitive: string): unknown => ({ kind: "optional", inner: prim(primitive), meta: {} });
 
 const stringField = (record: JcsObject, key: string): string => {
   const value = record[key];
@@ -42,12 +43,15 @@ const bundleSchema = (): unknown => ({
     policy: {
       schema_ver: 1,
       concurrency: { mode: "partitioned", partition_by: "id" },
-      state_schema: objSchema({ id: prim("string"), limit: prim("int") }),
+      state_schema: objSchema({ id: prim("string"), limit: prim("int"), note: optPrim("string") }, ["id", "limit"]),
       meta: {},
       retired: false,
-      field_classes: { id: "key", limit: "semantic" },
+      field_classes: { id: "key", limit: "semantic", note: "semantic" },
       messages: {
-        configure: { require_clean: true, schema: objSchema({ id: prim("string"), limit: prim("int") }) },
+        configure: {
+          require_clean: true,
+          schema: objSchema({ id: prim("string"), limit: prim("int"), note: optPrim("string") }, ["id", "limit"]),
+        },
         reset: { require_clean: true, schema: objSchema({}, []) },
       },
     },
@@ -64,7 +68,18 @@ const bundleSchema = (): unknown => ({
       },
     },
   },
-  views: {},
+  views: {
+    buyer_queue: {
+      key_col: "id",
+      key_cell: "buyer",
+      optional_params: [],
+      columns: [
+        { name: "id", type: "string", field_class: "key" },
+        { name: "name", type: "string", field_class: "semantic" },
+        { name: "secret_key", type: "string", field_class: "secret" },
+      ],
+    },
+  },
 });
 
 interface FakeRow {
@@ -80,6 +95,7 @@ class FakeBackend implements RpcInvoker {
   commitSeq = 10;
   emitOverride: ((payload: JcsObject, backend: FakeBackend) => unknown) | null = null;
   tailStuck = false;
+  bundleChanged = false;
 
   constructor() {
     this.rows.set("policy/acct_1", { doc: { id: "acct_1", limit: 5 }, epoch: 1, deletedAt: null, commitSeq: 10 });
@@ -154,9 +170,29 @@ class FakeBackend implements RpcInvoker {
       };
     if (verb === "log.tail") {
       const after = numberField(payload, "after_seq");
+      if (this.bundleChanged) {
+        this.bundleChanged = false;
+        return {
+          entries: [
+            {
+              kind: "bundle_changed",
+              commit_seq: this.commitSeq,
+              from_sha: "b".repeat(64),
+              to_sha: "c".repeat(64),
+              direction: "forward",
+              schema_hash: "d".repeat(64),
+            },
+          ],
+          high_water_commit_seq: this.commitSeq,
+        };
+      }
       if (this.tailStuck) return { entries: [], high_water_commit_seq: after };
       const entries = [...this.rows.entries()].filter(([, row]) => row.commitSeq > after).map(([key, row]) => this.entry(key, row, true));
       return { entries, high_water_commit_seq: this.commitSeq };
+    }
+    if (verb === "query") {
+      const buyer = this.rows.get("buyer/acct_1");
+      return [{ id: "acct_1", name: buyer?.doc?.["name"] ?? "Ada", secret_key: "shh" }];
     }
     if (verb === "emit") {
       this.emits.push(payload);
@@ -254,6 +290,7 @@ const policyMounts = (extra: Partial<MountConfig["policy"]> = {}): MountConfig =
 
 interface Harness {
   backend: FakeBackend;
+  index: FsStateIndex;
   server: FsNfsServer;
   client: Client;
   root: Uint8Array;
@@ -297,6 +334,7 @@ async function makeHarness(mounts: MountConfig, backend = new FakeBackend()): Pr
   };
   return {
     backend,
+    index,
     server,
     client,
     root,
@@ -333,6 +371,41 @@ const writeFile = async (h: Harness, handle: Uint8Array, text: string, stableHow
     7,
     new XdrWriter().opaqueVariable(handle).uint64(offset).uint32(data.length).uint32(stableHow).opaqueVariable(data),
   );
+  return reader.uint32();
+};
+
+const writeReply = async (
+  h: Harness,
+  handle: Uint8Array,
+  text: string,
+  stableHow: number,
+  offset = 0n,
+): Promise<{ status: number; count: number; stable: number }> => {
+  const data = new TextEncoder().encode(text);
+  const reader = await h.client.nfs(
+    7,
+    new XdrWriter().opaqueVariable(handle).uint64(offset).uint32(data.length).uint32(stableHow).opaqueVariable(data),
+  );
+  const status = reader.uint32();
+  if (reader.bool()) {
+    reader.uint64();
+    for (let index = 0; index < 4; index += 1) reader.uint32();
+  }
+  readPostOpMode(reader);
+  if (status !== 0) return { status, count: 0, stable: -1 };
+  const count = reader.uint32();
+  const stable = reader.uint32();
+  reader.opaqueFixed(8);
+  return { status, count, stable };
+};
+
+const commitFile = async (h: Harness, handle: Uint8Array): Promise<number> => {
+  const reader = await h.client.nfs(21, new XdrWriter().opaqueVariable(handle).uint64(0n).uint32(0));
+  return reader.uint32();
+};
+
+const setattrSize = async (h: Harness, handle: Uint8Array, size: number): Promise<number> => {
+  const reader = await h.client.nfs(2, new XdrWriter().opaqueVariable(handle).raw(sattr(size).build()).bool(false));
   return reader.uint32();
 };
 
@@ -486,16 +559,59 @@ describe("write plane fences and errors", () => {
     }
   });
 
-  test("malformed bytes EINVAL zero emits, buffer retained", async () => {
+  test("malformed FILE_SYNC chunk held unstable, COMMIT EINVAL zero emits, buffer retained", async () => {
     const h = await makeHarness(policyMounts());
     try {
       const dir = await h.dir("policy");
       const file = await h.lookup(dir, "acct_1.json");
       await h.read(file.handle);
       await createFile(h, dir, "acct_1.json");
-      expect(await writeFile(h, file.handle, "not json\n", 2)).toBe(22);
+      expect(await writeFile(h, file.handle, "not json\n", 2)).toBe(0);
+      expect(h.backend.emits).toHaveLength(0);
+      expect(await commitFile(h, file.handle)).toBe(22);
       expect(h.backend.emits).toHaveLength(0);
       expect((await h.read(file.handle)).text).toBe("not json\n");
+      expect((await h.lastError())["code"]).toBe("E_CONTRACT_VIOLATION");
+    } finally {
+      h.close();
+    }
+  });
+
+  test("WRITE reply stable flag is FILE_SYNC only when committed, unstable when held; stable_how validated", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const held = await createFile(h, dir, "stable1.json");
+      expect(await writeReply(h, held.handle, "not json\n", 2)).toEqual({ status: 0, count: 9, stable: 0 });
+      expect(h.backend.emits).toHaveLength(0);
+      expect(await commitFile(h, held.handle)).toBe(22);
+      const unstable = await createFile(h, dir, "stable2.json");
+      const unstableText = '{"id":"stable2","limit":2}\n';
+      expect(await writeReply(h, unstable.handle, unstableText, 0)).toEqual({ status: 0, count: unstableText.length, stable: 0 });
+      expect(h.backend.emits).toHaveLength(0);
+      expect(await commitFile(h, unstable.handle)).toBe(0);
+      expect(h.backend.emits).toHaveLength(1);
+      const dataSync = await createFile(h, dir, "stable3.json");
+      const dataSyncText = '{"id":"stable3","limit":3}\n';
+      expect(await writeReply(h, dataSync.handle, dataSyncText, 1)).toEqual({ status: 0, count: dataSyncText.length, stable: 2 });
+      expect(h.backend.emits).toHaveLength(2);
+      const fileSync = await createFile(h, dir, "stable4.json");
+      const fileSyncText = '{"id":"stable4","limit":4}\n';
+      expect(await writeReply(h, fileSync.handle, fileSyncText, 2)).toEqual({ status: 0, count: fileSyncText.length, stable: 2 });
+      expect(h.backend.emits).toHaveLength(3);
+      const chunked = await createFile(h, dir, "stable5.json");
+      const prefix = '{"id":"stable5",';
+      expect(await writeReply(h, chunked.handle, prefix, 2)).toEqual({ status: 0, count: prefix.length, stable: 0 });
+      expect(h.backend.emits).toHaveLength(3);
+      const rest = '"limit":5}\n';
+      expect(await writeReply(h, chunked.handle, rest, 2, BigInt(prefix.length))).toEqual({ status: 0, count: rest.length, stable: 2 });
+      expect(h.backend.emits).toHaveLength(4);
+      const temp = await createFile(h, dir, "sedStable123");
+      expect(await writeReply(h, temp.handle, fileSyncText, 2)).toEqual({ status: 0, count: fileSyncText.length, stable: 0 });
+      expect(await commitFile(h, temp.handle)).toBe(0);
+      expect(h.backend.emits).toHaveLength(4);
+      expect((await writeReply(h, fileSync.handle, "x", 3)).status).toBe(22);
+      expect(h.backend.emits).toHaveLength(4);
       expect((await h.lastError())["code"]).toBe("E_CONTRACT_VIOLATION");
     } finally {
       h.close();
@@ -578,5 +694,209 @@ describe("write plane fences and errors", () => {
     expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 1)).toBe(5);
     expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 4)).toBe(70);
     expect(nfsStatusForDiag("E_SOMETHING_UNKNOWN", 6)).toBe(10008);
+  });
+});
+
+describe("baseline, partial, chunking, generation regressions", () => {
+  test("LOOKUP and stat after other-writer sync never refresh baseline; stale rename ESTALE, other commit intact", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const file = await h.lookup(dir, "acct_1.json");
+      expect((await h.read(file.handle)).text).toBe('{"id":"acct_1","limit":5}\n');
+      h.backend.applyEmit({
+        target: "policy:acct_1.configure",
+        payload: { id: "acct_1", limit: 6 },
+        expected_epoch: 1,
+      });
+      await h.index.syncOnce();
+      expect(h.index.get("policy", "acct_1")?.stateEpoch).toBe(2);
+      const lookedUp = await h.lookup(dir, "acct_1.json");
+      expect(lookedUp.status).toBe(0);
+      const node = h.server.namespace.resolvePath("/policy/acct_1.json");
+      if (node === null) throw new Error("row node missing");
+      await h.server.namespace.stat(node);
+      await h.server.namespace.statLenient(node);
+      const temp = await createFile(h, dir, "sedStaleBase");
+      await writeFile(h, temp.handle, '{"id":"acct_1","limit":9}\n');
+      expect(await rename(h, dir, "sedStaleBase", dir, "acct_1.json")).toBe(70);
+      expect(h.backend.emits).toHaveLength(0);
+      const after = await h.lookup(dir, "acct_1.json");
+      expect((await h.read(after.handle)).text).toBe('{"id":"acct_1","limit":6}\n');
+    } finally {
+      h.close();
+    }
+  });
+
+  test("pretty unsorted human edit flushes; partial validates present fields, missing secret accepted", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const file = await h.lookup(dir, "acct_1.json");
+      await h.read(file.handle);
+      await createFile(h, dir, "acct_1.json");
+      expect(await writeFile(h, file.handle, '{\n  "limit": 9,\n  "id": "acct_1"\n}\n', 2)).toBe(0);
+      expect(h.backend.emits).toHaveLength(1);
+      expect(h.backend.emits[0]?.["payload"]).toEqual({ id: "acct_1", limit: 9 });
+    } finally {
+      h.close();
+    }
+    const buyer = await makeHarness({
+      buyer: {
+        mode: "rw",
+        partial: true,
+        update: (_prev, next) => ["patch", isJcsObject(next) && next["name"] !== undefined ? { name: next["name"] } : {}],
+        delete: "remove",
+      },
+    });
+    try {
+      const dir = await buyer.dir("buyer");
+      const file = await buyer.lookup(dir, "acct_1.json");
+      await buyer.read(file.handle);
+      await createFile(buyer, dir, "acct_1.json");
+      const invalid = '{"name":123}\n';
+      expect(await writeFile(buyer, file.handle, invalid, 2)).toBe(0);
+      expect(await commitFile(buyer, file.handle)).toBe(22);
+      expect(buyer.backend.emits).toHaveLength(0);
+      const secret = '{"name":"Grace","secret_key":"shh"}\n';
+      await setattrSize(buyer, file.handle, secret.length);
+      expect(await writeFile(buyer, file.handle, secret, 0)).toBe(0);
+      expect(await commitFile(buyer, file.handle)).toBe(22);
+      expect(buyer.backend.emits).toHaveLength(0);
+      const missingSecret = '{ "name" : "Grace" }\n';
+      await setattrSize(buyer, file.handle, missingSecret.length);
+      expect(await writeFile(buyer, file.handle, missingSecret, 2)).toBe(0);
+      expect(buyer.backend.emits).toHaveLength(1);
+      expect(buyer.backend.emits[0]?.["payload"]).toEqual({ name: "Grace" });
+    } finally {
+      buyer.close();
+    }
+  });
+
+  test("multi-chunk FILE_SYNC over 64KB lands once; invalid prefix held; final garbage rejected on commit", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const longNote = "x".repeat(70000);
+      const text = `{"id":"acct_2","limit":2,"note":"${longNote}"}\n`;
+      const created = await createFile(h, dir, "acct_2.json");
+      expect(created.status).toBe(0);
+      expect(await writeFile(h, created.handle, text.slice(0, 65536), 2, 0n)).toBe(0);
+      expect(h.backend.emits).toHaveLength(0);
+      expect(await writeFile(h, created.handle, text.slice(65536), 2, 65536n)).toBe(0);
+      expect(h.backend.emits).toHaveLength(1);
+      expect(objectField(h.backend.emits[0] ?? {}, "payload")["note"]).toBe(longNote);
+      const file = await h.lookup(dir, "acct_1.json");
+      await h.read(file.handle);
+      await createFile(h, dir, "acct_1.json");
+      const prefix = '{"id":"acct_1","limit":';
+      expect(await writeFile(h, file.handle, prefix, 2, 0n)).toBe(0);
+      expect(h.backend.emits).toHaveLength(1);
+      expect(await writeFile(h, file.handle, "9}\n", 2, BigInt(prefix.length))).toBe(0);
+      expect(h.backend.emits).toHaveLength(2);
+      expect(h.backend.emits[1]?.["payload"]).toEqual({ id: "acct_1", limit: 9 });
+      const garbage = await createFile(h, dir, "acct_3.json");
+      expect(await writeFile(h, garbage.handle, "garbage", 2)).toBe(0);
+      expect(h.backend.emits).toHaveLength(2);
+      expect(await commitFile(h, garbage.handle)).toBe(22);
+      expect(h.backend.emits).toHaveLength(2);
+      expect(await rename(h, dir, "acct_3.json", dir, "acct_3.json")).toBe(22);
+      expect(h.backend.emits).toHaveLength(2);
+      const boundary = await createFile(h, dir, "acct_4.json");
+      const boundaryText = '{"id":"acct_4","limit":4}';
+      expect(await writeFile(h, boundary.handle, boundaryText, 2, 0n)).toBe(0);
+      expect(h.backend.emits).toHaveLength(3);
+      expect(await writeFile(h, boundary.handle, "\n", 2, BigInt(boundaryText.length))).toBe(0);
+      expect(h.backend.emits).toHaveLength(3);
+      expect(await commitFile(h, boundary.handle)).toBe(0);
+      expect(h.backend.emits).toHaveLength(3);
+    } finally {
+      h.close();
+    }
+  });
+
+  test("unescaped partition key rejected by lookup, create, rename, and targetRef; canonical escaped works", async () => {
+    const backend = new FakeBackend();
+    backend.rows.set("policy/a b", { doc: { id: "a b", limit: 1 }, epoch: 1, deletedAt: null, commitSeq: 10 });
+    backend.rows.set("policy/a/b", { doc: { id: "a/b", limit: 1 }, epoch: 1, deletedAt: null, commitSeq: 10 });
+    const h = await makeHarness(policyMounts(), backend);
+    try {
+      const dir = await h.dir("policy");
+      expect((await h.lookup(dir, "a b.json")).status).toBe(2);
+      expect((await h.lookup(dir, "a%2fb.json")).status).toBe(2);
+      const escaped = await h.lookup(dir, "a%20b.json");
+      expect(escaped.status).toBe(0);
+      expect((await h.read(escaped.handle)).text).toBe('{"id":"a b","limit":1}\n');
+      expect((await createFile(h, dir, "a b.json")).status).toBe(22);
+      const temp = await createFile(h, dir, "sedPk123");
+      await writeFile(h, temp.handle, '{"id":"a b","limit":2}\n');
+      expect(await rename(h, dir, "sedPk123", dir, "a b.json")).toBe(22);
+      expect(h.backend.emits).toHaveLength(0);
+      expect(h.server.writePlane?.targetRefForPath("/policy/a b.json")).toBeNull();
+      expect(h.server.writePlane?.targetRefForPath("/policy/a%20b.json")?.partitionKey).toBe("a b");
+    } finally {
+      h.close();
+    }
+  });
+
+  test("orphan row omitted from namespace and recreate fences at orphan epoch", async () => {
+    const backend = new FakeBackend();
+    backend.rows.set("policy/orphan1", { doc: null, epoch: 4, deletedAt: null, commitSeq: 10 });
+    const h = await makeHarness(policyMounts(), backend);
+    try {
+      const dir = await h.dir("policy");
+      expect((await h.lookup(dir, "orphan1.json")).status).toBe(2);
+      const created = await createFile(h, dir, "orphan1.json");
+      expect(await writeFile(h, created.handle, '{"id":"orphan1","limit":3}\n', 2)).toBe(0);
+      expect(h.backend.emits[0]?.["expected_epoch"]).toBe(4);
+    } finally {
+      h.close();
+    }
+  });
+
+  test("bundle rebuild kills old handles and old baseline; fresh read re-baselines", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const dir = await h.dir("policy");
+      const file = await h.lookup(dir, "acct_1.json");
+      await h.read(file.handle);
+      expect(h.index.generation).toBe(1);
+      h.backend.bundleChanged = true;
+      const rebuilt = await h.index.syncOnce();
+      expect(rebuilt.rebuilt).toBe(true);
+      expect(h.index.generation).toBe(2);
+      expect((await h.lookup(h.root, "policy")).status).toBe(70);
+      expect((await h.read(file.handle)).status).toBe(70);
+      const root2 = h.server.namespace.handleForPath("/");
+      const dir2 = (await h.lookup(root2, "policy")).handle;
+      const temp = await createFile(h, dir2, "sedGen123");
+      await writeFile(h, temp.handle, '{"id":"acct_1","limit":9}\n');
+      expect(await rename(h, dir2, "sedGen123", dir2, "acct_1.json")).toBe(70);
+      expect(h.backend.emits).toHaveLength(0);
+      const fresh = await h.lookup(dir2, "acct_1.json");
+      await h.read(fresh.handle);
+      expect(await rename(h, dir2, "sedGen123", dir2, "acct_1.json")).toBe(0);
+      expect(h.backend.emits).toHaveLength(1);
+    } finally {
+      h.close();
+    }
+  });
+
+  test("namespace view content reflects write after sync without bundle change", async () => {
+    const h = await makeHarness(policyMounts());
+    try {
+      const node = h.server.namespace.resolvePath("/buyer_queue.toon");
+      if (node === null) throw new Error("view node missing");
+      const before = new TextDecoder().decode(await h.server.namespace.readContent(node));
+      expect(before).toContain("Ada");
+      expect(before).not.toContain("shh");
+      h.backend.applyEmit({ target: "buyer:acct_1.patch", payload: { name: "Grace" }, expected_epoch: 1 });
+      await h.index.syncOnce();
+      const after = new TextDecoder().decode(await h.server.namespace.readContent(node));
+      expect(after).toContain("Grace");
+      expect(after).not.toContain("Ada");
+    } finally {
+      h.close();
+    }
   });
 });

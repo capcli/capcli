@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { JcsObject } from "@capcli/protocol";
+import { runFsCli } from "../src/cli.wire.js";
 import { FsStateIndex } from "../src/index-state.core.js";
 import { FsNfsServer } from "../src/nfs-server.wire.js";
+import type { NfsServerOptions } from "../src/nfs-server.wire.js";
 import { FsTransportError } from "../src/transport.core.js";
 import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
 import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.core.js";
@@ -190,12 +192,12 @@ class NfsClient {
 
 const handleArg = (handle: Uint8Array): XdrWriter => new XdrWriter().opaqueVariable(handle);
 
-const readFattr = (reader: XdrReader): { type: number; mode: number; size: bigint; fileid: bigint } => {
+const readFattr = (reader: XdrReader): { type: number; mode: number; uid: number; gid: number; size: bigint; fileid: bigint } => {
   const type = reader.uint32();
   const mode = reader.uint32();
   reader.uint32();
-  reader.uint32();
-  reader.uint32();
+  const uid = reader.uint32();
+  const gid = reader.uint32();
   const size = reader.uint64();
   reader.uint64();
   reader.uint32();
@@ -203,10 +205,10 @@ const readFattr = (reader: XdrReader): { type: number; mode: number; size: bigin
   reader.uint64();
   const fileid = reader.uint64();
   for (let index = 0; index < 6; index += 1) reader.uint32();
-  return { type, mode, size, fileid };
+  return { type, mode, uid, gid, size, fileid };
 };
 
-const readPostOp = (reader: XdrReader): { type: number; mode: number; size: bigint; fileid: bigint } | null =>
+const readPostOp = (reader: XdrReader): { type: number; mode: number; uid: number; gid: number; size: bigint; fileid: bigint } | null =>
   reader.bool() ? readFattr(reader) : null;
 
 const lookup = async (client: NfsClient, dir: Uint8Array, name: string): Promise<{ status: number; handle: Uint8Array }> => {
@@ -234,8 +236,8 @@ const readFile = async (
   return { status, data: reader.opaqueVariable(), eof };
 };
 
-async function withNfs(run: (client: NfsClient, rootHandle: Uint8Array, server: FsNfsServer) => Promise<void>): Promise<void> {
-  const invoker = new FakeInvoker()
+const makeInvoker = (): FakeInvoker =>
+  new FakeInvoker()
     .on("bundle.schema", () => bundleSchema())
     .on("log.snapshot", () => ({
       entries: [row("acct_1", "Ada"), row("acct_2", "Ben"), row("acct_9", "Gone", 5000), policyRow()],
@@ -246,9 +248,15 @@ async function withNfs(run: (client: NfsClient, rootHandle: Uint8Array, server: 
     }))
     .on("log.tail", () => ({ entries: [], high_water_commit_seq: 11 }))
     .on("query", () => [{ id: "acct_1", name: "Ada", secret_key: "shh" }]);
+
+async function withNfs(
+  run: (client: NfsClient, rootHandle: Uint8Array, server: FsNfsServer) => Promise<void>,
+  options: NfsServerOptions = {},
+): Promise<void> {
+  const invoker = makeInvoker();
   const index = new FsStateIndex(invoker, { scopeKey: "tenant_a" });
   await index.bootstrap();
-  const server = new FsNfsServer(index, { port: 0, startTimeMs: 1700000000000 });
+  const server = new FsNfsServer(index, { port: 0, startTimeMs: 1700000000000, invoker, ...options });
   const client = new NfsClient(server.start().port);
   await client.connect();
   try {
@@ -541,5 +549,165 @@ describe("nfs errors and rpc layer", () => {
       const stillAlive = await client.nfs(1, handleArg(rootHandle));
       expect(stillAlive.uint32()).toBe(0);
     });
+  });
+});
+
+describe("nfs owner ids and readdir stat count", () => {
+  test("fattr uid gid default to process ids and honor server options", async () => {
+    await withNfs(async (client, rootHandle, _server) => {
+      const getattr = await client.nfs(1, handleArg(rootHandle));
+      expect(getattr.uint32()).toBe(0);
+      const attr = readFattr(getattr);
+      if (typeof process.getuid === "function") expect(attr.uid).toBe(process.getuid());
+      if (typeof process.getgid === "function") expect(attr.gid).toBe(process.getgid());
+    });
+    await withNfs(
+      async (client, rootHandle, _server) => {
+        const getattr = await client.nfs(1, handleArg(rootHandle));
+        expect(getattr.uint32()).toBe(0);
+        const attr = readFattr(getattr);
+        expect(attr.uid).toBe(1234);
+        expect(attr.gid).toBe(5678);
+      },
+      { ownerUid: 1234, ownerGid: 5678 },
+    );
+  });
+
+  test("readdir and readdirplus stat each entry once", async () => {
+    await withNfs(async (client, rootHandle, server) => {
+      let statCalls = 0;
+      const original = server.namespace.statLenient.bind(server.namespace);
+      server.namespace.statLenient = async (node) => {
+        statCalls += 1;
+        return original(node);
+      };
+      const plus = await client.nfs(
+        17,
+        new XdrWriter().opaqueVariable(rootHandle).uint64(0n).opaqueFixed(new Uint8Array(8)).uint32(65536).uint32(65536),
+      );
+      expect(plus.uint32()).toBe(0);
+      expect(statCalls).toBe(7);
+      statCalls = 0;
+      const plain = await client.nfs(
+        16,
+        new XdrWriter().opaqueVariable(rootHandle).uint64(0n).opaqueFixed(new Uint8Array(8)).uint32(65536).uint32(65536),
+      );
+      expect(plain.uint32()).toBe(0);
+      expect(statCalls).toBe(7);
+    });
+  });
+
+  test("write offset beyond buffer cap rejects fbig before offset conversion", async () => {
+    await withNfs(
+      async (client, rootHandle, server) => {
+        const policy = await lookup(client, rootHandle, "policy");
+        const file = await lookup(client, policy.handle, "_singleton.yaml");
+        const writeAt = async (offset: bigint): Promise<number> => {
+          const reader = await client.nfs(
+            7,
+            new XdrWriter()
+              .opaqueVariable(file.handle)
+              .uint64(offset)
+              .uint32(1)
+              .uint32(0)
+              .opaqueVariable(new Uint8Array([65])),
+          );
+          return reader.uint32();
+        };
+        expect(await writeAt(65n)).toBe(27);
+        expect(await writeAt(9223372036854775807n)).toBe(27);
+        expect(server.namespace.lastError?.code).toBe("E_TOO_LARGE");
+        expect(await writeAt(64n)).toBe(27);
+      },
+      { mounts: { policy: { mode: "rw" } }, writePlane: { maxBufferBytes: 64 } },
+    );
+  });
+});
+
+describe("fs cli", () => {
+  test("cli boots from config, prints mount commands for bound port, stops on shutdown signal", async () => {
+    let stdout = "";
+    let stderr = "";
+    const shutdownRef: { current: (() => Promise<void>) | null } = { current: null };
+    const running = runFsCli(["--config", "fs.json", "--mountpoint", "/mnt/capcli"], {
+      env: { CAPCLI_FS_PERMIT: "permit-token" },
+      readConfigText: () => '{"endpoint":"/state/public/capcli.sock","port":0,"scopeKey":"tenant_a"}',
+      createInvoker: () => makeInvoker(),
+      writeStdout: (text) => {
+        stdout += text;
+      },
+      writeStderr: (text) => {
+        stderr += text;
+      },
+      registerShutdown: (onSignal) => {
+        shutdownRef.current = onSignal;
+        return () => {};
+      },
+    });
+    for (let attempt = 0; attempt < 200 && shutdownRef.current === null; attempt += 1) await Bun.sleep(5);
+    expect(stderr).toBe("");
+    const match = /capcli-ext-fs listening on 127\.0\.0\.1:(\d+)/.exec(stdout);
+    expect(match).not.toBeNull();
+    const port = match?.[1] ?? "";
+    expect(Number(port)).toBeGreaterThan(0);
+    expect(stdout).toContain(
+      `mount -t nfs -o vers=3,proto=tcp,port=${port},mountport=${port},ro,actimeo=0,noac,nolock 127.0.0.1:/ /mnt/capcli`,
+    );
+    expect(stdout).toContain(
+      `mount_nfs -o vers=3,proto=tcp,port=${port},mountport=${port},ro,actimeo=0,noac,nolock 127.0.0.1:/ /mnt/capcli`,
+    );
+    if (shutdownRef.current === null) throw new Error("shutdown hook was not registered");
+    await shutdownRef.current();
+    expect(await running).toBe(0);
+  });
+
+  test("cli failure prints no mount command and exits nonzero", async () => {
+    let stdout = "";
+    let stderr = "";
+    const code = await runFsCli([], {
+      env: { CAPCLI_FS_ENDPOINT: "/nonexistent/capcli.sock", CAPCLI_FS_PERMIT: "permit-token" },
+      createInvoker: () => ({
+        invoke: async () => {
+          throw new FsTransportError("E_IO_UPSTREAM", "rpc endpoint unreachable", undefined, { exitCode: 5 });
+        },
+      }),
+      writeStdout: (text) => {
+        stdout += text;
+      },
+      writeStderr: (text) => {
+        stderr += text;
+      },
+    });
+    expect(code).toBe(5);
+    expect(stdout).toBe("");
+    expect(stderr).toContain("E_IO_UPSTREAM");
+    let badStdout = "";
+    let badStderr = "";
+    const badCode = await runFsCli(["--config", "fs.json"], {
+      env: {},
+      readConfigText: () => '{"endpoint":"/state/public/capcli.sock","bogus":true}',
+      writeStdout: (text) => {
+        badStdout += text;
+      },
+      writeStderr: (text) => {
+        badStderr += text;
+      },
+    });
+    expect(badCode).toBe(1);
+    expect(badStdout).toBe("");
+    expect(badStderr).toContain('unknown key "bogus"');
+  });
+
+  test("cli bin entrypoint serves help and fails cleanly on unreachable rpc", async () => {
+    const cliPath = `${import.meta.dir}/../src/cli.wire.ts`;
+    const help = Bun.spawnSync([process.execPath, "run", cliPath, "--help"]);
+    expect(help.exitCode).toBe(0);
+    expect(new TextDecoder().decode(help.stdout)).toContain("usage: capcli-ext-fs");
+    const unreachable = Bun.spawnSync([process.execPath, "run", cliPath], {
+      env: { ...process.env, CAPCLI_FS_PERMIT: "permit-token", CAPCLI_FS_ENDPOINT: "/nonexistent/capcli.sock" },
+    });
+    expect(unreachable.exitCode).not.toBe(0);
+    expect(new TextDecoder().decode(unreachable.stdout)).not.toContain("mount -t nfs");
+    expect(new TextDecoder().decode(unreachable.stderr)).toContain("capcli-ext-fs:");
   });
 });

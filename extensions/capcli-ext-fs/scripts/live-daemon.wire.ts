@@ -171,11 +171,14 @@ export const { manifest, handle, fixtures } = cell("note")
   .messages({
     create: { schema: noteState, requireClean: true },
     patch: { schema: s.object({ title: s.string().optional(), body: s.string().optional() }), requireClean: true },
+    bridge_patch: { schema: s.object({ title: s.string().optional(), body: s.string().optional() }), requireClean: false },
     remove: { schema: s.object({}), requireClean: true },
   })
   .handlers({
     create: ({ payload, ctx }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
     patch: ({ state, payload, ctx }) =>
+      state ? [ctx.mutate({ ...state, title: payload.title ?? state.title, body: payload.body ?? state.body })] : [ctx.fail("note_missing")],
+    bridge_patch: ({ state, payload, ctx }) =>
       state ? [ctx.mutate({ ...state, title: payload.title ?? state.title, body: payload.body ?? state.body })] : [ctx.fail("note_missing")],
     remove: ({ state, ctx }) => (state ? [ctx.delete()] : []),
   })
@@ -198,6 +201,27 @@ export const { manifest, handle, fixtures } = cell("audit_log")
   })
   .fixtures((f) => [
     f.turn({ name: "audit_record", golden: false, state: null, message: "record", payload: { id: "a1", event: "boot" }, expectEffects: [{ kind: "Mutate" }] }),
+  ])
+  .build();
+`;
+const SETTINGS_CELL = `import { cell, int, s } from "@capcli/sdk";
+const settingsState = s.object({ id: s.string(), label: s.string(), limit: s.int() });
+export const { manifest, handle, fixtures } = cell("settings")
+  .doc("Operator settings")
+  .summary("Settings")
+  .partitioned("id")
+  .state(settingsState)
+  .rights([])
+  .messages({
+    configure: { schema: settingsState, requireClean: true },
+    remove: { schema: s.object({}), requireClean: true },
+  })
+  .handlers({
+    configure: ({ payload, ctx }) => (payload.id !== ctx.partitionKey ? [ctx.fail("partition_key_mismatch")] : [ctx.mutate({ ...payload })]),
+    remove: ({ state, ctx }) => (state ? [ctx.delete()] : []),
+  })
+  .fixtures((f) => [
+    f.turn({ name: "settings_configure", golden: false, state: null, message: "configure", payload: { id: "cfg1", label: "Main", limit: int(5) }, expectEffects: [{ kind: "Mutate" }] }),
   ])
   .build();
 `;
@@ -254,6 +278,7 @@ interface LiveTokens {
   readonly fsToken: string;
   readonly noJournalToken: string;
   readonly otherToken: string;
+  readonly untrustedToken: string;
 }
 
 interface LiveCtx extends LiveTokens {
@@ -271,6 +296,7 @@ interface NfsHelpers {
   readonly readdir: (dir: Uint8Array) => Promise<string[]>;
   readonly createFile: (dir: Uint8Array, name: string) => Promise<{ status: number; handle: Uint8Array }>;
   readonly writeFile: (handle: Uint8Array, text: string, stableHow?: number) => Promise<number>;
+  readonly writeReply: (handle: Uint8Array, text: string, stableHow: number) => Promise<{ status: number; stable: number }>;
   readonly rename: (fromDir: Uint8Array, from: string, toDir: Uint8Array, to: string) => Promise<number>;
   readonly remove: (dir: Uint8Array, name: string) => Promise<number>;
   readonly commit: (handle: Uint8Array) => Promise<number>;
@@ -282,6 +308,7 @@ function setupWorkspace(): void {
   mkdirSync(join(work, "views"), { recursive: true });
   writeFileSync(join(work, "cells", "note.ts"), NOTE_CELL);
   writeFileSync(join(work, "cells", "audit_log.ts"), AUDIT_CELL);
+  writeFileSync(join(work, "cells", "settings.ts"), SETTINGS_CELL);
   writeFileSync(join(work, "views", "note_list.sql"), NOTE_VIEW);
   writeFileSync(join(work, "system.manifest"), MANIFEST);
   writeFileSync(join(work, "tsconfig.json"), TSCONFIG);
@@ -296,14 +323,33 @@ function initBundle(): LiveTokens {
   check("bundle verify", verify["ok"] === true, `bundle_sha256=${String(verify["bundle_sha256"]).slice(0, 12)}`);
   const applied = runJson(["apply", "--env", "sim", "--intent", "boot fs live bundle"], root);
   check("bundle apply", applied["outcome"] === "applied");
-  const grant = (scope: string, rights: string): string =>
+  const grant = (scope: string, rights: string, taint?: string): string =>
     String(
-      runJson(["permit", "grant", "--principal", "agent", "--scope-key", scope, "--turn-budget", "500", "--rights", rights], root)["token"],
+      runJson(
+        [
+          "permit",
+          "grant",
+          "--principal",
+          "agent",
+          "--scope-key",
+          scope,
+          "--turn-budget",
+          "500",
+          "--rights",
+          rights,
+          ...(taint !== undefined ? ["--taint", taint] : []),
+        ],
+        root,
+      )["token"],
     );
-  const fsToken = grant("tenant_a", "view:journal,emit:note.create,emit:note.patch,emit:note.remove,view:note_list");
+  const fsToken = grant(
+    "tenant_a",
+    "view:journal,emit:note.create,emit:note.patch,emit:note.remove,emit:settings.configure,emit:settings.remove,view:note_list",
+  );
   const otherToken = grant("tenant_b", "emit:note.create,emit:audit_log.record");
   const noJournalToken = grant("tenant_a", "emit:note.create");
-  return { root, fsToken, noJournalToken, otherToken };
+  const untrustedToken = grant("tenant_a", "emit:note.create,emit:note.bridge_patch", "untrusted");
+  return { root, fsToken, noJournalToken, otherToken, untrustedToken };
 }
 
 async function seedAndBootstrap(tokens: LiveTokens): Promise<LiveCtx> {
@@ -360,6 +406,7 @@ async function seedAndBootstrap(tokens: LiveTokens): Promise<LiveCtx> {
       },
       delete: () => ["remove", {}],
     },
+    settings: { mode: "rw", format: "yaml", create: "configure", update: "configure", delete: "remove" },
   };
   const index = new FsStateIndex(invoker, { scopeKey: "tenant_a" });
   await index.bootstrap();
@@ -367,7 +414,7 @@ async function seedAndBootstrap(tokens: LiveTokens): Promise<LiveCtx> {
   check(
     "1 bundle.schema filtered",
     schema !== null &&
-      Object.keys(schema.cells).sort().join(",") === "audit_log,note" &&
+      Object.keys(schema.cells).sort().join(",") === "audit_log,note,settings" &&
       Object.keys(schema.views).join(",") === "note_list",
     `cells=${schema === null ? "null" : Object.keys(schema.cells).join(",")} views=${schema === null ? "null" : Object.keys(schema.views).join(",")}`,
   );
@@ -432,13 +479,23 @@ function makeHelpers(client: Client, server: FsNfsServer): NfsHelpers {
     skipPostOp(reader);
     return { status, handle };
   };
-  const writeFile = async (handle: Uint8Array, text: string, stableHow = 0): Promise<number> => {
+  const writeRaw = async (handle: Uint8Array, text: string, stableHow: number): Promise<XdrReader> => {
     const data = new TextEncoder().encode(text);
-    const reader = await client.nfs(
-      7,
-      new XdrWriter().opaqueVariable(handle).uint64(0n).uint32(data.length).uint32(stableHow).opaqueVariable(data),
-    );
-    return reader.uint32();
+    return client.nfs(7, new XdrWriter().opaqueVariable(handle).uint64(0n).uint32(data.length).uint32(stableHow).opaqueVariable(data));
+  };
+  const writeFile = async (handle: Uint8Array, text: string, stableHow = 0): Promise<number> =>
+    (await writeRaw(handle, text, stableHow)).uint32();
+  const writeReply = async (handle: Uint8Array, text: string, stableHow: number): Promise<{ status: number; stable: number }> => {
+    const reader = await writeRaw(handle, text, stableHow);
+    const status = reader.uint32();
+    if (reader.bool()) {
+      reader.uint64();
+      for (let index = 0; index < 4; index += 1) reader.uint32();
+    }
+    skipPostOp(reader);
+    if (status !== 0) return { status, stable: -1 };
+    reader.uint32();
+    return { status, stable: reader.uint32() };
   };
   const rename = async (fromDir: Uint8Array, from: string, toDir: Uint8Array, to: string): Promise<number> => {
     const reader = await client.nfs(14, new XdrWriter().opaqueVariable(fromDir).string(from).opaqueVariable(toDir).string(to));
@@ -453,10 +510,10 @@ function makeHelpers(client: Client, server: FsNfsServer): NfsHelpers {
     return reader.uint32();
   };
   const lastError = async (): Promise<JcsObject> => {
-    const node = await lookup(rootHandle, ".last_error");
+    const node = await lookup(server.namespace.handleForPath("/"), ".last_error");
     return mustObject(parseJcs((await read(node.handle)).text), ".last_error");
   };
-  return { rootHandle, lookup, read, readdir, createFile, writeFile, rename, remove, commit, lastError };
+  return { rootHandle, lookup, read, readdir, createFile, writeFile, writeReply, rename, remove, commit, lastError };
 }
 
 async function flowReadPlane(h: NfsHelpers, noteDir: Uint8Array): Promise<void> {
@@ -591,10 +648,16 @@ async function flowDedupPermit(ctx: LiveCtx): Promise<void> {
 
 async function flowMalformed(ctx: LiveCtx, h: NfsHelpers, client: Client, noteDir: Uint8Array): Promise<void> {
   const bad = await h.createFile(noteDir, "bad1.json");
-  const badStatus = await h.writeFile(bad.handle, "{not json", 2);
-  check("8 malformed write EINVAL", badStatus === 22, `status=${badStatus}`);
-  check("8 daemon state unchanged", ctx.index.get("note", "bad1") === undefined);
-  check("8 .last_error set", (await h.lastError())["code"] !== undefined);
+  const held = await h.writeReply(bad.handle, "{not json", 2);
+  check(
+    "8 malformed FILE_SYNC held status 0 unstable",
+    held.status === 0 && held.stable === 0,
+    `status=${held.status} stable=${held.stable}`,
+  );
+  check("8 daemon state unchanged while held", ctx.index.get("note", "bad1") === undefined);
+  check("8 .last_error clear while held", JSON.stringify(await h.lastError()) === "{}");
+  check("8 COMMIT malformed EINVAL", (await h.commit(bad.handle)) === 22);
+  check("8 .last_error set on COMMIT", (await h.lastError())["code"] !== undefined);
   await h.writeFile(bad.handle, '{"body":"fixed","id":"bad1","title":"Bad fixed"}\n');
   const truncReader = await client.nfs(2, new XdrWriter().opaqueVariable(bad.handle).raw(sattr(49).build()).bool(false));
   check("8 setattr truncate buffer", truncReader.uint32() === 0);
@@ -609,12 +672,176 @@ async function flowMalformed(ctx: LiveCtx, h: NfsHelpers, client: Client, noteDi
   check("9 pre-restart tombstone epoch 2", ctx.index.get("note", "bad1")?.stateEpoch === 2);
 }
 
+async function flowHumanViewLookup(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Promise<void> {
+  const viewBefore = (await h.read((await h.lookup(h.rootHandle, "note_list.toon")).handle)).text;
+  check(
+    "10 view before human edit shows New",
+    viewBefore.includes("new1") && viewBefore.includes(",New,"),
+    viewBefore.replaceAll("\n", " | "),
+  );
+  const base = await h.lookup(noteDir, "new1.json");
+  await h.read(base.handle);
+  const temp = await h.createFile(noteDir, "sedPretty789");
+  await h.writeFile(temp.handle, '{\n  "title": "New v2",\n  "id": "new1",\n  "body": "fresh"\n}\n');
+  check("10 pretty unsorted JSON rename save", (await h.rename(noteDir, "sedPretty789", noteDir, "new1.json")) === 0);
+  check("10 human edit epoch 2 canonical read-back", ctx.index.get("note", "new1")?.stateEpoch === 2);
+  check(
+    "10 read-back canonical bytes",
+    (await h.read((await h.lookup(noteDir, "new1.json")).handle)).text === '{"body":"fresh","id":"new1","title":"New v2"}\n',
+  );
+  await ctx.index.syncOnce();
+  const viewAfter = (await h.read((await h.lookup(h.rootHandle, "note_list.toon")).handle)).text;
+  check(
+    "10 note_list.toon reflects write after sync",
+    viewAfter.includes("New v2") && !viewAfter.includes(",New,"),
+    viewAfter.replaceAll("\n", " | "),
+  );
+  await h.lookup(noteDir, "new1.json");
+  const bump = mustObject(
+    await ctx.invoker.invoke("emit", {
+      target: "note:new1.patch",
+      payload: { title: "Other writer" },
+      expected_epoch: 2,
+      dedup_key: "live-lookup-bump-1",
+      intent: "fs:live-lookup-bump",
+    }),
+    "emit",
+  );
+  check("11 direct emit bumps epoch behind index", bump["state_epoch"] === 3, `commit_seq=${bump["commit_seq"]}`);
+  await ctx.index.syncOnce();
+  await h.lookup(noteDir, "new1.json");
+  const staleTemp = await h.createFile(noteDir, "sedLookup012");
+  await h.writeFile(staleTemp.handle, '{"body":"fresh","id":"new1","title":"Lookup stale"}\n');
+  const staleStatus = await h.rename(noteDir, "sedLookup012", noteDir, "new1.json");
+  check("11 LOOKUP-only baseline stale rename ESTALE", staleStatus === 70, `status=${staleStatus}`);
+  check(
+    "11 other commit intact after stale rename",
+    ctx.index.get("note", "new1")?.stateEpoch === 3 &&
+      (await h.read((await h.lookup(noteDir, "new1.json")).handle)).text === '{"body":"fresh","id":"new1","title":"Other writer"}\n',
+  );
+}
+
+async function flowYaml(ctx: LiveCtx, h: NfsHelpers): Promise<void> {
+  const settingsDir = (await h.lookup(h.rootHandle, "settings")).handle;
+  const created = await h.createFile(settingsDir, "cfg1.yaml");
+  check(
+    "12 yaml create FILE_SYNC committed stable",
+    (await h.writeReply(created.handle, "limit: 5\nlabel: Main\nid: cfg1\n", 2)).stable === 2,
+  );
+  check("12 yaml epoch 1", ctx.index.get("settings", "cfg1")?.stateEpoch === 1);
+  const base = await h.lookup(settingsDir, "cfg1.yaml");
+  check("12 yaml canonical sorted read-back", (await h.read(base.handle)).text === "id: cfg1\nlabel: Main\nlimit: 5\n");
+  const temp = await h.createFile(settingsDir, "sedYaml345");
+  await h.writeFile(temp.handle, "limit: 7\nid: cfg1\nlabel: Main v2\n");
+  check("12 yaml rename update", (await h.rename(settingsDir, "sedYaml345", settingsDir, "cfg1.yaml")) === 0);
+  check(
+    "12 yaml round-trip epoch 2 exact bytes",
+    ctx.index.get("settings", "cfg1")?.stateEpoch === 2 &&
+      (await h.read((await h.lookup(settingsDir, "cfg1.yaml")).handle)).text === "id: cfg1\nlabel: Main v2\nlimit: 7\n",
+  );
+}
+
+async function flowTaint(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array): Promise<void> {
+  const untrustedInvoker = createRpcInvoker({ endpoint: sock, permitToken: ctx.untrustedToken });
+  let taintCode = "";
+  try {
+    await untrustedInvoker.invoke("emit", {
+      target: "note:taint1.create",
+      payload: { id: "taint1", title: "Clean", body: "clean body", api_key: "sk-taint" },
+      expected_epoch: 0,
+      dedup_key: "live-taint-reject-1",
+      intent: "fs:live-taint-reject",
+      wait: true,
+    });
+  } catch (error) {
+    taintCode = error instanceof FsTransportError ? error.code : "";
+  }
+  check("13 untrusted emit to requireClean target E_TAINT_REJECTED", taintCode === "E_TAINT_REJECTED", taintCode);
+  check("13 rejected emit created nothing", ctx.index.get("note", "taint1") === undefined);
+  const clean = mustObject(
+    await ctx.invoker.invoke("emit", {
+      target: "note:taint1.create",
+      payload: { id: "taint1", title: "Clean", body: "clean body", api_key: "sk-taint" },
+      expected_epoch: 0,
+      dedup_key: "live-taint-clean-1",
+      intent: "fs:live-taint-clean",
+      wait: true,
+    }),
+    "emit",
+  );
+  check("14 clean create settled epoch 1", clean["state_epoch"] === 1, `commit_seq=${clean["commit_seq"]}`);
+  await ctx.index.syncOnce();
+  check(
+    "14 clean row visible before flip",
+    (await h.read((await h.lookup(noteDir, "taint1.json")).handle)).text === '{"body":"clean body","id":"taint1","title":"Clean"}\n',
+  );
+  const bridged = mustObject(
+    await untrustedInvoker.invoke("emit", {
+      target: "note:taint1.bridge_patch",
+      payload: { title: "Poisoned" },
+      expected_epoch: 1,
+      dedup_key: "live-taint-bridge-1",
+      intent: "fs:live-taint-bridge",
+      wait: true,
+    }),
+    "emit",
+  );
+  check("14 untrusted bridge emit settled epoch 2", bridged["state_epoch"] === 2, `commit_seq=${bridged["commit_seq"]}`);
+  await ctx.index.syncOnce();
+  const evicted = ctx.index.get("note", "taint1");
+  check(
+    "14 clean-to-untrusted tail eviction marker retained",
+    evicted?.evicted === true && evicted.doc === null && evicted.stateEpoch === 2 && evicted.taint === "untrusted",
+    `epoch=${evicted?.stateEpoch} evicted=${evicted?.evicted}`,
+  );
+  check("14 evicted row absent from namespace", (await h.lookup(noteDir, "taint1.json")).status === 2);
+  check("14 evicted row absent from listing", !(await h.readdir(noteDir)).includes("taint1.json"));
+}
+
+async function flowBundleRebuild(ctx: LiveCtx, h: NfsHelpers, noteDir: Uint8Array, server: FsNfsServer): Promise<void> {
+  const created = await h.createFile(noteDir, "reb1.json");
+  check("15 pre-rebuild create flush", (await h.writeFile(created.handle, '{"body":"reb","id":"reb1","title":"Reb"}\n', 2)) === 0);
+  const oldFile = await h.lookup(noteDir, "reb1.json");
+  await h.read(oldFile.handle);
+  const generationBefore = ctx.index.generation;
+  const notePath = join(work, "cells", "note.ts");
+  writeFileSync(notePath, readFileSync(notePath, "utf8").replace('summary("Tenant notes")', 'summary("Tenant notes v2")'));
+  const verify = runJson(["verify", "--fast"], ctx.root);
+  check("15 bundle variant verify", verify["ok"] === true);
+  const applied = runJson(["apply", "--env", "sim", "--intent", "fs live bundle variant"], ctx.root);
+  check("15 bundle variant apply", applied["outcome"] === "applied", `outcome=${String(applied["outcome"])}`);
+  const synced = await ctx.index.syncOnce();
+  check(
+    "15 bundle_changed rebuild increments generation",
+    synced.rebuilt && ctx.index.generation === generationBefore + 1,
+    `generation ${generationBefore}->${ctx.index.generation}`,
+  );
+  check("15 old handle STALE after rebuild", (await h.read(oldFile.handle)).status === 70);
+  const freshRoot = server.namespace.handleForPath("/");
+  const freshNoteDir = (await h.lookup(freshRoot, "note")).handle;
+  const staleTemp = await h.createFile(freshNoteDir, "sedReb678");
+  await h.writeFile(staleTemp.handle, '{"body":"reb","id":"reb1","title":"Reb stale"}\n');
+  check("15 old baseline rename ESTALE after rebuild", (await h.rename(freshNoteDir, "sedReb678", freshNoteDir, "reb1.json")) === 70);
+  check("15 .last_error E_STALE_FENCE after rebuild rename", (await h.lastError())["code"] === "E_STALE_FENCE");
+  const freshFile = await h.lookup(freshNoteDir, "reb1.json");
+  await h.read(freshFile.handle);
+  const freshTemp = await h.createFile(freshNoteDir, "sedReb901");
+  await h.writeFile(freshTemp.handle, '{"body":"reb v2","id":"reb1","title":"Reb v2"}\n');
+  check("15 fresh read and rename works after rebuild", (await h.rename(freshNoteDir, "sedReb901", freshNoteDir, "reb1.json")) === 0);
+  check(
+    "15 post-rebuild epoch 2 read-back, .last_error cleared",
+    ctx.index.get("note", "reb1")?.stateEpoch === 2 &&
+      (await h.read((await h.lookup(freshNoteDir, "reb1.json")).handle)).text === '{"body":"reb v2","id":"reb1","title":"Reb v2"}\n' &&
+      JSON.stringify(await h.lastError()) === "{}",
+  );
+}
+
 async function restartPhase(ctx: LiveCtx): Promise<void> {
   await stopDaemon(ctx.root);
   await startDaemon(ctx.root);
   const index2 = new FsStateIndex(ctx.invoker, { scopeKey: "tenant_a" });
   await index2.bootstrap();
-  check("9 restart data survives", index2.get("note", "seed1")?.stateEpoch === 5 && index2.get("note", "new1")?.stateEpoch === 1);
+  check("9 restart data survives", index2.get("note", "seed1")?.stateEpoch === 5 && index2.get("note", "new1")?.stateEpoch === 3);
   check(
     "9 restart tombstone epoch survives",
     index2.expectedEpochFor("note", "bad1") === 2,
@@ -665,6 +892,10 @@ async function main(): Promise<void> {
     await flowRemoveRecreate(ctx, h, noteDir);
     await flowDedupPermit(ctx);
     await flowMalformed(ctx, h, client, noteDir);
+    await flowHumanViewLookup(ctx, h, noteDir);
+    await flowYaml(ctx, h);
+    await flowTaint(ctx, h, noteDir);
+    await flowBundleRebuild(ctx, h, noteDir, server);
   } finally {
     client.close();
     server.stop();

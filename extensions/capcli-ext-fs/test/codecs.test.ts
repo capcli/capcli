@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { SchemaNode } from "@capcli/protocol";
 import {
   CONFORMANCE_CORPUS,
+  CONFORMANCE_JSON_HUMAN_EDITS,
+  CONFORMANCE_JSON_MALFORMED,
   CONFORMANCE_SCHEMA,
   CodecError,
   assertConformance,
@@ -12,6 +14,7 @@ import {
   toonCodec,
   yamlCodec,
 } from "../src/index.js";
+import type { ConformanceAcceptedCase } from "../src/index.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -54,10 +57,11 @@ const assertCodecError = (fn: () => unknown, code: "EINVAL" | "EPERM"): CodecErr
 describe("conformance harness", () => {
   test("json passes the full corpus with malformed rejection", () => {
     const report = assertConformance(jsonCodec(), CONFORMANCE_SCHEMA, CONFORMANCE_CORPUS, {
-      malformed: [enc.encode("{"), enc.encode("not json"), new Uint8Array([0xff, 0xfe]), enc.encode('{"s":1,}')],
+      malformed: CONFORMANCE_JSON_MALFORMED,
+      accepted: CONFORMANCE_JSON_HUMAN_EDITS satisfies readonly ConformanceAcceptedCase[],
     });
     expect(report.ok).toBe(true);
-    expect(report.cases.length).toBe(CONFORMANCE_CORPUS.length + 4);
+    expect(report.cases.length).toBe(CONFORMANCE_CORPUS.length + CONFORMANCE_JSON_MALFORMED.length + CONFORMANCE_JSON_HUMAN_EDITS.length);
   });
 
   test("yaml passes the full corpus with malformed rejection", () => {
@@ -90,20 +94,31 @@ describe("json codec", () => {
     expect(dec.decode(codec.encode({ pk: "a", count: 2 }, rowSchema))).toBe('{"count":2,"pk":"a"}\n');
   });
 
-  test("decode rejects non-canonical, malformed, duplicate-key, and schema-invalid input", () => {
-    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a", "count":2}'), rowSchema), "EINVAL");
-    assertCodecError(() => codec.decode?.(enc.encode('{\n  "pk": "a"\n}\n'), rowSchema), "EINVAL");
+  test("decode accepts pretty, unsorted, spaced human edits; encode stays canonical", () => {
+    expect(codec.decode?.(enc.encode('{\n  "pk": "a",\n  "count": 2\n}\n'), rowSchema)).toEqual({ pk: "a", count: 2 });
+    expect(codec.decode?.(enc.encode('{ "count" : 2 , "pk" : "a" }'), rowSchema)).toEqual({ pk: "a", count: 2 });
+    expect(codec.decode?.(enc.encode('{"pk":"a"}\n\n'), rowSchema)).toEqual({ pk: "a" });
+    expect(dec.decode(codec.encode({ count: 2, pk: "a" }, rowSchema))).toBe('{"count":2,"pk":"a"}\n');
+  });
+
+  test("decode rejects duplicate keys, non-finite, malformed, and schema-invalid input", () => {
     assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","pk":"b"}'), rowSchema), "EINVAL");
+    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","note":"x","note":null}'), rowSchema), "EINVAL");
+    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","count":1e999}'), rowSchema), "EINVAL");
+    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","count":-0}'), rowSchema), "EINVAL");
     assertCodecError(() => codec.decode?.(enc.encode("{"), rowSchema), "EINVAL");
     const schemaError = assertCodecError(() => codec.decode?.(enc.encode('{"count":2}'), rowSchema), "EINVAL");
     expect(schemaError.fieldPath).toBe("$.pk");
     assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a","extra":1}'), rowSchema), "EINVAL");
   });
 
-  test("decode accepts canonical input with or without one trailing newline", () => {
-    expect(codec.decode?.(enc.encode('{"pk":"a"}'), rowSchema)).toEqual({ pk: "a" });
-    expect(codec.decode?.(enc.encode('{"pk":"a"}\n'), rowSchema)).toEqual({ pk: "a" });
-    assertCodecError(() => codec.decode?.(enc.encode('{"pk":"a"}\n\n'), rowSchema), "EINVAL");
+  test("strictCanonical is explicit opt-in only", () => {
+    const strict = jsonCodec<Row>({ strictCanonical: true });
+    expect(strict.decode?.(enc.encode('{"pk":"a"}'), rowSchema)).toEqual({ pk: "a" });
+    expect(strict.decode?.(enc.encode('{"pk":"a"}\n'), rowSchema)).toEqual({ pk: "a" });
+    assertCodecError(() => strict.decode?.(enc.encode('{ "pk": "a" }'), rowSchema), "EINVAL");
+    assertCodecError(() => strict.decode?.(enc.encode('{\n  "pk": "a"\n}\n'), rowSchema), "EINVAL");
+    assertCodecError(() => strict.decode?.(enc.encode('{"pk":"a"}\n\n'), rowSchema), "EINVAL");
   });
 });
 
@@ -179,7 +194,16 @@ describe("jsonl codec", () => {
     expect(malformed.line).toBe(2);
     const emptyLine = assertCodecError(() => codec.decode(enc.encode('{"pk":"a"}\n\n{"pk":"b"}\n'), rowSchema), "EINVAL");
     expect(emptyLine.line).toBe(2);
-    assertCodecError(() => codec.decode(enc.encode('{"pk": "a"}\n'), rowSchema), "EINVAL");
+    expect(codec.decode(enc.encode('{ "count" : 2 , "pk" : "a" }\n{"pk": "b"}\n'), rowSchema)).toEqual([
+      { pk: "a", count: 2 },
+      { pk: "b" },
+    ]);
+    const dupKey = assertCodecError(() => codec.decode(enc.encode('{"pk":"a","pk":"b"}\n'), rowSchema), "EINVAL");
+    expect(dupKey.line).toBe(1);
+    const strict = jsonlCodec<Row>({ diffKey: (row) => row.pk, strictCanonical: true });
+    expect(strict.decode(enc.encode('{"pk":"a"}\n'), rowSchema)).toEqual([{ pk: "a" }]);
+    const spaced = assertCodecError(() => strict.decode(enc.encode('{"pk": "a"}\n'), rowSchema), "EINVAL");
+    expect(spaced.line).toBe(1);
   });
 
   test("diff is by primary key, never line index", () => {

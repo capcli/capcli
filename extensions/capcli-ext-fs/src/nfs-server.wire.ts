@@ -1,6 +1,7 @@
 import { DiagCode, utf8Bytes } from "@capcli/protocol";
-import { listenSocket } from "@capcli/runtime";
+import { listenSocket, processIds } from "@capcli/runtime";
 import type { RuntimeListener, RuntimeSocket } from "@capcli/runtime";
+import { NFS3ERR_FBIG } from "./errno.core.js";
 import type { FsStateIndex } from "./index-state.core.js";
 import type { MountConfig } from "./mount-config.core.js";
 import {
@@ -19,7 +20,7 @@ import {
 import type { FsNamespaceOptions, FsNode, FsNodeStat } from "./namespace.core.js";
 import { FsTransportError } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
-import { FsWriteError, FsWritePlane } from "./write-plane.core.js";
+import { DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES, FsWriteError, FsWritePlane } from "./write-plane.core.js";
 import type { WritePlaneOptions } from "./write-plane.core.js";
 import { RecordReassembler, XdrError, XdrReader, XdrWriter, encodeRecord } from "./xdr.core.js";
 
@@ -58,6 +59,8 @@ export interface NfsServerOptions extends FsNamespaceOptions {
   readonly maxRecordSize?: number | undefined;
   readonly invoker?: RpcInvoker | undefined;
   readonly writePlane?: WritePlaneOptions | undefined;
+  readonly ownerUid?: number | undefined;
+  readonly ownerGid?: number | undefined;
 }
 
 export interface NfsServerAddress {
@@ -100,39 +103,6 @@ const writeTime = (writer: XdrWriter, sec: number, nsec: number): void => {
   writer.uint32(sec >>> 0).uint32(nsec >>> 0);
 };
 
-function writeFattr(writer: XdrWriter, stat: FsNodeStat): void {
-  writer
-    .uint32(stat.node.isDir ? 2 : 1)
-    .uint32(stat.mode)
-    .uint32(stat.nlink)
-    .uint32(0)
-    .uint32(0)
-    .uint64(BigInt(stat.size))
-    .uint64(BigInt(stat.size))
-    .uint32(0)
-    .uint32(0)
-    .uint64(stat.fsid)
-    .uint64(stat.fileid);
-  writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
-  writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
-  writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
-}
-
-const writePostOpAttr = (writer: XdrWriter, stat: FsNodeStat | null): void => {
-  writer.bool(stat !== null);
-  if (stat !== null) writeFattr(writer, stat);
-};
-
-const writeWccData = (writer: XdrWriter, stat: FsNodeStat | null): void => {
-  writer.bool(stat !== null);
-  if (stat !== null) {
-    writer.uint64(BigInt(stat.size));
-    writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
-    writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
-  }
-  writePostOpAttr(writer, stat);
-};
-
 const MUTATING_PROCS: readonly number[] = [2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 21];
 
 const grantedAccess = (node: FsNode, rw: boolean): number => {
@@ -141,11 +111,21 @@ const grantedAccess = (node: FsNode, rw: boolean): number => {
   return ACCESS_READ;
 };
 
+const ownerId = (override: number | undefined, fallback: number | undefined, name: string): number => {
+  const value = override ?? fallback ?? 0;
+  if (!Number.isInteger(value) || value < 0 || value > 4294967295)
+    throw new FsTransportError(DiagCode.E_CONTRACT_VIOLATION, `${name} must be an integer 0..4294967295`);
+  return value;
+};
+
 export class FsNfsServer {
   readonly namespace: FsNamespace;
   readonly writePlane: FsWritePlane | null;
   private readonly port: number;
   private readonly maxRecordSize: number | undefined;
+  private readonly ownerUid: number;
+  private readonly ownerGid: number;
+  private readonly maxBufferBytes: number;
   private server: RuntimeListener | null = null;
 
   constructor(index: FsStateIndex, options: NfsServerOptions = {}) {
@@ -160,6 +140,43 @@ export class FsNfsServer {
     }
     this.port = options.port ?? 0;
     this.maxRecordSize = options.maxRecordSize;
+    const ids = processIds();
+    this.ownerUid = ownerId(options.ownerUid, ids?.uid, "ownerUid");
+    this.ownerGid = ownerId(options.ownerGid, ids?.gid, "ownerGid");
+    this.maxBufferBytes = options.writePlane?.maxBufferBytes ?? DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES;
+  }
+
+  private writeFattr(writer: XdrWriter, stat: FsNodeStat): void {
+    writer
+      .uint32(stat.node.isDir ? 2 : 1)
+      .uint32(stat.mode)
+      .uint32(stat.nlink)
+      .uint32(this.ownerUid)
+      .uint32(this.ownerGid)
+      .uint64(BigInt(stat.size))
+      .uint64(BigInt(stat.size))
+      .uint32(0)
+      .uint32(0)
+      .uint64(stat.fsid)
+      .uint64(stat.fileid);
+    writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+    writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+    writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+  }
+
+  private writePostOpAttr(writer: XdrWriter, stat: FsNodeStat | null): void {
+    writer.bool(stat !== null);
+    if (stat !== null) this.writeFattr(writer, stat);
+  }
+
+  private writeWccData(writer: XdrWriter, stat: FsNodeStat | null): void {
+    writer.bool(stat !== null);
+    if (stat !== null) {
+      writer.uint64(BigInt(stat.size));
+      writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+      writeTime(writer, stat.mtimeSec, stat.mtimeNsec);
+    }
+    this.writePostOpAttr(writer, stat);
   }
 
   start(): NfsServerAddress {
@@ -377,7 +394,7 @@ export class FsNfsServer {
       const node = this.readHandleArg(call.args);
       const stat = await this.namespace.stat(node);
       writer.uint32(NFS3_OK);
-      writeFattr(writer, stat);
+      this.writeFattr(writer, stat);
     } catch (error) {
       if (error instanceof XdrError) throw error;
       writer.uint32(this.statusOf(error));
@@ -393,30 +410,30 @@ export class FsNfsServer {
       dir = this.namespace.resolveHandle(dirHandle);
     } catch (error) {
       writer.uint32(this.statusOf(error));
-      writePostOpAttr(writer, null);
+      this.writePostOpAttr(writer, null);
       return writer.build();
     }
     const dirStat = await this.statOrNull(dir);
     const nameBytes = utf8Bytes(name).length;
     if (nameBytes > 255) {
       writer.uint32(NFS3ERR_NAMETOOLONG);
-      writePostOpAttr(writer, dirStat);
+      this.writePostOpAttr(writer, dirStat);
       return writer.build();
     }
     if (name.length === 0 || name.includes("/") || name.includes("\0")) {
       writer.uint32(NFS3ERR_INVAL);
-      writePostOpAttr(writer, dirStat);
+      this.writePostOpAttr(writer, dirStat);
       return writer.build();
     }
     try {
       const node = this.namespace.lookup(dir, name);
       const stat = await this.namespace.statLenient(node);
       writer.uint32(NFS3_OK).opaqueVariable(this.namespace.handleForPath(node.path));
-      writePostOpAttr(writer, stat);
-      writePostOpAttr(writer, dirStat);
+      this.writePostOpAttr(writer, stat);
+      this.writePostOpAttr(writer, dirStat);
     } catch (error) {
       writer.uint32(this.statusOf(error));
-      writePostOpAttr(writer, dirStat);
+      this.writePostOpAttr(writer, dirStat);
     }
     return writer.build();
   }
@@ -430,11 +447,11 @@ export class FsNfsServer {
       const rw = this.writePlane?.isRw(node.cellType) ?? false;
       const granted = grantedAccess(node, rw);
       writer.uint32(NFS3_OK);
-      writePostOpAttr(writer, stat);
+      this.writePostOpAttr(writer, stat);
       writer.uint32(requested & granted & ~ACCESS_EXECUTE);
     } catch (error) {
       writer.uint32(this.statusOf(error));
-      writePostOpAttr(writer, null);
+      this.writePostOpAttr(writer, null);
     }
     return writer.build();
   }
@@ -450,7 +467,7 @@ export class FsNfsServer {
       status = this.statusOf(error);
     }
     writer.uint32(status);
-    writePostOpAttr(writer, stat);
+    this.writePostOpAttr(writer, stat);
     return writer.build();
   }
 
@@ -463,13 +480,13 @@ export class FsNfsServer {
       node = this.namespace.resolveHandle(handle);
     } catch (error) {
       writer.uint32(this.statusOf(error));
-      writePostOpAttr(writer, null);
+      this.writePostOpAttr(writer, null);
       return writer.build();
     }
     const stat = await this.statOrNull(node);
     if (node.isDir) {
       writer.uint32(NFS3ERR_ISDIR);
-      writePostOpAttr(writer, stat);
+      this.writePostOpAttr(writer, stat);
       return writer.build();
     }
     try {
@@ -479,11 +496,11 @@ export class FsNfsServer {
       const slice = content.slice(start, start + wanted);
       const eof = start + slice.length >= content.length;
       writer.uint32(NFS3_OK);
-      writePostOpAttr(writer, stat);
+      this.writePostOpAttr(writer, stat);
       writer.uint32(slice.length).bool(eof).opaqueVariable(slice);
     } catch (error) {
       writer.uint32(this.statusOf(error));
-      writePostOpAttr(writer, stat);
+      this.writePostOpAttr(writer, stat);
     }
     return writer.build();
   }
@@ -496,15 +513,15 @@ export class FsNfsServer {
   }
 
   private async encodeReaddirEntry(entry: FsNode, index: number, plus: boolean): Promise<Uint8Array> {
+    const stat = await this.namespace.statLenient(entry);
     const entryWriter = new XdrWriter();
     entryWriter
       .bool(true)
-      .uint64((await this.namespace.statLenient(entry)).fileid)
+      .uint64(stat.fileid)
       .string(entry.name)
       .uint64(BigInt(index + 1));
     if (plus) {
-      const stat = await this.namespace.statLenient(entry);
-      writePostOpAttr(entryWriter, stat);
+      this.writePostOpAttr(entryWriter, stat);
       entryWriter.bool(true).opaqueVariable(this.namespace.handleForPath(entry.path));
     }
     return entryWriter.build();
@@ -542,13 +559,13 @@ export class FsNfsServer {
       dir = this.namespace.resolveHandle(handle);
     } catch (error) {
       writer.uint32(this.statusOf(error));
-      writePostOpAttr(writer, null);
+      this.writePostOpAttr(writer, null);
       return writer.build();
     }
     const dirStat = await this.statOrNull(dir);
     if (!dir.isDir) {
       writer.uint32(NFS3ERR_NOTDIR);
-      writePostOpAttr(writer, dirStat);
+      this.writePostOpAttr(writer, dirStat);
       return writer.build();
     }
     const parent = dir.kind === "root" ? dir : this.namespace.rootNode();
@@ -557,18 +574,18 @@ export class FsNfsServer {
     const startIndex = this.readdirStartIndex(cookie, verifier, currentVerifier, entries.length);
     if (startIndex === null) {
       writer.uint32(NFS3ERR_BAD_COOKIE);
-      writePostOpAttr(writer, dirStat);
+      this.writePostOpAttr(writer, dirStat);
       return writer.build();
     }
     const budget = Math.max(0, Math.min(maxcount, plus ? maxcount : Math.max(dircount, maxcount)));
     const page = await this.encodeReaddirEntries(entries, startIndex, budget, plus);
     if (page === null) {
       writer.uint32(NFS3ERR_TOOSMALL);
-      writePostOpAttr(writer, dirStat);
+      this.writePostOpAttr(writer, dirStat);
       return writer.build();
     }
     writer.uint32(NFS3_OK);
-    writePostOpAttr(writer, dirStat);
+    this.writePostOpAttr(writer, dirStat);
     writer.opaqueFixed(currentVerifier);
     for (const bytes of page.encoded) writer.raw(bytes);
     writer.bool(false).bool(page.index >= entries.length);
@@ -581,11 +598,11 @@ export class FsNfsServer {
       const node = this.namespace.resolveHandle(handle);
       const stat = await this.namespace.statLenient(node);
       writer.uint32(NFS3_OK);
-      writePostOpAttr(writer, stat);
+      this.writePostOpAttr(writer, stat);
       fill(writer);
     } catch (error) {
       writer.uint32(this.statusOf(error));
-      writePostOpAttr(writer, null);
+      this.writePostOpAttr(writer, null);
     }
     return writer.build();
   }
@@ -660,7 +677,7 @@ export class FsNfsServer {
     }
     plane.setattr(node, sattr.size);
     writer.uint32(NFS3_OK);
-    writeWccData(writer, await this.statOrNull(node));
+    this.writeWccData(writer, await this.statOrNull(node));
     return writer.build();
   }
 
@@ -670,12 +687,34 @@ export class FsNfsServer {
     call.args.uint32();
     const stableHow = call.args.uint32();
     const data = call.args.opaqueVariable(1048576 + 4096);
+    if (stableHow > 2) {
+      const remedy = `write stable_how ${stableHow} for ${node.path} is invalid; stable_how must be 0 (UNSTABLE), 1 (DATA_SYNC), or 2 (FILE_SYNC)`;
+      this.namespace.setLastError({
+        code: DiagCode.E_CONTRACT_VIOLATION,
+        exit_code: 1,
+        path: node.path,
+        remedy,
+        next_command: `cat ${node.path}`,
+      });
+      throw new FsWriteError(NFS3ERR_INVAL, DiagCode.E_CONTRACT_VIOLATION, 1, remedy, `cat ${node.path}`);
+    }
+    if (offset > BigInt(this.maxBufferBytes)) {
+      const remedy = `write offset ${offset} for ${node.path} exceeds the ${this.maxBufferBytes} byte buffer cap`;
+      this.namespace.setLastError({
+        code: "E_TOO_LARGE",
+        exit_code: 1,
+        path: node.path,
+        remedy,
+        next_command: `cat ${node.path}`,
+      });
+      throw new FsWriteError(NFS3ERR_FBIG, "E_TOO_LARGE", 1, remedy, `cat ${node.path}`);
+    }
     const result = await plane.write(node, Number(offset), data, stableHow);
     writer.uint32(NFS3_OK);
-    writeWccData(writer, await this.statOrNull(node));
+    this.writeWccData(writer, await this.statOrNull(node));
     writer
       .uint32(result.count)
-      .uint32(result.committed ? 2 : stableHow)
+      .uint32(result.committed ? 2 : 0)
       .opaqueFixed(this.writeVerifier());
     return writer.build();
   }
@@ -689,8 +728,8 @@ export class FsNfsServer {
     else createSize = this.readSattr(call.args).size;
     const node = plane.create(dir, name, createMode, createSize);
     writer.uint32(NFS3_OK).bool(true).opaqueVariable(this.namespace.handleForPath(node.path));
-    writePostOpAttr(writer, await this.statOrNull(node));
-    writeWccData(writer, await this.statOrNull(dir));
+    this.writePostOpAttr(writer, await this.statOrNull(node));
+    this.writeWccData(writer, await this.statOrNull(dir));
     return writer.build();
   }
 
@@ -699,7 +738,7 @@ export class FsNfsServer {
     const name = call.args.string(4096);
     await plane.remove(dir, name);
     writer.uint32(NFS3_OK);
-    writeWccData(writer, await this.statOrNull(dir));
+    this.writeWccData(writer, await this.statOrNull(dir));
     return writer.build();
   }
 
@@ -710,8 +749,8 @@ export class FsNfsServer {
     const toName = call.args.string(4096);
     await plane.rename(fromDir, fromName, toDir, toName);
     writer.uint32(NFS3_OK);
-    writeWccData(writer, await this.statOrNull(fromDir));
-    writeWccData(writer, await this.statOrNull(toDir));
+    this.writeWccData(writer, await this.statOrNull(fromDir));
+    this.writeWccData(writer, await this.statOrNull(toDir));
     return writer.build();
   }
 
@@ -721,7 +760,7 @@ export class FsNfsServer {
     call.args.uint32();
     await plane.commit(node);
     writer.uint32(NFS3_OK);
-    writeWccData(writer, await this.statOrNull(node));
+    this.writeWccData(writer, await this.statOrNull(node));
     writer.opaqueFixed(this.writeVerifier());
     return writer.build();
   }
@@ -738,13 +777,13 @@ export class FsNfsServer {
     }
     writer.uint32(this.statusOf(error));
     if (call.proc === 14) {
-      writeWccData(writer, null);
-      writeWccData(writer, null);
+      this.writeWccData(writer, null);
+      this.writeWccData(writer, null);
     } else if (call.proc === 15) {
-      writePostOpAttr(writer, null);
-      writeWccData(writer, null);
+      this.writePostOpAttr(writer, null);
+      this.writeWccData(writer, null);
     } else {
-      writeWccData(writer, null);
+      this.writeWccData(writer, null);
     }
     return writer.build();
   }
@@ -798,8 +837,8 @@ export class FsNfsServer {
         } catch {
           dirStat = null;
         }
-        writePostOpAttr(writer, firstStat);
-        writeWccData(writer, dirStat);
+        this.writePostOpAttr(writer, firstStat);
+        this.writeWccData(writer, dirStat);
         return writer.build();
       }
       case 14: {
@@ -810,12 +849,12 @@ export class FsNfsServer {
         } catch {
           toDirStat = null;
         }
-        writeWccData(writer, firstStat);
-        writeWccData(writer, toDirStat);
+        this.writeWccData(writer, firstStat);
+        this.writeWccData(writer, toDirStat);
         return writer.build();
       }
       default:
-        writeWccData(writer, firstStat);
+        this.writeWccData(writer, firstStat);
         return writer.build();
     }
   }

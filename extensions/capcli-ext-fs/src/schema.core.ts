@@ -224,64 +224,54 @@ const isPickClass = (fieldClass: RegistryFieldClass | undefined): boolean => fie
 const isStripClass = (fieldClass: RegistryFieldClass | undefined): boolean =>
   fieldClass !== undefined && STRIP_CLASSES.includes(fieldClass);
 
-const stripLeafNames = (classes: Readonly<Record<string, RegistryFieldClass>>): ReadonlySet<string> => {
-  const names = new Set<string>();
-  for (const [path, fieldClass] of Object.entries(classes))
-    if (STRIP_CLASSES.includes(fieldClass)) names.add(path.slice(path.lastIndexOf(".") + 1));
-  return names;
-};
-
 type FieldClasses = Readonly<Record<string, RegistryFieldClass>>;
 
+const hasStripAncestor = (classes: FieldClasses, ancestorPath: string, candidate: string): boolean => {
+  const parts = candidate.split(".");
+  const ancestorParts = ancestorPath.length === 0 ? [] : ancestorPath.split(".");
+  for (let length = ancestorParts.length + 1; length < parts.length; length += 1)
+    if (isStripClass(classes[parts.slice(0, length).join(".")])) return true;
+  return false;
+};
+
 const hasKeptDescendant = (classes: FieldClasses, childPath: string): boolean =>
-  Object.keys(classes).some((candidate) => candidate.startsWith(`${childPath}.`) && isPickClass(classes[candidate]));
+  Object.keys(classes).some(
+    (candidate) =>
+      candidate.startsWith(`${childPath}.`) && isPickClass(classes[candidate]) && !hasStripAncestor(classes, childPath, candidate),
+  );
 
-function keepChild(
-  classes: FieldClasses,
-  stripLeaves: ReadonlySet<string>,
-  path: string,
-  key: string,
-  childPath: string,
-  childClass: RegistryFieldClass | undefined,
-): boolean {
-  if (isPickClass(childClass)) return true;
-  if (childClass !== undefined) return false;
-  if (hasKeptDescendant(classes, childPath)) return true;
-  return path.length > 0 && isPickClass(classes[path]) && !stripLeaves.has(key);
-}
-
-function projectArray(classes: FieldClasses, stripLeaves: ReadonlySet<string>, path: string, value: readonly JcsValue[]): JcsValue {
+function projectArray(classes: FieldClasses, path: string, value: readonly JcsValue[], ancestorPick: boolean): JcsValue {
   const items: JcsValue[] = [];
   for (const item of value) {
-    const projected = projectValue(classes, stripLeaves, path, item);
+    const projected = projectValue(classes, path, item, ancestorPick);
     if (projected !== undefined) items.push(projected);
   }
   return items;
 }
 
-function projectObject(classes: FieldClasses, stripLeaves: ReadonlySet<string>, path: string, value: JcsObject): JcsObject {
+function projectObject(classes: FieldClasses, path: string, value: JcsObject, ancestorPick: boolean): JcsObject {
   const out: Record<string, JcsValue> = {};
   for (const [key, child] of Object.entries(value)) {
     const childPath = path.length === 0 ? key : `${path}.${key}`;
-    const childClass = classes[childPath];
-    if (childClass === undefined && stripLeaves.has(key) && path.length > 0 && classes[path] !== undefined) continue;
-    const projected = projectValue(classes, stripLeaves, childPath, child);
+    const projected = projectValue(classes, childPath, child, ancestorPick);
     if (projected === undefined) continue;
-    if (keepChild(classes, stripLeaves, path, key, childPath, childClass)) out[key] = projected;
+    if (isPickClass(classes[childPath]) || ancestorPick || hasKeptDescendant(classes, childPath)) out[key] = projected;
   }
   return out;
 }
 
-function projectValue(classes: FieldClasses, stripLeaves: ReadonlySet<string>, path: string, value: JcsValue): JcsValue | undefined {
-  if (isStripClass(classes[path])) return undefined;
-  if (isJcsArray(value)) return projectArray(classes, stripLeaves, path, value);
-  if (isJcsObject(value)) return projectObject(classes, stripLeaves, path, value);
+function projectValue(classes: FieldClasses, path: string, value: JcsValue, ancestorPick: boolean): JcsValue | undefined {
+  const fieldClass = path.length === 0 ? undefined : classes[path];
+  if (isStripClass(fieldClass)) return undefined;
+  const pick = ancestorPick || isPickClass(fieldClass);
+  if (isJcsArray(value)) return projectArray(classes, path, value, pick);
+  if (isJcsObject(value)) return projectObject(classes, path, value, pick);
   return value;
 }
 
 export function projectDoc(classes: FieldClasses, doc: JcsValue): JcsValue {
   if (!isJcsObject(doc)) return doc;
-  return projectValue(classes, stripLeafNames(classes), "", doc) ?? {};
+  return projectValue(classes, "", doc, false) ?? {};
 }
 
 export function projectViewRow(columns: readonly RegistryViewColumn[], row: JcsObject): JcsObject {

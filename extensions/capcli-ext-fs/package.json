@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
+  "bin": {
+    "capcli-ext-fs": "./src/cli.wire.ts"
+  },
   "engines": {
     "bun": ">=1.4.4"
   },

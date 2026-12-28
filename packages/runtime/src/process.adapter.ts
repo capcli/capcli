@@ -133,6 +133,20 @@ export function readHostUid(): number | undefined {
   return typeof process.getuid === "function" ? process.getuid() : undefined;
 }
 
+export interface ProcessIds {
+  readonly uid: number;
+  readonly gid: number;
+}
+
+export function processIds(): ProcessIds | undefined {
+  if (typeof process.getuid !== "function" || typeof process.getgid !== "function") return undefined;
+  return { uid: process.getuid(), gid: process.getgid() };
+}
+
+export function readProcessArgv(): readonly string[] {
+  return Bun.argv.slice(2);
+}
+
 export function currentPid(): number {
   return process.pid;
 }

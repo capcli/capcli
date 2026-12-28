@@ -1,4 +1,4 @@
-export { assertValidValue, defaultSchemaValidator } from "./codec.core.js";
+export { assertValidValue, defaultSchemaValidator, partialSchemaNode } from "./codec.core.js";
 export { CodecError } from "./codec.core.js";
 export type { CodecErrno, CodecErrorOptions, CodecMode, FsCodec, SchemaValidator } from "./codec.types.js";
 export { jsonCodec } from "./codec-json.core.js";
@@ -7,8 +7,22 @@ export { yamlCodec } from "./codec-yaml.core.js";
 export { jsonlCodec } from "./codec-jsonl.core.js";
 export type { JsonlCodec, JsonlCodecOptions, JsonlDiff } from "./codec-jsonl.core.js";
 export { TOON_HEADER, toonCodec } from "./codec-toon.core.js";
-export { CONFORMANCE_CORPUS, CONFORMANCE_SCHEMA, assertConformance, deepEqualStrict, runConformance } from "./conformance.core.js";
-export type { ConformanceCase, ConformanceCaseResult, ConformanceOptions, ConformanceReport } from "./conformance.core.js";
+export {
+  CONFORMANCE_CORPUS,
+  CONFORMANCE_JSON_HUMAN_EDITS,
+  CONFORMANCE_JSON_MALFORMED,
+  CONFORMANCE_SCHEMA,
+  assertConformance,
+  deepEqualStrict,
+  runConformance,
+} from "./conformance.core.js";
+export type {
+  ConformanceAcceptedCase,
+  ConformanceCase,
+  ConformanceCaseResult,
+  ConformanceOptions,
+  ConformanceReport,
+} from "./conformance.core.js";
 export { asTransportError, transportError } from "./transport.core.js";
 export { FsTransportError } from "./transport.core.js";
 export type { RpcInvoker, RpcVerb } from "./transport.types.js";
@@ -62,7 +76,9 @@ export {
   NFS3ERR_JUKEBOX,
   NFS3ERR_NOTEMPTY,
 } from "./errno.core.js";
-export { FsWritePlane, FsWriteError } from "./write-plane.core.js";
+export { DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES, FsWritePlane, FsWriteError } from "./write-plane.core.js";
 export type { WritePlaneOptions } from "./write-plane.core.js";
 export type { WriteBufferStore } from "./namespace.core.js";
 export type { FsTransportErrorOptions } from "./transport.types.js";
+export { runFsCli } from "./cli.wire.js";
+export type { FsCliConfig, FsCliDeps } from "./cli.wire.js";

@@ -48,6 +48,32 @@ export function assertValidValue(schema: SchemaNode, value: unknown, validate: S
   return strict;
 }
 
+type PartialHandler<K extends SchemaNode["kind"]> = (schema: Extract<SchemaNode, { readonly kind: K }>) => SchemaNode;
+
+const partialHandlers: { readonly [K in SchemaNode["kind"]]: PartialHandler<K> } = {
+  primitive: (schema) => schema,
+  enum: (schema) => schema,
+  literal: (schema) => schema,
+  io_reply: (schema) => schema,
+  opaque: (schema) => schema,
+  array: (schema) => ({ ...schema, items: partialSchemaNode(schema.items) }),
+  optional: (schema) => ({ ...schema, inner: partialSchemaNode(schema.inner) }),
+  nullable: (schema) => ({ ...schema, inner: partialSchemaNode(schema.inner) }),
+  object: (schema) => {
+    const properties: Record<string, SchemaNode> = {};
+    for (const [key, property] of Object.entries(schema.properties)) properties[key] = partialSchemaNode(property);
+    return { ...schema, properties, required: [] };
+  },
+};
+
+function applyPartial<K extends SchemaNode["kind"]>(schema: Extract<SchemaNode, { readonly kind: K }>): SchemaNode {
+  return partialHandlers[schema.kind](schema);
+}
+
+export function partialSchemaNode(schema: SchemaNode): SchemaNode {
+  return applyPartial(schema);
+}
+
 export function decodeUtf8OrInvalid(bytes: Uint8Array): string {
   try {
     return decodeUtf8(bytes);

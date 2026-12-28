@@ -1,4 +1,4 @@
-import { isArrayOf } from "@capcli/protocol";
+import { isArrayOf, utf8Bytes } from "@capcli/protocol";
 import type { SchemaNode } from "@capcli/protocol";
 import { checkedDoc, invalid } from "./codec.core.js";
 import { CodecError } from "./codec.core.js";
@@ -114,6 +114,43 @@ export const CONFORMANCE_CORPUS: readonly ConformanceCase[] = [
   },
 ];
 
+export interface ConformanceAcceptedCase {
+  readonly name: string;
+  readonly bytes: Uint8Array;
+  readonly doc: Readonly<Record<string, unknown>>;
+}
+
+export const CONFORMANCE_JSON_HUMAN_EDITS: readonly ConformanceAcceptedCase[] = [
+  {
+    name: "human-pretty-unsorted",
+    bytes: utf8Bytes('{\n  "s": "edited",\n  "obj": { "y": 3, "x": "a" },\n  "i": 2\n}\n'),
+    doc: { s: "edited", obj: { x: "a", y: 3 }, i: 2 },
+  },
+  {
+    name: "human-spaced-single-line",
+    bytes: utf8Bytes('{ "i" : 7 , "b" : true }'),
+    doc: { i: 7, b: true },
+  },
+  {
+    name: "human-trailing-blank-lines",
+    bytes: utf8Bytes('{"s":"x"}\n\n'),
+    doc: { s: "x" },
+  },
+];
+
+export const CONFORMANCE_JSON_MALFORMED: readonly Uint8Array[] = [
+  utf8Bytes("{"),
+  utf8Bytes("not json"),
+  new Uint8Array([0xff, 0xfe]),
+  utf8Bytes('{"s":1,}'),
+  utf8Bytes('{"s":"a","s":"b"}'),
+  utf8Bytes('{"obj":{"x":"a","x":"b"}}'),
+  utf8Bytes('{"n":1e999}'),
+  utf8Bytes('{"n":-0}'),
+  utf8Bytes('{"s":"\\ud800"}'),
+  utf8Bytes('{"s":"x"} {"s":"y"}'),
+];
+
 export interface ConformanceCaseResult {
   readonly name: string;
   readonly ok: boolean;
@@ -129,6 +166,7 @@ export interface ConformanceReport {
 
 export interface ConformanceOptions {
   readonly malformed?: readonly Uint8Array[] | undefined;
+  readonly accepted?: readonly ConformanceAcceptedCase[] | undefined;
 }
 
 const errorDetail = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -172,6 +210,16 @@ function malformedCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, bytes
   }
 }
 
+function acceptedCaseResult<Doc>(codec: FsCodec<Doc>, schema: SchemaNode, testCase: ConformanceAcceptedCase): ConformanceCaseResult {
+  try {
+    const decoded: unknown = codec.decode?.(testCase.bytes, schema);
+    const ok = deepEqualStrict(decoded, testCase.doc);
+    return { name: testCase.name, ok, detail: ok ? undefined : "accepted bytes decoded to a different value" };
+  } catch (error) {
+    return { name: testCase.name, ok: false, detail: errorDetail(error) };
+  }
+}
+
 export function runConformance<Doc>(
   codec: FsCodec<Doc>,
   schema: SchemaNode,
@@ -183,7 +231,11 @@ export function runConformance<Doc>(
     codec.mode === "rw" && codec.decode !== undefined
       ? (options.malformed ?? []).map((bytes, index) => malformedCaseResult(codec, schema, bytes, index))
       : [];
-  const cases = [...docCases, ...malformedCases];
+  const acceptedCases =
+    codec.mode === "rw" && codec.decode !== undefined
+      ? (options.accepted ?? []).map((testCase) => acceptedCaseResult(codec, schema, testCase))
+      : [];
+  const cases = [...docCases, ...malformedCases, ...acceptedCases];
   return { codecId: codec.id, mode: codec.mode, ok: cases.every((entry) => entry.ok), cases };
 }
 

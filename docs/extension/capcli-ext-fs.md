@@ -58,7 +58,7 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
 - Both verbs require the `view:journal` right and are scope-locked to the permit `scope_key`; a payload `scope_key` only narrows within it.
 - `max_taint` defaults to `clean`: snapshot omits untrusted rows, and tail emits a redacted eviction marker with `post_state: null` for untrusted rows, so a `clean` → `untrusted` flip evicts the row from the index without leaking its bytes. Explicit `max_taint: "untrusted"` returns full untrusted entries.
 - Snapshot is paginated: `limit <= 200`, `after_key` requests the next page, `next_cursor` carries the continuation. Page 1 fixes `snapshot_commit_seq`; after replaying all pages the mount tails with `after_seq = snapshot_commit_seq`. Pages may drift while tailing; replay plus tail converge through idempotent `(cell_type, pk, state_epoch)` upsert.
-- Row `state_epoch` semantics differ by verb: `log.snapshot` rows carry the partition's current epoch; `log.tail` rows carry the pre-write epoch of the committed turn, so the epoch after applying a tail row is `state_epoch + 1`. Index upsert compares snapshot epochs directly and tail epochs plus one. A committed delete turn journals `deleted_at` at the turn timestamp; tail tombstones carry `deleted_at != null` with `post_state: null`, distinct from orphan rows (`post_state: null`, `deleted_at: null`).
+- Row `state_epoch` semantics differ by verb: `log.snapshot` rows carry the partition's current epoch; `log.tail` rows carry the pre-write epoch of the committed turn, so the epoch after applying a tail row is `state_epoch + 1`. Index upsert compares snapshot epochs directly and tail epochs plus one. A committed delete turn journals `deleted_at` at the turn timestamp; tail tombstones carry `deleted_at != null` with `post_state: null`, distinct from orphan rows (`post_state: null`, `deleted_at: null`, clean taint). Orphan rows stay hidden from the namespace with their epoch retained, and a recreate fences at the orphan epoch. Deletes journaled before `deleted_at` existed surface as orphans and fence identically.
 - `mode: "history"` is denied on the control RPC, and `limit` above `200` is rejected.
 
 ### Write Plane (`emit --wait`)
@@ -95,9 +95,11 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
 - Default projection reads `bundle.schema` `field_classes` and includes **`key | identity | semantic`** only.
 - `.secret()` (already masked at journal commit), `.noise()`, and `.volatile()` are stripped from default end-data files.
 - `taintView`:
-  - `clean_only` *(default)* — untrusted rows omitted from namespace
-  - `xattr` — untrusted rows visible with `user.capcli.taint=untrusted`
-  - `dir_shard` — separates `clean/` and `untrusted/` subtrees
+  - `clean_only` *(default, v1)* — untrusted rows omitted from namespace
+  - `xattr` — untrusted rows visible with `user.capcli.taint=untrusted` — **deferred to v2; not implemented in v1**
+  - `dir_shard` — separates `clean/` and `untrusted/` subtrees — **deferred to v2; not implemented in v1**
+
+  v1 serves `clean_only` only. The `xattr` and `dir_shard` views are v2 scope: no v1 config value, mount option, or namespace layout exposes untrusted rows through either view.
 
 ---
 
@@ -107,18 +109,40 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
 - Driver boundary stays pluggable for FUSE3 (Linux) and WinFsp (Windows) without changing codecs, index, or write logic.
 
 ### Atomic Edit & `sed -i` Semantics (`writeOn: "file_sync_commit_rename"`)
-Flush triggers are `FILE_SYNC`, `COMMIT`, and `RENAME`. Writes buffer in memory until `FILE_SYNC` (`fsync()`), `COMMIT` (explicit commit op), or `RENAME` onto the target path; `close()` alone never emits, and the buffer stays keyed to its path for a later flush trigger.
+Flush triggers are a complete `DATA_SYNC`/`FILE_SYNC` write, `COMMIT`, and `RENAME`. Writes buffer in memory until a stable write completes the document (`fsync()`), `COMMIT` (explicit commit op), or `RENAME` onto the target path; `close()` alone never emits, and the buffer stays keyed to its path for a later flush trigger. A stable chunk whose buffered bytes are not yet a complete valid document is held: the `WRITE` reply carries stable flag `UNSTABLE` (`0`) with status `0`, zero emits run, and `.last_error` stays clear until `COMMIT` or a completing chunk decides the document; `COMMIT` on still-malformed bytes rejects `EINVAL` and sets `.last_error` then. The `WRITE` reply stable flag is `FILE_SYNC` (`2`) only when the write committed, `UNSTABLE` (`0`) otherwise. A `stable_how` outside `0..2` rejects `EINVAL`.
 
-1. `open()` / `getattr()` / `read()` records a short-lived baseline `{ epoch, content_sha256, captured_at }` keyed by handle (and last-read path entry with bounded TTL to survive temp-file renames).
-2. `FILE_SYNC` or `COMMIT` on a target path flushes its buffer through `update(prev, next)` against the baseline `epoch`; a missing baseline rejects blind overwrite with `ESTALE`.
+Row file names are canonical percent-escaped partition keys only. An unescaped, double-escaped, or otherwise non-canonical row name does not resolve, and `CREATE`, `RENAME`, and `COMMIT` against a non-canonical row name reject `EINVAL`.
+
+1. `READ` of a target records a short-lived baseline `{ epoch, content_sha256, captured_at }` with bounded TTL, surviving temp-file renames. `LOOKUP`, `GETATTR`, and directory scans never create or refresh a baseline.
+2. A stable write or `COMMIT` on a target path flushes its buffer through `update(prev, next)` against the baseline `epoch`; a missing, expired, or stale baseline against an existing target rejects blind overwrite with `ESTALE`, and another writer's commit stays intact. A create against a target with no live row needs no baseline and fences at the index epoch: tombstone epoch after delete, orphan epoch for a hidden orphan row, `0` only for a partition that has never existed.
 3. Unknown/dotfile temp names (e.g. `sedXXXXXX`, `.foo.tmp`) buffer purely in memory — creating a temp file **never** emits a signal.
 4. On `RENAME` (`rename(tmp -> <model>/<pk>.<ext>)`):
-   - Existing `<pk>`: consume baseline `epoch` + `prev_doc` and invoke `update(prev, next)`. Missing baseline rejects blind overwrite with `ESTALE`.
+   - Existing `<pk>`: consume baseline `epoch` + `prev_doc` and invoke `update(prev, next)`. Missing, expired, or stale baseline rejects blind overwrite with `ESTALE`.
    - New `<pk>`: invoke `create(doc)` with `expected_epoch: 0` for a never-existing partition, or the tombstone epoch when recreating after delete (§2).
 5. On `unlink(<model>/<pk>.<ext>)`: invoke `delete(prev)` (soft-delete tombstone via cell's `ctx.delete()` message).
 6. Successful settled `emit --wait` refreshes the in-memory index to `>= commit_seq`, using the returned `commit_seq`, before returning success so an immediate `cat` reflects the committed state.
 
 ---
+
+### CLI Entrypoint
+
+The host process entrypoint is `capcli-ext-fs` (`extensions/capcli-ext-fs/src/cli.wire.ts`, the package `bin`). It loads a JSON config file named by `--config` or `CAPCLI_FS_CONFIG`, bootstraps the state index, starts tail polling, binds the NFS listener on `127.0.0.1`, and prints the mount commands for the bound port. `SIGINT` and `SIGTERM` stop the listener and the poller and exit `0`. A bootstrap or bind failure exits nonzero with the diagnostic code on stderr and prints no mount command.
+
+```sh
+CAPCLI_FS_PERMIT=<permit> capcli-ext-fs --config fs.json --mountpoint <mountpoint>
+```
+
+```json
+{ "endpoint": "<state>/public/capcli.sock", "port": 0, "scopeKey": "tenant_a",
+  "mounts": { "buyer": { "mode": "rw", "create": "register", "update": "rename" } } }
+```
+
+Config keys are exactly `endpoint`, `permitEnv`, `port`, `scopeKey`, `maxTaint`, `pollIntervalMs`, `mountpoint`, `ownerUid`, `ownerGid`, and `mounts`; unknown keys reject at startup. `mounts` values carry the mount-config shape of §6 with mapper values as message names; cells absent from `mounts` are read-only. `CAPCLI_FS_ENDPOINT`, `CAPCLI_FS_PORT`, and `CAPCLI_FS_MOUNTPOINT` override file values, and `--endpoint`, `--port`, and `--mountpoint` override the environment. The permit token comes from the environment variable named by `permitEnv` (default `CAPCLI_FS_PERMIT`), never from the config file, and no file under `.capcli/` is read. `port: 0` binds an ephemeral port. File attributes carry the host process uid/gid, overridable per server through `ownerUid` and `ownerGid`. On startup the CLI prints both mount forms for the bound port, with `ro` unless any cell mount is `rw`:
+
+```sh
+mount -t nfs -o vers=3,proto=tcp,port=<port>,mountport=<port>,ro,actimeo=0,noac,nolock 127.0.0.1:/ <mountpoint>
+mount_nfs -o vers=3,proto=tcp,port=<port>,mountport=<port>,ro,actimeo=0,noac,nolock 127.0.0.1:/ <mountpoint>
+```
 
 ## 5. Pluggable Format Codecs (`FsCodec`)
 
@@ -137,16 +161,16 @@ export interface FsCodec<Doc = unknown> {
 
 | Codec | Default Mode | Round-Trip Rule |
 |---|---|---|
-| `json` (canonical JCS, RFC 8785) | `rw` | Lossless, strict types, sorted keys |
+| `json` (canonical JCS, RFC 8785) | `rw` | Encode canonical JCS, sorted keys, one trailing newline. Decode accepts human edits (pretty-printed, unsorted, spaced); duplicate keys and malformed input reject `EINVAL`; `strictCanonical: true` opts into canonical-only decode |
 | `yaml` (YAML 1.2 Core Schema) | `rw` *(single-entity)* | Decoded output **must** pass strict `state_schema` validation; rejects Norway-problem/octal/date coercion |
-| `jsonl` (1 record per line) | `ro` *(`rw` opt-in)* | `rw` allowed only with `diffKey` (diff by PK, **never** line index) |
+| `jsonl` (1 record per line) | `ro` *(`rw` opt-in)* | Encode canonical JCS lines; decode accepts human-edited lines as `json` does, duplicate keys reject, `strictCanonical: true` opts into canonical-line-only decode. `rw` allowed only with `diffKey` (diff by PK, **never** line index) |
 | `toon` (tabular compact) | `ro` *(strict)* | Positional/delimiter-sensitive; blocked from `rw` |
 | Custom (CSV, TOML, Markdown frontmatter) | `ro` unless proven | Must pass lossless harness before `rw` |
 
 ### Mandatory Conformance Harness
 Any codec claiming `mode: 'rw'` must pass before mount boot:
 - `decode(encode(doc, schema), schema)` deep-equals `doc` across empty strings, nulls, escaped quotes, commas, newlines, Unicode, integers, floats, and booleans matching `no`/`on`/`0123`.
-- Malformed bytes reject synchronously with `EINVAL` before RPC dispatch.
+- Malformed bytes reject synchronously with `EINVAL` before RPC dispatch. Human-edited JSON (pretty-printed, unsorted, spaced) decodes to the canonical document; encode output stays canonical.
 
 ---
 
@@ -193,6 +217,8 @@ export default fsExtension('workspace_fs', {
 ### Opt-In Cell Hints via `.meta('fs', ...)`
 Cells may optionally declare mount defaults via existing `cell().meta('fs', { format, mode, path })` metadata in `cells/`. Extension-level `mounts` config always wins and can bind any cell without editing `cells/`.
 
+`partial: true` validates present fields only: required fields relax recursively, every present field validates against its schema node and field class, and a present secret, noise, volatile, or unknown field rejects `EINVAL`. A cell holding secret fields at any depth requires `partial: true` with a patch update mapper.
+
 ---
 
 ## 7. Transaction Semantics & Error Mapping
@@ -222,9 +248,9 @@ Cells may optionally declare mount defaults via existing `cell().meta('fs', { fo
 
 - **Bootstrap:** paginated `log.snapshot` (`mode: "state"`, `limit <= 200`, `after_key` / `next_cursor`) hydrates the in-memory index at the `snapshot_commit_seq` fixed by page 1, before serving mount traffic; `log.tail` then runs from `after_seq = snapshot_commit_seq` (§2 drift and upsert rules apply).
 - **Incremental updates:** `log.tail` applies upserts, tombstone evictions (`deleted_at != null`, `post_state: null`), and taint eviction markers (`post_state: null` under `max_taint: "clean"`).
-- **Bundle cutover:** `bundle_changed` entries reach scope-locked tailers. On `bundle_changed` the mount re-reads `bundle.schema`, re-snapshots into a fresh in-memory tree, and swaps pointers atomically. `registry.json` is not read by the mount; bootstrap, cutover, and rebuild use zero `.capcli/` access.
+- **Bundle cutover:** `bundle_changed` entries reach scope-locked tailers. On `bundle_changed` the mount re-reads `bundle.schema`, re-snapshots into a fresh in-memory tree, and swaps pointers atomically; the index generation increments and view caches keyed to bundle sha, cursor, and generation invalidate. `registry.json` is not read by the mount; bootstrap, cutover, and rebuild use zero `.capcli/` access.
 - **Cursor expiry:** `E_CURSOR_EXPIRED` triggers re-bootstrap from a fresh paginated `log.snapshot` at its new `snapshot_commit_seq`, then tail from `after_seq = snapshot_commit_seq`.
-- **Stale handles across rebuild:** active pre-rebuild write baselines fail `ESTALE` rather than writing against old schemas.
+- **Stale handles across rebuild:** file handles carry the index generation, so every pre-rebuild handle fails `ESTALE` after a bundle rebuild and clients re-lookup by path or remount. The rebuild clears every write baseline: a rename or flush against an existing target under a pre-rebuild baseline fails `ESTALE`, and a fresh `READ` re-baselines under the new generation.
 
 ---
 

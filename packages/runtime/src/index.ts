@@ -141,7 +141,9 @@ export {
   exitProcess,
   newTraceId,
   nowMs,
+  processIds,
   readHostUid,
+  readProcessArgv,
   registerShutdownHook,
   sleepMs,
   spawnProcess,
@@ -151,6 +153,7 @@ export {
   writeStderrJsonLog,
 } from "./process.adapter.js";
 export type {
+  ProcessIds,
   SpawnProcessOptions,
   SpawnSyncProcessOptions,
   SpawnSyncProcessResult,

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { extname, relative } from "node:path";
 import ts from "typescript";
+import { parseJsonObject } from "./scaffolds.wire.js";
 import { CODE_EXTS, type GateIssue, lineColAt } from "./types.core.js";
 
 const TS_DIRECTIVE_RE = /^(?:\/\/|\/\*)\s*(?:@ts-expect-error\b|@ts-ignore\b|@ts-nocheck\b|biome-ignore(?:-all)?\b|jscpd:)/;
@@ -153,13 +154,64 @@ export function checkAllComments(rootDir: string, files: readonly string[], issu
   }
 }
 
-function isBinEntryFile(rel: string): boolean {
+function normalizeBinTarget(packageRel: string, target: string): string | null {
+  const dir = packageRel.includes("/") ? packageRel.slice(0, packageRel.lastIndexOf("/")) : "";
+  const segments: string[] = [];
+  for (const segment of `${dir}/${target}`.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (segments.length === 0) return null;
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments.length === 0 ? null : segments.join("/");
+}
+
+function binValuesOf(bin: ts.Expression): string[] {
+  const values: string[] = [];
+  if (ts.isStringLiteral(bin)) values.push(bin.text);
+  if (ts.isObjectLiteralExpression(bin)) {
+    for (const entry of bin.properties)
+      if (ts.isPropertyAssignment(entry) && ts.isStringLiteral(entry.initializer)) values.push(entry.initializer.text);
+  }
+  return values;
+}
+
+function declaredBinTargetsOf(filePath: string, rel: string): string[] {
+  const obj = parseJsonObject(filePath);
+  if (obj === null) return [];
+  const targets: string[] = [];
+  for (const prop of obj.properties) {
+    if (!ts.isPropertyAssignment(prop) || !ts.isStringLiteral(prop.name) || prop.name.text !== "bin") continue;
+    for (const value of binValuesOf(prop.initializer)) {
+      const normalized = normalizeBinTarget(rel, value);
+      if (normalized !== null) targets.push(normalized);
+    }
+  }
+  return targets;
+}
+
+export function collectDeclaredBinTargets(rootDir: string, files: readonly string[]): ReadonlySet<string> {
+  const targets = new Set<string>();
+  for (const filePath of files) {
+    const rel = relative(rootDir, filePath).replaceAll("\\", "/");
+    if (!/^(?:package\.json|(?:packages|extensions)\/[^/]+\/package\.json)$/.test(rel)) continue;
+    if (!existsSync(filePath)) continue;
+    for (const target of declaredBinTargetsOf(filePath, rel)) targets.add(target);
+  }
+  return targets;
+}
+
+function isBinEntryFile(rel: string, binTargets: ReadonlySet<string> | undefined): boolean {
+  if (binTargets?.has(rel)) return true;
   const base = rel.split("/").pop() ?? "";
   return /(?:^|[-_.])bin(?:\.|$)/.test(base);
 }
 
-export function checkSourceFileComments(sf: ts.SourceFile, rel: string, issues: GateIssue[]): void {
-  if (sf.text.startsWith("#!") && !isBinEntryFile(rel)) {
+export function checkSourceFileComments(sf: ts.SourceFile, rel: string, issues: GateIssue[], binTargets?: ReadonlySet<string>): void {
+  if (sf.text.startsWith("#!") && !isBinEntryFile(rel, binTargets)) {
     issues.push({ file: rel, line: 1, col: 1, rule: "shebang-scope", message: "shebang allowed only in bin entry files" });
   }
   const visit = (node: ts.Node): void => {

@@ -17,6 +17,7 @@ export interface IndexRow {
   readonly deletedAt: number | null;
   readonly commitSeq: number;
   readonly evicted: boolean;
+  readonly orphan: boolean;
 }
 
 export interface FsTimer {
@@ -37,17 +38,27 @@ export interface SyncResult {
   readonly applied: number;
   readonly rebuilt: boolean;
   readonly cursor: number;
+  readonly generation: number;
 }
 
 interface ViewCacheEntry {
   readonly bundleSha256: string | null;
+  readonly cursor: number;
   readonly rows: readonly JcsObject[];
 }
 
+interface SyncOutcome {
+  readonly applied: number;
+  readonly needsRebuild: boolean;
+  readonly state: IndexState;
+}
+
+const MAX_REBUILD_ATTEMPTS = 3;
+
 interface IndexState {
   readonly schema: BundleSchema;
-  rows: Map<string, IndexRow>;
-  cursor: number;
+  readonly rows: Map<string, IndexRow>;
+  readonly cursor: number;
   readonly viewCache: Map<string, ViewCacheEntry>;
 }
 
@@ -168,6 +179,7 @@ const isStale = (existing: IndexRow, entry: ChangefeedRowEntry): boolean =>
 interface RowProjection {
   readonly doc: JcsValue | null;
   readonly evicted: boolean;
+  readonly orphan: boolean;
 }
 
 function rowProjection(
@@ -175,15 +187,13 @@ function rowProjection(
   entry: ChangefeedRowEntry,
   maxTaint: "clean" | "untrusted",
   orphan: boolean,
-  fromTail: boolean,
-  hasExisting: boolean,
 ): RowProjection {
-  if (entry.deleted_at !== null) return { doc: null, evicted: false };
-  if (orphan && fromTail && hasExisting) return { doc: null, evicted: false };
-  if (isEviction(entry) || orphan) return { doc: null, evicted: true };
-  if (entry.taint === "untrusted" && maxTaint === "clean") return { doc: null, evicted: true };
-  if (cell === undefined) return { doc: null, evicted: true };
-  return { doc: projectDoc(cell.field_classes, entry.post_state), evicted: false };
+  if (entry.deleted_at !== null) return { doc: null, evicted: false, orphan: false };
+  if (orphan) return { doc: null, evicted: false, orphan: true };
+  if (isEviction(entry)) return { doc: null, evicted: true, orphan: false };
+  if (entry.taint === "untrusted" && maxTaint === "clean") return { doc: null, evicted: true, orphan: false };
+  if (cell === undefined) return { doc: null, evicted: true, orphan: false };
+  return { doc: projectDoc(cell.field_classes, entry.post_state), evicted: false, orphan: false };
 }
 
 function decideRow(
@@ -191,13 +201,12 @@ function decideRow(
   existing: IndexRow | undefined,
   entry: ChangefeedRowEntry,
   maxTaint: "clean" | "untrusted",
-  fromTail: boolean,
 ): IndexRow | null {
   const cell = schema.cells[entry.cell_type];
   const orphan = isOrphan(entry);
-  if (orphan && (cell === undefined || existing === undefined)) return null;
+  if (orphan && cell === undefined) return null;
   if (existing !== undefined && isStale(existing, entry)) return null;
-  const projection = rowProjection(cell, entry, maxTaint, orphan, fromTail, existing !== undefined);
+  const projection = rowProjection(cell, entry, maxTaint, orphan);
   return {
     cellType: entry.cell_type,
     partitionKey: entry.partition_key,
@@ -205,9 +214,10 @@ function decideRow(
     doc: projection.doc,
     stateEpoch: entry.state_epoch,
     taint: entry.taint,
-    deletedAt: entry.deleted_at ?? (orphan && fromTail && existing !== undefined ? entry.ctx_ts : null),
+    deletedAt: entry.deleted_at,
     commitSeq: entry.commit_seq,
     evicted: projection.evicted,
+    orphan: projection.orphan,
   };
 }
 
@@ -221,10 +231,9 @@ function decideEntry(
   rows: ReadonlyMap<string, IndexRow>,
   entry: ChangefeedRowEntry,
   maxTaint: "clean" | "untrusted",
-  fromTail: boolean,
 ): RowUpdate | null {
   const key = rowKey(entry.cell_type, entry.scope_key, entry.partition_key);
-  const row = decideRow(schema, rows.get(key), entry, maxTaint, fromTail);
+  const row = decideRow(schema, rows.get(key), entry, maxTaint);
   return row === null ? null : { key, row };
 }
 
@@ -258,6 +267,7 @@ export class FsStateIndex {
   private readonly pollIntervalMs: number;
   private readonly timer: FsTimer;
   private state: IndexState | null = null;
+  private generationValue = 1;
   private pollHandle: unknown;
   private syncing = false;
   lastError: FsTransportError | null = null;
@@ -282,6 +292,10 @@ export class FsStateIndex {
 
   get bundleSha256(): string | null {
     return this.state?.schema.bundle_sha256 ?? null;
+  }
+
+  get generation(): number {
+    return this.generationValue;
   }
 
   private async invoke(verb: "bundle.schema" | "log.snapshot" | "log.tail" | "query", payload: JcsObject): Promise<unknown> {
@@ -315,7 +329,7 @@ export class FsStateIndex {
       );
       if (pageOneSeq === null) pageOneSeq = page.snapshotCommitSeq;
       for (const entry of page.entries) {
-        const update = decideEntry(schema, rows, entry, this.maxTaint, false);
+        const update = decideEntry(schema, rows, entry, this.maxTaint);
         if (update !== null) rows.set(update.key, update.row);
       }
       if (!page.hasMore) break;
@@ -325,44 +339,61 @@ export class FsStateIndex {
     return { schema, rows, cursor: pageOneSeq ?? 0, viewCache: new Map() };
   }
 
-  async bootstrap(): Promise<SyncResult> {
-    const fresh = await this.buildState();
+  private swapState(fresh: IndexState): void {
+    if (this.state !== null) this.generationValue += 1;
     this.state = fresh;
-    return this.syncOnce();
   }
 
-  private async rebuild(): Promise<SyncResult> {
-    const fresh = await this.buildState();
-    this.state = fresh;
-    const result = await this.syncOnce();
-    return { ...result, rebuilt: true };
-  }
-
-  async syncOnce(): Promise<SyncResult> {
-    if (this.state === null) return this.bootstrap();
-    const state = this.state;
+  private async syncState(state: IndexState): Promise<SyncOutcome> {
     let batch: TailBatch;
     try {
       batch = decodeTailBatch(await this.invoke("log.tail", this.logPayload({ limit: this.tailLimit, after_seq: state.cursor })));
     } catch (error) {
       const transport = asTransportError(error);
-      if (transport.code === DiagCode.E_CURSOR_EXPIRED) return this.rebuild();
+      if (transport.code === DiagCode.E_CURSOR_EXPIRED) return { applied: 0, needsRebuild: true, state };
       throw transport;
     }
-    if (batch.entries.some((entry) => entry.kind === "bundle_changed")) return this.rebuild();
+    if (batch.entries.some((entry) => entry.kind === "bundle_changed")) return { applied: 0, needsRebuild: true, state };
     const rows = new Map(state.rows);
     let applied = 0;
     for (const entry of batch.entries) {
       if (entry.kind !== "row") continue;
-      const update = decideEntry(state.schema, rows, entry, this.maxTaint, true);
+      const update = decideEntry(state.schema, rows, entry, this.maxTaint);
       if (update === null) continue;
       rows.set(update.key, update.row);
       applied += 1;
     }
-    if (applied > 0) state.rows = rows;
-    if (batch.highWater > state.cursor) state.cursor = batch.highWater;
+    const cursor = Math.max(state.cursor, batch.highWater);
+    if (applied === 0 && cursor === state.cursor) return { applied, needsRebuild: false, state };
+    return { applied, needsRebuild: false, state: { ...state, rows: applied > 0 ? rows : state.rows, cursor } };
+  }
+
+  private async rebuild(): Promise<SyncResult> {
+    for (let attempt = 0; attempt < MAX_REBUILD_ATTEMPTS; attempt += 1) {
+      const fresh = await this.buildState();
+      const outcome = await this.syncState(fresh);
+      if (outcome.needsRebuild) continue;
+      this.swapState(outcome.state);
+      this.lastError = null;
+      return { applied: outcome.applied, rebuilt: true, cursor: outcome.state.cursor, generation: this.generationValue };
+    }
+    throw new FsTransportError(
+      DiagCode.E_CURSOR_EXPIRED,
+      `state index rebuild did not settle in ${MAX_REBUILD_ATTEMPTS} attempts; previous index generation ${this.generationValue} keeps serving`,
+    );
+  }
+
+  async bootstrap(): Promise<SyncResult> {
+    return this.rebuild();
+  }
+
+  async syncOnce(): Promise<SyncResult> {
+    if (this.state === null) return this.bootstrap();
+    const outcome = await this.syncState(this.state);
+    if (outcome.needsRebuild) return this.rebuild();
+    this.state = outcome.state;
     this.lastError = null;
-    return { applied, rebuilt: false, cursor: state.cursor };
+    return { applied: outcome.applied, rebuilt: false, cursor: outcome.state.cursor, generation: this.generationValue };
   }
 
   start(): void {
@@ -398,7 +429,7 @@ export class FsStateIndex {
     if (this.state === null) return [];
     const rows = [...this.state.rows.values()];
     const visible = rows.filter(
-      (row) => row.doc !== null && row.deletedAt === null && (this.maxTaint === "untrusted" || row.taint === "clean"),
+      (row) => row.doc !== null && row.deletedAt === null && !row.orphan && (this.maxTaint === "untrusted" || row.taint === "clean"),
     );
     return cellType === undefined ? visible : visible.filter((row) => row.cellType === cellType);
   }
@@ -415,13 +446,15 @@ export class FsStateIndex {
     if (view === undefined) fail(`view ${JSON.stringify(viewId)} is not in bundle.schema for this permit`);
     const cacheKey = `${viewId}\0${canonicalizeJcs(params)}`;
     const cached = state.viewCache.get(cacheKey);
-    if (cached !== undefined && cached.bundleSha256 === state.schema.bundle_sha256) return cached.rows;
+    if (cached !== undefined && cached.bundleSha256 === state.schema.bundle_sha256 && cached.cursor === state.cursor) return cached.rows;
+    const cursorAtQuery = state.cursor;
     const raw = await this.invoke("query", { view: viewId, params });
+    if (this.state !== state) return this.queryView(viewId, params);
     const rows = queryRows(raw).map((row, index) => {
       if (!isJcsObject(row)) return fail(`query rows[${index}] must be an object`);
       return projectViewRow(view.columns, row);
     });
-    state.viewCache.set(cacheKey, { bundleSha256: state.schema.bundle_sha256, rows });
+    state.viewCache.set(cacheKey, { bundleSha256: state.schema.bundle_sha256, cursor: cursorAtQuery, rows });
     return rows;
   }
 }

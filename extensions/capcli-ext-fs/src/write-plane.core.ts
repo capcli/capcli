@@ -1,9 +1,9 @@
-import { DiagCode, canonicalizeJcs, isJcsObject, sha256HexPure } from "@capcli/protocol";
-import type { JcsObject, JcsValue, SchemaNode } from "@capcli/protocol";
+import { DiagCode, canonicalizeJcs, isJcsArray, isJcsObject, sha256HexPure } from "@capcli/protocol";
+import type { JcsObject, JcsValue, RegistryFieldClass, SchemaNode } from "@capcli/protocol";
 import { nowMs, sleepMs } from "@capcli/runtime";
 import { jsonCodec } from "./codec-json.core.js";
 import { yamlCodec } from "./codec-yaml.core.js";
-import { assertValidValue } from "./codec.core.js";
+import { assertValidValue, partialSchemaNode } from "./codec.core.js";
 import { CodecError } from "./codec.core.js";
 import {
   NFS3ERR_EXIST,
@@ -27,6 +27,8 @@ import type { CellFormat, FsNamespace, FsNode, WriteBufferStore } from "./namesp
 import { asTransportError } from "./transport.core.js";
 import { FsTransportError } from "./transport.core.js";
 import type { RpcInvoker } from "./transport.types.js";
+
+export const DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES = 4194304;
 
 export interface WritePlaneOptions {
   readonly baselineTtlMs?: number | undefined;
@@ -69,10 +71,13 @@ interface TargetRef {
 const joinPath = (dirPath: string, name: string): string => (dirPath === "/" ? `/${name}` : `${dirPath}/${name}`);
 
 const lenient = { validate: (): readonly string[] => [] };
-const json = jsonCodec<JcsValue>(lenient);
-const yaml = yamlCodec<JcsValue>(lenient);
+const seedJson = jsonCodec<JcsValue>(lenient);
+const seedYaml = yamlCodec<JcsValue>(lenient);
 const strictJson = jsonCodec<JcsValue>();
 const strictYaml = yamlCodec<JcsValue>();
+
+const PICK_CLASSES: readonly RegistryFieldClass[] = ["key", "identity", "semantic"];
+const STRIP_CLASSES: readonly RegistryFieldClass[] = ["secret", "noise", "volatile"];
 
 export class FsWritePlane implements WriteBufferStore {
   private readonly index: FsStateIndex;
@@ -87,6 +92,8 @@ export class FsWritePlane implements WriteBufferStore {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly buffers = new Map<string, Uint8Array>();
   private readonly baselines = new Map<string, Baseline>();
+  private readonly flushedLengths = new Map<string, number>();
+  private seenGeneration: number;
 
   constructor(index: FsStateIndex, namespace: FsNamespace, invoker: RpcInvoker, mounts: MountConfig, options: WritePlaneOptions = {}) {
     this.index = index;
@@ -95,11 +102,12 @@ export class FsWritePlane implements WriteBufferStore {
     this.mounts = mounts;
     validateMountConfig(mounts, index.schema);
     this.baselineTtlMs = options.baselineTtlMs ?? 60000;
-    this.maxBufferBytes = options.maxBufferBytes ?? 4194304;
+    this.maxBufferBytes = options.maxBufferBytes ?? DEFAULT_WRITE_PLANE_MAX_BUFFER_BYTES;
     this.barrierAttempts = options.barrierAttempts ?? 50;
     this.barrierSleepMs = options.barrierSleepMs ?? 20;
     this.now = options.now ?? nowMs;
     this.sleep = options.sleep ?? sleepMs;
+    this.seenGeneration = index.generation;
     namespace.attachWriteStore(this);
   }
 
@@ -114,7 +122,14 @@ export class FsWritePlane implements WriteBufferStore {
     return names.sort();
   }
 
+  private syncGeneration(): void {
+    if (this.seenGeneration === this.index.generation) return;
+    this.seenGeneration = this.index.generation;
+    this.baselines.clear();
+  }
+
   onBaseline(node: FsNode): void {
+    this.syncGeneration();
     if (node.kind !== "row_file" || node.cellType === undefined || node.partitionKey === undefined) return;
     if (!this.isRw(node.cellType)) return;
     const row = this.index.get(node.cellType, node.partitionKey);
@@ -175,10 +190,11 @@ export class FsWritePlane implements WriteBufferStore {
 
   private liveRow(ref: TargetRef): IndexRow | undefined {
     const row = this.index.get(ref.cellType, ref.partitionKey);
-    return row !== undefined && row.doc !== null && row.deletedAt === null && !row.evicted ? row : undefined;
+    return row !== undefined && row.doc !== null && row.deletedAt === null && !row.evicted && !row.orphan ? row : undefined;
   }
 
   private baselineFor(ref: TargetRef): Baseline | undefined {
+    this.syncGeneration();
     const baseline = this.baselines.get(ref.path);
     if (baseline === undefined) return undefined;
     if (this.now() - baseline.capturedAt > this.baselineTtlMs) {
@@ -192,7 +208,7 @@ export class FsWritePlane implements WriteBufferStore {
     const row = this.index.get(cellType, partitionKey);
     if (row === undefined || row.doc === null) return new Uint8Array(0);
     const schema = this.stateSchema(cellType);
-    return this.namespace.formatFor(cellType) === "yaml" ? yaml.encode(row.doc, schema) : json.encode(row.doc, schema);
+    return this.namespace.formatFor(cellType) === "yaml" ? seedYaml.encode(row.doc, schema) : seedJson.encode(row.doc, schema);
   }
 
   private createSeed(dir: FsNode, existing: FsNode | null): Uint8Array {
@@ -209,11 +225,32 @@ export class FsWritePlane implements WriteBufferStore {
     this.buffers.set(path, next);
   }
 
-  create(dir: FsNode, name: string, mode: number, size?: number): FsNode {
-    const path = joinPath(dir.path, name);
+  private nonCanonicalRowName(cellType: string, name: string): boolean {
+    const suffix = `.${this.namespace.formatFor(cellType)}`;
+    if (!name.endsWith(suffix)) return false;
+    const stem = name.slice(0, -suffix.length);
+    const pk = decodePk(stem);
+    return pk === null || pk.length === 0 || encodePk(pk) !== stem;
+  }
+
+  private assertCreateAllowed(dir: FsNode, name: string, path: string): void {
     if (!dir.isDir) this.fail(path, NFS3ERR_NOTDIR, "E_NOTDIR", 1, `${dir.path} is not a directory`);
     if (dir.kind !== "cell_dir" || !this.isRw(dir.cellType))
       this.fail(path, NFS3ERR_ROFS, "E_READ_ONLY", 1, `${dir.path} is read-only; configure the cell rw in mount config to write`);
+    if (dir.cellType !== undefined && this.nonCanonicalRowName(dir.cellType, name))
+      this.fail(
+        path,
+        NFS3ERR_INVAL,
+        DiagCode.E_CONTRACT_VIOLATION,
+        1,
+        `${path} is not a canonical row file name; partition keys are percent-escaped in row file names`,
+      );
+  }
+
+  create(dir: FsNode, name: string, mode: number, size?: number): FsNode {
+    const path = joinPath(dir.path, name);
+    this.assertCreateAllowed(dir, name, path);
+    this.flushedLengths.delete(path);
     const existing = this.namespace.resolvePath(path);
     const buffered = this.buffers.has(path);
     if ((mode === 1 || mode === 2) && (existing !== null || buffered))
@@ -247,8 +284,18 @@ export class FsWritePlane implements WriteBufferStore {
     this.fail(node.path, NFS3ERR_ROFS, "E_READ_ONLY", 1, `${node.path} is read-only`);
   }
 
+  private isFlushedTrailingWhitespace(node: FsNode, offset: number, data: Uint8Array): boolean {
+    const flushedLength = this.flushedLengths.get(node.path);
+    if (flushedLength === undefined || offset !== flushedLength) return false;
+    if (this.buffers.has(node.path) || this.targetRefForPath(node.path) === null) return false;
+    return data.every((byte) => byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d);
+  }
+
   async write(node: FsNode, offset: number, data: Uint8Array, stableHow: number): Promise<{ count: number; committed: boolean }> {
     if (node.isDir) this.fail(node.path, NFS3ERR_INVAL, DiagCode.E_CONTRACT_VIOLATION, 1, `${node.path} is a directory`);
+    if (this.isFlushedTrailingWhitespace(node, offset, data)) return { count: data.length, committed: true };
+    const flushedLength = this.flushedLengths.get(node.path);
+    if (flushedLength !== undefined && offset <= flushedLength) this.flushedLengths.delete(node.path);
     const buffer = this.ensureBuffer(node);
     const end = offset + data.length;
     if (end > this.maxBufferBytes)
@@ -257,11 +304,11 @@ export class FsWritePlane implements WriteBufferStore {
     next.set(buffer, 0);
     next.set(data, offset);
     this.buffers.set(node.path, next);
-    if (stableHow === 2 && this.targetRefForPath(node.path) !== null) {
-      await this.flush(node.path, "write");
-      return { count: data.length, committed: true };
+    if (stableHow >= 1 && this.targetRefForPath(node.path) !== null && end >= next.length) {
+      const flushed = await this.flush(node.path, "write", true);
+      return { count: data.length, committed: flushed };
     }
-    return { count: data.length, committed: stableHow === 2 };
+    return { count: data.length, committed: false };
   }
 
   setattr(node: FsNode, size: number | undefined): void {
@@ -277,11 +324,24 @@ export class FsWritePlane implements WriteBufferStore {
 
   async commit(node: FsNode): Promise<void> {
     if (this.targetRefForPath(node.path) === null) {
+      if (node.cellType !== undefined && this.isRw(node.cellType) && this.nonCanonicalRowName(node.cellType, node.name))
+        this.fail(node.path, NFS3ERR_INVAL, DiagCode.E_CONTRACT_VIOLATION, 1, `${node.path} is not a canonical row file name`);
       if (this.buffers.has(node.path)) return;
       this.fail(node.path, NFS3ERR_ROFS, "E_READ_ONLY", 1, `${node.path} is read-only`);
     }
     if (!this.buffers.has(node.path)) return;
     await this.flush(node.path, "commit");
+  }
+
+  private renameBufferOnly(fromDir: FsNode, fromPath: string, fromBuffer: Uint8Array, toDir: FsNode, toName: string, toPath: string): void {
+    if (toDir.cellType !== undefined && this.isRw(toDir.cellType) && this.nonCanonicalRowName(toDir.cellType, toName))
+      this.fail(toPath, NFS3ERR_INVAL, DiagCode.E_CONTRACT_VIOLATION, 1, `${toPath} is not a canonical row file name`);
+    if (toDir.kind === "cell_dir" && this.isRw(toDir.cellType) && fromDir.cellType === toDir.cellType) {
+      this.buffers.delete(fromPath);
+      this.buffers.set(toPath, fromBuffer);
+      return;
+    }
+    this.fail(toPath, NFS3ERR_PERM, "E_UNMAPPED_EDIT", 1, `rename target ${toPath} is not a rw cell row file`);
   }
 
   async rename(fromDir: FsNode, fromName: string, toDir: FsNode, toName: string): Promise<void> {
@@ -301,12 +361,8 @@ export class FsWritePlane implements WriteBufferStore {
       );
     }
     if (toRef === null) {
-      if (toDir.kind === "cell_dir" && this.isRw(toDir.cellType) && fromDir.cellType === toDir.cellType) {
-        this.buffers.delete(fromPath);
-        this.buffers.set(toPath, fromBuffer);
-        return;
-      }
-      this.fail(toPath, NFS3ERR_PERM, "E_UNMAPPED_EDIT", 1, `rename target ${toPath} is not a rw cell row file`);
+      this.renameBufferOnly(fromDir, fromPath, fromBuffer, toDir, toName, toPath);
+      return;
     }
     if (fromDir.cellType !== toRef.cellType)
       this.fail(toPath, NFS3ERR_PERM, "E_UNMAPPED_EDIT", 1, `cross-cell rename ${fromPath} -> ${toPath} has no mapper`);
@@ -350,6 +406,16 @@ export class FsWritePlane implements WriteBufferStore {
     const baseline = this.baselineFor(ref);
     if (baseline === undefined)
       this.fail(path, NFS3ERR_STALE, DiagCode.E_STALE_FENCE, 4, `missing read baseline for ${path}; re-read the file before removing it`);
+    if (baseline.epoch !== row.stateEpoch) {
+      this.baselines.delete(path);
+      this.fail(
+        path,
+        NFS3ERR_STALE,
+        DiagCode.E_STALE_FENCE,
+        4,
+        `stale read baseline for ${path} (expected_epoch ${baseline.epoch}, live epoch ${row.stateEpoch}); re-read the file before removing it`,
+      );
+    }
     await this.emitMapped(ref, "delete", baseline.doc, null, baseline.epoch, "remove");
     this.buffers.delete(path);
     this.baselines.delete(path);
@@ -369,43 +435,84 @@ export class FsWritePlane implements WriteBufferStore {
     );
   }
 
-  async flush(path: string, op: string): Promise<void> {
-    const ref = this.targetRefForPath(path);
-    if (ref === null) this.fail(path, NFS3ERR_PERM, "E_UNMAPPED_EDIT", 1, `${path} is not a rw cell row file`);
-    const buffer = this.buffers.get(path);
-    if (buffer === undefined) return;
-    validateMountConfig(this.mounts, this.index.schema);
-    const config = this.requireConfig(ref);
-    const row = this.liveRow(ref);
-    const isCreate = row === undefined;
+  private mapperFor(ref: TargetRef, config: CellMountConfig, isCreate: boolean): CellMapper {
     const mapper = isCreate ? config.create : config.update;
     if (mapper === undefined)
       this.fail(
-        path,
+        ref.path,
         NFS3ERR_PERM,
         "E_UNMAPPED_EDIT",
         1,
         `no ${isCreate ? "create" : "update"} mapper configured for rw cell ${ref.cellType}; valid messages: ${this.validMessages(ref.cellType)}`,
       );
-    let baseline: Baseline | undefined;
-    let expectedEpoch: number;
-    let prev: JcsValue | null;
-    if (isCreate) {
-      expectedEpoch = this.index.expectedEpochFor(ref.cellType, ref.partitionKey);
-      prev = null;
-    } else {
-      baseline = this.baselineFor(ref);
-      if (baseline === undefined) {
-        this.baselines.delete(path);
-        this.fail(path, NFS3ERR_STALE, DiagCode.E_STALE_FENCE, 4, `missing read baseline for ${path}; re-read the file before writing it`);
-      }
-      expectedEpoch = baseline.epoch;
-      prev = baseline.doc;
+    return mapper;
+  }
+
+  private isHeldInvalid(error: unknown, holdInvalid: boolean): boolean {
+    if (!holdInvalid || !(error instanceof FsWriteError) || error.nfsStatus !== NFS3ERR_INVAL) return false;
+    this.namespace.clearLastError();
+    return true;
+  }
+
+  private decodeOrHold(ref: TargetRef, buffer: Uint8Array, config: CellMountConfig, holdInvalid: boolean): JcsValue | null {
+    try {
+      return this.decodeBuffer(ref, buffer, config);
+    } catch (error) {
+      if (this.isHeldInvalid(error, holdInvalid)) return null;
+      throw error;
     }
-    const next = this.decodeBuffer(ref, buffer, config);
-    await this.emitMapped(ref, isCreate ? "create" : "update", prev, next, expectedEpoch, op, mapper);
+  }
+
+  private fenceFor(ref: TargetRef, row: IndexRow | undefined): { readonly expectedEpoch: number; readonly prev: JcsValue | null } {
+    if (row === undefined) return { expectedEpoch: this.index.expectedEpochFor(ref.cellType, ref.partitionKey), prev: null };
+    const baseline = this.baselineFor(ref);
+    if (baseline === undefined) {
+      this.baselines.delete(ref.path);
+      this.fail(
+        ref.path,
+        NFS3ERR_STALE,
+        DiagCode.E_STALE_FENCE,
+        4,
+        `missing read baseline for ${ref.path}; re-read the file before writing it`,
+      );
+    }
+    if (baseline.epoch !== row.stateEpoch) {
+      this.baselines.delete(ref.path);
+      this.fail(
+        ref.path,
+        NFS3ERR_STALE,
+        DiagCode.E_STALE_FENCE,
+        4,
+        `stale read baseline for ${ref.path} (expected_epoch ${baseline.epoch}, live epoch ${row.stateEpoch}); re-read the file before writing it`,
+      );
+    }
+    return { expectedEpoch: baseline.epoch, prev: baseline.doc };
+  }
+
+  async flush(path: string, op: string, holdInvalid = false): Promise<boolean> {
+    this.syncGeneration();
+    const ref = this.targetRefForPath(path);
+    if (ref === null) this.fail(path, NFS3ERR_PERM, "E_UNMAPPED_EDIT", 1, `${path} is not a rw cell row file`);
+    const buffer = this.buffers.get(path);
+    if (buffer === undefined) return false;
+    validateMountConfig(this.mounts, this.index.schema);
+    const config = this.requireConfig(ref);
+    const row = this.liveRow(ref);
+    const isCreate = row === undefined;
+    const mapper = this.mapperFor(ref, config, isCreate);
+    const next = this.decodeOrHold(ref, buffer, config, holdInvalid);
+    if (next === null) return false;
+    const fence = this.fenceFor(ref, row);
+    try {
+      await this.emitMapped(ref, isCreate ? "create" : "update", fence.prev, next, fence.expectedEpoch, op, mapper);
+    } catch (error) {
+      if (this.isHeldInvalid(error, holdInvalid)) return false;
+      throw error;
+    }
     this.buffers.delete(path);
     this.baselines.delete(path);
+    this.flushedLengths.set(path, buffer.length);
+    return true;
   }
 
   private decodeBytes(
@@ -414,11 +521,11 @@ export class FsWritePlane implements WriteBufferStore {
     format: CellFormat,
     config: CellMountConfig,
   ): JcsValue | readonly JcsValue[] | undefined {
-    let codec = strictJson;
-    if (format === "yaml") codec = config.partial === true ? yaml : strictYaml;
-    else if (config.partial === true) codec = json;
+    const codec = format === "yaml" ? strictYaml : strictJson;
+    const stateSchema = this.stateSchema(ref.cellType);
+    const schema = config.partial === true ? partialSchemaNode(stateSchema) : stateSchema;
     try {
-      return codec.decode?.(buffer, this.stateSchema(ref.cellType));
+      return codec.decode?.(buffer, schema);
     } catch (error) {
       if (error instanceof CodecError)
         this.fail(ref.path, NFS3ERR_INVAL, DiagCode.E_CONTRACT_VIOLATION, 1, `invalid ${format} for ${ref.path}: ${error.message}`);
@@ -426,19 +533,45 @@ export class FsWritePlane implements WriteBufferStore {
     }
   }
 
+  private assertWritableValue(
+    ref: TargetRef,
+    classes: Readonly<Record<string, RegistryFieldClass>>,
+    path: string,
+    value: JcsValue,
+    ancestorPick: boolean,
+  ): void {
+    const fieldClass = path.length === 0 ? undefined : classes[path];
+    if (fieldClass !== undefined && STRIP_CLASSES.includes(fieldClass))
+      this.fail(
+        ref.path,
+        NFS3ERR_INVAL,
+        DiagCode.E_CONTRACT_VIOLATION,
+        1,
+        `field ${JSON.stringify(path)} in ${ref.path} is not a writable key|identity|semantic field of ${ref.cellType}`,
+      );
+    const pick = ancestorPick || (fieldClass !== undefined && PICK_CLASSES.includes(fieldClass));
+    if (isJcsArray(value)) {
+      for (const item of value) this.assertWritableValue(ref, classes, path, item, pick);
+      return;
+    }
+    if (isJcsObject(value)) {
+      for (const [key, child] of Object.entries(value))
+        this.assertWritableValue(ref, classes, path.length === 0 ? key : `${path}.${key}`, child, pick);
+      return;
+    }
+    if (!pick)
+      this.fail(
+        ref.path,
+        NFS3ERR_INVAL,
+        DiagCode.E_CONTRACT_VIOLATION,
+        1,
+        `field ${JSON.stringify(path)} in ${ref.path} is not a writable key|identity|semantic field of ${ref.cellType}`,
+      );
+  }
+
   private assertWritableFields(ref: TargetRef, decoded: JcsObject): void {
     const classes = this.index.schema?.cells[ref.cellType]?.field_classes ?? {};
-    for (const key of Object.keys(decoded)) {
-      const fieldClass = classes[key];
-      if (fieldClass === undefined || fieldClass === "secret" || fieldClass === "noise" || fieldClass === "volatile")
-        this.fail(
-          ref.path,
-          NFS3ERR_INVAL,
-          DiagCode.E_CONTRACT_VIOLATION,
-          1,
-          `field ${JSON.stringify(key)} in ${ref.path} is not a writable key|identity|semantic field of ${ref.cellType}`,
-        );
-    }
+    this.assertWritableValue(ref, classes, "", decoded, false);
   }
 
   private decodeBuffer(ref: TargetRef, buffer: Uint8Array, config: CellMountConfig): JcsValue {

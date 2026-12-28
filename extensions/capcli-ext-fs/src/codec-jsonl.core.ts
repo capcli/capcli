@@ -22,6 +22,7 @@ export interface JsonlCodecOptions<Doc> extends CodecOptions {
 
 export function jsonlCodec<Doc = unknown>(options: JsonlCodecOptions<Doc> = {}): JsonlCodec<Doc> {
   const validate = options.validate;
+  const strictCanonical = options.strictCanonical === true;
   const diffKey = options.diffKey;
   const codec: JsonlCodec<Doc> = {
     id: "jsonl",
@@ -46,7 +47,7 @@ export function jsonlCodec<Doc = unknown>(options: JsonlCodecOptions<Doc> = {}):
         } catch (error) {
           return invalid(`malformed jsonl line: ${error instanceof Error ? error.message : String(error)}`, { line: index + 1 });
         }
-        if (canonicalizeJcs(parsed) !== line) return invalid("jsonl line is not canonical JCS", { line: index + 1 });
+        if (strictCanonical && canonicalizeJcs(parsed) !== line) return invalid("jsonl line is not canonical JCS", { line: index + 1 });
         try {
           return checkedDoc<Doc>(assertValidValue(schema, parsed, validate));
         } catch (error) {

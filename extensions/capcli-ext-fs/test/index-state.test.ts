@@ -168,6 +168,58 @@ describe("bundle.schema decode and projection", () => {
     expect(projected).toEqual({ id: "acct_1", name: "Ada", profile: { city: "Jakarta" } });
   });
 
+  test("projection strips by exact dotted path, array-transparent, never by leaf name", () => {
+    const classes = {
+      id: "key",
+      credentials: "identity",
+      "credentials.token": "secret",
+      "credentials.user": "semantic",
+      profile: "semantic",
+      "profile.token": "semantic",
+      "profile.meta": "semantic",
+      "profile.meta.token": "secret",
+      items: "semantic",
+      "items.token": "secret",
+      "items.name": "semantic",
+      vault: "secret",
+      "vault.label": "semantic",
+    } as const;
+    const projected = projectDoc(classes, {
+      id: "acct_1",
+      credentials: { token: "shh", user: "ada", extra: "drop-or-keep-by-ancestor" },
+      profile: { token: "public-token", meta: { token: "shh2", city: "Jakarta" } },
+      items: [
+        { token: "shh3", name: "one" },
+        { token: "shh4", name: "two" },
+      ],
+      vault: { label: "hidden" },
+      token: "top-level-unclassified",
+    });
+    expect(projected).toEqual({
+      id: "acct_1",
+      credentials: { user: "ada", extra: "drop-or-keep-by-ancestor" },
+      profile: { token: "public-token", meta: { city: "Jakarta" } },
+      items: [{ name: "one" }, { name: "two" }],
+    });
+  });
+
+  test("projection keeps unclassified containers only for classified descendants", () => {
+    const classes = {
+      "credentials.token": "secret",
+      "credentials.user": "semantic",
+      "profile.token": "semantic",
+      "sessions.token": "secret",
+    } as const;
+    expect(
+      projectDoc(classes, {
+        credentials: { token: "shh", user: "ada", other: "drop" },
+        profile: { token: "keep", other: "drop" },
+        sessions: [{ token: "shh" }],
+        unknown: { nested: "drop" },
+      }),
+    ).toEqual({ credentials: { user: "ada" }, profile: { token: "keep" } });
+  });
+
   test("rejects malformed payloads with typed errors", () => {
     expect(() => decodeBundleSchema({ bundle_sha256: null, cells: {}, views: {}, resources: {} })).toThrow(FsTransportError);
     expect(() => decodeBundleSchema({ bundle_sha256: null, cells: { x: { schema_ver: 1 } }, views: {} })).toThrow(/decode failed/);
@@ -251,17 +303,37 @@ describe("state index bootstrap and tail", () => {
     expect(index.list("buyer")).toHaveLength(0);
   });
 
-  test("tail clean post_state null on existing row is a tombstone marker", async () => {
-    const fake = baseFake().replace("log.tail", () =>
-      tailBatch([row({ state_epoch: 1, commit_seq: 11, deleted_at: null, post_state: null })], 11),
-    );
+  test("tail orphan post_state null deleted_at null stays orphan, no forged deleted_at, epoch retained", async () => {
+    const fake = baseFake()
+      .replace("log.tail", () => tailBatch([row({ state_epoch: 1, commit_seq: 11, deleted_at: null, post_state: null })], 11))
+      .on("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 12, post_state: { id: "acct_1", name: "Back" } })], 12));
     const index = new FsStateIndex(fake);
     await index.bootstrap();
-    const tombstone = index.get("buyer", "acct_1");
-    expect(tombstone?.doc).toBeNull();
-    expect(tombstone?.deletedAt).not.toBeNull();
+    const orphan = index.get("buyer", "acct_1");
+    expect(orphan?.doc).toBeNull();
+    expect(orphan?.deletedAt).toBeNull();
+    expect(orphan?.orphan).toBe(true);
+    expect(orphan?.evicted).toBe(false);
     expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
     expect(index.list("buyer")).toHaveLength(0);
+    await index.syncOnce();
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Back" });
+    expect(index.get("buyer", "acct_1")?.orphan).toBe(false);
+  });
+
+  test("snapshot orphan for known cell retains epoch and is omitted from list", async () => {
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", () =>
+        snapshotPage([row(), row({ partition_key: "orphan_1", state_epoch: 4, post_state: null, deleted_at: null })], 10),
+      )
+      .on("log.tail", () => tailBatch([], 10));
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    expect(index.get("buyer", "orphan_1")?.orphan).toBe(true);
+    expect(index.get("buyer", "orphan_1")?.deletedAt).toBeNull();
+    expect(index.expectedEpochFor("buyer", "orphan_1")).toBe(4);
+    expect(index.list("buyer")).toHaveLength(1);
   });
 
   test("orphan rows are omitted entirely", async () => {
@@ -349,21 +421,26 @@ describe("rebuild and views", () => {
       });
     const index = new FsStateIndex(fake);
     await index.bootstrap();
+    expect(index.generation).toBe(1);
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
     armed = true;
     const syncing = index.syncOnce();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
     expect(index.bundleSha256).toBe("a".repeat(64));
+    expect(index.generation).toBe(1);
     releaseSnapshot?.();
     const result = await syncing;
     expect(result.rebuilt).toBe(true);
+    expect(result.generation).toBe(2);
+    expect(index.generation).toBe(2);
     expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "New" });
     expect(index.bundleSha256).toBe("b".repeat(64));
   });
 
-  test("failed rebuild keeps the old index and surfaces the error", async () => {
+  test("failed rebuild keeps the old index serving, generation unchanged", async () => {
     let snapshotCalls = 0;
+    let armed = false;
     const fake = new FakeInvoker()
       .on("bundle.schema", () => bundleSchema())
       .on("log.snapshot", () => {
@@ -371,8 +448,10 @@ describe("rebuild and views", () => {
         if (snapshotCalls > 1) throw new FsTransportError("E_IO_UPSTREAM", "snapshot down");
         return snapshotPage([row()], 10);
       })
-      .on("log.tail", (payload) =>
-        payload["after_seq"] === 10
+      .on("log.tail", () => {
+        const fire = armed;
+        armed = false;
+        return fire
           ? tailBatch(
               [
                 {
@@ -386,11 +465,53 @@ describe("rebuild and views", () => {
               ],
               15,
             )
-          : tailBatch([], 10),
-      );
+          : tailBatch([], 10);
+      });
     const index = new FsStateIndex(fake);
-    await expect(index.bootstrap()).rejects.toMatchObject({ code: "E_IO_UPSTREAM" });
+    await index.bootstrap();
+    expect(index.generation).toBe(1);
+    armed = true;
+    await expect(index.syncOnce()).rejects.toMatchObject({ code: "E_IO_UPSTREAM" });
     expect(index.get("buyer", "acct_1")?.doc).toMatchObject({ name: "Ada" });
+    expect(index.cursor).toBe(10);
+    expect(index.generation).toBe(1);
+    expect(index.bundleSha256).toBe("a".repeat(64));
+  });
+
+  test("rebuild whose fresh initial sync fails keeps old index serving", async () => {
+    let snapshotCalls = 0;
+    let tailCalls = 0;
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema(snapshotCalls === 0 ? "a".repeat(64) : "b".repeat(64)))
+      .on("log.snapshot", () => {
+        snapshotCalls += 1;
+        return snapshotPage([row({ post_state: { id: "acct_1", name: snapshotCalls === 1 ? "Old" : "New" } })], 10);
+      })
+      .on("log.tail", () => {
+        tailCalls += 1;
+        if (tailCalls === 1) return tailBatch([], 10);
+        if (tailCalls === 2)
+          return tailBatch(
+            [
+              {
+                kind: "bundle_changed",
+                commit_seq: 15,
+                from_sha: "a".repeat(64),
+                to_sha: "b".repeat(64),
+                direction: "forward",
+                schema_hash: "c".repeat(64),
+              },
+            ],
+            15,
+          );
+        throw new FsTransportError("E_IO_UPSTREAM", "fresh tail down");
+      });
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    await expect(index.syncOnce()).rejects.toMatchObject({ code: "E_IO_UPSTREAM" });
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
+    expect(index.bundleSha256).toBe("a".repeat(64));
+    expect(index.generation).toBe(1);
     expect(index.cursor).toBe(10);
   });
 
@@ -466,6 +587,34 @@ describe("rebuild and views", () => {
     await index.queryView("buyer_queue", { min_rank: 1 });
     expect(queryCalls).toBe(2);
     await expect(index.queryView("missing_view")).rejects.toMatchObject({ code: "E_CONTRACT_VIOLATION" });
+  });
+
+  test("view cache invalidates on cursor advance without bundle change", async () => {
+    let queryCalls = 0;
+    let tailArmed = false;
+    const fake = baseFake()
+      .replace("log.tail", () => {
+        const fire = tailArmed;
+        tailArmed = false;
+        return fire
+          ? tailBatch([row({ state_epoch: 1, commit_seq: 11, post_state: { id: "acct_1", name: "Grace" } })], 11)
+          : tailBatch([], 10);
+      })
+      .on("query", () => {
+        queryCalls += 1;
+        return [{ id: "acct_1", name: queryCalls === 1 ? "Ada" : "Grace", secret_key: "shh" }];
+      });
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Ada" }]);
+    expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Ada" }]);
+    expect(queryCalls).toBe(1);
+    tailArmed = true;
+    const synced = await index.syncOnce();
+    expect(synced.applied).toBe(1);
+    expect(index.bundleSha256).toBe("a".repeat(64));
+    expect(await index.queryView("buyer_queue")).toEqual([{ id: "acct_1", name: "Grace" }]);
+    expect(queryCalls).toBe(2);
   });
 
   test("polling uses the injected timer and stops cleanly", async () => {

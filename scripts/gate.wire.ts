@@ -3,7 +3,7 @@ import { join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { type BoundaryGraph, checkBoundariesInSourceFile } from "./gate/boundaries.core.js";
 import { checkDuplicateCode } from "./gate/clones.core.js";
-import { checkAllComments, checkSourceFileComments } from "./gate/comments.wire.js";
+import { checkAllComments, checkSourceFileComments, collectDeclaredBinTargets } from "./gate/comments.wire.js";
 import { checkLawInSourceFile } from "./gate/law-checks.core.js";
 import { checkLayerContracts } from "./gate/layer-contracts.core.js";
 import { checkLayerArchitecture, checkSuffixWhitelist, collectProductSrcFiles } from "./gate/layers.core.js";
@@ -96,6 +96,7 @@ function isVendoredSourceFile(sf: ts.SourceFile): boolean {
 }
 
 interface GateContext {
+  binTargets: ReadonlySet<string>;
   checker: ts.TypeChecker;
   typeCache: TypeSafetyCache;
   boundary: BoundaryGraph;
@@ -104,7 +105,7 @@ interface GateContext {
 }
 
 function checkSourceFile(ctx: GateContext, rel: string, sf: ts.SourceFile, issues: GateIssue[]): void {
-  checkSourceFileComments(sf, rel, issues);
+  checkSourceFileComments(sf, rel, issues, ctx.binTargets);
   checkLawInSourceFile(sf, rel, issues);
   checkLayerContracts(sf, ctx.boundary.rootDir, rel, ctx.checker, issues);
   checkTypesAndPromises(sf, rel, ctx.checker, ctx.typeCache, issues);
@@ -171,6 +172,7 @@ function runProgramChecks(rootDir: string, allFiles: readonly string[], meta: Pa
   }
   const ssot = collectSsotDefinitions(activeSfs);
   const ctx: GateContext = {
+    binTargets: collectDeclaredBinTargets(rootDir, allFiles),
     checker,
     typeCache: new Map<ts.Type, "any" | "clean">(),
     boundary: { rootDir, edges: new Map(), pkgEdges: meta.pkgEdges, pkgExports: meta.pkgExports },

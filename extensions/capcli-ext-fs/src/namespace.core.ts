@@ -235,7 +235,13 @@ function viewSchemaNode(view: BundleViewSchema): SchemaNode {
 
 interface CachedContent {
   readonly change: bigint;
+  readonly generation: number;
   readonly bytes: Uint8Array;
+}
+
+interface CachedViewContent extends CachedContent {
+  readonly bundleSha: string | null;
+  readonly cursor: number;
 }
 
 export class FsNamespace {
@@ -245,8 +251,9 @@ export class FsNamespace {
   private lastErrorValue: LastError | null = null;
   private lastErrorChange = 1n;
   private readonly contentCache = new Map<string, CachedContent>();
-  private readonly viewCache = new Map<string, CachedContent & { readonly bundleSha: string | null }>();
+  private readonly viewCache = new Map<string, CachedViewContent>();
   private readonly hashHandles = new Map<string, string>();
+  private hashHandleGeneration = 0;
   readonly mounts: MountConfig;
   private writeStore: WriteBufferStore | null = null;
 
@@ -295,13 +302,23 @@ export class FsNamespace {
     return hint === "yaml" ? "yaml" : "json";
   }
 
+  private generationBytes(): Uint8Array {
+    const out = new Uint8Array(4);
+    new DataView(out.buffer).setUint32(0, this.index.generation >>> 0, false);
+    return out;
+  }
+
   handleForPath(path: string): Uint8Array {
-    const body = concat([HANDLE_MAGIC, utf8Bytes(path)]);
+    if (this.hashHandleGeneration !== this.index.generation) {
+      this.hashHandles.clear();
+      this.hashHandleGeneration = this.index.generation;
+    }
+    const body = concat([HANDLE_MAGIC, this.generationBytes(), utf8Bytes(path)]);
     const handle = concat([body, checksumBytes(body)]);
     if (handle.length <= MAX_HANDLE) return handle;
     const digest = fnv1a64(path).toString(16).padStart(16, "0");
     this.hashHandles.set(digest, path);
-    const hashBody = concat([HANDLE_HASH_MAGIC, utf8Bytes(digest)]);
+    const hashBody = concat([HANDLE_HASH_MAGIC, this.generationBytes(), utf8Bytes(digest)]);
     return concat([hashBody, checksumBytes(hashBody)]);
   }
 
@@ -309,20 +326,24 @@ export class FsNamespace {
     const stale = (): never => {
       throw new FsNamespaceError(NFS3ERR_STALE, "stale or tampered file handle");
     };
-    if (handle.length < HANDLE_MAGIC.length + 5 || handle.length > MAX_HANDLE) return stale();
+    if (handle.length < HANDLE_MAGIC.length + 9 || handle.length > MAX_HANDLE) return stale();
     const body = handle.slice(0, handle.length - 4);
     const checksum = new DataView(handle.buffer, handle.byteOffset + handle.length - 4, 4).getUint32(0, false);
     if (fnv1a32(body) !== checksum) return stale();
     const isHash = HANDLE_HASH_MAGIC.every((byte, index) => body[index] === byte);
+    const magicLength = isHash ? HANDLE_HASH_MAGIC.length : HANDLE_MAGIC.length;
+    if (!isHash && !HANDLE_MAGIC.every((byte, index) => body[index] === byte)) return stale();
+    const generation = new DataView(body.buffer, body.byteOffset + magicLength, 4).getUint32(0, false);
+    if (generation !== this.index.generation >>> 0) return stale();
+    const payload = body.slice(magicLength + 4);
     if (isHash) {
-      const digest = decodeUtf8Lossy(body.slice(HANDLE_HASH_MAGIC.length));
+      const digest = decodeUtf8Lossy(payload);
       const path = this.hashHandles.get(digest);
-      if (path === undefined) return stale();
+      if (path === undefined || this.hashHandleGeneration !== this.index.generation) return stale();
       return path;
     }
-    if (!HANDLE_MAGIC.every((byte, index) => body[index] === byte)) return stale();
     try {
-      return decodeUtf8(body.slice(HANDLE_MAGIC.length));
+      return decodeUtf8(payload);
     } catch {
       return stale();
     }
@@ -405,10 +426,11 @@ export class FsNamespace {
   private resolveRowEntry(cellType: string, name: string): FsNode | null {
     const suffix = `.${this.formatFor(cellType)}`;
     if (!name.endsWith(suffix)) return null;
-    const pk = decodePk(name.slice(0, -suffix.length));
-    if (pk === null || pk.length === 0) return null;
+    const stem = name.slice(0, -suffix.length);
+    const pk = decodePk(stem);
+    if (pk === null || pk.length === 0 || encodePk(pk) !== stem) return null;
     const row = this.index.get(cellType, pk);
-    if (row === undefined || row.doc === null || row.deletedAt !== null || row.evicted) return null;
+    if (row === undefined || row.doc === null || row.deletedAt !== null || row.evicted || row.orphan) return null;
     if (this.index.list(cellType).every((candidate) => candidate.partitionKey !== pk)) return null;
     return this.rowNode(cellType, pk);
   }
@@ -430,7 +452,6 @@ export class FsNamespace {
     const path = dir.path === "/" ? `/${name}` : `${dir.path}/${name}`;
     const node = this.resolvePath(path);
     if (node === null) throw new FsNamespaceError(NFS3ERR_NOENT, `no such entry: ${path}`);
-    if (node.kind === "row_file") this.writeStore?.onBaseline(node);
     return node;
   }
 
@@ -563,6 +584,13 @@ export class FsNamespace {
   }
 
   async readContent(node: FsNode): Promise<Uint8Array> {
+    const buffered = this.writeStore?.bufferBytes(node.path);
+    const bytes = await this.contentBytes(node);
+    if (node.kind === "row_file" && buffered === undefined) this.writeStore?.onBaseline(node);
+    return bytes;
+  }
+
+  private async contentBytes(node: FsNode): Promise<Uint8Array> {
     if (node.isDir) throw new FsNamespaceError(NFS3ERR_ISDIR, `${node.path} is a directory`);
     if (node.kind === "buffer_file") return this.writeStore?.bufferBytes(node.path) ?? new Uint8Array(0);
     const buffered = this.writeStore?.bufferBytes(node.path);
@@ -591,10 +619,24 @@ export class FsNamespace {
   private async readViewContent(node: FsNode): Promise<Uint8Array> {
     const viewId = requireField(node.viewId, "viewId", node.path);
     const cached = this.viewCache.get(viewId);
-    if (cached !== undefined && cached.bundleSha === this.index.bundleSha256) return cached.bytes;
+    if (
+      cached !== undefined &&
+      cached.bundleSha === this.index.bundleSha256 &&
+      cached.cursor === this.index.cursor &&
+      cached.generation === this.index.generation
+    )
+      return cached.bytes;
+    const cursorAtQuery = this.index.cursor;
+    const generationAtQuery = this.index.generation;
     const rows = await this.queryViewRows(node, viewId);
     const bytes = toon.encode(rows, viewSchemaNode(this.viewSchemaFor(viewId)));
-    this.viewCache.set(viewId, { change: this.changeFor(node), bytes, bundleSha: this.index.bundleSha256 });
+    this.viewCache.set(viewId, {
+      change: this.changeFor(node),
+      generation: generationAtQuery,
+      bytes,
+      bundleSha: this.index.bundleSha256,
+      cursor: cursorAtQuery,
+    });
     return bytes;
   }
 
@@ -613,10 +655,9 @@ export class FsNamespace {
   private readCachedContent(node: FsNode): Uint8Array {
     const change = this.changeFor(node);
     const cached = this.contentCache.get(node.path);
-    if (cached !== undefined && cached.change === change) return cached.bytes;
+    if (cached !== undefined && cached.change === change && cached.generation === this.index.generation) return cached.bytes;
     const bytes = this.encodeNodeContent(node);
-    this.contentCache.set(node.path, { change, bytes });
-    if (node.kind === "row_file") this.writeStore?.onBaseline(node);
+    this.contentCache.set(node.path, { change, generation: this.index.generation, bytes });
     return bytes;
   }
 
@@ -628,8 +669,7 @@ export class FsNamespace {
 
   async stat(node: FsNode): Promise<FsNodeStat> {
     let size = 0;
-    if (!node.isDir) size = (await this.readContent(node)).length;
-    if (node.kind === "row_file") this.writeStore?.onBaseline(node);
+    if (!node.isDir) size = (await this.contentBytes(node)).length;
     const rw = this.isRwCell(node.cellType);
     return this.statOf(node, size, this.modeFor(node, rw), node.isDir ? 2 : 1);
   }
@@ -651,7 +691,9 @@ export class FsNamespace {
 
   private cachedViewSize(node: FsNode): number {
     if (node.viewId === undefined) return 0;
-    return this.viewCache.get(node.viewId)?.bytes.length ?? 0;
+    const cached = this.viewCache.get(node.viewId);
+    if (cached === undefined || cached.cursor !== this.index.cursor || cached.generation !== this.index.generation) return 0;
+    return cached.bytes.length;
   }
 
   async statLenient(node: FsNode): Promise<FsNodeStat> {
@@ -665,7 +707,7 @@ export class FsNamespace {
 
   directoryVerifier(dir: FsNode, entries: readonly FsNode[]): Uint8Array {
     const fingerprint = entries.map((entry) => `${entry.name}:${this.changeFor(entry).toString()}`).join("\n");
-    const hash = fnv1a64(`${dir.path}\0${this.index.bundleSha256 ?? ""}\0${fingerprint}`);
+    const hash = fnv1a64(`${dir.path}\0${this.index.bundleSha256 ?? ""}\0${this.index.generation}\0${fingerprint}`);
     const out = new Uint8Array(8);
     new DataView(out.buffer).setBigUint64(0, hash, false);
     return out;
