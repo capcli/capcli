@@ -181,6 +181,7 @@ export const PACKAGE_TIER_RANK: Readonly<Record<string, number>> = {
   "@capcli/surface": 7,
   "@capcli/client": 8,
   "@capcli/cli": 9,
+  "capcli-ext-fs": 10,
 };
 
 export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
@@ -223,6 +224,7 @@ export const ALLOWED_WORKSPACE_DEPS: Record<string, readonly string[]> = {
     "@capcli/io-server",
     "@capcli/sql-view-server",
   ],
+  "capcli-ext-fs": ["@capcli/protocol", "@capcli/runtime", "@capcli/client"],
 };
 
 export const SINGLE_OWNER_IMPORTS: Readonly<Record<string, readonly string[]>> = {
@@ -295,7 +297,7 @@ export function isPureCoreTarget(pkg: PackageContext | null, relPath: string): b
 
 export function isProductSrc(relPath: string): boolean {
   const [group, , dir] = relPath.split("/");
-  return !isTestPath(relPath) && group === "packages" && dir === "src";
+  return !isTestPath(relPath) && (group === "packages" || group === "extensions") && dir === "src";
 }
 
 export function isTestPath(relPath: string): boolean {

@@ -29,9 +29,12 @@ export type RuntimeConnectOptions =
 
 export type RuntimeListenOptions =
   | { readonly unix: string; readonly socket: RuntimeSocketHandlers }
-  | { readonly pipe: string; readonly socket: RuntimeSocketHandlers };
+  | { readonly pipe: string; readonly socket: RuntimeSocketHandlers }
+  | { readonly hostname: string; readonly port: number; readonly socket: RuntimeSocketHandlers };
 
 export interface RuntimeListener {
+  readonly hostname?: string | undefined;
+  readonly port?: number | undefined;
   readonly stop: (closeActiveConnections?: boolean) => Promise<void>;
 }
 
@@ -153,6 +156,16 @@ export async function connectSocket(options: RuntimeConnectOptions): Promise<Run
 
 export function listenSocket(options: RuntimeListenOptions): RuntimeListener {
   if ("pipe" in options) return listenNamedPipe(options.pipe, options.socket);
+  if ("hostname" in options) {
+    const listener = Bun.listen({ hostname: options.hostname, port: options.port, socket: definedHandlers(options.socket) });
+    return {
+      hostname: listener.hostname,
+      port: listener.port,
+      stop: async (closeActiveConnections?: boolean): Promise<void> => {
+        await listener.stop(closeActiveConnections);
+      },
+    };
+  }
   const path = normalizeUnixPath(options.unix);
   assertUnixPathFits(path);
   const listener = Bun.listen({ unix: path, socket: definedHandlers(options.socket) });

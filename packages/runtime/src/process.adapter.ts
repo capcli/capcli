@@ -192,3 +192,12 @@ export function afterMs(ms: number, fn: () => void): TimerHandle {
     },
   };
 }
+
+export function everyMs(ms: number, fn: () => void): TimerHandle {
+  const timer = setInterval(fn, ms);
+  return {
+    cancel: (): void => {
+      clearInterval(timer);
+    },
+  };
+}

@@ -1,0 +1,57 @@
+import { assertStrictJcs, decodeUtf8, validateSchemaNode } from "@capcli/protocol";
+import type { JcsValue, SchemaNode } from "@capcli/protocol";
+import type { CodecErrno, CodecErrorOptions, SchemaValidator } from "./codec.types.js";
+
+export class CodecError extends Error {
+  readonly code: CodecErrno;
+  readonly fieldPath: string | undefined;
+  readonly line: number | undefined;
+
+  constructor(code: CodecErrno, message: string, options: CodecErrorOptions = {}) {
+    super(message);
+    this.name = "CodecError";
+    this.code = code;
+    this.fieldPath = options.fieldPath;
+    this.line = options.line;
+  }
+}
+
+export const defaultSchemaValidator: SchemaValidator = validateSchemaNode;
+
+export function invalid(message: string, options: CodecErrorOptions = {}): never {
+  throw new CodecError("EINVAL", message, options);
+}
+
+export function notPermitted(message: string): never {
+  throw new CodecError("EPERM", message);
+}
+
+export function checkedDoc<Doc>(value: unknown): Doc;
+export function checkedDoc(value: unknown): unknown {
+  return value;
+}
+
+export function assertValidValue(schema: SchemaNode, value: unknown, validate: SchemaValidator = defaultSchemaValidator): JcsValue {
+  let strict: JcsValue;
+  try {
+    strict = assertStrictJcs(value);
+  } catch (error) {
+    return invalid(`value is not strict JCS: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const errors = validate(schema, strict);
+  const first = errors[0];
+  if (first !== undefined) {
+    const separator = first.indexOf(": ");
+    const fieldPath = separator > 0 ? first.slice(0, separator) : undefined;
+    return invalid(`schema validation failed: ${errors.join("; ")}`, fieldPath === undefined ? {} : { fieldPath });
+  }
+  return strict;
+}
+
+export function decodeUtf8OrInvalid(bytes: Uint8Array): string {
+  try {
+    return decodeUtf8(bytes);
+  } catch {
+    return invalid("bytes are not valid UTF-8");
+  }
+}

@@ -1,0 +1,495 @@
+import { describe, expect, test } from "bun:test";
+import type { JcsObject } from "@capcli/protocol";
+import { FsStateIndex } from "../src/index-state.core.js";
+import { createRpcInvoker } from "../src/rpc-client.wire.js";
+import { decodeBundleSchema, projectDoc } from "../src/schema.core.js";
+import { FsTransportError } from "../src/transport.core.js";
+import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
+
+type Handler = (payload: JcsObject) => unknown;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+class FakeInvoker implements RpcInvoker {
+  readonly calls: { verb: RpcVerb; payload: JcsObject }[] = [];
+  private readonly handlers = new Map<RpcVerb, Handler[]>();
+
+  on(verb: RpcVerb, handler: Handler): this {
+    const queue = this.handlers.get(verb) ?? [];
+    queue.push(handler);
+    this.handlers.set(verb, queue);
+    return this;
+  }
+
+  replace(verb: RpcVerb, handler: Handler): this {
+    this.handlers.set(verb, [handler]);
+    return this;
+  }
+
+  async invoke(verb: RpcVerb, payload: JcsObject): Promise<unknown> {
+    this.calls.push({ verb, payload });
+    const queue = this.handlers.get(verb);
+    const handler = queue !== undefined && queue.length > 1 ? queue.shift() : queue?.[0];
+    if (handler === undefined) throw new FsTransportError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
+    return handler(payload);
+  }
+
+  callsFor(verb: RpcVerb): readonly JcsObject[] {
+    return this.calls.filter((call) => call.verb === verb).map((call) => call.payload);
+  }
+}
+
+const schemaNode = (properties: Record<string, unknown>): unknown => ({
+  kind: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+  meta: {},
+});
+
+const prim = (primitive: string): unknown => ({ kind: "primitive", primitive, meta: {} });
+
+const bundleSchema = (sha = "a".repeat(64)): unknown => ({
+  bundle_sha256: sha,
+  cells: {
+    buyer: {
+      schema_ver: 1,
+      concurrency: { mode: "partitioned", partition_by: "id" },
+      state_schema: schemaNode({
+        id: prim("string"),
+        name: prim("string"),
+        secret_key: prim("string"),
+        noise_ts: prim("int"),
+        volatile_rank: prim("number"),
+        profile: schemaNode({ city: prim("string"), token: prim("string") }),
+      }),
+      meta: { fs: "rw" },
+      retired: false,
+      field_classes: {
+        id: "key",
+        name: "semantic",
+        secret_key: "secret",
+        noise_ts: "noise",
+        volatile_rank: "volatile",
+        profile: "semantic",
+        "profile.city": "semantic",
+        "profile.token": "secret",
+      },
+      messages: {
+        configure: { require_clean: true, transitions: [["new", "active"]], schema: schemaNode({ name: prim("string") }) },
+      },
+    },
+  },
+  views: {
+    buyer_queue: {
+      key_col: "id",
+      key_cell: "buyer",
+      optional_params: ["min_rank"],
+      columns: [
+        { name: "id", type: "string", field_class: "key" },
+        { name: "name", type: "string", field_class: "semantic" },
+        { name: "secret_key", type: "string", field_class: "secret" },
+        { name: "noise_ts", type: "int", field_class: "noise" },
+      ],
+    },
+  },
+});
+
+interface RowOverrides {
+  readonly partition_key?: string;
+  readonly state_epoch?: number;
+  readonly commit_seq?: number;
+  readonly taint?: string;
+  readonly deleted_at?: number | null;
+  readonly post_state?: unknown;
+  readonly cell_type?: string;
+  readonly scope_key?: string;
+}
+
+const row = (over: RowOverrides = {}): unknown => ({
+  kind: "row",
+  commit_seq: over.commit_seq ?? 10,
+  seq: over.commit_seq ?? 10,
+  state_epoch: over.state_epoch ?? 1,
+  schema_ver: 1,
+  cell_type: over.cell_type ?? "buyer",
+  partition_key: over.partition_key ?? "acct_1",
+  scope_key: over.scope_key ?? "tenant_a",
+  taint: over.taint ?? "clean",
+  deleted_at: over.deleted_at ?? null,
+  ctx_ts: 1000,
+  post_state:
+    over.post_state === undefined
+      ? {
+          id: over.partition_key ?? "acct_1",
+          name: "Ada",
+          secret_key: "shh",
+          noise_ts: 7,
+          volatile_rank: 1.5,
+          profile: { city: "Jakarta", token: "tok" },
+        }
+      : over.post_state,
+});
+
+const snapshotPage = (entries: readonly unknown[], seq: number, hasMore = false, nextCursor: string | null = null): unknown => ({
+  entries,
+  snapshot_commit_seq: seq,
+  bundle_sha: "a".repeat(64),
+  has_more: hasMore,
+  next_cursor: nextCursor,
+});
+
+const tailBatch = (entries: readonly unknown[], highWater: number): unknown => ({
+  entries,
+  high_water_commit_seq: highWater,
+});
+
+const baseFake = (): FakeInvoker =>
+  new FakeInvoker()
+    .on("bundle.schema", () => bundleSchema())
+    .on("log.snapshot", () => snapshotPage([row()], 10))
+    .on("log.tail", () => tailBatch([], 10));
+
+describe("bundle.schema decode and projection", () => {
+  test("decodes the wire shape and strips secret, noise, volatile at any depth", () => {
+    const schema = decodeBundleSchema(bundleSchema());
+    const cell = schema.cells["buyer"];
+    expect(cell?.meta).toEqual({ fs: "rw" });
+    expect(cell?.messages["configure"]?.transitions).toEqual([["new", "active"]]);
+    const projected = projectDoc(cell?.field_classes ?? {}, {
+      id: "acct_1",
+      name: "Ada",
+      secret_key: "shh",
+      noise_ts: 7,
+      volatile_rank: 1.5,
+      profile: { city: "Jakarta", token: "tok" },
+      unknown_field: "drop",
+    });
+    expect(projected).toEqual({ id: "acct_1", name: "Ada", profile: { city: "Jakarta" } });
+  });
+
+  test("rejects malformed payloads with typed errors", () => {
+    expect(() => decodeBundleSchema({ bundle_sha256: null, cells: {}, views: {}, resources: {} })).toThrow(FsTransportError);
+    expect(() => decodeBundleSchema({ bundle_sha256: null, cells: { x: { schema_ver: 1 } }, views: {} })).toThrow(/decode failed/);
+    const bad = bundleSchema();
+    const cells = isRecord(bad) ? bad["cells"] : undefined;
+    const buyer = isRecord(cells) ? cells["buyer"] : undefined;
+    if (isRecord(buyer)) buyer["field_classes"] = { id: "bogus" };
+    expect(() => decodeBundleSchema(bad)).toThrow(/unknown field class/);
+  });
+
+  test("rpc adapter requires a permit token from the named env var", () => {
+    expect(() => createRpcInvoker({ endpoint: "/tmp/capcli.sock", env: {} })).toThrow(/CAPCLI_FS_PERMIT/);
+    const invoker = createRpcInvoker({ endpoint: "/tmp/capcli.sock", env: { CAPCLI_FS_PERMIT: "tok" } });
+    expect(typeof invoker.invoke).toBe("function");
+  });
+});
+
+describe("state index bootstrap and tail", () => {
+  test("drains snapshot pages and tails from the page-1 snapshot_commit_seq", async () => {
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", (payload) =>
+        payload["after_key"] === undefined
+          ? snapshotPage([row({ partition_key: "acct_1", commit_seq: 8 })], 10, true, "cursor-2")
+          : snapshotPage([row({ partition_key: "acct_2", commit_seq: 9 })], 12),
+      )
+      .on("log.tail", () =>
+        tailBatch([row({ partition_key: "acct_2", state_epoch: 1, commit_seq: 11, post_state: { id: "acct_2", name: "Grace" } })], 11),
+      );
+    const index = new FsStateIndex(fake, { scopeKey: "tenant_a" });
+    const result = await index.bootstrap();
+    expect(result.cursor).toBe(11);
+    expect(fake.callsFor("log.snapshot")).toEqual([
+      { mode: "state", max_taint: "clean", scope_key: "tenant_a", limit: 200 },
+      { mode: "state", max_taint: "clean", scope_key: "tenant_a", limit: 200, after_key: "cursor-2" },
+    ]);
+    expect(fake.callsFor("log.tail")[0]).toEqual({ mode: "state", max_taint: "clean", scope_key: "tenant_a", limit: 200, after_seq: 10 });
+    expect(index.get("buyer", "acct_2")?.doc).toEqual({ id: "acct_2", name: "Grace" });
+    expect(index.list("buyer")).toHaveLength(2);
+  });
+
+  test("monotonic apply never regresses on stale epoch replay", async () => {
+    const fake = baseFake().replace("log.tail", () =>
+      tailBatch(
+        [
+          row({ state_epoch: 2, commit_seq: 12, post_state: { id: "acct_1", name: "New" } }),
+          row({ state_epoch: 1, commit_seq: 13, post_state: { id: "acct_1", name: "Stale" } }),
+          row({ state_epoch: 2, commit_seq: 14, post_state: { id: "acct_1", name: "SameEpoch" } }),
+        ],
+        14,
+      ),
+    );
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "New" });
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(3);
+    expect(index.cursor).toBe(14);
+  });
+
+  test("tail journal state_epoch is pre-write: epoch 1 row advances snapshot epoch 1 to 2", async () => {
+    const fake = baseFake().replace("log.tail", () =>
+      tailBatch([row({ state_epoch: 1, commit_seq: 11, post_state: { id: "acct_1", name: "Updated" } })], 11),
+    );
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Updated" });
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
+  });
+
+  test("tombstone retains epoch for recreate and evicts the doc", async () => {
+    const fake = baseFake().replace("log.tail", () =>
+      tailBatch([row({ state_epoch: 2, commit_seq: 12, deleted_at: 5000, post_state: null })], 12),
+    );
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    const tombstone = index.get("buyer", "acct_1");
+    expect(tombstone?.doc).toBeNull();
+    expect(tombstone?.deletedAt).toBe(5000);
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(3);
+    expect(index.expectedEpochFor("buyer", "never_existed")).toBe(0);
+    expect(index.list("buyer")).toHaveLength(0);
+  });
+
+  test("tail clean post_state null on existing row is a tombstone marker", async () => {
+    const fake = baseFake().replace("log.tail", () =>
+      tailBatch([row({ state_epoch: 1, commit_seq: 11, deleted_at: null, post_state: null })], 11),
+    );
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    const tombstone = index.get("buyer", "acct_1");
+    expect(tombstone?.doc).toBeNull();
+    expect(tombstone?.deletedAt).not.toBeNull();
+    expect(index.expectedEpochFor("buyer", "acct_1")).toBe(2);
+    expect(index.list("buyer")).toHaveLength(0);
+  });
+
+  test("orphan rows are omitted entirely", async () => {
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", () =>
+        snapshotPage([row(), row({ cell_type: "ghost", partition_key: "g1", post_state: null, deleted_at: null })], 10),
+      )
+      .on("log.tail", () => tailBatch([], 10));
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    expect(index.get("ghost", "g1")).toBeUndefined();
+    expect(index.expectedEpochFor("ghost", "g1")).toBe(0);
+    expect(index.list()).toHaveLength(1);
+  });
+
+  test("clean eviction marker evicts, stale clean cannot resurrect, higher epoch re-enters", async () => {
+    const fake = baseFake()
+      .replace("log.tail", () => tailBatch([row({ state_epoch: 1, commit_seq: 11, taint: "untrusted", post_state: null })], 11))
+      .on("log.tail", () => tailBatch([row({ state_epoch: 1, commit_seq: 12, post_state: { id: "acct_1", name: "StaleClean" } })], 12))
+      .on("log.tail", () => tailBatch([row({ state_epoch: 2, commit_seq: 13, post_state: { id: "acct_1", name: "Back" } })], 13));
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    expect(index.get("buyer", "acct_1")?.doc).toBeNull();
+    expect(index.get("buyer", "acct_1")?.evicted).toBe(true);
+    expect(index.list("buyer")).toHaveLength(0);
+    await index.syncOnce();
+    expect(index.get("buyer", "acct_1")?.doc).toBeNull();
+    await index.syncOnce();
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Back" });
+  });
+
+  test("permit and scope errors propagate typed without retry", async () => {
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", () => {
+        throw new FsTransportError("E_PERMISSION_DENIED", "log.snapshot requires the view:journal right");
+      });
+    const index = new FsStateIndex(fake);
+    await expect(index.bootstrap()).rejects.toMatchObject({ code: "E_PERMISSION_DENIED" });
+    expect(fake.callsFor("log.snapshot")).toHaveLength(1);
+
+    const fake2 = baseFake().replace("log.tail", () => {
+      throw new FsTransportError("E_SCOPE_DENIED", "scope denied");
+    });
+    const index2 = new FsStateIndex(fake2);
+    await expect(index2.bootstrap()).rejects.toMatchObject({ code: "E_SCOPE_DENIED" });
+    expect(fake2.callsFor("log.tail")).toHaveLength(1);
+  });
+});
+
+describe("rebuild and views", () => {
+  test("bundle_changed swaps atomically and old index stays readable mid-rebuild", async () => {
+    let releaseSnapshot: (() => void) | undefined;
+    let snapshotCalls = 0;
+    let armed = false;
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema(snapshotCalls === 0 ? "a".repeat(64) : "b".repeat(64)))
+      .on("log.snapshot", async () => {
+        snapshotCalls += 1;
+        if (snapshotCalls === 2)
+          await new Promise<void>((resolve) => {
+            releaseSnapshot = resolve;
+          });
+        return snapshotPage([row({ post_state: { id: "acct_1", name: snapshotCalls === 1 ? "Old" : "New" } })], 20);
+      })
+      .on("log.tail", () => {
+        const fire = armed;
+        armed = false;
+        return fire
+          ? tailBatch(
+              [
+                {
+                  kind: "bundle_changed",
+                  commit_seq: 15,
+                  from_sha: "a".repeat(64),
+                  to_sha: "b".repeat(64),
+                  direction: "forward",
+                  schema_hash: "c".repeat(64),
+                },
+              ],
+              15,
+            )
+          : tailBatch([], 20);
+      });
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
+    armed = true;
+    const syncing = index.syncOnce();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Old" });
+    expect(index.bundleSha256).toBe("a".repeat(64));
+    releaseSnapshot?.();
+    const result = await syncing;
+    expect(result.rebuilt).toBe(true);
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "New" });
+    expect(index.bundleSha256).toBe("b".repeat(64));
+  });
+
+  test("failed rebuild keeps the old index and surfaces the error", async () => {
+    let snapshotCalls = 0;
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", () => {
+        snapshotCalls += 1;
+        if (snapshotCalls > 1) throw new FsTransportError("E_IO_UPSTREAM", "snapshot down");
+        return snapshotPage([row()], 10);
+      })
+      .on("log.tail", (payload) =>
+        payload["after_seq"] === 10
+          ? tailBatch(
+              [
+                {
+                  kind: "bundle_changed",
+                  commit_seq: 15,
+                  from_sha: "a".repeat(64),
+                  to_sha: "b".repeat(64),
+                  direction: "forward",
+                  schema_hash: "c".repeat(64),
+                },
+              ],
+              15,
+            )
+          : tailBatch([], 10),
+      );
+    const index = new FsStateIndex(fake);
+    await expect(index.bootstrap()).rejects.toMatchObject({ code: "E_IO_UPSTREAM" });
+    expect(index.get("buyer", "acct_1")?.doc).toMatchObject({ name: "Ada" });
+    expect(index.cursor).toBe(10);
+  });
+
+  test("E_CURSOR_EXPIRED triggers re-bootstrap", async () => {
+    let tailCalls = 0;
+    let snapshotCalls = 0;
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema())
+      .on("log.snapshot", () => {
+        snapshotCalls += 1;
+        return snapshotPage(
+          [row({ state_epoch: snapshotCalls, post_state: { id: "acct_1", name: `Snap${snapshotCalls}` } })],
+          10 * snapshotCalls,
+        );
+      })
+      .on("log.tail", () => {
+        tailCalls += 1;
+        if (tailCalls === 2) throw new FsTransportError("E_CURSOR_EXPIRED", "cursor expired");
+        return tailBatch([], tailCalls === 1 ? 10 : 20);
+      });
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    const result = await index.syncOnce();
+    expect(result.rebuilt).toBe(true);
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "Snap2" });
+    expect(index.cursor).toBe(20);
+  });
+
+  test("view query projects columns, caches per bundle sha, invalidates on swap", async () => {
+    let queryCalls = 0;
+    let snapshotCalls = 0;
+    let armed = false;
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema(snapshotCalls === 0 ? "a".repeat(64) : "b".repeat(64)))
+      .on("log.snapshot", () => {
+        snapshotCalls += 1;
+        return snapshotPage([row()], 10);
+      })
+      .on("log.tail", () => {
+        const fire = armed;
+        armed = false;
+        return fire
+          ? tailBatch(
+              [
+                {
+                  kind: "bundle_changed",
+                  commit_seq: 15,
+                  from_sha: "a".repeat(64),
+                  to_sha: "b".repeat(64),
+                  direction: "forward",
+                  schema_hash: "c".repeat(64),
+                },
+              ],
+              15,
+            )
+          : tailBatch([], 20);
+      })
+      .on("query", () => {
+        queryCalls += 1;
+        return [{ id: "acct_1", name: "Ada", secret_key: "shh", noise_ts: 7, extra: "drop" }];
+      });
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    const first = await index.queryView("buyer_queue", { min_rank: 1 });
+    expect(first).toEqual([{ id: "acct_1", name: "Ada" }]);
+    const second = await index.queryView("buyer_queue", { min_rank: 1 });
+    expect(second).toEqual(first);
+    expect(queryCalls).toBe(1);
+    expect(fake.callsFor("query")[0]).toEqual({ view: "buyer_queue", params: { min_rank: 1 } });
+    armed = true;
+    await index.syncOnce();
+    expect(index.bundleSha256).toBe("b".repeat(64));
+    await index.queryView("buyer_queue", { min_rank: 1 });
+    expect(queryCalls).toBe(2);
+    await expect(index.queryView("missing_view")).rejects.toMatchObject({ code: "E_CONTRACT_VIOLATION" });
+  });
+
+  test("polling uses the injected timer and stops cleanly", async () => {
+    const fake = baseFake();
+    let tick: (() => void) | undefined;
+    let cleared = false;
+    const timer = {
+      setInterval: (callback: () => void, _ms: number): unknown => {
+        tick = callback;
+        return 42;
+      },
+      clearInterval: (_handle: unknown): void => {
+        cleared = true;
+      },
+    };
+    const index = new FsStateIndex(fake, { timer, pollIntervalMs: 250 });
+    await index.bootstrap();
+    const tailBefore = fake.callsFor("log.tail").length;
+    index.start();
+    index.start();
+    tick?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fake.callsFor("log.tail").length).toBe(tailBefore + 1);
+    index.stop();
+    expect(cleared).toBe(true);
+  });
+});

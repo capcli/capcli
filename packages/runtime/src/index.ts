@@ -137,6 +137,7 @@ export {
   currentExecPath,
   currentPid,
   currentPlatform,
+  everyMs,
   exitProcess,
   newTraceId,
   nowMs,

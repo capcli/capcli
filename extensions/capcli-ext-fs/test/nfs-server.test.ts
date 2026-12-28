@@ -1,0 +1,545 @@
+import { describe, expect, test } from "bun:test";
+import type { JcsObject } from "@capcli/protocol";
+import { FsStateIndex } from "../src/index-state.core.js";
+import { FsNfsServer } from "../src/nfs-server.wire.js";
+import { FsTransportError } from "../src/transport.core.js";
+import type { RpcInvoker, RpcVerb } from "../src/transport.types.js";
+import { RecordReassembler, XdrReader, XdrWriter, encodeRecord } from "../src/xdr.core.js";
+
+type Handler = (payload: JcsObject) => unknown;
+
+class FakeInvoker implements RpcInvoker {
+  private readonly handlers = new Map<RpcVerb, Handler>();
+
+  on(verb: RpcVerb, handler: Handler): this {
+    this.handlers.set(verb, handler);
+    return this;
+  }
+
+  async invoke(verb: RpcVerb, payload: JcsObject): Promise<unknown> {
+    const handler = this.handlers.get(verb);
+    if (handler === undefined) throw new FsTransportError("E_IO_UPSTREAM", `no fake handler for ${verb}`);
+    return handler(payload);
+  }
+}
+
+const prim = (primitive: string): unknown => ({ kind: "primitive", primitive, meta: {} });
+const schemaNode = (properties: Record<string, unknown>): unknown => ({
+  kind: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+  meta: {},
+});
+
+const bundleSchema = (): unknown => ({
+  bundle_sha256: "a".repeat(64),
+  cells: {
+    buyer: {
+      schema_ver: 1,
+      concurrency: { mode: "partitioned", partition_by: "id" },
+      state_schema: schemaNode({ id: prim("string"), name: prim("string"), secret_key: prim("string") }),
+      meta: {},
+      retired: false,
+      field_classes: { id: "key", name: "semantic", secret_key: "secret" },
+      messages: {},
+    },
+    policy: {
+      schema_ver: 1,
+      concurrency: { mode: "singleton" },
+      state_schema: schemaNode({ id: prim("string"), limit: prim("int") }),
+      meta: { fs: "yaml" },
+      retired: false,
+      field_classes: { id: "key", limit: "semantic" },
+      messages: {},
+    },
+  },
+  views: {
+    buyer_queue: {
+      key_col: "id",
+      key_cell: "buyer",
+      optional_params: [],
+      columns: [
+        { name: "id", type: "string", field_class: "key" },
+        { name: "name", type: "string", field_class: "semantic" },
+        { name: "secret_key", type: "string", field_class: "secret" },
+      ],
+    },
+  },
+});
+
+const row = (pk: string, name: string, deletedAt: number | null = null): unknown => ({
+  kind: "row",
+  commit_seq: 10,
+  seq: 10,
+  state_epoch: deletedAt === null ? 1 : 3,
+  schema_ver: 1,
+  cell_type: "buyer",
+  partition_key: pk,
+  scope_key: "tenant_a",
+  taint: "clean",
+  deleted_at: deletedAt,
+  ctx_ts: 1000,
+  post_state: deletedAt === null ? { id: pk, name, secret_key: "shh" } : null,
+});
+
+const policyRow = (): unknown => ({
+  kind: "row",
+  commit_seq: 11,
+  seq: 11,
+  state_epoch: 1,
+  schema_ver: 1,
+  cell_type: "policy",
+  partition_key: "_singleton",
+  scope_key: "tenant_a",
+  taint: "clean",
+  deleted_at: null,
+  ctx_ts: 1000,
+  post_state: { id: "_singleton", limit: 5 },
+});
+
+class NfsClient {
+  constructor(private readonly port: number) {}
+
+  private socket: Awaited<ReturnType<typeof Bun.connect>> | null = null;
+  private readonly reassembler = new RecordReassembler();
+  private readonly waiters: ((record: Uint8Array) => void)[] = [];
+  private readonly queued: Uint8Array[] = [];
+  private xid = 0;
+
+  async connect(): Promise<void> {
+    this.socket = await Bun.connect({
+      hostname: "127.0.0.1",
+      port: this.port,
+      socket: {
+        data: (_socket, chunk) => {
+          for (const record of this.reassembler.push(new Uint8Array(chunk))) {
+            const waiter = this.waiters.shift();
+            if (waiter !== undefined) waiter(record);
+            else this.queued.push(record);
+          }
+        },
+      },
+    });
+  }
+
+  close(): void {
+    this.socket?.end();
+    this.socket = null;
+  }
+
+  private nextReply(): Promise<Uint8Array> {
+    const queued = this.queued.shift();
+    if (queued !== undefined) return Promise.resolve(queued);
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  buildCall(prog: number, vers: number, proc: number, args: XdrWriter, authFlavor = 0): Uint8Array {
+    this.xid += 1;
+    const writer = new XdrWriter();
+    writer.uint32(this.xid).uint32(0).uint32(2).uint32(prog).uint32(vers).uint32(proc);
+    if (authFlavor === 1) {
+      const cred = new XdrWriter()
+        .uint32(123)
+        .string("testhost")
+        .uint32(1000)
+        .uint32(1000)
+        .array([1000], (item, gid) => item.uint32(gid))
+        .build();
+      writer.uint32(1).opaqueVariable(cred);
+    } else {
+      writer.uint32(authFlavor).opaqueVariable(new Uint8Array(0));
+    }
+    writer.uint32(0).opaqueVariable(new Uint8Array(0)).raw(args.build());
+    return writer.build();
+  }
+
+  async sendRaw(wire: Uint8Array): Promise<XdrReader> {
+    this.socket?.write(wire);
+    return new XdrReader(await this.nextReply());
+  }
+
+  async call(
+    prog: number,
+    vers: number,
+    proc: number,
+    args: XdrWriter,
+    authFlavor = 0,
+  ): Promise<{ reader: XdrReader; acceptStat: number }> {
+    const reader = await this.sendRaw(encodeRecord(this.buildCall(prog, vers, proc, args, authFlavor)));
+    reader.uint32();
+    expect(reader.uint32()).toBe(1);
+    expect(reader.uint32()).toBe(0);
+    expect(reader.uint32()).toBe(0);
+    reader.opaqueVariable();
+    return { reader, acceptStat: reader.uint32() };
+  }
+
+  async nfs(proc: number, args: XdrWriter): Promise<XdrReader> {
+    const { reader, acceptStat } = await this.call(100003, 3, proc, args);
+    expect(acceptStat).toBe(0);
+    return reader;
+  }
+
+  async mount(proc: number, args: XdrWriter): Promise<XdrReader> {
+    const { reader, acceptStat } = await this.call(100005, 3, proc, args);
+    expect(acceptStat).toBe(0);
+    return reader;
+  }
+}
+
+const handleArg = (handle: Uint8Array): XdrWriter => new XdrWriter().opaqueVariable(handle);
+
+const readFattr = (reader: XdrReader): { type: number; mode: number; size: bigint; fileid: bigint } => {
+  const type = reader.uint32();
+  const mode = reader.uint32();
+  reader.uint32();
+  reader.uint32();
+  reader.uint32();
+  const size = reader.uint64();
+  reader.uint64();
+  reader.uint32();
+  reader.uint32();
+  reader.uint64();
+  const fileid = reader.uint64();
+  for (let index = 0; index < 6; index += 1) reader.uint32();
+  return { type, mode, size, fileid };
+};
+
+const readPostOp = (reader: XdrReader): { type: number; mode: number; size: bigint; fileid: bigint } | null =>
+  reader.bool() ? readFattr(reader) : null;
+
+const lookup = async (client: NfsClient, dir: Uint8Array, name: string): Promise<{ status: number; handle: Uint8Array }> => {
+  const reader = await client.nfs(3, new XdrWriter().opaqueVariable(dir).string(name));
+  const status = reader.uint32();
+  if (status !== 0) return { status, handle: new Uint8Array(0) };
+  const handle = reader.opaqueVariable();
+  readPostOp(reader);
+  readPostOp(reader);
+  return { status, handle };
+};
+
+const readFile = async (
+  client: NfsClient,
+  handle: Uint8Array,
+  offset = 0n,
+  count = 1048576,
+): Promise<{ status: number; data: Uint8Array; eof: boolean }> => {
+  const reader = await client.nfs(6, new XdrWriter().opaqueVariable(handle).uint64(offset).uint32(count));
+  const status = reader.uint32();
+  readPostOp(reader);
+  if (status !== 0) return { status, data: new Uint8Array(0), eof: false };
+  reader.uint32();
+  const eof = reader.bool();
+  return { status, data: reader.opaqueVariable(), eof };
+};
+
+async function withNfs(run: (client: NfsClient, rootHandle: Uint8Array, server: FsNfsServer) => Promise<void>): Promise<void> {
+  const invoker = new FakeInvoker()
+    .on("bundle.schema", () => bundleSchema())
+    .on("log.snapshot", () => ({
+      entries: [row("acct_1", "Ada"), row("acct_2", "Ben"), row("acct_9", "Gone", 5000), policyRow()],
+      snapshot_commit_seq: 10,
+      bundle_sha: "a".repeat(64),
+      has_more: false,
+      next_cursor: null,
+    }))
+    .on("log.tail", () => ({ entries: [], high_water_commit_seq: 11 }))
+    .on("query", () => [{ id: "acct_1", name: "Ada", secret_key: "shh" }]);
+  const index = new FsStateIndex(invoker, { scopeKey: "tenant_a" });
+  await index.bootstrap();
+  const server = new FsNfsServer(index, { port: 0, startTimeMs: 1700000000000 });
+  const client = new NfsClient(server.start().port);
+  await client.connect();
+  try {
+    await run(client, server.namespace.handleForPath("/"), server);
+  } finally {
+    client.close();
+    server.stop();
+  }
+}
+
+describe("nfs mount and lookup", () => {
+  test("mount mnt export and root getattr", async () => {
+    await withNfs(async (client, _rootHandle, _server) => {
+      const mnt = await client.mount(1, new XdrWriter().string("/"));
+      expect(mnt.uint32()).toBe(0);
+      const rootHandle = mnt.opaqueVariable();
+      expect(rootHandle.length).toBeGreaterThan(0);
+      expect(mnt.array((item) => item.uint32())).toEqual([0, 1]);
+      const badMount = await client.mount(1, new XdrWriter().string("/nope"));
+      expect(badMount.uint32()).toBe(2);
+      const exp = await client.mount(5, new XdrWriter());
+      expect(exp.bool()).toBe(true);
+      expect(exp.string()).toBe("/");
+      expect(exp.bool()).toBe(false);
+      expect(exp.bool()).toBe(false);
+      const dump = await client.mount(2, new XdrWriter());
+      expect(dump.bool()).toBe(false);
+      const getattr = await client.nfs(1, handleArg(rootHandle));
+      expect(getattr.uint32()).toBe(0);
+      const attr = readFattr(getattr);
+      expect(attr.type).toBe(2);
+      expect(attr.mode).toBe(0o555);
+    });
+  });
+
+  test("lookup chain, dot entries, noent, notdir, name validation", async () => {
+    await withNfs(async (client, rootHandle, _server) => {
+      const buyer = await lookup(client, rootHandle, "buyer");
+      expect(buyer.status).toBe(0);
+      const file = await lookup(client, buyer.handle, "acct_1.json");
+      expect(file.status).toBe(0);
+      expect((await lookup(client, buyer.handle, "acct_9.json")).status).toBe(2);
+      expect((await lookup(client, buyer.handle, "missing.json")).status).toBe(2);
+      const dotdot = await lookup(client, buyer.handle, "..");
+      expect(dotdot.status).toBe(0);
+      expect([...dotdot.handle]).toEqual([...rootHandle]);
+      expect((await lookup(client, file.handle, "child")).status).toBe(20);
+      expect((await lookup(client, rootHandle, "a/b")).status).toBe(22);
+      expect((await lookup(client, rootHandle, "x".repeat(256))).status).toBe(63);
+      const policy = await lookup(client, rootHandle, "policy");
+      const singleton = await lookup(client, policy.handle, "_singleton.yaml");
+      expect(singleton.status).toBe(0);
+      const content = await readFile(client, singleton.handle);
+      expect(new TextDecoder().decode(content.data)).toContain("limit: 5");
+    });
+  });
+});
+
+describe("nfs read plane", () => {
+  test("read exact bytes, offset, eof, isdir, access bits", async () => {
+    await withNfs(async (client, rootHandle, _server) => {
+      const buyer = await lookup(client, rootHandle, "buyer");
+      const file = await lookup(client, buyer.handle, "acct_1.json");
+      const full = await readFile(client, file.handle);
+      expect(full.status).toBe(0);
+      expect(full.eof).toBe(true);
+      expect(new TextDecoder().decode(full.data)).toBe('{"id":"acct_1","name":"Ada"}\n');
+      const tail = await readFile(client, file.handle, 15n, 5);
+      expect(new TextDecoder().decode(tail.data)).toBe('"name');
+      expect(tail.eof).toBe(false);
+      const beyond = await readFile(client, file.handle, 10000n);
+      expect(beyond.data.length).toBe(0);
+      expect(beyond.eof).toBe(true);
+      expect((await readFile(client, buyer.handle)).status).toBe(21);
+      const access = await client.nfs(4, new XdrWriter().opaqueVariable(file.handle).uint32(0x3f));
+      expect(access.uint32()).toBe(0);
+      readPostOp(access);
+      expect(access.uint32()).toBe(0x01);
+      const dirAccess = await client.nfs(4, new XdrWriter().opaqueVariable(buyer.handle).uint32(0x3f));
+      expect(dirAccess.uint32()).toBe(0);
+      readPostOp(dirAccess);
+      expect(dirAccess.uint32()).toBe(0x03);
+    });
+  });
+
+  test("all jsonl toon and view contents strip secrets", async () => {
+    await withNfs(async (client, rootHandle, _server) => {
+      const buyer = await lookup(client, rootHandle, "buyer");
+      const jsonl = await lookup(client, buyer.handle, "_all.jsonl");
+      const jsonlText = new TextDecoder().decode((await readFile(client, jsonl.handle)).data);
+      expect(jsonlText).toBe('{"id":"acct_1","name":"Ada"}\n{"id":"acct_2","name":"Ben"}\n');
+      const toon = await lookup(client, buyer.handle, "_all.toon");
+      const toonText = new TextDecoder().decode((await readFile(client, toon.handle)).data);
+      expect(toonText.startsWith("#!toon/1\n")).toBe(true);
+      expect(toonText).toContain("acct_1,Ada");
+      expect(toonText).not.toContain("shh");
+      const view = await lookup(client, rootHandle, "buyer_queue.toon");
+      const viewText = new TextDecoder().decode((await readFile(client, view.handle)).data);
+      expect(viewText).toContain("id,name");
+      expect(viewText).toContain("acct_1,Ada");
+      expect(viewText).not.toContain("secret_key");
+    });
+  });
+
+  test("readdirplus pagination drains without dup or omission", async () => {
+    await withNfs(async (client, rootHandle, _server) => {
+      const names: string[] = [];
+      let cookie = 0n;
+      let verifier: Uint8Array = new Uint8Array(8);
+      for (let page = 0; page < 20; page += 1) {
+        const reader = await client.nfs(
+          17,
+          new XdrWriter().opaqueVariable(rootHandle).uint64(cookie).opaqueFixed(verifier).uint32(4096).uint32(700),
+        );
+        expect(reader.uint32()).toBe(0);
+        readPostOp(reader);
+        verifier = reader.opaqueFixed(8);
+        while (reader.bool()) {
+          reader.uint64();
+          names.push(reader.string());
+          cookie = reader.uint64();
+          readPostOp(reader);
+          expect(reader.bool()).toBe(true);
+          reader.opaqueVariable();
+        }
+        if (reader.bool()) break;
+      }
+      expect(names).toEqual([".", "..", ".last_error", "buyer", "buyer_queue.toon", "policy"]);
+      const buyer = await lookup(client, rootHandle, "buyer");
+      const plain = await client.nfs(
+        16,
+        new XdrWriter().opaqueVariable(buyer.handle).uint64(0n).opaqueFixed(new Uint8Array(8)).uint32(8192).uint32(8192),
+      );
+      expect(plain.uint32()).toBe(0);
+      readPostOp(plain);
+      plain.opaqueFixed(8);
+      const plainNames: string[] = [];
+      while (plain.bool()) {
+        plain.uint64();
+        plainNames.push(plain.string());
+        plain.uint64();
+      }
+      expect(plain.bool()).toBe(true);
+      expect(plainNames).toEqual([".", "..", "_all.jsonl", "_all.toon", "acct_1.json", "acct_2.json"]);
+    });
+  });
+
+  test("fsinfo fsstat pathconf shapes", async () => {
+    await withNfs(async (client, rootHandle, _server) => {
+      const info = await client.nfs(19, handleArg(rootHandle));
+      expect(info.uint32()).toBe(0);
+      readPostOp(info);
+      expect(info.uint32()).toBe(1048576);
+      expect(info.uint32()).toBe(1048576);
+      expect(info.uint32()).toBe(4096);
+      expect(info.uint32()).toBe(0);
+      expect(info.uint32()).toBe(0);
+      expect(info.uint32()).toBe(0);
+      expect(info.uint64()).toBe(0x7fffffffffffffffn);
+      info.uint32();
+      info.uint32();
+      expect(info.uint32()).toBe(0x0008);
+      const stat = await client.nfs(18, handleArg(rootHandle));
+      expect(stat.uint32()).toBe(0);
+      readPostOp(stat);
+      stat.uint64();
+      expect(stat.uint64()).toBe(0n);
+      expect(stat.uint64()).toBe(0n);
+      expect(stat.uint64()).toBeGreaterThan(0n);
+      const pathconf = await client.nfs(20, handleArg(rootHandle));
+      expect(pathconf.uint32()).toBe(0);
+      readPostOp(pathconf);
+      expect(pathconf.uint32()).toBe(1);
+      expect(pathconf.uint32()).toBe(255);
+      expect(pathconf.bool()).toBe(true);
+      expect(pathconf.bool()).toBe(true);
+      expect(pathconf.bool()).toBe(false);
+      expect(pathconf.bool()).toBe(true);
+    });
+  });
+
+  test("last_error set clear read", async () => {
+    await withNfs(async (client, rootHandle, server) => {
+      const node = await lookup(client, rootHandle, ".last_error");
+      expect(new TextDecoder().decode((await readFile(client, node.handle)).data)).toBe("{}\n");
+      server.namespace.setLastError({
+        code: "E_STALE_FENCE",
+        exit_code: 4,
+        path: "/buyer/acct_1.json",
+        remedy: "re-read",
+        next_command: "cat acct_1.json",
+      });
+      const text = new TextDecoder().decode((await readFile(client, node.handle)).data);
+      expect(text).toContain('"code":"E_STALE_FENCE"');
+      expect(text).toContain('"exit_code":4');
+      server.namespace.clearLastError();
+      expect(new TextDecoder().decode((await readFile(client, node.handle)).data)).toBe("{}\n");
+    });
+  });
+});
+
+describe("nfs errors and rpc layer", () => {
+  test("mutating procs rofs, readlink inval", async () => {
+    await withNfs(async (client, rootHandle, _server) => {
+      const buyer = await lookup(client, rootHandle, "buyer");
+      const file = await lookup(client, buyer.handle, "acct_1.json");
+      const cases: { proc: number; args: XdrWriter }[] = [
+        { proc: 2, args: new XdrWriter().opaqueVariable(file.handle).uint32(0) },
+        {
+          proc: 7,
+          args: new XdrWriter()
+            .opaqueVariable(file.handle)
+            .uint64(0n)
+            .uint32(1)
+            .uint32(0)
+            .opaqueVariable(new Uint8Array([65])),
+        },
+        { proc: 8, args: new XdrWriter().opaqueVariable(buyer.handle).string("new.json").uint32(0) },
+        { proc: 9, args: new XdrWriter().opaqueVariable(rootHandle).string("newdir") },
+        { proc: 12, args: new XdrWriter().opaqueVariable(buyer.handle).string("acct_1.json") },
+        {
+          proc: 14,
+          args: new XdrWriter().opaqueVariable(buyer.handle).string("acct_1.json").opaqueVariable(buyer.handle).string("acct_3.json"),
+        },
+        { proc: 21, args: new XdrWriter().opaqueVariable(file.handle).uint64(0n).uint32(0) },
+      ];
+      for (const { proc, args } of cases) {
+        const reader = await client.nfs(proc, args);
+        expect(reader.uint32()).toBe(30);
+      }
+      const readlink = await client.nfs(5, handleArg(file.handle));
+      expect(readlink.uint32()).toBe(22);
+    });
+  });
+
+  test("stale and tampered handles", async () => {
+    await withNfs(async (client, rootHandle, server) => {
+      const tampered = rootHandle.slice();
+      tampered[tampered.length - 5] = (tampered[tampered.length - 5] ?? 0) ^ 0xff;
+      const reader = await client.nfs(1, handleArg(tampered));
+      expect(reader.uint32()).toBe(70);
+      const ghost = server.namespace.handleForPath("/buyer/ghost.json");
+      const ghostReader = await client.nfs(1, handleArg(ghost));
+      expect(ghostReader.uint32()).toBe(70);
+    });
+  });
+
+  test("unknown program version proc and bad auth flavor", async () => {
+    await withNfs(async (client, _rootHandle, _server) => {
+      expect((await client.call(999999, 1, 0, new XdrWriter())).acceptStat).toBe(1);
+      const mismatch = await client.call(100003, 4, 0, new XdrWriter());
+      expect(mismatch.acceptStat).toBe(2);
+      expect(mismatch.reader.uint32()).toBe(3);
+      expect(mismatch.reader.uint32()).toBe(3);
+      expect((await client.call(100003, 3, 99, new XdrWriter())).acceptStat).toBe(3);
+      const unix = await client.call(100003, 3, 0, new XdrWriter(), 1);
+      expect(unix.acceptStat).toBe(0);
+      const denied = await client.sendRaw(encodeRecord(client.buildCall(100003, 3, 0, new XdrWriter(), 6)));
+      denied.uint32();
+      expect(denied.uint32()).toBe(1);
+      expect(denied.uint32()).toBe(1);
+      expect(denied.uint32()).toBe(1);
+    });
+  });
+
+  test("multi-fragment, pipelined, malformed then valid", async () => {
+    await withNfs(async (client, rootHandle, _server) => {
+      const fragmented = await client.sendRaw(encodeRecord(client.buildCall(100003, 3, 1, handleArg(rootHandle)), 7));
+      fragmented.uint32();
+      expect(fragmented.uint32()).toBe(1);
+      fragmented.uint32();
+      fragmented.uint32();
+      fragmented.opaqueVariable();
+      expect(fragmented.uint32()).toBe(0);
+      expect(fragmented.uint32()).toBe(0);
+      const first = encodeRecord(client.buildCall(100003, 3, 0, new XdrWriter()));
+      const second = encodeRecord(client.buildCall(100005, 3, 0, new XdrWriter()));
+      const pipelined = new Uint8Array(first.length + second.length);
+      pipelined.set(first, 0);
+      pipelined.set(second, first.length);
+      const replyOne = await client.sendRaw(pipelined);
+      replyOne.uint32();
+      expect(replyOne.uint32()).toBe(1);
+      const replyTwo = await client.sendRaw(new Uint8Array(0));
+      replyTwo.uint32();
+      expect(replyTwo.uint32()).toBe(1);
+      const garbage = await client.sendRaw(encodeRecord(new Uint8Array([0, 0, 0, 9, 0, 0, 0, 0])));
+      garbage.uint32();
+      expect(garbage.uint32()).toBe(1);
+      const stillAlive = await client.nfs(1, handleArg(rootHandle));
+      expect(stillAlive.uint32()).toBe(0);
+    });
+  });
+});

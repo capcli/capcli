@@ -157,7 +157,7 @@ packages/<pkg>/
 | **Security sinks & SSOT** | Zero `eval`, `new Function`, dynamic `RegExp(x)`, `shell: true`, empty `catch`, `__proto__`/`constructor`/`prototype` keys, raw `throw new Error(...)`. Diagnostic codes SSOT lives strictly in `packages/protocol/src/` | `quality-checks.core.ts` |
 | **Console / stdout / IO globals** | `console`/`process.stdout`/`Bun.stdout` allowed only in `packages/sdk/src/stdio.adapter.ts` + `packages/runtime/src/terminal.adapter.ts` (plus `scripts/`). IO globals (`process`, `Date`, `fetch`, `console`, timers, `Bun`, `Math.random`, …) are forbidden in all product `src/` except `packages/runtime/src/*.adapter.ts` (narrow exceptions: `sdk/src/stdio.adapter.ts` + `cli/src/argv.adapter.ts` may read `process`; `process.argv` sole owner is `cli/src/argv.adapter.ts`). Clock law: only top-level `*.wire.ts` entrypoints call `nowMs()`; inner wire (incl. table owners) requires explicit `nowMs: number` | `biome.json`, `quality-checks.core.ts`, `boundaries.core.ts`, `law-checks.core.ts` |
 | **Stubs & dead code** | Zero `TODO`/`FIXME`/`HACK`/`not implemented`; zero empty/trivial stub returns; zero circular imports; zero unused exports/files (`knip`); zero copy-paste `≥ 50` tokens / `≥ 5` lines (`jscpd`) | `quality-checks.core.ts`, `scaffolds.wire.ts`, `knip`, `jscpd` |
-| **Tests** | Coverage threshold `0.90` in `bunfig.toml` (ratchet prevents reduction in PRs) — **open red**: current coverage is below `0.90`; closing it needs in-process integration tests for surface/engine; zero `mock`/`spyOn`/`mock.module`; zero `.skip`/`.todo`/`.only`; zero weak matchers (`toBeDefined`, `toBeTruthy`, `toBeFalsy`, `toBeTypeOf`); zero literal/tautological `expect()`; zero `cwd`/`env`/`tmpdir` leaks | `test-checks.core.ts`, `test-preload.wire.ts`, `ci.yml` |
+| **Tests** | Coverage threshold `0.90` in `bunfig.toml` (ratchet prevents reduction in PRs), enforced on aggregate functions and lines by `scripts/test.wire.ts` with the per-file table printed in full; zero `mock`/`spyOn`/`mock.module`; zero `.skip`/`.todo`/`.only`; zero weak matchers (`toBeDefined`, `toBeTruthy`, `toBeFalsy`, `toBeTypeOf`); zero literal/tautological `expect()`; zero `cwd`/`env`/`tmpdir` leaks | `test-checks.core.ts`, `test-preload.wire.ts`, `ci.yml` |
 | **API stability** | Zero `export ... (V2\|Legacy\|Old\|Compat)` additions in `packages/*/src/**/*.ts` | `ci.yml` |
 
 ---
@@ -376,7 +376,7 @@ scripts/build-packages.wire.ts
 2. **Reproducibility & CI verification (`ci.yml`, triggers `main` + `dev`; build job runs `verify:pack`):**
    - Two consecutive `bun run build && bun run compile` passes must produce identical SHA-256 across all `packages/*/dist/**/*` + `dist/capcli`.
    - Compiled binary size must be `< 160 MiB` (`167772160` bytes), leave `git status --porcelain` empty, emit exit `1` + JSON diagnostic on stderr for invalid flags, and pass `init --seed`, `verify`, `status` with minimal `PATH="/usr/bin:/bin"`.
-   - Coverage threshold `0.90` is open red (below threshold; needs in-process surface/engine integration tests). CI green claims exclude coverage.
+   - Coverage threshold `0.90` in `bunfig.toml` is enforced on aggregate functions and lines by `scripts/test.wire.ts`; the per-file table prints in full with an under-threshold file count in the summary line.
 
 ---
 

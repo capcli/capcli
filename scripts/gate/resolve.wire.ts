@@ -13,6 +13,14 @@ export function resolvePackageContext(rootDir: string, filePath: string): Packag
       isPure: PURE_PACKAGE_DIRS.has(pkgDir),
     };
   }
+  if (group === "extensions" && pkgDir !== undefined) {
+    return {
+      key: pkgDir,
+      dirPrefix: `extensions/${pkgDir}`,
+      root: resolve(rootDir, "extensions", pkgDir),
+      isPure: false,
+    };
+  }
   return null;
 }
 

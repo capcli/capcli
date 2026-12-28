@@ -2,7 +2,7 @@
 # `capcli-ext-fs` — Synthetic Filesystem Extension Specification (v1)
 
 > **Status:** Locked Design Baseline  
-> **Ownership:** Standalone external extension package over the prepare seams in `@capcli/surface`, `@capcli/engine`, and `@capcli/protocol`; `@capcli/sdk`, `@capcli/ext-sdk`, `@capcli/governance`, `@capcli/runtime`, `IpcMethod`, and `SKILL.md` untouched  
+> **Ownership:** In-repo extension package at `extensions/capcli-ext-fs`, a workspace member running as a separate host process over the seams in `@capcli/surface`, `@capcli/engine`, and `@capcli/protocol`; `@capcli/sdk`, `@capcli/ext-sdk`, `@capcli/governance`, `IpcMethod`, and `SKILL.md` carry no mount surface  
 > **Model:** Plan 9 synthetic filesystem — live lens over `capcli.db`, zero disk copies, zero split brain
 
 ---
@@ -12,7 +12,7 @@
 `capcli-ext-fs` mounts `capcli` state and `views/*.sql` as pure end-data files so humans (VS Code, Finder) and agent harnesses (`cat`, `rg`, `jq`, `sed -i`, `rm`) operate directly on business data without bypassing `Permit`, `taint`, `requireClean`, or `journal`.
 
 ### Invariants
-1. **Prepare-seam boundary:** `@capcli/sdk`, `@capcli/ext-sdk`, `@capcli/governance`, `@capcli/runtime`, `IpcMethod`, and `SKILL.md` remain untouched. `@capcli/surface`, `@capcli/engine`, and `@capcli/protocol` carry exactly three permit-authenticated daemon control RPC verbs — `bundle.schema`, `log.snapshot`, `log.tail` — plus settled `emit --wait` returning `commit_seq` and `state_epoch`. No other core surface exists for the mount.
+1. **Seam boundary:** The extension lives at `extensions/capcli-ext-fs` and runs as a separate host process outside `private/servers/<id>/`. `@capcli/sdk`, `@capcli/ext-sdk`, `@capcli/governance`, `IpcMethod`, and `SKILL.md` carry no mount surface. `@capcli/surface`, `@capcli/engine`, and `@capcli/protocol` carry exactly three permit-authenticated daemon control RPC verbs — `bundle.schema`, `log.snapshot`, `log.tail` — plus settled `emit --wait` returning `commit_seq` and `state_epoch`. `@capcli/runtime` provides the generic TCP listen and interval timer primitives the extension host process consumes. No other core surface exists for the mount.
 2. **One source of truth:** `capcli.db` + `journal` is the sole store. No stale disk copy, no `.capcli-shadow/`, no second Git repo, no `refs/notes/capcli`, no `fs.watch`.
 3. **One rulebook:** `cells/` owns schemas, transitions, rights, and optional `.meta('fs', ...)` hints (served verbatim by `bundle.schema` with zero kernel semantics).
 4. **End data first-class:** Files hold pure business fields only — zero `_meta` wrappers, zero engine columns. Temporal/spatial state lives out-of-band (mount namespace + in-memory handle state).
@@ -34,7 +34,7 @@
 Human / Agent Harness (rg, jq, sed -i, rm, VS Code)
         │  POSIX syscalls (open, read, write, rename, unlink, readdir)
         ▼
-capcli-ext-fs (standalone external host process; outside private/servers/<id>/)
+capcli-ext-fs (extensions/capcli-ext-fs; separate host process, outside private/servers/<id>/)
   ├─ Schema plane: bundle.schema control verb (permit-filtered cells/views)
   ├─ Read plane:   log.snapshot + log.tail control verbs (right: view:journal)
   │                -> in-memory index stripped via bundle.schema field_classes
@@ -58,6 +58,7 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
 - Both verbs require the `view:journal` right and are scope-locked to the permit `scope_key`; a payload `scope_key` only narrows within it.
 - `max_taint` defaults to `clean`: snapshot omits untrusted rows, and tail emits a redacted eviction marker with `post_state: null` for untrusted rows, so a `clean` → `untrusted` flip evicts the row from the index without leaking its bytes. Explicit `max_taint: "untrusted"` returns full untrusted entries.
 - Snapshot is paginated: `limit <= 200`, `after_key` requests the next page, `next_cursor` carries the continuation. Page 1 fixes `snapshot_commit_seq`; after replaying all pages the mount tails with `after_seq = snapshot_commit_seq`. Pages may drift while tailing; replay plus tail converge through idempotent `(cell_type, pk, state_epoch)` upsert.
+- Row `state_epoch` semantics differ by verb: `log.snapshot` rows carry the partition's current epoch; `log.tail` rows carry the pre-write epoch of the committed turn, so the epoch after applying a tail row is `state_epoch + 1`. Index upsert compares snapshot epochs directly and tail epochs plus one. A committed delete turn journals `deleted_at` at the turn timestamp; tail tombstones carry `deleted_at != null` with `post_state: null`, distinct from orphan rows (`post_state: null`, `deleted_at: null`).
 - `mode: "history"` is denied on the control RPC, and `limit` above `200` is rejected.
 
 ### Write Plane (`emit --wait`)
@@ -67,7 +68,7 @@ All three planes dial `public/capcli.sock` or `--rpc-addr` with the attenuated `
 
 ### Profile & Permission Compliance
 - Internal IPC (`IpcMethod`) deliberately omits `signal.emit`. All mutations dial `public/capcli.sock` or `--rpc-addr` using an attenuated `Permit` (`CAPCLI_FS_PERMIT`).
-- Under `profile: "isolated"`, managed servers cannot bind arbitrary workspace mounts or network egress (`data_dir` jailed to `<state>/private/servers/<id>/`). `capcli-ext-fs` therefore runs as a standalone host process exposing its loopback mount endpoint.
+- Under `profile: "isolated"`, managed servers cannot bind arbitrary workspace mounts or network egress (`data_dir` jailed to `<state>/private/servers/<id>/`). `capcli-ext-fs` therefore runs as a separate host process exposing its loopback mount endpoint.
 - Automated peer write-backs follow `docs/capcli.architecture.md` §1.4 (`taint: untrusted`, `requireClean: false` bridge messages, `srv:<id>:<commit_seq>` dedup key). Operator/harness mounts carry the caller's own attenuated `Permit` and inherit its exact `scope_key`, `rights[]`, `taint`, and `turn_budget`.
 - Writes to `requireClean: true` targets from an `untrusted` `Permit` fail synchronously with `E_TAINT_REJECTED` (`EACCES`).
 

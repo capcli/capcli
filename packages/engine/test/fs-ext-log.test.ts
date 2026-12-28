@@ -3,13 +3,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapcliDomainError, DEFAULT_SYSTEM_BLOBS, DEFAULT_SYSTEM_LIMITS, DiagCode, canonicalizeJcs, utf8Bytes } from "@capcli/protocol";
-import { zstdCompressBytes } from "@capcli/runtime";
+import { hmacSha256Hex, zstdCompressBytes } from "@capcli/runtime";
+import { planTurnCommitCore } from "../src/dispatch-commit.core.js";
+import type { ClaimedTurnContext } from "../src/driver.types.js";
 import { insertBundleChangedInTxn, insertJournalInTxn } from "../src/journal.wire.js";
+import { bundleChangedEntryCore, matchesMetaTagsCore } from "../src/log.core.js";
 import { handleLogSnapshot, handleLogTail } from "../src/log.wire.js";
+import { insertSignalInTxn } from "../src/signal-lifecycle.wire.js";
 import { openEngineStore } from "../src/store-boot.wire.js";
 import { bumpCommitSeq, inImmediateTxn, withEngineDb } from "../src/store-txn.core.js";
-import type { EngineStore, JournalInsert } from "../src/store.types.js";
+import type { EngineStore, JournalInsert, JournalRow, SignalRow } from "../src/store.types.js";
 import { initRuntimeMeta } from "../src/store.wire.js";
+import { commitTurnPlan } from "../src/turn-commit.wire.js";
 
 const roots: string[] = [];
 const makeDir = (): string => {
@@ -404,6 +409,173 @@ describe("fs-ext secret masking, tombstones, isolation, cursor expiry", () => {
       withEngineDb(store, "immediate", (db) => db.run("DELETE FROM journal WHERE commit_seq < 3"));
       expect(codeOf(() => handleLogTail(store, { after_seq: 1, limit: 10, mode: "state" }))).toBe(DiagCode.E_CURSOR_EXPIRED);
       expect(handleLogTail(store, { after_seq: 2, limit: 10, mode: "state" }).entries).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("fs-ext log core helpers", () => {
+  test("meta tags match only exact tag subsets", () => {
+    expect(matchesMetaTagsCore(undefined, undefined)).toBe(true);
+    expect(matchesMetaTagsCore({ fs: "rw" }, undefined)).toBe(true);
+    expect(matchesMetaTagsCore(undefined, { fs: "rw" })).toBe(false);
+    expect(matchesMetaTagsCore({ fs: "rw", tier: 2 }, { fs: "rw" })).toBe(true);
+    expect(matchesMetaTagsCore({ fs: "ro" }, { fs: "rw" })).toBe(false);
+    expect(matchesMetaTagsCore({ fs: "rw" }, { fs: "rw", tier: 2 })).toBe(false);
+  });
+
+  test("corrupt bundle_changed journal row rejects E_SCHEMA_DRIFT", () => {
+    const row: JournalRow = {
+      seq: 1,
+      turn_id: "turn_1",
+      signal_id: "sig_1",
+      corr_id: "corr_1",
+      target: "bundle.swap",
+      cell_type: "",
+      partition_key: "",
+      scope_key: "*",
+      permit_id: "perm_1",
+      audit_meta_json: null,
+      input_json: "{}",
+      pre_state_json: null,
+      prefetched_json: null,
+      ctx_ts: 1_000,
+      outcome: "committed",
+      duration_ms: 1,
+      attempts: 1,
+      budget_spent: 0,
+      error_code: null,
+      state_diff_json: null,
+      effects_json: "[]",
+      logs_json: "[]",
+      ingest_ts: 1_000,
+      commit_seq: 1,
+      state_epoch: 0,
+      schema_ver: 1,
+      taint: "clean",
+      deleted_at: null,
+      post_state_zst: null,
+    };
+    expect(codeOf(() => bundleChangedEntryCore(row))).toBe(DiagCode.E_SCHEMA_DRIFT);
+    expect(codeOf(() => bundleChangedEntryCore({ ...row, state_diff_json: canonicalizeJcs({ to_sha: 7 }) }))).toBe(DiagCode.E_SCHEMA_DRIFT);
+  });
+});
+
+describe("fs-ext real delete turn tombstone", () => {
+  const turnCtx = (liveEpoch: number): ClaimedTurnContext => ({
+    cellType: "order",
+    cellMode: "partitioned",
+    partitionKey: "ord_1",
+    requiredRights: [],
+    requireClean: false,
+    cellTaint: "clean",
+    cellLastTs: 0,
+    preStateJson: null,
+    stateSchema: null,
+    inputSchema: null,
+    outboundSchemas: {},
+    ioRequestSchemas: {},
+    signalTaint: "clean",
+    signalScopeKey: "tenant_a",
+    permitScopeKey: "tenant_a",
+    permitRights: ["*"],
+    permitRevoked: false,
+    permitPausedUntil: null,
+    permitBudget: 100,
+    permitExpiresAt: null,
+    rootRevoked: false,
+    rootBudget: 100,
+    corrTurnCount: 0,
+    turnBudgetCeiling: null,
+    maxAttempts: 3,
+    wireBytesCeiling: 65_536,
+    fence: null,
+    liveEpoch,
+    preStateStatus: null,
+    allowedTransitions: [],
+    prefetchDefs: [],
+    topicSubscribers: {},
+    partitionedByCell: {},
+    cellSchemaVers: {},
+    vaultRefs: [],
+  });
+  const runTurn = (store: EngineStore, signalId: string, mode: "set" | "delete", liveEpoch: number, nowMs: number): void => {
+    const signal: SignalRow = {
+      id: signalId,
+      target: mode === "set" ? "order:ord_1.create" : "order:ord_1.remove",
+      partition_key: "ord_1",
+      target_cell: "order",
+      payload_ref: "{}",
+      permit_id: "perm_1",
+      root_id: "perm_1",
+      scope_key: "tenant_a",
+      corr_id: `corr_${signalId}`,
+      causation_id: null,
+      cancel_key: null,
+      deliver_at: nowMs,
+      idempotency_key: `idem_${signalId}`,
+      priority: "WORK",
+      schema_ver: 1,
+      precondition_json: null,
+      taint: "clean",
+      status: "leased",
+      leased_until: null,
+      attempts: 0,
+      audit_meta_json: null,
+    };
+    inImmediateTxn(store, (db) => {
+      insertSignalInTxn(store, db, signal);
+      db.run("UPDATE signals SET status = 'leased' WHERE id = ?", [signalId]);
+    });
+    const plan = planTurnCommitCore({
+      signal,
+      ctx: turnCtx(liveEpoch),
+      output: {
+        effects: [mode === "set" ? { kind: "Mutate", mode: "set", next_state: { n: 1 } } : { kind: "Mutate", mode: "delete" }],
+        logs: [],
+      },
+      redactedInputJson: "{}",
+      redactedPrefetchedJson: null,
+      redactedPreStateJson: mode === "set" ? null : canonicalizeJcs({ n: 1 }),
+      nowMs,
+      durationMs: 1,
+      hmac: hmacSha256Hex,
+    });
+    expect(commitTurnPlan(store, plan)).toEqual({ claimed: 1, committed: 1, failed: 0 });
+  };
+
+  test("delete-effect turn journals deleted_at; tail and snapshot tombstones agree; set turn stays null", () => {
+    const store = openStore(makeDir());
+    try {
+      runTurn(store, "sig_set", "set", 0, 1_000);
+      runTurn(store, "sig_delete", "delete", 1, 2_000);
+
+      const journal = withEngineDb(store, "ro", (db) => [
+        ...db.all<{ outcome: string; deleted_at: number | null }>("SELECT outcome, deleted_at FROM journal ORDER BY seq"),
+      ]);
+      expect(journal).toEqual([
+        { outcome: "committed", deleted_at: null },
+        { outcome: "committed", deleted_at: 2_000 },
+      ]);
+
+      const tail = handleLogTail(store, { after_seq: 0, limit: 10, mode: "state", scope_keys: ["tenant_a"] });
+      expect(tail.entries).toHaveLength(2);
+      const setEntry = tail.entries[0];
+      const deleteEntry = tail.entries[1];
+      if (setEntry?.kind !== "row" || deleteEntry?.kind !== "row") throw new Error("expected row entries");
+      expect(setEntry.deleted_at).toBeNull();
+      expect(setEntry.post_state).toEqual({ n: 1 });
+      expect(deleteEntry.deleted_at).toBe(2_000);
+      expect(deleteEntry.post_state).toBeNull();
+
+      const snapshot = handleLogSnapshot(store, { mode: "state", scope_keys: ["tenant_a"] });
+      expect(snapshot.entries).toHaveLength(1);
+      const tombstone = snapshot.entries[0];
+      if (tombstone?.kind !== "row") throw new Error("expected tombstone row");
+      expect(tombstone.deleted_at).toBe(2_000);
+      expect(tombstone.post_state).toBeNull();
+      expect(tombstone.state_epoch).toBe(2);
     } finally {
       store.close();
     }

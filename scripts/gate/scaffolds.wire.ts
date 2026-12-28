@@ -114,7 +114,7 @@ export function collectPackageMetadata(rootDir: string, files: readonly string[]
   const pkgEdges = new Map<string, Set<string>>();
   for (const filePath of files) {
     const rel = relative(rootDir, filePath).replaceAll("\\", "/");
-    if (!/^packages\/[^/]+\/package\.json$/.test(rel)) continue;
+    if (!/^(?:packages|extensions)\/[^/]+\/package\.json$/.test(rel)) continue;
     const pkg = resolvePackageContext(rootDir, filePath);
     const obj = parseJsonObject(filePath);
     if (pkg === null || obj === null) continue;

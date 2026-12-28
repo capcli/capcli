@@ -242,7 +242,13 @@ export function planTurnCommitCore(input: TurnCommitInput): TurnCommitPlan {
     cancelMatches,
     childSignals: buildChildSignals({ effects: output.effects, signal, ctx, nextTaint, nowMs, hmac }),
     ioOutboxItems: buildIoOutboxItems(output.effects, signal, nowMs, hmac),
-    journalRow: { ...baseJournal, outcome: "committed", error_code: null, state_diff_json },
+    journalRow: {
+      ...baseJournal,
+      outcome: "committed",
+      error_code: null,
+      state_diff_json,
+      deleted_at: cellWrite !== null && cellWrite.mode === "delete" ? nowMs : null,
+    },
   };
 }
 
