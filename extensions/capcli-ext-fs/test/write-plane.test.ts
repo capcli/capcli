@@ -680,6 +680,8 @@ describe("write plane fences and errors", () => {
     expect(nfsStatusForDiag("E_PERMISSION_DENIED", 1)).toBe(13);
     expect(nfsStatusForDiag("E_TAINT_REJECTED", 1)).toBe(13);
     expect(nfsStatusForDiag("E_SCOPE_DENIED", 1)).toBe(13);
+    expect(nfsStatusForDiag("E_PERMIT_REVOKED", 1)).toBe(13);
+    expect(nfsStatusForDiag("E_THRASH_COOLDOWN", 1)).toBe(13);
     expect(nfsStatusForDiag("E_CONTRACT_VIOLATION", 1)).toBe(22);
     expect(nfsStatusForDiag("E_BUDGET_EXHAUSTED", 1)).toBe(69);
     expect(nfsStatusForDiag("E_STALE_FENCE", 4)).toBe(70);

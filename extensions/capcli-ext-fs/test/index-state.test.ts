@@ -515,6 +515,56 @@ describe("rebuild and views", () => {
     expect(index.cursor).toBe(10);
   });
 
+  test("concurrent syncOnce calls serialize, rebuild once, second runs fresh tail", async () => {
+    let snapshotCalls = 0;
+    let tailCalls = 0;
+    let releaseTail: (() => void) | undefined;
+    const fake = new FakeInvoker()
+      .on("bundle.schema", () => bundleSchema(snapshotCalls === 0 ? "a".repeat(64) : "b".repeat(64)))
+      .on("log.snapshot", () => {
+        snapshotCalls += 1;
+        return snapshotPage([row({ post_state: { id: "acct_1", name: snapshotCalls === 1 ? "Old" : "New" } })], 20);
+      })
+      .on("log.tail", async () => {
+        tailCalls += 1;
+        if (tailCalls === 1) return tailBatch([], 10);
+        if (tailCalls === 2) {
+          await new Promise<void>((resolve) => {
+            releaseTail = resolve;
+          });
+          return tailBatch(
+            [
+              {
+                kind: "bundle_changed",
+                commit_seq: 15,
+                from_sha: "a".repeat(64),
+                to_sha: "b".repeat(64),
+                direction: "forward",
+                schema_hash: "c".repeat(64),
+              },
+            ],
+            15,
+          );
+        }
+        return tailBatch([], 20);
+      });
+    const index = new FsStateIndex(fake);
+    await index.bootstrap();
+    const first = index.syncOnce();
+    const second = index.syncOnce();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(tailCalls).toBe(2);
+    releaseTail?.();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.rebuilt).toBe(true);
+    expect(secondResult.rebuilt).toBe(false);
+    expect(secondResult.cursor).toBe(20);
+    expect(index.generation).toBe(2);
+    expect(snapshotCalls).toBe(2);
+    expect(index.cursor).toBe(20);
+    expect(index.get("buyer", "acct_1")?.doc).toEqual({ id: "acct_1", name: "New" });
+  });
+
   test("E_CURSOR_EXPIRED triggers re-bootstrap", async () => {
     let tailCalls = 0;
     let snapshotCalls = 0;

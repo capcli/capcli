@@ -270,6 +270,7 @@ export class FsStateIndex {
   private generationValue = 1;
   private pollHandle: unknown;
   private syncing = false;
+  private inFlightSync: { readonly flight: Promise<SyncResult> } | null = null;
   lastError: FsTransportError | null = null;
 
   constructor(invoker: RpcInvoker, options: FsStateIndexOptions = {}) {
@@ -388,6 +389,23 @@ export class FsStateIndex {
   }
 
   async syncOnce(): Promise<SyncResult> {
+    while (this.inFlightSync !== null) {
+      try {
+        await this.inFlightSync.flight;
+      } catch {
+        break;
+      }
+    }
+    const tracked = {
+      flight: this.syncOnceFlight().finally(() => {
+        if (this.inFlightSync === tracked) this.inFlightSync = null;
+      }),
+    };
+    this.inFlightSync = tracked;
+    return tracked.flight;
+  }
+
+  private async syncOnceFlight(): Promise<SyncResult> {
     if (this.state === null) return this.bootstrap();
     const outcome = await this.syncState(this.state);
     if (outcome.needsRebuild) return this.rebuild();
